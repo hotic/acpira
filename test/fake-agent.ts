@@ -1201,7 +1201,7 @@ const app = acp.agent({ name: 'fake-agent' })
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(readSession(sid)) } });
       return { stopReason: 'end_turn' };
     }
-    if (text.endsWith('inspect-history')) {
+    if (text.endsWith('inspect-history') || params.prompt.some(p => p.type === 'text' && p.text.endsWith('inspect-history'))) {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ sessionId: sid, mode: modes.get(sid), config, prompt: params.prompt }) } });
       return { stopReason: 'end_turn' };
     }

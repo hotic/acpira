@@ -49,10 +49,10 @@ async fn a_large_image_does_not_turn_an_edit_into_a_native_continue() {
     let vw = view(&s);
     assert_eq!(turns_in(&vw), 4, "source={source}");
     expect_match(&vw["turns"][2], json!({ "text": "echo-blocks", "edited": true }));
-    // An earlier message's image is re-sent after its label, so the fake's prompt text no longer starts with `echo-blocks`
+    // Current prompt leads on the wire, followed by any earlier attachments and the history resource
     let reply = agent_text(&vw["turns"][3]);
-    let wire_ok = if source == "historical" { reply.ends_with(" · text · image:image/png · text") } else { reply == "resource,text,image" };
-    assert!(reply.starts_with("resource") && wire_ok, "source={source}: {reply}");
+    let expected = if source == "historical" { "text,text,image,resource" } else { "text,image,resource" };
+    assert_eq!(reply, expected, "source={source}");
   }
 }
 
@@ -312,4 +312,55 @@ async fn an_oversized_edit_after_native_style_compaction_keeps_context_and_appli
     expect_match(&p[3], json!({ "type": "resource", "resource": { "text": "new attachment content" } }));
     expect_match(&turns[4], json!({ "edited": true }));
   }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuilt_edit_places_the_current_prompt_and_earlier_attachment_labels_ahead_of_slimmed_history() {
+  let fake = fake_or_skip!();
+  let (h, _native) = native_harness(&fake, json!({}));
+  let first = started(&h, "/tmp").await;
+  prompt(&first, "seed").await;
+  let mut record = first.to_record();
+  first.dispose();
+  let mut all = vec![];
+  // Eight rounds with eight 2 KB tool outputs each (~130 KB even after per-tool clipping), then a compaction and a screenshot round
+  for i in 0..8 {
+    all.push(json!({ "role": "user", "text": format!("ask-{i}") }));
+    let mut blocks: Vec<Value> = (0..8)
+      .map(|j| {
+        json!({ "type": "tool_call", "id": format!("old-{i}-{j}"), "kind": "execute", "verb": "Run", "target": format!("cmd-{i}-{j}"), "status": "completed",
+          "content": { "type": "text", "text": "x".repeat(2_000) } })
+      })
+      .collect();
+    blocks.push(json!({ "type": "text", "markdown": format!("reply-{i}") }));
+    all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": blocks }));
+  }
+  all.push(json!({ "role": "user", "text": "/compact", "auto": true, "autoReason": "compact" }));
+  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "compaction", "id": "c1", "status": "completed" }] }));
+  all.push(json!({ "role": "user", "text": "round-nine", "attachments": [{ "kind": "image", "mimeType": "image/png", "blob": "shot.png", "name": "shot.png" }] }));
+  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "reply-nine" }] }));
+  all.push(json!({ "role": "user", "text": "original-ten" }));
+  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "reply-ten" }] }));
+  record.turns = turns(Value::Array(all));
+  let blob_dir = h.dir.path().join("sessions").join(&record.id);
+  std::fs::create_dir_all(&blob_dir).unwrap();
+  std::fs::write(blob_dir.join("shot.png"), b"png-bytes").unwrap();
+  let s = reopened(&h, record).await;
+  let old_peer = s.to_record().acp_session_id;
+  // Edit turn index 20 (round 10): slimming older tool outputs fits all 9 earlier rounds inside the 96 KB budget
+  s.edit_turn(history_edit(&s, 20, "inspect-history")).await.unwrap();
+  until(|| !s.is_running() && turn_count(&s) == 22 && !last_turn(&view(&s))["stop"].is_null(), 5000).await;
+  assert_ne!(s.to_record().acp_session_id, old_peer);
+  let wire = wire_prompt(&last_turn(&view(&s)));
+  let blocks = wire["prompt"].as_array().unwrap();
+  // 0: current prompt, 1: earlier attachment label, 2: earlier image, 3: slimmed history resource
+  assert_eq!(blocks.len(), 4, "{blocks:?}");
+  assert_eq!(blocks[0], json!({ "type": "text", "text": "inspect-history" }));
+  assert_eq!(blocks[1], json!({ "type": "text", "text": "Attachments from earlier user message: round-nine" }));
+  assert_eq!(blocks[2]["type"], "image");
+  let history = blocks[3]["resource"]["text"].as_str().expect("history resource");
+  assert!(history.contains("ask-0") && history.contains("reply-nine"), "{history}");
+  assert!(history.contains("Earlier tool outputs were omitted"), "{history}");
+  assert!(!history.contains(&"x".repeat(200)), "older verbose tool output should be dropped");
+  assert!(history.len() < acpira_host::limits::EDIT_CONTEXT_MAX_BYTES);
 }

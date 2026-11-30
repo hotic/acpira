@@ -17,8 +17,8 @@ async fn an_agent_without_restore_capabilities_gets_a_fresh_peer_and_retained_hi
   prompt(&s, "inspect-history").await;
   let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].clone();
   assert_eq!(wire.as_array().unwrap().len(), 2);
-  assert!(wire[0]["resource"]["text"].as_str().unwrap().contains("hi"));
-  assert_eq!(wire[1]["text"], "inspect-history");
+  assert_eq!(wire[0]["text"], "inspect-history");
+  assert!(wire[1]["resource"]["text"].as_str().unwrap().contains("hi"));
   assert!(!s.to_record().history_pending);
 }
 
@@ -44,7 +44,8 @@ async fn a_rebound_session_closed_before_its_first_prompt_persists_the_handoff_w
   assert_eq!(again.to_record().updated_at, record.updated_at);
   prompt(&again, "inspect-history").await;
   let wire = wire_prompt(&last_turn(&view(&again)))["prompt"].clone();
-  assert!(wire[0]["resource"]["text"].as_str().unwrap().contains("hi"));
+  assert_eq!(wire[0]["text"], "inspect-history");
+  assert!(wire[1]["resource"]["text"].as_str().unwrap().contains("hi"));
   assert!(!again.to_record().history_pending);
 }
 
@@ -95,10 +96,10 @@ async fn retry_immediately_after_rebinding_sends_the_prefix_before_the_failed_me
     until(|| !s.is_running() && last_turn(&view(&s))["stop"] == "end_turn", 5000).await;
     let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].clone();
     assert_eq!(wire.as_array().unwrap().len(), 2, "{wire}");
-    let history = wire[0]["resource"]["text"].as_str().unwrap();
+    assert_eq!(wire[0]["text"], "inspect-history");
+    let history = wire[1]["resource"]["text"].as_str().unwrap();
     assert!(history.contains("first question") && history.contains("first answer"), "{history}");
     assert!(!history.contains("inspect-history") && !history.contains("failed before output"), "{history}");
-    assert_eq!(wire[1]["text"], "inspect-history");
     assert_eq!(s.to_record().acp_session_id, peer);
     assert_eq!(turn_count(&s), 4);
     assert!(!s.to_record().history_pending);
@@ -118,12 +119,12 @@ async fn editing_immediately_after_rebinding_hands_over_only_the_prefix_for_regu
       until(|| !s.is_running() && last_turn(&view(&s))["stop"] == "end_turn", 5000).await;
       let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].clone();
       assert_eq!(wire.as_array().unwrap().len(), if idx == 0 { 1 } else { 2 }, "{wire}");
+      assert_eq!(wire[0]["text"], "edited inspect-history");
       if idx > 0 {
-        let history = wire[0]["resource"]["text"].as_str().unwrap();
+        let history = wire[1]["resource"]["text"].as_str().unwrap();
         assert!(history.contains("first question") && history.contains("first answer"), "{history}");
         assert!(!history.contains("inspect-history") && !history.contains("failed before output"), "{history}");
       }
-      assert_eq!(wire.as_array().unwrap().last().unwrap()["text"], "edited inspect-history");
       assert_eq!(s.to_record().acp_session_id, peer);
       assert_eq!(turn_count(&s), idx + 2);
       assert!(!s.to_record().history_pending);
@@ -144,9 +145,9 @@ async fn a_trimmed_rebound_history_points_at_self_read_and_reclaims_an_empty_fir
   let mut record = interrupted(&h, false, false);
   record.turns = turns(json!([
     { "role": "user", "text": "old question" },
-    { "role": "agent", "blocks": [{ "type": "text", "markdown": "a".repeat(200_000) }], "stop": "end_turn" },
+    { "role": "agent", "blocks": [{ "type": "text", "markdown": "a".repeat(60_000) }], "stop": "end_turn" },
     { "role": "user", "text": "recent question" },
-    { "role": "agent", "blocks": [{ "type": "text", "markdown": "b".repeat(200_000) }], "stop": "end_turn" },
+    { "role": "agent", "blocks": [{ "type": "text", "markdown": "b".repeat(60_000) }], "stop": "end_turn" },
   ]));
   let s = reopened(&h, record).await;
   prompt(&s, "please fail").await;

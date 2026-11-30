@@ -102,11 +102,11 @@ AIR extensions of codex-acp / claude-agent-acp (`acp-agents-compat.md`); code: `
 - `input` always counts the whole prompt, cache included (`fold_cache_into_input`, also on record load). Devin, Grok and the built-in agent report it that way; claude-agent-acp 0.84.0, codex-acp and OpenCode report only the uncached remainder.
 - `usage_update` stamps `usage.context` on the last agent turn (Kimi's late idle one lands on the finished turn).
 - Forking copies the prefix with `historyPending` and re-saves every referenced blob (`blob_slots`). Native `session/fork` is unused: whole-session, not turn-addressed.
-- Cross-agent history goes out only as handoff text in the first prompt; no CLI's native history is ever written. A local session whose peer is gone or cannot restore rebinds in place with the same handoff; imports still fail when gone, and locks / transient restore errors never discard the native id. A handed-over history keeps self-read available after delivery, since its clipped / omitted turns are not in the peer's full context.
+- Cross-agent history goes out only as handoff text behind the first prompt (current message first, then earlier attachments, then the history block, sharing `EDIT_CONTEXT_MAX_BYTES`); no CLI's native history is ever written. A local session whose peer is gone or cannot restore rebinds in place with the same handoff; imports still fail when gone, and locks / transient restore errors never discard the native id. A handed-over history keeps self-read available after delivery, since its clipped / omitted turns are not in the peer's full context.
 - A first prompt that failed before output re-owes the history (`reclaim_fork_history`); edit / Retry then opens a fresh native session, the peer may hold it. The built-in agent answers `-32002` to a gone never-prompted session.
-- Agent titles are muted for forks and sessions with handed-over history, including after a reopen: Kimi 0.41.0 titles from the first block (the history), Grok re-titles from the prompt; a fresh peer must not rename an existing conversation.
+- Agent titles are muted for forks and sessions with handed-over history, including after a reopen: Kimi 0.41.0 titles from the first block, Grok re-titles from the prompt; a fresh peer must not rename an existing conversation.
 - A user rename mutes agent titles for good: claude-agent-acp (0.84.0, `session-titles.js`) re-sends its stored title at the end of the first turn after every adapter restart.
-- Unverified: how a CLI takes a 256 KB first prompt.
+- `agy` 1.5.20 tail-truncates serialized user input at 192,000 bytes (`agent-quirks-antigravity.md`); keeping the shared budget at 96 KB with the current message first avoids cutting off the user's request or attachment labels on any CLI.
 
 ## Automatic user turns
 

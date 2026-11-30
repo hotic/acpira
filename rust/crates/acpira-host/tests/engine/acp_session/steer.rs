@@ -56,9 +56,12 @@ async fn a_rebuilt_peer_receives_the_attachments_of_a_steered_prompt() {
   until(|| !s.is_running(), 5000).await;
   let wire = wire_prompt(&view(&s)["turns"][3]);
   let blocks = wire["prompt"].as_array().unwrap();
-  let history = blocks[0]["resource"]["text"].as_str().or(blocks[0]["text"].as_str()).unwrap();
+  assert_eq!(blocks[0]["text"], "inspect-history");
+  let last = blocks.last().expect("history block");
+  let history = last["resource"]["text"].as_str().or(last["text"].as_str()).unwrap();
   assert!(history.contains(r#""user":"steer me","attachments":["note.txt"]"#), "{history}");
   let at = blocks.iter().position(|b| b["text"] == "Attachments from earlier user message: steer me").expect("attachment lead");
+  assert!(at < blocks.len() - 1, "attachment lead precedes the history block");
   assert!(blocks[at + 1].to_string().contains("steered payload"), "{}", blocks[at + 1]);
 }
 

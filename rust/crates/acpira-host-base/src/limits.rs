@@ -10,5 +10,7 @@ pub const MAX_OUT_VIDEO_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_STAGED_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// An HTML widget (`show_widget`): one self-contained page, inlined whole into the webview's frame
 pub const MAX_WIDGET_BYTES: u64 = 512 * 1024;
-pub const EDIT_CONTEXT_MAX_BYTES: usize = 256 * 1024;
+/// Non-image text budget for a rebuilt edit or forked first prompt (current message + history + earlier text attachments).
+/// Kept well below CLI single-prompt truncation caps (e.g. `agy` 1.5.20 hard-truncates serialized user input at 192,000 bytes).
+pub const EDIT_CONTEXT_MAX_BYTES: usize = 96 * 1024;
 pub const PLAN_PREVIEW_MAX_BYTES: u64 = 1_048_576;

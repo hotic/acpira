@@ -66,8 +66,8 @@ async fn an_oversized_fork_history_is_compacted_keeping_its_most_recent_turns() 
   let notes = Arc::new(Mutex::new(Vec::<String>::new()));
   let n = notes.clone();
   h.deps.notify = Some(Arc::new(move |t: &str| n.lock().unwrap().push(t.to_owned())));
-  // Each tool output is clipped in the handed-over history, so twelve 30 KB outputs fit where the raw JSON would not;
-  // the 200 KB replies do not, so only the newest pair survives
+  // Each tool output is slimmed in the handed-over history, so twelve 30 KB outputs fit where the raw JSON would not;
+  // the two 60 KB replies do not both fit inside the 96 KB budget, so only the newest pair survives behind an outline
   let mut all = vec![];
   for i in 0..12 {
     all.push(json!({ "role": "user", "text": format!("ask-{i}") }));
@@ -78,9 +78,9 @@ async fn an_oversized_fork_history_is_compacted_keeping_its_most_recent_turns() 
     ] }));
   }
   all.push(json!({ "role": "user", "text": "old-big" }));
-  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "z".repeat(200_000) }] }));
+  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "z".repeat(60_000) }] }));
   all.push(json!({ "role": "user", "text": "recent" }));
-  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "w".repeat(200_000) }] }));
+  all.push(json!({ "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "w".repeat(60_000) }] }));
   let record = fork_record(&h, Value::Array(all), |_| {});
   let s = reopened(&h, record).await;
   prompt(&s, "now").await;
@@ -260,7 +260,8 @@ async fn a_same_agent_forks_lead_is_the_plain_fork_lead() {
   })).await;
   prompt(&s, "inspect-history").await;
   let wire = wire_prompt(&last_turn(&view(&s)));
-  let history = wire["prompt"][0]["text"].as_str().unwrap();
+  assert_eq!(wire["prompt"][0]["text"], "inspect-history");
+  let history = wire["prompt"][1]["text"].as_str().unwrap();
   let lead = acpira_agent::prompt::Library::builtin().text("fork/history", acpira_agent::prompt::BASE);
   assert!(history.starts_with(&format!("{lead}\n[")), "{history}");
 }
@@ -303,4 +304,27 @@ async fn the_views_fork_boundary_shrinks_with_an_edit_into_the_copied_turns_and_
   let record = s.to_record();
   assert_eq!(record.forked_from.map(|f| f.turn_index), Some(-1));
   assert_eq!(view(&s)["title"], "Fork: alpha");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_shares_its_budget_with_a_large_current_prompt_and_keeps_it_first() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let record = fork_record(&h, json!([
+    { "role": "user", "text": "old-turn" },
+    { "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "a".repeat(30_000) }] },
+    { "role": "user", "text": "latest-turn" },
+    { "role": "agent", "stop": "end_turn", "blocks": [{ "type": "text", "markdown": "b".repeat(25_000) }] },
+  ]), |_| {});
+  let s = reopened(&h, record).await;
+  // 50 KB current prompt + 55 KB history > 96 KB budget, so old-turn folds into the outline while the current prompt leads
+  let big_prompt = format!("{} inspect-history", "p".repeat(50_000));
+  prompt(&s, &big_prompt).await;
+  let wire = wire_prompt(&last_turn(&view(&s)));
+  let blocks = wire["prompt"].as_array().unwrap();
+  assert_eq!(blocks.len(), 2);
+  assert_eq!(blocks[0]["text"], big_prompt);
+  let history = blocks[1]["resource"]["text"].as_str().expect("history resource");
+  assert!(history.contains("1 earlier turns were omitted") && history.contains("latest-turn"), "{history}");
+  assert!(big_prompt.len() + history.len() <= acpira_host::limits::EDIT_CONTEXT_MAX_BYTES);
 }

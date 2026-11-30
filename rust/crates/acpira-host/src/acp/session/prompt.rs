@@ -14,7 +14,7 @@ use acpira_shared::turn_settings::capture_turn_settings;
 
 use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, prompt_caps_of};
 use crate::acp::session::compaction::{CompactionCompletion, is_compact_command};
-use crate::acp::session::edit::{Handoff, HistoryContext, history_context};
+use crate::acp::session::edit::{Handoff, HistoryContext, history_context, prompt_text_bytes};
 use crate::acp::session::errors::{error_text, is_auth, is_session_gone, turn_error_of};
 use crate::acp::session::failure::{failure_of, failure_turn_error};
 use crate::acp::session::queue::PromptSteerEnd;
@@ -488,7 +488,14 @@ impl AcpSession {
     let mut fork_error = None;
     if let (Some(turns), Some(proc)) = (turns_copy, proc.as_ref()) {
       let lead = self.prompts().text("fork/history", acpira_agent::prompt::BASE);
-      let spec = Handoff { lead: &lead, fork: fork.as_ref(), cwd: &cwd, trim: true, readable: self.reads_itself() };
+      let spec = Handoff {
+        lead: &lead,
+        fork: fork.as_ref(),
+        cwd: &cwd,
+        trim: true,
+        readable: self.reads_itself(),
+        reserved_bytes: prompt_text_bytes(&prepared.blocks),
+      };
       match history_context(&self.id, &turns, proc, &self.deps.blobs, &self.file_reader(None).await, caps, spec).await {
         Ok(h) => fork_history = h,
         Err(e) => {
@@ -516,14 +523,21 @@ impl AcpSession {
       self.flush_queue();
       return None;
     }
+    for p in &prepared.problems {
+      self.log(p);
+      self.notify(p);
+    }
+    if !prepared.attachments.is_empty() {
+      let skip = usize::from(!text.is_empty());
+      let kinds: Vec<&str> = prepared.blocks.iter().skip(skip).map(|b| b.get("type").and_then(Value::as_str).unwrap_or("?")).collect();
+      self.log(&format!("attachments: {}", kinds.join(" ")));
+    }
     if origin != Origin::Compact && c.lineage.history_pending {
       c.lineage.history_pending = false;
       match &fork_history {
         Some(h) => {
           c.lineage.history_context = true;
-          let mut blocks = h.blocks.clone();
-          blocks.append(&mut prepared.blocks);
-          prepared.blocks = blocks;
+          prepared.blocks.extend(h.blocks.iter().cloned());
           edited = true;
           // An agent that can read_session fetches the left-out turns on demand behind their outline: nothing for
           // the user to act on, so only the log records it
@@ -538,15 +552,6 @@ impl AcpSession {
           None => t("host.forkContextTooLarge"),
         }),
       }
-    }
-    for p in &prepared.problems {
-      self.log(p);
-      self.notify(p);
-    }
-    if !prepared.attachments.is_empty() {
-      let skip = usize::from(!text.is_empty());
-      let kinds: Vec<&str> = prepared.blocks.iter().skip(skip).map(|b| b.get("type").and_then(Value::as_str).unwrap_or("?")).collect();
-      self.log(&format!("attachments: {}", kinds.join(" ")));
     }
     let before = capture_turn_settings(&c.state.controls);
     let command = named_command(&c.state.commands, text).map(|x| x.name.clone());

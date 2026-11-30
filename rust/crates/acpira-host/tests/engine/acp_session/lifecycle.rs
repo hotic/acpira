@@ -325,6 +325,26 @@ async fn a_live_async_task_restores_with_observation_unknown_and_its_last_state(
   expect_absent(&row["asyncTask"], "stopRequested");
 }
 
+// Claude, 2026-11-30: an edit rebuilt on a fresh native session kept a background Bash from the replaced one live in the
+// retained turns; its end never reached the fresh session, so the list showed the session in the background for good
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_on_a_fresh_peer_lets_go_of_tasks_from_the_replaced_session() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let s = started(&h, "/tmp").await;
+  prompt(&s, "async-stop").await;
+  prompt(&s, "original").await;
+  assert_eq!(s.list_state(), Some(acpira_shared::transcript::SummaryState::Background));
+  let peer = s.to_record().acp_session_id;
+  s.edit_turn(history_edit(&s, 2, "edited")).await.unwrap();
+  until(|| !s.is_running() && turn_count(&s) == 4 && !last_turn(&view(&s))["stop"].is_null(), 5000).await;
+  assert_ne!(s.to_record().acp_session_id, peer);
+  let vw = view(&s);
+  let row = vw["turns"][1]["blocks"].as_array().unwrap().iter().find(|b| b["id"] == "bg-1").unwrap().clone();
+  expect_match(&row, json!({ "observation": "unknown", "asyncTask": { "id": "task-1", "canStop": false } }));
+  assert_eq!(s.list_state(), None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn session_new_hands_the_agent_the_host_mcp_server_and_drops_it_for_an_agent_that_refuses_it() {
   let fake = fake_or_skip!();
