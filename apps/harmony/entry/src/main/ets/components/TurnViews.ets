@@ -255,7 +255,7 @@ struct CodexMessage {
       // The step kinds switched off leave the fold; the head still counts the whole turn
       CodexFold({
         turn: this.turn, blocks: visibleSteps(this.split.process, processLook.hidden), running: this.running, hasTools: this.hasTools(), scopeKey: this.scopeKey,
-        now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
+        replyBelow: this.split.reply.length > 0, now: this.now, delegations: this.delegations, all: this.all, models: this.models, onPermission: this.onPermission
       })
       ForEach(this.split.notices, (b: Block) => {
         NoticeRow({ block: b, scope: this.scopeKey, now: this.now })
@@ -309,6 +309,8 @@ struct CodexFold {
   @Param running: boolean = false;
   @Param hasTools: boolean = false;
   @Param scopeKey: string = '';
+  /** The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it */
+  @Param replyBelow: boolean = false;
   @Param now: () => number = () => Date.now();
   @Param delegations: Map<string, SubagentSummary[]> = new Map<string, SubagentSummary[]>();
   @Param all: SubagentSummary[] = [];
@@ -374,6 +376,14 @@ struct CodexFold {
     return this.retired() ? 0 : i === 0 ? Metrics.s1 : WebMetrics.processProseGap;
   }
 
+  /** Space under a steered prompt: a message gap above the reply when it ends what the fold shows (Turns.tsx `steerTail`) */
+  steerBottom(part: FoldPart): number {
+    if (!this.replyBelow) return 0;
+    // Closed, only the parts outside the reveals stay in view
+    const shown = this.open() ? this.parts : this.parts.filter((p: FoldPart) => p.kind !== 'items');
+    return shown.length > 0 && shown[shown.length - 1].id === part.id ? Metrics.msgGap - Metrics.gap : 0;
+  }
+
   partBottom(i: number): number {
     return !this.retired() && i === this.parts.length - 1 ? WebMetrics.s1_5 : 0;
   }
@@ -395,7 +405,7 @@ struct CodexFold {
             Column() {
               SteeredMessage({ block: part.block ?? { type: 'steer' } })
             }
-            .padding({ top: WebMetrics.processProseGap })
+            .padding({ top: WebMetrics.processProseGap, bottom: this.steerBottom(part) })
             .width('100%')
           } else if (part.kind === 'subagents') {
             Column() {

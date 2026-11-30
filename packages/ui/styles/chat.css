@@ -331,6 +331,10 @@
   [data-process-fold]:is([data-card-tail], [data-retired]) + * {
     margin-block-start: calc(var(--process-prose-gap) - var(--gap));
   }
+  /* Under a steered prompt the reply stands a message gap off, as under a sent prompt. */
+  [data-process-fold][data-steer-tail] + * {
+    margin-block-start: calc(var(--msg-gap) - var(--gap));
+  }
   /* A retired empty fold collapses its head and cancels the stack's gap (`-mb-gap`) after the fade delay; drop this
      sibling adjustment on the same beat so the reply lands directly at the message gap. */
   [data-process-fold][data-retired]:not([data-has-blocks]) + * {

@@ -383,7 +383,7 @@ private fun CodexMessage(
   val process = remember(split, hidden) { cc.hotic.acpira.logic.visibleSteps(split.process, hidden) }
   // Goal milestones before anything else open the turn above the fold
   for (goal in split.goalsLead) GoalMilestone(goal)
-  CodexFold(turn, process, running, hasTools, key, now)
+  CodexFold(turn, process, running, hasTools, key, now, replyBelow = split.reply.isNotEmpty())
   for (n in split.notices) NoticeRow(n)
   if (subagents.isNotEmpty()) {
     cc.hotic.acpira.ui.subagents.SubagentGroup(subagents)
@@ -753,7 +753,11 @@ private const val COPIED_MS = 1500L
  * prompt stays in view while the parts around it fold
  */
 @Composable
-private fun CodexFold(turn: AgentTurn, blocks: List<AgentBlock>, running: Boolean, hasTools: Boolean, key: String, now: () -> Long) {
+private fun CodexFold(
+  turn: AgentTurn, blocks: List<AgentBlock>, running: Boolean, hasTools: Boolean, key: String, now: () -> Long,
+  /** The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it */
+  replyBelow: Boolean = false,
+) {
   val retired = !running && !hasTools && blocks.all { it is CompactionBlock }
   if (retired && blocks.isEmpty()) return
   var manual by rememberSaveable(key) { mutableStateOf<Boolean?>(null) }
@@ -773,6 +777,8 @@ private fun CodexFold(turn: AgentTurn, blocks: List<AgentBlock>, running: Boolea
   val parts = remember(items, head) { processParts(items, head) }
   // Only items fold; a process of nothing but steered prompts or delegations has no chevron
   val foldable = parts.any { it is FoldPart.Items }
+  // What the fold shows last: closed, only the parts outside the reveals stay (Turns.tsx `steerTail`)
+  val tail = if (open) parts.lastOrNull() else parts.lastOrNull { it !is FoldPart.Items }
   val holdScroll = LocalHoldScroll.current
   Column(Modifier.fillMaxWidth()) {
     if (!retired) EntranceOnce("fold-head") { FoldHead(turn, running, open, foldable, now) { holdScroll(); manual = !open } }
@@ -781,7 +787,9 @@ private fun CodexFold(turn: AgentTurn, blocks: List<AgentBlock>, running: Boolea
       androidx.compose.runtime.key(part.id) {
         when (part) {
           is FoldPart.Steer -> EntranceOnce(itemEntrance(part.id)) {
-            Box(Modifier.padding(top = Metrics.processProseGap)) { SteeredMessage(part.block) }
+            // A steered prompt reads as a prompt: the reply under it stands a message gap off, not a row gap
+            val below = if (replyBelow && tail?.id == part.id) Metrics.msgGap - Metrics.gap else Metrics.s0
+            Box(Modifier.padding(top = Metrics.processProseGap, bottom = below)) { SteeredMessage(part.block) }
           }
           // The rows of a delegation stay in view: in the stream while the parts show, under the head once they have
           // folded away, never a fold of their own

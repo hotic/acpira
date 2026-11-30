@@ -690,6 +690,9 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
   // The reply retains the full prose gap under a card (chat.css).
   const isCard = (part: FoldPart | undefined) => part?.type === 'steer' || part?.type === 'result';
   const cardTail = open ? isCard(parts.at(-1)) : parts.some(isCard);
+  // A steered prompt that ends what the fold shows reads as a prompt: the reply under it takes the message gap (chat.css).
+  // Closed, only the non-items parts stay in view
+  const steerTail = (open ? parts : parts.filter(part => part.type !== 'items')).at(-1)?.type === 'steer';
   // Only an open fold whose last part is an items panel actually renders `pb-1.5` (chat.css `[data-panel-tail]`).
   const panelTail = open && !retired && blocks.length > 0 && parts.at(-1)?.type === 'items';
   const firstPanel = parts.findIndex(part => part.type === 'items');
@@ -714,7 +717,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
       // The root is the reply stack's flex item; an inner margin cannot cancel its sibling gap.
       retired && blocks.length === 0 && '-mb-gap [transition-delay:var(--dur-open)]',
       quiet.current && 'transition-none',
-    )} data-open={open || undefined} data-panel-tail={panelTail || undefined} data-card-tail={cardTail || undefined} data-retired={retired || undefined} data-has-blocks={blocks.length > 0 || undefined} data-quiet={quiet.current || undefined} data-process-fold>
+    )} data-open={open || undefined} data-panel-tail={panelTail || undefined} data-card-tail={cardTail || undefined} data-steer-tail={steerTail || undefined} data-retired={retired || undefined} data-has-blocks={blocks.length > 0 || undefined} data-quiet={quiet.current || undefined} data-process-fold>
       {mounted.current && (
         // The clip reserves the head's hit area like the panel below; a flex column stretches the button to the full row
         <div inert={retired} data-fold-head className={cn('-mx-hit grid transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out',

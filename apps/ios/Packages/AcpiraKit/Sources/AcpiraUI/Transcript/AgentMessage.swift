@@ -262,7 +262,8 @@ struct CodexMessage: View {
       if cut.opens {
         // Goal milestones before anything else (a `/goal` prompt's own "Goal set") open the turn above the fold
         ForEach(Array(split.goalsLead.enumerated()), id: \.offset) { _, goal in GoalRow(block: goal) }
-        CodexFold(turn: turn, blocks: process, running: working ?? running, hasTools: hasTools, stretch: stretch)
+        CodexFold(turn: turn, blocks: process, running: working ?? running, hasTools: hasTools, stretch: stretch,
+                  replyBelow: !split.reply.isEmpty)
         ForEach(split.notices, id: \.id) { NoticeRow(block: $0) }
         if !subagents.isEmpty {
           SubagentGroup(nodes: subagents)
@@ -314,6 +315,8 @@ struct CodexFold: View {
   var hasTools: Bool
   /// A later stretch of the turn (after a plan card or a final reply the turn went on from): nil for the first
   var stretch: String?
+  /// The stretch's reply follows the fold: a steered prompt ending what the fold shows keeps the message gap above it
+  var replyBelow = false
   @State private var manual: Bool?
   @Environment(\.foldMemory) private var folds
   @Environment(\.entranceScope) private var entrance
@@ -353,6 +356,8 @@ struct CodexFold: View {
     let total = snapshot ? 0 : processSteps(all)
     let cut = windowParts(all, hiding: window.hidden(total: total, pages: loadedPages, following: following?.value ?? true))
     let parts = cut.parts
+    // What the fold shows last: closed, only the parts outside the reveals stay (Turns.tsx `steerTail`)
+    let tail = open ? parts.last : parts.last { if case .items = $0 { false } else { true } }
     if !(retired && blocks.isEmpty) {
       VStack(alignment: .leading, spacing: 0) {
         if !retired {
@@ -377,6 +382,9 @@ struct CodexFold: View {
                 // User prompts stay visible while the surrounding process parts fold, as on the desktop.
                 EntranceOnce(id: itemEntrance(part.id)) { SteeredMessage(block: block) }
                   .padding(.top, Metrics.processProseGap)
+                  // A steered prompt reads as a prompt: the reply under it stands a message gap off, not a row gap
+                  .padding(.bottom, replyBelow && tail?.id == part.id ? WebMetrics.msgGap - Metrics.gap : 0)
+                  .animation(foldAnimation(opening: open, motion: motion), value: open)
               case .subagents(_, let ids):
                 // The rows of a delegation stay in view: in the stream while the parts show, under the head once they
                 // have folded away, never a fold of their own
