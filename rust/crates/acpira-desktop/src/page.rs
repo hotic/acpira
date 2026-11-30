@@ -316,7 +316,22 @@ pub enum Route {
 
 /// The original bytes of a `Route::Packed` file
 pub fn unpack(file: &Path) -> std::io::Result<Vec<u8>> {
-  zstd::stream::decode_all(std::fs::File::open(file)?)
+  unpack_bytes(&std::fs::read(file)?)
+}
+
+/// Decode an embedded or on-disk packed asset. Composite frames and unknown sizes use the streaming decoder.
+pub fn unpack_bytes(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+  const BULK_LIMIT: u64 = 128 * 1024 * 1024;
+  use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
+
+  if let Ok(Some(size)) = get_frame_content_size(bytes)
+    && size <= BULK_LIMIT
+    && find_frame_compressed_size(bytes) == Ok(bytes.len())
+    && let Ok(body) = zstd::bulk::decompress(bytes, size as usize)
+  {
+    return Ok(body);
+  }
+  zstd::stream::decode_all(bytes)
 }
 
 /// `path` and `query` of an acpira-app URL; `webview` holds the bundle, `blobs` the engine's sessions directory (where
@@ -556,6 +571,22 @@ mod tests {
     }
     assert_eq!(route("/file", Some("path=clip.MP4"), &web, None), Route::NotFound);
     assert_eq!(route("/file", None, &web, None), Route::NotFound);
+  }
+
+  #[test]
+  fn packed_assets_decode_known_unknown_and_multiple_frames() {
+    use zstd::zstd_safe::get_frame_content_size;
+
+    let plain: &[u8] = b"const value = 42;";
+    let known = zstd::bulk::compress(plain, 3).unwrap();
+    let unknown = zstd::stream::encode_all(plain, 3).unwrap();
+    assert_eq!(get_frame_content_size(&known).unwrap(), Some(plain.len() as u64));
+    assert_eq!(get_frame_content_size(&unknown).unwrap(), None);
+    assert_eq!(unpack_bytes(&known).unwrap(), plain);
+    assert_eq!(unpack_bytes(&unknown).unwrap(), plain);
+    assert_eq!(unpack_bytes(&[known.as_slice(), unknown.as_slice()].concat()).unwrap(), [plain, plain].concat());
+    assert!(unpack_bytes(&known[..known.len() - 1]).is_err());
+    assert!(unpack_bytes(&[known.as_slice(), b"junk"].concat()).is_err());
   }
 
   #[test]

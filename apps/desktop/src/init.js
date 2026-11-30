@@ -29,9 +29,22 @@
   // the page hands them on in order, like a VS Code webview's message events
   let expected = 0;
   const early = new Map();
+  const posted = new Map();
+  // Keep the native message task and event. Only the delivery ticket crosses structured clone.
+  window.addEventListener('message', e => {
+    if (!e.isTrusted || e.source !== window) return;
+    const ticket = e.data;
+    if (!posted.has(ticket)) return;
+    const message = posted.get(ticket);
+    posted.delete(ticket);
+    // MessageEvent.data is a prototype getter, so the payload can live on this event.
+    Object.defineProperty(e, 'data', { configurable: true, value: message });
+  }, true);
   const deliver = data => {
     if (data.end) return;
-    window.postMessage(data.message, '*');
+    const ticket = 'acpira:desktop:channel:' + data.index;
+    posted.set(ticket, data.message);
+    window.postMessage(ticket, '*');
   };
   const channel = T.transformCallback(data => {
     if (data.index !== expected) { early.set(data.index, data); return; }
@@ -269,7 +282,11 @@
   const near = e => {
     const t = e.target;
     if (!(t instanceof Element)) return;
-    if (t.parentElement === document.body || [...watched].some(el => el.contains(t) || t.contains(el))) schedule();
+    if (t.parentElement === document.body) { schedule(); return; }
+    const wrapsElements = t.firstElementChild !== null;
+    for (const el of watched) {
+      if (el.contains(t) || (wrapsElements && t.contains(el))) { schedule(); return; }
+    }
   };
   // When the regions can change: the window resizes, a region resizes, something changes inside a region or arrives at
   // the top of the document (menus and dialogs mount there), a transition ends. A transcript streaming below changes
@@ -282,12 +299,24 @@
     for (const el of now) if (!watched.has(el)) sized.observe(el);
     watched = now;
   };
+  const insideRegion = target => {
+    for (const el of watched) if (el.contains(target)) return true;
+    return false;
+  };
+  const marksRegion = el => el.hasAttribute('data-drag-region') || el.hasAttribute('data-drag-top');
+  const hasRegion = nodes => {
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      // Streaming glyphs are leaves, so they only need their own markers checked.
+      if (node instanceof Element && (marksRegion(node) || (node.firstElementChild && node.querySelector('[data-drag-region], [data-drag-top]')))) return true;
+    }
+    return false;
+  };
   new MutationObserver(records => {
     for (const rec of records) {
       const t = rec.target;
-      if (t === document.body || t.parentElement === document.body || [...watched].some(el => el.contains(t))
-        || (rec.type === 'attributes' && t instanceof Element && (t.hasAttribute('data-drag-region') || t.hasAttribute('data-drag-top')))
-        || [...rec.addedNodes, ...rec.removedNodes].some(n => n instanceof Element && (n.matches('[data-drag-region], [data-drag-top]') || n.querySelector('[data-drag-region], [data-drag-top]')))) {
+      if (t === document.body || t.parentElement === document.body || insideRegion(t)
+        || (rec.type === 'attributes' ? t instanceof Element && marksRegion(t) : hasRegion(rec.addedNodes) || hasRegion(rec.removedNodes))) {
         watch();
         schedule();
         return;

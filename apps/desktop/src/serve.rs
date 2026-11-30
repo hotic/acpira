@@ -2,10 +2,14 @@
 //! the tool panel's local media in byte ranges (acpira_desktop::page::route). `/blank` is the empty document a new webview
 //! starts on, so WebKit's frame-rate switch is set before the real page loads
 
+use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
+use std::time::SystemTime;
 
-use acpira_desktop::page::{ByteRange, PLUGIN_FRAME_HTML, PageConfig, PageHost, Route, THEME_CSS, byte_range, mime, page_html, route, unpack};
+use acpira_desktop::page::{ByteRange, PLUGIN_FRAME_HTML, PageConfig, PageHost, Route, THEME_CSS, byte_range, mime, page_html, route, unpack, unpack_bytes};
+use parking_lot::Mutex;
 use tauri::http::header::{CACHE_CONTROL, HeaderValue};
 use tauri::http::{Request, Response, StatusCode};
 
@@ -17,9 +21,89 @@ const MEDIA_CHUNK: u64 = 4 * 1024 * 1024;
 /// empty frame; cached, the remounted image paints in the same frame
 const BLOB_CACHE: &str = "private, max-age=31536000, immutable";
 
+const PACKED_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const PACKED_CACHE_ENTRIES: usize = 256;
+
+#[derive(PartialEq, Eq)]
+enum PackedAsset {
+  Embedded(String),
+  File(PathBuf, FileStamp),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+  modified: SystemTime,
+  len: u64,
+}
+
+impl FileStamp {
+  fn read(file: &Path) -> Option<Self> {
+    let meta = std::fs::metadata(file).ok()?;
+    Some(Self { modified: meta.modified().ok()?, len: meta.len() })
+  }
+}
+
+#[derive(Default)]
+struct PackedCache {
+  items: VecDeque<(PackedAsset, Arc<[u8]>)>,
+  bytes: usize,
+}
+
+impl PackedCache {
+  fn get(&mut self, key: &PackedAsset) -> Option<Arc<[u8]>> {
+    let index = self.items.iter().position(|(asset, _)| asset == key)?;
+    let item = self.items.remove(index)?;
+    let body = Arc::clone(&item.1);
+    self.items.push_back(item);
+    Some(body)
+  }
+
+  fn insert(&mut self, key: PackedAsset, body: Arc<[u8]>) {
+    if self.get(&key).is_some() {
+      return;
+    }
+    while self.items.len() >= PACKED_CACHE_ENTRIES || self.bytes + body.len() > PACKED_CACHE_BYTES {
+      let Some((_, old)) = self.items.pop_front() else { return };
+      self.bytes -= old.len();
+    }
+    self.bytes += body.len();
+    self.items.push_back((key, body));
+  }
+}
+
+static PACKED_CACHE: LazyLock<Mutex<PackedCache>> = LazyLock::new(Mutex::default);
+
+fn cached_asset(key: PackedAsset, decode: impl FnOnce() -> std::io::Result<Vec<u8>>) -> std::io::Result<Vec<u8>> {
+  let cached = PACKED_CACHE.lock().get(&key);
+  if let Some(body) = cached {
+    return Ok(body.to_vec());
+  }
+  let body = decode()?;
+  // A reload can race an update to a disk bundle. Only cache a read under a stable stamp.
+  let current = match &key {
+    PackedAsset::Embedded(_) => true,
+    PackedAsset::File(path, stamp) => FileStamp::read(path) == Some(*stamp),
+  };
+  if current && body.len() <= PACKED_CACHE_BYTES {
+    let cached = Arc::from(body.as_slice());
+    PACKED_CACHE.lock().insert(key, cached);
+  }
+  Ok(body)
+}
+
 fn respond(status: StatusCode, mime: &str, body: Vec<u8>) -> Response<Vec<u8>> {
   // The status and headers are the shell's own constants; a builder error leaves an empty 200 rather than a panic
   Response::builder().status(status).header("content-type", mime).header("cache-control", "no-store").body(body).unwrap_or_default()
+}
+
+fn packed_response(bytes: std::io::Result<Vec<u8>>, file: &Path, mime: &str) -> Response<Vec<u8>> {
+  match bytes {
+    Ok(body) => respond(StatusCode::OK, mime, body),
+    Err(e) => {
+      crate::app::log(&format!("serve: unpacking {}: {e}", file.display()));
+      respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Vec::new())
+    }
+  }
 }
 
 /// A media file, or the asked range of it (206). Players ask in ranges, a chunk at most each, so a long video is never read
@@ -103,12 +187,9 @@ pub fn handle(request: Request<Vec<u8>>, responder: tauri::UriSchemeResponder) {
     let mime = mime(std::path::Path::new(rest));
     if packed {
       let name = rest.to_owned();
-      std::thread::spawn(move || match zstd::stream::decode_all(body) {
-        Ok(plain) => reply(&main, responder, respond(StatusCode::OK, mime, plain)),
-        Err(e) => {
-          crate::app::log(&format!("serve: unpacking {name}: {e}"));
-          reply(&main, responder, respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Vec::new()));
-        }
+      tauri::async_runtime::spawn_blocking(move || {
+        let bytes = cached_asset(PackedAsset::Embedded(name.clone()), || unpack_bytes(body));
+        reply(&main, responder, packed_response(bytes, Path::new(&name), mime));
       });
     } else {
       responder.respond(respond(StatusCode::OK, mime, body.to_vec()));
@@ -136,7 +217,7 @@ pub fn handle(request: Request<Vec<u8>>, responder: tauri::UriSchemeResponder) {
     Route::File(file) => {
       let blob = path.starts_with("/blobs/");
       // Off the main thread: the bundle is megabytes, a blob can be more
-      std::thread::spawn(move || match std::fs::read(&file) {
+      tauri::async_runtime::spawn_blocking(move || match std::fs::read(&file) {
         Ok(body) => {
           let mut response = respond(StatusCode::OK, mime(&file), body);
           if blob {
@@ -148,15 +229,16 @@ pub fn handle(request: Request<Vec<u8>>, responder: tauri::UriSchemeResponder) {
       });
     }
     Route::Media { file, mime } => {
-      std::thread::spawn(move || reply(&main, responder, media(&file, mime, range.as_deref())));
+      tauri::async_runtime::spawn_blocking(move || reply(&main, responder, media(&file, mime, range.as_deref())));
     }
     Route::Packed { file, mime } => {
-      std::thread::spawn(move || match unpack(&file) {
-        Ok(body) => reply(&main, responder, respond(StatusCode::OK, mime, body)),
-        Err(e) => {
-          crate::app::log(&format!("serve: unpacking {}: {e}", file.display()));
-          reply(&main, responder, respond(StatusCode::INTERNAL_SERVER_ERROR, "text/plain", Vec::new()));
-        }
+      tauri::async_runtime::spawn_blocking(move || {
+        let bytes = if let Some(stamp) = FileStamp::read(&file) {
+          cached_asset(PackedAsset::File(file.clone(), stamp), || unpack(&file))
+        } else {
+          unpack(&file)
+        };
+        reply(&main, responder, packed_response(bytes, &file, mime));
       });
     }
     Route::NotFound => responder.respond(respond(StatusCode::NOT_FOUND, "text/plain", b"not found".to_vec())),

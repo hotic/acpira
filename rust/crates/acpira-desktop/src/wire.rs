@@ -2,6 +2,7 @@
 //! and host messages come in as raw JSON: the shell reads only the few fields it acts on and relays the rest verbatim,
 //! so a large session view is never parsed into a tree here
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
@@ -144,53 +145,165 @@ impl HostMessage {
   }
 }
 
-#[derive(Deserialize)]
-struct Kind {
-  #[serde(rename = "type", default)]
-  kind: String,
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(field_identifier, rename_all = "camelCase")]
+enum Field {
+  Type,
+  Session,
+  Patch,
+  State,
+  Id,
+  View,
+  Active,
+  #[serde(other)]
+  Other,
 }
 
-#[derive(Deserialize)]
-struct Id {
-  id: Option<String>,
+/// Walk the few objects on the projected paths. Let serde_json read strings and skip everything else.
+struct Fields<'a>(&'a str);
+
+impl<'a> Fields<'a> {
+  fn trim(&mut self) {
+    self.0 = self.0.trim_start_matches([' ', '\n', '\r', '\t']);
+  }
+
+  fn take(&mut self, c: char) -> bool {
+    self.trim();
+    let Some(rest) = self.0.strip_prefix(c) else { return false };
+    self.0 = rest;
+    true
+  }
+
+  fn value<T: Deserialize<'a>>(&mut self) -> Option<T> {
+    let mut values = serde_json::Deserializer::from_str(self.0).into_iter::<T>();
+    let value = values.next()?.ok()?;
+    self.0 = self.0.get(values.byte_offset()..)?;
+    Some(value)
+  }
+
+  fn skip(&mut self) -> Option<()> {
+    self.value::<IgnoredAny>().map(|_| ())
+  }
+
+  fn members(&mut self, mut visit: impl FnMut(&mut Self, Option<Field>) -> Option<()>) -> Option<()> {
+    if self.take('}') {
+      return Some(());
+    }
+    loop {
+      if !self.0.starts_with('"') {
+        return None;
+      }
+      let field = self.value::<Field>();
+      if field.is_none() {
+        // An escape can be valid when skipped but fail to decode as a field name.
+        self.skip()?;
+      }
+      if !self.take(':') {
+        return None;
+      }
+      visit(self, field)?;
+      if self.take('}') {
+        return Some(());
+      }
+      if !self.take(',') {
+        return None;
+      }
+      self.trim();
+    }
+  }
+
+  // The outer Option tracks syntax, the inner one tracks the projected field's shape.
+  fn project(&mut self, path: &[Field]) -> Option<Option<String>> {
+    let Some((&wanted, rest)) = path.split_first() else {
+      return self.value::<String>().map(Some).or_else(|| self.skip().map(|()| None));
+    };
+    if self.take('{') {
+      let mut found = None;
+      let mut invalid = false;
+      self.members(|json, field| {
+        if field == Some(wanted) && found.is_none() {
+          found = Some(json.project(rest)?);
+          Some(())
+        } else {
+          invalid |= field.is_none() || field == Some(wanted);
+          json.skip()
+        }
+      })?;
+      return Some(found.flatten().filter(|_| !invalid));
+    }
+    // Serde's one-field structs also accept a one-element sequence.
+    if self.take('[') {
+      if self.take(']') {
+        return Some(None);
+      }
+      let projected = self.project(rest)?;
+      if self.take(']') {
+        return Some(projected);
+      }
+      while self.take(',') {
+        self.skip()?;
+        if self.take(']') {
+          return Some(None);
+        }
+      }
+      return None;
+    }
+    self.skip()?;
+    Some(None)
+  }
 }
 
-#[derive(Deserialize)]
-struct SessionPush {
-  session: Option<Id>,
-}
-
-#[derive(Deserialize)]
-struct PatchView {
-  view: Option<Id>,
-}
-
-#[derive(Deserialize)]
-struct PatchPush {
-  patch: Option<PatchView>,
-}
-
-#[derive(Deserialize)]
-struct InitState {
-  active: Option<Id>,
-}
-
-#[derive(Deserialize)]
-struct InitPush {
-  state: Option<InitState>,
-}
-
-/// The type of a host message and the session it shows. serde skips every other field without building it, so this
-/// costs one scan of the text per field read
+/// The type of a host message and the session it shows, projected in one walk without materializing the payload.
 pub fn peek(json: &str) -> (String, Option<String>) {
-  let kind = serde_json::from_str::<Kind>(json).map(|k| k.kind).unwrap_or_default();
-  let session = match kind.as_str() {
-    "session" => serde_json::from_str::<SessionPush>(json).ok().and_then(|p| p.session?.id),
-    "sessionPatch" => serde_json::from_str::<PatchPush>(json).ok().and_then(|p| p.patch?.view?.id),
-    "init" => serde_json::from_str::<InitPush>(json).ok().and_then(|p| p.state?.active?.id),
-    _ => None,
+  let read = || {
+    let mut json = Fields(json);
+    if !json.take('{') {
+      let kind = json.project(&[Field::Type])?.unwrap_or_default();
+      json.trim();
+      return json.0.is_empty().then_some((kind, None));
+    }
+    let mut kind = None;
+    let mut session = None;
+    let mut patch = None;
+    let mut state = None;
+    json.members(|json, field| {
+      let (owner, path, id) = match field? {
+        Field::Type => {
+          if kind.is_some() {
+            return None;
+          }
+          kind = Some(json.value::<String>()?);
+          return Some(());
+        }
+        Field::Session => ("session", &[Field::Id][..], &mut session),
+        Field::Patch => ("sessionPatch", &[Field::View, Field::Id][..], &mut patch),
+        Field::State => ("init", &[Field::Active, Field::Id][..], &mut state),
+        _ => return json.skip(),
+      };
+      if kind.as_deref().is_some_and(|kind| kind != owner) {
+        return json.skip();
+      }
+      if id.is_some() {
+        *id = Some(None);
+        return json.skip();
+      }
+      *id = Some(json.project(path)?);
+      Some(())
+    })?;
+    json.trim();
+    if !json.0.is_empty() {
+      return None;
+    }
+    let kind = kind.unwrap_or_default();
+    let id = match kind.as_str() {
+      "session" => session,
+      "sessionPatch" => patch,
+      "init" => state,
+      _ => None,
+    };
+    Some((kind, id.flatten()))
   };
-  (kind, session)
+  read().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -213,6 +326,64 @@ mod tests {
     for m in [attach, msg, ok, Outgoing::Shutdown, Outgoing::PreviewClose { panel_id: "p".into() }] {
       serde_json::from_str::<acpira_shared::sidecar::ShellMsg>(&m.line()).unwrap();
     }
+  }
+
+  #[test]
+  fn peeks_large_views_in_either_field_order() {
+    let text = "a\u{2028}b".repeat(1_500_000);
+    let turns = format!(r#"[{{"id":"turn","text":"{text}"}}]"#);
+    for json in [
+      format!(r#"{{"type":"session","session":{{"id":"S","turns":{turns}}}}}"#),
+      format!(r#"{{"session":{{"turns":{turns},"id":"S"}},"type":"session"}}"#),
+    ] {
+      assert_eq!(peek(&json), ("session".into(), Some("S".into())));
+    }
+    let json = format!(r#"{{"patch":{{"tail":{turns},"view":{{"id":"P"}}}},"type":"sessionPatch"}}"#);
+    assert_eq!(peek(&json), ("sessionPatch".into(), Some("P".into())));
+    let json = format!(r#"{{"type":"init","state":{{"sessions":{turns},"active":{{"id":"I"}}}}}}"#);
+    assert_eq!(peek(&json), ("init".into(), Some("I".into())));
+  }
+
+  #[test]
+  fn projects_only_the_matching_branch_and_decodes_escaped_names() {
+    let json = r#"{"session":{"id":"ignored"},"st\u0061te":{"act\u0069ve":{"i\u0064":"S\"\u005c\u2028\uD83D\uDE00"}},"patch":[1e999],"ty\u0070e":"\u0069nit"}"#;
+    assert_eq!(peek(json), ("init".into(), Some("S\"\\\u{2028}😀".into())));
+    let json = r#"{"state":false,"patch":{"view":{"id":"ignored"}},"type":"toast","session":{"id":"ignored"},"patch":null}"#;
+    assert_eq!(peek(json), ("toast".into(), None));
+    let json = r#"{"patch":{"view":{"id":"P"}},"session":null,"session":17,"type":"sessionPatch"}"#;
+    assert_eq!(peek(json), ("sessionPatch".into(), Some("P".into())));
+  }
+
+  #[test]
+  fn distinguishes_bad_message_syntax_from_a_bad_session_shape() {
+    for json in [
+      r#"{"type":"session","session":{"id":"S","turns":[0,]}}"#,
+      r#"{"type":"session","session":{"id":"S"}} []"#,
+      r#"{"type":"toast","ignored":{"missing":}}"#,
+      r#"{"type":"toast","type":"toast"}"#,
+      r#"{"session":{"id":"S"},"type":null}"#,
+      r#"{"type":"\uD800","session":{"id":"S"}}"#,
+      r#"{"\uD800":true,"type":"session","session":{"id":"S"}}"#,
+      r#"{"session":{"id":"S"}}"#,
+      r#"{"type":"session","session":{"id":"S"},"tail":"\q"}"#,
+    ] {
+      assert_eq!(peek(json), (String::new(), None), "{json}");
+    }
+    for json in [
+      r#"{"type":"session","session":{"id":"S","id":"S"}}"#,
+      r#"{"session":{"id":"S"},"session":null,"type":"session"}"#,
+      r#"{"type":"session","session":{"id":"\uD800"}}"#,
+      r#"{"session":{"\uD800":0,"id":"S"},"type":"session"}"#,
+      r#"{"type":"session","session":{"id":1e999}}"#,
+      r#"{"type":"session","session":["S","extra"]}"#,
+      r#"{"type":"session","session":{"id":null}}"#,
+      r#"{"type":"session","session":{}}"#,
+      r#"["session"]"#,
+    ] {
+      assert_eq!(peek(json), ("session".into(), None), "{json}");
+    }
+    assert_eq!(peek(r#"{"type":"session","session":["S"]}"#), ("session".into(), Some("S".into())));
+    assert_eq!(peek(r#"{"type":"session","session":{"id":"S","unknown":"\uD800"}}"#), ("session".into(), Some("S".into())));
   }
 
   #[test]
