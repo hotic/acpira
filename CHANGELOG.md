@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+### Removed
+
+- The automatic cross-family critic from 2.1.10. The built-in agent no longer sends its plans and edited drafts to a model from another family, and the turn-end gate no longer asks one why work is stuck. Another model is called only when the lead summons the picked sidekick.
+
 ## [2.1.11] - 2026-11-28
 
 ### Added

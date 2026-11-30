@@ -384,34 +384,13 @@ function cacheGapStats(calls: Call[]) {
   return maxGapS > 0 ? { over300s, over300sCacheDrop, maxGapS } : undefined;
 }
 
-// Guardrail and critique counts extracted from the run's built-in agent session JSONL(s)
+// Guardrail counts extracted from the run's built-in agent session JSONL(s)
 function sessionLogStats(acpiraHome: string) {
   const dir = join(acpiraHome, 'agent/sessions');
   if (!existsSync(dir)) return {};
   const files = readdirSync(dir).filter(f => f.endsWith('.jsonl')).map(f => join(dir, f));
   if (!files.length) return {};
-  const rep = replayFiles(files);
-  const critique = { ran: 0, approved: 0, revised: 0, skipped: 0, invalid: 0 };
-  for (const f of files) {
-    for (const line of readFileSync(f, 'utf8').split('\n')) {
-      if (!line.startsWith('{"type":"critique"')) continue;
-      try {
-        const ev = JSON.parse(line) as { outcome?: string };
-        if (ev.outcome === 'skipped') critique.skipped++;
-        else {
-          critique.ran++;
-          if (ev.outcome === 'approve') critique.approved++;
-          else if (ev.outcome === 'revise') critique.revised++;
-          else if (ev.outcome === 'invalid') critique.invalid++;
-        }
-      } catch { /* partial crash line */ }
-    }
-  }
-  const hasCritique = critique.ran > 0 || critique.skipped > 0;
-  return {
-    guardrails: rep.guardrails,
-    ...(hasCritique ? { critique } : {}),
-  };
+  return { guardrails: replayFiles(files).guardrails };
 }
 
 // The quota a native login spends, read around each run that uses one (the agents its lead and its helpers run in)
@@ -488,7 +467,6 @@ async function runOne(o: { task: Task; cell: Cell; rep: number; root: string; me
   const helpers = Object.fromEntries([
     ...(cell.config?.helpers ?? []).map(h => [h.id, h.model] as const),
     ...(cell.config?.sidekick || cell.config?.hostSidekick ? [['sidekick', (cell.config.sidekick ?? cell.config.hostSidekick)!] as const] : []),
-    ...(cell.config?.critic ? [['critic', cell.config.critic] as const] : []),
   ]
     .map(([id, model]) => {
       const u = nativeIds.has(id) && !DRY ? { ...claudeUsage(home), reasoning: 0, nativeUsage: true } : sumCalls(o.calls.filter(c => c.run === `${runId}.${id}`));

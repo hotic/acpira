@@ -38,7 +38,6 @@ pub(crate) use crate::tools::names::kind_of;
 mod approval;
 mod arg_path;
 mod calls;
-mod critique_hook;
 mod request;
 mod riders;
 mod setup;
@@ -157,7 +156,7 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
       Ok(Stop::EndTurn)
     }
     None => tokio::select! {
-      r = body(&server, &session, &params, &stats, kind, cancel.clone()) => r,
+      r = body(&server, &session, &params, &stats, kind) => r,
       _ = cancel.cancelled() => Ok(Stop::Cancelled),
     },
   };
@@ -252,7 +251,7 @@ fn prune_due(server: &Server, session: &Session, params: &Value, pick: Option<&s
   used >= policy.threshold(size, output) * PRUNE_AT_TENTHS / 10
 }
 
-async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stats: &Arc<parking_lot::Mutex<Stats>>, kind: Option<goal::Kind>, cancel: Cancel) -> Result<Stop, String> {
+async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stats: &Arc<parking_lot::Mutex<Stats>>, kind: Option<goal::Kind>) -> Result<Stop, String> {
   // The MCP servers still starting are waited for here, so the tool set is complete from the first request on
   let mut offer = session.mcp.offer(&tools::names::ALL).await;
   // A sidekick picked where acpira offered no ask_agent at all (no persona when its tools were listed) has no tool a
@@ -270,7 +269,6 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
   plugin_tools(server, session, &mut s).await;
   let prompt = params.get("prompt").unwrap_or(&Value::Null);
   let text = prompt_text(prompt);
-  let mut critique = critique_hook::TurnCritique::new(text.clone(), s.pick.clone());
   // /compact summarizes the history and ends the turn; nothing of it enters the history
   if skills::is_compact(&text) {
     match compact_history(server, session, &s, Reason::Manual, None).await {
@@ -604,7 +602,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       _ if !reply.tool_calls.is_empty() && stop != StopReason::MaxTokens => {
         let names = s.names();
         stats.lock().tools += reply.tool_calls.iter().filter(|c| !hidden(&c.name, &names)).count() as u64;
-        let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections, &mut critique, &cancel).await;
+        let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections).await;
         let stopped = matches!(flow, Flow::Stop);
         (flow, stopped)
       }
@@ -618,15 +616,6 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     match flow {
       Flow::Continue => {}
       Flow::Stop if crate::steer::may_end(session) => {
-        if !stopped
-          && let Some(handoff) = critique.review_draft(server, session, &s, &reply.text, stopped, &cancel).await
-        {
-          // Isolated review-scope revision handoff: keeps Lead's prompt cache prefix intact without logging a user replay chunk
-          let item = Item::User(vec![Part::Text(handoff.clone())]);
-          session.store.append(json!({ "type": "critique_handoff", "scope": "review", "text": handoff }));
-          session.state.lock().items.push(item);
-          continue;
-        }
         // A turn the user stopped waits for their direction, and so does its goal (`goal::Outcome::Held`)
         stats.lock().held = stopped;
         return Ok(Stop::EndTurn);

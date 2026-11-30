@@ -113,8 +113,6 @@ pub(crate) struct Relays {
   pub procs: HashMap<String, RelayProc>,
   /// Rounds in flight, by thread: the call waiting on one watches its end
   pub rounds: HashMap<String, watch::Receiver<RoundEnd>>,
-  /// Threads started internally by Turn-End Gate diagnosis: excluded from `relay_background` so the gate never defers itself
-  pub(crate) gate_internal_threads: HashSet<String>,
   /// Per-node cancellation signals for running rounds (aborts connect, snapshot, handoff build and waits immediately)
   pub cancels: HashMap<String, Cancel>,
   /// Root `ask_agent` rows seen before their round existed
@@ -227,7 +225,6 @@ impl Default for Relays {
     Relays {
       procs: HashMap::new(),
       rounds: HashMap::new(),
-      gate_internal_threads: HashSet::new(),
       cancels: HashMap::new(),
       calls: vec![],
       rows: HashSet::new(),
