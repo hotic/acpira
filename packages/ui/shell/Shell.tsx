@@ -357,7 +357,15 @@ export function Shell(p: ShellProps) {
   const [graphOpen, setGraphOpen] = useState(false);
   useEffect(() => setGraphOpen(false), [p.activeSessionId]);
   useEffect(() => setInspect(undefined), [p.activeSessionId]);
-  const inspectNode = inspect !== undefined ? p.subagents?.find(n => n.id === inspect.id) : undefined;
+  // A summoned thread is one conversation: whichever round's row was clicked, the inspector shows its newest round,
+  // whose transcript carries every earlier round, and follows a round started while it is open
+  const inspectNode = useMemo(() => {
+    if (inspect === undefined) return undefined;
+    const picked = p.subagents?.find(n => n.id === inspect.id);
+    const thread = picked?.harness?.thread;
+    if (thread === undefined) return picked;
+    return p.subagents!.reduce((latest, n) => n.harness?.thread === thread && n.harness.round > latest.harness!.round ? n : latest, picked!);
+  }, [inspect, p.subagents]);
   // Summoned helpers (the graph and its entry: sidekick rounds live in the transcript alone) and whether the lead's
   // sidekick holds the baton right now
   const summoned = useMemo(() => p.subagents?.filter(s => !isSidekick(s)) ?? [], [p.subagents]);
@@ -379,12 +387,12 @@ export function Shell(p: ShellProps) {
   useEffect(() => { if (inspect !== undefined && inspectNode === undefined) setInspect(undefined); }, [inspect, inspectNode]);
   // Observing is exactly the open child; the previous subscription ends before the next one starts
   useEffect(() => {
-    if (!inspect || !p.activeSessionId || !on.observeSubagent) return;
+    const id = inspectNode?.id;
+    if (id === undefined || !p.activeSessionId || !on.observeSubagent) return;
     const sid = p.activeSessionId;
-    const id = inspect.id;
     on.observeSubagent(sid, id);
     return () => on.unobserveSubagent?.(sid, id);
-  }, [inspect?.id, p.activeSessionId, on.observeSubagent, on.unobserveSubagent]);
+  }, [inspectNode?.id, p.activeSessionId, on.observeSubagent, on.unobserveSubagent]);
   const onInspect = useCallback((id: string) => setInspect({ id }), []);
   // Only this request's completion can offer undo: another engine's list change is not a deletion receipt.
   // Refused deletions show the host's error instead. Refused attachments share this stack.
@@ -897,7 +905,7 @@ export function Shell(p: ShellProps) {
   // since a child may reuse its parent's tool call ids
   const fetchDiffSource = useMemo(() => p.activeSessionId && on.diffSource
     ? (toolCallId: string, nth: number) => on.diffSource!(p.activeSessionId!, toolCallId, nth) : undefined, [p.activeSessionId, on.diffSource]);
-  const inspectId = inspect?.id;
+  const inspectId = inspectNode?.id;
   const fetchSubagentDiffSource = useMemo(() => p.activeSessionId && on.diffSource && inspectId !== undefined
     ? (toolCallId: string, nth: number) => on.diffSource!(p.activeSessionId!, toolCallId, nth, inspectId) : undefined,
   [p.activeSessionId, on.diffSource, inspectId]);
@@ -1228,7 +1236,7 @@ export function Shell(p: ShellProps) {
                 <SubagentInspector
                   mode="overlay"
                   node={inspectNode}
-                  transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspect.id}`]}
+                  transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspectNode.id}`]}
                   onClose={() => setInspect(undefined)}
                   onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
                   onPermission={onPermission}
@@ -1255,7 +1263,7 @@ export function Shell(p: ShellProps) {
               <SubagentInspector
                 mode="docked"
                 node={inspectNode}
-                transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspect.id}`]}
+                transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspectNode.id}`]}
                 onClose={() => setInspect(undefined)}
                 onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
                 onPermission={onPermission}
@@ -1278,7 +1286,7 @@ export function Shell(p: ShellProps) {
               ? { open: !explorerHidden, drawer: false, onToggle: leftSide }
               : { open: canDock ? !columnHidden : drawerOpen, drawer: !canDock, onToggle: leftSide }} />}
         </div>
-        <SubagentGraph nodes={summoned} sessionTitle={p.title} open={graphOpen && helpers > 0} onOpenChange={setGraphOpen} onInspect={onInspect} selectedId={inspect?.id} />
+        <SubagentGraph nodes={summoned} sessionTitle={p.title} open={graphOpen && helpers > 0} onOpenChange={setGraphOpen} onInspect={onInspect} selectedId={inspectNode?.id} />
         {filePreview && (
           <Lightbox
             src={filePreview.src}
