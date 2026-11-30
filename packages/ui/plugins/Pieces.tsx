@@ -89,11 +89,16 @@ export const SlotPieces = memo(function SlotPieces({ slot, className, pieceClass
 
 // The session.panel slot: rails along the conversation's right edge, in the margin beside the column. Shown only while
 // that margin holds every rail with its gaps and the dock inset; a narrow window, an open tool panel or a host whose
-// column fills the sheet leaves it empty, so a rail never lies over the transcript
+// column fills the sheet hides it, so a rail never lies over the transcript
 export const SessionRail = memo(function SessionRail() {
   const pieces = usePluginPieces('session.panel');
   const rail = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(false);
+  // The frames stay mounted from the first time the margin holds them: the tool panel or the session column easing flips
+  // `room` mid-move, and a frame mounted on each flip loaded its document anew and popped in after the move, then out
+  // again on the next one. Kept, the rail only fades
+  const [seen, setSeen] = useState(false);
+  if (room && !seen) setSeen(true);
   const need = pieces.reduce((sum, p) => sum + (p.width ?? 0), 0);
   const count = pieces.length;
   useLayoutEffect(() => {
@@ -117,8 +122,8 @@ export const SessionRail = memo(function SessionRail() {
   if (!backdropsShown || !count) return null;
   return (
     <div ref={rail} data-plugin-slot="session.panel" aria-hidden={!room || undefined}
-      className={cn('pointer-events-none absolute inset-y-pad-y right-dock z-1 flex gap-gap [&>*]:pointer-events-auto', !room && 'invisible')}>
-      {room && pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} />)}
+      className={cn('pointer-events-none absolute inset-y-pad-y right-dock z-1 flex gap-gap transition-[opacity,visibility] duration-(--dur-open) ease-out [&>*]:pointer-events-auto', !room && 'invisible opacity-0')}>
+      {seen && pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} hidden={!room} />)}
     </div>
   );
 });
