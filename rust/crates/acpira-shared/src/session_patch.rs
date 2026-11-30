@@ -3,7 +3,8 @@
 //! only the blocks from the first one that differs. Streaming into a long conversation then costs the size of the tail, not
 //! the size of the whole transcript, on every hop (sidecar stdout, the extension host, Remote-SSH, the webview)
 
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -34,13 +35,273 @@ pub struct ViewPartsData {
   pub last: Option<LastTurnParts>,
 }
 
-/// Shared between the viewers of one change; compared by identity only (the encoding is what counts)
-#[derive(Debug, Clone)]
-pub struct ViewParts(pub Arc<ViewPartsData>);
+/// A borrowed sequence of validated fragments, from either an incoming frame or the live encoder.
+#[derive(Clone, Copy)]
+pub(crate) enum Pieces<'a> {
+  Owned(&'a [Box<RawValue>]),
+  Shared(&'a [Arc<RawValue>]),
+}
 
-impl PartialEq for ViewParts {
+impl<'a> Pieces<'a> {
+  pub(crate) fn len(self) -> usize {
+    match self {
+      Self::Owned(v) => v.len(),
+      Self::Shared(v) => v.len(),
+    }
+  }
+
+  pub(crate) fn at(self, i: usize) -> &'a RawValue {
+    match self {
+      Self::Owned(v) => &v[i],
+      Self::Shared(v) => &v[i],
+    }
+  }
+
+  pub(crate) fn iter(self) -> impl DoubleEndedIterator<Item = &'a RawValue> {
+    (0..self.len()).map(move |i| self.at(i))
+  }
+
+  fn common(self, other: Self) -> usize {
+    self.iter().zip(other.iter()).take_while(|(a, b)| same_raw(a, b)).count()
+  }
+}
+
+fn same_raw(a: &RawValue, b: &RawValue) -> bool {
+  std::ptr::eq(a, b) || a.get() == b.get()
+}
+
+#[derive(Debug)]
+struct LiveTail {
+  head: Arc<RawValue>,
+  blocks: Vec<Arc<RawValue>>,
+  // Byte offset just inside the top-level blocks array.
+  insert: usize,
+  bytes: usize,
+  split_bytes: usize,
+  whole: OnceLock<Arc<RawValue>>,
+}
+
+impl LiveTail {
+  fn write_to(&self, out: &mut String) {
+    if let Some(whole) = self.whole.get() {
+      out.push_str(whole.get());
+      return;
+    }
+    let (before, after) = self.head.get().split_at(self.insert);
+    out.push_str(before);
+    join_json(out, self.blocks.iter().map(AsRef::as_ref));
+    out.push_str(after);
+  }
+
+  fn whole(&self) -> &Arc<RawValue> {
+    self.whole.get_or_init(|| {
+      let mut out = String::with_capacity(self.bytes);
+      self.write_to(&mut out);
+      // All fragments are validated JSON and the insertion point is an empty array.
+      RawValue::from_string(out).map(Arc::from).unwrap_or_else(|_| self.head.clone())
+    })
+  }
+}
+
+/// The immutable history and optional split live turn captured under the session lock.
+#[derive(Debug)]
+pub struct LiveTurns {
+  before: Vec<Arc<RawValue>>,
+  tail: Option<LiveTail>,
+  before_bytes: usize,
+}
+
+#[derive(Debug)]
+enum Storage {
+  Owned(Arc<ViewPartsData>),
+  Live { header: Box<RawValue>, turns: LiveTurns, owned: OnceLock<ViewPartsData> },
+}
+
+/// Session identity is available without requesting the bus's owned turn vectors.
+#[derive(Debug)]
+pub struct ViewStorage {
+  pub id: String,
+  pub epoch: u64,
+  pub rev: i64,
+  storage: Storage,
+  size: usize,
+}
+
+impl ViewStorage {
+  pub fn size(&self) -> usize {
+    self.size
+  }
+}
+
+impl Deref for ViewStorage {
+  type Target = ViewPartsData;
+
+  fn deref(&self) -> &ViewPartsData {
+    match &self.storage {
+      Storage::Owned(data) => data,
+      Storage::Live { header, turns, owned } => owned.get_or_init(|| {
+        let parts = PartsRef::from(self);
+        ViewPartsData {
+          id: self.id.clone(),
+          epoch: self.epoch,
+          rev: self.rev,
+          head: header.clone(),
+          turns: (0..parts.len()).map(|i| parts.turn(i).to_owned()).collect(),
+          last: turns
+            .tail
+            .as_ref()
+            .map(|t| LastTurnParts { head: (*t.head).to_owned(), blocks: t.blocks.iter().map(|b| (**b).to_owned()).collect() }),
+        }
+      }),
+    }
+  }
+}
+
+/// Shared between every viewer of one revision.
+#[derive(Debug)]
+pub struct Snapshot(pub ViewStorage);
+
+impl PartialEq for Snapshot {
   fn eq(&self, other: &Self) -> bool {
-    Arc::ptr_eq(&self.0, &other.0)
+    match (&self.0.storage, &other.0.storage) {
+      (Storage::Owned(a), Storage::Owned(b)) => Arc::ptr_eq(a, b),
+      _ => std::ptr::eq(self, other),
+    }
+  }
+}
+
+pub type ViewParts = Arc<Snapshot>;
+// Keep the owned-frame constructor used by mirrors and the bus.
+pub use owned_view_parts as ViewParts;
+
+pub fn owned_view_parts(data: Arc<ViewPartsData>) -> ViewParts {
+  Arc::new(Snapshot(ViewStorage {
+    id: data.id.clone(),
+    epoch: data.epoch,
+    rev: data.rev,
+    size: data.size(),
+    storage: Storage::Owned(data),
+  }))
+}
+
+impl LiveTurns {
+  pub fn view(self, id: String, epoch: u64, rev: i64, header: Box<RawValue>) -> ViewParts {
+    // Keep the same eviction budget as an owned frame, even when its whole tail stays lazy.
+    let tail_size = self.tail.as_ref().map_or(0, |t| t.bytes + t.split_bytes);
+    Arc::new(Snapshot(ViewStorage {
+      id,
+      epoch,
+      rev,
+      size: self.before_bytes + tail_size + header.get().len(),
+      storage: Storage::Live { header, turns: self, owned: OnceLock::new() },
+    }))
+  }
+}
+
+/// A read-only view of either representation. Only a request for the live turn whole joins its blocks.
+#[derive(Clone, Copy)]
+pub struct PartsRef<'a> {
+  pub(crate) id: &'a str,
+  epoch: u64,
+  rev: i64,
+  pub(crate) head: &'a RawValue,
+  turns: Pieces<'a>,
+  pub(crate) last: Option<(&'a RawValue, Pieces<'a>)>,
+  tail: Option<&'a LiveTail>,
+  before_bytes: Option<usize>,
+}
+
+impl<'a> From<&'a ViewPartsData> for PartsRef<'a> {
+  fn from(p: &'a ViewPartsData) -> Self {
+    Self {
+      id: &p.id,
+      epoch: p.epoch,
+      rev: p.rev,
+      head: &p.head,
+      turns: Pieces::Owned(&p.turns),
+      last: p.last.as_ref().map(|l| (&*l.head, Pieces::Owned(&l.blocks))),
+      tail: None,
+      before_bytes: None,
+    }
+  }
+}
+
+impl<'a> From<&'a ViewStorage> for PartsRef<'a> {
+  fn from(p: &'a ViewStorage) -> Self {
+    match &p.storage {
+      Storage::Owned(data) => Self::from(data.as_ref()),
+      Storage::Live { header, turns, .. } => Self {
+        id: &p.id,
+        epoch: p.epoch,
+        rev: p.rev,
+        head: header,
+        turns: Pieces::Shared(&turns.before),
+        last: turns.tail.as_ref().map(|l| (&*l.head, Pieces::Shared(&l.blocks))),
+        tail: turns.tail.as_ref(),
+        before_bytes: Some(turns.before_bytes),
+      },
+    }
+  }
+}
+
+impl<'a> PartsRef<'a> {
+  pub(crate) fn len(self) -> usize {
+    self.turns.len() + usize::from(self.tail.is_some())
+  }
+
+  pub(crate) fn turn(self, i: usize) -> &'a RawValue {
+    if i == self.turns.len()
+      && let Some(tail) = self.tail
+    {
+      return tail.whole();
+    }
+    self.turns.at(i)
+  }
+
+  pub(crate) fn turn_bytes(self, i: usize) -> usize {
+    if i == self.turns.len()
+      && let Some(tail) = self.tail
+    {
+      return tail.bytes;
+    }
+    self.turns.at(i).get().len()
+  }
+
+  /// Write straight into the view so a whole push needs no intermediate live-turn string.
+  pub(crate) fn view_range(self, head: &RawValue, start: usize, cut: Option<&RawValue>) -> Option<Box<RawValue>> {
+    let count = self.len().checked_sub(start)?;
+    let bytes = match (start, cut, self.before_bytes) {
+      (0, None, Some(before)) => before + self.tail.map_or(0, |t| t.bytes),
+      _ => (start..self.len())
+        .map(|i| {
+          if i == start
+            && let Some(first) = cut
+          {
+            first.get().len()
+          } else {
+            self.turn_bytes(i)
+          }
+        })
+        .sum(),
+    };
+    splice_with(head, "turns", bytes, count, |out| {
+      for i in start..self.len() {
+        if i > start {
+          out.push(',');
+        }
+        if i == start
+          && let Some(first) = cut
+        {
+          out.push_str(first.get());
+        } else if i == self.turns.len()
+          && let Some(tail) = self.tail
+        {
+          tail.write_to(out);
+        } else {
+          out.push_str(self.turns.at(i).get());
+        }
+      }
+    })
   }
 }
 
@@ -89,9 +350,18 @@ pub struct Reuse {
   parts: Option<ViewParts>,
 }
 
+// JSON map equality ignores insertion order, which is visible in the raw patch bytes.
+fn reusable_block(block: &crate::transcript::AgentBlock) -> bool {
+  !matches!(block, crate::transcript::AgentBlock::Question(q) if q.answers.is_some())
+}
+
+fn reusable_turn(turn: &Turn) -> bool {
+  turn.as_agent().is_none_or(|t| t.blocks.iter().all(reusable_block))
+}
+
 impl Reuse {
   /// `encode_turns`, byte for byte, reusing what `keep` was last given
-  pub fn encode(&mut self, before: &[&Turn], last: Option<&mut Turn>) -> (Vec<Box<RawValue>>, Option<LastTurnParts>) {
+  pub fn encode(&mut self, before: &[Turn], last: Option<&mut Turn>) -> LiveTurns {
     fn put<T>(held: &mut Vec<T>, i: usize, v: T) {
       match held.get_mut(i) {
         Some(slot) => *slot = v,
@@ -100,68 +370,89 @@ impl Reuse {
     }
     // Taken, so an encoding that is never kept leaves nothing a later one could wrongly reuse
     let prev = self.parts.take();
-    let prev = prev.as_ref().map(|p| &*p.0);
+    let prev = prev.as_ref().and_then(|p| match &p.0.storage {
+      Storage::Live { turns, .. } => Some(turns),
+      Storage::Owned(_) => None,
+    });
     let n = before.len() + usize::from(last.is_some());
-    let mut encoded: Vec<Box<RawValue>> = Vec::with_capacity(n);
-    for (i, t) in before.iter().enumerate() {
-      match prev.and_then(|p| p.turns.get(i)).filter(|_| self.seen.get(i) == Some(*t)) {
-        Some(same) => encoded.push(same.clone()),
+    let mut encoded = Vec::with_capacity(n);
+    let mut before_bytes = 0;
+    let mut encode_whole = |i: usize, t: &Turn| {
+      let same = prev
+        .filter(|_| self.seen.get(i) == Some(t) && reusable_turn(t))
+        .and_then(|p| p.before.get(i).or_else(|| (i == p.before.len()).then(|| p.tail.as_ref().map(LiveTail::whole)).flatten()));
+      let fragment: Arc<RawValue> = match same {
+        Some(same) => same.clone(),
         None => {
-          encoded.push(raw(*t));
-          put(&mut self.seen, i, (*t).clone());
+          put(&mut self.seen, i, t.clone());
+          Arc::from(raw(t))
         }
-      }
+      };
+      before_bytes += fragment.get().len();
+      encoded.push(fragment);
+    };
+    for (i, t) in before.iter().enumerate() {
+      encode_whole(i, t);
     }
     let i = before.len();
     let Some(t) = last else {
       self.seen.truncate(n);
-      return (encoded, None);
+      return LiveTurns { before: encoded, tail: None, before_bytes };
     };
-    let Turn::Agent(a) = &*t else {
-      match prev.and_then(|p| p.turns.get(i)).filter(|_| self.seen.get(i) == Some(&*t)) {
-        Some(same) => encoded.push(same.clone()),
-        None => {
-          encoded.push(raw(&*t));
-          put(&mut self.seen, i, t.clone());
-        }
-      }
+    let Turn::Agent(a) = t else {
+      encode_whole(i, t);
       self.seen.truncate(n);
-      return (encoded, None);
+      return LiveTurns { before: encoded, tail: None, before_bytes };
     };
     // The live turn's blocks have encodings of their own only where the last view had the same turn live
-    let live = prev.filter(|p| p.turns.len() == n).and_then(|p| p.last.as_ref());
+    let live = prev.filter(|p| p.before.len() == i).and_then(|p| p.tail.as_ref());
     let mut seen_blocks = match self.seen.get_mut(i) {
       Some(Turn::Agent(s)) => std::mem::take(&mut s.blocks),
       _ => Vec::new(),
     };
-    let mut blocks: Vec<Box<RawValue>> = Vec::with_capacity(a.blocks.len());
+    let mut blocks: Vec<Arc<RawValue>> = Vec::with_capacity(a.blocks.len());
+    let mut block_bytes = 0;
     for (j, b) in a.blocks.iter().enumerate() {
-      match live.and_then(|l| l.blocks.get(j)).filter(|_| seen_blocks.get(j) == Some(b)) {
-        Some(same) => blocks.push(same.clone()),
+      let fragment = match live.and_then(|l| l.blocks.get(j)).filter(|_| seen_blocks.get(j) == Some(b) && reusable_block(b)) {
+        Some(same) => same.clone(),
         None => {
-          blocks.push(raw(b));
           put(&mut seen_blocks, j, b.clone());
+          Arc::from(raw(b))
         }
-      }
+      };
+      block_bytes += fragment.get().len();
+      blocks.push(fragment);
     }
     seen_blocks.truncate(a.blocks.len());
     // The head, and the copy kept of it, are taken with the blocks out: neither encodes nor clones them again
-    let kept = match t {
-      Turn::Agent(a) => std::mem::take(&mut a.blocks),
-      Turn::User(_) => Vec::new(),
+    let kept = std::mem::take(&mut a.blocks);
+    let head = match live.filter(|_| self.seen.get(i) == Some(&*t)) {
+      Some(same) => same.head.clone(),
+      None => {
+        put(&mut self.seen, i, t.clone());
+        Arc::from(raw(&*t))
+      }
     };
-    let head = raw(&*t);
-    let mut copy = t.clone();
     if let Turn::Agent(a) = t {
       a.blocks = kept;
     }
-    if let Turn::Agent(c) = &mut copy {
-      c.blocks = seen_blocks;
+    if let Some(Turn::Agent(seen)) = self.seen.get_mut(i) {
+      seen.blocks = seen_blocks;
     }
-    put(&mut self.seen, i, copy);
     self.seen.truncate(n);
-    encoded.push(splice_blocks(&head, &blocks).unwrap_or_else(|| raw(&*t)));
-    (encoded, Some(LastTurnParts { head, blocks }))
+    let split_bytes = head.get().len() + block_bytes;
+    let bytes = split_bytes + blocks.len().saturating_sub(1);
+    let mark = "\"blocks\":[]";
+    let insert = head.get().split_once(mark).filter(|(_, after)| !after.contains(mark)).map(|(before, _)| before.len() + mark.len() - 1);
+    let tail = match insert {
+      Some(insert) => LiveTail { head, blocks, insert, bytes, split_bytes, whole: OnceLock::new() },
+      None => {
+        // Preserve serde's spelling when the splice marker is ambiguous.
+        let full: Arc<RawValue> = raw(t).into();
+        LiveTail { head, blocks, bytes: full.get().len(), insert: 0, split_bytes, whole: OnceLock::from(full) }
+      }
+    };
+    LiveTurns { before: encoded, tail: Some(tail), before_bytes }
   }
 
   /// The view the last `encode` went into: what the next one reuses
@@ -178,39 +469,55 @@ fn splice_blocks(head: &RawValue, blocks: &[Box<RawValue>]) -> Option<Box<RawVal
 
 /// `head` with its one empty `"<key>":[]` replaced by `items`; None when that key is missing or not unique
 pub fn splice_array(head: &RawValue, key: &str, items: &[Box<RawValue>]) -> Option<Box<RawValue>> {
+  splice_items(head, key, items.iter().map(AsRef::as_ref), items.iter().map(|b| b.get().len()).sum(), items.len())
+}
+
+fn join_json<'a>(out: &mut String, items: impl Iterator<Item = &'a RawValue>) {
+  for (i, item) in items.enumerate() {
+    if i > 0 {
+      out.push(',');
+    }
+    out.push_str(item.get());
+  }
+}
+
+pub(crate) fn splice_items<'a>(
+  head: &RawValue,
+  key: &str,
+  items: impl Iterator<Item = &'a RawValue>,
+  bytes: usize,
+  count: usize,
+) -> Option<Box<RawValue>> {
+  splice_with(head, key, bytes, count, |out| join_json(out, items))
+}
+
+fn splice_with(head: &RawValue, key: &str, bytes: usize, count: usize, write_items: impl FnOnce(&mut String)) -> Option<Box<RawValue>> {
   let mark = format!("\"{key}\":[]");
-  let h = head.get();
-  let (before, after) = h.split_once(&mark)?;
+  let (before, after) = head.get().split_once(&mark)?;
   if after.contains(&mark) {
     return None;
   }
-  let mut out = String::with_capacity(h.len() + items.iter().map(|b| b.get().len() + 1).sum::<usize>());
+  let mut out = String::with_capacity(head.get().len() + bytes + count.saturating_sub(1));
   out.push_str(before);
   out.push('"');
   out.push_str(key);
   out.push_str("\":[");
-  for (i, b) in items.iter().enumerate() {
-    if i > 0 {
-      out.push(',');
-    }
-    out.push_str(b.get());
-  }
+  write_items(&mut out);
   out.push(']');
   out.push_str(after);
   RawValue::from_string(out).ok()
 }
 
-/// The whole view of `parts`: its head with every turn in. Spliced as text; through a parse when the head's empty
-/// `turns` is not the only one in it
-pub fn whole_view(parts: &ViewPartsData) -> RawJson {
-  let whole = splice_array(&parts.head, "turns", &parts.turns).or_else(|| {
-    let mut v: serde_json::Value = serde_json::from_str(parts.head.get()).ok()?;
-    let turns: Result<Vec<serde_json::Value>, _> = parts.turns.iter().map(|t| serde_json::from_str(t.get())).collect();
+/// The whole view, falling back to a structured merge if another key in the head is also named turns.
+pub fn whole_view<'a>(parts: impl Into<PartsRef<'a>>) -> RawJson {
+  let p = parts.into();
+  let whole = p.view_range(p.head, 0, None).or_else(|| {
+    let mut v: serde_json::Value = serde_json::from_str(p.head.get()).ok()?;
+    let turns: Result<Vec<serde_json::Value>, _> = (0..p.len()).map(|i| serde_json::from_str(p.turn(i).get())).collect();
     v.as_object_mut()?.insert("turns".to_owned(), serde_json::Value::Array(turns.ok()?));
     serde_json::value::to_raw_value(&v).ok()
   });
-  // A head that is not an object holding `turns` has no turns to show
-  RawJson(Arc::from(whole.unwrap_or_else(|| parts.head.clone())))
+  RawJson(Arc::from(whole.unwrap_or_else(|| p.head.to_owned())))
 }
 
 #[derive(Serialize)]
@@ -228,46 +535,52 @@ pub(crate) struct PatchRef<'a> {
 }
 
 pub fn common_prefix(a: &[Box<RawValue>], b: &[Box<RawValue>]) -> usize {
-  a.iter().zip(b).take_while(|(x, y)| x.get() == y.get()).count()
+  Pieces::Owned(a).common(Pieces::Owned(b))
 }
 
-/// The patch that turns `prev` (what the viewer holds) into `next`; None when the whole view is no larger (another
-/// session or another instance of it, or nothing in common)
-pub fn session_patch(prev: &ViewPartsData, next: &ViewPartsData) -> Option<RawJson> {
-  diff(prev, next).map(|patch| RawJson::new(&patch))
+/// The patch that turns the viewer's previous revision into the next one.
+pub fn session_patch<'a>(prev: impl Into<PartsRef<'a>>, next: impl Into<PartsRef<'a>>) -> Option<RawJson> {
+  diff(prev.into(), next.into()).map(|patch| RawJson::new(&patch))
 }
 
-/// `session_patch` before it is encoded (`session_window.rs` moves its indices into a page's window)
-pub(crate) fn diff<'a>(prev: &'a ViewPartsData, next: &'a ViewPartsData) -> Option<PatchRef<'a>> {
+pub(crate) fn diff<'a>(prev: PartsRef<'a>, next: PartsRef<'a>) -> Option<PatchRef<'a>> {
   if prev.id != next.id || prev.epoch != next.epoch {
     return None;
   }
-  let keep = common_prefix(&prev.turns, &next.turns);
-  let mut patch = PatchRef {
-    id: &next.id,
-    base: prev.rev,
-    view: &next.head,
-    keep,
-    turns: next.turns[keep..].iter().map(|t| &**t).collect(),
-    keep_blocks: None,
-    blocks: None,
-  };
-  // The same last agent turn changed (a streamed chunk, a tool update): send its head and the blocks from the first change
-  if keep + 1 == next.turns.len()
-    && keep + 1 == prev.turns.len()
-    && let (Some(p), Some(n)) = (&prev.last, &next.last)
+  let mut keep = prev.turns.common(next.turns);
+  let mut keep_blocks = None;
+  let mut blocks = None;
+  if keep + 1 == next.len()
+    && keep + 1 == prev.len()
+    && let (Some((ph, pb)), Some((nh, nb))) = (prev.last, next.last)
   {
-    let kb = common_prefix(&p.blocks, &n.blocks);
-    if kb > 0 {
-      patch.turns = vec![&*n.head];
-      patch.keep_blocks = Some(kb);
-      patch.blocks = Some(n.blocks[kb..].iter().map(|b| &**b).collect());
+    let kb = pb.common(nb);
+    // Two local tails have canonical, identical splices exactly when their heads and blocks match.
+    let equal = if prev.tail.is_some() && next.tail.is_some() {
+      kb == pb.len() && kb == nb.len() && same_raw(ph, nh)
+    } else {
+      same_raw(prev.turn(keep), next.turn(keep))
+    };
+    if equal {
+      keep += 1;
+    } else if kb > 0 {
+      keep_blocks = Some(kb);
+      blocks = Some((kb..nb.len()).map(|i| nb.at(i)).collect());
+    }
+  } else {
+    // A previous live turn may now be one of the settled turns (or the reverse after truncation).
+    while keep < prev.len().min(next.len()) && same_raw(prev.turn(keep), next.turn(keep)) {
+      keep += 1;
     }
   }
-  if keep == 0 && patch.keep_blocks.is_none() && !next.turns.is_empty() {
+  if keep == 0 && keep_blocks.is_none() && next.len() != 0 {
     return None;
   }
-  Some(patch)
+  let turns = match (keep_blocks, next.last) {
+    (Some(_), Some((head, _))) => vec![head],
+    _ => (keep..next.len()).map(|i| next.turn(i)).collect(),
+  };
+  Some(PatchRef { id: next.id, base: prev.rev, view: next.head, keep, turns, keep_blocks, blocks })
 }
 
 /// Sessions whose last sent view a page keeps (`packages/shared/sessionPatch.ts` `VIEW_CACHE_ENTRIES` keeps at least as many):
@@ -588,15 +901,16 @@ mod tests {
     let fresh = parts(rev, turns.to_vec());
     let mut owned = turns.to_vec();
     let mut last = owned.pop();
-    let before: Vec<&Turn> = owned.iter().collect();
-    let (encoded, last_parts) = r.encode(&before, last.as_mut());
+    let live = r.encode(&owned, last.as_mut());
+    let parts = live.view("s".into(), 1, rev, fresh.head.clone());
     assert_eq!(last.as_ref(), turns.last(), "the live turn gets its blocks back");
-    assert_eq!(encoded.iter().map(|t| t.get()).collect::<Vec<_>>(), fresh.turns.iter().map(|t| t.get()).collect::<Vec<_>>());
-    assert_eq!(last_parts.as_ref().map(|l| l.head.get()), fresh.last.as_ref().map(|l| l.head.get()));
-    let blocks = |l: &Option<LastTurnParts>| l.as_ref().map(|l| l.blocks.iter().map(|b| b.get().to_owned()).collect::<Vec<_>>());
-    assert_eq!(blocks(&last_parts), blocks(&fresh.last));
-    assert_eq!(r.seen, turns, "the copies are the turns as encoded");
-    r.keep(&ViewParts(Arc::new(ViewPartsData { id: "s".into(), epoch: 1, rev, head: fresh.head, turns: encoded, last: last_parts })));
+    assert_eq!(whole_view(&parts.0).get(), whole_view(&fresh).get());
+    assert_eq!(parts.0.size, fresh.size());
+    let split = PartsRef::from(&parts.0).last.map(|(h, blocks)| (h.get(), blocks.iter().map(RawValue::get).collect::<Vec<_>>()));
+    let expected = fresh.last.as_ref().map(|l| (l.head.get(), l.blocks.iter().map(|b| b.get()).collect::<Vec<_>>()));
+    assert_eq!(split, expected);
+    assert_eq!(r.seen, turns);
+    r.keep(&parts);
   }
 
   #[test]
@@ -641,6 +955,60 @@ mod tests {
   }
 
   #[test]
+  fn shared_views_and_patches_match_the_wire_across_splices_and_rewinds() {
+    use crate::protocol::ViewJson;
+    let mut reuse = Reuse::default();
+    let mut previous = None;
+    for (rev, mut turns, keep, kb) in [
+      (1, vec![user("u"), agent(&["first", "a"])], 0, None),
+      (2, vec![user("u"), agent(&["first", "ab"])], 1, Some(1)),
+      (3, vec![user("u"), agent(&["first", "ab", "c"])], 1, Some(2)),
+      (4, vec![user("u"), agent(&["first", "ab", "c"]), user("v")], 2, None),
+      (5, vec![user("u"), agent(&["first", "ab", "c"])], 2, None),
+      (6, vec![user("u"), agent(&["rewritten", "ab", "c"])], 1, None),
+      (7, vec![], 0, None),
+    ] {
+      let eager = parts(rev, turns.clone());
+      let mut tail = turns.pop();
+      let snap = reuse.encode(&turns, tail.as_mut()).view("s".into(), 1, rev, eager.head.clone());
+      if let Some(prev) = &previous {
+        let expected = PatchRef {
+          id: "s",
+          base: rev - 1,
+          view: &eager.head,
+          keep,
+          keep_blocks: kb,
+          turns: match kb {
+            Some(_) => vec![&*eager.last.as_ref().unwrap().head],
+            None => eager.turns[keep..].iter().map(AsRef::as_ref).collect(),
+          },
+          blocks: kb.map(|k| eager.last.as_ref().unwrap().blocks[k..].iter().map(AsRef::as_ref).collect()),
+        };
+        let want = serde_json::to_string(&expected).unwrap();
+        let prev: &ViewParts = prev;
+        assert_eq!(session_patch(&prev.0, &snap.0).unwrap().get(), want);
+        if kb.is_some() {
+          let tail = PartsRef::from(&snap.0).tail.unwrap();
+          assert!(tail.whole.get().is_none());
+          let at = session_window::open(&snap.0, 1);
+          assert_eq!(session_window::window_view(&snap.0, at).unwrap().get(), session_window::window_view(&eager, at).unwrap().get());
+          assert!(tail.whole.get().is_none(), "a cut tail also needs no whole turn");
+          let prior = PartsRef::from(&prev.0);
+          assert!(std::ptr::eq(prior.turn(0), PartsRef::from(&snap.0).turn(0)));
+          assert!(Arc::ptr_eq(&prior.tail.unwrap().blocks[0], &tail.blocks[0]));
+          assert!(Arc::ptr_eq(&prior.tail.unwrap().head, &tail.head));
+        }
+      }
+      let expected =
+        serde_json::to_string(&json!({ "id": "s", "rev": rev, "turns": turns.iter().chain(tail.as_ref()).collect::<Vec<_>>() })).unwrap();
+      assert_eq!(serde_json::to_string(&ViewJson::of(snap.clone())).unwrap(), expected);
+      assert_eq!(snap.0.size, eager.size());
+      reuse.keep(&snap);
+      previous = Some(snap);
+    }
+  }
+
+  #[test]
   fn an_encoding_never_kept_is_not_reused() {
     let mut r = Reuse::default();
     let turns = vec![user("u1"), agent(&["a"])];
@@ -648,7 +1016,7 @@ mod tests {
     // encoded but dropped: the copies moved on while no view holds their encodings
     let mut owned = vec![user("u1"), agent(&["a", "b"])];
     let mut last = owned.pop();
-    r.encode(&owned.iter().collect::<Vec<_>>(), last.as_mut());
+    r.encode(&owned, last.as_mut());
     assert!(r.parts.is_none());
     reused(&mut r, 3, &[user("u1"), agent(&["a", "b"])]);
   }

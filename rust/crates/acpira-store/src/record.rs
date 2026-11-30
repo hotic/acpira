@@ -1,12 +1,15 @@
 //! The persisted session record: view fields plus what resuming needs
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use acpira_shared::model_shapes::session_model;
 use acpira_shared::subagents::SubagentRecord;
-use acpira_shared::transcript::{AgentId, SessionControls, SessionGoal, SessionSummary, SlashCommand, Turn, Usage, completed_at};
+use acpira_shared::transcript::{
+  AgentBlock, AgentId, SessionControls, SessionGoal, SessionSummary, SlashCommand, ToolContent, Turn, Usage, completed_at,
+};
 
 fn is_false(v: &bool) -> bool {
   !*v
@@ -148,6 +151,7 @@ impl SessionRecord {
 
 /// One turn in the pieces the row store keeps: a user turn whole, an agent turn as its head (`blocks` emptied) and each
 /// block on its own, so a streaming reply rewrites only the blocks that changed
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnPart {
   pub head: Vec<u8>,
   pub blocks: Vec<Vec<u8>>,
@@ -174,21 +178,91 @@ pub struct RecordParts {
 /// Encode turns one by one. An agent turn's blocks are taken out for its head encoding and handed back, so nothing is
 /// cloned; a value that cannot serialize comes back empty and the row store refuses the save
 pub fn turn_parts(turns: &mut [Turn]) -> Vec<TurnPart> {
-  turns
-    .iter_mut()
-    .map(|turn| match turn {
-      Turn::User(_) => TurnPart { head: serde_json::to_vec(turn).unwrap_or_default(), blocks: vec![] },
-      Turn::Agent(agent) => {
-        let blocks = std::mem::take(&mut agent.blocks);
-        let head = serde_json::to_vec(turn).unwrap_or_default();
-        let parts = blocks.iter().map(|b| serde_json::to_vec(b).unwrap_or_default()).collect();
-        if let Turn::Agent(agent) = turn {
-          agent.blocks = blocks;
+  turns.iter_mut().map(TurnPart::encode).collect()
+}
+
+impl TurnPart {
+  pub fn encode(turn: &mut Turn) -> TurnPart {
+    let blocks = match turn {
+      Turn::User(_) => return TurnPart { head: serde_json::to_vec(turn).unwrap_or_default(), blocks: vec![] },
+      Turn::Agent(agent) => std::mem::take(&mut agent.blocks),
+    };
+    let head = serde_json::to_vec(turn).unwrap_or_default();
+    let parts = blocks.iter().map(|b| serde_json::to_vec(b).unwrap_or_default()).collect();
+    if let Turn::Agent(agent) = turn {
+      agent.blocks = blocks;
+    }
+    TurnPart { head, blocks: parts }
+  }
+}
+
+#[derive(Clone)]
+struct CachedTurn {
+  seen: Arc<Turn>,
+  part: Arc<TurnPart>,
+  // Diff sources consult this save's blob sink; JSON object equality ignores answer key order.
+  refresh_blocks: Vec<usize>,
+}
+
+impl CachedTurn {
+  fn new(turn: &mut Turn) -> Self {
+    let refresh_blocks = turn
+      .as_agent()
+      .into_iter()
+      .flat_map(|a| a.blocks.iter().enumerate())
+      .filter_map(|(i, block)| {
+        let refresh = match block {
+          AgentBlock::ToolCall(t) => {
+            t.content.iter().chain(t.contents.iter().flatten()).any(|c| matches!(c, ToolContent::Diff { source: Some(_), .. }))
+          }
+          AgentBlock::Question(q) => q.answers.is_some(),
+          _ => false,
+        };
+        refresh.then_some(i)
+      })
+      .collect();
+    Self { seen: Arc::new(turn.clone()), part: Arc::new(TurnPart::encode(turn)), refresh_blocks }
+  }
+
+  fn refresh(&mut self, turn: &Turn) {
+    if let Some(agent) = turn.as_agent() {
+      for &i in &self.refresh_blocks {
+        let bytes = serde_json::to_vec(&agent.blocks[i]).unwrap_or_default();
+        if bytes != self.part.blocks[i] {
+          Arc::make_mut(&mut self.part).blocks[i] = bytes;
         }
-        TurnPart { head, blocks: parts }
       }
-    })
-    .collect()
+    }
+  }
+}
+
+/// Previous settled turns and their row bytes. Historical tool and permission updates can rewrite any index.
+#[derive(Default, Clone)]
+pub struct TurnPartCache {
+  rows: Vec<Option<CachedTurn>>,
+}
+
+impl TurnPartCache {
+  /// Pin one consistent save under the session lock. The store's owned byte vectors can be copied after releasing it.
+  pub fn encode(&mut self, turns: &mut [Turn]) -> Vec<Arc<TurnPart>> {
+    let settled = turns.len().saturating_sub(1);
+    self.rows.resize_with(settled, || None);
+    turns
+      .iter_mut()
+      .enumerate()
+      .map(|(i, turn)| {
+        let Some(slot) = self.rows.get_mut(i) else { return Arc::new(TurnPart::encode(turn)) };
+        let row = match slot {
+          Some(row) if *row.seen == *turn => {
+            row.refresh(turn);
+            row
+          }
+          _ => slot.insert(CachedTurn::new(turn)),
+        };
+        row.part.clone()
+      })
+      .collect()
+  }
 }
 
 impl RecordParts {
@@ -243,5 +317,36 @@ impl RecordSource for SessionRecord {
   }
   fn record_cwd(&self) -> String {
     self.cwd.clone()
+  }
+}
+
+#[cfg(test)]
+mod cache_tests {
+  use super::*;
+  use acpira_shared::transcript::{TextBlobSink, collect_text_blobs};
+  use serde_json::json;
+
+  #[test]
+  fn a_retry_recollects_blobs_and_an_inline_save_keeps_the_text() {
+    let mut turns: Vec<Turn> = serde_json::from_value(json!([
+      { "role": "agent", "blocks": [{ "type": "tool_call", "id": "x", "kind": "edit", "verb": "Edit", "status": "completed",
+        "content": { "type": "diff", "lines": [], "source": { "path": "a", "oldText": "old", "newText": "new" } } }] },
+      { "role": "user", "text": "settled" }, { "role": "user", "text": "tail" }
+    ]))
+    .unwrap();
+    let sink = || TextBlobSink { min_len: 1, name: Box::new(str::to_owned), known: Box::new(|_| false), out: vec![] };
+    let mut cache = TurnPartCache::default();
+    let baseline = turn_parts(&mut turns);
+    let previous = cache.encode(&mut turns);
+    for _ in 0..2 {
+      let (expected, blobs) = collect_text_blobs(sink(), || turn_parts(&mut turns));
+      let (actual, collected) = collect_text_blobs(sink(), || cache.encode(&mut turns));
+      assert_eq!(collected, blobs);
+      assert_eq!(collected.len(), 2);
+      assert_ne!(expected[0], baseline[0]);
+      assert_eq!(*actual[0], expected[0]);
+      assert!(Arc::ptr_eq(&previous[1], &actual[1]));
+    }
+    assert_eq!(*cache.encode(&mut turns)[0], baseline[0]);
   }
 }

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use acpira_shared::protocol::{HostMsg, RawJson, ViewJson};
-use acpira_shared::session_patch::{ViewParts, ViewPartsData, raw};
+use acpira_shared::session_patch::{ViewParts, raw};
 use acpira_shared::subagents::SubagentSummary;
 use acpira_shared::model_shapes::{ModelMemory, ModelShapes, session_model};
 use acpira_shared::transcript::*;
@@ -17,7 +17,7 @@ use crate::acp::session::queue::queue_snapshot;
 use crate::util::now_ms;
 use crate::acp::transcript::normalize::has_live_async_task;
 use crate::acp::session::{AcpSession, Core};
-use crate::store::record::{ForkedFrom, ImportedFrom, RecordParts, RecordSource, SessionRecord, turn_parts};
+use crate::store::record::{ForkedFrom, ImportedFrom, RecordParts, RecordSource, SessionRecord, TurnPart};
 
 impl AcpSession {
   /// The list entry of this session
@@ -184,12 +184,12 @@ impl AcpSession {
     // it changed since the last view (`Reuse`): a streamed chunk costs its own blocks, not the transcript. The whole view
     // is spliced from the same fragments when a viewer needs it (`ViewJson`). Diff sources go without their file texts
     // (`encode_for_view`): the page asks for them when it needs them
-    let (turns, last) = encode_for_view(|| {
+    let turns = encode_for_view(|| {
       let core = &mut *c;
       match core.pending_prompt.as_mut() {
-        Some(p) => core.encoded.encode(&core.state.turns.iter().collect::<Vec<_>>(), Some(p)),
+        Some(p) => core.encoded.encode(&core.state.turns, Some(p)),
         None => match core.state.turns.split_last_mut() {
-          Some((last, before)) => core.encoded.encode(&before.iter().collect::<Vec<_>>(), Some(last)),
+          Some((last, before)) => core.encoded.encode(before, Some(last)),
           None => core.encoded.encode(&[], None),
         },
       }
@@ -210,8 +210,9 @@ impl AcpSession {
     // What each sidekick option runs with once picked, so its row offers its level and Fast before it is picked: the
     // host's select keeps them beside it, the built-in agent's are read from its models' shapes
     let controls = picked.as_ref().unwrap_or(&c.state.controls);
-    let native_sidekick = if controls.options.iter().any(ours) { None } else { native_option_shapes(&controls.options, shapes.as_ref()) };
-    let sidekick_shapes = if controls.options.iter().any(ours) { Some(&c.sidekick.shapes) } else { native_sidekick.as_ref() };
+    let has_sidekick = controls.options.iter().any(ours);
+    let native_sidekick = if has_sidekick { None } else { native_option_shapes(&controls.options, shapes.as_ref()) };
+    let sidekick_shapes = if has_sidekick { Some(&c.sidekick.shapes) } else { native_sidekick.as_ref() };
     let queued = queue_snapshot(&c);
     // The plugins' slash commands join the agent's own in the menu, a stand-in CLI's skills on its host leading them
     let merged = self.plugin_commands(&c.state.commands, &c.plugin_state.menus);
@@ -250,7 +251,7 @@ impl AcpSession {
       updated_at: &c.updated_at,
     };
     let encoded_head = raw(&head);
-    let parts = ViewParts(Arc::new(ViewPartsData { id: self.id.clone(), epoch: self.epoch, rev: c.rev, head: encoded_head, turns, last }));
+    let parts = turns.view(self.id.clone(), self.epoch, c.rev, encoded_head);
     c.encoded.keep(&parts);
     let full = ViewJson::of(parts.clone());
     let running = c.phase.running;
@@ -536,11 +537,12 @@ impl RecordSource for AcpSession {
     // turns and subagents go
     let head = serde_json::to_vec(&self.record_ref(c, TurnsRef { turns: &[], pending: None }, (!c.tree.is_empty()).then(Vec::new))).unwrap_or_default();
     let summary = self.summary_of(c);
-    let mut turns = turn_parts(&mut c.state.turns);
-    if let Some(pending) = c.pending_prompt.as_mut() {
-      turns.extend(turn_parts(std::slice::from_mut(pending)));
-    }
-    RecordParts { summary, head, turns, subagents: c.tree.record_parts(known, full) }
+    let cached = c.state.record_cache.encode(&mut c.state.turns);
+    let pending = c.pending_prompt.as_mut().map(TurnPart::encode);
+    let subagents = c.tree.record_parts(known, full);
+    drop(guard);
+    let turns = cached.into_iter().map(Arc::unwrap_or_clone).chain(pending).collect();
+    RecordParts { summary, head, turns, subagents }
   }
 
   fn record(&self) -> SessionRecord {
@@ -590,8 +592,7 @@ mod attention_tests {
     assert_eq!(plain_opening("```\nonly code\n```"), "");
   }
 
-  #[test]
-  fn list_marks_reports_error_when_turn_is_cut_by_session_error() {
+  fn test_session(record: serde_json::Value) -> (tempfile::TempDir, std::sync::Arc<super::AcpSession>) {
     use super::*;
     let dir = tempfile::tempdir().unwrap();
     let store = crate::store::transcript_store::TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None);
@@ -612,15 +613,19 @@ mod attention_tests {
       plugin_runtime: None,
       remote: None,
     };
-    let record: SessionRecord = serde_json::from_value(serde_json::json!({
+    (dir, AcpSession::new(serde_json::from_value(record).unwrap(), deps))
+  }
+
+  #[test]
+  fn list_marks_reports_error_when_turn_is_cut_by_session_error() {
+    use super::*;
+    let (_dir, s) = test_session(serde_json::json!({
       "id": "cut-turn", "agent": "antigravity", "cwd": "/work", "title": "cut", "updatedAt": "2026-01-01T00:00:00.000Z",
       "turns": [
         { "role": "user", "text": "go" },
         { "role": "agent", "blocks": [], "stop": "cancelled" }
       ]
-    }))
-    .unwrap();
-    let s = AcpSession::new(record, deps);
+    }));
     {
       let mut c = s.core.lock();
       c.status = SessionStatus::Ready;
@@ -634,5 +639,53 @@ mod attention_tests {
     }
     // Same cancelled turn after process crash / lost connection shows the error dot
     assert_eq!(s.list_marks(), (Some(SummaryState::Error), false));
+  }
+
+  #[test]
+  fn live_record_parts_match_full_saves_after_rewrites() {
+    use super::*;
+    use serde_json::json;
+    let (_dir, s) = test_session(json!({
+      "id": "s", "agent": "claude", "cwd": "/w", "createdAt": "a", "updatedAt": "b",
+      "turns": [
+        { "role": "user", "text": "start" },
+        { "role": "agent", "blocks": [{ "type": "tool_call", "kind": "other", "id": "call", "verb": "Run", "status": "pending" }] },
+        { "role": "user", "text": "next" }
+      ]
+    }));
+    let check = || {
+      let full = RecordParts::of(s.to_record());
+      for force in [false, true] {
+        let actual = s.record_parts(&Default::default(), force);
+        assert_eq!(actual.head, full.head);
+        assert_eq!(actual.summary, full.summary);
+        assert_eq!(actual.turns, full.turns);
+        assert!(actual.subagents.is_empty());
+      }
+    };
+    let update = |u| crate::acp::transcript::normalize::apply_update(&mut s.core.lock().state, &u);
+    check();
+    update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "part" } }));
+    check();
+    update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " two" } }));
+    check();
+    {
+      let mut c = s.core.lock();
+      let tool = crate::acp::transcript::normalize::find_tool_mut(&mut c.state.turns, "call").unwrap();
+      tool.status = ToolStatus::Completed;
+      c.pending_prompt = Some(serde_json::from_value(json!({ "role": "user", "text": "pending" })).unwrap());
+    }
+    check();
+    {
+      let mut c = s.core.lock();
+      c.pending_prompt = None;
+      c.state.turns.truncate(2);
+      c.state.turns[0] = serde_json::from_value(json!({ "role": "user", "text": "edited" })).unwrap();
+    }
+    check();
+    let old = std::mem::take(&mut s.core.lock().state.turns);
+    check();
+    s.core.lock().state.turns = old;
+    check();
   }
 }

@@ -728,7 +728,7 @@ impl From<RawJson> for ViewJson {
 
 impl PartialEq for ViewJson {
   fn eq(&self, other: &Self) -> bool {
-    self.get() == other.get()
+    std::sync::Arc::ptr_eq(&self.0, &other.0) || self.get() == other.get()
   }
 }
 
@@ -754,7 +754,7 @@ impl RawJson {
 
 impl PartialEq for RawJson {
   fn eq(&self, other: &Self) -> bool {
-    self.get() == other.get()
+    std::sync::Arc::ptr_eq(&self.0, &other.0) || self.get() == other.get()
   }
 }
 

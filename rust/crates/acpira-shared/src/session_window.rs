@@ -15,7 +15,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::protocol::RawJson;
-use crate::session_patch::{PatchRef, ViewPartsData, diff, raw, splice_array};
+use crate::session_patch::{PartsRef, PatchRef, Pieces, diff, raw, splice_items};
 
 /// Encoded bytes of turns a windowed view opens with, and one `sessionEarlier` carries. A single block or an uncut turn
 /// larger than this still goes whole: something must be shown
@@ -38,35 +38,48 @@ impl Earlier {
 /// An agent turn taken apart: the turn with `blocks` emptied, and every block on its own
 struct Split<'a> {
   head: Cow<'a, RawValue>,
-  blocks: Cow<'a, [Box<RawValue>]>,
+  blocks: SplitBlocks<'a>,
 }
 
-/// Turn `i` taken apart, or None when it has no blocks to cut at (a user turn) or cannot be put back together by
-/// splicing (`splice_array` needs its one empty `blocks` key)
-fn split(parts: &ViewPartsData, i: usize) -> Option<Split<'_>> {
-  let spliceable = |head: &RawValue| head.get().matches("\"blocks\":[]").count() == 1;
-  // The last agent turn is already encoded block by block
-  if i + 1 == parts.turns.len()
-    && let Some(last) = &parts.last
-  {
-    return spliceable(&last.head).then(|| Split { head: Cow::Borrowed(&*last.head), blocks: Cow::Borrowed(&last.blocks) });
+enum SplitBlocks<'a> {
+  Borrowed(Pieces<'a>),
+  Owned(Vec<Box<RawValue>>),
+}
+
+impl SplitBlocks<'_> {
+  fn pieces(&self) -> Pieces<'_> {
+    match self {
+      Self::Borrowed(p) => *p,
+      Self::Owned(p) => Pieces::Owned(p),
+    }
   }
-  let mut turn: Value = serde_json::from_str(parts.turns.get(i)?.get()).ok()?;
+}
+
+fn split(parts: PartsRef<'_>, i: usize) -> Option<Split<'_>> {
+  if i >= parts.len() {
+    return None;
+  }
+  let spliceable = |head: &RawValue| head.get().matches("\"blocks\":[]").count() == 1;
+  if i + 1 == parts.len()
+    && let Some((head, blocks)) = parts.last
+  {
+    return spliceable(head).then_some(Split { head: Cow::Borrowed(head), blocks: SplitBlocks::Borrowed(blocks) });
+  }
+  let mut turn: Value = serde_json::from_str(parts.turn(i).get()).ok()?;
   if turn["role"] != "agent" {
     return None;
   }
-  let blocks: Vec<Box<RawValue>> = turn.get_mut("blocks")?.as_array_mut()?.drain(..).map(|b| raw(&b)).collect();
+  let blocks = turn.get_mut("blocks")?.as_array_mut()?.drain(..).map(|b| raw(&b)).collect();
   let head = raw(&turn);
-  spliceable(&head).then_some(Split { head: Cow::Owned(head), blocks: Cow::Owned(blocks) })
+  spliceable(&head).then_some(Split { head: Cow::Owned(head), blocks: SplitBlocks::Owned(blocks) })
 }
 
-/// The first of the trailing blocks that fit `left` bytes; with `at_least_one`, the last block goes whatever its size
-fn tail_start(blocks: &[Box<RawValue>], left: usize, at_least_one: bool) -> usize {
-  let mut left = left;
-  let mut start = blocks.len();
+/// The first trailing block that fits; optionally keep the last even if it exceeds the budget.
+fn tail_start(blocks: Pieces<'_>, end: usize, mut left: usize, at_least_one: bool) -> usize {
+  let mut start = end;
   while start > 0 {
-    let size = blocks[start - 1].get().len();
-    if size > left && !(at_least_one && start == blocks.len()) {
+    let size = blocks.at(start - 1).get().len();
+    if size > left && !(at_least_one && start == end) {
       break;
     }
     left = left.saturating_sub(size);
@@ -78,12 +91,13 @@ fn tail_start(blocks: &[Box<RawValue>], left: usize, at_least_one: bool) -> usiz
 /// Where a view opened at its tail starts: turns from the end while they fit `budget`. A turn larger than the whole
 /// budget is cut inside its blocks when it is the last one (the view must show its end); ahead of others the window
 /// stops, and the next `earlier_chunk` cuts it
-pub fn open(parts: &ViewPartsData, budget: usize) -> Earlier {
-  let n = parts.turns.len();
+pub fn open<'a>(parts: impl Into<PartsRef<'a>>, budget: usize) -> Earlier {
+  let parts = parts.into();
+  let n = parts.len();
   let mut left = budget;
   let mut i = n;
   while i > 0 {
-    let size = parts.turns[i - 1].get().len();
+    let size = parts.turn_bytes(i - 1);
     if size <= left {
       left -= size;
       i -= 1;
@@ -91,7 +105,8 @@ pub fn open(parts: &ViewPartsData, budget: usize) -> Earlier {
     }
     if i == n {
       if let Some(s) = split(parts, i - 1) {
-        let start = tail_start(&s.blocks, left, true);
+        let blocks = s.blocks.pieces();
+        let start = tail_start(blocks, blocks.len(), left, true);
         return Earlier { turns: i - 1, blocks: start };
       }
       // Not a turn that can be cut: it goes whole
@@ -118,43 +133,27 @@ fn stamp(head: &RawValue, at: Earlier) -> Cow<'_, RawValue> {
 }
 
 /// Turn `at.turns` without its first `at.blocks` blocks
-fn cut_turn(parts: &ViewPartsData, at: Earlier) -> Option<Box<RawValue>> {
+fn cut_turn(parts: PartsRef<'_>, at: Earlier) -> Option<Box<RawValue>> {
   let s = split(parts, at.turns)?;
-  splice_array(&s.head, "blocks", s.blocks.get(at.blocks..)?)
+  let blocks = s.blocks.pieces();
+  let count = blocks.len().checked_sub(at.blocks)?;
+  let items = || (at.blocks..blocks.len()).map(|i| blocks.at(i));
+  splice_items(&s.head, "blocks", items(), items().map(|b| b.get().len()).sum(), count)
 }
 
-/// The view from `at` on, as the page takes it whole; None when it cannot be put together (the caller sends the whole
-/// view, and the page holds everything)
-pub fn window_view(parts: &ViewPartsData, at: Earlier) -> Option<RawJson> {
-  let mut turns: Vec<Cow<'_, RawValue>> = parts.turns.get(at.turns..)?.iter().map(|t| Cow::Borrowed(&**t)).collect();
-  if at.blocks > 0 {
-    *turns.first_mut()? = Cow::Owned(cut_turn(parts, at)?);
-  }
-  let head = stamp(&parts.head, at);
-  let mark = "\"turns\":[]";
-  let (before, after) = head.get().split_once(mark)?;
-  if after.contains(mark) {
-    return None;
-  }
-  let mut out = String::with_capacity(head.get().len() + turns.iter().map(|t| t.get().len() + 1).sum::<usize>());
-  out.push_str(before);
-  out.push_str("\"turns\":[");
-  for (i, t) in turns.iter().enumerate() {
-    if i > 0 {
-      out.push(',');
-    }
-    out.push_str(t.get());
-  }
-  out.push(']');
-  out.push_str(after);
-  RawValue::from_string(out).ok().map(|v| RawJson(std::sync::Arc::from(v)))
+/// Only the turns and blocks inside the requested window are materialized.
+pub fn window_view<'a>(parts: impl Into<PartsRef<'a>>, at: Earlier) -> Option<RawJson> {
+  let parts = parts.into();
+  let cut = if at.blocks > 0 { Some(cut_turn(parts, at)?) } else { None };
+  parts.view_range(&stamp(parts.head, at), at.turns, cut.as_deref()).map(|v| RawJson(v.into()))
 }
 
 /// The patch from `prev` to `next` for a page that holds `prev` from `at` on, its indices counted inside the window.
 /// None when the change reaches ahead of the window or the patch is larger than a fresh window: the page then gets
 /// `next` opened at its tail again
-pub fn window_patch(prev: &ViewPartsData, next: &ViewPartsData, at: Earlier, budget: usize) -> Option<RawJson> {
-  let head = stamp(&next.head, at);
+pub fn window_patch<'a>(prev: impl Into<PartsRef<'a>>, next: impl Into<PartsRef<'a>>, at: Earlier, budget: usize) -> Option<RawJson> {
+  let (prev, next) = (prev.into(), next.into());
+  let head = stamp(next.head, at);
   let mut p: PatchRef<'_> = diff(prev, next)?;
   if p.keep < at.turns {
     return None;
@@ -183,8 +182,9 @@ pub struct Chunk {
 }
 
 /// None when `from` does not fit `parts` (the page and the engine's record of it disagree)
-pub fn earlier_chunk(parts: &ViewPartsData, from: Earlier, budget: usize) -> Option<Chunk> {
-  if from.turns > parts.turns.len() {
+pub fn earlier_chunk<'a>(parts: impl Into<PartsRef<'a>>, from: Earlier, budget: usize) -> Option<Chunk> {
+  let parts = parts.into();
+  if from.turns > parts.len() {
     return None;
   }
   let mut left = budget;
@@ -193,9 +193,12 @@ pub fn earlier_chunk(parts: &ViewPartsData, from: Earlier, budget: usize) -> Opt
   let mut took = false;
   if from.blocks > 0 {
     let s = split(parts, from.turns)?;
-    let ahead = s.blocks.get(..from.blocks)?;
-    let start = tail_start(ahead, left, true);
-    blocks = ahead[start..].to_vec();
+    let ahead = s.blocks.pieces();
+    if from.blocks > ahead.len() {
+      return None;
+    }
+    let start = tail_start(ahead, from.blocks, left, true);
+    blocks = (start..from.blocks).map(|i| ahead.at(i).to_owned()).collect();
     left = left.saturating_sub(blocks.iter().map(|b| b.get().len()).sum());
     at = Earlier { turns: from.turns, blocks: start };
     if start > 0 {
@@ -206,10 +209,9 @@ pub fn earlier_chunk(parts: &ViewPartsData, from: Earlier, budget: usize) -> Opt
   let mut turns = Vec::new();
   let mut i = at.turns;
   while i > 0 {
-    let turn = &parts.turns[i - 1];
-    let size = turn.get().len();
+    let size = parts.turn_bytes(i - 1);
     if size <= left {
-      turns.push(turn.clone());
+      turns.push(parts.turn(i - 1).to_owned());
       left -= size;
       i -= 1;
       took = true;
@@ -217,14 +219,20 @@ pub fn earlier_chunk(parts: &ViewPartsData, from: Earlier, budget: usize) -> Opt
     }
     // Larger than what is left: a chunk of its own, in pieces when it can be cut
     if !took {
-      let piece = Earlier { turns: i - 1, blocks: split(parts, i - 1).map_or(0, |s| tail_start(&s.blocks, left, true)) };
+      let piece = Earlier {
+        turns: i - 1,
+        blocks: split(parts, i - 1).map_or(0, |s| {
+          let blocks = s.blocks.pieces();
+          tail_start(blocks, blocks.len(), left, true)
+        }),
+      };
       if piece.blocks > 0
         && let Some(cut) = cut_turn(parts, piece)
       {
         turns.push(cut);
         return Some(Chunk { blocks, turns, earlier: piece });
       }
-      turns.push(turn.clone());
+      turns.push(parts.turn(i - 1).to_owned());
       i -= 1;
     }
     break;
@@ -259,7 +267,7 @@ pub fn chunk_json(id: &str, from: Earlier, chunk: &Chunk) -> RawJson {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::session_patch::{encode_turns, session_patch};
+  use crate::session_patch::{ViewPartsData, encode_turns, session_patch};
   use crate::transcript::Turn;
   use serde_json::json;
 

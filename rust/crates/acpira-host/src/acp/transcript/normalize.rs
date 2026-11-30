@@ -4,6 +4,7 @@
 //! An AIR async task's info object is shared between the task map and the tool row hosting it; `TaskBook::linked`
 //! records which rows share it, and every change to a linked task is written through to its row
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -70,6 +71,8 @@ pub struct TaskBook {
 #[derive(Default, Clone)]
 pub struct NormalizeState {
   pub turns: Vec<Turn>,
+  /// Serialized root turns from the previous row-store save.
+  pub record_cache: crate::store::record::TurnPartCache,
   pub controls: SessionControls,
   pub usage: Option<Usage>,
   pub commands: Vec<SlashCommand>,
@@ -163,14 +166,18 @@ pub fn push_steer(s: &mut NormalizeState, block: SteerBlock) {
 }
 
 pub fn text_of_content(c: &Value) -> String {
+  content_text(c).into_owned()
+}
+
+fn content_text(c: &Value) -> Cow<'_, str> {
   match str_of(c, "type") {
-    Some("text") => str_of(c, "text").unwrap_or("").to_owned(),
-    Some("resource_link") => str_of(c, "uri").unwrap_or("").to_owned(),
+    Some("text") => str_of(c, "text").unwrap_or("").into(),
+    Some("resource_link") => str_of(c, "uri").unwrap_or("").into(),
     Some("resource") => {
       let r = c.get("resource").unwrap_or(&Value::Null);
-      if r.get("text").is_some() { str_of(r, "text").unwrap_or("").to_owned() } else { str_of(r, "uri").unwrap_or("").to_owned() }
+      if r.get("text").is_some() { str_of(r, "text").unwrap_or("").into() } else { str_of(r, "uri").unwrap_or("").into() }
     }
-    other => format!("[{}]", other.unwrap_or("undefined")),
+    other => format!("[{}]", other.unwrap_or("undefined")).into(),
   }
 }
 
@@ -255,13 +262,13 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
   match kind {
     "user_message_chunk" => {
       // Appears only during load / resume replay; consecutive chunks merge into the same entry
-      let text = text_of_content(u.get("content").unwrap_or(&Value::Null));
+      let text = content_text(u.get("content").unwrap_or(&Value::Null));
       if user_open(s) {
         if let Some(Turn::User(last)) = s.turns.last_mut() {
           last.text.push_str(&text);
         }
       } else {
-        s.turns.push(Turn::User(UserTurn { text, ..Default::default() }));
+        s.turns.push(Turn::User(UserTurn { text: text.into_owned(), ..Default::default() }));
         s.open_user = Some(s.turns.len() - 1);
       }
       true
@@ -269,8 +276,8 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
     "agent_message_chunk" => {
       close_user_turn(s);
       let i = current_agent_turn(s);
-      let content = u.get("content").cloned().unwrap_or(Value::Null);
-      let img = image_content(&content, Some(&s.ctx));
+      let content = u.get("content").unwrap_or(&Value::Null);
+      let img = image_content(content, Some(&s.ctx));
       if let Some(ToolContent::Image(r)) = img {
         clear_retry(s);
         seal(s, i);
@@ -280,8 +287,8 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
         return true;
       }
       let text = match img {
-        Some(ToolContent::Text { text }) => text,
-        _ => text_of_content(&content),
+        Some(ToolContent::Text { text }) => Cow::Owned(text),
+        _ => content_text(content),
       };
       // OpenAI-compatible streams carry `content: ""` beside every reasoning delta (anvil forwards each one), so an
       // empty chunk must not seal the streaming thought and open a new row per thought batch
@@ -314,13 +321,21 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
         return false;
       }
       seal(s, i);
-      let mut block = TextBlock { id: None, phase: None, markdown: text, streaming: Some(true), images: None, ended_at: None, resumed_at: None };
+      let mut block = TextBlock {
+        id: None,
+        phase: None,
+        markdown: text.into_owned(),
+        streaming: Some(true),
+        images: None,
+        ended_at: None,
+        resumed_at: None,
+      };
       resolve_markdown_images(&mut block, 0, &s.ctx);
       agent(s, i).blocks.push(AgentBlock::Text(block));
       true
     }
     "agent_thought_chunk" => {
-      let text = text_of_content(u.get("content").unwrap_or(&Value::Null));
+      let text = content_text(u.get("content").unwrap_or(&Value::Null));
       // Empty deltas carry no reasoning body and must not create a timed disclosure
       if text.is_empty() {
         return false;
@@ -343,7 +358,12 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       seal(s, i);
       let now = now_ms();
       s.thought_started_at = Some(now);
-      agent(s, i).blocks.push(AgentBlock::Thought(ThoughtBlock { text, started_at: Some(now), duration_sec: None, streaming: Some(true) }));
+      agent(s, i).blocks.push(AgentBlock::Thought(ThoughtBlock {
+        text: text.into_owned(),
+        started_at: Some(now),
+        duration_sec: None,
+        streaming: Some(true),
+      }));
       true
     }
     "tool_call" => {

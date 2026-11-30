@@ -17,7 +17,7 @@ use crate::util::js_num;
 
 use super::tool_kind::{DATA_URL, SAVED_IMAGE_PATH};
 use super::tool_target::json_strings;
-use super::{ToolCtx, text_of_content};
+use super::{ToolCtx, content_text};
 use crate::platform::file_url::file_url_to_path;
 
 /// A Markdown image (`![alt](src)`, `![alt](<src with spaces>)`, optional `"title"`); group 1 or 2 is the source as written
@@ -35,18 +35,18 @@ pub(super) fn resolve_markdown_images(b: &mut TextBlock, from: usize, ctx: &Tool
   while !b.markdown.is_char_boundary(start) {
     start -= 1;
   }
-  let found: Vec<String> = MARKDOWN_IMAGE
-    .captures_iter(b.markdown.get(start..).unwrap_or_default())
-    .filter_map(|m| m.get(1).or_else(|| m.get(2)).map(|x| x.as_str().trim().to_owned()))
-    .collect();
-  for src in found {
-    if b.images.iter().flatten().any(|i| i.uri.as_deref() == Some(src.as_str())) {
+  let text = b.markdown.get(start..).unwrap_or_default();
+  if !text.contains("![") {
+    return;
+  }
+  for src in MARKDOWN_IMAGE.captures_iter(text).filter_map(|m| m.get(1).or_else(|| m.get(2)).map(|x| x.as_str().trim())) {
+    if b.images.iter().flatten().any(|i| i.uri.as_deref() == Some(src)) {
       continue;
     }
-    let Some(path) = markdown_image_path(&src, ctx.cwd.as_deref()) else { continue };
+    let Some(path) = markdown_image_path(src, ctx.cwd.as_deref()) else { continue };
     let Some(mime) = image_mime_of(&path) else { continue };
     let blob = save(&path);
-    b.images.get_or_insert_with(Vec::new).push(ImageRef { blob, mime_type: mime.to_owned(), uri: Some(src) });
+    b.images.get_or_insert_with(Vec::new).push(ImageRef { blob, mime_type: mime.to_owned(), uri: Some(src.to_owned()) });
   }
 }
 
@@ -245,30 +245,25 @@ pub(super) fn image_content(c: &Value, ctx: Option<&ToolCtx>) -> Option<ToolCont
   if str_of(c, "type") != Some("image") {
     return None;
   }
-  let mut mime = str_of(c, "mimeType").unwrap_or("image/png").to_owned();
-  let mut uri = text_of(c, "uri").map(str::to_owned);
-  let mut data = text_of(c, "data").map(str::to_owned);
-  let inline = data
-    .as_deref()
-    .or(uri.as_deref())
-    .and_then(|x| DATA_URL.captures(x))
-    .map(|m| (m.get(1).map(|x| x.as_str().to_owned()), m[2].to_owned()));
-  if let Some((m, payload)) = inline {
-    data = Some(payload);
-    if let Some(m) = m {
-      mime = m;
+  let mut mime = str_of(c, "mimeType").unwrap_or("image/png");
+  let mut uri = text_of(c, "uri");
+  let mut data = text_of(c, "data");
+  if let Some(m) = data.or(uri).filter(|x| x.starts_with("data:")).and_then(|x| DATA_URL.captures(x)) {
+    data = m.get(2).map(|v| v.as_str());
+    if let Some(kind) = m.get(1) {
+      mime = kind.as_str();
     }
-    if uri.as_deref().is_some_and(|u| u.starts_with("data:")) {
+    if uri.is_some_and(|u| u.starts_with("data:")) {
       uri = None;
     }
   }
   let saver = ctx.and_then(|c| c.save_image.as_ref());
-  let blob = match (&data, saver) {
-    (Some(d), Some(save)) if SHOWABLE_IMAGE.contains(&mime.as_str()) && base64_bytes(d) as u64 <= MAX_OUT_IMAGE_BYTES => save(d, &mime),
+  let blob = match (data, saver) {
+    (Some(d), Some(save)) if SHOWABLE_IMAGE.contains(&mime) && base64_bytes(d) as u64 <= MAX_OUT_IMAGE_BYTES => save(d, mime),
     _ => None,
   };
   if blob.is_some() || (uri.is_some() && data.is_none()) {
-    return Some(ToolContent::Image(ImageRef { blob, mime_type: mime, uri }));
+    return Some(ToolContent::Image(ImageRef { blob, mime_type: mime.to_owned(), uri: uri.map(str::to_owned) }));
   }
   Some(ToolContent::Text { text: if saver.is_some() { format!("[image: {mime}, not shown]") } else { "[image]".into() } })
 }
@@ -330,7 +325,7 @@ pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>) -> Vec<ToolC
         match image_content(content, ctx).or_else(|| file_image_content(content, ctx)) {
           Some(ToolContent::Text { text }) => push_text(&mut out, &text),
           Some(img) => out.push(img),
-          None => push_text(&mut out, &text_of_content(content)),
+          None => push_text(&mut out, &content_text(content)),
         }
       }
       _ => {}
