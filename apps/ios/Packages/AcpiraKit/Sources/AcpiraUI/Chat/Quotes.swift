@@ -1,6 +1,7 @@
 import AcpiraDesign
 import AcpiraMarkdown
 import AcpiraModels
+import Foundation
 import SwiftUI
 
 // QuoteToolbar.tsx and Quotes.tsx on a touch screen. A block's long-press menu keeps its whole-source actions;
@@ -33,7 +34,7 @@ enum RowHitSpace {
 }
 
 /// One top-level reply block's geometry and menu metadata within a hosted cell.
-struct BlockHitEntry {
+struct BlockHitEntry: Sendable {
   /// Block passed to Quote / Copy (the whole list block for a sliced list run)
   var quoteBlock: MDBlock
   /// Block rendered in this row (the slice or single block) for link probing and preview
@@ -62,6 +63,23 @@ struct BlockHitEntry {
 
   func setEntries(_ entries: [BlockHitEntry], for key: ObjectIdentifier) {
     buckets[key, default: Bucket()].entries = entries
+  }
+
+  /// Entry point for `BlockStackLayout.onPlace`. SwiftUI's async render pass (an animation running off the main
+  /// thread) places subviews on its display-link thread, where `MainActor.assumeIsolated` traps. Off the main
+  /// thread the entries hop back and only refresh a bucket that is still mounted, so a late hop cannot resurrect
+  /// one `onDisappear` already removed.
+  nonisolated func setEntriesFromLayout(_ entries: [BlockHitEntry], for key: ObjectIdentifier) {
+    if Foundation.Thread.isMainThread {
+      MainActor.assumeIsolated { setEntries(entries, for: key) }
+    } else {
+      DispatchQueue.main.async { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, self.buckets[key] != nil else { return }
+          self.buckets[key]?.entries = entries
+        }
+      }
+    }
   }
 
   func removeBucket(_ key: ObjectIdentifier) {

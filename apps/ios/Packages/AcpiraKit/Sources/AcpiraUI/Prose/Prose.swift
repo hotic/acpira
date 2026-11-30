@@ -506,7 +506,7 @@ struct ProseBlocks: View {
           entries.append(BlockHitEntry(quoteBlock: block, renderedBlock: block, localFrame: frames[i],
                                        offersSelection: RowHitTargets.offersSelection(block)))
         }
-        MainActor.assumeIsolated { hitTargets?.setEntries(entries, for: bucketKey) }
+        hitTargets?.setEntriesFromLayout(entries, for: bucketKey)
       }
       BlockStackLayout(spacing: Metrics.gap, onPlace: onPlace) {
         blockChildren(prefixCount: prefixCount)
@@ -569,7 +569,7 @@ struct ProseRun: View {
                                          offersSelection: true))
           }
         }
-        MainActor.assumeIsolated { hitTargets?.setEntries(entries, for: bucketKey) }
+        hitTargets?.setEntriesFromLayout(entries, for: bucketKey)
       }
       BlockStackLayout(spacing: Metrics.gap, onPlace: onPlace) {
         segmentChildren(style: style)
