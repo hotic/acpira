@@ -48,7 +48,7 @@ pub fn with_stand(mut req: Value, stand: &Stand, note: &str) -> Value {
   if profile.gates.contains(&Gate::ClaudeOptions) {
     let options = &mut req["_meta"]["claudeCode"]["options"];
     let mut disallowed: Vec<Value> = options.get("disallowedTools").and_then(Value::as_array).cloned().unwrap_or_default();
-    disallowed.extend(profile.native.shell.iter().chain(&profile.native.files).map(|t| json!(t)));
+    disallowed.extend(profile.native.shell.iter().map(String::as_str).chain(profile.native.files()).map(|t| json!(t)));
     options["disallowedTools"] = json!(disallowed);
     let aliases: Map<String, Value> = acpira_shared::host_tools::REMOTE.iter().map(|t| ((*t).to_owned(), json!(format!("{}{t}", profile.prefix)))).collect();
     options["toolAliases"] = Value::Object(aliases);

@@ -69,7 +69,8 @@ impl<V> Drop for Listed<'_, V> {
 pub(crate) enum RemotePerm {
   /// Not a remote tool call that settles without a card
   None,
-  /// A read-only remote tool (`Read`, `Grep`, `Glob`): `agy acp` has no `allowedTools` list and asks on every MCP tool
+  /// A read-only remote tool (`Read`, `Grep`, `Glob`) or an allowed native read of the CLI's own files / local shared
+  /// skills: `agy acp` has no `allowedTools` list and asks on MCP tools and symlinked skills
   ReadOnly,
   /// A write on the SSH host (`Write` / `Edit` / `MultiEdit`): auto-approved in accept-edits mode, card in default mode
   HostEdit,
@@ -87,10 +88,6 @@ impl AcpSession {
   /// The engine's data root: where its session store lives (`<root>/sessions`)
   fn data_root(&self) -> PathBuf {
     self.deps.blobs.dir().parent().map(PathBuf::from).unwrap_or_else(acpira_home)
-  }
-
-  fn here_roots(&self, stand: &Stand) -> Vec<PathBuf> {
-    stand_in::here_roots(stand, &home_dir(), &self.data_root())
   }
 
   /// How the session's agent runs here for a folder on an SSH host (`AgentDef::local_run`); None runs it in the host's
@@ -231,9 +228,10 @@ impl AcpSession {
   /// cannot be made in this session at all
   pub(crate) async fn on_mcp_remote_tool(self: &Arc<Self>, name: &str, args: Value, tool_use_id: Option<String>) -> Result<Value, String> {
     let stand = self.remote_stand().ok_or("This session's agent has no project tools on an SSH host.")?;
+    let home = home_dir();
     let data_root = self.data_root();
-    let roots = self.here_roots(&stand);
-    let here = stand_in::runs_here(name, &args, &stand, &data_root, &roots);
+    let roots = stand_in::here_roots(&stand, &home, &data_root);
+    let here = stand_in::runs_here(name, &args, &stand, &home, &data_root, &roots);
     let spec = match tools::resolve_call(name, &args, &stand, here) {
       Ok(x) => x,
       Err(e) => return Ok(tools::mcp_result(&Output::error(e))),
@@ -258,7 +256,7 @@ impl AcpSession {
           .iter()
           .filter(|(_, c)| !c.claimed && c.card.is_none() && c.name == static_name)
           .filter(|(_, c)| {
-            let entry_here = stand_in::runs_here(static_name, &c.input, &stand, &data_root, &roots);
+            let entry_here = stand_in::runs_here(static_name, &c.input, &stand, &home, &data_root, &roots);
             tools::resolve_call(static_name, &c.input, &stand, entry_here).ok().as_ref() == Some(&spec)
           })
           .min_by_key(|(_, c)| c.seq)
@@ -558,8 +556,9 @@ impl AcpSession {
     }
     let Some(stand) = self.remote_stand() else { return };
     let Some(id) = u.get("toolCallId").and_then(Value::as_str).map(str::to_owned) else { return };
+    let home = home_dir();
     let data_root = self.data_root();
-    let roots = self.here_roots(&stand);
+    let roots = stand_in::here_roots(&stand, &home, &data_root);
     let mut calls = self.remote_calls.lock();
     let name = match tools::remote_name(&stand.profile, u) {
       Some(n) => n,
@@ -575,7 +574,7 @@ impl AcpSession {
     if let Some(p) = u.pointer("/_meta/claudeCode/parentToolUseId") {
       entry.parent = Some(p.clone());
     }
-    let view = tools::view(name, &entry.input, &stand, &data_root, &roots);
+    let view = tools::view(name, &entry.input, &stand, &home, &data_root, &roots);
     let first = kind == "tool_call";
     u["kind"] = json!(view.kind);
     if first || u.get("title").is_some() {
@@ -688,6 +687,8 @@ impl AcpSession {
     if !self.is_remote_call(&stand, tool_call) {
       return if stand_in::blocked_native(&stand, tool_call, &home, &data_root) {
         RemotePerm::BlockedLocalTool
+      } else if stand_in::allowed_native_read(&stand, tool_call, &home, &data_root) {
+        RemotePerm::ReadOnly
       } else if stand_in::unjudged(&stand, tool_call) {
         RemotePerm::Unjudged
       } else {
@@ -704,7 +705,7 @@ impl AcpSession {
       return RemotePerm::None;
     }
     let roots = stand_in::here_roots(&stand, &home, &data_root);
-    if !stand_in::runs_here(c.name, &c.input, &stand, &data_root, &roots) {
+    if !stand_in::runs_here(c.name, &c.input, &stand, &home, &data_root, &roots) {
       return RemotePerm::HostEdit;
     }
     let path = c.input.get("file_path").or_else(|| c.input.get("path")).and_then(Value::as_str).unwrap_or("");

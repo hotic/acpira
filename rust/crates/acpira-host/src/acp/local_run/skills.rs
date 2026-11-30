@@ -58,8 +58,10 @@ pub fn note(stand: &Stand, skills: &[Skill]) -> Option<String> {
   Some(out)
 }
 
-/// The menu with the host's skills after everything already in it (`merged`, else the agent's `own`); a name already
-/// there keeps its entry. Returns `merged` itself when no skill is added
+/// The menu with the host's skills ahead of everything already in it (`merged`, else the agent's `own`): the agent's
+/// list carries its built-ins and this machine's skills (Antigravity's runs to dozens), which would push the folder's own
+/// skills out of the menu's first screen. A name already there keeps its entry. Returns `merged` itself when no skill is
+/// added
 pub fn with_commands(merged: Option<Vec<SlashCommand>>, own: &[SlashCommand], skills: &[Skill]) -> Option<Vec<SlashCommand>> {
   let extra: Vec<SlashCommand> = {
     let menu = merged.as_deref().unwrap_or(own);
@@ -72,8 +74,8 @@ pub fn with_commands(merged: Option<Vec<SlashCommand>>, own: &[SlashCommand], sk
   if extra.is_empty() {
     return merged;
   }
-  let mut all = merged.unwrap_or_else(|| own.to_vec());
-  all.extend(extra);
+  let mut all = extra;
+  all.extend(merged.unwrap_or_else(|| own.to_vec()));
   Some(all)
 }
 
@@ -161,8 +163,9 @@ mod tests {
     let own = vec![SlashCommand { name: "dig".into(), description: "the CLI's own".into(), ..Default::default() }];
     let skills = [skill("dig", "/h/dig/SKILL.md", ""), Skill { hint: Some("version".into()), ..skill("release", "/h/release/SKILL.md", "") }];
     let all = with_commands(None, &own, &skills).unwrap();
-    assert_eq!(all.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect::<Vec<_>>(), [("dig", "the CLI's own"), ("release", "release things")]);
-    assert_eq!(all[1].input.as_ref().map(|i| i.hint.as_str()), Some("version"));
+    // The host's skills lead the menu, ahead of the CLI's own list
+    assert_eq!(all.iter().map(|c| (c.name.as_str(), c.description.as_str())).collect::<Vec<_>>(), [("release", "release things"), ("dig", "the CLI's own")]);
+    assert_eq!(all[0].input.as_ref().map(|i| i.hint.as_str()), Some("version"));
     assert_eq!(with_commands(None, &own, &skills[..1]), None);
     let merged = Some(vec![SlashCommand { name: "release".into(), plugin: Some("p".into()), ..Default::default() }]);
     assert_eq!(with_commands(merged.clone(), &own, &skills[1..]), merged);

@@ -410,9 +410,9 @@ pub struct NativeView {
   pub input: Value,
 }
 
-pub fn view(name: &str, input: &Value, stand: &Stand, data_root: &Path, roots: &[PathBuf]) -> NativeView {
+pub fn view(name: &str, input: &Value, stand: &Stand, home: &Path, data_root: &Path, roots: &[PathBuf]) -> NativeView {
   let mut input = clean_input(input);
-  let here = runs_here(name, &input, stand, data_root, roots);
+  let here = runs_here(name, &input, stand, home, data_root, roots);
   let path = path_arg(name, &input).map(|p| if here { p.to_owned() } else { stand.host_path(p) });
   if let (Some(p), Some(o)) = (&path, input.as_object_mut()) {
     let key = if o.contains_key("file_path") { "file_path" } else { "path" };
@@ -566,22 +566,23 @@ mod tests {
     assert_eq!(remote_name(&mine, &json!({ "name": "lookup", "rawInput": { "tool_name": "acpira__Bash" } })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "Listed MCP tools for acpira" })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "mcp__acpira__read_session" })), None);
-    let v = view("Edit", &json!({ "file_path": "src/a.rs", "old_string": "a", "new_string": "b", "toolSummary": "Edit a.rs" }), &s, data, &[]);
+    let home = Path::new("/Users/me");
+    let v = view("Edit", &json!({ "file_path": "src/a.rs", "old_string": "a", "new_string": "b", "toolSummary": "Edit a.rs" }), &s, home, data, &[]);
     assert_eq!((v.kind, v.title.as_str()), ("edit", "Edit src/a.rs"));
     assert_eq!(v.locations, vec![json!({ "path": "/home/u/proj/src/a.rs" })]);
     assert_eq!(v.diffs[0]["oldText"], "a");
     assert_eq!(v.input["file_path"], "/home/u/proj/src/a.rs");
     assert!(v.input.get("toolSummary").is_none());
-    let v = view("Bash", &json!({ "command": "cargo test" }), &s, data, &[]);
+    let v = view("Bash", &json!({ "command": "cargo test" }), &s, home, data, &[]);
     assert_eq!((v.kind, v.title.as_str(), v.diffs.len()), ("execute", "cargo test", 0));
-    let v = view("MultiEdit", &json!({ "file_path": "src/a.rs", "edits": [{ "old_string": "a", "new_string": "b" }, { "old_string": "c", "new_string": "d" }] }), &s, data, &[]);
+    let v = view("MultiEdit", &json!({ "file_path": "src/a.rs", "edits": [{ "old_string": "a", "new_string": "b" }, { "old_string": "c", "new_string": "d" }] }), &s, home, data, &[]);
     assert_eq!((v.kind, v.title.as_str(), v.diffs.len()), ("edit", "Edit src/a.rs", 2));
     assert_eq!(v.diffs[1], json!({ "type": "diff", "path": "/home/u/proj/src/a.rs", "oldText": "c", "newText": "d" }));
-    let v = view("LS", &json!({ "path": "src" }), &s, data, &[]);
+    let v = view("LS", &json!({ "path": "src" }), &s, home, data, &[]);
     assert_eq!((v.kind, v.title.as_str()), ("read", "List src"));
-    assert_eq!(view("BashOutput", &json!({ "bash_id": "2" }), &s, data, &[]).title, "Check job 2");
-    assert_eq!(view("KillShell", &json!({ "shell_id": "2" }), &s, data, &[]).title, "Stop job 2");
-    let v = view("Read", &json!({ "file_path": "/Users/me/.acpira/remote/hosts/example-host/home/u/proj/README.md", "offset": 5 }), &s, data, &[]);
+    assert_eq!(view("BashOutput", &json!({ "bash_id": "2" }), &s, home, data, &[]).title, "Check job 2");
+    assert_eq!(view("KillShell", &json!({ "shell_id": "2" }), &s, home, data, &[]).title, "Stop job 2");
+    let v = view("Read", &json!({ "file_path": "/Users/me/.acpira/remote/hosts/example-host/home/u/proj/README.md", "offset": 5 }), &s, home, data, &[]);
     assert_eq!(v.locations, vec![json!({ "path": "/home/u/proj/README.md", "line": 5 })]);
     // Write with `source_local_path` copies verbatim without fabricating a text diff
     let copy_args = json!({ "file_path": "assets/icon.png", "source_local_path": "/Users/me/.gemini/antigravity-cli/brain/b1/icon.png" });
@@ -595,7 +596,7 @@ mod tests {
     );
     assert!(resolve_call("Write", &json!({ "file_path": "a.txt", "content": "x", "source_local_path": "/Users/me/.gemini/x" }), &s, false).is_err());
     assert!(resolve_call("Write", &json!({ "file_path": "a.txt" }), &s, false).is_err());
-    let v = view("Write", &copy_args, &s, data, &[]);
+    let v = view("Write", &copy_args, &s, home, data, &[]);
     assert_eq!((v.kind, v.title.as_str(), v.diffs.len()), ("edit", "Write assets/icon.png", 0));
     assert_eq!(v.locations, vec![json!({ "path": "/home/u/proj/assets/icon.png" })]);
   }

@@ -357,10 +357,26 @@ async fn antigravity_runs_in_its_stand_in_and_routes_mcp_tools_to_the_host() {
   assert_eq!(bad["result"]["isError"], true, "{bad}");
   assert!(!r.real.join("work/assets/nope.txt").exists());
 
-  // Even under full access, built-in local workspace tools outside `~/.gemini` are auto-rejected before reaching disk
+  // Reading a local shared skill under `~/.agents/skills` (for instance through a shared-config symlink that `agy`
+  // resolves before sending `session/request_permission`) is auto-approved even in default mode, never triggering a
+  // permission refusal that would end `agy`'s turn silently
+  let home = acpira_host::store::data_dir::home_dir();
+  let shared_skill = home.join(".agents/skills/cursor-plan/SKILL.md");
+  let (cards, reply) = turn(&s, &format!("agy-local-tool:read_file {}", shared_skill.display()), "allow_once").await;
+  assert!(cards.is_empty(), "shared skill read asks no card: {cards:?}");
+  assert_eq!(reply["rejected"], false, "{reply}");
+
+  // Even under full access, built-in local workspace tools outside allowed roots (including writes to `~/.agents/skills`
+  // and reads of `~/.agents/mcp.json`) are auto-rejected before reaching disk
   let _ = s.set_mode("bypassPermissions".into()).await;
   let (cards, reply) = turn(&s, "agy-local-tool:read_file /etc/hosts", "allow_once").await;
   assert!(cards.is_empty(), "blocked local tool never opens a permission card: {cards:?}");
+  assert_eq!(reply["rejected"], true, "{reply}");
+  let (cards, reply) = turn(&s, &format!("agy-local-tool:write_file {}", shared_skill.display()), "allow_once").await;
+  assert!(cards.is_empty(), "writing a shared skill is blocked without a card: {cards:?}");
+  assert_eq!(reply["rejected"], true, "{reply}");
+  let (cards, reply) = turn(&s, &format!("agy-local-tool:read_file {}", home.join(".agents/mcp.json").display()), "allow_once").await;
+  assert!(cards.is_empty(), "reading ~/.agents/mcp.json is blocked without a card: {cards:?}");
   assert_eq!(reply["rejected"], true, "{reply}");
 }
 

@@ -157,6 +157,27 @@ fn own_roots(stand: &Stand, home: &Path) -> Vec<PathBuf> {
   out
 }
 
+/// User-level shared skill and instruction paths on this machine that a stand-in CLI may read locally (directly or
+/// through shared-config symlinks), never write: `~/.agents/skills` and `~/.agents/AGENTS.md` (`~/.agents/mcp.json`
+/// stays excluded)
+fn shared_read_roots(home: &Path) -> [PathBuf; 2] {
+  [home.join(".agents").join("skills"), home.join(".agents").join("AGENTS.md")]
+}
+
+/// Allowed roots for read-only native file tools in `tool-guard`: the CLI's own folders plus shared local skills
+fn config_read_roots(profile: &StandProfile, home: &Path) -> Vec<PathBuf> {
+  let mut out = config_roots(profile, home);
+  out.extend(shared_read_roots(home));
+  out
+}
+
+/// Allowed roots for read-only native file tools in the engine: the session's own folders plus shared local skills
+fn read_roots(stand: &Stand, home: &Path) -> Vec<PathBuf> {
+  let mut out = own_roots(stand, home);
+  out.extend(shared_read_roots(home));
+  out
+}
+
 /// The folders of this machine whose files the CLI's tools reach for and must find here: its own folders (plans,
 /// memory, artifacts, saved tool outputs) and Acpira's data root. Its temporary files are matched by prefix
 pub fn here_roots(stand: &Stand, home: &Path, data_root: &Path) -> Vec<PathBuf> {
@@ -180,15 +201,36 @@ fn climbs(p: &str) -> bool {
   Path::new(p).components().any(|c| c == std::path::Component::ParentDir)
 }
 
-/// Whether a call of a remote tool runs on this machine: a file tool whose path is one of the CLI's own files here
-/// (`here_roots`, or its temporary files). Anything under `<data_root>/remote` is stand-in space, never a local file;
-/// a path with `..` goes to the host rather than being resolved here; commands always run on the host
-pub fn runs_here(name: &str, args: &Value, stand: &Stand, data_root: &Path, roots: &[PathBuf]) -> bool {
-  let Some(p) = path_arg(name, args).filter(|p| (p.starts_with('/') || Path::new(p).is_absolute()) && !climbs(p)) else { return false };
-  if stand.in_stand(p) || Path::new(p).starts_with(data_root.join("remote")) {
+/// Whether a read-only remote tool (`Read`, `Grep`, `Glob`, `LS`) targets a local shared skill or global prompt
+/// (`~/.agents/skills`, `~/.agents/AGENTS.md`) that actually exists on this machine: lets CLIs whose native `Read` is
+/// disabled (Claude Code, OpenCode, DSH) read local shared skills while leaving host-only `~/.agents/skills` paths on
+/// the SSH host even when both machines share a home directory
+fn is_local_shared_read(name: &str, p: &str, home: &Path) -> bool {
+  if !matches!(name, "Read" | "Grep" | "Glob" | "LS") {
     return false;
   }
-  stand.profile.own.temp_prefixes.iter().any(|t| p.starts_with(t.as_str())) || roots.iter().any(|r| Path::new(p).starts_with(r))
+  let roots = shared_read_roots(home);
+  let path = Path::new(p);
+  if !roots.iter().any(|r| path_under(path, r)) {
+    return false;
+  }
+  let Some(canon) = canonical_clean(path) else { return false };
+  let canon_roots: Vec<PathBuf> = roots.iter().map(|r| canonical_root(r)).collect();
+  canon_roots.iter().any(|r| path_under(&canon, r))
+}
+
+/// Whether a call of a remote tool runs on this machine: a file tool whose path is one of the CLI's own files here
+/// (`here_roots`, or its temporary files), or a read-only tool targeting an existing local shared skill. Anything under
+/// `<data_root>/remote` is stand-in space, never a local file; a path with `..` goes to the host rather than being
+/// resolved here; commands always run on the host
+pub fn runs_here(name: &str, args: &Value, stand: &Stand, home: &Path, data_root: &Path, roots: &[PathBuf]) -> bool {
+  let Some(p) = path_arg(name, args).filter(|p| (p.starts_with('/') || Path::new(p).is_absolute()) && !climbs(p)) else { return false };
+  if stand.in_stand(p) || path_under(Path::new(p), &data_root.join("remote")) {
+    return false;
+  }
+  stand.profile.own.temp_prefixes.iter().any(|t| p.starts_with(t.as_str()))
+    || roots.iter().any(|r| path_under(Path::new(p), r))
+    || is_local_shared_read(name, p, home)
 }
 
 /// Whether a local write (`runs_here`) targets the CLI's own plan / artifact folder, which its native tools write
@@ -212,26 +254,106 @@ fn tool_paths(args: &Value) -> impl Iterator<Item = String> + '_ {
   })
 }
 
-/// Whether a native file tool only touches the CLI's own files: it names at least one path and every one is absolute
-/// (or `~/`) and inside one of its own folders. `..` is refused rather than resolved, so `~/.gemini/../x` cannot pass
-fn own_paths(roots: &[PathBuf], paths: impl Iterator<Item = String>, home: &Path) -> bool {
+/// Outcome of resolving symlinks on disk for a candidate path inside allowed roots
+enum DiskCheck {
+  /// Target (or its deepest existing ancestor under an allowed root) canonicalized cleanly
+  Resolved(PathBuf),
+  /// A symlink along the path could not be canonicalized (dangling or cyclic): refuse rather than guess
+  DanglingSymlink,
+  /// Nothing under any allowed root exists on disk (e.g. synthetic paths in tests)
+  Absent,
+}
+
+/// Resolves symlinks on `path` (or its deepest existing ancestor under `roots`, plus the remaining tail) so symlink
+/// escapes out of `roots` are caught even before a target file exists
+fn resolve_on_disk(path: &Path, roots: &[PathBuf]) -> DiskCheck {
+  if let Some(c) = canonical_clean(path) {
+    return DiskCheck::Resolved(c);
+  }
+  if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+    return DiskCheck::DanglingSymlink;
+  }
+  let mut tail = Vec::new();
+  let mut cur = path;
+  while let Some(parent) = cur.parent() {
+    if let Some(name) = cur.file_name() {
+      tail.push(name.to_os_string());
+    }
+    if !roots.iter().any(|r| path_under(parent, r)) {
+      return DiskCheck::Absent;
+    }
+    if let Some(mut resolved) = canonical_clean(parent) {
+      for part in tail.into_iter().rev() {
+        resolved.push(part);
+      }
+      return DiskCheck::Resolved(resolved);
+    }
+    if std::fs::symlink_metadata(parent).is_ok_and(|m| m.file_type().is_symlink()) {
+      return DiskCheck::DanglingSymlink;
+    }
+    cur = parent;
+  }
+  DiskCheck::Absent
+}
+
+/// Canonical form of a root directory for comparison against `resolve_on_disk`: resolves existing ancestor symlinks
+/// (such as macOS `/var` -> `/private/var`) even when the root folder itself does not yet exist
+fn canonical_root(root: &Path) -> PathBuf {
+  if let Some(c) = canonical_clean(root) {
+    return c;
+  }
+  let mut tail = Vec::new();
+  let mut cur = root;
+  while let Some(parent) = cur.parent() {
+    if let Some(name) = cur.file_name() {
+      tail.push(name.to_os_string());
+    }
+    if let Some(mut resolved) = canonical_clean(parent) {
+      for part in tail.into_iter().rev() {
+        resolved.push(part);
+      }
+      return resolved;
+    }
+    cur = parent;
+  }
+  root.to_path_buf()
+}
+
+/// Whether a native file tool only touches paths inside `roots`: it names at least one path, every one is absolute
+/// (or `~/`) without `..`, lies lexically under `roots`, and when backed by disk does not escape `roots` through a
+/// symlink (so a shared-config link into `~/.agents/skills` passes reads and fails writes, while an escape to `/etc`
+/// fails in `tool-guard` before reaching `agy`'s permission prompt)
+fn allowed_paths(roots: &[PathBuf], paths: impl Iterator<Item = String>, home: &Path) -> bool {
   let mut any = false;
-  for p in paths.filter(|p| !p.is_empty()) {
-    let p = match p.strip_prefix("~/") {
+  let mut canon_roots: Option<Vec<PathBuf>> = None;
+  for raw in paths.filter(|p| !p.is_empty()) {
+    let raw = located_path(&raw);
+    let p = match raw.strip_prefix("~/").or_else(|| cfg!(windows).then(|| raw.strip_prefix("~\\")).flatten()) {
       Some(rest) => home.join(rest),
-      None => PathBuf::from(&p),
+      None => PathBuf::from(raw),
     };
-    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) || !roots.iter().any(|r| p.starts_with(r)) {
+    if !p.is_absolute() || p.components().any(|c| c == std::path::Component::ParentDir) || !roots.iter().any(|r| path_under(&p, r)) {
       return false;
+    }
+    match resolve_on_disk(&p, roots) {
+      DiskCheck::Absent => {}
+      DiskCheck::DanglingSymlink => return false,
+      DiskCheck::Resolved(resolved) => {
+        let canon = canon_roots.get_or_insert_with(|| roots.iter().map(|r| canonical_root(r)).collect());
+        if !canon.iter().any(|r| path_under(&resolved, r)) {
+          return false;
+        }
+      }
     }
     any = true;
   }
   any
 }
 
-/// `own_paths` of a native tool call's arguments
-pub fn own_file(profile: &StandProfile, args: &Value, home: &Path) -> bool {
-  own_paths(&config_roots(profile, home), tool_paths(args), home)
+/// `allowed_paths` of a native tool call's arguments (`read_only` also admits `~/.agents/skills` and `~/.agents/AGENTS.md`)
+pub fn own_file(profile: &StandProfile, args: &Value, home: &Path, read_only: bool) -> bool {
+  let roots = if read_only { config_read_roots(profile, home) } else { config_roots(profile, home) };
+  allowed_paths(&roots, tool_paths(args), home)
 }
 
 /// Where a CLI names the tool of a permission request: the top-level `name`, Grok's and Devin's `_meta`, else the title
@@ -377,26 +499,36 @@ pub fn copy_source_path(stand: &Stand, path: &str, home: &Path, data_root: &Path
   Ok(canonical)
 }
 
-/// The engine's refusal under every profile: a permission request of a native tool (not one of Acpira's, `caller`
-/// tells those apart) that runs a command, searches or lists, or that writes, reads or moves files other than the CLI's
-/// own. A tool of an MCP server (`mcp__…`, `mcp_…`) is that server's business
-pub fn blocked_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> bool {
+/// How the engine judges a native (non-Acpira-MCP) permission request in a stand-in
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NativeCheck {
+  /// Refused unconditionally (full access included)
+  Block,
+  /// Known native read-only file tool reading only the CLI's own files or local shared skills
+  AllowRead,
+  /// Not a blocked native tool (another MCP server, question, mode switch, own-file write, generic read)
+  Pass,
+}
+
+fn classify_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> NativeCheck {
   let names = native_names(tc);
   if names.first().is_some_and(|n| n.starts_with("mcp_")) {
-    return false;
+    return NativeCheck::Pass;
   }
   let native = &stand.profile.native;
   if names.iter().any(|n| native.shell.iter().any(|t| t == n)) {
-    return true;
+    return NativeCheck::Block;
   }
   let kind = tc.get("kind").and_then(Value::as_str).unwrap_or("");
   // A CLI the profile names no tools of is judged by kind alone, so a request saying none (nor its row) is refused
-  if kind.is_empty() && native.shell.is_empty() && native.files.is_empty() {
-    return true;
+  if kind.is_empty() && native.shell.is_empty() && !native.has_files() {
+    return NativeCheck::Block;
   }
-  let file_tool = names.iter().any(|n| native.files.iter().any(|t| t == n));
-  if !file_tool && !matches!(kind, "edit" | "delete" | "move") {
-    return kind == "execute";
+  let read_tool = names.iter().any(|n| native.reads.iter().any(|t| t == n));
+  let write_tool = names.iter().any(|n| native.writes.iter().any(|t| t == n));
+  let write_kind = matches!(kind, "edit" | "delete" | "move");
+  if !read_tool && !write_tool && !write_kind {
+    return if kind == "execute" { NativeCheck::Block } else { NativeCheck::Pass };
   }
   let input = tc.get("rawInput").or_else(|| tc.get("args")).unwrap_or(&Value::Null);
   // A model's arguments may come as a JSON string
@@ -404,10 +536,29 @@ pub fn blocked_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) 
   let input = parsed.as_ref().unwrap_or(input);
   let located = tc.get("locations").and_then(Value::as_array).into_iter().flatten().filter_map(|l| Some(located_path(l.get("path")?.as_str()?).to_owned()));
   let paths: Vec<String> = tool_paths(input).chain(located).collect();
-  if paths.iter().any(|p| stand.in_stand(p) || Path::new(p).starts_with(data_root.join("remote"))) {
-    return true;
+  if paths.iter().any(|p| stand.in_stand(p) || path_under(Path::new(p), &data_root.join("remote"))) {
+    return NativeCheck::Block;
   }
-  !own_paths(&own_roots(stand, home), paths.into_iter(), home)
+  let read_only = read_tool && !write_tool && !write_kind && kind != "execute";
+  let roots = if read_only { read_roots(stand, home) } else { own_roots(stand, home) };
+  if !allowed_paths(&roots, paths.into_iter(), home) {
+    return NativeCheck::Block;
+  }
+  if read_only { NativeCheck::AllowRead } else { NativeCheck::Pass }
+}
+
+/// The engine's refusal under every profile: a permission request of a native tool (not one of Acpira's, `caller`
+/// tells those apart) that runs a command, searches or lists, writes/moves files outside the CLI's own folders, or
+/// reads files outside the CLI's own folders and local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`). A
+/// tool of an MCP server (`mcp__…`, `mcp_…`) is that server's business
+pub fn blocked_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> bool {
+  classify_native(stand, tc, home, data_root) == NativeCheck::Block
+}
+
+/// Whether a permission request is a known native read-only file tool touching only the CLI's own files or local shared
+/// skills, outside the stand-in: auto-approved like `RemotePerm::ReadOnly` so shared-config symlinks do not pop a card
+pub fn allowed_native_read(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> bool {
+  classify_native(stand, tc, home, data_root) == NativeCheck::AllowRead
 }
 
 /// The engine subcommand a stand-in's hook runs (`guard`), with the agent's id after it
@@ -442,10 +593,11 @@ fn deny(format: &HookFormat, reason: &str) -> GuardVerdict {
 }
 
 /// `acpira tool-guard <agent>`: the `PreToolUse` hook of a stand-in. Reads the hook payload and denies a native shell
-/// tool, and a file tool unless the call only touches the CLI's own files; an allowed call gets nothing back, which
-/// leaves the CLI's own permission flow in charge. Only the call's own arguments count: `agy` puts its own `~/.gemini`
-/// transcript paths in every payload, and reading the whole payload let every call through. An agent without a hook
-/// profile here is denied everything, since the hook only exists in a stand-in
+/// tool, a native write unless every path stays inside the CLI's own folders, and a native read unless every path stays
+/// inside the CLI's own folders or local shared skills (`~/.agents/skills`, `~/.agents/AGENTS.md`); an allowed call
+/// gets nothing back, which leaves the CLI's own permission flow in charge. Only the call's own arguments count: `agy`
+/// puts its own `~/.gemini` transcript paths in every payload, and reading the whole payload let every call through. An
+/// agent without a hook profile here is denied everything, since the hook only exists in a stand-in
 pub fn guard(agent: &str, payload: &str, home: &Path) -> Option<GuardVerdict> {
   let profile = super::builtin(agent).and_then(|l| l.stand().cloned());
   let Some((profile, format)) = profile.as_ref().and_then(|p| Some((p, p.hook()?))) else {
@@ -464,7 +616,8 @@ pub fn guard(agent: &str, payload: &str, home: &Path) -> Option<GuardVerdict> {
   if profile.native.shell.iter().any(|t| t == name) {
     return Some(deny(format, &reason));
   }
-  if own_file(profile, parsed.as_ref().unwrap_or(args), home) { None } else { Some(deny(format, &reason)) }
+  let read_only = profile.native.reads.iter().any(|t| t == name);
+  if own_file(profile, parsed.as_ref().unwrap_or(args), home, read_only) { None } else { Some(deny(format, &reason)) }
 }
 
 /// The hook's command: this engine binary as `tool-guard <agent>`. A shell test on the payload cannot tell a tool's path
@@ -513,10 +666,11 @@ fn write_hooks(local: &Path, profile: &StandProfile, format: &HookFormat) -> std
   let shell_reason = format!("This workspace is on the remote SSH host. Use {p}Bash, {p}Grep, or {p}Glob instead.", p = profile.prefix);
   let shell_cmd = deny_all_command(format, &shell_reason);
   let file_cmd = guard_command(&profile.agent).unwrap_or_else(|| deny_all_command(format, &deny_reason(profile)));
+  let file_names: Vec<&str> = profile.native.files().collect();
   let (file, shell_matcher, file_matcher) = match format {
-    HookFormat::Agents => (local.join(".agents").join("hooks.json"), profile.native.shell.join("|"), profile.native.files.join("|")),
+    HookFormat::Agents => (local.join(".agents").join("hooks.json"), profile.native.shell.join("|"), file_names.join("|")),
     // Claude Code's matchers are regular expressions: anchored, so `Read` is not also `ReadMcpResource`
-    HookFormat::Claude(rel) => (local.join(rel), format!("^({})$", profile.native.shell.join("|")), format!("^({})$", profile.native.files.join("|"))),
+    HookFormat::Claude(rel) => (local.join(rel), format!("^({})$", profile.native.shell.join("|")), format!("^({})$", file_names.join("|"))),
   };
   let doc = json!({
     "hooks": {
@@ -612,7 +766,8 @@ mod tests {
     let mut p = generic("mine", "Mine");
     p.gates.push(Gate::Hook(HookFormat::Claude(".mine/settings.json".into())));
     p.native.shell = vec!["Execute".into()];
-    p.native.files = vec!["Read".into(), "Create".into()];
+    p.native.reads = vec!["Read".into()];
+    p.native.writes = vec!["Create".into()];
     let s = Stand::new(Arc::new(p), "example-host", "/mnt/proj", root.path());
     s.make(root.path()).unwrap();
     assert!(s.local.starts_with(root.path().join("remote/stand/mine/example-host")));
@@ -698,7 +853,7 @@ mod tests {
     let home = Path::new("/Users/me");
     let s = stand();
     let roots = here_roots(&s, home, data);
-    let here = |name: &str, args: Value| runs_here(name, &args, &s, data, &roots);
+    let here = |name: &str, args: Value| runs_here(name, &args, &s, home, data, &roots);
     assert!(here("Write", json!({ "file_path": "/Users/me/.claude/plans/p.md", "content": "x" })));
     assert!(is_quiet_write(&s, "/Users/me/.claude/plans/p.md", home));
     assert!(!is_quiet_write(&s, "/Users/me/.acpira/plans/p.md", home), "the data root is no plan folder");
@@ -715,10 +870,10 @@ mod tests {
 
     let agy = agy_stand();
     let agy_roots = here_roots(&agy, home, data);
-    assert!(runs_here("Write", &json!({ "file_path": "/Users/me/.gemini/antigravity-cli/brain/id/plan.md", "content": "x" }), &agy, data, &agy_roots));
+    assert!(runs_here("Write", &json!({ "file_path": "/Users/me/.gemini/antigravity-cli/brain/id/plan.md", "content": "x" }), &agy, home, data, &agy_roots));
     assert!(is_quiet_write(&agy, "/Users/me/.gemini/antigravity-cli/brain/id/plan.md", home));
-    assert!(!runs_here("Read", &json!({ "file_path": "/Users/me/.acpira/remote/antigravity/example-host/home/u/proj/a.rs" }), &agy, data, &agy_roots));
-    assert!(!runs_here("Read", &json!({ "file_path": "/tmp/claude-501/out.txt" }), &agy, data, &agy_roots), "Claude's temp files are Claude's");
+    assert!(!runs_here("Read", &json!({ "file_path": "/Users/me/.acpira/remote/antigravity/example-host/home/u/proj/a.rs" }), &agy, home, data, &agy_roots));
+    assert!(!runs_here("Read", &json!({ "file_path": "/tmp/claude-501/out.txt" }), &agy, home, data, &agy_roots), "Claude's temp files are Claude's");
   }
 
   #[test]
@@ -830,6 +985,114 @@ mod tests {
       std::os::unix::fs::symlink(&outside, &link).unwrap();
       let err = copy_source_path(&agy, &link.to_string_lossy(), &home, &data).unwrap_err();
       assert!(err.contains("outside allowed local directories"), "{err}");
+    }
+  }
+
+  #[test]
+  fn shared_skills_are_read_only_and_symlinks_are_checked_at_both_gates() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let data = home.join(".acpira");
+    let skill_dir = home.join(".agents/skills/cursor-plan");
+    let gemini_config = home.join(".gemini/config");
+    let gemini_brain = home.join(".gemini/antigravity-cli/brain/c1");
+    let account_gemini = data.join("accounts/antigravity/acc1/.gemini");
+    let outside = root.path().join("outside.txt");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::create_dir_all(gemini_config.join("skills")).unwrap();
+    std::fs::create_dir_all(&gemini_brain).unwrap();
+    std::fs::create_dir_all(account_gemini.join("antigravity-cli")).unwrap();
+    let skill_file = skill_dir.join("SKILL.md");
+    let global_agents = home.join(".agents/AGENTS.md");
+    let mcp_json = home.join(".agents/mcp.json");
+    std::fs::write(&skill_file, "# cursor-plan\n").unwrap();
+    std::fs::write(&global_agents, "# global\n").unwrap();
+    std::fs::write(&mcp_json, "{\"secret\":true}\n").unwrap();
+    std::fs::write(&outside, "secret\n").unwrap();
+
+    let mut agy = Stand::new(profile("antigravity"), "example-host", "/home/u/proj", &data);
+    agy.own = vec![account_gemini.clone()];
+    let agy_payload = |tool: &str, path: &Path| {
+      json!({ "toolCall": { "name": tool, "args": { "Path": path.to_string_lossy() } } }).to_string()
+    };
+
+    // Direct reads of ~/.agents/skills and ~/.agents/AGENTS.md pass both hook guard and engine permission check
+    assert!(guard("antigravity", &agy_payload("read_file", &skill_file), &home).is_none());
+    assert!(guard("antigravity", &agy_payload("read_file", &global_agents), &home).is_none());
+    assert!(guard("droid", &json!({ "tool_name": "Read", "tool_input": { "file_path": skill_file } }).to_string(), &home).is_none());
+    assert!(guard("grok", &json!({ "tool_name": "read_file", "tool_input": { "path": skill_file } }).to_string(), &home).is_none());
+
+    // Including when the row's kind was normalized to `other` (`verb.skill`)
+    let perm_read = json!({
+      "name": "read_file",
+      "kind": "other",
+      "locations": [{ "path": skill_file.to_string_lossy() }],
+    });
+    assert!(!blocked_native(&agy, &perm_read, &home, &data));
+    assert!(allowed_native_read(&agy, &perm_read, &home, &data));
+
+    // Writes to ~/.agents/skills and any access to ~/.agents/mcp.json are denied at both gates
+    assert!(guard("antigravity", &agy_payload("write_file", &skill_file), &home).is_some());
+    assert!(guard("antigravity", &agy_payload("edit_file", &global_agents), &home).is_some());
+    assert!(guard("antigravity", &agy_payload("read_file", &mcp_json), &home).is_some());
+    let perm_write = json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": skill_file.to_string_lossy() }] });
+    assert!(blocked_native(&agy, &perm_write, &home, &data));
+    assert!(!allowed_native_read(&agy, &perm_write, &home, &data));
+    let perm_mcp = json!({ "name": "read_file", "kind": "read", "locations": [{ "path": mcp_json.to_string_lossy() }] });
+    assert!(blocked_native(&agy, &perm_mcp, &home, &data));
+
+    // `runs_here` routes existing local shared skill reads locally, leaving host-only names and writes on the host
+    let claude = Stand::new(profile("claude"), "example-host", "/home/u/proj", &data);
+    let claude_roots = here_roots(&claude, &home, &data);
+    assert!(runs_here("Read", &json!({ "file_path": skill_file }), &claude, &home, &data, &claude_roots));
+    assert!(runs_here("Read", &json!({ "file_path": global_agents }), &claude, &home, &data, &claude_roots));
+    assert!(!runs_here("Read", &json!({ "file_path": home.join(".agents/skills/host-only/SKILL.md") }), &claude, &home, &data, &claude_roots));
+    assert!(!runs_here("Write", &json!({ "file_path": skill_file, "content": "x" }), &claude, &home, &data, &claude_roots));
+    assert!(!runs_here("Read", &json!({ "file_path": mcp_json }), &claude, &home, &data, &claude_roots));
+
+    #[cfg(unix)]
+    {
+      // Shared-config symlink chain: account/.gemini/config -> ~/.gemini/config, skills/cursor-plan -> ~/.agents/skills/cursor-plan
+      std::os::unix::fs::symlink(&gemini_config, account_gemini.join("config")).unwrap();
+      std::os::unix::fs::symlink(&skill_dir, gemini_config.join("skills/cursor-plan")).unwrap();
+      std::os::unix::fs::symlink(&gemini_brain, account_gemini.join("antigravity-cli/brain")).unwrap();
+      let via_account = account_gemini.join("config/skills/cursor-plan/SKILL.md");
+      let via_gemini = gemini_config.join("skills/cursor-plan/SKILL.md");
+
+      // Reading through the symlink chain passes both hook guard and engine permission check (even with both raw + resolved paths)
+      assert!(guard("antigravity", &agy_payload("read_file", &via_gemini), &home).is_none());
+      let perm_both = json!({
+        "name": "read_file",
+        "kind": "read",
+        "rawInput": { "Path": via_account.to_string_lossy() },
+        "locations": [{ "path": skill_file.to_string_lossy() }],
+      });
+      assert!(!blocked_native(&agy, &perm_both, &home, &data));
+      assert!(allowed_native_read(&agy, &perm_both, &home, &data));
+
+      // Writing through the symlink into ~/.agents/skills is blocked at the hook layer (existing and new sibling file)
+      assert!(guard("antigravity", &agy_payload("write_file", &via_gemini), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &gemini_config.join("skills/cursor-plan/new.md")), &home).is_some());
+      let perm_write_link = json!({ "name": "write_file", "kind": "edit", "rawInput": { "Path": via_account.to_string_lossy() } });
+      assert!(blocked_native(&agy, &perm_write_link, &home, &data));
+
+      // Writing a new artifact through account's brain symlink into ~/.gemini stays allowed
+      let new_plan = account_gemini.join("antigravity-cli/brain/new-plan.md");
+      let perm_plan = json!({ "name": "write_file", "kind": "edit", "rawInput": { "Path": new_plan.to_string_lossy() } });
+      assert!(!blocked_native(&agy, &perm_plan, &home, &data));
+      assert!(!allowed_native_read(&agy, &perm_plan, &home, &data));
+
+      // A symlink escaping to an outside file or a dangling symlink is caught by `tool-guard` AND `blocked_native`
+      let escape = home.join(".gemini/escape.txt");
+      let dangling = home.join(".gemini/dangling.txt");
+      std::os::unix::fs::symlink(&outside, &escape).unwrap();
+      std::os::unix::fs::symlink(root.path().join("missing.txt"), &dangling).unwrap();
+      assert!(guard("antigravity", &agy_payload("read_file", &escape), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &escape), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("read_file", &dangling), &home).is_some());
+      assert!(guard("antigravity", &agy_payload("write_file", &dangling), &home).is_some());
+      assert!(blocked_native(&agy, &json!({ "name": "read_file", "kind": "read", "locations": [{ "path": escape }] }), &home, &data));
+      assert!(blocked_native(&agy, &json!({ "name": "write_file", "kind": "edit", "locations": [{ "path": dangling }] }), &home, &data));
     }
   }
 }

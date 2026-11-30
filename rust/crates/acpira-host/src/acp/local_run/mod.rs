@@ -89,8 +89,22 @@ pub struct OwnFiles {
 pub struct NativeTools {
   /// Commands, searches, listings, moves: always refused
   pub shell: Vec<String>,
-  /// File reads and writes: refused unless every path they name is one of the CLI's own files
-  pub files: Vec<String>,
+  /// Read-only file tools: refused unless every path they name is one of the CLI's own files or a local shared skill
+  pub reads: Vec<String>,
+  /// File writes and edits: refused unless every path they name is one of the CLI's own files
+  pub writes: Vec<String>,
+}
+
+impl NativeTools {
+  /// Every native file tool (reads and writes together)
+  pub fn files(&self) -> impl Iterator<Item = &str> {
+    self.reads.iter().chain(&self.writes).map(String::as_str)
+  }
+
+  /// Whether the profile names any native file tool
+  pub fn has_files(&self) -> bool {
+    !self.reads.is_empty() || !self.writes.is_empty()
+  }
 }
 
 /// One CLI in a stand-in folder
@@ -219,7 +233,8 @@ fn claude() -> StandProfile {
       // CLI 2.1.300: the deferred Monitor runs a command, the worktree tools a git checkout of the folder. Names an older
       // CLI lacks are ignored by it
       shell: strs(&["Bash", "BashOutput", "KillShell", "PowerShell", "Grep", "Glob", "LS", "LSP", "Monitor", "EnterWorktree", "ExitWorktree"]),
-      files: strs(&["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]),
+      reads: strs(&["Read"]),
+      writes: strs(&["Write", "Edit", "MultiEdit", "NotebookEdit"]),
     },
     own_note: "Your own files on this machine (plans, memory, saved outputs) stay here, and the same tools reach them.".into(),
   }
@@ -258,11 +273,8 @@ fn antigravity() -> StandProfile {
         "delete_directory",
         "move",
       ]),
-      files: strs(&[
-        "read_file",
-        "view_file",
-        "view_file_outline",
-        "view_code_item",
+      reads: strs(&["read_file", "view_file", "view_file_outline", "view_code_item"]),
+      writes: strs(&[
         "write_file",
         "write_to_file",
         "edit_file",
@@ -297,7 +309,11 @@ fn droid() -> StandProfile {
     gates: vec![Gate::Hook(HookFormat::Claude(".factory/settings.json".into()))],
     own_cards: true,
     own: OwnFiles { dirs: strs(&[".factory"]), ..Default::default() },
-    native: NativeTools { shell: strs(&["Execute", "Grep", "Glob", "LS"]), files: strs(&["Read", "Create", "Edit", "MultiEdit", "ApplyPatch"]) },
+    native: NativeTools {
+      shell: strs(&["Execute", "Grep", "Glob", "LS"]),
+      reads: strs(&["Read"]),
+      writes: strs(&["Create", "Edit", "MultiEdit", "ApplyPatch"]),
+    },
     own_note: gated_note("acpira___", "~/.factory"),
     ..generic("droid", "Droid")
   }
@@ -314,7 +330,8 @@ fn grok() -> StandProfile {
     own: OwnFiles { dirs: strs(&[".grok"]), ..Default::default() },
     native: NativeTools {
       shell: strs(&["run_terminal_command", "run_terminal_cmd", "grep", "hashline_grep", "list_dir", "glob", "find"]),
-      files: strs(&["read_file", "hashline_read", "write", "search_replace", "hashline_edit", "apply_patch"]),
+      reads: strs(&["read_file", "hashline_read"]),
+      writes: strs(&["write", "search_replace", "hashline_edit", "apply_patch"]),
     },
     own_note: gated_note("acpira__", "~/.grok"),
     ..generic("grok", "Grok Build")
@@ -324,7 +341,11 @@ fn grok() -> StandProfile {
 /// OpenCode (`opencode acp` 1.18.15): its inline configuration denies the native tools, which takes them off the
 /// model's list; it merges over the user's own configuration
 fn opencode() -> StandProfile {
-  let native = NativeTools { shell: strs(&["bash", "grep", "glob", "list"]), files: strs(&["read", "write", "edit", "multiedit", "patch", "apply_patch"]) };
+  let native = NativeTools {
+    shell: strs(&["bash", "grep", "glob", "list"]),
+    reads: strs(&["read"]),
+    writes: strs(&["write", "edit", "multiedit", "patch", "apply_patch"]),
+  };
   // `edit` is the permission of every writing tool; a path outside the folder asks under `external_directory`
   let deny: serde_json::Map<String, Value> =
     ["bash", "grep", "glob", "list", "read", "edit", "external_directory"].iter().map(|t| ((*t).to_owned(), Value::String("deny".into()))).collect();
@@ -351,7 +372,8 @@ fn dsh() -> StandProfile {
     own: OwnFiles { dirs: strs(&[".dsh"]), ..Default::default() },
     native: NativeTools {
       shell: strs(&["bash", "pwsh", "grep", "glob", "job_output", "job_list", "job_kill"]),
-      files: strs(&["read", "read_image", "write", "edit", "apply_patch"]),
+      reads: strs(&["read", "read_image"]),
+      writes: strs(&["write", "edit", "apply_patch"]),
     },
     own_note: gated_note(DEFAULT_PREFIX, "~/.dsh"),
     ..generic("dsh", "DSH")
@@ -452,7 +474,7 @@ mod tests {
       let Some(LocalRun::Stand(p)) = builtin(id) else { panic!("{id} runs in a stand-in") };
       assert!(!p.gates.is_empty(), "{id} needs more than the permission refusal");
       assert_eq!(p.agent, id);
-      assert!(!p.native.shell.is_empty() && !p.native.files.is_empty(), "{id} names its native tools");
+      assert!(!p.native.shell.is_empty() && !p.native.reads.is_empty() && !p.native.writes.is_empty(), "{id} names its native tools");
     }
     assert_eq!(builtin("acpira"), Some(LocalRun::Native));
     assert_eq!(builtin("codex"), Some(LocalRun::Exec));
