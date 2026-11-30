@@ -17,6 +17,8 @@ const storage = (): StorageApi => {
 function launch(localStorage: StorageApi, sessionStorage = storage(), profile = '') {
   const window = {
     top: undefined as unknown,
+    // init.js swaps channel payloads onto window message events, which these tests never post
+    addEventListener() {},
     __TAURI_INTERNALS__: { invoke: async () => {}, transformCallback: () => 1 },
     __acpiraApi: undefined as { getState(): Record<string, unknown> | undefined; setState(state: unknown): void } | undefined,
   };
@@ -123,6 +125,7 @@ describe('touch pinch window zoom', () => {
     const listeners = new Map<string, Array<(e: Record<string, unknown>) => void>>();
     const window = {
       top: undefined as unknown,
+      addEventListener() {},
       __TAURI_INTERNALS__: {
         invoke: async (cmd: string, args: unknown) => { calls.push({ cmd, args }); },
         transformCallback: () => 1,
