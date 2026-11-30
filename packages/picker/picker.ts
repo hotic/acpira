@@ -11,10 +11,15 @@ const CONTEXT_ANSWER_MS = 10_000;
 
 (() => {
   const w = window as Window & { __acpiraPicker?: true; acpira?: unknown };
+  // The proxy puts this tag first in <head> so it runs before the page's scripts. It takes itself out of the DOM at once:
+  // a server-rendered page hydrates against its own markup, and React claims a sync <script> by position, so a leftover
+  // tag there reads as a hydration mismatch the page never had
+  const self = document.currentScript as HTMLScriptElement | null;
+  self?.remove();
   // A page that pulls the script in twice (an injected document.write, an SPA re-rendering <head>) keeps the first
   if (w.__acpiraPicker || window.parent === window) return;
   w.__acpiraPicker = true;
-  const token = new URL((document.currentScript as HTMLScriptElement | null)?.src ?? location.href).searchParams.get('t') ?? '';
+  const token = new URL(self?.src ?? location.href).searchParams.get('t') ?? '';
   if (!token) return;
 
   const send = (msg: PickerMsg) => window.parent.postMessage({ acpiraPicker: token, msg }, '*');
