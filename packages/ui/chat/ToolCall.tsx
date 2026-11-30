@@ -21,7 +21,7 @@ import { GeneratedImages } from './GeneratedImage';
 import { ShownWidget } from './AgentWidget';
 import { ShownVideos } from './AgentVideo';
 import { TerminalOutput, ToolOutput } from './Terminal';
-import { isSkillTool, isWorkflowRun, toolTarget } from './folding';
+import { clampTarget, isSkillTool, isWorkflowRun, toolTarget } from './folding';
 import { computerApp, computerStepParts, computerSteps, isComputerTool } from './computerTools';
 import { ToolLabel } from './ToolLabel';
 import { AsyncTaskStopContext, CommandStopContext, OpenToolFileContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext, WorkflowProgressContext } from '../markdown/fileLinks';
@@ -71,7 +71,7 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   const seconds = useToolSeconds(block);
   // A shell command the agent handed over verbatim: the row shows it on one line (truncated to the row), the card wraps it whole.
   // Title-derived targets may be prose, and background wait / kill rows name another command, so both stay on the row
-  const command = execute && block.targetMono && !block.verbKey && block.target?.trim() ? block.target : undefined;
+  const command = execute && block.targetMono && !block.verbKey && block.target?.trim() ? clampTarget(block.target) : undefined;
   const files = toolFiles(block);
   const images = block.kind === 'read' ? toolImages(block) : undefined;
   const visibleContent = visibleToolContents(block);

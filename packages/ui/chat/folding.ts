@@ -149,7 +149,18 @@ export function toolTarget(block: ToolCallBlock): string | undefined {
     return block.verbKey === 'verb.readSession' ? sessionReadLabel(sessionRead(rest)) : rest;
   }
   return block.kind === 'switch_mode' && block.target && !block.targetMono
-    ? planApprovalTitle(block.target, getLocale()) : block.target;
+    ? planApprovalTitle(block.target, getLocale()) : clampTarget(block.target);
+}
+
+// Longest unbroken run a target keeps; the rest of the run becomes an ellipsis. An agent writing a file as base64 through
+// `echo '…' >> file` sends 64 KB single-word commands, and WebKit stalled for seconds laying one out in the wrapped
+// command card (each row's truncated copy cost too). Runs this long are never read, and normal scripts, heredocs
+// included, break at whitespace well before it
+const TARGET_RUN_MAX = 1000;
+const LONG_RUN = new RegExp(`\\S{${TARGET_RUN_MAX + 1},}`, 'g');
+export function clampTarget<T extends string | undefined>(target: T): T {
+  if (!target || target.length <= TARGET_RUN_MAX) return target;
+  return target.replace(LONG_RUN, run => run.slice(0, TARGET_RUN_MAX) + '…') as T;
 }
 
 // A short run of turns is listed ("turns 2, 3"); only a long one shows as a span
