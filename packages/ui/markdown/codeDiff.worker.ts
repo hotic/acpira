@@ -1,7 +1,7 @@
 import type { DiffLine, DiffSource } from '@acpira/shared/transcript';
 import type { CodeDiffRow } from './codeDiff';
 import { highlightDiff } from './codeDiffHighlight';
-import { tokenizeCode, type CodeTheme, type CodeToken, type Language } from './codeSyntax';
+import { tokenizeCode, type CodePrefixCache, type CodeTheme, type CodeToken, type Language } from './codeSyntax';
 
 // `theme`: the scheme the tokens get their colours for; `parts`: the lines tokenized so far are sent ahead of the whole
 // result (`part`), for a file shown while it colours; `codes`: many short sources (a file's removed hunks) as one run,
@@ -36,6 +36,7 @@ const nextTurn = () => new Promise<void>(resolve => {
 // file just opened) ends within a few turns however long the others are. A run that has gone TURN_MS since its last turn
 // lets the queued messages in at its next pause, and a cancelled one ends there
 const TURN_MS = 16;
+const fencePrefixes: CodePrefixCache = [];
 const runs = new Map<number, { cancelled: boolean }>();
 class Cancelled extends Error {}
 
@@ -72,7 +73,7 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     } : undefined;
     let result: HighlightResult;
     if (data.kind === 'diff') result = await highlightDiff(data.lines, data.theme, data.source, data.path, pause);
-    else if (data.kind === 'code') result = await tokenizeCode(data.text, data.language, data.theme, pause, progress);
+    else if (data.kind === 'code') result = await tokenizeCode(data.text, data.language, data.theme, pause, progress, data.parts ? undefined : fencePrefixes);
     else {
       const each: CodeToken[][][] = [];
       for (const text of data.texts) each.push(await tokenizeCode(text, data.language, data.theme, pause));

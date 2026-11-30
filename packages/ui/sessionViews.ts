@@ -1,6 +1,6 @@
-import { applySession, reuse } from '@acpira/shared/reuse';
+import { reuse } from '@acpira/shared/reuse';
 import { applySessionPatch, type SessionPatch } from '@acpira/shared/sessionPatch';
-import type { SessionView } from '@acpira/shared/transcript';
+import type { AgentTurn, SessionView } from '@acpira/shared/transcript';
 
 // Sessions whose last view the page keeps after switching away. At least the host's SENT_VIEWS_MAX
 // (rust/crates/acpira-shared/src/session_patch.rs): the host only patches against views it sent within its own bound, so
@@ -60,7 +60,7 @@ export class SessionViews {
     if (this.leaving && p.id === this.leaving && this.current?.id !== p.id) {
       const base = this.views.get(p.id);
       const updated = applySessionPatch(base, p);
-      if (updated && base) this.views.set(p.id, applySession(base, updated));
+      if (updated && base) this.views.set(p.id, reusePatch(base, updated, p));
       else this.views.delete(p.id);
       return 'stale';
     }
@@ -69,7 +69,7 @@ export class SessionViews {
     const cur = this.current;
     const onScreen = cur?.id === p.id;
     const next = applySessionPatch(onScreen ? cur : this.views.get(p.id), p);
-    if (next) return this.show(onScreen ? applySession(cur, next) : next);
+    if (next) return this.show(onScreen ? reusePatch(cur, next, p) : next);
     if (onScreen && cur.rev != null && cur.rev >= (p.view.rev ?? 0)) return 'stale';
     this.views.delete(p.id);
     return undefined;
@@ -96,4 +96,48 @@ export class SessionViews {
 // (memoized turns skip re-rendering), with no rev check (see the class comment)
 function adopt(current: SessionView | undefined, next: SessionView): SessionView {
   return current?.id === next.id ? reuse(current, next) : next;
+}
+
+// applySessionPatch already copied the kept prefixes by reference. Compare only the incoming tails and metadata.
+function reusePatch(base: SessionView, next: SessionView, patch: SessionPatch): SessionView {
+  if (base.id !== next.id) return next;
+  if (next.rev != null && base.rev != null && next.rev <= base.rev) return base;
+  const turns = next.turns;
+  const keep = turns.length - patch.turns.length;
+  let same = base.turns.length === turns.length;
+  for (let i = keep; i < turns.length; i++) {
+    const previous = base.turns[i];
+    const turn = turns[i]!;
+    let kept = turn;
+    if (i === keep && patch.keepBlocks !== undefined && previous?.role === 'agent' && turn.role === 'agent') {
+      kept = reuseBlockTail(previous, turn, turn.blocks.length - (patch.blocks?.length ?? 0));
+    } else if (previous !== undefined) {
+      kept = reuse(previous, turn);
+    }
+    turns[i] = kept;
+    if (kept !== previous) same = false;
+  }
+  next.turns = base.turns;
+  const view = reuse(base, next);
+  if (same) return view;
+  if (view === base) return { ...view, turns };
+  view.turns = turns;
+  return view;
+}
+
+function reuseBlockTail(base: AgentTurn, next: AgentTurn, keep: number): AgentTurn {
+  const blocks = next.blocks;
+  let same = base.blocks.length === blocks.length;
+  for (let i = keep; i < blocks.length; i++) {
+    const previous = base.blocks[i];
+    const kept = previous === undefined ? blocks[i]! : reuse(previous, blocks[i]!);
+    blocks[i] = kept;
+    if (kept !== previous) same = false;
+  }
+  next.blocks = base.blocks;
+  const turn = reuse(base, next);
+  if (same) return turn;
+  if (turn === base) return { ...turn, blocks };
+  turn.blocks = blocks;
+  return turn;
 }

@@ -91,19 +91,32 @@ const FIRST_SLICE = 512;
 // the rest the last token's colour, after holding the worker for a second, and the row filled with spans
 const MAX_LINE = 20_000;
 
+// Grammar identity changes when Shiki loads a lazy embedded language (e.g. inside Markdown).
+interface CodePrefix { grammar: object; theme: CodeTheme; source: string; lines: CodeToken[][]; state: GrammarState }
+export type CodePrefixCache = CodePrefix[];
+const MAX_PREFIXES = 16;
+const MAX_HISTORY_CHARS = 256 * 1024;
+
 // Tokenize each complete side before diffing so multiline strings and comments
 // keep their grammar state across line boundaries and omitted context. `theme`: the scheme whose colours the tokens get
 export async function tokenizeCode(text: string, language: Language | null, theme: CodeTheme, pause?: () => Promise<void>,
-  progress?: (lines: readonly CodeToken[][]) => void): Promise<CodeToken[][]> {
+  progress?: (lines: readonly CodeToken[][]) => void, prefixes?: CodePrefixCache): Promise<CodeToken[][]> {
   if (!language) return sourceLines(text).map(line => [{ text: line }]);
   const h = await getHighlighter();
   let task = loading.get(language);
   if (!task) { task = h.loadLanguage(grammars[language]()); loading.set(language, task); }
   await task;
-  const source = text.replace(/\r\n/g, '\n');
-  const lines = pause ? source.split('\n') : [source];
-  const out: CodeToken[][] = [];
-  let state: GrammarState | undefined;
+  const grammar = prefixes && h.getLanguage(language);
+  const hit = prefixes?.find(p => p.grammar === grammar && p.theme === theme && text.startsWith(p.source));
+  const suffix = hit ? text.slice(hit.source.length) : text;
+  // Shiki also normalizes CRLF inside a slice. Preserve the original slice boundaries
+  // for double CRs, whose second normalization would otherwise depend on the checkpoint.
+  if (prefixes && suffix.includes('\r\r\n')) return tokenizeCode(text, language, theme, pause, progress);
+  const source = suffix.replace(/\r\n/g, '\n');
+  const lines = pause || prefixes ? source.split('\n') : [source];
+  const out = hit ? hit.lines.slice() : [];
+  let state = hit?.state;
+  let checkpoint = hit;
   for (let at = 0, budget = FIRST_SLICE; at < lines.length;) {
     const started = performance.now();
     // The slice: whole lines up to `budget` characters, at least one; `tokenized` leaves out blank lines and lines past
@@ -111,7 +124,9 @@ export async function tokenizeCode(text: string, language: Language | null, them
     let end = at;
     let chars = 0;
     let tokenized = 0;
-    while (end < lines.length && (end === at || chars < budget)) {
+    // Stop just before the unfinished line to take its incoming grammar state.
+    const limit = prefixes && at < lines.length - 1 ? lines.length - 1 : lines.length;
+    while (end < limit && (end === at || chars < budget)) {
       const size = lines[end++]!.length + 1;
       chars += size;
       if (size <= MAX_LINE && /\S/.test(lines[end - 1]!)) tokenized += size;
@@ -119,14 +134,35 @@ export async function tokenizeCode(text: string, language: Language | null, them
     const tokens = h.codeToTokensBase(lines.slice(at, end).join('\n'), { lang: language, theme: THEMES[theme], grammarState: state, tokenizeMaxLineLength: MAX_LINE });
     for (const line of tokens) out.push(mergeTokens(line, theme));
     at = end;
-    if (!pause) break;
     if (at < lines.length) {
       state = h.getLastGrammarState(tokens);
+      if (prefixes && !state) {
+        const full = await tokenizeCode(text, language, theme);
+        await pause?.();
+        return full;
+      }
+      if (grammar && state && at === lines.length - 1) {
+        checkpoint = { grammar, theme, source: text.slice(0, text.lastIndexOf('\n') + 1), lines: out.slice(), state };
+      }
       // A slice of blank or skipped lines alone says nothing of the rate, and keeps the budget
       if (tokenized) budget = Math.max(1, Math.min(budget * 2, Math.round(tokenized * SLICE_MS / Math.max(1, performance.now() - started))));
       progress?.(out);
     }
-    await pause();
+    await pause?.();
+  }
+  if (prefixes && checkpoint && h.getLanguage(language) === grammar) {
+    const index = hit ? prefixes.indexOf(hit) : -1;
+    if (index >= 0) prefixes.splice(index, 1);
+    prefixes.unshift(checkpoint);
+    // Keep the current fence even when it alone exceeds the history budget.
+    let chars = checkpoint.source.length;
+    for (let i = 1; i < prefixes.length; i++) {
+      chars += prefixes[i]!.source.length;
+      if (i >= MAX_PREFIXES || chars > MAX_HISTORY_CHARS) {
+        prefixes.length = i;
+        break;
+      }
+    }
   }
   return out;
 }

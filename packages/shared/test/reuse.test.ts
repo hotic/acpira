@@ -27,6 +27,31 @@ describe('reuse', () => {
     expect(reuse(previous, clone(previous))).toBe(previous);
   });
 
+  it('keeps equal sparse arrays and null-prototype records by reference', () => {
+    const previous = Object.assign(Object.create(null) as Record<string, unknown>, { list: [, { value: undefined }] });
+    const next = Object.assign(Object.create(null) as Record<string, unknown>, { list: [, { value: undefined }] });
+    expect(reuse(previous, next)).toBe(previous);
+  });
+
+  it('copies the incoming holes when a later array entry changes', () => {
+    const before = { text: 'same' };
+    const previous = [1, before, 2];
+    const next = [, { text: 'same' }, 3];
+    const merged = reuse(previous, next);
+    expect(0 in merged).toBe(false);
+    expect(merged[1]).toBe(before);
+    expect(merged[2]).toBe(3);
+  });
+
+  it('uses strict equality for NaN and signed zero even when copying a prefix', () => {
+    const previous = { zero: -0, array: [-0, NaN] };
+    const merged = reuse(previous, { zero: 0, array: [0, NaN] });
+    expect(merged).not.toBe(previous);
+    expect(merged.zero).toBe(0);
+    expect(merged.array[0]).toBe(0);
+    expect(reuse([-0], [0])[0]).toBe(-0);
+  });
+
   it('keeps unchanged turns and blocks while the streaming turn takes the new values', () => {
     const previous = view();
     const next = clone(previous);

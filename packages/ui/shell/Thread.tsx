@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import type { AgentId, AgentInfo, ForkOrigin, FailureAction, SlashCommand, Turn, UserTurn } from '@acpira/shared/transcript';
+import type { AgentId, AgentInfo, AgentTurn, ForkOrigin, FailureAction, SlashCommand, Turn, UserTurn } from '@acpira/shared/transcript';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import { useAppearance } from '../appearance';
 import { useLocale } from '../i18n';
@@ -158,98 +158,51 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   // Group the session's subagent nodes by the turn that announced them; unchanged arrays keep their
   // reference so memoized turns do not re-render on an unrelated child update
   const byTurnRef = useRef<Map<number, SubagentSummary[]> | undefined>(undefined);
-  const byTurn = nodesByTurn(subagents ?? [], byTurnRef.current);
-  byTurnRef.current = byTurn;
+  const byTurn = useMemo(() => {
+    const groups = nodesByTurn(subagents ?? [], byTurnRef.current);
+    byTurnRef.current = groups;
+    return groups;
+  }, [subagents]);
 
-  // Each user message sticks only within its own exchange. Automatic commands belong
-  // to the preceding exchange so compaction does not replace the user's context.
-  let i = 0;
-  // A submitted prompt may already be visible below the active /compact turn.
-  let activeAgentIndex = turns.length - 1;
-  while (activeAgentIndex >= 0 && turns[activeAgentIndex]?.role !== 'agent') activeAgentIndex--;
-  const exchangeSlots: { key: number; items: { ti: number; index: number }[] }[] = [];
-  turns.forEach((turn, ti) => {
-    const previous = turns[ti - 1];
-    if (planExecutionId(turn, previous)) return;
-    const index = Math.min(i, STAGGER_CAP);
-    i += turn.role === 'agent' ? turn.blocks.length + 1 : 1;
-    if (!exchangeSlots.length || (turn.role === 'user' && !turn.auto)) {
-      exchangeSlots.push({ key: ti, items: [] });
-    }
-    exchangeSlots[exchangeSlots.length - 1]!.items.push({ ti, index });
-  });
+  const layoutRef = useRef<ExchangeLayout>(undefined);
+  const layout = layoutExchanges(turns, layoutRef.current);
+  useLayoutEffect(() => { layoutRef.current = layout; }, [layout]);
+  const { slots: exchangeSlots, starts } = layout;
   const window = useExchangeWindow(exchangeSlots.length, ref, follow, opening);
   if (searchBridge) {
     searchBridge.current = { mountAll: () => window.showFrom(0), releaseFollow: () => follow.release() };
   }
-  const starts = exchangeSlots.map(e => e.key);
   useSessionOutline(ref, session, turns, starts, running, { mount: turn => window.showFrom(starts.indexOf(turn)), release: () => follow.release() });
   // The context report's hover or pick lights its calls' rows here and dims the rest (chat/reportLink.ts)
   useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, starts, showFrom: window.showFrom, release: () => follow.release() });
-  // The prompt "Set as goal" hangs under: the last one the user typed, unless it was a slash command
+
+  const withNodes = useMemo(() => {
+    const exchanges = new Set<number>();
+    for (const ti of byTurn.keys()) exchanges.add(exchangeAt(starts, ti));
+    return exchanges;
+  }, [starts, byTurn]);
+  // A submitted prompt may already be visible below the active /compact turn.
+  const lastTurn = turns.length - 1;
+  let activeTurn = running ? lastTurn : -1;
+  while (activeTurn >= 0 && turns[activeTurn]?.role !== 'agent') activeTurn--;
+  const activeExchange = exchangeAt(starts, activeTurn);
   const canFork = Boolean(useContext(TurnActionsContext)?.fork);
-  // The fork boundary follows the exchange that holds the last copied turn, as a row of its own: inside that exchange it
-  // would stand after the reply's action row, which the exchange spacing keys off
-  const forkAfter = forkedFrom ? exchangeSlots.filter(e => e.key <= forkedFrom.turnIndex).length - 1 : -1;
-  // Track explicitly whether each exchange (and the thread tail) ends in TurnActions: WKWebView does not invalidate
-  // `:has(> :last-child > [data-turn-actions]:last-child)` when a sibling (such as an auto `/compact` turn) is appended.
-  const renderedExchanges = exchangeSlots.slice(window.start).map((slot, offset) => {
-    const k = window.start + offset;
-    const messages: ReactNode[] = [];
-    let endsWithActions = false;
-    for (const { ti, index } of slot.items) {
-      const turn = turns[ti]!;
-      const previous = turns[ti - 1];
-      const compacting = previous?.role === 'user' && /^\/compact(?:\s|$)/.test(previous.text.trim());
-      // Fold memory key: the session plus the turn's position and start time, so an edited-away turn at the same index does not inherit a choice
-      const memoryKey = replayKey !== undefined ? `${replayKey}:${ti}:${turn.role === 'agent' ? turn.startedAt ?? '' : ''}` : undefined;
-      // Session-wide nodes only reach turns that announce one; handing the list to every
-      // memoized turn would re-render all of them on each child activity tick.
-      const mine = turn.role === 'agent' ? byTurn.get(ti) : undefined;
-      // An automatic account switch or a Retry continues the cut-off turn: the pair reads as one reply, with the switch
-      // notice or the error row as the only seam, so the cut-off half drops its action row and the continuation joins it
-      const next = turns[ti + 1];
-      // Summoned agents' reports continue the exchange the same way: the reply above, the report rows and the reply they
-      // wake read as one answer, so only the woken reply keeps an action row (one in the middle stood as a blank on
-      // desktop, where it shows on hover, and as a stray bar on phones)
-      const switchedAway = next?.role === 'user' && (isContinue(next) || next.autoReason === 'subagents');
-      // The reply woken by summoned agents' reports hugs the one-line report row above it, like a continuation
-      const switchedIn = previous?.role === 'user' && (isContinue(previous) || previous.autoReason === 'subagents');
-      const afterRows = switchedIn && previous.autoReason === 'subagents' && !isContinue(previous);
-      // The engine's own /compact (a hidden prompt) closes the exchange above: its row stands under the reply's action
-      // row at a row's pitch, as one of that reply's steps would, instead of a message gap off it (the row floated in a
-      // band twice the gap to the next prompt)
-      const afterActions = compacting && previous.auto === true && endsWithActions;
-      if (turn.role === 'user' && !turn.auto) {
-        endsWithActions = false;
-        // Key by slot index so an edited prompt stays mounted across its new turn id and finishes its height glide smoothly.
-        // Plugin buttons under a typed prompt (the prompt.actions slot); nothing renders without one
-        messages.push(
-          <HistoryMessage key={ti} turn={turn} turnIndex={ti} index={index} blobUrl={blobUrl} commands={commands} summons={summons} />,
-          <PromptActions key={`actions${ti}`} session={session} turn={ti} text={turn.text} />,
-        );
-        continue;
-      }
-      const last = ti === turns.length - 1;
-      if (turn.role === 'user') {
-        // Automatic user turns render nothing unless they carry visible subagent handback rows (HistoryMessage.tsx)
-        if (turn.autoReason === 'subagents' && shownReports(turn.text).length > 0) endsWithActions = false;
-        messages.push(<HistoryMessage key={ti} turn={turn} turnIndex={ti} index={index} blobUrl={blobUrl} commands={commands} summons={summons} />);
-      } else {
-        const turnRunning = running && ti === activeAgentIndex && !turn.stop;
-        endsWithActions = !switchedAway && !turnRunning && !compacting && showsTurnActions(turn, canFork);
-        // Tie the reply key to its preceding prompt's id (stable when a heldPrompt lands, fresh when an edit replaces the turn)
-        // so a replacement reply mounts clean instead of inheriting the previous turn's fold refs and delayed CSS transitions
-        const agentKey = previous?.role === 'user' && previous.id ? `a:${ti}:${previous.id}` : `a:${ti}:${turn.startedAt ?? ''}`;
-        messages.push(<AgentMessage key={agentKey} turn={turn} index={index} compacting={compacting} running={turnRunning} onPermission={onPermission} memoryKey={memoryKey}
-          turnIndex={ti} last={last} settings={previous?.role === 'user' ? previous.settings : undefined} actions={!switchedAway} joined={afterRows || afterActions ? 'rows' : switchedIn}
-          subagents={mine} allSubagents={mine ? subagents : undefined} onInspect={onInspect} onFailureAction={last ? onFailureAction : undefined} />);
-      }
-    }
-    return { key: slot.key, k, messages, endsWithActions };
-  });
-  const lastExchange = renderedExchanges.at(-1);
-  const tailEndsWithActions = Boolean(lastExchange?.endsWithActions && !(forkedFrom && lastExchange.k === forkAfter));
+  const forkAfter = forkedFrom ? exchangeAt(starts, forkedFrom.turnIndex) : -1;
+  // The boundary is a sibling so the exchange's spacing still keys off its reply's action row.
+  const boundary = useMemo(() => forkedFrom && <ForkBoundary origin={forkedFrom} agents={agents} agentId={agentId} />,
+    [forkedFrom, agents, agentId]);
+  const lastExchange = exchangeSlots.length - 1;
+  const tailEndsWithActions = lastExchange !== forkAfter && endsWithTurnActions(exchangeSlots[lastExchange], activeTurn, canFork);
+  const renderedExchanges: ReactNode[] = [];
+  for (let k = window.start; k < exchangeSlots.length; k++) {
+    const slot = exchangeSlots[k]!;
+    const hasNodes = withNodes.has(k);
+    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} exchangeRef={exchangeRef} session={session} replayKey={replayKey}
+      blobUrl={blobUrl} commands={commands} summons={summons} activeTurn={k === activeExchange ? activeTurn : -1}
+      lastTurn={k === lastExchange ? lastTurn : -1} canFork={canFork} boundary={k === forkAfter ? boundary : undefined}
+      byTurn={hasNodes ? byTurn : undefined} subagents={hasNodes ? subagents : undefined} onInspect={onInspect}
+      onPermission={onPermission} onFailureAction={k === lastExchange ? onFailureAction : undefined} />);
+  }
   // The right padding gives the scrollbar gutter back, so the transcript's edges line up with the header and the dock.
   // Focusable (tabIndex -1) so a press in the transcript takes focus off the composer: VS Code's webview runs ⌘C as
   // execCommand('copy') after refocusing the last focused element whenever the body holds focus (pre/index.html, 1.143),
@@ -259,24 +212,154 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
       {/* The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
           plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css) */}
       <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><QuietEntranceContext.Provider value={window.quiet}>
-        {renderedExchanges.map(({ key, k, messages, endsWithActions }) => (
-          <Fragment key={key}>{
-            // Positioned so the prompt's stuck-state sentinel can sit at the exchange's top edge. Paint containment gives each exchange
-            // its own paint offset, so a fold opening mid-thread no longer re-walks every later exchange each frame (see docs/dev/webview.md,
-            // transcript render budget); the clip it brings is pushed out by --hit on the left and bottom, where row hit areas and
-            // card shadows reach past the column, and on the right only as far as the thread's right padding (--hit-end), and the top edge stays put for the sentinel. An exchange ending in a reply's action
-            // row pulls the next one up until the icons stand as far from the next prompt as from the reply text (TurnActions,
-            // --spacing-turn-actions-below). It reads --msg-gap itself: the --spacing-* aliases resolve where the theme declares
-            // them, above the element that carries the density, so they keep the default density's value.
-            <section ref={exchangeRef} data-exchange data-exchange-start={key} data-ends-actions={endsWithActions || undefined} className="relative -ml-hit -mr-hit-end -mb-hit flex min-w-0 flex-col gap-msg pl-hit pr-hit-end pb-hit contain-paint data-[ends-actions]:-mb-[calc(var(--spacing-hit)+var(--msg-gap)-var(--spacing-turn-actions-below))]">
-              {messages}
-            </section>
-          }{k === forkAfter && forkedFrom && <ForkBoundary origin={forkedFrom} agents={agents} agentId={agentId} />}</Fragment>
-        ))}
+        {renderedExchanges}
       </QuietEntranceContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
     </div>
   );
 });
+
+interface ExchangeTurn {
+  ti: number;
+  index: number;
+  turn: Turn;
+  previous: Turn | undefined;
+  next: Turn | undefined;
+}
+
+interface ExchangeSlot {
+  key: number;
+  items: ExchangeTurn[];
+}
+
+interface ExchangeLayout {
+  turns: Turn[];
+  slots: ExchangeSlot[];
+  starts: number[];
+}
+
+// Find the exchange containing a transcript index, including hidden turns between visible messages.
+function exchangeAt(starts: number[], turn: number): number {
+  let from = 0;
+  let to = starts.length;
+  while (from < to) {
+    const mid = Math.floor((from + to) / 2);
+    if (starts[mid]! <= turn) from = mid + 1;
+    else to = mid;
+  }
+  return from - 1;
+}
+
+function layoutExchanges(turns: Turn[], before?: ExchangeLayout): ExchangeLayout {
+  if (turns === before?.turns) return before;
+  let first = 0;
+  if (before) {
+    const limit = Math.min(turns.length, before.turns.length);
+    while (first < limit && turns[first] === before.turns[first]) first++;
+    if (first === turns.length && first === before.turns.length) return before;
+  }
+  // Rebuild the exchange ending just before the change too: its final reply may join the next turn.
+  const resume = before ? exchangeAt(before.starts, first - 1) : -1;
+  const oldSlot = before?.slots[resume];
+  const slots = before && resume > 0 ? before.slots.slice(0, resume) : [];
+  let index = oldSlot?.items[0]?.index ?? 0;
+  let slot: ExchangeSlot | undefined;
+  for (let ti = oldSlot?.key ?? 0; ti < turns.length; ti++) {
+    const turn = turns[ti]!;
+    const previous = turns[ti - 1];
+    if (planExecutionId(turn, previous)) continue;
+    // A typed prompt sticks within its own exchange. Automatic commands stay in the preceding exchange.
+    if (!slot || (turn.role === 'user' && !turn.auto)) {
+      slot = { key: ti, items: [] };
+      slots.push(slot);
+    }
+    slot.items.push({ ti, index, turn, previous, next: turns[ti + 1] });
+    index = Math.min(index + (turn.role === 'agent' ? turn.blocks.length + 1 : 1), STAGGER_CAP);
+  }
+  let k = Math.max(0, resume);
+  while (k < slots.length && slots[k]!.key === before?.starts[k]) k++;
+  const starts = before && k === slots.length && k === before.starts.length ? before.starts : slots.map(s => s.key);
+  return { turns, slots, starts };
+}
+
+interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey' | 'blobUrl' | 'commands' | 'summons' | 'onInspect' | 'onPermission' | 'onFailureAction' | 'subagents'> {
+  slot: ExchangeSlot;
+  activeTurn: number;
+  lastTurn: number;
+  canFork: boolean;
+  byTurn?: ReadonlyMap<number, SubagentSummary[]>;
+  exchangeRef: ReturnType<typeof useExchangeSkip>;
+  boundary?: ReactNode;
+}
+
+const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, session, replayKey, blobUrl, commands, summons,
+  activeTurn, lastTurn, canFork, byTurn, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
+  const messages: ReactNode[] = [];
+  let endsWithActions = false;
+  for (const { ti, index, turn, previous, next } of slot.items) {
+    if (turn.role === 'user') {
+      if (clearsActions(turn)) endsWithActions = false;
+      // Key by slot index so an edited prompt finishes its height glide even when its id changes.
+      messages.push(<HistoryMessage key={ti} turn={turn} turnIndex={ti} index={index} blobUrl={blobUrl} commands={commands} summons={summons} />);
+      // Plugin buttons under a typed prompt (the prompt.actions slot); nothing renders without one.
+      if (!turn.auto) messages.push(<PromptActions key={`actions${ti}`} session={session} turn={ti} text={turn.text} />);
+      continue;
+    }
+    const compacting = isCompacting(previous);
+    // A continued reply drops its action row, including when it is woken by summoned agents' reports.
+    const switchedAway = joinsReply(next);
+    const switchedIn = joinsReply(previous);
+    const afterRows = switchedIn && previous.autoReason === 'subagents' && !isContinue(previous);
+    // The engine's /compact row hugs the reply's action row instead of getting a message gap.
+    const afterActions = compacting && previous.auto === true && endsWithActions;
+    const running = ti === activeTurn && !turn.stop;
+    endsWithActions = hasActions(turn, switchedAway, running, compacting, canFork);
+    const last = ti === lastTurn;
+    const mine = byTurn?.get(ti);
+    // Key the fold memory by session, position and start time. A replacement reply gets a new React key.
+    const memoryKey = replayKey !== undefined ? `${replayKey}:${ti}:${turn.startedAt ?? ''}` : undefined;
+    const agentKey = previous?.role === 'user' && previous.id ? `a:${ti}:${previous.id}` : `a:${ti}:${turn.startedAt ?? ''}`;
+    messages.push(<AgentMessage key={agentKey} turn={turn} index={index} compacting={compacting} running={running} onPermission={onPermission} memoryKey={memoryKey}
+      turnIndex={ti} last={last} settings={previous?.role === 'user' ? previous.settings : undefined} actions={!switchedAway} joined={afterRows || afterActions ? 'rows' : switchedIn}
+      subagents={mine} allSubagents={mine ? subagents : undefined} onInspect={onInspect} onFailureAction={last ? onFailureAction : undefined} />);
+  }
+  // Paint containment keeps fold changes local. The clip extends to the row hit areas and card shadows,
+  // and the top stays put for the sticky-prompt sentinel. The action row pulls the next exchange up.
+  return (
+    <Fragment>
+      <section ref={exchangeRef} data-exchange data-exchange-start={slot.key} data-ends-actions={endsWithActions || undefined} className="relative -ml-hit -mr-hit-end -mb-hit flex min-w-0 flex-col gap-msg pl-hit pr-hit-end pb-hit contain-paint data-[ends-actions]:-mb-[calc(var(--spacing-hit)+var(--msg-gap)-var(--spacing-turn-actions-below))]">
+        {messages}
+      </section>
+      {boundary}
+    </Fragment>
+  );
+});
+
+function isCompacting(turn: Turn | undefined): turn is UserTurn {
+  return turn?.role === 'user' && /^\/compact(?:\s|$)/.test(turn.text.trim());
+}
+
+function joinsReply(turn: Turn | undefined): turn is UserTurn {
+  return turn?.role === 'user' && (isContinue(turn) || turn.autoReason === 'subagents');
+}
+
+function clearsActions(turn: UserTurn): boolean {
+  return !turn.auto || (turn.autoReason === 'subagents' && shownReports(turn.text).length > 0);
+}
+
+function hasActions(turn: AgentTurn, switchedAway: boolean, running: boolean, compacting: boolean, canFork: boolean): boolean {
+  return !switchedAway && !running && !compacting && showsTurnActions(turn, canFork);
+}
+
+// WKWebView does not invalidate the tail spacing when a sibling is appended after an action row.
+function endsWithTurnActions(slot: ExchangeSlot | undefined, activeTurn: number, canFork: boolean): boolean {
+  if (!slot) return false;
+  for (let i = slot.items.length - 1; i >= 0; i--) {
+    const { ti, turn, previous, next } = slot.items[i]!;
+    if (turn.role === 'agent') return hasActions(turn, joinsReply(next), ti === activeTurn && !turn.stop, isCompacting(previous), canFork);
+    if (clearsActions(turn)) return false;
+  }
+  return false;
+}
 
 // A hidden turn that carries the turn before it on (after an account switch, Retry after a failure with output, the
 // workspace gate sending its findings back, an active goal's next turn, or the sidekick's reply alone coming back: its

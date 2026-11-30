@@ -67,9 +67,10 @@ function whenInSight(el: Element, then: () => void): () => void {
   return () => { if (watching.delete(el) && !placing.has(el)) sight?.unobserve(el); };
 }
 
-interface Colored { code: string; language: Language; theme: Theme; lines: CodeToken[][]; rows: ColoredRows }
+interface Colored { code: string; tail: number; language: Language; theme: Theme; rows: ColoredRows }
 
-export function CodeBlock({ code, lang, copy = true }: { code: string; lang?: string; copy?: boolean }) {
+export const CodeBlock = memo(function CodeBlock({ code, lang, copy = true }: { code: string; lang?: string; copy?: boolean }) {
+  useLocale();
   const language = fenceLanguage(lang);
   const theme = useTheme();
   const [colored, setColored] = useState<Colored>();
@@ -119,7 +120,8 @@ export function CodeBlock({ code, lang, copy = true }: { code: string; lang?: st
           // A pass over a longer text of the fence colours the complete lines of the one before as it did: they keep
           // their elements, which React passes over
           const same = had && had.language === asked.language && had.theme === asked.theme && asked.code.startsWith(had.code);
-          return { ...asked, lines, rows: coloredRows(lines, asked.theme === 'light', same ? had.rows.rows.slice(0, had.lines.length - 1) : []) };
+          const rows = coloredRows(lines, asked.theme === 'light', same ? had.rows.complete : []);
+          return { ...asked, tail: asked.code.lastIndexOf('\n') + 1, rows };
         });
         if (want.current && want.current.code !== asked.code) next.current = setTimeout(ask, STREAM_SETTLE_MS);
       });
@@ -154,13 +156,14 @@ export function CodeBlock({ code, lang, copy = true }: { code: string; lang?: st
 
   // Tokens of the other scheme have no colours for this one: the source shows plain until it is coloured again
   const usable = language && colored?.language === language && colored.theme === theme ? colored : undefined;
+  const plainLines = useMemo(createPlainLines, [usable]);
   // The wrapper carries the hover group and anchors the copy button outside the scrolling <pre>,
   // so the button stays pinned to the top-right corner while long lines scroll sideways
   return <div ref={root} className="code-fence group/code-output relative min-w-0">
     {copy && <OutputCopy text={code} label={t('code.copyCode')} />}
-    <CodeSurface><code className={usable ? 'code-syntax' : undefined}>{usable ? syntaxChildren(code, usable) : plainLines(code)}</code></CodeSurface>
+    <CodeSurface><code className={usable ? 'code-syntax' : undefined}>{usable ? syntaxChildren(code, usable, plainLines) : plainLines(code)}</code></CodeSurface>
   </div>;
-}
+});
 
 // Every source line is a block of its own (`.code-line`). WebKit lays a block's inline content out again from scratch
 // when text changes in a block that also holds an inline box (a token span) or when a node leaves it, and parks the old
@@ -171,37 +174,51 @@ export function CodeBlock({ code, lang, copy = true }: { code: string; lang?: st
 const codeLine = (row: number, children: ReactNode, newline: boolean) =>
   <span key={row} className="code-line">{children}{newline && '\n'}</span>;
 
-// `text` split into plain line blocks, numbered from `row`
-function plainLines(text: string, row = 0): ReactNode[] {
-  const lines = text.split('\n');
-  return lines.map((line, i) => codeLine(row + i, line, i < lines.length - 1));
+// Reuse complete plain rows while the worker is catching up or the fence has no grammar.
+function createPlainLines() {
+  let base = 0;
+  let previous = '';
+  let tail = 0;
+  let complete: ReactNode[] = [];
+  return (text: string, row = 0) => {
+    let scan = previous.length;
+    if (base !== row || !text.startsWith(previous)) {
+      scan = 0;
+      complete = [];
+      base = row;
+      tail = 0;
+    }
+    for (let end = text.indexOf('\n', scan); end !== -1; end = text.indexOf('\n', tail)) {
+      complete.push(codeLine(base + complete.length, text.slice(tail, end), true));
+      tail = end + 1;
+    }
+    previous = text;
+    return [...complete, codeLine(base + complete.length, text.slice(tail), false)];
+  };
 }
 
 // A pass's coloured lines, made once when it lands: a fence that streams on renders them as the same elements chunk
-// after chunk, and only its growing tail anew. Every line keeps its newline; `last` is the final one without. `kept`:
-// elements of the lines before, coloured the same
-interface ColoredRows { rows: ReactNode[]; last: ReactNode }
+// after chunk. Complete rows include their newline; the final row in `all` has none.
+interface ColoredRows { complete: ReactNode[]; all: ReactNode[] }
 function coloredRows(lines: CodeToken[][], light: boolean, kept: ReactNode[]): ColoredRows {
   const tokens = (row: number) => lines[row]!.map((token, index) => {
     const color = light ? token.light : token.dark;
     return color ? <span key={index} style={{ color }}>{token.text}</span> : token.text;
   });
-  return {
-    rows: lines.map((_, row) => (row < kept.length ? kept[row] : codeLine(row, tokens(row), true))),
-    last: lines.length ? codeLine(lines.length - 1, tokens(lines.length - 1), false) : null,
-  };
+  const complete = kept.slice();
+  const last = lines.length - 1;
+  for (let row = complete.length; row < last; row++) complete.push(codeLine(row, tokens(row), true));
+  return { complete, all: last < 0 ? complete : [...complete, codeLine(last, tokens(last), false)] };
 }
 
 // Coloured lines for the part of `code` that the last tokenized text covers. While a fence streams, the new text
 // extends the old one: its complete lines keep their colours and only the growing tail renders plain until the next pass
-function syntaxChildren(code: string, colored: Colored): ReactNode[] {
-  const { rows, last } = colored.rows;
-  if (colored.code === code) return rows.length ? [...rows.slice(0, -1), last] : [];
+function syntaxChildren(code: string, colored: Colored, plainLines: ReturnType<typeof createPlainLines>): ReactNode[] {
+  const { complete, all } = colored.rows;
+  if (colored.code === code) return all;
   if (!code.startsWith(colored.code)) return plainLines(code);
   // Kept lines are all followed by more text while the fence streams
-  const tail = colored.code.lastIndexOf('\n') + 1;
-  const keep = Math.min(rows.length, colored.code.slice(0, tail).split('\n').length - 1);
-  return [...rows.slice(0, keep), ...plainLines(code.slice(tail), keep)];
+  return complete.concat(plainLines(code.slice(colored.tail), complete.length));
 }
 
 // Defer syntax-highlight worker jobs and React state commits while any scroll container is actively moving,

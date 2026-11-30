@@ -110,13 +110,45 @@ const runsFit = (motion: StreamMotion) => motion.animation.animation === 'acpGly
 
 // Per Prose instance: streamdown memoizes its block split on this function's identity, and the blocks render
 // right after the split in the same pass, so they read the current count from it
-function createLiveBlocks(resume: boolean): LiveBlocksState {
+export function createLiveBlocks(resume: boolean): LiveBlocksState {
+  let previous = '';
+  let prefix: string[] = [];
+  let offset = 0;
+  let whole = false;
   const state: LiveBlocksState = {
     count: 0,
     resume,
     runs: true,
     parse: markdown => {
-      const blocks = parseMarkdownIntoBlocks(markdown);
+      const append = markdown.startsWith(previous);
+      if (!append) {
+        prefix = [];
+        offset = 0;
+        whole = false;
+      }
+      // Footnotes switch Streamdown to one block. Marked definitions (even multiline or
+      // duplicate ones) are document-wide, and its raw offsets normalize carriage returns.
+      const added = markdown.slice(append ? Math.max(0, previous.length - 1) : 0);
+      whole ||= added.includes('[^') || added.includes(']:') || added.includes('\r');
+      previous = markdown;
+      const tail = parseMarkdownIntoBlocks(whole ? markdown : markdown.slice(offset));
+      const blocks = whole || !prefix.length ? tail : prefix.concat(tail);
+      if (!whole) {
+        // Restart only at a top-level token after a blank line, with two tokens still live.
+        // An unclosed fence, HTML element or math span stays inside one Streamdown block.
+        let end = offset;
+        let settled = 0;
+        for (let i = 0; i < tail.length - 2; i++) {
+          const raw = tail[i]!;
+          if (!markdown.startsWith(raw, end)) break;
+          end += raw.length;
+          if (raw.endsWith('\n\n') && /^(?:\p{L}|#{1,6} |`{3,}|~{3,})/u.test(tail[i + 1]!)) {
+            offset = end;
+            settled = i + 1;
+          }
+        }
+        if (settled) prefix = blocks.slice(0, prefix.length + settled);
+      }
       state.count = blocks.length;
       return blocks;
     },

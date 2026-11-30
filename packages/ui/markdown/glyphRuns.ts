@@ -47,12 +47,13 @@ export function seedGlyphRuns(state: GlyphRunState) {
   state.resume = true;
 }
 
-function countOf(node: HastNode): number {
-  if (node.type === 'text') return (node as HastText).value.length;
-  if (!isElement(node)) return ((node as HastOther).children ?? []).reduce((n: number, c: HastNode) => n + countOf(c), 0);
-  if (SKIP.has(node.tagName)) return 0;
-  if (COUNTED.has(node.tagName)) return 1;
-  return node.children.reduce((n, c) => n + countOf(c), 0);
+function whitespace(value: string) {
+  const first = value.charCodeAt(0);
+  if (first < 128) {
+    if (first !== 32 && (first < 9 || first > 13)) return false;
+    if (value.length === 1) return true;
+  }
+  return WHITESPACE.test(value);
 }
 
 // Never cut between the halves of a surrogate pair
@@ -66,27 +67,23 @@ const fadeProps = (properties: Record<string, unknown> | undefined) => ({ ...pro
 // Rewrites `tree` for the pass at `now`: text split at run boundaries, the runs still fading (younger than `fadeMs`)
 // wrapped in a glyph span, list items whose first character is fading get the marker fade
 export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number, fadeMs: number) {
-  const total = countOf(tree);
-  if (state.resume) {
-    state.resume = false;
-    state.runs = total > 0 ? [{ start: 0, at: -Infinity }] : [];
-    state.count = total;
-  }
-  // Text that grew is this pass's run; text that shrank (held-back syntax, a re-parse) keeps the runs it had
-  if (total > state.count) state.runs.push({ start: state.count, at: now });
-  state.count = Math.max(total, state.count);
   const runs = state.runs;
-  if (!runs.length) return;
+  if (state.resume) {
+    runs.length = 0;
+    state.count = 0;
+  }
+  // The walk discovers the length as it goes. Discard the provisional run if nothing grew.
+  const boundary = state.count;
+  runs.push({ start: boundary, at: state.resume ? -Infinity : now });
+  state.resume = false;
   const fading = (i: number) => now - runs[i]!.at < fadeMs;
-  // Index of the run holding character `offset`
-  const runAt = (offset: number) => {
-    let lo = 0, hi = runs.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (runs[mid]!.start <= offset) lo = mid; else hi = mid - 1;
-    }
-    return lo;
+  let cursor = 0;
+  const runAt = (position: number) => {
+    while (cursor + 1 < runs.length && runs[cursor + 1]!.start <= position) cursor++;
+    return cursor;
   };
+  // An empty list item at the old end takes the last real run, known after the walk.
+  const boundaryItems: HastElement[] = [];
   let offset = 0;
   const walk = (parent: { children: HastNode[] }) => {
     const out: HastNode[] = [];
@@ -95,7 +92,7 @@ export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number
         const value = (child as HastText).value;
         const start = offset;
         offset += value.length;
-        if (WHITESPACE.test(value) || !value) { out.push(child); continue; }
+        if (!value || whitespace(value)) { out.push(child); continue; }
         let i = runAt(start);
         let from = 0;
         while (from < value.length) {
@@ -103,7 +100,7 @@ export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number
           const to = next === undefined || next - start >= value.length ? value.length : safeCut(value, Math.max(from + 1, next - start));
           const piece = value.slice(from, to);
           // Finished runs stay spans without the class (see the top of the file); whitespace never fades
-          out.push(WHITESPACE.test(piece)
+          out.push(whitespace(piece)
             ? { type: 'text', value: piece } as HastText
             : { type: 'element', tagName: 'span', properties: fading(i) ? { className: [GLYPH_CLASS] } : {}, children: [{ type: 'text', value: piece }] } as HastElement);
           from = to;
@@ -121,7 +118,9 @@ export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number
         }
         if (child.tagName === 'li') {
           const i = runAt(offset);
-          const marked = fading(i) ? { ...child, properties: { ...child.properties, 'data-glyph-marker': true } } : child;
+          const marked = { ...child };
+          if (offset === boundary) boundaryItems.push(marked);
+          else if (fading(i)) marked.properties = { ...child.properties, 'data-glyph-marker': true };
           marked.children = walk(child);
           out.push(marked);
           continue;
@@ -137,4 +136,9 @@ export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number
     return out;
   };
   tree.children = walk(tree);
+  if (offset <= boundary) runs.pop();
+  else state.count = offset;
+  if (runs.length && fading(runs.length - 1)) {
+    for (const item of boundaryItems) item.properties = { ...item.properties, 'data-glyph-marker': true };
+  }
 }

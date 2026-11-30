@@ -36,9 +36,11 @@ const BENCH_NO_GLYPH = BENCH === 'noglyph';
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 // First grapheme boundary at or after `n`, so a cut never splits a surrogate pair, a ZWJ emoji or a combining mark.
-function graphemeEnd(text: string, n: number) {
+export function graphemeEnd(text: string, n: number) {
   if (n <= 0) return 0;
   if (n >= text.length) return text.length;
+  const before = text.charCodeAt(n - 1);
+  if (before < 0x80 && before !== 0x0d && text.charCodeAt(n) < 0x80) return n;
   const lo = Math.max(0, n - 16);
   for (const { index } of segmenter.segment(text.slice(lo, n + 16))) if (lo + index >= n) return lo + index;
   return Math.min(text.length, n + 16);

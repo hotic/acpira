@@ -7,25 +7,51 @@ import type { SessionView } from './transcript';
 export function reuse<T>(previous: T, next: T): T {
   if (previous === next) return next;
   if (Array.isArray(previous) && Array.isArray(next)) {
-    let same = previous.length === next.length;
-    const out = next.map((item, index) => {
-      const kept = index < previous.length ? reuse(previous[index], item) : item;
-      if (kept !== previous[index]) same = false;
-      return kept;
-    });
-    return (same ? previous : out) as T;
+    const length = next.length;
+    let out: unknown[] | undefined = previous.length === length ? undefined : new Array(length);
+    for (let i = 0; i < length; i++) {
+      if (!(i in next)) continue;
+      const before = previous[i];
+      const kept = i < previous.length ? reuse(before, next[i]) : next[i];
+      if (!out && kept !== before) {
+        out = new Array(length);
+        for (let j = 0; j < i; j++) {
+          // Keep the incoming array's holes and the sign of its zeroes when copying.
+          if (j in next) out[j] = previous[j] === 0 ? next[j] : previous[j];
+        }
+      }
+      if (out) out[i] = kept;
+    }
+    return (out ?? previous) as T;
   }
   if (!isPlainObject(previous) || !isPlainObject(next)) return next;
-  const previousKeys = Object.keys(previous);
-  const nextKeys = Object.keys(next);
-  let same = previousKeys.length === nextKeys.length;
-  const out: Record<string, unknown> = {};
-  for (const key of nextKeys) {
-    const kept = key in previous ? reuse(previous[key], next[key]) : next[key];
-    if (!(key in previous) || kept !== previous[key]) same = false;
-    out[key] = kept;
+  let keys = 0;
+  let out: Record<string, unknown> | undefined;
+  for (const key in next) {
+    if (!Object.hasOwn(next, key)) continue;
+    const before = previous[key];
+    const kept = reuse(before, next[key]);
+    if (!out && (kept !== before || (before === undefined && !(key in previous)))) {
+      out = copyUnchangedKeys(previous, next, key);
+    }
+    if (out) out[key] = kept;
+    keys++;
   }
-  return (same ? previous : out) as T;
+  if (out) return out as T;
+  for (const key in previous) if (Object.hasOwn(previous, key)) keys--;
+  return (keys === 0 ? previous : copyUnchangedKeys(previous, next)) as T;
+}
+
+function copyUnchangedKeys(previous: Record<string, unknown>, next: Record<string, unknown>, until?: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const key in next) {
+    if (key === until) break;
+    if (!Object.hasOwn(next, key)) continue;
+    const before = previous[key];
+    // Strict equality treats signed zeroes as equal, but reuse returns the incoming zero.
+    out[key] = before === 0 ? next[key] : before;
+  }
+  return out;
 }
 
 // `reuse` for a list whose entries carry an id (the session list): entries are matched by id instead of position, so a

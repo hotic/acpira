@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { SessionView, Turn } from '@acpira/shared/transcript';
+import { describe, expect, it, vi } from 'vitest';
+import type { AgentBlock, AgentTurn, SessionView, Turn } from '@acpira/shared/transcript';
 import type { SessionPatch } from '@acpira/shared/sessionPatch';
 import { SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
 
@@ -21,6 +21,50 @@ describe('page session view cache', () => {
     expect(ids(back as SessionView)).toEqual(['a1', 'a2']);
     expect(v.current?.id).toBe('a');
     expect(v.kept()).toEqual(['b', 'a']);
+  });
+
+  it('copies the kept turn and block prefixes once and reuses equal entries in the incoming tail', () => {
+    const v = new SessionViews();
+    const history = user('a1');
+    const prefix: AgentBlock = { type: 'text', markdown: 'kept' };
+    const echo: AgentBlock = { type: 'text', markdown: 'also kept' };
+    const last = user('a2');
+    const live: AgentTurn = { role: 'agent', blocks: [prefix, echo, { type: 'text', markdown: 'before' }] };
+    const base = view('a', 1, [history, live, last]);
+    const readTurn = vi.fn(() => history);
+    const readBlock = vi.fn(() => prefix);
+    Object.defineProperty(base.turns, 0, { get: readTurn });
+    Object.defineProperty(live.blocks, 0, { get: readBlock });
+    v.whole(base);
+
+    const p = patch('a', 1, 2, 1, [{ role: 'agent', blocks: [] }, structuredClone(last)]);
+    p.keepBlocks = 1;
+    p.blocks = [structuredClone(echo), { type: 'text', markdown: 'after' }];
+    const next = v.patch(p) as SessionView;
+    expect(readTurn).toHaveBeenCalledTimes(1);
+    expect(readBlock).toHaveBeenCalledTimes(1);
+    expect(next.controls).toBe(base.controls);
+    expect(next.turns[0]).toBe(history);
+    expect(next.turns[2]).toBe(last);
+    const updated = next.turns[1] as AgentTurn;
+    expect(updated.blocks[0]).toBe(prefix);
+    expect(updated.blocks[1]).toBe(echo);
+    expect(updated.blocks[2]).toEqual({ type: 'text', markdown: 'after' });
+  });
+
+  it('keeps the turns array across metadata-only and equal block patches', () => {
+    const v = new SessionViews();
+    const live: AgentTurn = { role: 'agent', blocks: [{ type: 'text', markdown: 'kept' }] };
+    const base = v.whole(view('a', 1, [user('a1'), live]));
+    const metadata = v.patch(patch('a', 1, 2, 2, [])) as SessionView;
+    expect(metadata.turns).toBe(base.turns);
+
+    const p = patch('a', 2, 3, 1, [{ role: 'agent', blocks: [] }]);
+    p.keepBlocks = 0;
+    p.blocks = structuredClone(live.blocks);
+    const next = v.patch(p) as SessionView;
+    expect(next.rev).toBe(3);
+    expect(next.turns).toBe(base.turns);
   });
 
   it('a whole view of another session is taken even at a lower rev than its kept copy', () => {
