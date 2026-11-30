@@ -71,14 +71,14 @@ impl SessionManager {
     let (index, live, unread, elsewhere, deleting, trash) = {
       let st = self.state.lock();
       // Run by another engine: its entry as that engine announced it (one owner per session, so ids never collide)
-      let elsewhere: HashMap<String, SessionSummary> = st.elsewhere.values().flatten().map(|s| (s.id.clone(), s.clone())).collect();
+      let elsewhere = (!st.elsewhere.is_empty()).then(|| st.elsewhere.values().flatten().map(|s| (s.id.clone(), s.clone())).collect::<HashMap<_, _>>());
       (
         st.index.clone(),
         st.live.clone(),
         st.unread.clone(),
         elsewhere,
         st.deleting.clone(),
-        st.trash.keys().cloned().collect::<HashSet<_>>(),
+        (!st.trash.is_empty()).then(|| st.trash.keys().cloned().collect::<HashSet<_>>()),
       )
     };
     let mark = |mut s: SessionSummary, live_state: Option<SummaryState>| {
@@ -94,9 +94,9 @@ impl SessionManager {
       }
       s
     };
-    let mut merged: Vec<SessionSummary> = index
-      .into_iter()
-      .map(|s| match (live.get(&s.id), elsewhere.get(&s.id)) {
+    let mut merged = Vec::with_capacity(index.len());
+    for s in index {
+      let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
           let (state, question) = l.list_marks();
           // The index entry is written with the record; the live session knows a turn's end first
@@ -105,12 +105,16 @@ impl SessionManager {
         }
         (None, Some(e)) => mark(e.clone(), e.state),
         (None, None) => mark(s, None),
-      })
-      .collect();
+      };
+      merged.push(session);
+    }
     // Sessions another engine started since this list last read the directory
-    let known: HashSet<String> = merged.iter().map(|s| s.id.clone()).collect();
-    for e in elsewhere.values().filter(|e| !known.contains(&e.id) && !live.contains_key(&e.id)) {
-      merged.push(mark(e.clone(), e.state));
+    if let Some(elsewhere) = elsewhere.filter(|entries| !entries.is_empty()) {
+      let known: HashSet<String> = merged.iter().map(|s| s.id.clone()).collect();
+      for e in elsewhere.into_values().filter(|e| !known.contains(&e.id) && !live.contains_key(&e.id)) {
+        let state = e.state;
+        merged.push(mark(e, state));
+      }
     }
     // A handover drops the old owner's announcement before the requesting engine finishes the disk move.
     for snapshot in deleting.into_values() {
@@ -119,7 +123,9 @@ impl SessionManager {
         None => merged.push(snapshot),
       }
     }
-    merged.retain(|s| !trash.contains(&s.id));
+    if let Some(trash) = trash {
+      merged.retain(|s| !trash.contains(&s.id));
+    }
     let hosted = self.host_summaries(&merged);
     merged.extend(hosted);
     sort_index(&mut merged);

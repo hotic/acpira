@@ -1,4 +1,4 @@
-import type { AgentBlock, AgentTurn, SessionView, Turn } from './transcript';
+import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from './transcript';
 
 // The changes since the session view a page was sent last (mirror of rust/crates/acpira-shared/src/session_patch.rs). The
 // page keeps turns[0..keep) of the view at rev `base` and takes `turns` after them; with keepBlocks, turns[0] is the head of
@@ -25,6 +25,31 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
     tail[0] = { ...head, blocks: base.blocks.slice(0, p.keepBlocks).concat(p.blocks ?? []) };
   }
   return { ...p.view, turns: current.turns.slice(0, p.keep).concat(tail) };
+}
+
+// The list patch fields from protocol.ts, which already depends on this module.
+interface SessionsPatch {
+  base: number;
+  rev: number;
+  size: number;
+  runs: readonly ([number, number] | SessionSummary)[];
+}
+
+// List runs copy the held summaries by reference so unchanged rows can skip rendering.
+export function applySessionsPatch(held: readonly SessionSummary[], rev: number, patch: SessionsPatch): { sessions: SessionSummary[]; rev: number } | undefined {
+  if (rev !== patch.base || held.length !== patch.size) return undefined;
+  const sessions: SessionSummary[] = [];
+  for (const run of patch.runs) {
+    if (Array.isArray(run)) {
+      const [from, count] = run;
+      const end = from + count;
+      if (run.length !== 2 || !Number.isSafeInteger(from) || !Number.isSafeInteger(count) || from < 0 || count < 0 || end > held.length) return undefined;
+      for (let i = from; i < end; i++) sessions.push(held[i]!);
+    } else {
+      sessions.push(run);
+    }
+  }
+  return { sessions, rev: patch.rev };
 }
 
 // One patch with the effect of `a` followed by `b` (b computed against the view a leads to), or undefined when they do not

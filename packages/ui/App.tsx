@@ -7,6 +7,7 @@ import { parseRemoteFolder, runsHereOnSsh, setSshLocal } from '@acpira/shared/re
 import type { AgentInventory } from '@acpira/shared/inventory';
 import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuse, reuseById } from '@acpira/shared/reuse';
+import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { SessionViews } from './sessionViews';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
@@ -167,6 +168,9 @@ export function App() {
   const [init, setInit] = useState<InitEnv>();
   const [appearance, setAppearance] = useState<Appearance>(BASE_APPEARANCE);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  // Patches can arrive back to back, before React commits the rendered list.
+  const wireSessionsRef = useRef<SessionSummary[]>([]);
+  const wireSessionsRevRef = useRef(0);
   const [categories, setCategories] = useState<SessionCategories>();
   const [accounts, setAccounts] = useState<AccountInfo[]>([]);
   const [accountActions, setAccountActions] = useState<AccountAction[]>([]);
@@ -291,6 +295,11 @@ export function App() {
   useEffect(() => {
     // The tool panel's browser tabs and terminals live in the desktop app only
     if (window.__acpira?.shell === 'desktop') { installBrowserTabs(); startTerminals(); }
+    const setWireSessions = (next: SessionSummary[], rev: number) => {
+      wireSessionsRef.current = next;
+      wireSessionsRevRef.current = rev;
+      setSessions(next);
+    };
     const onMsg = (e: MessageEvent<HostMsg>) => {
       // A widget frame (show_widget) runs an agent's page: whatever it posts is never a host message
       if (isWidgetFrame(e.source)) return;
@@ -313,7 +322,27 @@ export function App() {
           break;
         }
         // A sidecar that came back answers nothing it was asked before: pending controls requests go out again
-        case 'init': controlsAsked.current.clear(); setInit({ host: m.state.host, home: m.state.home, cwd: m.state.cwd, blobBase: m.state.blobBase, chats: m.state.chats }); setAppearance(m.state.appearance); lastAgents.current = m.state.agents; setAgents(m.state.agents); setSessions(m.state.sessions); setCategories(m.state.categories); setAccounts(m.state.accounts); setAccountActions(m.state.accountActions ?? []); setAgentInstalls(m.state.agentInstalls ?? []); setHidden(m.state.hidden); setSession(views.init(m.state.active)); setNoProject(!m.state.active); { const s = m.state; whenLocale(s.locale, () => { setSettings(syncPanelScope(s.settings)); setLocale(s.locale); setLoc(s.locale); }); } terminalsConnected(m.state.home); watchConnections(); watchRemoteAccess(); break;
+        case 'init': {
+          const s = m.state;
+          controlsAsked.current.clear();
+          setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats });
+          setAppearance(s.appearance);
+          lastAgents.current = s.agents;
+          setAgents(s.agents);
+          setWireSessions(s.sessions, 0);
+          setCategories(s.categories);
+          setAccounts(s.accounts);
+          setAccountActions(s.accountActions ?? []);
+          setAgentInstalls(s.agentInstalls ?? []);
+          setHidden(s.hidden);
+          setSession(views.init(s.active));
+          setNoProject(!s.active);
+          whenLocale(s.locale, () => { setSettings(syncPanelScope(s.settings)); setLocale(s.locale); setLoc(s.locale); });
+          terminalsConnected(s.home);
+          watchConnections();
+          watchRemoteAccess();
+          break;
+        }
         case 'appearance': setAppearance(m.appearance); break;
         // An agent whose executable appeared or vanished, or whose adapter was just updated, has a stale inventory (binary path,
         // version); drop it so the page rescans
@@ -328,7 +357,13 @@ export function App() {
           break;
         }
         // Unchanged entries keep their references, so the list's memoized rows skip the ones a push did not touch
-        case 'sessions': setSessions(prev => reuseById(prev, m.sessions)); break;
+        case 'sessions': setWireSessions(reuseById(wireSessionsRef.current, m.sessions), 0); break;
+        case 'sessionsPatch': {
+          const next = applySessionsPatch(wireSessionsRef.current, wireSessionsRevRef.current, m.patch);
+          if (next) setWireSessions(next.sessions, next.rev);
+          else post({ type: 'resyncSessions' });
+          break;
+        }
         case 'categories': setCategories(m.categories); break;
         case 'accounts': setAccounts(m.accounts); break;
         case 'accountActions': setAccountActions(m.actions); break;
@@ -480,7 +515,7 @@ export function App() {
       setCatchingUp(views.catchingUp);
     };
     window.addEventListener('message', onMsg);
-    post({ type: 'ready', patches: true });
+    post({ type: 'ready', patches: true, listPatches: true });
     // The intro's agent row: the shell looks on PATH itself, there being no engine yet
     if (firstRun?.home !== undefined && desktop) post({ type: 'detectAgents' });
     // The shell routes "Add to Chat" to the chat used last; a click into an already visible view changes no visibility it could see

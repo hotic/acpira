@@ -11,13 +11,115 @@ use acpira_desktop::browser::{answering, normalize_preview_url, origin_of};
 use acpira_desktop::client::{ShellView, SidecarState};
 use acpira_desktop::page::APP_ORIGIN;
 use acpira_desktop::wire::{HostMessage, Initial};
+use acpira_shared::protocol::WebviewMsg;
+use acpira_shared::transcript::SummaryState;
 use parking_lot::Mutex;
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tauri::WebviewWindow;
 
 use crate::browser::BrowserRelay;
 use crate::page::Transport;
+
+#[derive(Clone, Deserialize)]
+struct ListedSession {
+  #[serde(deserialize_with = "listed_id")]
+  id: Arc<str>,
+  state: Option<SummaryState>,
+  unread: Option<bool>,
+}
+
+fn listed_id<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<str>, D::Error> {
+  String::deserialize(deserializer).map(Arc::from)
+}
+
+#[derive(Deserialize)]
+struct ListSnapshot {
+  sessions: Vec<ListedSession>,
+}
+
+#[derive(Deserialize)]
+struct InitList {
+  state: ListSnapshot,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ListRun {
+  Keep([usize; 2]),
+  Entry(ListedSession),
+}
+
+#[derive(Deserialize)]
+struct ListPatch {
+  base: u64,
+  rev: u64,
+  size: usize,
+  runs: Vec<ListRun>,
+}
+
+#[derive(Deserialize)]
+struct ListPatchPush {
+  patch: ListPatch,
+}
+
+struct ListAttention {
+  settled: HashSet<Arc<str>>,
+  cleared: HashSet<Arc<str>>,
+}
+
+#[derive(Default)]
+struct ListedSessions {
+  entries: Vec<ListedSession>,
+  rev: u64,
+}
+
+impl ListedSessions {
+  fn apply(&self, patch: ListPatch) -> Option<Vec<ListedSession>> {
+    if self.rev != patch.base || self.entries.len() != patch.size {
+      return None;
+    }
+    let mut entries = Vec::with_capacity(self.entries.len());
+    for run in patch.runs {
+      match run {
+        ListRun::Keep([from, count]) => entries.extend_from_slice(self.entries.get(from..from.checked_add(count)?)?),
+        ListRun::Entry(entry) => entries.push(entry),
+      }
+    }
+    Some(entries)
+  }
+
+  fn update(&mut self, m: &HostMessage) -> Option<ListAttention> {
+    let raw = m.raw.get();
+    let (entries, rev) = match m.kind.as_str() {
+      "init" => (serde_json::from_str::<InitList>(raw).ok()?.state.sessions, 0),
+      "sessions" => (serde_json::from_str::<ListSnapshot>(raw).ok()?.sessions, 0),
+      "sessionsPatch" => {
+        let patch = serde_json::from_str::<ListPatchPush>(raw).ok()?.patch;
+        let rev = patch.rev;
+        (self.apply(patch)?, rev)
+      }
+      _ => return None,
+    };
+    // A fresh session can finish before it enters the list; only disappearance proves removal.
+    let ids: HashSet<&str> = entries.iter().map(|s| s.id.as_ref()).collect();
+    let settled: HashSet<_> = entries
+      .iter()
+      .filter(|s| !acpira_desktop::platform::still_wants_user(s.state, s.unread == Some(true)))
+      .map(|s| s.id.clone())
+      .collect();
+    // A wait answered elsewhere clears the badge even while a window shows that session.
+    let cleared = self
+      .entries
+      .iter()
+      .filter(|s| !ids.contains(s.id.as_ref()) || (s.state == Some(SummaryState::Waiting) && settled.contains(s.id.as_ref())))
+      .map(|s| s.id.clone())
+      .collect();
+    *self = Self { entries, rev };
+    Some(ListAttention { settled, cleared })
+  }
+}
 
 pub struct ChatWindow {
   pub view_id: String,
@@ -31,10 +133,8 @@ pub struct ChatWindow {
   shell_queue: Mutex<Vec<String>>,
   /// The session the page shows, as last pushed
   shown: Mutex<Option<String>>,
-  /// Last unscoped list: only an id disappearing from a known list proves it was removed.
-  listed: Mutex<HashSet<String>>,
-  /// The listed sessions that waited on the user at the last list push
-  waiting: Mutex<HashSet<String>>,
+  /// The ordered list at the revision this window was sent, for attention reconciliation.
+  listed: Mutex<ListedSessions>,
   /// The tool panel's browser tabs by tab id; their pages are frames of this window's page, so a reload ends them all
   tabs: Mutex<HashMap<String, Arc<BrowserRelay>>>,
   /// Maximized as the page's caption last heard (App::window_resized)
@@ -59,8 +159,7 @@ impl ChatWindow {
       maximized: AtomicBool::new(false),
       shell_queue: Mutex::new(vec![]),
       shown: Mutex::new(None),
-      listed: Mutex::new(HashSet::new()),
-      waiting: Mutex::new(HashSet::new()),
+      listed: Mutex::new(ListedSessions::default()),
       tabs: Mutex::new(HashMap::new()),
     }
   }
@@ -316,62 +415,35 @@ impl ShellView for ChatWindow {
       *self.shown.lock() = None;
     }
     let init = m.kind == "init";
-    self.transport.send(m.raw.get().to_owned());
+    let list_attention = if matches!(m.kind.as_str(), "init" | "sessions" | "sessionsPatch") { self.listed.lock().update(&m) } else { None };
     let app = crate::app::app();
-    if m.kind == "sessions" {
-      // A fresh session can finish before it enters the list; only disappearance proves removal.
-      #[derive(serde::Deserialize)]
-      struct Entry {
-        id: String,
-        #[serde(default)]
-        state: Option<acpira_shared::transcript::SummaryState>,
-        // Sent as null when unset
-        #[serde(default)]
-        unread: Option<bool>,
+    if m.kind == "sessionsPatch" && list_attention.is_none() {
+      // A full list resets the shell and page together if the shell lost its patch base.
+      if let Ok(message) = serde_json::value::to_raw_value(&WebviewMsg::ResyncSessions) {
+        app.client().send(&self.view_id, message);
       }
-      #[derive(serde::Deserialize)]
-      struct List {
-        sessions: Vec<Entry>,
-      }
-      if let Ok(list) = serde_json::from_str::<List>(m.raw.get()) {
-        // Listed with nothing left for the user: read or answered somewhere else since it was counted
-        let settled: HashSet<String> =
-          list.sessions.iter().filter(|s| !acpira_desktop::platform::still_wants_user(s.state, s.unread == Some(true))).map(|s| s.id.clone()).collect();
-        // A wait that ended: its card was answered somewhere (another device), which no showing here stands in for
-        let now_waiting: HashSet<String> =
-          list.sessions.iter().filter(|s| s.state == Some(acpira_shared::transcript::SummaryState::Waiting)).map(|s| s.id.clone()).collect();
-        let answered: HashSet<String> = {
-          let mut waiting = self.waiting.lock();
-          let answered = waiting.iter().filter(|id| settled.contains(*id)).cloned().collect();
-          *waiting = now_waiting;
-          answered
+      return;
+    }
+    self.transport.send(m.raw.get().to_owned());
+    if let Some(ListAttention { settled, cleared }) = list_attention {
+      let _ = app.handle.run_on_main_thread(move || {
+        let a = crate::app::app();
+        // A session one of these windows shows reads as seen to the engine even with the app in the background; the
+        // badge keeps it until a window is focused on it (acknowledge_attention)
+        let shown: HashSet<String> = a.windows().iter().filter_map(|w| w.session_id()).collect();
+        let changed = {
+          let mut pending = a.attention.lock();
+          let before = pending.len();
+          pending.retain(|id, here| {
+            *here |= shown.contains(id);
+            !cleared.contains(id.as_str()) && (*here || !settled.contains(id.as_str()))
+          });
+          before != pending.len()
         };
-        let ids: HashSet<_> = list.sessions.into_iter().map(|s| s.id).collect();
-        let removed: HashSet<_> = {
-          let mut listed = self.listed.lock();
-          let removed = listed.difference(&ids).cloned().collect();
-          *listed = ids;
-          removed
-        };
-        let _ = app.handle.run_on_main_thread(move || {
-          let a = crate::app::app();
-          // A session one of these windows shows reads as seen to the engine even with the app in the background; the
-          // badge keeps it until a window is focused on it (acknowledge_attention)
-          let shown: HashSet<String> = a.windows().iter().filter_map(|w| w.session_id()).collect();
-          let changed = {
-            let mut pending = a.attention.lock();
-            let before = pending.len();
-            pending.retain(|id, here| {
-              *here |= shown.contains(id);
-              !removed.contains(id) && !answered.contains(id) && (*here || !settled.contains(id))
-            });
-            before != pending.len()
-          };
-          if changed {
-            a.update_attention();
-          }
-        });
-      }
+        if changed {
+          a.update_attention();
+        }
+      });
     }
     if self.session_id() != before {
       if let Some(left) = before {
@@ -404,5 +476,45 @@ impl ShellView for ChatWindow {
     if self.initialized.swap(true, Ordering::SeqCst) {
       self.load();
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn list_patch_and_snapshot_clear_the_same_attention() {
+    let mut patched = ListedSessions::default();
+    let init = HostMessage::from_value(&json!({
+      "type": "init",
+      "state": { "sessions": [{ "id": "wait", "state": "waiting" }, { "id": "gone" }, { "id": "kept", "state": "background", "unread": true }] }
+    }));
+    patched.update(&init).unwrap();
+    let kept = patched.entries[2].id.clone();
+
+    let patch = |base| HostMessage::from_value(&json!({
+      "type": "sessionsPatch",
+      "patch": { "base": base, "rev": 1, "size": 3, "runs": [[2, 1], { "id": "wait", "unread": null }, { "id": "new" }] }
+    }));
+    assert!(patched.update(&patch(9)).is_none());
+    let result = patched.update(&patch(0)).unwrap();
+    assert_eq!(patched.rev, 1);
+    assert!(Arc::ptr_eq(&patched.entries[0].id, &kept));
+    assert!(result.cleared.contains("wait"));
+    assert!(result.cleared.contains("gone"));
+    assert!(!result.settled.contains("kept"));
+
+    let full = HostMessage::from_value(&json!({
+      "type": "sessions",
+      "sessions": [{ "id": "kept", "state": "background", "unread": true }, { "id": "wait" }, { "id": "new" }]
+    }));
+    let mut whole = ListedSessions::default();
+    whole.update(&init).unwrap();
+    let result_whole = whole.update(&full).unwrap();
+    assert_eq!(result.cleared, result_whole.cleared);
+    assert_eq!(result.settled, result_whole.settled);
+    patched.update(&full).unwrap();
+    assert_eq!(patched.rev, 0);
   }
 }

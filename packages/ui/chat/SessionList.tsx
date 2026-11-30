@@ -12,6 +12,7 @@ import { DropdownMenu } from '../ui/DropdownMenu';
 import { IconButton } from '../ui/Button';
 import { OptionContent } from '../ui/Panel';
 import { useScrollFade } from '../ui/useScrollFade';
+import { useStableList } from '../ui/useStableList';
 import { t, useLocale } from '../i18n';
 import { macOS, shortcutLabel, useDesktop, windowsOS } from '../desktop';
 import { AgentMark } from './AgentMark';
@@ -24,7 +25,7 @@ import { needsAttention } from './sessionNav';
 import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
 import { sessionLink } from '@acpira/shared/sessionLinks';
 import { buildSessionTree, categoryOf, draggable, dropAction, isChatFolder, offList, projectOf as projectOfMeta, projectSessions, type CategoryNode, type MoveTarget, type ProjectNode, type SessionTree } from './sessionTree';
-import { clearFilters, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
+import { clearFilters, DEFAULT_VIEW, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
 import { ViewMenu } from './ViewMenu';
 import { clockRoot } from '../chrome/styleClock';
 import { useConnections } from '../remote/api';
@@ -170,8 +171,10 @@ const newSectionId = () => `s-${Date.now().toString(36)}${Math.random().toString
 
 const separator = <DropdownMenu.Separator className="my-1 h-px bg-line" />;
 
-// One empty list for every render without categories, so what is derived from it keeps its identity
+// Empty inputs keep the identity of the structures derived from them.
 const NO_CATEGORIES: SessionCategory[] = [];
+const NO_PROJECTS: string[] = [];
+const NO_SECTIONS: SessionSection[] = [];
 
 // The previous value while the new one is deep-equal to it (shared/reuse): something derived from the session list, which
 // every push replaces, keeps its identity until it really changes
@@ -253,7 +256,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     next.delete(key);
     return next;
   });
-  const nameOf = (id: string) => agents.find(a => a.id === id)?.name ?? id;
+  const nameOf = useCallback((id: string) => agents.find(a => a.id === id)?.name ?? id, [agents]);
   const here = (s: SessionSummary) => !workspace || inWorkspace(s, workspace);
   const filing = !!onFile && !!onCategoryOp;
   const categories = filing ? categoryState?.categories ?? NO_CATEGORIES : NO_CATEGORIES;
@@ -286,10 +289,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     const known = new Set(sessions.map(s => s.id));
     return [...sessions, ...hits.summaries.filter(s => !known.has(s.id))];
   }, [sessions, hits, q]);
-  // Scope keeps the active session even in another project; project visibility and view filters still apply.
-  const inScope = (s: SessionSummary) => scope === 'all' || here(s) || s.id === activeId;
   // Before the list arrives the desktop app registers nothing yet, rather than every folder (`offList`)
-  const registered = desktop ? categoryState?.projects ?? [] : undefined;
+  const registered = desktop ? categoryState?.projects ?? NO_PROJECTS : undefined;
   const removed = desktop ? categoryState?.removedProjects : undefined;
   const filtering = !!q || filters > 0;
   // Pins and flat views follow the same project visibility as the project tree.
@@ -297,16 +298,41 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const meta = desktop ? categoryState?.projectMeta : undefined;
   const projectOf = useCallback((cwd: string) => projectOfMeta(meta, cwd), [meta]);
   const nameOfProject = (cwd: string) => meta?.[cwd]?.name || projectName(cwd);
-  const listed = desktop ? projectSessions(searched, { registered, removed, filtering, expand: !!q, projectOf }) : searched;
+  const expand = !!q;
+  const listed = useMemo(() => desktop ? projectSessions(searched, { registered, removed, filtering, expand, projectOf }) : searched,
+    [desktop, searched, registered, removed, filtering, expand, projectOf]);
+  // Only an active row outside the workspace changes the scoped list.
+  const scopedWorkspace = scope === 'workspace' ? workspace : undefined;
+  const scopedActive = useMemo(() => {
+    if (!scopedWorkspace || activeId === undefined) return undefined;
+    return listed.some(s => s.id === activeId && !inWorkspace(s, scopedWorkspace)) ? activeId : undefined;
+  }, [listed, scopedWorkspace, activeId]);
+  const { status, agents: selectedAgents, since, order, group } = view;
+  const filterView = useMemo(() => ({ ...DEFAULT_VIEW, status, agents: selectedAgents }), [status, selectedAgents]);
   const at = new Date();
-  const shown = sortSessions(listed.filter(s => inScope(s) && passes(s, view, at)
-    && (!q || matchesTitle(s.title, nameOf(s.agent), terms) || !!snippets?.has(s.id))), view.order, locale);
+  const today = startOfDay(at);
+  const sinceAt = since === 'all' ? 0 : since === 'today' ? today : at.getTime();
+  // Rolling date filters can cross a cutoff on any render. Keep their pass separate from the stable sort.
+  const sorted = useMemo(() => {
+    const now = new Date();
+    return sortSessions(listed.filter(s => (!scopedWorkspace || inWorkspace(s, scopedWorkspace) || s.id === scopedActive)
+      && passes(s, filterView, now) && (!expand || matchesTitle(s.title, nameOf(s.agent), terms) || !!snippets?.has(s.id))), order, locale);
+  }, [listed, scopedWorkspace, scopedActive, filterView, expand, nameOf, terms, snippets, order, locale]);
+  const shown = useStableList(useMemo(() => {
+    if (since === 'all') return sorted;
+    const timeView = { ...filterView, since };
+    const now = new Date(sinceAt);
+    return sorted.filter(s => passes(s, timeView, now));
+  }, [sorted, since, filterView, sinceAt]));
 
   // Grouped by date, channel or not at all, the rows leave the project tree for one flat list under group labels
-  const flat = view.group !== 'project';
-  const flatGroups: FlatGroup[] = view.group === 'project' ? [] : view.group === 'none'
-    ? [{ key: '', sessions: shown.filter(s => !s.pinned) }].filter(g => g.sessions.length > 0)
-    : groupSessions(shown.filter(s => !s.pinned), view.group, view.order, at);
+  const flat = group !== 'project';
+  const flatGroups = useMemo<FlatGroup[]>(() => {
+    if (group === 'project') return [];
+    const unpinned = shown.filter(s => !s.pinned);
+    if (group === 'none') return unpinned.length ? [{ key: '', sessions: unpinned }] : [];
+    return groupSessions(unpinned, group, order, new Date(today));
+  }, [group, shown, order, today]);
   // The channels the view menu offers: those the list's sessions ran on, in the agents' order (unknown ones last)
   const channels = useMemo<AgentInfo[]>(() => {
     const ids = new Set(sessions.map(s => s.agent));
@@ -317,11 +343,11 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // View menu → Show → Pinned: grouped by project, pinned rows lead their own project instead of one section on top
   const pinInProject = grouped && !flat && view.pinned === 'project';
   // Desktop: a chat's folder is no project, so it never heads a group or becomes a destination
-  const isChat = (cwd: string) => desktop && isChatFolder(chats, cwd);
-  const tree = buildSessionTree({
-    shown, categories, collapsedProjects: filing ? categoryState?.collapsedProjects ?? [] : [],
-    workspace, grouped, filtering, expand: !!q, registered, removed, pinInProject, isChat, projectOf,
-  });
+  const isChat = useCallback((cwd: string) => desktop && isChatFolder(chats, cwd), [desktop, chats]);
+  const collapsedProjects = (filing ? categoryState?.collapsedProjects : undefined) ?? NO_PROJECTS;
+  const tree = useMemo(() => buildSessionTree({
+    shown, categories, collapsedProjects, workspace, grouped, filtering, expand, registered, removed, pinInProject, isChat, projectOf,
+  }), [shown, categories, collapsedProjects, workspace, grouped, filtering, expand, registered, removed, pinInProject, isChat, projectOf]);
   const pinnedHere = (s: SessionSummary) => !!s.pinned && pinInProject;
   // Every project the list knows (the sessions' folders, the categories' own, the sections' and the registered ones, not
   // those off the list): custom sections first in their own order, then the remaining projects (the window's first, then
@@ -366,14 +392,15 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const visibleCategories = tree.projects.some(p => p.categories.length > 0);
   // Desktop, grouped by project: the user's sections, each holding its projects in its own order; the projects in none stay
   // under Projects. A filter or search hides the sections it leaves empty
-  const sections: SessionSection[] = desktop && filing && !flat ? categoryState?.sections ?? [] : [];
-  const sectionOf = (cwd: string) => sections.find(x => x.projects.includes(cwd));
-  const sectionNodes = sections
-    .map(section => ({ section, projects: section.projects.map(cwd => tree.projects.find(p => p.cwd === cwd)).filter((p): p is ProjectNode => !!p) }))
-    .filter(n => !filtering || n.projects.length > 0);
-  const unsectioned = sections.length ? tree.projects.filter(p => !sectionOf(p.cwd)) : tree.projects;
+  const sections = (desktop && filing && !flat ? categoryState?.sections : undefined) ?? NO_SECTIONS;
+  const sectionOf = useCallback((cwd: string) => sections.find(x => x.projects.includes(cwd)), [sections]);
+  const { sectionNodes, unsectioned } = useMemo(() => ({
+    sectionNodes: sections
+      .map(section => ({ section, projects: section.projects.map(cwd => tree.projects.find(p => p.cwd === cwd)).filter((p): p is ProjectNode => !!p) }))
+      .filter(n => !filtering || n.projects.length > 0),
+    unsectioned: sections.length ? tree.projects.filter(p => !sectionOf(p.cwd)) : tree.projects,
+  }), [sections, sectionOf, tree.projects, filtering]);
 
-  const today = startOfDay(at);
   // List pushes keep unchanged summaries by reference. Reformat them when the day or locale changes.
   const rowTime = useMemo(() => {
     const cache = new WeakMap<SessionSummary, { text: string; width: number }>();
@@ -389,8 +416,11 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     };
   }, [today, locale]);
   // Include folded rows so expanding a project never shifts the time column.
-  let timeCh = 0;
-  for (const s of shown) timeCh = Math.max(timeCh, rowTime(s).width);
+  const timeCh = useMemo(() => {
+    let width = 0;
+    for (const s of shown) width = Math.max(width, rowTime(s).width);
+    return width;
+  }, [shown, rowTime]);
 
   // Creating a category opens its name for editing as soon as the host pushes it back
   const createCategory = (cwd: string, file?: string) => {
@@ -576,7 +606,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     dragEnd: end,
   };
   const renderItem = (s: SessionSummary, inCategory = false) => {
-    const rowIndent: RowIndent | undefined = flat || isChat(s.cwd) || (s.pinned && !pinnedHere(s))
+    const cwd = projectOf(s.cwd);
+    const chat = isChat(s.cwd);
+    const rowIndent: RowIndent | undefined = flat || chat || (s.pinned && !pinnedHere(s))
       ? undefined
       : tree.grouped
         ? (inCategory ? 'nested' : 'project')
@@ -594,7 +626,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         // Grouped, a row's project is its group, so only pinned rows (which sit above every group) name theirs. The desktop
         // app names none: the title gets the room, the tooltip still names it
         // Grouped by date or channel the rows leave their project's group, so they name it unless it is the window's own
-        project={isChat(s.cwd) ? (flat ? t('session.group.chats') : undefined) : flat ? (desktop || !here(s) ? nameOfProject(projectOf(s.cwd)) : undefined) : desktop || here(s) || (grouped && (!s.pinned || pinnedHere(s))) ? undefined : nameOfProject(projectOf(s.cwd))}
+        project={chat ? (flat ? t('session.group.chats') : undefined) : flat ? (desktop || !here(s) ? nameOfProject(cwd) : undefined) : desktop || here(s) || (grouped && (!s.pinned || pinnedHere(s))) ? undefined : nameOfProject(cwd)}
         model={view.model ? s.model?.name : undefined}
         indent={rowIndent}
         editing={editing === s.id}
@@ -607,9 +639,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         copyable={!!onCopy}
         archivable={!!onArchive}
         markable={!!onUnread}
-        fileable={filing && !isChat(s.cwd)}
-        projects={projectsBesides(projectOf(s.cwd))}
-        categories={categoriesIn(projectOf(s.cwd))}
+        fileable={filing && !chat}
+        projects={projectsBesides(cwd)}
+        categories={categoriesIn(cwd)}
       />
     );
   };
@@ -854,12 +886,12 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     <ViewMenu view={view} onChange={setView} agents={channels} desktop={desktop} pins={grouped} onMarkAllRead={onMarkAllRead} className={cls} />
   );
   const onEscape = (e: KeyboardEvent<HTMLDivElement>) => { if (e.key === 'Escape' && editing) { e.stopPropagation(); setEditing(undefined); } };
-  const ids = (list: SessionSummary[]) => list.map(x => x.id).join();
-  const layout = [
-    layoutOf(tree, folded, more, desktop ? activeId : undefined), view.group, view.order, view.per,
-    flatGroups.map(g => `${g.key}:${ids(g.sessions)}`).join(';'),
+  const layoutActive = desktop ? activeId : undefined;
+  const layout = useMemo(() => [
+    layoutOf(tree, folded, more, layoutActive), group, order, view.per,
+    flatGroups.map(g => `${g.key}:${g.sessions.map(s => s.id).join()}`).join(';'),
     sectionNodes.map(n => `${n.section.id}${n.section.collapsed ?? ''}:${n.projects.map(p => p.cwd).join()}`).join(';'),
-  ].join('|');
+  ].join('|'), [tree, folded, more, layoutActive, group, order, view.per, flatGroups, sectionNodes]);
 
   // Nav layout: the actions are rows of the column itself, and each section names itself in a quiet label. "New category"
   // has one home per scope: the section label when the list is the window's own project, the project rows when grouped.
