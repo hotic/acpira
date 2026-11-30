@@ -137,7 +137,7 @@ export function CommentEditor({ initial = '', autoFocus = true, acceptImages = f
         onChange={e => setValue(e.target.value)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        className="field-sizing-content max-h-[calc(6*var(--text-2-lh))] min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-2 text-fg-strong outline-none placeholder:text-fg-3"
+        className="scroll-none field-sizing-content max-h-[calc(6*var(--text-2-lh))] min-w-0 flex-1 resize-none bg-transparent px-2 py-1 text-2 text-fg-strong outline-none placeholder:text-fg-3"
       />
       {submit && <IconButton size="sm" title={submit} aria-label={submit} onClick={() => onSave(value.trim(), images)}><Check strokeWidth={1.5} /></IconButton>}
       </div>

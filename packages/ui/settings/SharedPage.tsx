@@ -87,12 +87,13 @@ function reachLine(reach: Reach[], state: ReachState, names: Ctx['names']): stri
   return ids.length ? t(`settings.shared.reach.${state}` as MsgKey, { agents: names(ids) }) : undefined;
 }
 
-// Only what needs attention gets words on a row; a fully reached resource stays quiet
+// Only what needs attention gets words on a row; a fully reached resource stays quiet.
+// It is a dim suffix on the title line, not a coloured marker in the trailing slot: there it sat left of the hidden
+// trash button's reserved width and read as a stray orange label
 function Attention({ reach, names }: { reach: Reach[]; names: Ctx['names'] }) {
-  const conflict = reachLine(reach, 'conflict', names);
-  const rest = reachLine(reach, 'missing', names) ?? reachLine(reach, 'untrusted', names);
-  if (!conflict && !rest) return null;
-  return <span className={cn('truncate text-2', conflict ? 'text-warn' : 'text-fg-3')}>{conflict ?? rest}</span>;
+  const line = reachLine(reach, 'conflict', names) ?? reachLine(reach, 'missing', names) ?? reachLine(reach, 'untrusted', names);
+  if (!line) return null;
+  return <span className="min-w-0 truncate text-3 text-fg-3">{line}</span>;
 }
 
 // A one-line text input with confirm / cancel, for a new skill's name
@@ -369,14 +370,20 @@ function RemoveButton({ name, busy, onRemove }: { name: string; busy: boolean; o
   };
   const label = armed ? t('settings.shared.removeSkill.confirm') : t('settings.shared.removeSkill', { name });
   // The pointer is still on the button when it arms, so the armed colour must also win over the hover / focus colours,
-  // and the prompt is spelled out in the button: a native tooltip would only show after a delay
+  // and the prompt is spelled out in the button: a native tooltip would only show after a delay.
+  // Armed, the fill moves onto an inner pill: the icon button clips its own fill to the content box, which squares off
+  // the radius once the button widens, so the pill keeps the same inset height as the hover fill with its own rounded corners
   return (
     <IconButton title={label} aria-label={label} disabled={busy} onClick={click} onMouseLeave={disarm} onBlur={disarm}
       className={cn(armed
-        ? 'w-auto gap-1 bg-danger/15 px-2 text-danger opacity-100 hover:bg-danger/20 hover:text-danger focus-visible:bg-danger/20 focus-visible:text-danger'
+        ? 'group/armed w-auto text-danger opacity-100 hover:bg-transparent hover:text-danger focus-visible:bg-transparent focus-visible:text-danger'
         : 'text-fg-2 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100')}>
-      <Trash2 strokeWidth={1.5} />
-      {armed && <span className="whitespace-nowrap text-2">{label}</span>}
+      {armed
+        ? <span className="flex h-full items-center gap-1 rounded-md bg-danger/10 pr-2 pl-1.5 group-hover/armed:bg-danger/15 group-focus-visible/armed:bg-danger/15">
+            <Trash2 strokeWidth={1.5} />
+            <span className="whitespace-nowrap text-3">{label}</span>
+          </span>
+        : <Trash2 strokeWidth={1.5} />}
     </IconButton>
   );
 }
@@ -386,12 +393,12 @@ function SkillRow({ skill, ctx }: { skill: SharedSkill; ctx: Ctx }) {
   const covered = [reachLine(skill.reach, 'native', names), reachLine(skill.reach, 'linked', names)].filter(Boolean).join(t('common.metaSep'));
   return (
     <ItemRow
-      title={<span title={covered || undefined}>{skill.name}</span>}
-      desc={skill.description ?? shortPath(skill.path, env)}
-      trailing={<>
+      title={<span className="flex min-w-0 items-baseline gap-2">
+        <span className="truncate" title={covered || undefined}>{skill.name}</span>
         <Attention reach={skill.reach} names={names} />
-        <RemoveButton name={skill.name} busy={busy} onRemove={() => act({ kind: 'removeSkill', path: skill.path })} />
-      </>}
+      </span>}
+      desc={skill.description ?? shortPath(skill.path, env)}
+      trailing={<RemoveButton name={skill.name} busy={busy} onRemove={() => act({ kind: 'removeSkill', path: skill.path })} />}
       onOpen={() => open(`${skill.path}/SKILL.md`)}
     />
   );
