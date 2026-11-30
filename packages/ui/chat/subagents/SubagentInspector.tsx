@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { ArrowLeft, Square, Unplug, X } from 'lucide-react';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { FullDiffSource, QuestionBlock, TextBlock, Turn, TurnSettings, UserTurn } from '@acpira/shared/transcript';
-import { t } from '../../i18n';
+import { t, useLocale } from '../../i18n';
 import { cn } from '../../ui/cn';
 import { IconButton } from '../../ui/Button';
 import { QuietEntranceContext, Row } from '../../ui/Row';
@@ -97,14 +97,17 @@ export function SubagentInspector(p: InspectorProps) {
       </div>
       <DiffSourceContext.Provider value={p.diffSource}>
         <CommandStopContext.Provider value={p.stopCommand}>
-          <SessionTab key={node.id} {...p} />
+          <SessionTab key={node.id} node={node} transcript={p.transcript} wide={p.wide} blobUrl={p.blobUrl}
+            onPermission={p.onPermission} question={p.question} onAnswer={p.question ? p.onAnswer : undefined} />
         </CommandStopContext.Provider>
       </DiffSourceContext.Provider>
     </div>
   );
 }
 
-function SessionTab({ node, transcript, onPermission, question, onAnswer, wide, blobUrl }: InspectorProps) {
+// A parent stream update leaves the observed child's history alone, including the user's scroll position.
+const SessionTab = memo(function SessionTab({ node, transcript, onPermission, question, onAnswer, wide, blobUrl }: Pick<InspectorProps, 'node' | 'transcript' | 'onPermission' | 'question' | 'onAnswer' | 'wide' | 'blobUrl'>) {
+  useLocale();
   const scroll = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
   // Like Thread: the first transcript and the first reply after re-observing a cached child are restored history.
@@ -194,7 +197,7 @@ function SessionTab({ node, transcript, onPermission, question, onAnswer, wide, 
       {question !== undefined && onAnswer !== undefined && <div className="pb-gap-half"><Questions block={question} onAnswer={onAnswer} /></div>}
     </QuietEntranceContext.Provider>
   );
-}
+});
 
 // The prompt settings of the user turn right before an agent turn, which the stats card reads the model from
 function previousSettings(turns: Turn[], index: number): TurnSettings | undefined {

@@ -66,13 +66,25 @@ export function useSessionOutline(scroller: RefObject<HTMLElement | null>, sessi
     let frame = 0;
     const measure = () => {
       frame = 0;
+      // Thread lays exchanges and the optional fork boundary out in order as direct children. Find the viewport
+      // without querying the transcript's descendants or reading every earlier exchange's geometry on each scroll.
+      const rows = el.firstElementChild?.children;
+      if (!rows) return;
       const box = el.getBoundingClientRect();
+      let low = 0, high = rows.length;
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (rows[mid]!.getBoundingClientRect().bottom <= box.top) low = mid + 1;
+        else high = mid;
+      }
       let first: number | undefined;
       let last: number | undefined;
-      for (const s of el.querySelectorAll<HTMLElement>('[data-exchange-start]')) {
-        const r = s.getBoundingClientRect();
-        if (r.bottom <= box.top || r.top >= box.bottom) { if (first !== undefined) break; continue; }
-        const n = Number(s.dataset.exchangeStart);
+      for (let i = low; i < rows.length; i++) {
+        const row = rows[i]!;
+        if (row.getBoundingClientRect().top >= box.bottom) break;
+        const turn = row.getAttribute('data-exchange-start');
+        if (turn === null) continue;
+        const n = Number(turn);
         first ??= n;
         last = n;
       }
