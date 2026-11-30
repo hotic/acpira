@@ -27,6 +27,8 @@ struct Composer: View {
   var onSetConfig: (String, String) -> Void = { _, _ in }
   /// The new-session screen's prompt: no run to stop, the first message starts the session
   var placeholder: String?
+  /// A compaction is running in this session: the context ring breathes on the compaction beat
+  var compacting = false
   /// A new value focuses the field (a sent prompt taken in for editing, HistoryEditor's autoFocus)
   var focusKey: Int?
   @FocusState private var focused: Bool
@@ -438,8 +440,8 @@ struct Composer: View {
   /// The context window ring beside send, once the agent has reported usage
   @ViewBuilder private var ring: some View {
     if let usage = session.usage {
-      ContextRing(usage: usage, canCompact: session.commands.contains { $0.name == "compact" }, compactAt: compactAt,
-                  running: session.running, onCompact: actions.compact)
+      ContextRing(usage: usage, compacting: compacting, canCompact: session.commands.contains { $0.name == "compact" },
+                  compactAt: compactAt, running: session.running, onCompact: actions.compact)
     }
   }
 

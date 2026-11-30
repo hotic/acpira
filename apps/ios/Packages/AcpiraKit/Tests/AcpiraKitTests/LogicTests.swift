@@ -896,4 +896,49 @@ struct DetentTests {
     #expect(items[2].bottom == WebMetrics.msgGap)
     #expect(items[3].top == 0)
   }
+
+  @Test func aStreamingCompactProseReplyStaysWholeUnderLiveSplits() {
+    var compact = UserTurn(text: "/compact")
+    compact.auto = true
+    var view = SessionView(id: "s", agent: "claude", title: "", cwd: "", status: .ready)
+    view.turns = [
+      .user(UserTurn(text: "ask")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "answer"))], stop: .end_turn)),
+      .user(compact),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Compacting context…", streaming: true))], stop: nil)),
+      .user(UserTurn(text: "next")),
+    ]
+    view.running = true
+    let splits = LiveReplySplits()
+    let items = threadItems(view, wholeTurns: [], liveSplits: splits)
+    #expect(items.map(\.id) == ["u0", "a1", "a3", "u4"])
+    #expect(items[2].compacting)
+    guard case let .agent(_, _, _, running, _, _, _, _, cut, _) = items[2].kind else {
+      Issue.record("expected whole agent row for running /compact"); return
+    }
+    #expect(running)
+    #expect(cut == .whole)
+  }
+
+  @Test func compactingNowTracksActiveCompactionAndPendingPrompt() {
+    let compact: Turn = .user(UserTurn(text: "/compact"))
+    let ask: Turn = .user(UserTurn(text: "hi"))
+    let emptyRunning: Turn = .agent(AgentTurn(blocks: [], stop: nil))
+    let proseRunning: Turn = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Compacting context…"))], stop: nil))
+    let doneBlock: Turn = .agent(AgentTurn(blocks: [.compaction(CompactionBlock("c", status: .completed))], stop: nil))
+    let stopped: Turn = .agent(AgentTurn(blocks: [], stop: .end_turn))
+
+    #expect(UsageBreakdown.compactingNow([compact], running: true))
+    #expect(UsageBreakdown.compactingNow([compact, emptyRunning], running: true))
+    #expect(UsageBreakdown.compactingNow([compact, proseRunning], running: true))
+    #expect(UsageBreakdown.compactingNow([compact, emptyRunning, .user(UserTurn(text: "next"))], running: true))
+    #expect(!UsageBreakdown.compactingNow([compact, doneBlock], running: true))
+    #expect(!UsageBreakdown.compactingNow([compact, stopped], running: true))
+    #expect(!UsageBreakdown.compactingNow([compact], running: false))
+
+    let midTurn: Turn = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "x")), .compaction(CompactionBlock("c", status: .in_progress))], stop: nil))
+    let ordinaryProse: Turn = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Compacting context…"))], stop: nil))
+    #expect(UsageBreakdown.compactingNow([ask, midTurn], running: true))
+    #expect(!UsageBreakdown.compactingNow([ask, ordinaryProse], running: true))
+  }
 }

@@ -18,6 +18,23 @@ enum UsageBreakdown {
     return used >= compactAt
   }
 
+  /// Whether a compaction is under way in the running turn (`usageBreakdown.ts` `compactingNow`): a `/compact` reply
+  /// that has not settled (including before its first chunk or while a follow-up `pending_prompt` sits below it), or an
+  /// agent's own mid-turn `in_progress` compaction block.
+  static func compactingNow(_ turns: [Turn], running: Bool) -> Bool {
+    guard running else { return false }
+    var i = turns.count - 1
+    while i >= 0 {
+      guard case .user(let user) = turns[i] else { break }
+      if i == turns.count - 1, isCompactPrompt(user) { return true }
+      i -= 1
+    }
+    guard i >= 0, case .agent(let turn) = turns[i], turn.stop == nil else { return false }
+    let prev: UserTurn? = i > 0 ? { if case .user(let u) = turns[i - 1] { u } else { nil } }() : nil
+    let shown = isCompactTurn(turn, prompt: prev) ? compactionForDisplay(turn, running: true) : turn
+    return shown.blocks.contains { if case .compaction(let c) = $0 { c.status == .in_progress } else { false } }
+  }
+
   /// The ring's card: what it says beside the bar, the threshold's tone and the words that explain it
   struct Panel: Equatable {
     enum Tone: Equatable { case ok, pending, limited, unsupported }

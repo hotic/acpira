@@ -46,11 +46,15 @@ func displayTurn(_ turn: AgentTurn, absorbed: [NoticeBlock]) -> AgentTurn {
   return shown
 }
 
-/// Whether a user prompt or turn receipt names `/compact` (Shell.tsx `compacting`)
-func isCompactTurn(_ turn: AgentTurn, prompt: UserTurn? = nil) -> Bool {
-  if turn.command?.name == "compact" { return true }
+/// Whether a user prompt names `/compact`
+func isCompactPrompt(_ prompt: UserTurn?) -> Bool {
   guard let text = prompt?.text.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
   return text == "/compact" || text.hasPrefix("/compact ") || text.hasPrefix("/compact\n") || text.hasPrefix("/compact\t")
+}
+
+/// Whether a user prompt or turn receipt names `/compact` (Shell.tsx `compacting`)
+func isCompactTurn(_ turn: AgentTurn, prompt: UserTurn? = nil) -> Bool {
+  turn.command?.name == "compact" || isCompactPrompt(prompt)
 }
 
 /// Presentation-only mirror of `compactionDisplay.ts`: covers a running `/compact` before any `compaction_update`

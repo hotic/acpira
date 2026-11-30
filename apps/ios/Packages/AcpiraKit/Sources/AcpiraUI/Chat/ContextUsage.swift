@@ -9,6 +9,7 @@ import SwiftUI
 /// The ring: an icon-sized arc on a faint track, in a control slot as tall as the bar
 struct ContextRing: View {
   let usage: Usage
+  var compacting = false
   var canCompact: Bool
   var compactAt: Int?
   var running: Bool
@@ -16,19 +17,30 @@ struct ContextRing: View {
   @State private var open = false
   @Environment(\.initialPopup) private var initialPopup
   @Environment(\.motionEnabled) private var motion
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  /// `acp-pulse`: breathes down to `Motion.breatheLow` and back on the compaction icon's beat
+  private static let pulse = LoopShape.keys([LoopKey(0, 0), LoopKey(0.5, 1), LoopKey(1, 0)], eased: true)
 
   var body: some View {
     let fill = UsageBreakdown.fill(usage)
     let stale = usage.compactedFrom != nil
     let pct = Int((usage.size > 0 ? min(1, Double(usage.used) / Double(usage.size)) : 0) * 100)
     let stroke = Metrics.icon / 8
+    let arc = Circle().trim(from: 0, to: fill).stroke(style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+      .rotationEffect(.degrees(-90))
+      .opacity(stale ? 0.5 : 1)
+      .animation(motion ? Motion.ease : nil, value: fill)
     Button { open.toggle() } label: {
       ZStack {
         Circle().stroke(lineWidth: stroke).opacity(0.25)
-        Circle().trim(from: 0, to: fill).stroke(style: StrokeStyle(lineWidth: stroke, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-          .opacity(stale ? 0.5 : 1)
-          .animation(motion ? Motion.ease : nil, value: fill)
+        if compacting && motion && !reduceMotion {
+          Loop(period: CompactionMotion.cycle, shape: Self.pulse) { arc } move: { view, far in
+            view.opacity(far ? Motion.breatheLow : 1)
+          }
+        } else {
+          arc
+        }
       }
       // r = 6 in a 16-unit box, as the webview's svg
       .padding(Metrics.icon / 8)

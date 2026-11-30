@@ -154,22 +154,23 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
       let live = liveSplits?.wasSeenRunning(index) ?? false
       let memo: TurnRowsKey? = running || liveSplits == nil ? nil : TurnRowsKey(
         turn: item.turn, subagents: subagents, scope: scope, last: isLastTurn, settings: exchange.user?.settings,
-        retry: item.index == retry, actions: actions, gap: gap, preOpen: opened, exchange: exchange.id,
-        whole: wholeTurns?.contains(index), revision: live ? liveSplits?.revision : nil)
+        retry: item.index == retry, actions: actions, compacting: compacting, gap: gap, preOpen: opened,
+        exchange: exchange.id, whole: wholeTurns?.contains(index), revision: live ? liveSplits?.revision : nil)
       let from = out.count
       if let memo, let kept = liveSplits?.rows(at: index, for: memo) {
         out.append(contentsOf: kept)
       } else {
         // Running turns (and turns this thread saw running, while their final fade finishes) split their reply away
         // from the process fold and promote settled reply blocks into immutable rows so every streamed chunk updates
-        // only the tiny live tail cell.
-        if let liveSplits, (running || live),
+        // only the tiny live tail cell. `/compact` replies stay whole so `AgentMessage` runs `compactionForDisplay`
+        // instead of slicing raw adapter prose (e.g. "Compacting context…") into live/settled reply rows.
+        if !compacting, let liveSplits, (running || live),
            let splitRows = liveTurnRows(turn: item.turn, index: index, scope: scope, exchange: exchange.id,
                                         running: running, last: isLastTurn, settings: exchange.user?.settings,
                                         retry: item.index == retry, subagents: subagents, actions: actions,
                                         gap: gap, preOpen: opened, splits: liveSplits) {
           out.append(contentsOf: splitRows)
-        } else if let cuts = wholeTurns.flatMap({ whole in
+        } else if !compacting, let cuts = wholeTurns.flatMap({ whole in
           running || whole.contains(index) ? nil : ReplyPieces.rows(item.turn, subagents: subagents)
         }) {
           // The turn's own row ends inside its reply; the rest follows a block gap apart (a list's item gap inside a
@@ -283,6 +284,7 @@ struct TurnRowsKey: Equatable {
   var settings: TurnSettings?
   var retry: Bool
   var actions: Bool
+  var compacting: Bool
   var gap: CGFloat
   var preOpen: Set<PreOpen>
   var exchange: Int
@@ -297,9 +299,7 @@ private func isWake(_ user: UserTurn?) -> Bool { user?.auto == true && user?.aut
 
 /// The engine's over-threshold /compact: an automatic prompt that draws no bubble
 private func isAutoCompact(_ user: UserTurn?) -> Bool {
-  guard let user, user.auto == true else { return false }
-  let text = user.text.trimmingCharacters(in: .whitespacesAndNewlines)
-  return text == "/compact" || text.hasPrefix("/compact ")
+  user?.auto == true && isCompactPrompt(user)
 }
 
 private func endsWithActions(_ exchange: Exchange, running: Bool, active: Int?) -> Bool {

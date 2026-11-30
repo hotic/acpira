@@ -14,6 +14,9 @@ struct Dock: View {
   let session: SessionView
   /// The session's turn count (`SessionView.turnCount`), which that copy does not keep; nil counts the given session's
   var turns: Int?
+  /// Whether a compaction is running in the live session (`UsageBreakdown.compactingNow`), passed outside `dockSession`
+  /// so streamed chunks still never rebuild the dock
+  var compacting = false
   @Binding var draft: String
   @Binding var staged: [Attachment]
   /// A sent prompt being rewritten in the composer (PromptEdit.swift); nil while the composer writes a new one
@@ -57,6 +60,7 @@ struct Dock: View {
                                                               shapes: session.modelShapes)
                },
                placeholder: placeholder,
+               compacting: compacting,
                focusKey: editing?.turnIndex)
       // Under the stand-in while the chat comes from the list or goes back to it
       .opacity(handoff?.hidden == session.id ? 0 : 1)

@@ -93,8 +93,9 @@ struct ChatScreen: View {
       .safeAreaInset(edge: .bottom, spacing: 0) {
         DockSeat(homeInset: homeInset) {
           // The dock's copy of the session leaves out the streamed transcript, so a chunk does not rebuild the dock
-          Dock(session: dockSession(session), turns: session.turnCount, draft: bindings.text, staged: bindings.staged,
-               edit: bindings.edit)
+          Dock(session: dockSession(session), turns: session.turnCount,
+               compacting: UsageBreakdown.compactingNow(session.turns, running: session.running),
+               draft: bindings.text, staged: bindings.staged, edit: bindings.edit)
             .readableWidth()
         }
         // The inset takes the dock's ideal height, including long drafts and attachments above the keyboard.
@@ -594,7 +595,8 @@ public struct ChatPoster: View {
     VStack(spacing: 0) {
       ThreadContent(session: held, lazy: false, preOpen: preOpen)
       ThreadDock(session: held)
-      Dock(session: session, draft: .constant(""), staged: .constant([]))
+      Dock(session: session, compacting: UsageBreakdown.compactingNow(session.turns, running: session.running),
+           draft: .constant(""), staged: .constant([]))
         .padding(.bottom, Metrics.page)
     }
     .frame(width: width)
