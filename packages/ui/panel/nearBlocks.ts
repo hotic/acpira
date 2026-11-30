@@ -12,14 +12,18 @@ const NEAR = '200% 0px';
 // `initial` blocks have their rows from the start
 export function useNearBlocks(root: string, initial: number, recycle = false) {
   const [near, setNear] = useState<ReadonlySet<number>>(() => new Set(Array.from({ length: initial }, (_, i) => i)));
-  const observed = useRef(near);
+  // Additions from observers and jump handlers can arrive before React commits the last snapshot.
+  const latest = useRef(near);
   const io = useRef<IntersectionObserver | null>(null);
   useEffect(() => () => io.current?.disconnect(), []);
-  const add = useCallback((blocks: Iterable<number>) => setNear(cur => {
+  const add = useCallback((blocks: Iterable<number>) => {
+    const current = latest.current;
     let next: Set<number> | undefined;
-    for (const b of blocks) if (b >= 0 && !cur.has(b)) (next ??= new Set(cur)).add(b);
-    return next ?? cur;
-  }), []);
+    for (const b of blocks) if (b >= 0 && !current.has(b)) (next ??= new Set(current)).add(b);
+    if (!next) return;
+    latest.current = next;
+    setNear(next);
+  }, []);
   // Recycled blocks stay observed as placeholders and as rows, so a reverse scroll mounts them again.
   const watch = useCallback((el: HTMLElement | null) => {
     if (!el) return;
@@ -33,20 +37,25 @@ export function useNearBlocks(root: string, initial: number, recycle = false) {
         let next: Set<number> | undefined;
         for (const entry of entries) {
           const block = Number((entry.target as HTMLElement).dataset.block);
-          if ((next ?? observed.current).has(block) === entry.isIntersecting) continue;
-          next ??= new Set(observed.current);
+          if ((next ?? latest.current).has(block) === entry.isIntersecting) continue;
+          next ??= new Set(latest.current);
           if (entry.isIntersecting) next.add(block);
           else next.delete(block);
         }
-        if (next) observed.current = next;
+        if (next) latest.current = next;
         // Keep the last visible rows for the reopening frame, while still tracking exits reported during collapse.
         const bounds = entries[0]?.rootBounds ?? scroller?.getBoundingClientRect();
-        if (!bounds || (bounds.width > 0 && bounds.height > 0)) setNear(observed.current);
+        if (next && (!bounds || (bounds.width > 0 && bounds.height > 0))) setNear(latest.current);
         return;
       }
-      const came = entries.filter(e => e.isIntersecting);
-      for (const e of came) observer.unobserve(e.target);
-      if (came.length) add(came.map(e => Number((e.target as HTMLElement).dataset.block)));
+      let came: number[] | undefined;
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        const block = Number((entry.target as HTMLElement).dataset.block);
+        if (!latest.current.has(block)) (came ??= []).push(block);
+      }
+      if (came) add(came);
     }, { root: scroller, rootMargin: NEAR });
     observer.observe(el);
     return () => observer.unobserve(el);

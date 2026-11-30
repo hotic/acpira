@@ -28,57 +28,75 @@ import { FileGlyph, dirOf, nameOf, refreshMediaUrl, type MediaKind } from './fil
 // the chat. The review lays every changed file out in the transcript's own diff blocks
 
 // A line of the viewer: the file as it is now, with the removed lines put back in place
-interface ViewRow { kind: 'ctx' | 'add' | 'del'; line?: number; text: string; tokens?: CodeToken[]; hunk?: number }
+interface ViewRow { kind: 'ctx' | 'add' | 'del'; line?: number; text: string; hunk?: number; removedAt?: number }
 
 const linesOf = (text: string) => text.replace(/\r?\n$/, '').split(/\r?\n/);
+const NO_HUNKS: ProjectHunk[] = [];
+const NO_LINES: string[] = [];
 
-function viewRows(text: string, hunks: ProjectHunk[], after?: CodeToken[][], removed?: CodeToken[][][]): ViewRow[] {
-  const lines = text ? linesOf(text) : [];
-  const starts = new Map(hunks.map((h, i) => [h.at, i]));
+function viewRows(lines: string[], hunks: ProjectHunk[]): ViewRow[] {
+  if (!hunks.length) return lines.map((text, i) => ({ kind: 'ctx', line: i + 1, text }));
   const rows: ViewRow[] = [];
-  const putBack = (i: number) => hunks[i]!.del?.forEach((d, j) => rows.push({ kind: 'del', text: d, tokens: removed?.[i]?.[j], hunk: i }));
+  const starts = new Map<number, number>();
+  hunks.forEach((h, i) => starts.set(h.at, i));
+  const putBack = (i: number) => hunks[i]!.del?.forEach((text, removedAt) => rows.push({ kind: 'del', text, hunk: i, removedAt }));
   let inside = 0;
-  lines.forEach((line, idx) => {
-    const n = idx + 1;
-    const start = starts.get(n);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = idx + 1;
+    const start = starts.get(line);
     if (start !== undefined) putBack(start);
-    while (inside < hunks.length && n >= hunks[inside]!.at + hunks[inside]!.add) inside++;
+    while (inside < hunks.length && line >= hunks[inside]!.at + hunks[inside]!.add) inside++;
     const h = hunks[inside];
-    const added = !!h && n >= h.at && n < h.at + h.add;
-    rows.push({ kind: added ? 'add' : 'ctx', line: n, text: line, tokens: after?.[idx], ...(added ? { hunk: inside } : start !== undefined ? { hunk: start } : {}) });
-  });
-  // Lines removed at the very end stand after the last line
+    const added = h !== undefined && line >= h.at && line < h.at + h.add;
+    rows.push({ kind: added ? 'add' : 'ctx', line, text: lines[idx]!, hunk: added ? inside : start });
+  }
+  // Lines removed at the very end stand after the last line.
   const tail = starts.get(lines.length + 1);
   if (tail !== undefined) putBack(tail);
   return rows;
 }
 
-// The same changes as unified diff lines (three lines of context, near hunks merged), for the transcript's DiffBlock
+// The same changes as unified diff lines (three lines of context, near hunks merged), for the transcript's DiffBlock.
 export function diffLinesOf(text: string, hunks: ProjectHunk[]): DiffLine[] {
-  const rows: { kind: 'ctx' | 'add' | 'del'; text: string; old?: number; now?: number }[] = [];
+  if (!hunks.length) return [];
+  const rows = viewRows(text ? linesOf(text) : NO_LINES, hunks);
+  const out: DiffLine[] = [];
   let old = 1;
-  for (const r of viewRows(text, hunks)) {
-    if (r.kind === 'del') rows.push({ kind: 'del', text: r.text, old: old++ });
-    else if (r.kind === 'add') rows.push({ kind: 'add', text: r.text, now: r.line });
-    else rows.push({ kind: 'ctx', text: r.text, old: old++, now: r.line });
-  }
-  const near = new Uint8Array(rows.length);
+  let start = 0;
+  let end = 0;
+  const emit = () => {
+    if (start === end) return;
+    const header: DiffLine = { kind: 'hunk', text: '' };
+    out.push(header);
+    const before = old;
+    let newStart: number | undefined;
+    let newCount = 0;
+    for (let i = start; i < end; i++) {
+      const row = rows[i]!;
+      const next: DiffLine = { kind: row.kind, text: `${row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}${row.text}` };
+      if (row.kind !== 'add') next.oldLine = old++;
+      if (row.line !== undefined) {
+        next.newLine = row.line;
+        newStart ??= row.line;
+        newCount++;
+      }
+      out.push(next);
+    }
+    const oldCount = old - before;
+    header.text = `@@ -${oldCount ? before : 1},${oldCount} +${newStart ?? 1},${newCount} @@`;
+  };
   for (let i = 0; i < rows.length; i++) {
     if (rows[i]!.kind === 'ctx') continue;
-    const end = Math.min(rows.length, i + 4);
-    for (let k = Math.max(0, i - 3); k < end; k++) near[k] = 1;
+    const from = Math.max(0, i - 3);
+    if (from > end) {
+      emit();
+      // Only context lies in the gap between emitted hunks.
+      old += from - end;
+      start = from;
+    }
+    end = Math.min(rows.length, i + 4);
   }
-  const out: DiffLine[] = [];
-  for (let i = 0; i < rows.length; i++) {
-    if (!near[i]) continue;
-    let j = i;
-    while (j < rows.length && near[j]) j++;
-    const part = rows.slice(i, j);
-    const oldStart = part.find(x => x.old !== undefined)?.old ?? 1, newStart = part.find(x => x.now !== undefined)?.now ?? 1;
-    out.push({ kind: 'hunk', text: `@@ -${oldStart},${part.filter(x => x.kind !== 'add').length} +${newStart},${part.filter(x => x.kind !== 'del').length} @@` });
-    for (const x of part) out.push({ kind: x.kind, text: `${x.kind === 'add' ? '+' : x.kind === 'del' ? '-' : ' '}${x.text}`, ...(x.old === undefined ? {} : { oldLine: x.old }), ...(x.now === undefined ? {} : { newLine: x.now }) });
-    i = j - 1;
-  }
+  emit();
   return out;
 }
 
@@ -168,13 +186,17 @@ function useHighlight(path: string, read: FileRead | undefined, theme: Theme) {
   }, [colored, path, read, theme]);
 }
 
-function Code({ tokens, text, light }: { tokens?: CodeToken[]; text: string; light: boolean }) {
+const colorStyles = new Map<string, CSSProperties>();
+const Code = memo(function Code({ tokens, text, light }: { tokens?: CodeToken[]; text: string; light: boolean }) {
   if (!tokens) return <>{text || '​'}</>;
   return <>{tokens.length ? tokens.map((tok, i) => {
     const color = light ? tok.light : tok.dark;
-    return color ? <span key={i} style={{ color }}>{tok.text}</span> : tok.text;
+    if (!color) return tok.text;
+    let style = colorStyles.get(color);
+    if (!style) { style = { color }; colorStyles.set(color, style); }
+    return <span key={i} style={style}>{tok.text}</span>;
   }) : '​'}</>;
-}
+});
 
 // A read error as the viewer says it
 export function readError(error: string): string {
@@ -332,10 +354,18 @@ export interface FileViewerProps {
   onClose?: () => void;
 }
 
+interface RowBlock {
+  start: number;
+  end: number;
+  firstLine: number;
+  lastLine: number;
+}
+
 interface CodeRowsProps {
   rows: ViewRow[];
-  // The index of the block's first row among the file's rows
-  start: number;
+  block: RowBlock;
+  after?: CodeToken[][];
+  removed?: CodeToken[][][];
   // The first changed row of each change: the navigator's targets
   hunkStart: ReadonlyMap<number, number>;
   wrap: boolean;
@@ -347,38 +377,63 @@ interface CodeRowsProps {
   onPick: (line: number, extend: boolean) => void;
 }
 
-// One block's rows: a pick, or the colours arriving, re-renders only the blocks that hold rows and that it touches
-// Rows are built again whenever colours arrive; a block whose rows show the same text and tokens stays as it is
-const sameRow = (a: ViewRow, b: ViewRow) => a === b
-  || (a.kind === b.kind && a.line === b.line && a.text === b.text && a.tokens === b.tokens && a.hunk === b.hunk);
-const sameRowsProps = (a: CodeRowsProps, b: CodeRowsProps) => a.start === b.start && a.hunkStart === b.hunkStart
-  && a.wrap === b.wrap && a.light === b.light && a.selStart === b.selStart && a.selEnd === b.selEnd && a.barRow === b.barRow
-  && a.onPick === b.onPick && a.rows.length === b.rows.length && a.rows.every((r, i) => sameRow(r, b.rows[i]!));
+function rowTokens(row: ViewRow, after?: CodeToken[][], removed?: CodeToken[][][]) {
+  return row.kind === 'del' ? removed?.[row.hunk!]?.[row.removedAt!] : after?.[row.line! - 1];
+}
 
-const CodeRows = memo(function CodeRows({ rows, start, hunkStart, wrap, light, selStart, selEnd, barRow, onPick }: CodeRowsProps) {
-  return <>{rows.map((r, k) => {
-    const i = start + k;
+// Resolve highlighting only for mounted blocks. The worker retains token references for already colored lines.
+function sameRowsProps(a: CodeRowsProps, b: CodeRowsProps): boolean {
+  if (a.rows !== b.rows || a.block !== b.block || a.hunkStart !== b.hunkStart || a.wrap !== b.wrap || a.light !== b.light
+    || a.selStart !== b.selStart || a.selEnd !== b.selEnd || a.barRow !== b.barRow || a.onPick !== b.onPick) return false;
+  if (a.after === b.after && a.removed === b.removed) return true;
+  for (let i = a.block.start; i < a.block.end; i++) {
+    const row = a.rows[i]!;
+    if (rowTokens(row, a.after, a.removed) !== rowTokens(row, b.after, b.removed)) return false;
+  }
+  return true;
+}
+
+const hangStyles = new Map<number, CSSProperties>();
+function hangStyle(text: string) {
+  const hang = hangOf(text);
+  let style = hangStyles.get(hang);
+  if (!style) { style = { paddingLeft: `${hang}ch`, textIndent: `-${hang}ch` }; hangStyles.set(hang, style); }
+  return style;
+}
+
+const CodeRows = memo(function CodeRows({ rows, block, after, removed, hunkStart, wrap, light, selStart, selEnd, barRow, onPick }: CodeRowsProps) {
+  const rendered = [];
+  for (let i = block.start; i < block.end; i++) {
+    const r = rows[i]!;
     const selected = selStart !== undefined && selEnd !== undefined && r.line !== undefined && r.line >= selStart && r.line <= selEnd;
     const first = r.hunk !== undefined && hunkStart.get(r.hunk) === i;
-    const hang = wrap ? hangOf(r.text) : 0;
-    return (
-      <div key={i} ref={selected && r.line === selEnd ? barRow : undefined}
-        data-kind={r.kind} data-line={r.line} data-hunk-start={first ? r.hunk : undefined}
-        className={cn('code-row group/line relative flex min-h-code-line leading-code-output', selected && 'is-selected')}>
-        {selected && <span className="code-bar absolute inset-y-0 left-0 w-code-bar" aria-hidden />}
-        {/* A span, not a button: a button centres its text, which put the number in the middle of a wrapped line */}
-        <span aria-hidden onClick={e => r.line && onPick(r.line, e.shiftKey)}
-          className="code-num w-code-gutter shrink-0 cursor-pointer self-stretch text-right tabular-nums select-none">{r.line ?? ''}</span>
-        {/* The change's sign after the number, as in the transcript's DiffBlock; a context line keeps the column empty */}
-        <span aria-hidden className={cn('code-sign w-diff-sign shrink-0 text-center select-none', r.kind === 'add' ? 'text-ok' : 'text-danger')}>
-          {r.kind === 'add' ? '+' : r.kind === 'del' ? '\u2212' : ''}</span>
-        {/* Not a <code>: the shell's inline-code chip (base.css) would fill and round every line */}
-        <span className={cn('code-text code-syntax block min-w-0 flex-1 pr-pad', wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre')}
-          style={wrap ? { paddingLeft: `${hang}ch`, textIndent: `-${hang}ch` } : undefined}><Code tokens={r.tokens} text={r.text} light={light} /></span>
-      </div>
-    );
-  })}</>;
+    rendered.push(<CodeLine key={i} row={r} first={first} selected={selected} tokens={rowTokens(r, after, removed)}
+      wrap={wrap} light={light} onPick={onPick} barRow={selected && r.line === selEnd ? barRow : undefined} />);
+  }
+  return <>{rendered}</>;
 }, sameRowsProps);
+
+const CodeLine = memo(function CodeLine({ row, first, selected, tokens, wrap, light, onPick, barRow }: {
+  row: ViewRow; first: boolean; selected: boolean; tokens?: CodeToken[]; wrap: boolean; light: boolean;
+  onPick: CodeRowsProps['onPick']; barRow?: CodeRowsProps['barRow'];
+}) {
+  return (
+    <div ref={barRow}
+      data-kind={row.kind} data-line={row.line} data-hunk-start={first ? row.hunk : undefined}
+      className={cn('code-row group/line relative flex min-h-code-line leading-code-output', selected && 'is-selected')}>
+      {selected && <span className="code-bar absolute inset-y-0 left-0 w-code-bar" aria-hidden />}
+      {/* A span, not a button: a button centres its text, which put the number in the middle of a wrapped line */}
+      <span aria-hidden onClick={e => row.line && onPick(row.line, e.shiftKey)}
+        className="code-num w-code-gutter shrink-0 cursor-pointer self-stretch text-right tabular-nums select-none">{row.line ?? ''}</span>
+      {/* The change's sign after the number, as in the transcript's DiffBlock; a context line keeps the column empty */}
+      <span aria-hidden className={cn('code-sign w-diff-sign shrink-0 text-center select-none', row.kind === 'add' ? 'text-ok' : 'text-danger')}>
+        {row.kind === 'add' ? '+' : row.kind === 'del' ? '\u2212' : ''}</span>
+      {/* Not a <code>: the shell's inline-code chip (base.css) would fill and round every line */}
+      <span className={cn('code-text code-syntax block min-w-0 flex-1 pr-pad', wrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre')}
+        style={wrap ? hangStyle(row.text) : undefined}><Code tokens={tokens} text={row.text} light={light} /></span>
+    </div>
+  );
+});
 
 // A wrapped row's continuation lines hang two columns past its own indentation (a tab counts two)
 const hangOf = (text: string) => (text.match(/^[ \t]*/)?.[0].replace(/\t/g, '  ').length ?? 0) + 2;
@@ -437,23 +492,30 @@ export function FileViewer(p: FileViewerProps) {
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (read?.path === p.path ? read : undefined);
   const colored = useHighlight(p.path, current, theme);
-  const hunks = current?.hunks ?? [];
-  // The hunk starts come from the rows without colours, so colours arriving (in parts for a large file) keep them, and
-  // with them every block of rows whose tokens did not change (CodeRows)
-  const plainRows = useMemo(() => (current?.text !== undefined ? viewRows(current.text, current.hunks) : []), [current]);
-  const rows = useMemo(() => (current?.text !== undefined && colored ? viewRows(current.text, current.hunks, colored.after, colored.removed) : plainRows),
-    [current, colored, plainRows]);
-  const hunkStart = useMemo(() => {
-    const at = new Map<number, number>();
-    plainRows.forEach((r, i) => { if (r.hunk !== undefined && r.kind !== 'ctx' && !at.has(r.hunk)) at.set(r.hunk, i); });
-    return at;
-  }, [plainRows]);
+  const hunks = current?.hunks ?? NO_HUNKS;
+  const lines = useMemo(() => current?.text === undefined ? NO_LINES : linesOf(current.text), [current?.text]);
+  const rows = useMemo(() => current?.text === undefined ? [] : viewRows(current.text ? lines : NO_LINES, hunks), [current?.text, hunks, lines]);
+  const { hunkStart, blocks } = useMemo(() => {
+    const hunkStart = new Map<number, number>();
+    const blocks: RowBlock[] = [];
+    for (let start = 0; start < rows.length; start += BLOCK) {
+      const end = Math.min(start + BLOCK, rows.length);
+      let firstLine = Infinity;
+      let lastLine = -Infinity;
+      for (let i = start; i < end; i++) {
+        const row = rows[i]!;
+        if (row.hunk !== undefined && row.kind !== 'ctx' && !hunkStart.has(row.hunk)) hunkStart.set(row.hunk, i);
+        if (row.line !== undefined) { firstLine = Math.min(firstLine, row.line); lastLine = row.line; }
+      }
+      blocks.push({ start, end, firstLine, lastLine });
+    }
+    return { hunkStart, blocks };
+  }, [rows]);
   // Blocks get their rows near the visible part (nearBlocks.ts); the top ones from the start
   const { near, watch, add: addBlocks } = useNearBlocks('[data-code]', 3);
   const blockOf = (row: number) => Math.floor(row / BLOCK);
   const around = (row: number) => [blockOf(row) - 1, blockOf(row), blockOf(row) + 1];
-  // Counted once per text: the viewer renders again for every block that comes near, and a 1 MB file split each time
-  const total = useMemo(() => (current?.text !== undefined ? linesOf(current.text).length : 0), [current?.text]);
+  const total = lines.length;
   const initialTarget = p.selection?.start ?? p.line;
   const [hunk, setHunk] = useState(() => {
     if (initialTarget === undefined || !hunks.length) return 0;
@@ -551,7 +613,7 @@ export function FileViewer(p: FileViewerProps) {
     setBarTop(r ? (block?.classList.contains('code-block') ? block.offsetTop : 0) + r.offsetTop + r.offsetHeight : undefined);
   }, []);
   // Blocks getting their rows (the picked range's end among them) or a change of wrapping move the row
-  useLayoutEffect(placeBar, [p.selection, rows, near, wrap]);
+  useLayoutEffect(placeBar, [p.selection, rows, colored, near, wrap]);
   // So do blocks above it taking their real height when first laid out (content-visibility), which no render marks
   const picked = p.selection !== undefined;
   useEffect(() => {
@@ -561,7 +623,7 @@ export function FileViewer(p: FileViewerProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [picked, previewing, current?.error, placeBar]);
-  const textOf = (r: LineRange) => (current?.text !== undefined ? linesOf(current.text).slice(r.start - 1, r.end).join('\n') : '');
+  const textOf = (r: LineRange) => lines.slice(r.start - 1, r.end).join('\n');
   // The picked range goes out as the live selection while it stays picked
   useEffect(() => { p.onSelectionText(p.selection, p.selection ? textOf(p.selection) : ''); }, [p.selection?.start, p.selection?.end, current]);
   useEffect(() => () => p.onSelectionText(undefined, ''), []);
@@ -575,11 +637,6 @@ export function FileViewer(p: FileViewerProps) {
   pickRef.current = pick;
   const onPick = useCallback((line: number, extend: boolean) => pickRef.current(line, extend), []);
   const dir = dirOf(p.path);
-  const blocks = useMemo(() => {
-    const out: ViewRow[][] = [];
-    for (let i = 0; i < rows.length; i += BLOCK) out.push(rows.slice(i, i + BLOCK));
-    return out;
-  }, [rows]);
   // Wrapped, a row takes as many lines as its text needs at the viewer's width, and a block out of sight holds that
   // estimate (`--code-block-lines`): at one line a row, blocks came out a few times too short, so the scrollbar misled
   // and a drag to the end stopped short as the blocks above took their height. The columns come from a laid-out row (the
@@ -625,20 +682,14 @@ export function FileViewer(p: FileViewerProps) {
     measure();
     return () => { ro.disconnect(); clearTimeout(timer); };
   }, [wrap, previewing, current?.error, hasRows]);
-  // From the rows without colours, the same text: colours arriving in parts leave the estimates as they are
-  const blockLines = useMemo(() => {
-    const out: number[] = [];
-    for (let at = 0; at < plainRows.length; at += BLOCK) {
-      const end = Math.min(at + BLOCK, plainRows.length);
-      let n = end - at;
-      if (wrap && cols !== undefined) {
-        n = 0;
-        for (let i = at; i < end; i++) n += rowLines(plainRows[i]!.text, cols);
-      }
-      out.push(n);
+  const blockStyles = useMemo(() => blocks.map(({ start, end }) => {
+    let n = end - start;
+    if (wrap && cols !== undefined) {
+      n = 0;
+      for (let i = start; i < end; i++) n += rowLines(rows[i]!.text, cols);
     }
-    return out;
-  }, [plainRows, wrap, cols]);
+    return { '--code-block-lines': n } as CSSProperties;
+  }), [blocks, rows, wrap, cols]);
   // A selection reaching across blocks that never came near holds none of their text (they have no rows yet): its copy is
   // made from the file's rows instead, from where it starts to where it ends. One dragged on past the viewer (over the
   // tree) copies its part of the file, to the file's end: a native copy would drop every unrendered line between. A copy
@@ -690,7 +741,6 @@ export function FileViewer(p: FileViewerProps) {
     document.addEventListener('copy', onCopy);
     return () => document.removeEventListener('copy', onCopy);
   }, []);
-  const sel = p.selection;
   const onViewerKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     if (!isSelectAllKey(e)) return;
     const previewRoot = e.currentTarget.querySelector<HTMLElement>('[data-markdown-preview]');
@@ -700,6 +750,22 @@ export function FileViewer(p: FileViewerProps) {
     if (!root) return;
     selectElementContents(root, previewRoot ? undefined : '.code-block');
   };
+  const selStart = p.selection?.start;
+  const selEnd = p.selection?.end;
+  const codeBlocks = useMemo(() => {
+    if (p.media || current?.error !== undefined || previewing) return null;
+    return blocks.map((block, b) => {
+      const style = blockStyles[b];
+      if (!near.has(b)) return <div key={b} ref={watch} data-block={b} data-pending className="code-block" style={style} />;
+      const touched = selStart !== undefined && selEnd !== undefined && block.firstLine <= selEnd && block.lastLine >= selStart;
+      return (
+        <div key={b} data-block={b} className="code-block" style={style}>
+          <CodeRows rows={rows} block={block} after={colored?.after} removed={colored?.removed} hunkStart={hunkStart} wrap={wrap} light={light}
+            selStart={touched ? selStart : undefined} selEnd={touched ? selEnd : undefined} barRow={barRow} onPick={onPick} />
+        </div>
+      );
+    });
+  }, [p.media, current?.error, previewing, blocks, blockStyles, near, watch, selStart, selEnd, rows, colored?.after, colored?.removed, hunkStart, wrap, light, onPick]);
   // Focusable like the transcript: a press here takes focus off the composer, so select-all and copy act on this file
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none" data-viewer tabIndex={-1} onKeyDown={onViewerKeyDown}>
@@ -739,17 +805,7 @@ export function FileViewer(p: FileViewerProps) {
               onWheel={e => { if (!wrap && e.deltaX > 0) e.currentTarget.setAttribute('data-scrolled-x', ''); }}
               onScroll={e => e.currentTarget.toggleAttribute('data-scrolled-x', !wrap && e.currentTarget.scrollLeft > 0)}>
               <div ref={content} className={cn('relative', wrap ? 'w-full' : 'w-max min-w-full')}>
-                {blocks.map((block, b) => {
-                  const style = { '--code-block-lines': blockLines[b] } as CSSProperties;
-                  if (!near.has(b)) return <div key={b} ref={watch} data-block={b} data-pending className="code-block" style={style} />;
-                  const touched = !!sel && block.some(r => r.line !== undefined && r.line >= sel.start && r.line <= sel.end);
-                  return (
-                    <div key={b} data-block={b} className="code-block" style={style}>
-                      <CodeRows rows={block} start={b * BLOCK} hunkStart={hunkStart} wrap={wrap} light={light}
-                        selStart={touched ? sel.start : undefined} selEnd={touched ? sel.end : undefined} barRow={barRow} onPick={onPick} />
-                    </div>
-                  );
-                })}
+                {codeBlocks}
                 {p.selection && barTop !== undefined && (
                   <div className={cn(popupClass, 'absolute left-code-gutter z-10 mt-gap-half flex-row items-center p-0.5')} style={{ top: barTop }} data-pick-bar>
                     <button type="button" onClick={() => p.onAdd(p.selection!, textOf(p.selection!))}

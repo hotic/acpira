@@ -1,10 +1,10 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import type { FileHit, ProjectChange, ProjectEdit } from '@acpira/shared/protocol';
+import type { FileHit, GitMark, ProjectChange, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
@@ -32,9 +32,21 @@ import { isChatRoot } from './chat';
 // The fill is one tint over a base (panel.css .tree-row): hover and selection only change the tint. The lead glyph sits a
 // pixel low: centred on the line box it rode high beside the names' lowercase letters (as the session list's project folder)
 const TREE_ROW = 'tree-row group/row relative cursor-pointer gap-1.5 rounded-md pr-2 [&>.row-lead]:w-icon [&>.row-lead]:translate-y-px';
-// The leading space for a depth: the chevron's slot, then one step per level
-const indent = (depth: number): CSSProperties => ({ paddingLeft: `calc(var(--gap) / 2 + var(--tree-chevron) + ${depth} * var(--tree-indent))` });
-const chevronAt = (depth: number): CSSProperties => ({ left: `calc(var(--gap) / 2 + ${depth} * var(--tree-indent))` });
+// Share the indent and sticky offsets among all rows at the same depth.
+const depthStyles = new Map<number, { row: CSSProperties; chevron: CSSProperties; sticky: CSSProperties }>();
+function stylesAt(depth: number) {
+  let styles = depthStyles.get(depth);
+  if (!styles) {
+    const row = { paddingLeft: `calc(var(--gap) / 2 + var(--tree-chevron) + ${depth} * var(--tree-indent))` };
+    styles = {
+      row,
+      chevron: { left: `calc(var(--gap) / 2 + ${depth} * var(--tree-indent))` },
+      sticky: { ...row, top: `calc(${depth} * var(--row))`, zIndex: STUCK_Z - depth },
+    };
+    depthStyles.set(depth, styles);
+  }
+  return styles;
+}
 
 function Highlighted({ text, query }: { text: string; query: string }) {
   const at = query ? text.toLowerCase().indexOf(query) : -1;
@@ -42,11 +54,14 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, at)}<span className="rounded-xs bg-focus/25 text-fg-strong">{text.slice(at, at + query.length)}</span>{text.slice(at + query.length)}</>;
 }
 
+const FOLD_OPEN: CSSProperties = { gridTemplateRows: '1fr', opacity: 1 };
+const FOLD_CLOSED: CSSProperties = { gridTemplateRows: '0fr', opacity: 0 };
+
 // One column that may shrink (a track sized to its content let long names push past the pane), clipped rather than hidden
 // (a hidden box would become the scroll container of the sticky rows inside)
 function Fold({ open, children }: { open: boolean; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out" style={{ gridTemplateRows: open ? '1fr' : '0fr', opacity: open ? 1 : 0 }}>
+    <div className="grid grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out" style={open ? FOLD_OPEN : FOLD_CLOSED}>
       <div className="min-h-0 overflow-clip">{children}</div>
     </div>
   );
@@ -94,6 +109,14 @@ function NameInput({ initial, file, onDone }: { initial: string; file: boolean; 
 // Successful listings belong to the project. A transient read error belongs only to the session that received it.
 type TreeDirs = Record<string, (DirListing & { failedSession?: string }) | undefined>;
 
+interface RowActions {
+  toggle: (path: string) => void;
+  open: (path: string) => void;
+  // Starts a row's drag into a composer
+  drag: (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => void;
+  commit: (name: string | undefined) => void;
+}
+
 interface BranchCtx {
   dirs: TreeDirs;
   sessionId: string;
@@ -103,16 +126,12 @@ interface BranchCtx {
   mark: MarkLookup;
   active?: string;
   query: string;
-  toggle: (path: string) => void;
-  open: (path: string) => void;
-  // Starts a row's drag into a composer
-  drag: (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => void;
+  actions: RowActions;
   // The root is a chat's own hidden folder (panel/chat.ts): an empty root says so in the chat's terms
   chat: boolean;
   // The row whose menu is open keeps its hover fill, as does one whose name is being typed
   menu?: string;
   editing?: Editing;
-  commit: (name: string | undefined) => void;
 }
 
 // Stuck folders stack with the outer ones on top: a deeper folder whose rows have scrolled by is pushed up out of its
@@ -138,63 +157,72 @@ const FOLDER_OPEN = <FolderOpen strokeWidth={1.5} className="size-icon" />;
 
 // `name` is what the row reads: a folder sharing its row with the ones above it (chainEnd) is named from `head`, the first
 // of them, down to itself
-function TreeRow({ node, depth, open, ctx }: { node: { name: string; path: string; dir: boolean; head?: string }; depth: number; open: boolean; ctx: BranchCtx }) {
-  const mark = ctx.mark(node.path, node.dir);
+const TreeRow = memo(function TreeRow({ name, path, dir, head, depth, open, mark, selected, renaming, menuOpen, query, actions }: {
+  name: string; path: string; dir: boolean; head?: string; depth: number; open: boolean; mark?: GitMark;
+  selected: boolean; renaming: boolean; menuOpen: boolean; query: string; actions: RowActions;
+}) {
+  useLocale();
   const ignored = mark === 'I';
-  const selected = !node.dir && ctx.active === node.path;
-  const renaming = ctx.editing?.kind === 'rename' && ctx.editing.path === node.path;
-  const stuck = node.dir && open && depth < STUCK_MAX;
-  const parts = node.name.split('/');
+  const stuck = dir && open && depth < STUCK_MAX;
+  const styles = stylesAt(depth);
+  const slash = name.lastIndexOf('/');
+  const parts = !renaming && slash !== -1 ? name.split('/') : undefined;
   return (
-    <Row role="treeitem" aria-expanded={node.dir ? open : undefined} aria-selected={selected} data-path={node.path} data-dir={node.dir || undefined} data-depth={depth} data-sticky={stuck || undefined}
-      data-menu-open={ctx.menu === node.path || renaming || undefined}
+    <Row role="treeitem" aria-expanded={dir ? open : undefined} aria-selected={selected} data-path={path} data-dir={dir || undefined} data-depth={depth} data-sticky={stuck || undefined}
+      data-menu-open={menuOpen || renaming || undefined}
       draggable={!renaming}
-      onDragStart={renaming ? undefined : e => ctx.drag(node.path, node.dir, e)}
-      style={{ ...indent(depth), ...(stuck ? { top: `calc(${depth} * var(--row))`, zIndex: STUCK_Z - depth } : {}) }}
-      onClick={() => (node.dir ? ctx.toggle(node.head ?? node.path) : ctx.open(node.path))}
+      onDragStart={renaming ? undefined : e => actions.drag(path, dir, e)}
+      style={stuck ? styles.sticky : styles.row}
+      onClick={() => { if (!dir) actions.open(path); else if (head !== undefined) actions.toggle(head); }}
       // `sticky` as a class: the rows' `relative` utility outranks a position set in panel.css's components layer, which
       // left open folders relative and pushed each one down by its own sticky offset over its first child. An ignored row
       // dims its content, not itself: a stuck one has to stay opaque over the rows scrolling under it
       className={cn(TREE_ROW, stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
-      lead={node.dir ? (open ? FOLDER_OPEN : FOLDER_CLOSED) : <FileGlyph name={node.name} />}
+      lead={dir ? (open ? FOLDER_OPEN : FOLDER_CLOSED) : <FileGlyph name={name} />}
       trailing={
         // The git mark; a row reaches the composer by dragging it there or through its menu
         mark && !ignored ? (
           <span className="flex w-ctl-sm items-center justify-center">
-            {node.dir
+            {dir
               ? <span title={t(`panel.mark.${mark}` as MsgKey)} className={cn('size-1.5 rounded-full opacity-80', MARK_DOT[mark])} />
               : <span title={t(`panel.mark.${mark}` as MsgKey)} className={MARK_TEXT[mark]}>{mark}</span>}
           </span>
         ) : undefined
       }>
-      {node.dir && (
-        <span aria-hidden className="absolute inset-y-0 flex w-tree-chevron items-center justify-center text-fg-3" style={chevronAt(depth)}>
+      {dir && (
+        <span aria-hidden className="absolute inset-y-0 flex w-tree-chevron items-center justify-center text-fg-3" style={styles.chevron}>
           <ChevronRight strokeWidth={1.5} className={cn('size-3 transition-transform duration-(--dur-open) ease-out', open && 'rotate-90')} />
         </span>
       )}
       {stuck && <span aria-hidden data-stuck-edge className="pointer-events-none absolute inset-x-0 -bottom-px h-px bg-line opacity-0" />}
       {/* A shared row renames its last folder: the ones above it stay beside the field */}
-      {renaming && parts.length > 1 && <span className="shrink-0 text-fg-3">{parts.slice(0, -1).join('/')}/</span>}
+      {renaming && slash !== -1 && <span className="shrink-0 text-fg-3">{name.slice(0, slash + 1)}</span>}
       {renaming
-        ? <NameInput initial={parts[parts.length - 1]!} file={!node.dir} onDone={ctx.commit} />
-        : <span className={cn('min-w-0 truncate', mark && !node.dir && !ignored && MARK_TEXT[mark], mark === 'D' && 'line-through')}>
-            {parts.map((part, i) => <Fragment key={i}>{i > 0 && <span className="text-fg-3">/</span>}<Highlighted text={part} query={ctx.query} /></Fragment>)}
+        ? <NameInput initial={name.slice(slash + 1)} file={!dir} onDone={actions.commit} />
+        : <span className={cn('min-w-0 truncate', mark && !dir && !ignored && MARK_TEXT[mark], mark === 'D' && 'line-through')}>
+            {parts ? parts.map((part, i) => <Fragment key={i}>{i > 0 && <span className="text-fg-3">/</span>}<Highlighted text={part} query={query} /></Fragment>)
+              : <Highlighted text={name} query={query} />}
           </span>}
     </Row>
   );
-}
+});
 
 // File rows in a large directory are chunked so off-screen files skip layout and paint while keeping exact height, and a
 // block gets its rows only near the visible part of the tree (nearBlocks.ts): opening a folder of 3000 files built every
 // row at once, a quarter-second frame
 const TREE_BLOCK = 20;
 
-// Scrolling a new block into range only mounts its rows. An updated listing or tree context still reaches every block.
-const FileRows = memo(function FileRows({ files, dir, depth, ctx }: { files: DirListing['entries']; dir: string; depth: number; ctx: BranchCtx }) {
-  return files.map(e => {
-    const path = dir ? `${dir}/${e.name}` : e.name;
-    return <TreeRow key={path} node={{ name: e.name, path, dir: false }} depth={depth} open={false} ctx={ctx} />;
-  });
+const treeBlockStyles = Array.from({ length: TREE_BLOCK + 1 }, (_, rows) => ({ '--tree-block-rows': rows } as CSSProperties));
+
+interface ListedFile { name: string; path: string }
+
+// Scrolling a new block into range only mounts its rows. Scalar active/rename/menu props isolate row updates.
+const FileRows = memo(function FileRows({ files, depth, active, rename, menu, query, mark, actions }: {
+  files: ListedFile[]; depth: number; active?: string; rename?: string; menu?: string;
+  query: string; mark: MarkLookup; actions: RowActions;
+}) {
+  return <>{files.map(({ name, path }) => <TreeRow key={path} name={name} path={path} dir={false} depth={depth} open={false}
+    mark={mark(path, false)} selected={active === path} renaming={rename === path} menuOpen={menu === path} query={query} actions={actions} />)}</>;
 });
 
 // The project as listed so far: a folder's rows once it was opened, loaded on demand
@@ -202,54 +230,60 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
   const { near, watch } = useNearBlocks('[role="tree"]', 3, true);
   const [focusedBlock, setFocusedBlock] = useState<number>();
   const listing = ctx.dirs[dir];
-  const files = useMemo(() => listing?.entries.filter(e => !e.dir) ?? [], [listing]);
-  const fileBlocks = useMemo(() => {
-    const blocks: DirListing['entries'][] = [];
-    for (let i = 0; i < files.length; i += TREE_BLOCK) blocks.push(files.slice(i, i + TREE_BLOCK));
-    return blocks;
-  }, [files]);
+  const { folders, fileBlocks, fileBlockAt } = useMemo(() => {
+    const folders: ProjectEntry[] = [];
+    const fileBlocks: ListedFile[][] = [];
+    const fileBlockAt = new Map<string, number>();
+    for (const entry of listing?.entries ?? []) {
+      if (entry.dir) { folders.push(entry); continue; }
+      let block = fileBlocks.at(-1);
+      if (!block || block.length === TREE_BLOCK) { block = []; fileBlocks.push(block); }
+      const path = joinPath(dir, entry.name);
+      block.push({ name: entry.name, path });
+      if (!fileBlockAt.has(path)) fileBlockAt.set(path, fileBlocks.length - 1);
+    }
+    return { folders, fileBlocks, fileBlockAt };
+  }, [listing, dir]);
   // A reveal needs its row before it scrolls. A menu or rename keeps its target even if the reader scrolls away.
-  const blockOf = (path?: string) => {
-    if (!path || dirOf(path) !== dir) return -1;
-    const name = nameOf(path);
-    return Math.floor(files.findIndex(e => e.name === name) / TREE_BLOCK);
-  };
-  const activeBlock = blockOf(ctx.active);
-  const menuBlock = blockOf(ctx.menu);
-  const editingBlock = ctx.editing?.kind === 'rename' ? blockOf(ctx.editing.path) : -1;
+  const activeBlock = ctx.active && dirOf(ctx.active) === dir ? fileBlockAt.get(ctx.active) ?? -1 : -1;
+  const rename = ctx.editing?.kind === 'rename' ? ctx.editing.path : undefined;
+  const renameBlock = rename === undefined ? undefined : fileBlockAt.get(rename);
+  const menuBlock = ctx.menu === undefined ? undefined : fileBlockAt.get(ctx.menu);
   // A new entry's name is typed in a row of its own, over the folder's rows
   const creating = ctx.editing?.kind === 'create' && ctx.editing.parent === dir
-    ? <Row role="treeitem" data-menu-open="" className={cn(TREE_ROW, 'text-fg-1')} style={indent(depth)} lead={ctx.editing.dir ? FOLDER_CLOSED : <FileGlyph name="" />}>
-        <NameInput initial="" file={!ctx.editing.dir} onDone={ctx.commit} />
+    ? <Row role="treeitem" data-menu-open="" className={cn(TREE_ROW, 'text-fg-1')} style={stylesAt(depth).row} lead={ctx.editing.dir ? FOLDER_CLOSED : <FileGlyph name="" />}>
+        <NameInput initial="" file={!ctx.editing.dir} onDone={ctx.actions.commit} />
       </Row>
     : null;
   if (!listing || (listing.failedSession !== undefined && listing.failedSession !== ctx.sessionId)) return creating;
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
-    return <div className="flex min-h-row items-center text-3 text-fg-3" style={indent(depth)}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
+    return <div className="flex min-h-row items-center text-3 text-fg-3" style={stylesAt(depth).row}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
   }
-  const folders = listing.entries.filter(e => e.dir);
   return <>
     {creating}
     {folders.map(e => {
-      const path = dir ? `${dir}/${e.name}` : e.name;
+      const path = joinPath(dir, e.name);
       const open = ctx.expanded.has(path);
       const end = chainEnd(path, ctx.dirs);
       const listed = !!ctx.dirs[end];
       return (
         <div key={path}>
-          <TreeRow node={{ name: end.slice(path.length - e.name.length), path: end, dir: true, head: path }} depth={depth} open={open} ctx={ctx} />
+          <TreeRow name={end.slice(path.length - e.name.length)} path={end} dir head={path} depth={depth} open={open}
+            mark={ctx.mark(end, true)} selected={false} renaming={rename === end} menuOpen={ctx.menu === end} query={ctx.query} actions={ctx.actions} />
           <Fold open={open && listed}>{(open || ctx.seen.has(path)) && <Branch dir={end} depth={depth + 1} ctx={ctx} />}</Fold>
         </div>
       );
     })}
     {fileBlocks.map((block, bi) => {
-      const style = { '--tree-block-rows': block.length } as CSSProperties;
-      const mounted = near.has(bi) || bi === activeBlock || bi === menuBlock || bi === editingBlock || bi === focusedBlock;
+      const style = treeBlockStyles[block.length];
+      const mounted = near.has(bi) || bi === activeBlock || bi === menuBlock || bi === renameBlock || bi === focusedBlock;
       return (
         <div key={`b:${bi}`} ref={watch} data-block={bi} data-pending={!mounted || undefined} className="tree-block" style={style}
           onFocus={() => setFocusedBlock(bi)} onBlur={() => setFocusedBlock(undefined)}>
-          {mounted && <FileRows files={block} dir={dir} depth={depth} ctx={ctx} />}
+          {mounted && <FileRows files={block} depth={depth} active={bi === activeBlock ? ctx.active : undefined}
+            rename={bi === renameBlock ? rename : undefined} menu={bi === menuBlock ? ctx.menu : undefined}
+            query={ctx.query} mark={ctx.mark} actions={ctx.actions} />}
         </div>
       );
     })}
@@ -264,7 +298,9 @@ function Matches({ nodes, depth, ctx }: { nodes: TreeNode[]; depth: number; ctx:
     while (end.dir && end.children.length === 1 && end.children[0]!.dir) end = end.children[0]!;
     return (
       <Fragment key={n.path}>
-        <TreeRow node={{ name: end.path.slice(n.path.length - n.name.length), path: end.path, dir: n.dir }} depth={depth} open={n.dir} ctx={{ ...ctx, toggle: () => {} }} />
+        <TreeRow name={end.path.slice(n.path.length - n.name.length)} path={end.path} dir={n.dir} depth={depth} open={n.dir}
+          mark={ctx.mark(end.path, n.dir)} selected={!n.dir && ctx.active === end.path}
+          renaming={ctx.editing?.kind === 'rename' && ctx.editing.path === end.path} menuOpen={ctx.menu === end.path} query={ctx.query} actions={ctx.actions} />
         {n.dir && <Matches nodes={end.children} depth={depth + 1} ctx={ctx} />}
       </Fragment>
     );
@@ -576,7 +612,17 @@ export function FileTree(p: FileTreeProps) {
     ];
   };
 
-  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, toggle, open: p.onOpen, drag, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing, commit };
+  // The callers recreate their handlers when a file opens. Rows keep the wrappers but call the current handlers.
+  const handlers = { toggle, open: p.onOpen, drag, commit };
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  const [actions] = useState<RowActions>(() => ({
+    toggle: path => latest.current.toggle(path),
+    open: path => latest.current.open(path),
+    drag: (path, dir, e) => latest.current.drag(path, dir, e),
+    commit: name => latest.current.commit(name),
+  }));
+  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
   const add = p.changes.reduce((n, c) => n + c.add, 0), del = p.changes.reduce((n, c) => n + c.del, 0);
   const shownChanges = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);

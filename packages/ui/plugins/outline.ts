@@ -1,15 +1,30 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { Turn } from '@acpira/shared/transcript';
-import { publishSessionOutline, setScrollToExchange } from '../pluginSlots';
+import { publishSessionOutline, registerSessionOutlineProvider, setScrollToExchange, subscribeSessionOutlineConsumers } from '../pluginSlots';
 import type { ExchangeOutline, SessionOutline } from '../chrome/sessionOutline';
 export type { ExchangeOutline, SessionOutline };
 
-// One pass over the turns; `starts` are the exchanges' first transcript indices, in order
-export function outlineOf(turns: readonly Turn[], starts: readonly number[]): ExchangeOutline[] {
+interface OutlineStats {
+  turns: readonly Turn[];
+  starts: readonly number[];
+  exchanges: ExchangeOutline[];
+}
+
+// The view cache preserves unchanged turn references. Only changed exchanges need their blocks scanned.
+export function outlineOf(turns: readonly Turn[], starts: readonly number[], previous?: OutlineStats): ExchangeOutline[] {
   const out: ExchangeOutline[] = [];
   for (let e = 0; e < starts.length; e++) {
     const from = starts[e]!;
     const to = starts[e + 1] ?? turns.length;
+    const cached = previous?.exchanges[e];
+    if (previous && cached?.turn === from && (previous.starts[e + 1] ?? previous.turns.length) === to) {
+      let ti = from;
+      while (ti < to && turns[ti] === previous.turns[ti]) ti++;
+      if (ti === to) {
+        out.push(cached);
+        continue;
+      }
+    }
     const files = new Set<string>();
     const x: ExchangeOutline = { turn: from, edits: { files: 0, add: 0, del: 0 }, runs: 0, reads: 0, tools: 0, failed: 0 };
     for (let ti = from; ti < to; ti++) {
@@ -35,68 +50,97 @@ export function outlineOf(turns: readonly Turn[], starts: readonly number[]): Ex
   return out;
 }
 
-// How often the outline is rebuilt while a reply streams; the frame posts only what changed
+// Thread renders its exchanges in vertical order as direct children, with an optional fork boundary between them.
+function visibleExchanges(scroller: HTMLElement): SessionOutline['seen'] {
+  const nodes = scroller.firstElementChild?.children;
+  if (!nodes?.length) return;
+  const box = scroller.getBoundingClientRect();
+  let first = 0;
+  let end = nodes.length;
+  while (first < end) {
+    const mid = (first + end) >> 1;
+    if (nodes[mid]!.getBoundingClientRect().bottom <= box.top) first = mid + 1;
+    else end = mid;
+  }
+  let after = first;
+  end = nodes.length;
+  while (after < end) {
+    const mid = (after + end) >> 1;
+    if (nodes[mid]!.getBoundingClientRect().top < box.bottom) after = mid + 1;
+    else end = mid;
+  }
+  while (first < after && !nodes[first]!.hasAttribute('data-exchange-start')) first++;
+  while (first < after && !nodes[after - 1]!.hasAttribute('data-exchange-start')) after--;
+  if (first < after) return [Number(nodes[first]!.getAttribute('data-exchange-start')), Number(nodes[after - 1]!.getAttribute('data-exchange-start'))];
+}
+
 const OUTLINE_EVERY_MS = 250;
-// Frames to wait for an exchange the thread was just asked to mount (`mount`): a render and a layout, with room to spare
+// Wait for the requested exchange to mount before scrolling to it.
 const SCROLL_WAIT_FRAMES = 30;
 
-// The thread's side: builds the outline (at most every OUTLINE_EVERY_MS; a piece may arrive any time), tracks which exchanges are in view,
-// and serves acpira.scrollTo. Exchanges carry `data-exchange-start` with their first transcript index. `mount` makes the
-// thread mount an exchange it has not reached yet (a long session mounts earlier ones progressively); `release` stops the
-// bottom follow first, which would otherwise take the view straight back
 export function useSessionOutline(scroller: RefObject<HTMLElement | null>, session: string | undefined, turns: readonly Turn[], starts: readonly number[], running: boolean,
   nav: { mount: (turn: number) => void; release: () => void }) {
   const live = useRef({ turns, starts, running, session, nav });
-  live.current = { turns, starts, running, session, nav };
-  const seen = useRef<[number, number] | undefined>(undefined);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const publish = useRef(() => {
-    timer.current = undefined;
-    const { turns, starts, running, session } = live.current;
-    if (!session) return;
-    publishSessionOutline({ session, running, exchanges: outlineOf(turns, starts), ...(seen.current ? { seen: seen.current } : {}) });
+  const schedule = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => {
+    const previous = live.current;
+    live.current = { turns, starts, running, session, nav };
+    if (schedule.current && (turns !== previous.turns || running !== previous.running || session !== previous.session
+      || starts.length !== previous.starts.length || starts.some((start, i) => start !== previous.starts[i]))) schedule.current();
   });
-  const schedule = () => { if (timer.current === undefined) timer.current = setTimeout(publish.current, OUTLINE_EVERY_MS); };
-  const startsKey = starts.join(',');
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(schedule, [turns, running, startsKey, session]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
-    let frame = 0;
-    const measure = () => {
-      frame = 0;
-      // Thread lays exchanges and the optional fork boundary out in order as direct children. Find the viewport
-      // without querying the transcript's descendants or reading every earlier exchange's geometry on each scroll.
-      const rows = el.firstElementChild?.children;
-      if (!rows) return;
-      const box = el.getBoundingClientRect();
-      let low = 0, high = rows.length;
-      while (low < high) {
-        const mid = Math.floor((low + high) / 2);
-        if (rows[mid]!.getBoundingClientRect().bottom <= box.top) low = mid + 1;
-        else high = mid;
-      }
-      let first: number | undefined;
-      let last: number | undefined;
-      for (let i = low; i < rows.length; i++) {
-        const row = rows[i]!;
-        if (row.getBoundingClientRect().top >= box.bottom) break;
-        const turn = row.getAttribute('data-exchange-start');
-        if (turn === null) continue;
-        const n = Number(turn);
-        first ??= n;
-        last = n;
-      }
-      const next: [number, number] | undefined = first !== undefined && last !== undefined ? [first, last] : undefined;
-      if (next?.[0] === seen.current?.[0] && next?.[1] === seen.current?.[1]) return;
-      seen.current = next;
-      schedule();
+    let stats: OutlineStats | undefined;
+    const provide = (seen: SessionOutline['seen']): SessionOutline | undefined => {
+      const { turns, starts, running, session } = live.current;
+      if (!session) return;
+      if (stats?.turns !== turns || stats.starts !== starts) stats = { turns, starts, exchanges: outlineOf(turns, starts, stats) };
+      return { session, running, exchanges: stats.exchanges, ...(seen ? { seen } : {}) };
     };
-    const onScroll = () => { if (!frame) frame = requestAnimationFrame(measure); };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    const sized = new ResizeObserver(onScroll);
-    sized.observe(el);
+    const unregister = registerSessionOutlineProvider(() => provide(visibleExchanges(el)));
+    let stop: (() => void) | undefined;
+    const unsubscribe = subscribeSessionOutlineConsumers(active => {
+      if (!active) {
+        stop?.();
+        stop = undefined;
+        stats = undefined;
+        return;
+      }
+      let seen: SessionOutline['seen'];
+      let frame = 0;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const publish = () => {
+        timer = undefined;
+        if (frame) cancelAnimationFrame(frame);
+        frame = 0;
+        seen = visibleExchanges(el);
+        publishSessionOutline(provide(seen));
+      };
+      const queue = () => {
+        if (timer === undefined) timer = setTimeout(publish, OUTLINE_EVERY_MS);
+      };
+      const measure = () => {
+        frame = 0;
+        const next = visibleExchanges(el);
+        if (next?.[0] === seen?.[0] && next?.[1] === seen?.[1]) return;
+        seen = next;
+        queue();
+      };
+      const onScroll = () => { if (!frame) frame = requestAnimationFrame(measure); };
+      el.addEventListener('scroll', onScroll, { passive: true });
+      const sized = new ResizeObserver(onScroll);
+      sized.observe(el);
+      schedule.current = queue;
+      stop = () => {
+        el.removeEventListener('scroll', onScroll);
+        sized.disconnect();
+        cancelAnimationFrame(frame);
+        clearTimeout(timer);
+        schedule.current = undefined;
+      };
+      publish();
+    });
     const go = (turn: number) => {
       if (!live.current.starts.includes(turn)) return;
       live.current.nav.release();
@@ -111,14 +155,10 @@ export function useSessionOutline(scroller: RefObject<HTMLElement | null>, sessi
     };
     setScrollToExchange(go);
     return () => {
-      el.removeEventListener('scroll', onScroll);
-      sized.disconnect();
-      cancelAnimationFrame(frame);
-      clearTimeout(timer.current);
-      timer.current = undefined;
+      unsubscribe();
+      stop?.();
       setScrollToExchange(undefined, go);
-      publishSessionOutline(undefined);
+      unregister();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scroller]);
 }

@@ -54,43 +54,54 @@ function createSkipper(rewrap: () => void, setStale: (stale: boolean) => void): 
     // itself from its own observer) only in the next, and a mark set before that skips the exchange at the first.
     // Content can also change between the report and this frame (a commit in between): read first, and leave such an
     // exchange to its next report
-    const ready: [HTMLElement, number][] = [];
-    // A chunk inside an exchange still to be measured (SkipContext): skipped over it, the exchange would keep its old height
-    const pending = (el: HTMLElement) => {
-      for (const queue of [marking, mark, unmark, stale]) for (const inner of queue.keys()) if (inner !== el && el.contains(inner)) return true;
-      return false;
+    const ready = new Map<HTMLElement, number>();
+    // Marking a parent before its chunks settle would keep their old heights.
+    let pending: Set<Element> | undefined;
+    const pendingParents = () => {
+      const parents = new Set<Element>();
+      for (const queue of [marking, unmark, stale]) {
+        for (const el of queue.keys()) {
+          for (let parent = el.parentElement; parent && !parents.has(parent); parent = parent.parentElement) parents.add(parent);
+        }
+      }
+      return parents;
     };
     for (const [el, size] of marking) {
       if (!el.isConnected || el.hasAttribute('data-seen')) continue;
-      if (size.fresh === undefined && pending(el)) mark.set(el, size);
-      else if (size.fresh === undefined) ready.push([el, size.width]);
-      else if (Math.abs(el.getBoundingClientRect().height - size.fresh) < 0.01) mark.set(el, { width: size.width });
+      if (size.fresh !== undefined) {
+        if (Math.abs(el.getBoundingClientRect().height - size.fresh) < 0.01) mark.set(el, { width: size.width });
+      } else if ((pending ??= pendingParents()).has(el)) {
+        mark.set(el, size);
+      } else {
+        ready.set(el, size.width);
+      }
     }
-    for (const [el, width] of ready) {
-      el.setAttribute('data-seen', '');
-      widths.set(el, width);
-    }
-    // Shown in full for this frame's layout, marked again in the next: the observer reports nothing when the height came
-    // out the same, so the mark is not left to it
+    // Plan the unmarks before touching any attributes, including this frame's new marks.
+    const clearing = new Set<HTMLElement>();
     let shown = 0;
     for (const [el, width] of unmark) {
       if (shown >= REMEASURE_BATCH) break;
       unmark.delete(el);
       if (!el.isConnected) continue;
-      el.removeAttribute('data-seen');
-      widths.delete(el);
+      clearing.add(el);
       mark.set(el, { width });
-      // A process chunk inside it (SkipContext) skipped along with it kept its old height, which the exchange would be
-      // measured and marked at: laid out again with it, it reports its new size and is marked again on its own. One that
-      // reported the width itself (the exchange was in sight) waits for its own turn: all of a working turn's chunks at
-      // once were one long frame
-      for (const inner of el.querySelectorAll<HTMLElement>('[data-seen]')) {
-        if (!observed.has(inner) || unmark.has(inner) || stale.has(inner)) continue;
-        inner.removeAttribute('data-seen');
-        mark.set(inner, { width: widths.get(inner) ?? 0 });
-        widths.delete(inner);
+      // Chunks that skipped along with this exchange retained their old heights. Chunks queued on their own wait.
+      for (const inner of el.querySelectorAll<HTMLElement>('[data-seen], [data-exchange], [data-chunk]')) {
+        if (!observed.has(inner) || unmark.has(inner) || stale.has(inner) || clearing.has(inner)) continue;
+        const newWidth = ready.get(inner);
+        if (newWidth === undefined && !inner.hasAttribute('data-seen')) continue;
+        clearing.add(inner);
+        mark.set(inner, { width: newWidth ?? widths.get(inner) ?? 0 });
       }
       shown++;
+    }
+    for (const [el, width] of ready) {
+      el.setAttribute('data-seen', '');
+      widths.set(el, width);
+    }
+    for (const el of clearing) {
+      el.removeAttribute('data-seen');
+      widths.delete(el);
     }
     if (shown) rewrap();
     told();

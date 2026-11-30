@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
 import { pinTranscriptBottom } from './sliceScroll';
-import { anchorOffset, followsBottom, pressAnchorNode, readingAnchor, readingOffset, SCROLL_INTENT_MS, scrollerUsable, type ReadingAnchor } from './promptStuck';
+import { anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, SCROLL_INTENT_MS, scrollerUsable, type ReadingAnchor } from './promptStuck';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
 const REWRAP_SETTLE_MS = 100;
@@ -98,21 +98,23 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     let reading: ReadingAnchor | undefined;
     // The offset the last such move left, to tell its scroll event from the reader's
     let heldTop: number | undefined;
-    const read = () => {
+    const read = (usable?: boolean) => {
       const body = content.current;
-      reading = body && !pinned.current && scrollerUsable(el) ? readingAnchor(body, el) : undefined;
+      reading = body && !pinned.current && (usable ?? scrollerUsable(el)) ? readingAnchor(body, el) : undefined;
     };
     const hold = () => {
       const at = reading && readingOffset(reading, el);
-      if (at === undefined) return read();
+      if (at === undefined) return read(true);
       const shift = at - reading!.at;
       if (Math.abs(shift) < 0.5) return;
       el.scrollTop += shift;
       heldTop = el.scrollTop;
     };
-    const pin = () => {
+    const pin = (usable?: boolean) => {
       const body = content.current;
-      if (body && pinned.current && scrollerUsable(el) && pinTranscriptBottom(el, body)) syncAnchor();
+      if (!body || !pinned.current || !(usable ?? scrollerUsable(el)) || !pinTranscriptBottom(el, body)) return false;
+      syncAnchor();
+      return true;
     };
     let lastH = -1;
     // Only re-pin when the scroller's height changes; a width-only resize (or WebKit's scrollbar gutter settling)
@@ -155,8 +157,10 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       }
       return follow.inRewrap();
     };
+    const metrics = { clientHeight: 0, scrollHeight: 0, scrollTop: 0 };
     const onScroll = () => {
-      if (!scrollerUsable(el)) return;
+      metrics.clientHeight = el.clientHeight;
+      if (metrics.clientHeight < 1 || el.clientWidth < 1) return;
       const was = pinned.current;
       const user = intent();
       // A re-wrap that shortens the transcript (a pane closing or narrowing beside it) clamps the offset of a reader
@@ -167,17 +171,19 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
         lastTop = el.scrollTop;
         return;
       }
-      const next = followsBottom(el, was, lastTop, user, untouched.current);
+      metrics.scrollHeight = el.scrollHeight;
+      metrics.scrollTop = el.scrollTop;
+      const next = followsBottom(metrics, was, lastTop, user, untouched.current);
       if (next && awaitingWheel()) return;
       pendingWheelUp = false;
       pinned.current = next;
       follow.set(pinned.current);
-      if (was && pinned.current && !user && el.scrollHeight - el.scrollTop - el.clientHeight > 1) pin();
-      lastTop = el.scrollTop;
-      syncAnchor();
+      const adjusted = was && next && !user && metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight > 1 && pin(true);
+      lastTop = adjusted || was !== next ? el.scrollTop : metrics.scrollTop;
+      if (!adjusted) syncAnchor();
       if (lastTop !== heldTop) {
         heldTop = undefined;
-        read();
+        read(true);
       }
     };
     // Whether the browser has clamped the offset since the reader's last input: content above a held tail shrank (a
@@ -222,7 +228,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     const takesWheel = (event: WheelEvent) => {
       for (let node = event.target as Element | null; node && node !== el; node = node.parentElement) {
         if (node.scrollTop <= 0 || node.scrollHeight <= node.clientHeight) continue;
-        const { overflowY } = getComputedStyle(node);
+        const overflowY = overflowYOf(node);
         if (overflowY === 'auto' || overflowY === 'scroll') return false;
       }
       return el.scrollTop > 0;
@@ -274,8 +280,12 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
           anchor = undefined;
         } else {
           const shift = nowAt - anchor.at;
-          if (Math.abs(shift) >= 1) el.scrollTop += shift;
-          syncAnchor();
+          if (Math.abs(shift) >= 1) {
+            el.scrollTop += shift;
+            syncAnchor();
+          } else {
+            anchor.at = nowAt;
+          }
         }
       }
       const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 1 && !awaitingWheel();
@@ -335,8 +345,8 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
   }, [prompt]);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el || !scrollerUsable(el) || !pinned.current) return;
-    if (holdingDown.current || performance.now() - holding.current < FOLD_SETTLE_MS) return;
+    if (!el || !pinned.current || holdingDown.current || performance.now() - holding.current < FOLD_SETTLE_MS) return;
+    if (!scrollerUsable(el)) return;
     if (content.current) pinTranscriptBottom(el, content.current);
     untouched.current = true;
   }, changes);

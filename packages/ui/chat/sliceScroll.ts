@@ -13,16 +13,19 @@ export interface SliceScroll {
 export function captureSliceScroll(scroller: HTMLElement, following = false): SliceScroll | undefined {
   const content = scroller.firstElementChild as HTMLElement | null;
   if (!content) return;
-  const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 1;
+  const scrollHeight = scroller.scrollHeight;
+  const top = scroller.scrollTop;
+  const height = scroller.clientHeight;
+  const atBottom = scrollHeight - top - height <= 1;
   const rect = content.getBoundingClientRect();
   return {
     scroller,
     content,
     contentHeight: rect.height,
     contentBottom: rect.bottom - scroller.getBoundingClientRect().top,
-    top: scroller.scrollTop,
+    top,
     bottom: following || atBottom,
-    atBottom: atBottom && rect.height >= scroller.clientHeight,
+    atBottom: atBottom && rect.height >= height,
   };
 }
 
@@ -33,11 +36,13 @@ export function restoreSliceScroll({ scroller, content, contentHeight, contentBo
   if (margin) content.style.marginTop = '';
   scroller.scrollTop = bottom ? scroller.scrollHeight : top + added - margin;
   // A short view gaining overflow, or a following view with a gap, deliberately moves to the new bottom.
-  if (bottom && !atBottom) return;
+  if (bottom && !atBottom) return added;
   // Absorb the difference between fractional layout growth and the scroll the browser actually applied. Its step
   // changes with page zoom, so assuming one CSS pixel still made a zoomed WebKit transcript shake on every slice.
   const next = contentBottom - (content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
-  content.style.marginTop = next ? `${next}px` : '';
+  const marginTop = next ? `${next}px` : '';
+  if (content.style.marginTop !== marginTop) content.style.marginTop = marginTop;
+  return added;
 }
 
 // The same margin absorbs native scroll rounding while following the tail. It is outside the observed border box:
@@ -46,17 +51,20 @@ export function pinTranscriptBottom(scroller: HTMLElement, content: HTMLElement)
   const rect = content.getBoundingClientRect();
   const port = scroller.getBoundingClientRect();
   const height = scroller.clientHeight;
+  const inset = scroller.clientTop;
   // Use the fractional scrollport edge. clientHeight alone rounds it away at non-default zoom.
-  const edge = port.bottom - (scroller.offsetHeight - scroller.clientTop - height);
-  if (rect.height <= edge - port.top - scroller.clientTop && scroller.scrollHeight <= height + 1) {
-    if (!content.style.marginTop) return false;
+  const edge = port.bottom - (scroller.offsetHeight - inset - height);
+  const scrollHeight = scroller.scrollHeight;
+  const margin = content.style.marginTop;
+  if (rect.height <= edge - port.top - inset && scrollHeight <= height + 1) {
+    if (!margin) return false;
     content.style.marginTop = '';
     return true;
   }
-  if (Math.abs(rect.bottom - edge) < 0.001 && scroller.scrollHeight - scroller.scrollTop - height <= 1) return false;
+  if (Math.abs(rect.bottom - edge) < 0.001 && scrollHeight - scroller.scrollTop - height <= 1) return false;
   // Start from the natural height, so the adjustment never accumulates across history slices or streamed growth.
-  if (content.style.marginTop) content.style.marginTop = '';
-  scroller.scrollTop = scroller.scrollHeight;
+  if (margin) content.style.marginTop = '';
+  scroller.scrollTop = margin ? scroller.scrollHeight : scrollHeight;
   const shift = edge - content.getBoundingClientRect().bottom;
   // Overflowing descendants can extend the scroll range beyond the transcript box. Only compensate for rounding
   // (one native scroll step can span four CSS pixels at the desktop's smallest page zoom).
@@ -99,7 +107,10 @@ function readerOf(scroller: HTMLElement): Reader {
   for (const type of ['keydown', 'pointerdown']) scroller.addEventListener(type, pressed, { passive: true });
   // Momentum, a wheel animation or a dragged scrollbar keep scrolling with no further input. A scroll with no input
   // before it is the page's own (a pin, a slice's correction) and holds nothing
-  scroller.addEventListener('scroll', () => { if (performance.now() < state.until) input(); }, { passive: true });
+  scroller.addEventListener('scroll', () => {
+    const now = performance.now();
+    if (now < state.until) state.until = now + SCROLL_QUIET_MS;
+  }, { passive: true });
   readers.set(scroller, reader);
   return reader;
 }
@@ -129,9 +140,7 @@ export function overriddenBy(heights: number[], dropped: number): number {
 // `restoreSliceScroll`, then the watch for the engine undoing it (OVERRIDE_WATCH_MS)
 export function landSlice(kept: SliceScroll) {
   const { scroller, content } = kept;
-  const height = content.getBoundingClientRect().height;
-  restoreSliceScroll(kept);
-  const added = height - kept.contentHeight;
+  const added = restoreSliceScroll(kept);
   if (added <= 0 || typeof requestAnimationFrame !== 'function') return;
   const reader = readerOf(scroller);
   const end = () => content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
@@ -147,13 +156,14 @@ export function landSlice(kept: SliceScroll) {
   const landed = reader.landed = { content, heights: [added], until, end: end() };
   const check = () => {
     if (reader.landed !== landed) return;
-    if (!content.isConnected || performance.now() > landed.until) {
+    if (!content.isConnected || !landed.heights.length || performance.now() > landed.until) {
       reader.landed = undefined;
       return;
     }
-    const undone = overriddenBy(landed.heights, end() - landed.end);
+    const now = end();
+    const undone = overriddenBy(landed.heights, now - landed.end);
     if (undone) scroller.scrollTop += undone;
-    landed.end = end();
+    landed.end = undone ? end() : now;
     requestAnimationFrame(check);
   };
   requestAnimationFrame(check);

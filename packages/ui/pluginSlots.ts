@@ -71,6 +71,26 @@ export function registerPanelTabOpener(open: (piece: PluginSlot) => void) {
   return () => { if (openPanelTab === open) openPanelTab = undefined; };
 }
 
+let sessionConsumers = 0;
+const consumerListeners = new Set<(active: boolean) => void>();
+
+export function subscribeSessionOutlineConsumers(listener: (active: boolean) => void): () => void {
+  consumerListeners.add(listener);
+  listener(sessionConsumers > 0);
+  return () => { consumerListeners.delete(listener); };
+}
+
+function updateSessionConsumers(delta: number) {
+  const wasActive = sessionConsumers > 0;
+  sessionConsumers += delta;
+  const active = sessionConsumers > 0;
+  if (wasActive === active) return;
+  if (!active) {
+    outline = undefined;
+    outlineText = '';
+  }
+  for (const listener of consumerListeners) listener(active);
+}
 // Calls in flight: the engine's answer goes back to the frame that asked, under the frame's own id
 const calls = new Map<string, { win: Window; id: unknown }>();
 let seq = 0;
@@ -89,7 +109,8 @@ function onMessage(e: MessageEvent) {
       win.postMessage({ acpira: 'theme', css: f.css() }, '*');
       const state = f.state?.();
       if (state !== undefined) win.postMessage({ acpira: 'state', state }, '*');
-      if (!f.html && outline) win.postMessage({ acpira: 'session', session: outline }, '*');
+      const session = !f.html ? currentSessionOutline() : undefined;
+      if (session) win.postMessage({ acpira: 'session', session }, '*');
       f.ready?.();
       return;
     }
@@ -101,8 +122,8 @@ function onMessage(e: MessageEvent) {
       const html = f.html ? f.html() : pluginPiece(f.plugin, f.piece)?.html ?? '';
       const state = f.state?.();
       // A document the page holds hears nothing of the session either
-      const session = !f.html && outline ? { session: outline } : {};
-      win.postMessage({ acpira: 'load', html, css: f.css(), kit: FRAME_KIT, ...(f.options !== undefined ? { options: f.options } : {}), ...(state !== undefined ? { state } : {}), ...session, ...(lib !== undefined ? { lib } : {}) }, '*');
+      const session = !f.html ? currentSessionOutline() : undefined;
+      win.postMessage({ acpira: 'load', html, css: f.css(), kit: FRAME_KIT, ...(f.options !== undefined ? { options: f.options } : {}), ...(state !== undefined ? { state } : {}), ...(session ? { session } : {}), ...(lib !== undefined ? { lib } : {}) }, '*');
     };
     // A component piece gets the React runtime with it; without one (an older build, a failed fetch) its loader says so
     const first = f.html ? f.html() : pluginPiece(f.plugin, f.piece)?.html ?? '';
@@ -191,10 +212,17 @@ export function loadPluginRuntime(): Promise<string> {
 // document the page holds rather than a piece in effect
 export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready'>): () => void {
   if (!listening) { listening = true; window.addEventListener('message', onMessage); }
-  frames.set(win, { plugin, piece, css, ...own });
+  const previous = frames.get(win);
+  const frame: Frame = { plugin, piece, css, ...own };
+  const wasConsumer = previous !== undefined && !previous.html;
+  const isConsumer = !frame.html;
+  frames.set(win, frame);
+  if (wasConsumer !== isConsumer) updateSessionConsumers(isConsumer ? 1 : -1);
   return () => {
+    if (frames.get(win) !== frame) return;
     frames.delete(win);
     for (const [id, c] of calls) if (c.win === win) calls.delete(id);
+    if (isConsumer) updateSessionConsumers(-1);
   };
 }
 
@@ -238,8 +266,21 @@ export function deliverPluginCalled(m: Extract<HostMsg, { type: 'pluginCalled' }
 // that adds no tool call costs a string compare
 let outline: SessionOutline | undefined;
 let outlineText = '';
-export const currentSessionOutline = (): SessionOutline | undefined => outline;
+let outlineProvider: (() => SessionOutline | undefined) | undefined;
+
+export function registerSessionOutlineProvider(provider: () => SessionOutline | undefined): () => void {
+  outlineProvider = provider;
+  return () => {
+    if (outlineProvider !== provider) return;
+    outlineProvider = undefined;
+    publishSessionOutline(undefined);
+  };
+}
+
+// A srcdoc frame asks before it registers, so the published snapshot may be absent or older than the view.
+export const currentSessionOutline = (): SessionOutline | undefined => outlineProvider ? outlineProvider() : outline;
 export function publishSessionOutline(next: SessionOutline | undefined) {
+  if (!sessionConsumers) return;
   const text = next ? JSON.stringify(next) : '';
   if (text === outlineText) return;
   outline = next;

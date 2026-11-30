@@ -30,6 +30,18 @@ function isElementNode(value: unknown): value is Element {
     : !!value && typeof value === 'object' && (value as { nodeType?: number }).nodeType === 1;
 }
 
+const computedStyles = new WeakMap<Element, CSSStyleDeclaration>();
+
+// The declaration is live, so responsive overflow changes still take effect on the next read.
+export function overflowYOf(el: Element): string {
+  let style = computedStyles.get(el);
+  if (!style) {
+    style = getComputedStyle(el);
+    computedStyles.set(el, style);
+  }
+  return style.overflowY;
+}
+
 // Pick a stable box for press anchoring instead of the raw event target:
 // - sticky prompt cards stay pinned to the scroller's top edge on their own and must not drive scrollTop
 // - hits inside a nested scrollport (thought body, command output, diff) anchor on the outer scrollport box so scrolling
@@ -39,13 +51,13 @@ function isElementNode(value: unknown): value is Element {
 export function pressAnchorNode(
   target: unknown,
   content: Element | null,
-  overflowYOf: (el: Element) => string = el => getComputedStyle(el).overflowY,
+  overflow: (el: Element) => string = overflowYOf,
 ): Element | undefined {
   if (!content || !isElementNode(target) || !content.contains(target)) return undefined;
   if (target.closest('[data-sticky-prompt]')) return undefined;
   let node: Element = target;
   for (let cur: Element | null = target; cur && cur !== content; cur = cur.parentElement) {
-    const overflowY = overflowYOf(cur);
+    const overflowY = overflow(cur);
     if (overflowY === 'auto' || overflowY === 'scroll') node = cur;
   }
   const command = node.closest('.command-prompt');
@@ -59,14 +71,26 @@ export function pressAnchorNode(
   return block && content.contains(block) ? block : node;
 }
 
-// Offset of an anchor node from the scroller's top edge. Returns undefined once detached or hidden (`display: none` or
-// `contents` keeps `isConnected` true while `getBoundingClientRect().top` collapses to 0, which would yank scrollTop up).
+// A hidden or detached node has no box. For a single box, its rect is already the bounding rect.
+interface AnchorNode<Rect> {
+  isConnected: boolean;
+  getClientRects(): { length: number; [index: number]: Rect };
+  getBoundingClientRect(): Rect;
+}
+
+function anchorRect<Rect>(node: AnchorNode<Rect>): Rect | undefined {
+  if (!node.isConnected) return;
+  const rects = node.getClientRects();
+  if (rects.length === 1) return rects[0] ?? node.getBoundingClientRect();
+  if (rects.length > 1) return node.getBoundingClientRect();
+}
+
 export function anchorOffset(
-  node: { isConnected: boolean; getClientRects(): { length: number }; getBoundingClientRect(): { top: number } },
+  node: AnchorNode<{ top: number }>,
   scroller: { getBoundingClientRect(): { top: number } },
 ): number | undefined {
-  if (!node.isConnected || node.getClientRects().length === 0) return undefined;
-  return node.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const rect = anchorRect(node);
+  if (rect) return rect.top - scroller.getBoundingClientRect().top;
 }
 
 // Child counts above this are bisected rather than scanned (a transcript's exchanges, a fence's lines)
@@ -87,26 +111,33 @@ export interface ReadingAnchor {
 export function readingAnchor(
   content: Element,
   scroller: Element,
-  overflowYOf: (el: Element) => string = el => getComputedStyle(el).overflowY,
+  overflow: (el: Element) => string = overflowYOf,
 ): ReadingAnchor | undefined {
   const top = scroller.getBoundingClientRect().top;
   let edge = top + scroller.clientTop;
-  let found: { node: Element; top: number; height: number } | undefined;
+  let found: Element | undefined;
+  let foundRect: DOMRect | undefined;
   for (let node = content; ;) {
     const kids = node.children;
     let from = 0;
+    let firstRect: DOMRect | undefined;
     if (kids.length > BISECT_FROM) {
       let to = kids.length;
       while (from < to) {
         const mid = (from + to) >> 1;
-        if (kids[mid]!.getBoundingClientRect().bottom > edge) to = mid;
-        else from = mid + 1;
+        const rect = kids[mid]!.getBoundingClientRect();
+        if (rect.bottom > edge) {
+          to = mid;
+          firstRect = rect;
+        } else {
+          from = mid + 1;
+        }
       }
     }
     let next: Element | undefined;
     for (let i = from; i < kids.length && !next; i++) {
       const kid = kids[i]!;
-      const rect = kid.getBoundingClientRect();
+      const rect = (i === from ? firstRect : undefined) ?? kid.getBoundingClientRect();
       if (rect.height <= 0 || rect.bottom <= edge) continue;
       // A stuck prompt covers the top of the view; one still in its place moves to stick, so neither is the anchor
       if (kid.hasAttribute('data-sticky-prompt')) {
@@ -114,21 +145,21 @@ export function readingAnchor(
         continue;
       }
       next = kid;
-      found = { node: kid, top: rect.top, height: rect.height };
+      found = kid;
+      foundRect = rect;
     }
-    if (!next || found!.top >= edge) break;
-    const overflowY = overflowYOf(next);
+    if (!next || foundRect!.top >= edge || !next.children.length) break;
+    const overflowY = overflow(next);
     if (overflowY === 'auto' || overflowY === 'scroll') break;
     node = next;
   }
-  if (!found) return undefined;
-  const part = Math.min(1, Math.max(0, (edge - found.top) / found.height));
-  return { node: found.node, part, at: found.top + part * found.height - top };
+  if (!found || !foundRect) return;
+  const part = Math.min(1, Math.max(0, (edge - foundRect.top) / foundRect.height));
+  return { node: found, part, at: foundRect.top + part * foundRect.height - top };
 }
 
 // Where a reading anchor's point shows now, from the scroller's top; undefined once the node is detached or hidden
 export function readingOffset(anchor: ReadingAnchor, scroller: Element): number | undefined {
-  if (!anchor.node.isConnected || anchor.node.getClientRects().length === 0) return undefined;
-  const rect = anchor.node.getBoundingClientRect();
-  return rect.top + anchor.part * rect.height - scroller.getBoundingClientRect().top;
+  const rect = anchorRect(anchor.node);
+  if (rect) return rect.top + anchor.part * rect.height - scroller.getBoundingClientRect().top;
 }
