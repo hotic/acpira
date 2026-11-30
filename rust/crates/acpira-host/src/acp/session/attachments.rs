@@ -3,6 +3,7 @@
 use base64::Engine;
 use serde_json::{Value, json};
 
+use acpira_shared::session_links::{session_id_of_link, session_link};
 use acpira_shared::attachments::{MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, base64_bytes, ext_of_mime, ext_of_name, image_mime_of};
 use acpira_shared::transcript::{Attachment, Draft, TextContext, line_range_label};
 
@@ -58,7 +59,7 @@ impl FileReader {
 
 /// Whether staging these drafts reads a file by its path (`FileReader`)
 pub fn reads_files(drafts: &[Draft]) -> bool {
-  drafts.iter().any(|d| matches!(d, Draft::File { data: None, .. }))
+  drafts.iter().any(|d| matches!(d, Draft::File { uri, data: None, .. } if session_id_of_link(uri).is_none()))
 }
 
 pub async fn prepare_prompt(
@@ -166,6 +167,14 @@ pub async fn prepare_prompt(
         let uri = path_to_file_url(&path);
         out.blocks.push(json!({ "type": "resource_link", "uri": uri, "name": name }));
         out.attachments.push(Attachment::File { uri, name: name.clone() });
+      }
+      // A session dragged in from the list: a marker and its canonical link, which the agent reads with Acpira's
+      // read_session (the MCP instructions say how). A resource_link with this scheme is not something every CLI reads
+      Draft::File { uri, name, .. } if let Some(id) = session_id_of_link(uri) => {
+        let link = session_link(&id);
+        let label = if name.is_empty() { id.clone() } else { name.clone() };
+        out.blocks.push(json!({ "type": "text", "text": format!("[Acpira session: {label}] {link}") }));
+        out.attachments.push(Attachment::File { uri: link, name: name.clone() });
       }
       Draft::File { uri, name, .. } => {
         if let Some((mime, bytes)) = read_image_file(uri, files).await {
@@ -336,4 +345,24 @@ pub fn encode_uri_component(s: &str) -> String {
     }
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use super::*;
+
+  // A session dragged into the composer goes out as text any CLI reads, keeps its title on the turn, and opens no
+  // file reader (an SSH folder would otherwise start one)
+  #[tokio::test]
+  async fn a_session_link_goes_out_as_a_marker_with_its_canonical_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+    let draft = Draft::File { uri: "vscode://hotic.acpira/session/abc-1".into(), name: "Plugin skins".into(), data: None };
+    assert!(!reads_files(std::slice::from_ref(&draft)));
+    let out = prepare_prompt("s", "look at this", &[draft], &blobs, &FileReader::Local, None).await;
+    assert_eq!(out.blocks[1], json!({ "type": "text", "text": "[Acpira session: Plugin skins] acpira://session/abc-1" }));
+    assert_eq!(out.attachments, vec![Attachment::File { uri: "acpira://session/abc-1".into(), name: "Plugin skins".into() }]);
+  }
 }

@@ -7,6 +7,7 @@ import { composerControls } from '@acpira/shared/composerControls';
 import { visibleOptions } from '@acpira/shared/models';
 import { MAX_TEXT_BYTES, lineRangeLabel } from '@acpira/shared/attachments';
 import { collectPastedText } from '@acpira/shared/pastedText';
+import { sessionLink } from '@acpira/shared/sessionLinks';
 import { useAppearance } from '../appearance';
 import { getLocale, t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
@@ -20,6 +21,7 @@ import { DraftChips } from './Attachments';
 import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
+import { carriesDrafts, droppedDrafts } from './pageDrag';
 import { MentionList, mentionAt, personaHits, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
 import { SlashList, commandAt, commandHint, completeCommand, isHostAction, promptMarks, useSlashHits, type HostAction, type SlashHit } from './Slash';
 import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName, type ModeIcon } from './modeIcons';
@@ -267,16 +269,29 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       setReading(n => n - 1);
     }
   };
-  const takes = (dt: DataTransfer | null) => !p.disabled && hasPayload(dt);
+  const takes = (dt: DataTransfer | null) => !p.disabled && (hasPayload(dt) || carriesDrafts(dt));
   const onDragEnter = (e: DragEvent) => { if (!takes(e.dataTransfer)) return; e.preventDefault(); dragDepth.current++; setDragging(true); };
   // A workbench drag without any readable path is still accepted (no highlight), so its drop can report what arrived instead of vanishing
   const pathless = (dt: DataTransfer | null) => (p.disabled ? undefined : pathlessWorkbenchDrag(dt));
-  const onDragOver = (e: DragEvent) => { if (takes(e.dataTransfer) || pathless(e.dataTransfer)) e.preventDefault(); };
+  const onDragOver = (e: DragEvent) => {
+    if (!takes(e.dataTransfer) && !pathless(e.dataTransfer)) return;
+    e.preventDefault();
+    // A session row also moves between projects: over the composer it attaches
+    if (carriesDrafts(e.dataTransfer)) e.dataTransfer.dropEffect = 'copy';
+  };
   const onDragLeave = (e: DragEvent) => { if (!takes(e.dataTransfer)) return; if (--dragDepth.current <= 0) { dragDepth.current = 0; setDragging(false); } };
   // Plain text drags are left to the textarea's native handling; only attachable payloads are taken over
   const onDrop = (e: DragEvent) => {
     dragDepth.current = 0;
     setDragging(false);
+    // A session row or a Files tree entry: its drafts as they are, minus a link to this very session
+    const page = p.disabled ? undefined : droppedDrafts(e.dataTransfer);
+    if (page) {
+      e.preventDefault();
+      const own = p.sessionId && sessionLink(p.sessionId);
+      void addFrom(Promise.resolve({ drafts: page.filter(d => !(d.kind === 'file' && d.uri === own)), refused: [] }));
+      return;
+    }
     const types = pathless(e.dataTransfer);
     if (types) {
       e.preventDefault();

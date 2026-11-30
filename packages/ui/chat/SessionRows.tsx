@@ -109,7 +109,7 @@ interface ItemProps {
   // The menu's "archive" and "mark as unread / read"
   archivable?: boolean;
   markable?: boolean;
-  // Native drag: the row may be filed by dragging (not pinned)
+  // Native drag: the row may be filed by dragging (not pinned); every row still drags into a composer
   drag?: boolean;
   dragging?: boolean;
   // The "move to category" submenu over `categories` (the session's own project's) and "new category…"
@@ -132,7 +132,8 @@ export interface RowActions {
   copy: (s: SessionSummary, what: SessionCopyKind) => void;
   file: (s: SessionSummary, category: string | null) => void;
   newCategory: (s: SessionSummary) => void;
-  dragStart: (s: SessionSummary, e: DragEvent) => void;
+  // `movable`: the row may also be filed or moved; any row drags into a composer as an attachment
+  dragStart: (s: SessionSummary, e: DragEvent, movable: boolean) => void;
   dragEnd: () => void;
 }
 
@@ -189,8 +190,8 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       data-done={s.completedAt !== undefined || undefined}
       style={rowDone(s)}
       data-menu-open={menuOpen || undefined}
-      draggable={!!drag}
-      onDragStart={drag ? e => actions.current.dragStart(s, e) : undefined}
+      draggable={!editing}
+      onDragStart={editing ? undefined : e => actions.current.dragStart(s, e, !!drag)}
       onDragEnd={() => actions.current.dragEnd()}
       {...tap}
       onKeyDown={onKey}

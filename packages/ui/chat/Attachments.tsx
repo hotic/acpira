@@ -1,7 +1,8 @@
 import { useContext, useState, type ReactNode } from 'react';
-import { FileText, Folder, Image as ImageIcon, SquareDashedMousePointer, TextSelect } from 'lucide-react';
+import { FileText, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect } from 'lucide-react';
 import type { Attachment, Draft } from '@acpira/shared/transcript';
 import { attachmentLabel, imageMimeOf } from '@acpira/shared/attachments';
+import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
 import { t } from '../i18n';
 import { cn } from '../ui/cn';
 import { Removable } from '../ui/Removable';
@@ -11,7 +12,7 @@ import { AnimatedImage } from '../markdown/AnimatedImage';
 import { Lightbox } from '../markdown/Lightbox';
 import { TextPeek } from './TextPeek';
 import { isFolderUri } from './drafts';
-import { OpenBlobContext, OpenToolFileContext, parseFileLink } from '../markdown/fileLinks';
+import { OpenBlobContext, OpenSessionContext, OpenToolFileContext, parseFileLink } from '../markdown/fileLinks';
 import { QuoteChip } from './Quotes';
 
 // An image open in the Lightbox: the source to show, the name for labels, and what its right-click menu needs
@@ -99,6 +100,7 @@ function useTextPeek() {
 function openFor(a: Draft | Attachment, ctx: {
   blobUrl?: (blob: string) => string;
   openFile?: (path: string, line?: number) => void;
+  openSession?: (id: string) => void;
   peek: { open: (name: string, text: string, comment?: string) => void; openBlob: (name: string, url: string, comment?: string) => void };
 }): (() => void) | undefined {
   if (a.kind === 'text') {
@@ -106,6 +108,12 @@ function openFor(a: Draft | Attachment, ctx: {
     if ('text' in a) return () => ctx.peek.open(a.name, a.text, comment);
     const url = a.blob && ctx.blobUrl ? ctx.blobUrl(a.blob) : undefined;
     return url ? () => ctx.peek.openBlob(a.name, url, comment) : undefined;
+  }
+  // A session dragged in from the list opens that session
+  const session = a.kind === 'file' ? sessionIdOfLink(a.uri) : undefined;
+  if (session) {
+    const open = ctx.openSession;
+    return open && (() => open(session));
   }
   // A folder link (a dropped folder) has nothing to open as a file
   if ((a.kind === 'file' || a.kind === 'selection') && ctx.openFile && !(a.kind === 'file' && isFolderUri(a.uri))) {
@@ -127,9 +135,12 @@ function chipKey(a: Named, i: number): string {
   return ('blob' in a && a.blob) || `${a.name ?? a.kind}-${i}`;
 }
 
-const isImage = (a: Named) => a.kind === 'image' || (a.kind === 'file' && !isFolderUri(a.uri) && !!imageMimeOf(a.name));
+// A session rides on the `file` kind as its acpira://session link, named by its title, so older engines and clients read it
+const isSession = (a: Named) => a.kind === 'file' && !!sessionIdOfLink(a.uri);
+const isImage = (a: Named) => a.kind === 'image' || (a.kind === 'file' && !isFolderUri(a.uri) && !isSession(a) && !!imageMimeOf(a.name));
 const chipIcon = (a: Named) => (a.kind === 'selection' ? <TextSelect strokeWidth={1.5} />
   : a.kind === 'file' && isFolderUri(a.uri) ? <Folder strokeWidth={1.5} />
+  : isSession(a) ? <MessageSquareText strokeWidth={1.5} />
   : a.kind === 'text' && a.context ? <SquareDashedMousePointer strokeWidth={1.5} /> : undefined);
 const chipTitle = (a: Named) => {
   if (a.kind === 'file') return 'data' in a && a.data ? a.name : a.uri;
@@ -173,6 +184,7 @@ export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, cla
   const [preview, setPreview] = useState<Preview | null>(null);
   const peek = useTextPeek();
   const openFile = useContext(OpenToolFileContext);
+  const openSession = useContext(OpenSessionContext);
   if (!drafts.length && !before) return null;
   const { quotes, named } = split(drafts);
   const pillLead = before ? !!beforePill : (quotes.length > 0 || (named.length > 0 && !isImage(named[0]!.item)));
@@ -196,7 +208,7 @@ export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, cla
             title={chipTitle(d)}
             src={d.kind === 'image' ? `data:${d.mimeType};base64,${d.data}` : undefined}
             onPreview={src => setPreview(previewOf(d, src))}
-            onOpen={openFor(d, { openFile, peek })}
+            onOpen={openFor(d, { openFile, openSession, peek })}
           />
         </Removable>
       ))}
@@ -213,6 +225,7 @@ export function TurnAttachments({ attachments, blobUrl }: { attachments: Attachm
   const peek = useTextPeek();
   const openFile = useContext(OpenToolFileContext);
   const openBlob = useContext(OpenBlobContext);
+  const openSession = useContext(OpenSessionContext);
   const { quotes, named } = split(attachments);
   const pillLead = quotes.length > 0 || (named.length > 0 && !isImage(named[0]!.item));
   return (
@@ -229,7 +242,7 @@ export function TurnAttachments({ attachments, blobUrl }: { attachments: Attachm
           mimeType={a.kind === 'image' ? a.mimeType : undefined}
           title={chipTitle(a)}
           onPreview={src => setPreview(previewOf(a, src, openBlob))}
-          onOpen={openFor(a, { blobUrl, openFile, peek })}
+          onOpen={openFor(a, { blobUrl, openFile, openSession, peek })}
         />
       ))}
       {preview && <Lightbox {...preview} onClose={() => setPreview(null)} />}
@@ -243,6 +256,7 @@ export function AttachmentTiles({ attachments, blobUrl }: { attachments: Attachm
   const [preview, setPreview] = useState<Preview | null>(null);
   const peek = useTextPeek();
   const openBlob = useContext(OpenBlobContext);
+  const openSession = useContext(OpenSessionContext);
   return (
     <span className="flex shrink-0 self-center items-center gap-1">
       {split(attachments).quotes.length > 0 && <QuoteChip quotes={split(attachments).quotes.map(q => q.item)} />}
@@ -255,7 +269,7 @@ export function AttachmentTiles({ attachments, blobUrl }: { attachments: Attachm
               <AnimatedImage src={src} mimeType={a.kind === 'image' ? a.mimeType : undefined} alt="" fit="cover" className="size-full object-cover" />
             </button>
           : <AttachmentTag key={key} name={attachmentLabel(a)} image={isImage(a)} icon={chipIcon(a)} title={chipTitle(a)}
-              onOpen={openFor(a, { blobUrl, peek })} />;
+              onOpen={openFor(a, { blobUrl, openSession, peek })} />;
       })}
       {preview && <Lightbox {...preview} onClose={() => setPreview(null)} />}
       {peek.card}
@@ -272,6 +286,7 @@ export function EditAttachments({ attachments, retained, blobUrl, disabled, onRe
   const peek = useTextPeek();
   const openFile = useContext(OpenToolFileContext);
   const openBlob = useContext(OpenBlobContext);
+  const openSession = useContext(OpenSessionContext);
   if (!retained.length) return null;
   const { quotes, named } = split(attachments, retained);
   return (
@@ -288,7 +303,7 @@ export function EditAttachments({ attachments, retained, blobUrl, disabled, onRe
             image={isImage(attachment)} icon={chipIcon(attachment)}
             title={chipTitle(attachment)}
             onPreview={src => setPreview(previewOf(attachment, src, openBlob))}
-            onOpen={openFor(attachment, { blobUrl, openFile, peek })} />
+            onOpen={openFor(attachment, { blobUrl, openFile, openSession, peek })} />
         </Removable>;
       })}
       {preview && <Lightbox {...preview} onClose={() => setPreview(null)} />}

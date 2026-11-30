@@ -22,6 +22,7 @@ import { setWebviewState, webviewState } from '../vscodeApi';
 import { matchesTitle, searchTerms } from './sessionSearch';
 import { needsAttention } from './sessionNav';
 import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
+import { sessionLink } from '@acpira/shared/sessionLinks';
 import { buildSessionTree, categoryOf, draggable, dropAction, isChatFolder, offList, projectOf as projectOfMeta, projectSessions, type CategoryNode, type MoveTarget, type ProjectNode, type SessionTree } from './sessionTree';
 import { clearFilters, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
 import { ViewMenu } from './ViewMenu';
@@ -31,6 +32,7 @@ import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
 import { Fold, LEAD_ROWS, CHUNK_ROWS, RowChunk, FlipRows } from './SessionListMotion';
 import { aggregate, RowIndent, ROW_INDENT_CLASS, Item, RenameInput, RowActions } from './SessionRows';
+import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, pages, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
 import { ImportSessions } from './ImportSessions';
 // Other modules have always read the project name from here
@@ -196,7 +198,7 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // and custom section headers open their "…" menu on right-click too.
 // Sessions file by native HTML5 drag (the browser's own translucent drag image) into a category of their own project or back
 // to its loose area; under "all", dropped on another project's group (or one of its categories) they move to that project.
-// Pinned rows are locked and do not drag; category and section headers drag to reorder.
+// Pinned rows are locked and never file (they still drag into a composer); category and section headers drag to reorder.
 // Every change moves: folds open on the panel curve with their rows stepping in (Fold), rows that change place slide
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
@@ -371,11 +373,24 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     .filter(n => !filtering || n.projects.length > 0);
   const unsectioned = sections.length ? tree.projects.filter(p => !sectionOf(p.cwd)) : tree.projects;
 
-  const now = new Date();
-  const dayOf = (iso: string) => Math.floor((startOfDay(now) - startOfDay(new Date(iso))) / 86_400_000);
-  const times = new Map(shown.map(s => [s.id, fmtTime(s.updatedAt, dayOf(s.updatedAt), locale)]));
-  // The longest time sizes the shared time column
-  const timeCh = Math.max(0, ...[...times.values()].map(timeWidth));
+  const today = startOfDay(at);
+  // List pushes keep unchanged summaries by reference. Reformat them when the day or locale changes.
+  const rowTime = useMemo(() => {
+    const cache = new WeakMap<SessionSummary, { text: string; width: number }>();
+    return (s: SessionSummary) => {
+      let entry = cache.get(s);
+      if (!entry) {
+        const days = Math.floor((today - startOfDay(new Date(s.updatedAt))) / 86_400_000);
+        const text = fmtTime(s.updatedAt, days, locale);
+        entry = { text, width: timeWidth(text) };
+        cache.set(s, entry);
+      }
+      return entry;
+    };
+  }, [today, locale]);
+  // Include folded rows so expanding a project never shifts the time column.
+  let timeCh = 0;
+  for (const s of shown) timeCh = Math.max(timeCh, rowTime(s).width);
 
   // Creating a category opens its name for editing as soon as the host pushes it back
   const createCategory = (cwd: string, file?: string) => {
@@ -552,7 +567,12 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     copy: (s, what) => onCopy?.(s.id, what),
     file: (s, category) => onFile?.(s.id, category),
     newCategory: s => createCategory(projectOf(s.cwd), s.id),
-    dragStart: (s, e) => begin({ kind: 'session', id: s.id })(e),
+    // Every row carries its link for a composer; a movable one is also held for filing, and either drop may take it
+    dragStart: (s, e, movable) => {
+      carryDrafts(e, [{ kind: 'file', uri: sessionLink(s.id), name: s.title }], sessionLink(s.id));
+      if (movable) begin({ kind: 'session', id: s.id })(e);
+      e.dataTransfer.effectAllowed = movable ? 'copyMove' : 'copy';
+    },
     dragEnd: end,
   };
   const renderItem = (s: SessionSummary, inCategory = false) => {
@@ -570,7 +590,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         terms={terms}
         snippet={snippets?.get(s.id)}
         active={s.id === activeId}
-        time={times.get(s.id) ?? ''}
+        time={rowTime(s).text}
         // Grouped, a row's project is its group, so only pinned rows (which sit above every group) name theirs. The desktop
         // app names none: the title gets the room, the tooltip still names it
         // Grouped by date or channel the rows leave their project's group, so they name it unless it is the window's own
@@ -685,7 +705,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     // A filed session of this project being dragged needs somewhere to land even when nothing is loose
     const strip = !p.loose.length && !!heldSession && projectOf(heldSession.cwd) === p.cwd && !!categoryOf(heldSession, categories, projectOf);
     return <>
-      {/* Pinned first, outside the "more" cut (pinned rows never drag). They share one keyed list with the loose rows:
+      {/* Pinned first, outside the "more" cut (pinned rows never file). They share one keyed list with the loose rows:
           under separate parents a row pinned or unpinned in place was remounted, and the new element, painted unhovered
           under the pointer, flashed its time and turned its mark over again as the hover came back */}
       {(p.pinned.length > 0 || p.loose.length > 0 || strip) && (
