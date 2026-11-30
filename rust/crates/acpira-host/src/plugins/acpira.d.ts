@@ -190,6 +190,8 @@ declare module '@acpira/plugin-ui' {
   export function reloadPlugin(prepare?: () => boolean | Promise<boolean>): Promise<boolean>;
   export function useOptions<T extends Record<string, unknown> = Record<string, unknown>>(): T;
   export function scrollTo(turn: number): void;
+  // Open or select this plugin's panel.tab in the current desktop chat. False when unavailable.
+  export function openPanelTab(pieceId: string): Promise<boolean>;
 
   export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'default' | 'primary' | 'icon' };
   export function Button(props: ButtonProps): JSX.Element;

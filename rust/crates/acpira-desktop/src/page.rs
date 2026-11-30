@@ -158,6 +158,9 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
     scrollTo: function (turn) {
       parent.postMessage({ acpira: 'scrollTo', turn: turn }, '*');
     },
+    openPanelTab: function (pieceId) {
+      return window.acpira.call('@acpira/openPanelTab', pieceId);
+    },
     options: {}
   };
   window.addEventListener('message', onMessage);

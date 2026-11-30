@@ -64,6 +64,13 @@ interface Frame {
   ready?: () => void;
 }
 const frames = new Map<Window, Frame>();
+// Only a chat with a tool panel registers an opener, scoped to the project on screen.
+let openPanelTab: ((piece: PluginSlot) => void) | undefined;
+export function registerPanelTabOpener(open: (piece: PluginSlot) => void) {
+  openPanelTab = open;
+  return () => { if (openPanelTab === open) openPanelTab = undefined; };
+}
+
 // Calls in flight: the engine's answer goes back to the frame that asked, under the frame's own id
 const calls = new Map<string, { win: Window; id: unknown }>();
 let seq = 0;
@@ -105,6 +112,14 @@ function onMessage(e: MessageEvent) {
     scrollToExchange?.(m.turn);
   } else if (m.acpira === 'drawn') {
     f.drawn?.();
+  } else if (m.acpira === 'call' && m.method === '@acpira/openPanelTab') {
+    // Resolve both pieces from the active slots. A thumbnail or a frame being removed cannot navigate the host.
+    const target = !f.html && typeof m.params === 'string' && pluginPiece(f.plugin, f.piece)
+      ? pluginPiece(f.plugin, m.params) : undefined;
+    const open = openPanelTab;
+    const available = !!open && target?.slot === 'panel.tab';
+    if (available) open(target);
+    win.postMessage({ acpira: 'result', id: m.id, result: available }, '*');
   } else if (m.acpira === 'call' && typeof m.method === 'string' && !f.html) {
     const snapshot = f.snapshot;
     if (m.method === '@acpira/reload') {

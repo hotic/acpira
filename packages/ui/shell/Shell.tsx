@@ -79,6 +79,7 @@ import { breadcrumb, subagentTitle } from '../chat/subagents/subagentState';
 import { ComposerAbove } from '../plugins/ComposerAbove';
 import { backdropsShown, useSkin } from '../plugins/skin';
 import { SessionRail, SlotPieces } from '../plugins/Pieces';
+import { registerPanelTabOpener, usePluginPieces } from '../pluginSlots';
 import { Thread, isContinue } from './Thread';
 import { useShellKeys } from './useShellKeys';
 import { useFolderDrop } from './useFolderDrop';
@@ -214,7 +215,8 @@ export function Shell(p: ShellProps) {
   // show, the built-in Files module enabled, and room for its four columns (--files-layout-min); short of any the window keeps the conversation layout
   const [canFiles, setCanFiles] = useState(false);
   const filesOn = p.look?.panelFiles !== false;
-  const anyPanelModule = filesOn || p.look?.panelTerminal !== false || p.look?.panelBrowser !== false;
+  const pluginTabs = usePluginPieces('panel.tab');
+  const anyPanelModule = filesOn || p.look?.panelTerminal !== false || p.look?.panelBrowser !== false || pluginTabs.length > 0;
   const filesLayout = desktop && filesOn && p.look?.desktopLayout === 'files';
   const files = filesLayout && canDock && canFiles && !p.noProject && !!p.cwd && !!p.activeSessionId;
   // Desktop: the column folded away by its title row's button (kept across reloads); `columnMoving` lets its width ease
@@ -749,6 +751,16 @@ export function Shell(p: ShellProps) {
   // built-in Files module is enabled, anything else in the editor
   const panelEnabled = desktop && anyPanelModule && !p.sample;
   const panelRoot = panelEnabled && !p.noProject ? p.cwd : undefined;
+  useLayoutEffect(() => {
+    const sessionId = p.activeSessionId;
+    if (!panelRoot || !sessionId || !viewActive) return;
+    return registerPanelTabOpener(piece => {
+      // A never-opened dock has not mounted its tabs or bound them to the current session yet.
+      panel.setContext(sessionId, panelRoot);
+      panel.openPlugin(piece.plugin, piece.id, piece.title || piece.plugin);
+      closeDrawer();
+    });
+  }, [panelRoot, p.activeSessionId, viewActive, closeDrawer]);
   const filePanelRoot = filesOn ? panelRoot : undefined;
   useEffect(() => {
     if (filePanelRoot && plans.length) panel.syncPlans(filePanelRoot, plans);

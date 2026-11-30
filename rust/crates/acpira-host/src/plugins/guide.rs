@@ -49,6 +49,10 @@ export default function Panel() {
 
 The scaffold's `acpira.d.ts` types both modules for the editor (`npm i -D @types/react` adds React's). A piece imports its own relative files, JSON, CSS and small assets; it has no network.
 
+To open a tool panel from a status badge or composer chip, declare a `panel.tab` piece and pass its `id` to `openPanelTab('board')` from `@acpira/plugin-ui` (plain HTML: `acpira.openPanelTab('board')`). It opens or selects this plugin's tab in the current desktop project chat, resolving to `true` on success or `false` if the tab or panel is unavailable. A `session.panel` is a separate rail.
+
+For workspace-specific UI, pass the session id from `useSession()?.session` to a method of your plugin. Its runtime can read the folder as `(await ctx.session.get(id, 0))?.cwd` without requesting any turns.
+
 ### Packages, other plugins, schedules, removal
 
 - npm packages: a `package.json` with `dependencies` only, its lockfile, and `node_modules` installed in the folder (`npm install --ignore-scripts`; pnpm needs `node-linker=hoisted`, since links are refused). Acpira never installs anything; `node_modules` is frozen with the plugin (at most {dep_files} files and {dep_mb} MB, shared between versions). Native `.node` files are allowed and flagged on the card.

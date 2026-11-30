@@ -143,6 +143,9 @@ const BOOTSTRAP = `(function () {
     scrollTo: function (turn) {
       parent.postMessage({ acpira: 'scrollTo', turn: turn }, '*');
     },
+    openPanelTab: function (pieceId) {
+      return window.acpira.call('@acpira/openPanelTab', pieceId);
+    },
     options: init.options || {}
   };
   if ('state' in init) window.acpira.state = init.state;

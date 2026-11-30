@@ -15,6 +15,7 @@ interface Bridge {
   onState(fn: (state: SessionState) => void): () => void;
   onSession(fn: (session: SessionOutline | null) => void): () => void;
   scrollTo(turn: number): void;
+  openPanelTab(pieceId: string): Promise<boolean>;
   options: Record<string, unknown>;
   state?: SessionState;
   session?: SessionOutline | null;
@@ -105,6 +106,11 @@ export function useOptions<T extends Record<string, unknown> = Record<string, un
 /** Bring an exchange of the conversation into view */
 export function scrollTo(turn: number): void {
   bridge()?.scrollTo(turn);
+}
+
+/** Open or select this plugin's panel.tab in the current desktop chat. False when unavailable. */
+export async function openPanelTab(pieceId: string): Promise<boolean> {
+  return bridge()?.openPanelTab(pieceId) ?? false;
 }
 
 const cls = (...names: (string | false | undefined)[]) => names.filter(Boolean).join(' ');
