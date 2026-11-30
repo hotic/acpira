@@ -2042,6 +2042,7 @@ export const zhTW = {
   'settings.plugins.notInstalled': '未安裝',
   'settings.plugins.update': '更新到 {version}',
   'settings.plugins.updating': '正在更新…',
+  'settings.plugins.applyUpdate': '更新',
   'settings.plugins.settings': '{name} 設定',
   'settings.plugins.bundled': '內建',
   'settings.plugins.interface': '介面',

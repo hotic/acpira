@@ -2008,6 +2008,7 @@ export const de = {
   'settings.plugins.notInstalled': 'Nicht installiert',
   'settings.plugins.update': 'Auf {version} aktualisieren',
   'settings.plugins.updating': 'Wird aktualisiert…',
+  'settings.plugins.applyUpdate': 'Aktualisieren',
   'settings.plugins.settings': 'Einstellungen für {name}',
   'settings.plugins.bundled': 'Integriert',
   'settings.number.up': '{name} erhöhen',

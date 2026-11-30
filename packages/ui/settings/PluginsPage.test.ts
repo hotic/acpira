@@ -137,4 +137,30 @@ describe('PluginsPage tile order', () => {
     expect(triggers[0]).not.toContain('text-warn');
     expect(triggers[1]).toContain('text-warn');
   });
+
+  it('shows a direct update button on enabled tiles with a proposal or source changes, not on disabled tiles', () => {
+    setLocale('zh-CN');
+    const view: PluginsView = {
+      root: '/plugins',
+      generation: 3,
+      safeMode: false,
+      safeModeForced: false,
+      plugins: [
+        { ...plugin('proposed', 'Proposed', ['runtime']), proposal: { snapshot: 'new1', provenance: { by: 'cli' }, at: 1 } },
+        { ...plugin('changed', 'Changed', ['runtime']), changed: true },
+        { ...plugin('disabled', 'Disabled', ['runtime']), enabled: false, loaded: false, changed: true },
+        plugin('clean', 'Clean', ['runtime']),
+      ],
+      toolGroups: [],
+      changes: [],
+      order: ['proposed', 'changed', 'disabled', 'clean'],
+    };
+    setPluginsView(view);
+    const html = renderToStaticMarkup(createElement(PluginsPage, { tab: 'all', onTab: vi.fn() }));
+    const updates = html.match(/data-plugin-update/g) ?? [];
+    expect(updates).toHaveLength(2);
+    // Disabled tile keeps the passive "changes not enabled" label instead of the active update button
+    expect(html).toContain(t('settings.plugins.changed'));
+    expect(html).toContain(t('settings.plugins.applyUpdate'));
+  });
 });

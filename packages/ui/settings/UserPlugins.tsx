@@ -3,8 +3,10 @@ import { Blocks, Bot, Clock, FolderOpen, Layers, LayoutPanelLeft, MousePointerCl
 import type { PluginAction, PluginContribution, PluginInfo, PluginOverlap, PluginOverlapKind, PluginsView } from '@acpira/shared/plugins';
 import { Card } from '../ui/Card';
 import { Button, IconButton } from '../ui/Button';
+import { Shimmer } from '../ui/Shimmer';
 import { Switch } from '../ui/Switch';
 import { Tooltip } from '../ui/Tooltip';
+import { UpdateDot } from '../ui/UpdateDot';
 import { cn } from '../ui/cn';
 import { dateFormat, getLocale, t } from '../i18n';
 import { vscodeApi } from '../vscodeApi';
@@ -212,8 +214,20 @@ export function UserPluginTile({ plugin: p, safeMode, dragging = false, canDrag 
   const Mark = markOf(p);
   const [page, setPage] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const pages = usePluginPieces('page').filter(x => x.plugin === p.id);
+  const hasUpdate = p.enabled && (!!p.proposal || p.changed);
+  useEffect(() => setUpdating(false), [p.snapshot, p.proposal?.snapshot, p.changed, p.error, p.enabled]);
+  useEffect(() => {
+    if (!updating) return;
+    const timer = setTimeout(() => setUpdating(false), 15_000);
+    return () => clearTimeout(timer);
+  }, [updating]);
   const toggle = (on: boolean) => act(on ? (p.proposal ? { op: 'confirm', id: p.id, snapshot: p.proposal.snapshot } : { op: 'enable', id: p.id }) : { op: 'disable', id: p.id });
+  const applyUpdate = () => {
+    setUpdating(true);
+    act(p.proposal ? { op: 'confirm', id: p.id, snapshot: p.proposal.snapshot } : { op: 'enable', id: p.id });
+  };
   // Why it is not in effect, or what its last check found wrong
   const missing = p.dependencies?.find(d => !d.optional && !d.met);
   const stopped = p.schedules?.find(s => s.paused);
@@ -248,7 +262,7 @@ export function UserPluginTile({ plugin: p, safeMode, dragging = false, canDrag 
       <div className="mt-auto flex h-(--tile-foot) items-center justify-between gap-gap border-t border-line px-pad">
         <span className="flex min-w-0 items-center gap-2 text-3 text-fg-3">
           <span className="truncate font-mono tabular-nums">{p.version}</span>
-          {p.changed && <span className="shrink-0">{t('settings.plugins.changed')}</span>}
+          {!hasUpdate && p.changed && <span className="shrink-0">{t('settings.plugins.changed')}</span>}
           {schedules.length > 0 && (
             <span className="flex shrink-0 items-center self-center" title={schedules.map(scheduleLine).join('\n')} aria-label={schedules.map(scheduleLine).join(', ')}>
               <Clock className="size-icon" strokeWidth={1.75} />
@@ -257,6 +271,17 @@ export function UserPluginTile({ plugin: p, safeMode, dragging = false, canDrag 
           <PluginOverlapBadge before={before} after={after} canDrag={canDrag} dragging={dragging} />
         </span>
         <span data-no-drag className="-mr-ctl-sm-bleed flex shrink-0 items-center">
+          {hasUpdate && (
+            updating
+              ? <Shimmer className="max-w-full truncate px-2 text-3 whitespace-nowrap text-fg-2">{t('settings.plugins.updating')}</Shimmer>
+              : (
+                <button type="button" onClick={applyUpdate} data-plugin-update
+                  className="flex h-ctl-sm items-center gap-1.5 rounded-md px-2 text-3 text-fg-1 transition-colors hover:bg-hover focus-visible:bg-hover">
+                  <UpdateDot />
+                  <span>{t('settings.plugins.applyUpdate')}</span>
+                </button>
+              )
+          )}
           {backdropsShown && p.loaded && pages.length > 0 && (
             <IconButton size="sm" title={openPage} aria-label={openPage} aria-haspopup="dialog" onClick={() => setPage(true)} className="text-fg-2"><PanelTop strokeWidth={1.75} /></IconButton>
           )}

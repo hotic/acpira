@@ -2061,6 +2061,7 @@ export const en = {
   'settings.plugins.notInstalled': 'Not installed',
   'settings.plugins.update': 'Update to {version}',
   'settings.plugins.updating': 'Updating…',
+  'settings.plugins.applyUpdate': 'Update',
   'settings.plugins.settings': '{name} settings',
   'settings.plugins.bundled': 'Built in',
   'settings.plugins.interface': 'Interface',

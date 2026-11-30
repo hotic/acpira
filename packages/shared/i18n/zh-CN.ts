@@ -2068,6 +2068,7 @@ export const zhCN = {
   'settings.plugins.notInstalled': '未安装',
   'settings.plugins.update': '更新到 {version}',
   'settings.plugins.updating': '正在更新…',
+  'settings.plugins.applyUpdate': '更新',
   'settings.plugins.settings': '{name} 设置',
   'settings.plugins.bundled': '内置',
   'settings.plugins.interface': '界面',

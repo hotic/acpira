@@ -2013,6 +2013,7 @@ export const es = {
   'settings.plugins.notInstalled': 'No instalado',
   'settings.plugins.update': 'Actualizar a {version}',
   'settings.plugins.updating': 'Actualizando…',
+  'settings.plugins.applyUpdate': 'Actualizar',
   'settings.plugins.settings': 'Ajustes de {name}',
   'settings.plugins.bundled': 'Integrado',
   'settings.plugins.interface': 'Interfaz',

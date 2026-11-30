@@ -2014,6 +2014,7 @@ export const ja = {
   'settings.plugins.notInstalled': '未インストール',
   'settings.plugins.update': '{version} に更新',
   'settings.plugins.updating': '更新中…',
+  'settings.plugins.applyUpdate': '更新',
   'settings.plugins.settings': '{name} の設定',
   'settings.plugins.bundled': '内蔵',
   'settings.plugins.interface': 'インターフェース',

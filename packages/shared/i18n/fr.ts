@@ -2010,6 +2010,7 @@ export const fr = {
   'settings.plugins.notInstalled': 'Non installé',
   'settings.plugins.update': 'Mettre à jour vers {version}',
   'settings.plugins.updating': 'Mise à jour…',
+  'settings.plugins.applyUpdate': 'Mettre à jour',
   'settings.plugins.settings': 'Réglages de {name}',
   'settings.plugins.bundled': 'Intégré',
   'settings.number.up': 'Augmenter {name}',

@@ -2050,6 +2050,7 @@ export const ru = {
   'settings.plugins.notInstalled': 'Не установлен',
   'settings.plugins.update': 'Обновить до {version}',
   'settings.plugins.updating': 'Обновление…',
+  'settings.plugins.applyUpdate': 'Обновить',
   'settings.plugins.settings': 'Настройки {name}',
   'settings.plugins.bundled': 'Встроенный',
   'settings.plugins.interface': 'Интерфейс',

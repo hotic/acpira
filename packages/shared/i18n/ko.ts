@@ -2009,6 +2009,7 @@ export const ko = {
   'settings.plugins.notInstalled': '설치 안 됨',
   'settings.plugins.update': '{version}(으)로 업데이트',
   'settings.plugins.updating': '업데이트 중…',
+  'settings.plugins.applyUpdate': '업데이트',
   'settings.plugins.settings': '{name} 설정',
   'settings.plugins.bundled': '내장',
   'settings.plugins.interface': '인터페이스',
