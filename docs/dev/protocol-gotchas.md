@@ -4,7 +4,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Edits and retries
 
-- ACP has no turn-addressed rewind, so an edit rebuilds: fresh `session/new` with the current prompt first, then recent earlier attachments, then the retained transcript (`edit.rs`, shared `EDIT_CONTEXT_MAX_BYTES` non-image budget; older / pre-compaction tool outputs slim first). Never truncate only the UI while the peer keeps the old context; never replay past tool actions as prompts; workspace files do not roll back.
+- ACP has no turn-addressed rewind, so an edit rebuilds: fresh `session/new` with the current prompt first, then recent earlier attachments, then the retained transcript (`edit.rs`, history in `edit/history.rs`, shared `EDIT_CONTEXT_MAX_BYTES` non-image budget; older / pre-compaction tool outputs slim first). Never truncate only the UI while the peer keeps the old context; never replay past tool actions as prompts; workspace files do not roll back.
 - Oversized history (still above `EDIT_CONTEXT_MAX_BYTES` after slimming tool outputs) continues in the same native session behind a `superseded_note`; else the agent saw a duplicate send.
 - `_meta["acpira/rewind"].supported` (the built-in agent) rewinds natively (`rewind_to`); settings apply first — the transcript must follow a rewind that succeeded.
 - An edit during a running turn cancels it first; `phase.edit_waiting` holds the queue flush, else a queued prompt takes the freed turn.
