@@ -926,6 +926,7 @@ export const ko = {
   'host.forkContextFailed': '포크한 기록을 에이전트에 넘기지 못했습니다 ({error}). 이전 컨텍스트 없이 포크를 계속합니다.',
   'host.exported': '{path}(으)로 내보냈습니다',
   'host.exportOpen': '열기',
+  'host.plugin.reloaded': '{name}을(를) {version}(으)로 업데이트했습니다',
   'export.label.user': '사용자',
   'export.label.agent': '에이전트',
   'export.label.project': '프로젝트',

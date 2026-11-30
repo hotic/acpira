@@ -146,14 +146,14 @@ function onMessage(e: MessageEvent) {
     if (m.method === '@acpira/reload') {
       const reply = (error?: string) => win.postMessage({ acpira: 'result', id: m.id, error }, '*');
       const piece = pluginPiece(f.plugin, f.piece);
-      if (!snapshot || piece?.snapshot !== snapshot || piece.slot !== 'page') {
-        reply('Only an active plugin settings page can reload its plugin');
+      if (!snapshot || piece?.snapshot !== snapshot || piece.method) {
+        reply('Only an active plugin frame can reload its plugin');
         return;
       }
       if (m.params === 'begin') {
         const focused = document.activeElement;
         if (!navigator.userActivation?.isActive || !(focused instanceof HTMLIFrameElement) || focused.contentWindow !== win) {
-          reply('Reload requires a user gesture in this plugin settings page');
+          reply('Reload requires a user gesture in this plugin frame');
           return;
         }
         // The click authorizes this frame once, including time for the plugin's asynchronous preparation.

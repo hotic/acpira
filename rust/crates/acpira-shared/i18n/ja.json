@@ -918,6 +918,7 @@
   "host.forkContextFailed": "フォークした履歴をエージェントに渡せませんでした（{error}）。以前のコンテキストなしでフォークを続けます。",
   "host.exported": "{path} にエクスポートしました",
   "host.exportOpen": "開く",
+  "host.plugin.reloaded": "{name} を {version} に更新しました",
   "export.label.user": "ユーザー",
   "export.label.agent": "エージェント",
   "export.label.project": "プロジェクト",

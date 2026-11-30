@@ -251,6 +251,9 @@ pub struct HookReply {
 /// The runtime method a plugin answers to let go of an account it lists
 pub const ACCOUNT_REMOVE: &str = "account.remove";
 
+/// Engine-side handler for a running plugin requesting a self-reload from its source folder (`plugin/reload`)
+pub(crate) type ReloadSelfFn = Arc<dyn Fn(String, String) -> BoxFuture<Result<Value, String>> + Send + Sync>;
+
 pub struct Runtimes {
   /// By id; dispatch follows `order` (then id order for any id not listed)
   workers: parking_lot::RwLock<BTreeMap<String, Arc<Worker>>>,
@@ -264,6 +267,7 @@ pub struct Runtimes {
   errors: parking_lot::RwLock<BTreeMap<String, String>>,
   restarts: parking_lot::Mutex<HashMap<String, (u32, Instant)>>,
   host_call: parking_lot::RwLock<Option<HostCall>>,
+  reload_self: parking_lot::RwLock<Option<ReloadSelfFn>>,
   contributed: parking_lot::RwLock<Arc<Contributed>>,
   /// Model sources a process set with `providers/set`, by plugin; dropped when the plugin leaves
   live_providers: parking_lot::RwLock<BTreeMap<String, Vec<acpira_shared::providers::Provider>>>,
@@ -303,6 +307,7 @@ impl Runtimes {
       errors: Default::default(),
       restarts: Default::default(),
       host_call: Default::default(),
+      reload_self: Default::default(),
       redirect: Default::default(),
       contributed: Default::default(),
       live_providers: Default::default(),
@@ -617,6 +622,10 @@ impl Runtimes {
 
   pub fn set_redirect(&self, f: crate::acp::session::plugin_hooks::RedirectFn) {
     *self.redirect.write() = Some(f);
+  }
+
+  pub(crate) fn set_reload_self(&self, f: ReloadSelfFn) {
+    *self.reload_self.write() = Some(f);
   }
 
   pub fn redirect(&self) -> Option<crate::acp::session::plugin_hooks::RedirectFn> {

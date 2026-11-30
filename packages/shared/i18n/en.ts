@@ -936,6 +936,7 @@ export const en = {
   'host.forkContextFailed': 'Could not hand the forked history to the agent ({error}), so the fork continues without the earlier context.',
   'host.exported': 'Exported to {path}',
   'host.exportOpen': 'Open',
+  'host.plugin.reloaded': 'Updated {name} to {version}',
   'export.label.user': 'User',
   'export.label.agent': 'Agent',
   'export.label.project': 'Project',

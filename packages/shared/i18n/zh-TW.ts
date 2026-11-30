@@ -943,6 +943,7 @@ export const zhTW = {
   'host.forkContextFailed': '無法把分支的歷史交給 agent（{error}），這次分支不帶早先的上下文繼續。',
   'host.exported': '已匯出到 {path}',
   'host.exportOpen': '開啟',
+  'host.plugin.reloaded': '已更新 {name} 到 {version}',
   'export.label.user': '使用者',
   'export.label.agent': 'Agent',
   'export.label.project': '專案',

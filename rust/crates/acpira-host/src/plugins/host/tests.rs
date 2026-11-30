@@ -69,6 +69,90 @@ async fn reload_switches_only_the_current_settings_snapshot() {
 }
 
 #[tokio::test]
+async fn reload_plugin_accepts_non_page_interface_frames() {
+  if !on_path("node") {
+    return;
+  }
+  let tmp = tempfile::tempdir().unwrap();
+  let h = host(tmp.path());
+  let dir = tmp.path().join("demo");
+  std::fs::create_dir(&dir).unwrap();
+  let manifest = json!({"schema": 1, "id": "demo", "version": "1", "description": "Demo", "requires": ["node"],
+    "contributes": {"runtime": {"main": "main.ts", "methods": ["revision"]},
+      "ui": [{"id": "board", "slot": "panel.tab", "html": "board.html"}]}});
+  std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+  std::fs::write(dir.join("board.html"), "<p>Board</p>").unwrap();
+  let write = |code: &str| std::fs::write(dir.join("main.ts"), code).unwrap();
+  write("import { definePlugin } from '@acpira/plugin'; export default definePlugin({ methods: { revision: () => 'one' } });");
+  h.start().await;
+  h.enable_runtimes(None);
+  h.action(PluginAction::Enable { id: "demo".into() }).await.unwrap();
+  let first = h.ui_slots()[0].snapshot.clone().unwrap();
+  write("import { definePlugin } from '@acpira/plugin'; export default definePlugin({ methods: { revision: () => 'two' } });");
+  assert!(h.reload_plugin("demo", &first).await.unwrap());
+  let second = h.ui_slots()[0].snapshot.clone().unwrap();
+  assert_ne!(first, second);
+  assert_eq!(h.runtimes().rpc("demo", "revision", Value::Null, "page").await.unwrap(), "two");
+}
+
+#[tokio::test]
+async fn runtime_self_reload_switches_snapshot_and_toasts() {
+  if !on_path("node") {
+    return;
+  }
+  let tmp = tempfile::tempdir().unwrap();
+  let h = host(tmp.path());
+  let toasts = Arc::new(parking_lot::Mutex::new(Vec::<(String, String)>::new()));
+  let sink = toasts.clone();
+  h.set_toast(Arc::new(move |level, text| sink.lock().push((level.to_owned(), text.to_owned()))));
+  let dir = tmp.path().join("demo");
+  std::fs::create_dir(&dir).unwrap();
+  let write = |version: &str, rev: &str| {
+    let manifest = json!({"schema": 1, "id": "demo", "name": "Demo", "version": version, "description": "Demo", "requires": ["node"],
+      "contributes": {"runtime": {"main": "main.ts", "methods": ["revision", "self_update"]}}});
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    let code = format!(
+      "import {{ definePlugin }} from '@acpira/plugin'; export default definePlugin({{ methods: {{ revision: () => '{rev}', self_update: (_, ctx) => ctx.plugin.reload() }} }});"
+    );
+    std::fs::write(dir.join("main.ts"), code).unwrap();
+  };
+  write("1.0.0", "one");
+  h.start().await;
+  h.enable_runtimes(None);
+  h.action(PluginAction::Enable { id: "demo".into() }).await.unwrap();
+  let first = h.view().plugins[0].snapshot.clone().unwrap();
+
+  let same = h.runtimes().rpc("demo", "self_update", Value::Null, "page").await.unwrap();
+  assert_eq!(same["reloaded"], json!(false));
+  assert_eq!(same["version"], json!("1.0.0"));
+  assert_eq!(same["snapshot"], json!(first));
+  assert!(toasts.lock().is_empty());
+
+  write("2.0.0", "two");
+  let moved = h.runtimes().rpc("demo", "self_update", Value::Null, "page").await.unwrap();
+  assert_eq!(moved["reloaded"], json!(true));
+  assert_eq!(moved["version"], json!("2.0.0"));
+  let second = moved["snapshot"].as_str().unwrap().to_owned();
+  assert_ne!(first, second);
+  h.runtimes().wait_for_snapshot("demo", &second).await.unwrap();
+  assert_eq!(h.runtimes().rpc("demo", "revision", Value::Null, "page").await.unwrap(), "two");
+  let info = &h.view().plugins[0];
+  assert!(info.enabled && info.can_rollback && info.provenance.as_ref().is_some_and(|p| p.by == "plugin"));
+  {
+    let list = toasts.lock();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].0, "info");
+    assert!(list[0].1.contains("Demo") && list[0].1.contains("2.0.0"), "toast: {}", list[0].1);
+  }
+
+  std::fs::write(dir.join("main.ts"), "throw new Error('broken self update');").unwrap();
+  let err = h.runtimes().rpc("demo", "self_update", Value::Null, "page").await.unwrap_err();
+  assert!(err.contains("the check failed"), "err: {err}");
+  assert_eq!(h.runtimes().rpc("demo", "revision", Value::Null, "page").await.unwrap(), "two");
+  assert_eq!(toasts.lock().len(), 1);
+}
+
+#[tokio::test]
 async fn account_rows_are_discovered_only_from_a_confirmed_runtime() {
   let tmp = tempfile::tempdir().unwrap();
   let h = host(tmp.path());

@@ -113,6 +113,15 @@ impl Inbound for PluginInbound {
         }
         return Box::pin(async move { rt.rpc(&plugin, &name, args, &from).await.map_err(|e| RpcError::new(-32000, e)) });
       }
+      // Self-reload from the plugin's own source folder: only the currently active snapshot may trigger it,
+      // never a probe process or an already superseded version.
+      "plugin/reload" => {
+        let Some(handler) = self.runtimes.upgrade().and_then(|rt| rt.reload_self.read().clone()) else {
+          return Box::pin(async { Err(RpcError::new(-32000, "plugin reload is not available here")) });
+        };
+        let (id, hash) = (self.id.clone(), self.want.hash.clone());
+        return Box::pin(async move { handler(id, hash).await.map_err(|e| RpcError::new(-32000, e)) });
+      }
       // The accounts this plugin lists, replacing the last list (accounts/plugin_accounts.rs)
       "accounts/set" => {
         let (Some(list), Some(rt)) = (params.get("accounts").and_then(Value::as_array).cloned(), self.runtimes.upgrade()) else {

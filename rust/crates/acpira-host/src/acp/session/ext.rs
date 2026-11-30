@@ -126,7 +126,7 @@ pub struct PluginCommand {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Provenance {
-  /// `user`, `session` or `cli`
+  /// `user`, `session`, `cli` or `plugin`
   pub by: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub session: Option<String>,
@@ -143,6 +143,10 @@ impl Provenance {
 
   pub fn cli() -> Provenance {
     Provenance { by: "cli".into(), ..Default::default() }
+  }
+
+  pub fn plugin() -> Provenance {
+    Provenance { by: "plugin".into(), ..Default::default() }
   }
 }
 

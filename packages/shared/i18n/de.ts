@@ -932,6 +932,7 @@ export const de = {
   'host.forkContextFailed': 'Der abgezweigte Verlauf konnte dem Agenten nicht übergeben werden ({error}); die Abzweigung läuft ohne den früheren Kontext weiter.',
   'host.exported': 'Exportiert nach {path}',
   'host.exportOpen': 'Öffnen',
+  'host.plugin.reloaded': '{name} auf {version} aktualisiert',
   'export.label.user': 'Benutzer',
   'export.label.project': 'Projekt',
   'export.label.exported': 'Exportiert',

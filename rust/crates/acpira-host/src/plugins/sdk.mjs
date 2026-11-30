@@ -203,6 +203,8 @@ export function plugin(options = {}) {
     },
     // Another plugin's method
     call: (plugin, method, params) => request('plugin/call', { plugin, method, params }),
+    // Freeze, check and switch to this plugin's local source folder when it changed
+    reload: () => request('plugin/reload', {}),
   };
   return p;
 }
@@ -319,7 +321,7 @@ function context(p, info, signal) {
     get: (_, method) => typeof method === 'string' ? params => p.call(id, method, params) : undefined,
   });
   return {
-    plugin: info?.plugin ?? {},
+    plugin: { ...(info?.plugin ?? {}), reload: () => p.reload() },
     engine: info?.engine ?? {},
     signal,
     log: message => p.log(message),

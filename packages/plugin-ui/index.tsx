@@ -57,7 +57,7 @@ export const rpc: Record<string, <T = unknown>(params?: unknown) => Promise<T>> 
 });
 
 /**
- * Reload this plugin from its local source. Call from a click in its settings page.
+ * Reload this plugin from its local source. Call from a click in one of its interface frames.
  * Return false from prepare to cancel. The result says whether the active snapshot changed.
  */
 export async function reloadPlugin(prepare?: () => boolean | Promise<boolean>): Promise<boolean> {

@@ -20,9 +20,9 @@ export const PLUGIN_KINDS: readonly { kind: PluginKind; of: readonly PluginContr
 export const pluginKinds = (contributes: readonly PluginContribution[]): PluginKind[] =>
   PLUGIN_KINDS.filter(k => k.of.some(c => contributes.includes(c))).map(k => k.kind);
 
-// Who made a change: user (a page), session (a card in a session, with its agent and model) or cli
+// Who made a change: user (a page), session (a card in a session, with its agent and model), cli or plugin (self-reload)
 export interface PluginProvenance {
-  by: 'user' | 'session' | 'cli' | (string & {});
+  by: 'user' | 'session' | 'cli' | 'plugin' | (string & {});
   session?: string;
   agent?: string;
   model?: string;

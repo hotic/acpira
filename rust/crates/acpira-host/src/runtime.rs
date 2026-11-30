@@ -307,7 +307,9 @@ impl HostRuntime {
     }));
     // What a plugin's process may ask: sessions, page actions, toasts and one-off model calls (`session_manager/plugin_api.rs`)
     let toast_p = platform.clone();
-    plugins.runtimes().enable(Some(crate::session_manager::plugin_api::host_call(&manager, Arc::new(move |level: &str, text: &str| toast_p.toast(level, text)), root.clone())));
+    let plugin_toast: crate::plugins::host::ToastFn = Arc::new(move |level: &str, text: &str| toast_p.toast(level, text));
+    plugins.set_toast(plugin_toast.clone());
+    plugins.runtimes().enable(Some(crate::session_manager::plugin_api::host_call(&manager, plugin_toast, root.clone())));
     // A commit here tells the other engines at once; theirs reach this one the same way (the poll below otherwise)
     let bus = Arc::downgrade(&manager);
     plugins.set_touch(Arc::new(move || {

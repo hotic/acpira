@@ -931,6 +931,7 @@ export const fr = {
   'host.forkContextFailed': 'Impossible de transmettre l’historique bifurqué à l’agent ({error}) ; la bifurcation continue sans le contexte antérieur.',
   'host.exported': 'Exporté vers {path}',
   'host.exportOpen': 'Ouvrir',
+  'host.plugin.reloaded': '{name} mis à jour vers {version}',
   'export.label.user': 'Utilisateur',
   'export.label.project': 'Projet',
   'export.label.exported': 'Exporté',

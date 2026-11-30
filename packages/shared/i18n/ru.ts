@@ -948,6 +948,7 @@ export const ru = {
   'host.forkContextFailed': 'Не удалось передать ответвлённую историю агенту ({error}); ответвление продолжится без прежнего контекста.',
   'host.exported': 'Экспортировано в {path}',
   'host.exportOpen': 'Открыть',
+  'host.plugin.reloaded': 'Плагин {name} обновлён до {version}',
   'export.label.user': 'Пользователь',
   'export.label.agent': 'Агент',
   'export.label.project': 'Проект',

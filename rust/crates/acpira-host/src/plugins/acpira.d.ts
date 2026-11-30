@@ -16,6 +16,8 @@ declare module '@acpira/plugin' {
     dir: string;
     // A folder of its own that survives upgrades
     data: string;
+    // Freeze, check and switch to this plugin's local source folder when it changed
+    reload(): Promise<{ reloaded: boolean; version: string; snapshot: string }>;
   }
 
   export interface Storage {

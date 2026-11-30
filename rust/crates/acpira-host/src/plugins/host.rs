@@ -102,6 +102,14 @@ impl Loaded {
 }
 
 pub type Listener = Arc<dyn Fn() + Send + Sync>;
+pub type ToastFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+struct ReloadOutcome {
+  reloaded: bool,
+  name: String,
+  version: String,
+  snapshot: String,
+}
 
 pub struct PluginHost {
   store: PluginStore,
@@ -114,6 +122,8 @@ pub struct PluginHost {
   seq: AtomicU64,
   /// Tells the other engines on the bus that the state changed (`bus.touch("plugins")`)
   touch: parking_lot::RwLock<Option<Listener>>,
+  /// Sends a host toast when an enabled plugin completes a background self-reload
+  toast: parking_lot::RwLock<Option<ToastFn>>,
   log: LogFn,
   last_error: parking_lot::Mutex<Option<String>>,
   /// The resident processes of the plugins in effect (`contributes.runtime`)
@@ -126,7 +136,7 @@ impl PluginHost {
   /// `root` is `~/.acpira/plugins`
   pub fn new(root: PathBuf, forced_safe: bool, log: LogFn) -> Arc<PluginHost> {
     let runtimes = crate::plugins::runtime::Runtimes::new(root.join(crate::plugins::store::DATA), log.clone());
-    Arc::new(PluginHost {
+    let host = Arc::new(PluginHost {
       store: PluginStore::new(root),
       forced_safe,
       loaded: Default::default(),
@@ -134,11 +144,21 @@ impl PluginHost {
       listeners: Default::default(),
       seq: AtomicU64::new(1),
       touch: Default::default(),
+      toast: Default::default(),
       log,
       last_error: Default::default(),
       runtimes,
       scheduling: Default::default(),
-    })
+    });
+    let weak = Arc::downgrade(&host);
+    host.runtimes.set_reload_self(Arc::new(move |id, snapshot| {
+      let weak = weak.clone();
+      Box::pin(async move {
+        let Some(host) = weak.upgrade() else { return Err("the engine is closing".into()) };
+        host.reload_from_runtime(&id, &snapshot).await.map_err(|e| format!("{e:#}"))
+      })
+    }));
+    host
   }
 
   /// The resident processes; they start only once the composition root called `Runtimes::enable`
@@ -186,6 +206,10 @@ impl PluginHost {
 
   pub fn set_touch(&self, f: Listener) {
     *self.touch.write() = Some(f);
+  }
+
+  pub fn set_toast(&self, f: ToastFn) {
+    *self.toast.write() = Some(f);
   }
 
   pub fn subscribe(&self, f: Listener) -> u64 {
@@ -473,7 +497,7 @@ impl PluginHost {
           id: u.id.clone(),
           slot: u.slot.clone(),
           title: title.clone(),
-          snapshot: (u.slot == "page").then(|| a.hash.clone()),
+          snapshot: u.method.is_none().then(|| a.hash.clone()),
           html,
           width: u.width,
           height: u.height,
@@ -588,22 +612,40 @@ impl PluginHost {
     Ok(manifest)
   }
 
-  /// Reload the settings page's enabled snapshot from its local source after a user gesture.
+  /// Reload an active UI frame's enabled snapshot from its local source after a user gesture.
   pub(crate) async fn reload_plugin(&self, id: &str, snapshot: &str) -> Result<bool> {
+    let result = self.reload_snapshot(id, snapshot, true, Provenance::user(), true).await?;
+    Ok(result.reloaded)
+  }
+
+  /// Self-reload requested by a running plugin's own process (`plugin/reload`): freeze, check,
+  /// switch atomically when the source changed, and notify the user with a light toast.
+  pub(crate) async fn reload_from_runtime(&self, id: &str, snapshot: &str) -> Result<Value> {
+    // Do not block on waiting for the replacement process to finish starting before replying:
+    // the new snapshot already passed `probe`, and `apply()` stops the caller once the new process is up.
+    let result = self.reload_snapshot(id, snapshot, false, Provenance::plugin(), false).await?;
+    if result.reloaded
+      && let Some(toast) = self.toast.read().clone()
+    {
+      let text = crate::i18n::tp("host.plugin.reloaded", &[("name", &result.name), ("version", &result.version)]);
+      toast("info", &text);
+    }
+    Ok(json!({ "reloaded": result.reloaded, "version": result.version, "snapshot": result.snapshot }))
+  }
+
+  async fn reload_snapshot(&self, id: &str, snapshot: &str, require_frame: bool, provenance: Provenance, wait_runtime: bool) -> Result<ReloadOutcome> {
     let state = self.store.load()?;
     let Some(expected) = state.plugins.get(id).filter(|e| e.enabled && e.snapshot == snapshot) else {
-      bail!("the enabled plugin version changed; reopen its settings and try again");
+      bail!("the enabled plugin version changed; reopen the plugin and try again");
     };
     self.reload();
-    if self.forced_safe
-      || state.safe_mode
-      || !self
-        .loaded()
-        .active
-        .iter()
-        .any(|a| a.id == id && a.hash == snapshot && a.manifest.contributes.ui.iter().any(|u| u.slot == "page"))
-    {
-      bail!("this plugin has no active settings page");
+    let loaded = self.loaded();
+    let active = loaded.active.iter().find(|a| a.id == id && a.hash == snapshot);
+    if self.forced_safe || state.safe_mode || active.is_none() {
+      bail!("this plugin is not active");
+    }
+    if require_frame && !active.is_some_and(|a| a.manifest.contributes.ui.iter().any(|u| u.method.is_none())) {
+      bail!("this plugin has no active interface frame");
     }
 
     let store = PluginStore::new(self.store.root().to_path_buf());
@@ -612,16 +654,18 @@ impl PluginHost {
     if !frozen.findings.ok() {
       bail!("{}", frozen.findings.text());
     }
+    let name = frozen.manifest.display_name().to_owned();
+    let version = frozen.manifest.version.clone();
     if frozen.hash == snapshot {
-      return Ok(false);
+      return Ok(ReloadOutcome { reloaded: false, name, version, snapshot: snapshot.to_owned() });
     }
     self.check_activation(id, &frozen.hash).await?;
-    let change = self.store.replace_enabled(id, &frozen.hash, expected).await?;
+    let change = self.store.replace_enabled_as(id, &frozen.hash, expected, provenance).await?;
     self.committed(&change);
-    if frozen.manifest.contributes.runtime.is_some() {
+    if wait_runtime && frozen.manifest.contributes.runtime.is_some() {
       self.runtimes.wait_for_snapshot(id, &frozen.hash).await.map_err(anyhow::Error::msg)?;
     }
-    Ok(true)
+    Ok(ReloadOutcome { reloaded: true, name, version, snapshot: frozen.hash })
   }
 
   /// Every plugin `manifest` requires is in effect at a version its range accepts. A ring of plugins requiring each

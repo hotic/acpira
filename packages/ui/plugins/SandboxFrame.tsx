@@ -48,7 +48,7 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
   // A piece in effect is read from the slots, so a new version of it makes a new frame too
   const found = usePluginPiece(plugin, piece);
   const sourceHtml = html ?? found?.html;
-  const snapshot = html === undefined && found?.slot === 'page' ? found.snapshot : undefined;
+  const snapshot = html === undefined ? found?.snapshot : undefined;
   const version = snapshot ?? digest(sourceHtml ?? '');
   const live = useRef({ run, state, options });
   live.current = { run, state, options };

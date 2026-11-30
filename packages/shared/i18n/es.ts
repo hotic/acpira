@@ -930,6 +930,7 @@ export const es = {
   'host.forkContextFailed': 'No se pudo pasar el historial bifurcado al agente ({error}); la bifurcación continúa sin el contexto anterior.',
   'host.exported': 'Exportado a {path}',
   'host.exportOpen': 'Abrir',
+  'host.plugin.reloaded': '{name} actualizado a {version}',
   'export.label.user': 'Usuario',
   'export.label.agent': 'Agente',
   'export.label.project': 'Proyecto',

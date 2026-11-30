@@ -326,8 +326,8 @@ impl PluginStore {
   }
 
   /// Atomically replace the version seen by the user, preserving the selected skin.
-  pub(super) async fn replace_enabled(&self, id: &str, hash: &str, expected: &Entry) -> Result<Option<Change>> {
-    self.commit_enabled(id, hash, Provenance::user(), false, Some(expected)).await
+  pub(super) async fn replace_enabled_as(&self, id: &str, hash: &str, expected: &Entry, provenance: Provenance) -> Result<Option<Change>> {
+    self.commit_enabled(id, hash, provenance, false, Some(expected)).await
   }
 
   async fn commit_enabled(
