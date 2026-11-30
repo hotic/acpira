@@ -11,6 +11,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.1.12] - 2026-12-01
+
+### Added
+
+- Session rows drag into the composer as attachments. The chip opens that session, and the agent receives its canonical `acpira://session` link to read through `read_session`, whichever CLI it is. Pinned rows drag too.
+- Plugins: `openPanelTab` from `@acpira/plugin-ui` (`acpira.openPanelTab` in plain HTML) opens or selects the plugin's own panel tab from its other pieces, while a chat with a tool panel is on screen. A plugin panel tab alone now enables the desktop tool panel.
+- SSH hosts under local run: the stand-in CLI may read this machine's shared skills under `~/.agents/skills` and `~/.agents/AGENTS.md`. Writes there and reads of `~/.agents/mcp.json` stay refused. Host skills lead the slash menu instead of sinking under the CLI's own list.
+- iOS: the context ring breathes while a compaction runs.
+
+### Changed
+
+- Desktop updates and SSH helper downloads fall back to the `dl.acpira.com` mirror when GitHub fails, and SSH helpers then to Open VSX. Each version's `SHA256SUMS` is now signed, and the engine trusts no helper digest from any source before that signature verifies.
+- Long chats and large session lists do much less work per stream chunk and per scroll: the session list updates by patches, settled exchanges, markdown and code blocks are reused while a reply streams, the outline and skip layout stop measuring every exchange, and the desktop app hands large engine messages to the page without copying them. Session storage, search and usage indexing are faster too.
+- The desktop tool panel stays mounted under Settings and across project-less chats, so browser pages and terminals survive. The active browser tab no longer sleeps on blur or occlusion, background tabs sleep after 30 minutes, and hidden panels stop reading files.
+- Settings: a shared skill's reach problem shows as a dim suffix on its title line.
+
+### Fixed
+
+- Edits and forks put the current prompt first, then earlier attachments, then the handed-over history. History slims older tool outputs before dropping rounds and stays under Antigravity's input truncation, so the request itself is never cut. An edit on a fresh session lets go of background tasks from the replaced one.
+- A desktop browser tab opened on an SSH folder keeps that folder when switching sessions.
+- Cmd/Ctrl+A in the desktop file viewer selects the file instead of the whole window.
+- Commands with very long unbroken words, such as base64 written through `echo`, no longer stall the window for seconds. Runs past 1000 characters end in an ellipsis on the row and in the command card.
+- A summoned thread's row opens its newest round in the inspector, and a round started while the inspector is open is followed there.
+- Plugin frames in the session rail no longer reload and pop in late while the tool panel or session column eases.
+- The armed remove button in Settings keeps its rounded corners once it widens.
+- iOS: a crash when SwiftUI laid out transcript blocks off the main thread.
+- The browser element picker removes its injected script tag before the page hydrates, so server-rendered React pages no longer report a hydration mismatch.
+- `curve25519-dalek` is updated to 5.1.0 for RUSTSEC-2026-0620.
+
 ### Removed
 
 - The automatic cross-family critic from 2.1.10. The built-in agent no longer sends its plans and edited drafts to a model from another family, and the turn-end gate no longer asks one why work is stuck. Another model is called only when the lead summons the picked sidekick.
