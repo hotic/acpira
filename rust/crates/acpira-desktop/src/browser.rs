@@ -60,6 +60,12 @@ pub fn host_of(u: &str) -> String {
     .unwrap_or_else(|| u.to_owned())
 }
 
+/// The SSH host alias a browser tab's folder belongs to, or None for local folders. Preview proxies are keyed by host
+/// alias rather than full directory path, so switching folders on the same host stays on the same proxy
+pub fn remote_host(folder: Option<&str>) -> Option<String> {
+  folder.and_then(acpira_shared::remote::parse_remote_folder).map(|f| f.alias)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BrowserPage {
   pub url: String,
@@ -151,6 +157,10 @@ mod tests {
     }
     assert_eq!(origin_of("http://localhost:3000/a").as_deref(), Some("http://localhost:3000"));
     assert_eq!(host_of("http://localhost:3000/a"), "localhost:3000");
+    assert_eq!(remote_host(Some("ssh://box/work/a")).as_deref(), Some("box"));
+    assert_eq!(remote_host(Some("ssh://box/work/b")), remote_host(Some("ssh://box/work/a")));
+    assert_eq!(remote_host(Some("/local/work")), None);
+    assert_eq!(remote_host(None), None);
   }
 
   #[test]

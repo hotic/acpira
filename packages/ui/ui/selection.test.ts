@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fixStaleSelection } from './selection';
+import { fixStaleSelection, isSelectAllKey, selectElementContents, type SelectAllKeyLike } from './selection';
 
 interface FakeElement {
   nodeType: 1;
@@ -186,6 +186,72 @@ function makeHarness(webkit = true) {
     dispose,
   };
 }
+
+describe('isSelectAllKey', () => {
+  const event = (over: Partial<SelectAllKeyLike> = {}): SelectAllKeyLike => ({
+    key: 'a',
+    ctrlKey: true,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    nativeEvent: { isComposing: false },
+    ...over,
+  });
+
+  it('accepts Ctrl/Cmd+A and leaves editing, modified, composing, and handled keys alone', () => {
+    expect(isSelectAllKey(event())).toBe(true);
+    expect(isSelectAllKey(event({ ctrlKey: false, metaKey: true }))).toBe(true);
+    expect(isSelectAllKey(event({ key: 'A' }))).toBe(true);
+
+    for (const over of [
+      { ctrlKey: false },
+      { altKey: true },
+      { shiftKey: true },
+      { key: 'c' },
+      { defaultPrevented: true },
+      { nativeEvent: { isComposing: true } },
+    ] satisfies Partial<SelectAllKeyLike>[]) {
+      expect(isSelectAllKey(event(over))).toBe(false);
+    }
+
+    const editable = { closest: (selector: string) => (selector.includes('input') ? ({}) : null) };
+    expect(isSelectAllKey(event({ target: editable }))).toBe(false);
+    expect(isSelectAllKey(event({ target: { closest: () => null } }))).toBe(true);
+  });
+});
+
+describe('selectElementContents', () => {
+  function setup(blocks: unknown[]) {
+    const range = { setStartBefore: vi.fn(), setEndAfter: vi.fn(), selectNodeContents: vi.fn() };
+    const selection = { removeAllRanges: vi.fn(), addRange: vi.fn() };
+    const doc = { createRange: () => range, getSelection: () => selection };
+    const root = {
+      ownerDocument: doc,
+      querySelectorAll: vi.fn(() => blocks),
+    } as unknown as HTMLElement;
+    return { root, range, selection };
+  }
+
+  it('spans sibling blocks rather than the whole box, keeping trailing controls out', () => {
+    const first = { name: 'first' };
+    const last = { name: 'last' };
+    const { root, range, selection } = setup([first, {}, last]);
+    selectElementContents(root, '.code-block');
+    expect(root.querySelectorAll).toHaveBeenCalledWith('.code-block');
+    expect(range.setStartBefore).toHaveBeenCalledWith(first);
+    expect(range.setEndAfter).toHaveBeenCalledWith(last);
+    expect(range.selectNodeContents).not.toHaveBeenCalled();
+    expect(selection.removeAllRanges.mock.invocationCallOrder[0]).toBeLessThan(selection.addRange.mock.invocationCallOrder[0]!);
+    expect(selection.addRange).toHaveBeenCalledWith(range);
+  });
+
+  it('selects the surface itself without matching blocks', () => {
+    const { root, range } = setup([]);
+    selectElementContents(root, '.code-block');
+    expect(range.selectNodeContents).toHaveBeenCalledWith(root);
+  });
+});
 
 describe('fixStaleSelection', () => {
   it('clears selection on primary mousedown over user-select: none chrome, buttons, and drag regions', () => {

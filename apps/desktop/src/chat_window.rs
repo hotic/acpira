@@ -145,8 +145,8 @@ impl ChatWindow {
         let folder = m["folder"].as_str().map(str::to_owned);
         let relay = self.tab(&tab);
         let url = m["url"].as_str().and_then(normalize_preview_url);
-        // A tab moved to a session on another host shows the page there
-        let moved = relay.folder() != folder;
+        // A tab moved to a session on another host shows the page there; switching folders on the same SSH host keeps its proxy
+        let moved = acpira_desktop::browser::remote_host(relay.folder().as_deref()) != acpira_desktop::browser::remote_host(folder.as_deref());
         relay.set_folder(folder);
         let page = url.or_else(|| if moved { relay.target() } else { None });
         if let Some(page) = page
@@ -212,11 +212,12 @@ impl ChatWindow {
   pub fn show_in_panel(&self, url: &str, folder: Option<&str>, session: Option<(&str, &str)>) -> Option<&'static str> {
     let (session_id, cwd) = session.unzip();
     let origin = origin_of(url);
+    let target_host = acpira_desktop::browser::remote_host(folder);
     let at = self
       .tabs
       .lock()
       .iter()
-      .find(|(_, r)| r.target().and_then(|t| origin_of(&t)) == origin && r.folder().as_deref() == folder)
+      .find(|(_, r)| r.target().and_then(|t| origin_of(&t)) == origin && acpira_desktop::browser::remote_host(r.folder().as_deref()) == target_host)
       .map(|(k, r)| (k.clone(), r.clone()));
     let Some((tab, relay)) = at else {
       self.post(json!({ "type": "panelOpenBrowser", "url": url, "sessionId": session_id, "cwd": cwd }));

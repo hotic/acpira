@@ -17,12 +17,13 @@ impl App {
   /// site brought up (navigated when the page differs) or a new one; `focus` false for an agent's open_browser
   fn show_preview(self: &Arc<Self>, url: Option<&str>, focus: bool, folder: Option<&str>) -> Option<BrowserReuse> {
     let origin = url.and_then(origin_of);
+    let target_host = acpira_desktop::browser::remote_host(folder);
     let shown = self
       .browsers
       .lock()
       .iter()
       .find(|b| match &origin {
-        Some(o) => b.target().and_then(|t| origin_of(&t)).as_ref() == Some(o) && b.folder().as_deref() == folder,
+        Some(o) => b.target().and_then(|t| origin_of(&t)).as_ref() == Some(o) && acpira_desktop::browser::remote_host(b.folder().as_deref()) == target_host,
         None => b.target().is_none(),
       })
       .cloned();

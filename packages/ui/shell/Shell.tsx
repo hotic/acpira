@@ -185,6 +185,8 @@ export interface ShellProps {
   // The staged sample session the interface tour plays over (welcome/SampleShell.tsx): its folder is not real, so the tool
   // panel, which would ask the engine about it, stays away
   sample?: boolean;
+  // Kept mounted under another full-window view (Settings) so browser tabs and terminals stay alive across settings visits
+  viewHidden?: boolean;
 }
 
 // A toast: text plus an optional undo; each dismisses itself, several can stack (an attachment notice must not take the undo of a deletion with it)
@@ -236,6 +238,8 @@ export function Shell(p: ShellProps) {
     let lastW = -1;
     const update = (entries?: ResizeObserverEntry[]) => {
       const w = entries?.[0]?.contentRect.width ?? element.clientWidth;
+      // Kept mounted with display: none while Settings covers the window: ignore the 0 width so layouts never flip or unmount
+      if (w === 0) return;
       if (lastW >= 0 && Math.abs(w - lastW) > 1.5) markShellResize();
       lastW = w;
       element.style.setProperty('--shell-w', `${w}px`);
@@ -312,7 +316,8 @@ export function Shell(p: ShellProps) {
     return () => cancelAnimationFrame(frame);
     // Mount only: later renders keep whatever the title row's toggle chose
   }, []);
-  const { drawerOpen, drawerMoving, openDrawer, closeDrawer, toggleDrawer } = useDrawer(desktop, canDock, position, root, sessionPanel);
+  const viewActive = !p.viewHidden;
+  const { drawerOpen, drawerMoving, openDrawer, closeDrawer, toggleDrawer } = useDrawer(desktop, canDock, position, root, sessionPanel, viewActive);
   const [editing, setEditing] = useState<{ sessionId: string; index: number; turnId?: string }>();
   useEffect(() => setEditing(undefined), [p.activeSessionId]);
   // The subagent inspector: one open child at a time, docked beside the column when it is wide enough.
@@ -345,7 +350,7 @@ export function Shell(p: ShellProps) {
   const toggleSessions = useCallback(() => hideColumn(!columnHidden), [hideColumn, columnHidden]);
   // macOS: the traffic lights stay anchored on the cards' line across layouts, panels and width tiers (desktop.css
   // --lights-x); only a density change moves them
-  useWindowLights(root, desktop, [a.density]);
+  useWindowLights(root, desktop && viewActive, [a.density]);
   const [inspect, setInspect] = useState<{ id: string }>();
   const [graphOpen, setGraphOpen] = useState(false);
   useEffect(() => setGraphOpen(false), [p.activeSessionId]);
@@ -628,7 +633,7 @@ export function Shell(p: ShellProps) {
   }, [files]);
   const openSettings = p.onOpenSettings;
   useShellKeys({
-    desktop, sample: p.sample, pickFolder: on.pickFolder, openSettings, setChatFind, setInspect, dropToast, pushToast,
+    desktop, sample: p.sample, enabled: viewActive, pickFolder: on.pickFolder, openSettings, setChatFind, setInspect, dropToast, pushToast,
     actions: {
       newIn, addProject, focusSearch, leftSide, rightSide, back: trail.back, forward: trail.forward,
       toggleTerminal, openChanges, toggleBrowser, toggleQuickOpen, closePanelOrWindow,
@@ -742,7 +747,8 @@ export function Shell(p: ShellProps) {
   plansRef.current = plans;
   // Desktop: a file of the session's project (or a plan document) opens in the tool panel (panel/ToolPanel.tsx) when the
   // built-in Files module is enabled, anything else in the editor
-  const panelRoot = desktop && anyPanelModule && !p.noProject && !p.sample ? p.cwd : undefined;
+  const panelEnabled = desktop && anyPanelModule && !p.sample;
+  const panelRoot = panelEnabled && !p.noProject ? p.cwd : undefined;
   const filePanelRoot = filesOn ? panelRoot : undefined;
   useEffect(() => {
     if (filePanelRoot && plans.length) panel.syncPlans(filePanelRoot, plans);
@@ -956,7 +962,9 @@ export function Shell(p: ShellProps) {
       <DiffSourceContext.Provider value={fetchDiffSource}>
         <div
           ref={root}
-          className={cn('acp-shell relative flex h-full min-h-0 w-full overflow-clip', wide && 'acp-wide')}
+          inert={p.viewHidden || undefined}
+          aria-hidden={p.viewHidden || undefined}
+          className={cn('acp-shell relative flex h-full min-h-0 w-full overflow-clip', wide && 'acp-wide', p.viewHidden && 'hidden')}
           data-theme={p.theme}
           data-surface-host={p.host}
           data-agent={p.agent.id}
@@ -1211,7 +1219,7 @@ export function Shell(p: ShellProps) {
                   transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspect.id}`]}
                   onClose={() => setInspect(undefined)}
                   onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
-                  onPermission={(blockId, optionId) => on.permission(p.activeSessionId!, blockId, optionId)}
+                  onPermission={onPermission}
                   question={inspectNode.question}
                   onAnswer={on.answer ? (blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images) : undefined}
                   wide={wide}
@@ -1238,7 +1246,7 @@ export function Shell(p: ShellProps) {
                 transcript={p.subagentTranscripts?.[`${p.activeSessionId}:${inspect.id}`]}
                 onClose={() => setInspect(undefined)}
                 onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
-                onPermission={(blockId, optionId) => on.permission(p.activeSessionId!, blockId, optionId)}
+                onPermission={onPermission}
                 wide={wide}
                 blobUrl={blobUrl}
                 diffSource={fetchSubagentDiffSource}
@@ -1247,13 +1255,13 @@ export function Shell(p: ShellProps) {
               </OpenToolFileContext.Provider>
             </aside>
           )}
-          {panelRoot && (files
+          {panelEnabled && (panelRoot && files
             ? <FilesLayout sessionId={p.activeSessionId!} root={panelRoot} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor}
-                openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} />
+                openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} active={viewActive} />
             : <ToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} running={p.running} narrow={!canDock} sheet={mainColumn}
-                searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} />)}
+                searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} active={viewActive} />)}
           {/* Last, so it stays over the drawer of a narrow window. The files layout's left column is the explorer */}
-          {desktop && <TitleRow onBack={trail.back} onForward={trail.forward}
+          {desktop && <TitleRow onBack={trail.back} onForward={trail.forward} active={viewActive}
             column={files
               ? { open: !explorerHidden, drawer: false, onToggle: leftSide }
               : { open: canDock ? !columnHidden : drawerOpen, drawer: !canDock, onToggle: leftSide }} />}

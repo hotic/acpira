@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 const DRAWER_MOVE_MS = 450;
 
 // A narrow window's session list as a page over the chat: open / closed, and the window in which it slides
-export function useDrawer(desktop: boolean, canDock: boolean, position: string, root: RefObject<HTMLDivElement | null>, sessionPanel: RefObject<HTMLElement | null>) {
+export function useDrawer(desktop: boolean, canDock: boolean, position: string, root: RefObject<HTMLDivElement | null>, sessionPanel: RefObject<HTMLElement | null>, enabled = true) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const drawerOpenNow = useRef(drawerOpen);
   drawerOpenNow.current = drawerOpen;
@@ -40,7 +40,7 @@ export function useDrawer(desktop: boolean, canDock: boolean, position: string, 
   // first; an open menu stops it before it gets here). The key is consumed: Electron hands a key the page leaves alone to
   // the macOS menu bar, where a synthetic Esc crashed the app in the input method code (the smoke, 2026-10-23)
   useEffect(() => {
-    if (!desktop || canDock || !drawerOpen) return;
+    if (!desktop || !enabled || canDock || !drawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       e.preventDefault();
@@ -48,7 +48,7 @@ export function useDrawer(desktop: boolean, canDock: boolean, position: string, 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [desktop, canDock, drawerOpen, closeDrawer]);
+  }, [desktop, enabled, canDock, drawerOpen, closeDrawer]);
   useEffect(() => {
     if (drawerOpen && !canDock) sessionPanel.current?.querySelector<HTMLInputElement>('input')?.focus();
   }, [drawerOpen, canDock]);

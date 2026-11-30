@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { FileHit, ProjectChange, ProjectEdit } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
@@ -14,7 +14,8 @@ import { Row } from '../ui/Row';
 import { cn } from '../ui/cn';
 import { useScrollFade } from '../ui/useScrollFade';
 import { DiffStat } from '../chat/ToolCall';
-import { nameOf as uriName } from '../chat/drafts';
+import { fileUriOf, folderUriOf, nameOf as uriName } from '../chat/drafts';
+import { carryDrafts } from '../chat/pageDrag';
 import { contextMenuCollision } from '../chat/SessionMenu';
 import { macOS, pushShellToast, windowsOS } from '../desktop';
 import { vscodeApi } from '../vscodeApi';
@@ -66,7 +67,13 @@ function NameInput({ initial, file, onDone }: { initial: string; file: boolean; 
     ref.current?.focus();
     ref.current?.setSelectionRange(0, dot > 0 ? dot : initial.length);
   }, []);
-  const finish = (v: string | undefined) => { if (done.current) return; done.current = true; onDone(v); };
+  const finish = (v: string | undefined) => {
+    if (done.current) return;
+    done.current = true;
+    // Release the block's focus pin before Enter or Escape removes the input.
+    ref.current?.blur();
+    onDone(v);
+  };
   return (
     <input ref={ref} value={value} spellCheck={false} aria-label={t('panel.edit.name')}
       onChange={e => setValue(e.target.value)}
@@ -84,8 +91,12 @@ function NameInput({ initial, file, onDone }: { initial: string; file: boolean; 
   );
 }
 
+// Successful listings belong to the project. A transient read error belongs only to the session that received it.
+type TreeDirs = Record<string, (DirListing & { failedSession?: string }) | undefined>;
+
 interface BranchCtx {
-  dirs: Record<string, DirListing | undefined>;
+  dirs: TreeDirs;
+  sessionId: string;
   expanded: Set<string>;
   // Folders opened at least once keep their rows mounted, so closing them can animate
   seen: Set<string>;
@@ -94,7 +105,8 @@ interface BranchCtx {
   query: string;
   toggle: (path: string) => void;
   open: (path: string) => void;
-  mention: (path: string) => void;
+  // Starts a row's drag into a composer
+  drag: (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => void;
   // The root is a chat's own hidden folder (panel/chat.ts): an empty root says so in the chat's terms
   chat: boolean;
   // The row whose menu is open keeps its hover fill, as does one whose name is being typed
@@ -121,7 +133,6 @@ function chainEnd(path: string, dirs: Record<string, DirListing | undefined>): s
   return path;
 }
 
-const AT_ICON = <AtSign strokeWidth={1.5} className="size-3.5" />;
 const FOLDER_CLOSED = <Folder strokeWidth={1.5} className="size-icon" />;
 const FOLDER_OPEN = <FolderOpen strokeWidth={1.5} className="size-icon" />;
 
@@ -137,6 +148,8 @@ function TreeRow({ node, depth, open, ctx }: { node: { name: string; path: strin
   return (
     <Row role="treeitem" aria-expanded={node.dir ? open : undefined} aria-selected={selected} data-path={node.path} data-dir={node.dir || undefined} data-depth={depth} data-sticky={stuck || undefined}
       data-menu-open={ctx.menu === node.path || renaming || undefined}
+      draggable={!renaming}
+      onDragStart={renaming ? undefined : e => ctx.drag(node.path, node.dir, e)}
       style={{ ...indent(depth), ...(stuck ? { top: `calc(${depth} * var(--row))`, zIndex: STUCK_Z - depth } : {}) }}
       onClick={() => (node.dir ? ctx.toggle(node.head ?? node.path) : ctx.open(node.path))}
       // `sticky` as a class: the rows' `relative` utility outranks a position set in panel.css's components layer, which
@@ -145,19 +158,12 @@ function TreeRow({ node, depth, open, ctx }: { node: { name: string; path: strin
       className={cn(TREE_ROW, stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
       lead={node.dir ? (open ? FOLDER_OPEN : FOLDER_CLOSED) : <FileGlyph name={node.name} />}
       trailing={
-        // At rest the git mark; on hover the row's one action, @ into the composer
-        (mark && !ignored) || !node.dir ? (
-          <span className="relative flex w-ctl-sm items-center justify-center">
-            {mark && !ignored && (node.dir
+        // The git mark; a row reaches the composer by dragging it there or through its menu
+        mark && !ignored ? (
+          <span className="flex w-ctl-sm items-center justify-center">
+            {node.dir
               ? <span title={t(`panel.mark.${mark}` as MsgKey)} className={cn('size-1.5 rounded-full opacity-80', MARK_DOT[mark])} />
-              : <span title={t(`panel.mark.${mark}` as MsgKey)} className={cn('group-hover/row:hidden', MARK_TEXT[mark])}>{mark}</span>)}
-            {!node.dir && (
-              <span role="button" tabIndex={-1} title={t('panel.mention')} aria-label={t('panel.mention')}
-                onClick={e => { e.stopPropagation(); ctx.mention(node.path); }}
-                className="absolute inset-0 hidden items-center justify-center rounded-sm group-hover/row:flex hover:bg-active hover:text-fg-1">
-                {AT_ICON}
-              </span>
-            )}
+              : <span title={t(`panel.mark.${mark}` as MsgKey)} className={MARK_TEXT[mark]}>{mark}</span>}
           </span>
         ) : undefined
       }>
@@ -183,30 +189,46 @@ function TreeRow({ node, depth, open, ctx }: { node: { name: string; path: strin
 // row at once, a quarter-second frame
 const TREE_BLOCK = 20;
 
+// Scrolling a new block into range only mounts its rows. An updated listing or tree context still reaches every block.
+const FileRows = memo(function FileRows({ files, dir, depth, ctx }: { files: DirListing['entries']; dir: string; depth: number; ctx: BranchCtx }) {
+  return files.map(e => {
+    const path = dir ? `${dir}/${e.name}` : e.name;
+    return <TreeRow key={path} node={{ name: e.name, path, dir: false }} depth={depth} open={false} ctx={ctx} />;
+  });
+});
+
 // The project as listed so far: a folder's rows once it was opened, loaded on demand
 function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCtx }) {
-  const { near, watch, add } = useNearBlocks('[role="tree"]', 3);
+  const { near, watch } = useNearBlocks('[role="tree"]', 3, true);
+  const [focusedBlock, setFocusedBlock] = useState<number>();
   const listing = ctx.dirs[dir];
-  const files = listing?.entries.filter(e => !e.dir) ?? [];
-  // The open file's block always has its rows: revealing it scrolls to that row. It joins the near ones too, so opening
-  // another file never empties the block in sight
-  const activeAt = ctx.active && dirOf(ctx.active) === dir ? files.findIndex(e => e.name === nameOf(ctx.active!)) : -1;
-  const activeBlock = activeAt < 0 ? -1 : Math.floor(activeAt / TREE_BLOCK);
-  useEffect(() => { if (activeBlock >= 0) add([activeBlock]); }, [activeBlock, add]);
+  const files = useMemo(() => listing?.entries.filter(e => !e.dir) ?? [], [listing]);
+  const fileBlocks = useMemo(() => {
+    const blocks: DirListing['entries'][] = [];
+    for (let i = 0; i < files.length; i += TREE_BLOCK) blocks.push(files.slice(i, i + TREE_BLOCK));
+    return blocks;
+  }, [files]);
+  // A reveal needs its row before it scrolls. A menu or rename keeps its target even if the reader scrolls away.
+  const blockOf = (path?: string) => {
+    if (!path || dirOf(path) !== dir) return -1;
+    const name = nameOf(path);
+    return Math.floor(files.findIndex(e => e.name === name) / TREE_BLOCK);
+  };
+  const activeBlock = blockOf(ctx.active);
+  const menuBlock = blockOf(ctx.menu);
+  const editingBlock = ctx.editing?.kind === 'rename' ? blockOf(ctx.editing.path) : -1;
   // A new entry's name is typed in a row of its own, over the folder's rows
   const creating = ctx.editing?.kind === 'create' && ctx.editing.parent === dir
     ? <Row role="treeitem" data-menu-open="" className={cn(TREE_ROW, 'text-fg-1')} style={indent(depth)} lead={ctx.editing.dir ? FOLDER_CLOSED : <FileGlyph name="" />}>
         <NameInput initial="" file={!ctx.editing.dir} onDone={ctx.commit} />
       </Row>
     : null;
-  if (!listing) return creating;
+  if (!listing || (listing.failedSession !== undefined && listing.failedSession !== ctx.sessionId)) return creating;
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
     return <div className="flex min-h-row items-center text-3 text-fg-3" style={indent(depth)}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
   }
   const folders = listing.entries.filter(e => e.dir);
-  const fileBlocks: (typeof files)[] = [];
-  for (let i = 0; i < files.length; i += TREE_BLOCK) fileBlocks.push(files.slice(i, i + TREE_BLOCK));
   return <>
     {creating}
     {folders.map(e => {
@@ -223,13 +245,11 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
     })}
     {fileBlocks.map((block, bi) => {
       const style = { '--tree-block-rows': block.length } as CSSProperties;
-      if (!near.has(bi) && bi !== activeBlock) return <div key={`b:${bi}`} ref={watch} data-block={bi} data-pending className="tree-block" style={style} />;
+      const mounted = near.has(bi) || bi === activeBlock || bi === menuBlock || bi === editingBlock || bi === focusedBlock;
       return (
-        <div key={`b:${bi}`} className="tree-block" style={style}>
-          {block.map(e => {
-            const path = dir ? `${dir}/${e.name}` : e.name;
-            return <TreeRow key={path} node={{ name: e.name, path, dir: false }} depth={depth} open={false} ctx={ctx} />;
-          })}
+        <div key={`b:${bi}`} ref={watch} data-block={bi} data-pending={!mounted || undefined} className="tree-block" style={style}
+          onFocus={() => setFocusedBlock(bi)} onBlur={() => setFocusedBlock(undefined)}>
+          {mounted && <FileRows files={block} dir={dir} depth={depth} ctx={ctx} />}
         </div>
       );
     })}
@@ -260,6 +280,7 @@ const SECTION = 'group/section flex min-h-row shrink-0 items-center gap-gap px-2
 export interface FileTreeProps {
   sessionId: string;
   root: string;
+  shown?: boolean;
   // Bumped when the project may have changed on disk (a turn ended): listed folders are read again
   refresh: number;
   mark: MarkLookup;
@@ -325,7 +346,7 @@ export function fileTabMenuItems(m: FileTabMenu): ReactNode[] {
 
 export function FileTree(p: FileTreeProps) {
   // Seeded with what this project's tree showed last; every folder is still read again below
-  const [dirs, setDirs] = useState<Record<string, DirListing | undefined>>(() => lastRead.dirs.get(p.root) ?? {});
+  const [dirs, setDirs] = useState<TreeDirs>(() => lastRead.dirs.get(p.root) ?? {});
   const expanded = useMemo(() => new Set(p.expanded), [p.expanded]);
   const [seen, setSeen] = useState(() => new Set(p.expanded));
   const [changesOpen, setChangesOpen] = useState(true);
@@ -337,8 +358,14 @@ export function FileTree(p: FileTreeProps) {
   const fade = useScrollFade<HTMLDivElement>();
   const treeRef = useCallback((el: HTMLDivElement | null) => { list.current = el; return fade(el); }, [fade]);
   const asked = useRef(new Set<string>());
+  const pending = useRef(new Map<string, Promise<DirListing>>());
+  const shown = p.shown ?? true;
+  const visible = useRef(shown);
+  visible.current = shown;
+  const lastRefresh = useRef<number | undefined>(p.refresh);
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
+  useEffect(() => () => { pending.current.clear(); asked.current.clear(); }, []);
 
   // The project folder itself, and every open folder not read yet in this mount. A listing equal to the shown one (the
   // cached one after a session switch, or an unchanged folder after a turn) leaves the tree alone
@@ -346,13 +373,21 @@ export function FileTree(p: FileTreeProps) {
     asked.current.add(dir);
     const root = p.root;
     const sid = sessionRef.current;
-    void project.dir(sid, dir).then(l => {
+    const request = project.dir(sid, dir);
+    pending.current.set(dir, request);
+    void request.then(l => {
+      if (pending.current.get(dir) !== request) return;
+      pending.current.delete(dir);
       // A read nobody answered, or one for an empty session the start page already replaced, is not kept; if the panel has
       // moved on to another session in this project, ask that session instead of flashing an error
       if (l.error === 'timeout' || l.error === 'noProject') {
         asked.current.delete(dir);
+        if (!visible.current) return;
         if (sessionRef.current !== sid) load(dir);
-        else setDirs(d => (d[dir] ? d : { ...d, [dir]: l }));
+        else setDirs(d => {
+          const previous = d[dir];
+          return previous && previous.failedSession === undefined ? d : { ...d, [dir]: { ...l, failedSession: sid } };
+        });
         return;
       }
       lastRead.dirs.set(root, { ...lastRead.dirs.get(root), [dir]: l });
@@ -360,17 +395,22 @@ export function FileTree(p: FileTreeProps) {
     });
   };
   useEffect(() => {
+    if (!shown) { lastRefresh.current = undefined; return; }
+    // Keep the cached listing on screen while refreshing it once, including after a hidden session switch.
+    if (lastRefresh.current !== p.refresh) for (const dir of asked.current) load(dir);
+    lastRefresh.current = p.refresh;
     const missing = ['', ...p.expanded].filter(dir => !asked.current.has(dir));
     if (!missing.length) return;
-    const wait = missing.every(dir => dirs[dir] !== undefined) ? shellResizeIdleIn() : 0;
+    const wait = missing.every(dir => dirs[dir] && dirs[dir].failedSession === undefined) ? shellResizeIdleIn() : 0;
     if (wait > 0) {
       const timer = setTimeout(() => { for (const dir of missing) if (!asked.current.has(dir)) load(dir); }, wait);
       return () => clearTimeout(timer);
     }
     for (const dir of missing) load(dir);
-  }, [p.expanded, p.sessionId]);
+  }, [p.expanded, p.sessionId, p.refresh, shown]);
   // A folder read here that holds only a folder shares its row with it (chainEnd): that one is read too, and so on down
   useEffect(() => {
+    if (!shown) return;
     // How many folders above `dir` already share its row
     const above = (dir: string) => { let n = 0; for (let at = dir; at && onlyFolder(dirs[dirOf(at)]) !== undefined; at = dirOf(at)) n++; return n; };
     for (const [dir, l] of Object.entries(dirs)) {
@@ -379,12 +419,7 @@ export function FileTree(p: FileTreeProps) {
       const child = joinPath(dir, only);
       if (!asked.current.has(child) && above(dir) < CHAIN_MAX - 1) load(child);
     }
-  }, [dirs]);
-  // A turn ended: what is listed is read again (a listing stays shown until its fresh one arrives)
-  useEffect(() => {
-    if (!p.refresh) return;
-    for (const dir of asked.current) load(dir);
-  }, [p.refresh]);
+  }, [dirs, shown]);
   useEffect(() => { setSeen(s => (p.expanded.some(x => !s.has(x)) ? new Set([...s, ...p.expanded]) : s)); }, [p.expanded]);
 
   // The filter asks the project's file index (the composer's @ list), a beat after the last key
@@ -458,6 +493,14 @@ export function FileTree(p: FileTreeProps) {
   const [sure, setSure] = useState(false);
   const host = parseRemoteFolder(p.root);
   const abs = (path: string) => (path ? absPath(host?.path ?? p.root, path) : host?.path ?? p.root);
+  // A row dragged into a composer attaches as its @ action does, a folder as a folder link. Outside the page a local
+  // entry drops as its path (and as a file URI where a uri-list is read); an SSH entry as its path only
+  const drag = (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => {
+    const full = abs(path);
+    const uri = (dir ? folderUriOf(full) : fileUriOf(full)) ?? full;
+    carryDrafts(e, [{ kind: 'file', uri, name: path || nameOf(p.root) }], full, host ? undefined : [uri]);
+    e.dataTransfer.effectAllowed = 'copy';
+  };
   const target = (e: ReactMouseEvent<HTMLElement>) => {
     const row = (e.target as Element).closest<HTMLElement>('[data-path]');
     setMenu(row ? { path: row.dataset.path!, dir: row.dataset.dir !== undefined } : { path: '', dir: true });
@@ -533,9 +576,9 @@ export function FileTree(p: FileTreeProps) {
     ];
   };
 
-  const ctx: BranchCtx = { dirs, expanded, seen, mark: p.mark, active: p.active, query: q, toggle, open: p.onOpen, mention: p.onMention, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing, commit };
+  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, toggle, open: p.onOpen, drag, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing, commit };
   const add = p.changes.reduce((n, c) => n + c.add, 0), del = p.changes.reduce((n, c) => n + c.del, 0);
-  const shown = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
+  const shownChanges = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
 
   return (
@@ -569,7 +612,7 @@ export function FileTree(p: FileTreeProps) {
                 lead={<Layers strokeWidth={1.5} className="size-icon" />} trailing={t('panel.fileCount', { n: p.changes.length })}>
                 <span className="truncate">{t('panel.allChanges')}</span>
               </Row>
-              {shown.map(c => {
+              {shownChanges.map(c => {
                 const on = p.active === c.path && !p.review;
                 return (
                   <Row key={c.path} role="treeitem" aria-selected={on} onClick={() => p.onOpen(c.path)} title={c.path}

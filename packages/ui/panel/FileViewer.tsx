@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import type { DiffLine } from '@acpira/shared/transcript';
 import type { ProjectBase, ProjectChange, ProjectHunk } from '@acpira/shared/protocol';
@@ -9,6 +9,7 @@ import { useTheme, type Theme } from '../look';
 import { Button, IconButton } from '../ui/Button';
 import { popupClass } from '../ui/Overlay';
 import { cn } from '../ui/cn';
+import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock } from '../markdown/CodeBlock';
 import { DiffStat } from '../chat/ToolCall';
 import { Lightbox } from '../markdown/Lightbox';
@@ -205,7 +206,7 @@ export { MarkdownParts, StagedParts } from '../markdown/StagedParts';
 function MarkdownPreview({ text, onOpenLink }: { text: string; onOpenLink?: (path: string, line?: number) => void }) {
   return (
     <OpenToolFileContext.Provider value={onOpenLink}>
-      <div className="scroll-thin absolute inset-0 overflow-auto px-pad py-pad" data-markdown-preview>
+      <div className="scroll-thin absolute inset-0 overflow-auto px-pad py-pad outline-none" data-markdown-preview tabIndex={-1}>
         <MarkdownParts text={text} />
       </div>
     </OpenToolFileContext.Provider>
@@ -301,6 +302,7 @@ const FIT_SETTLE_MS = 150;
 export interface FileViewerProps {
   sessionId: string;
   path: string;
+  shown?: boolean;
   // Inline text for a plan document whose file is not inside the project folder
   text?: string;
   // A local image, video, audio file or PDF the shell can load: shown from `src` instead of read as text, loaded again when
@@ -407,7 +409,7 @@ export function FileViewer(p: FileViewerProps) {
   // re-read the file; against `session` the hunks are that conversation's own
   const readTarget = p.base === 'session' ? `${p.path}\n${p.base}\n${p.sessionId}` : `${p.path}\n${p.base}`;
   useEffect(() => {
-    if (p.text !== undefined || p.media) return;
+    if (p.shown === false || p.text !== undefined || p.media) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (sid: string) => {
@@ -431,7 +433,7 @@ export function FileViewer(p: FileViewerProps) {
     };
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [readTarget, p.refresh, p.text !== undefined, !!p.media]);
+  }, [p.shown, readTarget, p.refresh, p.text !== undefined, !!p.media]);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (read?.path === p.path ? read : undefined);
   const colored = useHighlight(p.path, current, theme);
@@ -689,8 +691,18 @@ export function FileViewer(p: FileViewerProps) {
     return () => document.removeEventListener('copy', onCopy);
   }, []);
   const sel = p.selection;
+  const onViewerKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!isSelectAllKey(e)) return;
+    const previewRoot = e.currentTarget.querySelector<HTMLElement>('[data-markdown-preview]');
+    const root = previewRoot ?? content.current;
+    // A media or not-yet-read file has no text surface to select; even then the shell itself is not one
+    e.preventDefault();
+    if (!root) return;
+    selectElementContents(root, previewRoot ? undefined : '.code-block');
+  };
+  // Focusable like the transcript: a press here takes focus off the composer, so select-all and copy act on this file
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-viewer>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none" data-viewer tabIndex={-1} onKeyDown={onViewerKeyDown}>
       {/* A narrow viewer sheds the folder, then open-in-editor and the count; the name truncates last */}
       <div className={cn(VIEW_BAR, '@container/viewer')}>
         <FileGlyph name={p.path} className="text-fg-3" />
@@ -723,7 +735,7 @@ export function FileViewer(p: FileViewerProps) {
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
           : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} onOpenLink={p.onOpenLink} />)
           : (
-            <div ref={scroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono" data-code
+            <div ref={scroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
               onWheel={e => { if (!wrap && e.deltaX > 0) e.currentTarget.setAttribute('data-scrolled-x', ''); }}
               onScroll={e => e.currentTarget.toggleAttribute('data-scrolled-x', !wrap && e.currentTarget.scrollLeft > 0)}>
               <div ref={content} className={cn('relative', wrap ? 'w-full' : 'w-max min-w-full')}>
@@ -766,7 +778,7 @@ export function FileViewer(p: FileViewerProps) {
 }
 
 // Everything the session changed, file after file, in the transcript's own diff blocks; a file name opens it
-export function ReviewView({ sessionId, changes, refresh, onOpen, treeOpen, onToggleTree, onClose }: { sessionId: string; changes: ProjectChange[]; refresh: number; onOpen: (path: string) => void; treeOpen?: boolean; onToggleTree?: () => void; onClose?: () => void }) {
+export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, treeOpen, onToggleTree, onClose }: { sessionId: string; changes: ProjectChange[]; refresh: number; shown?: boolean; onOpen: (path: string) => void; treeOpen?: boolean; onToggleTree?: () => void; onClose?: () => void }) {
   const add = changes.reduce((n, c) => n + c.add, 0), del = changes.reduce((n, c) => n + c.del, 0);
   const scroller = useRef<HTMLDivElement>(null);
   return (
@@ -781,7 +793,7 @@ export function ReviewView({ sessionId, changes, refresh, onOpen, treeOpen, onTo
         {onClose && <CloseView onClose={onClose} />}
       </div>
       <div ref={scroller} className="scroll-thin flex min-h-0 flex-1 flex-col gap-pad overflow-auto p-pad">
-        {changes.map(c => <ReviewFile key={`${sessionId}\n${c.path}`} sessionId={sessionId} change={c} refresh={refresh} onOpen={onOpen} scroller={scroller} />)}
+        {changes.map(c => <ReviewFile key={`${sessionId}\n${c.path}`} sessionId={sessionId} change={c} refresh={refresh} shown={shown} onOpen={onOpen} scroller={scroller} />)}
       </div>
     </div>
   );
@@ -797,13 +809,13 @@ const REVIEW_AHEAD = '600px 0px';
 // read and laid out together froze the panel on opening); until then it holds the height its diff is expected to take,
 // so the scrollbar and the cards below stay put. `shrink-0`: the cards sit in a scrolling flex column, which squeezed
 // them to their headers
-function ReviewFile({ sessionId, change, refresh, onOpen, scroller }: { sessionId: string; change: ProjectChange; refresh: number; onOpen: (path: string) => void; scroller: RefObject<HTMLDivElement | null> }) {
+function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { sessionId: string; change: ProjectChange; refresh: number; shown: boolean; onOpen: (path: string) => void; scroller: RefObject<HTMLDivElement | null> }) {
   const [read, setRead] = useState<FileRead>();
   const card = useRef<HTMLElement>(null);
   // A file that is gone has nothing to read; its card names it only
   const readable = !change.gone;
   useEffect(() => {
-    if (!readable) return;
+    if (!shown || !readable) return;
     let live = true;
     const fetchFile = () => {
       void project.file(sessionId, change.path, 'session').then(r => {
@@ -814,14 +826,14 @@ function ReviewFile({ sessionId, change, refresh, onOpen, scroller }: { sessionI
     const el = card.current;
     if (!el) return;
     const observer = new IntersectionObserver(entries => {
-      if (entries.some(e => e.isIntersecting)) {
+      if (live && entries.some(e => e.isIntersecting)) {
         observer.disconnect();
         fetchFile();
       }
     }, { root: scroller.current, rootMargin: REVIEW_AHEAD });
     observer.observe(el);
     return () => { live = false; observer.disconnect(); };
-  }, [readable, sessionId, change.path, change.add, change.del, refresh]);
+  }, [shown, readable, sessionId, change.path, change.add, change.del, refresh]);
   const sliced = useMemo(() => (readable && read?.text !== undefined && read.hunks.length ? reviewDiffSlice(read.text, read.hunks, REVIEW_LINES) : undefined), [readable, read]);
   const lines = sliced?.lines;
   const rest = sliced?.rest ?? 0;

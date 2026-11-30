@@ -39,6 +39,8 @@ export interface FilesLayoutProps {
   onToggleSessions: () => void;
   // What the context tab reads beside the agent's report
   context?: ContextTabInfo;
+  // False while Settings covers the window: pauses shortcuts and hides frames without unmounting them
+  active?: boolean;
 }
 
 export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
@@ -47,7 +49,8 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const { root } = p;
   panel.setContext(p.sessionId, root);
   const s = usePanel();
-  const f = useProjectFiles({ sessionId: p.sessionId, root, running: p.running, shareSelection: p.shareSelection, shown: true, reviewByDefault: false });
+  const onFiles = s.tabs.find(tab => tab.id === s.tab)?.kind === 'files';
+  const f = useProjectFiles({ sessionId: p.sessionId, root, running: p.running, shareSelection: p.shareSelection, shown: !s.explorerHidden || onFiles, reviewByDefault: false });
   const aside = useRef<HTMLElement>(null);
   const hidden = s.explorerHidden;
   const [dragW, setDragW] = useState<number>();
@@ -71,9 +74,11 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
     return () => clearTimeout(timer);
   }, [moving]);
   // ⌥⌘B folds the session column here, the key the tool panel takes in the conversation layout
+  const active = p.active !== false;
   const toggleSessions = useRef(p.onToggleSessions);
   toggleSessions.current = p.onToggleSessions;
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'toggleToolPanel')) return;
       e.preventDefault();
@@ -81,13 +86,12 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [active]);
   const fresh = useFreshTab();
   const width = dragW ?? s.explorerW;
   // On the stage: the project's files open as tabs (the one shown among them even if it never was), then the pages
   // A Files tab the conversation layout opened from "+" has no place here: the stage shows the first one's files, and the
   // first one takes the selection so a file link lands where this layout shows it
-  const onFiles = s.tabs.find(tab => tab.id === s.tab)?.kind === 'files';
   useEffect(() => { if (onFiles && s.tab !== FILES_TAB) panel.select(FILES_TAB); }, [onFiles, s.tab]);
   const shown = onFiles ? f.view : undefined;
   const r = scopedRoot(root, p.sessionId);
@@ -124,7 +128,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           <TitleSpace />
           {/* One tree per project: its listings and filter belong to that root (the tree caches folders it was asked for, so
               a session in another project kept the last project's tree). A switch paints the project's cached tree */}
-          <FileTree key={root} sessionId={p.sessionId} root={root} refresh={f.refresh} mark={f.mark} changes={f.changes} active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined}
+          <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden} refresh={f.refresh} mark={f.mark} changes={f.changes} active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined}
             review={shown === 'review'} expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onReview={() => panel.showView(r, 'review')}
             onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
           {p.foot}
@@ -163,10 +167,10 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
             return null;
           })}
           {livePages.map(tab => {
-            const active = pages.some(t => t.id === tab.id) && s.tab === tab.id;
-            if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} stage root={root} /> : null;
-            if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={active} openPath={terminalPathOpener(root, p.openEditor, f.reveal)} /> : null;
-            if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={active} />;
+            const tabActive = active && pages.some(t => t.id === tab.id) && s.tab === tab.id;
+            if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={tabActive} stage /> : null;
+            if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={tabActive} openPath={terminalPathOpener(root, p.openEditor, f.reveal)} /> : null;
+            if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={tabActive} />;
             return null;
           })}
         </div>

@@ -68,11 +68,13 @@ const STEP = 'disabled:pointer-events-none disabled:opacity-40';
 // and with no column beside the sheet its header starts after the row (--title-w). It moves the window like a title bar.
 // A narrow window (the column a page over it) keeps the lights and the toggle only, so the header has the room; back and
 // forward stay on ⌘[ / ⌘] there. The toggle reads as pressed while that page is open
-export function TitleRow({ onBack, onForward, column }: {
+export function TitleRow({ onBack, onForward, column, active = true }: {
   onBack?: () => void;
   onForward?: () => void;
   // The column's toggle: hide / show a docked column, open / close the list page of a narrow window
   column?: { open: boolean; drawer: boolean; onToggle: () => void };
+  // False while another view (Settings) sits over this shell: pauses menu key listeners
+  active?: boolean;
 }) {
   const label = column && t(column.open ? 'desktop.hideSidebar' : 'desktop.showSidebar');
   return <>
@@ -87,7 +89,7 @@ export function TitleRow({ onBack, onForward, column }: {
           <PanelLeft strokeWidth={1.5} />
         </IconButton>
       )}
-      {pageCaption && <AppMenus />}
+      {pageCaption && <AppMenus active={active} />}
     </div>
     {pageCaption && <WindowCaption />}
   </>;
@@ -99,10 +101,10 @@ export function TitleRow({ onBack, onForward, column }: {
 // the focus before the menu opened. An item's shortcut works while the menu is closed too, except the page's own, which
 // its keys already run
 const EDIT: Record<string, string> = { 'edit.undo': 'undo', 'edit.redo': 'redo', 'edit.cut': 'cut', 'edit.copy': 'copy', 'edit.delete': 'delete', 'edit.selectAll': 'selectAll' };
-function AppMenus() {
+function AppMenus({ active = true }: { active?: boolean }) {
   const menus = useDesktopMenu();
   const focused = useRef<Element | null>(null);
-  useMenuKeys(menus);
+  useMenuKeys(menus, active);
   if (!menus.length) return null;
   const run = (id: string) => {
     const field = focused.current;
@@ -166,8 +168,9 @@ function matches(key: string, e: KeyboardEvent): boolean {
 
 // The shortcuts of the shell's own items (new window, reload, zoom …): the menu bar took them before the page on macOS,
 // here the page hands them to the shell
-function useMenuKeys(menus: { items: DesktopMenuEntry[] }[]) {
+function useMenuKeys(menus: { items: DesktopMenuEntry[] }[], active = true) {
   useEffect(() => {
+    if (!active) return;
     const keyed: { id: string; key: string }[] = [];
     const walk = (items: DesktopMenuEntry[]) => {
       for (const e of items) {
@@ -186,7 +189,7 @@ function useMenuKeys(menus: { items: DesktopMenuEntry[] }[]) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [menus]);
+  }, [menus, active]);
 }
 
 // The window's minimize, maximize / restore and close, drawn as Windows 11 draws them (desktop.css .win-caption): the

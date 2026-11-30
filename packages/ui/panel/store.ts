@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import { PANEL_SCOPES, type PanelScope } from '@acpira/shared/settings';
 import { pieceKey, pluginPieces } from '../pluginSlots';
 import { setWebviewState, webviewState } from '../vscodeApi';
@@ -24,8 +25,9 @@ export type PanelTab =
   // process in its foreground as the engine last named it
   | { id: string; kind: 'terminal'; cwd: string; title?: string }
   // `url` as asked for or as the page last named it (absent: an empty one on its address bar); `title` once the page named
-  // itself; `nav` counts the openings asked of the shell, so a title naming the page's own address never reloads it
-  | { id: string; kind: 'browser'; url?: string; title?: string; nav?: number }
+  // itself; `nav` counts the openings asked of the shell, so a title naming the page's own address never reloads it;
+  // `folder` pins the tab to the SSH host folder it was opened for (absent: local loopback), so switching sessions never retargets it
+  | { id: string; kind: 'browser'; url?: string; title?: string; nav?: number; folder?: string }
   // A plugin's `panel.tab` piece (contributes.ui), in a sandboxed frame; `title` the piece's as last seen, for the tab
   // while the plugin's pieces have not arrived yet
   | { id: string; kind: 'plugin'; plugin: string; piece: string; title?: string }
@@ -113,7 +115,18 @@ export const anyModule = (m: PanelModules) => m.files || m.terminal || m.browser
 export const anyTab = (s: PanelState) => anyModule(s) || s.tabs.some(t => t.kind === 'context');
 const isPluginTab = (t: PanelTab): t is Extract<PanelTab, { kind: 'plugin' }> => t.kind === 'plugin';
 
-function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = false): PanelTab[] {
+const remoteFolderOf = (root: string | undefined) => (root && parseRemoteFolder(root) ? root : undefined);
+const remoteHostOf = (root: string | undefined) => (root ? parseRemoteFolder(root)?.alias : undefined);
+
+// Backfills `folder` on persisted browser tabs saved before each tab recorded its own SSH host folder
+function bindBrowserFolder(tabs: PanelTab[], folder: string | undefined): PanelTab[] {
+  if (!folder) return tabs;
+  return tabs.some(t => t.kind === 'browser' && t.folder === undefined)
+    ? tabs.map(t => (t.kind === 'browser' && t.folder === undefined ? { ...t, folder } : t))
+    : tabs;
+}
+
+function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = false, slotFolder?: string): PanelTab[] {
   const list = Array.isArray(raw)
     ? raw.filter((t): t is PanelTab => !!t && typeof t.id === 'string' && (
         (m.browser && t.kind === 'browser')
@@ -122,14 +135,20 @@ function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = fa
         || (m.terminal && t.kind === 'terminal' && typeof t.cwd === 'string')
         || (t.kind === 'plugin' && typeof t.plugin === 'string' && typeof t.piece === 'string')
         || t.kind === 'context'
-      ))
+      )).map(t => {
+        if (t.kind !== 'browser') return t;
+        const folder = remoteFolderOf(typeof t.folder === 'string' ? t.folder : slotFolder);
+        if (folder) return { ...t, folder };
+        const { folder: _drop, ...rest } = t;
+        return rest;
+      })
     : [];
   if (m.files && !filesClosed) return [FILES, ...list];
   return list.length ? list : [m.files ? FILES : { id: nextId('new'), kind: 'new' }];
 }
 
-function validSlot(raw: SavedSlot | undefined, m: PanelModules = ALL_MODULES): PanelSlot {
-  const tabs = validTabs(raw?.tabs, m, raw?.filesClosed === true);
+function validSlot(raw: SavedSlot | undefined, m: PanelModules = ALL_MODULES, slotFolder?: string): PanelSlot {
+  const tabs = validTabs(raw?.tabs, m, raw?.filesClosed === true, slotFolder);
   return { tabs, tab: tabs.some(t => t.id === raw?.tab) ? raw!.tab! : tabs[0]!.id };
 }
 
@@ -195,7 +214,10 @@ function restore(): PanelState {
   const slots: Record<string, PanelSlot | undefined> = {};
   if (saved?.slots && typeof saved.slots === 'object') {
     for (const [k, v] of Object.entries(saved.slots)) {
-      if (v && typeof v === 'object') slots[k] = validSlot(v, m);
+      if (v && typeof v === 'object') {
+        const slotFolder = k.startsWith('p:') ? remoteFolderOf(k.slice(2)) : undefined;
+        slots[k] = validSlot(v, m, slotFolder);
+      }
     }
   }
   return {
@@ -337,7 +359,9 @@ export const panel = {
       return;
     }
     const existing: PanelSlot | undefined = slots[nextKey];
-    const nextSlot = existing ? normalizeSlot(existing, s) : (firstBind ? { tabs: s.tabs, tab: s.tab } : normalizeSlot({ tabs: [], tab: '' }, s));
+    const nextSlot = existing
+      ? normalizeSlot(existing, s)
+      : (firstBind ? { tabs: bindBrowserFolder(s.tabs, remoteFolderOf(root)), tab: s.tab } : normalizeSlot({ tabs: [], tab: '' }, s));
     slots[nextKey] = nextSlot;
     state = { ...s, sessionId, root, tabs: nextSlot.tabs, tab: nextSlot.tab, slots, ...(existing?.reveal ? { open: true } : {}) };
     persist(state);
@@ -551,16 +575,18 @@ export const panel = {
     update({ open: true, tabs: [...s.tabs, { id, kind: 'new' }], tab: id });
     return id;
   },
-  // A browser tab on `url`: the tab already on that site takes it, else a new one. The id of the tab, for the shell
-  openBrowser(url?: string, replace?: string): string {
+  // A browser tab on `url`: the tab already on that site and host takes it, else a new one. The id of the tab, for the shell
+  openBrowser(url?: string, replace?: string, root?: string): string {
     const s = current();
+    const folder = remoteFolderOf(root ?? s.root);
+    const host = remoteHostOf(folder);
     const origin = originOf(url);
-    const same = origin ? s.tabs.find(t => t.kind === 'browser' && originOf(t.url) === origin) : undefined;
+    const same = origin ? s.tabs.find(t => t.kind === 'browser' && originOf(t.url) === origin && remoteHostOf(t.folder) === host) : undefined;
     if (same?.kind === 'browser') {
-      update({ open: true, tab: same.id, tabs: s.tabs.map(t => (t.id === same.id ? { ...same, url, nav: (same.nav ?? 0) + 1 } : t)) });
+      update({ open: true, tab: same.id, tabs: s.tabs.map(t => (t.id === same.id ? { ...same, url, ...(folder ? { folder } : {}), nav: (same.nav ?? 0) + 1 } : t)) });
       return same.id;
     }
-    const tab: PanelTab = { id: replace ?? nextId('browser'), kind: 'browser', ...(url ? { url } : {}), nav: 1 };
+    const tab: PanelTab = { id: replace ?? nextId('browser'), kind: 'browser', ...(url ? { url } : {}), ...(folder ? { folder } : {}), nav: 1 };
     const tabs = replace ? s.tabs.map(t => (t.id === replace ? tab : t)) : [...s.tabs, tab];
     update({ open: true, tabs, tab: tab.id });
     return tab.id;
@@ -571,18 +597,20 @@ export const panel = {
   // the slot is the one on screen
   openBrowserFor(sessionId: string | undefined, root: string | undefined, url: string, tab?: string): boolean {
     const s = current();
+    const folder = remoteFolderOf(root);
+    const host = remoteHostOf(folder);
     const key = sessionId || root ? slotKeyOf(s.scope, sessionId, root) : undefined;
     if (!key || key === slotKeyOf(s.scope, s.sessionId, s.root)) {
-      if (!(tab && panel.showBrowser(tab, url))) panel.openBrowser(url);
+      if (!(tab && panel.showBrowser(tab, url))) panel.openBrowser(url, undefined, root);
       return true;
     }
     const slot = normalizeSlot(s.slots[key] ?? { tabs: [], tab: '' }, s);
     const origin = originOf(url);
-    const at = slot.tabs.find(t => t.kind === 'browser' && (t.id === tab || (!!origin && originOf(t.url) === origin)));
+    const at = slot.tabs.find(t => t.kind === 'browser' && (t.id === tab || (!!origin && originOf(t.url) === origin && remoteHostOf(t.folder) === host)));
     // The shell navigated `tab` itself; any other tab on the site is asked to (`nav`)
     const next: PanelTab = at?.kind === 'browser'
-      ? { ...at, url, ...(at.id === tab ? {} : { nav: (at.nav ?? 0) + 1 }) }
-      : { id: nextId('browser'), kind: 'browser', url, nav: 1 };
+      ? { ...at, url, ...(folder ? { folder } : {}), ...(at.id === tab ? {} : { nav: (at.nav ?? 0) + 1 }) }
+      : { id: nextId('browser'), kind: 'browser', url, ...(folder ? { folder } : {}), nav: 1 };
     const lone = slot.tabs.length === 1 && slot.tabs[0]!.kind === 'new';
     const tabs = at ? slot.tabs.map(t => (t.id === at.id ? next : t)) : lone ? [next] : [...slot.tabs, next];
     update({ slots: { ...s.slots, [key]: { tabs, tab: next.id, reveal: true } } });

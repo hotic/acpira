@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dedupeRecentPages } from '../panel/browserTabs';
-import { FILES_TAB, anyModule, panel, panelState } from '../panel/store';
-import { BROWSER_BLUR_SLEEP_MS, BROWSER_HIDDEN_SLEEP_MS, BROWSER_SLEEP_MS, browserSleepDelay, projectPath } from '../panel/ToolPanel';
+import { FILES_TAB, allLiveTabs, anyModule, panel, panelState } from '../panel/store';
+import { BROWSER_SLEEP_MS, browserSleepDelay, projectPath } from '../panel/ToolPanel';
 import { setPluginSlots } from '../pluginSlots';
 import { refreshMediaUrl } from '../panel/files';
 
@@ -208,15 +208,34 @@ describe('open_browser from a session that is not on screen', () => {
   });
 });
 
+describe('browser tab SSH host binding', () => {
+  it('pins each browser tab to its own SSH folder so switching to a local session does not retarget it', () => {
+    panel.setScope('project');
+    const remoteRoot = 'ssh://asgard-gen1/work/gleip';
+    panel.setContext('s-remote', remoteRoot);
+    const remoteTab = panel.openBrowser('http://127.0.0.1:4268/');
+    expect(panelState().tabs.find(t => t.id === remoteTab)).toMatchObject({ kind: 'browser', folder: remoteRoot });
+
+    // Switch to a local project: the background remote tab keeps its own SSH folder
+    panel.setContext('s-local', '/local/acpira');
+    const localTab = panel.openBrowser('http://127.0.0.1:4268/');
+    const live = allLiveTabs(panelState());
+    expect(live.find(t => t.id === remoteTab)).toMatchObject({ kind: 'browser', folder: remoteRoot });
+    expect(live.find(t => t.id === localTab)?.kind).toBe('browser');
+    expect((live.find(t => t.id === localTab) as { folder?: string } | undefined)?.folder).toBeUndefined();
+
+    // Background openBrowserFor for another SSH host pins that host's folder without touching the active slot
+    expect(panel.openBrowserFor('s-remote-2', 'ssh://other-box/app', 'http://localhost:5173/')).toBe(false);
+    const otherTab = allLiveTabs(panelState()).find(t => t.kind === 'browser' && t.url === 'http://localhost:5173/');
+    expect(otherTab).toMatchObject({ kind: 'browser', folder: 'ssh://other-box/app' });
+
+    panel.close(localTab);
+  });
+});
+
 describe('browserSleepDelay', () => {
-  it('stays awake while shown in a focused visible window, and sleeps faster when blurred or occluded', () => {
-    expect(browserSleepDelay(true, true, false)).toBeUndefined();
-    expect(browserSleepDelay(false, true, false)).toBe(BROWSER_SLEEP_MS);
-    expect(browserSleepDelay(true, false, false)).toBe(BROWSER_BLUR_SLEEP_MS);
-    expect(browserSleepDelay(false, false, false)).toBe(BROWSER_BLUR_SLEEP_MS);
-    expect(browserSleepDelay(true, true, true)).toBe(BROWSER_HIDDEN_SLEEP_MS);
-    expect(browserSleepDelay(true, false, true)).toBe(BROWSER_HIDDEN_SLEEP_MS);
-    expect(BROWSER_HIDDEN_SLEEP_MS).toBeLessThan(BROWSER_BLUR_SLEEP_MS);
-    expect(BROWSER_BLUR_SLEEP_MS).toBeLessThan(BROWSER_SLEEP_MS);
+  it('never sleeps the active tab and only sleeps hidden background tabs after the grace window', () => {
+    expect(browserSleepDelay(true)).toBeUndefined();
+    expect(browserSleepDelay(false)).toBe(BROWSER_SLEEP_MS);
   });
 });

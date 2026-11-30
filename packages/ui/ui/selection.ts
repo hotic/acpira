@@ -13,6 +13,45 @@ const UNSELECTABLE_CONTROL = 'button, [role="button"], summary';
 const CONTAINED = '[data-exchange], [data-preview-part], .code-block';
 const CLICK_SLOP = 4;
 
+export interface SelectAllKeyLike {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  defaultPrevented: boolean;
+  target?: unknown;
+  isComposing?: boolean;
+  nativeEvent?: { isComposing?: boolean };
+}
+
+// Ctrl/Cmd+A as a read-only surface's own select-all; fields keep the native one. Structural target / composing reads
+// take both DOM key events and React's synthetic wrapper.
+export function isSelectAllKey(e: SelectAllKeyLike): boolean {
+  const composing = e.nativeEvent?.isComposing ?? e.isComposing;
+  if (composing || e.defaultPrevented || e.altKey || e.shiftKey || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== 'a') return false;
+  const target = e.target as { closest?: (selector: string) => unknown } | null | undefined;
+  return !target?.closest?.(EDITABLE);
+}
+
+// Select a readable surface's contents. `within` names sibling blocks to span instead (a virtualized list's rows), so
+// floating controls rendered after them in the same box stay outside the selection.
+export function selectElementContents(root: HTMLElement, within?: string) {
+  const doc = root.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection) return;
+  const range = doc.createRange();
+  const blocks = within ? root.querySelectorAll(within) : undefined;
+  if (blocks?.length) {
+    range.setStartBefore(blocks[0]!);
+    range.setEndAfter(blocks[blocks.length - 1]!);
+  } else {
+    range.selectNodeContents(root);
+  }
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 interface SelectionSnapshot {
   x: number;
   y: number;

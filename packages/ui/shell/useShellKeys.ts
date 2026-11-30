@@ -56,6 +56,8 @@ export interface ShellKeyState {
 interface ShellKeysOptions {
   desktop: boolean;
   sample?: boolean;
+  // False while Settings covers the chat: detaches global key listeners and queues shell commands until active again
+  enabled?: boolean;
   // Present when a folder can be picked: the open-folder shortcut only works then
   pickFolder?: () => Promise<string | undefined>;
   openSettings?: (page?: SettingsPage) => void;
@@ -69,7 +71,7 @@ interface ShellKeysOptions {
 
 // The shell's keyboard: cross-shell shortcuts on every host, desktop shortcuts and the menu bar's commands in the app.
 // Listeners are added once and read the latest actions and state through refs
-export function useShellKeys({ desktop, sample, pickFolder, openSettings, actions, state, setChatFind, setInspect, dropToast, pushToast }: ShellKeysOptions) {
+export function useShellKeys({ desktop, sample, enabled = true, pickFolder, openSettings, actions, state, setChatFind, setInspect, dropToast, pushToast }: ShellKeysOptions) {
   const keys = useRef(actions);
   keys.current = actions;
   // Cross-shell shortcuts: session cycling (⌃Tab / ⌘⇧[ / ] / ⌘⌥A), find in chat (⌘F), permission quick approval (Enter / Esc), and Esc to stop
@@ -78,7 +80,7 @@ export function useShellKeys({ desktop, sample, pickFolder, openSettings, action
   const shellKeys = useRef(state);
   shellKeys.current = state;
   useEffect(() => {
-    if (sample) return;
+    if (sample || !enabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (imeKey(e) || e.defaultPrevented) return;
       const cur = shellKeys.current;
@@ -181,9 +183,9 @@ export function useShellKeys({ desktop, sample, pickFolder, openSettings, action
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [desktop, sample, dropToast, pushToast]);
+  }, [desktop, sample, enabled, dropToast, pushToast]);
   useEffect(() => {
-    if (!desktop) return;
+    if (!desktop || !enabled) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented) return;
       if (hitShortcut(e, 'toggleTerminal')) keys.current.toggleTerminal();
@@ -203,7 +205,7 @@ export function useShellKeys({ desktop, sample, pickFolder, openSettings, action
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [desktop, pickFolder, openSettings]);
+  }, [desktop, enabled, pickFolder, openSettings]);
   // The menu bar's commands do what the shortcuts do (settings is App's: it switches the page)
   const runCommand = useCallback((command: ShellCommand) => {
     if (command === 'newSession') keys.current.newIn();
@@ -217,5 +219,5 @@ export function useShellKeys({ desktop, sample, pickFolder, openSettings, action
     else if (command === 'changes') keys.current.openChanges();
     else if (command === 'browser') keys.current.toggleBrowser();
   }, []);
-  useShellCommands(desktop ? runCommand : undefined);
+  useShellCommands(desktop && enabled ? runCommand : undefined);
 }

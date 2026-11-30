@@ -763,10 +763,10 @@ export function App() {
   // menus and reset scroll positions, which read as the window blinking
   // The skin's backdrop, first in both branches below so React keeps it across the swap (plugins/SkinBackdrop.tsx)
   const backdrop = <SkinBackdrop paused={view === 'settings'} motion={appearance.motion} />;
-  if (view === 'settings') {
-    return <>
-      {backdrop}
-      <LocaleContext.Provider value={locale}>
+  return <>
+    {backdrop}
+    <LocaleContext.Provider value={locale}>
+    {view === 'settings' && (
       <SettingsShell
         appearance={appearance}
         theme={theme}
@@ -796,14 +796,9 @@ export function App() {
         on={settingsOn}
         onTour={desktop || window.__acpira?.opensTour ? startTour : undefined}
       />
-      </LocaleContext.Provider>
-      {layer}
-    </>;
-  }
-  return <>
-    {backdrop}
-    <LocaleContext.Provider value={locale}>
+    )}
     <Shell
+      viewHidden={view === 'settings'}
       fromSettings={fromSettings}
       quickSettings={quickSettings}
       appearance={appearance}

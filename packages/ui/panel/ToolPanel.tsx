@@ -27,7 +27,7 @@ import { takeArrival } from '../plugins/arrivals';
 import { flyStandIn } from '../plugins/Pieces';
 import { motionOff } from '../effects/magic';
 import { playWhoosh } from '../effects/whoosh';
-import { useDocumentHidden, useWindowFocused } from '../chrome/motion';
+import { useDocumentHidden } from '../chrome/motion';
 import { FILES_TAB, allLiveTabs, anyTab, panel, panelState, usePanel, viewKey, type LineRange, type PanelTab, type PanelView } from './store';
 import { TerminalFrame } from './TerminalFrame';
 
@@ -93,6 +93,8 @@ export interface ToolPanelDockProps {
   shareSelection?: boolean;
   // What the context tab reads beside the agent's report
   context?: ContextTabInfo;
+  // False while another full-window view (Settings) sits over the chat: pauses shortcuts and hides frames without unmounting them
+  active?: boolean;
 }
 
 // The open panel's width as chosen, clamped to the room beside the chat
@@ -209,7 +211,9 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
     return () => clearTimeout(timer);
   }, [moving]);
   // ⌥⌘B, VS Code's secondary side bar key (⌘B stays with the session column)
+  const active = p.active !== false;
   useEffect(() => {
+    if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.isComposing || e.defaultPrevented || !hitShortcut(e, 'toggleToolPanel')) return;
       e.preventDefault();
@@ -217,11 +221,15 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [active]);
   const width = s.width;
-  // Mounted from the first opening on, so a closed panel keeps its browser pages and scroll positions
+  // Mounted from the first opening on, so a closed panel (or a temporary switch to a project-less chat) keeps its browser
+  // pages, terminals and scroll positions alive instead of closing their proxies and shells
   const [opened, setOpened] = useState(shown);
   if (shown && !opened) setOpened(true);
+  const lastTarget = useRef<{ sessionId: string; cwd: string }>(undefined);
+  if (p.cwd && p.sessionId) lastTarget.current = { sessionId: p.sessionId, cwd: p.cwd };
+  const target = p.cwd && p.sessionId ? { sessionId: p.sessionId, cwd: p.cwd } : lastTarget.current;
   if (!anyEnabled) return null;
   const label = shown ? t('panel.hide') : t('panel.show');
   return (
@@ -233,8 +241,8 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
         {shown && !p.narrow && !moving && (
           <InspectorSplitter width={width} bounds={bounds} onDrag={dragTo} onCommit={commitWidth} onReset={resetWidth} />
         )}
-        {p.cwd && p.sessionId && opened && (
-          <ToolPanel sessionId={p.sessionId} root={p.cwd} running={p.running} panelShown={shown} searchFiles={p.searchFiles} openEditor={p.openEditor} openPlan={p.openPlan} shareSelection={p.shareSelection} context={p.context} />
+        {target && opened && (
+          <ToolPanel sessionId={target.sessionId} root={target.cwd} running={p.running} panelShown={shown && active} searchFiles={p.searchFiles} openEditor={p.openEditor} openPlan={p.openPlan} shareSelection={p.shareSelection} context={p.context} />
         )}
       </aside>
       {p.cwd && p.sessionId && (
@@ -280,9 +288,11 @@ export function PanelTabList({ children }: { children: ReactNode }) {
     const list = ref.current;
     if (!list) return;
     // A title squeezed narrower than two letters shows a sliver of a glyph, too narrow for its ellipsis: hide it and leave
-    // the icon. Hidden by opacity, so the measure stays the same
+    // the icon. Hidden by opacity, so the measure stays the same. Only a truncated title counts: a whole two-character CJK
+    // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit
     for (const label of list.querySelectorAll<HTMLElement>('[data-tab-label]')) {
-      label.style.opacity = label.clientWidth < 2 * parseFloat(getComputedStyle(label).fontSize) ? '0' : '';
+      const squeezed = label.scrollWidth > label.clientWidth && label.clientWidth < 2 * parseFloat(getComputedStyle(label).fontSize);
+      label.style.opacity = squeezed ? '0' : '';
     }
     const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     if (!active) return;
@@ -473,7 +483,7 @@ function ToolPanel(p: ToolPanelProps) {
         })}
         {livePages.map(tab => {
           const active = p.panelShown && s.tabs.some(t => t.id === tab.id) && s.tab === tab.id;
-          if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} root={p.root} /> : null;
+          if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} /> : null;
           if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={active} openPath={terminalPathOpener(p.root, p.openEditor)} /> : null;
           if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={active} />;
           return null;
@@ -485,72 +495,47 @@ function ToolPanel(p: ToolPanelProps) {
 
 const NO_INFO: ContextTabInfo = {};
 
-// Hidden tabs keep their page alive briefly across tab switches; a hidden/occluded window or a long-unfocused window
-// sleeps even the active browser tab so background dev pages (WebGL, animations, timers) cannot burn CPU/GPU indefinitely
-export const BROWSER_SLEEP_MS = 10 * 60_000;
-export const BROWSER_BLUR_SLEEP_MS = 5 * 60_000;
-export const BROWSER_HIDDEN_SLEEP_MS = 2 * 60_000;
+// Background tabs (another tab selected, collapsed panel, another project) keep their page alive for a generous grace
+// window so switching away does not drop WebSockets or in-memory state, then sleep to free GPU/DOM memory. An active
+// browser tab never unmounts when the window loses focus or is occluded: `display: none` already halts rAF and
+// compositing while occluded without breaking stateful pages
+export const BROWSER_SLEEP_MS = 30 * 60_000;
 
-export function browserSleepDelay(shown: boolean, focused: boolean, hidden: boolean): number | undefined {
-  if (shown && focused && !hidden) return undefined;
-  if (hidden) return BROWSER_HIDDEN_SLEEP_MS;
-  if (!focused) return BROWSER_BLUR_SLEEP_MS;
-  return BROWSER_SLEEP_MS;
+export function browserSleepDelay(shown: boolean): number | undefined {
+  return shown ? undefined : BROWSER_SLEEP_MS;
 }
 
 // One browser tab: the browser page in a frame of this page's origin (panel/browserTabs.ts). The shell opens the tab's relay
 // as it mounts and navigates it each time the tab is asked to show a page (`nav`); it closes the relay when the tab goes.
-// `stage`: the tab sits on the files layout's stage, so the page keeps a window's plain surface (browser/BrowserPanel.tsx)
-// `root`: the session folder; one on an SSH host makes the tab show that host's dev servers
-export function BrowserFrame({ tab, shown, stage, root }: { tab: Extract<PanelTab, { kind: 'browser' }>; shown: boolean; stage?: boolean; root: string }) {
+// `stage`: the tab sits on the files layout's stage, so the page keeps a window's plain surface (browser/BrowserPanel.tsx).
+// Each tab carries its own SSH `folder` (panel/store.ts), so switching to another project or session never retargets it
+export function BrowserFrame({ tab, shown, stage }: { tab: Extract<PanelTab, { kind: 'browser' }>; shown: boolean; stage?: boolean }) {
   const ref = useCallback((el: HTMLIFrameElement | null) => registerBrowserFrame(tab.id, el), [tab.id]);
-  const focused = useWindowFocused();
   const hidden = useDocumentHidden();
-  const delay = browserSleepDelay(shown, focused, hidden);
-  // Out of sight (another tab, closed panel, hidden window) or unfocused for its grace window, the tab drops its frame:
-  // the page it shows shares this page's WebContent process and main thread, and `display: none` stops its frames but
-  // not its timers or GPU memory. The relay stays open; active again (or navigated by an agent), the frame loads anew,
-  // says browserReady and the shell sends the page last asked for (in-page navigation and scroll are lost, as after a reload)
+  const delay = browserSleepDelay(shown);
+  // Out of sight (another tab, closed panel, another project) for its grace window, the tab drops its frame to reclaim
+  // memory while keeping its relay; active again, the frame loads anew, says browserReady and the shell resends the page
   const [slept, setSlept] = useState(false);
-  const navSeen = useRef(tab.nav);
   useEffect(() => {
-    const navigated = tab.nav !== navSeen.current;
-    navSeen.current = tab.nav;
     if (delay === undefined) {
       if (slept) setSlept(false);
       return;
     }
-    // An agent opening or navigating a tab while the window sits visible beside an IDE wakes it for another grace window
-    if (navigated && shown && !hidden) {
-      if (slept) { setSlept(false); return; }
-    } else if (slept) {
-      return;
-    }
+    if (slept) return;
     const timer = setTimeout(() => setSlept(true), delay);
     return () => clearTimeout(timer);
-  }, [delay, shown, hidden, tab.nav, slept]);
-  const folder = parseRemoteFolder(root) ? root : undefined;
+  }, [delay, slept]);
+  const folder = tab.folder && parseRemoteFolder(tab.folder) ? tab.folder : undefined;
   useEffect(() => () => vscodeApi().postMessage({ type: 'panelBrowserClose', tab: tab.id }), [tab.id]);
   useEffect(() => {
     vscodeApi().postMessage({ type: 'panelBrowserOpen', tab: tab.id, ...(tab.url ? { url: tab.url } : {}), ...(folder ? { folder } : {}) });
     // Only a new ask (or another host) navigates: the page naming its own address (titled) must not reload it
   }, [tab.id, tab.nav, folder]);
   const src = `${location.origin}/index.html?host=browser&tab=${encodeURIComponent(tab.id)}${stage ? '&stage' : ''}`;
-  if (slept && delay !== undefined) {
-    if (!shown || hidden) return null;
-    // Slept while still visible in a long-unfocused window: a quiet resting surface instead of a blank hole; clicking
-    // focuses the window and wakes the page immediately
-    return (
-      <div data-browser-slept onPointerDown={() => setSlept(false)}
-        className="absolute inset-0 flex flex-col items-center justify-center gap-gap px-page text-center text-fg-3">
-        <Globe strokeWidth={1} className="size-ctl" />
-        <p className="m-0 max-w-full truncate text-2">{tabLabel(tab)}</p>
-      </div>
-    );
-  }
+  if (slept && delay !== undefined) return null;
   const hide = !shown || hidden;
   // `hidden` (display: none) when not shown or when the window is occluded/minimized so WebKit suspends the iframe's
-  // requestAnimationFrame and layer compositing immediately
+  // requestAnimationFrame and layer compositing immediately without tearing down its document or WebSockets
   return <iframe ref={ref} title={tab.title || t('panel.browser')} src={src} aria-hidden={hide || undefined} className={cn('absolute inset-0 size-full border-0 bg-transparent', hide && 'hidden')} />;
 }
 
@@ -580,16 +565,12 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
   const s = usePanel();
   const key = viewKey(tab, root, sessionId);
   const [refresh, setRefresh] = useState(0);
-  const wasRunning = useRef({ sessionId, running });
-  useEffect(() => {
-    if (wasRunning.current.sessionId === sessionId && wasRunning.current.running && !running) setRefresh(r => r + 1);
-    wasRunning.current = { sessionId, running };
-  }, [sessionId, running]);
-  const mounted = useRef(false);
-  useEffect(() => {
-    if (mounted.current && shown) setRefresh(r => r + 1);
-    mounted.current = true;
-  }, [shown]);
+  const [previous, setPrevious] = useState({ sessionId, running, shown });
+  if (previous.sessionId !== sessionId || previous.running !== running || previous.shown !== shown) {
+    setPrevious({ sessionId, running, shown });
+    // Publish the new revision in the same render as reopening, so effects read the current scope once.
+    if (shown && (!previous.shown || (previous.sessionId === sessionId && previous.running && !running))) setRefresh(r => r + 1);
+  }
   // Each kept with what it belongs to: the panel keeps this hook across session switches, and until the new
   // session's answers arrive it shows the last ones read for that project and session, never the previous session's
   const [git, setGit] = useState(() => ({ root, status: lastRead.status.get(root) ?? NO_STATUS }));
@@ -601,6 +582,7 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
   // Project-wide git status belongs to `root`, so switching conversations inside the same project does not re-run `git status`
   // unless `root` or `refresh` changed (or the initial read for an empty start-page session came back without a project root)
   useEffect(() => {
+    if (!shown) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const askStatus = (sid: string) => {
@@ -619,8 +601,9 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
     if (wait > 0) timer = setTimeout(() => askStatus(sessionRef.current), wait);
     else askStatus(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [root, refresh]);
+  }, [root, refresh, shown]);
   useEffect(() => {
+    if (!shown) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const run = () => {
@@ -636,7 +619,7 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
     if (wait > 0) timer = setTimeout(run, wait);
     else run();
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [sessionId, refresh]);
+  }, [sessionId, refresh, shown]);
   const mark = useMemo(() => markIndex(status.marks), [status]);
   const changed = useMemo(() => new Set(changes.map(c => c.path)), [changes]);
   const picked = s.views[key];
@@ -685,8 +668,9 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
 
 // What the viewer side shows: the session's review, or a file of the project with its changes against a base. `onClose`
 // (the tool panel's Files tab, which has no file tabs to close): a × on the viewer's bar gives the tab back to the tree
-export function ViewPane({ f, openEditor, openPlan, treeOpen, onToggleTree, onClose }: {
+export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onToggleTree, onClose }: {
   f: ProjectFiles;
+  shown?: boolean;
   openEditor?: (path: string, line?: number) => void;
   openPlan?: (planId: string) => void;
   treeOpen?: boolean;
@@ -695,7 +679,7 @@ export function ViewPane({ f, openEditor, openPlan, treeOpen, onToggleTree, onCl
 }) {
   const { file, root } = f;
   if (f.view === 'review') {
-    return <ReviewView sessionId={f.sessionId} changes={f.changes} refresh={f.refresh} onOpen={path => f.open(projectPath(root, path) ?? path)} treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} />;
+    return <ReviewView sessionId={f.sessionId} changes={f.changes} refresh={f.refresh} shown={shown} onOpen={path => f.open(projectPath(root, path) ?? path)} treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} />;
   }
   if (!file) return null;
   const inProject = !file.media && file.text === undefined && projectPath(root, file.path) !== undefined;
@@ -712,7 +696,7 @@ export function ViewPane({ f, openEditor, openPlan, treeOpen, onToggleTree, onCl
   const kind = local !== undefined ? mediaKind(file.path) : undefined;
   const src = kind && mediaUrl(local!);
   return (
-    <FileViewer key={file.path} sessionId={f.sessionId} path={file.path} text={file.text} base={f.base}
+    <FileViewer key={file.path} sessionId={f.sessionId} path={file.path} text={file.text} base={f.base} shown={shown}
       media={file.media ?? (kind && src ? { kind, src } : undefined)}
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}
@@ -729,7 +713,8 @@ export function ViewPane({ f, openEditor, openPlan, treeOpen, onToggleTree, onCl
 function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan, shareSelection, shown, tab: id }: ToolPanelProps & { shown: boolean; tab: string }) {
   const s = usePanel();
   const tab = useRef<HTMLDivElement>(null);
-  const f = useProjectFiles({ sessionId, root, running, shareSelection, shown: s.open, reviewByDefault: id === FILES_TAB, tab: id });
+  const visible = s.open && shown;
+  const f = useProjectFiles({ sessionId, root, running, shareSelection, shown: visible, reviewByDefault: id === FILES_TAB, tab: id });
   // The tree's width once its edge was dragged; until then it follows the panel. A double click gives it back
   const [dragW, setDragW] = useState<number>();
   const treeW = dragW ?? s.treeW;
@@ -750,7 +735,7 @@ function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan,
     <div ref={tab} className={cn('absolute inset-0 flex', !shown && 'invisible')} data-files-tab>
       {hasView && (
         <div className="flex min-w-0 flex-1 flex-col">
-          <ViewPane f={f} openEditor={openEditor} openPlan={openPlan} treeOpen={s.treeOpen} onToggleTree={() => panel.toggleTree()} onClose={closeView} />
+          <ViewPane f={f} shown={visible} openEditor={openEditor} openPlan={openPlan} treeOpen={s.treeOpen} onToggleTree={() => panel.toggleTree()} onClose={closeView} />
         </div>
       )}
       <div className={cn('relative flex min-h-0 shrink-0 flex-col', !showTree && 'hidden', dragW === undefined && 'transition-[width] duration-300 ease-[cubic-bezier(.3,.7,.2,1)]', split && 'border-l border-line')}
@@ -759,7 +744,7 @@ function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan,
           <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
             onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
         )}
-        <FileTree key={root} sessionId={sessionId} root={root} refresh={f.refresh} mark={f.mark} changes={f.changes} active={f.file?.text === undefined ? f.file?.path : undefined} review={f.view === 'review'}
+        <FileTree key={root} sessionId={sessionId} root={root} shown={visible && showTree} refresh={f.refresh} mark={f.mark} changes={f.changes} active={f.file?.text === undefined ? f.file?.path : undefined} review={f.view === 'review'}
           expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onReview={() => panel.setView(f.key, 'review')} onMention={f.mention} search={searchFiles}
           onChanged={f.reload} openEditor={openEditor} terminal={s.terminal} />
       </div>
