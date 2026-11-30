@@ -267,9 +267,7 @@ impl Updater {
       });
     }
     let agent = fetch::agent((self.env.proxy)().as_deref());
-    let bytes = fetch::get_small(&agent, &cfg.policy, &cfg.manifest_url, MAX_MANIFEST)?;
-    let sig = fetch::get_small(&agent, &cfg.policy, &format!("{}.sig", cfg.manifest_url), 1024)?;
-    let m = manifest::verify(&bytes, &sig, &cfg.keys)?;
+    let m = self.manifest(&agent)?;
     let build = manifest::platform_key().and_then(|k| m.platforms.get(&k).cloned());
     let checked = now_ms();
     if let Some(staged) = staged
@@ -396,6 +394,31 @@ impl Updater {
       s.error = None;
       s.checked_at = Some(checked);
     });
+  }
+
+  /// The verified manifest from the first source that serves one. The manifest and its signature come from the same
+  /// source, so a source that has moved on to the next release while another has not never pairs them wrong; an older
+  /// manifest from a lagging mirror only offers nothing newer
+  fn manifest(&self, agent: &ureq::Agent) -> Result<manifest::Manifest, String> {
+    let cfg = &self.env.config;
+    let mut failures = vec![];
+    for url in cfg.policy.alternates(&cfg.manifest_url) {
+      if self.cancel.load(Ordering::SeqCst) {
+        return Err("cancelled".into());
+      }
+      let got = fetch::get_small(agent, &cfg.policy, &url, MAX_MANIFEST).and_then(|bytes| {
+        let sig = fetch::get_small(agent, &cfg.policy, &format!("{url}.sig"), 1024)?;
+        manifest::verify(&bytes, &sig, &cfg.keys)
+      });
+      match got {
+        Ok(m) => return Ok(m),
+        Err(e) => {
+          self.log(&format!("no manifest from {url}: {e}"));
+          failures.push(e);
+        }
+      }
+    }
+    Err(failures.join("; then "))
   }
 
   fn fetch(&self, agent: &ureq::Agent, asset: &manifest::Asset, to: &std::path::Path) -> Result<(), String> {

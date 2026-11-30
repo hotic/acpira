@@ -45,8 +45,9 @@ pub struct ConnectionsOpts {
   pub client: ClientOpts,
   pub retry_base: Duration,
   pub retry_max: Duration,
-  /// Where a missing platform build is fetched from (`fetch::RELEASES`; a local server in tests)
-  pub releases: String,
+  /// Where a missing platform build is fetched from and what vouches for it (GitHub, the mirror and Open VSX; a local
+  /// server and a test key in tests)
+  pub releases: super::fetch::Sources,
 }
 
 impl Default for ConnectionsOpts {
@@ -58,7 +59,7 @@ impl Default for ConnectionsOpts {
       client: ClientOpts::default(),
       retry_base: Duration::from_secs(1),
       retry_max: Duration::from_secs(60),
-      releases: super::fetch::RELEASES.to_owned(),
+      releases: super::fetch::Sources::default(),
     }
   }
 }
@@ -790,12 +791,12 @@ impl Connections {
     }) {
       return Err(Failure::new(K::Other, S::Fetch, "superseded"));
     }
-    let (me, a, base, builds, v, p) =
+    let (me, a, sources, builds, v, p) =
       (self.me.clone(), alias.to_owned(), self.opts.releases.clone(), self.builds.clone(), version.to_owned(), platform.to_owned());
     let joined = tokio::task::spawn_blocking(move || {
       // One push per whole percent at most
       let mut last = u64::MAX;
-      super::fetch::fetch(&base, &builds, &v, &p, &mut |got, total| {
+      super::fetch::fetch(&sources, &builds, &v, &p, &mut |got, total| {
         let Some(total) = total.filter(|t| *t > 0) else { return };
         let pct = got * 100 / total;
         if pct != last

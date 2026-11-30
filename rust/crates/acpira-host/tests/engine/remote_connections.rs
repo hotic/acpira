@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acpira_host::remote::connections::{Connections, ConnectionsOpts};
+use acpira_host::remote::fetch::Sources;
 use acpira_shared::remote::{ConnectFailure, ConnectStep, ConnectionOp, ConnectionState, ConnectionView};
 
 const VERSION: &str = "9.9.9-test";
@@ -93,7 +94,7 @@ exec /bin/sh -c "$last"
   }
 
   /// An engine that carries `binary` for every platform (None: no build at all) and fetches builds from `releases`
-  fn engine_with(&self, name: &str, binary: Option<PathBuf>, releases: String) -> Arc<Connections> {
+  fn engine_with(&self, name: &str, binary: Option<PathBuf>, releases: Sources) -> Arc<Connections> {
     let root = self.path().join(name);
     std::fs::create_dir_all(&root).unwrap();
     let opts = ConnectionsOpts {
@@ -109,7 +110,7 @@ exec /bin/sh -c "$last"
   }
 }
 
-fn fetch_releases_default() -> String {
+fn fetch_releases_default() -> Sources {
   ConnectionsOpts::default().releases
 }
 
@@ -455,14 +456,22 @@ async fn a_missing_platform_build_is_fetched_from_the_release_on_connect() {
   let name = acpira_host::remote::fetch::asset_name(VERSION, &platform);
   let digest: String = Sha256::digest(&zip).iter().map(|b| format!("{b:02x}")).collect();
   let sums = format!("{}  acpira-{VERSION}-other.vsix\n{digest}  {name}\n", "0".repeat(64));
-  // The version's Release lists the digest, the shared packages Release holds the VSIX
-  let (base, asked) = serve(vec![(format!("/v{VERSION}/SHA256SUMS"), sums.into_bytes()), (format!("/packages/{name}"), zip)]);
-  let c = lab.engine_with("engine", None, base.clone());
+  // The version's Release lists the digest under a signature, the shared packages Release holds the VSIX
+  let seed = [3u8; 32];
+  let sig = acpira_desktop::update::manifest::sign(sums.as_bytes(), &seed).unwrap();
+  let (base, asked) = serve(vec![
+    (format!("/v{VERSION}/SHA256SUMS"), sums.into_bytes()),
+    (format!("/v{VERSION}/SHA256SUMS.sig"), sig.into_bytes()),
+    (format!("/packages/{name}"), zip),
+  ]);
+  let keys = vec![acpira_desktop::update::manifest::public_key(&seed).unwrap()];
+  let local = |root: &str| Sources { releases: vec![root.to_owned()], open_vsx: None, keys: keys.clone() };
+  let c = lab.engine_with("engine", None, local(&base));
   add(&c).await;
 
   // No build here: connecting fetches, checks and unpacks it, then the usual upload and start
   connected(&c).await;
-  assert_eq!(*asked.lock().unwrap(), [format!("/v{VERSION}/SHA256SUMS"), format!("/packages/{name}")]);
+  assert_eq!(*asked.lock().unwrap(), [format!("/v{VERSION}/SHA256SUMS"), format!("/v{VERSION}/SHA256SUMS.sig"), format!("/packages/{name}")]);
   let fetched = lab.path().join("engine/run/remote/builds").join(VERSION).join(&platform).join("acpira");
   use std::os::unix::fs::PermissionsExt;
   assert_eq!(std::fs::metadata(&fetched).unwrap().permissions().mode() & 0o777, 0o755);
@@ -472,13 +481,16 @@ async fn a_missing_platform_build_is_fetched_from_the_release_on_connect() {
   c.op(ConnectionOp::Disconnect { alias: ALIAS.into() }).await.unwrap();
   c.op(ConnectionOp::Connect { alias: ALIAS.into(), accept_new_machine: false }).await.unwrap();
   connected(&c).await;
-  assert_eq!(asked.lock().unwrap().len(), 2);
+  assert_eq!(asked.lock().unwrap().len(), 3);
   c.dispose();
 
   // A release without the build: a final `unsupported` at the fetch step, which names what is missing
-  let (base, _) = serve(vec![(format!("/v{VERSION}/SHA256SUMS"), format!("{}  acpira-{VERSION}-other.vsix\n", "0".repeat(64)).into_bytes())]);
+  let other = format!("{}  acpira-{VERSION}-other.vsix\n", "0".repeat(64));
+  let other_sig = acpira_desktop::update::manifest::sign(other.as_bytes(), &seed).unwrap();
+  let (base, _) =
+    serve(vec![(format!("/v{VERSION}/SHA256SUMS"), other.into_bytes()), (format!("/v{VERSION}/SHA256SUMS.sig"), other_sig.into_bytes())]);
   let lab = Lab::new();
-  let c = lab.engine_with("engine", None, base);
+  let c = lab.engine_with("engine", None, local(&base));
   add(&c).await;
   let v = until(&c, "the fetch error", |v| v.error.as_ref().is_some_and(|e| e.step == ConnectStep::Fetch)).await;
   let e = v.error.unwrap();

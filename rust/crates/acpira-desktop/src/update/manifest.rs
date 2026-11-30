@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
+pub use acpira_shared::release::{key_of_hex, unhex};
+
 /// The manifest format this build reads
 pub const SCHEMA: u32 = 1;
 /// A manifest or signature larger than this is refused before parsing
@@ -88,18 +90,10 @@ pub struct FileEntry {
 
 /// Parses the manifest only once one of `keys` verifies `sig_hex` over its exact bytes
 pub fn verify(bytes: &[u8], sig: &[u8], keys: &[[u8; 32]]) -> Result<Manifest, String> {
-  if bytes.len() > MAX_MANIFEST || sig.len() > 1024 {
+  if bytes.len() > MAX_MANIFEST {
     return Err("the update manifest is too large".into());
   }
-  let sig = unhex(std::str::from_utf8(sig).map_err(|_| "the manifest signature is not text")?.trim())
-    .filter(|s| s.len() == 64)
-    .ok_or("the manifest signature is not 64 bytes of hex")?;
-  if keys.is_empty() {
-    return Err("this build has no update key".into());
-  }
-  if !keys.iter().any(|k| UnparsedPublicKey::new(&ED25519, k).verify(bytes, &sig).is_ok()) {
-    return Err("the update manifest's signature does not verify".into());
-  }
+  verify_signature(bytes, sig, keys).map_err(|e| format!("the update manifest's {e}"))?;
   let m: Manifest = serde_json::from_slice(bytes).map_err(|e| format!("the update manifest does not parse: {e}"))?;
   if m.schema != SCHEMA {
     return Err(format!("update manifest schema {} (this build reads {SCHEMA})", m.schema));
@@ -108,6 +102,24 @@ pub fn verify(bytes: &[u8], sig: &[u8], keys: &[[u8; 32]]) -> Result<Manifest, S
     return Err(format!("update manifest version {:?} is not a plain version", m.version));
   }
   Ok(m)
+}
+
+/// Checks a detached signature file (64 bytes in hex, surrounding whitespace allowed) over `bytes` against `keys`:
+/// the update manifest's and each release's `SHA256SUMS.sig`
+pub fn verify_signature(bytes: &[u8], sig: &[u8], keys: &[[u8; 32]]) -> Result<(), String> {
+  if sig.len() > 1024 {
+    return Err("signature is too large".into());
+  }
+  let sig = unhex(std::str::from_utf8(sig).map_err(|_| "signature is not text")?.trim())
+    .filter(|s| s.len() == 64)
+    .ok_or("signature is not 64 bytes of hex")?;
+  if keys.is_empty() {
+    return Err("signature cannot be checked: this build has no signing key".into());
+  }
+  if !keys.iter().any(|k| UnparsedPublicKey::new(&ED25519, k).verify(bytes, &sig).is_ok()) {
+    return Err("signature does not verify".into());
+  }
+  Ok(())
 }
 
 /// The detached signature (hex) of `bytes` with the 32-byte seed `seed`; the release workflow's pack tool signs with it
@@ -120,11 +132,6 @@ pub fn sign(bytes: &[u8], seed: &[u8; 32]) -> Result<String, String> {
 pub fn public_key(seed: &[u8; 32]) -> Result<[u8; 32], String> {
   let kp = Ed25519KeyPair::from_seed_unchecked(seed).map_err(|e| format!("bad signing key: {e}"))?;
   kp.public_key().as_ref().try_into().map_err(|_| "unexpected public key length".to_owned())
-}
-
-/// A 32-byte key from 64 hex digits
-pub fn key_of_hex(s: &str) -> Option<[u8; 32]> {
-  unhex(s.trim())?.try_into().ok()
 }
 
 /// `1.10.8` as numbers: one to four dot-separated components, digits only (a version is also a directory name)
@@ -183,13 +190,6 @@ pub fn hex(bytes: &[u8]) -> String {
   bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn unhex(s: &str) -> Option<Vec<u8>> {
-  if !s.len().is_multiple_of(2) {
-    return None;
-  }
-  (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -227,7 +227,7 @@ mod tests {
     assert!(verify(&bytes, sig.as_bytes(), &[public_key(&OTHER).unwrap()]).unwrap_err().contains("does not verify"));
     assert!(verify(&bytes, &sig.as_bytes()[..100], &keys).is_err());
     assert!(verify(&bytes, b"zz", &keys).is_err());
-    assert!(verify(&bytes, sig.as_bytes(), &[]).unwrap_err().contains("no update key"));
+    assert!(verify(&bytes, sig.as_bytes(), &[]).unwrap_err().contains("no signing key"));
     // Whitespace around the hex (a trailing newline) is fine
     assert!(verify(&bytes, format!("{sig}\n").as_bytes(), &keys).is_ok());
   }

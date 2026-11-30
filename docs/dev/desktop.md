@@ -68,7 +68,7 @@ No Sparkle or `tauri-plugin-updater`: `acpira-desktop/src/update/`, shell side `
 
 - The manifest's Ed25519 signature covers every digest; a build without `update::PUBLIC_KEYS`, or macOS without `TEAM_ID`, never checks.
 - The bundle must match the base byte for byte, else the full package; the result checks against the manifest file list (incl. `_CodeSignature` and the stapled ticket), so the client never signs.
-- https to GitHub hosts only, every redirect hop checked. Staging sits on the install's volume, passes `codesign --verify --deep --strict` with the team and `spctl`, then `renamex_np(RENAME_SWAP)`.
+- https to GitHub, then its mirror (`acpira_shared::release`), each hop checked. Staging sits on the install's volume, passes `codesign --verify --deep --strict` with the team and `spctl`, then `renamex_np(RENAME_SWAP)`.
 - Running turns survive: the updated app's engine binary is a newer build that takes the machine engine over while the old one finishes its turns.
 - Windows: a running exe renames but cannot overwrite, so it moves to `.old` (held by the old engine too, deleted best effort later). The updater never checks the exe's Authenticode — the signed manifest is the whole check. Writability is a probe file: the read-only attribute means nothing.
 - Unverified: a real update's team check, App Translocation, read-only volumes, a proxied download, release update jobs.

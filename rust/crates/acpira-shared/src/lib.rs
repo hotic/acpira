@@ -23,6 +23,7 @@ pub mod models;
 pub mod num;
 pub mod proxy;
 pub mod re;
+pub mod release;
 pub mod plan_execution;
 pub mod plugins;
 pub mod protocol;

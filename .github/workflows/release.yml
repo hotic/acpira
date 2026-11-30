@@ -818,39 +818,102 @@ jobs:
           node scripts/release/packages-release.mjs upload vsix/*.vsix
 
   # The version's one checksum file, listing its downloads and its files on the packages Release alike, from whatever
-  # built (the macOS app is missing without its secrets). Then files of versions outside the newest ten stable Releases
-  # leave the packages Release: deltas only reach back three, and an engine that old fetches no SSH helper anymore
+  # built (the macOS app is missing without its secrets), signed with DESKTOP_UPDATE_KEY in SHA256SUMS.sig: an engine
+  # trusts no digest from GitHub, the mirror or Open VSX before that signature verifies, so a release without the key
+  # serves no SSH helper. Then files of versions outside the newest ten stable Releases leave the packages Release:
+  # deltas only reach back three, and an engine that old fetches no SSH helper anymore
   release-sums:
     needs: [build, release-asset, desktop, desktop-windows, desktop-linux, android]
     if: always() && needs.build.result == 'success' && (github.event_name == 'release' || inputs.publish)
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.ref }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      HAS_KEY: ${{ secrets.DESKTOP_UPDATE_KEY != '' }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.release.tag_name || inputs.ref }}
           persist-credentials: false
-          sparse-checkout: scripts/release
+      - uses: dtolnay/rust-toolchain@master
+        if: env.HAS_KEY == 'true'
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@v2
+        if: env.HAS_KEY == 'true'
+        with:
+          workspaces: rust
+          key: desktop-update
       - uses: actions/download-artifact@v8
         with:
           pattern: sums-*
           merge-multiple: true
           path: sums
-      - name: Attach SHA256SUMS
+      - name: Write and sign SHA256SUMS
+        env:
+          DESKTOP_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY }}
         run: |
           cat sums/*.sha256 | sort -k2 > SHA256SUMS
           cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HAS_KEY" = 'true' ]; then
+            (cd rust && cargo build --release --locked -p acpira-desktop --bin acpira-update-pack)
+            rust/target/release/acpira-update-pack sign SHA256SUMS
+          else
+            echo '::warning::No DESKTOP_UPDATE_KEY secret: SHA256SUMS is unsigned, so no engine can fetch the SSH helper of this version.'
+          fi
+      - name: Attach SHA256SUMS
+        run: |
           # Replaced on a rerun: a job that failed before may have added files since
           gh release upload "$RELEASE_TAG" SHA256SUMS --clobber
+          if [ -f SHA256SUMS.sig ]; then gh release upload "$RELEASE_TAG" SHA256SUMS.sig --clobber; fi
       - name: Prune the packages Release
         if: needs.release-asset.result == 'success'
         run: node scripts/release/packages-release.mjs prune 10
+
+  # Copies what the apps fetch to the dl.acpira.com mirror (Cloudflare R2 bucket acpira-dl, GitHub's paths; layout in
+  # scripts/release/mirror-r2.mjs) once GitHub has all of it, the latest manifest last, then drops versions outside the
+  # newest ten stable Releases like the packages Release. Without the R2 secrets it only notes the skip; a mirror that
+  # fails never holds the release back, the apps fall back to it only when GitHub fails
+  mirror:
+    needs: [release-sums, desktop-update]
+    if: always() && needs.release-sums.result == 'success' && (github.event_name == 'release' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.ref }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      R2_BUCKET: acpira-dl
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+    steps:
+      - name: Check the R2 secrets
+        id: r2
+        run: |
+          if [ -z "$R2_ACCOUNT_ID" ] || [ -z "$R2_ACCESS_KEY_ID" ] || [ -z "$R2_SECRET_ACCESS_KEY" ]; then
+            echo '::notice::No R2_ACCOUNT_ID / R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY secrets: dl.acpira.com is not updated.'
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.r2.outputs.ready == 'true'
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.ref }}
+          persist-credentials: false
+          sparse-checkout: scripts/release
+      - name: Copy the release to R2
+        if: steps.r2.outputs.ready == 'true'
+        run: node scripts/release/mirror-r2.mjs sync "$RELEASE_TAG"
+      - name: Prune R2
+        if: steps.r2.outputs.ready == 'true'
+        run: node scripts/release/mirror-r2.mjs prune 10
 
   # Rebuilds acpira.com once the version's downloads are all attached: its build reads the newest stable Release that
   # carries every installer (acpira-web scripts/release.mjs), so a desktop job that failed leaves the site on the version

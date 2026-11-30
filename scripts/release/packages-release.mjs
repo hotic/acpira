@@ -10,6 +10,7 @@
 // versions share the one Release; GitHub caps a Release at 1000 files, which pruning keeps it well under.
 import { execFileSync } from 'node:child_process';
 import { basename } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const TAG = 'packages';
 const NOTES =
@@ -19,7 +20,7 @@ const NOTES =
 const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
 
 /** The version a file belongs to: the target of a delta (`Acpira-1.0.0-to-1.1.0-…`), else the first x.y.z in its name */
-function versionOf(name) {
+export function versionOf(name) {
   return (name.match(/-to-(\d+\.\d+\.\d+)-/) ?? name.match(/(\d+\.\d+\.\d+)/))?.[1];
 }
 
@@ -48,9 +49,7 @@ function upload(files) {
 }
 
 function prune(count) {
-  const tags = gh('release', 'list', '--exclude-drafts', '--exclude-pre-releases', '--limit', String(count), '--json', 'tagName', '--jq', '.[].tagName');
-  const keep = new Set(tags.split('\n').filter(Boolean).map(t => t.replace(/^v/, '')));
-  if (keep.size === 0) throw new Error('no stable Release found; refusing to prune');
+  const keep = keptVersions(count);
   for (const name of assets()) {
     const v = versionOf(name);
     if (v && !keep.has(v)) {
@@ -60,10 +59,21 @@ function prune(count) {
   }
 }
 
-const [cmd, ...rest] = process.argv.slice(2);
-if (cmd === 'upload' && rest.length) upload(rest);
-else if (cmd === 'prune' && Number(rest[0]) > 0) prune(Number(rest[0]));
-else {
-  console.error('usage: packages-release.mjs upload <file>... | prune <count>');
-  process.exit(2);
+/** The newest `count` stable Releases' versions (`mirror-r2.mjs` keeps the same ones) */
+export function keptVersions(count) {
+  const tags = gh('release', 'list', '--exclude-drafts', '--exclude-pre-releases', '--limit', String(count), '--json', 'tagName', '--jq', '.[].tagName');
+  const keep = new Set(tags.split('\n').filter(Boolean).map(t => t.replace(/^v/, '')));
+  if (keep.size === 0) throw new Error('no stable Release found; refusing to prune');
+  return keep;
+}
+
+// Run as a script, not when imported for versionOf / keptVersions
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [cmd, ...rest] = process.argv.slice(2);
+  if (cmd === 'upload' && rest.length) upload(rest);
+  else if (cmd === 'prune' && Number(rest[0]) > 0) prune(Number(rest[0]));
+  else {
+    console.error('usage: packages-release.mjs upload <file>... | prune <count>');
+    process.exit(2);
+  }
 }

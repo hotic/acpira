@@ -28,7 +28,7 @@ pub fn update_config(
   let config = update::Config {
     manifest_url: url.unwrap_or_default(),
     keys: keys.into_iter().collect(),
-    policy: update::fetch::Policy { hosts: vec![], loopback_http: true },
+    policy: update::fetch::Policy::loopback(),
     // An ad hoc bundle's identifier on macOS; a Windows exe is checked by its file list only (stage.rs)
     requirement: cfg!(target_os = "macos").then(|| format!("identifier \"{}\"", update::stage::IDENTIFIER)),
     notarized: false,

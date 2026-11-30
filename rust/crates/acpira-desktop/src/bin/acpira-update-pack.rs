@@ -10,6 +10,7 @@
 //!     [--platform darwin-aarch64] [--level 19] [--key-env DESKTOP_UPDATE_KEY | --unsigned]
 //!   acpira-update-pack pack --app Acpira.exe … (the platform defaults to windows-x86_64; packages are `….exe.tar.zst`)
 //!   acpira-update-pack merge --out dist/desktop mac/desktop-update.json win/desktop-update.json [--key-env … | --unsigned]
+//!   acpira-update-pack sign SHA256SUMS [--key-env DESKTOP_UPDATE_KEY]   (writes SHA256SUMS.sig, the remote helper's check)
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,9 +28,10 @@ fn main() {
     Some("keygen") => keygen(),
     Some("pack") => pack(&args[1..]),
     Some("merge") => merge(&args[1..]),
+    Some("sign") => sign(&args[1..]),
     _ => Err(
       "usage: acpira-update-pack keygen | pack --app <Acpira.app | Acpira.exe> --version <v> --base-url <url> --out <dir> [options] \
-       | merge --out <dir> <desktop-update.json>… [--key-env <var> | --unsigned]"
+       | merge --out <dir> <desktop-update.json>… [--key-env <var> | --unsigned] | sign <file>… [--key-env <var>]"
         .into(),
     ),
   };
@@ -285,6 +287,37 @@ fn merge(args: &[String]) -> Result<(), String> {
   std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
   let Some(merged) = merged else { return Err("no manifest to merge".to_owned()) };
   write_manifest(&out, &merged, seed.as_ref())
+}
+
+/// A detached signature beside each file (`<file>.sig`, the same hex form as the manifest's), checked with the key's
+/// public half before it is written: the release's `SHA256SUMS`, which an engine verifies before trusting any digest
+/// it lists (acpira-host remote/fetch.rs)
+fn sign(args: &[String]) -> Result<(), String> {
+  let mut key = KeyOpts::default();
+  let mut files: Vec<PathBuf> = vec![];
+  let mut it = args.iter();
+  while let Some(a) = it.next() {
+    match a.as_str() {
+      "--key-env" => key.env = Some(it.next().cloned().ok_or("--key-env needs a value")?),
+      other if other.starts_with("--") => return Err(format!("unknown option {other}")),
+      file => files.push(file.into()),
+    }
+  }
+  if files.is_empty() {
+    return Err("sign needs at least one file".into());
+  }
+  let seed = key.seed()?.ok_or("sign needs a key")?;
+  let public = manifest::public_key(&seed)?;
+  for file in &files {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let sig = manifest::sign(&bytes, &seed)?;
+    manifest::verify_signature(&bytes, sig.as_bytes(), &[public])?;
+    let mut out = file.as_os_str().to_owned();
+    out.push(".sig");
+    std::fs::write(&out, format!("{sig}\n")).map_err(|e| format!("{}: {e}", PathBuf::from(&out).display()))?;
+    eprintln!("{}: signed by {}", file.display(), manifest::hex(&public));
+  }
+  Ok(())
 }
 
 #[cfg(test)]

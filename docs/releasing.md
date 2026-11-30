@@ -40,7 +40,7 @@ The `desktop` job (macOS runner) builds the Tauri app with the release's `mac-ar
 
 One-time setup, besides the secrets:
 
-1. `cd rust && cargo run -p acpira-desktop --bin acpira-update-pack -- keygen`: the line on stdout is the secret seed (the `DESKTOP_UPDATE_KEY` secret, never in the repository or a log), the public key on stderr goes into `update::PUBLIC_KEYS` in `rust/crates/acpira-desktop/src/update/mod.rs`. A rotation lists the new key beside the old one for at least one release before the old one is dropped.
+1. `cd rust && cargo run -p acpira-desktop --bin acpira-update-pack -- keygen`: the line on stdout is the secret seed (the `DESKTOP_UPDATE_KEY` secret, never in the repository or a log), the public key on stderr goes into `SIGNING_KEYS` in `rust/crates/acpira-shared/src/release.rs` (it also signs each release's `SHA256SUMS`). A rotation lists the new key beside the old one for at least one release before the old one is dropped.
 2. Put the Developer ID team (the certificate's OU) into `update::TEAM_ID`. Until both constants are set a macOS build never checks for updates (its About page says so); a Windows build needs only the key.
 
 Both constants are set. Keep a copy of the seed outside the repository, such as in the release machine's keychain. `APPLE_CERTIFICATE` holds the Developer ID identity alone; check it by importing it into an empty keychain, as the job does. The App Store Connect API key (`APPLE_API_KEY` / `APPLE_API_ISSUER` / `APPLE_API_KEY_P8`) uses the App Manager role.
@@ -56,6 +56,17 @@ Both constants are set. Keep a copy of the seed outside the repository, such as 
 | `CERTUM_OTP` | The SimplySign TOTP seed (base32, or the whole `otpauth://` URI from the activation QR code). Anyone holding it and the e-mail can sign as the publisher until the QR code is re-issued at Certum; rotate it there if it leaks. Without it the Windows binaries ship unsigned. |
 
 A retry keeps the assets already attached, like the other jobs; a changed app needs a new version.
+
+## Mirror
+
+`dl.acpira.com` is a Cloudflare R2 bucket (`acpira-dl`, custom domain) holding what the apps fetch under GitHub's own paths, so replacing `https://github.com/hotic/acpira/` with `https://dl.acpira.com/` in any release URL names the same file. The desktop updater tries GitHub, then the mirror; an engine fetching an SSH helper tries GitHub, the mirror, then Open VSX (`rust/crates/acpira-shared/src/release.rs`). Nothing there is trusted on its own: `desktop-update.json` and `SHA256SUMS` are signed with `DESKTOP_UPDATE_KEY` (`release-sums` writes `SHA256SUMS.sig` with `acpira-update-pack sign`), and every other file is checked against a digest they list.
+
+The `mirror` job runs after `release-sums` and `desktop-update` (`scripts/release/mirror-r2.mjs`): it copies the version's VSIXes, update packages and deltas from `packages`, then its `SHA256SUMS`, manifest and their signatures, then, when the version is the latest Release, the manifest to `releases/latest/download/`, and finally drops every version outside the newest ten stable Releases. It never fails the release, and without its secrets it only notes the skip. Copying an earlier release is `node scripts/release/mirror-r2.mjs sync <tag>` with the same environment.
+
+| Secret | Source |
+|---|---|
+| `R2_ACCOUNT_ID` | The Cloudflare account ID (R2 → Overview); the S3 endpoint is `https://<id>.r2.cloudflarestorage.com`. |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | An R2 API token with Object Read & Write on bucket `acpira-dl` only (R2 → Manage API tokens). |
 
 ## Android app
 

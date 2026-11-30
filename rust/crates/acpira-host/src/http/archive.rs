@@ -6,8 +6,10 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-const DOWNLOAD_TRIES: usize = 4;
-const RETRY_BACKOFF_MS: [u64; 3] = [150, 500, 1500];
+use acpira_shared::release::RETRY_BACKOFF_MS;
+
+/// One try plus a retry per backoff step (dropped connections, 408 / 429 / 5xx, short bodies)
+const DOWNLOAD_TRIES: usize = RETRY_BACKOFF_MS.len() + 1;
 
 fn hex(digest: &[u8]) -> String {
   digest.iter().map(|b| format!("{b:02x}")).collect()
@@ -338,7 +340,7 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<usize> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use super::*;
 
   #[test]
@@ -354,7 +356,7 @@ mod tests {
   const LINK: u32 = 0o120777;
 
   /// A minimal zip: (name, data, unix mode, deflate)
-  fn zip(entries: &[(&str, &[u8], u32, bool)]) -> Vec<u8> {
+  pub(crate) fn zip(entries: &[(&str, &[u8], u32, bool)]) -> Vec<u8> {
     let (mut out, mut central) = (vec![], vec![]);
     for (name, data, mode, deflate) in entries {
       let mut crc = flate2::Crc::new();
