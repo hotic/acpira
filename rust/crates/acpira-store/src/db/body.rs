@@ -2,7 +2,7 @@
 //! the same again per subagent. A save hashes the pieces it is handed against the hashes it last wrote and touches only
 //! the rows that differ, so a streaming reply costs its tail and a finished subagent costs nothing.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, params};
@@ -15,6 +15,8 @@ const HEADER: i64 = -1;
 /// Smaller rows stay plain: compressing them saves little and every read pays for it
 const COMPRESS_AT: usize = 4 * 1024;
 const ZSTD_LEVEL: i32 = 3;
+/// Limit allocations based solely on the frame header. Larger rows still decode as a stream.
+const ZSTD_BULK_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub type RowHash = [u8; 16];
 
@@ -90,9 +92,11 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   if !cache.loaded {
     let mut statement = connection.prepare("SELECT subagent, turn, block, hash FROM item WHERE session_id = ?1")?;
     cache.rows = statement
-      .query_map(params![id], |row| Ok((ItemKey { subagent: row.get(0)?, turn: row.get(1)?, block: row.get(2)? }, row.get::<_, Vec<u8>>(3)?)))?
-      // A hash of another length (an older build's) matches nothing: the row is known, and rewritten by this save
-      .map(|row| row.map(|(key, hash)| (key, RowHash::try_from(hash.as_slice()).unwrap_or_default())))
+      .query_map([id], |row| {
+        let key = ItemKey { subagent: row.get(0)?, turn: row.get(1)?, block: row.get(2)? };
+        // An older build's hash keeps the row known so this save can rewrite it.
+        Ok((key, read_hash(row, 3)?.unwrap_or_default()))
+      })?
       .collect::<rusqlite::Result<_>>()?;
     cache.summary.clear();
     cache.subagents.clear();
@@ -104,10 +108,11 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
     }
   }
   let summary = serde_json::to_string(&parts.summary)?;
+  let summary_changed = summary != cache.summary;
   let tx = connection.transaction()?;
   // The catalogue row comes first: the item rows refer to it. A session that is saved is listed: a mark left by a
   // reconcile that missed its file goes, or the search would skip the body until the next reconcile
-  if summary != cache.summary {
+  if summary_changed {
     tx.execute(
       "INSERT INTO session (id, summary, body) VALUES (?1, ?2, 'db')
        ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, body = 'db', trashed_at = NULL",
@@ -115,30 +120,40 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
     )?;
   }
   let mut stats = SaveStats::default();
-  let mut seen: HashSet<ItemKey> = HashSet::new();
   let mut written: Vec<(ItemKey, RowHash)> = vec![];
   {
-    let mut upsert = tx.prepare(
-      "INSERT INTO item (session_id, subagent, turn, block, codec, payload, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-       ON CONFLICT(session_id, subagent, turn, block) DO UPDATE SET codec = excluded.codec, payload = excluded.payload, hash = excluded.hash",
-    )?;
+    let mut upsert = None;
+    let mut compression = None;
     let mut put = |key: ItemKey, raw: &[u8]| -> Result<()> {
       if raw.is_empty() {
         return Err(anyhow!("session {id}: a record piece did not serialize ({key:?})"));
       }
       stats.rows += 1;
-      seen.insert(key);
       let hash = hash_of(raw);
       if cache.rows.get(&key) == Some(&hash) {
         return Ok(());
       }
-      let compressed = (raw.len() >= COMPRESS_AT).then(|| zstd::bulk::compress(raw, ZSTD_LEVEL)).transpose()?;
-      let (codec, payload) = match &compressed {
-        Some(compressed) if compressed.len() < raw.len() => (1, compressed.as_slice()),
-        _ => (0, raw),
+      let (codec, payload) = if raw.len() < COMPRESS_AT {
+        (0, raw)
+      } else {
+        let (compressor, compressed) = match &mut compression {
+          Some(state) => state,
+          empty => empty.insert((zstd::bulk::Compressor::new(ZSTD_LEVEL)?, Vec::new())),
+        };
+        compressed.clear();
+        compressed.try_reserve_exact(zstd::zstd_safe::compress_bound(raw.len()))?;
+        compressor.compress_to_buffer(raw, compressed)?;
+        if compressed.len() < raw.len() { (1, compressed.as_slice()) } else { (0, raw) }
       };
       stats.changed += 1;
       stats.payload_bytes += payload.len() as u64;
+      let upsert = match &mut upsert {
+        Some(statement) => statement,
+        empty => empty.insert(tx.prepare(
+          "INSERT INTO item (session_id, subagent, turn, block, codec, payload, hash) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+           ON CONFLICT(session_id, subagent, turn, block) DO UPDATE SET codec = excluded.codec, payload = excluded.payload, hash = excluded.hash",
+        )?),
+      };
       upsert.execute(params![id, key.subagent, key.turn, key.block, codec, payload, hash.as_slice()])?;
       written.push((key, hash));
       Ok(())
@@ -162,22 +177,16 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
       }
     }
   }
-  // Rows of every scope this save covered that it did not write again are gone from the record (an edit or a retry cut
-  // turns; a subagent left). A subagent that came without turns keeps the rows it has
-  let covered = |key: &ItemKey| match usize::try_from(key.subagent) {
-    Err(_) => true,
-    Ok(index) => parts.subagents.get(index).is_none_or(|subagent| subagent.turns.is_some()),
-  };
-  let gone: Vec<ItemKey> = cache.rows.keys().filter(|key| covered(key) && !seen.contains(key)).copied().collect();
-  {
+  let gone: Vec<ItemKey> = cache.rows.keys().filter(|key| !keeps_row(parts, key)).copied().collect();
+  if !gone.is_empty() {
     let mut delete = tx.prepare("DELETE FROM item WHERE session_id = ?1 AND subagent = ?2 AND turn = ?3 AND block = ?4")?;
     for key in &gone {
       delete.execute(params![id, key.subagent, key.turn, key.block])?;
       stats.deleted += 1;
     }
   }
-  if stats.changed + stats.deleted > 0 || summary != cache.summary {
-    tx.execute("UPDATE session SET revision = revision + 1 WHERE id = ?1", params![id])?;
+  if stats.changed + stats.deleted > 0 || summary_changed {
+    tx.execute("UPDATE session SET revision = revision + 1 WHERE id = ?1", [id])?;
   }
   tx.commit()?;
   // The cache follows the database only once the transaction is in
@@ -190,17 +199,48 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   Ok(Saved::Done(stats))
 }
 
-fn decoded(id: &str, codec: i64, payload: Vec<u8>, expected: &[u8], at: ItemKey) -> Result<Vec<u8>> {
+// Positions within a complete body are dense; a subagent omitted from this save keeps its stored turns.
+fn keeps_row(parts: &RecordParts, key: &ItemKey) -> bool {
+  let turns = if key.subagent == ROOT {
+    &parts.turns
+  } else {
+    let Some(subagent) = usize::try_from(key.subagent).ok().and_then(|index| parts.subagents.get(index)) else { return false };
+    let Some(turns) = &subagent.turns else { return true };
+    turns
+  };
+  if key.turn == HEADER {
+    return key.block == HEADER;
+  }
+  usize::try_from(key.turn)
+    .ok()
+    .and_then(|index| turns.get(index))
+    .is_some_and(|turn| key.block == HEADER || usize::try_from(key.block).is_ok_and(|index| index < turn.blocks.len()))
+}
+
+fn read_hash(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<RowHash>> {
+  match row.get_ref(index)?.as_blob() {
+    Ok(hash) => Ok(hash.try_into().ok()),
+    // Keep rusqlite's conversion error for unexpected column contents.
+    Err(_) => row.get::<_, Vec<u8>>(index).map(|hash| hash.as_slice().try_into().ok()),
+  }
+}
+
+fn decoded(id: &str, codec: i64, payload: Vec<u8>, expected: Option<RowHash>, at: ItemKey, decompressor: &mut Option<zstd::bulk::Decompressor<'static>>) -> Result<Vec<u8>> {
   let raw = match codec {
     0 => payload,
-    // The frame names its content size (`bulk::compress` writes it): one allocation of the right size
     1 => match zstd::zstd_safe::get_frame_content_size(&payload) {
-      Ok(Some(size)) => zstd::bulk::decompress(&payload, usize::try_from(size)?)?,
+      Ok(Some(size)) if size <= ZSTD_BULK_LIMIT => {
+        let decompressor = match decompressor {
+          Some(decompressor) => decompressor,
+          empty => empty.insert(zstd::bulk::Decompressor::new()?),
+        };
+        decompressor.decompress(&payload, usize::try_from(size)?)?
+      }
       _ => zstd::stream::decode_all(payload.as_slice())?,
     },
     other => return Err(anyhow!("session {id}: unknown body codec {other}")),
   };
-  if expected.len() == 16 && hash_of(&raw).as_slice() != expected {
+  if expected.is_some_and(|hash| hash_of(&raw) != hash) {
     return Err(anyhow!("session {id}: body row hash mismatch at {}/{}/{}", at.subagent, at.turn, at.block));
   }
   Ok(raw)
@@ -220,13 +260,15 @@ pub(super) fn rows(connection: &Connection, id: &str, main_only: bool) -> Result
   };
   let mut statement = connection.prepare(sql)?;
   let stored = statement
-    .query_map(params![id], |row| {
-      Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?, row.get::<_, Vec<u8>>(4)?, row.get::<_, Vec<u8>>(5)?))
-    })?
+    .query_map([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, read_hash(row, 5)?)))?
     .collect::<rusqlite::Result<Vec<_>>>()?;
+  let mut decompressor = None;
   stored
     .into_iter()
-    .map(|(subagent, turn, block, codec, payload, expected)| Ok((subagent, turn, block, decoded(id, codec, payload, &expected, ItemKey { subagent, turn, block })?)))
+    .map(|(subagent, turn, block, codec, payload, expected)| {
+      let raw = decoded(id, codec, payload, expected, ItemKey { subagent, turn, block }, &mut decompressor)?;
+      Ok((subagent, turn, block, raw))
+    })
     .collect()
 }
 
@@ -235,9 +277,10 @@ pub(super) fn head(connection: &Connection, id: &str) -> Result<Option<Vec<u8>>>
   use rusqlite::OptionalExtension;
   let row = connection
     .prepare("SELECT codec, payload, hash FROM item WHERE session_id = ?1 AND subagent = -1 AND turn = -1 AND block = -1")?
-    .query_row(params![id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, Vec<u8>>(2)?)))
+    .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, read_hash(row, 2)?)))
     .optional()?;
-  row.map(|(codec, payload, expected)| decoded(id, codec, payload, &expected, ItemKey { subagent: ROOT, turn: HEADER, block: HEADER })).transpose()
+  row.map(|(codec, payload, expected)| decoded(id, codec, payload, expected, ItemKey { subagent: ROOT, turn: HEADER, block: HEADER }, &mut None))
+    .transpose()
 }
 
 /// The whole record as JSON text, spliced from the stored pieces without building a value tree: what a typed load, the
@@ -273,54 +316,87 @@ pub(super) fn raw(connection: &Connection, id: &str, main_only: bool) -> Result<
     }
   }
   let root = root.ok_or_else(|| anyhow!("session {id}: record header is missing"))?;
-  let turns_of = |turns: Vec<StoredTurn>| -> Option<Vec<Vec<u8>>> {
-    turns.into_iter().map(|(head, blocks)| if blocks.is_empty() { Some(head) } else { splice(&head, &[("blocks", &blocks)]) }).collect()
-  };
-  let mut main = vec![];
-  let mut subagents = vec![];
-  for (subagent, head, turns) in groups {
-    let Some(turns) = turns_of(turns) else { return Ok(None) };
-    if subagent == ROOT {
-      main = turns;
-      continue;
+  let mut main: Vec<&[u8]> = vec![];
+  let mut subagents: Vec<&[u8]> = vec![];
+  for (subagent, head, turns) in &groups {
+    let slices = if *subagent == ROOT { &mut main } else { &mut subagents };
+    if !slices.is_empty() {
+      slices.push(b",");
     }
-    let head = head.ok_or_else(|| anyhow!("session {id}: subagent header is missing"))?;
-    let Some(whole) = splice(&head, &[("turns", &turns)]) else { return Ok(None) };
-    subagents.push(whole);
+    let first = slices.len();
+    let Some(()) = turn_slices(slices, turns) else { return Ok(None) };
+    if *subagent != ROOT {
+      let head = head.as_ref().ok_or_else(|| anyhow!("session {id}: subagent header is missing"))?;
+      let Some(at) = find_array(head, TURNS) else { return Ok(None) };
+      slices.insert(first, &head[..at]);
+      slices.push(&head[at..]);
+    }
   }
-  let spliced = if subagents.is_empty() { splice(&root, &[("turns", &main)]) } else { splice(&root, &[("turns", &main), ("subagents", &subagents)]) };
-  Ok(spliced)
+  if subagents.is_empty() { splice(&root, [(TURNS, &main)]) } else { splice(&root, [(TURNS, &main), (SUBAGENTS, &subagents)]) }
 }
 
-/// `head` with each `"<key>":[]` filled with `items`. Inside a JSON string every quote is escaped, so the marker can only
-/// be a key; None unless the head has it exactly once (a nested object with the same empty key makes it ambiguous)
-fn splice(head: &[u8], fills: &[(&str, &[Vec<u8>])]) -> Option<Vec<u8>> {
-  let mut places: Vec<(usize, usize, &[Vec<u8>])> = vec![];
-  for (key, items) in fills {
-    let mark = format!("\"{key}\":[]");
-    let mut found = head.windows(mark.len()).enumerate().filter(|(_, window)| *window == mark.as_bytes()).map(|(at, _)| at);
-    let at = found.next()?;
-    if found.next().is_some() {
-      return None;
+const TURNS: &[u8] = b"\"turns\":[]";
+const SUBAGENTS: &[u8] = b"\"subagents\":[]";
+const BLOCKS: &[u8] = b"\"blocks\":[]";
+
+/// Find the insertion point only when there is exactly one marker, including any in nested objects.
+fn find_array(head: &[u8], marker: &[u8]) -> Option<usize> {
+  let offset = marker.len() - 1;
+  let mut matches = head.get(offset..)?.iter().enumerate().filter_map(|(start, &byte)| {
+    // The closing bracket is a cheaper candidate check than comparing the marker at every byte.
+    (byte == b']' && head[start..].starts_with(marker)).then_some(start + offset)
+  });
+  let at = matches.next()?;
+  matches.next().is_none().then_some(at)
+}
+
+/// Plan the turn and block splices with borrowed slices so nested bodies are copied only into the final output.
+fn turn_slices<'a>(slices: &mut Vec<&'a [u8]>, turns: &'a [StoredTurn]) -> Option<()> {
+  for (index, (head, blocks)) in turns.iter().enumerate() {
+    if index != 0 {
+      slices.push(b",");
     }
-    // Just past the opening bracket
-    places.push((at + mark.len() - 1, mark.len(), items));
-  }
-  places.sort_by_key(|place| place.0);
-  let mut out = Vec::with_capacity(head.len() + fills.iter().flat_map(|(_, items)| items.iter()).map(|item| item.len() + 1).sum::<usize>());
-  let mut from = 0;
-  for (at, _, items) in places {
-    out.extend_from_slice(&head[from..at]);
-    for (index, item) in items.iter().enumerate() {
-      if index > 0 {
-        out.push(b',');
+    if blocks.is_empty() {
+      slices.push(head);
+      continue;
+    }
+    let at = find_array(head, BLOCKS)?;
+    slices.push(&head[..at]);
+    for (index, block) in blocks.iter().enumerate() {
+      if index != 0 {
+        slices.push(b",");
       }
-      out.extend_from_slice(item);
+      slices.push(block);
+    }
+    slices.push(&head[at..]);
+  }
+  Some(())
+}
+
+fn splice<const N: usize>(head: &[u8], fills: [(&[u8], &[&[u8]]); N]) -> Result<Option<Vec<u8>>> {
+  let mut places = [(0, &[][..]); N];
+  for (place, (marker, slices)) in places.iter_mut().zip(fills) {
+    let Some(at) = find_array(head, marker) else { return Ok(None) };
+    *place = (at, slices);
+  }
+  places.sort_unstable_by_key(|place| place.0);
+  let capacity = places
+    .iter()
+    .flat_map(|(_, slices)| *slices)
+    .try_fold(head.len(), |size, slice| size.checked_add(slice.len()))
+    .ok_or_else(|| anyhow!("record JSON is too large"))?;
+  let mut out = Vec::new();
+  out.try_reserve_exact(capacity)?;
+  let mut from = 0;
+  for (at, slices) in places {
+    out.extend_from_slice(&head[from..at]);
+    for slice in slices {
+      out.extend_from_slice(slice);
     }
     from = at;
   }
   out.extend_from_slice(&head[from..]);
-  Some(out)
+  Ok(Some(out))
 }
 
 pub(super) fn load(connection: &Connection, id: &str) -> Result<SessionRecord> {
@@ -406,6 +482,8 @@ fn finish_turns(id: &str, turns: BTreeMap<i64, TurnParts>) -> Result<Vec<Value>>
 
 #[cfg(test)]
 mod tests {
+  use std::io::Write;
+
   use super::*;
   use crate::db::SessionDb;
   use crate::record::RecordParts;
@@ -446,6 +524,54 @@ mod tests {
     let saved = db.save_record(&record).unwrap();
     assert_eq!(saved.changed, 1);
     assert!(saved.payload_bytes < 1024 * 1024, "{saved:?}");
+    assert_eq!(db.load_raw("large", false).unwrap().unwrap(), serde_json::to_vec(&record).unwrap());
+  }
+
+  #[test]
+  fn raw_preserves_the_record_bytes_for_bulk_and_streaming_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let db = SessionDb::open(root.path()).unwrap();
+    let mut record = record("raw");
+    let acpira_shared::transcript::Turn::Agent(turn) = &mut record.turns[1] else { panic!("fixture needs an agent turn") };
+    turn.blocks.push(serde_json::from_value(json!({ "type": "text", "markdown": "y".repeat(12_000) })).unwrap());
+    let block = serde_json::to_vec(&turn.blocks[1]).unwrap();
+    let parts = RecordParts::of(record.clone());
+    db.save_parts("raw", &parts, &mut SaveCache::default()).unwrap();
+
+    let expected = serde_json::to_vec(&record).unwrap();
+    assert_eq!(db.load_raw("raw", false).unwrap().unwrap(), expected);
+    let mut main = record.clone();
+    main.subagents.as_mut().unwrap().clear();
+    assert_eq!(db.load_raw("raw", true).unwrap().unwrap(), serde_json::to_vec(&main).unwrap());
+
+    // Bulk context reuse must emit the same frames as the previous per-row call.
+    for (index, block) in parts.turns[1].blocks.iter().enumerate() {
+      let (codec, payload): (i64, Vec<u8>) = db
+        .writer
+        .lock()
+        .query_row("SELECT codec, payload FROM item WHERE session_id = 'raw' AND subagent = -1 AND turn = 1 AND block = ?1", [index as i64], |row| {
+          Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+      assert_eq!(codec, 1);
+      assert_eq!(payload, zstd::bulk::compress(block, ZSTD_LEVEL).unwrap());
+    }
+
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), ZSTD_LEVEL).unwrap();
+    encoder.include_contentsize(false).unwrap();
+    encoder.write_all(&block).unwrap();
+    let unknown_size = encoder.finish().unwrap();
+    assert!(matches!(zstd::zstd_safe::get_frame_content_size(&unknown_size), Ok(None)));
+    db.writer
+      .lock()
+      .execute("UPDATE item SET payload = ?1 WHERE session_id = 'raw' AND subagent = -1 AND turn = 1 AND block = 1", [unknown_size])
+      .unwrap();
+    assert_eq!(db.load_raw("raw", false).unwrap().unwrap(), expected);
+
+    record.turns.clear();
+    record.subagents = None;
+    db.save_record(&record).unwrap();
+    assert_eq!(db.load_raw("raw", false).unwrap().unwrap(), serde_json::to_vec(&record).unwrap());
   }
 
   #[test]

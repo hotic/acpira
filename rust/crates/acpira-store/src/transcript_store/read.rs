@@ -1,6 +1,7 @@
 //! Reading stored records: whole, or only their controls, commands or model, plus the raw texts search and export go by
 
 use std::collections::HashMap;
+use std::thread;
 use std::time::SystemTime;
 
 use anyhow::Result;
@@ -58,12 +59,59 @@ impl TranscriptStore {
   /// A record file as the whole record's JSON: a packed one expanded, a compatibility stub whose database is out of
   /// reach as its pre-migration archive. Blocking
   pub fn file_text(&self, id: &str) -> Option<Vec<u8>> {
+    self.file_text_with(id, &mut pack::ArchiveDecoder::default())
+  }
+
+  fn file_text_with(&self, id: &str, decoder: &mut pack::ArchiveDecoder) -> Option<Vec<u8>> {
     let raw = std::fs::read(self.dir.join(format!("{id}.json"))).ok()?;
     if migration::is_stub(&raw) {
       let archive = std::fs::read(self.dir.join(id).join(migration::MIGRATED_FILE)).ok();
-      return Some(archive.and_then(|bytes| zstd::stream::decode_all(bytes.as_slice()).ok()).unwrap_or(raw));
+      return Some(archive.and_then(|bytes| decoder.decode(&bytes).ok()).unwrap_or(raw));
     }
-    Some(pack::expand_raw(&self.dir, raw))
+    Some(pack::expand_raw_with(&self.dir, raw, decoder))
+  }
+
+  /// Read and project changed records for an index. Results retain source order. Blocking.
+  pub fn scan_sources<'a, T: Send>(
+    &self,
+    sources: &[&'a SearchSource],
+    main_only: bool,
+    project: impl Fn(&SearchSource, &[u8]) -> Option<T> + Sync,
+  ) -> Vec<(&'a SearchSource, T)> {
+    let scan = |batch: &[&'a SearchSource]| {
+      let mut decoder = pack::ArchiveDecoder::default();
+      batch
+        .iter()
+        .filter_map(|&source| {
+          let raw = if source.in_database { self.body_text(&source.id, main_only) } else { self.file_text_with(&source.id, &mut decoder) }?;
+          project(source, &raw).map(|value| (source, value))
+        })
+        .collect::<Vec<_>>()
+    };
+    const SESSIONS_PER_WORKER: usize = 8;
+    const MAX_WORKERS: usize = 4;
+    if sources.len() <= SESSIONS_PER_WORKER {
+      return scan(sources);
+    }
+    let workers = sources.len().div_ceil(SESSIONS_PER_WORKER).min(MAX_WORKERS).min(thread::available_parallelism().map_or(1, |n| n.get()));
+    if workers <= 1 {
+      return scan(sources);
+    }
+    thread::scope(|scope| {
+      let mut batches = sources.chunks(sources.len().div_ceil(workers));
+      let first = batches.next().unwrap_or_default();
+      let scan = &scan;
+      let jobs: Vec<_> = batches.map(|batch| (batch, thread::Builder::new().spawn_scoped(scope, move || scan(batch)))).collect();
+      let mut out = scan(first);
+      for (batch, job) in jobs {
+        let results = match job {
+          Ok(handle) => handle.join().unwrap_or_else(|error| std::panic::resume_unwind(error)),
+          Err(_) => scan(batch),
+        };
+        out.extend(results);
+      }
+      out
+    })
   }
 
   /// The blobs a session has here, by name

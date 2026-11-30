@@ -1,6 +1,7 @@
 //! SQLite lifecycle and catalogue for session storage. Connections are synchronous: callers move database work to
 //! blocking tasks, while construction can always fall back to the JSON record backend.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
@@ -68,7 +69,12 @@ pub struct SessionDb {
 
 fn connect(path: &Path) -> Result<Connection> {
   let connection = Connection::open(path)?;
-  connection.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;")?;
+  connection.execute_batch(
+    "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;
+     PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY;",
+  )?;
+  // Some SQLite builds and VFSes do not support mmap.
+  let _ = connection.execute_batch("PRAGMA mmap_size = 268435456;");
   Ok(connection)
 }
 
@@ -76,23 +82,28 @@ fn is_corruption(error: &rusqlite::Error) -> bool {
   matches!(error, rusqlite::Error::SqliteFailure(failure, _) if matches!(failure.code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
 }
 
-type CatalogRow = (String, String, String, Option<i64>, Option<i64>, Option<i64>);
-
-fn catalog_entry((id, raw, body, file_size, file_modified_ns, trashed_at): CatalogRow) -> CatalogEntry {
-  // A summary that does not read back keeps its row: the empty folder makes the next reconcile read the record again
-  let summary = serde_json::from_str::<SessionSummary>(&raw).ok().filter(|summary| summary.id == id).unwrap_or_else(|| bare_summary(&id));
-  CatalogEntry { summary, body: BodyLocation::of(&body), file_size: file_size.and_then(|v| u64::try_from(v).ok()), file_modified_ns, trashed_at }
+fn row_text<'row>(row: &'row rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Cow<'row, str>> {
+  match row.get_ref(index)?.as_str() {
+    Ok(text) => Ok(Cow::Borrowed(text)),
+    // Keep rusqlite's conversion error for unexpected column contents.
+    Err(_) => row.get(index).map(Cow::Owned),
+  }
 }
 
-#[expect(clippy::expect_used, reason = "every other field of a summary has a default")]
-fn bare_summary(id: &str) -> SessionSummary {
-  serde_json::from_value(serde_json::json!({ "id": id })).expect("a summary needs only its id")
-}
-
-const CATALOG_COLUMNS: &str = "id, summary, body, file_size, file_modified_ns, trashed_at";
-
-fn catalog_row(row: &rusqlite::Row) -> rusqlite::Result<CatalogRow> {
-  Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?))
+fn catalog_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogEntry> {
+  let id = row_text(row, 0)?;
+  let raw = row_text(row, 1)?;
+  let body = BodyLocation::of(&row_text(row, 2)?);
+  let file_size = row.get::<_, Option<i64>>(3)?.and_then(|size| u64::try_from(size).ok());
+  let file_modified_ns = row.get(4)?;
+  let trashed_at = row.get(5)?;
+  // A summary that does not read back keeps its row: the empty folder makes the next reconcile read the record again.
+  let summary = match serde_json::from_str::<SessionSummary>(&raw) {
+    Ok(summary) if summary.id == id => summary,
+    _ => serde_json::from_value(serde_json::json!({ "id": id }))
+      .map_err(|error| rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(error)))?,
+  };
+  Ok(CatalogEntry { summary, body, file_size, file_modified_ns, trashed_at })
 }
 
 impl SessionDb {
@@ -158,21 +169,20 @@ impl SessionDb {
     Ok(())
   }
 
-  fn in_database(connection: &Connection, id: &str) -> Result<bool> {
-    let body = connection.prepare("SELECT body FROM session WHERE id = ?1")?.query_row(params![id], |row| row.get::<_, String>(0)).optional()?;
-    Ok(body.as_deref() == Some("db"))
+  fn stored_body(connection: &Connection, id: &str) -> rusqlite::Result<Option<BodyLocation>> {
+    connection.prepare("SELECT body FROM session WHERE id = ?1")?.query_row([id], |row| Ok(BodyLocation::of(&row_text(row, 0)?))).optional()
   }
 
   /// Read a body only when the catalogue names SQLite as its source. File-backed sessions return `Ok(None)`.
   pub fn load_record(&self, id: &str) -> Result<Option<SessionRecord>> {
     let connection = self.reader.lock();
-    if Self::in_database(&connection, id)? { body::load(&connection, id).map(Some) } else { Ok(None) }
+    if Self::stored_body(&connection, id)? == Some(BodyLocation::Database) { body::load(&connection, id).map(Some) } else { Ok(None) }
   }
 
   /// A database body as record JSON, without parsing it (`body::raw`); `main_only` leaves the subagents out
   pub fn load_raw(&self, id: &str, main_only: bool) -> Result<Option<Vec<u8>>> {
     let connection = self.reader.lock();
-    if !Self::in_database(&connection, id)? {
+    if Self::stored_body(&connection, id)? != Some(BodyLocation::Database) {
       return Ok(None);
     }
     match body::raw(&connection, id, main_only)? {
@@ -184,7 +194,7 @@ impl SessionDb {
   /// A database body's record head: the record with no turns, one small row
   pub fn load_head(&self, id: &str) -> Result<Option<Vec<u8>>> {
     let connection = self.reader.lock();
-    if Self::in_database(&connection, id)? { body::head(&connection, id) } else { Ok(None) }
+    if Self::stored_body(&connection, id)? == Some(BodyLocation::Database) { body::head(&connection, id) } else { Ok(None) }
   }
 
   /// How many subagents a database body holds
@@ -195,8 +205,7 @@ impl SessionDb {
 
   pub fn body_location(&self, id: &str) -> Result<Option<BodyLocation>> {
     let connection = self.reader.lock();
-    let body = connection.prepare("SELECT body FROM session WHERE id = ?1")?.query_row(params![id], |row| row.get::<_, String>(0)).optional()?;
-    Ok(body.map(|body| BodyLocation::of(&body)))
+    Ok(Self::stored_body(&connection, id)?)
   }
 
   /// The routine integrity check, on a connection of its own (it reads every page: neither saves nor reads wait for
@@ -286,15 +295,16 @@ impl SessionDb {
 
   pub fn entry(&self, id: &str) -> Result<Option<CatalogEntry>> {
     let connection = self.reader.lock();
-    let row = connection.prepare(&format!("SELECT {CATALOG_COLUMNS} FROM session WHERE id = ?1"))?.query_row(params![id], catalog_row).optional()?;
-    Ok(row.map(catalog_entry))
+    Ok(connection
+      .prepare("SELECT id, summary, body, file_size, file_modified_ns, trashed_at FROM session WHERE id = ?1")?
+      .query_row([id], catalog_row)
+      .optional()?)
   }
 
   pub fn catalog(&self) -> Result<Vec<CatalogEntry>> {
     let connection = self.reader.lock();
-    let mut statement = connection.prepare(&format!("SELECT {CATALOG_COLUMNS} FROM session"))?;
-    let rows = statement.query_map([], catalog_row)?.collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows.into_iter().map(catalog_entry).collect())
+    let mut statement = connection.prepare("SELECT id, summary, body, file_size, file_modified_ns, trashed_at FROM session")?;
+    Ok(statement.query_map([], catalog_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
   }
 
   /// Write the catalogue entries a reconcile found changed, and drop the rows of file-backed sessions whose file is
@@ -306,7 +316,7 @@ impl SessionDb {
     }
     let mut connection = self.writer.lock();
     let tx = connection.transaction()?;
-    {
+    if !changed.is_empty() {
       let mut upsert = tx.prepare(
         "INSERT INTO session (id, summary, body, file_size, file_modified_ns, trashed_at) VALUES (?1, ?2, 'file', ?3, ?4, ?5)
          ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, file_size = excluded.file_size, file_modified_ns = excluded.file_modified_ns, trashed_at = excluded.trashed_at",
@@ -315,6 +325,8 @@ impl SessionDb {
         let file_size = entry.file_size.map(|v| i64::try_from(v).unwrap_or(i64::MAX));
         upsert.execute(params![entry.summary.id, serde_json::to_string(&entry.summary)?, file_size, entry.file_modified_ns, entry.trashed_at])?;
       }
+    }
+    if !gone.is_empty() {
       let mut delete = tx.prepare("DELETE FROM session WHERE id = ?1 AND body = 'file'")?;
       for id in gone {
         delete.execute(params![id])?;
@@ -410,11 +422,17 @@ mod tests {
   fn opens_wal_and_stamps_the_schema() {
     let root = tempfile::tempdir().unwrap();
     let db = SessionDb::open(root.path()).unwrap();
-    let connection = db.writer.lock();
-    let mode: String = connection.query_row("PRAGMA journal_mode", [], |row| row.get(0)).unwrap();
-    let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
-    assert_eq!(mode.to_ascii_lowercase(), "wal");
-    assert_eq!(version, SCHEMA_VERSION | STUBLESS);
+    for connection in [&db.writer, &db.reader] {
+      let connection = connection.lock();
+      let mode: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+      let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
+      assert_eq!(mode.to_ascii_lowercase(), "wal");
+      assert_eq!(version, SCHEMA_VERSION | STUBLESS);
+      for (pragma, expected) in [("busy_timeout", 5000), ("synchronous", 1), ("foreign_keys", 1), ("cache_size", -65536), ("temp_store", 2)] {
+        let value: i32 = connection.pragma_query_value(None, pragma, |row| row.get(0)).unwrap();
+        assert_eq!(value, expected, "PRAGMA {pragma}");
+      }
+    }
     assert!(db.stubless(), "an empty directory starts without compatibility files");
   }
 

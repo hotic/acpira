@@ -10,11 +10,17 @@
 //! Each cached message also carries its turn number (`session_digest::TurnCounter`), which agents' `search_sessions`
 //! answers with (`tool_hits`); the history list ignores it.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::value::{BorrowedStrDeserializer, MapAccessDeserializer, SeqAccessDeserializer, StringDeserializer};
+use tokio::sync::Semaphore;
 
 use acpira_shared::protocol::SessionHit;
 
@@ -31,46 +37,165 @@ pub const HITS_MAX: usize = 200;
 /// Longer queries are cut here: nothing useful is typed past it and the terms are matched against every record
 pub const QUERY_MAX: usize = 200;
 
-/// A record reduced to what search reads. Unknown turn roles and block types deserialize as `Other`, so a record from a
-/// newer build still contributes its known parts
+/// Deserializes a variant directly from the fields after its tag.
+#[doc(hidden)]
+pub trait IndexedVariant: Sized {
+  const TAG: &'static str;
+
+  fn from_tag<'de, D: Deserializer<'de>>(tag: &str, fields: D) -> Result<Self, D::Error>;
+}
+
+/// Reads the serializer's first-field tags without buffering a whole turn or block as Serde content.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct Indexed<T>(pub T);
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct FieldName<'a>(#[serde(borrow)] Cow<'a, str>);
+
+struct VariantFields<'a, M> {
+  map: M,
+  first: Option<Cow<'a, str>>,
+  consumed_tag: Option<&'static str>,
+}
+
+impl<'de, M: MapAccess<'de>> MapAccess<'de> for VariantFields<'de, M> {
+  type Error = M::Error;
+
+  fn next_key_seed<K: DeserializeSeed<'de>>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error> {
+    let field = match self.first.take() {
+      Some(name) => name,
+      None => {
+        let Some(FieldName(name)) = self.map.next_key()? else { return Ok(None) };
+        name
+      }
+    };
+    if let Some(tag) = self.consumed_tag
+      && field == tag
+    {
+      return Err(Self::Error::duplicate_field(tag));
+    }
+    match field {
+      Cow::Borrowed(name) => seed.deserialize(BorrowedStrDeserializer::new(name)),
+      Cow::Owned(name) => seed.deserialize(StringDeserializer::new(name)),
+    }
+    .map(Some)
+  }
+
+  fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, Self::Error> {
+    self.map.next_value_seed(seed)
+  }
+}
+
+impl<'de, T: Deserialize<'de> + IndexedVariant> Deserialize<'de> for Indexed<T> {
+  fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+    struct TaggedVisitor<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de> + IndexedVariant> Visitor<'de> for TaggedVisitor<T> {
+      type Value = Indexed<T>;
+
+      fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a value tagged with {}", T::TAG)
+      }
+
+      fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let Some(FieldName(first)) = map.next_key()? else { return Err(M::Error::missing_field(T::TAG)) };
+        if first == T::TAG {
+          let FieldName(tag) = map.next_value()?;
+          let fields = MapAccessDeserializer::new(VariantFields { map, first: None, consumed_tag: Some(T::TAG) });
+          T::from_tag(&tag, fields).map(Indexed)
+        } else {
+          // Imported or hand-written JSON can put the tag anywhere.
+          let fields = MapAccessDeserializer::new(VariantFields { map, first: Some(first), consumed_tag: None });
+          T::deserialize(fields).map(Indexed)
+        }
+      }
+
+      fn visit_seq<S: SeqAccess<'de>>(self, seq: S) -> Result<Self::Value, S::Error> {
+        T::deserialize(SeqAccessDeserializer::new(seq)).map(Indexed)
+      }
+    }
+
+    deserializer.deserialize_any(TaggedVisitor(PhantomData))
+  }
+}
+
+/// Unknown roles and block types still let a record contribute its known parts.
 #[derive(Deserialize)]
 struct LiteRecord {
   #[serde(default)]
   title: String,
   #[serde(default)]
-  turns: Vec<LiteTurn>,
+  turns: Vec<Indexed<LiteTurn>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 enum LiteTurn {
-  User {
-    #[serde(default)]
-    text: String,
-    #[serde(default)]
-    auto: Option<bool>,
-  },
-  Agent {
-    #[serde(default)]
-    blocks: Vec<LiteBlock>,
-  },
+  User(LiteUser),
+  Agent(LiteAgent),
   #[serde(other)]
   Other,
+}
+
+impl IndexedVariant for LiteTurn {
+  const TAG: &'static str = "role";
+
+  fn from_tag<'de, D: Deserializer<'de>>(tag: &str, fields: D) -> Result<Self, D::Error> {
+    match tag {
+      "user" => LiteUser::deserialize(fields).map(Self::User),
+      "agent" => LiteAgent::deserialize(fields).map(Self::Agent),
+      _ => IgnoredAny::deserialize(fields).map(|_| Self::Other),
+    }
+  }
+}
+
+#[derive(Deserialize)]
+struct LiteUser {
+  #[serde(default)]
+  text: String,
+  #[serde(default)]
+  auto: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct LiteAgent {
+  #[serde(default)]
+  blocks: Vec<Indexed<LiteBlock>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum LiteBlock {
-  Text {
-    #[serde(default)]
-    markdown: String,
-  },
-  Steer {
-    #[serde(default)]
-    text: String,
-  },
+  Text(LiteReply),
+  Steer(LiteSteer),
   #[serde(other)]
   Other,
+}
+
+impl IndexedVariant for LiteBlock {
+  const TAG: &'static str = "type";
+
+  fn from_tag<'de, D: Deserializer<'de>>(tag: &str, fields: D) -> Result<Self, D::Error> {
+    match tag {
+      "text" => LiteReply::deserialize(fields).map(Self::Text),
+      "steer" => LiteSteer::deserialize(fields).map(Self::Steer),
+      _ => IgnoredAny::deserialize(fields).map(|_| Self::Other),
+    }
+  }
+}
+
+#[derive(Deserialize)]
+struct LiteReply {
+  #[serde(default)]
+  markdown: String,
+}
+
+#[derive(Deserialize)]
+struct LiteSteer {
+  #[serde(default)]
+  text: String,
 }
 
 /// What a record file looked like when it was read: a changed stamp means read it again
@@ -89,73 +214,114 @@ struct Entry {
 
 /// Lower-cases one char to one char, so a match position in folded text is the same char position in the original
 pub fn fold(s: &str) -> String {
-  s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+  if s.is_ascii() {
+    s.to_ascii_lowercase()
+  } else {
+    s.chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect()
+  }
 }
 
 fn collapse(s: &str) -> String {
-  s.split_whitespace().collect::<Vec<_>>().join(" ")
+  fn join_words<'a>(mut words: impl Iterator<Item = &'a str>, capacity: usize) -> String {
+    let Some(first) = words.next() else { return String::new() };
+    let mut out = String::with_capacity(capacity);
+    out.push_str(first);
+    for word in words {
+      out.push(' ');
+      out.push_str(word);
+    }
+    out
+  }
+  // Rust's ASCII whitespace excludes vertical tab; the Unicode definition used here includes it.
+  if s.is_ascii() && !s.as_bytes().contains(&b'\x0b') {
+    join_words(s.split_ascii_whitespace(), s.len())
+  } else {
+    join_words(s.split_whitespace(), s.len())
+  }
 }
 
 fn entry_of(stamp: Stamp, raw: &[u8]) -> Entry {
+  let mut entry = Entry { stamp, title: String::new(), messages: vec![], folded: vec![], turns: vec![] };
   let Ok(r) = serde_json::from_slice::<LiteRecord>(raw) else {
-    // An unreadable record is remembered empty under its stamp, so it is not parsed again until it changes
-    return Entry { stamp, title: String::new(), messages: vec![], folded: vec![], turns: vec![] };
+    // Remember an unreadable record as empty until its stamp changes.
+    return entry;
   };
-  let mut numbered: Vec<(u32, String)> = vec![];
+  entry.title = fold(&r.title);
+  let mut push = |turn, text: &str| {
+    let message = collapse(text);
+    if !message.is_empty() {
+      entry.folded.push(fold(&message));
+      entry.messages.push(message);
+      entry.turns.push(turn);
+    }
+  };
   let mut counter = TurnCounter::default();
-  for turn in r.turns {
+  for Indexed(turn) in r.turns {
     match turn {
-      LiteTurn::User { text, auto } => {
-        let n = counter.user(auto == Some(true));
-        numbered.push((n, collapse(&text)));
-      }
-      LiteTurn::Agent { blocks } => {
+      LiteTurn::User(user) => push(counter.user(user.auto == Some(true)), &user.text),
+      LiteTurn::Agent(agent) => {
         let n = counter.agent();
-        for b in blocks {
-          match b {
-            LiteBlock::Text { markdown } => numbered.push((n, collapse(&markdown))),
-            LiteBlock::Steer { text } => numbered.push((n, collapse(&text))),
+        for Indexed(block) in agent.blocks {
+          match block {
+            LiteBlock::Text(reply) => push(n, &reply.markdown),
+            LiteBlock::Steer(steer) => push(n, &steer.text),
             LiteBlock::Other => {}
           }
         }
       }
-      // A role this build does not know is not numbered: read_session cannot read it either
+      // A role this build does not know is not numbered: read_session cannot read it either.
       LiteTurn::Other => {}
     }
   }
-  numbered.retain(|(_, m)| !m.is_empty());
-  let (turns, messages): (Vec<u32>, Vec<String>) = numbered.into_iter().unzip();
-  let folded = messages.iter().map(|m| fold(m)).collect();
-  Entry { stamp, title: fold(&r.title), messages, folded, turns }
+  entry
 }
 
 /// The text from a short lead before the first occurrence of `term` in `message`, `pos` being its byte offset in the
 /// folded copy. The match always sits near the start, even at the end of a long message, since the row cuts the tail
 fn snippet(message: &str, folded: &str, pos: usize, term: &str) -> String {
-  let chars: Vec<char> = message.chars().collect();
-  let at = folded.get(..pos).unwrap_or_default().chars().count();
-  let term_len = term.chars().count();
+  let ascii = message.is_ascii();
+  let at = if ascii {
+    pos
+  } else {
+    let chars = folded.get(..pos).unwrap_or_default().chars().count();
+    message.char_indices().nth(chars).map_or(message.len(), |(at, _)| at)
+  };
+  let lead = message.get(..at).unwrap_or_default();
   let mut start = at;
   let mut width = 0;
-  while start > 0 && width + col_width(chars[start - 1]) <= SNIPPET_BEFORE {
-    start -= 1;
-    width += col_width(chars[start]);
+  for (index, c) in lead.char_indices().rev() {
+    let columns = if ascii { 1 } else { col_width(c) };
+    if width + columns > SNIPPET_BEFORE {
+      break;
+    }
+    start = index;
+    width += columns;
   }
-  // A cut through a word moves forward to the next word start, as long as one comes before the match
+  // A cut through a word moves to the next word start if it comes before the match.
   if start > 0
-    && !chars[start - 1].is_whitespace()
-    && !chars[start].is_whitespace()
-    && let Some(space) = chars[start..at].iter().position(|c| c.is_whitespace())
+    && lead.get(..start).and_then(|s| s.chars().next_back()).is_some_and(|c| !c.is_whitespace())
+    && let Some(prefix) = lead.get(start..)
+    && prefix.chars().next().is_some_and(|c| !c.is_whitespace())
+    && let Some(space) = prefix.find(char::is_whitespace)
+    && let Some(c) = prefix.get(space..).and_then(|s| s.chars().next())
   {
-    start += space + 1;
+    start += space + c.len_utf8();
   }
-  let end = (start + SNIPPET_LEN).max(at + term_len).min(chars.len());
-  let mut out = String::new();
+
+  let tail = message.get(start..).unwrap_or_default();
+  let match_end = if ascii {
+    at - start + term.len()
+  } else {
+    lead.get(start..).unwrap_or_default().chars().count() + term.chars().count()
+  };
+  let limit = SNIPPET_LEN.max(match_end);
+  let end = if ascii { limit.min(tail.len()) } else { tail.char_indices().nth(limit).map_or(tail.len(), |(at, _)| at) };
+  let mut out = String::with_capacity(end + 2 * '…'.len_utf8());
   if start > 0 {
     out.push('…');
   }
-  out.extend(&chars[start..end]);
-  if end < chars.len() {
+  out.push_str(tail.get(..end).unwrap_or_default());
+  if end < tail.len() {
     out.push('…');
   }
   out
@@ -197,83 +363,79 @@ pub fn terms_of(query: &str) -> Vec<String> {
   fold(&cut).split_whitespace().filter(|t| seen.insert(t.to_string())).map(str::to_owned).collect()
 }
 
-/// One per manager: the cache outlives single searches and is shared by every view of this sidecar
-#[derive(Default)]
+/// One per manager: the cache outlives single searches and is shared by every view of this sidecar.
 pub struct SessionSearch {
   cache: Arc<Mutex<HashMap<String, Entry>>>,
-  refresh: tokio::sync::Mutex<()>,
+  refresh: Arc<Semaphore>,
+}
+
+impl Default for SessionSearch {
+  fn default() -> Self {
+    Self { cache: Default::default(), refresh: Arc::new(Semaphore::new(1)) }
+  }
 }
 
 impl SessionSearch {
-  /// Search through the store's unified read path. Concurrent refreshes take turns, so a burst of keystrokes never
-  /// parses the same record twice.
+  /// Search through the store's unified read path.
   pub async fn search(&self, store: Arc<TranscriptStore>, query: &str) -> Vec<SessionHit> {
     let terms = terms_of(query);
     if terms.is_empty() {
       return vec![];
     }
-    let _refresh = self.refresh.lock().await;
-    self.refresh(&store).await;
-    let cache = self.cache.clone();
-    tokio::task::spawn_blocking(move || {
-      let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-      let mut hits: Vec<(Option<SystemTime>, SessionHit)> =
-        cache.iter().filter_map(|(id, e)| hit_of(id, e, &terms).map(|h| (e.stamp.0, h))).collect();
-      hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-      hits.truncate(HITS_MAX);
-      hits.into_iter().map(|(_, h)| h).collect()
-    })
-    .await
-    .unwrap_or_default()
+    self
+      .with_refreshed(store, move |cache| {
+        let mut hits: Vec<(Option<SystemTime>, SessionHit)> =
+          cache.iter().filter_map(|(id, e)| hit_of(id, e, &terms).map(|h| (e.stamp.0, h))).collect();
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+        hits.truncate(HITS_MAX);
+        hits.into_iter().map(|(_, h)| h).collect()
+      })
+      .await
   }
-}
 
-impl SessionSearch {
-  /// The conversation hits among `ids` (every record when None) for an agent's `search_sessions`: id → (turn, snippet).
-  /// Same matching as the history list; a session whose terms all sit in its title is the caller's to add
+  /// The conversation hits among `ids` for an agent's `search_sessions`: id → (turn, snippet).
   pub async fn tool_hits(&self, store: Arc<TranscriptStore>, query: &str, ids: Option<HashSet<String>>) -> HashMap<String, (u32, String)> {
     let terms = terms_of(query);
     if terms.is_empty() {
       return HashMap::new();
     }
-    let _refresh = self.refresh.lock().await;
-    self.refresh(&store).await;
+    self
+      .with_refreshed(store, move |cache| {
+        cache
+          .iter()
+          .filter(|(id, _)| ids.as_ref().is_none_or(|ids| ids.contains(*id)))
+          .filter_map(|(id, e)| numbered_hit(id, e, &terms).map(|(turn, h)| (id.clone(), (turn, h.snippet))))
+          .collect()
+      })
+      .await
+  }
+
+  async fn with_refreshed<T: Default + Send + 'static>(
+    &self,
+    store: Arc<TranscriptStore>,
+    query: impl FnOnce(&HashMap<String, Entry>) -> T + Send + 'static,
+  ) -> T {
+    // Keep refreshes in order, including when a caller cancels a running blocking scan.
+    let Ok(permit) = self.refresh.clone().acquire_owned().await else { return T::default() };
+    let sources = store.search_sources().await;
     let cache = self.cache.clone();
     tokio::task::spawn_blocking(move || {
-      let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-      cache
-        .iter()
-        .filter(|(id, _)| ids.as_ref().is_none_or(|ids| ids.contains(*id)))
-        .filter_map(|(id, e)| numbered_hit(id, e, &terms).map(|(turn, h)| (id.clone(), (turn, h.snippet))))
-        .collect()
+      let _permit = permit;
+      let dirty: Vec<_> = {
+        let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        sources.iter().filter(|src| cache.get(&src.id).is_none_or(|entry| entry.stamp != src.stamp)).collect()
+      };
+      let entries = store.scan_sources(&dirty, true, |src, raw| Some(entry_of(src.stamp, raw)));
+      let present: HashSet<_> = sources.iter().map(|src| src.id.as_str()).collect();
+      let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+      for (src, entry) in entries {
+        cache.insert(src.id.clone(), entry);
+      }
+      cache.retain(|id, _| present.contains(id.as_str()));
+      query(&cache)
     })
     .await
     .unwrap_or_default()
-  }
-}
-
-impl SessionSearch {
-  /// Bring the cache in line with the store: new or changed records are read, vanished ones dropped. The record files
-  /// are listed and stamped as they are (no catalogue reconcile per keystroke); a database body goes by its `updatedAt`
-  /// and is read from its rows without building the record
-  async fn refresh(&self, store: &Arc<TranscriptStore>) {
-    let sources = store.search_sources().await;
-    let (cache, store) = (self.cache.clone(), store.clone());
-    let _ = tokio::task::spawn_blocking(move || {
-      let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-      let mut present = HashSet::new();
-      for source in sources {
-        present.insert(source.id.clone());
-        if cache.get(&source.id).is_some_and(|entry| entry.stamp == source.stamp) {
-          continue;
-        }
-        let raw = if source.in_database { store.body_text(&source.id, true) } else { store.file_text(&source.id) };
-        let Some(raw) = raw else { continue };
-        cache.insert(source.id, entry_of(source.stamp, &raw));
-      }
-      cache.retain(|id, _| present.contains(id));
-    })
-    .await;
   }
 }
 
@@ -301,6 +463,26 @@ mod tests {
     assert!(hit_of("a", &e, &terms_of("secret")).is_none());
     assert!(hit_of("a", &e, &terms_of("needle")).is_none());
     assert_eq!(hit_of("a", &e, &terms_of("ANSWER")).unwrap().snippet, "The **answer**");
+  }
+
+  #[test]
+  fn tag_order_and_legacy_whitespace_keep_the_same_turn_and_first_hit() {
+    let e = entry(
+      "Parser",
+      r#"[{"text":"\u000b Setup \t","role":"user"},{"role":"agent","blocks":[
+        {"text":{"nested":["needle",{"fake":"needle"}]},"type":"future_block"},
+        {"type":"thought","text":"needle"},
+        {"markdown":"First needle","type":"text","text":false}]},
+        {"text":"go on","auto":true,"role":"user"},
+        {"role":"agent","blocks":[{"text":"follow\u000bup","type":"steer"}]}]"#,
+    );
+    assert_eq!(e.messages, ["Setup", "First needle", "go on", "follow up"]);
+    assert_eq!(e.turns, [1, 1, 1, 1]);
+    let (turn, hit) = numbered_hit("s", &e, &terms_of("parser needle follow")).unwrap();
+    assert_eq!((turn, hit.snippet.as_str()), (1, "First needle"));
+
+    let invalid = entry("Bad", r#"[{"role":"agent","blocks":[{"type":"thought","type":"text","markdown":"needle"}]}]"#);
+    assert!(invalid.messages.is_empty());
   }
 
   #[test]
@@ -339,6 +521,51 @@ mod tests {
     assert_eq!(hit_of("a", &e, &terms_of("äbc")).unwrap().snippet, "…会话搜索 ÄBC");
   }
 
+  #[test]
+  fn snippets_equal_the_character_based_baseline() {
+    fn reference(message: &str, folded: &str, pos: usize, term: &str) -> String {
+      let chars: Vec<char> = message.chars().collect();
+      let at = folded.get(..pos).unwrap_or_default().chars().count();
+      let mut start = at;
+      let mut width = 0;
+      while start > 0 && width + col_width(chars[start - 1]) <= SNIPPET_BEFORE {
+        start -= 1;
+        width += col_width(chars[start]);
+      }
+      if start > 0
+        && !chars[start - 1].is_whitespace()
+        && !chars[start].is_whitespace()
+        && let Some(space) = chars[start..at].iter().position(|c| c.is_whitespace())
+      {
+        start += space + 1;
+      }
+      let end = (start + SNIPPET_LEN).max(at + term.chars().count()).min(chars.len());
+      let mut out = String::new();
+      if start > 0 {
+        out.push('…');
+      }
+      out.extend(&chars[start..end]);
+      if end < chars.len() {
+        out.push('…');
+      }
+      out
+    }
+
+    for message in [
+      "word ".repeat(10_000) + "Needle",
+      "İ Ⱥ Ä 中 👀 Needle ".repeat(40),
+      "xx\u{000b}aaaaa\u{2003}needle Longword".into(),
+    ] {
+      let message = collapse(&message);
+      let folded = fold(&message);
+      for term in [fold("Needle"), fold("İ"), fold("Ⱥ"), "中".into(), "👀".into(), folded.chars().take(190).collect()] {
+        for (pos, _) in folded.match_indices(term.as_str()) {
+          assert_eq!(snippet(&message, &folded, pos, &term), reference(&message, &folded, pos, &term));
+        }
+      }
+    }
+  }
+
   // The numbers must be read_session's: session_digest::rounds over the same record
   #[test]
   fn messages_carry_the_turn_numbers_read_session_uses() {
@@ -374,13 +601,33 @@ mod tests {
     let old = root.path().join("legacy.json");
     std::fs::write(&old, r#"{"id":"legacy","agent":"claude","cwd":"/w","updatedAt":"1","turns":[{"role":"user","text":"needle in a file"}]}"#).unwrap();
     std::fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400)).unwrap();
+    let packed: crate::record::SessionRecord = serde_json::from_value(serde_json::json!({
+      "id": "packed", "agent": "claude", "cwd": "/w", "updatedAt": "1",
+      "turns": [{ "role": "user", "text": "x".repeat(crate::pack::PACK_MIN as usize) },
+                { "role": "agent", "blocks": [{ "type": "text", "markdown": "needle in the archive" }] }]
+    }))
+    .unwrap();
+    let packed_path = root.path().join("packed.json");
+    std::fs::write(&packed_path, serde_json::to_vec(&packed).unwrap()).unwrap();
+    crate::pack::pack(root.path(), "packed", SystemTime::now() + crate::pack::PACK_AFTER).unwrap().unwrap();
+    std::fs::File::options().write(true).open(&packed_path).unwrap().set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(172_800)).unwrap();
+    for i in 0..9 {
+      std::fs::write(root.path().join(format!("other{i}.json")), r#"{"title":"Other","turns":[{"role":"user","text":"elsewhere"}]}"#).unwrap();
+    }
+
     let record: crate::record::SessionRecord = serde_json::from_value(serde_json::json!({
       "id": "recent", "agent": "claude", "cwd": "/w", "updatedAt": "2", "turns": [{ "role": "user", "text": "needle in the database" }]
     }))
     .unwrap();
     store.flush(Arc::new(record)).await.unwrap();
-    let hits = SessionSearch::default().search(store, "needle").await;
-    assert_eq!(hits.iter().map(|hit| hit.id.as_str()).collect::<Vec<_>>(), ["recent", "legacy"]);
+    let search = SessionSearch::default();
+    let hits = search.search(store.clone(), "needle").await;
+    assert_eq!(
+      hits.iter().map(|hit| (hit.id.as_str(), hit.snippet.as_str())).collect::<Vec<_>>(),
+      [("recent", "needle in the database"), ("packed", "needle in the archive"), ("legacy", "needle in a file")]
+    );
+    let tool = search.tool_hits(store, "needle", Some(HashSet::from(["packed".into(), "legacy".into()]))).await;
+    assert_eq!(tool, HashMap::from([("packed".into(), (1, "needle in the archive".into())), ("legacy".into(), (1, "needle in a file".into()))]));
   }
 
   #[test]

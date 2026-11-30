@@ -13,8 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+use tokio::sync::Semaphore;
 
 use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::models::{FUSION, parse_model_name};
@@ -24,6 +26,7 @@ use acpira_shared::usage::{UsageModel, UsageRow, UsageSession, UsageView};
 
 use crate::acp::vendors::{kimi_failure, pi_usage};
 use crate::store::data_dir::home_dir;
+use crate::store::session_search::{Indexed, IndexedVariant};
 use crate::store::transcript_store::TranscriptStore;
 
 pub const INDEX_FILE: &str = "usage-index.json";
@@ -95,7 +98,7 @@ struct LiteRecord {
   #[serde(default)]
   updated_at: String,
   #[serde(default)]
-  turns: Vec<LiteTurn>,
+  turns: Vec<Indexed<LiteTurn>>,
   #[serde(default)]
   controls: SessionControls,
   #[serde(default)]
@@ -118,21 +121,36 @@ struct LiteSubagent {
   #[serde(default)]
   model: Option<String>,
   #[serde(default)]
-  turns: Vec<LiteTurn>,
+  turns: Vec<Indexed<LiteTurn>>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 enum LiteTurn {
-  User {
-    #[serde(default)]
-    auto: Option<bool>,
-    #[serde(default)]
-    settings: Option<LiteSettings>,
-  },
+  User(LiteUserTurn),
   Agent(Box<LiteAgentTurn>),
   #[serde(other)]
   Other,
+}
+
+impl IndexedVariant for LiteTurn {
+  const TAG: &'static str = "role";
+
+  fn from_tag<'de, D: Deserializer<'de>>(tag: &str, fields: D) -> Result<Self, D::Error> {
+    match tag {
+      "user" => LiteUserTurn::deserialize(fields).map(Self::User),
+      "agent" => Box::<LiteAgentTurn>::deserialize(fields).map(Self::Agent),
+      _ => IgnoredAny::deserialize(fields).map(|_| Self::Other),
+    }
+  }
+}
+
+#[derive(Deserialize)]
+struct LiteUserTurn {
+  #[serde(default)]
+  auto: Option<bool>,
+  #[serde(default)]
+  settings: Option<LiteSettings>,
 }
 
 #[derive(Deserialize)]
@@ -145,7 +163,7 @@ struct LiteSettings {
 #[serde(rename_all = "camelCase")]
 struct LiteAgentTurn {
   #[serde(default)]
-  blocks: Vec<LiteBlock>,
+  blocks: Vec<Indexed<LiteBlock>>,
   #[serde(default)]
   usage: Option<TurnUsage>,
   #[serde(default)]
@@ -161,12 +179,27 @@ struct LiteAgentTurn {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum LiteBlock {
-  ToolCall {
-    #[serde(default, rename = "diffStat")]
-    diff_stat: Option<DiffStat>,
-  },
+  ToolCall(LiteTool),
   #[serde(other)]
   Other,
+}
+
+impl IndexedVariant for LiteBlock {
+  const TAG: &'static str = "type";
+
+  fn from_tag<'de, D: Deserializer<'de>>(tag: &str, fields: D) -> Result<Self, D::Error> {
+    match tag {
+      "tool_call" => LiteTool::deserialize(fields).map(Self::ToolCall),
+      _ => IgnoredAny::deserialize(fields).map(|_| Self::Other),
+    }
+  }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LiteTool {
+  #[serde(default)]
+  diff_stat: Option<DiffStat>,
 }
 
 #[derive(Deserialize)]
@@ -231,12 +264,12 @@ fn tokens_of(u: &TurnUsage) -> (u64, u64, u64, u64) {
   ((input + output).max(num(u.total)), input, output, num(u.cached_read))
 }
 
-fn tool_facts(blocks: &[LiteBlock]) -> (u64, u64, u64) {
+fn tool_facts(blocks: &[Indexed<LiteBlock>]) -> (u64, u64, u64) {
   let (mut tools, mut added, mut removed) = (0, 0, 0);
-  for b in blocks {
-    if let LiteBlock::ToolCall { diff_stat } = b {
+  for Indexed(block) in blocks {
+    if let LiteBlock::ToolCall(tool) = block {
       tools += 1;
-      if let Some(d) = diff_stat {
+      if let Some(d) = &tool.diff_stat {
         added += d.add;
         removed += d.del;
       }
@@ -255,11 +288,11 @@ fn digest(raw: &[u8], vendor: Option<&VendorDirs>) -> Option<Digest> {
   let mut turns = vec![];
   let mut sent: Option<&LiteSettings> = None;
   let mut prompt = false;
-  for (i, turn) in r.turns.iter().enumerate() {
+  for (i, Indexed(turn)) in r.turns.iter().enumerate() {
     match turn {
-      LiteTurn::User { auto, settings } => {
-        sent = settings.as_ref();
-        prompt = *auto != Some(true);
+      LiteTurn::User(user) => {
+        sent = user.settings.as_ref();
+        prompt = user.auto != Some(true);
       }
       LiteTurn::Agent(a) => {
         let was_prompt = std::mem::take(&mut prompt);
@@ -288,7 +321,7 @@ fn digest(raw: &[u8], vendor: Option<&VendorDirs>) -> Option<Digest> {
     }
   }
   for sub in r.subagents.iter().flatten() {
-    for (i, turn) in sub.turns.iter().enumerate() {
+    for (i, Indexed(turn)) in sub.turns.iter().enumerate() {
       let LiteTurn::Agent(a) = turn else { continue };
       let reported = a.usage.as_ref().and_then(|u| u.model.as_deref()).or(sub.model.as_deref());
       let (model, name) = match reported {
@@ -428,43 +461,48 @@ pub struct UsageIndex {
   path: PathBuf,
   vendor: VendorDirs,
   index: Arc<Mutex<Option<IndexFile>>>,
-  refresh: tokio::sync::Mutex<()>,
+  refresh: Arc<Semaphore>,
 }
 
 impl UsageIndex {
   pub fn new(root: &Path, vendor: VendorDirs) -> Self {
-    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), refresh: Default::default() }
+    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), refresh: Arc::new(Semaphore::new(1)) }
   }
 
-  /// Bring the index in line with the store and fold it for the page. Reads take turns, so the page opened twice
-  /// while the backfill runs scans once
+  /// Bring the index in line with the store and fold it for the page. Concurrent reads share the backfill.
   pub async fn view(&self, store: Arc<TranscriptStore>) -> UsageView {
-    let _refresh = self.refresh.lock().await;
+    let Ok(permit) = self.refresh.clone().acquire_owned().await else { return UsageView::default() };
     let sources = store.search_sources().await;
     let (index, path, vendor) = (self.index.clone(), self.path.clone(), self.vendor.clone());
     tokio::task::spawn_blocking(move || {
-      let mut slot = index.lock().unwrap_or_else(|e| e.into_inner());
-      let index = slot.get_or_insert_with(|| load(&path));
-      let mut changed = false;
-      for source in sources {
+      // Own the index while reading and saving it, even if the waiting request is cancelled.
+      let _permit = permit;
+      let cached = index.lock().unwrap_or_else(|e| e.into_inner()).take();
+      let mut current = cached.unwrap_or_else(|| load(&path));
+      let dirty: Vec<_> =
+        sources.iter().filter(|src| current.sessions.get(&src.id).is_none_or(|e| e.stamp != stamp_of(src.stamp))).collect();
+      let updates = store.scan_sources(&dirty, false, |_, raw| digest(raw, Some(&vendor)));
+      let changed = !updates.is_empty();
+      for (source, d) in updates {
         let stamp = stamp_of(source.stamp);
-        if index.sessions.get(&source.id).is_some_and(|e| e.stamp == stamp) {
-          continue;
-        }
-        let raw = if source.in_database { store.body_text(&source.id, false) } else { store.file_text(&source.id) };
-        let Some(d) = raw.and_then(|raw| digest(&raw, Some(&vendor))) else { continue };
-        let entry = index.sessions.entry(source.id).or_insert_with(|| SessionEntry { stamp, agent: String::new(), cwd: String::new(), turns: BTreeMap::new() });
+        let entry = current.sessions.entry(source.id.clone()).or_insert_with(|| SessionEntry {
+          stamp,
+          agent: String::new(),
+          cwd: String::new(),
+          turns: BTreeMap::new(),
+        });
         entry.stamp = stamp;
         entry.agent = d.agent;
         entry.cwd = d.cwd;
-        // Turns the record still holds are read again (a live turn grows); the ones it dropped stay as they were
+        // A live turn grows; the index keeps the facts from turns the record dropped.
         entry.turns.extend(d.turns);
-        changed = true;
       }
       if changed {
-        save(&path, index);
+        save(&path, &current);
       }
-      view_of(index)
+      let view = view_of(&current);
+      *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(current);
+      view
     })
     .await
     .unwrap_or_default()
@@ -548,6 +586,80 @@ mod tests {
     let (key, t) = &d.turns[0];
     assert_eq!(key, "sc1:5");
     assert_eq!((t.tokens, t.turn, t.name.as_deref()), (15, false, Some("haiku")));
+  }
+
+  #[test]
+  fn reordered_tags_preserve_legacy_usage_facts() {
+    let d = read(
+      r#"{"agent":"claude","turns":[
+        {"text":"prompt","role":"user"},
+        {"startedAt":6,"blocks":[{"rawInput":{"diffStat":{"add":300}},"diffStat":{"add":8,"del":2},"type":"tool_call"},
+          {"diffStat":{"add":300},"type":"future_block"}],"role":"agent","usage":{"input":7,"output":3}}]}"#,
+    );
+    assert_eq!(d.turns, vec![("t6".into(), TurnFact {
+      at: 6, tokens: 10, input: 7, output: 3, turn: true, prompt: true, tools: 1, added: 8, removed: 2, ..Default::default()
+    })]);
+  }
+
+  #[tokio::test]
+  async fn cold_backfill_preserves_rows_and_the_facts_of_removed_turns() {
+    use crate::store::{pack, record::SessionRecord};
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sessions");
+    std::fs::create_dir(&dir).unwrap();
+    let record = |id: &str| -> SessionRecord {
+      serde_json::from_value(json!({
+        "id": id, "agent": "claude", "cwd": "/example", "updatedAt": "2026-01-01T00:00:00.000Z",
+        "turns": [
+          {"role":"user","text":"long prompt ".repeat(6_000)},
+          {"role":"agent","startedAt":HOUR_MS + 5,"respondedAt":HOUR_MS + 25,"endedAt":HOUR_MS + 525,"idleMs":100,
+            "usage":{"input":100,"cachedRead":900,"output":50,"model":"provider/model"},
+            "blocks":[
+              {"type":"thought","text":"not tokens".repeat(10_000)},
+              {"type":"tool_call","id":"1","kind":"edit","verb":"Edit","status":"completed","diffStat":{"add":5,"del":2},
+                "contents":[{"type":"text","text":"tool output".repeat(10_000)},
+                  {"type":"diff","lines":[],"source":{"path":"file.txt","oldText":"old".repeat(25_000),"newText":"new".repeat(25_000)}}]}
+            ]}
+        ],
+        "subagents": [{"id":"child","turnIndex":0,"visibility":"session","state":"completed","stateSource":"agent","announcedAt":1,
+          "model":"provider/model","turns":[{"role":"agent","startedAt":HOUR_MS + 9,"usage":{"input":10,"output":5}}]}]
+      }))
+      .unwrap()
+    };
+    let packed = dir.join("a-packed.json");
+    std::fs::write(&packed, serde_json::to_vec(&record("a-packed")).unwrap()).unwrap();
+    pack::pack(&dir, "a-packed", SystemTime::now() + pack::PACK_AFTER).unwrap().unwrap();
+    for i in 0..9 {
+      std::fs::write(dir.join(format!("empty{i}.json")), br#"{"agent":"claude","cwd":"/example","turns":[]}"#).unwrap();
+    }
+    let store = TranscriptStore::new(dir, Arc::new(|_| {}), None);
+    let db_record = record("b-sqlite");
+    store.flush(Arc::new(db_record.clone())).await.unwrap();
+
+    let vendor = VendorDirs { kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let index = UsageIndex::new(root.path(), vendor.clone());
+    let row = |session| UsageRow {
+      at: HOUR_MS, session, model: Some(0), tokens: 1065, input: 1010, output: 55, cached_read: 900,
+      turns: 1, prompts: 1, work_ms: 400, longest_ms: 400, tools: 1, added: 5, removed: 2,
+    };
+    let expected = UsageView {
+      sessions: vec![UsageSession { agent: "claude".into(), cwd: "/example".into() }; 2],
+      models: vec![UsageModel { id: "provider/model".into(), name: "model".into() }],
+      rows: vec![row(0), row(1)],
+    };
+    let (first, also) = tokio::join!(index.view(store.clone()), index.view(store.clone()));
+    assert_eq!(first, expected);
+    assert_eq!(also, expected);
+
+    std::fs::remove_file(packed).unwrap();
+    store.flush(Arc::new(SessionRecord { turns: vec![], subagents: None, ..db_record })).await.unwrap();
+    assert_eq!(index.view(store.clone()).await, expected);
+    let persisted = load(&root.path().join(INDEX_FILE));
+    assert_eq!(persisted.version, VERSION);
+    assert_eq!(view_of(&persisted), expected);
+    assert_eq!(UsageIndex::new(root.path(), vendor).view(store).await, expected);
   }
 
   #[test]
