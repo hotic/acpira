@@ -53,6 +53,7 @@ Rounds, threads, duties and delivery: `transcript-pipeline.md` (Cross-harness su
   - `readOnlyHint: true` because Claude Code 2.1.224 runs MCP tools concurrently only then; `_meta` `anthropic/alwaysLoad` keeps it out of ToolSearch.
   - Server instructions say `@name` means a persona; without that, a model seeing only a deferred tool name takes `@name` for its own agent.
   - `wait: true` blocks up to 25 min for Claude Code and the built-in agent, else 50 s, under Codex's 60 s `tool_timeout_sec` default; then it answers "still working".
+  - A steer can overtake prompt startup in Codex or agy even over one stdin. Wait for child activity and keep agy's replacement prompt or Codex's late detached turn on the original node.
 
 ## Handoff pack
 

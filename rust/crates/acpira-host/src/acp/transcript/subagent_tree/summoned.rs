@@ -3,11 +3,11 @@
 
 use acpira_shared::subagents::{SIDEKICK_ID, SubagentHarness, SubagentPeer, SubagentState, SubagentVisibility};
 use acpira_shared::num::Num;
-use acpira_shared::transcript::{AgentBlock, AgentTurn, ContextUse, ToolCallBlock, Turn, TurnStop, TurnUsage};
+use acpira_shared::transcript::{AgentBlock, AgentTurn, ContextUse, SteerBlock, ToolCallBlock, Turn, TurnStop, TurnUsage};
 
 use super::{Node, RelayOpen, RelayRound, RouteCtx, SubagentTree};
 use crate::acp::transcript::merge_usage;
-use crate::acp::transcript::normalize::end_turn;
+use crate::acp::transcript::normalize::{end_turn, push_steer};
 use crate::i18n::t;
 use crate::util::now_ms;
 
@@ -207,6 +207,13 @@ impl SubagentTree {
       Some(h) if h.mode != mode => h.mode = mode,
       _ => return,
     }
+    self.bump(id);
+  }
+
+  pub(crate) fn relay_steer(&mut self, id: &str, text: String) {
+    let Some(i) = self.idx(id) else { return };
+    let block = SteerBlock { id: crate::util::random_uuid(), text, attachments: None };
+    push_steer(&mut self.nodes[i].state, block);
     self.bump(id);
   }
 

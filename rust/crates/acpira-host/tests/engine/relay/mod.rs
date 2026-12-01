@@ -16,6 +16,7 @@ use crate::fake_or_skip;
 use crate::support::{Disposing, Harness, expect_match, until, v};
 
 mod rounds;
+mod steering;
 mod hub;
 mod rows;
 mod deliveries;

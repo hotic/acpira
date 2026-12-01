@@ -55,8 +55,7 @@ impl AcpSession {
     let mut moved = false;
     for p in &core.questions.pending {
       let Some(node) = p.node_id.as_deref().filter(|_| core.questions.callers.contains(&p.block_id)) else { continue };
-      let Some(thread) = core.tree.relay_thread_of(node) else { continue };
-      if core.relays.waiters.contains_key(&thread) {
+      if core.tree.relay_thread_of(node).is_none() || core.relays.waiters.contains_key(node) {
         continue;
       }
       let gone = match core.relays.ledger.iter().find(|o| o.node == node).and_then(|o| o.owner.as_deref()) {
@@ -132,7 +131,7 @@ impl AcpSession {
         .ledger
         .iter()
         .filter(|o| o.owner.is_none() && o.state == Owed::Running)
-        .filter(|o| c.tree.relay_thread_of(&o.node).is_none_or(|th| !c.relays.waiters.contains_key(&th)))
+        .filter(|o| !c.relays.waiters.contains_key(&o.node))
         .filter_map(|o| Self::relay_question(&c, &o.node).map(|(b, _)| (o.node.clone(), b)))
         .filter(|(_, b)| !c.relays.told.contains(b))
         .collect();
@@ -224,6 +223,7 @@ impl AcpSession {
   pub(crate) fn relay_close(&self, c: &mut Core) -> (Vec<Arc<AgentProcess>>, watch::Receiver<usize>) {
     c.relays.closed = true;
     c.relays.rounds.clear();
+    c.relays.inputs.clear();
     for (_, cancel) in c.relays.cancels.drain() {
       cancel.cancel();
     }

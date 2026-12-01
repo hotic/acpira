@@ -57,9 +57,9 @@ async fn a_call_past_its_deadline_answers_still_working_and_a_wait_call_collects
   assert!(text.contains("is still working"), "{text}");
   let thread = thread_of(&text);
   assert_eq!(nodes(&s)[0]["state"], "running");
-  // A new prompt on a busy thread is refused; an empty one waits
+  // This CLI offers no steering: guidance is refused and an empty prompt still waits for the original task.
   let (ok, busy) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..ask("", "relay: more") }).await);
-  assert!(!ok && busy.contains("still working"), "{busy}");
+  assert!(!ok && busy.contains("does not support mid-turn guidance"), "{busy}");
   let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
   assert!(ok);
   assert!(text.starts_with("reply to relay: slow job (round 1, mode agent)"), "{text}");

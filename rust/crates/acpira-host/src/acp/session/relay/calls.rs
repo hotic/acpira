@@ -170,8 +170,8 @@ impl AcpSession {
           who(&persona)
         )));
       }
-      Ok(Start::Answered { thread, persona }) => self.relay_wait(&thread, &persona, deadline, &out).await,
-      Ok(Start::Started { thread, persona }) | Ok(Start::Wait { thread, persona }) => self.relay_wait(&thread, &persona, deadline, &out).await,
+      Ok(Start::Answered { thread, persona }) | Ok(Start::Started { thread, persona }) => self.relay_wait(&thread, None, &persona, deadline, &out).await,
+      Ok(Start::Wait { thread, node, persona }) => self.relay_wait(&thread, Some(node), &persona, deadline, &out).await,
       Ok(Start::Ended(reply)) => {
         let _ = out.send(reply);
       }
@@ -263,7 +263,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     for (i, (thread, persona)) in threads.iter().enumerate() {
       let (one, mut lines) = mpsc::unbounded_channel::<HubReply>();
       let (s, th, p) = (self.clone(), thread.clone(), persona.clone());
-      tokio::spawn(async move { s.relay_wait(&th, &p, deadline, &one).await });
+      tokio::spawn(async move { s.relay_wait(&th, None, &p, deadline, &one).await });
       let tx = tx.clone();
       tokio::spawn(async move {
         while let Some(r) = lines.recv().await {
@@ -358,7 +358,8 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     if depth >= MAX_DEPTH {
       return Err(anyhow!("Summoned agents may not summon further than {MAX_DEPTH} levels deep."));
     }
-    let mut thread = args.thread.as_deref().map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned);
+    let requested_thread = args.thread.as_deref().map(str::trim).filter(|x| !x.is_empty());
+    let mut thread = requested_thread.map(str::to_owned);
     let prompt = args.prompt.trim().to_owned();
     let early = args.early == Some(true);
     // `answers` holding no answer counts as left out: a client that fills in every parameter (a strict schema) sends
@@ -390,6 +391,10 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       let th = thread.clone().unwrap_or_default();
       let shown = node_persona(h, name.as_deref());
       if *state == SubagentState::Running {
+        // A task that implicitly picked an idle thread cannot steer a competing call that just claimed it.
+        if requested_thread.is_none() {
+          return Err(busy(&shown, &th));
+        }
         // A child waiting on a question: `answers` (or a prompt, for a single question) answers it, like the user's card
         let open = { Self::relay_question(&self.core.lock(), node) };
         if let Some((block, questions)) = open
@@ -404,9 +409,14 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
           return Err(anyhow!("{} has no open question now (the user may have answered it already).", who(&shown)));
         }
         if prompt.is_empty() {
-          return Ok(Start::Wait { thread: th, persona: shown });
+          return Ok(Start::Wait { thread: th, node: node.clone(), persona: shown });
         }
-        return Err(busy(&shown, &th));
+        self.relay_steer(node, &th, prompt).await?;
+        return Ok(if args.wait == Some(true) {
+          Start::Wait { thread: th, node: node.clone(), persona: shown }
+        } else {
+          Start::Ended(HubReply::Done(format!("Guidance sent to {} (thread: {th}). Its round continues.", who(&shown))))
+        });
       }
       if answers.is_some() {
         return Err(anyhow!("{} has no open question: its round is over.", who(&shown)));
@@ -454,7 +464,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     let cancel = crate::acp::transport::cancel::Cancel::new();
     // Everything that decides whether the round may start, and the round's registration, happen under one lock: two
     // calls on one thread cannot both start a round, and a waiter always finds the round it was told about
-    let (node, thread, starting) = {
+    let (node, thread, starting, input) = {
       let mut c = self.core.lock();
       if c.relays.closed {
         return Err(anyhow!("This Acpira session is closing."));
@@ -497,6 +507,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         tree.relay_link_call(&node, &call.tool_call_id, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
       }
       c.relays.rounds.insert(thread.clone(), rx);
+      let input = c.relays.open_input(&node);
       c.relays.cancels.insert(node.clone(), cancel.clone());
       let cohort = match caller.as_deref() {
         None => turn_index,
@@ -506,12 +517,12 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       // Counted from here until its process is registered or ended, so a close right now still waits for it
       let starting = Starting::enter(&c.relays.starting);
       self.touch(&mut c);
-      (node, thread, starting)
+      (node, thread, starting, input)
     };
     let me = self.clone();
     let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, peer, depth, prompt: prompt.clone(), handoff, cancel };
     tokio::spawn(async move {
-      let end = me.clone().relay_round(&round, starting).await;
+      let end = me.clone().relay_round(&round, starting, input).await;
       let reply = {
         let mut c = me.core.lock();
         match &end {
@@ -527,12 +538,13 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
             }
           }
         }
-        let waited = c.relays.waiters.get(&round.thread).is_some_and(|n| *n > 0);
+        let waited = c.relays.waiters.contains_key(&round.node);
         if let Some(o) = c.relays.owing(&round.node).filter(|o| o.state == Owed::Running) {
           o.state = if waited { Owed::Read } else { Owed::Unread };
         }
         me.drain_terminal(&mut c);
         c.relays.rounds.remove(&round.thread);
+        c.relays.inputs.remove(&round.node);
         c.relays.cancels.remove(&round.node);
         c.relays.ended.send_modify(|n| *n += 1);
         me.touch(&mut c);
@@ -574,13 +586,13 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       let mut c = self.core.lock();
       let rx = c.relays.rounds.get(th).cloned();
       if rx.is_some() {
-        *c.relays.waiters.entry(th.to_owned()).or_default() += 1;
+        *c.relays.waiters.entry(node.clone()).or_default() += 1;
       }
       rx
     };
     self.cancel_subagent(&node).await;
     if let Some(mut rx) = rx {
-      let _waiting = Waiting { session: self, thread: th };
+      let _waiting = Waiting { session: self, node: &node };
       let _ = tokio::time::timeout(STOP_WAIT, rx.wait_for(Option::is_some)).await;
     }
     let mut c = self.core.lock();
@@ -603,21 +615,26 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
   }
 
   /// Wait for the thread's running round up to the deadline, with progress lines meanwhile
-  async fn relay_wait(&self, thread: &str, persona: &SubagentPersona, deadline: Duration, out: &mpsc::UnboundedSender<HubReply>) {
-    let rx = {
+  async fn relay_wait(&self, thread: &str, node: Option<String>, persona: &SubagentPersona, deadline: Duration, out: &mpsc::UnboundedSender<HubReply>) {
+    let (node, rx) = {
       let mut c = self.core.lock();
-      let rx = c.relays.rounds.get(thread).cloned();
+      let latest = c.tree.relay_latest(thread).map(|r| r.node);
+      let Some(node) = node.or_else(|| latest.clone()) else {
+        let _ = out.send(final_reply(Err("is gone.".into()), thread, persona));
+        return;
+      };
+      let rx = c.relays.rounds.get(thread).filter(|_| latest.as_ref() == Some(&node)).cloned();
       if rx.is_some() {
-        *c.relays.waiters.entry(thread.to_owned()).or_default() += 1;
+        *c.relays.waiters.entry(node.clone()).or_default() += 1;
       }
-      rx
+      (node, rx)
     };
     let Some(mut rx) = rx else {
       // The round ended between the call's check and now: its outcome is on the node
-      let _ = out.send(self.relay_read(thread, persona));
+      let _ = out.send(self.relay_read(&node, thread, persona));
       return;
     };
-    let _waiting = Waiting { session: self, thread };
+    let _waiting = Waiting { session: self, node: &node };
     let mut asked = self.core.lock().relays.asked.subscribe();
     asked.borrow_and_update();
     let until = tokio::time::Instant::now() + deadline;
@@ -625,11 +642,11 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
     tick.tick().await;
     loop {
       if rx.borrow().is_some() {
-        let _ = out.send(self.relay_read(thread, persona));
+        let _ = out.send(self.relay_read(&node, thread, persona));
         return;
       }
       // The child asks something: the call answers with the question, so the caller can answer it
-      if let Some(text) = self.relay_asking(thread, persona) {
+      if let Some(text) = self.relay_asking(&node, thread, persona) {
         let _ = out.send(HubReply::Done(text));
         return;
       }
@@ -637,16 +654,16 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         r = asked.changed() => if r.is_err() { return; },
         r = rx.changed() => if r.is_err() { let _ = out.send(HubReply::Error(format!("{} stopped.", who(persona)))); return; },
         _ = tick.tick() => {
-          if out.send(HubReply::Progress(self.relay_activity(thread).unwrap_or_else(|| "Working".into()))).is_err() {
+          if out.send(HubReply::Progress(self.core.lock().tree.activity(&node).unwrap_or_else(|| "Working".into()))).is_err() {
             return;
           }
         }
         _ = tokio::time::sleep_until(until) => {
-          let latest = self.relay_activity(thread).map(|a| format!("; latest: {a}")).unwrap_or_default();
+          let latest = self.core.lock().tree.activity(&node).map(|a| format!("; latest: {a}")).unwrap_or_default();
           // The caller is owed the reply anyway, unless its entry was settled meanwhile
           let still_owed = {
             let c = self.core.lock();
-            c.tree.relay_latest(thread).is_some_and(|r| c.relays.ledger.iter().any(|o| o.node == r.node && o.state == Owed::Running))
+            c.relays.ledger.iter().any(|o| o.node == node && o.state == Owed::Running)
           };
           let next = if still_owed {
             "Acpira sends you its reply in a message when it is done: carry on with other work or end your turn, and do not poll."
@@ -661,29 +678,17 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
   }
 
   /// The question the thread's running round waits on, as a call answers it (marked told)
-  fn relay_asking(&self, thread: &str, persona: &SubagentPersona) -> Option<String> {
+  fn relay_asking(&self, node: &str, thread: &str, persona: &SubagentPersona) -> Option<String> {
     let mut c = self.core.lock();
-    let RelayRound { node, .. } = c.tree.relay_latest(thread)?;
-    let (block, questions) = Self::relay_question(&c, &node)?;
+    let (block, questions) = Self::relay_question(&c, node)?;
     c.relays.told.insert(block);
     Some(question_text(&questions, thread, persona))
   }
 
-  /// The thread's latest round as a call answers it, marking it read
-  fn relay_read(&self, thread: &str, persona: &SubagentPersona) -> HubReply {
+  /// The round this call was waiting on, even if the thread already moved on.
+  fn relay_read(&self, node: &str, thread: &str, persona: &SubagentPersona) -> HubReply {
     let mut c = self.core.lock();
-    let end = match c.tree.relay_latest(thread) {
-      Some(RelayRound { node: id, .. }) => {
-        c.relays.read(&id);
-        round_result(&c, &id)
-      }
-      None => Err("is gone.".into()),
-    };
-    final_reply(end, thread, persona)
-  }
-
-  fn relay_activity(&self, thread: &str) -> Option<String> {
-    let c = self.core.lock();
-    c.tree.relay_latest(thread).and_then(|r| c.tree.activity(&r.node))
+    c.relays.read(node);
+    final_reply(round_result(&c, node), thread, persona)
   }
 }

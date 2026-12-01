@@ -2,7 +2,7 @@
 //! The child gets its own agent process whose client handlers feed the parent session, so its updates, permission and
 //! question requests route by native session id into a `session` subagent node exactly like a native child's.
 //!
-//! One `ask_agent` call = one round = one node. A thread is the sequence of rounds talking to the same native session;
+//! Each new task opens one round and node; guidance to a running round stays on that node. A thread talks to the same native session;
 //! its process stays up between rounds (and is resumed by session id after a restart). The call waits for the round
 //! up to a deadline, then answers "still working" and the round goes on; a call with the thread and no prompt waits again.
 //!
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use acpira_shared::subagents::{GROUP_MEMBERS_MAX, RelayMode, SubagentPersona};
 use acpira_shared::transcript::{AgentBlock, ToolCallBlock, Turn};
@@ -35,6 +35,7 @@ mod calls;
 mod controls;
 pub(crate) mod personas;
 mod round;
+mod steer;
 mod texts;
 mod tracking;
 
@@ -106,6 +107,7 @@ pub(crate) struct RelayProc {
   applied: (Option<String>, Option<String>, Option<String>),
   /// Whether this child process has started a prompt yet (false while `session/new` or `session/resume` flushes notices)
   pub(super) turn_seen: bool,
+  activity: watch::Sender<steer::PromptActivity>,
 }
 
 /// Per-session relay state (in `Core`)
@@ -113,6 +115,8 @@ pub(crate) struct Relays {
   pub procs: HashMap<String, RelayProc>,
   /// Rounds in flight, by thread: the call waiting on one watches its end
   pub rounds: HashMap<String, watch::Receiver<RoundEnd>>,
+  /// The current prompt of each node owns its receiver. Between prompts a steer cannot reach the wrong turn.
+  inputs: HashMap<String, mpsc::UnboundedSender<steer::Guidance>>,
   /// Per-node cancellation signals for running rounds (aborts connect, snapshot, handoff build and waits immediately)
   pub cancels: HashMap<String, Cancel>,
   /// Root `ask_agent` rows seen before their round existed
@@ -135,7 +139,7 @@ pub(crate) struct Relays {
   follow_ups: HashMap<String, usize>,
   /// Automatic deliveries since the user last prompted (`MAX_WAKES`)
   wakes: u32,
-  /// Calls waiting on a thread's round right now: a round ending under one is read by it, never delivered as well
+  /// Calls waiting on each node: a later round of the same thread owes its own result.
   waiters: HashMap<String, usize>,
   /// Bumped whenever a summoned child opens a question card: a call waiting on its thread answers with the question
   pub(crate) asked: Arc<watch::Sender<u64>>,
@@ -225,6 +229,7 @@ impl Default for Relays {
     Relays {
       procs: HashMap::new(),
       rounds: HashMap::new(),
+      inputs: HashMap::new(),
       cancels: HashMap::new(),
       calls: vec![],
       rows: HashSet::new(),
@@ -325,6 +330,12 @@ impl ClientHandlers for RelayHandlers {
       return;
     }
     if let Some(s) = self.session.upgrade() {
+      if let Some(activity) = params.get("update").and_then(steer::PromptActivity::of)
+        && let Some(rp) = s.core.lock().relays.procs.get(&self.thread)
+        && params["sessionId"].as_str() == Some(rp.peer.as_str())
+      {
+        rp.activity.send_if_modified(|current| current.observe(activity));
+      }
       s.on_update(self.stamp(params));
     }
   }
@@ -386,19 +397,19 @@ impl ClientHandlers for RelayHandlers {
   }
 }
 
-/// One call waiting on a thread (`Relays::waiters`), counted for as long as it lives
+/// One call waiting on a round (`Relays::waiters`), counted for as long as it lives
 struct Waiting<'a> {
   session: &'a AcpSession,
-  thread: &'a str,
+  node: &'a str,
 }
 
 impl Drop for Waiting<'_> {
   fn drop(&mut self) {
     let mut c = self.session.core.lock();
-    if let Some(n) = c.relays.waiters.get_mut(self.thread) {
+    if let Some(n) = c.relays.waiters.get_mut(self.node) {
       *n = n.saturating_sub(1);
       if *n == 0 {
-        c.relays.waiters.remove(self.thread);
+        c.relays.waiters.remove(self.node);
       }
     }
   }
@@ -487,7 +498,7 @@ enum Start {
   /// The call answered the running round's question
   Answered { thread: String, persona: SubagentPersona },
   /// A wait call on a thread whose round is running
-  Wait { thread: String, persona: SubagentPersona },
+  Wait { thread: String, node: String, persona: SubagentPersona },
   Ended(HubReply),
 }
 

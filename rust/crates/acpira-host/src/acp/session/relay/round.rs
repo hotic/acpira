@@ -12,6 +12,7 @@ use acpira_shared::subagents::RelayMode;
 use acpira_shared::transcript::Draft;
 
 use super::controls::{current_mode, relay_approval, relay_controls, relay_mode, running_controls, sidekick_unbound, stuck_in_bypass};
+use super::steer::GuidanceRx;
 use super::texts::{change_note, compose_brief, round_edits, short, wake_text};
 use super::{MAX_WAKES, NOTE_FILES, Owed, PACK_NAME, RelayHandlers, RelayProc, Round, Starting, route_key};
 use crate::acp::session::attachments::{prepare_prompt, prompt_caps_of};
@@ -28,7 +29,7 @@ impl AcpSession {
   /// Run one round: connect the thread (spawn, then resume or create its native session), send the brief, wait for the
   /// prompt's answer. Answers the stop reason; the setup notes the caller should hear (a model the CLI lacks …) stay
   /// with the node, so a later read of the round says them too
-  pub(super) async fn relay_round(self: Arc<Self>, r: &Round, starting: Starting) -> Result<String> {
+  pub(super) async fn relay_round(self: Arc<Self>, r: &Round, starting: Starting, input: GuidanceRx) -> Result<String> {
     let mut notes = vec![];
     let Some((proc, sid, (model, effort))) = self.relay_connect(r, &mut notes, starting).await? else {
       return Ok("cancelled".into());
@@ -82,7 +83,7 @@ impl AcpSession {
     if let Some(n) = handed {
       self.core.lock().relays.notes.entry(r.node.clone()).or_default().push(n);
     }
-    let end = self.relay_prompt(&proc, &sid, r, blocks).await;
+    let end = self.relay_prompt(&proc, &sid, r, blocks, input).await;
     let end = match end {
       Ok(stop) => self.relay_follow_ups(&proc, &sid, r, stop).await,
       Err(e) => Err(e),
@@ -114,7 +115,7 @@ impl AcpSession {
   }
 
   /// One session/prompt of the round; its token tally goes on the turn it closes in the node's transcript
-  async fn relay_prompt(&self, proc: &AgentProcess, sid: &str, r: &Round, blocks: Vec<Value>) -> Result<String> {
+  async fn relay_prompt(&self, proc: &AgentProcess, sid: &str, r: &Round, blocks: Vec<Value>, input: GuidanceRx) -> Result<String> {
     if r.cancel.is_cancelled() || {
       let c = self.core.lock();
       c.relays.closed || c.tree.relay_cancel_requested(&r.node)
@@ -135,10 +136,7 @@ impl AcpSession {
       }
       None => None,
     };
-    if let Some(rp) = self.core.lock().relays.procs.get_mut(&r.thread) {
-      rp.turn_seen = true;
-    }
-    let answer = proc.request("session/prompt", params).await.map_err(anyhow::Error::new)?;
+    let answer = self.relay_prompt_with_guidance(proc, sid, r, params, input).await?;
     let usage = prompt_usage_of(&answer, baseline).await;
     {
       let mut c = self.core.lock();
@@ -249,7 +247,8 @@ impl AcpSession {
       match text {
         Some(text) => {
           self.log(&format!("relay {}: follow-up {sent} with the rounds it sent off", short(&r.thread)));
-          stop = self.relay_prompt(proc, sid, r, vec![json!({ "type": "text", "text": text })]).await?;
+          let input = self.core.lock().relays.open_input(&r.node);
+          stop = self.relay_prompt(proc, sid, r, vec![json!({ "type": "text", "text": text })], input).await?;
         }
         None => {
           tokio::select! {
@@ -346,7 +345,10 @@ impl AcpSession {
     let closed = {
       let mut c = self.core.lock();
       if !c.relays.closed && !r.cancel.is_cancelled() {
-        let rp = RelayProc { proc: proc.clone(), peer: String::new(), opened: Value::Null, start_mode: None, mode: None, applied: (None, None, None), turn_seen: false };
+        let rp = RelayProc {
+          proc: proc.clone(), peer: String::new(), opened: Value::Null, start_mode: None, mode: None,
+          applied: (None, None, None), turn_seen: false, activity: tokio::sync::watch::channel(Default::default()).0,
+        };
         c.relays.procs.insert(thread.to_owned(), rp);
       }
       c.relays.closed

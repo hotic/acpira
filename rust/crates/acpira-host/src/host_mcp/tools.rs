@@ -142,7 +142,8 @@ A new task answers at once with its thread while the agent works: carry on with 
 sends you its reply in a message when it is done (several sent together come back together), so do not poll and do not do \
 the task yourself meanwhile. Tasks that race each other (rival hypotheses of a diagnosis, say) take `early`: each reply \
 comes as soon as it is done, naming the ones still running, so you can stop those it makes moot. Set `wait` when you need the reply before going on; a call with a thread and an empty prompt \
-waits for that thread; `stop` with a thread stops it. To follow up with the same agent, pass the `thread` its answer named. A scout or an executor \
+waits for that thread; `stop` with a thread stops it. Send new guidance with the same `thread` and a nonempty `prompt` \
+to steer a running agent if its CLI supports it. After the round ends, this starts a follow-up. A scout or an executor \
 continues its idle conversation in this session even without `thread` (set `new_thread` to start over); a reviewer starts \
 fresh on every call without `thread`, which keeps it independent.\n\n\
 Set `changes` to hand the agent your uncommitted changes as a pack (their diff and the small changed files in full), so it \
@@ -160,7 +161,7 @@ whose user switched this on get it without asking.\n\nAgents:\n{}{}",
       "type": "object",
       "properties": {
         "agent": { "type": "string", "enum": ids, "description": "Which agent (or group) to summon. Not needed with `thread`." },
-        "prompt": { "type": "string", "description": "The task or question. Empty only when waiting on a thread." },
+        "prompt": { "type": "string", "description": "The task, guidance for a running thread, or a reply to its single open question. Leave empty to wait." },
         "title": { "type": "string", "description": "A few words naming the task, shown to the user." },
         "mode": { "type": "string", "enum": ["consult", "work", "bypass"], "description": "Only for an agent marked \"follows your mode\": consult = read-only opinion; work = may edit files; bypass = edits without approval. Without it that agent takes your own current access. Every other agent always runs in the access its user set, whatever you pass." },
         "thread": { "type": "string", "description": "Continue the conversation an earlier answer named." },
