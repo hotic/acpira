@@ -308,21 +308,9 @@ impl AcpSession {
   /// agent image, or a Markdown image, by the `uri` the row keeps (compared percent-decoded). Only such a file may be
   /// staged for a paired device (`imageBlob` with `shown`), which may not read arbitrary paths of this machine
   pub fn shows_file(&self, path: &str) -> bool {
-    let decoded = |s: &str| crate::platform::file_url::percent_decode(s, false).unwrap_or_else(|| s.to_owned());
-    let want = decoded(path);
-    let hit = |uri: &Option<String>| uri.as_deref().is_some_and(|u| u == path || decoded(u) == want);
-    let shows = |t: &Turn| {
-      t.as_agent().is_some_and(|a| {
-        a.blocks.iter().any(|b| match b {
-          AgentBlock::Text(t) => t.images.iter().flatten().any(|i| hit(&i.uri)),
-          AgentBlock::Image(i) => hit(&i.uri),
-          AgentBlock::ToolCall(tool) => tool.contents.iter().flatten().chain(tool.content.iter()).any(|c| matches!(c, ToolContent::Image(i) if hit(&i.uri))),
-          _ => false,
-        })
-      })
-    };
+    let shows = turn_shows_file(path);
     let c = self.core.lock();
-    visible_turns(&c).any(shows) || c.tree.all_turns().any(shows)
+    visible_turns(&c).any(&shows) || c.tree.all_turns().any(&shows)
   }
 
   /// Every file the session's own edits touched, in the order it first edited them, with the diff source of that first
@@ -363,6 +351,25 @@ impl AcpSession {
 
 pub(crate) fn visible_turns(c: &Core) -> impl DoubleEndedIterator<Item = &Turn> + '_ {
   c.state.turns.iter().chain(c.pending_prompt.iter())
+}
+
+/// Whether an agent turn shows the file at `path`: a show tool's image, video or widget, an agent image, or a Markdown
+/// image, by the `uri` the row keeps (compared percent-decoded). Shared by `AcpSession::shows_file` and a host
+/// session's view held here (`SessionManager::host_shows_file`)
+pub(crate) fn turn_shows_file(path: &str) -> impl Fn(&Turn) -> bool + '_ {
+  let decoded = |s: &str| crate::platform::file_url::percent_decode(s, false).unwrap_or_else(|| s.to_owned());
+  let want = decoded(path);
+  move |t: &Turn| {
+    let hit = |uri: &Option<String>| uri.as_deref().is_some_and(|u| u == path || decoded(u) == want);
+    t.as_agent().is_some_and(|a| {
+      a.blocks.iter().any(|b| match b {
+        AgentBlock::Text(t) => t.images.iter().flatten().any(|i| hit(&i.uri)),
+        AgentBlock::Image(i) => hit(&i.uri),
+        AgentBlock::ToolCall(tool) => tool.contents.iter().flatten().chain(tool.content.iter()).any(|c| matches!(c, ToolContent::Image(i) if hit(&i.uri))),
+        _ => false,
+      })
+    })
+  }
 }
 
 /// The visible turns: the transcript plus a message accepted below a pre-send compaction

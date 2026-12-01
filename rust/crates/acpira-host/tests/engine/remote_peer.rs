@@ -796,7 +796,10 @@ async fn a_host_sessions_view_shows_at_once_and_its_blobs_follow() {
       { "kind": "image", "name": "shot.png", "blob": name, "mimeType": "image/png" },
       { "kind": "file", "name": "clip.mp4", "uri": video_uri }
     ] },
-    { "role": "agent", "blocks": [{ "type": "image", "id": "i1", "blob": name, "mimeType": "image/png" }] },
+    { "role": "agent", "blocks": [
+      { "type": "image", "id": "i1", "blob": name, "mimeType": "image/png" },
+      { "type": "image", "id": "i2", "mimeType": "image/png", "uri": work.join("shown.png").to_string_lossy() }
+    ] },
   ]);
   let record = json!({ "id": "s-pic", "agent": "fake", "cwd": work.display().to_string(), "title": "With a picture", "createdAt": at,
     "updatedAt": at, "turns": turns, "controls": { "modes": [], "options": [] }, "commands": [] });
@@ -828,6 +831,9 @@ async fn a_host_sessions_view_shows_at_once_and_its_blobs_follow() {
     .filter(|e| e["type"] == "session" && e["session"]["id"] == "s-pic").map(|e| e["session"]["turns"].to_string()).collect();
   assert!(views.first().is_some_and(|t| !t.contains(&name) && t.contains("draw it")), "{views:#?}");
   assert!(views.last().is_some_and(|t| t.contains(&name)), "{views:#?}");
+  // A file the host session shows by path may be staged for a paired page (`imageBlob` with `shown`); no other path
+  assert!(m.m.shows_file("s-pic", &work.join("shown.png").to_string_lossy()));
+  assert!(!m.m.shows_file("s-pic", &work.join("other.png").to_string_lossy()));
   m.dispose().await;
   connections.dispose();
 }

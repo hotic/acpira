@@ -233,6 +233,21 @@ impl SessionManager {
     serde_json::from_str::<Head>(head.get()).ok().map(|h| h.cwd)
   }
 
+  /// Whether a host session's view as this engine holds it shows the file at `path` (`turn_shows_file`). Pages stage
+  /// a row's file with `shown` (`imageBlob`), and a host session is neither open nor mirrored here, so without this
+  /// every shown host file stayed a bare chip. Only turns whose JSON names the file's base name are parsed
+  pub(crate) fn host_shows_file(&self, id: &str, path: &str) -> bool {
+    let Some(run) = self.host_of(id) else { return false };
+    let Some(parts) = run.shown.lock().get(id).and_then(|s| s.parts.clone()) else { return false };
+    let base = |p: &str| p.rsplit(['/', '\\']).next().unwrap_or(p).to_owned();
+    let decoded = crate::platform::file_url::percent_decode(path, false).unwrap_or_else(|| path.to_owned());
+    let names = [base(path), base(&decoded)];
+    let shows = crate::acp::session::view::turn_shows_file(path);
+    parts.0.turns.iter().filter(|t| names.iter().any(|n| !n.is_empty() && t.get().contains(n.as_str()))).any(|t| {
+      serde_json::from_str::<acpira_shared::transcript::Turn>(t.get()).is_ok_and(|t| shows(&t))
+    })
+  }
+
   /// A page's action that belongs to a host session (or starts one in a host folder): sent there. None for the rest
   /// What a new session of `agent` in `cwd` offers when it would start in a host's engine (the same choice as
   /// `host_action`): that engine's answer to `controls`, read from the host's own CLI config, or its last one while the

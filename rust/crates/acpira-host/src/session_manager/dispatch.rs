@@ -124,9 +124,13 @@ impl SessionManager {
     self.deps.store.resolve_diff(session_id, src).await.filter(|s| !s.omitted)
   }
 
-  /// Whether a session open here (or shown as another engine's copy) shows the file at `path` (`AcpSession::shows_file`)
+  /// Whether a session open here (or shown as another engine's copy, or a host session's view held here) shows the
+  /// file at `path` (`AcpSession::shows_file`)
   pub fn shows_file(&self, session_id: &str, path: &str) -> bool {
-    self.live(session_id).or_else(|| self.mirror_of(session_id)).is_some_and(|s| s.shows_file(path))
+    match self.live(session_id).or_else(|| self.mirror_of(session_id)) {
+      Some(s) => s.shows_file(path),
+      None => self.host_shows_file(session_id, path),
+    }
   }
 
   /// The session's context split (`acp::session::context`); a host session asks its host engine, and a local session
