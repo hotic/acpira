@@ -274,15 +274,29 @@ impl SessionManager {
     }
   }
 
-  /// Promote only on execution; an unavailable local CLI leaves the authoritative foreign record untouched.
-  pub(super) async fn promote_copy(self: &Arc<Self>, id: &str) -> Result<()> {
-    self.promote_copy_with(id, None).await.map(|_| ())
+  /// Promote only on execution; an unavailable local CLI leaves the authoritative foreign record untouched. `sign_in`:
+  /// the action signs in (a login, an account pick), which needs the agent process even when the start stops there
+  pub(super) async fn promote_copy(self: &Arc<Self>, id: &str, sign_in: bool) -> Result<()> {
+    self.promote_copy_with(id, None, sign_in).await.map(|_| ())
+  }
+
+  /// Promote every copy whose promotion stopped on this agent's sign-in, now that it has a login: their queued prompts go
+  pub(super) fn resume_stalled_copies(&self, agent: &str) {
+    let ids: Vec<String> = self.state.lock().stalled_copies.iter().filter(|(_, (a, s))| a == agent && s.status == SessionStatus::AuthRequired).map(|(id, _)| id.clone()).collect();
+    for id in ids {
+      let Some(me) = self.me.upgrade() else { return };
+      tokio::spawn(async move {
+        if let Err(e) = me.promote_copy(&id, false).await {
+          me.log(&format!("session {id}: promotion after sign-in failed: {e}"));
+        }
+      });
+    }
   }
 
   /// Promote a foreign standby copy on execution. When triggered by a user send (`initial`), stage and enqueue that
   /// prompt onto the new `Starting` session before `start()` so pages show the sent message at once while the agent
   /// boots, then commit ownership before popping it for direct execution.
-  pub(super) async fn promote_copy_with(self: &Arc<Self>, id: &str, initial: Option<PromotePrompt>) -> Result<PromoteOutcome> {
+  pub(super) async fn promote_copy_with(self: &Arc<Self>, id: &str, initial: Option<PromotePrompt>, sign_in: bool) -> Result<PromoteOutcome> {
     // Fast path for an already-live session (including one still in `Starting` under `load_session` or a concurrent
     // promotion): never block sends or follow-ups behind `session_op` while the agent is booting.
     if self.live(id).is_some() && !self.state.lock().deleting.contains_key(id) {
@@ -322,6 +336,12 @@ impl SessionManager {
     self.prepare_copy_takeover(&mut record);
     let s = AcpSession::new(record, self.session_deps());
     s.hold_settings(&settings);
+    // What an earlier stalled promotion queued goes first; with it ahead, the new prompt is not taken out below and the
+    // queue sends them in order once the agent is ready
+    let stalled = self.state.lock().stalled_copies.remove(id);
+    if let Some((_, stall)) = stalled {
+      s.restore_queue(stall.queue);
+    }
     let queued_id = match initial {
       Some(prompt) => {
         s.sent_by(&prompt.from);
@@ -349,6 +369,18 @@ impl SessionManager {
     s.start().await;
     s.adopt_controls_held(settings).await;
     self.sync_leases();
+    if !sign_in && s.status() != SessionStatus::Ready {
+      self.stall_copy(id, &s);
+      drop(hold);
+      self.sync_leases();
+      // Followed again from the record the owner keeps copying here, the failure and the queued prompts on top
+      if let Some(record) = self.deps.store.load(id).await {
+        self.start_mirror(id, record, String::new(), false);
+      }
+      self.emit_sessions();
+      drop(_op);
+      return Ok(PromoteOutcome::Done);
+    }
     if s.status() == SessionStatus::Ready {
       if let Some(old) = old_native.filter(|old| s.acp_session_id().as_deref() != Some(old.as_str())) {
         let dir = self.deps.lease_root.join("agent/sessions").join(&old);
@@ -374,6 +406,37 @@ impl SessionManager {
       Some(entry) => PromoteOutcome::RunPrompt(s, entry),
       None => PromoteOutcome::Done,
     })
+  }
+
+  /// Give a copy back after its promotion stopped before Ready. Held here, its lease made the host refuse every copy the
+  /// owner sent meanwhile, so viewers sat on a stale transcript behind the sign-in card while the owner went on: the
+  /// session closes and lets the lease go, and the standby shows the failure and keeps the queued prompts instead. Its
+  /// saves stay off (`pending_copies`) until the agent process has closed
+  fn stall_copy(self: &Arc<Self>, id: &str, s: &Arc<AcpSession>) {
+    let _ = s.release_holds_and_take(None);
+    let stall = s.take_stall();
+    {
+      let mut st = self.state.lock();
+      st.live.remove(id);
+      st.copies.insert(id.to_owned());
+      st.stalled_copies.insert(id.to_owned(), (s.agent.to_string(), stall));
+    }
+    if let Some(pin) = s.drop_lease() {
+      self.leases.release(id, pin);
+    }
+    let (_, closing) = s.shutdown();
+    let me = self.clone();
+    let id = id.to_owned();
+    tokio::spawn(async move {
+      if let Some(f) = closing {
+        f.await;
+      }
+      let mut st = me.state.lock();
+      // A promotion started meanwhile owns the flag now
+      if !st.live.contains_key(&id) {
+        st.pending_copies.remove(&id);
+      }
+    });
   }
 
   async fn load_session(self: &Arc<Self>, v: &Arc<Viewer>, id: &str, previous: Option<String>) {

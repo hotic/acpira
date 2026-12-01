@@ -292,6 +292,37 @@ pub struct CopyStamp {
   pub taken_over: bool,
 }
 
+/// What became of a record copy sent to this host (`put_copy`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyPut {
+  Written,
+  /// Deleted on this host: the record waits in its trash
+  Trashed,
+  /// An engine here holds the session's lease (running it, or a promotion of it under way)
+  Busy,
+  /// The record here is this host's own, or another machine's copy
+  Owned,
+  /// The copy here was updated later
+  Newer,
+}
+
+impl CopyPut {
+  pub fn written(self) -> bool {
+    self == CopyPut::Written
+  }
+
+  /// Why a copy was kept out, as `storePut` names it on the wire
+  pub fn reason(self) -> &'static str {
+    match self {
+      CopyPut::Written => "written",
+      CopyPut::Trashed => "trashed",
+      CopyPut::Busy => "busy",
+      CopyPut::Owned => "owned",
+      CopyPut::Newer => "newer",
+    }
+  }
+}
+
 /// The two fields of a record the log cascade needs; the transcript is skipped over by the parser instead of built
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -6,17 +6,17 @@ use std::path::Path;
 use anyhow::{Result, anyhow};
 use tokio::fs;
 
-use super::{CopyStamp, Stamped, TranscriptStore, confined, is_session_id, sort_index};
+use super::{CopyPut, CopyStamp, Stamped, TranscriptStore, confined, is_session_id, sort_index};
 use crate::file_lock::write_atomic;
 use crate::record::SessionRecord;
 
 impl TranscriptStore {
   /// Write a copy of a record another machine drives (a session it runs in a folder of this host, docs/dev/remote.md),
   /// unless the copy here was updated later or the record waits in the trash here (deleted on this host). False when
-  /// it was not written. `agent_sessions` (`<home>/agent/sessions`) parks the built-in agent's previous log at
+  /// it was not written, and why. `agent_sessions` (`<home>/agent/sessions`) parks the built-in agent's previous log at
   /// `<sid>/.sync.jsonl` under the same lease before the new copy lands: a promotion before `storeAgentLog` never
   /// finds the stale context at `<sid>.jsonl`, while `storeAgentLog` can append only the new bytes onto the parked copy
-  pub async fn put_copy(&self, record: &SessionRecord, agent_sessions: Option<&Path>) -> Result<bool> {
+  pub async fn put_copy(&self, record: &SessionRecord, agent_sessions: Option<&Path>) -> Result<CopyPut> {
     let id = &record.id;
     if !is_session_id(id) {
       return Err(anyhow!("{id} is not a session id"));
@@ -24,16 +24,21 @@ impl TranscriptStore {
     self.ensure().await?;
     let Some(path) = confined(&self.dir, &format!("{id}.json")).await else { return Err(anyhow!("{id}: outside the store")) };
     if self.in_trash(id).await {
-      return Ok(false);
+      return Ok(CopyPut::Trashed);
     }
     // The helper shares the host's lease: a promotion cannot race the ownership check and write below.
     let leases = crate::session_lease::SessionLeases::new(self.dir.parent().unwrap_or(&self.dir), self.log.clone());
     if !matches!(leases.claim(id), crate::session_lease::Claim::Held(_)) {
-      return Ok(false);
+      return Ok(CopyPut::Busy);
     }
     let prev = self.stamp_of(id).await;
-    if prev.as_ref().is_some_and(|here| here.copy_of.is_none() || here.copy_of.as_ref().map(|c| &c.machine) != record.copy_of.as_ref().map(|c| &c.machine) || here.updated_at > record.updated_at) {
-      return Ok(false);
+    if let Some(here) = &prev {
+      if here.copy_of.is_none() || here.copy_of.as_ref().map(|c| &c.machine) != record.copy_of.as_ref().map(|c| &c.machine) {
+        return Ok(CopyPut::Owned);
+      }
+      if here.updated_at > record.updated_at {
+        return Ok(CopyPut::Newer);
+      }
     }
     if let Some(logs) = agent_sessions {
       let prev_sid = prev.as_ref().filter(|h| h.agent == "acpira").and_then(|h| h.acp_session_id.as_deref()).filter(|s| is_session_id(s));
@@ -72,7 +77,7 @@ impl TranscriptStore {
       sort_index(&mut index);
       write_atomic(&self.dir.join("index.json"), serde_json::to_string_pretty(&index)?.as_bytes(), None).await?;
     }
-    Ok(true)
+    Ok(CopyPut::Written)
   }
 
   /// A stored record's `updatedAt` without building it: the head row of a database body, else the file with its

@@ -21,6 +21,16 @@ use crate::acp::session::{AcpSession, Core};
 use crate::acp::vendors::claude_ultracode;
 use crate::i18n::{t, t_or};
 
+/// A foreign copy's promotion that stopped before Ready (sign-in, a missing CLI): what its standby keeps showing, and
+/// the prompts the next promotion sends (`SessionManager::promote_copy_with`)
+#[derive(Clone)]
+pub(crate) struct StalledStart {
+  pub status: SessionStatus,
+  pub error: Option<String>,
+  pub auth_methods: Option<Vec<AuthMethodInfo>>,
+  pub queue: Vec<crate::acp::session::queue::QueuedEntry>,
+}
+
 /// pi-acp 0.0.33 advertises its thinking levels twice, as modes and as the thought_level select: such modes select nothing
 /// of their own, whichever agent definition launched the adapter
 fn modes_mirror_reasoning(controls: &SessionControls) -> bool {
@@ -63,6 +73,33 @@ impl AcpSession {
   /// Commit ownership without inventing a user turn or unarchiving the session.
   pub fn mark_owned(&self) {
     self.core.lock().updated_at = crate::util::now_iso();
+  }
+
+  /// What a copy promotion that stopped before Ready hands back to its standby: the failure its view showed and the
+  /// prompts it queued (taken out, so closing the session cannot drop them)
+  pub(crate) fn take_stall(&self) -> StalledStart {
+    let mut c = self.core.lock();
+    StalledStart { status: c.status, error: c.error.clone(), auth_methods: c.auth_methods.clone(), queue: std::mem::take(&mut c.queue.entries) }
+  }
+
+  /// A standby copy standing in for a stalled promotion: shows its failure and queued prompts until the next promotion
+  pub(crate) fn show_stall(&self, stall: &StalledStart) {
+    let mut c = self.core.lock();
+    c.status = stall.status;
+    c.error = stall.error.clone();
+    c.auth_methods = stall.auth_methods.clone();
+    c.queue.entries = stall.queue.clone();
+  }
+
+  /// Prompts a stalled promotion left queued go back ahead of anything queued since, before the agent starts
+  pub(crate) fn restore_queue(&self, entries: Vec<crate::acp::session::queue::QueuedEntry>) {
+    if entries.is_empty() {
+      return;
+    }
+    let mut c = self.core.lock();
+    let later = std::mem::replace(&mut c.queue.entries, entries);
+    c.queue.entries.extend(later);
+    self.bump(&mut c);
   }
 
   /// Whether picking `value` grants full access: a mode when `config_id` is None or names the mode select, yolo, a

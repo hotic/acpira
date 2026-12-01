@@ -146,7 +146,7 @@ impl SessionManager {
     if let Some(mirror) = self.mirror_of(id) {
       let mut shown = r.clone();
       self.apply_copy_picks(&mut shown);
-      let replacement = AcpSession::standby(shown, self.mirror_deps(), self.next_mirror_rev(), mirror.epoch);
+      let replacement = self.standby_copy(shown, mirror.epoch);
       self.state.lock().mirrors.insert(id.to_owned(), replacement.clone());
       self.emit_session(&replacement);
     }
@@ -271,6 +271,7 @@ impl SessionManager {
       st.copies.remove(id);
       st.copy_picks.remove(id);
       st.pending_copies.remove(id);
+      st.stalled_copies.remove(id);
       st.idle_since.remove(id);
       let live = st.live.remove(id);
       if live.is_some() {

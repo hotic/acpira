@@ -144,6 +144,8 @@ impl SessionManager {
           });
         }
         self.pool.invalidate(None);
+        // Copies whose promotion stopped on this sign-in were given back to their standby: they go again now
+        self.resume_stalled_copies(agent);
         self.set_account_action(action(AccountActionStatus::Success, None), cancel);
         Ok(())
       }
@@ -173,6 +175,7 @@ impl SessionManager {
             let _ = s.reconnect().await;
           });
         }
+        self.resume_stalled_copies(agent);
         self.set_account_action(action(AccountActionStatus::Success, None), &cancel);
       }
       Err(e) => {

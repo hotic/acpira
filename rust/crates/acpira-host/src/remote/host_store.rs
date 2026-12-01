@@ -239,10 +239,14 @@ pub(crate) async fn serve(op: &str, a: &Value, stdin: Option<mpsc::UnboundedRece
       // The built-in agent's previous log is parked aside under `<sid>/.sync.jsonl`, so a promotion before
       // `storeAgentLog` lands hands the transcript over instead of resuming old context, while `storeAgentLog` appends
       let agent_sessions = root.join("agent/sessions");
-      let written = store.put_copy(&record, Some(&agent_sessions)).await.map_err(failed)?;
+      let put = store.put_copy(&record, Some(&agent_sessions)).await.map_err(failed)?;
+      let written = put.written();
       let stamps = store.copy_stamps(std::slice::from_ref(&record.id)).await;
       let taken_over = stamps.get(&record.id).is_some_and(|s| s.copy_of.as_ref().map(|c| &c.machine) != record.copy_of.as_ref().map(|c| &c.machine));
       let mut out = json!({ "written": written, "takenOver": taken_over, "blobs": store.blob_names(&record.id).await });
+      if !written {
+        out["kept"] = json!(put.reason());
+      }
       if written
         && record.agent == "acpira"
         && let Some(sid) = record.acp_session_id.as_deref().filter(|s| is_session_id(s))
@@ -841,7 +845,13 @@ impl HostMirror {
       return self.reconcile(client, alias, id).await;
     }
     if reply.get("written").and_then(Value::as_bool) == Some(false) {
-      (self.log)(&format!("host store: {alias}: {id} kept as the host has it (newer there, or deleted there)"));
+      let why = reply.get("kept").and_then(Value::as_str).unwrap_or("newer there, or deleted there");
+      (self.log)(&format!("host store: {alias}: {id} kept as the host has it ({why})"));
+      // An engine there holds the session for now: tried again shortly, or an owner gone quiet would never land its last turn
+      if why == "busy" {
+        self.requeue(alias, [id.to_owned()].into());
+        self.schedule();
+      }
       return Ok(());
     }
     let mut uploaded_log_len = None;

@@ -306,6 +306,9 @@ struct State {
   copies: HashSet<String>,
   // Promotions that have not reached Ready yet must not overwrite the foreign record.
   pending_copies: HashSet<String>,
+  // Promotions that stopped before Ready and gave the copy back: (agent, what the standby shows and the next promotion
+  // sends). Only a sign-in action keeps a stalled promotion live instead
+  stalled_copies: HashMap<String, (String, crate::acp::session::controls::StalledStart)>,
   // Only selections made here override later streamed copy updates.
   copy_picks: HashMap<String, acpira_shared::transcript::TurnSettings>,
   // Mirrored sessions whose owner pushes their view over the bus (`bus.rs`): shown instead of the record copy, and the
@@ -459,6 +462,7 @@ impl SessionManager {
           mirrors: HashMap::new(),
           copies: HashSet::new(),
           pending_copies: HashSet::new(),
+          stalled_copies: HashMap::new(),
           copy_picks: HashMap::new(),
           remote: HashMap::new(),
           first_push: HashMap::new(),

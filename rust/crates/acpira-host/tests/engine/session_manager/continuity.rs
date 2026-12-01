@@ -39,7 +39,7 @@ async fn standby_streams_new_copies_keeps_picks_and_promotes_on_send() {
     { "role": "user", "text": "new remote question" },
     { "role": "agent", "blocks": [{ "type": "text", "markdown": "new remote answer" }], "stop": "end_turn" }
   ])).unwrap());
-  assert!(m.store.put_copy(&record, None).await.unwrap());
+  assert!(m.store.put_copy(&record, None).await.unwrap().written());
   until(|| m.active().is_some_and(|s| turns_in(&s) == 4), 5000).await;
   assert_eq!(m.active().unwrap()["controls"]["modeId"], "plan");
   assert!(m.m.live_session(&record.id).is_none());
@@ -73,7 +73,7 @@ async fn standby_streams_new_copies_keeps_picks_and_promotes_on_send() {
   m.store.flush(session).await.unwrap();
   assert!(m.store.load(&record.id).await.unwrap().copy_of.is_none());
   record.updated_at = "2999-01-01T00:00:00.000Z".into();
-  assert!(!m.store.put_copy(&record, None).await.unwrap());
+  assert!(!m.store.put_copy(&record, None).await.unwrap().written());
   assert!(m.store.load(&record.id).await.unwrap().copy_of.is_none());
   m.dispose().await;
 }
@@ -95,6 +95,39 @@ async fn a_failed_promotion_never_claims_the_disk_record_even_when_the_manager_c
   assert!(m.store.load(&record.id).await.unwrap().copy_of.is_some());
   m.dispose().await;
   assert!(m.store.load(&record.id).await.unwrap().copy_of.is_some());
+}
+
+// A promotion that stops on sign-in gives the copy back: the lease goes, so the owner's next copy lands instead of
+// being refused, and the standby follows it with the sign-in failure and the queued prompt still on show
+#[tokio::test(flavor = "multi_thread")]
+async fn a_promotion_stopped_on_sign_in_lets_the_owners_copies_land() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let cwd = work.path().join("needs-auth");
+  std::fs::create_dir_all(&cwd).unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let mut record = copy("stalled", cwd.to_str().unwrap());
+  m.store.flush(Arc::new(record.clone())).await.unwrap();
+  m.init().await;
+  m.handle(json!({ "type": "selectSession", "id": record.id })).await;
+  m.handle(json!({ "type": "send", "text": "keep me" })).await;
+  let stalled = m.active().unwrap();
+  assert_eq!(stalled["status"], "auth_required", "{:#?}", m.logs());
+  assert_eq!(stalled["queued"][0]["text"], "keep me");
+  assert!(m.m.live_session(&record.id).is_none());
+  record.updated_at = "2026-01-02T00:00:00.000Z".into();
+  record.turns.extend(serde_json::from_value::<Vec<Turn>>(json!([
+    { "role": "user", "text": "owner kept going" },
+    { "role": "agent", "blocks": [{ "type": "text", "markdown": "owner's answer" }], "stop": "end_turn" }
+  ])).unwrap());
+  assert!(m.store.put_copy(&record, None).await.unwrap().written());
+  until(|| m.active().is_some_and(|s| turns_in(&s) == 4), 5000).await;
+  let followed = m.active().unwrap();
+  assert_eq!(followed["status"], "auth_required");
+  assert_eq!(followed["queued"][0]["text"], "keep me");
+  assert!(m.store.load(&record.id).await.unwrap().copy_of.is_some());
+  m.dispose().await;
 }
 
 // A rename claims the copy for this machine and nothing more: no agent starts when the standby next reads its record,

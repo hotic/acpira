@@ -19,6 +19,7 @@ use crate::acp::vendors::{antigravity, claude_autonomous, steering};
 use crate::i18n::{t, tp};
 use crate::util::random_uuid;
 
+#[derive(Clone)]
 pub(crate) struct QueuedEntry {
   pub id: String,
   pub text: String,

@@ -315,6 +315,16 @@ impl SessionManager {
     }
   }
 
+  /// A standby view of a foreign copy, with the failure and queued prompts of a promotion that stalled on it
+  pub(super) fn standby_copy(&self, record: SessionRecord, epoch: u64) -> Arc<AcpSession> {
+    let stall = self.state.lock().stalled_copies.get(&record.id).map(|(_, s)| s.clone());
+    let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch);
+    if let Some(stall) = stall {
+      copy.show_stall(&stall);
+    }
+    copy
+  }
+
   /// Show `record` read-only to the viewers on `id` and poll: the copy follows the record the other engine keeps saving,
   /// and once its lease comes free the session opens here like any other (the viewers re-select it)
   pub(super) fn start_mirror(self: &Arc<Self>, id: &str, record: SessionRecord, note: String, elsewhere: bool) {
@@ -322,7 +332,7 @@ impl SessionManager {
     let epoch = crate::acp::session::next_view_epoch();
     let standby = self.state.lock().copies.contains(id);
     let mirror = if standby {
-      AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch)
+      self.standby_copy(record, epoch)
     } else {
       AcpSession::mirror(record, self.mirror_deps(), note.clone(), self.next_mirror_rev(), elsewhere, epoch)
     };
@@ -469,7 +479,7 @@ impl SessionManager {
           }
           m.apply_copy_picks(&mut record);
           let copy = if standby {
-            AcpSession::standby(record, m.mirror_deps(), m.next_mirror_rev(), epoch)
+            m.standby_copy(record, epoch)
           } else {
             AcpSession::mirror(record, m.mirror_deps(), note.clone(), m.next_mirror_rev(), elsewhere, epoch)
           };

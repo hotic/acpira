@@ -99,7 +99,7 @@ impl SessionManager {
 
   /// An edit sends the turn again: like a send, the next turn reads the settings of the machine `from` (`turn_sent_by`)
   pub async fn edit_turn_from(self: &Arc<Self>, edit: EditTurnRequest, from: &SentFrom) -> Result<()> {
-    self.promote_copy(&edit.session_id).await?;
+    self.promote_copy(&edit.session_id, false).await?;
     if let Some(result) = self.edit_on_host(&edit).await {
       return result;
     }
@@ -263,6 +263,7 @@ impl SessionManager {
             from: v.sent_from(),
             wire: v.wire(),
           }),
+          false,
         )
         .await?
       {
@@ -283,7 +284,8 @@ impl SessionManager {
     } else if is_execution(&m) && !matches!(m, W::SetMode { .. } | W::SetConfig { .. } | W::Stop { .. })
       && let Some(id) = target_id.as_deref()
     {
-      self.promote_copy(id).await?;
+      // Signing in needs the agent process, so those keep a promotion that stops on sign-in
+      self.promote_copy(id, matches!(m, W::Login { .. } | W::SelectAccount { .. })).await?;
     }
     // Shown here read-only while another engine owns it and pushes its view: the action runs there
     if let Some(tid) = &target_id
