@@ -150,7 +150,9 @@
   // setting says (zoom, minimize or nothing), like a native title bar. On Linux the move starts once the pointer moves:
   // a move begun on the press hands the pointer to the window manager, and the page never sees a double click's
   // second press (WebKitGTK 2.50 under KWin, 2026-10-26)
-  const CONTROLS = 'button, input, textarea, select, a, [role="button"], [contenteditable=""], [contenteditable="true"]';
+  // A frame (a plugin piece in the header) counts as a control: its presses never reach this document anyway, and on
+  // macOS it must be a hole in the touch overlay below, or WKWebView sends the frame no hover while the overlay is hit
+  const CONTROLS = 'button, input, textarea, select, a, iframe, [role="button"], [contenteditable=""], [contenteditable="true"]';
   // A sheet with no header of its own (the settings page) marks itself data-drag-top: its top title-bar height (--hdr)
   // moves the window like the chat sheet's header, whatever content sits or scrolls under it
   const titleBand = e => {
