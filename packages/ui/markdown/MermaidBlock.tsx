@@ -70,8 +70,7 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Rewrites every declared SVG `id` and its internal `#id` / `url(#id)` / `href="#id"` references with a suffix so the
-// inline card and the open Lightbox can mount the same rendered SVG concurrently without clashing markers or styles.
+// Rewrites declared SVG ids and their references so cached diagrams and the lightbox can mount independently.
 export function scopeSvgIds(svg: string, suffix: string): string {
   const ids = new Set<string>();
   for (const match of svg.matchAll(/\bid="([^"]+)"/g)) {
@@ -88,6 +87,8 @@ export function scopeSvgIds(svg: string, suffix: string): string {
     .replace(idDecl, (_, id: string) => `id="${id}-${suffix}"`)
     .replace(urlRef, (_, q: string, id: string) => `url(${q}#${id}-${suffix}${q})`)
     .replace(hrefRef, (_, prefix: string, id: string) => `${prefix}#${id}-${suffix}"`)
+    .replace(/\b(aria-labelledby|aria-describedby)="([^"]*)"/g, (_, attr: string, refs: string) =>
+      `${attr}="${refs.replace(/\S+/g, id => ids.has(id) ? `${id}-${suffix}` : id)}"`)
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, block => block.replace(hashRef, (_, id: string) => `#${id}-${suffix}`));
 }
 
@@ -342,6 +343,29 @@ function DiagramMenu({ svg, chart, size, theme, children }: {
 
 let mmdSeq = 0;
 
+// Streamdown swaps its Markdown tree at stream end, and switching sessions remounts the thread. Keep recent
+// render results in memory so either remount can start with the SVG already available.
+const MAX_CACHED_DIAGRAM_CHARS = 2 * 1024 * 1024;
+const diagramCache = new Map<string, string>();
+let cachedDiagramChars = 0;
+
+function rememberDiagram(key: string, svg: string) {
+  const chars = key.length + svg.length;
+  if (chars > MAX_CACHED_DIAGRAM_CHARS) return;
+  const old = diagramCache.get(key);
+  if (old !== undefined) {
+    diagramCache.delete(key);
+    cachedDiagramChars -= key.length + old.length;
+  }
+  diagramCache.set(key, svg);
+  cachedDiagramChars += chars;
+  for (const [firstKey, firstSvg] of diagramCache) {
+    if (cachedDiagramChars <= MAX_CACHED_DIAGRAM_CHARS) break;
+    diagramCache.delete(firstKey);
+    cachedDiagramChars -= firstKey.length + firstSvg.length;
+  }
+}
+
 const SVG_FILL = '[&_svg]:block [&_svg]:size-full [&_svg]:max-w-none!';
 
 // Mermaid diagram: rendered off-DOM via the plugin's shared instance; while streaming (or on bad syntax) the source shows
@@ -350,30 +374,47 @@ const SVG_FILL = '[&_svg]:block [&_svg]:size-full [&_svg]:max-w-none!';
 export function MermaidBlock({ chart }: { chart: string }) {
   useLocale();
   const theme = useTheme();
-  const [svg, setSvg] = useState<string>();
+  const config = useMemo(() => mermaidConfig(theme), [theme]);
+  const cacheKey = useMemo(() => JSON.stringify([theme, config.fontFamily, chart]), [theme, config, chart]);
+  const [scope] = useState(() => `inline${++mmdSeq}`);
+  const [rendered, setRendered] = useState(() => {
+    const cached = diagramCache.get(cacheKey);
+    return cached === undefined ? undefined : { key: cacheKey, svg: scopeSvgIds(cached, scope) };
+  });
+  const svg = rendered?.svg;
   const [failed, setFailed] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {
-    let dead = false;
     setFailed(false);
+    const cached = diagramCache.get(cacheKey);
+    if (cached !== undefined) {
+      rememberDiagram(cacheKey, cached);
+      setRendered(current => current?.key === cacheKey ? current : { key: cacheKey, svg: scopeSvgIds(cached, scope) });
+      return;
+    }
+    let dead = false;
     // Debounced: the chart text changes with every streamed chunk, and partial syntax usually fails to parse
     const timer = setTimeout(() => {
       const id = `acp-mmd-${++mmdSeq}`;
       mermaidDiagram
-        .getMermaid(mermaidConfig(theme))
+        .getMermaid(config)
         .render(id, chart)
-        .then(({ svg: rendered }) => { if (!dead) setSvg(rendered); })
+        .then(({ svg }) => {
+          if (dead) return;
+          rememberDiagram(cacheKey, svg);
+          setRendered({ key: cacheKey, svg });
+        })
         .catch(() => {
           // mermaid drops its error graphic into the document under the render id
           document.getElementById(id)?.remove();
           document.getElementById(`d${id}`)?.remove();
-          if (!dead) { setSvg(undefined); setFailed(true); }
+          if (!dead) { setRendered(undefined); setFailed(true); }
         });
     }, 200);
     return () => { dead = true; clearTimeout(timer); };
-  }, [chart, theme]);
+  }, [cacheKey, chart, config, scope]);
 
   const size = useMemo(() => (svg ? parseSvgSize(svg) : undefined), [svg]);
   const inlineDetail = useDetailLayer();

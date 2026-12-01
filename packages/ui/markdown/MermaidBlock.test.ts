@@ -14,7 +14,8 @@ describe('MermaidBlock helpers', () => {
 
   it('scopes all SVG ids, markers, hrefs and style selectors without prefix collisions', () => {
     const svg = [
-      '<svg id="acp-mmd-1" viewBox="0 0 100 100">',
+      '<svg id="acp-mmd-1" viewBox="0 0 100 100" aria-labelledby="title" aria-describedby="desc other">',
+      '<title id="title">Flow</title><desc id="desc">Two steps</desc>',
       '<style>#acp-mmd-1{font-family:sans-serif;}#acp-mmd-1 .node{fill:#111;}</style>',
       '<defs><marker id="acp-mmd-1_flowchart-pointEnd"></marker></defs>',
       '<path marker-end="url(#acp-mmd-1_flowchart-pointEnd)" />',
@@ -28,6 +29,7 @@ describe('MermaidBlock helpers', () => {
     expect(scoped).toContain('id="acp-mmd-1_flowchart-pointEnd-lb"');
     expect(scoped).toContain('marker-end="url(#acp-mmd-1_flowchart-pointEnd-lb)"');
     expect(scoped).toContain('href="#acp-mmd-1_flowchart-pointEnd-lb"');
+    expect(scoped).toContain('aria-labelledby="title-lb" aria-describedby="desc-lb other"');
   });
 
   it('stamps explicit pixel width, height and xmlns for PNG export', () => {
