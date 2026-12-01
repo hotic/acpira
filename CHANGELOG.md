@@ -16,7 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Session rows drag into the composer as attachments. The chip opens that session, and the agent receives its canonical `acpira://session` link to read through `read_session`, whichever CLI it is. Pinned rows drag too.
+- Plugin frames take dropped sessions: a frame piece with a `drop` method receives `{ session }` when a session row is dropped on it or sent to it from Send to. A plugin tab that takes drops opens while a held row hovers over it, so the row can go on into the frame.
 - Plugins: `openPanelTab` from `@acpira/plugin-ui` (`acpira.openPanelTab` in plain HTML) opens or selects the plugin's own panel tab from its other pieces, while a chat with a tool panel is on screen. A plugin panel tab alone now enables the desktop tool panel.
+- Plugins can reload themselves from their local source folder with `ctx.reload()` (also in `sdk.mjs` and `sdk.py`), and `reloadPlugin` from `@acpira/plugin-ui` now works after a click in any active interface frame, not only settings pages. Only the active snapshot may ask, and the reload is recorded with the plugin's provenance and a toast naming the version.
+- Settings → Plugins: an enabled tile with a proposal or changed source has an update button that applies the new version in one click.
+- `ask_agent`: a nonempty prompt on a thread that is still running steers that round when its CLI can steer, and starts a follow-up otherwise. Guidance queued for a round never reaches a later round of the same thread.
+- Codex: commentary between steps is kept apart from the final answer and opens the process fold from its first chunk.
 - SSH hosts under local run: the stand-in CLI may read this machine's shared skills under `~/.agents/skills` and `~/.agents/AGENTS.md`. Writes there and reads of `~/.agents/mcp.json` stay refused. Host skills lead the slash menu instead of sinking under the CLI's own list.
 - iOS: the context ring breathes while a compaction runs.
 
@@ -26,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Long chats and large session lists do much less work per stream chunk and per scroll: the session list updates by patches, settled exchanges, markdown and code blocks are reused while a reply streams, the outline and skip layout stop measuring every exchange, and the desktop app hands large engine messages to the page without copying them. Session storage, search and usage indexing are faster too.
 - The desktop tool panel stays mounted under Settings and across project-less chats, so browser pages and terminals survive. The active browser tab no longer sleeps on blur or occlusion, background tabs sleep after 30 minutes, and hidden panels stop reading files.
 - Settings: a shared skill's reach problem shows as a dim suffix on its title line.
+- Rendered Mermaid diagrams are reused when the thread remounts at stream end or on a session switch, instead of being drawn again.
 
 ### Fixed
 
@@ -38,6 +44,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The armed remove button in Settings keeps its rounded corners once it widens.
 - iOS: a crash when SwiftUI laid out transcript blocks off the main thread.
 - The browser element picker removes its injected script tag before the page hydrates, so server-rendered React pages no longer report a hydration mismatch.
+- A steered prompt that ends the folded steps keeps a message gap above the reply, on the desktop and on iOS, Android and HarmonyOS.
+- Remote access: a host session whose promotion stopped before Ready (a sign-in or a missing CLI) gives the lease back, so copies sent from the owner are no longer refused meanwhile. Signing in to that agent promotes them again, their queued prompts first.
+- Remote access: files a host session shows are staged on paired pages instead of staying bare chips.
+- Plugin frames in the macOS desktop header receive hover.
 - `curve25519-dalek` is updated to 5.1.0 for RUSTSEC-2026-0620.
 
 ### Removed
