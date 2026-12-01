@@ -18,7 +18,7 @@ import { registerBrowserFrame } from './browserTabs';
 import { FileGlyph, absPath, dirOf, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
 import { FileTree, ancestors, fileTabMenuItems } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
-import { heldSession } from '../chat/heldSession';
+import { heldSession } from '../plugins/heldSession';
 import { FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
 import { NewTab, type TabPick } from './NewTab';
 import { PluginFrame } from '../plugins/PluginFrame';

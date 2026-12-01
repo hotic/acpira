@@ -24,7 +24,7 @@ import { matchesTitle, searchTerms } from './sessionSearch';
 import { needsAttention } from './sessionNav';
 import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
 import { sessionLink } from '@acpira/shared/sessionLinks';
-import { holdSession, useHeldSession } from './heldSession';
+import { holdSession, useHeldSession } from '../plugins/heldSession';
 import { buildSessionTree, categoryOf, draggable, dropAction, isChatFolder, offList, projectOf as projectOfMeta, projectSessions, type CategoryNode, type MoveTarget, type ProjectNode, type SessionTree } from './sessionTree';
 import { clearFilters, DEFAULT_VIEW, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
 import { ViewMenu } from './ViewMenu';

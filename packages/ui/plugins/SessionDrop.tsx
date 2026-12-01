@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import type { PluginSlot } from '@acpira/shared/plugins';
-import { useHeldSession } from '../chat/heldSession';
+import { useHeldSession } from './heldSession';
 import { pushShellToast } from '../desktop';
 import { t } from '../i18n';
 import { callPluginMethod, postToPiece } from '../pluginSlots';
