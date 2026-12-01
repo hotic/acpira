@@ -393,6 +393,8 @@ export const zhCN = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': '纯文本',
+  'session.sendTo': '发送到',
+  'session.sendToPiece': '发送到 {name}',
   'session.export.textHint': '只保留提问和回复，不含工具调用和思考过程',
   'session.openInEditor': '在编辑器标签中打开',
   'session.openInWindow': '在新窗口打开',

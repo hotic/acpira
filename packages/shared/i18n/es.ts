@@ -386,6 +386,8 @@ export const es = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': 'Texto sin formato',
+  'session.sendTo': 'Enviar a',
+  'session.sendToPiece': 'Enviar a {name}',
   'session.export.textHint': 'Solo las preguntas y respuestas, sin llamadas a herramientas ni razonamiento',
   'session.openInEditor': 'Abrir en una pestaña del editor',
   'session.openInWindow': 'Abrir en una ventana nueva',

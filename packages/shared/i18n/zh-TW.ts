@@ -391,6 +391,8 @@ export const zhTW = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': '純文字',
+  'session.sendTo': '傳送到',
+  'session.sendToPiece': '傳送到 {name}',
   'session.export.textHint': '只保留提問和回覆，不含工具呼叫和思考過程',
   'session.openInEditor': '在編輯器標籤中開啟',
   'session.openInWindow': '在新視窗開啟',

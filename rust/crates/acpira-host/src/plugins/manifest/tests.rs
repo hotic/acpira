@@ -111,7 +111,7 @@ fn each_slot_asks_for_the_sides_it_does_not_size_and_a_message_action_is_a_butto
   let sized = json!([
     piece("composer.toolbar", json!({ "width": 80, "height": 24 })), piece("statusbar", json!({ "width": 60, "height": 20 })),
     piece("session.panel", json!({ "width": 40 })), piece("sidebar", json!({ "height": 120 })), piece("start", json!({ "height": 90 })),
-    piece("panel.tab", json!({})), piece("page", json!({})),
+    piece("panel.tab", json!({ "drop": "summarize" })), piece("page", json!({})),
     { "id": "sum", "slot": "message.actions", "title": "Summarize", "method": "summarize" },
     { "id": "explain", "slot": "selection.actions", "title": "Explain", "method": "summarize" },
     { "id": "stamp", "slot": "prompt.actions", "title": "Stamp", "method": "summarize" },
@@ -125,6 +125,9 @@ fn each_slot_asks_for_the_sides_it_does_not_size_and_a_message_action_is_a_butto
     { "id": "b", "slot": "message.actions", "title": "", "html": "p.html" },
     { "id": "c", "slot": "selection.actions", "title": "C", "entry": "p.tsx" },
     piece("start", json!({ "height": 90, "method": "summarize" })),
+    piece("panel.tab", json!({ "drop": "nope" })),
+    piece("composer.above", json!({ "width": 40, "height": 40, "drop": "summarize" })),
+    { "id": "d", "slot": "prompt.actions", "title": "D", "method": "summarize", "drop": "summarize" },
   ]);
   let (m, mut f) = manifest(ui(bare));
   check(&m, "kit", dir.path(), &|p| p == "node", &mut f);
@@ -133,6 +136,7 @@ fn each_slot_asks_for_the_sides_it_does_not_size_and_a_message_action_is_a_butto
     "`statusbar` needs `height`", "`session.panel` needs `width`", "`sidebar` needs `height`", "method `nope` is not one of",
     "names the runtime `method`", "not a document", "needs a `title`", "only a `message.actions`, `prompt.actions` or `selection.actions` piece calls",
     "a `selection.actions` piece names the runtime `method`", "ui `c`: a `selection.actions` piece is a button",
+    "drop method `nope` is not one of", "a `composer.above` piece takes no clicks, so no `drop`", "ui `d`: a `prompt.actions` piece is a button and takes no `drop`",
   ] {
     assert!(text.contains(needle), "{needle} missing in\n{text}");
   }

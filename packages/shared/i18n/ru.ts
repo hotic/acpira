@@ -389,6 +389,8 @@ export const ru = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': 'Простой текст',
+  'session.sendTo': 'Отправить в',
+  'session.sendToPiece': 'Отправить в {name}',
   'session.export.textHint': 'Только вопросы и ответы, без вызовов инструментов и рассуждений',
   'session.openInEditor': 'Открыть во вкладке редактора',
   'session.openInWindow': 'Открыть в новом окне',

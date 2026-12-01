@@ -57,7 +57,7 @@ describe('plugin rpc contract', () => {
       schema: 1, id: 'rates', version: '1.0.0', description: 'Exchange rates',
       contributes: {
         runtime: { command: ['node', 'rpc.mjs'], methods: ['rates.get', 'rates.push'] },
-        ui: [{ id: 'board', slot: 'panel.tab', title: 'Rates', html: 'panel.html' }],
+        ui: [{ id: 'board', slot: 'panel.tab', title: 'Rates', html: 'panel.html', drop: 'rates.get' }],
       },
     }));
     const s = new Shell(data, temp('acpira-plugin-rpc-ws-'));
@@ -70,7 +70,7 @@ describe('plugin rpc contract', () => {
     expect(enabled.error).toBeUndefined();
     // The page was ready before: the piece follows the change
     const ui = await s.hostMsg('V', 'pluginUi', m => m.slots.length > 0);
-    expect(ui.slots).toEqual([{ plugin: 'rates', id: 'board', slot: 'panel.tab', title: 'Rates', html: '<p>Rates</p>' }]);
+    expect(ui.slots).toEqual([{ plugin: 'rates', id: 'board', slot: 'panel.tab', title: 'Rates', html: '<p>Rates</p>', drop: 'rates.get', snapshot: expect.any(String) }]);
 
     // The process starts right after the commit; until it answered initialize a call says it is not running
     let answer: { result?: unknown; error?: string } = {};

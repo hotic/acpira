@@ -389,6 +389,8 @@ export const en = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': 'Plain text',
+  'session.sendTo': 'Send to',
+  'session.sendToPiece': 'Send to {name}',
   'session.export.textHint': 'Only the prompts and replies, without tool calls or thinking',
   'session.openInEditor': 'Open in editor tab',
   'session.openInWindow': 'Open in new window',

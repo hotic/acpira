@@ -383,6 +383,8 @@
   "session.export.markdown": "Markdown",
   "session.export.json": "JSON",
   "session.export.text": "일반 텍스트",
+  "session.sendTo": "보내기",
+  "session.sendToPiece": "{name}(으)로 보내기",
   "session.export.textHint": "질문과 답변만 남기고 도구 호출과 생각 과정은 제외합니다",
   "session.openInEditor": "편집기 탭에서 열기",
   "session.openInWindow": "새 창에서 열기",

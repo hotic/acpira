@@ -14,6 +14,7 @@ interface Bridge {
   on(fn: (message: unknown) => void): () => void;
   onState(fn: (state: SessionState) => void): () => void;
   onSession(fn: (session: SessionOutline | null) => void): () => void;
+  onDrag?(fn: (drag: SessionDrag | null) => void): () => void;
   scrollTo(turn: number): void;
   openPanelTab(pieceId: string): Promise<boolean>;
   options: Record<string, unknown>;
@@ -40,6 +41,14 @@ export interface SessionOutline {
   running: boolean;
   exchanges: ExchangeOutline[];
   seen: [number, number];
+}
+
+// A session row dragged over a piece that declares `drop`, the point in CSS pixels from the piece's top-left corner
+export interface SessionDrag {
+  kind: 'session';
+  session: string;
+  x: number;
+  y: number;
 }
 
 const bridge = (): Bridge | undefined => (globalThis as { acpira?: Bridge }).acpira;
@@ -96,6 +105,18 @@ export function useSession(): SessionOutline | null {
   const [session, setSession] = useState<SessionOutline | null>(() => bridge()?.session ?? null);
   useEffect(() => bridge()?.onSession(setSession), []);
   return session;
+}
+
+/** A session row dragged over this piece (`drop` in plugin.json), null once it leaves or drops; older hosts never call it */
+export function onDrag(fn: (drag: SessionDrag | null) => void): () => void {
+  return bridge()?.onDrag?.(fn) ?? (() => {});
+}
+
+/** The session row dragged over this piece now, to mark where it would land */
+export function useDrag(): SessionDrag | null {
+  const [drag, setDrag] = useState<SessionDrag | null>(null);
+  useEffect(() => onDrag(setDrag), []);
+  return drag;
 }
 
 /** What the page set for this frame */

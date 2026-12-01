@@ -7,26 +7,26 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 ## Kernel and plugins
 
 - The kernel (sessions, storage, push bus, permission cards, hook runner, plugin host, Acpira's MCP server, the built-in agent's loop) is never a plugin and has no switch: a broken plugin must never take away the means to repair it.
-- Built-in plugins only describe what the engine already has; they are not frozen.
+- Built-in plugins only describe what the engine has; not frozen.
 - User plugins come only from `~/.acpira/plugins/`: cloning a repository must never add code that runs.
 
 ## Threat model
 
 - Guarded against: loading a half-written plugin; a change taking effect unnoticed; a model on the documented path enabling a plugin without the user; a broken plugin leaving no way back.
 - Not guarded against: a same-user process forging `state.json` or a snapshot (as it could `~/.zshrc`); the digest proves integrity, not consent. The built-in agent's file tools ask before touching plugin state (`permission.rs` `Guard`); its shell is not covered.
-- A plugin runs unsandboxed, with the user's rights.
+- A plugin runs with the user's rights.
 
 ## Layout
 
 - Folder map: `plugins/store.rs`. Only frozen read-only copies under `.versions/<id>/<hash>/` are ever loaded; `.sdk/` is not a valid id, so never read as a plugin.
-- `state.json` is the single source of truth, written tmp + rename under its lock; unknown fields survive a write (an older engine beside a newer one loses nothing). It keeps its last change, so a crash before the `changes.jsonl` append is repaired on the next start or commit.
-- Other engines learn of changes via the bus `touch` or config poll; the source folder is never watched.
+- `state.json` is the single source of truth, written under its lock; unknown fields survive a write (an older engine loses nothing). It keeps its last change, so a crash before the `changes.jsonl` append is repaired on the next start or commit.
+- Other engines learn of changes via the bus `touch` or config poll, never by watching the source.
 - `.blobs/` hard-links `node_modules` into snapshots on Unix only (on Windows the read-only flag is the file's, so they copy).
 
 ## Manifest
 
 - Fields: `plugins/manifest.rs` (parser and static check in `manifest/validate.rs`). A `package.json` is read only for dependencies.
-- `id` = folder name, at most 24 chars so `mcp__acpira__<id>_<tool>` fits providers' 64-char tool-name limit; no `_`, so `<id>_<name>` is unique.
+- `id` = folder name, at most 24 chars so `mcp__acpira__<id>_<tool>` fits 64-char tool names; no `_`, so `<id>_<name>` is unique.
 - An unknown `schema` skips the plugin; unknown keys elsewhere are reported and ignored.
 
 ## Contributions
@@ -48,7 +48,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - `button` is a native composer chip (`plugins/CommandButtons.tsx`), working in every host unlike a frame. A button that takes no draft (`CommandDef::takes_draft`) sends `/name` alone and leaves the draft, so a fixed prompt never swallows half-typed text.
 - A `menu` button is a setting: picks live per session in the record (`PluginState::menus`), so the menu never waits on a process; hooks read them as `menus`, stored before the `menu` hook hears a pick.
 - `draft` + `menu` is a split chip. A draft button's `command` (with the draft's attachments) and a page's method call get `CLICK_TIMEOUT` (`runtime.rs`): the user waits on the button; a typed `/name` keeps the hook limit.
-- A `draft` result is dropped if the draft changed meanwhile; if the composer went, it is parked as the session's draft. Steering a queued plugin `/name` falls back to send-now, since a steer would carry the raw text (`queue.rs`).
+- A `draft` result is dropped if the draft changed meanwhile, parked as the session's draft if the composer went. Steering a queued plugin `/name` sends it now: a steer would carry the raw text (`queue.rs`).
 
 ## Script tools
 
@@ -78,25 +78,24 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Schedules
 
-- Run inside an engine with runtimes enabled, never an OS scheduler.
+- Run inside an engine, never an OS scheduler.
 - `schedules.json` under its lock makes one run per occurrence across engines; a claim holds `running_until` and a token, so a dead engine's run is not retried early and outcomes are written only under the claim (`plugins/schedule.rs`).
 - A run cut short by its plugin stopping or changing version is no failure. A new schedule starts from now (enabling never replays the past); a missed occurrence catches up once.
 
 ## Events
 
-- Live only, from the engine owning the session; an SSH host's session raises a bare `turn.ended` when its `completedAt` moves on (`hosts/events.rs`), `session/get` reading its host record. `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides (`acp/session/plugin_events.rs`).
+- Live only, from the engine owning the session; an SSH host's session raises a bare `turn.ended` when its `completedAt` moves on (`hosts/events.rs`). `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides.
 
 ## Session API
 
-- `session_manager/plugin_api.rs`: a pending `ui/ask` holds no other request.
-- `session/act` uses the plugin's own viewer, never moving a window's selection. Permission answers, plugin / account / settings messages and full-access modes are refused: a plugin never approves. `answer` reaches any open question card; a settled one errors.
-- `ui/ask` cards are headed with the plugin's name and never seen by the agent.
+- `session_manager/plugin_api.rs`: a pending `ui/ask` holds no other request; its card names the plugin, unseen by the agent.
+- `session/act` uses the plugin's own viewer, never moving a window's selection. Permission answers, plugin / account / settings messages and full-access modes are refused: a plugin never approves.
 
 ## Accounts
 
-- `accounts/set` (`accounts/plugin_accounts.rs`): memory only, replaced whole; agents with an account layer only. Ids `plugin:<plugin>:<id>` never meet saved uuids. Gone with its process; a superseded one is refused (`set_live_accounts`).
-- `env`: no loader variables; `AccountProvider::plugin_env_error` refuses a relative or shared store (a Droid key needs a home), `complete_plugin_env` links it. A changed `env` reopens warm processes and its sessions (`credential_rotated`).
-- An unlisted one never runs on the CLI's unmanaged login: `AccountManager::unavailable` gates connect, relays, warm spawns, `authenticate_for`. Once its plugin is settled (or gone), `replacement` moves a session off a vanished plugin account to another from that plugin or to a remaining saved/default account (stopping on `unavailable` when none exist). Removal: `account.remove`, else no button. Quota auto-switch from a plugin account stays within that plugin (a leased or otherwise separate account never silently spends the user's own login); exhaustion of a saved login may overflow onto a plugin account of the same agent.
+- `accounts/set` (`accounts/plugin_accounts.rs`): memory only, replaced whole, gone with its process; agents with an account layer only. Ids `plugin:<plugin>:<id>` never meet saved uuids.
+- `env`: no loader variables, no relative or shared store (`AccountProvider::plugin_env_error`; a Droid key needs a home). A changed `env` reopens warm processes and its sessions (`credential_rotated`).
+- An unlisted one never runs on the CLI's unmanaged login (`AccountManager::unavailable`). Once its plugin is settled (or gone), `replacement` moves a session off a vanished plugin account to another of that plugin or a remaining saved/default one. Quota auto-switch from a plugin account stays within that plugin (a leased account never silently spends the user's own login); an exhausted saved login may overflow onto a plugin account of the same agent.
 
 ## Hooks
 
@@ -114,24 +113,25 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 ## Interface
 
 - Pieces go to `UI_SLOTS` (`acpira-shared`); an empty push and safe mode remove them.
-- A piece runs in `<iframe sandbox="allow-scripts">` without `allow-same-origin`: desktop loads `/plugin-frame.html` (`document.open` keeps the no-network policy and `acpira` in WKWebView); non-desktop webview hosts (VS Code, IntelliJ, browser harness) render a self-contained `srcdoc` (`plugins/pluginFrameDoc.ts`) that stamps inline scripts with the page's CSP nonce under a stricter no-network CSP and rebinds inline `on*` attributes, keeping external scripts blocked.
+- A piece runs in `<iframe sandbox="allow-scripts">` without `allow-same-origin`: desktop loads `/plugin-frame.html` (`document.open` keeps the no-network policy and `acpira` in WKWebView); other webview hosts render a nonce-stamped `srcdoc` under a stricter no-network CSP (`plugins/pluginFrameDoc.ts`).
 - The host-message handler (`App.tsx`) ignores child frames, so a piece cannot forge `pluginUi` and borrow another plugin's methods. The bridge accepts only registered frames whose origin reads `null`. The outline sent to frames carries counts, never text, paths or commands.
-- Page-held documents (backdrop, thumbnails) may be unconfirmed versions, so they neither call methods nor hear `ui/post`. Thumbnails run 2D: a page has few WebGL contexts.
+- Page-held documents (backdrop, thumbnails) may be unconfirmed versions, so they neither call methods nor hear `ui/post`. Thumbnails run 2D (few WebGL contexts per page).
 - The sandbox keeps page state and sessions out of a piece's reach, not the plugin out of anything.
-- `composer.above` takes no clicks, never covering a control; its height joins the dock's clearance so reply actions stay clear. `BUTTON_SLOTS` are native buttons: a frame per message costs too much, and no frame sees the selection.
-- Theme `css` and `style` reach the page only through `STYLE_HOOKS`; `test/pluginStyleHooks.test.ts` fails when the page drops one. Renaming a hook or a `data-state` value breaks plugins.
+- Frame and page hear none of each other's drags or keys. `drop`: a layer over the piece catches it while a row is held (`plugins/SessionDrop.tsx`), told by `chat/heldSession.ts`, never `dataTransfer.types` (WKWebView may drop the custom type). Keys a frame forwards are replayed only for `FRAME_SHORTCUTS` (`pluginSlots.ts`): a plugin can post any key, so never one that sends, steers or switches mode.
+- `composer.above` takes no clicks, never covering a control, so no drops either; its height joins the dock's clearance so reply actions stay clear. `BUTTON_SLOTS` are native buttons: a frame per message costs too much, and no frame sees the selection.
+- Theme `css` and `style` reach the page only through `STYLE_HOOKS` (`test/pluginStyleHooks.test.ts`): renaming a hook or a `data-state` value breaks plugins.
 
 ## Activation
 
 - `source → freeze → static check → user confirms → dynamic check → commit`, every step bound to one hash; an edit after the freeze is a new activation. The freeze refuses symlinks and is re-verified against its hash on load.
-- Confirmation happens only in the host's own UI (plugin page, or the card `plugin_activate` adds). `acpira plugin propose` only files a proposal: nothing on the command line enables a plugin, so a model with a shell cannot skip the card. Once enabled, an active interface frame may trigger `reloadPlugin` from a user gesture, and a running plugin process may self-reload its own active snapshot from its local source via `plugin/reload` (`ctx.plugin.reload()`): both run the static and dynamic checks before switching atomically and keep the previous snapshot for rollback, and a runtime self-reload posts a toast. The plugin handles any source preparation.
-- The card is `AgentTurn.pluginCards`, not a block kind: old engines and the iOS decoder ignore an unknown field, a new block kind breaks their records. Its state is read from the plugins view so every window agrees; undo restores only what applying replaced (`PluginHost::undo_card`).
+- Confirmation happens only in the host's own UI (plugin page, or the card `plugin_activate` adds). `acpira plugin propose` only files a proposal: nothing on the command line enables a plugin, so a model with a shell cannot skip the card. A frame's `reloadPlugin` (user gesture) and a process's `plugin/reload` re-freeze the source and run both checks, keeping the old snapshot for rollback.
+- The card is `AgentTurn.pluginCards`, not a block kind: old engines and the iOS decoder ignore an unknown field, a new block kind breaks their records. Its state is read from the plugins view so every window agrees.
 - Cards show after the reply once the turn ends (`Turns.tsx`): a card mid-turn read as a stop while the agent kept working. `PluginCard.after` names the offering row (`offering_call`).
 - Slotless contributions land (`plugins/landings.ts`) once the card reads applied.
-- The skin reveal runs only for a click on this page (`plugins/skin.ts`) and waits for the backdrop's first frame. On WebKitGTK only the backdrop layer is uncovered: View Transitions can crash its UI process.
-- `plugin_activate` returns once its card is shown, like `show_image`: a turn never waits on a click; the click is the hand-off. The dynamic check runs plugin code, so it never moves before the click.
-- A failed check returns its output verbatim so a model can retry: the static one as the call's answer, the dynamic one as a queued message to the offering session with the runtime's stderr tail (a module that throws on load says why only there). A successful apply sends nothing.
-- Removal keeps snapshots and data; leftovers (`store::leftovers`) under a day old stay so a pending card's freeze survives; age is the folder's own time (a frozen copy keeps file times). Removal and commit both check under the state lock; activation re-freezes once if its copy was cleaned meanwhile.
+- The skin reveal (`plugins/skin.ts`) runs only for a click on this page; on WebKitGTK only the backdrop layer is uncovered: View Transitions can crash its UI process.
+- `plugin_activate` returns once its card is shown: a turn never waits on a click. The dynamic check runs plugin code, so never before the click.
+- A failed check returns its output verbatim so a model can retry: the static one as the call's answer, the dynamic one queued to the offering session with the runtime's stderr tail (a module throwing on load says why only there).
+- Removal keeps snapshots and data; leftovers (`store::leftovers`) under a day old (the folder's own time) stay so a pending card's freeze survives; activation re-freezes once if its copy was cleaned meanwhile.
 
 ## Provenance
 
@@ -142,7 +142,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - `safeMode` in `state.json`: every engine unloads the user's plugins at once, surviving restarts. Built-in plugins are unaffected.
 - A stored switch, not a flag, so the persistent engine's socket does not depend on it and a shell reconnects to the engine it had. `--safe-mode` / `ACPIRA_SAFE_MODE=1` serve an engine whose plugin host cannot start.
-- Every way in sits outside the plugin page (a broken theme may cover it) and runs the shell's `acpira safe-mode`, so it works while the engine is stuck.
+- Every way in sits outside the plugin page (a broken theme may cover it) and runs `acpira safe-mode`, working while the engine is stuck.
 
 ## Telling the model
 

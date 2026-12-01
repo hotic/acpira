@@ -390,6 +390,8 @@ export const ja = {
   'session.export.markdown': 'Markdown',
   'session.export.json': 'JSON',
   'session.export.text': 'プレーンテキスト',
+  'session.sendTo': '送る',
+  'session.sendToPiece': '{name} に送る',
   'session.export.textHint': '質問と返信だけを残し、ツール呼び出しや思考は含めません',
   'session.openInEditor': 'エディタータブで開く',
   'session.openInWindow': '新しいウィンドウで開く',

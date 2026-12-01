@@ -80,7 +80,7 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
 <body>
 <script>
 (function () {
-  var waits = {}, hearers = [], watchers = [], readers = [], next = 0;
+  var waits = {}, hearers = [], watchers = [], readers = [], draggers = [], next = 0;
   // The page's tokens on the root, first in the head so the piece's own styles win
   function style(css) {
     var el = document.getElementById('acpira-theme');
@@ -97,6 +97,14 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
   }
   function tell(list, value) {
     list.slice().forEach(function (fn) { try { fn(value); } catch (err) { console.error(err); } });
+  }
+  // A shortcut typed in the frame goes on to the page, which replays only its own navigation shortcuts; a key the piece
+  // handled (preventDefault) or an editing key in a field stays here
+  function forwardKey(e) {
+    if (e.defaultPrevented || e.isComposing || !(e.metaKey || e.ctrlKey || /^F\d+$/.test(e.key))) return;
+    var t = e.target, field = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || ''));
+    if (field && /^([acvxyz]|Arrow\w+|Backspace|Delete|Home|End)$/i.test(e.key)) return;
+    parent.postMessage({ acpira: 'key', key: { key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey } }, '*');
   }
   function onMessage(e) {
     if (e.source !== parent) return;
@@ -115,6 +123,7 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
       kit(m.kit);
       // document.open drops the window's listeners; the acpira object stays
       window.addEventListener('message', onMessage);
+      window.addEventListener('keydown', forwardKey);
     } else if (m.acpira === 'theme') {
       style(m.css);
     } else if (m.acpira === 'result') {
@@ -130,6 +139,9 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
     } else if (m.acpira === 'session') {
       window.acpira.session = m.session || null;
       tell(readers, window.acpira.session);
+    } else if (m.acpira === 'drag') {
+      window.acpira.drag = m.drag || null;
+      tell(draggers, window.acpira.drag);
     }
   }
   window.acpira = {
@@ -155,6 +167,11 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
       if (window.acpira.session !== undefined) fn(window.acpira.session);
       return function () { readers = readers.filter(function (h) { return h !== fn; }); };
     },
+    // A session row dragged over the piece (`drop` in the manifest): { kind, session, x, y }, null once it leaves
+    onDrag: function (fn) {
+      draggers.push(fn);
+      return function () { draggers = draggers.filter(function (h) { return h !== fn; }); };
+    },
     scrollTo: function (turn) {
       parent.postMessage({ acpira: 'scrollTo', turn: turn }, '*');
     },
@@ -164,6 +181,7 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
     options: {}
   };
   window.addEventListener('message', onMessage);
+  window.addEventListener('keydown', forwardKey);
   parent.postMessage({ acpira: 'ready' }, '*');
 })();
 </script>

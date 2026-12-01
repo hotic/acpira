@@ -191,6 +191,8 @@ export interface PluginSlot {
   // A button slot: a native button calling this runtime method with { session, turn, text } (the reply's Markdown,
   // the prompt's text, or the selected text)
   method?: string;
+  // A frame piece: the runtime method a session row dropped on it calls with { session }
+  drop?: string;
 }
 
 // The skin in effect (HostMsg pluginTheme): a theme plugin, its look and the backdrop it runs behind the page on hosts

@@ -1,6 +1,7 @@
 import { cn } from '../ui/cn';
 import { usePluginPiece } from '../pluginSlots';
 import { SandboxFrame } from './SandboxFrame';
+import { SessionDrop } from './SessionDrop';
 
 export { digest, tokensOf } from './pluginFrameDoc';
 
@@ -10,8 +11,11 @@ export function PluginFrame({ plugin, piece, shown, className }: { plugin: strin
   const found = usePluginPiece(plugin, piece);
   if (found?.html === undefined) return null;
   return (
-    <SandboxFrame plugin={plugin} piece={piece} title={found.title || plugin} focusable={shown}
-      aria-hidden={!shown || undefined}
-      className={cn('absolute inset-0 size-full', !shown && 'hidden', className)} />
+    <>
+      <SandboxFrame plugin={plugin} piece={piece} title={found.title || plugin} focusable={shown}
+        aria-hidden={!shown || undefined}
+        className={cn('absolute inset-0 size-full', !shown && 'hidden', className)} />
+      {shown && <SessionDrop piece={found} />}
+    </>
   );
 }

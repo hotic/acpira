@@ -184,6 +184,10 @@ pub struct UiDef {
   /// A button slot (`message.actions`, `prompt.actions`, `selection.actions`): the runtime method a click calls with `{ session, turn, text }`
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub method: Option<String>,
+  /// A frame piece: the runtime method a session row dropped on it calls with `{ session }`. The page catches the drop,
+  /// since a sandboxed frame hears no drag started in the page
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub drop: Option<String>,
 }
 
 /// Which sides of a piece's box its slot leaves to the plugin (`width`, `height`): a slot sizes the rest itself

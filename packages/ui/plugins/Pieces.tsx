@@ -5,6 +5,7 @@ import { usePluginPieces } from '../pluginSlots';
 import { cn } from '../ui/cn';
 import { digest } from './PluginFrame';
 import { SandboxFrame, type FrameState } from './SandboxFrame';
+import { SessionDrop } from './SessionDrop';
 import { takeArrival } from './arrivals';
 import { playWhoosh } from '../effects/whoosh';
 import { backdropsShown } from './skin';
@@ -67,6 +68,7 @@ export function PieceFrame({ piece, state, className, hidden }: { piece: PluginS
     <div ref={box} data-plugin-piece={`${piece.plugin}/${piece.id}`} aria-hidden={hidden || undefined}
       className={cn('relative shrink-0 transition-opacity duration-200', className)} style={{ ...boxOf(piece), opacity: landed ? 1 : 0 }}>
       <SandboxFrame plugin={piece.plugin} piece={piece.id} title={piece.title || piece.plugin} state={state} focusable={!hidden} className="size-full" />
+      {!hidden && <SessionDrop piece={piece} />}
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { cloneElement, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, Inbox, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
+import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, Inbox, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, Puzzle, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import type { SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import { t } from '../i18n';
@@ -8,6 +8,9 @@ import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { CategoryAddIcon } from './CategoryIcon';
 import { useDesktop } from '../desktop';
+import type { PluginSlot } from '@acpira/shared/plugins';
+import { sessionDropPieces } from '../pluginSlots';
+import { sendSession } from '../plugins/SessionDrop';
 
 // A project a session can be moved into: its folder, the folder's display name, and whether it is the window's own
 export interface MoveProject {
@@ -176,6 +179,16 @@ function sessionMenuItems({ session, onOpenInEditor, onRename, onPin, onUnread, 
       <DropdownMenu.Item key="json" onClick={() => onExport('json')}><OptionContent icon={<FileJson strokeWidth={1.5} />}>{t('session.export.json')}</OptionContent></DropdownMenu.Item>,
       <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onExport('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
     ]}</Submenu>);
+  }
+  // Plugin pieces that take a dropped session (`drop`): the same call as dragging the row onto them, for the keyboard, a
+  // touch screen, or a piece whose tab is not open. One piece is an item, more gather under a submenu
+  const targets = sessionDropPieces();
+  const sendItem = (p: PluginSlot, label: string) => (
+    <DropdownMenu.Item key={`send:${p.plugin}/${p.id}`} onClick={() => sendSession(p, session.id)}><OptionContent icon={<Puzzle strokeWidth={1.5} />}>{label}</OptionContent></DropdownMenu.Item>
+  );
+  if (targets.length === 1) middle.push(sendItem(targets[0]!, t('session.sendToPiece', { name: targets[0]!.title || targets[0]!.plugin })));
+  else if (targets.length > 1) {
+    middle.push(<Submenu key="send" side={subSide} icon={<Puzzle strokeWidth={1.5} />} label={t('session.sendTo')}>{targets.map(p => sendItem(p, p.title || p.plugin))}</Submenu>);
   }
   return [
     ...top,

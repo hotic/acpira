@@ -135,7 +135,8 @@ declare module '@acpira/plugin' {
     hooks?: { prompt?: Handler<PromptPayload, PromptAnswer> } & Record<string, Handler>;
     // An exact name (`turn.ended`), a family (`tool.*`) or `*`
     events?: Record<string, (event: AcpiraEvent, ctx: Context) => unknown>;
-    // Called by interface pieces (`rpc.name()`) and by plugins that depend on this one
+    // Called by interface pieces (`rpc.name()`) and by plugins that depend on this one. A piece's `drop` method gets
+    // `{ kind: 'session', session, x?, y? }` (x / y from the piece's corner; absent when sent from the session menu)
     methods?: Record<string, Handler>;
     // Tools of plugin.json without a `command`: the model's arguments in, the text it reads out
     tools?: Record<string, Handler<any, string | object>>;
@@ -179,6 +180,14 @@ declare module '@acpira/plugin-ui' {
     seen: [number, number];
   }
 
+  // A session row dragged over a piece that declares `drop`: the point in CSS pixels from the piece's top-left corner
+  export interface SessionDrag {
+    kind: 'session';
+    session: string;
+    x: number;
+    y: number;
+  }
+
   // A method of this plugin's process (`methods` in plugin.json)
   export function call<T = unknown>(method: string, params?: unknown): Promise<T>;
   // `rpc.ping(params)` is `call('ping', params)`
@@ -192,6 +201,9 @@ declare module '@acpira/plugin-ui' {
   export function reloadPlugin(prepare?: () => boolean | Promise<boolean>): Promise<boolean>;
   export function useOptions<T extends Record<string, unknown> = Record<string, unknown>>(): T;
   export function scrollTo(turn: number): void;
+  // A session row dragged over this piece, null once it leaves or drops; returns the unsubscribe
+  export function onDrag(fn: (drag: SessionDrag | null) => void): () => void;
+  export function useDrag(): SessionDrag | null;
   // Open or select this plugin's panel.tab in the current desktop chat. False when unavailable.
   export function openPanelTab(pieceId: string): Promise<boolean>;
 

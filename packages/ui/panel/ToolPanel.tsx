@@ -18,6 +18,7 @@ import { registerBrowserFrame } from './browserTabs';
 import { FileGlyph, absPath, dirOf, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
 import { FileTree, ancestors, fileTabMenuItems } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
+import { heldSession } from '../chat/heldSession';
 import { FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
 import { NewTab, type TabPick } from './NewTab';
 import { PluginFrame } from '../plugins/PluginFrame';
@@ -341,7 +342,10 @@ interface TabGuard { leave: () => void; move: () => void }
 // - Windows and Linux: at the tab's end, in room kept for it, shown on the selected tab and on hover (Edge, VS Code,
 //   Windows Terminal), with no setting to flip it
 // `data-part="tab"` / `"tab-close"` are plugin style hooks (STYLE_HOOKS), so a skin can restyle or move them
-export function TabButton({ label, title, icon, on, closable, guard, closeAt = macOS ? 'start' : 'end', menu, onSelect, onClose }: {
+// A session row held over a plugin tab that takes drops opens it after this pause, so the row can go on into its frame
+const SPRING_MS = 600;
+
+export function TabButton({ label, title, icon, on, closable, guard, closeAt = macOS ? 'start' : 'end', menu, spring, onSelect, onClose }: {
   label: string;
   title?: string;
   // The icon drawn with the classes given (they fade it for the close button)
@@ -353,9 +357,23 @@ export function TabButton({ label, title, icon, on, closable, guard, closeAt = m
   closeAt?: 'start' | 'end';
   // The tab's right-click menu (a file tab: the tree's entries for its file)
   menu?: () => ReactNode;
+  // A plugin tab whose piece takes dropped sessions (`drop`): a held session row hovering on it selects it
+  spring?: boolean;
   onSelect: () => void;
   onClose: () => void;
 }) {
+  // dragleave fires on every move between the tab's own children, so hovering is told by dragover still coming in
+  const hover = useRef<{ timer?: ReturnType<typeof setTimeout>; last: number }>({ last: 0 });
+  const springOver = spring && !on ? () => {
+    if (!heldSession()) return;
+    const h = hover.current;
+    h.last = performance.now();
+    h.timer ??= setTimeout(() => {
+      h.timer = undefined;
+      if (heldSession() && performance.now() - h.last < SPRING_MS / 3) onSelect();
+    }, SPRING_MS);
+  } : undefined;
+  useEffect(() => () => clearTimeout(hover.current.timer), []);
   const atStart = closable && closeAt === 'start';
   const atEnd = closable && closeAt === 'end';
   const close = (shown: string) => (
@@ -366,6 +384,7 @@ export function TabButton({ label, title, icon, on, closable, guard, closeAt = m
   );
   const button = (
     <button type="button" role="tab" data-part="tab" title={title ?? label} aria-selected={on} onClick={onSelect}
+      onDragEnter={springOver} onDragOver={springOver}
       onAuxClick={e => { if (closable && e.button === 1) onClose(); }}
       onPointerLeave={guard?.leave} onPointerMove={guard?.move}
       className={cn(TAB, atEnd ? 'pr-tab-cap' : 'pr-2', on ? 'min-w-[min(var(--panel-tab-on-min),var(--tab-fit,var(--panel-tab-on-min)),100%)] bg-active text-fg-1' : 'min-w-[min(var(--panel-tab-min),100%)] text-fg-2 hover:bg-hover hover:text-fg-1')}>
@@ -463,6 +482,7 @@ function ToolPanel(p: ToolPanelProps) {
             return (
               <TabButton key={tab.id} label={face.label} title={face.title} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)}
                 menu={tab.kind === 'files' ? fileTabMenu(s.views[viewKey(tab.id, p.root, p.sessionId)], p.root, p.openEditor, s.terminal) : undefined}
+                spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                 icon={className => (face.path ? <FileGlyph name={face.path} className={className} /> : <Icon strokeWidth={1.5} className={className} />)}
                 onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
             );

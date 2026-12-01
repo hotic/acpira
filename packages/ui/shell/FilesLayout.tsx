@@ -14,7 +14,7 @@ import { FILES_TAB, allLiveTabs, panel, sameView, scopedRoot, usePanel } from '.
 import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
 import { TerminalFrame } from '../panel/TerminalFrame';
 import { PluginFrame } from '../plugins/PluginFrame';
-import { usePluginPieces } from '../pluginSlots';
+import { pluginPiece, usePluginPieces } from '../pluginSlots';
 import { BrowserFrame, MOVE_MS, TAB_ICON, TOGGLE_KEY, PanelTabList, TabButton, ViewPane, fileTabMenu, pickNewTab, tabLabel, tabTitle, terminalPathOpener, useFreshTab, useProjectFiles } from '../panel/ToolPanel';
 
 // The desktop app's files layout (acpira.desktopLayout = files, picked in the LAB, lab/desk-ide.preview, 2026-10-24): the
@@ -148,6 +148,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
               const Icon = TAB_ICON[tab.kind];
               return (
                 <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)}
+                  spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                   icon={className => <Icon strokeWidth={1.5} className={className} />} onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
               );
             })}

@@ -24,6 +24,7 @@ import { matchesTitle, searchTerms } from './sessionSearch';
 import { needsAttention } from './sessionNav';
 import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
 import { sessionLink } from '@acpira/shared/sessionLinks';
+import { holdSession, useHeldSession } from './heldSession';
 import { buildSessionTree, categoryOf, draggable, dropAction, isChatFolder, offList, projectOf as projectOfMeta, projectSessions, type CategoryNode, type MoveTarget, type ProjectNode, type SessionTree } from './sessionTree';
 import { clearFilters, DEFAULT_VIEW, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
 import { ViewMenu } from './ViewMenu';
@@ -226,6 +227,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // A category being renamed; set right after creating one, before the host has pushed it back
   const [editingCategory, setEditingCategory] = useState<string>();
   const [held, setHeld] = useState<Held>();
+  // Any row being dragged, movable or not: its chunk stays mounted so the drag's end still reaches it
+  const dragged = useHeldSession();
   // The hovered zone and the elements marked for it: a ref, not state, so hovering never re-renders the list
   const over = useRef<Over>(undefined);
   const marked = useRef<HTMLElement[]>([]);
@@ -597,13 +600,15 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     copy: (s, what) => onCopy?.(s.id, what),
     file: (s, category) => onFile?.(s.id, category),
     newCategory: s => createCategory(projectOf(s.cwd), s.id),
-    // Every row carries its link for a composer; a movable one is also held for filing, and either drop may take it
+    // Every row carries its link for a composer and is held for plugin drops (heldSession.ts); a movable one is also
+    // held for filing, and any of those drops may take it
     dragStart: (s, e, movable) => {
       carryDrafts(e, [{ kind: 'file', uri: sessionLink(s.id), name: s.title }], sessionLink(s.id));
       if (movable) begin({ kind: 'session', id: s.id })(e);
       e.dataTransfer.effectAllowed = movable ? 'copyMove' : 'copy';
+      holdSession(s.id);
     },
-    dragEnd: end,
+    dragEnd: () => { holdSession(undefined); end(); },
   };
   const renderItem = (s: SessionSummary, inCategory = false) => {
     const cwd = projectOf(s.cwd);
@@ -654,7 +659,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     for (let at = LEAD_ROWS, n = 0; at < list.length; at += CHUNK_ROWS, n++) {
       const part = list.slice(at, at + CHUNK_ROWS);
       rows.push(
-        <RowChunk key={`${run}:${n}`} count={part.length} first={n === 0} keep={part.some(x => x.id === editing || (held?.kind === 'session' && x.id === held.id))}>
+        <RowChunk key={`${run}:${n}`} count={part.length} first={n === 0} keep={part.some(x => x.id === editing || x.id === dragged || (held?.kind === 'session' && x.id === held.id))}>
           {() => part.map(draw)}
         </RowChunk>,
       );

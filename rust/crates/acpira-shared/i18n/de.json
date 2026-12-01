@@ -382,6 +382,8 @@
   "session.export.markdown": "Markdown",
   "session.export.json": "JSON",
   "session.export.text": "Nur Text",
+  "session.sendTo": "Senden an",
+  "session.sendToPiece": "An {name} senden",
   "session.export.textHint": "Nur Fragen und Antworten, ohne Tool-Aufrufe und Denkschritte",
   "session.openInEditor": "In einem Editor-Tab öffnen",
   "session.openInWindow": "In neuem Fenster öffnen",

@@ -5,6 +5,8 @@ import type { Draft } from '@acpira/shared/transcript';
 import { vscodeApi } from './vscodeApi';
 import { FRAME_KIT } from './chrome/pluginKit';
 import type { SessionOutline } from './chrome/sessionOutline';
+import type { ShortcutId } from '@acpira/shared/keybindings';
+import { hitShortcut } from './keybindings';
 
 // The plugins' interface pieces in effect (HostMsg pluginUi, docs/dev/plugins.md Interface) and the bridge between their
 // sandboxed frames and the engine. A frame is a document of the app's own `/plugin-frame.html` loaded in an
@@ -101,7 +103,7 @@ function onMessage(e: MessageEvent) {
   const f = win && frames.get(win);
   // A sandboxed frame without allow-same-origin always says "null"; anything else is not one of ours
   if (!f || e.origin !== 'null') return;
-  const m = e.data as { acpira?: unknown; id?: unknown; method?: unknown; params?: unknown; turn?: unknown } | null;
+  const m = e.data as { acpira?: unknown; id?: unknown; method?: unknown; params?: unknown; turn?: unknown; key?: unknown } | null;
   if (!m || typeof m !== 'object') return;
   if (m.acpira === 'ready') {
     if (f.inline) {
@@ -133,6 +135,8 @@ function onMessage(e: MessageEvent) {
     scrollToExchange?.(m.turn);
   } else if (m.acpira === 'drawn') {
     f.drawn?.();
+  } else if (m.acpira === 'key' && !f.html) {
+    replayKey(win, m.key);
   } else if (m.acpira === 'call' && m.method === '@acpira/openPanelTab') {
     // Resolve both pieces from the active slots. A thumbnail or a frame being removed cannot navigate the host.
     const target = !f.html && typeof m.params === 'string' && pluginPiece(f.plugin, f.piece)
@@ -180,6 +184,40 @@ function onMessage(e: MessageEvent) {
     calls.set(id, { win, id: m.id });
     vscodeApi().postMessage({ type: 'pluginCall', id, plugin: f.plugin, method: m.method, ...(snapshot ? { snapshot } : {}), ...(m.params !== undefined ? { params: m.params } : {}) });
   }
+}
+
+// The page's shortcuts a frame may hand on (keys typed in a frame never reach the page's listeners). Navigation only: a
+// plugin can post any key it likes, so nothing that sends, steers or switches the permission mode is replayed
+const FRAME_SHORTCUTS: readonly ShortcutId[] = [
+  'openSettings', 'openShortcuts', 'openFolder', 'quickOpen', 'toggleSidebar', 'back', 'forward', 'closeTab', 'focusComposer',
+  'findInChat', 'findNext', 'findPrev', 'newSession', 'searchSessions', 'nextSession', 'prevSession', 'nextAttention',
+  'toggleToolPanel', 'toggleTerminal', 'openChanges', 'toggleBrowser',
+];
+
+// A keydown a frame forwarded, replayed on its iframe element (so it bubbles through the page like one typed there) when it
+// is one of FRAME_SHORTCUTS
+function replayKey(win: Window, raw: unknown) {
+  if (!raw || typeof raw !== 'object') return;
+  const k = raw as Record<string, unknown>;
+  if (typeof k.key !== 'string') return;
+  const e = new KeyboardEvent('keydown', {
+    key: k.key, code: typeof k.code === 'string' ? k.code : '',
+    metaKey: k.metaKey === true, ctrlKey: k.ctrlKey === true, altKey: k.altKey === true, shiftKey: k.shiftKey === true,
+    bubbles: true, cancelable: true,
+  });
+  if (!FRAME_SHORTCUTS.some(id => hitShortcut(e, id))) return;
+  const el = [...document.querySelectorAll('iframe')].find(x => x.contentWindow === win);
+  (el ?? window).dispatchEvent(e);
+}
+
+// A message to the frames of a piece in effect, never a document the page holds: what a drop layer sees over them
+export function postToPiece(plugin: string, piece: string, message: unknown) {
+  for (const [win, f] of frames) if (f.plugin === plugin && f.piece === piece && !f.html) win.postMessage(message, '*');
+}
+
+// Every piece in effect that takes a dropped session (`drop`), for the session menu's "Send to"
+export function sessionDropPieces(): PluginSlot[] {
+  return slots.filter(s => s.drop);
 }
 
 // What a document carries to ask for the runtime: every piece the engine compiles from an `entry` (plugins/build.rs)

@@ -488,6 +488,7 @@ impl PluginHost {
           width: None,
           height: None,
           method: Some("account.rows".into()),
+          drop: None,
         });
       }
       for u in &a.manifest.contributes.ui {
@@ -502,6 +503,7 @@ impl PluginHost {
           width: u.width,
           height: u.height,
           method: u.method.clone(),
+          drop: u.drop.clone(),
         };
         // A message or selection action is a button: no document
         if u.method.is_some() {

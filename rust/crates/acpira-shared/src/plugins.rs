@@ -281,6 +281,9 @@ pub struct PluginSlot {
   /// the prompt's text, or the selected text); `html` is empty
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub method: Option<String>,
+  /// A frame piece: the runtime method a session row dropped on it calls with `{ session }`
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub drop: Option<String>,
 }
 
 /// The skin in effect (`HostMsg::PluginTheme`): a theme plugin, its look and, on hosts that frame plugin documents,

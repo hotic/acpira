@@ -269,10 +269,21 @@ pub fn check(m: &Manifest, folder_id: &str, dir: &Path, which: &dyn Fn(&str) -> 
       if u.title.trim().is_empty() {
         err(findings, format!("{at}: the button needs a `title`"));
       }
+      if u.drop.is_some() {
+        err(findings, format!("{at}: a `{slot}` piece is a button and takes no `drop`"));
+      }
       continue;
     }
     if u.method.is_some() {
       err(findings, format!("{at}: only a `message.actions`, `prompt.actions` or `selection.actions` piece calls a `method`"));
+    }
+    if let Some(method) = u.drop.as_deref() {
+      // composer.above takes no clicks (it never covers a control), so it takes no drops either
+      if u.slot == "composer.above" {
+        err(findings, format!("{at}: a `composer.above` piece takes no clicks, so no `drop`"));
+      } else if !m.contributes.runtime.as_ref().is_some_and(|r| r.methods.iter().any(|x| x == method)) {
+        err(findings, format!("{at}: drop method `{method}` is not one of the runtime's `methods`"));
+      }
     }
     match (u.html.is_empty(), u.entry.as_deref()) {
       (false, Some(_)) => err(findings, format!("{at}: `html` and `entry` exclude each other")),
