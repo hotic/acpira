@@ -307,9 +307,15 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       if !text.trim().is_empty() {
         clear_retry(s);
       }
+      let phase = match u.pointer("/_meta/jetbrains/air/phase").and_then(Value::as_str) {
+        Some("commentary") => Some(TextPhase::Commentary),
+        Some("final_answer") => Some(TextPhase::Final),
+        _ => None,
+      };
       let NormalizeState { turns, ctx, .. } = s;
       if let Some(AgentBlock::Text(last)) = turns[i].as_agent_mut().and_then(|t| t.blocks.last_mut())
         && last.streaming == Some(true)
+        && last.phase == phase
       {
         let from = last.markdown.len();
         last.markdown.push_str(&text);
@@ -323,7 +329,7 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       seal(s, i);
       let mut block = TextBlock {
         id: None,
-        phase: None,
+        phase,
         markdown: text.into_owned(),
         streaming: Some(true),
         images: None,
@@ -782,6 +788,34 @@ mod retitled_row_tests {
     apply_update(&mut s, &call("a", "AskUserQuestion", "Asking for your input", ask));
     let b = row(&mut s, "a");
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.ask"), Some("Which one?")));
+  }
+}
+
+#[cfg(test)]
+mod message_phase_tests {
+  use super::*;
+
+  #[test]
+  fn streams_air_commentary_and_final_answer_in_separate_blocks() {
+    let mut s = NormalizeState::default();
+    let chunk = |phase: &str, text: &str| json!({
+      "sessionUpdate": "agent_message_chunk",
+      "content": { "type": "text", "text": text },
+      "_meta": { "jetbrains": { "air": { "version": 1, "phase": phase } } },
+    });
+
+    apply_update(&mut s, &chunk("commentary", "Checking"));
+    let AgentBlock::Text(first) = &s.turns[0].as_agent().unwrap().blocks[0] else { panic!("expected commentary") };
+    assert_eq!(first.phase, Some(TextPhase::Commentary));
+    assert_eq!(first.streaming, Some(true));
+
+    apply_update(&mut s, &chunk("commentary", " the project."));
+    apply_update(&mut s, &chunk("final_answer", "All clear."));
+    let [AgentBlock::Text(progress), AgentBlock::Text(reply)] = s.turns[0].as_agent().unwrap().blocks.as_slice() else {
+      panic!("expected two text blocks");
+    };
+    assert_eq!((progress.phase, progress.markdown.as_str(), progress.streaming), (Some(TextPhase::Commentary), "Checking the project.", Some(false)));
+    assert_eq!((reply.phase, reply.markdown.as_str(), reply.streaming), (Some(TextPhase::Final), "All clear.", Some(true)));
   }
 }
 

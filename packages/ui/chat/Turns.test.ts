@@ -54,12 +54,23 @@ describe('a turn that summons subagents', () => {
 });
 
 describe('plain-reply CodexFold attributes', () => {
-  it('omits data-panel-tail while a bare Working head streams text directly', () => {
-    const turn: AgentTurn = { role: 'agent', startedAt: 1, blocks: [{ type: 'text', markdown: 'Hello', streaming: true }] };
+  it('shows the fold affordance from the first commentary chunk, before any thought or tool', () => {
+    const turn: AgentTurn = { role: 'agent', startedAt: 1, blocks: [
+      { type: 'text', phase: 'commentary', markdown: 'Checking the project.', streaming: true },
+    ] };
+    const html = render(turn, true, []);
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('lucide-chevron-right');
+    expect(html).toContain('data-panel-tail="true"');
+  });
+
+  it.each([undefined, 'final' as const])('omits the fold affordance when a plain reply streams with phase %s', phase => {
+    const turn: AgentTurn = { role: 'agent', startedAt: 1, blocks: [{ type: 'text', phase, markdown: 'Hello', streaming: true }] };
     const html = renderToStaticMarkup(createElement(AgentMessage, {
       turn, index: 1, running: true, onPermission: () => {}, turnIndex: 1, last: true,
     }));
     expect(html).toContain('data-process-fold');
+    expect(html).not.toContain('lucide-chevron-right');
     expect(html).not.toContain('data-panel-tail');
     expect(html).not.toContain('data-has-blocks');
   });
