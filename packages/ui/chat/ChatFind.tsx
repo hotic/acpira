@@ -73,6 +73,7 @@ function revealRange(root: HTMLElement, range: Range, releaseFollow?: () => void
 
 export interface ThreadSearchBridge {
   mountAll: () => void;
+  setFinding?: (active: boolean) => void;
   releaseFollow: () => void;
 }
 
@@ -110,10 +111,13 @@ export function ChatFind({
     input.current?.select();
   }, [focusSeq, initialQuery]);
 
-  // Mount windowed history exchanges so every turn in the conversation is searchable
+  // Mount windowed history exchanges and pause off-screen recycling while searching
   useEffect(() => {
-    if (query) bridge.current?.mountAll();
+    const active = !!query;
+    bridge.current?.setFinding?.(active);
+    if (active) bridge.current?.mountAll();
   }, [query, sessionId, bridge]);
+  useEffect(() => () => bridge.current?.setFinding?.(false), [bridge]);
 
   const runSearch = useCallback((q: string, scroll: boolean, preferredIndex?: number) => {
     const body = root.current;

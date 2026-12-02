@@ -10,6 +10,7 @@ import { QuietEntranceContext } from '../ui/Row';
 import { FollowContext, useBottomFollow } from '../chat/useBottomFollow';
 import { captureSliceScroll, landSlice, readerScrolling, type SliceScroll } from '../chat/sliceScroll';
 import { SkipContext, useExchangeSkip } from '../chat/exchangeSkip';
+import { RecyclePauseContext, useExchangeRecycle } from '../chat/exchangeRecycle';
 import { AgentMessage } from '../chat/Turns';
 import { HistoryMessage, shownReports } from '../chat/HistoryMessage';
 import { planExecutionId } from '@acpira/shared/planExecution';
@@ -169,12 +170,7 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   useLayoutEffect(() => { layoutRef.current = layout; }, [layout]);
   const { slots: exchangeSlots, starts } = layout;
   const window = useExchangeWindow(exchangeSlots.length, ref, follow, opening);
-  if (searchBridge) {
-    searchBridge.current = { mountAll: () => window.showFrom(0), releaseFollow: () => follow.release() };
-  }
-  useSessionOutline(ref, session, turns, starts, running, { mount: turn => window.showFrom(starts.indexOf(turn)), release: () => follow.release() });
-  // The context report's hover or pick lights its calls' rows here and dims the rest (chat/reportLink.ts)
-  useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, starts, showFrom: window.showFrom, release: () => follow.release() });
+  const [finding, setFinding] = useState(false);
 
   const withNodes = useMemo(() => {
     const exchanges = new Set<number>();
@@ -186,18 +182,67 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   let activeTurn = running ? lastTurn : -1;
   while (activeTurn >= 0 && turns[activeTurn]?.role !== 'agent') activeTurn--;
   const activeExchange = exchangeAt(starts, activeTurn);
+  const lastExchange = exchangeSlots.length - 1;
+
+  // Keep the tail exchanges, the active exchange, and any exchange with running subagents mounted.
+  const pinnedExchanges = useMemo(() => {
+    const pinned = new Set<number>();
+    const tailFrom = Math.max(0, exchangeSlots.length - 4);
+    for (let k = tailFrom; k < exchangeSlots.length; k++) pinned.add(exchangeSlots[k]!.key);
+    if (activeExchange >= 0 && exchangeSlots[activeExchange]) pinned.add(exchangeSlots[activeExchange]!.key);
+    if (subagents?.length) {
+      for (const [ti, list] of byTurn) {
+        if (list.some(s => s.state === 'running')) {
+          const k = exchangeAt(starts, ti);
+          if (k >= 0 && exchangeSlots[k]) pinned.add(exchangeSlots[k]!.key);
+        }
+      }
+    }
+    return pinned;
+  }, [exchangeSlots, activeExchange, subagents, byTurn, starts]);
+  const metricKey = `${locale}|${fontSizes ?? ''}|${appearance.density}|${appearance.font}|${appearance.chatWidth}|${appearance.fold}`;
+  const recycler = useExchangeRecycle(ref, body, {
+    enabled: canWindowExchanges(exchangeSlots.length),
+    pause: finding,
+    pinned: pinnedExchanges,
+    metricKey,
+    replayKey,
+    rewrap: follow.rewrap,
+  });
+  const revealExchange = useCallback((k: number) => {
+    window.showFrom(k);
+    if (k < 0) return;
+    const keys: number[] = [];
+    for (let i = Math.max(0, k - 1); i <= Math.min(exchangeSlots.length - 1, k + 1); i++) {
+      keys.push(exchangeSlots[i]!.key);
+    }
+    if (keys.length) recycler.reveal(keys);
+  }, [window, exchangeSlots, recycler]);
+  if (searchBridge) {
+    searchBridge.current = {
+      mountAll: () => { window.showFrom(0); recycler.revealAll(); },
+      setFinding,
+      releaseFollow: () => follow.release(),
+    };
+  }
+  useSessionOutline(ref, session, turns, starts, running, { mount: turn => revealExchange(starts.indexOf(turn)), release: () => follow.release() });
+  // The context report's hover or pick lights its calls' rows here and dims the rest (chat/reportLink.ts)
+  useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, starts, showFrom: revealExchange, release: () => follow.release() });
+
   const canFork = Boolean(useContext(TurnActionsContext)?.fork);
   const forkAfter = forkedFrom ? exchangeAt(starts, forkedFrom.turnIndex) : -1;
   // The boundary is a sibling so the exchange's spacing still keys off its reply's action row.
   const boundary = useMemo(() => forkedFrom && <ForkBoundary origin={forkedFrom} agents={agents} agentId={agentId} />,
     [forkedFrom, agents, agentId]);
-  const lastExchange = exchangeSlots.length - 1;
   const tailEndsWithActions = lastExchange !== forkAfter && endsWithTurnActions(exchangeSlots[lastExchange], activeTurn, canFork);
   const renderedExchanges: ReactNode[] = [];
   for (let k = window.start; k < exchangeSlots.length; k++) {
     const slot = exchangeSlots[k]!;
     const hasNodes = withNodes.has(k);
-    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} exchangeRef={exchangeRef} session={session} replayKey={replayKey}
+    const recycledHeight = recycler.recycled.get(slot.key);
+    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} exchangeRef={exchangeRef} watchExchange={recycler.watch}
+      recycledHeight={recycledHeight} remounted={recycledHeight === undefined && recycler.wasRecycled(slot.key)}
+      session={session} replayKey={replayKey}
       blobUrl={blobUrl} commands={commands} summons={summons} activeTurn={k === activeExchange ? activeTurn : -1}
       lastTurn={k === lastExchange ? lastTurn : -1} canFork={canFork} boundary={k === forkAfter ? boundary : undefined}
       byTurn={hasNodes ? byTurn : undefined} subagents={hasNodes ? subagents : undefined} onInspect={onInspect}
@@ -211,9 +256,9 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
     <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable min-h-0 min-w-0 flex-1 overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
       {/* The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
           plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css) */}
-      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><QuietEntranceContext.Provider value={window.quiet}>
+      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
         {renderedExchanges}
-      </QuietEntranceContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
+      </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
     </div>
   );
 });
@@ -288,20 +333,50 @@ interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey'
   canFork: boolean;
   byTurn?: ReadonlyMap<number, SubagentSummary[]>;
   exchangeRef: ReturnType<typeof useExchangeSkip>;
+  watchExchange: (key: number, el: HTMLElement | null) => void;
+  recycledHeight?: number;
+  remounted?: boolean;
   boundary?: ReactNode;
 }
 
-const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, session, replayKey, blobUrl, commands, summons,
+function QuietRemount({ active, children }: { active: boolean; children: ReactNode }) {
+  const outer = useContext(QuietEntranceContext);
+  const mounting = useRef(active);
+  const [quiet] = useState(() => ({ get current() { return mounting.current || outer.current; } }));
+  useLayoutEffect(() => { mounting.current = false; }, []);
+  return <QuietEntranceContext.Provider value={quiet}>{children}</QuietEntranceContext.Provider>;
+}
+
+const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
   activeTurn, lastTurn, canFork, byTurn, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
+  const recycled = recycledHeight !== undefined;
+  const sectionEl = useRef<HTMLElement | null>(null);
+  // Keep the recycler's ref stable across recycled toggles so React does not detach and drop its measured height.
+  const sectionRef = useCallback((el: HTMLElement | null) => {
+    sectionEl.current = el;
+    watchExchange(slot.key, el);
+    return () => {
+      if (sectionEl.current === el) sectionEl.current = null;
+      watchExchange(slot.key, null);
+    };
+  }, [watchExchange, slot.key]);
+  // Only apply content-visibility skipping while mounted; recycling clears data-seen without detaching sectionRef.
+  useLayoutEffect(() => {
+    const el = sectionEl.current;
+    if (recycled || !el) return;
+    return exchangeRef(el) || undefined;
+  }, [recycled, exchangeRef]);
   const messages: ReactNode[] = [];
   let endsWithActions = false;
   for (const { ti, index, turn, previous, next } of slot.items) {
     if (turn.role === 'user') {
       if (clearsActions(turn)) endsWithActions = false;
-      // Key by slot index so an edited prompt finishes its height glide even when its id changes.
-      messages.push(<HistoryMessage key={ti} turn={turn} turnIndex={ti} index={index} blobUrl={blobUrl} commands={commands} summons={summons} />);
-      // Plugin buttons under a typed prompt (the prompt.actions slot); nothing renders without one.
-      if (!turn.auto) messages.push(<PromptActions key={`actions${ti}`} session={session} turn={ti} text={turn.text} />);
+      if (!recycled) {
+        // Key by slot index so an edited prompt finishes its height glide even when its id changes.
+        messages.push(<HistoryMessage key={ti} turn={turn} turnIndex={ti} index={index} blobUrl={blobUrl} commands={commands} summons={summons} />);
+        // Plugin buttons under a typed prompt (the prompt.actions slot); nothing renders without one.
+        if (!turn.auto) messages.push(<PromptActions key={`actions${ti}`} session={session} turn={ti} text={turn.text} />);
+      }
       continue;
     }
     const compacting = isCompacting(previous);
@@ -313,6 +388,7 @@ const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, sessi
     const afterActions = compacting && previous.auto === true && endsWithActions;
     const running = ti === activeTurn && !turn.stop;
     endsWithActions = hasActions(turn, switchedAway, running, compacting, canFork);
+    if (recycled) continue;
     const last = ti === lastTurn;
     const mine = byTurn?.get(ti);
     // Key the fold memory by session, position and start time. A replacement reply gets a new React key.
@@ -326,8 +402,10 @@ const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, sessi
   // and the top stays put for the sticky-prompt sentinel. The action row pulls the next exchange up.
   return (
     <Fragment>
-      <section ref={exchangeRef} data-exchange data-exchange-start={slot.key} data-ends-actions={endsWithActions || undefined} className="relative -ml-hit -mr-hit-end -mb-hit flex min-w-0 flex-col gap-msg pl-hit pr-hit-end pb-hit contain-paint data-[ends-actions]:-mb-[calc(var(--spacing-hit)+var(--msg-gap)-var(--spacing-turn-actions-below))]">
-        {messages}
+      <section ref={sectionRef} data-exchange data-exchange-start={slot.key} data-ends-actions={endsWithActions || undefined} data-recycled={recycled || undefined}
+        style={recycled ? { height: `${recycledHeight}px` } : undefined}
+        className="relative -ml-hit -mr-hit-end -mb-hit flex min-w-0 flex-col gap-msg pl-hit pr-hit-end pb-hit contain-paint data-[ends-actions]:-mb-[calc(var(--spacing-hit)+var(--msg-gap)-var(--spacing-turn-actions-below))]">
+        {!recycled && (remounted ? <QuietRemount active>{messages}</QuietRemount> : messages)}
       </section>
       {boundary}
     </Fragment>

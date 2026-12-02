@@ -1,5 +1,7 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useMergedRefs } from '../ui/mergeRefs';
 import { QuietEntranceContext } from '../ui/Row';
+import { hasPinnedDom, RecyclePauseContext, selectionSpans } from './exchangeRecycle';
 import { SkipContext } from './exchangeSkip';
 import { AutoFoldContext } from './autoFold';
 import { chunkItems, itemCalls, itemExact, itemRows, itemSettled, type ItemChunk, type ProcessItem } from './processGroups';
@@ -10,13 +12,17 @@ import { FollowContext } from './useBottomFollow';
 // A turn can run for hours and leave hundreds of steps in one process (700 steps were 21k nodes: over two seconds of
 // mounting when its fold opened, and a restyle of them all whenever the fold's `inert` flipped). Its items are cut into
 // chunks, and a chunk gets its rows only once it comes within NEAR of the visible part of its scroller; until then it
-// is an empty box of the height its rows will take (`itemRows`). A chunk that came near keeps its rows: what the reader
-// opened or selected in them stays.
+// is an empty box of the height its rows will take (`itemRows`). Settled chunks that drift far past FAR (without active
+// selection, focus, expanded folds, or media) are recycled back to a measured box so single-turn mega-sessions release
+// their DOM subtrees.
 // A chunk whose height cannot be known (narrative text, a card) gets its rows ahead of the reader instead, one chunk at a
 // time while the page is idle and the reader is not scrolling: rows that land taller than their box above the reader
 // move the scroll offset, and no engine keeps a scroll in flight through that write (sliceScroll.ts)
 const CHUNK_ROWS = 24;
 const NEAR = '100% 0px';
+const FAR = '250% 0px';
+const RECYCLE_IDLE_MS = 180;
+const RECYCLE_MIN_CHUNKS = 4;
 // An idle callback waits for a quiet main thread; a streaming turn rarely has one
 const AHEAD_TIMEOUT_MS = 250;
 // The shortest a process row gets, to fill a tall window from the first commit
@@ -47,13 +53,13 @@ function firstNear(chunks: ItemChunk[], tail: boolean): Near {
 }
 
 // The far chunk of unknown height nearest the chunks that have their rows
-function nextAhead(chunks: ItemChunk[], near: ReadonlySet<string>): string | undefined {
+function nextAhead(chunks: ItemChunk[], near: ReadonlySet<string>, measured: ReadonlyMap<string, number>): string | undefined {
   const reach = chunks.map(() => Infinity);
   for (let i = 0, d = Infinity; i < chunks.length; i++) { d = near.has(chunks[i]!.id) ? 0 : d + 1; reach[i] = d; }
   for (let i = chunks.length - 1, d = Infinity; i >= 0; i--) { d = near.has(chunks[i]!.id) ? 0 : d + 1; reach[i] = Math.min(reach[i]!, d); }
   let pick: number | undefined;
   chunks.forEach((chunk, i) => {
-    if (reach[i]! > 0 && (pick === undefined || reach[i]! < reach[pick]!) && !chunk.items.every(itemExact)) pick = i;
+    if (reach[i]! > 0 && !measured.has(chunk.id) && (pick === undefined || reach[i]! < reach[pick]!) && !chunk.items.every(itemExact)) pick = i;
   });
   return pick === undefined ? undefined : chunks[pick]!.id;
 }
@@ -66,6 +72,7 @@ export function ProcessChunks({ items, open, tail, growing, children }: { items:
   const chunks = useMemo(() => chunkItems(items, CHUNK_ROWS), [items]);
   const folds = useContext(AutoFoldContext);
   const follow = useContext(FollowContext);
+  const pause = useContext(RecyclePauseContext);
   const [state, setState] = useState(() => firstNear(chunks, tail));
   // A chunk the process grew by has its rows when the one before it does: the reader is at that end
   if (chunks.some(chunk => !state.known.has(chunk.id))) {
@@ -74,15 +81,81 @@ export function ProcessChunks({ items, open, tail, growing, children }: { items:
     chunks.forEach((chunk, at) => {
       if (known.has(chunk.id)) return;
       known.add(chunk.id);
-      if (!windowed() || at === 0 || near.has(chunks[at - 1]!.id)) near.add(chunk.id);
+      if (!windowed() || pause || at === 0 || near.has(chunks[at - 1]!.id)) near.add(chunk.id);
     });
     setState({ near, known });
   }
   // Chunks drawn empty so far: their rows were part of the process before the reader saw them
   const empty = useRef(new Set<string>());
+  // Exact net flow heights recorded when a settled chunk is recycled back to an empty placeholder.
+  const measured = useRef(new Map<string, number>());
+  const mountedEls = useRef(new Map<string, HTMLElement>());
+  const outside = useRef(new Set<string>());
   const observer = useRef<IntersectionObserver | null>(null);
+  const farObserver = useRef<IntersectionObserver | null>(null);
+  const sweepTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const scroller = useRef<HTMLElement | undefined>(undefined);
-  useEffect(() => () => observer.current?.disconnect(), []);
+  const liveFlags = useRef({ pause, open, count: chunks.length });
+  liveFlags.current = { pause, open, count: chunks.length };
+
+  useEffect(() => () => {
+    clearTimeout(sweepTimer.current);
+    observer.current?.disconnect();
+    farObserver.current?.disconnect();
+  }, []);
+
+  const sweep = useCallback(() => {
+    sweepTimer.current = undefined;
+    const { pause: paused, open: isOpen, count } = liveFlags.current;
+    if (paused || !isOpen || !windowed() || count <= RECYCLE_MIN_CHUNKS || !outside.current.size) return;
+    if (scroller.current && readerScrolling(scroller.current)) {
+      sweepTimer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
+      return;
+    }
+    const root = scroller.current ?? mountedEls.current.values().next().value?.parentElement ?? null;
+    const selected = selectionSpans(root, 'data-chunk');
+    const drop: string[] = [];
+    for (const id of outside.current) {
+      if (selected.has(id)) continue;
+      const el = mountedEls.current.get(id);
+      if (!el || !el.isConnected || hasPinnedDom(el, '[aria-expanded="true"]')) continue;
+      const rect = el.getBoundingClientRect();
+      const padBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+      const netHeight = Math.max(0, rect.height - padBottom);
+      if (netHeight <= 0 || rect.width <= 0) continue;
+      measured.current.set(id, netHeight);
+      empty.current.add(id);
+      drop.push(id);
+    }
+    if (!drop.length) return;
+    for (const id of drop) outside.current.delete(id);
+    setState(current => {
+      let changed = false;
+      const near = new Set(current.near);
+      for (const id of drop) if (near.delete(id)) changed = true;
+      return changed ? { ...current, near } : current;
+    });
+  }, []);
+
+  const scheduleSweep = useCallback(() => {
+    if (sweepTimer.current !== undefined) return;
+    sweepTimer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
+  }, [sweep]);
+
+  // Mount every chunk while in-thread search pauses recycling; resume sweeping once search closes.
+  useEffect(() => {
+    if (pause) {
+      clearTimeout(sweepTimer.current);
+      sweepTimer.current = undefined;
+      setState(current => {
+        if (chunks.every(chunk => current.near.has(chunk.id))) return current;
+        return { ...current, near: new Set(chunks.map(chunk => chunk.id)) };
+      });
+      return;
+    }
+    if (outside.current.size) scheduleSweep();
+  }, [pause, chunks, scheduleSweep]);
+
   // The ref of an empty chunk: watched until it comes near
   const watch = useCallback((el: HTMLElement | null) => {
     if (!el) return;
@@ -99,7 +172,40 @@ export function ProcessChunks({ items, open, tail, growing, children }: { items:
     io.observe(el);
     return () => io.unobserve(el);
   }, [follow]);
-  const ahead = open && windowed() ? nextAhead(chunks, state.near) : undefined;
+
+  // The ref of a mounted settled chunk: watched so chunks far out of view can be recycled.
+  const watchFar = useCallback((id: string, el: HTMLElement | null) => {
+    const prev = mountedEls.current.get(id);
+    if (prev && prev !== el) {
+      farObserver.current?.unobserve(prev);
+      mountedEls.current.delete(id);
+    }
+    if (!el) {
+      outside.current.delete(id);
+      return;
+    }
+    scroller.current ??= scrollerOf(el);
+    if (scroller.current) readerScrolling(scroller.current);
+    mountedEls.current.set(id, el);
+    if (!windowed()) return;
+    const io = farObserver.current ??= new IntersectionObserver(entries => {
+      let left = false;
+      for (const entry of entries) {
+        const chunkId = (entry.target as HTMLElement).dataset.chunk;
+        if (!chunkId) continue;
+        if (entry.isIntersecting) {
+          outside.current.delete(chunkId);
+        } else {
+          outside.current.add(chunkId);
+          left = true;
+        }
+      }
+      if (left) scheduleSweep();
+    }, { root: scroller.current ?? null, rootMargin: FAR });
+    io.observe(el);
+  }, [scheduleSweep]);
+
+  const ahead = open && !pause && windowed() ? nextAhead(chunks, state.near, measured.current) : undefined;
   useEffect(() => {
     if (ahead === undefined) return;
     const idle = typeof requestIdleCallback === 'function';
@@ -114,12 +220,13 @@ export function ProcessChunks({ items, open, tail, growing, children }: { items:
     return () => { if (idle) cancelIdleCallback(pending); else clearTimeout(pending); };
   }, [ahead, follow]);
   return chunks.map((chunk, at) => {
-    if (state.near.has(chunk.id)) return <ChunkRows key={chunk.id} chunk={chunk} late={empty.current.has(chunk.id)} live={(growing && at === chunks.length - 1) || !chunk.items.every(itemSettled)}>{children(chunk.items)}</ChunkRows>;
+    if (state.near.has(chunk.id)) return <ChunkRows key={chunk.id} chunk={chunk} late={empty.current.has(chunk.id)} live={(growing && at === chunks.length - 1) || !chunk.items.every(itemSettled)} watchFar={watchFar}>{children(chunk.items)}</ChunkRows>;
     empty.current.add(chunk.id);
-    const rows = chunk.items.reduce((n, item) => n + itemRows(item, folds?.get(item.id) ?? false), 0);
+    const savedHeight = measured.current.get(chunk.id);
+    const rows = savedHeight === undefined ? chunk.items.reduce((n, item) => n + itemRows(item, folds?.get(item.id) ?? false), 0) : 0;
     // Its calls ride on the box, so the context report finds a row that is not mounted (chat/reportLink.ts)
     return <div key={chunk.id} ref={watch} data-chunk={chunk.id} data-calls={chunk.items.flatMap(itemCalls).join(' ') || undefined} className="shrink-0"
-      style={{ height: `calc(${rows} * max(var(--row), var(--text-2-lh)) + ${chunk.items.length - 1} * var(--process-row-gap)${chunk.afterText ? ' + var(--process-prose-gap) - var(--process-row-gap)' : ''})` }} />;
+      style={{ height: savedHeight !== undefined ? `${savedHeight}px` : `calc(${rows} * max(var(--row), var(--text-2-lh)) + ${chunk.items.length - 1} * var(--process-row-gap)${chunk.afterText ? ' + var(--process-prose-gap) - var(--process-row-gap)' : ''})` }} />;
   });
 }
 
@@ -130,14 +237,19 @@ export function ProcessChunks({ items, open, tail, growing, children }: { items:
 // too was laid out again in each frame of a drag beside a long steered turn. The containment skipping brings clips its
 // paint, so the box reaches out by --hit on the sides (a row's hover fill) and below (a card's shadow), its padding
 // taking the same back
-function ChunkRows({ chunk, late, live, children }: { chunk: ItemChunk; late: boolean; live: boolean; children: ReactNode }) {
+function ChunkRows({ chunk, late, live, watchFar, children }: { chunk: ItemChunk; late: boolean; live: boolean; watchFar: (id: string, el: HTMLElement | null) => void; children: ReactNode }) {
   const outer = useContext(QuietEntranceContext);
   const skip = useContext(SkipContext);
   const mounting = useRef(late);
   const [quiet] = useState(() => ({ get current() { return mounting.current || outer.current; } }));
   useLayoutEffect(() => { mounting.current = false; }, []);
+  const farRef = useCallback((el: HTMLElement | null) => {
+    watchFar(chunk.id, el);
+    return () => watchFar(chunk.id, null);
+  }, [watchFar, chunk.id]);
+  const ref = useMergedRefs(live ? undefined : skip, live ? undefined : farRef);
   return (
-    <div ref={live ? undefined : skip} data-chunk={chunk.id} data-after-text={chunk.afterText || undefined} className="process-content -mx-hit -mb-hit flex min-w-0 flex-col gap-(--process-row-gap) px-hit pb-hit">
+    <div ref={ref} data-chunk={chunk.id} data-after-text={chunk.afterText || undefined} className="process-content -mx-hit -mb-hit flex min-w-0 flex-col gap-(--process-row-gap) px-hit pb-hit">
       <QuietEntranceContext.Provider value={quiet}>{children}</QuietEntranceContext.Provider>
     </div>
   );
