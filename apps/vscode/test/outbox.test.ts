@@ -114,4 +114,15 @@ describe('webview post queue', () => {
     await new Promise(r => setTimeout(r, 0));
     expect(results.at(-1)).toEqual(['session', true]);
   });
+
+  it('preserves evicted cold session ids when coalescing queued patches and whole views', () => {
+    const queue: HostMsg[] = [];
+    enqueue(queue, { type: 'sessionPatch', patch: { id: 's', base: 1, view: view(2, [], 's'), keep: 0, turns: [user('a')] }, evicted: ['old-1'] });
+    enqueue(queue, { type: 'sessionPatch', patch: { id: 's', base: 2, view: view(3, [], 's'), keep: 1, turns: [user('b')] }, evicted: ['old-2'] });
+    expect(queue).toHaveLength(1);
+    expect((queue[0] as Extract<HostMsg, { type: 'sessionPatch' }>).evicted).toEqual(['old-1', 'old-2']);
+    enqueue(queue, { type: 'session', session: view(3, [user('u1')], 's'), evicted: ['old-3'] });
+    expect(queue).toHaveLength(1);
+    expect((queue[0] as Extract<HostMsg, { type: 'session' }>).evicted).toEqual(['old-3', 'old-1', 'old-2']);
+  });
 });

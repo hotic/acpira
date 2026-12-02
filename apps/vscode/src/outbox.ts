@@ -11,17 +11,33 @@ const STATE: ReadonlySet<HostMsg['type']> = new Set(['session', 'sessionPatch', 
 // so a whole view drops only what it makes moot: pushes of its own session, and whole views of sessions switched away
 // from (with the patches built on them; the page then asks for that session whole when it comes back). Patches of other
 // sessions still go: dropping them would leave the page's kept copy behind the host's record of it
+function mergeEvicted(a?: readonly string[], b?: readonly string[], keepId?: string): string[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  const set = new Set<string>();
+  if (a) for (const id of a) if (id !== keepId) set.add(id);
+  if (b) for (const id of b) if (id !== keepId) set.add(id);
+  return set.size ? [...set] : undefined;
+}
+
 export function enqueue(queue: HostMsg[], m: HostMsg): void {
   let start = queue.length;
   while (start > 0 && STATE.has(queue[start - 1]!.type)) start--;
   if (m.type === 'session') {
     const dropped = new Set([m.session.id]);
+    let evicted = m.evicted;
     for (let i = start; i < queue.length; i++) {
       const q = queue[i]!;
-      if (q.type === 'session') dropped.add(q.session.id);
-      else if (q.type !== 'sessionPatch' || !dropped.has(q.patch.id)) continue;
+      if (q.type === 'session') {
+        dropped.add(q.session.id);
+        evicted = mergeEvicted(evicted, q.evicted, m.session.id);
+      } else if (q.type === 'sessionPatch' && dropped.has(q.patch.id)) {
+        evicted = mergeEvicted(evicted, q.evicted, m.session.id);
+      } else {
+        continue;
+      }
       queue.splice(i--, 1);
     }
+    if (evicted !== m.evicted) m = evicted ? { ...m, evicted } : { type: 'session', session: m.session };
   } else if (m.type === 'sessions') {
     for (let i = queue.length - 1; i >= start; i--) if (queue[i]!.type === 'sessions') queue.splice(i, 1);
   } else if (m.type === 'sessionPatch') {
@@ -29,12 +45,20 @@ export function enqueue(queue: HostMsg[], m: HostMsg): void {
       const q = queue[i]!;
       if (q.type === 'session') {
         const view = q.session.id === m.patch.id ? applySessionPatch(q.session, m.patch) : undefined;
-        if (view) { queue[i] = { type: 'session', session: view }; return; }
+        if (view) {
+          const evicted = mergeEvicted(q.evicted, m.evicted, m.patch.id);
+          queue[i] = evicted ? { type: 'session', session: view, evicted } : { type: 'session', session: view };
+          return;
+        }
         break;
       }
       if (q.type === 'sessionPatch') {
         const merged = mergeSessionPatches(q.patch, m.patch);
-        if (merged) { queue[i] = { type: 'sessionPatch', patch: merged }; return; }
+        if (merged) {
+          const evicted = mergeEvicted(q.evicted, m.evicted, m.patch.id);
+          queue[i] = evicted ? { type: 'sessionPatch', patch: merged, evicted } : { type: 'sessionPatch', patch: merged };
+          return;
+        }
         break;
       }
     }

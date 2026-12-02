@@ -165,7 +165,7 @@ impl AcpSession {
   /// sent the difference of (`bridge_core.rs`)
   pub fn view_msg(&self) -> HostMsg {
     let (session, running, parts) = self.view_encoded();
-    HostMsg::Session { session, running, parts: Some(parts) }
+    HostMsg::Session { session, evicted: Vec::new(), running, parts: Some(parts) }
   }
 
   fn view_encoded(&self) -> (ViewJson, bool, ViewParts) {

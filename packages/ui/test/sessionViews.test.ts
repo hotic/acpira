@@ -192,4 +192,15 @@ describe('page session view cache', () => {
     const backToB = v.select('b');
     expect(backToB && ids(backToB)).toEqual(['b1', 'b2']);
   });
+
+  it('evicts cold views reported by the host without dropping the session on screen', () => {
+    const v = new SessionViews();
+    v.whole(view('a', 1, [user('a1')]));
+    v.whole(view('b', 1, [user('b1')]));
+    v.whole(view('c', 1, [user('c1')]));
+    v.evict(['a', 'c']);
+    expect(v.kept()).toEqual(['b', 'c']);
+    expect(v.current?.id).toBe('c');
+    expect(v.select('a')).toBeUndefined();
+  });
 });

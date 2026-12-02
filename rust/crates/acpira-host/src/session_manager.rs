@@ -806,7 +806,7 @@ fn remote_view(
   let running = v["running"].as_bool().unwrap_or(false);
   let head = serde_json::value::to_raw_value(&v).ok()?;
   let parts = ViewParts(Arc::new(acpira_shared::session_patch::ViewPartsData { id: id.to_owned(), epoch, rev, head, turns, last }));
-  let msg = HostMsg::Session { session: acpira_shared::protocol::ViewJson::of(parts.clone()), running, parts: Some(parts.clone()) };
+  let msg = HostMsg::Session { session: acpira_shared::protocol::ViewJson::of(parts.clone()), evicted: Vec::new(), running, parts: Some(parts.clone()) };
   Some((parts, msg))
 }
 

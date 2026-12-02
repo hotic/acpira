@@ -53,19 +53,20 @@ impl BridgeCore {
       HostMsg::Sessions { sessions } => return self.deliver_list(sessions),
       m => m,
     };
-    let HostMsg::Session { parts, running, .. } = &m else { return self.emit(m) };
+    let HostMsg::Session { session, running, parts, .. } = m else { return self.emit(m) };
     let mut sent = self.sent.lock();
     let next = parts.as_ref().filter(|_| self.patches.load(std::sync::atomic::Ordering::Acquire));
     let delivery = match next {
       Some(next) if self.window.load(std::sync::atomic::Ordering::Acquire) => sent.deliver_window(next, VIEW_WINDOW_BYTES),
       next => sent.deliver(next),
     };
+    let evicted = sent.take_evicted();
     match delivery {
       // Older than what the page shows: it carries nothing the page does not have and must not become a patch base
       Delivery::Stale => {}
-      Delivery::Patch(patch) => self.emit(HostMsg::SessionPatch { patch }),
-      Delivery::Window(session) => self.emit(HostMsg::Session { session: session.into(), running: *running, parts: None }),
-      Delivery::Whole => self.emit(m),
+      Delivery::Patch(patch) => self.emit(HostMsg::SessionPatch { patch, evicted }),
+      Delivery::Window(session) => self.emit(HostMsg::Session { session: session.into(), evicted, running, parts: None }),
+      Delivery::Whole => self.emit(HostMsg::Session { session, evicted, running, parts }),
     }
   }
 

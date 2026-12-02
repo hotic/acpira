@@ -306,9 +306,9 @@ export type HostMsg =
   // The session this view picked cannot be shown (record gone or unreadable). The webview keeps what it showed and
   // relies on the toast; a page that waits for the view (the phones' chat screen) shows `reason` instead
   | { type: 'sessionUnavailable'; id: string; reason: string }
-  | { type: 'session'; session: SessionView }
+  | { type: 'session'; session: SessionView; evicted?: string[] }
   // Only to pages that said `patches` in ready: the changes since the view sent last (sessionPatch.ts)
-  | { type: 'sessionPatch'; patch: SessionPatch }
+  | { type: 'sessionPatch'; patch: SessionPatch; evicted?: string[] }
   // Reply to loadEarlier, only to pages that said `window` in ready: the part right ahead of what the page holds (sessionWindow.ts)
   | { type: 'sessionEarlier'; chunk: SessionEarlier }
   // Only to pages that said `listPatches` in ready: the session list as runs over the list sent last (sessions_patch.rs)

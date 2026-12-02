@@ -75,6 +75,16 @@ export class SessionViews {
     return undefined;
   }
 
+  // Drop cold views the host already evicted from SentViews so the page stops holding copies it can no longer patch.
+  evict(ids: readonly string[] | undefined): void {
+    if (!ids?.length) return;
+    for (const id of ids) {
+      if (id === this.current?.id) continue;
+      this.views.delete(id);
+      if (id === this.leaving) this.leaving = undefined;
+    }
+  }
+
   // Ids kept, least recently shown first (tests)
   kept(): string[] {
     return [...this.views.keys()];

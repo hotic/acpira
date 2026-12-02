@@ -370,7 +370,7 @@ export function App() {
         case 'agentInstalls': setAgentInstalls(m.installs); break;
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
-        case 'session': resyncAsked.current = false; setNoProject(false); setSession(views.whole(m.session)); break;
+        case 'session': resyncAsked.current = false; setNoProject(false); setSession(views.whole(m.session)); views.evict(m.evicted); break;
         case 'noSession': setNoProject(true); setSession(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
         case 'pickedFile': { const settle = filePick.current; filePick.current = undefined; settle?.(m.path); break; }
@@ -413,6 +413,7 @@ export function App() {
         // A patch that does not fit the held view asks for the whole view (once, until it lands); a stale one is dropped
         case 'sessionPatch': {
           const next = views.patch(m.patch);
+          views.evict(m.evicted);
           if (next === 'stale') break;
           if (next) { setSession(next); break; }
           if (!resyncAsked.current) { resyncAsked.current = true; queueMicrotask(() => post({ type: 'resync' })); }

@@ -620,6 +620,8 @@ pub struct SentViews {
   /// Least recently sent first
   kept: Vec<Kept>,
   bytes: usize,
+  /// Cold session ids evicted since the caller last drained them to attach onto an outgoing delivery.
+  evicted: Vec<String>,
 }
 
 impl SentViews {
@@ -700,6 +702,11 @@ impl SentViews {
     self.kept.iter().find(|k| k.view.0.id == id).map(|k| k.at)
   }
 
+  /// Cold session ids evicted by the latest delivery, so the page drops copies the host can no longer patch.
+  pub fn take_evicted(&mut self) -> Vec<String> {
+    std::mem::take(&mut self.evicted)
+  }
+
   fn stale(&self, next: &ViewParts) -> bool {
     self.current.as_ref().is_some_and(|cur| cur.0.id == next.0.id && cur.0.epoch == next.0.epoch && next.0.rev < cur.0.rev)
   }
@@ -712,7 +719,9 @@ impl SentViews {
     self.current = Some(next.clone());
     // The oldest go first; the one just sent stays even alone over budget, it is what the next push patches against
     while self.kept.len() > 1 && (self.kept.len() > SENT_VIEWS_MAX || self.bytes > SENT_VIEWS_BUDGET) {
-      self.bytes -= self.kept.remove(0).size;
+      let dropped = self.kept.remove(0);
+      self.bytes -= dropped.size;
+      self.evicted.push(dropped.view.0.id.clone());
     }
   }
 
@@ -852,9 +861,12 @@ mod tests {
     }
     assert_eq!(v.kept_ids().len(), SENT_VIEWS_MAX);
     assert_eq!(v.kept_ids()[0], "s2");
+    assert_eq!(v.take_evicted(), vec!["s0", "s1"]);
     let huge = "x".repeat(SENT_VIEWS_BUDGET + 1);
     v.deliver(Some(&sent("big", 99, 1, vec![agent(&[huge.as_str()])])));
     assert_eq!(v.kept_ids(), vec!["big"]);
+    assert_eq!(v.take_evicted().len(), SENT_VIEWS_MAX);
+    assert!(v.take_evicted().is_empty());
     // forget (a failed patch on the page) makes the next view of that session whole
     v.forget("big");
     assert_eq!(kind(&v.deliver(Some(&sent("big", 99, 2, vec![agent(&[huge.as_str()])])))), "whole");

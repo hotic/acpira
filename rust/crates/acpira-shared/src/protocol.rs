@@ -297,6 +297,9 @@ pub enum HostMsg {
   /// The session view, serialized at most once for every viewer that shows it
   Session {
     session: ViewJson,
+    /// Cold sessions evicted from this viewer's SentViews budget on this delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    evicted: Vec<String>,
     /// Not on the wire: an idle edge flushes the batch at once
     #[serde(skip)]
     running: bool,
@@ -307,6 +310,9 @@ pub enum HostMsg {
   /// The changes since the view this viewer was sent last (`session_patch.rs`); only for pages that asked for patches
   SessionPatch {
     patch: RawJson,
+    /// Cold sessions evicted from this viewer's SentViews budget on this delivery.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    evicted: Vec<String>,
   },
   /// Reply to loadEarlier: the part of the session right ahead of what this viewer holds (`session_window.rs`); only for
   /// pages that take windowed views
