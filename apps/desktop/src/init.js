@@ -230,14 +230,14 @@
   // Each region: its element and rectangle (a data-drag-top sheet's region is its top title-bar band)
   const regionsNow = () => {
     const out = [];
-    for (const el of document.querySelectorAll('[data-drag-region]')) {
+    for (const el of watched) {
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0) out.push({ el, r });
-    }
-    for (const el of document.querySelectorAll('[data-drag-top]')) {
-      const s = el.getBoundingClientRect();
-      const hdr = parseFloat(getComputedStyle(el).getPropertyValue('--hdr')) || 0;
-      if (s.width > 0 && hdr > 0) out.push({ el, r: new DOMRect(s.left, s.top, s.width, Math.min(hdr, s.height)) });
+      if (!r.width || !r.height) continue;
+      if (el.hasAttribute('data-drag-region')) out.push({ el, r });
+      if (el.hasAttribute('data-drag-top')) {
+        const hdr = parseFloat(getComputedStyle(el).getPropertyValue('--hdr')) || 0;
+        if (hdr > 0) out.push({ el, r: new DOMRect(r.left, r.top, r.width, Math.min(hdr, r.height)) });
+      }
     }
     return out;
   };
@@ -245,6 +245,7 @@
   let pending = 0;
   const report = () => {
     pending = 0;
+    if (regionsDirty) watch();
     const regions = [];
     const holes = [];
     const holed = new Set();
@@ -295,9 +296,11 @@
   // the top of the document (menus and dialogs mount there), a transition ends. A transcript streaming below changes
   // none of these
   const sized = new ResizeObserver(schedule);
+  let regionsDirty = true;
   let watched = new Set();
   const watch = () => {
-    const now = new Set(regionsNow().map(x => x.el));
+    regionsDirty = false;
+    const now = new Set(document.querySelectorAll('[data-drag-region], [data-drag-top]'));
     for (const el of watched) if (!now.has(el)) sized.unobserve(el);
     for (const el of now) if (!watched.has(el)) sized.observe(el);
     watched = now;
@@ -320,7 +323,7 @@
       const t = rec.target;
       if (t === document.body || t.parentElement === document.body || insideRegion(t)
         || (rec.type === 'attributes' ? t instanceof Element && marksRegion(t) : hasRegion(rec.addedNodes) || hasRegion(rec.removedNodes))) {
-        watch();
+        regionsDirty = true;
         schedule();
         return;
       }
@@ -329,7 +332,6 @@
   addEventListener('resize', schedule);
   addEventListener('transitionend', near, true);
   addEventListener('animationend', near, true);
-  addEventListener('DOMContentLoaded', () => { watch(); schedule(); });
-  watch();
+  addEventListener('DOMContentLoaded', () => { regionsDirty = true; schedule(); });
   schedule();
 })();
