@@ -448,14 +448,14 @@ function LevelList({ options, value, onChange, pickModel }: {
 // level and sidekick), the native reasoning levels, then Fast and the model's other parameters. `setParam` sets a native
 // parameter of this row's model, `onSelect` picks one of its variants
 function FamilyParams({ family: f, view, hidden, onSelect, setParam }: {
-  family: ModelFamily; view: FamilyView; hidden?: Record<string, string[]>; onSelect: (id: string) => void; setParam: (id: string, value: string) => void;
+  family: ModelFamily; view: FamilyView; hidden?: Record<string, string[]>; onSelect: (id: string, also?: Record<string, string>) => void; setParam: (id: string, value: string) => void;
 }) {
   const v = view.variant;
   const embedded = f.variants.length > 1;
   const nativeToggle = view.modelConfig.find(isFastToggle);
   const nativeSpeed = !nativeToggle ? view.modelConfig.find(isFastControl) : undefined;
   const fast: FastState | undefined = embedded && f.hasFast
-    ? (f.fusion ? fusionFast(f, v, onSelect) : variantFast(f, v, onSelect))
+    ? (f.fusion ? fusionFast(f, v, onSelect) : variantFast(f, v, onSelect, view.reasoning))
     : nativeToggle && nativeFastState(nativeToggle, hidden?.[nativeToggle.id], value => setParam(nativeToggle.id, value));
   const usedNative = fast && !(embedded && f.hasFast) ? nativeToggle : undefined;
   const speedSelect = !fast ? nativeSpeed : undefined;
@@ -622,7 +622,7 @@ function LoneParams({ cur, curVar, onSelect, reasoning = [], modelConfig = [], h
   const nativeToggle = modelConfig.find(isFastToggle);
   const nativeSpeed = !nativeToggle ? modelConfig.find(isFastControl) : undefined;
   const fast: FastState | undefined = showParams && cur!.hasFast
-    ? (cur!.fusion ? fusionFast(cur!, curVar!, onSelect) : variantFast(cur!, curVar!, onSelect))
+    ? (cur!.fusion ? fusionFast(cur!, curVar!, onSelect) : variantFast(cur!, curVar!, onSelect, shown))
     : nativeToggle && nativeFastState(nativeToggle, hiddenConfig?.[nativeToggle.id], value => onSetConfig?.(nativeToggle.id, value));
   const usedNative = fast && !(showParams && cur!.hasFast) ? nativeToggle : undefined;
   const speedSelect = !fast ? nativeSpeed : undefined;
@@ -673,11 +673,14 @@ function nativeFastState(control: ConfigControl, hidden: string[] | undefined, o
   return { on, disabled: !visibleOptions(control.options, hidden, control.value).some(option => option.id === next), set: () => onChange(next) };
 }
 
-// Embedded Fast: the same effort with Fast flipped, standard context first (1M is not offered), else the current context
-function variantFast(f: ModelFamily, v: ModelVariant, onSelect: (id: string) => void): FastState {
+// Embedded Fast: the same effort with Fast flipped, standard context first (1M is not offered), else the current context.
+// The flip is a model switch (Droid's `claude-opus-5-5` / `claude-opus-5-5-fast`), so the native levels shown ride along
+// as `also`: otherwise the engine replays what the other variant last ran with and the effort jumps with the switch
+function variantFast(f: ModelFamily, v: ModelVariant, onSelect: (id: string, also?: Record<string, string>) => void, reasoning: ConfigControl[] = []): FastState {
   const at = (long: boolean) => f.variants.find(x => x.effort === v.effort && x.fast === !v.fast && x.long === long);
   const hit = at(false) ?? at(v.long);
-  return { on: v.fast, disabled: !hit, set: () => { if (hit) onSelect(hit.id); } };
+  const levels = Object.fromEntries(reasoning.flatMap(c => (c.value === undefined ? [] : [[c.id, c.value]])));
+  return { on: v.fast, disabled: !hit, set: () => { if (hit) onSelect(hit.id, Object.keys(levels).length ? levels : undefined); } };
 }
 
 // Fusion Fast is pair-level: offered when the same lead, effort and sidekick exist with Fast flipped
