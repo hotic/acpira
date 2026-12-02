@@ -14,8 +14,9 @@ import { t, useLocale } from '../i18n';
 export const CODE_CARD = 'rounded-lg border border-conversation-line';
 export const CODE_INSET = 'px-pad py-[calc(var(--pad)-2px)]';
 
-// The bottom inset less the horizontal bar's gutter, which the surface always keeps (see CodeSurface)
-const CODE_INSET_BAR = 'pb-[max(0px,calc(var(--pad)_-_2px_-_var(--scrollbar)))]';
+// The bottom inset less the horizontal bar's gutter, which the surface always keeps (see CodeSurface). A copy of the
+// surface that drops its scroller (chat/shareCapture.ts) drops this class with it
+export const CODE_INSET_BAR = 'pb-[max(0px,calc(var(--pad)_-_2px_-_var(--scrollbar)))]';
 
 // Code surface: all monospace content (code blocks / tool output / diffs) shares this one surface,
 // outlined with the conversation ring so it reads as a card next to the composer and bubbles.

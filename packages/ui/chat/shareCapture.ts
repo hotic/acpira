@@ -2,6 +2,7 @@
 // Keeps zero runtime dependencies and respects the webview CSP (`img-src data:` allowed, `blob:` disallowed).
 
 import { WIDGET_MESSAGE } from './widgetDoc';
+import { CODE_INSET_BAR } from '../markdown/CodeBlock';
 
 const MAX_CANVAS_PIXELS = 16_000_000;
 const MAX_CANVAS_SIDE = 16_384;
@@ -344,6 +345,11 @@ function cleanShareSubtree(root: HTMLElement, stripRootPad: boolean) {
     pre.style.whiteSpace = 'pre-wrap';
     pre.style.overflowWrap = 'anywhere';
     pre.style.overflow = 'hidden';
+    // No scroller, no bar gutter: the bottom inset the gutter stood in for comes back, or the text sits low in its card
+    pre.classList.remove(CODE_INSET_BAR);
+    // The <code> is as wide as its longest line (base.css `pre code`), which would keep the line from wrapping
+    const code = pre.querySelector<HTMLElement>(':scope > code');
+    if (code) code.style.cssText += 'width:auto;min-width:0;padding-inline-end:0;margin-inline-end:0;';
   });
   root.querySelectorAll<HTMLElement>('.fade-in').forEach(el => el.classList.remove('fade-in'));
 }
@@ -398,7 +404,10 @@ export async function renderShareCardToPng(cardEl: HTMLElement): Promise<Blob> {
       if (attr.startsWith('data-')) shellWrap.setAttribute(attr, shellEl.getAttribute(attr) ?? '');
     }
   }
-  shellWrap.style.cssText = `${shellVars};width:${width}px;height:auto;overflow:visible;background:transparent;`;
+  // A still has no time: an SVG image paints every CSS animation at its first frame, so an entrance class left on the
+  // clone (the streamed tail's `.stream-glyph`, whose fade ended on screen) would draw its text at opacity 0
+  shellWrap.setAttribute('data-motion', 'none');
+  shellWrap.style.cssText =`${shellVars};width:${width}px;height:auto;overflow:visible;background:transparent;`;
 
   const styleEl = document.createElement('style');
   styleEl.textContent = cssText;
