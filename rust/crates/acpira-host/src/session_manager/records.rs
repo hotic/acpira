@@ -168,6 +168,10 @@ impl SessionManager {
     if !is_session_id(id) {
       return Ok(false);
     }
+    // A session still starting is not waited for: a reopen holds the operation below until its agent is up
+    if let Some(live) = self.live(id) {
+      live.abort_start();
+    }
     // A repeated request waits for the same operation; it must neither confirm early nor delete an immediate undo again.
     let repeated = self.state.lock().deleting.contains_key(id);
     let op = self.session_op(id).await;

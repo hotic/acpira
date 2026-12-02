@@ -247,6 +247,8 @@ pub(crate) struct Core {
   pub auth_methods: Option<Vec<AuthMethodInfo>>,
   pub auth_hint: Option<String>,
   pub start_outcome: Option<StartOutcome>,
+  /// A deletion gave up on the start in flight (`abort_start`): its failure is not the agent's
+  pub start_aborted: bool,
   /// The last restore met a native session lock held by an agent of another Acpira sidecar: its pid, for take_over
   pub lock_holder: Option<u32>,
   /// The cross-engine lease pin the current (or just ended) turn holds; given back through `take_ended_lease`
@@ -508,6 +510,7 @@ impl AcpSession {
           auth_methods: None,
           auth_hint: None,
           start_outcome: None,
+          start_aborted: false,
           lock_holder: None,
           mcp_sent: vec![],
           unprompted: false,

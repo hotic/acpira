@@ -234,6 +234,20 @@ impl AcpSession {
     c.task_peer.clear();
   }
 
+  /// A deletion does not wait out a start in flight: the process goes at once (SIGKILL, since a CLI busy opening a
+  /// session can sit on SIGTERM for the whole grace period), one still being spawned is dropped as it arrives
+  /// (`connect`), and the start fails right away
+  pub fn abort_start(&self) {
+    let mut c = self.core.lock();
+    if c.status != SessionStatus::Starting {
+      return;
+    }
+    c.start_aborted = true;
+    if let Some(proc) = &c.proc {
+      proc.kill_hard();
+    }
+  }
+
   /// Spawn the process + initialize + create / resume the session
   pub fn start(self: &Arc<Self>) -> BoxFuture<()> {
     let me = self.clone();
@@ -241,6 +255,7 @@ impl AcpSession {
       let closing = {
         let mut c = me.core.lock();
         c.status = SessionStatus::Starting;
+        c.start_aborted = false;
         c.error = None;
         c.auth_hint = None;
         c.lock_holder = None;
@@ -278,8 +293,17 @@ impl AcpSession {
       .await;
       let ready = {
         let mut c = me.core.lock();
-        if let Err(e) = result {
-          me.fail(&mut c, &e);
+        match result {
+          // Given up on by a deletion, which says nothing about the agent: no start outcome for its health
+          Err(e) if c.start_aborted => {
+            me.log("start aborted");
+            if c.status != SessionStatus::Closed {
+              c.status = SessionStatus::Error;
+              c.error = Some(error_text(&e));
+            }
+          }
+          Err(e) => me.fail(&mut c, &e),
+          Ok(()) => {}
         }
         let ready = c.status == SessionStatus::Ready;
         if ready {
@@ -411,6 +435,12 @@ impl AcpSession {
         methods.sort_by_key(is_api_key_method);
         methods
       });
+      // Deleted or closed while the process came up: attached now, nobody would ever end it
+      if c.start_aborted || c.status == SessionStatus::Closed {
+        drop(c);
+        proc.kill_hard();
+        return Err(anyhow!("start aborted"));
+      }
       *self.own_dirs.lock() = proc.own_dirs.clone();
       c.agy_subagents.reset_dir();
       c.proc = Some(proc);

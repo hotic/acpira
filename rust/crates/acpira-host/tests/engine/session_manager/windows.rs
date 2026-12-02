@@ -332,8 +332,33 @@ async fn two_deleting_engines_do_not_steal_each_others_undo() {
 
 // Starting an agent is itself a lifecycle operation: deletion must wait for an in-flight restore before forgetting it,
 // not let a late start put the target back into live or save it over the trash.
+/// agy acp 1.5.22 sits on SIGTERM while its session/new runs: a deletion neither waits for that answer nor for the grace
+/// period, and the cut start is not held against the agent
 #[tokio::test(flavor = "multi_thread")]
-async fn a_delete_waits_for_an_inflight_open_and_never_recreates_the_record() {
+async fn a_delete_does_not_wait_for_a_new_session_still_starting() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_NEW_DELAY_MS": "8000", "FAKE_STUBBORN": "1" } })), "fake").no_bus());
+  m.init().await;
+  let starting = m.spawn_handle(json!({ "type": "newSession" }));
+  until(|| m.active_id().and_then(|id| m.m.live_session(&id)).is_some_and(|s| s.status() == acpira_shared::transcript::SessionStatus::Starting), 3000).await;
+  let id = m.active_id().unwrap();
+  let session = m.m.live_session(&id).unwrap();
+  // Past initialize, so the process is the session's and session/new is what is in flight
+  until(|| m.logs.lock().unwrap().iter().any(|l| l.contains("initialize ok")), 5000).await;
+  let asked = std::time::Instant::now();
+  let deletion = m.spawn_handle(json!({ "type": "deleteSession", "id": id, "requestId": "starting-delete" }));
+  until(|| m.events.lock().unwrap().iter().any(|e| e["type"] == "deleteSessionResult" && e["requestId"] == "starting-delete" && e["error"].is_null()), 3000).await;
+  assert!(asked.elapsed() < std::time::Duration::from_secs(3), "{:?}", asked.elapsed());
+  starting.await.unwrap();
+  assert!(session.start_outcome().is_none(), "{:?}", session.start_outcome());
+  assert!(m.m.live_session(&id).is_none());
+  m.dispose().await;
+  deletion.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_cuts_an_inflight_open_short_and_never_recreates_the_record() {
   let fake = fake_or_skip!();
   let dir = tempfile::tempdir().unwrap();
   let a = Mgr::new(dir.path(), Opts::fake(&fake).no_bus());
@@ -351,11 +376,9 @@ async fn a_delete_waits_for_an_inflight_open_and_never_recreates_the_record() {
   let opening = b.spawn_handle(json!({ "type": "selectSession", "id": id }));
   until(|| b.m.live_session(&id).is_some_and(|s| s.status() == acpira_shared::transcript::SessionStatus::Starting), 3000).await;
   let deletion = b.spawn_handle(json!({ "type": "deleteSession", "id": id, "requestId": "slow-delete" }));
-  tokio::time::sleep(std::time::Duration::from_millis(15200)).await;
-  assert!(!deletion.is_finished(), "deletion must wait for the in-flight start even beyond the old UI timeout");
-  assert!(!b.events.lock().unwrap().iter().any(|e| e["type"] == "deleteSessionResult"));
-  opening.await.unwrap();
+  // Confirmed long before the 16.5 s session/new would have answered: the start is given up, still one operation at a time
   until(|| b.events.lock().unwrap().iter().any(|e| e == &json!({ "type": "deleteSessionResult", "requestId": "slow-delete", "undo": true })), 5000).await;
+  opening.await.unwrap();
   // Rehoming starts another slow agent. Undo must be ready before that navigation finishes.
   assert!(!deletion.is_finished());
   b.handle(json!({ "type": "restoreSession", "id": id })).await;
