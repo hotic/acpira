@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
 import { ChartBarStacked, Folder, Globe, LayoutGrid, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
+import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -285,6 +286,8 @@ const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink ite
 export function PanelTabList({ children }: { children: ReactNode }) {
   // Arrows move the focus only: a tab here can hold a terminal or a page, so Enter / Space opens it
   const { ref, onKeyDown } = useRoving<HTMLDivElement>();
+  const { font, density } = useAppearance();
+  const locale = useLocale();
   const reveal = useCallback(() => {
     const list = ref.current;
     if (!list) return;
@@ -301,24 +304,42 @@ export function PanelTabList({ children }: { children: ReactNode }) {
       const style = getComputedStyle(active);
       const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(style.paddingRight);
       const fit = end - active.getBoundingClientRect().left + label.scrollWidth - label.clientWidth;
-      active.style.setProperty('--tab-fit', `${fit}px`);
+      const floor = `${fit}px`;
+      if (active.style.getPropertyValue('--tab-fit') !== floor) active.style.setProperty('--tab-fit', floor);
     }
     // A title squeezed narrower than two letters shows a sliver of a glyph, too narrow for its ellipsis: hide it and leave
     // the icon. Hidden by opacity, so the measure stays the same. Only a truncated title counts: a whole two-character CJK
     // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit
     for (const title of list.querySelectorAll<HTMLElement>('[data-tab-label]')) {
       const squeezed = title.scrollWidth > title.clientWidth && title.clientWidth < 2 * parseFloat(getComputedStyle(title).fontSize);
-      title.style.opacity = squeezed ? '0' : '';
+      const opacity = squeezed ? '0' : '';
+      if (title.style.opacity !== opacity) title.style.opacity = opacity;
     }
     if (active) revealInline(list, active);
   }, [ref]);
-  useLayoutEffect(reveal);
+  useLayoutEffect(reveal, [reveal, font, density, locale]);
   useLayoutEffect(() => {
     const list = ref.current;
     if (!list) return;
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
-    return () => observer.disconnect();
+    // Watch the tab DOM, not every parent commit. Excluding style also excludes our own fit and opacity writes.
+    const tabs = new MutationObserver(reveal);
+    tabs.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-selected', 'class'] });
+    const shell = list.closest<HTMLElement>('.acp-shell');
+    let size = shell?.style.getPropertyValue('--ui-font-size');
+    const sizes = new MutationObserver(() => {
+      const next = shell?.style.getPropertyValue('--ui-font-size');
+      if (size !== next) { size = next; reveal(); }
+    });
+    if (shell) sizes.observe(shell, { attributes: true, attributeFilter: ['style'] });
+    document.fonts?.addEventListener('loadingdone', reveal);
+    return () => {
+      observer.disconnect();
+      tabs.disconnect();
+      sizes.disconnect();
+      document.fonts?.removeEventListener('loadingdone', reveal);
+    };
   }, [reveal]);
   return <div ref={ref} role="tablist" aria-label={t('panel.label')} onKeyDown={onKeyDown} className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">{children}</div>;
 }
