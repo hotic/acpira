@@ -298,10 +298,20 @@ impl AcpSession {
       && self.deps.host_mcp.as_ref().is_some_and(|h| h.entry_for(&self.agent).is_some())
   }
 
+  /// The CLIs a sidekick can run in for this session: in a folder on an SSH host, only those that can work there from
+  /// this machine (`local_run_of`), since a pick of any other would be refused at its first round (`relay/round.rs`)
+  async fn sidekick_sources(&self) -> Vec<SidekickSource> {
+    let mut sources = self.deps.policy.sidekick_sources().await;
+    if self.remote_folder().is_some() {
+      sources.retain(|s| self.local_run_of(&s.agent).is_some());
+    }
+    sources
+  }
+
   /// A connection is being made: read the CLIs a sidekick can run in and build the selects over them
   pub(crate) async fn load_host_sidekick(&self) {
     let offered = self.host_sidekick_fits();
-    let sources = if offered { self.deps.policy.sidekick_sources().await } else { vec![] };
+    let sources = if offered { self.sidekick_sources().await } else { vec![] };
     let hidden = if offered { self.deps.policy.hidden_options() } else { HiddenMap::new() };
     let mut c = self.core.lock();
     c.sidekick.offered = offered;
@@ -326,7 +336,7 @@ impl AcpSession {
     if !self.host_sidekick_fits() {
       return;
     }
-    let sources = self.deps.policy.sidekick_sources().await;
+    let sources = self.sidekick_sources().await;
     let hidden = self.deps.policy.hidden_options();
     let mut c = self.core.lock();
     c.sidekick.offered = true;
