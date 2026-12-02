@@ -133,6 +133,7 @@ public actor RemotePairingService: PairingService {
   }
 
   public func connect(_ computer: PairedComputer) async throws -> any PairedConnection {
+    if background { throw ConnectionError.suspended }
     if network?.satisfied == false {
       diagnoses[computer.id] = ConnectionDiagnosis(stop: .network, detail: Self.noNetwork)
       throw ConnectionError.other(Self.noNetwork)

@@ -12,6 +12,14 @@ enum PairLink: Equatable {
   case idle, connecting
   case online(PathKind)
   case failed(ConnectionError)
+
+  /// Whether returning to the foreground should automatically dial again.
+  var canAutoRedial: Bool {
+    switch self {
+    case .connecting, .failed(.revoked), .failed(.incompatible): false
+    case .idle, .online, .failed(.offline), .failed(.other), .failed(.suspended): true
+    }
+  }
 }
 
 /// The camera card's state pinned for screenshots (`-pairing.camera`); `auto` scans with the camera where the device has
@@ -235,6 +243,13 @@ final class PairingModel {
     case .revoked, .incompatible, .suspended: false
     }
     if transient {
+      // A wire lost in the background (sleep, Wi-Fi drop, socket killed before grace) is not redialed there:
+      // burning quick redials while away flipped the list to the offline page before the user returned.
+      // Returning to the foreground dials again via `connectSelected(resuming: true)` with `reconnecting` intact.
+      if !front {
+        link = .idle
+        return
+      }
       failures += 1
       if reconnecting, failures <= Self.quickRedials.count {
         link = .connecting
@@ -260,6 +275,11 @@ final class PairingModel {
       try? await Task.sleep(for: wait)
       // Another computer followed, a Retry tap or a new wire meanwhile
       guard !Task.isCancelled, selected?.id == id, connection == nil else { return }
+      // Never dial from the background: clear `.connecting` so returning to the foreground redials immediately.
+      if !front {
+        if !quiet { link = .idle }
+        return
+      }
       dial(quiet: quiet)
     }
   }

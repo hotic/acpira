@@ -160,6 +160,32 @@ struct PairingModelTests {
     #expect(service.dials == 1)
   }
 
+  /// A transient drop while the app is in the background (Wi-Fi sleeping, socket killed before grace) does not burn
+  /// quick redials or flip the list to the offline page; returning to the foreground redials with `reconnecting` intact.
+  @Test func aTransientDropInTheBackgroundWaitsIdleUntilReturn() async throws {
+    let service = ScriptedService([])
+    let pairing = PairingModel(service: service, remembers: false)
+    await pairing.load()
+    try await until { pairing.link == .online(.relay) }
+    pairing.front = false
+    service.wires.withLock { $0[0] }.end(.other("no network"))
+    try await until { pairing.link == .idle }
+    try await Task.sleep(for: .milliseconds(400))
+    #expect(service.dials == 1, "background drops must not burn redials while away")
+    #expect(pairing.link == .idle)
+    // Back in front: a first dial that misses still gets quick redials instead of the offline page
+    service.then([.offline])
+    pairing.front = true
+    pairing.connectSelected(resuming: true)
+    var seen: [PairLink] = []
+    try await until {
+      if seen.last != pairing.link { seen.append(pairing.link) }
+      return pairing.link == .online(.relay)
+    }
+    #expect(seen == [.connecting, .online(.relay)])
+    #expect(service.dials == 3)
+  }
+
   /// The wire to the previous computer was up: a switch to one that does not answer shows the offline page at once,
   /// not the connecting page of a lost wire's quick redials
   @Test func aSwitchToAComputerThatDoesNotAnswerShowsOffline() async throws {

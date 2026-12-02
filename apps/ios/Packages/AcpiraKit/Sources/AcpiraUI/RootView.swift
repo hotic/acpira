@@ -363,7 +363,7 @@ public struct RootView: View {
       if now == .background { model.setAway(true) } else if now == .active { model.setAway(false) }
       if now != .inactive { pairing?.front = now == .active }
       // Back from the background, where the service closed the wire: dial the followed computer again
-      if now == .active, let pairing, pairing.connection == nil, pairing.selected != nil, pairing.link != .connecting {
+      if now == .active, let pairing, pairing.connection == nil, pairing.selected != nil, pairing.link.canAutoRedial {
         pairing.connectSelected(resuming: true)
       }
       // Notifications may have been switched in the system's Settings meanwhile
