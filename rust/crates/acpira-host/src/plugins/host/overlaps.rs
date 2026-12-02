@@ -98,9 +98,10 @@ pub(super) fn compute_overlaps(active: &[Arc<Active>]) -> BTreeMap<String, Vec<P
         }
       }
       if si.has_style && sj.has_style {
+        // Only a shared known hook is a provable clash; a sheet with custom selectors is a targeted patch, and flagging it
+        // against every other sheet only produced empty-handed warnings
         let items = shared(&si.style_hooks, &sj.style_hooks);
-        // Two stylesheets targeting disjoint known hooks do not conflict; otherwise CSS cascade order applies
-        if !items.is_empty() || si.style_hooks.is_empty() || sj.style_hooks.is_empty() {
+        if !items.is_empty() {
           push(ai, aj, "style", items);
         }
       }

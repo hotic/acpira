@@ -259,6 +259,21 @@ async fn a_theme_becomes_one_style_layer_that_safe_mode_takes_away() {
 }
 
 #[tokio::test]
+async fn custom_selector_styles_report_no_overlap() {
+  let tmp = tempfile::tempdir().unwrap();
+  let h = host(tmp.path());
+  for (id, css) in [("hooked", "[data-part='header'] [data-plugin-slot] { app-region: no-drag; }"), ("custom", "[title$='x'] > span { color: red; }")] {
+    let dir = tmp.path().join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let m = json!({ "schema": 1, "id": id, "version": "1", "description": id, "contributes": { "style": "style.css" } });
+    std::fs::write(dir.join("plugin.json"), m.to_string()).unwrap();
+    std::fs::write(dir.join("style.css"), css).unwrap();
+    h.action(PluginAction::Enable { id: id.into() }).await.unwrap();
+  }
+  assert!(h.view().plugins.iter().all(|p| p.overlaps.is_empty()), "{:?}", h.view().plugins);
+}
+
+#[tokio::test]
 async fn styles_stack_over_the_skin_and_survive_a_skin_change() {
   let tmp = tempfile::tempdir().unwrap();
   let h = host(tmp.path());
