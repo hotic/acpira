@@ -10,6 +10,7 @@ use acpira_agent::tools::Output;
 use serde_json::{Value, json};
 
 use crate::acp::session::AcpSession;
+use crate::acp::session::relay::{route_key, thread_of_route};
 use crate::acp::session::remote::Notify;
 use crate::acp::transport::cancel::Cancel;
 use crate::acp::local_run::stand::{self as stand_in, Stand};
@@ -55,6 +56,23 @@ impl RemoteCall {
   }
 }
 
+/// The key a call is held under: its id, behind its thread's routing key for a summoned child's, since two CLIs may
+/// mint the same call id
+fn call_key(thread: Option<&str>, id: &str) -> String {
+  match thread {
+    Some(th) => format!("{}/{id}", route_key(th)),
+    None => id.to_owned(),
+  }
+}
+
+/// The call id behind a key of `thread`'s; None for a key of another thread's (or the session's own agent's)
+fn call_id<'k>(thread: Option<&str>, key: &'k str) -> Option<&'k str> {
+  match thread {
+    Some(th) => key.strip_prefix(route_key(th).as_str())?.strip_prefix('/'),
+    None => thread_of_route(key).is_none().then_some(key),
+  }
+}
+
 /// Takes a call out of a session's list when its holder goes, a dropped one too (the CLI cancelled its `tools/call`)
 struct Listed<'a, V>(&'a parking_lot::Mutex<std::collections::HashMap<String, V>>, &'a str);
 
@@ -93,17 +111,45 @@ impl AcpSession {
   /// How the session's agent runs here for a folder on an SSH host (`AgentDef::local_run`); None runs it in the host's
   /// engine. The built-in agent's id keeps its own way even under an agents.json entry of that id
   pub(crate) fn local_run(&self) -> Option<LocalRun> {
-    let def = self.deps.registry.try_get(&self.agent).and_then(|d| d.local_run.clone());
-    def.or_else(|| (self.agent == crate::acp::agents::registry::SELF_AGENT_ID).then_some(LocalRun::Native))
+    self.local_run_of(&self.agent)
+  }
+
+  /// `local_run` for any agent: a summoned child's CLI runs here the way a session of its own would
+  pub(crate) fn local_run_of(&self, agent: &str) -> Option<LocalRun> {
+    let def = self.deps.registry.try_get(agent).and_then(|d| d.local_run.clone());
+    def.or_else(|| (agent == crate::acp::agents::registry::SELF_AGENT_ID).then_some(LocalRun::Native))
+  }
+
+  /// The stand-in `agent` runs in for the session's folder on an SSH host, before any process of it is known
+  /// (`Stand::own` empty); None for a local folder or an agent that needs none
+  pub(crate) fn stand_of(&self, agent: &str) -> Option<Stand> {
+    let f = self.remote_folder()?;
+    let profile = self.local_run_of(agent)?.stand()?.clone();
+    Some(Stand::new(profile, &f.alias, &f.path, &self.data_root()))
   }
 
   /// The stand-in of a stand-in CLI's session in a folder on an SSH host; None for any other session
   pub(crate) fn remote_stand(&self) -> Option<Stand> {
-    let f = self.remote_folder()?;
-    let profile = self.local_run()?.stand()?.clone();
-    let mut stand = Stand::new(profile, &f.alias, &f.path, &self.data_root());
+    let mut stand = self.stand_of(&self.agent)?;
     stand.own = self.own_dirs.lock().clone();
     Some(stand)
+  }
+
+  /// The stand-in behind a thread: a summoned child's CLI's own (`relay::HostRun`), else the session's agent's. Locks
+  /// the session for a child's
+  pub(crate) fn stand_for(&self, thread: Option<&str>) -> Option<Stand> {
+    match thread {
+      Some(th) => self.core.lock().relays.procs.get(th).and_then(|rp| rp.host.stand.clone()),
+      None => self.remote_stand(),
+    }
+  }
+
+  /// Where a child's CLI starts: its stand-in, else what the session's folder gives any process (`process_folder`)
+  pub(crate) fn child_cwd(&self, stand: Option<&Stand>) -> String {
+    match stand {
+      Some(s) => s.local.to_string_lossy().into_owned(),
+      None => crate::workspace::process_folder(self.cwd.clone()),
+    }
   }
 
   /// Whether picking mode `id` stays off the wire, the engine approving instead: in a gateless stand-in (the generic
@@ -121,10 +167,10 @@ impl AcpSession {
     }
   }
 
-  /// The session's stand-in with its gate files in place, before a process starts or is borrowed there: a CLI whose
-  /// hook or configuration could not be written would run its native tools on this machine
-  pub(crate) fn gated_remote_stand(&self) -> anyhow::Result<Option<Stand>> {
-    let Some(stand) = self.remote_stand() else { return Ok(None) };
+  /// A stand-in with its gate files in place, before a process starts or is borrowed there: a CLI whose hook or
+  /// configuration could not be written would run its native tools on this machine
+  pub(crate) fn gated_stand(&self, stand: Option<Stand>) -> anyhow::Result<Option<Stand>> {
+    let Some(stand) = stand else { return Ok(None) };
     stand.make(&self.data_root()).map_err(|e| anyhow::anyhow!("the stand-in folder {} could not be made: {e}", stand.local.display()))?;
     Ok(Some(stand))
   }
@@ -133,9 +179,17 @@ impl AcpSession {
   /// folder is made if it is missing, and a note the CLI reads from the stand-in is written there before it is asked
   pub(crate) async fn with_remote_stand(&self, req: Value) -> Value {
     let Some(stand) = self.remote_stand() else { return req };
-    self.make_remote_stand(&stand);
+    let (req, skills) = self.with_stand(req, &stand).await;
+    // Kept for the menu and the prompts that call one up
+    self.core.lock().host_skills = skills;
+    req
+  }
+
+  /// `with_remote_stand` for any stand-in (a summoned child's too); answers the host's skills its note lists
+  pub(crate) async fn with_stand(&self, req: Value, stand: &Stand) -> (Value, Vec<acpira_agent::skills::Skill>) {
+    self.make_remote_stand(stand);
     let places = req.pointer(&format!("/_meta/{}/places", crate::acp::session::remote::META.replace('/', "~1"))).cloned();
-    let instructions = self.host_instructions(&stand, places.as_ref()).await;
+    let instructions = self.host_instructions(stand, places.as_ref()).await;
     let files: Vec<String> = instructions.iter().map(|(p, t)| format!("{p} ({} bytes)", t.len())).collect();
     self.log(&format!(
       "remote: {} runs in {} for {}; instructions: {}",
@@ -144,24 +198,22 @@ impl AcpSession {
       stand.alias,
       if files.is_empty() { "none".into() } else { files.join(", ") }
     ));
-    // The host's skills: listed in the note, and kept for the menu and the prompts that call one up
     let skills = local_skills::of_host(&stand.host, places.as_ref(), Some(&home_dir()));
     if !skills.is_empty() {
       self.log(&format!("remote: {} skills on {}", skills.len(), stand.alias));
     }
-    let mut note = brief::note(&stand, places.as_ref(), &instructions);
-    if let Some(section) = local_skills::note(&stand, &skills) {
+    let mut note = brief::note(stand, places.as_ref(), &instructions);
+    if let Some(section) = local_skills::note(stand, &skills) {
       note.push_str("\n\n");
       note.push_str(&section);
     }
-    self.core.lock().host_skills = skills;
-    if let Some((path, text)) = brief::stand_file(&stand, &note)
+    if let Some((path, text)) = brief::stand_file(stand, &note)
       && std::fs::read(&path).ok().as_deref() != Some(text.as_bytes())
       && let Err(e) = crate::store::file_lock::write_atomic(&path, text.as_bytes(), None).await
     {
       self.log(&format!("remote: the note {} could not be written: {e}", path.display()));
     }
-    brief::with_stand(req, &stand, &note)
+    (brief::with_stand(req, stand, &note), skills)
   }
 
   /// A user prompt that calls up the host's skills (`local_skills::expand`): names the agent advertises or a plugin
@@ -223,11 +275,11 @@ impl AcpSession {
     out
   }
 
-  /// One project tool call of the session's agent (`HubOp::RemoteTool`): run on the host by the built-in agent's tool
-  /// code, or here when it names the CLI's own files. Ok is the MCP result (a failed call included), Err a call that
-  /// cannot be made in this session at all
-  pub(crate) async fn on_mcp_remote_tool(self: &Arc<Self>, name: &str, args: Value, tool_use_id: Option<String>) -> Result<Value, String> {
-    let stand = self.remote_stand().ok_or("This session's agent has no project tools on an SSH host.")?;
+  /// One project tool call of the session's agent, or of the summoned child on `thread` (`HubOp::RemoteTool`): run on
+  /// the host by the built-in agent's tool code, or here when it names the CLI's own files. Ok is the MCP result (a
+  /// failed call included), Err a call that cannot be made in this session at all
+  pub(crate) async fn on_mcp_remote_tool(self: &Arc<Self>, thread: Option<&str>, name: &str, args: Value, tool_use_id: Option<String>) -> Result<Value, String> {
+    let stand = self.stand_for(thread).ok_or("This session's agent has no project tools on an SSH host.")?;
     let home = home_dir();
     let data_root = self.data_root();
     let roots = stand_in::here_roots(&stand, &home, &data_root);
@@ -245,16 +297,17 @@ impl AcpSession {
     if let Some(static_name) = known {
       let mut calls = self.remote_calls.lock();
       if let Some(id) = &bound_id {
-        let entry = calls.entry(id.clone()).or_insert_with(|| RemoteCall::new(static_name));
+        let entry = calls.entry(call_key(thread, id)).or_insert_with(|| RemoteCall::new(static_name));
         entry.claimed = true;
         stop = entry.stop.clone();
       } else {
         // A CLI other than claude-agent-acp (Antigravity) sends ACP `tool_call` before MCP `tools/call` without a call id in
         // `_meta`: bind to the earliest
         // unclaimed row of the same tool, preferring an exact canonical-argument match when calls run in parallel
+        let open = |(key, c): &(&String, &RemoteCall)| call_id(thread, key).is_some() && !c.claimed && c.card.is_none() && c.name == static_name;
         let exact = calls
           .iter()
-          .filter(|(_, c)| !c.claimed && c.card.is_none() && c.name == static_name)
+          .filter(open)
           .filter(|(_, c)| {
             let entry_here = stand_in::runs_here(static_name, &c.input, &stand, &home, &data_root, &roots);
             tools::resolve_call(static_name, &c.input, &stand, entry_here).ok().as_ref() == Some(&spec)
@@ -262,50 +315,45 @@ impl AcpSession {
           .min_by_key(|(_, c)| c.seq)
           .map(|(id, _)| id.clone());
         sure = exact.is_some();
-        let matched = exact.or_else(|| {
-          calls
-            .iter()
-            .filter(|(_, c)| !c.claimed && c.card.is_none() && c.name == static_name)
-            .min_by_key(|(_, c)| c.seq)
-            .map(|(id, _)| id.clone())
-        });
-        if let Some(id) = matched
-          && let Some(entry) = calls.get_mut(&id)
+        let matched = exact.or_else(|| calls.iter().filter(open).min_by_key(|(_, c)| c.seq).map(|(key, _)| key.clone()));
+        if let Some(key) = matched
+          && let Some(entry) = calls.get_mut(&key)
         {
           entry.claimed = true;
           stop = entry.stop.clone();
-          bound_id = Some(id);
+          bound_id = call_id(thread, &key).map(str::to_owned);
         }
       }
     }
     let call = bound_id.clone().unwrap_or_else(crate::util::random_uuid);
+    let key = call_key(thread, &call);
     // A call no row names is the stop's by this list, from before its question to its end
     let _loose = (bound_id.is_none() && !here).then(|| {
-      self.loose_calls.lock().insert(call.clone(), stop.clone());
-      Listed(&self.loose_calls, &call)
+      self.loose_calls.lock().insert(key.clone(), stop.clone());
+      Listed(&self.loose_calls, &key)
     });
     // A CLI that calls an MCP tool without asking would write and run on the host with no card at all
-    let asked = stand.profile.own_cards || tools::READ_ONLY.contains(&name) || (sure && self.remote_calls.lock().get(&call).is_some_and(|c| c.asked));
+    let asked = stand.profile.own_cards || tools::READ_ONLY.contains(&name) || (sure && self.remote_calls.lock().get(&key).is_some_and(|c| c.asked));
     if !asked {
       // A call without a row is held as claimed while its card shows: the request makes an entry for it, which another
       // call of the same tool would else take for its row, approval and all. No row will ever complete it
       let _held = known.filter(|_| bound_id.is_none()).map(|n| {
-        self.remote_calls.lock().insert(call.clone(), RemoteCall { claimed: true, stop: stop.clone(), ..RemoteCall::new(n) });
-        Listed(&self.remote_calls, &call)
+        self.remote_calls.lock().insert(key.clone(), RemoteCall { claimed: true, stop: stop.clone(), ..RemoteCall::new(n) });
+        Listed(&self.remote_calls, &key)
       });
-      if !self.ask_remote(name, &args, &call, stop.clone()).await || stop.is_cancelled() {
+      if !self.ask_remote(thread, name, &args, &call, stop.clone()).await || stop.is_cancelled() {
         return Ok(tools::mcp_result(&Output::error("The user declined this call. Do not repeat it unless they ask.")));
       }
     }
     if bound_id.is_some() {
-      self.remote_started(&call);
+      self.remote_started(thread, &call);
     }
     let mut out = match spec {
       tools::RemoteCallSpec::Builtin { tool, args: call_args } => {
         if here {
           self.run_here(tool, call_args, &call).await
         } else {
-          self.run_on_host(tool, call_args, &call, stop).await
+          self.run_on_host(thread, tool, call_args, &call, stop).await
         }
       }
       tools::RemoteCallSpec::CopyLocal { source, dest, dest_here } => self.copy_local_file(&stand, &source, &dest, dest_here, &call, stop).await,
@@ -313,8 +361,8 @@ impl AcpSession {
     if name == "Bash" {
       tools::name_job_tools(&mut out, &stand.profile.prefix);
     }
-    if let Some(id) = &bound_id
-      && let Some(c) = self.remote_calls.lock().get_mut(id)
+    if bound_id.is_some()
+      && let Some(c) = self.remote_calls.lock().get_mut(&key)
     {
       c.card = Some((out.content.clone(), out.raw_output.clone()));
     }
@@ -325,14 +373,17 @@ impl AcpSession {
   /// one of the CLI's (`on_permission`), so full access and accept-edits answer it and anything else shows a card. In a
   /// task of its own: a caller that goes away mid-question (the CLI cancelled its `tools/call`) drops this future, and
   /// the card would stay up with no one to answer to
-  async fn ask_remote(self: &Arc<Self>, name: &str, args: &Value, call: &str, stop: Cancel) -> bool {
+  async fn ask_remote(self: &Arc<Self>, thread: Option<&str>, name: &str, args: &Value, call: &str, stop: Cancel) -> bool {
     struct Fire(Cancel);
     impl Drop for Fire {
       fn drop(&mut self) {
         self.0.cancel();
       }
     }
-    let (sid, auto_approve) = {
+    let (sid, auto_approve) = if let Some(th) = thread {
+      // A summoned child's request goes by its routing key, and its round's mode alone answers it (`decide_permission`)
+      (Some(route_key(th)), false)
+    } else {
       let c = self.core.lock();
       // A non-split agent whose `_permission_mode` select is on a `full_access` option (outside read-only modes such as
       // plan): `decide_permission` intentionally ignores that select on the CLI's own requests (so protected-file asks
@@ -363,10 +414,17 @@ impl AcpSession {
   /// Prepare and run a call on the host's helper (`on_remote_tool`, the built-in agent's path): the edit gate asks
   /// before a write no card showed, a command's output streams onto the row, and outputs over the budget stay on the
   /// host for the model to read there
-  async fn run_on_host(self: &Arc<Self>, tool: &str, args: Value, call: &str, stop: Cancel) -> Output {
+  async fn run_on_host(self: &Arc<Self>, thread: Option<&str>, tool: &str, args: Value, call: &str, stop: Cancel) -> Output {
     let quiet: Notify = Arc::new(|_, _| {});
-    // The agent's session id, which closing the session stops the host's jobs and kept outputs by (`close_host_jobs`)
-    let sid = self.core.lock().acp_session_id.clone().unwrap_or_else(|| self.id.clone());
+    // The agent's session id (a summoned child's own), which closing the session stops the host's jobs and kept
+    // outputs by (`close_host_jobs`)
+    let sid = {
+      let c = self.core.lock();
+      match thread {
+        Some(th) => c.relays.procs.get(th).map(|rp| rp.peer.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| th.to_owned()),
+        None => c.acp_session_id.clone().unwrap_or_else(|| self.id.clone()),
+      }
+    };
     let prepare = json!({ "sessionId": sid, "phase": "prepare", "name": tool, "args": args, "images": true });
     let prepared = match self.on_remote_tool(prepare, stop.clone(), quiet).await {
       Ok(v) => v,
@@ -375,10 +433,10 @@ impl AcpSession {
     if let Some(e) = prepared.get("error").and_then(Value::as_str) {
       return Output::error(e);
     }
-    let (me, id) = (self.me.clone(), call.to_owned());
+    let (me, id, th) = (self.me.clone(), call.to_owned(), thread.map(str::to_owned));
     let progress: Notify = Arc::new(move |_, p| {
       if let (Some(s), Some(u)) = (me.upgrade(), p.get("update")) {
-        s.remote_progress(&id, u.clone());
+        s.remote_progress(th.as_deref(), &id, u.clone());
       }
     });
     let run = json!({ "sessionId": sid, "phase": "run", "callId": call, "action": prepared.get("action"), "keep": true });
@@ -517,24 +575,32 @@ impl AcpSession {
 
   /// The row of a call the engine starts now reads as running: Droid and Grok leave theirs pending until the result,
   /// which showed a command at work on the host as one still waiting
-  fn remote_started(self: &Arc<Self>, call: &str) {
-    let Some(parent) = self.remote_calls.lock().get(call).map(|c| c.parent.clone()) else { return };
+  fn remote_started(self: &Arc<Self>, thread: Option<&str>, call: &str) {
+    let Some(parent) = self.remote_calls.lock().get(&call_key(thread, call)).map(|c| c.parent.clone()) else { return };
     let mut u = json!({ "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "in_progress" });
     if let Some(p) = parent {
       u["_meta"]["claudeCode"]["parentToolUseId"] = p;
     }
-    let sid = self.core.lock().acp_session_id.clone();
-    self.on_update(json!({ "sessionId": sid, "update": u }));
+    self.on_update(json!({ "sessionId": self.update_route(thread), "update": u }));
+  }
+
+  /// The session id an update the engine adds to a row travels under: a summoned child's routing key, else the
+  /// session's own
+  fn update_route(&self, thread: Option<&str>) -> Option<String> {
+    match thread {
+      Some(th) => Some(route_key(th)),
+      None => self.core.lock().acp_session_id.clone(),
+    }
   }
 
   /// A running command's output (`{ _meta: { terminal_output_delta } }`) onto its row, as the adapter's own deltas would
-  fn remote_progress(self: &Arc<Self>, call: &str, mut u: Value) {
+  fn remote_progress(self: &Arc<Self>, thread: Option<&str>, call: &str, mut u: Value) {
     if !u.is_object() {
       return;
     }
     let parent = {
       let mut calls = self.remote_calls.lock();
-      let Some(c) = calls.get_mut(call) else { return };
+      let Some(c) = calls.get_mut(&call_key(thread, call)) else { return };
       c.streamed = true;
       c.parent.clone()
     };
@@ -543,31 +609,32 @@ impl AcpSession {
     if let Some(p) = parent {
       u["_meta"]["claudeCode"]["parentToolUseId"] = p;
     }
-    let sid = self.core.lock().acp_session_id.clone();
-    self.on_update(json!({ "sessionId": sid, "update": u }));
+    self.on_update(json!({ "sessionId": self.update_route(thread), "update": u }));
   }
 
   /// A `tool_call` / `tool_call_update` of a remote tool, rewritten as the adapter reports the native tool (kind, title,
   /// locations, the host's paths, a write's diff), and its completion filled with what the run gave the built-in
-  /// agent's row: the whole file's diff, a command's exit code. Anything else passes untouched
-  pub(crate) fn nativize_remote(&self, kind: &str, u: &mut Value) {
+  /// agent's row: the whole file's diff, a command's exit code. Anything else passes untouched. `route` is the session
+  /// id the update came under: a summoned child's routing key reads it in that child's stand-in
+  pub(crate) fn nativize_remote(&self, route: &str, kind: &str, u: &mut Value) {
     if !matches!(kind, "tool_call" | "tool_call_update") {
       return;
     }
-    let Some(stand) = self.remote_stand() else { return };
-    let Some(id) = u.get("toolCallId").and_then(Value::as_str).map(str::to_owned) else { return };
+    let thread = thread_of_route(route);
+    let Some(stand) = self.stand_for(thread) else { return };
+    let Some(key) = u.get("toolCallId").and_then(Value::as_str).map(|id| call_key(thread, id)) else { return };
     let home = home_dir();
     let data_root = self.data_root();
     let roots = stand_in::here_roots(&stand, &home, &data_root);
     let mut calls = self.remote_calls.lock();
     let name = match tools::remote_name(&stand.profile, u) {
       Some(n) => n,
-      None => match calls.get(&id) {
+      None => match calls.get(&key) {
         Some(c) => c.name,
         None => return,
       },
     };
-    let entry = calls.entry(id.clone()).or_insert_with(|| RemoteCall::new(name));
+    let entry = calls.entry(key.clone()).or_insert_with(|| RemoteCall::new(name));
     if let Some(raw) = u.get("rawInput").or_else(|| u.get("args")).filter(|r| r.as_object().is_some_and(|o| !o.is_empty())) {
       entry.input = tools::clean_input(tools::call_input(raw));
     }
@@ -605,7 +672,7 @@ impl AcpSession {
     }
     match u.get("status").and_then(Value::as_str) {
       Some("completed") => {
-        let Some(c) = calls.remove(&id) else { return };
+        let Some(c) = calls.remove(&key) else { return };
         match c.card {
           Some((content, raw)) => {
             if !content.is_empty() {
@@ -629,7 +696,7 @@ impl AcpSession {
         }
       }
       Some("failed") => {
-        calls.remove(&id);
+        calls.remove(&key);
       }
       _ => {
         if !view.diffs.is_empty() && (first || u.get("rawInput").is_some() || u.get("args").is_some()) {
@@ -650,24 +717,37 @@ impl AcpSession {
     }
   }
 
-  /// The user's stop of one remote call's row; false when the call is not one of them
-  pub(crate) fn stop_remote_call(&self, tool_call_id: &str) -> bool {
-    self.remote_calls.lock().get(tool_call_id).map(|c| c.stop.cancel()).is_some()
+  /// A summoned round's stop ends the calls its CLI still runs on the host, and no other thread's
+  pub(crate) fn stop_thread_calls(&self, thread: &str) {
+    for (_, c) in self.remote_calls.lock().iter().filter(|(key, _)| call_id(Some(thread), key).is_some()) {
+      c.stop.cancel();
+    }
+    for (_, stop) in self.loose_calls.lock().iter().filter(|(key, _)| call_id(Some(thread), key).is_some()) {
+      stop.cancel();
+    }
+  }
+
+  /// The user's stop of one remote call's row (a summoned child's on `thread`); false when the call is not one of them
+  pub(crate) fn stop_remote_call(&self, thread: Option<&str>, tool_call_id: &str) -> bool {
+    self.remote_calls.lock().get(&call_key(thread, tool_call_id)).map(|c| c.stop.cancel()).is_some()
   }
 
   /// Whether a permission request's toolCall is one of the remote tools: a call the engine already holds, or one named so
-  fn is_remote_call(&self, stand: &Stand, tc: &Value) -> bool {
-    tc.get("toolCallId").and_then(Value::as_str).is_some_and(|id| self.remote_calls.lock().contains_key(id)) || tools::remote_name(&stand.profile, tc).is_some()
+  fn is_remote_call(&self, stand: &Stand, thread: Option<&str>, tc: &Value) -> bool {
+    tc.get("toolCallId").and_then(Value::as_str).is_some_and(|id| self.remote_calls.lock().contains_key(&call_key(thread, id)))
+      || tools::remote_name(&stand.profile, tc).is_some()
   }
 
   /// A permission request's toolCall of a remote tool, rewritten like its row
   pub(crate) fn nativize_permission(&self, req: &mut Value) {
-    let Some(stand) = self.remote_stand() else { return };
+    let route = req.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+    let thread = thread_of_route(&route);
+    let Some(stand) = self.stand_for(thread) else { return };
     let Some(tc) = req.get_mut("toolCall") else { return };
-    if !self.is_remote_call(&stand, tc) {
+    if !self.is_remote_call(&stand, thread, tc) {
       return;
     }
-    self.nativize_remote("tool_call_update", tc);
+    self.nativize_remote(&route, "tool_call_update", tc);
     // An AIR client also gets the card's heading in `_meta`, which is the tool call's title: the MCP name as it stands
     let Some(title) = tc.get("title").cloned() else { return };
     for at in ["/_meta/jetbrains/air/permission", "/_meta/permission"] {
@@ -679,12 +759,14 @@ impl AcpSession {
 
   /// Classifies a permission request in a stand-in session so `decide_permission` approves read-only remote tools and
   /// the CLI's own plan / artifact writes without a card, approves host edits in accept-edits mode, and refuses a native
-  /// tool that would work on this machine (`stand::blocked_native`)
-  pub(crate) fn remote_perm(&self, tool_call_id: &str, tool_call: &Value) -> RemotePerm {
-    let Some(stand) = self.remote_stand() else { return RemotePerm::None };
+  /// tool that would work on this machine (`stand::blocked_native`). `route` is the request's session id: a summoned
+  /// child's is judged in its own CLI's stand-in
+  pub(crate) fn remote_perm(&self, route: Option<&str>, tool_call_id: &str, tool_call: &Value) -> RemotePerm {
+    let thread = route.and_then(thread_of_route);
+    let Some(stand) = self.stand_for(thread) else { return RemotePerm::None };
     let home = home_dir();
     let data_root = self.data_root();
-    if !self.is_remote_call(&stand, tool_call) {
+    if !self.is_remote_call(&stand, thread, tool_call) {
       return if stand_in::blocked_native(&stand, tool_call, &home, &data_root) {
         RemotePerm::BlockedLocalTool
       } else if stand_in::allowed_native_read(&stand, tool_call, &home, &data_root) {
@@ -696,7 +778,7 @@ impl AcpSession {
       };
     }
     let mut calls = self.remote_calls.lock();
-    let Some(c) = calls.get_mut(tool_call_id) else { return RemotePerm::None };
+    let Some(c) = calls.get_mut(&call_key(thread, tool_call_id)) else { return RemotePerm::None };
     c.asked = true;
     if tools::READ_ONLY.contains(&c.name) {
       return RemotePerm::ReadOnly;

@@ -102,7 +102,7 @@ impl AcpSession {
         .filter_map(|(th, rp)| {
           let r = c.tree.relay_latest(th)?;
           let live = r.harness.persona.as_deref() == Some(SIDEKICK_ID) && r.state == SubagentState::Running;
-          live.then(|| (th.clone(), r.node, rp.proc.clone(), rp.peer.clone(), rp.opened.clone(), rp.start_mode.clone()))
+          live.then(|| (th.clone(), r.node, rp.proc.clone(), rp.peer.clone(), rp.opened.clone(), rp.start_mode.clone(), rp.host.wire_mode(RelayMode::Bypass)))
         })
         .collect()
     };
@@ -113,10 +113,12 @@ impl AcpSession {
     tokio::spawn(async move {
       let mode = caller_access(&me.core.lock(), None);
       let approval = me.approval_level();
-      for (thread, node, proc, sid, mut opened, start) in running {
+      for (thread, node, proc, sid, mut opened, start, bypass) in running {
         let mut notes = vec![];
         relay_approval(&proc, &sid, &mut opened, approval.as_deref(), &mut notes).await;
-        let ok = relay_mode(&proc, &sid, &mut opened, start.as_deref(), mode, SIDEKICK_ID, &mut notes).await;
+        // `bypass`: the mode its CLI is put in for a bypass round (`HostRun::wire_mode`)
+        let wire = if mode == RelayMode::Bypass { bypass } else { mode };
+        let ok = relay_mode(&proc, &sid, &mut opened, start.as_deref(), wire, SIDEKICK_ID, &mut notes).await;
         if !notes.is_empty() {
           me.log(&format!("relay {thread}: sidekick access: {}", notes.join("; ")));
         }

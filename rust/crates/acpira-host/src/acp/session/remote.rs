@@ -1,5 +1,5 @@
-//! A session whose folder is on an SSH host (`ssh://<alias>/<path>`, docs/dev/remote.md). Under local run only the
-//! built-in agent can work there: it runs here, and its project tools come to the engine as `_acpira/remoteTool`
+//! A session whose folder is on an SSH host (`ssh://<alias>/<path>`, docs/dev/remote.md). Under local run the
+//! built-in agent runs here, and its project tools come to the engine as `_acpira/remoteTool`
 //! requests, which go to the host's helper (`remote::helper`, the `tool` op) over the host's connection. The helper's
 //! progress chunks go back to the agent as `_acpira/remoteProgress` notifications, its spilled outputs ride in the
 //! answer. A turn's cancel reaches the agent's request as `$/cancel_request`, which drops the helper call and with it
@@ -180,13 +180,25 @@ impl AcpSession {
   /// (`remote::codex_exec`), for the codex build the adapter at `binary` runs. The build is put on the host first when
   /// it is missing, which the session's start waits for. None for any other session
   pub(crate) async fn remote_exec_env(&self, def: &crate::acp::agents::registry::AgentDef, binary: &str) -> anyhow::Result<Option<acpira_shared::transcript::StrMap>> {
-    let Some(f) = self.remote_folder().filter(|_| self.local_run() == Some(crate::acp::local_run::LocalRun::Exec)) else { return Ok(None) };
+    let Some((env, tunnel)) = self.open_exec(&self.agent, def, binary).await? else { return Ok(None) };
+    // The CLI before this one is gone: its tunnel and server go here
+    *self.exec_tunnel.lock() = Some(tunnel);
+    Ok(Some(env))
+  }
+
+  /// `remote_exec_env` for a process of `agent` (the session's own, or a summoned child's): the variable, and the
+  /// tunnel its holder keeps for as long as that process runs
+  pub(crate) async fn open_exec(
+    &self,
+    agent: &str,
+    def: &crate::acp::agents::registry::AgentDef,
+    binary: &str,
+  ) -> anyhow::Result<Option<(acpira_shared::transcript::StrMap, Box<dyn crate::remote_seam::ExecTunnelPort>)>> {
+    let Some(f) = self.remote_folder().filter(|_| self.local_run_of(agent) == Some(crate::acp::local_run::LocalRun::Exec)) else { return Ok(None) };
     let connections = self.deps.remote.clone().ok_or_else(|| anyhow::anyhow!("this engine has no SSH connections"))?;
     let opened = connections.open_codex_exec(f.alias.clone(), binary.to_owned(), def.clone()).await?;
     self.log(&format!("remote: {} {} runs its tools on {} through {}", def.name, opened.version, f.alias, opened.redacted_url));
-    // The CLI before this one is gone: its tunnel and server go here
-    *self.exec_tunnel.lock() = Some(opened.tunnel);
-    Ok(Some([(opened.env_key.to_owned(), opened.url)].into_iter().collect()))
+    Ok(Some(([(opened.env_key.to_owned(), opened.url)].into_iter().collect(), opened.tunnel)))
   }
 
   /// The user's stop ends what Codex still runs on the host, which its own cancel leaves running

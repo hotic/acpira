@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use acpira_host::acp::agents::registry::AgentRegistry;
 use acpira_host::acp::session::AcpSession;
 use acpira_host::relay::hub::RelayHub;
 use acpira_host::relay::roster::Roster;
+use acpira_host::relay::wire::{AskArgs, HubReply};
 use acpira_shared::remote::ConnectionOp;
 
 use crate::acp_session::{agent_blocks, find_block, spawn_prompt, view};
@@ -89,6 +91,44 @@ impl Remote {
   fn stand_in_under(&self, root: &str) -> PathBuf {
     self.h.dir.path().join(root).join("example-host").join(VIRT.trim_start_matches('/')).join("work")
   }
+
+  /// The fake agent also registered as `child`, for a persona the session summons; answers the roster holding that
+  /// persona (`hand`, a work one) and where the child's session requests are logged
+  async fn with_child(&mut self, fake: &FakeAgent, child: &str) -> (Arc<Roster>, PathBuf) {
+    let log = self.logs.path().join("child.log");
+    let mut agents = fake.setting_as(&self.h.agent, json!({ "env": { "FAKE_META_LOG": self.logs.path().join("meta.log") } }));
+    let other = fake.setting_as(child, json!({ "env": { "FAKE_META_LOG": log } }));
+    agents.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
+    self.h.deps.registry = Arc::new(AgentRegistry::new(&agents));
+    let roster = Arc::new(Roster::new(self.h.dir.path()));
+    roster.save(&json!([{ "name": "Hand", "agent": child, "mode": "work", "when": "edits" }])).await.unwrap();
+    (roster, log)
+  }
+}
+
+/// One waiting `ask_agent` call for the persona `hand`, its reply lines on the channel
+fn summon(s: &Arc<AcpSession>, roster: &Arc<Roster>, prompt: &str) -> tokio::sync::mpsc::UnboundedReceiver<HubReply> {
+  let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+  let args = AskArgs { agent: "hand".into(), prompt: prompt.into(), wait: Some(true), wait_secs: Some(20), ..Default::default() };
+  tokio::spawn(s.clone().relay_ask(roster.clone(), None, 0, args, tx));
+  rx
+}
+
+/// The call's final line: whether the round answered, and its text
+async fn summoned(mut rx: tokio::sync::mpsc::UnboundedReceiver<HubReply>) -> (bool, String) {
+  let mut last = None;
+  while let Some(r) = tokio::time::timeout(Duration::from_secs(20), rx.recv()).await.expect("a reply in time") {
+    last = Some(r);
+  }
+  match last {
+    Some(HubReply::Done(t)) => (true, t),
+    Some(HubReply::Error(t)) => (false, t),
+    other => panic!("no final reply: {other:?}"),
+  }
+}
+
+fn nodes(s: &Arc<AcpSession>) -> Vec<Value> {
+  view(s)["subagents"].as_array().cloned().unwrap_or_default()
 }
 
 /// One turn, answering every permission card with `option` (an allow_once or reject_once kind); returns the cards and
@@ -444,4 +484,86 @@ async fn a_gateless_stand_in_keeps_full_access_with_the_engine() {
   s.select_mode("acceptEdits".into()).await.unwrap();
   let wire = std::fs::read_to_string(&sent).unwrap_or_default();
   assert!(!wire.contains("bypassPermissions") && wire.contains("acceptEdits"), "modes on the wire: {wire}");
+}
+
+/// A summoned stand-in CLI works on the host from a stand-in of its own, whatever CLI the session itself runs: its
+/// project tools land there, its card sits on its node, its rows read as its native tools
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summoned_cli_works_on_the_host_from_a_stand_in_of_its_own() {
+  let fake = crate::fake_or_skip!();
+  let mut r = Remote::for_agent(&fake, "antigravity").await;
+  let (roster, log) = r.with_child(&fake, "claude").await;
+  std::fs::write(r.real.join("work/notes.txt"), "host notes\n").unwrap();
+  let s = r.session().await;
+  assert!(view(&s)["error"].is_null(), "{} {:?}", view(&s)["error"], r.h.logs());
+
+  let rx = summon(&s, &roster, r#"claude-remote-call:Write {"file_path":"hello.txt","content":"hi from the child\n"}"#);
+  crate::support::until(|| nodes(&s).first().is_some_and(|n| n["permissions"].as_array().is_some_and(|p| p.len() == 1)), 15_000).await;
+  let card = nodes(&s)[0]["permissions"][0].clone();
+  let title = card["title"].as_str().unwrap_or_default();
+  assert!(title.contains("hello.txt") && !title.contains("mcp__"), "the card reads as Claude's own Write: {title}");
+  assert!(!view(&s)["turns"].to_string().contains(card["id"].as_str().unwrap()), "the card is the child's, not the root's");
+  s.resolve_permission(card["id"].as_str().unwrap(), "allow");
+  let (ok, text) = summoned(rx).await;
+  assert!(ok, "{text} {:?}", r.h.logs());
+  assert_eq!(std::fs::read_to_string(r.real.join("work/hello.txt")).unwrap(), "hi from the child\n");
+
+  // The child started in Claude Code's stand-in with its own tools off, not in the root's (Antigravity's)
+  let text = std::fs::read_to_string(&log).unwrap_or_default();
+  let req: Value = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|q| q["method"] == "new").expect("the child's session/new");
+  assert_eq!(req["cwd"], json!(r.stand_in()));
+  assert!(req["meta"]["claudeCode"]["options"]["disallowedTools"].as_array().is_some_and(|t| t.iter().any(|x| x == "Bash")), "{req}");
+  assert!(!r.stand_in().join("hello.txt").exists() && !r.stand_in_under("remote/antigravity").join("hello.txt").exists());
+  let (turns, ..) = s.subagent_transcript(nodes(&s)[0]["id"].as_str().unwrap()).expect("the child's transcript");
+  let turns: Value = serde_json::from_str(turns.get()).unwrap();
+  let row = turns.as_array().unwrap().iter().flat_map(|t| t["blocks"].as_array().cloned().unwrap_or_default()).find(|b| b["type"] == "tool_call").expect("the child's row");
+  expect_match(&row, json!({ "kind": "edit", "status": "completed", "diffStat": { "add": 1 } }));
+
+  // A read asks nothing, in the child's own thread too
+  let (ok, text) = summoned(summon(&s, &roster, r#"claude-remote-call:Read {"file_path":"notes.txt"}"#)).await;
+  assert!(ok && text.contains("host notes"), "{text}");
+  assert!(nodes(&s).iter().all(|n| n["permissions"].as_array().is_none_or(|p| p.iter().all(|c| !c["resolved"].is_null()))), "{:?}", nodes(&s));
+}
+
+/// Stopping a summoned stand-in CLI's round ends the command it still runs on the host
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_a_summoned_round_ends_its_command_on_the_host() {
+  let fake = crate::fake_or_skip!();
+  let mut r = Remote::for_agent(&fake, "antigravity").await;
+  let (roster, _) = r.with_child(&fake, "claude").await;
+  let s = r.session().await;
+  let rx = summon(&s, &roster, r#"claude-remote-call:Bash {"command":"echo $$ > pid.txt; exec sleep 30"}"#);
+  let pid_file = r.real.join("work/pid.txt");
+  let t0 = Instant::now();
+  let pid = loop {
+    assert!(t0.elapsed() < Duration::from_secs(20), "the command did not start: {:?} {:?}", nodes(&s), r.h.logs());
+    for card in nodes(&s).iter().flat_map(|n| n["permissions"].as_array().cloned().unwrap_or_default()).filter(|c| c["resolved"].is_null()) {
+      s.resolve_permission(card["id"].as_str().unwrap(), "allow");
+    }
+    if let Some(pid) = std::fs::read_to_string(&pid_file).ok().and_then(|t| t.trim().parse::<i32>().ok()) {
+      break pid;
+    }
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  };
+  s.cancel_subagent(nodes(&s)[0]["id"].as_str().unwrap()).await;
+  let t0 = Instant::now();
+  // SAFETY: signal 0 only checks the process exists
+  while unsafe { libc::kill(pid, 0) } == 0 {
+    assert!(t0.elapsed() < Duration::from_secs(5), "the command outlived the stop");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+  let (_, text) = summoned(rx).await;
+  assert!(text.contains("stopped") || text.contains("cancel"), "{text}");
+}
+
+/// A CLI with no way to work on a host from here is refused by name, not sent off to work on this machine
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cli_that_cannot_run_here_for_a_host_is_not_summoned() {
+  let fake = crate::fake_or_skip!();
+  let mut r = Remote::for_agent(&fake, "antigravity").await;
+  let (roster, log) = r.with_child(&fake, "kimi").await;
+  let s = r.session().await;
+  let (ok, text) = summoned(summon(&s, &roster, "relay: hello")).await;
+  assert!(!ok && text.contains("cannot work on an SSH host's folder") && text.contains("example-host"), "{text}");
+  assert!(!log.exists(), "no process of it started");
 }

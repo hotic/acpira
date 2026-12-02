@@ -326,3 +326,60 @@ done
   crate::support::until(|| std::net::TcpStream::connect(("127.0.0.1", acpira_port)).is_err(), 5_000).await;
   connections.dispose();
 }
+
+/// Codex summoned in a host folder by a session of another CLI: its own exec-server on the host, the host's path as its
+/// folder, its stdio MCP servers behind a bridge of its own, all gone with the session
+#[tokio::test(flavor = "multi_thread")]
+async fn a_summoned_codex_gets_an_exec_server_of_its_own_on_the_host() {
+  use acpira_host::relay::wire::{AskArgs, HubReply};
+  let fake = crate::fake_or_skip!();
+  let lab = Lab::new();
+  let connections = host(&lab).await;
+  let codex = LocalCodex { version: VERSION.into(), package: Some(package(&lab)) };
+  drop(connections.codex.open(&connections, "example-host", &codex).await.unwrap());
+
+  let logs = tempfile::tempdir().unwrap();
+  let binary = lab.path().join("pkg").join(vendor_rel()).join("bin/codex");
+  let mut h = Harness::for_agent(&fake, "antigravity", json!({}));
+  let mut agents = fake.setting_as("antigravity", json!({}));
+  let child = json!({ "env": { "FAKE_META_LOG": logs.path().join("meta.log"), "FAKE_MCP_TRACE": logs.path().join("mcp.log"), "CODEX_PATH": binary } });
+  agents.as_object_mut().unwrap().extend(fake.setting_as("codex", child).as_object().unwrap().clone());
+  h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&agents));
+  h.deps.remote = Some(connections.clone());
+  let roster = Arc::new(acpira_host::relay::roster::Roster::new(h.dir.path()));
+  roster.save(&json!([{ "name": "Second", "agent": "codex", "mode": "consult", "when": "second opinions" }])).await.unwrap();
+  let hub = acpira_host::relay::hub::RelayHub::start(roster.clone(), Arc::new(|_: &str| {})).await.unwrap();
+  h.deps.host_mcp = Some(std::sync::Arc::new(acpira_host::host_mcp::HostMcp::new(env!("CARGO_BIN_EXE_acpira")).with_hub(hub)));
+  std::fs::create_dir_all(lab.host_home().join("work")).unwrap();
+  let folder = lab.host_home().join("work");
+  let s = Disposing(h.session(&format!("ssh://example-host{}", folder.display())));
+  s.start().await;
+  assert!(view(&s)["error"].is_null(), "{} {:?}", view(&s)["error"], h.logs());
+
+  let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+  let args = AskArgs { agent: "second".into(), prompt: "relay: look".into(), wait: Some(true), wait_secs: Some(20), ..Default::default() };
+  tokio::spawn(s.0.clone().relay_ask(roster.clone(), None, 0, args, tx));
+  let mut last = None;
+  while let Some(r) = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("a reply in time") {
+    last = Some(r);
+  }
+  let Some(HubReply::Done(text)) = last else { panic!("{last:?} {:?}", h.logs()) };
+  assert!(text.contains("reply to relay: look"), "{text}");
+
+  let text = std::fs::read_to_string(logs.path().join("meta.log")).unwrap_or_default();
+  let req: Value = text.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).find(|q| q["method"] == "new").expect("the child's session/new");
+  assert_eq!(req["cwd"], json!(folder), "the child's folder is the host's own path");
+  let (port, secret) = port_and_secret(req["execServer"].as_str().expect("the tunnel's address in the child's environment"));
+  let seen: Value = serde_json::from_str(&upgrade(port, &format!("/{secret}")).await).unwrap();
+  assert_eq!(seen["auth"], true);
+  // Acpira's own server reaches the child over the bridge, as it does a Codex session
+  let trace = std::fs::read_to_string(logs.path().join("mcp.log")).unwrap();
+  let servers: Vec<Value> = serde_json::from_str(trace.lines().find_map(|l| l.strip_prefix("new ")).expect("the child's servers")).unwrap();
+  let own = servers.iter().find(|e| e["name"] == "acpira").unwrap_or_else(|| panic!("{servers:?}"));
+  assert!(own["type"] == "http" && own["url"].as_str().is_some_and(|u| u.starts_with("http://127.0.0.1:")), "{own}");
+
+  // The session's end takes the child's tunnel with it
+  drop(s);
+  crate::support::until(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), 5_000).await;
+  connections.dispose();
+}

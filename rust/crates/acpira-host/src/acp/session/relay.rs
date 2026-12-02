@@ -92,6 +92,28 @@ struct Owing {
   early: bool,
 }
 
+/// How a thread's CLI works in the session's folder on an SSH host (`acp::local_run`), kept as long as its process:
+/// nothing in a local folder, nor for the built-in agent, whose tools come as `_acpira/remoteTool`
+#[derive(Default)]
+pub(crate) struct HostRun {
+  /// A stand-in CLI's stand-in, with its process's own folders (`Stand::own`)
+  pub(crate) stand: Option<crate::acp::local_run::stand::Stand>,
+  /// Codex: the way to its exec-server on the host, which ends with the process
+  exec: Option<Box<dyn crate::remote_seam::ExecTunnelPort>>,
+  /// Codex: the loopback bridge its stdio MCP servers answer on (`session_request`)
+  bridge: Option<crate::acp::local_run::mcp_http::McpHttpBridge>,
+}
+
+impl HostRun {
+  /// The mode the CLI itself is put in for a round. A gateless stand-in's CLI never goes into its full-access mode,
+  /// where it would run its native tools on this machine unasked: a bypass round keeps it asking and the engine
+  /// answers (`decide_permission`), as `hosts_full_access` has it for a session of that CLI
+  fn wire_mode(&self, mode: RelayMode) -> RelayMode {
+    let gateless = self.stand.as_ref().is_some_and(|s| s.profile.gates.is_empty());
+    if gateless && mode == RelayMode::Bypass { RelayMode::Work } else { mode }
+  }
+}
+
 /// One thread's process and native session
 pub(crate) struct RelayProc {
   pub proc: Arc<AgentProcess>,
@@ -108,6 +130,7 @@ pub(crate) struct RelayProc {
   /// Whether this child process has started a prompt yet (false while `session/new` or `session/resume` flushes notices)
   pub(super) turn_seen: bool,
   activity: watch::Sender<steer::PromptActivity>,
+  pub(crate) host: HostRun,
 }
 
 /// Per-session relay state (in `Core`)
@@ -278,6 +301,8 @@ struct PendingCall {
 struct RelayHandlers {
   session: Weak<AcpSession>,
   thread: String,
+  /// The built-in agent's child: the only one whose `_acpira/remoteTool` requests are carried out
+  builtin: bool,
   /// A session/load replays the thread's earlier rounds; those are already in their own nodes
   quiet: Arc<AtomicBool>,
 }
@@ -286,6 +311,11 @@ struct RelayHandlers {
 /// parent's own included), so the child's real id never reaches the parent's router
 pub(crate) fn route_key(thread: &str) -> String {
   format!("relay:{thread}")
+}
+
+/// The thread behind a routing key; None for a session id of the session's own agent
+pub(crate) fn thread_of_route(session_id: &str) -> Option<&str> {
+  session_id.strip_prefix("relay:")
 }
 
 impl RelayHandlers {
@@ -299,7 +329,13 @@ impl RelayHandlers {
   fn on_remote_tool(&self, req: Value, cancel: Cancel) -> BoxFuture<Result<Value, RpcError>> {
     let s = self.session.upgrade();
     let thread = self.thread.clone();
+    // The request carries the built-in agent's approval already: any other CLI's project tools go through
+    // `acpira mcp`, where the engine asks (`on_mcp_remote_tool`)
+    let builtin = self.builtin;
     Box::pin(async move {
+      if !builtin {
+        return Err(RpcError::new(-32601, "method not found"));
+      }
       let Some(s) = s else { return Err(RpcError::new(-32603, "the session is gone")) };
       let me = Arc::downgrade(&s);
       let notify: crate::acp::session::remote::Notify = Arc::new(move |method: &str, params: Value| {

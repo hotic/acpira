@@ -27,8 +27,8 @@ impl AcpSession {
     let session_id = n.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
     let mut u = n.get("update").cloned().unwrap_or(Value::Null);
     let kind = u.get("sessionUpdate").and_then(Value::as_str).unwrap_or("").to_owned();
-    // Claude Code's project tools on an SSH host read as its native tools
-    self.nativize_remote(&kind, &mut u);
+    // A stand-in CLI's project tools on an SSH host read as its native tools
+    self.nativize_remote(&session_id, &kind, &mut u);
     let mut c = self.core.lock();
     // A replay read for what a background command left behind (`late_reply.rs`): none of it is a live update
     if c.acp_session_id.as_deref() == Some(session_id.as_str())

@@ -291,13 +291,11 @@ fn set_aside(agent: &str, c: &Core) -> bool {
 
 impl AcpSession {
   /// Whether this session gets the host's sidekick select: a CLI without one of its own that starts Acpira's MCP
-  /// server (the sidekick is summoned through `ask_agent`), in a local folder (a folder on an SSH host may only summon
-  /// the built-in agent, `relay/round.rs`)
+  /// server (the sidekick is summoned through `ask_agent`)
   fn host_sidekick_fits(&self) -> bool {
     self.agent != SELF_AGENT_ID
       && crate::shared_config::mcp::takes_mcp(&self.agent)
       && self.deps.host_mcp.as_ref().is_some_and(|h| h.entry_for(&self.agent).is_some())
-      && self.remote_folder().is_none()
   }
 
   /// A connection is being made: read the CLIs a sidekick can run in and build the selects over them

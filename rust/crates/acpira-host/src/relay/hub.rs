@@ -213,8 +213,8 @@ impl RelayHub {
         let wires = self.preferred_wires(session.as_deref());
         let browser = self.browser.read().as_ref().is_some_and(|b| b.available_for(&wires));
         let remote = session.as_ref().is_some_and(|s| s.remote_folder().is_some());
-        // The project tools go to the session's own agent; a summoned child's CLI keeps its own
-        let remote_tools = session.as_ref().filter(|_| caller.is_none()).and_then(|s| s.remote_stand()).map(|st| st.alias);
+        // The project tools go to a stand-in CLI: the session's own agent's, or the summoned child's that asks
+        let remote_tools = session.as_ref().and_then(|s| s.stand_for(caller.as_deref())).map(|st| st.alias);
         let plugins_root = self.plugin_host().map(|p| p.store().root().display().to_string());
         let computer = acpira_computer::SUPPORTED && self.computer.read().is_some();
         let mut features = HostFeatures { browser, summoned: caller.is_some(), remote, remote_tools, computer, plugins_root, instructions: None };
@@ -242,7 +242,7 @@ impl RelayHub {
         let _ = write.write_all(reply(r).as_bytes()).await;
       }
       HubOp::RemoteTool { name, arguments, tool_use_id } => {
-        let Some(s) = session.upgrade().filter(|_| caller.is_none()) else {
+        let Some(s) = session.upgrade() else {
           let _ = write.write_all(reply(HubReply::Error("The Acpira session that started this agent is gone.".into())).as_bytes()).await;
           return;
         };
@@ -251,7 +251,7 @@ impl RelayHub {
         reader.set_limit(1);
         let mut rest = [0u8; 1];
         let r = tokio::select! {
-          r = s.on_mcp_remote_tool(&name, arguments, tool_use_id) => r,
+          r = s.on_mcp_remote_tool(caller.as_deref(), &name, arguments, tool_use_id) => r,
           _ = reader.read(&mut rest) => return,
         };
         let r = match r {

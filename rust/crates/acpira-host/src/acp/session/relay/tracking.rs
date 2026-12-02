@@ -87,7 +87,7 @@ impl AcpSession {
 
   /// The dialect of the CLI behind a summoned child's routing key (None: not a summoned child)
   pub(crate) fn relay_vendor(&self, session_id: &str) -> Option<crate::acp::vendors::Vendor> {
-    let thread = session_id.strip_prefix("relay:")?;
+    let thread = super::thread_of_route(session_id)?;
     let c = self.core.lock();
     c.tree.relay_latest(thread).map(|r| crate::acp::vendors::Vendor::of(&r.harness.agent))
   }
@@ -265,6 +265,18 @@ impl AcpSession {
       if let Some((proc, sid)) = Self::relay_target(c, id) {
         proc.notify("session/cancel", json!({ "sessionId": sid }));
       }
+      self.relay_stop_host(c, id);
+    }
+  }
+
+  /// A cancelled round's work on the session's SSH host ends with it: the calls a stand-in child still runs there, and
+  /// what Codex left in its exec-server (after its `session/cancel`, so it takes the end as the stop's and not as a
+  /// failure to retry)
+  pub(crate) fn relay_stop_host(&self, c: &Core, node: &str) {
+    let Some(thread) = c.tree.relay_thread_of(node) else { return };
+    self.stop_thread_calls(&thread);
+    if let Some(tunnel) = c.relays.procs.get(&thread).and_then(|rp| rp.host.exec.as_ref()) {
+      tunnel.stop_commands();
     }
   }
 }

@@ -155,7 +155,7 @@ impl AcpSession {
     }
     // Read outside the session lock: the setting lives with the shell
     let plan_auto_on = self.deps.policy.plan_auto_approve(&self.agent);
-    let remote_perm = self.remote_perm(&tool_call_id, &classified);
+    let remote_perm = self.remote_perm(session_id.as_deref(), &tool_call_id, &classified);
     if remote_perm == crate::acp::session::stand::RemotePerm::BlockedLocalTool {
       return Ok(rejected_permission(&req));
     }
@@ -185,7 +185,7 @@ impl AcpSession {
         && (synth || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked);
       // A summoned child in a bypass round: answered without a card, preferring the one-time allow so nothing lasting
       // lands in that CLI's own settings; a request with no plain allow still gets a card
-      let bypass = matches!(&target, Target::Node(id) if c.tree.relay_bypass(id));
+      let bypass = matches!(&target, Target::Node(id) if c.tree.relay_bypass(id)) && remote_perm != crate::acp::session::stand::RemotePerm::Unjudged;
       if bypass && !insist && let Some(id) = single_allow_once(&options).or_else(|| auto_allow(&options)) {
         return Ok(json!({ "outcome": { "outcome": "selected", "optionId": id } }));
       }
@@ -249,12 +249,12 @@ impl AcpSession {
       let accept_edits = matches!(c.state.controls.mode_id.as_deref(), Some("acceptEdits" | "accept-edits"))
         || matches!(c.access.wire.as_deref(), Some("acceptEdits" | "accept-edits"))
         || select_auto_edit;
-      if root
-        && !insist
+      // A summoned child's reads and own files are as quiet as the root's; its host writes answer to its round's mode
+      if !insist
         && (matches!(
           remote_perm,
           crate::acp::session::stand::RemotePerm::ReadOnly | crate::acp::session::stand::RemotePerm::AgentOwnFile
-        ) || (accept_edits && remote_perm == crate::acp::session::stand::RemotePerm::HostEdit))
+        ) || (root && accept_edits && remote_perm == crate::acp::session::stand::RemotePerm::HostEdit))
         && let Some(id) = single_allow_once(&options)
       {
         return Ok(json!({ "outcome": { "outcome": "selected", "optionId": id } }));

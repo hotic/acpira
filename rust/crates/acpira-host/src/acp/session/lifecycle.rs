@@ -88,6 +88,32 @@ impl AcpSession {
     }
   }
 
+  /// The stdio entries of `servers` put behind a loopback Streamable HTTP bridge (`local_run::mcp_http`), for a CLI
+  /// that takes no stdio server where it runs (Codex under local run on an SSH host): the entries to send, and the
+  /// bridge to keep for as long as that CLI runs. A bridge that cannot start leaves the stdio entries out
+  pub(crate) async fn bridged_mcp(&self, servers: Vec<Value>, cwd: String) -> (Vec<Value>, Option<crate::acp::local_run::mcp_http::McpHttpBridge>) {
+    let log: crate::store::transcript_store::LogFn = {
+      let me = self.me.clone();
+      Arc::new(move |line: &str| {
+        if let Some(s) = me.upgrade() {
+          s.log(line);
+        }
+      })
+    };
+    match crate::acp::local_run::mcp_http::McpHttpBridge::rewrite(servers.clone(), cwd, log).await {
+      Ok((rewritten, bridge, names)) => {
+        if !names.is_empty() {
+          self.log(&format!("remote: bridged stdio MCP over HTTP: {}", names.join(", ")));
+        }
+        (rewritten, bridge)
+      }
+      Err(e) => {
+        self.log(&format!("remote: could not start MCP HTTP bridge: {e:#}"));
+        (servers.into_iter().filter(|s| crate::acp::local_run::mcp_http::stdio_spec(s).is_none()).collect(), None)
+      }
+    }
+  }
+
   pub(crate) async fn session_request(&self, proc: &AgentProcess, acp_id: Option<&str>) -> Value {
     let caps = runtime_info_of(&proc.init).mcp;
     // A folder on an SSH host: the host's path and prompt files first, since its project MCP file is read there too
@@ -140,28 +166,9 @@ impl AcpSession {
       && self.remote_folder().is_some()
       && caps.is_some_and(|c| c.http)
     {
-      let log: crate::store::transcript_store::LogFn = {
-        let me = self.me.clone();
-        Arc::new(move |line: &str| {
-          if let Some(s) = me.upgrade() {
-            s.log(line);
-          }
-        })
-      };
-      match crate::acp::local_run::mcp_http::McpHttpBridge::rewrite(servers.clone(), self.process_cwd(), log).await {
-        Ok((rewritten, bridge, names)) => {
-          *self.mcp_bridge.lock() = bridge;
-          if !names.is_empty() {
-            self.log(&format!("remote: bridged stdio MCP over HTTP: {}", names.join(", ")));
-          }
-          rewritten
-        }
-        Err(e) => {
-          self.mcp_bridge.lock().take();
-          self.log(&format!("remote: could not start MCP HTTP bridge: {e:#}"));
-          servers.into_iter().filter(|s| crate::acp::local_run::mcp_http::stdio_spec(s).is_none()).collect()
-        }
-      }
+      let (servers, bridge) = self.bridged_mcp(servers, self.process_cwd()).await;
+      *self.mcp_bridge.lock() = bridge;
+      servers
     } else {
       self.mcp_bridge.lock().take();
       servers
@@ -296,7 +303,7 @@ impl AcpSession {
     let def = if launched { crate::acp::session::plugin_hooks::plugin_launch(self.deps.plugin_runtime.as_ref(), &def, &self.id, &dir).await } else { def };
     // A stand-in CLI starts with its gate's arguments and environment (`StandProfile::apply_launch`), after any plugin's, so no
     // launch hook can drop them
-    let stand = self.gated_remote_stand()?;
+    let stand = self.gated_stand(self.remote_stand())?;
     let mut def = def;
     if let Some(s) = &stand {
       s.profile.apply_launch(&mut def.args, &mut def.env);
