@@ -10,7 +10,7 @@ let sequence = 0;
 // opened, its text and its removed hunks as one more) go at once, and the worker gives them turns with the rest instead
 // of queueing them behind
 const MAX_IN_FLIGHT = 2;
-interface Entry { first: boolean; part?: (lines: CodeToken[][]) => void; resolve: (result: HighlightResult) => void; reject: (error: Error) => void }
+interface Entry { first: boolean; part?: (lines: CodeToken[][]) => void; chunks?: CodeToken[][][]; resolve: (result: HighlightResult) => void; reject: (error: Error) => void }
 const pending = new Map<number, Entry>();
 const waiting: (Entry & { id: number; payload: Payload; signal?: AbortSignal })[] = [];
 
@@ -36,7 +36,11 @@ function pump(w: Worker) {
   while (waiting.length > 0 && (waiting[0]!.first || inFlight() < MAX_IN_FLIGHT)) {
     const { id, payload, ...entry } = waiting.shift()!;
     pending.set(id, entry);
-    w.postMessage({ ...payload, id } satisfies HighlightRequest);
+    try { w.postMessage({ ...payload, id } satisfies HighlightRequest); }
+    catch (error) {
+      pending.delete(id);
+      entry.reject(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 }
 
@@ -48,15 +52,21 @@ function start(): Promise<Worker> {
     const w = new DiffWorker({ name: 'acpira-syntax-highlight' });
     w.onmessage = ({ data }: MessageEvent<HighlightResponse>) => {
       const entry = pending.get(data.id);
-      if (data.part) {
-        entry?.part?.(data.part);
-        return;
-      }
-      if (entry) {
-        pending.delete(data.id);
+      if (!entry) return;
+      if (data.part !== undefined) {
+        if (!data.done) {
+          (entry.chunks ??= []).push(data.part);
+          entry.part?.(data.part);
+          return;
+        }
+        // Keep the token rows already on screen; the final message contains only the unsent tail.
+        if (entry.chunks) entry.chunks.push(data.part);
+        entry.resolve(entry.chunks?.flat() ?? data.part);
+      } else {
         if (data.error !== undefined) entry.reject(new Error(data.error));
         else entry.resolve(data.result);
       }
+      pending.delete(data.id);
       pump(w);
     };
     w.onerror = event => {
@@ -68,36 +78,36 @@ function start(): Promise<Worker> {
   }).catch(error => { throw fail(error); });
 }
 
+function cancel(id: number) {
+  const at = waiting.findIndex(item => item.id === id);
+  if (at >= 0) {
+    waiting.splice(at, 1)[0]!.reject(new Error('Aborted'));
+    return;
+  }
+  const entry = pending.get(id);
+  if (!entry) return;
+  pending.delete(id);
+  entry.reject(new Error('Aborted'));
+  void worker?.then(w => {
+    w.postMessage({ kind: 'cancel', id } satisfies HighlightRequest);
+    pump(w);
+  }, () => undefined);
+}
+
 function request(payload: Payload, signal?: AbortSignal, first = false, part?: Entry['part']): Promise<HighlightResult> {
   if (unavailable) return Promise.reject(unavailable);
   if (signal?.aborted) return Promise.reject(new Error('Aborted'));
   const id = ++sequence;
-  return new Promise((resolve, reject) => {
+  const abort = () => cancel(id);
+  return new Promise<HighlightResult>((resolve, reject) => {
     const item = { id, payload, first, part, resolve, reject, signal };
     // `first` ones go ahead of the rest, in the order they came
     const ahead = first ? waiting.findIndex(w => !w.first) : -1;
     if (ahead >= 0) waiting.splice(ahead, 0, item);
     else waiting.push(item);
-    signal?.addEventListener('abort', () => {
-      const idx = waiting.indexOf(item);
-      if (idx >= 0) {
-        waiting.splice(idx, 1);
-        reject(new Error('Aborted'));
-      } else if (pending.delete(id)) {
-        reject(new Error('Aborted'));
-        // The worker ends the run at its next slice, and its place goes to the next request
-        void worker?.then(w => {
-          w.postMessage({ kind: 'cancel', id } satisfies HighlightRequest);
-          pump(w);
-        }, () => undefined);
-      }
-    }, { once: true });
-    start().then(w => pump(w)).catch(error => {
-      const idx = waiting.indexOf(item);
-      if (idx >= 0) waiting.splice(idx, 1);
-      if (pending.delete(id) || idx >= 0) reject(error instanceof Error ? error : new Error(String(error)));
-    });
-  });
+    signal?.addEventListener('abort', abort, { once: true });
+    void start().then(pump, () => undefined); // start rejects every waiting request on failure
+  }).finally(() => signal?.removeEventListener('abort', abort));
 }
 
 // A waiting request whose code came into sight (a fence the reader scrolled to) goes ahead of the rest, as a `first`

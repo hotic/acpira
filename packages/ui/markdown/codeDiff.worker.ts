@@ -14,7 +14,7 @@ export type HighlightRequest =
 export type HighlightResult = CodeDiffRow[] | CodeToken[][] | CodeToken[][][];
 export type HighlightResponse = { id: number; result: HighlightResult; error?: never; part?: never }
   | { id: number; result?: never; error: string; part?: never }
-  | { id: number; result?: never; error?: never; part: CodeToken[][] };
+  | { id: number; result?: never; error?: never; part: CodeToken[][]; done?: true };
 
 // The first part goes out once it holds a screen of lines (SCREEN_LINES) or the run has been going FIRST_PART_MAX_MS,
 // never before FIRST_PART_MS (a source done by then sends its whole result only); the next parts every PART_MS
@@ -73,7 +73,14 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
     } : undefined;
     let result: HighlightResult;
     if (data.kind === 'diff') result = await highlightDiff(data.lines, data.theme, data.source, data.path, pause);
-    else if (data.kind === 'code') result = await tokenizeCode(data.text, data.language, data.theme, pause, progress, data.parts ? undefined : fencePrefixes);
+    else if (data.kind === 'code') {
+      const lines = await tokenizeCode(data.text, data.language, data.theme, pause, progress, data.parts ? undefined : fencePrefixes);
+      if (data.parts) {
+        self.postMessage({ id: data.id, part: sent ? lines.slice(sent) : lines, done: true } satisfies HighlightResponse);
+        return;
+      }
+      result = lines;
+    }
     else {
       const each: CodeToken[][][] = [];
       for (const text of data.texts) each.push(await tokenizeCode(text, data.language, data.theme, pause));

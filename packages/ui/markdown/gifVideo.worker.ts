@@ -21,6 +21,7 @@ export interface GifVideoResponse {
 
 // Decode work bound: frames x pixels. Above it the GIF keeps playing as a GIF
 const MAX_WORK = 1_500_000_000;
+const DECODE_BYTES = 64 * 1024 * 1024;
 // H.264 / VP9 level 4.0 frame size bound, with headroom
 const MAX_AREA = 2_000_000;
 const MAX_SIDE = 1920;
@@ -92,6 +93,7 @@ async function pickCodec(codecs: GifVideoCodec[], width: number, height: number,
 async function convert({ id, bytes, codecs }: GifVideoRequest): Promise<GifVideoResponse> {
   if (typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return { id, skipped: 'no WebCodecs' };
   const data = new Uint8Array(bytes);
+  if (data.byteLength > DECODE_BYTES) return { id, skipped: 'too large' };
   const gif = readGif(data);
   const { width: W, height: H, frames } = gif;
   if (frames.length < 2) return { id, skipped: 'still' };
@@ -101,6 +103,16 @@ async function convert({ id, bytes, codecs }: GifVideoRequest): Promise<GifVideo
   const scale = Math.min(1, MAX_SIDE / Math.max(W, H), Math.sqrt(MAX_AREA / (W * H)));
   const dw = even(W * scale);
   const dh = even(H * scale);
+  // renderGif composites at the original size, even for a small output. While replacing a disposal-3
+  // snapshot both the old and new copies can be live. Include the index buffer and the resized pixels too.
+  let snapshots = 0, maxIndices = 0;
+  for (const frame of frames) {
+    if (frame.disposal === 3) snapshots = Math.min(2, snapshots + 1);
+    maxIndices = Math.max(maxIndices, frame.width * frame.height);
+  }
+  const rgba = W * H * 4 * (1 + snapshots);
+  const resizeBytes = dw === W && dh === H ? 0 : dw * dh * 4;
+  if (data.byteLength + rgba + resizeBytes + maxIndices > DECODE_BYTES) return { id, skipped: 'too large' };
   const totalMs = frames.reduce((sum, f) => sum + f.delayMs, 0);
   const framerate = Math.max(1, Math.min(60, (frames.length * 1000) / totalMs));
   const bitrate = Math.round(Math.min(12e6, Math.max(1e6, dw * dh * framerate * 0.15)));
@@ -134,40 +146,40 @@ async function convert({ id, bytes, codecs }: GifVideoRequest): Promise<GifVideo
     },
     error: error => { failure = error; },
   });
-  encoder.configure(picked.config);
-  const resized = dw === W && dh === H ? undefined : new Uint8ClampedArray(dw * dh * 4);
-  let transparent = false;
-  let timestamp = 0;
-  // A keyframe every ~2 s keeps seeking on loop cheap without bloating the file
-  const keyEvery = Math.max(1, Math.round(framerate * 2));
-  await renderGif(data, gif, async (canvas, index) => {
-    // A video has no alpha: a GIF that shows any transparent pixel keeps playing as a GIF
-    for (let i = 3; i < canvas.length; i += 4) if (canvas[i] !== 255) { transparent = true; return false; }
-    let pixels = canvas;
-    if (resized) {
-      resample(canvas, W, H, resized, dw, dh);
-      pixels = resized;
+  try {
+    encoder.configure(picked.config);
+    const resized = dw === W && dh === H ? undefined : new Uint8ClampedArray(dw * dh * 4);
+    let transparent = false;
+    let timestamp = 0;
+    // A keyframe every ~2 s keeps seeking on loop cheap without bloating the file
+    const keyEvery = Math.max(1, Math.round(framerate * 2));
+    await renderGif(data, gif, async (canvas, index) => {
+      // A video has no alpha: a GIF that shows any transparent pixel keeps playing as a GIF
+      for (let i = 3; i < canvas.length; i += 4) if (canvas[i] !== 255) { transparent = true; return false; }
+      let pixels = canvas;
+      if (resized) {
+        resample(canvas, W, H, resized, dw, dh);
+        pixels = resized;
+      }
+      const delay = frames[index]!.delayMs;
+      const frame = new VideoFrame(pixels, { format: 'RGBA', codedWidth: dw, codedHeight: dh, timestamp: timestamp * 1000, duration: delay * 1000 });
+      timestamp += delay;
+      try { encoder.encode(frame, { keyFrame: index % keyEvery === 0 }); }
+      finally { frame.close(); }
+      // Backpressure: frames hold raw pixels until the encoder takes them
+      while (encoder.encodeQueueSize > 4 && !failure) await waitForEncoder();
+      return !failure;
+    });
+    if (transparent) return { id, skipped: 'transparent' };
+    // WebKit's flush() sometimes never settles after the last output, so the last sample arriving ends the wait as well
+    if (!failure) {
+      let flushed = false;
+      encoder.flush().then(() => { flushed = true; }, error => { failure = error; });
+      while (!flushed && !failure && samples.length < frames.length) await waitForEncoder();
     }
-    const delay = frames[index]!.delayMs;
-    const frame = new VideoFrame(pixels, { format: 'RGBA', codedWidth: dw, codedHeight: dh, timestamp: timestamp * 1000, duration: delay * 1000 });
-    timestamp += delay;
-    encoder.encode(frame, { keyFrame: index % keyEvery === 0 });
-    frame.close();
-    // Backpressure: frames hold raw pixels until the encoder takes them
-    while (encoder.encodeQueueSize > 4 && !failure) await waitForEncoder();
-    return !failure;
-  });
-  if (transparent) {
-    encoder.close();
-    return { id, skipped: 'transparent' };
+  } finally {
+    if (encoder.state !== 'closed') encoder.close();
   }
-  // WebKit's flush() sometimes never settles after the last output, so the last sample arriving ends the wait as well
-  if (!failure) {
-    let flushed = false;
-    encoder.flush().then(() => { flushed = true; }, error => { failure = error; });
-    while (!flushed && !failure && samples.length < frames.length) await waitForEncoder();
-  }
-  if (encoder.state !== 'closed') encoder.close();
   if (failure) return { id, skipped: `encoder: ${String(failure)}`, retry: failure === 'stalled' };
   if (reordered || samples.length !== frames.length || !samples[0]?.key) return { id, skipped: 'encoder output mismatch' };
   if (picked.format === 'avc1' && !description) return { id, skipped: 'no avcC' };

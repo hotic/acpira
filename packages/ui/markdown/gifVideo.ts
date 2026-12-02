@@ -15,6 +15,8 @@ export interface GifClip {
 }
 
 const clips = new Map<string, Promise<GifClip | undefined>>();
+const failed = new Set<string>();
+const FAILED_LIMIT = 128;
 // Each converted clip's MP4 size, the <video>s holding it, and the clips nobody holds, least recently released first
 const sizes = new Map<string, number>();
 const users = new Map<string, number>();
@@ -65,7 +67,7 @@ async function convert(src: string): Promise<GifClip | undefined> {
   const response = await new Promise<GifVideoResponse>(resolve => {
     pending.set(id, resolve);
     w.postMessage({ id, bytes, codecs: playableCodecs() } satisfies GifVideoRequest, [bytes]);
-  });
+  }).finally(() => pending.delete(id));
   if (!response.mp4 || !response.width || !response.height) {
     if (response.skipped) console.debug(`[acpira] GIF stays a GIF: ${response.skipped}`);
     // A stall (the page went hidden mid-encode) is no verdict on the GIF: the next mount tries again
@@ -112,9 +114,23 @@ export function releaseClip(src: string) {
 }
 
 export function gifClip(src: string): Promise<GifClip | undefined> {
+  if (failed.delete(src)) {
+    failed.add(src);
+    return Promise.resolve(undefined);
+  }
   let clip = clips.get(src);
   if (!clip) {
-    clip = queue.then(() => convert(src)).catch(() => undefined);
+    clip = queue.then(() => convert(src)).catch(() => undefined).then(result => {
+      // Retryable stalls already removed their entry. A long inline data URL is itself expensive to remember.
+      if (!result && clips.get(src) === clip) {
+        clips.delete(src);
+        if (src.length <= 4096) {
+          failed.add(src);
+          if (failed.size > FAILED_LIMIT) failed.delete(failed.values().next().value!);
+        }
+      }
+      return result;
+    });
     queue = clip;
     clips.set(src, clip);
   }

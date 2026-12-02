@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactElement } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { Check, CodeXml, Copy, Eye, Image as ImageIcon, Maximize2, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import type { MermaidConfig } from '@streamdown/mermaid';
@@ -116,12 +116,12 @@ async function decodeDiagram(svg: string, size: SvgSize): Promise<HTMLImageEleme
 // on-screen part of the vector SVG at device resolution into an opaque overlay canvas pinned 1:1 in screen space above
 // the diagram (`detail`, absolutely positioned in `host`, never inside the transformed layer). It hides itself while
 // `base` already shows at most `sharpPerUnit` device px per diagram unit. Callers hide it while a gesture moves.
-function drawDiagramDetail({ detail, base, view, host, img, size, sharpPerUnit, background }: {
+function drawDiagramDetail({ detail, base, view, host, image, size, sharpPerUnit, background }: {
   detail: HTMLCanvasElement;
   base: HTMLElement;
   view: HTMLElement;
   host: HTMLElement;
-  img: HTMLImageElement;
+  image: () => HTMLImageElement | undefined;
   size: SvgSize;
   sharpPerUnit: number;
   background: string;
@@ -140,6 +140,8 @@ function drawDiagramDetail({ detail, base, view, host, img, size, sharpPerUnit, 
   const right = snap(Math.min(box.right, clip.right));
   const bottom = snap(Math.min(box.bottom, clip.bottom));
   if (right <= left || bottom <= top) return hide();
+  const img = image();
+  if (!img) return hide();
   const w = Math.round((right - left) * dpr);
   const h = Math.round((bottom - top) * dpr);
   const origin = host.getBoundingClientRect();
@@ -421,38 +423,60 @@ export function MermaidBlock({ chart }: { chart: string }) {
   const inlineZoom = useImageZoom(svg, { naturalSize: size, wheelMode: 'ctrl-only', onViewChange: inlineDetail.schedule });
   const cardRef = useRef<HTMLDivElement | null>(null);
   const surfaceElRef = useRef<HTMLElement | null>(null);
-  const inlineImg = useRef<{ svg: string; img: HTMLImageElement } | null>(null);
+  const raster = useRef<{ generation: number; visible: boolean; loading?: boolean; img?: HTMLImageElement }>({ generation: 0, visible: false });
   inlineDetail.redrawRef.current = () => {
     const detail = inlineDetail.detailRef.current;
     const base = inlineZoom.targetRef.current;
     const view = surfaceElRef.current;
     const host = cardRef.current;
-    if (!detail || !base || !view || !host || !svg || !size) return;
-    const draw = (img: HTMLImageElement) => drawDiagramDetail({
-      detail, base, view, host, img, size,
+    if (!detail || !base || !view || !host || !svg || !size || !raster.current.visible) return;
+    drawDiagramDetail({
+      detail, base, view, host, size,
+      // Geometry is checked before requesting the standalone SVG. While it decodes, later redraws share the request.
+      image: () => {
+        const state = raster.current;
+        if (!state.img && !state.loading) {
+          state.loading = true;
+          const generation = state.generation;
+          void decodeDiagram(svg, size).then(img => {
+            if (generation !== raster.current.generation) return;
+            state.img = img;
+            inlineDetail.schedule();
+          }).catch(() => {}).finally(() => { state.loading = false; });
+        }
+        return state.img;
+      },
       // At rest the inline SVG is vector-sharp at its layout size.
       sharpPerUnit: (base.offsetWidth / size.width) * (window.devicePixelRatio || 1),
       background: getComputedStyle(host).backgroundColor,
     });
-    if (inlineImg.current?.svg === svg) return draw(inlineImg.current.img);
-    const want = svg;
-    void decodeDiagram(want, size).then(img => {
-      inlineImg.current = { svg: want, img };
-      if (svg === want) draw(img);
-    }).catch(() => {});
   };
   const inlineSurfaceRef = useCallback((el: HTMLElement | null) => {
     surfaceElRef.current = el;
     inlineZoom.surfaceRef(el);
   }, [inlineZoom.surfaceRef]);
   // A width change reflows the card under an unchanged transform, so refresh the overlay.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = surfaceElRef.current;
     if (!el) return;
     const ro = new ResizeObserver(() => inlineDetail.schedule());
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [svg, showSource, inlineDetail.schedule]);
+    const io = new IntersectionObserver(entries => {
+      if (surfaceElRef.current !== el) return;
+      const visible = entries.at(-1)?.isIntersecting ?? false;
+      if (visible === raster.current.visible) return;
+      raster.current = { generation: raster.current.generation + 1, visible };
+      inlineDetail.schedule();
+      const detail = inlineDetail.detailRef.current;
+      if (!visible && detail) { detail.width = 0; detail.height = 0; }
+    });
+    io.observe(el);
+    return () => {
+      ro.disconnect();
+      io.disconnect();
+      raster.current = { generation: raster.current.generation + 1, visible: false };
+    };
+  }, [svg, showSource, failed, inlineDetail.schedule, inlineDetail.detailRef]);
   const sourceCopy = useCopied(chart);
 
   if (failed || !svg) {
@@ -677,7 +701,7 @@ function DiagramLightbox({ svg, chart, size, theme, onClose }: {
     const stage = canvasEl?.parentElement;
     if (!detail || !canvasEl || !stage || !raster || !size || !popup) return;
     drawDiagramDetail({
-      detail, base: canvasEl, view: popup, host: popup, img: raster.img, size,
+      detail, base: canvasEl, view: popup, host: popup, image: () => raster.img, size,
       sharpPerUnit: raster.scale,
       background: getComputedStyle(stage).backgroundColor,
     });

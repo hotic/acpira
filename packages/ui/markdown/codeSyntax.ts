@@ -93,9 +93,10 @@ const MAX_LINE = 20_000;
 
 // Grammar identity changes when Shiki loads a lazy embedded language (e.g. inside Markdown).
 interface CodePrefix { grammar: object; theme: CodeTheme; source: string; lines: CodeToken[][]; state: GrammarState }
-export type CodePrefixCache = CodePrefix[];
+export type CodePrefixCache = CodePrefix[] & { idleTimer?: ReturnType<typeof setTimeout> };
 const MAX_PREFIXES = 16;
 const MAX_HISTORY_CHARS = 256 * 1024;
+const PREFIX_IDLE_MS = 5_000;
 
 // Tokenize each complete side before diffing so multiline strings and comments
 // keep their grammar state across line boundaries and omitted context. `theme`: the scheme whose colours the tokens get
@@ -154,7 +155,13 @@ export async function tokenizeCode(text: string, language: Language | null, them
     const index = hit ? prefixes.indexOf(hit) : -1;
     if (index >= 0) prefixes.splice(index, 1);
     prefixes.unshift(checkpoint);
-    // Keep the current fence even when it alone exceeds the history budget.
+    // A large live fence still resumes from its last complete line, but releases its tokens once growth stops.
+    clearTimeout(prefixes.idleTimer);
+    if (checkpoint.source.length > MAX_HISTORY_CHARS) {
+      prefixes.idleTimer = setTimeout(() => { prefixes.length = 0; delete prefixes.idleTimer; }, PREFIX_IDLE_MS);
+    } else {
+      delete prefixes.idleTimer;
+    }
     let chars = checkpoint.source.length;
     for (let i = 1; i < prefixes.length; i++) {
       chars += prefixes[i]!.source.length;
