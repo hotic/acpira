@@ -8,7 +8,7 @@
 //! stopped: it reaches tens of megabytes and the report asks every few seconds while a turn runs.
 
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -20,6 +20,7 @@ use crate::acp::vendors::claude_workflow_log as wlog;
 
 /// A line longer than this (a huge tool result) is counted by its length instead of parsed
 const MAX_PARSE: usize = 4 * 1024 * 1024;
+const READ_CHUNK: usize = 64 * 1024;
 
 #[derive(Default, Clone)]
 struct Since {
@@ -36,7 +37,36 @@ struct Cursor {
   offset: u64,
   /// The unfinished last line
   tail: Vec<u8>,
+  /// Length in bytes once a line is too long to parse, excluding its newline.
+  oversized: u64,
   since: Since,
+}
+
+impl Cursor {
+  fn feed(&mut self, bytes: &[u8]) {
+    for fragment in bytes.split_inclusive(|b| *b == b'\n') {
+      let complete = fragment.ends_with(b"\n");
+      let part = &fragment[..fragment.len() - usize::from(complete)];
+      if self.oversized != 0 || self.tail.len() + part.len() > MAX_PARSE {
+        self.oversized += (self.tail.len() + part.len()) as u64;
+        self.tail = Vec::new();
+        if complete {
+          if self.since.first_prompt.is_none() {
+            self.since.before_first = self.since.before_first.saturating_add(self.oversized.div_ceil(4));
+          }
+          self.oversized = 0;
+        }
+      } else if complete && self.tail.is_empty() {
+        line(&mut self.since, part);
+      } else {
+        self.tail.extend_from_slice(part);
+        if complete {
+          line(&mut self.since, &self.tail);
+          self.tail = Vec::new();
+        }
+      }
+    }
+  }
 }
 
 static CURSORS: LazyLock<Mutex<HashMap<PathBuf, Cursor>>> = LazyLock::new(Default::default);
@@ -67,17 +97,17 @@ pub fn known(path: &Path) -> Option<Known> {
   }
   if len > cur.offset {
     f.seek(SeekFrom::Start(cur.offset)).ok()?;
-    let mut buf = Vec::with_capacity((len - cur.offset) as usize);
-    f.take(len - cur.offset).read_to_end(&mut buf).ok()?;
-    cur.offset += buf.len() as u64;
-    let mut data = std::mem::take(&mut cur.tail);
-    data.extend_from_slice(&buf);
-    let mut start = 0;
-    while let Some(n) = data[start..].iter().position(|b| *b == b'\n') {
-      line(&mut cur.since, &data[start..start + n]);
-      start += n + 1;
+    let mut reader = BufReader::with_capacity(READ_CHUNK, f.take(len - cur.offset));
+    loop {
+      let bytes = reader.fill_buf().ok()?;
+      if bytes.is_empty() {
+        break;
+      }
+      let consumed = bytes.len();
+      cur.feed(bytes);
+      cur.offset += consumed as u64;
+      reader.consume(consumed);
     }
-    cur.tail = data[start..].to_vec();
   }
   of(&cur.since)
 }
@@ -98,7 +128,7 @@ fn of(s: &Since) -> Option<Known> {
 fn prompt_of(usage: &Value) -> Option<(u64, u64)> {
   let n = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
   let read = n("cache_read_input_tokens");
-  let total = n("input_tokens") + read + n("cache_creation_input_tokens");
+  let total = n("input_tokens").saturating_add(read).saturating_add(n("cache_creation_input_tokens"));
   (total > 0).then_some((total, read))
 }
 
@@ -112,13 +142,6 @@ fn text_of(content: &Value) -> String {
 
 fn line(s: &mut Since, raw: &[u8]) {
   if raw.is_empty() {
-    return;
-  }
-  if raw.len() > MAX_PARSE {
-    // Too big to parse every time; still part of what the first request carried when it comes before it
-    if s.first_prompt.is_none() {
-      s.before_first += (raw.len() as u64).div_ceil(4);
-    }
     return;
   }
   let Ok(v) = serde_json::from_slice::<Value>(raw) else { return };
@@ -140,11 +163,11 @@ fn line(s: &mut Since, raw: &[u8]) {
         s.summary = Some(content.clone());
       }
       if s.first_prompt.is_none() {
-        s.before_first += approx_tokens(&content);
+        s.before_first = s.before_first.saturating_add(approx_tokens(&content));
       }
     }
     Some("attachment") if s.first_prompt.is_none() => {
-      s.before_first += v.get("attachment").map_or(0, |a| approx_tokens(&a.to_string()));
+      s.before_first = s.before_first.saturating_add(v.get("attachment").map_or(0, |a| approx_tokens(&a.to_string())));
     }
     _ => {}
   }
@@ -155,6 +178,7 @@ mod tests {
   #![allow(clippy::unwrap_used, reason = "test code")]
   use super::*;
   use serde_json::json;
+  use std::io::Write;
 
   fn write(dir: &Path, lines: &[Value]) -> PathBuf {
     let p = dir.join("s.jsonl");
@@ -201,5 +225,55 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let p = write(dir.path(), &[json!({ "type": "user", "message": { "content": "hi" } })]);
     assert!(known(&p).is_none());
+  }
+
+  #[test]
+  fn split_utf8_and_partial_lines_survive_chunks_and_later_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("s.jsonl");
+    let head = r#"{"type":"user","isCompactSummary":true,"message":{"content":""#;
+    let summary = format!("{}界{}", "a".repeat(READ_CHUNK - head.len() - 1), "b".repeat(READ_CHUNK));
+    let record = format!("{head}{summary}\"}}}}\n{}\n", assistant(100_000, 0, 0));
+    // The first byte of a three-byte character closes the first chunk.
+    std::fs::write(&p, &record.as_bytes()[..READ_CHUNK]).unwrap();
+    assert!(known(&p).is_none());
+    let mut writer = std::fs::OpenOptions::new().append(true).open(&p).unwrap();
+    writer.write_all(&record.as_bytes()[READ_CHUNK..]).unwrap();
+    assert_eq!(known(&p).unwrap().summary.as_deref(), Some(summary.as_str()));
+    // Exercise the same byte boundary within a single cold read.
+    let cold = dir.path().join("cold.jsonl");
+    std::fs::write(&cold, record).unwrap();
+    assert_eq!(known(&cold).unwrap().summary.as_deref(), Some(summary.as_str()));
+  }
+
+  #[test]
+  fn oversized_lines_keep_only_the_length_until_a_newline() {
+    let mut c = Cursor::default();
+    let chunk = [b'x'; READ_CHUNK];
+    for _ in 0..MAX_PARSE / READ_CHUNK {
+      c.feed(&chunk);
+    }
+    assert_eq!((c.tail.len(), c.oversized), (MAX_PARSE, 0));
+    c.feed(b"z");
+    c.feed(&chunk);
+    let length = (MAX_PARSE + READ_CHUNK + 1) as u64;
+    assert_eq!((c.tail.capacity(), c.oversized, c.since.before_first), (0, length, 0));
+    c.feed(format!("\n{}\n", assistant(2_000_000, 0, 0)).as_bytes());
+    assert_eq!(c.since.before_first, length.div_ceil(4));
+    for _ in 0..=MAX_PARSE / READ_CHUNK {
+      c.feed(&chunk);
+    }
+    c.feed(b"\n");
+    assert_eq!((c.oversized, c.since.before_first), (0, length.div_ceil(4)));
+  }
+
+  #[test]
+  fn truncation_resets_the_usage_and_an_unfinished_oversized_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = write(dir.path(), &[assistant(123, 7, 0)]);
+    std::fs::OpenOptions::new().append(true).open(&p).unwrap().write_all(&vec![b'x'; MAX_PARSE + 1]).unwrap();
+    assert_eq!(known(&p).unwrap().cached, Some(7));
+    write(dir.path(), &[assistant(456, 0, 0)]);
+    assert_eq!(known(&p).unwrap().parts, [(ContextCategory::Agent, 456)]);
   }
 }
