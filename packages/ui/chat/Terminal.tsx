@@ -23,10 +23,13 @@ export function TerminalOutput({ block, command }: { block: ToolCallBlock; comma
       {/* Output under the command keeps only a half gap above it */}
       {text && <OutputPane text={text} follow={outputFollows(block)} label={t('code.commandOutput')}
         className={cn('terminal-scroll whitespace-pre', command && 'pt-gap-half')}>
-        {/* npm banners are muted; a leading ✓ (vitest indents it) takes the success color */}
-        {text.trimEnd().split('\n').map((line, index, lines) => <span key={index} className={/^(?:> |Done in )/.test(line) ? 'text-fg-3' : undefined}>
-          {/^\s*✓/.test(line) ? <>{line.slice(0, line.indexOf('✓'))}<span className="text-ok">✓</span>{line.slice(line.indexOf('✓') + 1)}</> : line}{index < lines.length - 1 ? '\n' : ''}
-        </span>)}
+        {/* Each line is a block container. The inline-block wrapper and tail keep WebKit from appending an
+            extra newline when selecting the whole pane. Carry its end padding past the longest line. */}
+        <span className="inline-block w-max min-w-full box-content pe-command-x -me-command-x">
+          {text.trimEnd().split('\n').map((line, index, lines) => <span key={index} className={cn('block last:inline-block', /^(?:> |Done in )/.test(line) && 'text-fg-3')}>
+            {/^\s*✓/.test(line) ? <>{line.slice(0, line.indexOf('✓'))}<span className="text-ok">✓</span>{line.slice(line.indexOf('✓') + 1)}</> : line}{index < lines.length - 1 ? '\n' : ''}
+          </span>)}
+        </span>
       </OutputPane>}
     </div>
   );
