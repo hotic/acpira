@@ -249,7 +249,7 @@ impl BridgeCore {
         manager.sessions_in_order(&self.viewer);
       }
       W::OpenInEditor { session_id } => platform.open_in_editor(session_id.or_else(|| self.viewer.active_id())),
-      W::OpenFile { session_id, path, line, reveal } => self.on_open_file(session_id, path, line, reveal).await?,
+      W::OpenFile { session_id, path, line, reveal, download } => self.on_open_file(session_id, path, line, reveal, download).await?,
       W::OpenBlob { session_id, name } => {
         if let Some(p) = manager.blob_path(&session_id, &name)
           && let Err(e) = platform.open_resolved_file(&p.to_string_lossy(), None).await
@@ -677,6 +677,24 @@ mod tests {
     assert_eq!(remote_copy_path(root, "..", "/x"), cache.join("__/x"));
     assert_eq!(remote_copy_path(root, "u@h:22", "/x"), cache.join("u@h_22/x"));
     assert!(remote_copy_path(root, "h", "/a/b:c?.txt").starts_with(cache.join("h")));
+  }
+
+  // A download never replaces a file already in the folder, and Linux's own Downloads folder is read from user-dirs.dirs
+  #[tokio::test]
+  async fn a_download_takes_a_free_name() {
+    use super::files::{free_name, xdg_download_dir};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    assert_eq!(free_name(d, "a.tar.gz").await, d.join("a.tar.gz"));
+    std::fs::write(d.join("a.tar.gz"), b"").unwrap();
+    std::fs::write(d.join("a.tar (1).gz"), b"").unwrap();
+    assert_eq!(free_name(d, "a.tar.gz").await, d.join("a.tar (2).gz"));
+    std::fs::write(d.join(".env"), b"").unwrap();
+    assert_eq!(free_name(d, ".env").await, d.join(".env (1)"));
+    let home = Path::new("/home/dev");
+    assert_eq!(xdg_download_dir("XDG_DESKTOP_DIR=\"$HOME/桌面\"\nXDG_DOWNLOAD_DIR=\"$HOME/下载\"\n", home), Some(home.join("下载")));
+    assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", home), Some("/data/dl".into()));
+    assert_eq!(xdg_download_dir("# none", home), None);
   }
 
   // A page's spawned task still answers to its window when it calls the platform later

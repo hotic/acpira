@@ -627,7 +627,7 @@ impl crate::remote_seam::RemoteClientPort for RemoteClient {
 }
 
 #[cfg(test)]
-pub(super) async fn test_channel(slice_bytes: usize, pause: Duration) -> (RemoteClient, Arc< std::sync::atomic::AtomicUsize >) {
+pub(crate) async fn test_channel(slice_bytes: usize, pause: Duration) -> (RemoteClient, Arc< std::sync::atomic::AtomicUsize >) {
   use tokio::io::AsyncReadExt;
   use crate::remote_helper::{self, HelperOpts};
   let (client_w, mut pump_r) = tokio::io::duplex(16 * 1024);

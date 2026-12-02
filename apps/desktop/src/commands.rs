@@ -86,8 +86,8 @@ pub fn acpira_clipboard() -> String {
   crate::os::clipboard_read()
 }
 
-/// A GIF on the system clipboard as a file (packages/ui copyImage): the web clipboard takes PNG only, which keeps one frame.
-/// The page sends the bytes and the file's name (`x-acpira-name`, URI-encoded); the file goes in a temporary folder that
+/// A GIF or a recording on the system clipboard as a file (packages/ui copyImage, videoCopy): the web clipboard takes PNG
+/// only, which keeps one frame of a GIF and nothing of a video. The page sends the bytes and the file's name (`x-acpira-name`, URI-encoded); the file goes in a temporary folder that
 /// holds only the latest copy. A sync command, so it runs on the main thread where the pasteboard wants it
 #[tauri::command]
 pub fn acpira_copy_image(request: Request<'_>) -> Result<(), String> {
@@ -100,7 +100,13 @@ pub fn acpira_copy_image(request: Request<'_>) -> Result<(), String> {
   std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
   let path = dir.join(name.unwrap_or("image.gif"));
   std::fs::write(&path, data).map_err(|e| e.to_string())?;
-  crate::os::clipboard_write_gif(&path, data)
+  crate::os::clipboard_write_file(&path, data)
+}
+
+/// Whether the clipboard file also goes there as GIF data (mac.rs, linux.rs)
+#[cfg(not(windows))]
+pub(crate) fn is_gif(path: &std::path::Path) -> bool {
+  path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
 }
 
 fn clean_png_name(raw: Option<&str>) -> String {

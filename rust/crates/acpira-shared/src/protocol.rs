@@ -1281,6 +1281,9 @@ pub enum WebviewMsg {
     line: Option<i64>,
     #[serde(default)]
     reveal: bool,
+    /// A file on an SSH host is copied into this machine's Downloads folder instead of opened (the file menu's Download)
+    #[serde(default)]
+    download: bool,
   },
   OpenBlob {
     session_id: String,

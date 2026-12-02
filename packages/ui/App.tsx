@@ -586,6 +586,7 @@ export function App() {
     buildPlan: (sessionId, planId, model, optionId) => post({ type: 'buildPlan', sessionId, planId, model, optionId }),
     openPlan: (sessionId, planId) => post({ type: 'openPlan', sessionId, planId }),
     openFile: (sessionId, path, line, reveal) => post({ type: 'openFile', sessionId, path, ...(line !== undefined ? { line } : {}), ...(reveal ? { reveal } : {}) }),
+    downloadFile: (sessionId, path) => post({ type: 'openFile', sessionId, path, download: true }),
     imageBlob,
     openBlob: (sessionId, name) => post({ type: 'openBlob', sessionId, name }),
     setMode: id => post({ type: 'setMode', sessionId: activeId.current, id }),

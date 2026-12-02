@@ -127,7 +127,8 @@
     // The system clipboard's text through the shell: WebKit asks the user before navigator.clipboard.readText (a paste
     // bubble), which a terminal's right-click paste must not show
     readClipboard: () => T.invoke('acpira_clipboard'),
-    // A GIF on the system clipboard as a file, which the web clipboard would flatten to one PNG frame (commands.rs)
+    // A GIF or a recording on the system clipboard as a file: the web clipboard would flatten a GIF to one PNG frame and
+    // takes no video (commands.rs)
     copyImage: (data, name) => T.invoke('acpira_copy_image', data, { headers: { 'x-acpira-name': encodeURIComponent(name) } }),
     // Native file save dialog for a rendered PNG screenshot (commands.rs)
     saveImage: (data, name) => T.invoke('acpira_save_image', { name, data: Array.from(data) }),

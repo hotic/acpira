@@ -13,8 +13,9 @@ export interface VsCodeApi {
   // folder's ending in '/', empty for a drag without files
   dragPaths?(): string[];
   readClipboard?(): Promise<string>;
-  // An image the web clipboard would flatten (an animated GIF keeps only its first frame as PNG): the shell writes the
-  // bytes to a temporary file named `name` and puts that file, with the raw image data, on the system clipboard
+  // What the web clipboard would flatten or refuse (an animated GIF keeps only its first frame as PNG, a recording
+  // nothing): the shell writes the bytes to a temporary file named `name` and puts that file on the system clipboard,
+  // a GIF with its raw image data too
   copyImage?(data: Uint8Array, name: string): Promise<void>;
   // Save a PNG image through the native save dialog; resolves false when the user dismisses the dialog
   saveImage?(data: Uint8Array, name: string): Promise<boolean>;

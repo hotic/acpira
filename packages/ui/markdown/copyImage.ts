@@ -21,6 +21,13 @@ export async function copyImage(src: string, mimeType: string, path?: string): P
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
 }
 
+// A recording copies as a file, which only a shell with a clipboard of its own can put there (the web clipboard takes
+// no video): undefined elsewhere, and the menu leaves the item out
+export function videoCopy(): ((src: string, name: string) => Promise<void>) | undefined {
+  const shell = hostImageCopy();
+  return shell && (async (src, name) => shell(new Uint8Array(await (await readImage(src)).arrayBuffer()), name));
+}
+
 // A composer draft previews from a data: URL, which the webview CSP's connect-src keeps fetch() from reading,
 // so those bytes are decoded in place; everything else (blob store resources) is fetched
 async function readImage(src: string): Promise<Blob> {

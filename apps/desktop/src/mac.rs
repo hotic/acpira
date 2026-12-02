@@ -976,9 +976,9 @@ pub fn clipboard_read() -> String {
   }
 }
 
-/// A GIF on the pasteboard as a Finder copy carries a file (its file URL), plus its bytes as GIF data for apps that read
-/// images rather than files. Main thread only
-pub fn clipboard_write_gif(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+/// A file on the pasteboard as a Finder copy carries one (its file URL); a GIF also as GIF data, for apps that read images
+/// rather than files. Main thread only
+pub fn clipboard_write_file(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
   let pb = pasteboard().ok_or("no general pasteboard")?;
   let classes = (AnyClass::get(c"NSData"), AnyClass::get(c"NSURL"), AnyClass::get(c"NSPasteboardItem"), AnyClass::get(c"NSArray"));
   let (Some(data_cls), Some(url_cls), Some(item_cls), Some(array_cls)) = classes else { return Err("AppKit classes missing".into()) };
@@ -998,7 +998,9 @@ pub fn clipboard_write_gif(path: &std::path::Path, data: &[u8]) -> Result<(), St
     let file_type = NSString::from_str("public.file-url");
     let gif_type = NSString::from_str("com.compuserve.gif");
     let _: Bool = msg_send![&*item, setString: url_string, forType: &*file_type];
-    let _: Bool = msg_send![&*item, setData: bytes, forType: &*gif_type];
+    if crate::commands::is_gif(path) {
+      let _: Bool = msg_send![&*item, setData: bytes, forType: &*gif_type];
+    }
     let items: *mut AnyObject = msg_send![array_cls, arrayWithObject: &*item];
     if items.is_null() {
       return Err("no pasteboard item list".into());

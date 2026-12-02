@@ -121,9 +121,9 @@ fn open_clipboard() -> bool {
   false
 }
 
-/// A GIF on the clipboard as Explorer's Copy puts a file there: a file drop list (CF_HDROP), which chat apps and browsers
-/// paste as the animated image
-pub fn clipboard_write_gif(path: &std::path::Path, _data: &[u8]) -> Result<(), String> {
+/// A file on the clipboard as Explorer's Copy puts one there: a file drop list (CF_HDROP), which chat apps and browsers
+/// paste as the animated image or the recording
+pub fn clipboard_write_file(path: &std::path::Path, _data: &[u8]) -> Result<(), String> {
   use std::os::windows::ffi::OsStrExt;
   // DROPFILES: the file list's offset (the header's own 20 bytes), a zero drop point and fNC, fWide set; then the path in
   // UTF-16, the list ended by a second NUL

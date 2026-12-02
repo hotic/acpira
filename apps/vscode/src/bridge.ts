@@ -160,7 +160,7 @@ export class WebviewBridge implements vscode.Disposable, ShellView {
     });
   }
 
-  // The page's image copy that its own clipboard would flatten (a GIF), answered with copiedImage
+  // The page's copy that its own clipboard would flatten or refuse (a GIF, a recording), answered with copiedImage
   private copyImage({ id, data, name }: Extract<WebviewMsg, { type: 'copyImage' }>) {
     // Typed arrays cross postMessage as they are; anything else is a page this shell does not know
     const bytes = data instanceof Uint8Array ? data : undefined;

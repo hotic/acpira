@@ -22,6 +22,8 @@ export interface ShellHandlers {
   buildPlan?: (sessionId: string, planId: string, model?: { configId: string; value: string }, optionId?: string) => void;
   openPlan?: (sessionId: string, planId: string) => void;
   openFile?: (sessionId: string, path: string, line?: number, reveal?: boolean) => void;
+  // A file of a session on an SSH host, copied into this machine's Downloads folder
+  downloadFile?: (sessionId: string, path: string) => void;
   // Stage a local/remote image file into the session's blob store for the Lightbox
   // shown: a file the session's transcript names (a row's image, video or widget), staged only when it does
   imageBlob?: (sessionId: string, path: string, shown?: boolean) => Promise<string | undefined>;

@@ -11,16 +11,19 @@ import { basename, join } from 'node:path';
 // The folder holds the one file the clipboard points at; each copy replaces the last
 const CLIPBOARD_DIR = join(tmpdir(), 'acpira-clipboard');
 
-// macOS: the file URL (what a Finder copy carries) plus the GIF bytes, for apps that read image data rather than files.
-// JXA, the path passed as an argument so it is never part of the script's text
+// macOS: the file URL (what a Finder copy carries), a GIF also as its bytes, for apps that read image data rather than
+// files; a recording (the page's videoCopy) goes as its file alone. JXA, the path passed as an argument so it is never
+// part of the script's text
 const MAC_SCRIPT = `function run(argv) {
   ObjC.import('AppKit');
   const path = argv[0];
-  const data = $.NSData.dataWithContentsOfFile(path);
-  if (data.isNil()) throw new Error('cannot read ' + path);
   const item = $.NSPasteboardItem.alloc.init;
   item.setStringForType($.NSURL.fileURLWithPath(path).absoluteString, 'public.file-url');
-  item.setDataForType(data, 'com.compuserve.gif');
+  if (/\\.gif$/i.test(path)) {
+    const data = $.NSData.dataWithContentsOfFile(path);
+    if (data.isNil()) throw new Error('cannot read ' + path);
+    item.setDataForType(data, 'com.compuserve.gif');
+  }
   const board = $.NSPasteboard.generalPasteboard;
   board.clearContents;
   if (!board.writeObjects($([item]))) throw new Error('the pasteboard refused the image');

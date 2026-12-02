@@ -12,6 +12,8 @@ export const OpenToolFileContext = createContext<((path: string, line?: number) 
 export interface ToolFileActions {
   openInEditor?: (path: string, line?: number) => void;
   revealInOS?: (path: string) => void;
+  // Only in a session on an SSH host: the host's file copied into this machine's Downloads folder
+  download?: (path: string) => void;
   copyPath?: (path: string) => void;
   previewImage?: (path: string, blob?: string, mimeType?: string) => void;
 }

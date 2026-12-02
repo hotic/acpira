@@ -878,6 +878,7 @@ export function Shell(p: ShellProps) {
   }, [p.activeSessionId, on.openFile, filePanelRoot, previewImage, p.home, blobUrl]);
   const activeCwdRef = useRef<string | undefined>(undefined);
   activeCwdRef.current = p.sessions.find(s => s.id === p.activeSessionId)?.cwd || p.cwd;
+  const onHost = !!activeCwdRef.current && !!parseRemoteFolder(activeCwdRef.current);
   // The panel's context tab: the threshold for its bar, the home folder for its paths, the figure that marks a new request
   const usedTokens = p.usage?.used;
   const contextTab = useMemo(() => ({ compactAt: p.compactAt, home: p.home, used: usedTokens }), [p.compactAt, p.home, usedTokens]);
@@ -889,13 +890,14 @@ export function Shell(p: ShellProps) {
     return {
       openInEditor,
       revealInOS: on.openFile ? (path: string) => on.openFile!(sid, path, undefined, true) : undefined,
+      download: onHost && on.downloadFile ? (path: string) => on.downloadFile!(sid, path) : undefined,
       copyPath: (path: string) => {
         const raw = activeCwdRef.current ? parseRemoteFolder(activeCwdRef.current)?.path ?? activeCwdRef.current : undefined;
         copied(navigator.clipboard.writeText(resolveSessionPath(path, raw, homeRef.current)), t('session.project.copied'));
       },
       previewImage,
     };
-  }, [p.activeSessionId, openInEditor, on.openFile, copied, previewImage]);
+  }, [p.activeSessionId, openInEditor, on.openFile, on.downloadFile, onHost, copied, previewImage]);
   const goalAction = useMemo(() => p.activeSessionId && on.goal
     ? (action: GoalAction) => on.goal!(p.activeSessionId!, action) : undefined, [p.activeSessionId, on.goal]);
   const stopAsyncTask = useMemo(() => p.activeSessionId && on.stopAsyncTask

@@ -3,7 +3,8 @@ import type { ImageRef, ToolCallBlock } from '@acpira/shared/transcript';
 import { toolVideos } from '@acpira/shared/imageTools';
 import { t, useLocale } from '../i18n';
 import { Button } from '../ui/Button';
-import { BlobUrlContext, OpenBlobContext } from '../markdown/fileLinks';
+import { ImageMenu } from '../markdown/ImageMenu';
+import { BlobUrlContext, OpenBlobContext, OpenToolFileContext, parseFileLink } from '../markdown/fileLinks';
 import { useShownBlob } from '../markdown/stagedBlob';
 
 // Media bytes never enter React state. Only a visible recording gets a source; the browser owns decoding and seeking.
@@ -18,10 +19,12 @@ export const ShownVideos = memo(function ShownVideos({ block }: { block: ToolCal
 function AgentVideo({ video }: { video: ImageRef }) {
   const blobUrl = useContext(BlobUrlContext);
   const openBlob = useContext(OpenBlobContext);
+  const openFile = useContext(OpenToolFileContext);
   const player = useRef<HTMLVideoElement>(null);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
   const name = video.uri?.split(/[\\/]/).pop() ?? video.blob ?? '';
+  const file = video.uri ? parseFileLink(video.uri) : undefined;
   // A recording kept as a path (a session on an SSH host) is read by the host only once the player comes into view
   const blob = useShownBlob(video.blob, ready ? video.uri : undefined);
   const src = blob && blobUrl ? blobUrl(blob) : undefined;
@@ -55,12 +58,16 @@ function AgentVideo({ video }: { video: ImageRef }) {
     {video.blob && openBlob && <Button onClick={() => openBlob(video.blob!)}>{name}</Button>}
   </div>;
 
+  // Editor-tab opener for the menu, as an agent image's: the blob itself when the host can open it, else the agent's file
+  const openInEditor = blob && openBlob ? () => openBlob(blob) : file && openFile ? () => openFile(file.path, file.line) : undefined;
   // `data-share-src`: a screenshot reads the first frame of a player that never came into view (shareCapture.ts)
-  return <video ref={player} src={ready ? src : undefined} data-share-src={src} controls playsInline preload="metadata" aria-label={name}
-    className="block aspect-video max-h-agent-image w-full rounded-md border border-line bg-code object-contain"
-    onError={() => setFailed(true)}
-    onLoadedMetadata={e => {
-      // WebKit needs a seek to paint a paused first frame; this does not start playback.
-      if (!e.currentTarget.currentTime) e.currentTarget.currentTime = 0.001;
-    }} />;
+  return <ImageMenu src={src ?? ''} video={name || 'video.mp4'} path={file?.path} line={file?.line} openInEditor={openInEditor}>
+    <video ref={player} src={ready ? src : undefined} data-share-src={src} controls playsInline preload="metadata" aria-label={name}
+      className="block aspect-video max-h-agent-image w-full rounded-md border border-line bg-code object-contain"
+      onError={() => setFailed(true)}
+      onLoadedMetadata={e => {
+        // WebKit needs a seek to paint a paused first frame; this does not start playback.
+        if (!e.currentTarget.currentTime) e.currentTarget.currentTime = 0.001;
+      }} />
+  </ImageMenu>;
 }

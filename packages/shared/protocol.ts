@@ -433,7 +433,7 @@ export type WebviewMsg =
   // probeUrl's answer, kept in the VS Code shell like viewFocus: ok when anything answered over HTTP
   | { type: 'probeResult'; id: string; ok: boolean; error?: string }
   // Kept in the VS Code shell like viewFocus, where the page's boot config says imageCopy / imageSave: put the image bytes on the
-  // system clipboard as a file named `name` (a GIF the web clipboard would flatten to one PNG frame), or save them via the native dialog
+  // system clipboard as a file named `name` (a GIF the web clipboard would flatten to one PNG frame, or a recording), or save them via the native dialog
   | { type: 'copyImage'; id: string; data: Uint8Array; name: string }
   | { type: 'saveImage'; id: string; data: Uint8Array; name: string }
   // Desktop shell only, kept there like viewFocus: show the system folder / file dialog; answered with pickedFolder / pickedFile
@@ -623,7 +623,8 @@ export type WebviewMsg =
   // `reveal` shows a file in the OS file manager instead of opening it
   | { type: 'openPath'; path: string; reveal?: boolean }
   // Tool references resolve relative to the originating session and retain their line; `reveal` shows the file in the OS file manager
-  | { type: 'openFile'; sessionId: string; path: string; line?: number; reveal?: boolean }
+  // `download`: a file on an SSH host is copied into this machine's Downloads folder instead of opened
+  | { type: 'openFile'; sessionId: string; path: string; line?: number; reveal?: boolean; download?: boolean }
   // A session blob (agent-produced image, parked attachment) by store name; the host resolves it under the session's blob dir
   | { type: 'openBlob'; sessionId: string; name: string }
   | { type: 'inventory'; agent: AgentId }

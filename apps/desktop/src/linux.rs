@@ -166,17 +166,22 @@ fn show_without_focus(window: &tauri::WebviewWindow, back: bool) {
   });
 }
 
-/// A GIF on the clipboard: its URI as file managers offer a copied file (GNOME's own list too), plus its bytes as
-/// image/gif. GTK hands each out on request while the app owns the clipboard. Main thread only
-pub fn clipboard_write_gif(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+/// A file on the clipboard: its URI as file managers offer a copied file (GNOME's own list too), a GIF also as its bytes
+/// (image/gif). GTK hands each out on request while the app owns the clipboard. Main thread only
+pub fn clipboard_write_file(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
   let uri = glib::filename_to_uri(path, None).map_err(|e| e.to_string())?;
   let flags = gtk::TargetFlags::empty();
-  let targets = [
+  let mut targets = vec![
     gtk::TargetEntry::new("text/uri-list", flags, 0),
     gtk::TargetEntry::new("x-special/gnome-copied-files", flags, 1),
-    gtk::TargetEntry::new("image/gif", flags, 2),
   ];
-  let data = data.to_vec();
+  // Only a GIF is kept in memory for the clipboard's life: a recording is offered as its file alone
+  let data = if crate::commands::is_gif(path) {
+    targets.push(gtk::TargetEntry::new("image/gif", flags, 2));
+    data.to_vec()
+  } else {
+    Vec::new()
+  };
   let set = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_with_data(&targets, move |_, selection, info| match info {
     0 => {
       selection.set_uris(&[uri.as_str()]);

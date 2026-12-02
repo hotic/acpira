@@ -5,26 +5,29 @@ use std::sync::Arc;
 
 use acpira_shared::protocol::{FileHit, HostMsg, ProjectBase};
 use acpira_shared::remote::normalize_remote_path;
+use acpira_shared::sidecar::ToastOpen;
 
 use super::{BridgeCore, REMOTE_OPEN_MAX, spawn_on};
 use crate::acp::transcript::normalize::file_url_to_path;
-use crate::i18n::tp;
+use crate::i18n::{t, tp};
 use crate::project_files;
 use crate::store::data_dir::{home_dir, normalize};
 
 impl BridgeCore {
-  pub(super) async fn on_open_file(self: &Arc<Self>, session_id: String, path: String, line: Option<i64>, reveal: bool) -> anyhow::Result<()> {
+  pub(super) async fn on_open_file(self: &Arc<Self>, session_id: String, path: String, line: Option<i64>, reveal: bool, download: bool) -> anyhow::Result<()> {
     let (manager, platform) = (&self.manager, &self.platform);
     // Tool references are relative to the session they came from; a view showing another session ignores them
     let Some(active) = self.viewer.active_id().filter(|a| *a == session_id) else { return Ok(()) };
     let Some(cwd) = manager.session_cwd(&active) else { return Ok(()) };
     // A file on an SSH host opens as a read-only copy fetched here, so the editor of choice works with the file the
     // agent names; the copy has no folder worth revealing. A local-run CLI's own file (plans, step media under
-    // ~/.gemini or <data_root>) lives on this machine and opens here directly
+    // ~/.gemini or <data_root>) lives on this machine and opens here directly. Download copies the host's file into
+    // this machine's Downloads folder; a file already here is shown where it is
+    let reveal = reveal || (download && !crate::workspace::is_remote(&cwd));
     if let Some(f) = acpira_shared::remote::parse_remote_folder(&cwd) {
       let named = if crate::platform::file_url::is_file_url(&path) { file_url_to_path(&path) } else { Some(path.clone()) };
       if let Some(local) = named.as_deref().and_then(|p| manager.local_cli_path(&active, &cwd, p)) {
-        self.open_local_file(&local.to_string_lossy(), line, reveal).await;
+        self.open_local_file(&local.to_string_lossy(), line, reveal || download).await;
         return Ok(());
       }
       let root = manager.data_root();
@@ -36,6 +39,10 @@ impl BridgeCore {
         return Ok(());
       };
       let core = self.clone();
+      if download {
+        spawn_on(self.wire, async move { core.download_remote_file(cwd, f.alias, host_path).await });
+        return Ok(());
+      }
       let copy = remote_copy_path(&manager.data_root(), &f.alias, &host_path);
       spawn_on(self.wire, async move { core.open_remote_file(cwd, f.alias, host_path, copy, line.filter(|l| *l > 0)).await });
       return Ok(());
@@ -288,15 +295,16 @@ impl BridgeCore {
   /// A file on an SSH host fetched into its read-only copy here (`remote_copy_path`), then opened as a local file is. Every
   /// open fetches again, so the copy shows the host's file as it is now
   async fn open_remote_file(&self, folder: String, alias: String, host_path: String, copy: std::path::PathBuf, line: Option<i64>) {
-    let fetched = match self.workspace(Some(folder)).await {
-      Ok(ws) => ws.read_file(Path::new(&host_path), REMOTE_OPEN_MAX).await,
+    let ws = match self.workspace(Some(folder)).await {
+      Ok(ws) => ws,
       Err(e) => {
         self.platform.log(&format!("openFile {alias}:{host_path}: {e:?}"));
-        None
+        self.platform.toast("error", &tp("host.remoteFileFailed", &[("path", &host_path), ("host", &alias)]));
+        return;
       }
     };
-    let Some(bytes) = fetched else {
-      self.platform.toast("error", &tp("host.remoteFileFailed", &[("path", &host_path), ("host", &alias)]));
+    let Some(bytes) = ws.read_file(Path::new(&host_path), REMOTE_OPEN_MAX).await else {
+      self.remote_file_failed(&ws, &alias, &host_path).await;
       return;
     };
     let res = match write_read_only(&copy, &bytes).await {
@@ -307,19 +315,109 @@ impl BridgeCore {
       self.platform.toast("error", &e.to_string());
     }
   }
+
+  /// Why a host file did not come: the host answers but has no such file (a name the agent got wrong), or anything else
+  async fn remote_file_failed(&self, ws: &crate::workspace::Workspace, alias: &str, host_path: &str) {
+    let missing = ws.file_stamp(Path::new(host_path)).await.is_none() && ws.reachable().await;
+    let key = if missing { "host.remoteFileMissing" } else { "host.remoteFileFailed" };
+    self.platform.toast("error", &tp(key, &[("path", host_path), ("host", alias)]));
+  }
+
+  /// A file on an SSH host copied into this machine's Downloads folder, under a name no file there has. Not opened on
+  /// its own: the toast names it and offers Open and a reveal, as an export's does
+  async fn download_remote_file(&self, folder: String, alias: String, host_path: String) {
+    let failed = || self.platform.toast("error", &tp("host.remoteFileFailed", &[("path", &host_path), ("host", &alias)]));
+    let ws = match self.workspace(Some(folder)).await {
+      Ok(ws) => ws,
+      Err(e) => {
+        self.platform.log(&format!("download {alias}:{host_path}: {e:?}"));
+        return failed();
+      }
+    };
+    let Some((size, _)) = ws.file_stamp(Path::new(&host_path)).await else {
+      return self.remote_file_failed(&ws, &alias, &host_path).await;
+    };
+    let name = safe_name(host_path.rsplit('/').next().unwrap_or_default());
+    // A copy that takes a while says so at its start; a small one is there before the toast would be read
+    if size > REMOTE_OPEN_MAX {
+      self.platform.toast("info", &tp("host.downloading", &[("name", &name), ("host", &alias)]));
+    }
+    let dir = downloads_dir();
+    let part = dir.join(format!(".{}.part", uuid::Uuid::new_v4().simple()));
+    let copied = async {
+      tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+      ws.copy_file_to(Path::new(&host_path), size, &part).await?;
+      let dest = free_name(&dir, &name).await;
+      tokio::fs::rename(&part, &dest).await.map_err(|e| e.to_string())?;
+      Ok::<_, String>(dest)
+    }
+    .await;
+    match copied {
+      Ok(dest) => {
+        let p = dest.to_string_lossy().into_owned();
+        let open = ToastOpen { label: t("host.exportOpen"), path: p.clone(), reveal: Some(t("session.project.revealFolder")) };
+        self.platform.toast_with("info", &tp("host.downloaded", &[("path", &p)]), Some(open));
+      }
+      Err(e) => {
+        let _ = tokio::fs::remove_file(&part).await;
+        self.platform.log(&format!("download {alias}:{host_path}: {e}"));
+        failed();
+      }
+    }
+  }
+}
+
+/// One path segment of a host as a local file name: a control character or one Windows refuses becomes `_`, and a name
+/// of dots alone (`..`) is no way out of the folder
+fn safe_name(seg: &str) -> String {
+  let s: String = seg.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\\') { '_' } else { c }).collect();
+  if s.chars().all(|c| c == '.') { s.replace('.', "_") } else { s }
+}
+
+/// This machine's Downloads folder: where `user-dirs.dirs` puts it on Linux (a localized desktop names it otherwise),
+/// else `Downloads` in the home folder
+fn downloads_dir() -> std::path::PathBuf {
+  let home = home_dir();
+  #[cfg(target_os = "linux")]
+  if let Some(dir) = std::fs::read_to_string(home.join(".config/user-dirs.dirs")).ok().and_then(|text| xdg_download_dir(&text, &home)) {
+    return dir;
+  }
+  home.join("Downloads")
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/…"` (or an absolute path) of a `user-dirs.dirs`
+#[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "only Linux keeps the folder in user-dirs.dirs"))]
+pub(super) fn xdg_download_dir(text: &str, home: &Path) -> Option<std::path::PathBuf> {
+  let value = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DOWNLOAD_DIR="))?.trim().trim_matches('"');
+  match value.strip_prefix("$HOME/") {
+    Some(rest) => Some(home.join(rest)),
+    None => Path::new(value).is_absolute().then(|| value.into()),
+  }
+}
+
+/// `name` in `dir`, or `name (1)`, `name (2)`, … ahead of its extension: the first no file there has
+pub(super) async fn free_name(dir: &Path, name: &str) -> std::path::PathBuf {
+  let name = if name.is_empty() { "download" } else { name };
+  let (stem, ext) = match name.rsplit_once('.') {
+    Some((stem, ext)) if !stem.is_empty() => (stem, format!(".{ext}")),
+    _ => (name, String::new()),
+  };
+  let mut dest = dir.join(name);
+  let mut n = 1;
+  while tokio::fs::try_exists(&dest).await.unwrap_or(false) {
+    dest = dir.join(format!("{stem} ({n}){ext}"));
+    n += 1;
+  }
+  dest
 }
 
 /// Where a file on an SSH host is copied to open here: `<data root>/run/remote/files/<alias>/<host path>`, a cache apart
 /// from the Claude stand-in folders, which must stay empty. `host_path` is normalized (no `..`); each segment is made a
 /// safe local name, so neither an alias like `..` nor a character Windows refuses leaves the cache or fails the write
 pub(super) fn remote_copy_path(data_root: &Path, alias: &str, host_path: &str) -> std::path::PathBuf {
-  let safe = |seg: &str| -> String {
-    let s: String = seg.chars().map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\\') { '_' } else { c }).collect();
-    if s.chars().all(|c| c == '.') { s.replace('.', "_") } else { s }
-  };
-  let mut p = data_root.join("run").join("remote").join("files").join(safe(alias));
+  let mut p = data_root.join("run").join("remote").join("files").join(safe_name(alias));
   for seg in host_path.split('/').filter(|s| !s.is_empty()) {
-    p.push(safe(seg));
+    p.push(safe_name(seg));
   }
   p
 }

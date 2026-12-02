@@ -18,6 +18,9 @@ use crate::remote_seam::{RemoteClientPort, RemoteConnector};
 /// How long a page's read waits for the host's connection to come (back) up
 const CONNECT_WAIT: Duration = Duration::from_secs(20);
 
+/// One window of a host file copied here (`Workspace::copy_file_to`); the helper caps a window at its own `MAX_READ`
+const COPY_WINDOW: u64 = if cfg!(test) { 64 * 1024 } else { 8 * 1024 * 1024 };
+
 pub enum Workspace {
   Local(PathBuf),
   Remote { client: Arc<dyn RemoteClientPort>, path: PathBuf },
@@ -150,6 +153,37 @@ impl Workspace {
     }
   }
 
+  /// Whether the folder itself answers: tells a file missing on the host from a host that cannot be asked
+  pub async fn reachable(&self) -> bool {
+    match self {
+      Workspace::Local(_) => true,
+      Workspace::Remote { client, path } => client.call("stat".into(), json!({ "path": path })).await.is_ok(),
+    }
+  }
+
+  /// A regular file of `size` bytes copied whole to `dest` on this machine; a host's comes in windows, so its size
+  /// never sits in memory. `dest` is left as far as it got on a failure
+  pub async fn copy_file_to(&self, path: &Path, size: u64, dest: &Path) -> Result<(), String> {
+    match self {
+      Workspace::Local(_) => tokio::fs::copy(path, dest).await.map(|_| ()).map_err(|e| e.to_string()),
+      Workspace::Remote { client, .. } => {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(dest).await.map_err(|e| e.to_string())?;
+        let mut offset = 0u64;
+        while offset < size {
+          let r = client.call("read".into(), json!({ "path": path, "offset": offset, "len": COPY_WINDOW })).await?;
+          // The file shrank under the copy: an empty window would loop forever
+          if r.data.is_empty() {
+            return Err(format!("{} ended at {offset} of {size} bytes", path.display()));
+          }
+          file.write_all(&r.data).await.map_err(|e| e.to_string())?;
+          offset += r.data.len() as u64;
+        }
+        file.flush().await.map_err(|e| e.to_string())
+      }
+    }
+  }
+
   /// An image file the user attached by its path, at most `max` bytes; None when it is missing, larger or unreadable
   pub async fn read_file(&self, path: &Path, max: u64) -> Option<Vec<u8>> {
     match self {
@@ -219,5 +253,22 @@ mod tests {
     let unexpected: Vec<&(String, String)> =
       found.iter().filter(|(needle, file)| !FOLDER_CALLERS.iter().any(|(n, files)| n == needle && files.contains(&file.as_str()))).collect();
     assert!(unexpected.is_empty(), "a session folder is used here outside `Workspace`: {unexpected:?}");
+  }
+
+  // A host file larger than one window arrives whole; one shorter than its stat said fails instead of looping
+  #[tokio::test]
+  async fn a_host_file_is_copied_here_in_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("big.bin");
+    let bytes: Vec<u8> = (0..super::COPY_WINDOW * 2 + 5).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&src, &bytes).unwrap();
+    let (client, _) = crate::remote::client::test_channel(64 * 1024, std::time::Duration::ZERO).await;
+    let ws = super::Workspace::Remote { client: std::sync::Arc::new(client), path: dir.path().to_path_buf() };
+    let dest = dir.path().join("copy.bin");
+    ws.copy_file_to(&src, bytes.len() as u64, &dest).await.unwrap();
+    assert!(std::fs::read(&dest).unwrap() == bytes);
+    assert!(ws.reachable().await);
+    assert!(ws.file_stamp(&dir.path().join("gone.bin")).await.is_none());
+    assert!(ws.copy_file_to(&src, bytes.len() as u64 + 1, &dest).await.is_err());
   }
 }

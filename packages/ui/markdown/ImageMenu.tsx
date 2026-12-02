@@ -1,12 +1,12 @@
 import { useCallback, useContext, useState, type ReactElement } from 'react';
-import { Copy, ExternalLink, FolderOpen } from 'lucide-react';
+import { Copy, Download, ExternalLink, FolderOpen } from 'lucide-react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { macOS, windowsOS } from '../desktop';
 import { t } from '../i18n';
 import { ShellLayerContext, popupClass } from '../ui/Overlay';
 import { optionClass } from '../ui/DropdownMenu';
 import { useCopyAction } from '../ui/useCopied';
-import { copyImage } from './copyImage';
+import { copyImage, videoCopy } from './copyImage';
 import { OpenToolFileContext, ToolFileActionsContext } from './fileLinks';
 
 const contextMenuCollision = { side: 'flip', align: 'flip', fallbackAxisSide: 'none' } as const;
@@ -18,9 +18,12 @@ const revealFileLabel = () => t(macOS ? 'session.project.revealFinder' : windows
 // image keeps the same actions.
 // The child element itself becomes the trigger (no wrapper), so it keeps its own sizing inside the Lightbox.
 // `mimeType` may be omitted when unknown: copyImage then trusts the fetched bytes' own type.
-export function ImageMenu({ src, mimeType = '', path, line, openInEditor, children }: {
+// `video` makes it a recording's menu, in place of the webview's own (Copy Video Frame, …): the name its file takes on
+// the clipboard. Copy video is offered only where the shell can put a file there (videoCopy).
+export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor, children }: {
   src: string;
   mimeType?: string;
+  video?: string;
   path?: string;
   line?: number;
   openInEditor?: () => void;
@@ -28,11 +31,19 @@ export function ImageMenu({ src, mimeType = '', path, line, openInEditor, childr
 }) {
   const layer = useContext(ShellLayerContext);
   const actions = useContext(ToolFileActionsContext);
-  const writeImage = useCallback(() => copyImage(src, mimeType, path), [src, mimeType, path]);
+  const copyFile = video === undefined ? undefined : videoCopy();
+  const writeImage = useCallback(
+    () => video === undefined ? copyImage(src, mimeType, path) : copyFile ? copyFile(src, video) : Promise.reject(new Error('no file clipboard')),
+    [src, mimeType, path, video, copyFile],
+  );
   const { state: copyState, copy } = useCopyAction(src, writeImage);
   const open = openInEditor ?? (path && actions?.openInEditor ? () => actions.openInEditor!(path, line) : undefined);
   const reveal = path && actions?.revealInOS ? () => actions.revealInOS!(path) : undefined;
+  const download = path && actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = path && actions?.copyPath ? () => actions.copyPath!(path) : undefined;
+  const copyable = video === undefined || !!copyFile;
+  // A recording with nothing to offer keeps the webview's own menu
+  if (!copyable && !open && !reveal && !download && !copyFilePath) return children;
   return (
     <>
       <ContextMenu.Root>
@@ -42,10 +53,12 @@ export function ImageMenu({ src, mimeType = '', path, line, openInEditor, childr
             {/* Portaled, but React events still bubble up the component tree: a menu click must not reach the
                 Lightbox's backdrop handler and close the preview */}
             <ContextMenu.Popup finalFocus={false} className={popupClass} onClick={e => e.stopPropagation()}>
-              <ContextMenu.Item onClick={() => void copy()} className={optionClass}>
-                <Copy className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
-                {t('image.copy')}
-              </ContextMenu.Item>
+              {copyable && (
+                <ContextMenu.Item onClick={() => void copy()} className={optionClass}>
+                  <Copy className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                  {t(video === undefined ? 'image.copy' : 'video.copy')}
+                </ContextMenu.Item>
+              )}
               {open && (
                 <ContextMenu.Item onClick={open} className={optionClass}>
                   <ExternalLink className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
@@ -56,6 +69,12 @@ export function ImageMenu({ src, mimeType = '', path, line, openInEditor, childr
                 <ContextMenu.Item onClick={reveal} className={optionClass}>
                   <FolderOpen className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                   {revealFileLabel()}
+                </ContextMenu.Item>
+              )}
+              {download && (
+                <ContextMenu.Item onClick={download} className={optionClass}>
+                  <Download className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                  {t('file.download')}
                 </ContextMenu.Item>
               )}
               {copyFilePath && (
@@ -89,8 +108,9 @@ export function FileMenu({ path, line, openInEditor, children }: {
   if (!actions && !openInEditor) return children;
   const open = openInEditor ?? (actions?.openInEditor ? () => actions.openInEditor!(path, line) : openFile ? () => openFile(path, line) : undefined);
   const reveal = actions?.revealInOS ? () => actions.revealInOS!(path) : undefined;
+  const download = actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = actions?.copyPath ? () => actions.copyPath!(path) : undefined;
-  if (!open && !reveal && !copyFilePath) return children;
+  if (!open && !reveal && !download && !copyFilePath) return children;
   return (
     <ContextMenu.Root onOpenChange={setMenuOpen}>
       <ContextMenu.Trigger render={children} />
@@ -109,6 +129,12 @@ export function FileMenu({ path, line, openInEditor, children }: {
                   <ContextMenu.Item onClick={reveal} className={optionClass}>
                     <FolderOpen className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                     {revealFileLabel()}
+                  </ContextMenu.Item>
+                )}
+                {download && (
+                  <ContextMenu.Item onClick={download} className={optionClass}>
+                    <Download className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                    {t('file.download')}
                   </ContextMenu.Item>
                 )}
                 {copyFilePath && (
