@@ -1,3 +1,4 @@
+import { useDocumentHidden } from '../chrome/motion';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { ArrowDown, ArrowUp, ClipboardPaste, Copy, Eraser, RotateCcw, Search, TextSelect, X } from 'lucide-react';
@@ -29,6 +30,7 @@ export function TerminalFrame({ tab, shown, openPath }: {
   const layer = useContext(ShellLayerContext);
   const host = useRef<HTMLDivElement>(null);
   const info = useTerminalInfo(tab.id);
+  const hidden = useDocumentHidden() || !shown;
   const [finding, setFinding] = useState(false);
   const [selected, setSelected] = useState(false);
   const openRef = useRef(openPath);
@@ -37,6 +39,9 @@ export function TerminalFrame({ tab, shown, openPath }: {
     openPath: (path, line) => openRef.current(path, line),
     find: () => setFinding(true),
   }), [tab.id]);
+  useLayoutEffect(() => {
+    if (host.current) terminalView(tab.id)?.syncVisibility(host.current);
+  }, [tab.id, hidden, info.ready]);
   // The focus comes along when the tab is picked, or made by a click; a tab the page restored leaves it where it is
   const hiddenOnce = useRef(!shown);
   if (!shown) hiddenOnce.current = true;
@@ -61,7 +66,7 @@ export function TerminalFrame({ tab, shown, openPath }: {
     <ContextMenu.Root onOpenChange={open => { if (open) setSelected(!!view()?.hasSelection()); }}>
       <ContextMenu.Trigger render={<div data-terminal className={cn('absolute inset-0 flex flex-col', !shown && 'hidden')} />}>
         {/* The view's own element goes in here (xterm wants a parent without padding to measure) */}
-        <div className="flex min-h-0 flex-1 pt-gap pb-gap-half pl-pad"><div ref={host} className="min-w-0 flex-1" /></div>
+        <div className="flex min-h-0 flex-1 pt-gap pb-gap-half pl-pad"><div ref={host} data-render-hidden={hidden || undefined} className="min-w-0 flex-1" /></div>
         {finding && <FindBar id={tab.id} onClose={closeFind} />}
       </ContextMenu.Trigger>
       <ContextMenu.Portal container={layer?.current ?? undefined}>

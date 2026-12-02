@@ -130,6 +130,8 @@ export class XtermView {
   private readonly fitter = new FitAddon();
   private readonly searcher = new SearchAddon({ highlightLimit: 1000 });
   private webgl?: WebglAddon;
+  private releaseTimer?: ReturnType<typeof setTimeout>;
+  private webglFailed = false;
   private host?: HTMLElement;
   private resizes?: ResizeObserver;
   private shellChanges?: MutationObserver;
@@ -248,7 +250,23 @@ export class XtermView {
       });
       this.shellChanges.observe(shell, { attributes: true });
     }
-    this.schedule();
+    this.syncVisibility(host);
+  }
+
+  syncVisibility(host: HTMLElement) {
+    if (host !== this.host) return;
+    if (host.hasAttribute('data-render-hidden') || document.hidden) this.releaseLater();
+    else this.schedule();
+  }
+
+  // The PTY, buffer, selection and output acknowledgements belong to Terminal, not its renderer.
+  private releaseLater() {
+    if (!this.webgl || this.releaseTimer !== undefined) return;
+    this.releaseTimer = setTimeout(() => {
+      this.releaseTimer = undefined;
+      this.webgl?.dispose();
+      this.webgl = undefined;
+    }, 20_000);
   }
 
   detach(host: HTMLElement) {
@@ -256,6 +274,7 @@ export class XtermView {
     this.resizes?.disconnect();
     this.shellChanges?.disconnect();
     this.resizes = this.shellChanges = this.host = undefined;
+    this.releaseLater();
   }
 
   private schedule() {
@@ -265,17 +284,22 @@ export class XtermView {
 
   private layout() {
     const host = this.host;
-    if (!host?.isConnected || host.clientWidth === 0 || host.clientHeight === 0) return;
+    if (!host?.isConnected || host.hasAttribute('data-render-hidden') || document.hidden || !host.clientWidth || !host.clientHeight) {
+      this.releaseLater();
+      return;
+    }
+    clearTimeout(this.releaseTimer);
+    this.releaseTimer = undefined;
     const element = this.term.element;
     if (!element) {
       this.restyle();
       this.term.open(host);
-      this.loadWebgl();
     } else if (element.parentElement !== host) {
       host.appendChild(element);
       this.restyle();
       this.term.refresh(0, this.term.rows - 1);
     }
+    if (!this.webgl && !this.webglFailed) this.loadWebgl();
     this.fitter.fit();
     this.fitted = true;
     this.laid();
@@ -285,10 +309,11 @@ export class XtermView {
     try {
       const gl = new WebglAddon();
       // Too many terminals, or the GPU went away: the DOM renderer takes over
-      gl.onContextLoss(() => { gl.dispose(); this.webgl = undefined; });
+      gl.onContextLoss(() => { gl.dispose(); this.webgl = undefined; this.webglFailed = true; });
       this.term.loadAddon(gl);
       this.webgl = gl;
     } catch {
+      this.webglFailed = true;
       this.webgl = undefined;
     }
   }
@@ -375,6 +400,7 @@ export class XtermView {
   }
 
   dispose() {
+    clearTimeout(this.releaseTimer);
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.styleFrame);
     this.resizes?.disconnect();
