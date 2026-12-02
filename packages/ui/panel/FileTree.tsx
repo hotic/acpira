@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { FileHit, GitMark, ProjectChange, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
+import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Plus, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -115,6 +115,8 @@ interface RowActions {
   // Starts a row's drag into a composer
   drag: (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => void;
   commit: (name: string | undefined) => void;
+  // Starts typing a new file's name at the root
+  create: () => void;
 }
 
 interface BranchCtx {
@@ -258,7 +260,17 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
   if (!listing || (listing.failedSession !== undefined && listing.failedSession !== ctx.sessionId)) return creating;
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
-    return <div className="flex min-h-row items-center text-3 text-fg-3" style={stylesAt(depth).row}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
+    // An empty project's only row is the way to its first file, as an empty project's is in the session list
+    // (SessionListSections.tsx EmptyProjectRow): a muted plus and its words, a row of the tree, so the name typed after
+    // a click starts where the words stood
+    if (!dir && !listing.error && !ctx.chat) return (
+      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1')} style={stylesAt(depth).row}
+        lead={<Plus strokeWidth={1.5} className="size-icon" />}>
+        <span className="truncate">{t('panel.menu.newFile')}</span>
+      </Row>
+    );
+    // The root's own line starts where its section's label does; a folder's sits under its rows
+    return <div className={cn('flex min-h-row items-center text-3 text-fg-3', !dir && 'px-2')} style={dir ? stylesAt(depth).row : undefined}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
   }
   return <>
     {creating}
@@ -613,7 +625,7 @@ export function FileTree(p: FileTreeProps) {
   };
 
   // The callers recreate their handlers when a file opens. Rows keep the wrappers but call the current handlers.
-  const handlers = { toggle, open: p.onOpen, drag, commit };
+  const handlers = { toggle, open: p.onOpen, drag, commit, create: () => create({ path: '', dir: true }, false) };
   const latest = useRef(handlers);
   latest.current = handlers;
   const [actions] = useState<RowActions>(() => ({
@@ -621,11 +633,14 @@ export function FileTree(p: FileTreeProps) {
     open: path => latest.current.open(path),
     drag: (path, dir, e) => latest.current.drag(path, dir, e),
     commit: name => latest.current.commit(name),
+    create: () => latest.current.create(),
   }));
   const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
   const add = p.changes.reduce((n, c) => n + c.add, 0), del = p.changes.reduce((n, c) => n + c.del, 0);
   const shownChanges = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
+  // Nothing to filter, find or fold in a folder that holds nothing: the filter and the section's actions wait for a row
+  const bare = !!dirs[''] && !dirs[''].error && !dirs[''].entries.length && !p.changes.length && !query;
 
   return (
     <ContextMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
@@ -635,13 +650,13 @@ export function FileTree(p: FileTreeProps) {
           draws its own edge once the tree scrolls */}
       {/* The filter keeps the system's menu, and the session's changes have none: only the project's own rows are entries */}
       <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--spacing-gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
-        <label className="flex h-ctl min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-chip px-2 text-2 focus-within:border-line-strong">
+        {!bare && <label className="flex h-ctl min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-chip px-2 text-2 focus-within:border-line-strong">
           <Search strokeWidth={1.5} className="size-3.5 shrink-0 text-fg-3" />
           <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('panel.filter')} spellCheck={false}
             onKeyDown={e => { if (e.key === 'Escape' && query) { e.preventDefault(); e.stopPropagation(); setQuery(''); } }}
             className="min-w-0 flex-1 border-0 bg-transparent text-2 text-fg-1 outline-none placeholder:text-fg-3" />
           {query && <button type="button" onClick={() => setQuery('')} aria-label={t('panel.clear')} title={t('panel.clear')} className="text-fg-3 hover:text-fg-1"><X strokeWidth={1.5} className="size-3.5" /></button>}
-        </label>
+        </label>}
       </div>
       {p.changes.length > 0 && (
         <div className="shrink-0 pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]" data-changes onContextMenu={e => e.stopPropagation()}>
@@ -678,11 +693,11 @@ export function FileTree(p: FileTreeProps) {
         {/* A chat's folder is named by date and random (never by the prompt): it is titled for what it holds instead */}
         <span className="truncate">{chat ? t('panel.chatFiles') : nameOf(p.root.replace(/\\/g, '/').replace(/\/+$/, ''))}</span>
         <span className="flex-1" />
-        <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/section:opacity-100 focus-within:opacity-100">
+        {!bare && <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/section:opacity-100 focus-within:opacity-100">
           {p.active && !/^([a-z]:)?[\\/]/i.test(p.active) && <IconButton size="sm" title={t('panel.locate')} aria-label={t('panel.locate')}
             onClick={locate}><Crosshair strokeWidth={1.5} /></IconButton>}
           <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
-        </span>
+        </span>}
       </div>
       <div ref={treeRef} role="tree" aria-label={t('panel.tree')} className="list-fade scroll-thin relative min-h-0 flex-1 overflow-auto pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]">
         {matches
