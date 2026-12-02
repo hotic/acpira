@@ -149,9 +149,14 @@ struct WidgetWebView: UIViewRepresentable {
     init(height: Binding<CGFloat>) { self.height = height }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-      guard let body = message.body as? [String: Any], body["token"] as? String == token else { return }
+      receive(message.body)
+    }
+
+    /// Processes a widget script message body after verifying the per-view token
+    func receive(_ rawBody: Any, now: ContinuousClock.Instant = .now) {
+      guard let body = rawBody as? [String: Any], body["token"] as? String == token else { return }
       if let raw = body["prompt"] as? String {
-        guard let onPrompt, let text = gate.accept(raw) else { return }
+        guard let onPrompt, let text = gate.accept(raw, now: now) else { return }
         onPrompt(text)
         return
       }

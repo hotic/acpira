@@ -81,7 +81,7 @@ import UIKit
     #expect(scope.active)
     #expect(view.gestureRecognizerShouldBegin(longPress))
 
-    view.resignFirstResponder()
+    _ = view.resignFirstResponder()
     try await Task.sleep(for: .milliseconds(100))
     #expect(!scope.active)
   }

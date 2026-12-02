@@ -42,6 +42,8 @@ echo "== AcpiraKit on macOS"
 (cd "$ios/Packages/AcpiraKit" && swift test)
 
 sim_acquire "$sim"
+# Boots the device when it is shut down and waits until it is ready before xcodebuild connects
+xcrun simctl bootstatus "$sim" -b >/dev/null
 
 echo "== AcpiraKit on $sim"
 # SwiftTerm's build-tool plugin (its version stamp) is never trusted in Xcode on a fresh checkout or machine, and
@@ -50,7 +52,8 @@ echo "== AcpiraKit on $sim"
   -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation $(results package) -quiet test)
 
 echo "== Acpira app on $sim"
+# Disable simulator cloning so the hosted app tests run on the already-booted simulator instead of cold-booting a clone
 xcodebuild -project "$ios/Acpira.xcodeproj" -scheme Acpira -destination "$destination" \
-  -derivedDataPath "$ios/build/DerivedData$dd" -skipPackagePluginValidation $(results app) -quiet test
+  -derivedDataPath "$ios/build/DerivedData$dd" -skipPackagePluginValidation -parallel-testing-enabled NO $(results app) -quiet test
 
 echo "== all green"

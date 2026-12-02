@@ -3,9 +3,6 @@ import Foundation
 import JavaScriptCore
 import SwiftUI
 import Testing
-#if canImport(UIKit)
-import WebKit
-#endif
 @testable import AcpiraUI
 
 // The engine settings the phone edits: the model menus' hidden families (cases from packages/shared/test/modelCatalog.test.ts
@@ -211,36 +208,34 @@ import WebKit
   }
 
   #if canImport(UIKit)
-  @Test func webViewReportsHeightAndBlocksUnactivatedOrForgedPrompts() async {
+  @Test func coordinatorVerifiesTokenAndUpdatesHeightOrPrompt() {
     var reported: CGFloat = 0
     var prompts: [String] = []
     let binding = Binding(get: { reported }, set: { reported = $0 })
-    let html = WidgetDoc.build("""
-      <div style="height: 48px">pick</div>
-      <script>
-        try { window.acpira.sendPrompt('auto'); } catch (_) {}
-        window.webkit.messageHandlers.acpiraWidget.postMessage({ token: 'forged', prompt: 'forged' });
-      </script>
-      """, dark: true)
-    let representable = WidgetWebView(html: html, dark: true, height: binding, onPrompt: { prompts.append($0) })
-    let coordinator = representable.makeCoordinator()
-    let config = WKWebViewConfiguration()
-    config.websiteDataStore = .nonPersistent()
-    config.userContentController.addUserScript(
-      WKUserScript(source: WidgetDoc.bootstrap(token: coordinator.token), injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    config.userContentController.add(coordinator, name: "acpiraWidget")
-    let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), configuration: config)
-    web.navigationDelegate = coordinator
+    let coordinator = WidgetWebView(html: "", dark: true, height: binding).makeCoordinator()
     coordinator.onPrompt = { prompts.append($0) }
-    web.loadHTMLString(html, baseURL: nil)
-    // A cold simulator under parallel test load can take tens of seconds to launch the first web content process
-    let deadline = ContinuousClock.now + .seconds(60)
-    while reported == 0, ContinuousClock.now < deadline {
-      try? await Task.sleep(for: .milliseconds(50))
-    }
-    WidgetWebView.dismantleUIView(web, coordinator: coordinator)
-    #expect(reported >= 48)
+    let t0 = ContinuousClock.now
+
+    // A forged or missing token is ignored for both height and prompt messages
+    coordinator.receive(["token": "forged", "height": 120.0], now: t0)
+    coordinator.receive(["token": "forged", "prompt": "forged"], now: t0)
+    coordinator.receive(["height": 120.0], now: t0)
+    #expect(reported == 0)
     #expect(prompts.isEmpty)
+
+    // Positive heights update the binding; zero or negative values are ignored
+    coordinator.receive(["token": coordinator.token, "height": 0.0], now: t0)
+    #expect(reported == 0)
+    coordinator.receive(["token": coordinator.token, "height": 48.0], now: t0)
+    #expect(reported == 48)
+
+    // Valid prompts go through the trim and rate-limit gate, and stop when onPrompt is cleared
+    coordinator.receive(["token": coordinator.token, "prompt": "  Picked A \n"], now: t0)
+    coordinator.receive(["token": coordinator.token, "prompt": "Too soon"], now: t0 + .milliseconds(400))
+    coordinator.receive(["token": coordinator.token, "prompt": "Second"], now: t0 + .milliseconds(1100))
+    coordinator.onPrompt = nil
+    coordinator.receive(["token": coordinator.token, "prompt": "Ignored"], now: t0 + .seconds(3))
+    #expect(prompts == ["Picked A", "Second"])
   }
   #endif
 }
