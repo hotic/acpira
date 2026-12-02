@@ -1,35 +1,57 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Braces, Check, Copy, ExternalLink, TextAlignStart, type LucideIcon } from 'lucide-react';
 import type { ContextContent } from '@acpira/shared/context';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { Row } from '../ui/Row';
 import { cn } from '../ui/cn';
-import { contextApi } from './api';
+import { contextApi, replyBytes } from './api';
 import type { TNode } from './tree';
 
 // What a leaf of the report sent (ContextReport.tsx), hung on its branch: a call's input and output, a definition's
 // description and schema, each its own row that folds its text; plain text hangs straight off the branch. Asked of the
 // agent when the leaf opens, by the report's rev
 
-// Per rev and leaf: what an open leaf showed, so reopening it (or a refresh of the same conversation) shows it at once
-const shown = new Map<string, ContextContent | null>();
-const keyOf = (rev: string, id: string) => `${rev}\u0000${id}`;
+type Leaf = { content?: ContextContent | null; bytes: number; readers: Set<() => void> };
+const shown = new Map<string, Leaf>();
+const SHOWN_BYTES = 4 * 1024 * 1024;
+let shownBytes = 0;
+
+function trimShown() {
+  if (shownBytes <= SHOWN_BYTES) return;
+  for (const [key, leaf] of shown) {
+    if (leaf.readers.size) continue;
+    shown.delete(key);
+    shownBytes -= leaf.bytes;
+    if (shownBytes <= SHOWN_BYTES) break;
+  }
+}
 
 function useContent(sessionId: string, rev: string, id: string): ContextContent | null | undefined {
-  const [c, setC] = useState(() => shown.get(keyOf(rev, id)));
-  useEffect(() => {
-    const key = keyOf(rev, id);
-    if (shown.has(key)) { setC(shown.get(key)); return; }
-    setC(undefined);
-    let live = true;
-    void contextApi.item(sessionId, rev, id).then(r => {
-      shown.set(key, r ?? null);
-      if (live) setC(r ?? null);
+  const key = JSON.stringify([sessionId, rev, id]);
+  const subscribe = useCallback((notify: () => void) => {
+    const held = shown.get(key);
+    const leaf: Leaf = held ?? { bytes: 0, readers: new Set() };
+    shown.delete(key);
+    shown.set(key, leaf);
+    leaf.readers.add(notify);
+    if (!held) void contextApi.item(sessionId, rev, id).then(content => {
+      // Closing the last reader invalidates a pending request, even if the same leaf opens again.
+      if (shown.get(key) !== leaf) return;
+      leaf.content = content ?? null;
+      leaf.bytes = 128 + 2 * key.length + replyBytes(leaf.content);
+      shownBytes += leaf.bytes;
+      trimShown();
+      for (const reader of leaf.readers) reader();
     });
-    return () => { live = false; };
-  }, [sessionId, rev, id]);
-  return c;
+    return () => {
+      leaf.readers.delete(notify);
+      if (!leaf.readers.size && leaf.content === undefined) shown.delete(key);
+      trimShown();
+    };
+  }, [key, sessionId, rev, id]);
+  const snapshot = () => shown.get(key)?.content;
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 export function CopyButton({ text }: { text: string }) {

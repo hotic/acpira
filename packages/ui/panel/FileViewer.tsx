@@ -56,68 +56,75 @@ function viewRows(lines: string[], hunks: ProjectHunk[]): ViewRow[] {
   return rows;
 }
 
-// The same changes as unified diff lines (three lines of context, near hunks merged), for the transcript's DiffBlock.
-export function diffLinesOf(text: string, hunks: ProjectHunk[]): DiffLine[] {
-  if (!hunks.length) return [];
-  const rows = viewRows(text ? linesOf(text) : NO_LINES, hunks);
-  const out: DiffLine[] = [];
-  let old = 1;
-  let start = 0;
-  let end = 0;
-  const emit = () => {
-    if (start === end) return;
-    const header: DiffLine = { kind: 'hunk', text: '' };
-    out.push(header);
-    const before = old;
-    let newStart: number | undefined;
-    let newCount = 0;
-    for (let i = start; i < end; i++) {
-      const row = rows[i]!;
-      const next: DiffLine = { kind: row.kind, text: `${row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}${row.text}` };
-      if (row.kind !== 'add') next.oldLine = old++;
-      if (row.line !== undefined) {
-        next.newLine = row.line;
-        newStart ??= row.line;
-        newCount++;
-      }
-      out.push(next);
-    }
-    const oldCount = old - before;
-    header.text = `@@ -${oldCount ? before : 1},${oldCount} +${newStart ?? 1},${newCount} @@`;
+// Review cards retain only the displayed lines. Count omitted rows from the host's ordered, non-overlapping hunks:
+// three context lines on either side, with touching ranges merged. Only seek/slice source lines the card will show.
+const REVIEW_LINES = 400;
+interface ReviewRead { lines: DiffLine[]; rest: number; error?: string }
+const encodeLine = new TextEncoder();
+const decodeLine = new TextDecoder('utf-8', { ignoreBOM: true });
+
+export function compactReview({ text, hunks, error }: FileRead, cap = REVIEW_LINES): ReviewRead {
+  const lines: DiffLine[] = [];
+  let total = 0;
+  if (text === undefined || !hunks.length) return { lines, rest: 0, error };
+  let fileLines = text.length && !text.endsWith('\n') ? 1 : 0;
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) fileLines++;
+
+  let line = 1, offset = 0;
+  const sourceLine = (n: number) => {
+    while (line < n) { offset = text.indexOf('\n', offset) + 1; line++; }
+    const lf = text.indexOf('\n', offset);
+    const end = lf < 0 ? text.length : lf > offset && text[lf - 1] === '\r' ? lf - 1 : lf;
+    // A substring (even behind a concatenated diff sign) may pin its entire backing file in JSC/V8.
+    // FileRead is UTF-8 from the host. Decode just the visible slice into independent storage.
+    const copy = decodeLine.decode(encodeLine.encode(text.slice(offset, end)));
+    line++;
+    offset = lf + 1;
+    return copy;
   };
-  for (let i = 0; i < rows.length; i++) {
-    if (rows[i]!.kind === 'ctx') continue;
-    const from = Math.max(0, i - 3);
-    if (from > end) {
-      emit();
-      // Only context lies in the gap between emitted hunks.
-      old += from - end;
-      start = from;
+
+  let oldOffset = 0;
+  for (let i = 0; i < hunks.length;) {
+    const first = i;
+    const from = Math.max(1, hunks[i]!.at - 3);
+    let to = from, added = 0, deleted = 0;
+    do {
+      const h = hunks[i++]!;
+      to = Math.min(fileLines + 1, h.at + h.add + 3);
+      added += h.add;
+      deleted += h.del?.length ?? 0;
+    } while (i < hunks.length && hunks[i]!.at - 3 <= to);
+    const newCount = to - from;
+    const oldCount = newCount - added + deleted;
+    total += 1 + newCount + deleted;
+    let old = from + oldOffset, next = from;
+    oldOffset += deleted - added;
+    if (lines.length >= cap) continue;
+    lines.push({ kind: 'hunk', text: `@@ -${oldCount ? old : 1},${oldCount} +${newCount ? from : 1},${newCount} @@` });
+    const contextTo = (end: number) => {
+      while (next < end && lines.length < cap) {
+        lines.push({ kind: 'ctx', text: ' ' + sourceLine(next), oldLine: old++, newLine: next++ });
+      }
+    };
+    for (let j = first; j < i && lines.length < cap; j++) {
+      const h = hunks[j]!;
+      contextTo(h.at);
+      for (const removed of h.del ?? []) {
+        if (lines.length >= cap) break;
+        lines.push({ kind: 'del', text: '-' + removed, oldLine: old++ });
+      }
+      while (next < h.at + h.add && lines.length < cap) {
+        lines.push({ kind: 'add', text: '+' + sourceLine(next), newLine: next++ });
+      }
     }
-    end = Math.min(rows.length, i + 4);
+    contextTo(to);
   }
-  emit();
-  return out;
+  return { lines, rest: total - lines.length, error };
 }
 
-// Capped diff slice for ReviewFile: avoids allocating thousands of DiffLine objects past REVIEW_LINES when a new/large file has thousands of lines
-function reviewDiffSlice(text: string, hunks: ProjectHunk[], cap: number): { lines: DiffLine[]; rest: number } | undefined {
-  if (!hunks.length) return undefined;
-  // Fast path for a whole-file addition (e.g. a newly created file of thousands of lines)
-  if (hunks.length === 1 && hunks[0]!.at === 1 && !hunks[0]!.del?.length) {
-    const raw = text ? linesOf(text) : [];
-    const total = hunks[0]!.add;
-    if (total === raw.length) {
-      const take = Math.min(total, Math.max(0, cap - 1));
-      const lines: DiffLine[] = [{ kind: 'hunk', text: `@@ -1,0 +1,${total} @@` }];
-      for (let i = 0; i < take; i++) lines.push({ kind: 'add', text: `+${raw[i]!}`, newLine: i + 1 });
-      return { lines, rest: total + 1 - lines.length };
-    }
-  }
-  const all = diffLinesOf(text, hunks);
-  if (!all.length) return undefined;
-  const lines = all.length > cap ? all.slice(0, cap) : all;
-  return { lines, rest: all.length - lines.length };
+// Whole unified diff for callers that explicitly request it.
+export function diffLinesOf(text: string, hunks: ProjectHunk[]): DiffLine[] {
+  return compactReview({ text, hunks }, Infinity).lines;
 }
 const HIGHLIGHT_MAX = 256 * 1024;
 
@@ -855,9 +862,6 @@ export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, 
   );
 }
 
-// Diff lines one card shows; a longer diff ends in a row that opens the file in the viewer, so a generated or vendored
-// file of thousands of lines never lands in the page at once
-const REVIEW_LINES = 400;
 // How far beyond the visible part of the review a card starts reading its file and lays out its diff
 const REVIEW_AHEAD = '600px 0px';
 
@@ -866,7 +870,7 @@ const REVIEW_AHEAD = '600px 0px';
 // so the scrollbar and the cards below stay put. `shrink-0`: the cards sit in a scrolling flex column, which squeezed
 // them to their headers
 function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { sessionId: string; change: ProjectChange; refresh: number; shown: boolean; onOpen: (path: string) => void; scroller: RefObject<HTMLDivElement | null> }) {
-  const [read, setRead] = useState<FileRead>();
+  const [read, setRead] = useState<ReviewRead>();
   const card = useRef<HTMLElement>(null);
   // A file that is gone has nothing to read; its card names it only
   const readable = !change.gone;
@@ -876,7 +880,9 @@ function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { s
     const fetchFile = () => {
       void project.file(sessionId, change.path, 'session').then(r => {
         // Reopening refreshes from disk. An unchanged answer must not discard the highlighted rows.
-        if (live) setRead(prev => prev && prev.text === r.text && prev.error === r.error && sameRead(prev.hunks, r.hunks) ? prev : r);
+        if (!live) return;
+        const next = compactReview(r);
+        setRead(prev => prev && sameRead(prev, next) ? prev : next);
       });
     };
     const el = card.current;
@@ -890,9 +896,8 @@ function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { s
     observer.observe(el);
     return () => { live = false; observer.disconnect(); };
   }, [shown, readable, sessionId, change.path, change.add, change.del, refresh]);
-  const sliced = useMemo(() => (readable && read?.text !== undefined && read.hunks.length ? reviewDiffSlice(read.text, read.hunks, REVIEW_LINES) : undefined), [readable, read]);
-  const lines = sliced?.lines;
-  const rest = sliced?.rest ?? 0;
+  const lines = readable ? read?.lines : undefined;
+  const rest = readable ? read?.rest ?? 0 : 0;
   // Until the diff is there: its changed lines plus a hunk header, capped like a shown diff (at least one line)
   const estimate = Math.min(change.add + change.del + 1, REVIEW_LINES);
   const expected = readable && !read ? estimate : 0;
@@ -909,7 +914,7 @@ function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { s
         <span className="shrink-0 text-3"><DiffStat add={change.add} del={change.del} /></span>
       </button>
       {expected > 0 && <div aria-hidden className="review-pending" />}
-      {lines && <DiffBlock lines={lines} path={change.path} whole />}
+      {!!lines?.length && <DiffBlock lines={lines} path={change.path} whole />}
       {rest > 0 && (
         <button type="button" onClick={() => onOpen(change.path)}
           className="flex h-row w-full items-center border-t border-conversation-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">

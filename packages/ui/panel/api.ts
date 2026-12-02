@@ -1,6 +1,7 @@
 import type { GitMark, HostMsg, ProjectBase, ProjectChange, ProjectEdit, ProjectEntry, ProjectHunk, WebviewMsg } from '@acpira/shared/protocol';
 import { vscodeApi } from '../vscodeApi';
 import { requestTable } from '../requestTable';
+import { RecentReplies } from '../context/api';
 
 // The desktop tool panel's reads of a session's project, answered by the engine (rust/.../project_files.rs) with the
 // request's seq. A read nobody answers (an engine from before these messages) settles empty after the timeout, with
@@ -25,11 +26,28 @@ export interface FileRead { text?: string; hunks: ProjectHunk[]; error?: string 
 
 // The last answers, per project root (folder listings, git status) and per session (its changes): a Files view mounted
 // again (a session switch remounts the tool panel) paints them at once and refreshes behind them, instead of flashing an
-// empty tree and then unmarked rows. A few small objects per project or session viewed in this window
+// empty tree and then unmarked rows. Keep the project root listing and the folders most recently refreshed.
+class RecentDirectories extends RecentReplies<Record<string, DirListing>> {
+  // Separate ordering also handles numeric directory names, which object enumeration sorts by number.
+  private order = new WeakMap<Record<string, DirListing>, string[]>();
+  override set(root: string, dirs: Record<string, DirListing>): this {
+    const previous = this.get(root);
+    // FileTree replaces the refreshed listing by reference, including for an already cached folder.
+    const order = previous ? this.order.get(previous)!.filter(path => Object.hasOwn(dirs, path) && dirs[path] === previous[path]) : [];
+    for (const path of Object.keys(dirs)) if (path && (!previous || dirs[path] !== previous[path])) order.push(path);
+    if (order.length > 127) {
+      const dropped = order.splice(0, order.length - 127);
+      dirs = { ...dirs };
+      for (const path of dropped) delete dirs[path];
+    }
+    this.order.set(dirs, order);
+    return super.set(root, dirs);
+  }
+}
 export const lastRead = {
-  dirs: new Map<string, Record<string, DirListing>>(),
-  status: new Map<string, GitStatus>(),
-  changes: new Map<string, ProjectChange[]>(),
+  dirs: new RecentDirectories(8),
+  status: new RecentReplies<GitStatus>(16),
+  changes: new RecentReplies<ProjectChange[]>(24),
 };
 
 const RESIZE_IDLE_MS = 120;
@@ -40,7 +58,20 @@ export function shellResizeIdleIn(): number {
   return elapsed >= RESIZE_IDLE_MS ? 0 : RESIZE_IDLE_MS - elapsed + 16;
 }
 // A fresh answer equal to the one shown keeps the shown object, so nothing re-renders for it
-export const sameRead = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+export function sameRead(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameRead(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  for (const key in left) if (Object.hasOwn(left, key) && (!Object.hasOwn(right, key) || !sameRead(left[key], right[key]))) return false;
+  for (const key in right) if (Object.hasOwn(right, key) && !Object.hasOwn(left, key)) return false;
+  return true;
+}
 
 export const project = {
   async dir(sessionId: string, dir: string): Promise<DirListing> {
