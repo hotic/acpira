@@ -15,12 +15,13 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Deserializer};
 use serde::de::{DeserializeSeed, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::de::value::{BorrowedStrDeserializer, MapAccessDeserializer, SeqAccessDeserializer, StringDeserializer};
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 use acpira_shared::protocol::SessionHit;
 
@@ -363,19 +364,71 @@ pub fn terms_of(query: &str) -> Vec<String> {
   fold(&cut).split_whitespace().filter(|t| seen.insert(t.to_string())).map(str::to_owned).collect()
 }
 
-/// One per manager: the cache outlives single searches and is shared by every view of this sidecar.
-pub struct SessionSearch {
-  cache: Arc<Mutex<HashMap<String, Entry>>>,
-  refresh: Arc<Semaphore>,
+const INDEX_IDLE: Duration = Duration::from_secs(5 * 60);
+
+/// Search and usage scans serialize refreshes, and keep their index warm for a burst of reads.
+pub struct IndexActivity {
+  pub refresh: Arc<Semaphore>,
+  last_read: parking_lot::Mutex<Option<Instant>>,
+  idle_for: Duration,
 }
 
-impl Default for SessionSearch {
+impl Default for IndexActivity {
   fn default() -> Self {
-    Self { cache: Default::default(), refresh: Arc::new(Semaphore::new(1)) }
+    Self { refresh: Arc::new(Semaphore::new(1)), last_read: Default::default(), idle_for: INDEX_IDLE }
   }
 }
 
+impl IndexActivity {
+  /// Called under the refresh permit, including when a scan's caller has gone away. Only one
+  /// timer runs per burst. Its callback holds a weak cache reference and returns the data to drop.
+  pub fn after_read<T: Send + 'static>(self: &Arc<Self>, take: impl FnOnce() -> T + Send + 'static) {
+    let now = Instant::now();
+    if self.last_read.lock().replace(now).is_some() {
+      return;
+    }
+    let weak = Arc::downgrade(self);
+    let idle_for = self.idle_for;
+    tokio::spawn(async move {
+      let mut due = now + idle_for;
+      loop {
+        tokio::time::sleep_until(due).await;
+        let Some(activity) = weak.upgrade() else { return };
+        let Ok(permit) = activity.refresh.acquire().await else { return };
+        let mut last = activity.last_read.lock();
+        if let Some(at) = *last {
+          due = at + idle_for;
+          if due > Instant::now() {
+            continue;
+          }
+        }
+        *last = None;
+        drop(last);
+        let old = take();
+        drop(permit);
+        tokio::task::spawn_blocking(move || drop(old));
+        return;
+      }
+    });
+  }
+}
+
+/// One per manager: the cache outlives single searches and is shared by every view of this sidecar.
+#[derive(Default)]
+pub struct SessionSearch {
+  cache: Arc<Mutex<HashMap<String, Entry>>>,
+  activity: Arc<IndexActivity>,
+}
+
 impl SessionSearch {
+  /// Reclaim the index on drain if no refresh is in flight, even inside the normal quiet period.
+  pub fn clear_if_idle(&self) {
+    let Ok(permit) = self.activity.refresh.try_acquire() else { return };
+    let old = std::mem::take(&mut *self.cache.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(permit);
+    drop(old);
+  }
+
   /// Search through the store's unified read path.
   pub async fn search(&self, store: Arc<TranscriptStore>, query: &str) -> Vec<SessionHit> {
     let terms = terms_of(query);
@@ -383,7 +436,7 @@ impl SessionSearch {
       return vec![];
     }
     self
-      .with_refreshed(store, move |cache| {
+      .with_refreshed(store, None, move |cache, _| {
         let mut hits: Vec<(Option<SystemTime>, SessionHit)> =
           cache.iter().filter_map(|(id, e)| hit_of(id, e, &terms).map(|h| (e.stamp.0, h))).collect();
         hits.sort_by_key(|h| std::cmp::Reverse(h.0));
@@ -400,12 +453,12 @@ impl SessionSearch {
       return HashMap::new();
     }
     self
-      .with_refreshed(store, move |cache| {
-        cache
-          .iter()
-          .filter(|(id, _)| ids.as_ref().is_none_or(|ids| ids.contains(*id)))
-          .filter_map(|(id, e)| numbered_hit(id, e, &terms).map(|(turn, h)| (id.clone(), (turn, h.snippet))))
-          .collect()
+      .with_refreshed(store, ids, move |cache, ids| {
+        let hit = |(id, e): (&String, &Entry)| numbered_hit(id, e, &terms).map(|(turn, h)| (id.clone(), (turn, h.snippet)));
+        match ids {
+          Some(ids) => ids.iter().filter_map(|id| cache.get_key_value(id)).filter_map(hit).collect(),
+          None => cache.iter().filter_map(hit).collect(),
+        }
       })
       .await
   }
@@ -413,26 +466,35 @@ impl SessionSearch {
   async fn with_refreshed<T: Default + Send + 'static>(
     &self,
     store: Arc<TranscriptStore>,
-    query: impl FnOnce(&HashMap<String, Entry>) -> T + Send + 'static,
+    ids: Option<HashSet<String>>,
+    query: impl FnOnce(&HashMap<String, Entry>, Option<&HashSet<String>>) -> T + Send + 'static,
   ) -> T {
     // Keep refreshes in order, including when a caller cancels a running blocking scan.
-    let Ok(permit) = self.refresh.clone().acquire_owned().await else { return T::default() };
+    let activity = self.activity.clone();
+    let Ok(permit) = activity.refresh.clone().acquire_owned().await else { return T::default() };
     let sources = store.search_sources().await;
     let cache = self.cache.clone();
     tokio::task::spawn_blocking(move || {
       let _permit = permit;
       let dirty: Vec<_> = {
         let cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-        sources.iter().filter(|src| cache.get(&src.id).is_none_or(|entry| entry.stamp != src.stamp)).collect()
+        sources.iter()
+          .filter(|src| ids.as_ref().is_none_or(|ids| ids.contains(&src.id)))
+          .filter(|src| cache.get(&src.id).is_none_or(|entry| entry.stamp != src.stamp))
+          .collect()
       };
       let entries = store.scan_sources(&dirty, true, |src, raw| Some(entry_of(src.stamp, raw)));
       let present: HashSet<_> = sources.iter().map(|src| src.id.as_str()).collect();
+      let weak = Arc::downgrade(&cache);
       let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
       for (src, entry) in entries {
         cache.insert(src.id.clone(), entry);
       }
       cache.retain(|id, _| present.contains(id.as_str()));
-      query(&cache)
+      let result = query(&cache, ids.as_ref());
+      drop(cache);
+      activity.after_read(move || weak.upgrade().map(|cache| std::mem::take(&mut *cache.lock().unwrap_or_else(|e| e.into_inner()))));
+      result
     })
     .await
     .unwrap_or_default()
@@ -576,6 +638,77 @@ mod tests {
     assert_eq!(e.turns, vec![1, 2, 2, 2, 2, 3, 3]);
     assert_eq!(numbered_hit("a", &e, &terms_of("more")).unwrap().0, 2);
     assert_eq!(numbered_hit("a", &e, &terms_of("wait")).unwrap().0, 3);
+  }
+
+  #[tokio::test]
+  async fn scoped_tool_hits_only_warm_requested_bodies_and_full_scans_prune_missing_sessions() {
+    let root = tempfile::tempdir().unwrap();
+    let store = TranscriptStore::new(root.path().into(), Arc::new(|_| {}), None);
+    for id in ["first", "second", "other"] {
+      std::fs::write(root.path().join(format!("{id}.json")), br#"{"turns":[{"role":"user","text":"needle"}]}"#).unwrap();
+    }
+    let search = SessionSearch::default();
+    for (id, count) in [("first", 1), ("second", 2)] {
+      let hits = search.tool_hits(store.clone(), "needle", Some(HashSet::from([id.to_owned()]))).await;
+      assert_eq!(hits, HashMap::from([(id.to_owned(), (1, "needle".to_owned()))]));
+      let cache = search.cache.lock().unwrap();
+      assert_eq!(cache.len(), count);
+      assert!(cache.contains_key("first"));
+      assert!(!cache.contains_key("other"));
+    }
+    std::fs::remove_file(root.path().join("first.json")).unwrap();
+    assert_eq!(search.search(store, "needle").await.len(), 2);
+    assert!(!search.cache.lock().unwrap().contains_key("first"));
+  }
+
+  #[tokio::test]
+  async fn drain_skips_a_cancelled_call_until_its_blocking_refresh_finishes() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("s.json"), br#"{"turns":[{"role":"user","text":"needle"}]}"#).unwrap();
+    let store = TranscriptStore::new(root.path().into(), Arc::new(|_| {}), None);
+    let search = Arc::new(SessionSearch::default());
+    assert_eq!(search.search(store.clone(), "needle").await.len(), 1);
+    let last = *search.activity.last_read.lock();
+    assert!(search.search(store.clone(), "   ").await.is_empty());
+    assert_eq!(*search.activity.last_read.lock(), last);
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (finish, waiting) = std::sync::mpsc::channel();
+    let (worker, records) = (search.clone(), store.clone());
+    let request = tokio::spawn(async move {
+      worker.with_refreshed(records, None, move |_, _| {
+        started.send(()).unwrap();
+        waiting.recv().unwrap();
+      }).await;
+    });
+    ready.await.unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    search.clear_if_idle();
+    assert!(search.activity.refresh.try_acquire().is_err());
+    finish.send(()).unwrap();
+    let permit = search.activity.refresh.acquire().await.unwrap();
+    assert_eq!(search.cache.lock().unwrap().len(), 1);
+    drop(permit);
+    search.clear_if_idle();
+    assert_eq!(search.cache.lock().unwrap().capacity(), 0);
+    assert_eq!(search.search(store, "needle").await.len(), 1);
+  }
+
+  #[tokio::test]
+  async fn quiet_search_releases_the_map_without_another_query() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("s.json"), br#"{"turns":[{"role":"user","text":"needle"}]}"#).unwrap();
+    let store = TranscriptStore::new(root.path().into(), Arc::new(|_| {}), None);
+    let search = SessionSearch {
+      activity: Arc::new(IndexActivity { idle_for: Duration::from_millis(10), ..Default::default() }),
+      ..Default::default()
+    };
+    assert_eq!(search.search(store, "needle").await.len(), 1);
+    tokio::time::timeout(Duration::from_secs(3), async {
+      while search.cache.lock().unwrap().capacity() != 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    }).await.unwrap();
   }
 
   #[tokio::test]

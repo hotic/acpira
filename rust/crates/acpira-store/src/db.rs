@@ -67,12 +67,16 @@ pub struct SessionDb {
   stubless: bool,
 }
 
-fn connect(path: &Path) -> Result<Connection> {
+const STORE_CACHE_KIB: i32 = 16 * 1024;
+const MAINTENANCE_CACHE_KIB: i32 = 8 * 1024;
+
+fn connect(path: &Path, cache_kib: i32) -> Result<Connection> {
   let connection = Connection::open(path)?;
   connection.execute_batch(
     "PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;
-     PRAGMA cache_size = -65536; PRAGMA temp_store = MEMORY;",
+     PRAGMA temp_store = MEMORY;",
   )?;
+  connection.pragma_update(None, "cache_size", -cache_kib)?;
   // Some SQLite builds and VFSes do not support mmap.
   let _ = connection.execute_batch("PRAGMA mmap_size = 268435456;");
   Ok(connection)
@@ -122,7 +126,7 @@ impl SessionDb {
   fn open_as(dir: &Path, stubs: bool) -> Result<Self> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(DB_FILE);
-    let mut writer = connect(&path)?;
+    let mut writer = connect(&path, STORE_CACHE_KIB)?;
     // An import writes a whole session through the log: without a limit the log file keeps that size for good
     writer.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_size_limit = 8388608;")?;
     let journal_mode: String = writer.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -130,7 +134,7 @@ impl SessionDb {
       return Err(anyhow!("{}: WAL unavailable (journal mode {journal_mode})", path.display()));
     }
     let stubless = migrate(&mut writer, dir, stubs)?;
-    let reader = connect(&path)?;
+    let reader = connect(&path, STORE_CACHE_KIB)?;
     reader.execute_batch("PRAGMA query_only = ON;")?;
     Ok(Self { path, writer: parking_lot::Mutex::new(writer), reader: parking_lot::Mutex::new(reader), stubless })
   }
@@ -138,6 +142,15 @@ impl SessionDb {
   /// Whether this store keeps no compatibility files (`STUBLESS`)
   pub fn stubless(&self) -> bool {
     self.stubless
+  }
+
+  /// Return spare pager memory on idle connections without waiting for a read or save.
+  pub fn shrink_memory(&self) {
+    for connection in [&self.reader, &self.writer] {
+      if let Some(idle) = connection.try_lock() {
+        let _ = idle.execute_batch("PRAGMA shrink_memory");
+      }
+    }
   }
 
   /// Save a body from its pieces and mark it database-backed. `cache` is the caller's memory of this session's rows
@@ -212,7 +225,7 @@ impl SessionDb {
   /// it), then a bounded hand-back of free pages. Only a damaged file is `Corrupt`; a lock or an I/O hiccup is an error
   /// the caller logs and tries again another day
   pub fn maintain(&self) -> Result<Health> {
-    let checked = connect(&self.path).and_then(|connection| Ok(connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?));
+    let checked = connect(&self.path, MAINTENANCE_CACHE_KIB).and_then(|connection| Ok(connection.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))?));
     match checked {
       Ok(result) if result.eq_ignore_ascii_case("ok") => {}
       Ok(result) => return Ok(Health::Corrupt(result)),
@@ -428,12 +441,17 @@ mod tests {
       let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).unwrap();
       assert_eq!(mode.to_ascii_lowercase(), "wal");
       assert_eq!(version, SCHEMA_VERSION | STUBLESS);
-      for (pragma, expected) in [("busy_timeout", 5000), ("synchronous", 1), ("foreign_keys", 1), ("cache_size", -65536), ("temp_store", 2)] {
+      for (pragma, expected) in [("busy_timeout", 5000), ("synchronous", 1), ("foreign_keys", 1), ("cache_size", -16384), ("temp_store", 2)] {
         let value: i32 = connection.pragma_query_value(None, pragma, |row| row.get(0)).unwrap();
         assert_eq!(value, expected, "PRAGMA {pragma}");
       }
     }
     assert!(db.stubless(), "an empty directory starts without compatibility files");
+    let maintenance = connect(&db.path, MAINTENANCE_CACHE_KIB).unwrap();
+    let size: i32 = maintenance.pragma_query_value(None, "cache_size", |row| row.get(0)).unwrap();
+    assert_eq!(size, -8192);
+    let _busy = db.writer.lock();
+    db.shrink_memory();
   }
 
   #[test]

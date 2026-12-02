@@ -123,6 +123,52 @@ fn stubbed(dir: &Path) -> Arc<TranscriptStore> {
 }
 
 #[tokio::test]
+async fn released_session_evicts_only_rebuildable_hints_under_its_write_chain() {
+  let dir = tempfile::tempdir().unwrap();
+  let s = stubbed(dir.path());
+  let rec = Arc::new(record("a", "2026-01-01T00:00:00.000Z"));
+  s.flush(rec.clone()).await.unwrap();
+  s.flush(Arc::new(record("b", "2"))).await.unwrap();
+  let stamp = (1, Some(SystemTime::UNIX_EPOCH));
+  {
+    let mut st = s.state.lock();
+    st.plain.insert("a".into());
+    st.stale.insert("a".into());
+    st.models.insert("a".into(), (stamp, None));
+    st.unreadable.insert("a".into(), stamp);
+  }
+  s.stub_stale.lock().insert("a".into());
+  let chain = s.chain("a");
+  let guard = chain.lock().await;
+  let evict = s.evict_session_cache("a");
+  tokio::pin!(evict);
+  tokio::select! {
+    biased;
+    () = &mut evict => panic!("evicted during an in-flight write"),
+    () = std::future::ready(()) => {}
+  }
+  assert!(s.saves.lock()["a"].is_some());
+  assert!(s.texts.lock().contains_key("a"));
+  drop(guard);
+  evict.await;
+  assert!(!s.saves.lock().contains_key("a"));
+  assert!(!s.texts.lock().contains_key("a"));
+  assert!(s.saves.lock()["b"].is_some());
+  assert!(s.texts.lock().contains_key("b"));
+  assert!(Arc::ptr_eq(&chain, &s.inflight.lock()["a"]));
+  assert!(s.stubs.lock().contains_key("a") && s.stub_stale.lock().contains("a"));
+  {
+    let st = s.state.lock();
+    assert!(st.known.contains("a") && st.plain.contains("a") && st.stale.contains("a"));
+    assert_eq!(st.models["a"], (stamp, None));
+    assert_eq!(st.unreadable["a"], stamp);
+  }
+  s.flush(rec.clone()).await.unwrap();
+  assert!(s.saves.lock()["a"].is_some());
+  assert_eq!(s.load("a").await.unwrap().turns, rec.turns);
+}
+
+#[tokio::test]
 async fn an_unavailable_database_keeps_the_file_backend_usable() {
   let dir = tempfile::tempdir().unwrap();
   std::fs::create_dir(dir.path().join(crate::db::DB_FILE)).unwrap();

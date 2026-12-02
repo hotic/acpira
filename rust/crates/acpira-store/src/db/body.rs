@@ -158,22 +158,12 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
       written.push((key, hash));
       Ok(())
     };
-    let put_turns = |subagent: i64, turns: &[TurnPart], put: &mut dyn FnMut(ItemKey, &[u8]) -> Result<()>| -> Result<()> {
-      for (turn, part) in turns.iter().enumerate() {
-        let turn = turn as i64;
-        put(ItemKey { subagent, turn, block: HEADER }, &part.head)?;
-        for (block, raw) in part.blocks.iter().enumerate() {
-          put(ItemKey { subagent, turn, block: block as i64 }, raw)?;
-        }
-      }
-      Ok(())
-    };
     put(ItemKey { subagent: ROOT, turn: HEADER, block: HEADER }, &parts.head)?;
-    put_turns(ROOT, &parts.turns, &mut put)?;
+    put_turns(ROOT, parts.turns.iter().map(AsRef::as_ref), &mut put)?;
     for (index, subagent) in parts.subagents.iter().enumerate() {
       put(ItemKey { subagent: index as i64, turn: HEADER, block: HEADER }, &subagent.head)?;
       if let Some(turns) = &subagent.turns {
-        put_turns(index as i64, turns, &mut put)?;
+        put_turns(index as i64, turns.iter(), &mut put)?;
       }
     }
   }
@@ -199,22 +189,31 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   Ok(Saved::Done(stats))
 }
 
+fn put_turns<'a>(subagent: i64, turns: impl Iterator<Item = &'a TurnPart>, put: &mut impl FnMut(ItemKey, &[u8]) -> Result<()>) -> Result<()> {
+  for (turn, part) in turns.enumerate() {
+    let turn = turn as i64;
+    put(ItemKey { subagent, turn, block: HEADER }, &part.head)?;
+    for (block, raw) in part.blocks.iter().enumerate() {
+      put(ItemKey { subagent, turn, block: block as i64 }, raw)?;
+    }
+  }
+  Ok(())
+}
+
 // Positions within a complete body are dense; a subagent omitted from this save keeps its stored turns.
 fn keeps_row(parts: &RecordParts, key: &ItemKey) -> bool {
-  let turns = if key.subagent == ROOT {
-    &parts.turns
+  let index = usize::try_from(key.turn).ok();
+  let turn = if key.subagent == ROOT {
+    index.and_then(|i| parts.turns.get(i)).map(AsRef::as_ref)
   } else {
     let Some(subagent) = usize::try_from(key.subagent).ok().and_then(|index| parts.subagents.get(index)) else { return false };
     let Some(turns) = &subagent.turns else { return true };
-    turns
+    index.and_then(|i| turns.get(i))
   };
   if key.turn == HEADER {
     return key.block == HEADER;
   }
-  usize::try_from(key.turn)
-    .ok()
-    .and_then(|index| turns.get(index))
-    .is_some_and(|turn| key.block == HEADER || usize::try_from(key.block).is_ok_and(|index| index < turn.blocks.len()))
+  turn.is_some_and(|turn| key.block == HEADER || usize::try_from(key.block).is_ok_and(|index| index < turn.blocks.len()))
 }
 
 fn read_hash(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Option<RowHash>> {

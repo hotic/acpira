@@ -544,11 +544,11 @@ impl RecordSource for AcpSession {
     // turns and subagents go
     let head = serde_json::to_vec(&self.record_ref(c, TurnsRef { turns: &[], pending: None }, (!c.tree.is_empty()).then(Vec::new))).unwrap_or_default();
     let summary = self.summary_of(c);
-    let cached = c.state.record_cache.encode(&mut c.state.turns);
-    let pending = c.pending_prompt.as_mut().map(TurnPart::encode);
+    let mut turns = c.state.record_cache.encode(&mut c.state.turns);
+    if let Some(pending) = &mut c.pending_prompt {
+      turns.push(Arc::new(TurnPart::encode(pending)));
+    }
     let subagents = c.tree.record_parts(known, full);
-    drop(guard);
-    let turns = cached.into_iter().map(Arc::unwrap_or_clone).chain(pending).collect();
     RecordParts { summary, head, turns, subagents }
   }
 
@@ -672,6 +672,9 @@ mod attention_tests {
     };
     let update = |u| crate::acp::transcript::normalize::apply_update(&mut s.core.lock().state, &u);
     check();
+    let before = s.record_parts(&Default::default(), false);
+    let next = s.record_parts(&Default::default(), true);
+    assert!(Arc::ptr_eq(&before.turns[1], &next.turns[1]));
     update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "part" } }));
     check();
     update(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " two" } }));
@@ -682,6 +685,9 @@ mod attention_tests {
       tool.status = ToolStatus::Completed;
       c.pending_prompt = Some(serde_json::from_value(json!({ "role": "user", "text": "pending" })).unwrap());
     }
+    let edited = s.record_parts(&Default::default(), false);
+    assert!(Arc::ptr_eq(&before.turns[0], &edited.turns[0]));
+    assert_ne!(before.turns[1].blocks, edited.turns[1].blocks);
     check();
     {
       let mut c = s.core.lock();

@@ -122,6 +122,18 @@ impl TranscriptStore {
     self.inflight.lock().entry(id.to_owned()).or_default().clone()
   }
 
+  /// After a clean release, forget only the hints the next save can reconstruct.
+  pub async fn evict_session_cache(&self, id: &str) {
+    let chain = self.inflight.lock().get(id).cloned();
+    if let Some(chain) = chain {
+      let guard = chain.lock().await;
+      let rows = self.saves.lock().remove(id);
+      let names = self.texts.lock().remove(id);
+      drop(guard);
+      drop((rows, names));
+    }
+  }
+
   pub(super) async fn settle_inflight(&self, id: &str) {
     let c = self.chain(id);
     drop(c.lock().await);

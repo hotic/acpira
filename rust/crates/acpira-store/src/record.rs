@@ -171,7 +171,7 @@ pub struct RecordParts {
   pub summary: SessionSummary,
   /// The record with `turns` (and `subagents`, when it has any) emptied
   pub head: Vec<u8>,
-  pub turns: Vec<TurnPart>,
+  pub turns: Vec<Arc<TurnPart>>,
   pub subagents: Vec<SubagentPart>,
 }
 
@@ -243,7 +243,7 @@ pub struct TurnPartCache {
 }
 
 impl TurnPartCache {
-  /// Pin one consistent save under the session lock. The store's owned byte vectors can be copied after releasing it.
+  /// Pin one consistent save under the session lock. The writer borrows these bytes after the lock is released.
   pub fn encode(&mut self, turns: &mut [Turn]) -> Vec<Arc<TurnPart>> {
     let settled = turns.len().saturating_sub(1);
     self.rows.resize_with(settled, || None);
@@ -283,7 +283,8 @@ impl RecordParts {
         SubagentPart { id: sub.core.id.clone(), stamp: 0, head: serde_json::to_vec(sub).unwrap_or_default(), turns: Some(turn_parts(&mut turns)) }
       })
       .collect();
-    RecordParts { summary, head, turns: turn_parts(&mut turns), subagents }
+    let turns = turns.iter_mut().map(|turn| Arc::new(TurnPart::encode(turn))).collect();
+    RecordParts { summary, head, turns, subagents }
   }
 }
 

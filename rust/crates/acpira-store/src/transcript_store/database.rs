@@ -9,6 +9,14 @@ use super::{LOST_BODY_KEPT, TRASH_DIR, TranscriptStore, is_session_id, timestamp
 use crate::db::{BodyLocation, Health, SessionDb};
 
 impl TranscriptStore {
+  /// Idle upkeep only touches an already open database.
+  pub fn shrink_memory(&self) {
+    let db = self.db.try_lock().and_then(|state| state.db.clone());
+    if let Some(db) = db {
+      db.shrink_memory();
+    }
+  }
+
   /// Write the current database body back to a complete legacy record, then remove its rows. The file comes first so a
   /// crash can only leave the old database body authoritative, never a stub with no database behind it.
   pub async fn revert_to_file(&self, id: &str) -> Result<bool> {

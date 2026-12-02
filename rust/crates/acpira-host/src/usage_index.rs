@@ -9,6 +9,7 @@
 //! (Kimi's `wire.jsonl` `usage.record` lines of scope `turn`, pi's assistant `usage`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -16,7 +17,6 @@ use std::time::SystemTime;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use tokio::sync::Semaphore;
 
 use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::models::{FUSION, parse_model_name};
@@ -26,7 +26,7 @@ use acpira_shared::usage::{UsageModel, UsageRow, UsageSession, UsageView};
 
 use crate::acp::vendors::{kimi_failure, pi_usage};
 use crate::store::data_dir::home_dir;
-use crate::store::session_search::{Indexed, IndexedVariant};
+use crate::store::session_search::{IndexActivity, Indexed, IndexedVariant};
 use crate::store::transcript_store::TranscriptStore;
 
 pub const INDEX_FILE: &str = "usage-index.json";
@@ -456,33 +456,59 @@ fn view_of(index: &IndexFile) -> UsageView {
   view
 }
 
-/// One per manager: the index stays in memory once loaded and is written back after a read that changed it
+struct ResidentIndex {
+  file: IndexFile,
+  dirty: bool,
+}
+
+/// Only a clean index can be recreated from disk after a session or turn disappears.
+fn take_saved(index: &Mutex<Option<ResidentIndex>>) -> Option<ResidentIndex> {
+  index.lock().unwrap_or_else(|e| e.into_inner()).take_if(|resident| !resident.dirty)
+}
+
+/// One per manager. Dirty facts survive a failed write and retry on the next read.
 pub struct UsageIndex {
   path: PathBuf,
   vendor: VendorDirs,
-  index: Arc<Mutex<Option<IndexFile>>>,
-  refresh: Arc<Semaphore>,
+  index: Arc<Mutex<Option<ResidentIndex>>>,
+  activity: Arc<IndexActivity>,
 }
 
 impl UsageIndex {
   pub fn new(root: &Path, vendor: VendorDirs) -> Self {
-    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), refresh: Arc::new(Semaphore::new(1)) }
+    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), activity: Default::default() }
+  }
+
+  /// Release persisted facts on drain without waiting for an active read or save.
+  pub fn unload_if_saved(&self) {
+    let Ok(permit) = self.activity.refresh.try_acquire() else { return };
+    let old = take_saved(&self.index);
+    drop(permit);
+    drop(old);
   }
 
   /// Bring the index in line with the store and fold it for the page. Concurrent reads share the backfill.
   pub async fn view(&self, store: Arc<TranscriptStore>) -> UsageView {
-    let Ok(permit) = self.refresh.clone().acquire_owned().await else { return UsageView::default() };
+    let activity = self.activity.clone();
+    let Ok(permit) = activity.refresh.clone().acquire_owned().await else { return UsageView::default() };
     let sources = store.search_sources().await;
     let (index, path, vendor) = (self.index.clone(), self.path.clone(), self.vendor.clone());
     tokio::task::spawn_blocking(move || {
       // Own the index while reading and saving it, even if the waiting request is cancelled.
       let _permit = permit;
       let cached = index.lock().unwrap_or_else(|e| e.into_inner()).take();
-      let mut current = cached.unwrap_or_else(|| load(&path));
+      let (mut current, mut unsaved) = match cached {
+        Some(resident) => (resident.file, resident.dirty),
+        None => match load(&path) {
+          Ok(file) => (file, false),
+          // A transient read failure must not replace historical facts with a fresh backfill.
+          Err(_) => return UsageView::default(),
+        },
+      };
       let dirty: Vec<_> =
         sources.iter().filter(|src| current.sessions.get(&src.id).is_none_or(|e| e.stamp != stamp_of(src.stamp))).collect();
       let updates = store.scan_sources(&dirty, false, |_, raw| digest(raw, Some(&vendor)));
-      let changed = !updates.is_empty();
+      unsaved |= !updates.is_empty();
       for (source, d) in updates {
         let stamp = stamp_of(source.stamp);
         let entry = current.sessions.entry(source.id.clone()).or_insert_with(|| SessionEntry {
@@ -497,11 +523,13 @@ impl UsageIndex {
         // A live turn grows; the index keeps the facts from turns the record dropped.
         entry.turns.extend(d.turns);
       }
-      if changed {
-        save(&path, &current);
+      if unsaved {
+        unsaved = save(&path, &current).is_err();
       }
       let view = view_of(&current);
-      *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(current);
+      *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(ResidentIndex { file: current, dirty: unsaved });
+      let weak = Arc::downgrade(&index);
+      activity.after_read(move || weak.upgrade().and_then(|index| take_saved(&index)));
       view
     })
     .await
@@ -509,22 +537,24 @@ impl UsageIndex {
   }
 }
 
-/// The index on disk; an unreadable file or one from another version starts over (the next read scans everything)
-fn load(path: &Path) -> IndexFile {
-  std::fs::read(path)
-    .ok()
-    .and_then(|raw| serde_json::from_slice::<IndexFile>(&raw).ok())
-    .filter(|f| f.version == VERSION)
-    .unwrap_or(IndexFile { version: VERSION, sessions: HashMap::new() })
+/// A missing, invalid or obsolete index starts a backfill. Other I/O errors leave the file alone.
+fn load(path: &Path) -> io::Result<IndexFile> {
+  let raw = match std::fs::read(path) {
+    Ok(raw) => raw,
+    Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+    Err(e) => return Err(e),
+  };
+  Ok(serde_json::from_slice::<IndexFile>(&raw).ok().filter(|f| f.version == VERSION)
+    .unwrap_or(IndexFile { version: VERSION, sessions: HashMap::new() }))
 }
 
 /// tmp + rename, like every file under the shared data root
-fn save(path: &Path, index: &IndexFile) {
-  let Ok(raw) = serde_json::to_vec(index) else { return };
+fn save(path: &Path, index: &IndexFile) -> io::Result<()> {
   let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-  if std::fs::write(&tmp, raw).is_ok() && std::fs::rename(&tmp, path).is_err() {
-    let _ = std::fs::remove_file(&tmp);
-  }
+  let mut writer = BufWriter::new(std::fs::File::create(&tmp)?);
+  let written = serde_json::to_writer(&mut writer, index).map_err(io::Error::from).and_then(|()| writer.flush());
+  drop(writer);
+  written.and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
 }
 
 #[cfg(test)]
@@ -656,10 +686,43 @@ mod tests {
     std::fs::remove_file(packed).unwrap();
     store.flush(Arc::new(SessionRecord { turns: vec![], subagents: None, ..db_record })).await.unwrap();
     assert_eq!(index.view(store.clone()).await, expected);
-    let persisted = load(&root.path().join(INDEX_FILE));
+    index.unload_if_saved();
+    assert!(index.index.lock().unwrap().is_none());
+    assert_eq!(index.view(store.clone()).await, expected);
+    let persisted = load(&root.path().join(INDEX_FILE)).unwrap();
     assert_eq!(persisted.version, VERSION);
     assert_eq!(view_of(&persisted), expected);
     assert_eq!(UsageIndex::new(root.path(), vendor).view(store).await, expected);
+  }
+
+  #[tokio::test]
+  async fn failed_save_keeps_deleted_session_facts_until_an_unchanged_scan_saves_them() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sessions");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("old.json");
+    std::fs::write(&path, br#"{"agent":"claude","cwd":"/w","turns":[{"role":"agent","startedAt":10,"usage":{"output":9},"blocks":[]}]}"#).unwrap();
+    let store = TranscriptStore::new(dir, Arc::new(|_| {}), None);
+    let vendor = VendorDirs { kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let index = UsageIndex::new(root.path(), vendor);
+    let tmp = index.path.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::create_dir(&tmp).unwrap();
+    let first = index.view(store.clone()).await;
+    assert_eq!(first.rows[0].output, 9);
+    index.unload_if_saved();
+    assert!(index.index.lock().unwrap().as_ref().unwrap().dirty);
+    assert!(!index.path.exists());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(tmp).unwrap();
+    assert_eq!(index.view(store.clone()).await, first);
+    assert_eq!(view_of(&load(&index.path).unwrap()), first);
+    let permit = index.activity.refresh.try_acquire().unwrap();
+    index.unload_if_saved();
+    assert!(index.index.lock().unwrap().is_some());
+    drop(permit);
+    index.unload_if_saved();
+    assert!(index.index.lock().unwrap().is_none());
+    assert_eq!(index.view(store).await, first);
   }
 
   #[test]
