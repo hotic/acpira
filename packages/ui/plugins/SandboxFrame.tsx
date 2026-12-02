@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDocumentHidden, useReducedMotion, useWindowFocused } from '../chrome/motion';
+import { useAppearance } from '../appearance';
 import { FRAME_KIT } from '../chrome/pluginKit';
 import { desktopShell } from '../desktop';
 import { cn } from '../ui/cn';
@@ -25,6 +27,7 @@ interface Props {
   options?: unknown;
   // Paused or running, for a backdrop (`{ acpira: 'backdrop', run }`)
   run?: boolean;
+  offscreen?: boolean;
   state?: FrameState;
   onDrawn?: () => void;
   // A piece the user works with takes focus with Tab; a backdrop or a decoration does not
@@ -40,7 +43,7 @@ let cachedNonce: string | undefined;
 // A plugin document in a sandboxed iframe without allow-same-origin, so plugin code never runs in the page. On desktop
 // the frame loads `/plugin-frame.html`; on other webview hosts (VS Code, IntelliJ, browser harness) it runs as a
 // nonce-tagged `srcDoc` built with `buildPluginFrameDoc`. A new document is a new frame
-export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn, focusable, title, className, ...data }: Props) {
+export function SandboxFrame({ plugin, piece, html, options, run, offscreen = false, state, onDrawn, focusable, title, className, ...data }: Props) {
   const ref = useRef<HTMLIFrameElement>(null);
   const drawn = useRef(onDrawn);
   drawn.current = onDrawn;
@@ -50,8 +53,19 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
   const sourceHtml = html ?? found?.html;
   const snapshot = html === undefined ? found?.snapshot : undefined;
   const version = snapshot ?? digest(sourceHtml ?? '');
-  const live = useRef({ run, state, options });
-  live.current = { run, state, options };
+  const focused = useWindowFocused();
+  const hidden = useDocumentHidden();
+  const reduced = useReducedMotion();
+  const { motion } = useAppearance();
+  const [inView, setInView] = useState(true);
+  const blurred = !focused;
+  const paused = blurred || hidden || reduced || motion === 'none' || run === false || offscreen || (html === undefined && !inView);
+  const live = useRef({ run, state, options, paused, blurred });
+  live.current = { run, state, options, paused, blurred };
+  const syncMotion = () => {
+    const { paused, blurred } = live.current;
+    ref.current?.contentWindow?.postMessage({ acpira: 'motion', paused, blurred }, '*');
+  };
 
   const wantsLib = inline && !!sourceHtml && sourceHtml.includes(RUNTIME_MARK);
   const [lib, setLib] = useState<string | null | undefined>(() => (wantsLib ? cachedPluginRuntime() : null));
@@ -75,6 +89,8 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
       nonce: cachedNonce ??= pluginPageNonce(),
       css,
       kit: FRAME_KIT,
+      paused: live.current.paused,
+      blurred: live.current.blurred,
       lib: lib ?? undefined,
       options: live.current.options,
       state: live.current.state,
@@ -91,6 +107,7 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
     if (!el || !win) return;
     const css = () => tokensOf(el);
     const syncLive = () => {
+      syncMotion();
       const { run, state } = live.current;
       if (run !== undefined) win.postMessage({ acpira: 'backdrop', run }, '*');
       if (state) win.postMessage({ acpira: 'state', state }, '*');
@@ -109,6 +126,10 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
         drawn.current?.();
       },
     });
+    // display:none tabs and clipped slots stay mounted. Incoming skin frames have their own first-draw protocol.
+    const visible = html === undefined && typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver(([entry]) => setInView(!!entry?.isIntersecting)) : undefined;
+    visible?.observe(el);
     let last = css();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const restyle = () => { timer = undefined; const next = css(); if (next !== last) { last = next; win.postMessage({ acpira: 'theme', css: next }, '*'); } };
@@ -121,23 +142,24 @@ export function SandboxFrame({ plugin, piece, html, options, run, state, onDrawn
     watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     // The plugins' theme layer is a style element of its own
     watch.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => { clearTimeout(timer); watch.disconnect(); off(); };
+    return () => { clearTimeout(timer); watch.disconnect(); visible?.disconnect(); off(); };
     // A new document or another piece makes the frame anew; the rest is posted to it below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plugin, piece, version, doc]);
 
+  useLayoutEffect(syncMotion, [paused, blurred]);
   useEffect(() => { if (run !== undefined) ref.current?.contentWindow?.postMessage({ acpira: 'backdrop', run }, '*'); }, [run]);
   useEffect(() => { if (state) ref.current?.contentWindow?.postMessage({ acpira: 'state', state }, '*'); }, [state?.working, state?.waiting]);
 
   if (inline) {
     if (doc === undefined) return null;
     return (
-      <iframe key={version} ref={ref} title={title} {...data} srcDoc={doc} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
+      <iframe key={version} ref={ref} onLoad={syncMotion} title={title} {...data} srcDoc={doc} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
         className={cn('block border-0 bg-transparent', className)} />
     );
   }
   return (
-    <iframe key={version} ref={ref} title={title} {...data} src={`${location.origin}/plugin-frame.html`} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
+    <iframe key={version} ref={ref} onLoad={syncMotion} title={title} {...data} src={`${location.origin}/plugin-frame.html`} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
       className={cn('block border-0 bg-transparent', className)} />
   );
 }

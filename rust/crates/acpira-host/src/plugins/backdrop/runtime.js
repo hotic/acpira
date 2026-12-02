@@ -11,7 +11,7 @@ const cv = document.getElementById('c');
 const out = { ch: '', r: 0, g: 0, b: 0, lr: 0, lg: 0, lb: 0 };
 let dpr = 1, cols = 0, rows = 0, gw = 0, gh = 0, bg, cells, lights, ready = false;
 let fps = OPTS.fps || 30, run = OPTS.run !== false, clock = OPTS.clock ?? null, last = -1e9, start = performance.now();
-let told = false;
+let told = false, raf = 0, timer = 0;
 // Glyphs get an index on first use (1-255, 0 = none) and a tile in a white mask atlas
 const glyphOf = new Int16Array(65536).fill(-1), glyphs = [''];
 const PER_ROW = 32, ATLAS_ROWS = 8;
@@ -140,14 +140,28 @@ function draw(t) {
   // The page waits for the first frame before it uncovers the skin
   if (!told) { told = true; parent.postMessage({ acpira: 'drawn' }, '*'); }
 }
+// A capped or paused scene should not ask WebKit for a rendering update on every display refresh.
+function schedule() {
+  if (!run || document.hidden || clock !== null || raf || timer) return;
+  const wait = last + 1000 / fps - performance.now();
+  if (wait > 2) timer = setTimeout(() => { timer = 0; raf = requestAnimationFrame(frame); }, wait - 2);
+  else raf = requestAnimationFrame(frame);
+}
+function reschedule() {
+  clearTimeout(timer);
+  cancelAnimationFrame(raf);
+  timer = raf = 0;
+  schedule();
+}
 function frame(now) {
-  requestAnimationFrame(frame);
+  raf = 0;
   if (!run || document.hidden || clock !== null) return;
-  // The cap keeps its own beat (last advances by whole intervals), so it does not drift down to the display's divisors
   const step = 1000 / fps;
-  if (now - last < step - 2) return;
-  last = now - last > step * 2 ? now : last + step;
-  draw((now - start) / 1000);
+  if (now - last >= step - 2) {
+    last = now - last > step * 2 ? now : last + step;
+    draw((now - start) / 1000);
+  }
+  schedule();
 }
 // The page pauses the backdrop (window in the background, motion off) and may step a frozen clock for recording
 addEventListener('message', e => {
@@ -156,8 +170,10 @@ addEventListener('message', e => {
   if (m.fps) fps = m.fps;
   if (m.run !== undefined) run = m.run;
   if (m.clock !== undefined) { clock = m.clock; if (clock !== null) draw(clock); }
+  reschedule();
 });
+document.addEventListener('visibilitychange', reschedule);
 addEventListener('resize', () => { setup(); draw(clock ?? (performance.now() - start) / 1000); });
 setup();
 draw(clock ?? 0);
-requestAnimationFrame(frame);
+schedule();

@@ -81,6 +81,12 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
 <script>
 (function () {
   var waits = {}, hearers = [], watchers = [], readers = [], draggers = [], next = 0;
+  // A motion update can precede load. document.open replaces the root but keeps this closure.
+  var paused = false, blurred = false;
+  function applyMotion() {
+    document.documentElement.toggleAttribute('data-acpira-paused', paused);
+    document.documentElement.toggleAttribute('data-window-blurred', blurred);
+  }
   // The page's tokens on the root, first in the head so the piece's own styles win
   function style(css) {
     var el = document.getElementById('acpira-theme');
@@ -92,7 +98,7 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
     var theme = document.getElementById('acpira-theme');
     var el = document.createElement('style');
     el.id = 'acpira-kit';
-    el.textContent = css || '';
+    el.textContent = (css || '') + ':root[data-acpira-paused],:root[data-acpira-paused] *,:root[data-acpira-paused]::before,:root[data-acpira-paused]::after,:root[data-acpira-paused] *::before,:root[data-acpira-paused] *::after{animation-play-state:paused!important}';
     document.head.insertBefore(el, theme ? theme.nextSibling : document.head.firstChild);
   }
   function tell(list, value) {
@@ -121,9 +127,14 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
       document.close();
       style(m.css);
       kit(m.kit);
+      applyMotion();
       // document.open drops the window's listeners; the acpira object stays
       window.addEventListener('message', onMessage);
       window.addEventListener('keydown', forwardKey);
+    } else if (m.acpira === 'motion') {
+      paused = !!m.paused;
+      blurred = !!m.blurred;
+      applyMotion();
     } else if (m.acpira === 'theme') {
       style(m.css);
     } else if (m.acpira === 'result') {

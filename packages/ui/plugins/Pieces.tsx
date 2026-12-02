@@ -61,13 +61,13 @@ function boxOf(p: PluginSlot): CSSProperties {
   }
 }
 
-export function PieceFrame({ piece, state, className, hidden }: { piece: PluginSlot; state?: FrameState; className?: string; hidden?: boolean }) {
+export function PieceFrame({ piece, state, className, hidden, offscreen }: { piece: PluginSlot; state?: FrameState; className?: string; hidden?: boolean; offscreen?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const landed = useArrival(piece.plugin, piece.slot, box);
   return (
     <div ref={box} data-plugin-piece={`${piece.plugin}/${piece.id}`} aria-hidden={hidden || undefined}
       className={cn('relative shrink-0 transition-opacity duration-200', className)} style={{ ...boxOf(piece), opacity: landed ? 1 : 0 }}>
-      <SandboxFrame plugin={piece.plugin} piece={piece.id} title={piece.title || piece.plugin} state={state} focusable={!hidden} className="size-full" />
+      <SandboxFrame plugin={piece.plugin} piece={piece.id} title={piece.title || piece.plugin} state={state} offscreen={offscreen} focusable={!hidden} className="size-full" />
       {!hidden && <SessionDrop piece={piece} />}
     </div>
   );
@@ -125,7 +125,7 @@ export const SessionRail = memo(function SessionRail() {
   return (
     <div ref={rail} data-plugin-slot="session.panel" aria-hidden={!room || undefined}
       className={cn('pointer-events-none absolute inset-y-pad-y right-dock z-1 flex gap-gap transition-[opacity,visibility] duration-(--dur-open) ease-out [&>*]:pointer-events-auto', !room && 'invisible opacity-0')}>
-      {seen && pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} hidden={!room} />)}
+      {seen && pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} hidden={!room} offscreen={!room} />)}
     </div>
   );
 });

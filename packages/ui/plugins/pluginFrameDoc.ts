@@ -111,6 +111,9 @@ const BOOTSTRAP = `(function () {
     var m = e.data || {};
     if (m.acpira === 'theme') {
       style(m.css);
+    } else if (m.acpira === 'motion') {
+      document.documentElement.toggleAttribute('data-window-blurred', !!m.blurred);
+      document.documentElement.toggleAttribute('data-acpira-paused', !!m.paused);
     } else if (m.acpira === 'result') {
       var w = waits[m.id];
       if (!w) return;
@@ -172,6 +175,8 @@ const BOOTSTRAP = `(function () {
 })();`;
 
 export interface PluginFrameDocOptions {
+  paused?: boolean;
+  blurred?: boolean;
   nonce: string;
   css: string;
   kit: string;
@@ -181,7 +186,7 @@ export interface PluginFrameDocOptions {
   session?: unknown;
 }
 
-export function buildPluginFrameDoc(source: string, { nonce, css, kit, lib, options, state, session }: PluginFrameDocOptions): string {
+export function buildPluginFrameDoc(source: string, { nonce, css, kit, lib, options, state, session, paused, blurred }: PluginFrameDocOptions): string {
   const n = escapeAttr(nonce);
   const cleaned = source.replace(LEADING_DOCTYPE, '').replace(HTML_TOKEN, (_match, open?: string, attrs?: string, tail?: string) => {
     if (!open) return '';
@@ -195,11 +200,12 @@ export function buildPluginFrameDoc(source: string, { nonce, css, kit, lib, opti
   const csp = `default-src 'none'; script-src 'nonce-${n}'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:`;
   const boot = scriptText(BOOTSTRAP.replace('__INIT__', () => JSON.stringify(init)));
   const runtime = lib ? `\n<script nonce="${n}">${scriptText(lib)}</script>` : '';
-  return `<!doctype html><html><head>
+  return `<!doctype html><html${paused ? ' data-acpira-paused' : ''}${blurred ? ' data-window-blurred' : ''}><head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <style id="acpira-theme">${styleText(themeCss(css))}</style>
 <style id="acpira-kit">${styleText(kit)}</style>
+<style>:root[data-acpira-paused],:root[data-acpira-paused] *,:root[data-acpira-paused]::before,:root[data-acpira-paused]::after,:root[data-acpira-paused] *::before,:root[data-acpira-paused] *::after{animation-play-state:paused!important}</style>
 <script nonce="${n}">${boot}</script>${runtime}
 </head>
 ${cleaned}`;

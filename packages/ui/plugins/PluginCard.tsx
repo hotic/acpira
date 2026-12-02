@@ -198,7 +198,7 @@ export function SkinThumb({ plugin, snapshot, name }: { plugin: string; snapshot
   const still = motion === 'none' || reduced;
   if (!backdropsShown || !html || safe) {
     // No live picture (another host, a skin of colours only, safe mode): drawn like a program's card, its glyph large
-    return <div data-plugin-glyph><Palette strokeWidth={1.75} /></div>;
+    return <div ref={box} data-plugin-glyph><Palette strokeWidth={1.75} /></div>;
   }
   return (
     <div ref={box} className="absolute inset-0">
