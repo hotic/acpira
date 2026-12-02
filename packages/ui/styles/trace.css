@@ -28,6 +28,9 @@
 }
 
 @layer components {
+  html[data-window-blurred] .trace-chip-dot,
+  html[data-window-blurred] .trace-bar-running::after { animation-play-state: paused; }
+
   /* Until the first frame writes them (the layout effect runs before paint, this only guards a detached render) */
   .trace-sheet { --trace-now: 0; --trace-max: 1; }
 

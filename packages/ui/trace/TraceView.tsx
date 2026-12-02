@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, ChevronDown, Sparkle, TriangleAlert, X } fro
 import type { AgentId, AgentTurn, Turn, UserTurn } from '@acpira/shared/transcript';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import { buildTrace, domain, segments, spanEnd, tickStep, walk, type Trace, type TraceSpan } from '@acpira/shared/trace';
+import { useDocumentHidden, useInView } from '../chrome/motion';
 import { t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
 import { Row } from '../ui/Row';
@@ -199,16 +200,21 @@ const Waterfall = memo(function Waterfall({ trace, clock, still, agent, model, p
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   const live = trace.endedAt === undefined;
-  useTicker(live && still === undefined);
+  const sheet = useRef<HTMLDivElement>(null);
+  const seen = useInView(sheet);
+  const hidden = useDocumentHidden();
+  const visible = seen && !hidden;
+  useTicker(live && still === undefined && visible);
   // ms from the origin, as of this render
   const now = (still ?? clock.current()) - trace.origin;
   const duration = spanEnd(trace.root, now) ?? 0;
-  const sheet = useRef<HTMLDivElement>(null);
   const [scale, setScale] = useState<HTMLSpanElement | null>(null);
-  const fit = useTickFit(scale);
+  const { width, fit } = useAxisSize(scale);
   const max = domain(duration, live);
   const step = tickStep(max, fit);
-  useAxisClock(sheet, trace, live, now, still === undefined ? clock : undefined);
+  // IntersectionObserver reports after mount. The first paint already has a valid axis.
+  const [initialAxis] = useState(() => ({ '--trace-now': now, '--trace-max': max }) as CSSProperties);
+  useAxisClock(sheet, trace, live, now, visible ? width : 0, still === undefined ? clock : undefined);
   // While the clock runs the ticks past the axis' end are in place too (the tail shows them, the column's edge clips them),
   // so a growing axis slides them in from the edge; a finished trace keeps the ticks up to its end and lets the rest fade
   const ticks = useTicks(step, live ? max * 2 : max + 1);
@@ -235,7 +241,7 @@ const Waterfall = memo(function Waterfall({ trace, clock, still, agent, model, p
     onOpen: (span, anchor) => setOpen(o => (o?.id === span.id ? undefined : { id: span.id, anchor })),
   };
   return (
-    <div ref={sheet} className="trace-sheet flex min-h-0 flex-1 flex-col" data-trace-live={live || undefined}>
+    <div ref={sheet} style={initialAxis} className="trace-sheet flex min-h-0 flex-1 flex-col" data-trace-live={live || undefined}>
       <dl className="trace-stats mx-pad grid shrink-0 rounded-lg border border-line" style={{ '--trace-cells': cells.length } as CSSProperties}>
         {cells.map(c => (
           <div key={c.label} className="trace-stat flex min-w-0 flex-col gap-1 py-gap">
@@ -284,40 +290,42 @@ const Waterfall = memo(function Waterfall({ trace, clock, still, agent, model, p
   );
 });
 
-// Writes the clock and the axis length onto the waterfall: synchronously after every render (so a frame never paints stale
-// geometry), and every frame while the turn runs or the axis is still gliding to a new length. While live the length follows
-// the clock exactly; a jump (a short turn ending, whose opening window gives way to the turn's own length) glides there
-function useAxisClock(sheet: RefObject<HTMLElement | null>, trace: Trace, live: boolean, now: number, clock?: RefObject<() => number>) {
-  const shown = useRef<number>(undefined);
-  const last = useRef(0);
-  const end = trace.root.end;
-  const place = (at: number, glide: boolean): boolean => {
+// Updating either inherited variable restyles the waterfall. Commit them together once the playhead or
+// a fixed point on the rescaling axis has moved a pixel, and land a finished glide on its exact value.
+function useAxisClock(sheet: RefObject<HTMLElement | null>, trace: Trace, live: boolean, now: number, width: number, clock?: RefObject<() => number>) {
+  const painted = useRef<{ time: number; max: number }>(undefined);
+  useLayoutEffect(() => {
     const el = sheet.current;
-    if (!el) return false;
-    const n = live ? Math.max(0, clock ? clock.current() - trace.origin : now) : end ?? now;
-    const target = domain(n, live);
-    const prev = shown.current ?? target;
-    // A frame's timestamp is when the frame began, which can precede the layout effect's own reading
-    const dt = last.current ? Math.max(0, Math.min(64, at - last.current)) : 16;
-    last.current = at;
-    const next = !glide || live || Math.abs(target - prev) <= target * 0.002 ? target : target + (prev - target) * Math.exp(-dt / GLIDE_MS);
-    shown.current = next;
-    el.style.setProperty('--trace-now', String(n));
-    el.style.setProperty('--trace-max', String(next));
-    return next !== target;
-  };
-  useLayoutEffect(() => { place(performance.now(), canGlide(sheet.current)); });
-  useEffect(() => {
-    const glide = canGlide(sheet.current);
-    let frame = 0;
-    const loop = (at: number) => {
-      const gliding = place(at, glide);
-      if ((live && clock) || gliding) frame = requestAnimationFrame(loop);
+    if (!el || width <= 0) return;
+    const glide = !live && canGlide(el);
+    let shown = painted.current?.max;
+    let last = performance.now();
+    let frame = 0, timer = 0;
+    const step = (at: number) => {
+      const time = live ? Math.max(0, clock ? clock.current() - trace.origin : now) : trace.root.end ?? now;
+      const target = domain(time, live);
+      const dt = Math.max(0, Math.min(64, at - last));
+      last = at;
+      const moving = glide && shown !== undefined && Math.abs(target - shown) > target * 0.002;
+      const max = moving ? target + (shown! - target) * Math.exp(-dt / GLIDE_MS) : target;
+      shown = max;
+      const prev = painted.current;
+      if (!prev || (!live && !moving)
+        || width * Math.abs(time / max - prev.time / prev.max) >= 1
+        || width * Math.abs(max - prev.max) / Math.max(max, prev.max) >= 1) {
+        if (time !== prev?.time) el.style.setProperty('--trace-now', String(time));
+        if (max !== prev?.max) el.style.setProperty('--trace-max', String(max));
+        painted.current = { time, max };
+      }
+      if (moving) frame = requestAnimationFrame(step);
+      else if (live && clock) {
+        // At long durations even the fastest-moving edge takes many frames to travel one pixel.
+        timer = window.setTimeout(() => { frame = requestAnimationFrame(step); }, Math.min(TEXT_TICK_MS, max / width));
+      }
     };
-    frame = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(frame);
-    // A new render re-arms the loop: the turn ended (a glide to its own length) or new data arrived
-  }, [live, clock, trace]);
+    step(last);
+    return () => { cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [sheet, trace, live, now, width, clock]);
 }
 
 // Motion off (the appearance setting or the system's) jumps instead of gliding
@@ -345,22 +353,24 @@ function useTicks(step: number, until: number): { x: number; leaving?: true }[] 
 }
 
 // How many ticks the axis holds (the bar column short of its tail, --trace-tail), a label's room apart (--trace-tick-w)
-function useTickFit(el: HTMLElement | null): number {
-  const [n, setN] = useState(5);
+function useAxisSize(el: HTMLElement | null) {
+  const [size, setSize] = useState({ width: 0, fit: 5 });
   useEffect(() => {
     if (!el) return;
     const measure = () => {
       const style = getComputedStyle(el);
       const room = Number.parseFloat(style.getPropertyValue('--trace-tick-w')) || 1;
       const tail = Number.parseFloat(style.getPropertyValue('--trace-tail')) || 0;
-      setN(Math.max(2, Math.min(6, Math.floor((el.clientWidth - tail) / room))));
+      const width = Math.max(0, el.clientWidth - tail);
+      const fit = Math.max(2, Math.min(6, Math.floor(width / room)));
+      setSize(old => old.width === width && old.fit === fit ? old : { width, fit });
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, [el]);
-  return n;
+  return size;
 }
 
 function findSpan(root: TraceSpan, id: string): TraceSpan | undefined {

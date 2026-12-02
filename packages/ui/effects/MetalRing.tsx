@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useAttended } from './attention';
 import { cn } from '../ui/cn';
 import { BASE_H, BASE_W, clock, createRing, destroyRing, sample, updateRing, type MetalTheme, type Ring, type RingGeometry } from './metalPaint';
 
@@ -19,6 +20,8 @@ export interface MetalRingProps {
 // 2D canvases (no WebGL and no SVG <feGaussianBlur>/<mask> filters, which bloated Skia Graphite/Dawn GPU memory
 // and forced high-frequency compositor commits on Windows WebView2).
 export function MetalRing({ theme = 'dark', paused = false, scale = 1, className, part, children }: MetalRingProps) {
+  const attended = useAttended(!paused);
+  const still = paused || !attended;
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const glowCanvas = useRef<HTMLCanvasElement>(null);
@@ -40,7 +43,7 @@ export function MetalRing({ theme = 'dark', paused = false, scale = 1, className
       return { w, h, r: Math.min(r, Math.min(w, h) / 2) };
     };
     const first = measure();
-    const inst = createRing(cv, first, live.current.theme, live.current.scale, paused);
+    const inst = createRing(cv, first, live.current.theme, live.current.scale, still);
     const state = newGlowState();
     glowState.current = state;
     inst.onFrame = now => {
@@ -80,7 +83,7 @@ export function MetalRing({ theme = 'dark', paused = false, scale = 1, className
     };
   }, []);
 
-  useEffect(() => { if (ring.current) updateRing(ring.current, { paused }); }, [paused]);
+  useEffect(() => { if (ring.current) updateRing(ring.current, { paused: still }); }, [still]);
   useEffect(() => {
     const inst = ring.current;
     if (!inst) return;

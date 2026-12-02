@@ -203,7 +203,7 @@
 /* Session list unread dot: the dot stays lit while a copy of it ripples outward and fades. Play three ripples on arrival
    and then rest on the solid dot: an infinite ripple on idle unread rows or UpdateDot kept full-refresh GPU commits running forever */
 .unread-halo { position: relative; }
-.unread-halo::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: inherit; opacity: 0; will-change: transform, opacity; animation: acp-halo 2s steps(40, end) 3; }
+.unread-halo::after { content: ''; position: absolute; inset: 0; border-radius: inherit; background: inherit; opacity: 0; animation: acp-halo 2s steps(40, end) 3; }
 @keyframes acp-halo { from { opacity: 0.6; transform: scale(1); } to { opacity: 0; transform: scale(2.6); } }
 /* The other session list marks each move their own way, so a glance tells them apart without relying on colour alone.
    Waiting beats like a heart (it needs the user), error double-flashes every few seconds, and background work is a dot
@@ -242,7 +242,7 @@
 /* acpira.appearance.motion = none: the same kill switch as the OS preference. Two live-status signals
    survive it: the Orb (a canvas, simply unaffected) and the session list's working ring below. */
 [data-motion="none"] * { transition: none !important; animation: none !important; }
-[data-motion="none"] *::before, [data-motion="none"] *::after { transition: none !important; animation: none !important; }
+[data-motion="none"] *::before, [data-motion="none"] *::after, [data-motion="none"] *::marker { transition: none !important; animation: none !important; }
 /* The working ring is the list's only "still running" signal (a list item has no verb to shimmer), so it keeps turning. */
 [data-motion="none"] .live-spin { animation: var(--animate-spin) !important; animation-timing-function: steps(24, end) !important; }
 [data-motion="none"] .shimmer { color: var(--fg-2); }
@@ -251,14 +251,17 @@
    keeps document.hidden false on unfocused visible windows, which otherwise burns GPU and compositor cycles nonstop.
    Pseudo-elements cannot appear inside :is() per CSS Selectors 4, so .unread-halo::after is listed separately */
 html[data-window-blurred] .unread-halo::after,
+html[data-window-blurred] .dv-glyph-dot::after,
 html[data-window-blurred] :is(
   .shimmer-band, .shimmer-copy,
   .waiting-pulse, .error-blink, .bg-orbit, .remote-breathe,
-  .compacting-icon path, .goal-live path:first-of-type
+  .compacting-icon path, .context-ring[data-compacting] .context-ring-arc, .goal-live path:first-of-type,
+  .composer-field[data-rewriting], .wl-glint, .wl-ring, .dv-phone-scan, .dv-qr-mark,
+  .animate-pulse, .animate-spin:not(.live-spin)
 ) { animation-play-state: paused !important; }
 html[data-window-blurred] .live-spin { animation-timing-function: steps(12, end) !important; }
 @media (prefers-reduced-motion: reduce) {
-  .acp-shell *, .acp-shell *::before, .acp-shell *::after { animation: none !important; transition: none !important; }
+  .acp-shell *, .acp-shell *::before, .acp-shell *::after, .acp-shell *::marker { animation: none !important; transition: none !important; }
   .acp-shell .shimmer { color: var(--fg-2); }
   .acp-shell .shimmer-clip { display: none; }
 }

@@ -276,11 +276,10 @@ function wake() {
   scheduleNext();
 }
 
-if (typeof document !== 'undefined') document.addEventListener('visibilitychange', wake);
-
 export function createRing(canvas: HTMLCanvasElement, geo: RingGeometry, theme: MetalTheme, scale: number, paused: boolean): Ring {
   if (!rings.size) {
     start = performance.now();
+    document.addEventListener('visibilitychange', wake);
     unsubFocus = subscribeWindowFocused(wake);
   }
   const ring: Ring = {
@@ -310,6 +309,7 @@ export function destroyRing(ring: Ring) {
   ring.field.width = ring.field.height = 0;
   if (!rings.size) {
     stopLoop();
+    document.removeEventListener('visibilitychange', wake);
     unsubFocus?.();
     unsubFocus = undefined;
   }

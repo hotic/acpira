@@ -59,6 +59,8 @@
 }
 
 @layer components {
+  html[data-window-blurred] :is(.subagent-mark-bead, .sidekick-pulse) { animation-play-state: paused !important; }
+
   /* Two-line child rows keep the title and state readable while long activity text gives up width first. */
   .subagent-row {
     overflow: hidden;

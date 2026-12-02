@@ -1,3 +1,4 @@
+import { isWindowFocused, subscribeWindowFocused } from '../chrome/motion';
 import { IMAGE_GEN } from './presets';
 
 // The image generation card's pixel mosaic: a drifting ridged-noise field quantised into square cells with hairline
@@ -187,6 +188,9 @@ interface Renderer {
   raf: number;
   lastFrame: number;
   lastTick: number;
+  timer?: number;
+  releaseTimer?: number;
+  offFocus?: () => void;
 }
 
 let shared: Renderer | null | undefined;
@@ -243,7 +247,7 @@ function renderer(): Renderer | null {
   if (!gl) return (shared = null);
   const r: Renderer = { canvas, gl, progs: null, lost: false, cards: new Set(), raf: 0, lastFrame: 0, lastTick: 0 };
   try { r.progs = build(gl); } catch (e) { console.error(e); return (shared = null); }
-  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); r.lost = true; r.progs = null; cancelAnimationFrame(r.raf); r.raf = 0; });
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); r.lost = true; r.progs = null; stop(r); });
   canvas.addEventListener('webglcontextrestored', () => {
     r.lost = false;
     try { r.progs = build(gl); } catch { return; }
@@ -329,23 +333,56 @@ function draw(r: Renderer, card: Card) {
 
 const live = (c: Card) => c.visible && !c.paused;
 
-const tick = (now: number) => {
+function stop(r: Renderer) {
+  cancelAnimationFrame(r.raf);
+  clearTimeout(r.timer);
+  r.raf = 0;
+  r.timer = undefined;
+}
+
+function canDraw(r: Renderer) {
+  return !r.lost && !document.hidden && isWindowFocused() && [...r.cards].some(live);
+}
+
+function tick(now: number) {
   const r = shared;
-  if (!r || r.lost || ![...r.cards].some(live)) { if (r) r.raf = 0; return; }
-  r.raf = requestAnimationFrame(tick);
-  const interval = 1000 / IMAGE_GEN.fps, since = now - r.lastFrame;
-  if (since < interval) return;
-  r.lastFrame = now - since % interval;
+  if (!r) return;
+  r.raf = 0;
+  if (!canDraw(r)) return;
+  const step = 1000 / IMAGE_GEN.fps;
   const dt = (now - r.lastTick) / 1000;
   r.lastTick = now;
+  r.lastFrame = Math.min(now, Math.max(now - step, r.lastFrame + step));
   for (const c of r.cards) if (live(c)) { c.time += dt; draw(r, c); }
-};
+  pace(r);
+}
+
+function pace(r: Renderer) {
+  const wait = r.lastFrame + 1000 / IMAGE_GEN.fps - performance.now();
+  if (wait <= 2) r.raf = requestAnimationFrame(tick);
+  else r.timer = window.setTimeout(() => {
+    r.timer = undefined;
+    if (canDraw(r)) r.raf = requestAnimationFrame(tick);
+  }, wait - 2);
+}
 
 function wake() {
   const r = shared;
-  if (!r || r.lost || r.raf) return;
+  if (!r) return;
+  if (!canDraw(r)) { stop(r); return; }
+  if (r.raf || r.timer !== undefined) return;
   r.lastTick = r.lastFrame = performance.now();
-  r.raf = requestAnimationFrame(tick);
+  pace(r);
+}
+
+// Keep the compiled programs across visits. Give the largest card's drawing buffer and FBO storage back after a grace.
+function shrink(r: Renderer) {
+  r.releaseTimer = undefined;
+  if (r.cards.size || r.lost || !r.progs) return;
+  r.canvas.width = r.canvas.height = 1;
+  r.gl.bindTexture(r.gl.TEXTURE_2D, r.progs.tex);
+  r.gl.texImage2D(r.gl.TEXTURE_2D, 0, r.gl.RGBA8, 1, 1, 0, r.gl.RGBA, r.gl.UNSIGNED_BYTE, null);
+  r.progs.texW = r.progs.texH = 1;
 }
 
 export interface MosaicHandle {
@@ -363,6 +400,8 @@ export function createMosaic(canvas: HTMLCanvasElement, w: number, h: number, lo
   if (!r || !ctx) return null;
   // A random start in the field, so cards side by side differ
   const card: Card = { canvas, ctx, w, h, look, visible: true, paused: false, time: Math.random() * 1000 };
+  clearTimeout(r.releaseTimer);
+  if (!r.cards.size) r.offFocus = subscribeWindowFocused(wake);
   r.cards.add(card);
   draw(r, card);
   wake();
@@ -370,8 +409,16 @@ export function createMosaic(canvas: HTMLCanvasElement, w: number, h: number, lo
   return {
     setSize(nw, nh) { if (nw !== card.w || nh !== card.h) { card.w = nw; card.h = nh; redraw(); } },
     setLook(next) { card.look = next; redraw(); },
-    setVisible(v) { card.visible = v; if (v) wake(); },
-    setPaused(p) { card.paused = p; if (!p) wake(); },
-    destroy() { r.cards.delete(card); },
+    setVisible(v) { card.visible = v; wake(); },
+    setPaused(p) { card.paused = p; wake(); },
+    destroy() {
+      if (!r.cards.delete(card)) return;
+      wake();
+      if (!r.cards.size) {
+        r.offFocus?.();
+        r.offFocus = undefined;
+        r.releaseTimer = window.setTimeout(() => shrink(r), 15_000);
+      }
+    },
   };
 }
