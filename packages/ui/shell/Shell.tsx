@@ -660,10 +660,11 @@ export function Shell(p: ShellProps) {
   });
   const { folderOver, folderDrop } = useFolderDrop(desktop, on.categoryOp, openProject);
 
-  // On the left the column is the app's navigation (Codex / Claude desktop): new session, search and import lead it,
-  // settings sit at its foot, and the chat header drops its own plus and settings while the column is docked. The files
-  // layout docks it at the right edge with the same rows and keeps the gear at the bottom-left, under the explorer
-  const nav = position === 'left';
+  // Beside the chat the column is the app's navigation (Codex / Claude desktop) on either side: new session and search
+  // lead it, settings sit at its foot, and the chat header drops its own plus and settings while the column is
+  // docked. The files layout docks it at the right edge with the same rows and keeps the gear at the bottom-left, under
+  // the explorer. Only the header's history popover keeps the compact panel layout
+  const nav = position !== 'hidden';
   // A boolean, so a pushed agent list that changes nothing here keeps the cached gear
   const agentUpdate = agentUpdates(p.agents);
   const gear = useMemo(() => (desktop && p.onOpenSettings

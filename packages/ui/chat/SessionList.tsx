@@ -111,8 +111,8 @@ export interface SessionListProps {
   onCategoryOp?: (op: CategoryOp, file?: string) => void;
   // "New session in this category" (desktop offers it on every project's categories; IDE shells only on the window's own)
   onNewInCategory?: (category: string, cwd?: string) => void;
-  // The docked left column's navigation layout (Codex / Claude desktop style): new session, search and import as rows on
-  // top, then quiet section labels (pinned, projects / sessions) carrying the filter and "new category"
+  // The docked column's navigation layout (Codex / Claude desktop style): new session and search as rows on top, then
+  // quiet section labels (pinned, projects / sessions) carrying import, the filter and "new category"
   nav?: boolean;
   // The nav layout's "new session" row: picks the agent from the same menu as the header's plus
   onNew?: (agent: AgentId) => void;
@@ -857,7 +857,6 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       onList={onListNative}
       onImport={onImportNative}
       onSelect={onSelect}
-      row={nav}
     />
   );
   // Desktop: in the rows' geometry (an empty lead slot, then the text where titles start), not centred in the column
@@ -948,7 +947,6 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           <NavSearch part="session-search" value={query} onChange={setQuery} autoFocus={autoFocus} quiet={desktop} hint={desktop && shortcutLabel('K')}
             placeholder={desktop ? t('session.searchShort') : onSearch ? t('session.searchContent') : t('session.search')}
             label={onSearch ? t('session.searchContent') : t('session.search')} />
-          {!desktop && importer}
         </div>
         <NavDivider />
         {/* The scroller bleeds through the panel's padding like the other layout's, so the thumb rides the panel edge. Its gutter
@@ -1035,8 +1033,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                   : <button type="button" title={t('session.project.add')} aria-label={t('session.project.add')} onClick={onAddProject} className={SECTION_ACT}>
                     <FolderPlus className="size-icon" strokeWidth={1.5} />
                   </button>)}
-                {/* Desktop: importing an agent's own sessions sits with the folder and the filter (it left the start page's bar) */}
-                {desktop && onListNative && onImportNative && (
+                {/* Importing an agent's own sessions sits with the folder and the filter, never as a row of its own */}
+                {onListNative && onImportNative && (
                   <ImportSessions agents={agents} agentFilter={agentFilter} activeAgent={activeAgent} native={nativeSessions}
                     onList={onListNative} onImport={onImportNative} onSelect={onSelect} action />
                 )}
