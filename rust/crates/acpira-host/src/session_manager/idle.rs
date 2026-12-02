@@ -9,6 +9,9 @@ use crate::acp::session::AcpSession;
 use crate::store::record::RecordSource;
 use crate::store::session_lease::Claim;
 
+/// How long a finished, restorable summoned child CLI may stay idle before its process is reclaimed.
+const IDLE_RELAY_RELEASE: Duration = Duration::from_secs(5 * 60);
+
 /// Every IDLE_SWEEP, background sessions with nothing in flight give their agent process back (`release_idle`)
 pub(super) async fn idle_loop(weak: Weak<SessionManager>) {
   loop {
@@ -18,6 +21,7 @@ pub(super) async fn idle_loop(weak: Weak<SessionManager>) {
       return;
     }
     m.release_idle(IDLE_RELEASE, IDLE_KEEP).await;
+    m.reclaim_idle_relays(IDLE_RELAY_RELEASE).await;
   }
 }
 
@@ -71,6 +75,15 @@ impl SessionManager {
       self.emit_sessions();
     }
     released
+  }
+
+  /// Reclaim idle restorable summoned child processes across all live sessions (including the visible one).
+  pub async fn reclaim_idle_relays(&self, after: Duration) -> usize {
+    let mut reclaimed = 0;
+    for s in self.live_sessions() {
+      reclaimed += s.reclaim_idle_relays(after).await;
+    }
+    reclaimed
   }
 
   /// Close one idle session's agent process; false when a viewer landed on it or it changed meanwhile. Until the old

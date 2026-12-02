@@ -443,3 +443,33 @@ async fn a_round_still_connecting_when_its_turn_is_edited_away_never_sends_its_t
   tokio::time::sleep(Duration::from_millis(300)).await;
   assert!(!target.exists(), "the edited-away round still ran its task");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_restorable_relay_child_is_reclaimed_and_resumes_on_follow_up() {
+  let fake = fake_or_skip!();
+  let native = tempfile::tempdir().unwrap();
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_SESSION_DIR": native.path() } }));
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fake-worker", "relay: first")).await);
+  assert!(ok && text.starts_with("reply to relay: first (round 1"), "{text}");
+  let thread = thread_of(&text);
+  let peer_before = nodes(&s)[0]["harness"]["sessionId"].as_str().unwrap().to_owned();
+
+  // Too recent: stays warm.
+  assert_eq!(s.0.reclaim_idle_relays(Duration::from_secs(3600)).await, 0);
+  // Past the idle wait: process is reclaimed while keeping its native session id on the tree.
+  assert_eq!(s.0.reclaim_idle_relays(Duration::ZERO).await, 1);
+  assert_eq!(s.0.reclaim_idle_relays(Duration::ZERO).await, 0);
+  assert!(h.logs().iter().any(|l| l.contains("idle, child process released")));
+
+  // Follow-up on the same thread transparently spawns a fresh child and resumes the same native session.
+  let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "relay: second") }).await);
+  assert!(ok && text.starts_with("reply to relay: second"), "{text}");
+  let all = nodes(&s);
+  assert_eq!(all.len(), 2);
+  assert_eq!(all[1]["harness"]["round"], 2);
+  assert_eq!(all[1]["harness"]["sessionId"], peer_before);
+  assert_eq!(h.logs().iter().filter(|l| l.contains("relay ") && l.contains("spawn ")).count(), 2);
+}

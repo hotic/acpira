@@ -218,6 +218,71 @@ impl AcpSession {
     }
   }
 
+  /// Reclaim idle summoned child processes whose CLI supports resuming or loading their native session.
+  /// Keeps the thread's native session id on the subagent tree so a later follow-up restores transparently.
+  pub async fn reclaim_idle_relays(self: &Arc<Self>, after: std::time::Duration) -> usize {
+    let now = tokio::time::Instant::now();
+    let victims: Vec<(String, super::RelayProc)> = {
+      let mut c = self.core.lock();
+      if c.relays.closed {
+        return 0;
+      }
+      let due: Vec<String> = c
+        .relays
+        .procs
+        .iter()
+        .filter(|(thread, rp)| {
+          rp.restorable
+            && !rp.peer.is_empty()
+            && rp.idle_since.is_some_and(|since| now.duration_since(since) >= after)
+            && !c.relays.rounds.contains_key(*thread)
+            && !c.relays.owes(thread)
+            && c.tree.relay_latest(thread).is_none_or(|r| r.state != SubagentState::Running)
+            && !c.perms.pending.iter().any(|p| p.node_id.as_deref().and_then(|id| c.tree.relay_thread_of(id)).as_deref() == Some(thread.as_str()))
+            && !c.questions.pending.iter().any(|q| q.node_id.as_deref().and_then(|id| c.tree.relay_thread_of(id)).as_deref() == Some(thread.as_str()))
+        })
+        .map(|(thread, _)| thread.clone())
+        .collect();
+      let mut picked = Vec::new();
+      for thread in due {
+        let live_task = c
+          .tree
+          .task_state(&super::route_key(&thread))
+          .is_some_and(|(st, _)| crate::acp::transcript::normalize::has_live_async_task(st));
+        if live_task {
+          continue;
+        }
+        if let Some(rp) = c.relays.procs.remove(&thread) {
+          picked.push((thread, rp));
+        }
+      }
+      picked
+    };
+    if victims.is_empty() {
+      return 0;
+    }
+    let count = victims.len();
+    let mut peers = Vec::new();
+    let mut ends = tokio::task::JoinSet::new();
+    for (thread, rp) in victims {
+      self.log(&format!("relay {}: idle, child process released", super::short(&thread)));
+      if !rp.peer.is_empty() {
+        peers.push(rp.peer);
+      }
+      let proc = rp.proc;
+      let host = rp.host;
+      ends.spawn(async move {
+        proc.kill().await;
+        drop(host);
+      });
+    }
+    while ends.join_next().await.is_some() {}
+    if self.remote_folder().is_some() && !peers.is_empty() {
+      self.close_host_jobs(peers).await;
+    }
+    count
+  }
+
   /// The session closes: no round starts from now on. Answers its children's processes, for the caller to end, and the
   /// count of starts still in flight (each ends its own process once it sees the close), for the caller to wait on
   pub(crate) fn relay_close(&self, c: &mut Core) -> (Vec<Arc<AgentProcess>>, watch::Receiver<usize>) {

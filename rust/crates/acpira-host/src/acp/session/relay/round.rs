@@ -14,7 +14,7 @@ use acpira_shared::transcript::Draft;
 use super::controls::{current_mode, relay_approval, relay_controls, relay_mode, running_controls, sidekick_unbound, stuck_in_bypass};
 use super::steer::GuidanceRx;
 use super::texts::{change_note, compose_brief, round_edits, short, wake_text};
-use super::{HostRun, MAX_WAKES, NOTE_FILES, Owed, PACK_NAME, RelayHandlers, RelayProc, Round, Starting, route_key};
+use super::{HostRun, MAX_WAKES, NOTE_FILES, Owed, PACK_NAME, RelayHandlers, RelayProc, Round, Starting, next_relay_proc_id, route_key};
 use crate::acp::session::attachments::{prepare_prompt, prompt_caps_of};
 use crate::acp::session::turn_usage::prompt_usage_of;
 use crate::acp::session::updates::current_turn_index;
@@ -323,9 +323,11 @@ impl AcpSession {
     let dir = self.child_cwd(stand.as_ref());
     let bin = self.deps.registry.resolve_binary(&r.persona.agent).await.ok_or_else(|| anyhow!("{} is not installed", def.name))?;
     let quiet = Arc::new(AtomicBool::new(false));
+    let proc_id = next_relay_proc_id();
     let handlers: Arc<dyn ClientHandlers> = Arc::new(RelayHandlers {
       session: self.me.clone(),
       thread: thread.to_owned(),
+      id: proc_id,
       builtin: r.persona.agent == crate::acp::agents::registry::SELF_AGENT_ID,
       quiet: quiet.clone(),
     });
@@ -376,12 +378,17 @@ impl AcpSession {
       s
     });
     let wire = host.wire_mode(r.mode);
+    let restorable = {
+      let caps = proc.caps();
+      crate::json::truthy(caps.get("sessionCapabilities").and_then(|s| s.get("resume")))
+        || crate::json::truthy(caps.get("loadSession"))
+    };
     // Registered before anything else can fail, so the close or a failed open always ends it
     let closed = {
       let mut c = self.core.lock();
       if !c.relays.closed && !r.cancel.is_cancelled() {
         let rp = RelayProc {
-          proc: proc.clone(), peer: String::new(), opened: Value::Null, start_mode: None, mode: None,
+          id: proc_id, proc: proc.clone(), peer: String::new(), restorable, idle_since: None, opened: Value::Null, start_mode: None, mode: None,
           applied: (None, None, None), turn_seen: false, activity: tokio::sync::watch::channel(Default::default()).0, host,
         };
         c.relays.procs.insert(thread.to_owned(), rp);

@@ -508,6 +508,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         let Core { tree, state, .. } = &mut *c;
         tree.relay_link_call(&node, &call.tool_call_id, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
       }
+      if let Some(rp) = c.relays.procs.get_mut(&thread) {
+        rp.idle_since = None;
+      }
       c.relays.rounds.insert(thread.clone(), rx);
       let input = c.relays.open_input(&node);
       c.relays.cancels.insert(node.clone(), cancel.clone());
@@ -546,6 +549,9 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
         }
         me.drain_terminal(&mut c);
         c.relays.rounds.remove(&round.thread);
+        if let Some(rp) = c.relays.procs.get_mut(&round.thread) {
+          rp.idle_since = Some(tokio::time::Instant::now());
+        }
         c.relays.inputs.remove(&round.node);
         c.relays.cancels.remove(&round.node);
         c.relays.ended.send_modify(|n| *n += 1);

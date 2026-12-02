@@ -13,8 +13,14 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+
+static NEXT_RELAY_PROC_ID: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn next_relay_proc_id() -> u64 {
+  NEXT_RELAY_PROC_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -116,9 +122,15 @@ impl HostRun {
 
 /// One thread's process and native session
 pub(crate) struct RelayProc {
+  /// Monotonic spawn generation so a late `on_exit` from a reclaimed process never removes its replacement.
+  pub(super) id: u64,
   pub proc: Arc<AgentProcess>,
   /// The native session id; empty while the session is still being opened
   pub peer: String,
+  /// True when the CLI advertised `session/resume` or `session/load`, so an idle process can be reclaimed safely.
+  pub(super) restorable: bool,
+  /// When the latest round on this thread finished; None while opening or running.
+  pub(super) idle_since: Option<tokio::time::Instant>,
   /// The session's modes and config options as last known: the open / load / resume answer, then every change
   opened: Value,
   /// The CLI mode the session opened in: a work round after a consult switches back to it
@@ -301,6 +313,7 @@ struct PendingCall {
 struct RelayHandlers {
   session: Weak<AcpSession>,
   thread: String,
+  id: u64,
   /// The built-in agent's child: the only one whose `_acpira/remoteTool` requests are carried out
   builtin: bool,
   /// A session/load replays the thread's earlier rounds; those are already in their own nodes
@@ -429,7 +442,10 @@ impl ClientHandlers for RelayHandlers {
   fn on_exit(&self, code: Option<i32>, signal: Option<String>) {
     let Some(s) = self.session.upgrade() else { return };
     s.log(&format!("relay {}: exit code={code:?} signal={signal:?}", short(&self.thread)));
-    s.core.lock().relays.procs.remove(&self.thread);
+    let mut c = s.core.lock();
+    if c.relays.procs.get(&self.thread).is_some_and(|rp| rp.id == self.id) {
+      c.relays.procs.remove(&self.thread);
+    }
   }
 }
 
