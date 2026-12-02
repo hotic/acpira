@@ -17,6 +17,8 @@ export interface SessionPatch {
 // The view a patch leads to, or undefined when the page does not hold the view it was computed against
 export function applySessionPatch(current: SessionView | undefined, p: SessionPatch): SessionView | undefined {
   if (!current || current.id !== p.id || current.rev !== p.base || current.turns.length < p.keep) return undefined;
+  // Loading history moves the window without advancing rev. Patch indices are relative to that window.
+  if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) return undefined;
   const tail = p.turns.slice();
   if (p.keepBlocks !== undefined) {
     const base = current.turns[p.keep];
