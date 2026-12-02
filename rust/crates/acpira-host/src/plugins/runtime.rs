@@ -285,6 +285,7 @@ pub struct Runtimes {
   redirect: parking_lot::RwLock<Option<crate::acp::session::plugin_hooks::RedirectFn>>,
   /// Off until the composition root turns it on: `acpira plugin list` and the tests of other parts start no process
   enabled: AtomicBool,
+  draining: AtomicBool,
   /// The composition root promised `host_call` (`enable_before_host`): early calls wait for it
   host_coming: AtomicBool,
   sync: tokio::sync::Mutex<()>,
@@ -318,6 +319,7 @@ impl Runtimes {
       next_page: Default::default(),
       on_contributed: Default::default(),
       enabled: AtomicBool::new(false),
+      draining: AtomicBool::new(false),
       host_coming: AtomicBool::new(false),
       sync: Default::default(),
       plugin_settled: tokio::sync::Notify::new(),
@@ -410,6 +412,9 @@ impl Runtimes {
   /// Replace the accounts `plugin`'s process of version `hash` lists (`accounts/set`). Only the version in effect
   /// lists: a process being replaced cannot overwrite what its successor said
   pub fn set_live_accounts(&self, plugin: &str, hash: &str, raw: &[Value], removable: bool) -> Result<usize, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
     let accounts = self.accounts.read().clone().ok_or("this engine keeps no accounts")?;
     // Held through the change, as for model sources: a plugin leaving meanwhile cannot have its accounts land after
     // its departure dropped them
@@ -428,6 +433,9 @@ impl Runtimes {
   /// Drop what `plugin` listed: its process exited, or a new version runs that has not listed its own yet. Nothing a
   /// plugin lists outlives the process that vouches for it
   fn drop_live_accounts(&self, plugin: &str, unless_from: Option<&str>) {
+    if self.draining() {
+      return;
+    }
     let mut lists = self.account_lists.lock();
     if lists.get(plugin).is_none_or(|h| unless_from.is_some_and(|keep| h == keep)) {
       return;
@@ -460,6 +468,9 @@ impl Runtimes {
     }
     let Some(dir) = self.data_root.parent() else { return };
     let _one = self.providers_write.lock();
+    if self.draining() {
+      return;
+    }
     let providers = self.sources();
     let path = dir.join(acpira_shared::providers::PROVIDERS_FILE);
     let file = acpira_shared::providers::ProvidersFile { version: acpira_shared::providers::PROVIDERS_VERSION, providers, ..Default::default() };
@@ -632,8 +643,24 @@ impl Runtimes {
     self.redirect.read().clone()
   }
 
+  pub(crate) fn draining(&self) -> bool {
+    self.draining.load(Ordering::Acquire)
+  }
+
+  pub(crate) fn revoke_missing(&self, active: &[Arc<Active>]) {
+    self.wanted.lock().retain(|w| active.iter().any(|a| w.id == a.id && w.hash == a.hash));
+    self.present.write().retain(|id, _| active.iter().any(|a| &a.id == id));
+    self.plugin_settled.notify_waiters();
+  }
+
+  pub(crate) fn begin_drain(&self) {
+    let _stage = self.wanted.lock();
+    self.draining.store(true, Ordering::Release);
+    self.plugin_settled.notify_waiters();
+  }
+
   pub fn enabled(&self) -> bool {
-    self.enabled.load(Ordering::Relaxed)
+    !self.draining() && self.enabled.load(Ordering::Acquire)
   }
 
   fn data_dir(&self, id: &str) -> PathBuf {

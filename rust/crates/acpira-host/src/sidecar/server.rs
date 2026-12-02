@@ -199,7 +199,7 @@ impl crate::machine_engine::launcher::EngineWatch for Engine {
   }
 
   fn busy_or_in_flight(&self) -> bool {
-    self.busy() || self.runtime().is_some_and(|rt| rt.manager.in_flight())
+    self.busy() || self.runtime().is_some_and(|rt| rt.in_flight())
   }
 
   fn retire(&self, reason: &str) {
@@ -350,6 +350,7 @@ impl Engine {
   /// Resolves once a persistent engine has had no wire and no running turn for `grace` in a row (or has ended); keeps
   /// session leases current meanwhile. The caller stops taking connections, then calls `stop`
   pub async fn idle(self: &Arc<Self>, grace: Duration) {
+    let mut blockers = BTreeMap::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
     loop {
       // Woken early when a wire comes or goes; a turn ending is caught by the next tick
@@ -367,13 +368,36 @@ impl Engine {
         // Sessions nobody can be shown here any more go now, so the successor opens them; running ones when they end
         if draining {
           rt.manager.release_idle(Duration::ZERO, 0).await;
+          rt.drain_tick().await;
+          let mut now = rt.manager.drain_blockers();
+          now.extend(rt.connections.foreground_aliases().into_iter().map(|a| format!("ssh={a} phase=foreground")));
+          if self.hosting() {
+            now.push("phase=gateway".into());
+          }
+          if !*self.wires_released.borrow() && self.wire_count() > 0 {
+            now.push(format!("phase=handover wires={}", self.wire_count()));
+          }
+          let now: std::collections::BTreeSet<_> = now.into_iter().collect();
+          blockers.retain(|reason, since: &mut std::time::Instant| {
+            let stays = now.contains(reason);
+            if !stays {
+              self.log(&format!("drain blocker cleared age={}s {reason}", since.elapsed().as_secs()));
+            }
+            stays
+          });
+          for reason in now {
+            blockers.entry(reason.clone()).or_insert_with(|| {
+              self.log(&format!("drain blocker age=0s {reason}"));
+              std::time::Instant::now()
+            });
+          }
         }
       }
       let grace = if draining { Duration::ZERO } else { grace };
       let wires = if draining && *self.wires_released.borrow() { 0 } else { self.wire_count() };
       // A handed-over engine ends with no window, so it waits for every unfinished piece of work, not just turns. One
       // running the gateway waits for its devices, which may connect at any time
-      let busy = |e: &Self| e.busy() || e.hosting() || (draining && e.runtime().is_some_and(|rt| rt.manager.in_flight()));
+      let busy = |e: &Self| e.busy() || e.hosting() || (draining && e.runtime().is_some_and(|rt| rt.in_flight()));
       if wires > 0 || busy(self) {
         idle_since = None;
         continue;
@@ -417,6 +441,16 @@ impl Engine {
     self.draining.load(Ordering::Acquire)
   }
 
+  fn begin_drain(&self) -> bool {
+    if self.draining.swap(true, Ordering::AcqRel) {
+      return false;
+    }
+    if let Some(rt) = self.runtime() {
+      rt.begin_drain();
+    }
+    true
+  }
+
   /// Whether this engine runs inside an SSH login whose credential store (macOS keychain) is locked right now
   async fn keychain_locked_ssh(&self) -> bool {
     if self.ssh_connection.is_none() && !crate::platform::engine_layout::over_ssh() {
@@ -442,7 +476,7 @@ impl Engine {
     if !newer && !locked_handover {
       return Err(format!("{successor} does not replace {}", self.opts.version));
     }
-    if self.draining.swap(true, Ordering::AcqRel) {
+    if !self.begin_drain() {
       return Ok(());
     }
     if newer {
@@ -475,7 +509,7 @@ impl Engine {
   /// endpoint and every wire go now, so each shell reconnects and starts a fresh engine, and this one ends once its
   /// work has (`idle`)
   pub fn retire(&self, reason: &str) {
-    if !self.persistent || self.draining.swap(true, Ordering::AcqRel) {
+    if !self.persistent || !self.begin_drain() {
       return;
     }
     self.log(&format!("draining: {reason}"));
@@ -589,25 +623,11 @@ impl Engine {
     } else {
       other_login(self.ssh_connection.as_deref(), hello.client.ssh_connection.as_deref())
     };
-    if !another_session || !self.inner.lock().wires.is_empty() || self.busy() || !rt.credentials_locked().await {
+    if !another_session || !self.inner.lock().wires.is_empty() || !rt.credentials_locked().await || rt.in_flight() {
       return false;
     }
-    let mut inner = self.inner.lock();
-    // A wire that joined meanwhile keeps the engine
-    if !inner.wires.is_empty() {
-      return false;
-    }
-    inner.sealed = true;
-    let was_hosting = self.hosting();
-    drop(inner);
-    if was_hosting {
-      // Release the endpoint and gateway at once; the rejected shell reconnects and starts the replacement engine,
-      // and `left_devices` has `serve` kick the login service if no shell comes back
-      self.retire("a window or peer joined while the keychain is locked for this engine's SSH login");
-    } else {
-      self.log("retiring: a window or peer joined while the keychain is locked for this engine's SSH login");
-      self.changed.notify_waiters();
-    }
+    // Take the same drain path as an upgrade. idle rechecks all work under init before sealing.
+    self.retire("a window or peer joined while the keychain is locked for this engine's SSH login");
     true
   }
 
@@ -869,6 +889,9 @@ impl Wire {
           match created {
             Ok(rt) => {
               engine.inner.lock().runtime = Some(rt.clone());
+              if engine.draining() {
+                rt.begin_drain();
+              }
               Ok(rt)
             }
             Err(e) => Err(e),

@@ -77,6 +77,8 @@ pub struct AgentPool {
   spawn_env: Option<SpawnEnv>,
   slots: Arc<parking_lot::Mutex<HashMap<String, Slot>>>,
   seq: std::sync::atomic::AtomicU64,
+  stopped: std::sync::atomic::AtomicBool,
+  closing: std::sync::OnceLock<(DisposedProcs, tokio::sync::watch::Receiver<bool>)>,
 }
 
 pub fn pool_key(agent: &str, cwd: &str, account: Option<&str>) -> String {
@@ -85,13 +87,13 @@ pub fn pool_key(agent: &str, cwd: &str, account: Option<&str>) -> String {
 
 impl AgentPool {
   pub fn new(registry: Arc<dyn Fn() -> Arc<AgentRegistry> + Send + Sync>, log: LogFn, spawn_env: Option<SpawnEnv>) -> Arc<Self> {
-    Arc::new(AgentPool { registry, log, spawn_env, slots: Default::default(), seq: Default::default() })
+    Arc::new(AgentPool { registry, log, spawn_env, slots: Default::default(), seq: Default::default(), stopped: Default::default(), closing: Default::default() })
   }
 
   pub fn ensure(self: &Arc<Self>, agent: &str, cwd: &str, account: Option<&str>) {
     let key = pool_key(agent, cwd, account);
     let mut slots = self.slots.lock();
-    if slots.contains_key(&key) {
+    if self.stopped.load(std::sync::atomic::Ordering::Acquire) || slots.contains_key(&key) {
       return;
     }
     let gen_id = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -233,22 +235,32 @@ impl AgentPool {
   /// Every pooled process, ended before the host exits: SIGTERM now, and the returned future resolves once they are gone (a warming
   /// one is killed as soon as its spawn settles). The list holds each process as soon as it exists, for a hard kill if waiting runs out
   pub fn dispose(&self) -> (DisposedProcs, BoxFuture<()>) {
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let mut exits = tokio::task::JoinSet::new();
-    for slot in self.remove(None) {
-      let seen = seen.clone();
-      exits.spawn(async move {
-        let proc = match slot {
-          Slot::Ready(_, p) => Some(p),
-          Slot::Warming(_, mut rx) => rx.wait_for(Option::is_some).await.ok().and_then(|v| v.clone()).flatten(),
-        };
-        if let Some(p) = proc {
-          seen.lock().push(p.clone());
-          p.kill().await;
-        }
+    self.stopped.store(true, std::sync::atomic::Ordering::Release);
+    let (seen, closed) = self.closing.get_or_init(|| {
+      let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+      let mut exits = tokio::task::JoinSet::new();
+      for slot in self.remove(None) {
+        let seen = seen.clone();
+        exits.spawn(async move {
+          let proc = match slot {
+            Slot::Ready(_, p) => Some(p),
+            Slot::Warming(_, mut rx) => rx.wait_for(Option::is_some).await.ok().and_then(|v| v.clone()).flatten(),
+          };
+          if let Some(p) = proc {
+            seen.lock().push(p.clone());
+            p.kill().await;
+          }
+        });
+      }
+      let (tx, rx) = tokio::sync::watch::channel(false);
+      tokio::spawn(async move {
+        while exits.join_next().await.is_some() {}
+        tx.send_replace(true);
       });
-    }
-    (seen, Box::pin(async move { while exits.join_next().await.is_some() {} }))
+      (seen, rx)
+    });
+    let mut closed = closed.clone();
+    (seen.clone(), Box::pin(async move { let _ = closed.wait_for(|done| *done).await; }))
   }
 }
 

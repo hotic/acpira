@@ -18,12 +18,16 @@ use crate::plugins::host::Active;
 impl Runtimes {
   /// Record what should be running before `apply` runs asynchronously, so startup waiters see `wanted` at once
   pub(crate) fn stage(&self, active: &[Arc<Active>]) {
+    let mut staged = self.wanted.lock();
+    if self.draining() {
+      return;
+    }
     let wanted: Vec<Want> = active
       .iter()
       .filter_map(|a| Want::of(&a.id, &a.hash, &a.dir, &a.manifest))
       .collect();
     *self.present.write() = active.iter().map(|a| (a.id.clone(), a.manifest.version.clone())).collect();
-    *self.wanted.lock() = wanted;
+    *staged = wanted;
   }
 
   /// Wait while an enabled plugin's process has not finished its first start yet, so a session restoring at engine
@@ -92,11 +96,18 @@ impl Runtimes {
     let wanted = self.wanted.lock().clone();
     let mut stopped = vec![];
     for want in &wanted {
+      if self.draining() {
+        break;
+      }
       let current = self.workers.read().get(&want.id).cloned();
       if current.as_ref().is_some_and(|w| w.want.hash == want.hash && !w.conn.is_closed() && w.deps == self.dependencies_of(want)) {
         continue;
       }
       match self.start(want).await {
+        Ok(worker) if self.draining() => {
+          stopped.push(worker);
+          break;
+        }
         Ok(worker) => {
           self.errors.write().remove(&want.id);
           if let Some(old) = self.workers.write().insert(want.id.clone(), worker) {
@@ -123,6 +134,12 @@ impl Runtimes {
           self.schedule_restart(&want.id);
         }
       }
+    }
+    if self.draining() {
+      for w in stopped {
+        w.stop().await;
+      }
+      return;
     }
     let gone: Vec<String> = self.workers.read().keys().filter(|id| !wanted.iter().any(|w| &w.id == *id)).cloned().collect();
     if let Some(accounts) = self.accounts.read().clone() {
@@ -151,9 +168,54 @@ impl Runtimes {
     }
   }
 
+  /// No starts here, even for dependencies. Keep only workers an unfinished session might use
+  /// and the dependencies of those workers. Revoked snapshots always leave.
+  pub(crate) async fn retire_unused(&self, active: &[Arc<Active>], sessions: bool) {
+    use std::collections::BTreeSet;
+
+    let _one = self.sync.lock().await;
+    let stopped = {
+      let mut workers = self.workers.write();
+      let mut keep = BTreeSet::new();
+      let mut needed = Vec::new();
+      for a in active {
+        let c = &a.manifest.contributes;
+        if let Some(w) = workers.get(&a.id)
+          && a.hash == w.want.hash && sessions
+          && (!w.hooks.is_empty() || !w.want.tools.is_empty() || !w.want.def.events.is_empty()
+            || !w.want.def.methods.is_empty() || c.agent.is_some() || c.mcp.is_some() || !c.providers.is_empty()
+            || self.live_providers.read().contains_key(&a.id) || self.account_lists.lock().contains_key(&a.id)
+            || Arc::strong_count(w) > 1)
+        {
+          needed.push(a.id.clone());
+        }
+      }
+      while let Some(id) = needed.pop() {
+        if keep.insert(id.clone()) && let Some(w) = workers.get(&id)
+          && active.iter().any(|a| a.id == id && a.hash == w.want.hash)
+        {
+          needed.extend(w.want.dependencies.keys().chain(w.want.optional.keys()).cloned());
+        }
+      }
+      let mut stopped = vec![];
+      workers.retain(|id, w| {
+        let retain = keep.contains(id) && active.iter().any(|a| a.id == *id && a.hash == w.want.hash);
+        if !retain {
+          stopped.push(w.clone());
+        }
+        retain
+      });
+      stopped
+    };
+    for w in stopped {
+      w.stop().await;
+    }
+  }
+
   /// Stop every process (the engine is shutting down)
   pub async fn stop_all(&self) {
-    self.enabled.store(false, Ordering::Relaxed);
+    self.begin_drain();
+    self.enabled.store(false, Ordering::Release);
     self.plugin_settled.notify_waiters();
     // After a pass under way: it would otherwise put back a worker it was starting
     let _one = self.sync.lock().await;
@@ -170,6 +232,9 @@ impl Runtimes {
   /// `probe`: the activation check, which only proves the process starts and speaks the protocol; it is told so, and
   /// a definition then runs neither `migrate` nor `activate` (no data changes for a version not yet confirmed)
   pub(super) async fn start_as(self: &Arc<Self>, want: &Want, probe: bool) -> Result<Arc<Worker>, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
     let data = self.data_dir(&want.id);
     // A `main` module runs compiled (`build.rs`); the output is rebuilt when missing, from the frozen copy alone
     let command = match want.def.main.as_deref() {
@@ -183,6 +248,9 @@ impl Runtimes {
       None => want.def.command.clone(),
     };
     let mut cmd = crate::plugins::run::command(&command, &want.dir, &data, "").await?;
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(unix)]
     cmd.process_group(0);
@@ -313,6 +381,9 @@ impl Runtimes {
   }
 
   fn schedule_restart(self: &Arc<Self>, id: &str) {
+    if self.draining() {
+      return;
+    }
     let pause = {
       let mut r = self.restarts.lock();
       let e = r.entry(id.to_owned()).or_insert((0, Instant::now()));
@@ -433,3 +504,49 @@ impl StderrTail {
 
 /// Lines the connection to a process may hold unwritten before its events wait in their bounded queue
 const EVENT_BACKLOG: usize = 256;
+
+#[cfg(test)]
+mod drain_tests {
+  use super::*;
+
+  #[tokio::test]
+  async fn drain_fences_queued_applies_probes_and_crash_restarts() {
+    if !crate::plugins::host::on_path("node") {
+      return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("worker.cjs"), r#"
+      require('node:fs').appendFileSync('starts', 'start\n');
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const m = JSON.parse(line);
+        if (m.method === 'initialize') console.log(JSON.stringify({jsonrpc:'2.0', id:m.id, result:{protocolVersion:1}}));
+        if (m.method === 'shutdown') process.exit(0);
+      });
+    "#).unwrap();
+    let manifest = crate::plugins::manifest::parse(br#"{"schema":1,"id":"probe","version":"1.0.0","description":"test",
+      "contributes":{"runtime":{"command":["node","worker.cjs"],"hooks":["prompt"]}}}"#).unwrap().0;
+    let active = [Arc::new(Active { id: "probe".into(), hash: "first".into(), dir: dir.path().into(), manifest })];
+    let rt = Runtimes::new(dir.path().join(".data"), Arc::new(|_| {}));
+    rt.enable(None);
+    rt.sync(&active).await;
+    assert_eq!(rt.running(), ["probe"]);
+    let gate = rt.sync.lock().await;
+    let queued = tokio::spawn({ let rt = rt.clone(); async move { rt.apply().await } });
+    rt.schedule_restart("probe");
+    rt.begin_drain();
+    drop(gate);
+    // A session can still call its installed hook. Revocation or the end of that session
+    // stops it, and neither the queued apply nor the already scheduled backoff can undo it.
+    rt.retire_unused(&active, true).await;
+    assert!(rt.has_hook("prompt"));
+    rt.retire_unused(&[], true).await;
+    queued.await.unwrap();
+    rt.enable(None);
+    rt.sync(&active).await;
+    let want = Want::of("probe", "next", dir.path(), &active[0].manifest).unwrap();
+    assert!(rt.start_as(&want, true).await.is_err());
+    tokio::time::sleep(RESTART_FIRST + Duration::from_millis(50)).await;
+    assert!(rt.running().is_empty());
+    assert_eq!(std::fs::read_to_string(dir.path().join("starts")).unwrap(), "start\n");
+  }
+}

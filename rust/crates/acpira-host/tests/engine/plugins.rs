@@ -330,6 +330,7 @@ rl.on('line', async line => {
   const out = {};
   out.list = await ask('session/list', {});
   out.get = await ask('session/get', { session, turns: 1 });
+  out.selected = await ask('session/act', { message: { type: 'selectSession', id: session } });
   out.rename = await ask('session/act', { message: { type: 'renameSession', id: session, title: 'From a plugin' } });
   out.approve = await ask('session/act', { message: { type: 'permission', sessionId: session, blockId: 'perm-1', optionId: 'allow' } });
   out.yolo = await ask('session/act', { message: { type: 'setMode', sessionId: session, id: 'yolo' } });
@@ -378,6 +379,7 @@ async fn a_plugin_reads_and_acts_on_sessions_through_the_engine_but_cannot_appro
   assert!(r["list"]["sessions"].as_array().unwrap().iter().any(|s| s["id"] == id.as_str()), "{r}");
   // Only the newest turn, and how many were left out
   assert_eq!((r["get"]["session"]["turns"].as_array().unwrap().len(), r["get"]["session"]["turnsLeftOut"].as_u64()), (1, Some(3)), "{r}");
+  assert_eq!(r["selected"]["active"], id);
   assert!(r["rename"]["error"].is_null(), "{r}");
   assert!(r["approve"]["error"].as_str().unwrap().contains("`permission` is not an action a plugin may take"), "{r}");
   // Nor may it switch the session to full access, which would answer its cards
@@ -389,6 +391,8 @@ async fn a_plugin_reads_and_acts_on_sessions_through_the_engine_but_cannot_appro
   assert!(r["answer"]["error"].is_null(), "{r}");
   assert_eq!(r["second"]["answers"]["again"], "no", "{r}");
   until(|| m.m.sessions().iter().any(|s| s.id == id && s.title == "From a plugin"), 5000).await;
+  m.m.detach(&m.v);
+  assert_eq!(m.m.release_idle(std::time::Duration::ZERO, 0).await, [id], "a plugin selection is not a window");
   m.dispose().await;
   rt.stop_all().await;
 }

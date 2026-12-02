@@ -65,6 +65,7 @@ const QUERY_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 pub(super) struct Hosts {
+  stopped: std::sync::atomic::AtomicBool,
   runs: parking_lot::Mutex<HashMap<String, Arc<HostRun>>>,
   sub: parking_lot::Mutex<Option<u64>>,
 }
@@ -368,12 +369,17 @@ impl SessionManager {
   pub(super) fn start_hosts(self: &Arc<Self>) {
     let Some(connections) = self.deps.remote.clone() else { return };
     let weak = Arc::downgrade(self);
+    let mut sub = self.hosts.sub.lock();
+    if self.hosts.stopped.load(Ordering::Acquire) {
+      return;
+    }
     let id = connections.subscribe(Arc::new(move |views: &[ConnectionView]| {
       if let Some(m) = weak.upgrade() {
         m.sync_hosts(views);
       }
     }));
-    *self.hosts.sub.lock() = Some(id);
+    *sub = Some(id);
+    drop(sub);
     self.sync_hosts(&connections.views());
     // Cut-off blob fetches of sessions nobody opened again (`fetch_host_blob`)
     let partials = self.deps.store.partial_dir();
@@ -387,6 +393,7 @@ impl SessionManager {
   }
 
   pub(super) fn stop_hosts(&self) {
+    self.hosts.stopped.store(true, Ordering::Release);
     if let (Some(id), Some(c)) = (self.hosts.sub.lock().take(), self.deps.remote.as_ref()) {
       c.unsubscribe(id);
     }
@@ -456,6 +463,9 @@ impl SessionManager {
     let mut changed = false;
     {
       let mut runs = self.hosts.runs.lock();
+      if self.hosts.stopped.load(Ordering::Acquire) {
+        return;
+      }
       runs.retain(|alias, run| {
         let keep = wanted.contains(&alias.as_str());
         if !keep {

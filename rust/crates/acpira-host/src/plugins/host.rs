@@ -113,6 +113,7 @@ struct ReloadOutcome {
 
 pub struct PluginHost {
   store: PluginStore,
+  reload_gate: parking_lot::Mutex<()>,
   /// Safe mode from the launch (`--safe-mode`, `ACPIRA_SAFE_MODE`)
   forced_safe: bool,
   loaded: parking_lot::RwLock<Arc<Loaded>>,
@@ -138,6 +139,7 @@ impl PluginHost {
     let runtimes = crate::plugins::runtime::Runtimes::new(root.join(crate::plugins::store::DATA), log.clone());
     let host = Arc::new(PluginHost {
       store: PluginStore::new(root),
+      reload_gate: Default::default(),
       forced_safe,
       loaded: Default::default(),
       stamp: Default::default(),
@@ -235,6 +237,11 @@ impl PluginHost {
     self.notify();
   }
 
+  pub(crate) fn begin_drain(&self) {
+    let _gate = self.reload_gate.lock();
+    self.runtimes.begin_drain();
+  }
+
   /// At start: the log line a crash left out, then the first load
   pub async fn start(&self) {
     if let Err(e) = self.store.reconcile().await {
@@ -250,6 +257,7 @@ impl PluginHost {
   /// Read `state.json` again when it changed since the last read (another engine's commit, a hand edit) and load what
   /// it enables; true when what is loaded changed. Cheap when nothing changed: one metadata call
   pub fn reload(&self) -> bool {
+    let gate = self.reload_gate.lock();
     let path = self.store.state_path();
     let stamp = std::fs::metadata(&path).ok().map(|m| (m.modified().ok(), m.len()));
     {
@@ -273,7 +281,15 @@ impl PluginHost {
     let safe_mode = self.forced_safe || state.safe_mode;
     let mut active = vec![];
     let mut errors = BTreeMap::new();
-    if !safe_mode {
+    if self.runtimes.draining() {
+      // Bus touches, polls and tool-time checks can only revoke a snapshot during drain.
+      // In particular a newly enabled version belongs exclusively to the successor.
+      if !safe_mode {
+        active.extend(self.loaded().active.iter().filter(|a| {
+          state.plugins.get(&a.id).is_some_and(|p| p.enabled && p.snapshot == a.hash)
+        }).cloned());
+      }
+    } else if !safe_mode {
       // Load enabled plugins in the saved tile order, with any unlisted plugin following in id order
       let mut enabled_ids: BTreeSet<String> = state.plugins.iter().filter(|(_, e)| e.enabled).map(|(id, _)| id.clone()).collect();
       let mut load_ids = Vec::with_capacity(enabled_ids.len());
@@ -310,6 +326,10 @@ impl PluginHost {
     };
     let next = Arc::new(next);
     *self.loaded.write() = next.clone();
+    if self.runtimes.draining() {
+      self.runtimes.revoke_missing(&next.active);
+    }
+    drop(gate);
     if !same {
       self.runtimes.set_order(next.active.iter().map(|a| a.id.clone()).collect());
       self.runtimes.set_contributed(crate::plugins::runtime::Contributed::of(&next.active));
@@ -636,6 +656,9 @@ impl PluginHost {
   }
 
   async fn reload_snapshot(&self, id: &str, snapshot: &str, require_frame: bool, provenance: Provenance, wait_runtime: bool) -> Result<ReloadOutcome> {
+    if self.runtimes.draining() {
+      bail!("the engine is draining");
+    }
     let state = self.store.load()?;
     let Some(expected) = state.plugins.get(id).filter(|e| e.enabled && e.snapshot == snapshot) else {
       bail!("the enabled plugin version changed; reopen the plugin and try again");

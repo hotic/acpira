@@ -54,6 +54,8 @@ pub struct HostRuntime {
   model_mirror: Arc<crate::remote::host_models::ModelMirror>,
   /// The user's plugins (docs/dev/plugins.md)
   pub plugins: Arc<crate::plugins::host::PluginHost>,
+  plugin_api: Arc<crate::session_manager::plugin_api::Api>,
+  draining: std::sync::atomic::AtomicBool,
   /// Remote access: the paired-devices gateway (docs/dev/host-architecture.md, Remote access gateway)
   pub remote_access: Arc<crate::devices::RemoteAccess>,
   /// The plugins' agents the registry was last built with (`registry_of`)
@@ -309,7 +311,8 @@ impl HostRuntime {
     let toast_p = platform.clone();
     let plugin_toast: crate::plugins::host::ToastFn = Arc::new(move |level: &str, text: &str| toast_p.toast(level, text));
     plugins.set_toast(plugin_toast.clone());
-    plugins.runtimes().enable(Some(crate::session_manager::plugin_api::host_call(&manager, plugin_toast, root.clone())));
+    let plugin_api = crate::session_manager::plugin_api::Api::new(&manager, plugin_toast, root.clone());
+    plugins.runtimes().enable(Some(plugin_api.clone().handler()));
     // A commit here tells the other engines at once; theirs reach this one the same way (the poll below otherwise)
     let bus = Arc::downgrade(&manager);
     plugins.set_touch(Arc::new(move || {
@@ -378,6 +381,8 @@ impl HostRuntime {
       connections,
       host_mirror,
       model_mirror,
+      plugin_api,
+      draining: Default::default(),
       plugins,
       remote_access,
     });
@@ -620,6 +625,34 @@ impl HostRuntime {
     }
   }
 
+  pub(crate) fn begin_drain(&self) {
+    if self.draining.swap(true, std::sync::atomic::Ordering::AcqRel) {
+      return;
+    }
+    self.plugins.begin_drain();
+    self.plugin_api.begin_drain();
+    self.connections.begin_drain();
+    self.manager.begin_drain();
+    if let Some(task) = self.config_watch.lock().take() {
+      task.abort();
+    }
+  }
+
+  /// The ordinary config poll is stopped. While a turn can still need an existing plugin,
+  /// follow revocations only; startup, upgrades and scheduled jobs belong to the new engine.
+  pub(crate) async fn drain_tick(&self) {
+    self.plugins.reload();
+    let active = self.plugins.loaded();
+    self.plugins.runtimes().retire_unused(&active.active, self.manager.in_flight()).await;
+    if let Some(keep) = self.manager.drain_remote_aliases() {
+      self.connections.retire_idle(&keep);
+    }
+  }
+
+  pub(crate) fn in_flight(&self) -> bool {
+    self.manager.in_flight() || !self.connections.foreground_aliases().is_empty()
+  }
+
   pub async fn dispose(&self) {
     if let Some(task) = self.config_watch.lock().take() {
       task.abort();
@@ -631,9 +664,9 @@ impl HostRuntime {
     self.terminals.dispose();
     self.host_mirror.stop();
     self.model_mirror.stop();
-    self.connections.dispose();
     self.remote_access.dispose();
     self.manager.dispose().await;
+    self.connections.dispose();
     self.plugins.runtimes().stop_all().await;
   }
 }

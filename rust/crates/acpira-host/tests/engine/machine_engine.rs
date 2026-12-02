@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use acpira_host::machine_engine::ensure::socket_path;
+#[cfg(unix)]
+use crate::fake_or_skip;
 
 /// Answers probes as `version`; a drain is recorded, answered, and the socket given up like a real engine does
 #[cfg(unix)]
@@ -243,4 +245,73 @@ fn the_launcher_passes_exit_codes_and_stop_signals_through() {
   // SAFETY: a signal to the launcher this test started
   unsafe { libc::kill(launcher.id() as libc::pid_t, libc::SIGTERM) };
   assert_eq!(launcher.wait().unwrap().code(), Some(7));
+}
+
+/// A live turn crosses a real serve handover. The fake CLI can only finish after this
+/// test releases it, so a fast machine cannot accidentally finish before drain.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn draining_serve_preserves_a_streaming_turn_until_native_close() {
+  use std::time::Duration;
+  use acpira_host::store::transcript_store::TranscriptStore;
+  use acpira_shared::transcript::TurnStop;
+
+  let fake = fake_or_skip!();
+  let (dir, root) = home();
+  let socket = dir.path().join("old.sock");
+  let recover = dir.path().join("finish-turn");
+  let closed = dir.path().join("closed");
+  let log = dir.path().join("engine.log");
+  std::fs::create_dir(&root).unwrap();
+  let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_acpira"))
+    .args(["serve", "--socket"]).arg(&socket).arg("--home").arg(&root)
+    .args(["--idle-grace", "60"]).env("HOME", dir.path()).env("ACPIRA_HOME", &root)
+    .env("ACPIRA_CATALOG_REFRESH", "0").env("ACPIRA_LOGIN_PATH", "0")
+    .stderr(std::fs::File::create(&log).unwrap()).kill_on_drop(true).spawn().unwrap();
+  crate::support::until(|| socket.exists(), 10_000).await;
+  let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+  let (read, mut write) = stream.into_split();
+  let mut lines = BufReader::new(read).lines();
+  let agents = fake.setting(json!({ "env": { "FAKE_DROID_RECOVER": recover, "FAKE_CLOSE_LOG": closed } }));
+  for msg in [
+    json!({ "type": "hello", "requestId": "h", "protocolVersion": acpira_shared::sidecar::SIDECAR_PROTOCOL_VERSION,
+      "client": { "name": "drain-test" }, "env": { "cwd": dir.path() }, "settings": { "defaultAgent": "fake", "agents": agents } }),
+    json!({ "type": "attachView", "viewId": "v", "host": "sidebar" }),
+    json!({ "type": "webviewMessage", "viewId": "v", "message": { "type": "ready" } }),
+  ] {
+    write.write_all(format!("{msg}\n").as_bytes()).await.unwrap();
+  }
+  let id = tokio::time::timeout(Duration::from_secs(20), async {
+    let mut sent = false;
+    loop {
+      let line = lines.next_line().await.unwrap().expect("engine wire closed");
+      let m: Value = serde_json::from_str(&line).unwrap();
+      let Some(view) = m.pointer("/message/session").or_else(|| m.pointer("/message/state/active")) else { continue };
+      if !sent && view["status"] == "ready" {
+        let send = json!({ "type": "webviewMessage", "viewId": "v", "message": {
+          "type": "send", "sessionId": view["id"], "text": "droid thinking" } });
+        write.write_all(format!("{send}\n").as_bytes()).await.unwrap();
+        sent = true;
+      }
+      if view["running"] == true && view["turns"].to_string().contains("thinking") && view.pointer("/turns/1/blocks/0").is_some() {
+        break view["id"].as_str().unwrap().to_owned();
+      }
+    }
+  }).await.expect("a fake turn streamed");
+  write.write_all(b"{\"type\":\"drain\",\"requestId\":\"d\",\"version\":\"999.0.0\"}\n").await.unwrap();
+  crate::support::until(|| !socket.exists(), 5000).await;
+  // Disconnect the client wire (as a shell moving to the successor does) so only the live turn holds drain open.
+  drop((write, lines));
+  crate::support::until(|| {
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    text.contains("drain blocker") && text.contains("phase=turn")
+  }, 5000).await;
+  assert!(child.try_wait().unwrap().is_none());
+  std::fs::write(recover, "finish").unwrap();
+  let status = tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("drained engine exited").unwrap();
+  assert!(status.success(), "{}", std::fs::read_to_string(log).unwrap());
+  let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_| {}), None);
+  let record = store.load(&id).await.unwrap();
+  assert_eq!(record.turns.last().and_then(|turn| turn.as_agent()).and_then(|a| a.stop), Some(TurnStop::EndTurn));
+  assert_eq!(std::fs::read_to_string(closed).unwrap().trim(), record.acp_session_id.unwrap());
 }

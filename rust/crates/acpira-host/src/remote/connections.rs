@@ -101,7 +101,9 @@ struct Live {
   identity_file: Option<String>,
   rtt_ms: Option<u32>,
   remote_version: Option<String>,
-  client: Option<RemoteClient>,
+  client: Option<Arc<RemoteClient>>,
+  // Foreground requests still establishing the channel (including a terminal opening).
+  opening: Arc<()>,
   driver: Option<tokio::task::AbortHandle>,
   /// Bumped by each connect / disconnect; a driver whose generation is no longer current stops touching the state
   generation: u64,
@@ -136,6 +138,7 @@ impl Failure {
 
 pub struct Connections {
   file: PathBuf,
+  draining: std::sync::atomic::AtomicBool,
   cache: PathBuf,
   /// Platform builds fetched from a release (`fetch.rs`), under the upload cache
   builds: PathBuf,
@@ -176,6 +179,7 @@ impl Connections {
     };
     Arc::new_cyclic(|me| Connections {
       file,
+      draining: Default::default(),
       cache: root.join("run").join("remote"),
       builds: root.join("run").join("remote").join("builds"),
       home: home.to_path_buf(),
@@ -317,7 +321,7 @@ impl Connections {
 
   /// The host's helper channel while it is up
   pub fn client(&self, alias: &str) -> Option<RemoteClient> {
-    self.hosts.lock().iter().find(|e| e.saved.alias == alias).and_then(|e| e.live.client.clone())
+    self.hosts.lock().iter().find(|e| e.saved.alias == alias).and_then(|e| e.live.client.as_deref().cloned())
   }
 
   /// Whether the host's helper channel is up now
@@ -338,23 +342,27 @@ impl Connections {
 
   /// The host's channel, connecting when it is not already: waits up to `wait` for the attempt (a reconnect in
   /// progress included). A disabled or unknown host, or a failure only the user can settle, answers at once
-  pub async fn ensure(&self, alias: &str, wait: Duration) -> Result<RemoteClient> {
+  pub async fn ensure(&self, alias: &str, wait: Duration) -> Result<Arc<RemoteClient>> {
+    let _opening = self.hosts.lock().iter().find(|e| e.saved.alias == alias).map(|e| e.live.opening.clone());
     self.reach(alias, wait, false).await
   }
 
   /// `ensure` for background work (the host's list, `session_manager/hosts.rs`): it starts a host that is simply off,
   /// but never one the user disconnected, nor retries a failure only the user can settle; it waits for those instead
   pub async fn follow(&self, alias: &str, wait: Duration) -> Result<RemoteClient> {
-    self.reach(alias, wait, true).await
+    self.reach(alias, wait, true).await.map(|c| (*c).clone())
   }
 
-  async fn reach(&self, alias: &str, wait: Duration, background: bool) -> Result<RemoteClient> {
+  async fn reach(&self, alias: &str, wait: Duration, background: bool) -> Result<Arc<RemoteClient>> {
     let mut rx = self.changed.subscribe();
     let deadline = tokio::time::Instant::now() + wait;
     let mut started = false;
     loop {
       let (state, error, disabled, driving, parked) = {
         let hosts = self.hosts.lock();
+        if background && self.draining.load(Ordering::Acquire) {
+          bail!("the engine is draining");
+        }
         let Some(e) = hosts.iter().find(|e| e.saved.alias == alias) else { bail!("{alias} is not among the connections") };
         if let Some(c) = &e.live.client
           && c.closed_reason().is_none()
@@ -372,7 +380,7 @@ impl Connections {
         // A failure that stopped the driver: only this caller's own fresh attempt may answer it
         (ConnectionState::Error, false) | (ConnectionState::Off, _) if !started => {
           started = true;
-          self.connect(alias, false);
+          self.start_driver(alias, false, background);
         }
         (ConnectionState::Error, false) => {
           let e = error.map(|e| e.message).unwrap_or_default();
@@ -524,6 +532,32 @@ impl Connections {
     (prog, host.interactive_args([super::ssh::remote_command(&script)]))
   }
 
+  pub(crate) fn begin_drain(&self) {
+    self.draining.store(true, Ordering::Release);
+    self.changed.send_modify(|v| *v = v.wrapping_add(1));
+  }
+
+  /// Drop only the driver's ownership. A terminal, TCP stream or other outstanding Call
+  /// owns the channel independently; RemoteClient closes it when the last owner leaves.
+  pub(crate) fn retire_idle(&self, keep: &std::collections::HashSet<String>) {
+    for e in self.hosts.lock().iter_mut() {
+      let l = &mut e.live;
+      if keep.contains(&e.saved.alias) || Arc::strong_count(&l.opening) > 1
+        || l.client.as_ref().is_some_and(|c| Arc::strong_count(c) > 1) {
+        continue;
+      }
+      if l.driver.is_some() {
+        l.client.take();
+        stop_live(l, None);
+      }
+    }
+  }
+
+  pub(crate) fn foreground_aliases(&self) -> Vec<String> {
+    self.hosts.lock().iter().filter(|e| Arc::strong_count(&e.live.opening) > 1
+      || e.live.client.as_ref().is_some_and(|c| Arc::strong_count(c) > 1)).map(|e| e.saved.alias.clone()).collect()
+  }
+
   /// End every channel and driver. The runtime calls it on its way out: a running driver holds the manager, so the
   /// last handle going away does not end it
   pub fn dispose(&self) {
@@ -535,8 +569,15 @@ impl Connections {
 
   /// Start a fresh driver for the host, replacing any running one
   fn connect(&self, alias: &str, accept_new_machine: bool) {
+    self.start_driver(alias, accept_new_machine, false);
+  }
+
+  fn start_driver(&self, alias: &str, accept_new_machine: bool, background: bool) {
     let Some(me) = self.me.upgrade() else { return };
     let mut hosts = self.hosts.lock();
+    if background && self.draining.load(Ordering::Acquire) {
+      return;
+    }
     let Some(e) = hosts.iter_mut().find(|e| e.saved.alias == alias) else { return };
     stop_live(&mut e.live, None);
     e.live.parked = false;
@@ -587,7 +628,7 @@ impl Connections {
             l.detail = None;
             l.error = None;
             l.remote_version = Some(version);
-            l.client = Some(c);
+            l.client = Some(Arc::new(c));
           });
           if !current {
             client.close();
@@ -891,7 +932,7 @@ impl crate::remote_seam::RemoteConnector for Connections {
     Box::pin(async move {
       let Some(c) = me.upgrade() else { bail!("SSH connections manager is gone") };
       let client = Connections::ensure(&c, &alias, wait).await?;
-      Ok(Arc::new(client) as Arc<dyn crate::remote_seam::RemoteClientPort>)
+      Ok(client as Arc<dyn crate::remote_seam::RemoteClientPort>)
     })
   }
 

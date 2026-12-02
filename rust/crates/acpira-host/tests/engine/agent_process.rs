@@ -161,6 +161,9 @@ async fn a_take_waiting_on_a_warming_slot_leaves_it_to_dispose() {
   let tracked = seen.lock().clone();
   assert_eq!(tracked.len(), 1, "dispose owns the warming spawn");
   until(|| !tracked[0].alive(), 5_000).await;
+  p.ensure("fake", "/tmp", None);
+  assert!(p.take("fake", "/tmp", None, Arc::new(Recorder::default())).await.is_none(), "a drained pool cannot refill");
+  assert!(Arc::ptr_eq(&seen, &p.dispose().0), "shutdown joins the drain's close barrier");
 }
 
 // Same race against invalidate (a credential change): the waiting take misses and the next ensure starts a fresh spawn

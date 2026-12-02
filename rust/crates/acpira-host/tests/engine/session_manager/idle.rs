@@ -99,6 +99,7 @@ async fn reopening_a_released_session_waits_for_the_old_process_to_close() {
   let acp_id = acp_id_of(&m, &a);
   m.new_session(None).await;
   assert_eq!(m.m.release_idle(Duration::ZERO, 0).await, vec![a.clone()]);
+  assert!(m.m.in_flight(), "native close blocks retirement");
   assert!(m.m.leased().contains(&a), "the lease is held while the old process closes");
   m.m.select_session_for(&m.v, &a).await;
   let closed = std::fs::read_to_string(&close_log).unwrap_or_default();
@@ -151,4 +152,32 @@ async fn a_session_reopened_by_a_new_engine_gets_its_own_controls_back() {
   let record = v(store.load(&a).await.unwrap());
   assert_eq!(record["controls"]["modeId"], "plan");
   assert_eq!(record["controls"]["options"][0]["value"], "m2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dispose_waits_for_an_already_released_native_session() {
+  use acpira_host::store::session_lease::{Claim, SessionLeases};
+
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let closed = dir.path().join("closed");
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": {
+    "FAKE_CLOSE_LOG": closed, "FAKE_CLOSE_DELAY_MS": "1200"
+  }})), "fake"));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({ "type": "send", "text": "hi" })).await;
+  let id = m.active_id().unwrap();
+  let native = acp_id_of(&m, &id);
+  m.m.detach(&m.v);
+  assert_eq!(m.m.release_idle(Duration::ZERO, 0).await, [id.clone()]);
+  let other = SessionLeases::new(&dir.path().join("lease-home"), Arc::new(|_| {}));
+  let manager = m.m.clone();
+  let mut disposing = tokio::spawn(async move { manager.dispose().await });
+  assert!(tokio::time::timeout(Duration::from_millis(100), &mut disposing).await.is_err());
+  assert!(m.m.in_flight());
+  assert_eq!(other.claim(&id), Claim::Elsewhere);
+  disposing.await.unwrap();
+  assert_eq!(std::fs::read_to_string(closed).unwrap().trim(), native);
+  assert!(matches!(other.claim(&id), Claim::Held(_)));
 }

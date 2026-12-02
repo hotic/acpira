@@ -103,8 +103,16 @@ impl SessionManager {
   /// A finished turn's lease pin goes once its final record is on disk. A failed save keeps the lease (another engine
   /// would read a record without the end of the turn) and is retried, until it lands or the session is closed here
   pub(super) fn release_after_save(&self, s: Arc<AcpSession>, pin: u64) {
+    // Share the manager's pending disk-write handles with preference saves. Register before
+    // releasing the lock so teardown cannot pass a final save between spawn and registration.
+    let mut saves = self.prefs_saves.lock();
+    if self.state.lock().disposed {
+      self.leases.release(&s.id, pin);
+      return;
+    }
+    saves.retain(|h| !h.is_finished());
     let me = self.me.clone();
-    tokio::spawn(async move {
+    saves.push(tokio::spawn(async move {
       let mut wait = Duration::from_secs(1);
       loop {
         let Some(m) = me.upgrade() else { return };
@@ -125,7 +133,7 @@ impl SessionManager {
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_secs(30));
       }
-    });
+    }));
   }
 
   pub(super) fn mirror_of(&self, id: &str) -> Option<Arc<AcpSession>> {
@@ -135,8 +143,13 @@ impl SessionManager {
   /// Hold exactly the leases of the sessions this engine has open: a session is driven from one engine at a time, every
   /// other one shows it read-only until it takes the session over (or this engine closes it, or ends)
   pub fn sync_leases(&self) {
-    let wanted: HashSet<String> = self.live_sessions().into_iter().map(|s| s.id.clone()).collect();
-    self.leases.sync(&wanted);
+    {
+      let st = self.state.lock();
+      if st.disposed {
+        return;
+      }
+      self.leases.sync(&st.live.keys().chain(&st.pending_copies).cloned().collect::<HashSet<_>>());
+    }
     self.bus.announce(self.leases.held());
   }
 
@@ -273,7 +286,12 @@ impl SessionManager {
 
   /// Some session has work in flight beyond a running turn (`AcpSession::in_flight`)
   pub fn in_flight(&self) -> bool {
-    self.live_sessions().iter().any(|s| s.in_flight())
+    let live = self.live_sessions();
+    if live.iter().any(|s| s.in_flight()) || self.prefs_saves.lock().iter().any(|h| !h.is_finished()) {
+      return true;
+    }
+    let st = self.state.lock();
+    !st.closing.is_empty() || !st.loading.is_empty() || st.pending_copies.iter().any(|id| !st.live.contains_key(id))
   }
 
   /// Sessions whose lease this engine holds (tests)
