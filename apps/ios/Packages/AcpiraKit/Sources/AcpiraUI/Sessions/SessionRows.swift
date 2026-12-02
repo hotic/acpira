@@ -10,6 +10,8 @@ import SwiftUI
 /// and the computer; new sessions come from the chat's own bar beside it
 struct SystemListBar: ViewModifier {
   @Binding var query: String
+  /// Hide the bottom bar while `PairHeroList` covers an already-mounted list, keeping `ScrollView`'s identity intact.
+  var hidden = false
   var onNew: () -> Void
   @Environment(\.listInSidebar) private var inSidebar
 
@@ -29,26 +31,33 @@ struct SystemListBar: ViewModifier {
 
   @ViewBuilder private func phone(_ content: Content) -> some View {
     if #available(iOS 26, *) {
+      #if os(iOS)
       content
         .navigationBarTitleDisplayModeInline()
         .toolbar {
-          #if os(iOS)
           DefaultToolbarItem(kind: .search, placement: .bottomBar)
           ToolbarSpacer(.fixed, placement: .bottomBar)
           ToolbarItem(placement: .bottomBar) {
             Button(action: onNew) { Image(systemName: "square.and.pencil") }
               .accessibilityLabel(Text(web: t("session.new")))
           }
-          #endif
         }
+        .toolbarVisibility(hidden ? .hidden : .visible, for: .bottomBar)
         // The engine searches the conversations too, so the field says so
         .searchable(text: $query, prompt: Text(web: t("session.searchContent")))
+      #else
+      content
+        .navigationBarTitleDisplayModeInline()
+        .searchable(text: $query, prompt: Text(web: t("session.searchContent")))
+      #endif
     } else {
       // Before iOS 26 the system search field cannot ride the bottom bar: the same field and new button are drawn
       // here, floating over the list as 26's bar does
       content
         .navigationBarTitleDisplayModeInline()
-        .safeAreaInset(edge: .bottom) { LegacyListFoot(query: $query, onNew: onNew) }
+        .safeAreaInset(edge: .bottom) {
+          if !hidden { LegacyListFoot(query: $query, onNew: onNew) }
+        }
     }
   }
 }

@@ -320,6 +320,7 @@ extension AppModel {
     removedProjects = previous.removedProjects
     sections = previous.sections
     chatRoot = previous.chatRoot
+    connections = previous.connections
     usageView = previous.usageView
     hits = previous.hits
     openProjects = previous.openProjects

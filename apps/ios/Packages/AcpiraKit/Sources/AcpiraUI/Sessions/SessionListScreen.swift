@@ -63,7 +63,7 @@ struct SessionListScreen: View {
     let covered = pairing.map { PairHeroList.covers($0, model) } ?? false
     // Listed folders alone keep the filter too: from another view its menu is the way back to them
     let filter = !covered && searchTerms(query).isEmpty && !(model.summaries.isEmpty && model.listedProjects.isEmpty && model.sections.isEmpty)
-    PairListGate(pairing: pairing) { list }
+    PairListGate(pairing: pairing) { list(covered: covered) }
       .modifier(ListTopBar(filter: filter ? ListViewMenu(view: $view, pinPlace: $pinPlace,
                                                          archived: $archivedOnly,
                                                          unread: model.summaries.contains { $0.unread == true || $0.state == .unread },
@@ -79,7 +79,7 @@ struct SessionListScreen: View {
     picks?.count += 1
   }
 
-  @ViewBuilder private var list: some View {
+  @ViewBuilder private func list(covered: Bool) -> some View {
     let terms = searchTerms(query)
     let searching = !terms.isEmpty
     // Content hits count for the query they answered only
@@ -126,7 +126,7 @@ struct SessionListScreen: View {
     }
     // Under the keyboard too, behind its rounded corners while searching (ChatScreen)
     .background(Palette.bg0.ignoresSafeArea())
-    .modifier(SystemListBar(query: $query, onNew: onNew))
+    .modifier(SystemListBar(query: $query, hidden: covered, onNew: onNew))
     // Rows fade into the page as they scroll up under the bar's glass buttons
     .topFade()
     .alert(t("common.rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {

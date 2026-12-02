@@ -67,13 +67,19 @@ struct PairHeroList: View {
   @Environment(\.motionEnabled) private var motion
   @State private var detailsOpen = false
 
+  /// The followed computer already has its lists loaded on screen (or carried over across a reconnect).
+  static func hasList(_ pairing: PairingModel, _ model: AppModel) -> Bool {
+    guard pairing.loaded, let current = pairing.selected else { return false }
+    return model.computer == current.id && (model.synced || model.resumed)
+  }
+
   /// Whether the list gives way to this page: until the followed computer's lists are in (the wire is up well before
   /// its init, and the list in between read as empty), and whenever its wire failed. While the computer the list shows
   /// connects again, its last lists stay
   static func covers(_ pairing: PairingModel, _ model: AppModel) -> Bool {
-    guard pairing.loaded, let current = pairing.selected else { return true }
+    guard hasList(pairing, model) else { return true }
     if case .failed = pairing.link { return true }
-    return !(model.computer == current.id && (model.synced || model.resumed))
+    return false
   }
 
   var body: some View {
@@ -197,12 +203,19 @@ struct PairListGate<List: View>: View {
 
   var body: some View {
     if let pairing {
+      let hasList = PairHeroList.hasList(pairing, model)
       let covered = PairHeroList.covers(pairing, model)
       ZStack {
+        // Keep the list mounted while this computer's wire is transiently failed so its ScrollView keeps its offset.
+        // Switching computers (or before the first sync) clears `hasList`, starting the new computer's list at the top.
+        if hasList {
+          list()
+            .opacity(covered ? 0 : 1)
+            .allowsHitTesting(!covered)
+            .accessibilityHidden(covered)
+        }
         if covered {
           PairHeroList(pairing: pairing).transition(.opacity)
-        } else {
-          list().transition(.opacity)
         }
       }
       .animation(motion ? Motion.ease : nil, value: covered)
