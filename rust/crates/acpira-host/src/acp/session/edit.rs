@@ -487,6 +487,7 @@ impl AcpSession {
         }
         let notes = {
           let mut c = self.core.lock();
+          self.settle_edit_lifecycle(&mut c);
           c.state.controls = controls;
           if rewind_to.is_some() {
             // The context shrank with the history; the next call reports it again
@@ -541,7 +542,7 @@ impl AcpSession {
       }
       let req = self.session_request(&proc, None).await;
       let fresh = proc.request("session/new", req).await?;
-      let fresh_id = fresh.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
+      let fresh_id = fresh.get("sessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or_else(|| anyhow!("session/new returned no session id"))?.to_owned();
       let mut controls = SessionControls::default();
       if !self.protocol_controls(&mut controls, fresh.get("modes"), fresh.get("configOptions"))
         && controls.modes.is_empty()
@@ -555,12 +556,23 @@ impl AcpSession {
       self.split_access(&mut controls, &mut access);
       if let Err(e) = self.apply_edit_settings(&proc, &fresh_id, &mut controls, &mut access, &edit.settings).await {
         // The live session stays; the fresh one would otherwise keep its query (Claude: a `claude` process) in the adapter
-        self.close_replaced(&proc, &fresh_id).await;
+        if self.acp_session_id().as_deref() != Some(&fresh_id) {
+          self.close_replaced(&proc, &fresh_id).await;
+        }
         return Err(e);
       }
-      let notes = {
+      let (notes, replaced) = {
         let mut c = self.core.lock();
-        c.acp_session_id = Some(fresh_id.clone());
+        self.settle_edit_lifecycle(&mut c);
+        // An old query can own work after its prompt answered. Inspect it before truncating
+        // rows or disconnecting task observers, including tasks with no visible transcript row.
+        let live_tasks = |state: &crate::acp::transcript::normalize::NormalizeState| {
+          state.tasks.tasks.values().any(|t| matches!(t.state, AsyncTaskState::Running | AsyncTaskState::Paused))
+        };
+        let keep = c.tree.any_running() || live_tasks(&c.state) || c.tree.states_mut().any(|(_, state)| live_tasks(state))
+          || !c.relays.rounds.is_empty() || !c.questions.pending.is_empty() || !c.perms.pending.is_empty()
+          || c.wake.pending(crate::util::now_ms()).is_some();
+        let replaced = c.acp_session_id.replace(fresh_id.clone()).filter(|id| !keep && id != &fresh_id);
         c.unprompted = true;
         c.state.controls = controls;
         c.state.turns.truncate(idx);
@@ -582,7 +594,7 @@ impl AcpSession {
         c.phase.editing = false;
         c.phase.running = false;
         c.phase.staging = false;
-        std::mem::take(&mut c.phase.edit_notifications)
+        (std::mem::take(&mut c.phase.edit_notifications), replaced)
       };
       // Only the new session's command inventory replays, never old content or usage
       self.replay_edit_notifications(notes, Some(fresh_id.as_str()), false);
@@ -590,12 +602,16 @@ impl AcpSession {
       let me = self.clone();
       let text = edit.text.clone();
       crate::util::run_prefix(me.prompt(text, drafts, false, Some(Staged { prepared, edited: true, id: None, from_edit: true }), None));
+      if let Some(old) = replaced {
+        self.close_replaced(&proc, &old).await;
+      }
       Ok(())
     }
     .await;
     if !accepted {
       let (notes, sid) = {
         let mut c = self.core.lock();
+        self.settle_edit_lifecycle(&mut c);
         if let Some((on, sent)) = ultracode_before {
           c.ultracode.on = on;
           c.ultracode.sent = sent;
@@ -612,7 +628,6 @@ impl AcpSession {
       }
       self.flush_queue();
     }
-    self.core.lock().phase.edit_notifications.clear();
     result
   }
 

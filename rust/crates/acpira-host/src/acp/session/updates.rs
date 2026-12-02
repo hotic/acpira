@@ -44,48 +44,14 @@ impl AcpSession {
       return;
     }
     if c.phase.editing {
-      if matches!(kind.as_str(), "available_commands_update" | "usage_update") {
-        c.phase.edit_notifications.push(n);
+      if matches!(kind.as_str(), "available_commands_update" | "usage_update") || crate::acp::transport::wire::raw_extension(&u).is_some() {
+        let generation = c.proc_gen;
+        c.phase.edit_notifications.push(serde_json::json!({ "generation": generation, "notification": n }));
       }
       return;
     }
-    // Extension updates: subagent lifecycle and AIR async tasks
-    let log = |line: &str| self.log(line);
-    if let Some(ext) = extension_of(&u, &log) {
-      match ext {
-        ExtensionUpdate::Ignored(k) => self.log(&format!("{k} ignored")),
-        ExtensionUpdate::AsyncTask(e) => self.async_task_update(&mut c, &session_id, &e),
-        ExtensionUpdate::Workflow(w) => {
-          // Raw frames only arrive live; a workflow run under a child session is not observed, so only the root's count
-          if c.replaying || c.acp_session_id.as_deref() != Some(session_id.as_str()) {
-            self.log(&format!("workflow progress on {session_id} ignored"));
-          } else {
-            let turn_index = current_turn_index(&c);
-            let Core { tree, state, .. } = &mut *c;
-            let changed = tree.workflow_progress(w, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
-            // An agent with an id has a sidechain log to follow (`workflow_logs.rs`)
-            self.schedule_workflow_logs(&mut c);
-            if !changed {
-              return;
-            }
-            mark_responded(&mut c.state);
-            self.drain_terminal(&mut c);
-          }
-        }
-        ExtensionUpdate::Lifecycle(l) => {
-          let root = c.acp_session_id.clone();
-          let turn_index = current_turn_index(&c);
-          let Core { tree, state, .. } = &mut *c;
-          tree.lifecycle(&session_id, root.as_deref(), l, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
-          if !c.replaying {
-            mark_responded(&mut c.state);
-          }
-          self.drain_terminal(&mut c);
-          // A resumed native run is read from its sidechain log (`workflow_logs.rs`)
-          self.schedule_workflow_logs(&mut c);
-        }
-      }
-      self.touch(&mut c);
+    if let Some(ext) = extension_of(&u, &|line| self.log(line)) {
+      self.apply_extension(&mut c, &session_id, ext);
       return;
     }
     if c.acp_session_id.as_deref().is_some_and(|a| a != session_id) {
@@ -413,6 +379,63 @@ impl AcpSession {
         me.touch(&mut c);
       }
     });
+  }
+
+  /// Apply parked lifecycle frames under the same lock as the edit decision. A later terminal
+  /// event cannot overtake an earlier spawn, or attach to a new peer reusing the same task id.
+  pub(super) fn settle_edit_lifecycle(self: &Arc<Self>, c: &mut Core) {
+    for mut entry in std::mem::take(&mut c.phase.edit_notifications) {
+      if entry["generation"].as_u64() != Some(c.proc_gen) {
+        continue;
+      }
+      let n = &entry["notification"];
+      let Some(ext) = extension_of(&n["update"], &|line| self.log(line)) else {
+        c.phase.edit_notifications.push(entry["notification"].take());
+        continue;
+      };
+      if let Some(peer) = n["sessionId"].as_str()
+        && (c.acp_session_id.as_deref() == Some(peer) || c.tree.has_peer_session(peer))
+      {
+        self.apply_extension(c, peer, ext);
+      }
+    }
+  }
+
+  fn apply_extension(self: &Arc<Self>, c: &mut Core, session_id: &str, ext: ExtensionUpdate) {
+    match ext {
+      ExtensionUpdate::Ignored(k) => self.log(&format!("{k} ignored")),
+      ExtensionUpdate::AsyncTask(e) => self.async_task_update(c, session_id, &e),
+      ExtensionUpdate::Workflow(w) => {
+        // Raw frames only arrive live; a workflow run under a child session is not observed, so only the root's count
+        if c.replaying || c.acp_session_id.as_deref() != Some(session_id) {
+          self.log(&format!("workflow progress on {session_id} ignored"));
+        } else {
+          let turn_index = current_turn_index(c);
+          let Core { tree, state, .. } = c;
+          let changed = tree.workflow_progress(w, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
+          // An agent with an id has a sidechain log to follow (`workflow_logs.rs`)
+          self.schedule_workflow_logs(c);
+          if !changed {
+            return;
+          }
+          mark_responded(&mut c.state);
+          self.drain_terminal(c);
+        }
+      }
+      ExtensionUpdate::Lifecycle(l) => {
+        let root = c.acp_session_id.clone();
+        let turn_index = current_turn_index(c);
+        let Core { tree, state, .. } = c;
+        tree.lifecycle(session_id, root.as_deref(), l, &mut RouteCtx { turn_index, root_turns: &mut state.turns });
+        if !c.replaying {
+          mark_responded(&mut c.state);
+        }
+        self.drain_terminal(c);
+        // A resumed native run is read from its sidechain log (`workflow_logs.rs`)
+        self.schedule_workflow_logs(c);
+      }
+    }
+    self.touch(c);
   }
 
   /// An AIR async task lands on the transcript of the session whose stream carried it

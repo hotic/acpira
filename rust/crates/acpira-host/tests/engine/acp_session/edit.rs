@@ -69,7 +69,9 @@ async fn resending_an_unchanged_message_after_empty_failures_keeps_native_compac
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_starts_a_fresh_peer_with_only_earlier_context_and_applies_mode_and_effort_first() {
   let fake = fake_or_skip!();
-  let h = Harness::new(&fake, json!({}));
+  let dir = tempfile::tempdir().unwrap();
+  let closed = dir.path().join("closed");
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_CLOSE_LOG": closed } }));
   let s = started(&h, "/tmp").await;
   prompt(&s, "earlier-context").await;
   prompt(&s, "replaced-original").await;
@@ -82,6 +84,7 @@ async fn an_edit_starts_a_fresh_peer_with_only_earlier_context_and_applies_mode_
   s.edit_turn(edit).await.unwrap();
   until(|| !s.is_running(), 5000).await;
   assert_ne!(s.to_record().acp_session_id, old_peer);
+  assert_eq!(std::fs::read_to_string(closed).unwrap().lines().collect::<Vec<_>>(), [old_peer.unwrap()]);
   let vw = view(&s);
   assert_eq!(turns_in(&vw), 4);
   expect_match(&vw["turns"][0], json!({ "text": "earlier-context", "settings": { "config": { "effort": "high" } } }));
@@ -391,4 +394,21 @@ async fn an_edit_during_a_running_turn_stops_it_and_keeps_the_queue_behind_the_e
   expect_match(&vw["turns"][3], json!({ "stop": "end_turn" }));
   let reply = vw["turns"][3].to_string();
   assert!(reply.contains("earlier-context") && !reply.contains("\"slow\""), "{reply}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_edit_replays_the_old_peers_background_task_completion() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_NEW_DELAY_MS": "350" } }));
+  let s = started(&h, "/tmp").await;
+  prompt(&s, "async-shell").await;
+  let peer = s.acp_session_id();
+  let mut edit = history_edit(&s, 0, "replacement");
+  edit.settings.config.insert("model".into(), "absent-model".into());
+  assert!(s.edit_turn(edit).await.is_err());
+  assert_eq!(s.acp_session_id(), peer);
+  let vw = view(&s);
+  let row = vw["turns"][1]["blocks"].as_array().unwrap().iter().find(|b| b["id"] == "bg-1").unwrap();
+  assert_eq!(row["asyncTask"]["state"], "completed", "{row}");
+  assert!(!s.in_flight());
 }
