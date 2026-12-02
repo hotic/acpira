@@ -66,16 +66,54 @@
   &[data-more-below] { --fade-bottom: var(--scroll-fade-size); }
 }
 
-/* The transcript always fades its top gap: a stuck prompt card stops just below it (HistoryMessage's band), so only a card
-   pushed out by the next exchange, and rows above it, pass through. The top padding (pt-pad-y) is at least a gap, so
-   nothing shows there at the start. The lower edge fades only while Thread marks data-more-below (the reader left the
-   bottom) or the floating connecting row sits over the tail. The second, fully opaque layer covers the scrollbar gutter,
-   so the thumb keeps its full length; the bar stays visible here, unlike scroll-fade. */
+/* Opaque surfaces can paint just the two edge strips. Zero-height sticky boxes leave scroll metrics, the
+   reading anchor and sticky prompts alone. A border-image outset paints outside the box without adding scroll
+   overflow; the inline outsets reach across the padding exactly to the scrollbar gutter. Translucent skins
+   need a real alpha fade to show their backdrop through the content. */
+@layer components {
+  .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade) {
+    position: relative;
+    z-index: 0;
+    &::before, &::after {
+      content: '';
+      display: block;
+      position: sticky;
+      height: 0;
+      flex: none;
+      z-index: 51; /* Above the file tree's deepest sticky stack, inside the scroller's own stacking context. */
+      pointer-events: none;
+      border-image-slice: 0 fill;
+      border-image-width: 0;
+    }
+    &::before {
+      top: 0;
+      border-image-source: linear-gradient(to bottom, var(--edge-surface), transparent);
+      border-image-outset: 0 var(--edge-right) var(--fade-top) var(--edge-left);
+      --fade-top: inherit;
+    }
+    &::after {
+      top: 100%;
+      bottom: 0;
+      --thread-fade-clear: inherit;
+      --fade-bottom: inherit;
+      border-image-source: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
+      border-image-outset: var(--fade-bottom) var(--edge-right) 0 var(--edge-left);
+    }
+  }
+}
+
 @utility thread-fade {
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--gap), #000 calc(100% - var(--thread-fade-clear) - var(--thread-fade-span)), transparent calc(100% - var(--thread-fade-clear))), linear-gradient(#000, #000);
-  mask-size: 100% 100%, var(--scrollbar) 100%;
-  mask-position: 0 0, 100% 0;
-  mask-repeat: no-repeat;
+  --edge-surface: var(--bg-0);
+  --edge-left: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
+  --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
+  --fade-top: var(--gap);
+  --fade-bottom: calc(var(--thread-fade-clear, 0px) + var(--thread-fade-span, 0px));
+  [data-backdrop] & {
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--gap), #000 calc(100% - var(--thread-fade-clear, 0px) - var(--thread-fade-span, 0px)), transparent calc(100% - var(--thread-fade-clear, 0px))), linear-gradient(#000, #000);
+    mask-size: 100% 100%, var(--scrollbar) 100%;
+    mask-position: 0 0, 100% 0;
+    mask-repeat: no-repeat;
+  }
   &[data-more-below],
   &:has(~ [data-plan-dock] [data-session-connecting]) {
     --thread-fade-span: var(--scroll-fade-size);
@@ -121,12 +159,22 @@
    its top while rows scroll under the action rows above it (useScrollFade's data-more-above), the scrollbar gutter kept
    whole like thread-fade's */
 @utility list-fade {
+  --edge-surface: var(--panel-bg, var(--canvas, var(--bg-0)));
+  --edge-left: var(--column-pad);
+  --edge-right: max(0px, calc(var(--column-pad) - var(--scrollbar-thin)));
+  &[role="tree"] {
+    --edge-left: var(--tree-lead, var(--spacing-gap-half));
+    --edge-right: var(--tree-trail, var(--spacing-gap-half));
+  }
   --fade-top: 0px;
+  --fade-bottom: calc(var(--gap) * 2);
   &[data-more-above] { --fade-top: calc(var(--gap) * 2); }
-  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--gap) * 2), transparent), linear-gradient(#000, #000);
-  mask-size: 100% 100%, var(--scrollbar-thin) 100%;
-  mask-position: 0 0, 100% 0;
-  mask-repeat: no-repeat;
+  [data-backdrop] & {
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--gap) * 2), transparent), linear-gradient(#000, #000);
+    mask-size: 100% 100%, var(--scrollbar-thin) 100%;
+    mask-position: 0 0, 100% 0;
+    mask-repeat: no-repeat;
+  }
 }
 
 /* Composer input field and send button: modeled on Libraries.dev's Studio panel */
