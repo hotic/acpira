@@ -288,27 +288,29 @@ export function PanelTabList({ children }: { children: ReactNode }) {
   const reveal = useCallback(() => {
     const list = ref.current;
     if (!list) return;
+    const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    // The selected tab's floor (--panel-tab-on-min) never exceeds its own natural width: a short title ("Files") was
+    // padded out with blank room after its close button whenever it was selected. Natural width = where its last part
+    // ends, plus the title's truncated overflow and the trailing padding. Set before the squeeze check below, which
+    // otherwise measures the other tabs while the bare floor still squeezes them. Not rounded up: the list sizes to the
+    // tabs' natural widths (the floor's `100%` drops out of that), so a floor even a fraction over the selected tab's
+    // natural width takes it from the others, and WebKit then saw a whole "文件" next to "新标签页" as truncated
+    const label = active?.querySelector<HTMLElement>('[data-tab-label]');
+    const last = active?.lastElementChild;
+    if (active && label && last) {
+      const style = getComputedStyle(active);
+      const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(style.paddingRight);
+      const fit = end - active.getBoundingClientRect().left + label.scrollWidth - label.clientWidth;
+      active.style.setProperty('--tab-fit', `${fit}px`);
+    }
     // A title squeezed narrower than two letters shows a sliver of a glyph, too narrow for its ellipsis: hide it and leave
     // the icon. Hidden by opacity, so the measure stays the same. Only a truncated title counts: a whole two-character CJK
     // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit
-    for (const label of list.querySelectorAll<HTMLElement>('[data-tab-label]')) {
-      const squeezed = label.scrollWidth > label.clientWidth && label.clientWidth < 2 * parseFloat(getComputedStyle(label).fontSize);
-      label.style.opacity = squeezed ? '0' : '';
+    for (const title of list.querySelectorAll<HTMLElement>('[data-tab-label]')) {
+      const squeezed = title.scrollWidth > title.clientWidth && title.clientWidth < 2 * parseFloat(getComputedStyle(title).fontSize);
+      title.style.opacity = squeezed ? '0' : '';
     }
-    const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    if (!active) return;
-    // The selected tab's floor (--panel-tab-on-min) never exceeds its own natural width: a short title ("Files") was
-    // padded out with blank room after its close button whenever it was selected. Natural width = where its last part
-    // ends, plus the title's truncated overflow and the trailing padding
-    const label = active.querySelector<HTMLElement>('[data-tab-label]');
-    const last = active.lastElementChild;
-    if (label && last) {
-      const style = getComputedStyle(active);
-      const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(style.paddingRight);
-      const fit = Math.ceil(end - active.getBoundingClientRect().left + label.scrollWidth - label.clientWidth);
-      active.style.setProperty('--tab-fit', `${fit}px`);
-    }
-    revealInline(list, active);
+    if (active) revealInline(list, active);
   }, [ref]);
   useLayoutEffect(reveal);
   useLayoutEffect(() => {
