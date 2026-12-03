@@ -142,6 +142,33 @@ fn antigravitys_other_fields_fold_into_their_choice_questions_while_text_only_qu
   expect_eq(form_content(&schema, &qs, &answers(json!({ "q1": "a" }))), json!({ "q1": "a" }));
 }
 
+#[test]
+fn droids_other_field_folds_in_and_typed_text_picks_its_other_choice() {
+  // droid 1.25.0: `question_<n>` ends with an `other` choice, `question_<n>_other` holds the typed answer
+  let other = "Enter your answer here if you select Other answer.";
+  let schema = json!({ "type": "object", "required": ["question_1", "question_2"], "properties": {
+    "question_1": { "type": "string", "title": "Logo", "description": "Which glyph?",
+      "oneOf": [{ "const": "option_0", "title": "F" }, { "const": "other", "title": "Other answer" }] },
+    "question_1_other": { "type": "string", "title": "Logo: Other answer", "description": other },
+    "question_2": { "type": "array", "title": "Targets", "description": "Which targets?", "minItems": 1, "uniqueItems": true,
+      "items": { "anyOf": [{ "const": "option_0", "title": "CLI" }, { "const": "other", "title": "Other answer" }] } },
+    "question_2_other": { "type": "string", "title": "Targets: Other answer", "description": other },
+  } });
+  assert_eq!(form_question_count(&schema), 2);
+  let qs = form_questions(&schema, "Droid needs your answers to continue.", None, None);
+  expect_match(v(&qs), json!([
+    { "id": "question_1", "kind": "single", "other": true, "options": [{ "id": "option_0" }] },
+    { "id": "question_2", "kind": "multiple", "other": true, "options": [{ "id": "option_0" }] },
+  ]));
+  assert_eq!(v(&qs)[0]["options"].as_array().unwrap().len(), 1);
+  assert!(spare_message("Droid needs your answers to continue.", &qs).is_none());
+  expect_eq(
+    form_content(&schema, &qs, &answers(json!({ "question_1": "both", "question_2": ["option_0", "extra"] }))),
+    json!({ "question_1": "other", "question_1_other": "both", "question_2": ["option_0", "other"], "question_2_other": "extra" }),
+  );
+  expect_eq(form_content(&schema, &qs, &answers(json!({ "question_1": "option_0" }))), json!({ "question_1": "option_0" }));
+}
+
 fn questions(s: &acpira_host::acp::session::AcpSession) -> Vec<Value> {
   agent_blocks(&view(s)).into_iter().filter(|b| b["type"] == "question").collect()
 }

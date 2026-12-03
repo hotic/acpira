@@ -112,15 +112,23 @@ const CODEX_OTHER_OPTION: &str = "None of the above";
 
 /// Adapter boilerplate in `message` that only says "a form follows": claude-agent-acp 0.81.0 for
 /// several questions, codex-acp 1.13.0 for every request, agy acp 1.5.12 ("The agent has a question."
-/// / "The agent has N questions.")
-const GENERIC_MESSAGES: [&str; 3] = [
+/// / "The agent has N questions."), droid 1.25.0 for every request
+const GENERIC_MESSAGES: [&str; 4] = [
   "Please answer the following questions.",
   "Codex needs your input to continue.",
   "The agent has a question.",
+  "Droid needs your answers to continue.",
 ];
 
 /// Prefix `agy acp` 1.5.12 puts on the free-text companion (`q<n>_other`) beside each choice question
 const AGY_OTHER_DESC_PREFIX: &str = "Optional free-form answer to: ";
+
+/// Description droid 1.25.0 puts on the free-text companion (`question_<n>_other`) beside each choice question
+const DROID_OTHER_DESC: &str = "Enter your answer here if you select Other answer.";
+
+/// Droid's extra choice (its `const`) that stands for "my answer is in the companion"; typed text without it
+/// reads as a cancel
+const DROID_OTHER_OPTION: &str = "other";
 
 fn is_generic_message(m: &str) -> bool {
   if GENERIC_MESSAGES.contains(&m) {
@@ -139,7 +147,8 @@ fn is_choice_prop(prop: &Value) -> bool {
 
 /// A free-text property an adapter puts beside a choice question: Claude's per-question "Other" box
 /// (`_meta._askUserQuestionCustomAnswer`, or `_meta.jetbrains.air.customAnswer`), Codex's note field
-/// (`_meta.codex.role = user_note`), or Antigravity's `q<n>_other` (`agy acp` 1.5.12, no `_meta`)
+/// (`_meta.codex.role = user_note`), or the `<key>_other` of Antigravity (`agy acp` 1.5.12) and Droid (1.25.0),
+/// which carry no `_meta`
 struct Companion {
   key: String,
   /// The choice the parent must carry when the typed text is the answer
@@ -168,14 +177,22 @@ fn companions(props: &Map<String, Value>) -> HashMap<String, Companion> {
       }
     }
     // agy acp 1.5.12 emits `q<n>_other` with no `_meta` beside each choice `q<n>`; option-less
-    // questions emit only `q<n>_other` (no parent key), so they stay standalone text questions
+    // questions emit only `q<n>_other` (no parent key), so they stay standalone text questions.
+    // droid 1.25.0 emits `question_<n>_other` the same way, told apart by its fixed description
     if let Some(parent) = key.strip_suffix("_other").filter(|p| !p.is_empty())
       && props.get(parent).is_some_and(is_choice_prop)
       && prop.get("type").and_then(Value::as_str) == Some("string")
       && !is_choice_prop(prop)
-      && prop.get("description").and_then(Value::as_str).is_some_and(|d| d.starts_with(AGY_OTHER_DESC_PREFIX))
+      && let Some(desc) = prop.get("description").and_then(Value::as_str)
     {
-      out.insert(parent.to_owned(), Companion { key: key.clone(), sentinel: None });
+      let sentinel = if desc == DROID_OTHER_DESC {
+        Some(DROID_OTHER_OPTION)
+      } else if desc.starts_with(AGY_OTHER_DESC_PREFIX) {
+        None
+      } else {
+        continue;
+      };
+      out.insert(parent.to_owned(), Companion { key: key.clone(), sentinel });
     }
   }
   // A companion never has a companion of its own
