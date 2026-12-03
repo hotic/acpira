@@ -152,7 +152,7 @@ struct ContractTests {
 
     guard case .sessionHits(_, let hits) = try decode(ContractSamples.pushes[13]) as HostMsg else { Issue.record("not sessionHits"); return }
     try checkStruct(try need(hits.first), try need(TS.interface(proto, "SessionHit")))
-    guard case .sessionPatch(let patch) = try decode(ContractSamples.pushes[6]) as HostMsg else { Issue.record("not sessionPatch"); return }
+    guard case .sessionPatch(let patch, _) = try decode(ContractSamples.pushes[6]) as HostMsg else { Issue.record("not sessionPatch"); return }
     try checkStruct(patch, try need(TS.interface(Self.source("sessionPatch.ts"), "SessionPatch")))
     guard case .sessionEarlier(let chunk)? = try ContractSamples.pushes.last.map({ try decode($0) as HostMsg }) else {
       Issue.record("not sessionEarlier"); return
@@ -698,8 +698,8 @@ enum ContractSamples {
     #"{"type":"sessions","sessions":[{"id":"s1","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z"}]}"#,
     #"{"type":"categories","categories":{"categories":[],"collapsedProjects":[]}}"#,
     #"{"type":"noSession"}"#,
-    #"{"type":"session","session":\#(view)}"#,
-    #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":\#(view),"keep":3,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"yz"}]}}"#,
+    #"{"type":"session","session":\#(view),"evicted":["s0"]}"#,
+    #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":\#(view),"keep":3,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"yz"}]},"evicted":["s0"]}"#,
     #"{"type":"sessionsPatch","patch":{"base":3,"rev":4,"size":2,"runs":[{"id":"s3","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z"},[0,2]]}}"#,
     #"{"type":"accounts","accounts":[{"id":"acc-1","agent":"claude","label":"me@example.com","addedAt":"2026-10-27T19:33:28.658Z"}]}"#,
     #"{"type":"accountActions","actions":[{"agent":"claude","via":"login","status":"pending"}]}"#,

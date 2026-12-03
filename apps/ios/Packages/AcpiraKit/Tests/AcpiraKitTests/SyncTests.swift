@@ -350,6 +350,17 @@ struct SessionFeedTests {
     #expect(feed.receive(.sessionPatch(patch: try patch("b", base: 1, rev: 2, keep: 0, []))) == .resync)
     #expect(feed.receive(.noSession) == .show(nil))
   }
+
+  /// A kept view the engine evicted from its sent views is dropped; the view on screen stays
+  @Test func dropsTheKeptViewsTheEngineEvicted() throws {
+    var feed = SessionFeed()
+    _ = feed.receive(.session(session: try view("a", 3, ["a1"])))
+    _ = feed.receive(.session(session: try view("b", 2, ["b1"])))
+    #expect(feed.receive(.session(session: try view("c", 1, ["c1"]), evicted: ["a", "c"])) == .show(try view("c", 1, ["c1"])))
+    #expect(feed.select("a") == nil)
+    #expect(feed.select("b")?.id == "b")
+    #expect(feed.select("c")?.id == "c")
+  }
 }
 
 /// A wire whose frames the test writes and whose sent envelopes it reads

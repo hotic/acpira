@@ -139,7 +139,7 @@ struct ProtocolTests {
 
   /// newSession on that view: the whole view at rev 0, the list with the new summary, then a patch to rev 3
   @Test func sessionThenPatchFromTheHarness() throws {
-    guard case .hostMessage(_, .session(let view)) = try decode(SidecarMsg.self, HarnessFrames.session) else {
+    guard case .hostMessage(_, .session(let view, _)) = try decode(SidecarMsg.self, HarnessFrames.session) else {
       Issue.record("not session"); return
     }
     #expect(view.status == .starting)
@@ -149,7 +149,7 @@ struct ProtocolTests {
     }
     #expect(list.first?.id == view.id)
     #expect(list.first?.createdAt == "2026-10-27T19:33:34.971Z")
-    guard case .hostMessage(_, .sessionPatch(let patch)) = try decode(SidecarMsg.self, HarnessFrames.patch) else {
+    guard case .hostMessage(_, .sessionPatch(let patch, _)) = try decode(SidecarMsg.self, HarnessFrames.patch) else {
       Issue.record("not sessionPatch"); return
     }
     #expect(patch.id == view.id)
@@ -259,7 +259,7 @@ struct ProtocolTests {
                   #"{"type":"goal","event":"cleared","tokensUsed":1200,"timeUsedSeconds":0}"#)
     // An event this build does not know is still a goal row
     #expect(try decode(AgentBlock.self, #"{"type":"goal","event":"rescheduled"}"#) == .goal(GoalBlock(event: .unknown)))
-    guard case .hostMessage(_, .sessionPatch(let patch)) = try decode(SidecarMsg.self, HarnessFrames.patch) else {
+    guard case .hostMessage(_, .sessionPatch(let patch, _)) = try decode(SidecarMsg.self, HarnessFrames.patch) else {
       Issue.record("not sessionPatch"); return
     }
     #expect(patch.view.goalActions == [.set, .pause, .resume, .clear])

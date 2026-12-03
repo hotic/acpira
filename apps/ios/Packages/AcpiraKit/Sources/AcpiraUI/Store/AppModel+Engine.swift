@@ -152,7 +152,7 @@ extension AppModel {
       probing.removeValue(forKey: id)?.resume(returning: outcome)
     case .usage(let view):
       usageView = view
-    case .session(let view):
+    case .session(let view, _):
       // Also the engine's answer to `loadEarlier` when it no longer knows what the page holds
       earlierAnswered(view.id)
       // A view sent afresh may fill a short thread again

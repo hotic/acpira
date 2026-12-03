@@ -117,6 +117,15 @@ public struct SessionViews: Sendable {
     return view
   }
 
+  /// Drop kept views the engine evicted from its sent views: it can no longer patch them, so holding them only costs
+  /// memory (packages/ui/sessionViews.ts `evict`). The view on screen stays
+  public mutating func evict(_ ids: [String]?) {
+    for id in ids ?? [] where id != current?.id {
+      drop(id)
+      if id == leaving { leaving = nil }
+    }
+  }
+
   private mutating func drop(_ id: String) {
     views[id] = nil
     order.removeAll { $0 == id }
@@ -147,13 +156,17 @@ public struct SessionFeed: Sendable {
     switch message {
     case .initState(let state):
       return .show(views.reset(active: state.active))
-    case .session(let view):
+    case .session(let view, let evicted):
       resyncAsked = false
-      return .show(views.whole(view))
+      let shown = views.whole(view)
+      views.evict(evicted)
+      return .show(shown)
     case .noSession:
       return .show(nil)
-    case .sessionPatch(let patch):
-      switch views.patch(patch) {
+    case .sessionPatch(let patch, let evicted):
+      let outcome = views.patch(patch)
+      views.evict(evicted)
+      switch outcome {
       case .show(let view): return .show(view)
       case .stale: return .unchanged
       case .unknown: return askResync()

@@ -1181,9 +1181,10 @@ public enum HostMsg: Codable, Hashable, Sendable {
   /// The session this view picked cannot be shown (record gone or unreadable); `reason` is the engine's sentence
   case sessionUnavailable(id: String, reason: String)
   /// The whole session view: the first push of a session, a session switch, or the answer to `resync`
-  case session(session: SessionView)
+  /// `evicted`: views the engine no longer counts as sent (its SentViews budget), whose kept copies the page drops
+  case session(session: SessionView, evicted: [String]? = nil)
   /// The changes since the view sent last; only to pages that said `patches` in ready
-  case sessionPatch(patch: SessionPatch)
+  case sessionPatch(patch: SessionPatch, evicted: [String]? = nil)
   /// The answer to `loadEarlier`; only to pages that said `window` in ready
   case sessionEarlier(chunk: SessionEarlier)
   /// The session list as runs over the list sent last; only to pages that said `listPatches` in ready
@@ -1301,7 +1302,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case controls, shapes, commands, cwd, seq, hits
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
-    case reason, chunk
+    case reason, chunk, evicted
   }
 
   public init(from decoder: Decoder) throws {
@@ -1316,8 +1317,10 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case "categories": self = .categories(categories: try c.decode(SessionCategories.self, forKey: .categories))
     case "noSession": self = .noSession
     case "sessionUnavailable": self = .sessionUnavailable(id: try str(.id), reason: try str(.reason))
-    case "session": self = .session(session: try c.decode(SessionView.self, forKey: .session))
-    case "sessionPatch": self = .sessionPatch(patch: try c.decode(SessionPatch.self, forKey: .patch))
+    case "session":
+      self = .session(session: try c.decode(SessionView.self, forKey: .session), evicted: try c.decodeIfPresent([String].self, forKey: .evicted))
+    case "sessionPatch":
+      self = .sessionPatch(patch: try c.decode(SessionPatch.self, forKey: .patch), evicted: try c.decodeIfPresent([String].self, forKey: .evicted))
     case "sessionEarlier": self = .sessionEarlier(chunk: try c.decode(SessionEarlier.self, forKey: .chunk))
     case "sessionsPatch": self = .sessionsPatch(patch: try c.decode(SessionsPatch.self, forKey: .patch))
     case "accounts": self = .accounts(accounts: try c.decode([AccountInfo].self, forKey: .accounts))
@@ -1376,8 +1379,12 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case .agents(let agents): try c.encode(agents, forKey: .agents)
     case .sessions(let sessions): try c.encode(sessions, forKey: .sessions)
     case .categories(let categories): try c.encode(categories, forKey: .categories)
-    case .session(let session): try c.encode(session, forKey: .session)
-    case .sessionPatch(let patch): try c.encode(patch, forKey: .patch)
+    case .session(let session, let evicted):
+      try c.encode(session, forKey: .session)
+      try c.encodeIfPresent(evicted, forKey: .evicted)
+    case .sessionPatch(let patch, let evicted):
+      try c.encode(patch, forKey: .patch)
+      try c.encodeIfPresent(evicted, forKey: .evicted)
     case .sessionEarlier(let chunk): try c.encode(chunk, forKey: .chunk)
     case .sessionsPatch(let patch): try c.encode(patch, forKey: .patch)
     case .accounts(let accounts): try c.encode(accounts, forKey: .accounts)
