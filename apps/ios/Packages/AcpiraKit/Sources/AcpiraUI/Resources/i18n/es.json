@@ -1877,6 +1877,8 @@
   "panel.error.binary": "Los archivos binarios no se muestran",
   "panel.error.tooLarge": "Los archivos de más de 1 MB no se muestran",
   "panel.error.outside": "Este archivo está fuera de la carpeta del proyecto",
+  "panel.error.timeout": "Se agotó el tiempo de lectura",
+  "panel.error.folderMissing": "Esta carpeta ya no existe",
   "panel.error.other": "No se pudo leer: {error}",
   "panel.error.media": "Este archivo no se puede mostrar aquí",
   "panel.openDefault": "Abrir con la app predeterminada",
