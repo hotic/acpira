@@ -76,7 +76,8 @@ pub(super) fn show_image_paths(args: &Map<String, Value>) -> Vec<String> {
 }
 
 /// A finished show_image call: the files it named (kept as locations while it ran) become its images. A file with no saved
-/// copy (every one of a session on an SSH host) keeps its path alone, and the page reads it when it shows it
+/// copy (one of a session on an SSH host that did not come over in time) keeps its path alone, and the page reads it
+/// when it shows it
 pub(super) fn attach_shown_images(b: &mut ToolCallBlock, ctx: Option<&ToolCtx>) {
   let is_image = |c: &ToolContent| matches!(c, ToolContent::Image(_));
   if b.status != ToolStatus::Completed || b.content.as_ref().is_some_and(is_image) || b.contents.as_ref().is_some_and(|l| l.iter().any(is_image)) {

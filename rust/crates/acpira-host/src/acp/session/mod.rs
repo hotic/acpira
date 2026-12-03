@@ -355,6 +355,10 @@ pub struct AcpSession {
   /// be sent a patch, any other one gets the whole view. A reopened session counts its revs from 0 again, so rev alone
   /// cannot tell two instances apart
   pub(crate) epoch: u64,
+  /// The copies taken of files a `show_image` / `show_video` / `show_widget` call named on the session's SSH host, read
+  /// there before the call answered (`fetch_shown`): host path to blob name. Kept for the session's life, since any
+  /// later packet of the call builds its row again and the file may be gone by then (`images.rs`)
+  pub(crate) shown_copies: parking_lot::Mutex<std::collections::HashMap<String, String>>,
   /// The project stdio MCP servers on the folder's SSH host this session's agent was given, by name: the only commands
   /// an `acpira mcp-host` shim holding its grant can start there (`HubOp::HostStdio`)
   pub(crate) host_stdio: parking_lot::Mutex<std::collections::HashMap<String, remote::HostStdio>>,
@@ -571,6 +575,7 @@ impl AcpSession {
         pick_lock: tokio::sync::Mutex::new(()),
         usage_lock: tokio::sync::Mutex::new(()),
         epoch,
+        shown_copies: Default::default(),
         host_stdio: Default::default(),
         remote_calls: Default::default(),
         own_dirs: Default::default(),

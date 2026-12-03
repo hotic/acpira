@@ -35,10 +35,10 @@ pub(crate) fn image_saver(me: Weak<AcpSession>) -> ImageSaver {
 pub(crate) fn file_image_saver(me: Weak<AcpSession>) -> FileImageSaver {
   Arc::new(move |path: &str| {
     let s = me.upgrade()?;
-    // A session folder on an SSH host: never a file of the same name here. The row keeps the host path and the page
-    // reads it from the host when it shows it (`imageBlob`)
+    // A session folder on an SSH host: never a file of the same name here, only the copy `fetch_shown` took there when
+    // the file was shown. Without one the row keeps the host path alone and the page reads it from the host (`imageBlob`)
     if s.remote_folder().is_some() {
-      return None;
+      return s.shown_copies.lock().get(path).cloned();
     }
     let meta = std::fs::metadata(path).ok()?;
     // Images, and the HTML of a `show_widget` call (kept as a `text/html` image content, which older engines still read)

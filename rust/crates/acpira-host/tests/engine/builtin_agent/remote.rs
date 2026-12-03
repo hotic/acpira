@@ -125,7 +125,8 @@ async fn instructions_and_skills_come_from_the_host() {
   assert!(sent.contains("Run ./ship.sh from the host."), "the skill loaded from the host: {sent}");
 }
 
-/// `show_image` and `workspace_hooks` check the host's files there, through the hub; the image shown is the host's
+/// `show_image` and `workspace_hooks` check the host's files there, through the hub; the image shown is the host's,
+/// copied when it is shown
 #[tokio::test(flavor = "multi_thread")]
 async fn shown_images_and_the_hooks_check_come_from_the_host() {
   let mut r = Remote::new().await;
@@ -149,15 +150,18 @@ async fn shown_images_and_the_hooks_check_come_from_the_host() {
   let sent = r.env.server.requests().last().unwrap().body["messages"].to_string();
   assert!(sent.contains("Shown to the user: shot.png"), "{sent}");
   assert!(sent.contains("is valid") && sent.contains("afterTurn: `true`"), "the hooks check ran on the host: {sent}");
-  // The rows keep the host paths alone: the page reads the files from the host when it shows them (`stage_file`),
-  // so a later packet of the call can never leave a row without its image
+  // The rows carry the copies taken before the calls answered, beside the host paths: nothing reads the host file
+  // again, so one the agent deletes right after showing it stays on screen
   let vw = view(&s);
   let rows = vw.to_string();
   assert!(rows.contains(&format!(r#""mimeType":"image/png","uri":"{shot}""#)), "the image row names the host file: {rows}");
   assert!(rows.contains("video/mp4"), "{rows}");
-  assert!(!rows.contains("\"blob\""), "nothing was copied at show time: {rows}");
   let blobs = r.env.root.path().join("sessions");
-  assert!(!walkdir(&blobs).into_iter().any(|p| std::fs::read(&p).is_ok_and(|b| b == png || b == video)));
+  for (bytes, ext) in [(&png[..], ".png"), (&video[..], ".mp4")] {
+    let name = acpira_host::store::transcript_store::blob_name(ext, bytes);
+    assert!(rows.contains(&format!(r#""blob":"{name}""#)), "the row shows its copy {name}: {rows}");
+    assert!(walkdir(&blobs).into_iter().any(|p| p.ends_with(&name) && std::fs::read(&p).is_ok_and(|b| b == bytes)), "{name} is in the session's blobs");
+  }
   // What a paired device may stage: only the files the session shows
   assert!(s.shows_file(&shot) && s.shows_file(&format!("{VIRT}/work/clip.mp4")));
   assert!(!s.shows_file(&format!("{VIRT}/work/.agents/hooks.json")) && !s.shows_file("/etc/passwd"));

@@ -21,6 +21,9 @@ use crate::remote_seam::{RemoteEvent as Event, RemoteStream};
 pub use acpira_shared::remote::{META, PROGRESS, TOOL};
 /// How long a tool call waits for the host's connection to come (back) up
 const CONNECT_WAIT: Duration = Duration::from_secs(60);
+/// How long a show call waits for the copies of its files to come over: well under the shortest tool-call timeout a
+/// CLI gives an MCP server, so a large video over a slow link costs the copy, never the call
+const SHOWN_COPY_WAIT: Duration = Duration::from_secs(20);
 /// How long opening a session waits for the host to read its prompt files
 const PLACES_WAIT: Duration = Duration::from_secs(30);
 
@@ -275,8 +278,10 @@ impl AcpSession {
     Ok(r.value.get("text").and_then(Value::as_str).unwrap_or("").to_owned())
   }
 
-  /// `show_image` / `show_widget` on the session's host: each file checked there as `host_mcp` checks a local one. The
-  /// row keeps the host path, and the page reads the file from the host when it shows it. Err: what is wrong, for the model
+  /// `show_image` / `show_video` / `show_widget` on the session's host: each file checked there as `host_mcp` checks a
+  /// local one, then copied into the session's blobs before the call answers, since an agent often deletes a temporary
+  /// file right after showing it. A copy that does not come in time is no error: that row keeps the host path alone and
+  /// the page reads the file from the host when it shows it. Err: what is wrong, for the model
   pub(crate) async fn fetch_shown(&self, paths: &[String], widget: bool, video: bool) -> Result<(), String> {
     use acpira_shared::attachments::image_mime_of;
     let f = self.remote_folder().ok_or("this session's folder is not on an SSH host")?;
@@ -300,7 +305,24 @@ impl AcpSession {
       };
       problems.extend(problem);
     }
-    if problems.is_empty() { Ok(()) } else { Err(problems.join("\n")) }
+    if !problems.is_empty() {
+      return Err(problems.join("\n"));
+    }
+    // A file shown again is another file: without a new copy its row reads the host, never the copy of an earlier call
+    self.shown_copies.lock().retain(|path, _| !paths.contains(path));
+    // One wait for the whole call, which the model's tool call sits behind
+    let _ = tokio::time::timeout(SHOWN_COPY_WAIT, async {
+      for path in paths {
+        let Ok(r) = client.call("read".into(), json!({ "path": path })).await else { continue };
+        let ext = std::path::Path::new(path).extension().map(|e| format!(".{}", e.to_string_lossy().to_lowercase())).unwrap_or_default();
+        match self.deps.blobs.save_blob(&self.id, &ext, &r.data).await {
+          Ok((blob, _)) => drop(self.shown_copies.lock().insert(path.clone(), blob)),
+          Err(e) => self.log(&format!("shown file {path}: {e}")),
+        }
+      }
+    })
+    .await;
+    Ok(())
   }
 
   /// `beforeEdit` for a write about to run on the host that no permission request showed the gate (full access, an
