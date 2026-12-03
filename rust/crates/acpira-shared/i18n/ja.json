@@ -1879,6 +1879,8 @@
   "panel.error.binary": "バイナリファイルは表示しません",
   "panel.error.tooLarge": "1 MB を超えるファイルは表示しません",
   "panel.error.outside": "このファイルはプロジェクトフォルダの外にあります",
+  "panel.error.timeout": "読み込みがタイムアウトしました",
+  "panel.error.folderMissing": "このフォルダはもうありません",
   "panel.error.other": "読み込めません：{error}",
   "panel.error.media": "このファイルはここでプレビューできません",
   "panel.openDefault": "既定のアプリで開く",

@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { FileHit, GitMark, ProjectChange, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Plus, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
+import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -117,6 +117,8 @@ interface RowActions {
   commit: (name: string | undefined) => void;
   // Starts typing a new file's name at the root
   create: () => void;
+  // Reads a folder whose listing failed again
+  retry: (dir: string) => void;
 }
 
 interface BranchCtx {
@@ -153,6 +155,9 @@ function chainEnd(path: string, dirs: Record<string, DirListing | undefined>): s
   for (let n = 1, only = onlyFolder(dirs[path]); only !== undefined && n < CHAIN_MAX; n++, only = onlyFolder(dirs[path])) path = `${path}/${only}`;
   return path;
 }
+
+// Why a folder was not listed, in the reader's words; anything unnamed is the engine's own message
+const listError = (error: string) => (error === 'timeout' ? t('panel.error.timeout') : error === 'missing' ? t('panel.error.folderMissing') : t('panel.error.other', { error }));
 
 const FOLDER_CLOSED = <Folder strokeWidth={1.5} className="size-icon" />;
 const FOLDER_OPEN = <FolderOpen strokeWidth={1.5} className="size-icon" />;
@@ -269,8 +274,25 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
         <span className="truncate">{t('panel.menu.newFile')}</span>
       </Row>
     );
-    // The root's own line starts where its section's label does; a folder's sits under its rows
-    return <div className={cn('flex min-h-row items-center text-3 text-fg-3', !dir && 'px-2')} style={dir ? stylesAt(depth).row : undefined}>{listing.error ? t('panel.error.other', { error: listing.error }) : t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}</div>;
+    // A failed read is a row too, as the empty project's above: what went wrong beside the glyph that reads it again. The
+    // engine's own message can outrun the column, so the title carries all of it
+    if (listing.error) {
+      const why = listError(listing.error);
+      return (
+        <Row role="treeitem" data-read-failed onClick={() => ctx.actions.retry(dir)} title={why} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1')} style={stylesAt(depth).row}
+          lead={<RotateCw strokeWidth={1.5} className="size-icon" aria-label={t('common.retry')} />}>
+          <span className="truncate">{why}</span>
+        </Row>
+      );
+    }
+    // The root's own line starts where its section's label does. A folder's starts where its entries' names would: on
+    // their glyphs' column it lined up with nothing, between the folder's own glyph and its name
+    return (
+      <div className={cn('flex min-h-row items-center gap-1.5 text-3 text-fg-3', !dir && 'px-2')} style={dir ? stylesAt(depth).row : undefined}>
+        {dir && <span aria-hidden className="w-icon shrink-0" />}
+        {t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}
+      </div>
+    );
   }
   return <>
     {creating}
@@ -625,7 +647,7 @@ export function FileTree(p: FileTreeProps) {
   };
 
   // The callers recreate their handlers when a file opens. Rows keep the wrappers but call the current handlers.
-  const handlers = { toggle, open: p.onOpen, drag, commit, create: () => create({ path: '', dir: true }, false) };
+  const handlers = { toggle, open: p.onOpen, drag, commit, create: () => create({ path: '', dir: true }, false), retry: load };
   const latest = useRef(handlers);
   latest.current = handlers;
   const [actions] = useState<RowActions>(() => ({
@@ -634,13 +656,15 @@ export function FileTree(p: FileTreeProps) {
     drag: (path, dir, e) => latest.current.drag(path, dir, e),
     commit: name => latest.current.commit(name),
     create: () => latest.current.create(),
+    retry: dir => latest.current.retry(dir),
   }));
   const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
   const add = p.changes.reduce((n, c) => n + c.add, 0), del = p.changes.reduce((n, c) => n + c.del, 0);
   const shownChanges = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
-  // Nothing to filter, find or fold in a folder that holds nothing: the filter and the section's actions wait for a row
-  const bare = !!dirs[''] && !dirs[''].error && !dirs[''].entries.length && !p.changes.length && !query;
+  // Nothing to filter, find or fold in a folder that holds nothing or was not read: the filter and the section's actions
+  // wait for a row
+  const bare = !!dirs[''] && !dirs[''].entries.length && !p.changes.length && !query;
 
   return (
     <ContextMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>

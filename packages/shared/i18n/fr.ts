@@ -1894,6 +1894,8 @@ export const fr = {
   'panel.error.binary': 'Les fichiers binaires ne s’affichent pas',
   'panel.error.tooLarge': 'Les fichiers de plus de 1 Mo ne s’affichent pas',
   'panel.error.outside': 'Ce fichier est hors du dossier du projet',
+  'panel.error.timeout': 'Délai de lecture dépassé',
+  'panel.error.folderMissing': 'Ce dossier n’existe plus',
   'panel.error.other': 'Lecture impossible : {error}',
   'panel.error.media': 'Impossible d’afficher ce fichier ici',
   'panel.openDefault': 'Ouvrir avec l’app par défaut',

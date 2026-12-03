@@ -1951,6 +1951,8 @@ export const zhCN = {
   'panel.error.binary': '二进制文件不显示',
   'panel.error.tooLarge': '超过 1 MB 的文件不显示',
   'panel.error.outside': '这个文件在项目文件夹之外',
+  'panel.error.timeout': '读取超时',
+  'panel.error.folderMissing': '这个文件夹已不存在',
   'panel.error.other': '无法读取：{error}',
   'panel.error.media': '这个文件无法在这里预览',
   'panel.openDefault': '用默认应用打开',

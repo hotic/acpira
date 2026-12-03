@@ -1909,6 +1909,8 @@
   "panel.error.binary": "Binary files are not shown",
   "panel.error.tooLarge": "Files over 1 MB are not shown",
   "panel.error.outside": "This file is outside the project folder",
+  "panel.error.timeout": "Reading timed out",
+  "panel.error.folderMissing": "This folder no longer exists",
   "panel.error.other": "Could not read it: {error}",
   "panel.error.media": "This file can’t be shown here",
   "panel.openDefault": "Open with default app",

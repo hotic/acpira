@@ -1885,6 +1885,8 @@
   "panel.error.binary": "二進位檔案不顯示",
   "panel.error.tooLarge": "超過 1 MB 的檔案不顯示",
   "panel.error.outside": "這個檔案在專案資料夾之外",
+  "panel.error.timeout": "讀取逾時",
+  "panel.error.folderMissing": "這個資料夾已不存在",
   "panel.error.other": "無法讀取：{error}",
   "panel.error.media": "這個檔案無法在這裡預覽",
   "panel.openDefault": "用預設應用程式開啟",

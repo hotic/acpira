@@ -1893,6 +1893,8 @@ export const ko = {
   'panel.error.binary': '바이너리 파일은 표시하지 않습니다',
   'panel.error.tooLarge': '1MB를 넘는 파일은 표시하지 않습니다',
   'panel.error.outside': '이 파일은 프로젝트 폴더 밖에 있습니다',
+  'panel.error.timeout': '읽기 시간이 초과되었습니다',
+  'panel.error.folderMissing': '이 폴더는 더 이상 없습니다',
   'panel.error.other': '읽을 수 없습니다: {error}',
   'panel.error.media': '이 파일은 여기서 미리 볼 수 없습니다',
   'panel.openDefault': '기본 앱으로 열기',

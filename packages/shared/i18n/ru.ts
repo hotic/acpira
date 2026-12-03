@@ -1931,6 +1931,8 @@ export const ru = {
   'panel.error.binary': 'Двоичные файлы не показываются',
   'panel.error.tooLarge': 'Файлы больше 1 МБ не показываются',
   'panel.error.outside': 'Этот файл вне папки проекта',
+  'panel.error.timeout': 'Время чтения истекло',
+  'panel.error.folderMissing': 'Этой папки больше нет',
   'panel.error.other': 'Не удалось прочитать: {error}',
   'panel.error.media': 'Этот файл нельзя показать здесь',
   'panel.openDefault': 'Открыть в приложении по умолчанию',

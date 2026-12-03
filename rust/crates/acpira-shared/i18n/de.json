@@ -1873,6 +1873,8 @@
   "panel.error.binary": "Binärdateien werden nicht angezeigt",
   "panel.error.tooLarge": "Dateien über 1 MB werden nicht angezeigt",
   "panel.error.outside": "Diese Datei liegt außerhalb des Projektordners",
+  "panel.error.timeout": "Zeitüberschreitung beim Lesen",
+  "panel.error.folderMissing": "Diesen Ordner gibt es nicht mehr",
   "panel.error.other": "Konnte nicht gelesen werden: {error}",
   "panel.error.media": "Diese Datei lässt sich hier nicht anzeigen",
   "panel.openDefault": "Mit Standard-App öffnen",
