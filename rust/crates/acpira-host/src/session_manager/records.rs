@@ -10,6 +10,7 @@ use acpira_shared::protocol::{HostMsg, RawJson};
 
 use super::leases::LeaseHold;
 use super::{SessionManager, TRASH_TTL, Trash, Viewer};
+use crate::acp::local_run::LocalRun;
 use crate::acp::session::AcpSession;
 use crate::acp::transport::rpc::BoxFuture;
 use crate::i18n::{t, tp};
@@ -20,6 +21,22 @@ use crate::util::clip;
 
 /// Entries `stage_file` keeps before it starts over
 const STAGED_MAX: usize = 4096;
+
+/// Whether moving a session of an agent from `old` to `new` strands its native session. A stand-in CLI's native session
+/// belongs to the machine it was made for: one made in a stand-in folder keeps that folder's gate hook when it is resumed
+/// in a local folder, where the host tools that replace the denied ones are gone, and one made in a local folder has no
+/// gate on a host (docs/dev/local-run.md)
+fn strands_native(local_run: Option<&LocalRun>, old: &str, new: &str) -> bool {
+  let alias = |cwd: &str| acpira_shared::remote::parse_remote_folder(cwd).map(|f| f.alias);
+  local_run.is_some_and(|l| l.stand().is_some()) && alias(old) != alias(new)
+}
+
+/// Leaves the native session behind: the next open starts a fresh one, and its first prompt hands it the retained history
+fn drop_native(record: &mut SessionRecord) {
+  record.acp_session_id = None;
+  record.history_pending = !record.turns.is_empty();
+  record.history_context |= record.history_pending;
+}
 
 impl SessionManager {
   /// Rename / pin: a live session mutates itself; one not loaded is patched on disk
@@ -331,6 +348,11 @@ impl SessionManager {
     })
   }
 
+  /// How an agent runs on this machine for a folder on an SSH host, whether or not a session of it is open
+  fn local_run_of(&self, agent: &str) -> Option<LocalRun> {
+    self.registry().try_get(agent).and_then(|d| d.local_run.clone()).or_else(|| crate::acp::local_run::builtin(agent))
+  }
+
   /// Re-home a session into another project folder: `to` (a project the list shows), or this window's workspace folder
   /// without one. `category` files it under one of the destination project's categories in the same step; any other id
   /// leaves it unfiled there
@@ -366,6 +388,9 @@ impl SessionManager {
       let old_cwd = live.cwd.clone();
       let mut record = live.to_record();
       self.forget(id);
+      if strands_native(self.local_run_of(&record.agent).as_ref(), &old_cwd, &cwd) {
+        drop_native(&mut record);
+      }
       record.cwd = cwd;
       // Filing unpins, as everywhere else
       if category.is_some() {
@@ -385,12 +410,16 @@ impl SessionManager {
     }
     let mut old_cwd = None;
     let moved_to = cwd.clone();
+    let local_run = |agent: &str| self.local_run_of(agent);
     self
       .patch_record(id, |r| {
         if r.cwd == cwd && category.is_none() {
           return;
         }
         if r.cwd != cwd {
+          if strands_native(local_run(&r.agent).as_ref(), &r.cwd, &cwd) {
+            drop_native(r);
+          }
           old_cwd = Some(r.cwd.clone());
         }
         r.cwd = cwd;
@@ -442,12 +471,7 @@ impl SessionManager {
           .map(|s| s.agent.clone())
           .or_else(|| st.index.iter().find(|s| s.id == session_id).map(|s| s.agent.clone()))?
       };
-      let profile = self
-        .registry()
-        .try_get(&agent)
-        .and_then(|d| d.local_run.clone())
-        .or_else(|| crate::acp::local_run::builtin(&agent))
-        .and_then(|l| l.stand().cloned())?;
+      let profile = self.local_run_of(&agent).and_then(|l| l.stand().cloned())?;
       crate::acp::local_run::stand::Stand::new(profile, &folder.alias, &folder.path, &self.data_root())
     };
     crate::acp::local_run::stand::local_own_path(&stand, path, &crate::store::data_dir::home_dir(), &self.data_root())
@@ -568,5 +592,25 @@ impl SessionManager {
     self.save_index();
     self.emit_sessions();
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_move_between_machines_strands_only_a_stand_in_clis_native_session() {
+    let agy = crate::acp::local_run::builtin("antigravity");
+    let (host, other, here) = ("ssh://box/home/dev/app", "ssh://box/home/dev/lib", "/Users/dev/app");
+    assert!(strands_native(agy.as_ref(), host, here));
+    assert!(strands_native(agy.as_ref(), here, host));
+    assert!(strands_native(agy.as_ref(), host, "ssh://other/home/dev/app"));
+    // Another folder of the same machine keeps the session: its gate still matches where it runs
+    assert!(!strands_native(agy.as_ref(), host, other));
+    assert!(!strands_native(agy.as_ref(), here, "/Users/dev/lib"));
+    // The built-in agent and Codex keep their sessions on this machine without a stand-in
+    assert!(!strands_native(crate::acp::local_run::builtin("codex").as_ref(), host, here));
+    assert!(!strands_native(None, host, here));
   }
 }
