@@ -11,6 +11,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.1.13] - 2026-12-03
+
+### Added
+
+- Plugins can start sessions of their own with `session.start`: the agent, folder, model, config, mode and an optional first prompt apply to that session only, and a full-access pick is refused. `agents.list` and `agents.controls` feed a plugin's own agent and model picker. A start that fails says why and leaves no session behind.
+- Plugins with `runtime.dynamicSchedules` in `plugin.json` set schedules of their own while running through `schedules.set` (up to 64 per process), answered by the `*` schedule handler with the schedule's `id`. The plugin card and plugin info list them beside the manifest's schedules.
+- `ask_agent`: a summoned CLI runs in a folder on an SSH host as a session of that CLI would there, with its remote calls, rows and permission requests kept on its own round. The host-owned sidekick is offered in SSH folders too, and only sidekicks that can run there are offered.
+- `ask_agent`: a summoned CLI idle for five minutes gives its process back when the CLI can resume, and the next round on the thread restores the same native session.
+- Sessions on an SSH host: file and image menus offer Download, which copies the host file into this machine's Downloads folder under a free name. Agent videos get a menu with Copy video, which puts the file on the clipboard where the shell can.
+- The tool panel's file tree retries a folder whose listing failed from its row, with timeouts and missing folders in plain words. An empty project's tree offers a new file row.
+- A session column docked on the right gets the same new session, search and settings foot as the left one. Importing an agent's sessions moves into the section label's actions.
+- iOS, Android and HarmonyOS: computer-use calls on one app fold under one head naming the app and the call count, each act lists its steps, and schedule rows show their timer or cadence in words.
+
+### Changed
+
+- Long-open windows hold less memory and do less work out of sight. Settled exchanges far out of view are recycled into boxes of their measured height (open folds, selections, media and running work stay mounted). Cached host replies, review diffs and closed subagent transcripts are capped, and highlight, Mermaid and GIF memory is bounded. Animations and plugin frames pause in blurred windows or out of view, hidden terminals release their WebGL renderer, and the desktop app rescans drag regions and refits panel tab titles only when something changed.
+- The engine gives back idle search, usage and SQLite memory, and Claude context reports read session logs in chunks instead of whole.
+
+### Fixed
+
+- An engine handing over to a newer one starts no new plugin, SSH or pool work and waits for its native closes and pending saves before it exits.
+- Deleting a session that is still starting stops its process at once, without counting against the agent's health.
+- An edit closes the replaced native session once nothing on it is still running, and a failed edit no longer drops a background task's completion.
+- Remote access: a page refuses a patch built on another history window and forgets the copies the host evicted.
+- Files an agent shows from an SSH host are copied off before the call answers, so a temporary file deleted right after stays viewable.
+- Moving a local-run session to another machine starts a fresh native session there, with the retained history in its first prompt.
+- Droid: its free-text field folds into its choice question, and typed text sends the other choice beside it, as Droid 1.25.0 requires.
+- Fast keeps the chosen reasoning effort when it switches a model variant.
+- Copying selected command output in WebKit no longer adds a newline.
+- Share images wrap long code lines and show the streamed tail.
+- Panel tabs beside the selected tab no longer hide whole short titles.
+- Plugins: style overlap warnings appear only for sheets on a shared known hook.
+- iOS: the session list keeps its scroll across a brief reconnect, a pairing dropped in the background redials on return instead of flipping to the offline page, and the list mark keeps turning for a send waiting out a reconnect.
+- Build tooling: `glob` and `minimatch` are updated for their latest advisories.
+
 ## [2.1.12] - 2026-12-01
 
 ### Added
