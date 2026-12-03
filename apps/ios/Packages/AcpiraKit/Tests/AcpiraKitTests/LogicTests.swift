@@ -58,6 +58,32 @@ private let command = block(#"{"type":"tool_call","id":"x","kind":"execute","ver
     #expect(blocks.map(\.id) == ["r1", "r2"])
   }
 
+  @Test func computerCallsOnOneAppShareAHeadAndAnActReadsAsItsSteps() {
+    func computer(_ id: String, _ verb: String, _ target: String) -> AgentBlock {
+      block(#"{"type":"tool_call","id":"\#(id)","kind":"other","verb":"x","verbKey":"verb.\#(verb)","status":"completed","target":"\#(target)"}"#)
+    }
+    let act = computer("c2", "computerAct", #"Chrome\nkey \"cmd+t\", wait, type \"say \\\"hi\\\"\""#)
+    let items = groupProcess([computer("c0", "computerApps", ""), computer("c1", "computerObserve", "Chrome"), act, computer("c3", "computerSee", "Notes")])
+    // Listing apps names none and another app starts another run
+    #expect(items.map(\.id) == ["c0", "c1", "c3"])
+    guard case .group(_, .computer, let blocks) = items[1] else { Issue.record("the Chrome calls are not a computer group"); return }
+    #expect(blocks.map(\.id) == ["c1", "c2"])
+    #expect(computerApp(call(act)) == "Chrome")
+    #expect(computerSteps(call(act)) == [ComputerStep(verb: "key", what: "cmd+t"), ComputerStep(verb: "wait"), ComputerStep(verb: "type", what: #"say "hi""#)])
+    #expect(computerStepParts(ComputerStep(verb: "key", what: "cmd+shift+a")).what == "Cmd+Shift+A")
+  }
+
+  @Test func scheduleMetaReadsTimersAndCommonCadences() {
+    #expect(formatScheduleMeta("90s") == ScheduleMeta(text: t("schedule.in", ["time": t("turns.elapsed.ms", ["m": 1, "s": 30])])))
+    #expect(formatScheduleMeta("5400s").text == t("schedule.in", ["time": t("schedule.hm", ["h": 1, "m": 30])]))
+    #expect(formatScheduleMeta("*/5 * * * *").text == t("schedule.everyM", ["m": 5]))
+    #expect(formatScheduleMeta("0 * * * *").text == t("schedule.hourly"))
+    #expect(formatScheduleMeta("0 */2 * * *").text == t("schedule.everyH", ["h": 2]))
+    #expect(formatScheduleMeta("0 9 * * *").text == t("schedule.daily", ["time": "09:00"]))
+    // A cadence with no words for it stays as written
+    #expect(formatScheduleMeta("0 9 * * 1-5") == ScheduleMeta(text: "0 9 * * 1-5", mono: true))
+  }
+
   @Test func mediaResultsNeverDisappearIntoAFileGroup() {
     let media = block(#"{"type":"tool_call","id":"image","kind":"edit","verb":"Image edit","verbKey":"verb.imagegen","status":"completed"}"#)
     let parts = processParts(groupProcess([edit("e1", "/a.ts"), media, edit("e2", "/b.ts")]))

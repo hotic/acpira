@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -60,6 +61,17 @@ import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.design.play
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.GroupKind
+import cc.hotic.acpira.logic.formatScheduleMeta
+import cc.hotic.acpira.logic.isScheduleTool
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.text.style.TextOverflow
+import cc.hotic.acpira.logic.computerApp
+import cc.hotic.acpira.logic.computerEntryLabel
+import cc.hotic.acpira.logic.computerIcon
+import cc.hotic.acpira.logic.computerStepParts
+import cc.hotic.acpira.logic.computerSteps
+import cc.hotic.acpira.logic.computerStepsLabel
+import cc.hotic.acpira.logic.isComputerTool
 import cc.hotic.acpira.logic.commandDuration
 import cc.hotic.acpira.logic.fileName
 import cc.hotic.acpira.logic.filePath
@@ -138,7 +150,7 @@ private fun ToolRows(block: ToolCallBlock, grouped: Boolean) {
   val verb = toolVerb(block)
   val shownTarget = if (block.kind == ToolKind.read && files.isNotEmpty()) null else block.target
   val label: @Composable RowScope.() -> Unit = {
-    ToolLabel(verb, running, command, shownTarget, block.targetMono == true, span, block.takeIf(SessionLinks::isTool))
+    ToolLabel(verb, running, command, shownTarget, block.targetMono == true, span, block.takeIf(SessionLinks::isTool), block.takeIf(::isComputerTool))
   }
   val trailing: @Composable RowScope.() -> Unit = { ToolTrailing(block, execute) }
   val icon = toolIcon(block)
@@ -203,13 +215,61 @@ private fun foldAfter(open: Boolean, room: Dp): Dp {
 @Composable
 private fun RowScope.ToolLabel(
   verb: String, shimmer: Boolean, command: String?, target: String?, mono: Boolean, span: String?, sessionTool: ToolCallBlock? = null,
+  computerTool: ToolCallBlock? = null,
 ) {
   RowLabel(verb, shimmer)
   when {
     command != null -> RowTarget(command, mono = true)
     sessionTool != null -> SessionToolTarget(sessionTool)
+    computerTool != null -> ComputerTarget(computerTool)
     !target.isNullOrEmpty() -> TargetWithAside(target, span, mono)
   }
+}
+
+/** A computer row: the app, then for an act what its steps did, which truncates first */
+@Composable
+private fun RowScope.ComputerTarget(block: ToolCallBlock) {
+  val app = computerApp(block)
+  val steps = block.verbKey == "verb.computerAct" && remember(block) { computerSteps(block) }.isNotEmpty()
+  if (!steps) {
+    if (app != null) RowTarget(app)
+    return
+  }
+  Row(Modifier.weight(1f, fill = false).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(Metrics.s1)) {
+    // The app keeps its width, so the steps give way before it
+    if (app != null) {
+      Text(
+        app, color = if (LocalActionTone.current) Palette.actionFg else Palette.fg1.copy(alpha = APP_ALPHA),
+        maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline(),
+      )
+    }
+    ComputerSteps(block, Modifier.weight(1f, fill = false).alignByBaseline())
+  }
+}
+
+/** RowTarget's ink */
+private const val APP_ALPHA = 0.85f
+
+/** An act's steps without quotes: the verbs in the row's dim ink, what they acted on a step brighter */
+@Composable
+private fun ComputerSteps(block: ToolCallBlock, modifier: Modifier = Modifier) {
+  val action = LocalActionTone.current
+  val dim = if (action) Palette.actionFg else Palette.fg2
+  val bright = if (action) Palette.actionFg else Palette.fg1
+  val sep = t("turns.nameSep")
+  val text = remember(block, dim, bright, sep) {
+    buildAnnotatedString {
+      computerSteps(block).map(::computerStepParts).forEachIndexed { at, part ->
+        if (at > 0) append(sep)
+        append(part.verb)
+        part.what?.let { what ->
+          append(' ')
+          withStyle(SpanStyle(color = bright)) { append(what) }
+        }
+      }
+    }
+  }
+  Text(text, modifier, color = dim, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 }
 
 /** The app's session list, for rows that name a session by its title (read / search session tools) */
@@ -251,7 +311,18 @@ internal fun RowScope.ToolTrailing(block: ToolCallBlock, execute: Boolean) {
       )
     }
     else -> {
-      block.diffStat?.let { DiffStatText(it.add, it.del) }
+      val stat = block.diffStat
+      val meta = block.meta
+      if (stat != null) {
+        DiffStatText(stat.add, stat.del)
+      } else if (meta != null && isScheduleTool(block)) {
+        // A schedule row's timer or cadence, on the time track command durations use
+        val shown = remember(meta) { formatScheduleMeta(meta) }
+        Text(
+          shown.text, maxLines = 1, softWrap = false,
+          style = if (shown.mono) LocalTextStyle.current.copy(fontFamily = WebType.mono.fontFamily) else LocalTextStyle.current,
+        )
+      }
       task?.let { TaskTag(it) }
     }
   }
@@ -687,19 +758,26 @@ private const val SPIN_MS = 1_000
 
 // Groups
 
-/** A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change */
+/**
+ * A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change. A
+ * computer run names its app and how many calls went to it
+ */
 @Composable
 fun ToolGroupView(kind: GroupKind, blocks: List<ToolCallBlock>) {
   val current = blocks.lastOrNull { it.status == ToolStatus.pending || it.status == ToolStatus.in_progress } ?: blocks.last()
-  val names = groupNames(blocks)
+  val names = if (kind == GroupKind.computer) emptyList() else groupNames(blocks)
   val stat = if (kind == GroupKind.edit) diffStatOf(blocks) else null
+  // A computer run reads as work on the app whichever call is current: 正在操作 记事本
+  val head = if (kind == GroupKind.computer) current.copy(verbKey = "verb.computerAct") else current
   val scope = LocalEntranceScope.current
   val fold = rememberFold("${scope.scope}:group:${kind.name}:${runId(blocks, LocalProcessHead.current)}", false)
   Disclosure(
     fold.open, fold::toggle,
-    icon = if (kind == GroupKind.read) "fileText" else "pencil", indent = false, rail = RailMode.rows, bodyTop = Metrics.s0,
+    icon = when (kind) { GroupKind.read -> "fileText"; GroupKind.computer -> "mousePointerClick"; GroupKind.edit -> "pencil" },
+    indent = false, rail = RailMode.rows, bodyTop = Metrics.s0,
     label = {
-      RowLabel(toolVerb(current), shimmer = current.status == ToolStatus.pending || current.status == ToolStatus.in_progress)
+      RowLabel(toolVerb(head), shimmer = current.status == ToolStatus.pending || current.status == ToolStatus.in_progress)
+      if (kind == GroupKind.computer) TargetWithAside(computerApp(current).orEmpty(), t("computer.steps", "n" to blocks.size))
       if (names.isNotEmpty()) RowTarget(namesLabel(names), mono = true)
     },
     trailing = stat?.let { s -> { DiffStatText(s.add, s.del) } },
@@ -709,6 +787,8 @@ fun ToolGroupView(kind: GroupKind, blocks: List<ToolCallBlock>) {
       Column {
         if (kind == GroupKind.read) {
           for (b in blocks) androidx.compose.runtime.key(b.id) { EntranceOnce(itemEntrance(b.id)) { ReadEntry(b) } }
+        } else if (kind == GroupKind.computer) {
+          for (b in blocks) androidx.compose.runtime.key(b.id) { EntranceOnce(itemEntrance(b.id)) { ComputerEntry(b) } }
         } else {
           for ((key, entry) in editEntries(blocks)) androidx.compose.runtime.key(key) {
             EntranceOnce(itemEntrance(entry.first().id)) { EditEntry(entry) }
@@ -731,6 +811,18 @@ private fun ReadEntry(block: ToolCallBlock) {
         Modifier.weight(1f, fill = false).alignByBaseline(), WebType.mono,
       )
     }
+  }
+}
+
+/** One call of a computer run: what it did, under its own icon */
+@Composable
+private fun ComputerEntry(block: ToolCallBlock) {
+  val live = block.status == ToolStatus.pending || block.status == ToolStatus.in_progress
+  AcpRow(tone = RowTone.action, dense = true, icon = computerIcon(block)) {
+    // A live act sweeps as one ink; its two inks come once it has settled
+    val label = computerEntryLabel(block) ?: if (live) computerStepsLabel(block) else null
+    if (label != null) Shimmer(label, live, Modifier.weight(1f, fill = false).alignByBaseline())
+    else ComputerSteps(block, Modifier.weight(1f, fill = false).alignByBaseline())
   }
 }
 

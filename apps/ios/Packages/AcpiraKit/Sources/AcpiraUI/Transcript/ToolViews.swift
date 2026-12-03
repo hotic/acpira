@@ -5,14 +5,18 @@ import SwiftUI
 // chat/ToolCall.tsx, ToolGroup.tsx, Terminal.tsx and the DiffBlock of CodeBlock.tsx under toolLine = icon: every
 // process row leads with its kind's icon, and an open row draws its rail (ui/ConnectedRail) from that icon.
 
-/// chat/icons.ts toolIcon: to-do, image generation, shown images and skill loads by their verb, the rest by kind
+/// chat/icons.ts toolIcon: to-do, image generation, shown images, skill loads, timers and computer use by their verb,
+/// the rest by kind
 func toolIcon(_ block: ToolCallBlock) -> LucideIcon {
-  switch block.verbKey {
+  if isComputerTool(block) { return computerIcon(block) }
+  return switch block.verbKey {
   case "verb.todo": .listTodo
   case "verb.imagegen": .imagePlus
   case "verb.showImage": .image
   case "verb.showVideo": .fileVideo
   case "verb.skill": .bookOpen
+  case "verb.scheduleCron": .`repeat`
+  case "verb.schedule", "verb.wakeup", "verb.wakeupStop": .clock
   default: kindIcon(block.kind)
   }
 }
@@ -61,7 +65,8 @@ struct ToolCallView: View {
 
     let label = ToolLabel(verb: toolVerb(block), shimmer: running, command: command,
                           target: block.kind == .read && !files.isEmpty ? nil : block.target,
-                          mono: block.targetMono == true, span: span, sessionTool: SessionLinks.isTool(block) ? block : nil)
+                          mono: block.targetMono == true, span: span, sessionTool: SessionLinks.isTool(block) ? block : nil,
+                          computerTool: isComputerTool(block) ? block : nil)
     let trailing = ToolTrailing(block: block, execute: execute)
     let icon = toolIcon(block)
 
@@ -124,6 +129,7 @@ struct ToolLabel: View {
   var mono: Bool
   var span: String?
   var sessionTool: ToolCallBlock? = nil
+  var computerTool: ToolCallBlock? = nil
 
   var body: some View {
     RowLabel(verb, shimmer: shimmer)
@@ -131,6 +137,8 @@ struct ToolLabel: View {
       RowTarget(command, mono: true)
     } else if let sessionTool {
       SessionToolTarget(block: sessionTool)
+    } else if let computerTool {
+      ComputerTarget(block: computerTool)
     } else if let target, !target.isEmpty {
       if let span {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
@@ -141,6 +149,42 @@ struct ToolLabel: View {
         RowTarget(target, mono: mono)
       }
     }
+  }
+}
+
+/// A computer row: the app, then for an act what its steps did, which truncates first
+struct ComputerTarget: View {
+  let block: ToolCallBlock
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
+      // The app keeps its width, so the steps give way before it
+      if let app = computerApp(block) { RowTarget(app).layoutPriority(0) }
+      if block.verbKey == "verb.computerAct", !computerSteps(block).isEmpty { ComputerSteps(block: block) }
+    }
+  }
+}
+
+/// An act's steps without quotes: the verbs in the row's dim ink, what they acted on a step brighter
+struct ComputerSteps: View {
+  let block: ToolCallBlock
+  @Environment(\.actionTone) private var action
+
+  var body: some View {
+    let sep = t("turns.nameSep")
+    let dim = action ? Palette.actionFg : Palette.fg2
+    let bright = action ? Palette.actionFg : Palette.fg1
+    let runs = computerSteps(block).map(computerStepParts).enumerated().flatMap { at, part -> [Text] in
+      let verb = Text(web: (at > 0 ? sep : "") + part.verb + (part.what == nil ? "" : " "), paragraph: false).foregroundStyle(dim)
+      return part.what.map { [verb, Text(web: $0, paragraph: false).foregroundStyle(bright)] } ?? [verb]
+    }
+    Text.joined(runs)
+      .inlineFont(WebType.text2)
+      .lineLimit(1)
+      .truncationMode(.tail)
+      .cssBaseline()
+      .clipped()
+      .layoutPriority(-1)
   }
 }
 
@@ -181,7 +225,13 @@ struct ToolTrailing: View {
       CommandOutcome(status: block.status, duration: duration,
                      since: block.kind == .execute && block.status == .in_progress ? block.startedAt : nil)
     } else {
-      if let stat = block.diffStat { DiffStatView(add: stat.add, del: stat.del) }
+      if let stat = block.diffStat {
+        DiffStatView(add: stat.add, del: stat.del)
+      } else if isScheduleTool(block), let meta = block.meta {
+        // A schedule row's timer or cadence, on the time track command durations use
+        let shown = formatScheduleMeta(meta)
+        if shown.mono { Text(verbatim: shown.text).inlineFont(WebType.mono).lineLimit(1) } else { Text(web: shown.text).lineLimit(1) }
+      }
       if let task = block.asyncTask { TaskTag(task: task) }
     }
   }
@@ -613,7 +663,8 @@ struct LoadingGlyph: View {
 
 // MARK: - Groups
 
-/// A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change
+/// A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change. A
+/// computer run names its app and how many calls went to it
 struct ToolGroupView: View {
   let kind: GroupKind
   let blocks: [ToolCallBlock]
@@ -626,12 +677,21 @@ struct ToolGroupView: View {
 
   var body: some View {
     let current = blocks.last(where: { $0.status == .pending || $0.status == .in_progress }) ?? blocks.last!
-    let names = groupNames(blocks)
+    let names = kind == .computer ? [] : groupNames(blocks)
     let stat = kind == .edit ? diffStatOf(blocks) : nil
+    // A computer run reads as work on the app whichever call is current: 正在操作 记事本
+    let head = kind == .computer ? acting(current) : current
     // Edit entries have indented cards below their rows; keep the group's rail beside those cards too.
-    Disclosure(open: foldBinding(fold, preOpen.contains(.results)), icon: kind == .read ? .fileText : .pencil,
-               indent: false, rail: .rows, endAtLastRow: kind == .read, bodyTop: 0) {
-      RowLabel(toolVerb(current), shimmer: current.status == .pending || current.status == .in_progress)
+    Disclosure(open: foldBinding(fold, preOpen.contains(.results)),
+               icon: kind == .read ? .fileText : kind == .computer ? .mousePointerClick : .pencil,
+               indent: false, rail: .rows, endAtLastRow: kind != .edit, bodyTop: 0) {
+      RowLabel(toolVerb(head), shimmer: current.status == .pending || current.status == .in_progress)
+      if kind == .computer {
+        HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
+          if let app = computerApp(current) { RowTarget(app) }
+          Aside(t("computer.steps", ["n": blocks.count]))
+        }
+      }
       if !names.isEmpty { RowTarget(namesLabel(names), mono: true) }
     } trailing: {
       if let stat { DiffStatView(add: stat.add, del: stat.del) }
@@ -639,6 +699,8 @@ struct ToolGroupView: View {
       VStack(alignment: .leading, spacing: 0) {
         if kind == .read {
           ForEach(blocks, id: \.id) { block in EntranceOnce(id: itemEntrance(block.id)) { ReadEntry(block: block) } }
+        } else if kind == .computer {
+          ForEach(blocks, id: \.id) { block in EntranceOnce(id: itemEntrance(block.id)) { ComputerEntry(block: block) } }
         } else {
           ForEach(editEntries(blocks), id: \.key) { entry in
             EntranceOnce(id: itemEntrance(entry.blocks[0].id)) { EditEntry(blocks: entry.blocks) }
@@ -649,6 +711,13 @@ struct ToolGroupView: View {
       .environment(\.rowEnterDelay, Motion.rowEnterFile)
     }
   }
+}
+
+/// The call a computer run's head speaks for, under the act verb
+private func acting(_ block: ToolCallBlock) -> ToolCallBlock {
+  var head = block
+  head.verbKey = "verb.computerAct"
+  return head
 }
 
 struct ReadEntry: View {
@@ -662,6 +731,22 @@ struct ReadEntry: View {
         Shimmer(block.target ?? toolVerb(block), active: block.status == .pending || block.status == .in_progress)
           .inlineFont(WebType.mono)
           .lineLimit(1)
+      }
+    }
+  }
+}
+
+/// One call of a computer run: what it did, under its own icon
+struct ComputerEntry: View {
+  let block: ToolCallBlock
+  var body: some View {
+    let live = block.status == .pending || block.status == .in_progress
+    Row(tone: .action, dense: true) { LeadIcon(computerIcon(block)) } content: {
+      if let label = computerEntryLabel(block) ?? (live ? computerStepsLabel(block) : nil) {
+        // A live act sweeps as one ink; its two inks come once it has settled
+        Shimmer(label, active: live).inlineFont(WebType.text2).lineLimit(1)
+      } else {
+        ComputerSteps(block: block)
       }
     }
   }

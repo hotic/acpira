@@ -4,6 +4,8 @@ import {
   commandDuration, diffStatOf, editEntries, editSpan, fileName, groupNames, isImageResult, namesLabel, splitHit,
   toolFiles, toolIcon, toolVerb, tp, visibleToolContents
 } from '../logic/Folding';
+import { computerApp, computerEntryLabel, computerIcon, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
+import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
 import { AcpRow, Disclosure, RailBody, RowSpec } from './Rows';
@@ -52,6 +54,10 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
   if (command.length > 0) {
     s.target = command;
     s.targetMono = true;
+  } else if (isComputerTool(b)) {
+    // A computer row: the app, then for an act what its steps did, which truncates first
+    s.target = computerApp(b);
+    s.detail = b.verbKey === 'verb.computerAct' ? computerStepsLabel(b) : '';
   } else if (!(b.kind === 'read' && files.length > 0) && (b.target ?? '').length > 0) {
     s.target = b.target ?? '';
     s.targetMono = b.targetMono === true;
@@ -74,6 +80,10 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
   } else {
     s.add = b.diffStat?.add ?? 0;
     s.del = b.diffStat?.del ?? 0;
+    if (isScheduleTool(b) && b.meta !== undefined) {
+      // A schedule row's timer or cadence, on the time track command durations use
+      s.duration = formatScheduleMeta(b.meta);
+    }
     if (task !== undefined) {
       s.meta = t(taskKey(task.state));
       s.metaInk = taskInk(task.state);
@@ -362,7 +372,10 @@ export struct ResultList {
 
 // Groups
 
-/** A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change */
+/**
+ * A run of consecutive reads or edits under one head: the verb, the files it touched, an edit run's total change. A
+ * computer run names its app and how many calls went to it
+ */
 @ComponentV2
 export struct ToolGroupView {
   @Param kind: string = 'read';
@@ -373,11 +386,18 @@ export struct ToolGroupView {
   spec(): RowSpec {
     const current = this.blocks.filter(running).pop() ?? this.blocks[this.blocks.length - 1];
     const s = new RowSpec();
-    s.icon = this.kind === 'read' ? 'fileText' : 'pencil';
+    s.icon = this.kind === 'read' ? 'fileText' : this.kind === 'computer' ? 'mousePointerClick' : 'pencil';
     s.action = true;
     s.height = this.rowH;
-    s.label = toolVerb(current);
     s.shimmer = running(current);
+    if (this.kind === 'computer') {
+      // A computer run reads as work on the app whichever call is current: 正在操作 记事本
+      s.label = toolVerb(current, 'verb.computerAct');
+      s.target = computerApp(current);
+      s.aside = tp('computer.steps', 'n', `${this.blocks.length}`);
+      return s;
+    }
+    s.label = toolVerb(current);
     const names = groupNames(this.blocks);
     if (names.length > 0) {
       s.target = namesLabel(names);
@@ -397,6 +417,10 @@ export struct ToolGroupView {
         if (this.kind === 'read') {
           ForEach(this.blocks, (b: Block) => {
             ReadEntry({ block: b, rowH: this.rowH })
+          }, (b: Block) => blockSig(b))
+        } else if (this.kind === 'computer') {
+          ForEach(this.blocks, (b: Block) => {
+            ComputerEntry({ block: b, rowH: this.rowH })
           }, (b: Block) => blockSig(b))
         } else {
           ForEach(editEntries(this.blocks), (entry: Block[]) => {
@@ -432,6 +456,28 @@ struct ReadEntry {
     } else {
       AcpRow({ spec: this.spec() })
     }
+  }
+}
+
+/** One call of a computer run: what it did, under its own icon */
+@ComponentV2
+struct ComputerEntry {
+  @Param block: Block = { type: 'tool_call' };
+  @Param rowH: number = WebMetrics.chatRow;
+
+  spec(): RowSpec {
+    const s = new RowSpec();
+    s.icon = computerIcon(this.block);
+    s.action = true;
+    s.mask = true;
+    s.height = this.rowH;
+    s.target = computerEntryLabel(this.block);
+    s.targetInk = $r('app.color.fg2');
+    return s;
+  }
+
+  build() {
+    AcpRow({ spec: this.spec() })
   }
 }
 

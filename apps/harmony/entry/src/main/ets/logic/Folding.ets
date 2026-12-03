@@ -1,6 +1,7 @@
 import { AgentBlock } from '../wire/Wire';
 import { asBlock, Block, DiffLine, DiffStat, PermissionChoice, ToolContent, TurnX } from '../wire/Blocks';
 import { t } from '../store/L10n';
+import { computerApp, computerIcon, isComputerTool } from './ComputerTools';
 
 // The webview's pure transcript logic (chat/processGroups.ts, folding.ts, toolDetails.ts, turnOutcome.ts,
 // planSections.ts, permissionOptions.ts) as apps/ios AcpiraUI/Logic/Folding.swift and apps/android logic/Folding.kt port
@@ -202,10 +203,13 @@ export function splitPlanSections(blocks: Block[], placed: Set<string>): PlanSec
 
 // Process groups
 
-/** One item of a turn's process list: a block on its own, or a run of consecutive reads / edits under one head */
+/**
+ * One item of a turn's process list: a block on its own, or a run of consecutive reads / edits / computer calls on one
+ * app under one head
+ */
 export class ProcessItem {
   id: string = '';
-  /** '' for a single block, else the run's kind (read, edit) */
+  /** '' for a single block, else the run's kind (read, edit, computer) */
   group: string = '';
   block: Block | undefined = undefined;
   blocks: Block[] = [];
@@ -215,6 +219,10 @@ function groupKind(b: Block): string {
   if (b.type !== 'tool_call' || b.status === 'failed' || b.status === 'cancelled' || b.asyncTask !== undefined ||
     b.subagentId !== undefined) {
     return '';
+  }
+  // Reads, steps and pictures of one app in a row are one piece of work on it; listing apps names none
+  if (isComputerTool(b) && b.verbKey !== 'verb.computerApps') {
+    return 'computer';
   }
   if (b.kind === 'read') {
     return b.status !== 'completed' || (b.locations ?? []).length > 0 || toolFiles(b).length > 0 ? 'read' : '';
@@ -239,7 +247,12 @@ function single(b: Block, at: number): ProcessItem {
   return item;
 }
 
-/** groupProcess: consecutive reads (with files) or edits share one head */
+/** runKey: what a run of one kind must share besides the kind; a computer run stays on one app */
+function runKey(kind: string, b: Block): string {
+  return kind === 'computer' ? computerApp(b) : '';
+}
+
+/** groupProcess: consecutive reads (with files), edits or computer calls on one app share one head */
 export function groupProcess(blocks: Block[]): ProcessItem[] {
   const out: ProcessItem[] = [];
   let run: Block[] = [];
@@ -259,7 +272,7 @@ export function groupProcess(blocks: Block[]): ProcessItem[] {
   };
   blocks.forEach((b: Block, at: number) => {
     const kind = groupKind(b);
-    if (kind.length > 0 && kind === runKind) {
+    if (kind.length > 0 && kind === runKind && runKey(kind, b) === runKey(kind, run[0])) {
       run.push(b);
       return;
     }
@@ -500,8 +513,11 @@ export function namesLabel(names: string[]): string {
   return tp('turns.groupFiles', 'names', names.slice(0, 2).join(sep), 'n', `${names.length}`);
 }
 
-/** toolVerb: 已读取 / 正在运行 / 运行失败 …, rendered from the semantic kind */
-export function toolVerb(b: Block): string {
+/**
+ * toolVerb: 已读取 / 正在运行 / 运行失败 …, rendered from the semantic kind. `verbKey` speaks for the call under another
+ * verb (a computer run's head)
+ */
+export function toolVerb(b: Block, verbKey?: string): string {
   if (b.observation === 'unknown') {
     return t('observation.unknownTool');
   }
@@ -522,7 +538,7 @@ export function toolVerb(b: Block): string {
     default:
       key = 'fold.done';
   }
-  return tp(key, 'verb', t(b.verbKey ?? `verb.${b.kind ?? 'other'}`));
+  return tp(key, 'verb', t(verbKey ?? b.verbKey ?? `verb.${b.kind ?? 'other'}`));
 }
 
 /** chat/icons.ts TOOL_ICON */
@@ -551,8 +567,11 @@ export function kindIcon(kind: string | undefined): string {
   }
 }
 
-/** toolIcon: to-do, image generation, shown images and skill loads by their verb, the rest by kind */
+/** toolIcon: to-do, image generation, shown images, skill loads, timers and computer use by their verb, the rest by kind */
 export function toolIcon(b: Block): string {
+  if (isComputerTool(b)) {
+    return computerIcon(b);
+  }
   switch (b.verbKey) {
     case 'verb.todo':
       return 'listTodo';
@@ -564,6 +583,12 @@ export function toolIcon(b: Block): string {
       return 'fileVideo';
     case 'verb.skill':
       return 'bookOpen';
+    case 'verb.scheduleCron':
+      return 'repeat';
+    case 'verb.schedule':
+    case 'verb.wakeup':
+    case 'verb.wakeupStop':
+      return 'clock';
     default:
       return kindIcon(b.kind);
   }

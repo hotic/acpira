@@ -128,9 +128,10 @@ public func splitCodexBlocks(_ blocks: [AgentBlock]) -> CodexSplit {
 
 // MARK: - Process items
 
-public enum GroupKind: String, Sendable { case read, edit }
+public enum GroupKind: String, Sendable { case read, edit, computer }
 
-/// One item of a turn's process list: a block on its own, or a run of consecutive reads / edits under one head
+/// One item of a turn's process list: a block on its own, or a run of consecutive reads / edits / computer calls on
+/// one app under one head
 public enum ProcessItem: Identifiable, Hashable {
   case block(id: String, block: AgentBlock)
   case group(id: String, kind: GroupKind, blocks: [ToolCallBlock])
@@ -145,6 +146,8 @@ func groupKind(_ block: AgentBlock) -> GroupKind? {
         b.subagentId == nil else { return nil }
   // Session reads resolve titles separately; media results must stay individual so the fold can keep them visible.
   if SessionLinks.isTool(b) || isImageResult(b) { return nil }
+  // Reads, steps and pictures of one app in a row are one piece of work on it; listing apps names none
+  if isComputerTool(b) && b.verbKey != "verb.computerApps" { return .computer }
   // A read with locations always names files; only one without them needs `toolFiles`, which runs on every patch
   if b.kind == .read { return b.status != .completed || !(b.locations ?? []).isEmpty || !toolFiles(b).isEmpty ? .read : nil }
   if b.kind == .edit { return .edit }
@@ -157,7 +160,12 @@ public func blockItemId(_ block: AgentBlock, at: Int) -> String {
   return block.blockId ?? "at:\(at)"
 }
 
-/// groupProcess: consecutive reads (with files) or edits share one head
+/// runKey: what a run of one kind must share besides the kind; a computer run stays on one app
+private func runKey(_ kind: GroupKind, _ block: ToolCallBlock) -> String {
+  kind == .computer ? computerApp(block) ?? "" : ""
+}
+
+/// groupProcess: consecutive reads (with files), edits or computer calls on one app share one head
 public func groupProcess(_ blocks: [AgentBlock]) -> [ProcessItem] {
   var out: [ProcessItem] = []
   var run: [ToolCallBlock] = []
@@ -170,7 +178,7 @@ public func groupProcess(_ blocks: [AgentBlock]) -> [ProcessItem] {
   }
   for (at, block) in blocks.enumerated() {
     let kind = groupKind(block)
-    if let kind, kind == runKind, let call = block.toolCall { run.append(call); continue }
+    if let kind, kind == runKind, let call = block.toolCall, runKey(kind, call) == runKey(kind, run[0]) { run.append(call); continue }
     flush()
     runKind = kind
     if kind != nil, let call = block.toolCall { run.append(call); runAt = at }

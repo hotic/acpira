@@ -129,9 +129,12 @@ fun splitCodexBlocks(blocks: List<AgentBlock>): CodexSplit {
   return CodexSplit(process, reply, permissions, notices, goalsLead, goals, compactions)
 }
 
-enum class GroupKind { read, edit }
+enum class GroupKind { read, edit, computer }
 
-/** One item of a turn's process list: a block on its own, or a run of consecutive reads / edits under one head */
+/**
+ * One item of a turn's process list: a block on its own, or a run of consecutive reads / edits / computer calls on one
+ * app under one head
+ */
 sealed interface ProcessItem {
   val id: String
   data class Block(override val id: String, val block: AgentBlock) : ProcessItem
@@ -141,6 +144,8 @@ sealed interface ProcessItem {
 private fun groupKind(block: AgentBlock): GroupKind? {
   if (block !is ToolCallBlock || block.status == ToolStatus.failed || block.status == ToolStatus.cancelled ||
     block.asyncTask != null || block.subagentId != null) return null
+  // Reads, steps and pictures of one app in a row are one piece of work on it; listing apps names none
+  if (isComputerTool(block) && block.verbKey != "verb.computerApps") return GroupKind.computer
   if (block.kind == ToolKind.read) {
     return if (block.status != ToolStatus.completed || !block.locations.isNullOrEmpty() || toolFiles(block).isNotEmpty()) GroupKind.read else null
   }
@@ -164,7 +169,10 @@ fun blockItemId(block: AgentBlock, at: Int): String = blockOwnId(block) ?: "at:$
 fun runId(blocks: List<ToolCallBlock>, head: String?): String =
   if (head != null && blocks.any { it.id == head }) head else blocks.first().id
 
-/** groupProcess: consecutive reads (with files) or edits share one head, named by [runId] */
+/** runKey: what a run of one kind must share besides the kind; a computer run stays on one app */
+private fun runKey(kind: GroupKind, block: ToolCallBlock): String = if (kind == GroupKind.computer) computerApp(block).orEmpty() else ""
+
+/** groupProcess: consecutive reads (with files), edits or computer calls on one app share one head, named by [runId] */
 fun groupProcess(blocks: List<AgentBlock>, head: String? = null): List<ProcessItem> {
   val out = ArrayList<ProcessItem>()
   var run = ArrayList<ToolCallBlock>()
@@ -177,7 +185,7 @@ fun groupProcess(blocks: List<AgentBlock>, head: String? = null): List<ProcessIt
   }
   blocks.forEachIndexed { at, block ->
     val kind = groupKind(block)
-    if (kind != null && kind == runKind && block is ToolCallBlock) {
+    if (kind != null && kind == runKind && block is ToolCallBlock && runKey(kind, block) == runKey(kind, run[0])) {
       run += block
       return@forEachIndexed
     }
@@ -275,13 +283,18 @@ fun toolVerb(block: ToolCallBlock): String {
   return t(key, "verb" to t(block.verbKey ?: "verb.${block.kind.name}"))
 }
 
-/** chat/icons.ts toolIcon: to-do, image generation, shown images and skill loads by their verb, the rest by kind */
-fun toolIcon(block: ToolCallBlock): String = when (block.verbKey) {
+/**
+ * chat/icons.ts toolIcon: to-do, image generation, shown images, skill loads, timers and computer use by their verb,
+ * the rest by kind
+ */
+fun toolIcon(block: ToolCallBlock): String = if (isComputerTool(block)) computerIcon(block) else when (block.verbKey) {
   "verb.todo" -> "listTodo"
   "verb.imagegen" -> "imagePlus"
   "verb.showImage" -> "image"
   "verb.showVideo" -> "fileVideo"
   "verb.skill" -> "bookOpen"
+  "verb.scheduleCron" -> "repeat"
+  "verb.schedule", "verb.wakeup", "verb.wakeupStop" -> "clock"
   else -> kindIcon(block.kind)
 }
 

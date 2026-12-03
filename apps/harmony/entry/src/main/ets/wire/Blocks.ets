@@ -127,6 +127,8 @@ export interface Block extends AgentBlock {
   // tool_call
   observation?: string;
   verbKey?: string;
+  /** A short note the engine gives a call: a schedule's timer or cadence */
+  meta?: string;
   targetMono?: boolean;
   locations?: Location[];
   readRange?: ReadRange;

@@ -95,6 +95,8 @@ export class RowSpec {
   target: string = '';
   targetMono: boolean = false;
   targetInk: ResourceColor | undefined = undefined;
+  /** Dim text after the target that gives way before it: what a computer act's steps did */
+  detail: string = '';
   aside: string = '';
   count: string = '';
   /** '', right (the fold chevron), caret (the plan's count caret) */
@@ -464,6 +466,15 @@ export struct AcpRow {
             .fontFamily(this.spec.targetMono ? 'monospace' : 'HarmonyOS Sans')
             .fontColor(this.spec.targetInk ?? (this.spec.action ? $r('app.color.action_fg') : $r('app.color.fg1')))
             .opacity(this.spec.targetInk === undefined && !this.spec.action ? 0.85 : 1)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(this.spec.detail.length > 0 ? 0 : 1)
+        }
+        if (this.spec.detail.length > 0) {
+          Text(this.spec.detail)
+            .fontSize(WebType.text2)
+            .lineHeight(WebType.text2Line)
+            .fontColor(this.spec.action ? $r('app.color.action_fg') : $r('app.color.fg2'))
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .flexShrink(1)
