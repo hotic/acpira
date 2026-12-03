@@ -1,8 +1,8 @@
 //! What a plugin's resident process may ask of the engine beyond its store (docs/dev/plugins.md, Session API): read
-//! sessions, act on them the way a page does, show a toast, and make one model call from the built-in agent's model
-//! sources. A process acts through a viewer of its own, so its actions take the path a click takes. It may answer a
-//! question card; answering a permission card, plugin, account and setting changes are not on its list, so a plugin
-//! cannot approve on the user's behalf
+//! sessions, act on them the way a page does, start one with its own picks, list the agents, show a toast, and make
+//! one model call from the built-in agent's model sources. A process acts through a viewer of its own, so its actions
+//! take the path a click takes. It may answer a question card; answering a permission card, plugin, account and
+//! setting changes are not on its list, so a plugin cannot approve on the user's behalf
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -11,8 +11,11 @@ use std::sync::{Arc, Weak};
 use acpira_rpc::rpc::RpcError;
 use serde_json::{Value, json};
 
+use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::protocol::WebviewMsg;
+use acpira_shared::transcript::{Draft, SessionStatus};
 
+use crate::acp::session::errors::error_text;
 use crate::plugins::runtime::HostCall;
 use crate::session_manager::{SessionManager, Viewer};
 
@@ -28,6 +31,7 @@ pub const ACTIONS: &[&str] = &[
   "renameSession",
   "deleteSession",
   "pinSession",
+  "archiveSession",
   "setSessionCategory",
   "forkSession",
   "compact",
@@ -179,6 +183,28 @@ impl Api {
         m.handle_for(&v, msg).await;
         Ok(json!({ "active": v.active_id() }))
       }
+      "session/start" => self.start(params).await,
+      // Who can run a session here, for a picker of the plugin's own
+      "agents/list" => {
+        let agents: Vec<Value> = self
+          .manager()?
+          .agents()
+          .into_iter()
+          .map(|a| json!({ "id": a.id, "name": a.name, "available": a.available != Some(false), "disabled": a.disabled == Some(true) }))
+          .collect();
+        Ok(json!({ "agents": agents }))
+      }
+      // What a new session of `agent` would offer (modes, models, their parameters), as far as the engine knows
+      // without starting one: empty for an agent never run here
+      "agents/controls" => {
+        let m = self.manager()?;
+        let agent = params.get("agent").and_then(Value::as_str).ok_or_else(|| bad("`agent` is needed"))?;
+        if m.registry().try_get(agent).is_none() {
+          return Err(bad(format!("no agent `{agent}`")));
+        }
+        let controls = serde_json::to_value(m.known_start_controls(agent).await).map_err(|e| RpcError::internal(e.to_string()))?;
+        Ok(json!({ "controls": controls }))
+      }
       "ui/toast" => {
         let text = params.get("text").and_then(Value::as_str).filter(|t| !t.trim().is_empty()).ok_or_else(|| bad("`text` is needed"))?;
         let level = params.get("level").and_then(Value::as_str).filter(|l| matches!(*l, "info" | "warning" | "error")).unwrap_or("info");
@@ -213,6 +239,74 @@ impl Api {
       }
       _ => Err(RpcError::method_not_found(method)),
     }
+  }
+}
+
+impl Api {
+  /// `session/start`: a new session with the plugin's own picks and, with `prompt`, its first turn under way. Unlike
+  /// `newSession` through `session/act` it has a cursor of its own (two starts never share an empty session), says
+  /// why it failed, and leaves what the user's next session starts with alone
+  async fn start(&self, params: Value) -> Result<Value, RpcError> {
+    let m = self.manager()?;
+    if self.viewers.lock().is_none() {
+      return Err(RpcError::new(-32000, "the engine is draining"));
+    }
+    let text = |key: &str| params.get(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()).map(str::to_owned);
+    let agent = text("agent");
+    if let Some(a) = agent.as_deref().filter(|a| m.registry().try_get(a).is_none()) {
+      return Err(bad(format!("no agent `{a}`")));
+    }
+    let attachments: Vec<Draft> = match params.get("attachments").filter(|v| !v.is_null()) {
+      Some(list) => serde_json::from_value(list.clone()).map_err(|e| bad(format!("attachments: {e}")))?,
+      None => vec![],
+    };
+    let mut picks: Vec<(String, String)> = vec![];
+    for (id, value) in params.get("config").and_then(Value::as_object).into_iter().flatten() {
+      let value = value.as_str().ok_or_else(|| bad(format!("config `{id}` must be a string")))?;
+      picks.push((id.clone(), value.to_owned()));
+    }
+    let v = Self::action_cursor(&m);
+    m.new_session_for(&v, agent, None, text("category"), text("cwd")).await.map_err(|e| RpcError::new(-32000, error_text(&e)))?;
+    let s = m.current(&v).ok_or_else(|| RpcError::new(-32000, "the session did not start"))?;
+    // Whatever stops it from here on, an empty session is not left behind
+    let picked: Result<(), RpcError> = async {
+      if s.status() != SessionStatus::Ready {
+        return Err(RpcError::new(-32000, format!("the session did not start: {:?}", s.status())));
+      }
+      let model_control = s.agent_controls().options.iter().find(|c| is_model_control(c)).map(|c| c.id.clone());
+      if let Some(model) = text("model") {
+        let id = model_control.clone().ok_or_else(|| bad("the agent offers no choice of model"))?;
+        picks.retain(|(k, _)| *k != id);
+        picks.push((id, model));
+      }
+      // The model first: the parameters on offer follow it
+      picks.sort_by_key(|(k, _)| Some(k) != model_control.as_ref());
+      let mode = text("mode");
+      // Full access would answer its cards: that stays the user's, as in `session/act`
+      let asked = picks.iter().map(|(k, v)| (Some(k.as_str()), v.as_str())).chain(mode.as_deref().map(|id| (None, id)));
+      if let Some((_, value)) = asked.into_iter().find(|(config, value)| s.grants_full_access(*config, value)) {
+        return Err(bad(format!("`{value}` gives the agent full access; only the user may pick it")));
+      }
+      for (id, value) in picks {
+        s.select_config(id.clone(), value.clone()).await.map_err(|e| RpcError::new(-32000, format!("config `{id}` = `{value}`: {}", error_text(&e))))?;
+      }
+      if let Some(id) = mode {
+        s.select_mode(id.clone()).await.map_err(|e| RpcError::new(-32000, format!("mode `{id}`: {}", error_text(&e))))?;
+      }
+      Ok(())
+    }
+    .await;
+    if let Err(e) = picked {
+      m.drop_empty_current(&v).await;
+      return Err(e);
+    }
+    if let Some(prompt) = text("prompt") {
+      m.turn_sent_by(&v, Some(&s.id));
+      // The turn outlives the call: the process hears of its end through `turn.ended`
+      let run = s.clone();
+      tokio::spawn(async move { run.prompt(prompt, attachments, false, None, None).await });
+    }
+    Ok(json!({ "session": s.id }))
   }
 }
 

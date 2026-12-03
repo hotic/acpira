@@ -309,6 +309,87 @@ async fn a_plugin_hears_attention_for_a_question_a_finished_turn_and_a_lost_conn
   rt.stop_all().await;
 }
 
+/// A plugin that, when the first turn ends, lists the agents and starts sessions of its own, writing every answer to
+/// results.json
+const STARTER: &str = r#"
+import { createInterface } from 'node:readline';
+import { writeFileSync, mkdirSync } from 'node:fs';
+const send = m => process.stdout.write(JSON.stringify(m) + '\n');
+let data = '', next = 1, done = false;
+const waits = new Map();
+const ask = (method, params) => new Promise(r => { const id = next++; waits.set(id, r); send({ jsonrpc: '2.0', id, method, params }); });
+const rl = createInterface({ input: process.stdin });
+rl.on('close', () => process.exit(0));
+rl.on('line', async line => {
+  const m = JSON.parse(line);
+  if (m.id !== undefined && !m.method) { waits.get(m.id)?.(m.error ? { error: m.error.message } : m.result); return; }
+  if (m.method === 'initialize') { data = m.params.plugin.data; mkdirSync(data, { recursive: true }); return send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } }); }
+  if (m.method !== 'event' || m.params.type !== 'turn.ended' || done) return;
+  done = true;
+  const own = (await ask('session/list', {})).sessions.find(s => s.id === m.params.data.session);
+  const out = { agent: own.agent };
+  out.agents = await ask('agents/list', {});
+  out.controls = await ask('agents/controls', { agent: own.agent });
+  out.unknown = await ask('agents/controls', { agent: 'nope' });
+  out.ran = await ask('session/start', { agent: own.agent, cwd: own.cwd, model: 'm2', config: { effort: 'low' }, prompt: 'hello from a schedule' });
+  out.idle = await ask('session/start', { cwd: own.cwd, mode: 'plan' });
+  out.yolo = await ask('session/start', { cwd: own.cwd, mode: 'yolo' });
+  out.stranger = await ask('session/start', { agent: 'nope', cwd: own.cwd });
+  out.after = (await ask('session/list', {})).sessions.map(s => s.id);
+  writeFileSync(data + '/results.json', JSON.stringify(out));
+});
+"#;
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_starts_sessions_with_its_own_picks_and_leaves_the_user_s_alone() {
+  let fake = fake_or_skip!();
+  if !acpira_host::plugins::host::on_path("node") {
+    return;
+  }
+  let dir = tempfile::tempdir().unwrap();
+  let plugins = tempfile::tempdir().unwrap();
+  let rt = crate::acp_session::plugin_runtime::plugin(plugins.path(), "starter", STARTER, &["turn.*"], &[]).await;
+  let mut opts = Opts::fake(&fake);
+  opts.plugin_runtime = Some(rt.clone());
+  let m = Mgr::new(dir.path(), opts);
+  rt.enable(Some(acpira_host::session_manager::plugin_api::host_call(&m.m, Arc::new(|_: &str, _: &str| {}), dir.path().to_path_buf())));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({ "type": "send", "text": "hello" })).await;
+  let id = m.active_id().unwrap();
+  let results = plugins.path().join(".data/starter/results.json");
+  until(|| results.exists(), 20_000).await;
+  let r: Value = serde_json::from_str(&std::fs::read_to_string(&results).unwrap()).unwrap();
+  let agent = r["agent"].as_str().unwrap();
+  assert!(r["agents"]["agents"].as_array().unwrap().iter().any(|a| a["id"] == agent && a["available"] == true), "{r}");
+  assert!(r["controls"]["controls"]["options"].as_array().unwrap().iter().any(|c| c["id"] == "model"), "{r}");
+  assert!(r["unknown"]["error"].as_str().unwrap().contains("no agent `nope`"), "{r}");
+  // Its own session, with the model and level it asked for, its first turn under way without a window on it
+  let ran = r["ran"]["session"].as_str().unwrap().to_owned();
+  assert_ne!(ran, id);
+  let value = |view: &Value, control: &str| view["controls"]["options"].as_array().unwrap().iter().find(|c| c["id"] == control).map(|c| c["value"].clone());
+  let view = m.view_of(&ran).unwrap();
+  assert_eq!((value(&view, "model"), value(&view, "effort")), (Some(json!("m2")), Some(json!("low"))), "{view}");
+  until(|| m.view_of(&ran).is_some_and(|v| v.to_string().contains("hello from a schedule")), 10_000).await;
+  // The window stayed where it was, and its next session does not start on the plugin's model
+  assert_eq!(m.active_id().as_deref(), Some(id.as_str()));
+  assert!(m.m.last_settings(agent).is_none_or(|s| s.config.get("model").map(String::as_str) != Some("m2")));
+  // Without a prompt it waits, in the mode asked for
+  let idle = r["idle"]["session"].as_str().unwrap();
+  assert_eq!(m.view_of(idle).unwrap()["controls"]["modeId"], "plan");
+  // Full access stays the user's, and a start that fails leaves no session behind
+  assert!(r["yolo"]["error"].as_str().unwrap().contains("gives the agent full access"), "{r}");
+  assert!(r["stranger"]["error"].as_str().unwrap().contains("no agent `nope`"), "{r}");
+  let mut after: Vec<&str> = r["after"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+  after.sort_unstable();
+  let mut expected = [id.as_str(), ran.as_str(), idle];
+  expected.sort_unstable();
+  assert_eq!(after, expected, "{r}");
+  m.dispose().await;
+  rt.stop_all().await;
+}
+
 /// A plugin that, when the first turn ends, reads the sessions, renames this one, tries to answer a permission card
 /// (refused), shows a toast and asks the user a question, writing every answer to results.json
 const ACTOR: &str = r#"

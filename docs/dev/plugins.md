@@ -90,6 +90,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - `session_manager/plugin_api.rs`: a pending `ui/ask` holds no other request; its card names the plugin, unseen by the agent.
 - `session/act` uses the plugin's own viewer, never moving a window's selection. Permission answers, plugin / account / settings messages and full-access modes are refused: a plugin never approves.
+- `session/start`: a cursor per call (on a shared one, starts replace each other's empty session); picks skip `pick_config`, staying out of the user's last picks, which it inherits, full access included.
 
 ## Accounts
 

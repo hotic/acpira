@@ -39,6 +39,35 @@ declare module '@acpira/plugin' {
     quota?: { windows: { id: string; remaining: number; resetsAt?: string }[] };
   }
 
+  export interface SessionStart {
+    // Acpira's default agent when absent
+    agent?: string;
+    // The project folder; where a new session would start when absent
+    cwd?: string;
+    category?: string;
+    // A value of the agent's model choice (`agents.controls`)
+    model?: string;
+    // Other choices by control id (`{ effort: 'high' }`)
+    config?: Record<string, string>;
+    mode?: string;
+    prompt?: string;
+    attachments?: Attachment[];
+  }
+
+  export interface ControlOption {
+    id: string;
+    name: string;
+    description?: string;
+    // `full_access`: only the user may pick it
+    kind?: string;
+  }
+
+  export interface AgentControls {
+    modes: ControlOption[];
+    options: { id: string; name: string; category?: string; value?: string; options: ControlOption[] }[];
+    [key: string]: unknown;
+  }
+
   // Another plugin's methods: `client.rate({ from: 'EUR' })` calls its `rate` method
   export type Client = Record<string, <T = any>(params?: unknown) => Promise<T>>;
 
@@ -55,6 +84,16 @@ declare module '@acpira/plugin' {
       act(message: Record<string, unknown>): Promise<any>;
       // Send a prompt into a session, as the user would
       send(sessionId: string, text: string): Promise<any>;
+      // A new session with its own picks and, with `prompt`, its first turn under way (heard of through `turn.ended`).
+      // It starts from the user's last picks for the agent; `model`, `config` and `mode` replace them for this session
+      // only, and a full-access value is refused. Throws with the reason when it cannot start
+      start(params?: SessionStart): Promise<{ session: string }>;
+    };
+    agents: {
+      list(): Promise<{ id: string; name: string; available: boolean; disabled: boolean }[]>;
+      // What a new session of the agent would offer, as far as Acpira knows without starting one (empty for an agent
+      // never run here): `modes`, and `options` holding the model choice (`category: 'model'`) and its parameters
+      controls(agent: string): Promise<AgentControls>;
     };
     ui: {
       toast(text: string, level?: 'info' | 'warn' | 'error'): Promise<unknown>;

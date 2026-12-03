@@ -183,6 +183,14 @@ export function plugin(options = {}) {
       get: async (session, turns) => (await request('session/get', turns === undefined ? { session } : { session, turns })).session,
       act: message => request('session/act', { message }),
       send: (sessionId, text) => request('session/act', { message: { type: 'send', sessionId, text } }),
+      // A new session with its own picks and, with `prompt`, its first turn under way: `{ agent, cwd, category, model,
+      // config, mode, prompt, attachments }`, answered `{ session }` at once
+      start: params => request('session/start', params ?? {}),
+    },
+    agents: {
+      list: async () => (await request('agents/list', {})).agents,
+      // What a new session of the agent would offer: `{ modes, options }`, the models among `options`
+      controls: async agent => (await request('agents/controls', { agent })).controls,
     },
     ui: {
       toast: (text, level = 'info') => request('ui/toast', { text, level }),
@@ -327,6 +335,7 @@ function context(p, info, signal) {
     log: message => p.log(message),
     storage: p.storage,
     session: p.session,
+    agents: p.agents,
     ui: p.ui,
     model: p.model,
     providers: p.providers,
