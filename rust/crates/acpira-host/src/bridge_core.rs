@@ -693,6 +693,8 @@ mod tests {
     assert_eq!(free_name(d, ".env").await, d.join(".env (1)"));
     let home = Path::new("/home/dev");
     assert_eq!(xdg_download_dir("XDG_DESKTOP_DIR=\"$HOME/桌面\"\nXDG_DOWNLOAD_DIR=\"$HOME/下载\"\n", home), Some(home.join("下载")));
+    // `/data/dl` is absolute only on Unix, where user-dirs.dirs is read
+    #[cfg(unix)]
     assert_eq!(xdg_download_dir("XDG_DOWNLOAD_DIR=\"/data/dl\"", home), Some("/data/dl".into()));
     assert_eq!(xdg_download_dir("# none", home), None);
   }

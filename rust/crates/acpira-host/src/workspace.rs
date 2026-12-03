@@ -255,7 +255,9 @@ mod tests {
     assert!(unexpected.is_empty(), "a session folder is used here outside `Workspace`: {unexpected:?}");
   }
 
-  // A host file larger than one window arrives whole; one shorter than its stat said fails instead of looping
+  // A host file larger than one window arrives whole; one shorter than its stat said fails instead of looping.
+  // The helper takes POSIX absolute paths (it runs on the SSH host); a Windows temp dir is not one
+  #[cfg(unix)]
   #[tokio::test]
   async fn a_host_file_is_copied_here_in_windows() {
     let dir = tempfile::tempdir().unwrap();
