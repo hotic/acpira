@@ -142,6 +142,19 @@ impl Inbound for PluginInbound {
         (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
         (Some(list), Some(rt)) => rt.set_live_providers(&self.id, list).map(|n| json!({ "providers": n })).map_err(|e| RpcError::new(-32602, e)),
       },
+      // The schedules this process sets itself, replacing its last list; answered with when each runs next
+      "schedules/set" => match (params.get("schedules").and_then(Value::as_array), self.runtimes.upgrade()) {
+        (None, _) => Err(RpcError::new(-32602, "`schedules` must be an array")),
+        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
+        (Some(list), Some(rt)) => rt
+          .set_live_schedules(&self.id, &self.want.hash, list)
+          .map(|set| {
+            let now = chrono::Local::now();
+            let next = |cron: &str| crate::plugins::schedule::Cron::parse(cron).ok().and_then(|c| c.next_after(now)).map(|t| t.timestamp_millis());
+            json!({ "schedules": set.iter().map(|j| json!({ "id": j.id, "next": next(&j.cron) })).collect::<Vec<_>>() })
+          })
+          .map_err(|e| RpcError::new(-32602, e)),
+      },
       _ => {
         // The engine starts the processes before its session manager is up: a call that early waits for it a while
         let (rt, id) = (self.runtimes.clone(), self.id.clone());

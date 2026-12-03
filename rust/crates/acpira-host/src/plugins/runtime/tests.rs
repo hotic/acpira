@@ -110,6 +110,59 @@ async fn a_call_made_while_the_process_starts_waits_for_it() {
   assert!(rt.rpc("gone", "x", json!({}), "page").await.unwrap_err().contains("no running process"));
 }
 
+// Sets the schedules `rpc/set` names and answers whichever of them the engine starts
+const OWN_SCHEDULES: &str = r#"
+import { createInterface } from 'node:readline';
+const send = m => process.stdout.write(JSON.stringify(m) + '\n');
+let next = 1000;
+const waits = new Map();
+const ask = (method, params) => new Promise(r => { const id = next++; waits.set(id, r); send({ jsonrpc: '2.0', id, method, params }); });
+createInterface({ input: process.stdin }).on('close', () => process.exit(0)).on('line', async line => {
+  const m = JSON.parse(line);
+  if (m.id !== undefined && !m.method) { waits.get(m.id)?.(m.error ? { error: m.error.message } : m.result); return; }
+  if (m.method === 'initialize') return send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+  if (m.method === 'rpc/set') return send({ jsonrpc: '2.0', id: m.id, result: await ask('schedules/set', { schedules: m.params.params }) });
+  if (m.method.startsWith('schedule/')) return send({ jsonrpc: '2.0', id: m.id, result: { ran: m.params.id, due: m.params.due } });
+  if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no ' + m.method } });
+});
+"#;
+
+#[tokio::test]
+async fn a_process_sets_schedules_of_its_own_only_when_its_manifest_says_so() {
+  let Some((root, rt)) = setup() else { return };
+  let dir = root.path().join("a");
+  std::fs::write(dir.join("plugin.mjs"), OWN_SCHEDULES).unwrap();
+  let daily = json!([{ "id": "nightly", "cron": "0 9 * * *" }]);
+  // Not on its card: refused
+  rt.sync(&[active(&dir, "v1", r#", "methods": ["set"]"#)]).await;
+  let refused = rt.rpc("rt", "set", daily.clone(), "page").await.unwrap();
+  assert!(refused["error"].as_str().is_some_and(|e| e.contains("dynamicSchedules")), "{refused}");
+  rt.sync(&[active(&dir, "v2", r#", "methods": ["set"], "dynamicSchedules": true"#)]).await;
+  let bad = rt.rpc("rt", "set", json!([{ "id": "nightly", "cron": "61 9 * * *" }]), "page").await.unwrap();
+  assert!(bad["error"].as_str().is_some_and(|e| e.contains("schedule `nightly`: cron minute")), "{bad}");
+  let set = rt.rpc("rt", "set", daily, "page").await.unwrap();
+  assert!(set["schedules"][0]["id"] == "nightly" && set["schedules"][0]["next"].is_i64(), "{set}");
+  assert_eq!(rt.schedules().iter().map(|(plugin, hash, j)| (plugin.as_str(), hash.as_str(), j.id.as_str())).collect::<Vec<_>>(), [("rt", "v2", "nightly")]);
+  // The loop runs it like one of the manifest, and the process is told which
+  let records = Arc::new(crate::plugins::schedule::Records::new(root.path()));
+  let log: LogFn = Arc::new(|_: &str| {});
+  let nine = chrono::Local.with_ymd_and_hms(2026, 3, 4, 9, 0, 5).earliest().unwrap();
+  let started = crate::plugins::schedule::tick(&rt, &records, nine, &log).await;
+  assert_eq!(started.len(), 1);
+  for h in started {
+    h.await.unwrap();
+  }
+  let key = crate::plugins::schedule::key("rt", "nightly");
+  assert_eq!(records.read().get(&key).map(|r| (r.error.clone(), r.failures)), Some((None, 0)));
+  assert_eq!(rt.run_schedule("rt", "nightly", 42).await.unwrap(), json!({ "ran": "nightly", "due": 42 }));
+  // Taken back: nothing runs, and its record goes, so setting it again later starts from then
+  rt.rpc("rt", "set", json!([]), "page").await.unwrap();
+  assert!(rt.run_schedule("rt", "nightly", 42).await.unwrap_err().contains("no schedule `nightly`"));
+  assert!(crate::plugins::schedule::tick(&rt, &records, nine + chrono::Duration::days(1), &log).await.is_empty());
+  assert!(!records.read().contains_key(&key));
+  rt.stop_all().await;
+}
+
 #[tokio::test]
 async fn a_runtime_offers_its_declared_methods_to_pages_and_other_plugins() {
   let Some((root, rt)) = setup() else { return };
@@ -282,13 +335,14 @@ async fn slow_calls_pause_the_plugin_and_a_crash_starts_it_again() {
 const DEFINED: &str = r#"import { definePlugin } from '@acpira/plugin';
 import { label } from './label';
 
-type Ctx = { storage: { get(k: string): Promise<unknown>; set(k: string, v: unknown): Promise<unknown> } };
+type Ctx = { storage: { get(k: string): Promise<unknown>; set(k: string, v: unknown): Promise<unknown> }; schedules: { set(list: unknown[]): Promise<unknown> } };
 
 let active = false;
 export default definePlugin({
   async activate(ctx: Ctx) {
     active = true;
     await ctx.storage.set('activated', true);
+    await ctx.schedules.set([{ id: 'own', cron: '0 3 * * *' }]);
     return () => { active = false; };
   },
   migrate: async (from: string, to: string, ctx: Ctx) => ctx.storage.set('migrated', `${from}->${to}`),
@@ -297,7 +351,7 @@ export default definePlugin({
     ping: async (_p: unknown, ctx: Ctx) => ({ active, migrated: await ctx.storage.get('migrated') }),
   },
   tools: { stat: async (args: { n?: number }) => `n=${args.n ?? 0}` },
-  schedules: { daily: async (ctx: { due: number }) => ({ ran: ctx.due }) },
+  schedules: { daily: async (ctx: { due: number }) => ({ ran: ctx.due }), '*': async (ctx: { due: number; id: string }) => ({ own: ctx.id, due: ctx.due }) },
   commands: { review: (args: string) => `Review ${args || 'everything'}` },
 });
 "#;
@@ -313,7 +367,7 @@ async fn a_typescript_definition_runs_compiled_through_the_sdk() {
     let json = format!(
       r#"{{ "schema": 1, "id": "defined", "version": "{version}", "description": "d",
           "contributes": {{
-            "runtime": {{ "main": "plugin.ts", "hooks": ["prompt"], "methods": ["ping"] }},
+            "runtime": {{ "main": "plugin.ts", "hooks": ["prompt"], "methods": ["ping"], "dynamicSchedules": true }},
             "tools": [{{ "name": "stat", "description": "Stat", "input": {{ "type": "object" }} }}],
             "schedules": [{{ "id": "daily", "cron": "0 9 * * *" }}],
             "commands": [{{ "name": "review", "description": "Review" }}]
@@ -337,11 +391,14 @@ async fn a_typescript_definition_runs_compiled_through_the_sdk() {
   let ctx = crate::plugins::run::CallContext::default();
   assert_eq!(rt.tool("defined", "stat", &json!({ "n": 3 }), &ctx).await.unwrap(), "n=3");
   assert_eq!(rt.run_schedule("defined", "daily", 42).await.unwrap(), json!({ "ran": 42 }));
+  // The one `activate` set itself, answered by `*`
+  assert_eq!(rt.run_schedule("defined", "own", 7).await.unwrap(), json!({ "own": "own", "due": 7 }));
   // The loop: at 9:00 the day's run starts once; the next morning at 9:30 the missed 9:00 catches up
   let records = Arc::new(crate::plugins::schedule::Records::new(root.path()));
   let log: LogFn = Arc::new(|_: &str| {});
   let nine = chrono::Local.with_ymd_and_hms(2026, 3, 4, 9, 0, 5).earliest().unwrap();
-  for (now, runs) in [(nine, 1), (nine, 0), (nine + chrono::Duration::minutes(24 * 60 + 30), 1)] {
+  // (with it the 3:00 run of the schedule the process set itself)
+  for (now, runs) in [(nine, 1), (nine, 0), (nine + chrono::Duration::minutes(24 * 60 + 30), 2)] {
     let started = crate::plugins::schedule::tick(&rt, &records, now, &log).await;
     assert_eq!(started.len(), runs, "at {now}");
     for h in started {

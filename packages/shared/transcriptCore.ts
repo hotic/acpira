@@ -653,6 +653,8 @@ export interface PluginCard {
   slots?: string[];
   // The cron expressions of its schedules: it runs unattended, and may act on sessions while nobody watches
   schedules?: string[];
+  // Its process sets schedules of its own while it runs, at times the card cannot list
+  ownSchedules?: boolean;
   // What it contributes (tools, hooks, agent …): where the card's mark flies once applied (plugins/landings.ts)
   adds?: string[];
   // The style hooks (STYLE_HOOKS) its stylesheet names, first seen first: a style lands on those parts of the page

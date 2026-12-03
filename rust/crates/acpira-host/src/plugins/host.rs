@@ -446,6 +446,7 @@ impl PluginHost {
       // A command's button is a piece of the composer's toolbar, so it flies in like one
       slots: c.ui.iter().map(|u| u.slot.clone()).chain(c.commands.iter().any(|x| x.button.is_some()).then(|| "composer.toolbar".to_owned())).collect(),
       schedules: c.schedules.iter().map(|j| j.cron.clone()).collect(),
+      own_schedules: c.runtime.as_ref().is_some_and(|r| r.dynamic_schedules),
       adds: c.kinds().into_iter().map(str::to_owned).collect(),
       restyles: c.style.as_deref().and_then(|rel| manifest::inside(&frozen.dir, rel)).and_then(|p| std::fs::read_to_string(p).ok()).map(|css| restyled_hooks(&css)).unwrap_or_default(),
       folder: wire_path(&self.store.source(&frozen.id)),
@@ -927,9 +928,12 @@ impl PluginHost {
       error = self.runtimes.error(id);
     }
     let tools = m.map(|m| m.contributes.tools.iter().map(|t| manifest::served_name(id, &t.name)).collect()).unwrap_or_default();
-    let records = m.filter(|m| !m.contributes.schedules.is_empty()).map(|_| crate::plugins::schedule::Records::new(self.store.root()).read()).unwrap_or_default();
+    // Beside the manifest's, what the running process set itself (`schedules/set`)
+    let own = active.map(|a| self.runtimes.live_schedules_of(id, &a.hash)).unwrap_or_default();
+    let listed: Vec<&manifest::ScheduleDef> = m.into_iter().flat_map(|m| &m.contributes.schedules).chain(&own).collect();
+    let records = if listed.is_empty() { Default::default() } else { crate::plugins::schedule::Records::new(self.store.root()).read() };
     let now = chrono::Local::now();
-    let schedules = m.map(|m| m.contributes.schedules.iter().map(|d| crate::plugins::schedule::view(d, records.get(&crate::plugins::schedule::key(id, &d.id)), now)).collect()).unwrap_or_default();
+    let schedules = listed.into_iter().map(|d| crate::plugins::schedule::view(d, records.get(&crate::plugins::schedule::key(id, &d.id)), now)).collect();
     let dependencies = m.map(|m| dependency_view(m, &loaded.active)).unwrap_or_default();
     PluginInfo {
       id: id.to_owned(),
@@ -1042,6 +1046,9 @@ pub fn describe(frozen: &Frozen) -> String {
   }
   for j in &m.contributes.schedules {
     lines.push(format!("schedule {}: {} (runs unattended while an Acpira engine runs)", j.id, j.cron));
+  }
+  if m.contributes.runtime.as_ref().is_some_and(|r| r.dynamic_schedules) {
+    lines.push("schedules it sets itself while it runs (run unattended while an Acpira engine runs)".into());
   }
   for (dep, range) in &m.dependencies {
     lines.push(format!("needs plugin {dep} {range}"));

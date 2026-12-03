@@ -68,6 +68,16 @@ declare module '@acpira/plugin' {
     [key: string]: unknown;
   }
 
+  // A schedule a process sets itself: `cron` is five fields in local time, `catchUp` `once` (the default) or `skip`,
+  // `timeout` in seconds (600 by default, at most 3600)
+  export interface OwnSchedule {
+    id: string;
+    cron: string;
+    description?: string;
+    catchUp?: 'once' | 'skip';
+    timeout?: number;
+  }
+
   // Another plugin's methods: `client.rate({ from: 'EUR' })` calls its `rate` method
   export type Client = Record<string, <T = any>(params?: unknown) => Promise<T>>;
 
@@ -95,6 +105,10 @@ declare module '@acpira/plugin' {
       // never run here): `modes`, and `options` holding the model choice (`category: 'model'`) and its parameters
       controls(agent: string): Promise<AgentControls>;
     };
+    // With `runtime.dynamicSchedules` in plugin.json: the schedules this process sets itself, replacing its last
+    // list (set them again in `activate`, they are not kept across a restart; a run missed meanwhile still catches
+    // up). Answered by `schedules['*']` with `ctx.id`. `next` is the next run in milliseconds
+    schedules: { set(schedules: OwnSchedule[]): Promise<{ id: string; next?: number }[]> };
     ui: {
       toast(text: string, level?: 'info' | 'warn' | 'error'): Promise<unknown>;
       ask(params: Record<string, unknown>): Promise<any>;
@@ -179,8 +193,9 @@ declare module '@acpira/plugin' {
     methods?: Record<string, Handler>;
     // Tools of plugin.json without a `command`: the model's arguments in, the text it reads out
     tools?: Record<string, Handler<any, string | object>>;
-    // Schedules of plugin.json: `due` is the occurrence in milliseconds (a missed run catches up once)
-    schedules?: Record<string, (ctx: Context & { due: number }) => unknown>;
+    // Schedules of plugin.json: `due` is the occurrence in milliseconds (a missed run catches up once). The key `*`
+    // answers the schedules the process set itself (`ctx.schedules.set`), `id` telling which
+    schedules?: Record<string, (ctx: Context & { due: number; id: string }) => unknown>;
     // Commands of plugin.json without a `prompt`: the prompt to send in their place, or nothing
     // `menus`: every command button menu's picks in the session, by command; `picks` in an answer moves this command's.
     // `attachments`: what the draft holds when its button runs it (`draft`), images as `{ kind: 'image', mimeType, data }`.

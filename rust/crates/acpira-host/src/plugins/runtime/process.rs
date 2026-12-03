@@ -146,6 +146,7 @@ impl Runtimes {
       accounts.retain_plugin_accounts(&|p| wanted.iter().any(|w| w.id == p));
     }
     self.account_lists.lock().retain(|id, _| wanted.iter().any(|w| &w.id == id));
+    self.live_schedules.lock().retain(|id, _| wanted.iter().any(|w| &w.id == id));
     let dropped = {
       let mut live = self.live_providers.write();
       let before = live.len();

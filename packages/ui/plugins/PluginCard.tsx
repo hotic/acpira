@@ -160,8 +160,8 @@ export const PluginCard = memo(function PluginCard({ card }: { card: Card_ }) {
           <span className="shrink-0">{kindLabel(card.kind)}</span>
           {card.runs && <span className="ml-1.5 min-w-0 truncate">{t('plugin.card.runs')} <code className="rounded-xs bg-active px-1 font-mono text-mono text-fg-2">{card.runs}</code></span>}
           {/* A plugin with schedules acts while nobody watches: said on the card it is enabled from */}
-          {!!card.schedules?.length && (
-            <span className="ml-1.5 flex shrink-0 items-center gap-1" title={t('plugin.card.scheduledHint', { cron: card.schedules.join(', ') })}>
+          {(!!card.schedules?.length || card.ownSchedules) && (
+            <span className="ml-1.5 flex shrink-0 items-center gap-1" title={card.schedules?.length ? t('plugin.card.scheduledHint', { cron: card.schedules.join(', ') }) : undefined}>
               <Clock className="size-icon" strokeWidth={1.5} />{t('plugin.card.scheduled')}
             </span>
           )}

@@ -159,6 +159,21 @@ impl ScheduleDef {
   pub fn catches_up(&self) -> bool {
     self.catch_up.as_deref() != Some("skip")
   }
+
+  /// What keeps it from running, for the manifest's check and for a list a process sets (`schedules/set`)
+  pub fn problems(&self) -> Vec<String> {
+    let mut out = vec![];
+    if !valid_command_name(&self.id) {
+      out.push(format!("the id must be lowercase letters, digits, `-` and `_`, starting with a letter, at most {NAME_MAX} characters"));
+    }
+    if let Err(e) = crate::plugins::schedule::Cron::parse(&self.cron) {
+      out.push(format!("cron {e}"));
+    }
+    if let Some(c) = self.catch_up.as_deref().filter(|c| !CATCH_UP.contains(c)) {
+      out.push(format!("catchUp `{c}` is not one of {}", CATCH_UP.join(", ")));
+    }
+    out
+  }
 }
 
 /// `contributes.ui[]`: `html` is a file of the plugin, at most `UI_HTML_MAX_BYTES`, for the slot `slot`
@@ -254,6 +269,10 @@ pub struct RuntimeDef {
   /// agent's guards never touch another agent's work
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub scope: Option<String>,
+  /// The process may set schedules of its own while it runs (`schedules/set`), beside `contributes.schedules`: the
+  /// card says so, since their times are not on it
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub dynamic_schedules: bool,
 }
 
 /// `runtime.scope` of a plugin whose hooks serve its own agent only

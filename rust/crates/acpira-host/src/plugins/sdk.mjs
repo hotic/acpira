@@ -110,9 +110,11 @@ export function plugin(options = {}) {
         const { arguments: args, workspace, session } = m.params ?? {};
         const out = await tools.get(m.method.slice(5))(args ?? {}, { workspace, session, signal: controller.signal });
         result = { text: typeof out === 'string' ? out : JSON.stringify(out ?? null) };
-      } else if (m.method.startsWith('schedule/') && schedules.has(m.method.slice(9))) {
+      } else if (m.method.startsWith('schedule/') && (schedules.has(m.method.slice(9)) || schedules.has('*'))) {
+        // `*` answers the schedules the process set itself (`schedules.set`), told apart by `id`
         const { due } = m.params ?? {};
-        result = (await schedules.get(m.method.slice(9))({ due, signal: controller.signal })) ?? null;
+        const id = m.method.slice(9);
+        result = (await (schedules.get(id) ?? schedules.get('*'))({ due, id, signal: controller.signal })) ?? null;
       } else {
         return send({ id: m.id, error: { code: -32601, message: `no handler for ${m.method}` } });
       }
@@ -164,7 +166,8 @@ export function plugin(options = {}) {
     method(name, fn) { methods.set(name, fn); return p; },
     // Answer a tool of plugin.json that has no `command`: `fn(args, { workspace, session, signal })` returns its text
     tool(name, fn) { tools.set(name, fn); return p; },
-    // Run a schedule of plugin.json when the engine starts it: `fn({ due, signal })`
+    // Run a schedule of plugin.json when the engine starts it: `fn({ due, id, signal })`; the id `*` answers those the
+    // process set itself
     schedule(id, fn) { schedules.set(id, fn); return p; },
     // Run before the process exits (stdin closed, or a new version took over)
     onClose(fn) { closers.push(fn); return p; },
@@ -191,6 +194,11 @@ export function plugin(options = {}) {
       list: async () => (await request('agents/list', {})).agents,
       // What a new session of the agent would offer: `{ modes, options }`, the models among `options`
       controls: async agent => (await request('agents/controls', { agent })).controls,
+    },
+    // The schedules this process sets itself (`runtime.dynamicSchedules`), replacing its last list:
+    // `[{ id, cron, description, catchUp, timeout }]`, answered `[{ id, next }]`
+    schedules: {
+      set: async list => (await request('schedules/set', { schedules: list })).schedules,
     },
     ui: {
       toast: (text, level = 'info') => request('ui/toast', { text, level }),
@@ -336,6 +344,7 @@ function context(p, info, signal) {
     storage: p.storage,
     session: p.session,
     agents: p.agents,
+    schedules: p.schedules,
     ui: p.ui,
     model: p.model,
     providers: p.providers,

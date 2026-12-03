@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{
-  BACKDROP_MAX_BYTES, BUTTON_ICONS, BUTTON_LOOKS, BUTTON_MAX_CHARS, CATCH_UP, CONTRIBUTION_KEYS, CSS_MAX_BYTES,
+  BACKDROP_MAX_BYTES, BUTTON_ICONS, BUTTON_LOOKS, BUTTON_MAX_CHARS, CONTRIBUTION_KEYS, CSS_MAX_BYTES,
   CommandDef, FILE, Findings, GLASS, KEYS, LAYERS, MENU_DESCRIPTION_MAX_CHARS, MENU_KINDS, MENU_LABEL_MAX_CHARS,
   MENU_MAX_ITEMS, Manifest, NAME_MAX, RUNTIME_EVENTS, RUNTIME_HOOKS, RUNTIME_TIMEOUT_SECS, SCENE_MAX_BYTES,
   SCHEDULE_TIMEOUT_MAX_SECS, SCHEMA, SCOPE_AGENT, THEME_BASES, THEME_TOKENS, TOOL_TIMEOUT_SECS, UI_HTML_MAX_BYTES,
@@ -386,6 +386,7 @@ pub fn check(m: &Manifest, folder_id: &str, dir: &Path, which: &dyn Fn(&str) -> 
     }
     let served = m.contributes.tools.iter().any(|t| t.command.is_empty())
       || !m.contributes.schedules.is_empty()
+      || rt.dynamic_schedules
       || m.contributes.commands.iter().any(|c| c.prompt.is_none());
     if rt.hooks.is_empty() && rt.events.is_empty() && rt.methods.is_empty() && !served {
       err(findings, "runtime: declares no `hooks`, `events`, `methods`, tools, schedules or prompt-less commands, so it would never be called".into());
@@ -416,17 +417,11 @@ pub fn check(m: &Manifest, folder_id: &str, dir: &Path, which: &dyn Fn(&str) -> 
   let mut jobs = std::collections::HashSet::new();
   for j in &m.contributes.schedules {
     let at = format!("schedule `{}`", j.id);
-    if !valid_command_name(&j.id) {
-      err(findings, format!("{at}: the id must be lowercase letters, digits, `-` and `_`, starting with a letter, at most {NAME_MAX} characters"));
-    }
     if !jobs.insert(j.id.as_str()) {
       err(findings, format!("{at} is declared twice"));
     }
-    if let Err(e) = crate::plugins::schedule::Cron::parse(&j.cron) {
-      err(findings, format!("{at}: cron {e}"));
-    }
-    if let Some(c) = j.catch_up.as_deref().filter(|c| !CATCH_UP.contains(c)) {
-      err(findings, format!("{at}: catchUp `{c}` is not one of {}", CATCH_UP.join(", ")));
+    for problem in j.problems() {
+      err(findings, format!("{at}: {problem}"));
     }
     if j.timeout.is_some_and(|t| t > SCHEDULE_TIMEOUT_MAX_SECS) {
       findings.notes.push(format!("{at}: timeout cut to {SCHEDULE_TIMEOUT_MAX_SECS} s"));

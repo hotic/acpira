@@ -59,14 +59,13 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - One process per plugin in effect, ndjson JSON-RPC 2.0; it must exit when stdin closes. The engine never waits on a plugin: events are queued per process and dropped with a count when full.
 - `initialize` may narrow the manifest's hooks, never widen them: only hooks the user saw on the card are called. A failed or late call is no opinion; repeated failures pause the plugin.
-- `storage/*` is kept across versions under a cross-process lock, so two engines or versions never lose keys.
 - A new version initializes before the old one stops; a failed start leaves the old one serving, and a later pass never revives a plugin switched off meanwhile. A process restarts when a dependency comes or goes, so `initialize` stays true.
 - **SDK** (`sdk.rs`): node / python plugins get a frozen copy, so an engine upgrade never changes their code; a TypeScript plugin's `@acpira/plugin` is the engine's at compile time, so the SDK wire stays backward compatible.
 - `migrate` (never on first install) and `activate` run before `initialize` is answered; two engines starting one new version migrate once (lease via `storage/swap`, version re-checked under it). The dynamic check's `probe` runs neither, so an unconfirmed version changes no data.
 
 ## Building
 
-- `plugins/build.rs` compiles TypeScript with oxc after the freeze and before the card: transforms only, types stripped not checked, no plugin code runs. Output is keyed by snapshot, engine and SDK, so an upgrade recompiles.
+- `plugins/build.rs` compiles TypeScript with oxc after the freeze and before the card: transforms only, types stripped not checked, no plugin code runs.
 - No bundler for the runtime: one `.mjs` per module, Node's own resolution; resolution never leaves the plugin folder.
 - An interface piece becomes one self-contained HTML document; React and `@acpira/plugin-ui` are sent in by the page (`dist/webview/plugin-ui.js`), so plugin code still never runs in the page.
 
@@ -80,7 +79,8 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - Run inside an engine, never an OS scheduler.
 - `schedules.json` under its lock makes one run per occurrence across engines; a claim holds `running_until` and a token, so a dead engine's run is not retried early and outcomes are written only under the claim (`plugins/schedule.rs`).
-- A run cut short by its plugin stopping or changing version is no failure. A new schedule starts from now (enabling never replays the past); a missed occurrence catches up once.
+- A run cut short by its plugin stopping or changing version is no failure.
+- `schedules/set` (`runtime.dynamicSchedules`): memory only, per snapshot. A record goes only when a list drops its id, not by absence: catch-up survives a restart.
 
 ## Events
 
@@ -128,7 +128,6 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - Confirmation happens only in the host's own UI (plugin page, or the card `plugin_activate` adds). `acpira plugin propose` only files a proposal: nothing on the command line enables a plugin, so a model with a shell cannot skip the card. A frame's `reloadPlugin` (user gesture) and a process's `plugin/reload` re-freeze the source and run both checks, keeping the old snapshot for rollback.
 - The card is `AgentTurn.pluginCards`, not a block kind: old engines and the iOS decoder ignore an unknown field, a new block kind breaks their records. Its state is read from the plugins view so every window agrees.
 - Cards show after the reply once the turn ends (`Turns.tsx`): a card mid-turn read as a stop while the agent kept working. `PluginCard.after` names the offering row (`offering_call`).
-- Slotless contributions land (`plugins/landings.ts`) once the card reads applied.
 - The skin reveal (`plugins/skin.ts`) runs only for a click on this page; on WebKitGTK only the backdrop layer is uncovered: View Transitions can crash its UI process.
 - `plugin_activate` returns once its card is shown: a turn never waits on a click. The dynamic check runs plugin code, so never before the click.
 - A failed check returns its output verbatim so a model can retry: the static one as the call's answer, the dynamic one queued to the offering session with the runtime's stderr tail (a module throwing on load says why only there).

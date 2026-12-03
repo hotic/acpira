@@ -192,8 +192,10 @@ class Plugin:
                 ctx = {"workspace": params.get("workspace"), "session": params.get("session"), "cancelled": flag}
                 out = self._tools[method[5:]](params.get("arguments") or {}, ctx)
                 result = {"text": out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)}
-            elif method.startswith("schedule/") and method[9:] in self._schedules:
-                result = self._schedules[method[9:]]({"due": params.get("due"), "cancelled": flag})
+            elif method.startswith("schedule/") and (method[9:] in self._schedules or "*" in self._schedules):
+                # "*" answers the schedules the process set itself (`schedules/set`), told apart by `id`
+                run = self._schedules.get(method[9:]) or self._schedules["*"]
+                result = run({"due": params.get("due"), "id": method[9:], "cancelled": flag})
             else:
                 self._send({"id": rid, "error": {"code": -32601, "message": "no handler for " + method}})
                 return

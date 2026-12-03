@@ -41,6 +41,8 @@ pub const CLICK_TIMEOUT: Duration = Duration::from_secs(150);
 /// Failed calls in a row that open the circuit, and how long it stays open
 const TRIP_AFTER: u32 = 3;
 const TRIP_FOR: Duration = Duration::from_secs(60);
+/// How many schedules one process may set itself
+const LIVE_SCHEDULES_MAX: usize = 64;
 
 /// The engine's side of a call a process makes beyond the store (`session/*`, `ui/*`, …): plugin id, method, params
 /// A page of this engine taking a message from a plugin's process
@@ -271,6 +273,12 @@ pub struct Runtimes {
   contributed: parking_lot::RwLock<Arc<Contributed>>,
   /// Model sources a process set with `providers/set`, by plugin; dropped when the plugin leaves
   live_providers: parking_lot::RwLock<BTreeMap<String, Vec<acpira_shared::providers::Provider>>>,
+  /// Schedules a process set with `schedules/set`, by plugin, with the snapshot that set them: another version's list
+  /// is never run
+  live_schedules: parking_lot::Mutex<BTreeMap<String, (String, Vec<crate::plugins::manifest::ScheduleDef>)>>,
+  /// Schedules a process took back (`<plugin>/<id>`): the next pass forgets their records, so one set again later
+  /// starts from then instead of catching up
+  dropped_schedules: parking_lot::Mutex<Vec<String>>,
   /// Where `accounts/set` lands: the engine's account layer, once the composition root hands it over
   accounts: parking_lot::RwLock<Option<Arc<crate::accounts::account_manager::AccountManager>>>,
   /// The pages that hear what a process sends them (`ui/post`, `ui/composer`): every bridge of this engine
@@ -312,6 +320,8 @@ impl Runtimes {
       redirect: Default::default(),
       contributed: Default::default(),
       live_providers: Default::default(),
+      live_schedules: Default::default(),
+      dropped_schedules: Default::default(),
       accounts: Default::default(),
       providers_write: Default::default(),
       pages: Default::default(),
@@ -620,15 +630,70 @@ impl Runtimes {
       let why = self.errors.read().get(plugin).map(|e| format!(": {e}")).unwrap_or_default();
       return Err(format!("plugin {plugin} has no running process{why}"));
     };
-    let Some(def) = w.want.schedules.iter().find(|j| j.id == id) else {
+    let Some(def) = w.want.schedules.iter().find(|j| j.id == id).cloned().or_else(|| self.live_schedules_of(plugin, &w.want.hash).into_iter().find(|j| j.id == id)) else {
       return Err(format!("plugin {plugin} has no schedule `{id}`"));
     };
-    w.call_for(&format!("schedule/{id}"), json!({ "due": due }), def.timeout()).await
+    // `id` rides along for a process that answers the schedules it set itself with one handler
+    w.call_for(&format!("schedule/{id}"), json!({ "due": due, "id": id }), def.timeout()).await
   }
 
-  /// The schedules of the processes wanted here, with the snapshot each belongs to
+  /// The schedules of the processes wanted here, the manifest's and those each process set, with the snapshot each
+  /// belongs to
   pub fn schedules(&self) -> Vec<(String, String, crate::plugins::manifest::ScheduleDef)> {
-    self.wanted.lock().iter().flat_map(|w| w.schedules.iter().map(move |j| (w.id.clone(), w.hash.clone(), j.clone()))).collect()
+    // `wanted` before the list, the order `set_live_schedules` takes them in
+    let wanted = self.wanted.lock();
+    let live = self.live_schedules.lock();
+    wanted
+      .iter()
+      .flat_map(|w| {
+        let own = live.get(&w.id).filter(|(hash, _)| *hash == w.hash).map(|(_, list)| list.as_slice()).unwrap_or(&[]);
+        w.schedules.iter().chain(own).map(move |j| (w.id.clone(), w.hash.clone(), j.clone()))
+      })
+      .collect()
+  }
+
+  /// What `plugin`'s process of snapshot `hash` set with `schedules/set`
+  pub fn live_schedules_of(&self, plugin: &str, hash: &str) -> Vec<crate::plugins::manifest::ScheduleDef> {
+    self.live_schedules.lock().get(plugin).filter(|(h, _)| h == hash).map(|(_, list)| list.clone()).unwrap_or_default()
+  }
+
+  /// Replace the schedules `plugin`'s process set itself (`schedules/set`), each checked the way the manifest's are.
+  /// Only for a version whose card said so (`runtime.dynamicSchedules`)
+  pub fn set_live_schedules(&self, plugin: &str, hash: &str, raw: &[Value]) -> Result<Vec<crate::plugins::manifest::ScheduleDef>, String> {
+    if raw.len() > LIVE_SCHEDULES_MAX {
+      return Err(format!("at most {LIVE_SCHEDULES_MAX} schedules"));
+    }
+    let mut list: Vec<crate::plugins::manifest::ScheduleDef> = vec![];
+    for r in raw {
+      let j: crate::plugins::manifest::ScheduleDef = serde_json::from_value(r.clone()).map_err(|e| format!("schedule: {e}"))?;
+      if let Some(problem) = j.problems().into_iter().next() {
+        return Err(format!("schedule `{}`: {problem}", j.id));
+      }
+      if list.iter().any(|x| x.id == j.id) {
+        return Err(format!("schedule `{}` is listed twice", j.id));
+      }
+      list.push(j);
+    }
+    // A process of a plugin that is no longer (or not yet) in effect, its old version or a check's, schedules nothing
+    let wanted = self.wanted.lock();
+    let Some(w) = wanted.iter().find(|w| w.id == plugin && w.hash == hash) else {
+      return Err(format!("plugin {plugin} is not in effect"));
+    };
+    if !w.def.dynamic_schedules {
+      return Err("plugin.json does not declare `runtime.dynamicSchedules`".into());
+    }
+    if let Some(j) = list.iter().find(|j| w.schedules.iter().any(|x| x.id == j.id)) {
+      return Err(format!("schedule `{}` is already one of plugin.json", j.id));
+    }
+    let before = self.live_schedules.lock().insert(plugin.to_owned(), (hash.to_owned(), list.clone()));
+    let gone = before.into_iter().flat_map(|(_, old)| old).filter(|j| !list.iter().any(|x| x.id == j.id)).map(|j| crate::plugins::schedule::key(plugin, &j.id));
+    self.dropped_schedules.lock().extend(gone);
+    Ok(list)
+  }
+
+  /// The schedules taken back since the last pass, for it to forget
+  pub(crate) fn take_dropped_schedules(&self) -> Vec<String> {
+    std::mem::take(&mut *self.dropped_schedules.lock())
   }
 
   pub fn set_redirect(&self, f: crate::acp::session::plugin_hooks::RedirectFn) {

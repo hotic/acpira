@@ -355,6 +355,9 @@ pub struct PluginCard {
   /// The cron expressions of its schedules: it runs unattended, and may act on sessions while nobody watches
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub schedules: Vec<String>,
+  /// Its process sets schedules of its own while it runs (`runtime.dynamicSchedules`), at times the card cannot list
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub own_schedules: bool,
   /// What it contributes (`Contributes::kinds`: `tools`, `hooks`, `agent` …): where the card's mark flies once applied
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub adds: Vec<String>,

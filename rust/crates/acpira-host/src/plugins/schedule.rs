@@ -300,13 +300,18 @@ fn claim_token(now_ms: i64) -> String {
 pub async fn tick(rt: &std::sync::Arc<crate::plugins::runtime::Runtimes>, records: &std::sync::Arc<Records>, now: DateTime<Local>, log: &crate::store::transcript_store::LogFn) -> Vec<tokio::task::JoinHandle<()>> {
   // Every plugin wanted here, started or still starting (a run waits for its process); not one whose process failed
   let wanted: Vec<_> = rt.schedules().into_iter().filter(|(plugin, _, _)| rt.error(plugin).is_none()).collect();
-  if wanted.is_empty() {
+  // Schedules a process took back (`schedules/set`), unless it set them again since
+  let dropped: Vec<String> = rt.take_dropped_schedules().into_iter().filter(|k| !wanted.iter().any(|(plugin, _, def)| key(plugin, &def.id) == *k)).collect();
+  if wanted.is_empty() && dropped.is_empty() {
     return vec![];
   }
   let now_ms = now.timestamp_millis();
   let jobs = wanted.clone();
   let claims = records
     .update(move |all| {
+      for k in &dropped {
+        all.remove(k);
+      }
       let mut claims = vec![];
       for (plugin, hash, def) in &jobs {
         let Ok(cron) = Cron::parse(&def.cron) else { continue };
