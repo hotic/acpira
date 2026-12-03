@@ -89,6 +89,9 @@ extension EnvironmentValues {
   /// The screens show what an ended wire left (`AppModel.current` false): live marks stop moving and stop is off until
   /// the engine's own state is back, so a turn that ended meanwhile does not read as still running
   @Entry var syncing = false
+  /// The sessions whose list mark is the phone's own send still waiting for the engine (`AppModel.sending`): the one
+  /// working mark `syncing` does not rest, since no wire said it
+  @Entry var sendingSessions: Set<String> = []
   /// The session list stands in a sidebar beside the chat (regular width): a pick replaces the chat beside it instead
   /// of pushing over the list
   @Entry var listInSidebar = false

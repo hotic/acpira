@@ -120,6 +120,7 @@ struct SessionListScreen: View {
       .animation(Motion.ease, value: view)
     }
     .scrollIndicators(.hidden)
+    .environment(\.sendingSessions, model.sending)
     // A scroll puts a swiped row back, as in the system's lists
     .onScrollPhaseChange { _, phase in
       if phase == .interacting && swiped != nil { swiped = nil }

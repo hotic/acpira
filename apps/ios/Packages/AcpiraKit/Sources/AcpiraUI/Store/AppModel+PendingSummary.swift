@@ -12,6 +12,9 @@ struct PendingSummary {
 }
 
 extension AppModel {
+  /// The sessions the list shows working on the phone's own word: a send the engine's list has yet to acknowledge
+  var sending: Set<String> { Set(pendingSummaries.lazy.filter { $0.value.working }.map(\.key)) }
+
   /// Give the list the same immediate feedback as the sent bubble, without changing the engine's session view.
   func sendingSummary(_ view: SessionView, text: String) {
     guard pendingSummaries[view.id]?.working != true else { return }

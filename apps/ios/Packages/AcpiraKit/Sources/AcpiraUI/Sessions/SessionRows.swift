@@ -237,6 +237,7 @@ struct SessionRow<Items: View>: View {
   var onSelect: () -> Void
   /// The long press's menu (the list hands it the session menu)
   @ViewBuilder var menu: () -> Items
+  @Environment(\.sendingSessions) private var sending
 
   var body: some View {
     Button(action: onSelect) {
@@ -262,7 +263,9 @@ struct SessionRow<Items: View>: View {
             // time's line and centred on its digits: centred on both lines it sat below the time. Every row keeps the
             // slot, so the times above line up: an empty `Group` with a frame lays out as nothing
             Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-              if let state = session.state, state != .unknown { StateMark(state: state, unread: session.unread == true) }
+              if let state = session.state, state != .unknown {
+                StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+              }
             }
             .padding(.leading, Metrics.gap - Metrics.s2)
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
@@ -323,6 +326,7 @@ struct ProjectHeader: View {
   var onSection: (String?) -> Void = { _ in }
   var onNewSection: () -> Void = {}
   var onCopyPath: () -> Void = {}
+  @Environment(\.sendingSessions) private var sending
 
   var body: some View {
     Button(action: onToggle) {
@@ -356,7 +360,9 @@ struct ProjectHeader: View {
         if let host { HostTag(alias: host.folder.alias, view: host.view).layoutPriority(1) }
         // Open, each row shows its own state; the slot stays either way, as in the rows
         Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-          if !open, let mark = Self.pressing(sessions) { StateMark(state: mark.state, unread: mark.unread) }
+          if !open, let mark = Self.pressing(sessions) {
+            StateMark(state: mark.state, unread: mark.unread, sending: sessions.contains { sending.contains($0.id) })
+          }
         }
       }
       .padding(.horizontal, Metrics.pad)
@@ -503,6 +509,7 @@ struct MoreRow: View {
   /// Under a project's rows, a step in; under the chats, at the top level's inset
   var nested = true
   var action: () -> Void
+  @Environment(\.sendingSessions) private var sending
 
   /// SessionList.tsx MORE_MARKS
   static let marks = 3
@@ -535,7 +542,9 @@ struct MoreRow: View {
         .opacity(all ? 0 : 1)
         Spacer(minLength: 0)
         Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-          if let mark = ProjectHeader.pressing(rest) { StateMark(state: mark.state, unread: mark.unread) }
+          if let mark = ProjectHeader.pressing(rest) {
+            StateMark(state: mark.state, unread: mark.unread, sending: rest.contains { sending.contains($0.id) })
+          }
         }
       }
       // Its chevron on its sessions' marks
@@ -609,15 +618,17 @@ struct ListRowStyle: ButtonStyle {
 /// started still runs): the ring at rest with a dot orbiting it slowly, lit white with a dot inside once a reply came in
 /// meanwhile. Motion off stops all but the ring on their resting frame (full dot, lit dot, orbit dot at the top).
 /// Syncing, the live states (working, waiting, background) rest and breathe like a connecting glyph: what the last wire
-/// said may have ended since
+/// said may have ended since. A ring that stands for the phone's own send (`sending`) keeps turning: nothing a wire
+/// said, and a prompt waiting out a reconnect otherwise read as stuck
 struct StateMark: View {
   let state: SessionState
   var unread = false
+  var sending = false
   @Environment(\.motionEnabled) private var motion
   @Environment(\.syncing) private var syncing
 
   var body: some View {
-    let held = syncing && (state == .working || state == .waiting || state == .background)
+    let held = syncing && !sending && (state == .working || state == .waiting || state == .background)
     glyph(moving: !held && (motion || state == .working))
       .breathing(held)
       .frame(width: Metrics.stateSlot, height: Metrics.stateSlot)
