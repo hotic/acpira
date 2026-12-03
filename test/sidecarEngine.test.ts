@@ -267,8 +267,9 @@ describe('persistent engine', { timeout: 60_000 }, () => {
     // Opened here: a live session's revs count from 0 up, every view of another engine's copy (the record read-only, or the
     // view the old engine pushes) from far below
     const opened = await w.session(s => s.id === id && s.status === 'ready' && (s.rev ?? 0) >= 0);
-    // The old engine was gone by then: it ended after its one-second grace, and only then did the new one start an agent
-    expect(alive(oldPid)).toBe(false);
+    // The old engine let go only after its one-second grace, once its agent had closed; it may still be waiting on
+    // its last native closes and saves when the new one opens, and ends right after
+    await expect.poll(() => alive(oldPid), { timeout: 10_000 }).toBe(false);
     // The old engine's copy can reach the page inside init, which no longer waits for the agent, or as a later push
     const shown = w.messages.map(m => m.type === 'session' ? m.session : m.type === 'init' ? m.state.active : undefined);
     expect(shown.some(s => s?.id === id && (s.rev ?? 0) < 0)).toBe(true);
