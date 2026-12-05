@@ -31,7 +31,7 @@
     "linux": {
       "deb": { "section": "devel", "desktopTemplate": "linux/Acpira.desktop" },
       "rpm": { "desktopTemplate": "linux/Acpira.desktop" },
-      "appimage": { "bundleMediaFramework": false }
+      "appimage": { "bundleMediaFramework": true }
     }
   }
 }

@@ -69,7 +69,24 @@ const mb = n => `${(n / 1e6).toFixed(1)} MB`;
 const { version, mainBinaryName, productName } = JSON.parse(readFileSync(join(shell, 'tauri.conf.json'), 'utf8'));
 if (bundles.split(',').includes('appimage')) {
   const dir = join(release, 'bundle', 'appimage');
-  repackAppImage(join(dir, `${productName}_${version}_amd64.AppImage`), join(dir, `${productName}.AppDir`));
+  const appDir = join(dir, `${productName}.AppDir`);
+  // WebKitGTK 4.1 aborts (SIGABRT in GStreamerQuirks::createAudioSink) when autoaudiosink is missing, and Tauri's
+  // AppRun points GST_PLUGIN_SYSTEM_PATH_1_0 inside the mounted AppDir; fail the build if the plugins were not bundled.
+  const requiredGst = [
+    'apprun-hooks/linuxdeploy-plugin-gstreamer.sh',
+    'usr/lib/gstreamer-1.0/libgstautodetect.so',
+    'usr/lib/gstreamer-1.0/libgstpulseaudio.so',
+    'usr/lib/gstreamer-1.0/libgstalsa.so',
+    'usr/lib/gstreamer-1.0/libgstcoreelements.so',
+    'usr/lib/gstreamer-1.0/libgstplayback.so',
+    'usr/lib/gstreamer-1.0/libgstwavparse.so',
+  ];
+  const missingGst = requiredGst.filter(rel => !existsSync(join(appDir, rel)));
+  if (missingGst.length) {
+    console.error(`AppImage is missing required GStreamer files in ${appDir}:\n  ${missingGst.join('\n  ')}`);
+    process.exit(1);
+  }
+  repackAppImage(join(dir, `${productName}_${version}_amd64.AppImage`), appDir);
 }
 console.log(`shell ${mb(statSync(join(release, mainBinaryName)).size)}, engine ${mb(statSync(join(repo, 'dist/sidecar/linux-x86_64/acpira')).size)} (${version})`);
 for (const dir of ['deb', 'rpm', 'appimage']) {
