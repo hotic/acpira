@@ -51,6 +51,7 @@ All in `private.rs`, resolved at run time. Facts verified on macOS 26 and 27 by 
 - A transparent click-through window ordered directly above the target window (`NSWindowAbove` relative to its id), not above everything: what covers the target covers the frame and pointer too.
 - Never drawn for a hidden, minimized or off-Space window.
 - The frame is white over a thin dark rim; a blue one read as another product's look. Click rings sit under the pointers.
+- The pointer is one bitmap from `paint.rs` on every system (macOS shows it as a layer's contents), so its look changes in one place. A test binary that makes a Core Graphics bitmap context stalls for minutes: the main bundle lookup lists `target/debug/deps`.
 - In one `act`, every step that lands somewhere except the last is shown by a clone flying in from outside the window; the agent's own pointer takes the last. `core.rs` marks the steps, `motion.rs` holds the curve and timing both systems draw with, so macOS and Windows move alike.
 - objc2 cannot send `functionWithControlPoints::::` (unnamed selector parts), so macOS moves are keyframe animations sampled from `motion.rs` rather than a timing function.
 

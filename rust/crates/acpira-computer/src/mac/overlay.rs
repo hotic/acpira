@@ -3,7 +3,8 @@
 //!
 //! One transparent, click-through window covers the target's screen and is ordered directly above the target window,
 //! not above everything: whatever the user has in front of the target also covers the frame and the pointers, so the
-//! overlay never sits on top of their work. Drawing is Core Animation layers: the frame, click rings, then pointers.
+//! overlay never sits on top of their work. Drawing is Core Animation layers: the frame, click rings, then pointers,
+//! each pointer a layer showing the one bitmap every system draws (`crate::paint`).
 //! Moves are fire-and-forget: an action never waits for a pointer. The overlay fades when the agent has been idle for
 //! a while.
 
@@ -12,6 +13,7 @@ use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
 
 use crate::motion::{self, Arc as Move};
+use crate::paint;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,6 +59,10 @@ pub struct CGColor {
 pub struct CGPath {
   _opaque: [u8; 0],
 }
+#[repr(C)]
+pub struct CGImage {
+  _opaque: [u8; 0],
+}
 // SAFETY: the encoding of CGColorRef.
 unsafe impl RefEncode for CGColor {
   const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
@@ -79,11 +85,14 @@ unsafe extern "C" {
   fn CGColorRelease(color: *mut CGColor);
   fn CGPathCreateWithRoundedRect(rect: Rect, rx: f64, ry: f64, transform: *const c_void) -> *mut CGPath;
   fn CGPathCreateWithEllipseInRect(rect: Rect, transform: *const c_void) -> *mut CGPath;
-  fn CGPathCreateMutable() -> *mut CGPath;
-  fn CGPathMoveToPoint(path: *mut CGPath, transform: *const c_void, x: f64, y: f64);
-  fn CGPathAddLineToPoint(path: *mut CGPath, transform: *const c_void, x: f64, y: f64);
-  fn CGPathCloseSubpath(path: *mut CGPath);
   fn CGPathRelease(path: *mut CGPath);
+  fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
+  fn CGColorSpaceRelease(space: *mut c_void);
+  fn CGDataProviderCreateWithCFData(data: *mut c_void) -> *mut c_void;
+  fn CGDataProviderRelease(provider: *mut c_void);
+  fn CGImageCreate(width: usize, height: usize, bits_per_component: usize, bits_per_pixel: usize, bytes_per_row: usize, space: *mut c_void, bitmap_info: u32, provider: *mut c_void, decode: *const f64, interpolate: bool, intent: i32) -> *mut CGImage;
+  fn CFDataCreate(allocator: *const c_void, bytes: *const u8, length: isize) -> *mut c_void;
+  fn CFRelease(object: *mut c_void);
   fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
   fn dispatch_after_f(when: u64, queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
   fn dispatch_time(when: u64, delta: i64) -> u64;
@@ -92,11 +101,12 @@ unsafe extern "C" {
 
 /// The frame is white with a soft white glow, over a thin dark edge that keeps it visible on a light desktop.
 const FRAME: (f64, f64, f64) = (1.0, 1.0, 1.0);
-/// The agent's pointer is the system's arrow in black and white, a size up so it is not taken for the user's own.
-const POINTER_FILL: (f64, f64, f64) = (0.06, 0.06, 0.07);
+/// A click's ring is the white of the pointer's edge.
 const POINTER_EDGE: (f64, f64, f64) = (1.0, 1.0, 1.0);
-/// The arrow, tip first, in a y-up space with the tip at the origin.
-const ARROW: [(f64, f64); 7] = [(0.0, 0.0), (0.0, -21.0), (4.9, -16.3), (8.9, -25.2), (12.4, -23.7), (8.5, -15.0), (15.0, -15.0)];
+/// Pixels per point the pointer's bitmap is drawn at: a Retina display's, which a plain one scales down.
+const POINTER_SCALE: f64 = 2.0;
+/// `kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little`: the bitmap's premultiplied `0xAARRGGBB` pixels.
+const BITMAP_INFO: u32 = 2 | (2 << 12);
 /// Keyframes along a move's curve; Core Animation draws straight between them.
 const MOVE_FRAMES: usize = 40;
 /// The frame sits this far outside the window edge.
@@ -123,8 +133,8 @@ struct Overlay {
   edge: *mut AnyObject,
   pointer: *mut AnyObject,
   root: *mut AnyObject,
-  /// The arrow's outline, shared by the pointer and every clone; kept for the life of the process.
-  arrow: *mut CGPath,
+  /// The pointer's picture, shared by the pointer and every clone; kept for the life of the process.
+  arrow: *mut CGImage,
   /// The framed window's bounds (screen points, top-left origin), where clones set off around.
   target: Option<crate::tree::Rect>,
   /// Clones sent so far, which picks the side the next one comes from.
@@ -263,16 +273,7 @@ pub fn run_main() -> ! {
     let _: () = msg_send![frame, setOpacity: 0.0f32];
     let _: () = msg_send![root, addSublayer: frame];
 
-    // An arrow with its tip at the layer's origin, drawn in a y-up space.
-    let arrow = CGPathCreateMutable();
-    for (index, (x, y)) in ARROW.into_iter().enumerate() {
-      if index == 0 {
-        CGPathMoveToPoint(arrow, std::ptr::null(), x, y);
-      } else {
-        CGPathAddLineToPoint(arrow, std::ptr::null(), x, y);
-      }
-    }
-    CGPathCloseSubpath(arrow);
+    let arrow = pointer_image();
     let pointer = arrow_layer(arrow);
     let _: () = msg_send![root, addSublayer: pointer];
     for made in [rim, stroke, glow] {
@@ -527,32 +528,41 @@ impl Overlay {
   }
 }
 
-/// A pointer layer: the arrow in black with a white edge and a soft shadow, its tip at the layer's position, hidden
-/// until it is shown.
+/// The pointer's bitmap as an image a layer can show.
+///
+/// # Safety
+/// Plain Core Graphics calls; the image is the caller's to keep or release.
+unsafe fn pointer_image() -> *mut CGImage {
+  let bitmap = paint::pointer(POINTER_SCALE, None);
+  // SAFETY: the data object copies the `pixels.len() * 4` bytes it is given, which are 32-bit pixels of the layout
+  // `BITMAP_INFO` names, rows from the top as an image's are; everything made here is released here but the image,
+  // which keeps what it needs.
+  unsafe {
+    let data = CFDataCreate(std::ptr::null(), bitmap.pixels.as_ptr().cast(), (bitmap.pixels.len() * 4) as isize);
+    let provider = CGDataProviderCreateWithCFData(data);
+    let space = CGColorSpaceCreateDeviceRGB();
+    let image = CGImageCreate(bitmap.width, bitmap.height, 8, 32, bitmap.width * 4, space, BITMAP_INFO, provider, std::ptr::null(), true, 0);
+    CGColorSpaceRelease(space);
+    CGDataProviderRelease(provider);
+    CFRelease(data);
+    image
+  }
+}
+
+/// A pointer layer: the pointer's picture with its tip at the layer's position, hidden until it is shown.
 ///
 /// # Safety
 /// Main thread only; `arrow` must stay alive as long as the layer.
-unsafe fn arrow_layer(arrow: *mut CGPath) -> *mut AnyObject {
-  // SAFETY: Core Animation calls with their declared signatures; every colour made here is released here.
+unsafe fn arrow_layer(arrow: *mut CGImage) -> *mut AnyObject {
+  // SAFETY: Core Animation calls with their declared signatures; a layer's contents may be a CGImage.
   unsafe {
-    let pointer: *mut AnyObject = msg_send![class!(CAShapeLayer), layer];
-    let fill = CGColorCreateGenericRGB(POINTER_FILL.0, POINTER_FILL.1, POINTER_FILL.2, 1.0);
-    let white = CGColorCreateGenericRGB(POINTER_EDGE.0, POINTER_EDGE.1, POINTER_EDGE.2, 1.0);
-    let shade = CGColorCreateGenericRGB(0.0, 0.0, 0.0, 1.0);
-    let _: () = msg_send![pointer, setPath: arrow];
-    let _: () = msg_send![pointer, setFillColor: fill];
-    let _: () = msg_send![pointer, setStrokeColor: white];
-    let _: () = msg_send![pointer, setLineWidth: 1.8f64];
-    // kCALineJoinRound is the NSString @"round".
-    let _: () = msg_send![pointer, setLineJoin: ns_string(c"round")];
-    let _: () = msg_send![pointer, setShadowColor: shade];
-    let _: () = msg_send![pointer, setShadowOpacity: 0.45f32];
-    let _: () = msg_send![pointer, setShadowRadius: 4.0f64];
-    let _: () = msg_send![pointer, setShadowOffset: Size { w: 0.0, h: -2.0 }];
+    let pointer: *mut AnyObject = msg_send![class!(CALayer), layer];
+    let _: () = msg_send![pointer, setBounds: Rect { origin: Point::default(), size: Size { w: paint::POINTER_SIZE.0, h: paint::POINTER_SIZE.1 } }];
+    // The tip, in the layer's y-up unit space: the bitmap counts it from the top.
+    let _: () = msg_send![pointer, setAnchorPoint: Point { x: paint::POINTER_TIP.0 / paint::POINTER_SIZE.0, y: 1.0 - paint::POINTER_TIP.1 / paint::POINTER_SIZE.1 }];
+    let _: () = msg_send![pointer, setContents: arrow.cast::<AnyObject>()];
+    let _: () = msg_send![pointer, setContentsScale: POINTER_SCALE];
     let _: () = msg_send![pointer, setOpacity: 0.0f32];
-    for made in [fill, white, shade] {
-      CGColorRelease(made);
-    }
     pointer
   }
 }
