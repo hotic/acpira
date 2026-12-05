@@ -65,6 +65,10 @@ ui tap composer.field
 # The keyboard has to attach to the field before keys land in it
 sleep 1
 ui type "ping from android"
+ui wait "from android" 10
+ui tap new.back
+ui tap list.new
+ui wait "from android" 10
 ui tap composer.send
 ui wait chat.thread 30
 # The keyboard capitalises the first word: wait on the rest

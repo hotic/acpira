@@ -3,10 +3,12 @@ package cc.hotic.acpira.store
 import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cc.hotic.acpira.logic.TurnEdit
 import cc.hotic.acpira.model.AccountInfo
+import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.WireJson
 import cc.hotic.acpira.ui.Staged
 import kotlinx.coroutines.MainScope
@@ -19,6 +21,14 @@ import kotlinx.serialization.builtins.ListSerializer
  */
 class ChatState(context: Context, demo: Boolean) {
   private val drafts = HashMap<String, ChatDraft>()
+  // Before the first send there is no session id. The entry's agent and folder identify its draft.
+  private val newDrafts = HashMap<Screen.New, NewSessionDraft>()
+
+  fun newDraft(screen: Screen.New): NewSessionDraft = newDrafts.getOrPut(screen) { NewSessionDraft() }
+
+  fun parkNewDraft(screen: Screen.New, draft: NewSessionDraft) {
+    if (draft.composer.text.isEmpty() && draft.composer.staged.isEmpty()) newDrafts.remove(screen, draft)
+  }
 
   /** The unsent prompt and attachments of one session: leaving the chat and coming back keeps them */
   fun draft(id: String): ChatDraft = drafts.getOrPut(id) { ChatDraft() }
@@ -39,6 +49,7 @@ class ChatState(context: Context, demo: Boolean) {
   /** A new wire to the same computer keeps the drafts and the logins the screens showed */
   fun adopt(from: ChatState) {
     drafts.putAll(from.drafts)
+    newDrafts.putAll(from.newDrafts)
     accounts = from.accounts
   }
 
@@ -46,6 +57,15 @@ class ChatState(context: Context, demo: Boolean) {
     val text = context.assets.open("fixtures/accounts.json").bufferedReader().use { it.readText() }
     WireJson.decodeFromString(ListSerializer(AccountInfo.serializer()), text)
   }.getOrDefault(emptyList())
+}
+
+/** Keep the destination and its controls with the unsent first prompt when the page is reopened. */
+class NewSessionDraft {
+  val composer = ChatDraft()
+  var pickedAgent by mutableStateOf<String?>(null)
+  /** Null follows the entry's default folder, an empty string selects a chat. */
+  var pickedCwd by mutableStateOf<String?>(null)
+  val picks = mutableStateMapOf<String, SessionControls>()
 }
 
 /** One session's composer contents (apps/ios ComposerDraft) */

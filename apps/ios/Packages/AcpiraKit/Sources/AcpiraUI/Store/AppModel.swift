@@ -166,6 +166,8 @@ final class AppModel {
   var clockHeld: Date?
   /// Each chat's unsent draft (AppModel+Composer.swift): the map is not observed, each draft is
   @ObservationIgnored var drafts: [String: ComposerDraft] = [:]
+  /// Before the first send there is no session id. The entry's agent and folder identify its draft.
+  @ObservationIgnored var newDrafts: [Route: NewSessionDraft] = [:]
   /// The composer's `@` file search, answered by the engine's `files`
   @ObservationIgnored private(set) lazy var fileSearch = FileSearch { [weak self] query, seq in
     self?.post(.searchFiles(query: query, seq: seq)) ?? false

@@ -30,15 +30,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.SessionSection
-import androidx.compose.runtime.mutableStateMapOf
 import cc.hotic.acpira.logic.editTurnConfig
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +54,7 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.store.AppModel
+import cc.hotic.acpira.store.NewSessionDraft
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.commands
 
@@ -65,32 +64,24 @@ import cc.hotic.acpira.store.commands
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NewSessionScreen(model: AppModel, screen: Screen.New) {
-  // The ring offers every launchable agent, the ones not installed dimmed; only an installed one starts by default
+fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft) {
+  DisposableEffect(model, screen, draft) { onDispose { model.chat.parkNewDraft(screen, draft) } }
+  // The ring offers every launchable agent: switched on and installed on that computer
   val agents = model.launchable
-  val startable = model.startable
-  // As the iOS app picks it (RootView destination): the asked agent, else the newest session's, else the first that can start
-  // Until the user picks one the default follows the engine: the split's detail column opens this page before init
-  // brings the agents and sessions, and the built-in fallback it had then cannot start anything
-  var pickedAgent by rememberSaveable { mutableStateOf<String?>(null) }
   // Every known project, the latest first, those taken off the list left out (apps/ios AppModel `projects`)
   val projects = model.lists.projects
-  // Until a pick the folder follows the list; a blank folder asks for a chat (the list's "new chat", as apps/ios
-  // `.new(cwd: "")`), and a picked chat is null too, hence the separate flag
-  var picked by rememberSaveable { mutableStateOf(false) }
-  var pickedCwd by rememberSaveable { mutableStateOf<String?>(null) }
-  val cwd = if (picked) pickedCwd else if (screen.cwd == "") null else screen.cwd ?: projects.firstOrNull()
+  // Until a pick the folder follows the list; a blank folder asks for a chat.
+  val cwd = (draft.pickedCwd ?: screen.cwd ?: projects.firstOrNull())?.ifEmpty { null }
   // The built-in agent without a model source is passed over while another agent can start (AppModel.lacksModel)
-  val ready = startable.filter { !model.lacksModel(it.id, cwd) }.ifEmpty { startable }
-  // The newest session's agent only while it can still start (it may have been switched off since)
-  val agent = pickedAgent
+  val ready = agents.filter { !model.lacksModel(it.id, cwd) }.ifEmpty { agents }
+  // Until picked, the agent follows the engine: the asked agent, the newest session's if still available, or a default.
+  val agent = draft.pickedAgent
     ?: screen.agent?.takeIf { asked -> ready.any { it.id == asked } || !model.lacksModel(asked, cwd) }
     ?: model.summaries.filter { s -> ready.any { it.id == s.agent } }.maxByOrNull { it.updatedAt }?.agent
     ?: ready.firstOrNull()?.id ?: model.settings.defaultAgent
   // The capsule and the menu's tick read a chat where the engine keeps chats (apps/ios AppModel `startsChat`)
   val chat = model.startsChat(cwd)
-  var draft by rememberSaveable { mutableStateOf("") }
-  var staged by remember { mutableStateOf<List<Staged>>(emptyList()) }
+  val composer = draft.composer
   val goo = remember { Goo() }
   val info = model.agent(agent)
   // The agent ring (AgentRing): out or not, the picked agent while its mark flies in, and the hero's name and folder
@@ -116,7 +107,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
   LaunchedEffect(model, known, agent, cwd) { model.probeUnknownControls(agent, cwd) }
   // This page's picks, each agent its own (models and modes differ per CLI); a pick is never replaced by a later answer,
   // also after switching away and back (apps/ios NewSessionScreen `picks`)
-  val picks = remember { mutableStateMapOf<String, SessionControls>() }
+  val picks = draft.picks
   // Another folder may mean another machine (an SSH host's engine runs the agent with its own models): picks made from
   // one machine's list do not carry over to the other's
   var pickedOn by remember { mutableStateOf(cwd) }
@@ -144,10 +135,10 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
       // The composer holds to the reading column in a wide window
       Box(Modifier.readableWidth()) {
       Composer(
-        text = draft,
-        onText = { draft = it },
-        staged = staged,
-        onStaged = { staged = it },
+        text = composer.text,
+        onText = { composer.text = it },
+        staged = composer.staged,
+        onStaged = { composer.staged = it },
         controls = controls,
         agentMark = agent,
         agentName = info.name,
@@ -157,10 +148,10 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
         goo = goo,
         motion = model.motion,
         onSend = {
-          val text = draft
-          val attachments = staged.map { it.draft }
-          draft = ""
-          staged = emptyList()
+          val text = composer.text
+          val attachments = composer.staged.map { it.draft }
+          composer.text = ""
+          composer.staged = emptyList()
           model.start(agent, cwd, text, attachments, controls)
         },
         onStop = {},
@@ -202,7 +193,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
         open = ring,
         motion = model.motion,
         onOpen = { ring = it },
-        onSelect = { pickedAgent = it },
+        onSelect = { draft.pickedAgent = it },
         landing = landing,
         onLanding = { landing = it },
         room = ringRoom,
@@ -240,7 +231,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
           Lucide(if (asChat) "messagesSquare" else "folder", Palette.fg2, size = Metrics.icon)
           // A long folder name keeps to one line inside the window
           Text(
-            if (asChat) t("session.group.chats") else model.placeName(cwd!!), color = Palette.fg2, fontSize = Type.text1,
+            if (asChat) t("session.group.chats") else model.placeName(cwd), color = Palette.fg2, fontSize = Type.text1,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
           )
         }
@@ -254,7 +245,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
           sections = model.lists.sections,
           name = model::placeName,
           onDismiss = { pickFolder = false },
-          onPick = { pickedCwd = it; picked = true; pickFolder = false },
+          onPick = { draft.pickedCwd = it.orEmpty(); pickFolder = false },
           onAdd = { pickFolder = false; adding = true },
         )
       }
@@ -265,7 +256,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New) {
   // The composer's open picker, over everything (the composer included), so no piece hides under the card
   GooLayer(goo, model.motion)
   // Add folder: the browser over the whole page; the added folder becomes this draft's
-  AddProject(model, adding, onClose = { adding = false }, onAdded = { pickedCwd = it; picked = true })
+  AddProject(model, adding, onClose = { adding = false }, onAdded = { draft.pickedCwd = it })
   }
 }
 

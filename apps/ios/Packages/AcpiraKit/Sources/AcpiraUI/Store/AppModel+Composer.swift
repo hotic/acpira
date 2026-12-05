@@ -21,6 +21,19 @@ final class ComposerDraft {
   var isEmpty: Bool { text.isEmpty && staged.isEmpty && edit == nil && pending == nil }
 }
 
+/// The destination and its controls stay with the unsent first prompt when the page is reopened.
+@Observable
+final class NewSessionDraft {
+  let composer = ComposerDraft()
+  var session: SessionView
+  var picks: [AgentId: SessionControls] = [:]
+  var agentPicked = false
+
+  init(agent: AgentId, cwd: String, controls: SessionControls) {
+    session = SessionView(id: "draft", agent: agent, title: t("session.new"), cwd: cwd, controls: controls)
+  }
+}
+
 /// The `@` list's file search. Each query goes out with a new seq and only the reply to the latest one lands, so a slow
 /// answer to an earlier query never replaces the newer list; closing the list invalidates whatever is in flight. Without
 /// an engine the demo project's files answer at once
@@ -81,6 +94,20 @@ enum DemoFiles {
 }
 
 extension AppModel {
+  func newDraft(agent: AgentId?, cwd: String?) -> NewSessionDraft {
+    let route = Route.new(agent: agent, cwd: cwd)
+    if let kept = newDrafts[route] { return kept }
+    let folder = cwd ?? projects.first ?? ""
+    let start = newSessionAgent(asked: agent, cwd: folder)
+    let made = NewSessionDraft(agent: start, cwd: folder, controls: controls(for: start, cwd: folder))
+    newDrafts[route] = made
+    return made
+  }
+
+  func parkNewDraft(_ draft: NewSessionDraft, for route: Route) {
+    if draft.composer.isEmpty, newDrafts[route] === draft { newDrafts[route] = nil }
+  }
+
   /// The chat's draft, made on first use
   func draft(for id: String) -> ComposerDraft {
     if let kept = drafts[id] { return kept }

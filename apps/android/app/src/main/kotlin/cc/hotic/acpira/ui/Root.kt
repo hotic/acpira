@@ -165,7 +165,10 @@ private fun Page(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?, 
   when (screen) {
     null -> SessionListScreen(model)
     is Screen.Chat -> ChatScreen(model, screen.id)
-    is Screen.New -> NewSessionScreen(model, screen)
+    is Screen.New -> {
+      val draft = model.chat.newDraft(screen)
+      androidx.compose.runtime.key(draft) { NewSessionScreen(model, screen, draft) }
+    }
     Screen.Settings -> SettingsScreen(model)
     is Screen.Computer -> if (pairing != null) ComputerScreen(model, pairing, screen.id)
     is Screen.AgentSettings -> AgentSettingsScreen(model, screen.id)

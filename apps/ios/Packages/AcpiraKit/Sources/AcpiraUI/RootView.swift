@@ -414,9 +414,10 @@ public struct RootView: View {
     case .chat(let id):
       ChatScreen(id: id)
     case .new(let agent, let cwd):
-      let folder = cwd ?? model.projects.first ?? ""
-      let start = model.newSessionAgent(asked: agent, cwd: folder)
-      NewSessionScreen(agent: start, cwd: folder, controls: model.controls(for: start, cwd: folder))
+      let form = model.newDraft(agent: agent, cwd: cwd)
+      NewSessionScreen(form: form)
+        .id(ObjectIdentifier(form))
+        .onDisappear { model.parkNewDraft(form, for: route) }
     case .changes(let id):
       ChangesScreen(sessionId: id)
     case let .file(id, path, line):

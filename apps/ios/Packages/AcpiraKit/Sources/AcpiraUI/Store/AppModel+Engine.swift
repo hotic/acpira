@@ -327,6 +327,7 @@ extension AppModel {
     settingsOpen = previous.settingsOpen
     shared = previous.shared
     drafts = previous.drafts
+    newDrafts = previous.newDrafts
     // What the wire before may not have delivered (a prompt sent as the network moved), and anything it had still
     // waiting for its own init; the engine runs each clientId once, so a resend that did arrive changes nothing
     replay = previous.replay + (previous.link?.client.unsent() ?? [])
