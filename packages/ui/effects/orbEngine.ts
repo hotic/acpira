@@ -245,10 +245,47 @@ interface Inst {
   dpr: number;
   dark: boolean;
   visible: boolean;
+  ancestors: Element[];
 }
 
 const insts = new Set<Inst>();
 const byCanvas = new WeakMap<Element, Inst>();
+const watchedAncestors = new Map<Element, number>();
+const THEME_ATTRS: MutationObserverInit = { attributes: true, attributeFilter: ['class', 'data-theme'] };
+
+function ancestorsOf(canvas: HTMLCanvasElement): Element[] {
+  const list: Element[] = [];
+  for (let e: Element | null = canvas; e; e = e.parentElement) list.push(e);
+  if (typeof document !== 'undefined' && document.documentElement && list[list.length - 1] !== document.documentElement) {
+    list.push(document.documentElement);
+  }
+  return list;
+}
+
+function watchAncestors(list: Element[]) {
+  for (const el of list) {
+    const count = (watchedAncestors.get(el) ?? 0) + 1;
+    watchedAncestors.set(el, count);
+    if (count === 1) mo?.observe(el, THEME_ATTRS);
+  }
+}
+
+function unwatchAncestors(list: Element[]) {
+  let pruned = false;
+  for (const el of list) {
+    const count = (watchedAncestors.get(el) ?? 0) - 1;
+    if (count <= 0) {
+      watchedAncestors.delete(el);
+      pruned = true;
+    } else {
+      watchedAncestors.set(el, count);
+    }
+  }
+  if (pruned && mo && insts.size) {
+    mo.disconnect();
+    for (const el of watchedAncestors.keys()) mo.observe(el, THEME_ATTRS);
+  }
+}
 let raf = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let unsubFocus: (() => void) | undefined;
@@ -378,8 +415,8 @@ function setup() {
     });
   }
   if (typeof MutationObserver !== 'undefined') {
+    // Observe only mounted canvases' ancestors (without subtree: true) so streaming DOM class flips never wake the observer.
     mo = new MutationObserver(records => retheme(records.map(r => r.target)));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme'], subtree: true });
   }
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisible);
   unsubFocus = subscribeWindowFocused(wake);
@@ -389,6 +426,7 @@ function teardown() {
   stopLoop();
   io?.disconnect();
   mo?.disconnect();
+  watchedAncestors.clear();
   mqDark?.removeEventListener('change', onTheme);
   mqReduced?.removeEventListener('change', onReduced);
   if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisible);
@@ -405,9 +443,11 @@ export function mountOrb(canvas: HTMLCanvasElement, kind: OrbKind, paused: boole
   const dpr = Math.min(2, (typeof devicePixelRatio !== 'undefined' && devicePixelRatio) || 1);
   canvas.width = Math.round(ORB_SIZE * dpr);
   canvas.height = Math.round(ORB_SIZE * dpr);
-  const i: Inst = { canvas, ctx, kind, paused, dpr, dark: resolveDark(canvas), visible: !io };
+  const ancestors = ancestorsOf(canvas);
+  const i: Inst = { canvas, ctx, kind, paused, dpr, dark: resolveDark(canvas), visible: !io, ancestors };
   insts.add(i);
   byCanvas.set(canvas, i);
+  watchAncestors(ancestors);
   draw(i, performance.now());
   io?.observe(canvas);
   wake();
@@ -416,5 +456,6 @@ export function mountOrb(canvas: HTMLCanvasElement, kind: OrbKind, paused: boole
     byCanvas.delete(canvas);
     io?.unobserve(canvas);
     if (!insts.size) teardown();
+    else unwatchAncestors(ancestors);
   };
 }

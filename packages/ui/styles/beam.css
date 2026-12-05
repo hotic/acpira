@@ -19,12 +19,12 @@
   .bb[data-bb="md"] .bb-fx[data-state="on"] { animation: bb-spin 1.96s steps(60) infinite, bb-in 0.6s ease; }
   .bb[data-bb="md"] .bb-fx[data-state="off"] { animation: bb-spin 1.96s steps(60) infinite, bb-out 0.5s ease; }
   .bb[data-bb="line"] .bb-fx[data-state="on"] {
-    animation: bb-travel 3.1s linear infinite, bb-edge 3.1s linear infinite, bb-breathe 4s ease-in-out infinite,
-      bb-spike 4.1s ease-in-out infinite, bb-spike2 5.3s ease-in-out infinite, bb-in 0.6s ease;
+    animation: bb-travel 3.1s steps(9, end) infinite, bb-edge 3.1s steps(18, end) infinite, bb-breathe 4s steps(24, end) infinite,
+      bb-spike 4.1s steps(24, end) infinite, bb-spike2 5.3s steps(30, end) infinite, bb-in 0.6s ease;
   }
   .bb[data-bb="line"] .bb-fx[data-state="off"] {
-    animation: bb-travel 3.1s linear infinite, bb-edge 3.1s linear infinite, bb-breathe 4s ease-in-out infinite,
-      bb-spike 4.1s ease-in-out infinite, bb-spike2 5.3s ease-in-out infinite, bb-out 0.5s ease;
+    animation: bb-travel 3.1s steps(9, end) infinite, bb-edge 3.1s steps(18, end) infinite, bb-breathe 4s steps(24, end) infinite,
+      bb-spike 4.1s steps(24, end) infinite, bb-spike2 5.3s steps(30, end) infinite, bb-out 0.5s ease;
   }
 
   .bb-glow, .bb-stroke, .bb-bloom {
@@ -67,8 +67,9 @@
     mask-composite: intersect, add;
   }
   .bb[data-bb="md"] .bb-bloom { filter: blur(8px) brightness(var(--bb-bri)) saturate(var(--bb-sat)); }
+  /* Step slow hue-rotate drift at 10 fps (60 steps per 6 s half-cycle) so non-composited filters never repaint at 120/240 Hz */
   .bb[data-bb="md"]:not([data-bb-still]) :is(.bb-stroke, .bb-glow) {
-    animation: bb-swing 12s ease-in-out infinite;
+    animation: bb-swing 12s steps(60, end) infinite;
     filter: hue-rotate(calc(var(--bb-swing) * 30deg)) brightness(var(--bb-bri)) saturate(var(--bb-sat));
   }
 
@@ -103,11 +104,11 @@
   }
   .bb[data-bb="line"][data-bb-mono] .bb-bloom { filter: blur(6px); }
   .bb[data-bb="line"]:not([data-bb-still]) :is(.bb-stroke, .bb-glow) {
-    animation: bb-swing 12s ease-in-out infinite;
+    animation: bb-swing 12s steps(60, end) infinite;
     filter: hue-rotate(calc(var(--bb-swing) * 13deg)) brightness(var(--bb-bri)) saturate(var(--bb-sat));
   }
   .bb[data-bb="line"]:not([data-bb-still]) .bb-bloom {
-    animation: bb-swing 8s ease-in-out infinite;
+    animation: bb-swing 8s steps(40, end) infinite;
     filter: blur(8px) hue-rotate(calc(var(--bb-swing) * 23deg)) brightness(var(--bb-bri)) saturate(var(--bb-sat));
   }
 
