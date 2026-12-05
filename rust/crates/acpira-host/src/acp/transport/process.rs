@@ -314,6 +314,36 @@ impl AgentProcess {
     let mut life = self.life.clone();
     let _ = life.wait_for(|l| *l == Life::Exited).await;
   }
+
+  /// In-memory peer for unit tests: speaks JSON-RPC over a duplex stream and marks `Life::Exited` once closed.
+  #[cfg(test)]
+  pub(crate) fn from_duplex(init: Value, h: Arc<dyn ClientHandlers>) -> (Arc<AgentProcess>, tokio::io::DuplexStream) {
+    let (client, peer) = tokio::io::duplex(64 * 1024);
+    let (reader, writer) = tokio::io::split(client);
+    let (life_tx, life_rx) = watch::channel(Life::Running);
+    let box_: HandlerBox = Arc::new(parking_lot::RwLock::new(h));
+    let router: Arc<dyn Inbound> = Arc::new(Router { box_: box_.clone() });
+    let inbound: Arc<dyn Fn() -> Arc<dyn Inbound> + Send + Sync> = Arc::new(move || router.clone());
+    let conn = Connection::start(reader, writer, inbound, Arc::new(|_| {}));
+    let watch_conn = conn.clone();
+    tokio::spawn(async move {
+      watch_conn.closed().await;
+      let _ = life_tx.send(Life::Exited);
+    });
+    let proc = Arc::new(AgentProcess {
+      conn,
+      init,
+      pid: None,
+      droid_sessions: None,
+      own_dirs: vec![],
+      signals: None,
+      box_,
+      life: life_rx,
+      killed: parking_lot::Mutex::new(false),
+      legacy: LegacyModels::default(),
+    });
+    (proc, peer)
+  }
 }
 
 /// Every agent process this engine started and has not reaped yet, by pid. Kept apart from the sessions, whose locks a

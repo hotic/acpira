@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
@@ -18,8 +19,14 @@ use crate::acp::transcript::normalize::{apply_config_options, config_option_set_
 use crate::acp::transport::rpc::BoxFuture;
 use crate::acp::session::ultracode::UltraPick;
 use crate::acp::session::{AcpSession, Core};
+use crate::acp::transport::process::AgentProcess;
 use crate::acp::vendors::claude_ultracode;
-use crate::i18n::{t, t_or};
+use crate::i18n::{t, t_or, tp};
+
+/// Bound control switches (`session/set_config_option`, `session/set_model`, `session/set_mode`): agents like Hermes
+/// run synchronous network probes inside model switches, and an unanswered switch would hold `pick_lock` / `picks.values`
+/// / `adopt_pending` forever and park every subsequent prompt in Working.
+const CONTROL_WAIT: Duration = Duration::from_secs(45);
 
 /// A foreign copy's promotion that stopped before Ready (sign-in, a missing CLI): what its standby keeps showing, and
 /// the prompts the next promotion sends (`SessionManager::promote_copy_with`)
@@ -137,7 +144,20 @@ impl AcpSession {
     let mut c = self.core.lock();
     apply_config_options(&mut c.state.controls, r.get("configOptions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
     self.refine_controls(&mut c);
+    c.controls_rev += 1;
+    c.head_meta_rev += 1;
     c.cached_view = None;
+  }
+
+  pub(crate) async fn request_control(&self, proc: &AgentProcess, method: &str, params: Value) -> Result<Value> {
+    match tokio::time::timeout(CONTROL_WAIT, proc.request(method, params)).await {
+      Ok(answer) => answer.map_err(anyhow::Error::new),
+      Err(_) => {
+        let seconds = CONTROL_WAIT.as_secs();
+        self.log(&format!("{method}: no answer within {seconds} s"));
+        Err(anyhow!(tp("host.controlTimeout", &[("seconds", &seconds.to_string())])))
+      }
+    }
   }
 
   fn editing_guard(&self) -> Result<()> {
@@ -173,7 +193,7 @@ impl AcpSession {
         let shown = crate::acp::session::access::shown_mode(&levels, &mut me.core.lock().access, &id);
         me.apply_access(&levels, shown).await?;
       } else if let Some(config_id) = mode_config {
-        let r = proc.request("session/set_config_option", json!({ "sessionId": sid, "configId": config_id, "value": id })).await?;
+        let r = me.request_control(&proc, "session/set_config_option", json!({ "sessionId": sid, "configId": config_id, "value": id })).await?;
         me.adopt_config_response(&r);
         me.sync_thought().await?;
       } else if me.synthetic_modes().is_some() {
@@ -181,11 +201,11 @@ impl AcpSession {
         let wire = if id == "yolo" { (current.as_deref() == Some("plan")).then(|| "default".to_owned()) } else { Some(id.clone()) };
         me.core.lock().perms.auto_approve = id == "yolo";
         if let Some(w) = wire {
-          proc.request("session/set_mode", json!({ "sessionId": sid, "modeId": w })).await?;
+          me.request_control(&proc, "session/set_mode", json!({ "sessionId": sid, "modeId": w })).await?;
         }
         me.core.lock().state.controls.mode_id = Some(id.clone());
       } else {
-        proc.request("session/set_mode", json!({ "sessionId": sid, "modeId": id })).await?;
+        me.request_control(&proc, "session/set_mode", json!({ "sessionId": sid, "modeId": id })).await?;
         me.core.lock().state.controls.mode_id = Some(id.clone());
       }
       let mut c = me.core.lock();
@@ -286,7 +306,7 @@ impl AcpSession {
       if model_pick {
         me.core.lock().droid_core.own_picks += 1;
       }
-      let answer = proc.request("session/set_config_option", params).await;
+      let answer = me.request_control(&proc, "session/set_config_option", params).await;
       if let Ok(r) = &answer {
         me.adopt_config_response(r);
       }
@@ -829,4 +849,40 @@ pub(crate) fn picked_controls(c: &Core, shapes: Option<&ModelShapes>) -> Session
     }
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::acp::session::test_support::{attach_duplex, make_session};
+
+  #[tokio::test(start_paused = true)]
+  async fn timed_out_model_switch_reverts_pick_overlay_and_unblocks() {
+    let (_dir, s) = make_session(json!({
+      "id": "s-ctl", "agent": "hermes", "acpSessionId": "sid-1", "cwd": "/tmp", "title": "t",
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+      "turns": [], "controls": { "modes": [], "options": [] }, "commands": []
+    }));
+    let (_proc, _peer) = attach_duplex(&s, json!({ "protocolVersion": 1 }));
+    {
+      let mut c = s.core.lock();
+      c.status = SessionStatus::Ready;
+      c.state.controls.options = vec![ConfigControl {
+        id: "model".into(),
+        name: "Model".into(),
+        category: Some("model".into()),
+        kind: None,
+        value: Some("m1".into()),
+        options: vec![
+          SessionOption { id: "m1".into(), name: "M1".into(), ..Default::default() },
+          SessionOption { id: "m2".into(), name: "M2".into(), ..Default::default() },
+        ],
+      }];
+    }
+    let err = s.select_config("model".into(), "m2".into()).await.unwrap_err();
+    assert!(err.to_string().contains("45"), "{err}");
+    let c = s.core.lock();
+    assert!(c.picks.values.is_empty(), "optimistic pick must clear after timeout");
+    assert_eq!(c.state.controls.options[0].value.as_deref(), Some("m1"));
+  }
 }

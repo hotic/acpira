@@ -779,6 +779,8 @@
   "host.takeOverTimeout": "Die andere Acpira-Engine hat die Sitzung nicht innerhalb von 10 Sekunden freigegeben; versuche es erneut.",
   "host.newSessionTimeout": "Der Agent hat die Sitzung nicht innerhalb von 90 Sekunden geöffnet; versuche es erneut.",
   "host.newSessionTimeout.antigravity": "Google ist nicht erreichbar. Prüfe den Netzwerk-Proxy und versuche es erneut.",
+  "host.controlTimeout": "Der Agent hat die Einstellung nicht innerhalb von {seconds} Sekunden übernommen; versuche es erneut.",
+  "host.cancelTimeout": "Der Agent hat den Turn nicht beendet, daher wurde sein Prozess geschlossen. Versuche es erneut, um die Verbindung wiederherzustellen.",
   "host.sessionBusyElsewhere": "Eine andere Acpira-Engine hat diese Sitzung gerade geöffnet; übernimm sie hier, um fortzufahren.",
   "host.sessionCopy": "Diese Sitzung läuft auf {machine}. Hier ist sie nur lesbar; fahre auf diesem Computer fort.",
   "host.sessionCopyAnother": "einem anderen Computer",

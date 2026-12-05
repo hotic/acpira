@@ -790,6 +790,8 @@ export const ko = {
   'host.takeOverTimeout': '다른 Acpira 엔진이 10초 안에 세션을 놓지 않았습니다. 다시 시도하세요.',
   'host.newSessionTimeout': '에이전트가 90초 안에 세션을 열지 못했습니다. 다시 시도하세요.',
   'host.newSessionTimeout.antigravity': 'Google에 연결할 수 없습니다. 네트워크 프록시를 확인한 후 다시 시도하세요.',
+  'host.controlTimeout': '에이전트가 {seconds}초 안에 설정을 적용하지 않았습니다. 다시 시도하세요.',
+  'host.cancelTimeout': '에이전트가 턴을 중단하지 않아 프로세스를 종료했습니다. 다시 시도하여 재연결하세요.',
   'host.sessionBusyElsewhere': '다른 Acpira 엔진이 이 세션을 열고 있습니다. 계속하려면 여기서 넘겨받으세요.',
   'host.sessionCopy': '이 세션은 {machine}에서 실행됩니다. 여기서는 읽기 전용이며, 계속하려면 그 컴퓨터에서 이어 가세요.',
   'host.sessionCopyAnother': '다른 컴퓨터',

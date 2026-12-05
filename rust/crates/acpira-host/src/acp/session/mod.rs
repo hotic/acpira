@@ -212,6 +212,8 @@ pub(crate) struct Phase {
   /// session (or gives up), else a queued prompt would take the freed turn first
   pub edit_waiting: bool,
   pub edit_notifications: Vec<Value>,
+  /// Running turn (`started_at`) currently awaiting a peer reply after `session/cancel`, plus when Stop was first sent
+  pub cancelling: Option<(i64, tokio::time::Instant)>,
 }
 
 /// Where a session came from, when that still changes what it does: a fork's copied history not yet sent, an import's

@@ -797,6 +797,8 @@ export const en = {
   'host.takeOverTimeout': 'The other Acpira engine did not let go of the session within 10 seconds. Try again.',
   'host.newSessionTimeout': 'The agent did not open the session within 90 seconds. Try again.',
   'host.newSessionTimeout.antigravity': 'Could not reach Google. Check the network proxy and try again.',
+  'host.controlTimeout': 'The agent did not apply the setting within {seconds} seconds. Try again.',
+  'host.cancelTimeout': 'The agent did not stop the turn, so its process was closed. Retry to reconnect.',
   'host.sessionBusyElsewhere': 'Another Acpira engine has this session open right now. Take it over to continue here.',
   'host.sessionCopy': 'This session runs on {machine}. It is read-only here, so continue it on that computer.',
   'host.sessionCopyAnother': 'another computer',

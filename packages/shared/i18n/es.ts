@@ -791,6 +791,8 @@ export const es = {
   'host.takeOverTimeout': 'El otro motor de Acpira no soltó la sesión en 10 segundos; inténtalo de nuevo.',
   'host.newSessionTimeout': 'El agente no abrió la sesión en 90 segundos; inténtalo de nuevo.',
   'host.newSessionTimeout.antigravity': 'No se puede conectar con Google. Revisa el proxy de red e inténtalo de nuevo.',
+  'host.controlTimeout': 'El agente no aplicó el ajuste en {seconds} segundos; inténtalo de nuevo.',
+  'host.cancelTimeout': 'El agente no detuvo el turno, así que se cerró su proceso. Reintenta para reconectar.',
   'host.sessionBusyElsewhere': 'Otro motor de Acpira tiene esta sesión abierta; tómala aquí para continuar.',
   'host.sessionCopy': 'Esta sesión se ejecuta en {machine}. Aquí solo se puede leer; continúala en ese equipo.',
   'host.sessionCopyAnother': 'otro equipo',
