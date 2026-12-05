@@ -138,6 +138,14 @@ impl HostMessage {
     HostMessage { raw, kind, session }
   }
 
+  /// Fast projection for already-validated JSON emitted by the local engine (`serde_json::from_str::<Incoming>`):
+  /// stops as soon as `type` and (for view-carrying kinds) the session `id` are read, avoiding scanning megabytes of
+  /// trailing `turns`/`blocks`. Falls back to full `peek` on any unexpected layout.
+  pub fn from_engine_raw(raw: Box<RawValue>) -> HostMessage {
+    let (kind, session) = peek_trusted(raw.get()).unwrap_or_else(|| peek(raw.get()));
+    HostMessage { raw, kind, session }
+  }
+
   /// A message the shell makes itself (a toast, a chime, a menu command), peeked the same way
   #[expect(clippy::expect_used, reason = "a serde_json::Value always serializes to valid JSON")]
   pub fn from_value(v: &Value) -> HostMessage {
@@ -183,6 +191,43 @@ impl<'a> Fields<'a> {
 
   fn skip(&mut self) -> Option<()> {
     self.value::<IgnoredAny>().map(|_| ())
+  }
+
+  /// Scan remaining members of an already-opened object until `wanted` is matched, positioning right at its value.
+  fn find_member_after_open(&mut self, wanted: Field) -> Option<()> {
+    if self.take('}') {
+      return None;
+    }
+    loop {
+      self.trim();
+      if !self.0.starts_with('"') {
+        return None;
+      }
+      let field = self.value::<Field>();
+      if field.is_none() {
+        self.skip()?;
+      }
+      if !self.take(':') {
+        return None;
+      }
+      if field == Some(wanted) {
+        return Some(());
+      }
+      self.skip()?;
+      if self.take('}') {
+        return None;
+      }
+      if !self.take(',') {
+        return None;
+      }
+    }
+  }
+
+  fn find_member(&mut self, wanted: Field) -> Option<()> {
+    if !self.take('{') {
+      return None;
+    }
+    self.find_member_after_open(wanted)
   }
 
   fn members(&mut self, mut visit: impl FnMut(&mut Self, Option<Field>) -> Option<()>) -> Option<()> {
@@ -306,6 +351,53 @@ pub fn peek(json: &str) -> (String, Option<String>) {
   read().unwrap_or_default()
 }
 
+/// Short-circuiting projection for trusted, already-validated engine JSON where `"type"` is serialized first.
+/// Returns `None` on any non-canonical shape so the caller falls back to full `peek`.
+fn peek_trusted(json: &str) -> Option<(String, Option<String>)> {
+  let mut json = Fields(json);
+  if !json.take('{') {
+    return None;
+  }
+  json.trim();
+  if !json.0.starts_with('"') {
+    return None;
+  }
+  if json.value::<Field>()? != Field::Type || !json.take(':') {
+    return None;
+  }
+  let kind = json.value::<String>()?;
+  if !matches!(kind.as_str(), "session" | "sessionPatch" | "init") {
+    return Some((kind, None));
+  }
+  if !json.take(',') {
+    return None;
+  }
+  match kind.as_str() {
+    "session" => {
+      json.find_member_after_open(Field::Session)?;
+      json.find_member(Field::Id)?;
+      Some((kind, Some(json.value::<String>()?)))
+    }
+    "sessionPatch" => {
+      json.find_member_after_open(Field::Patch)?;
+      json.find_member(Field::View)?;
+      json.find_member(Field::Id)?;
+      Some((kind, Some(json.value::<String>()?)))
+    }
+    "init" => {
+      json.find_member_after_open(Field::State)?;
+      json.find_member(Field::Active)?;
+      json.trim();
+      if json.0.strip_prefix("null").is_some_and(|r| r.is_empty() || matches!(r.as_bytes()[0], b',' | b'}' | b' ' | b'\n' | b'\r' | b'\t')) {
+        return Some((kind, None));
+      }
+      json.find_member(Field::Id)?;
+      Some((kind, Some(json.value::<String>()?)))
+    }
+    _ => Some((kind, None)),
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -397,5 +489,24 @@ mod tests {
     // U+2028 inside a string stays one envelope
     let raw = RawValue::from_string("{\"type\":\"session\",\"session\":{\"id\":\"S\",\"t\":\"a\u{2028}b\"}}".into()).unwrap();
     assert_eq!(HostMessage::from_raw(raw).session.as_deref(), Some("S"));
+  }
+
+  #[test]
+  fn from_engine_raw_matches_peek_across_canonical_and_fallback_shapes() {
+    let cases = [
+      r#"{"type":"session","session":{"id":"S1","turns":[{"role":"user","text":"x"}]}}"#,
+      r#"{"type":"sessionPatch","patch":{"id":"S2","base":1,"view":{"id":"S2","rev":2,"turns":[]},"keep":0,"turns":[]}}"#,
+      r#"{"type":"init","state":{"sessions":[],"active":{"id":"S3","turns":[]}}}"#,
+      r#"{"type":"init","state":{"sessions":[],"active":null}}"#,
+      r#"{"type":"subagent","sessionId":"S1","subagentId":"sub","rev":3,"running":true,"turns":[]}"#,
+      r#"{"type":"sessionsPatch","patch":{"base":0,"rev":1,"size":0,"runs":[]}}"#,
+      // Reversed field order falls back to full peek cleanly
+      r#"{"session":{"turns":[],"id":"S4"},"type":"session"}"#,
+    ];
+    for json in cases {
+      let a = HostMessage::from_raw(RawValue::from_string(json.into()).unwrap());
+      let b = HostMessage::from_engine_raw(RawValue::from_string(json.into()).unwrap());
+      assert_eq!((b.kind, b.session), (a.kind, a.session), "{json}");
+    }
   }
 }

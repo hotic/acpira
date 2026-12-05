@@ -22,7 +22,8 @@ impl Transport {
 
   /// One message, as JSON text; dropped while no document listens (as a webContents.send during a load would be)
   pub fn send(&self, json: String) {
-    if let Some(c) = self.channel.lock().as_ref() {
+    let channel = self.channel.lock().clone();
+    if let Some(c) = channel {
       let _ = c.send(InvokeResponseBody::Json(json));
     }
   }
