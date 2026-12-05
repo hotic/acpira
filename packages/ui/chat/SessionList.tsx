@@ -316,7 +316,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const filterView = useMemo(() => ({ ...DEFAULT_VIEW, status, agents: selectedAgents }), [status, selectedAgents]);
   const at = new Date();
   const today = startOfDay(at);
-  const sinceAt = since === 'all' ? 0 : since === 'today' ? today : at.getTime();
+  // Quantize rolling week/month cutoffs to the minute so `shown`'s memo stays warm between rapid list pushes.
+  const sinceAt = since === 'all' ? 0 : since === 'today' ? today : Math.floor(at.getTime() / 60_000) * 60_000;
   // Rolling date filters can cross a cutoff on any render. Keep their pass separate from the stable sort.
   const sorted = useMemo(() => {
     const now = new Date();
@@ -339,10 +340,10 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     return groupSessions(unpinned, group, order, new Date(today));
   }, [group, shown, order, today]);
   // The channels the view menu offers: those the list's sessions ran on, in the agents' order (unknown ones last)
-  const channels = useMemo<AgentInfo[]>(() => {
+  const channels = useReused(useMemo<AgentInfo[]>(() => {
     const ids = new Set(sessions.map(s => s.agent));
     return [...agents.filter(a => ids.has(a.id)), ...[...ids].filter(id => !agents.some(a => a.id === id)).map(id => ({ id, name: id }) as AgentInfo)];
-  }, [sessions, agents]);
+  }, [sessions, agents]));
   // The desktop app always groups by project, its registered folders leading in their own order
   const grouped = desktop || (scope === 'all' && !!workspace);
   // View menu → Show → Pinned: grouped by project, pinned rows lead their own project instead of one section on top
@@ -709,7 +710,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           onToggle={() => { if (!node.open) resetMore(catKey); onCategoryOp?.({ op: 'collapse', id: c.id, collapsed: node.open }); }}
           onRename={name => { setEditingCategory(undefined); if (name.trim() && name.trim() !== c.name) onCategoryOp?.({ op: 'rename', id: c.id, name }); }}
           onNewSession={newHere}
-          menu={<>
+          menu={() => <>
             <DropdownMenu.Item onClick={() => setEditingCategory(c.id)}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('session.category.rename')}</OptionContent></DropdownMenu.Item>
             {newHere && <DropdownMenu.Item onClick={newHere}><OptionContent icon={<SquarePen strokeWidth={1.5} />}>{t('session.category.newSession')}</OptionContent></DropdownMenu.Item>}
             {separator}
@@ -1006,7 +1007,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 </div>
               )}
               {sectionNodes.map(({ section: x, projects: list }, i) => {
-                const sectionMenu = <>
+                const sectionMenu = () => <>
                   <DropdownMenu.Item onClick={() => setEditingSection(x.id)}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('common.rename')}</OptionContent></DropdownMenu.Item>
                   {i > 0 && <DropdownMenu.Item onClick={() => onCategoryOp?.({ op: 'reorderSection', id: x.id, before: sections[sections.indexOf(x) - 1]!.id })}><OptionContent icon={<ArrowUp strokeWidth={1.5} />}>{t('session.section.moveUp')}</OptionContent></DropdownMenu.Item>}
                   {i < sectionNodes.length - 1 && <DropdownMenu.Item onClick={() => onCategoryOp?.({ op: 'reorderSection', id: x.id, ...(sections[sections.indexOf(x) + 2] ? { before: sections[sections.indexOf(x) + 2]!.id } : {}) })}><OptionContent icon={<ArrowDown strokeWidth={1.5} />}>{t('session.section.moveDown')}</OptionContent></DropdownMenu.Item>}

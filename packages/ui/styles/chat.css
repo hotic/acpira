@@ -71,7 +71,7 @@
    overflow; the inline outsets reach across the padding exactly to the scrollbar gutter. Translucent skins
    need a real alpha fade to show their backdrop through the content. */
 @layer components {
-  .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade) {
+  .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade, .pane-fade) {
     position: relative;
     z-index: 0;
     &::before, &::after {
@@ -115,14 +115,14 @@
     mask-repeat: no-repeat;
   }
   &[data-more-below],
-  &:has(~ [data-plan-dock] [data-session-connecting]) {
+  &:has(~ [data-plan-dock] > [data-session-connecting]) {
     --thread-fade-span: var(--scroll-fade-size);
   }
-  &:has(~ [data-plan-dock] [data-session-connecting]):not([data-more-below]) {
+  &:has(~ [data-plan-dock] > [data-session-connecting]):not([data-more-below]) {
     --thread-fade-clear: var(--gap);
     --thread-fade-span: calc(var(--row) - var(--gap));
   }
-  &[data-more-below]:has(~ [data-plan-dock] [data-session-connecting]) {
+  &[data-more-below]:has(~ [data-plan-dock] > [data-session-connecting]) {
     --thread-fade-clear: calc(var(--row) + var(--spacing-gap-half));
   }
 }
@@ -143,15 +143,32 @@
    too. data-more-above follows the scroll position, data-more-below the follow state (as the thread's, so a streamed chunk
    never flashes it); the scrollbar gutter stays whole like thread-fade's */
 @utility pane-fade {
+  --edge-surface: var(--bg-0);
+  --edge-left: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
+  --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
   --fade-top: 0px;
   --fade-bottom: 0px;
   &[data-more-above] { --fade-top: var(--scroll-fade-size); }
   &[data-more-below] { --fade-bottom: var(--scroll-fade-size); }
-  &[data-more-above], &[data-more-below] {
+  [data-backdrop] &:is([data-more-above], [data-more-below]) {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent), linear-gradient(#000, #000);
     mask-size: 100% 100%, var(--scrollbar) 100%;
     mask-position: 0 0, 100% 0;
     mask-repeat: no-repeat;
+  }
+}
+
+/* Prompt action strip (plugins/MessageActions.tsx): adjacent sibling (+) avoids the ~ * subtree invalidation
+   bomb that Tailwind's peer-hover/prompt caused across the following AgentMessage inside [data-exchange]. */
+@utility prompt-actions {
+  opacity: 0;
+  [data-sticky-prompt]:is(:hover, :focus-within) + &,
+  &:hover,
+  &:focus-within {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    opacity: 1;
   }
 }
 
@@ -307,6 +324,35 @@
     inset-inline: 0;
     visibility: hidden;
     pointer-events: none;
+    contain: layout style;
+  }
+
+  /* Dialog picker blocks & settings cards (chrome/controls.tsx blockList, rowRules): keep hairlines off
+     universal sibling selectors (* + ::after / :not([inert]) ~ *), which register whole-subtree universal
+     sibling invalidation in Blink on unrelated containers like [data-thread-body]. */
+  .acp-block-list > :not(:first-child) {
+    position: relative;
+  }
+  .acp-block-list > :not(:first-child)::after {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    top: 0;
+    inset-inline: 0;
+    height: 1px;
+    background-color: var(--line);
+  }
+  .acp-row-rules > * {
+    position: relative;
+  }
+  .acp-row-rules > :nth-child(n + 2 of :not([inert]))::after {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    top: 0;
+    inset-inline: var(--rule-out);
+    height: 1px;
+    background-color: var(--rule-color);
   }
   .command-prompt-chevron { transition: transform var(--dur-open) ease-out; }
   .command-prompt-chevron[data-open] { transform: rotate(180deg); }
@@ -341,15 +387,24 @@
   /* Narrative that opens the process (no row before it) stands under the fold head as it stands under a row: the prose
      gap, less the head row's slack over a process row, the same sum the reply under a folded process takes. Without it
      the text sat flush on the head while the rows after it kept the whole prose gap */
-  [data-under-head] > .process-rows > .process-content > .process-content:first-child > :is(.acp-prose, .steered-message):first-child {
+  [data-under-head] > .process-rows > .process-content > .process-content:first-child > .acp-prose:first-child {
     margin-block-start: calc(var(--process-prose-gap) - (var(--chat-row) - var(--process-row)) / 2);
   }
-  /* So does the first steered prompt (or subagent list) once the rows before it have folded away: it stands right under
-     the head, which is taller than a process row by twice that slack. A margin takes it back, since the part's own
-     prose-gap padding is a utility this layer cannot override; it eases with the fold */
+  /* A steered prompt's card has no leading to take back: under the head it keeps the whole prose gap off the head's box,
+     as the prompt card above the head does and the rows under the card do, so the head sits centred between two cards */
+  [data-under-head] > .process-rows > .process-content > .process-content:first-child > .steered-message:first-child {
+    margin-block-start: var(--process-prose-gap);
+  }
+  /* So does the first subagent list once the rows before it have folded away: it stands right under the head, which is
+     taller than a process row by twice that slack. A margin takes it back, since the part's own prose-gap padding is a
+     utility this layer cannot override; it eases with the fold. A steered card part keeps its padding, as above */
   [data-fold-head] ~ [data-card-part] { transition: margin-block-start var(--dur-open) ease-out; }
-  [data-fold-head] ~ [data-card-part]:not([data-open] ~ *, [data-card-part] ~ *, [data-result-part] ~ *) {
+  /* Avoid universal `~ *` inside :not(), which registers whole-subtree sibling invalidation on [data-thread-body]. */
+  [data-fold-head] ~ [data-card-part]:not(:has(.steered-message)) {
     margin-block-start: calc((var(--process-row) - var(--chat-row)) / 2);
+  }
+  [data-fold-head] ~ :is([data-open], [data-card-part], [data-result-part]) ~ [data-card-part] {
+    margin-block-start: 0;
   }
 
   /* The reply stands under its process the way narrative stands under a tool row inside it (the prose gap), well

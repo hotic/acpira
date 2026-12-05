@@ -1,10 +1,10 @@
-import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Ban, Brain, Check, ChevronRight, Plus, Zap } from 'lucide-react';
 import type { ConfigControl } from '@acpira/shared/transcript';
 import { shapeFor, type ModelMemory, type ModelShapes } from '@acpira/shared/modelShapes';
 import { findFusionVariant, findVariant, fusionLabel, fusionSidekick, groupModels, modelBrand, optionBrand, parseModelName, visibleOptions, type ModelFamily, type ModelVariant } from '@acpira/shared/models';
 import { chipTags, composerControls, fastOn, fastValue, findSidekickFamily, isFastControl, isFastToggle, isUltraLevel, levelShort, NO_SIDEKICK, presentReasoning, reasoningChip, reasoningVisible, sidekickClis, sidekickFamilies, speedTier, type SidekickCli } from '@acpira/shared/composerControls';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { Chip, ChipTag, CORNER_CHIP } from '../ui/Button';
 import { SegmentScale, SelectRow, SwitchRow } from '../ui/Field';
 import { cn } from '../ui/cn';
@@ -26,17 +26,19 @@ import { useScrollFade } from '../ui/useScrollFade';
 
 interface OptionMenuProps {
   control: ConfigControl;
-  onSelect: (value: string) => void;
+  onSelect?: (value: string) => void;
+  onSetConfig?: (id: string, value: string) => void;
   onOpenChange: (open: boolean) => void;
   // Right-side controls (the model slot) align their panel to the chip's right edge so it doesn't overflow the composer
   end?: boolean;
 }
 
 // Non-model options stay flat; reasoning must never be parsed as model families.
-export function OptionControl({ control, hidden, ...rest }: OptionMenuProps & { hidden?: string[] }) {
+export const OptionControl = memo(function OptionControl({ control, hidden, ...rest }: OptionMenuProps & { hidden?: string[] }) {
+  useLocale();
   const shown = useMemo(() => ({ ...control, options: visibleOptions(control.options, hidden, control.value) }), [control, hidden]);
   return <OptionMenu {...rest} control={shown} />;
-}
+});
 
 // The same model identity / variant picker can live behind a different trigger,
 // including a plan's Build menu. Selection is owned by the caller.
@@ -55,7 +57,7 @@ export function ModelOptions({ control, hidden, onSelect, close }: {
 
 // Every ACP uses the Devin-style model chip and panel. Native reasoning and model
 // parameters join the footer, while embedded variants retain their wire IDs.
-export function ModelControl({ control, hidden, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, sidekickLive, sidekickShapes, hiddenConfig, onSetConfig, memory, shapes, onSqueeze, onOpenChange, onConfigure, toggleRef }: OptionMenuProps & {
+export const ModelControl = memo(function ModelControl({ control, hidden, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, sidekickLive, sidekickShapes, hiddenConfig, onSetConfig, memory, shapes, onSqueeze, onOpenChange, onConfigure, toggleRef }: OptionMenuProps & {
   hidden?: string[];
   reasoning?: ConfigControl[];
   modelConfig?: ConfigControl[];
@@ -81,6 +83,7 @@ export function ModelControl({ control, hidden, reasoning = [], modelConfig = []
   // Imperative toggle for the ⌘⇧M / Ctrl+Shift+M model picker shortcut
   toggleRef?: RefObject<(() => void) | undefined>;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   if (toggleRef) toggleRef.current = () => setOpen(o => !o);
   const c = useMemo(() => ({ ...control, options: visibleOptions(control.options, hidden, control.value) }), [control, hidden]);
@@ -152,7 +155,7 @@ export function ModelControl({ control, hidden, reasoning = [], modelConfig = []
       <span ref={fit.box} className="flex w-max flex-col items-start">{CHIP_STAGES.map((_, i) => <Fragment key={i}>{at(i)}</Fragment>)}</span>
     </span>
   </>);
-}
+});
 
 // How the chip steps down, one step per stage while the toolbar is short of room. With a sidekick the two sides always step
 // together (both names or neither, both levels in the same form): both levels to their short form, then the caret, then both
@@ -223,18 +226,20 @@ function FastIcon({ ultra, className, label }: { ultra?: boolean; className?: st
 }
 
 // Agents without a model selector still use the same reasoning field and labels.
-export function ReasoningControl({ control: c, onSelect, onOpenChange }: OptionMenuProps) {
+export const ReasoningControl = memo(function ReasoningControl({ control: c, onSelect, onSetConfig, onOpenChange }: OptionMenuProps) {
+  useLocale();
   // Shows the live level, also while the panel is open, like the model chip
   if (!reasoningVisible(c)) return null;
+  const pick = (v: string) => (onSelect ? onSelect(v) : onSetConfig?.(c.id, v));
   return <Popover.Root onOpenLifecycle={onOpenChange}>
     <Popover.Trigger render={<Chip narrow="text" title={t('composer.effort')}>
       {reasoningChip(c) ?? t('composer.effort')}
     </Chip>} />
     <Popover.Portal><Popover.Positioner side="top" align="end" width="lg"><Popover.Popup palette="menu">
-      <ReasoningParams control={c} onChange={onSelect} />
+      <ReasoningParams control={c} onChange={pick} />
     </Popover.Popup></Popover.Positioner></Popover.Portal>
   </Popover.Root>;
-}
+});
 
 // The composer's panel always offers the model search once there is a choice to make, so its add button keeps one place;
 // other model lists search from SEARCH_FROM like any menu
@@ -461,31 +466,39 @@ function FamilyParams({ family: f, view, hidden, onSelect, setParam }: {
   const speedSelect = !fast ? nativeSpeed : undefined;
   const rest = view.modelConfig.filter(control => control !== usedNative && control !== speedSelect);
   const pickEffort = (e: string) => { const hit = findVariant(f, e, v.fast, false); if (hit) onSelect(hit.id); };
-  const levels = <>
-    {embedded && f.fusion && <FusionParams family={f} variant={v} onSelect={onSelect} />}
-    {embedded && !f.fusion && variantScale(f) && <LevelList options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} pickModel={!view.live} />}
-    {view.reasoning.map(control => {
-      const p = presentReasoning(control);
-      return p.efforts.length > 1 && <LevelList key={control.id} options={p.efforts.map(o => ({ value: o.id, label: o.name, ultra: isUltraLevel(o.name) }))}
-        value={p.off ? '' : (p.value ?? '')} onChange={value => setParam(control.id, value)} pickModel={!view.live} />;
-    })}
-  </>;
-  const switches = <>
-    {embedded && !f.fusion && thinkingOnly(f) && <SwitchRow label="Thinking" checked={v.effort === 'Thinking'}
-      disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false)} onChange={on => pickEffort(on ? 'Thinking' : '')} />}
-    {view.reasoning.map(control => {
-      const p = presentReasoning(control);
-      const turnOn = p.efforts.find(o => o.id === 'high')?.id ?? p.efforts[0]?.id ?? p.onId;
-      return p.offId && <SwitchRow key={control.id} label="Thinking" checked={!p.off} onChange={on => { if (on) { if (turnOn) setParam(control.id, turnOn); } else setParam(control.id, p.offId!); }} />;
-    })}
-    {fast && <SwitchRow label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />}
-    {speedSelect && <SpeedRow control={speedSelect} hidden={hidden?.[speedSelect.id]} onChange={value => setParam(speedSelect.id, value)} />}
-    {rest.map(control => <ModelConfigParams key={control.id} control={control} hidden={hidden?.[control.id]} onChange={value => setParam(control.id, value)} />)}
-  </>;
-  // The hairline only stands between the two groups
-  return <div className="flex flex-col [&>div:empty]:hidden [&>div+div:not(:empty)]:mt-1 [&>div+div:not(:empty)]:border-t [&>div+div:not(:empty)]:border-line [&>div+div:not(:empty)]:pt-1">
-    <div className="flex flex-col">{levels}</div>
-    <div className="flex flex-col">{switches}</div>
+  const levelItems: ReactNode[] = [];
+  if (embedded && f.fusion) levelItems.push(<FusionParams key="fusion" family={f} variant={v} onSelect={onSelect} />);
+  if (embedded && !f.fusion && variantScale(f)) {
+    levelItems.push(<LevelList key="embedded" options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} pickModel={!view.live} />);
+  }
+  for (const control of view.reasoning) {
+    const p = presentReasoning(control);
+    if (p.efforts.length > 1) {
+      levelItems.push(<LevelList key={control.id} options={p.efforts.map(o => ({ value: o.id, label: o.name, ultra: isUltraLevel(o.name) }))}
+        value={p.off ? '' : (p.value ?? '')} onChange={value => setParam(control.id, value)} pickModel={!view.live} />);
+    }
+  }
+  const switchItems: ReactNode[] = [];
+  if (embedded && !f.fusion && thinkingOnly(f)) {
+    switchItems.push(<SwitchRow key="thinking" label="Thinking" checked={v.effort === 'Thinking'}
+      disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false)} onChange={on => pickEffort(on ? 'Thinking' : '')} />);
+  }
+  for (const control of view.reasoning) {
+    const p = presentReasoning(control);
+    const turnOn = p.efforts.find(o => o.id === 'high')?.id ?? p.efforts[0]?.id ?? p.onId;
+    if (p.offId) {
+      switchItems.push(<SwitchRow key={control.id} label="Thinking" checked={!p.off} onChange={on => { if (on) { if (turnOn) setParam(control.id, turnOn); } else setParam(control.id, p.offId!); }} />);
+    }
+  }
+  if (fast) switchItems.push(<SwitchRow key="fast" label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />);
+  if (speedSelect) switchItems.push(<SpeedRow key="speed" control={speedSelect} hidden={hidden?.[speedSelect.id]} onChange={value => setParam(speedSelect.id, value)} />);
+  for (const control of rest) {
+    switchItems.push(<ModelConfigParams key={control.id} control={control} hidden={hidden?.[control.id]} onChange={value => setParam(control.id, value)} />);
+  }
+  // The hairline only stands between the two groups (rendered conditionally in TSX instead of a CSS `div+div:not(:empty)` sibling rule).
+  return <div className="flex flex-col">
+    {levelItems.length > 0 && <div className="flex flex-col">{levelItems}</div>}
+    {switchItems.length > 0 && <div className={cn('flex flex-col', levelItems.length > 0 && 'mt-1 border-t border-line pt-1')}>{switchItems}</div>}
   </div>;
 }
 
@@ -496,7 +509,9 @@ function bySource<T>(items: T[], sourceOf: (item: T) => string | undefined): Sou
   const groups = new Map<string, T[]>();
   for (const item of items) {
     const source = sourceOf(item) ?? '';
-    groups.set(source, [...(groups.get(source) ?? []), item]);
+    let list = groups.get(source);
+    if (!list) { list = []; groups.set(source, list); }
+    list.push(item);
   }
   if ([...groups.keys()].filter(Boolean).length < 2) return undefined;
   return [...groups].sort(([a], [b]) => Number(!!a) - Number(!!b)).map(([value, items]) => ({ value, items }));
@@ -983,7 +998,8 @@ function EffortField({ options, value, onChange, inline }: {
 
 // Flat configOption menu; long lists are searchable. Vendor marks only appear when at least one option has a known brand
 // (Grok's monolithic model list) — a thought_level menu of "Low / High" stays text-only instead of earning letter tiles
-function OptionMenu({ control: c, end, onSelect, onOpenChange }: OptionMenuProps) {
+function OptionMenu({ control: c, end, onSelect, onSetConfig, onOpenChange }: OptionMenuProps) {
+  const pick = (v: string) => (onSelect ? onSelect(v) : onSetConfig?.(c.id, v));
   const branded = c.options.some(o => optionBrand(o));
   const cur = c.options.find(o => o.id === c.value);
   const curIcon = branded && cur && optionBrand(cur) ? <ModelMark family={cur.name} brand={optionBrand(cur)} /> : undefined;
@@ -1000,7 +1016,7 @@ function OptionMenu({ control: c, end, onSelect, onOpenChange }: OptionMenuProps
         isItemEqualToValue={(a, b) => a.id === b.id}>
         <Command.Input /><Command.Empty />
         <Command.List searchable>{(o: ConfigControl['options'][number]) => <Command.Item key={o.id} value={o}
-          className={twoLine ? 'min-h-0 py-1.5' : undefined} onClick={() => { onSelect(o.id); setOpen(false); }}>{content(o)}</Command.Item>}</Command.List>
+          className={twoLine ? 'min-h-0 py-1.5' : undefined} onClick={() => { pick(o.id); setOpen(false); }}>{content(o)}</Command.Item>}</Command.List>
       </Command.Root>
     </Popover.Popup></Popover.Positioner></Popover.Portal>
   </Popover.Root>;
@@ -1008,7 +1024,7 @@ function OptionMenu({ control: c, end, onSelect, onOpenChange }: OptionMenuProps
     <DropdownMenu.Trigger render={trigger} />
     <DropdownMenu.Portal><DropdownMenu.Positioner side="top" align={end ? 'end' : 'start'} width="md"><DropdownMenu.Popup>
       <DropdownMenu.RadioGroup value={c.value} className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-        {c.options.map(o => <DropdownMenu.RadioItem key={o.id} value={o.id} onClick={() => onSelect(o.id)} className={twoLine ? 'min-h-0 py-1.5' : undefined}>{content(o)}</DropdownMenu.RadioItem>)}
+        {c.options.map(o => <DropdownMenu.RadioItem key={o.id} value={o.id} onClick={() => pick(o.id)} className={twoLine ? 'min-h-0 py-1.5' : undefined}>{content(o)}</DropdownMenu.RadioItem>)}
       </DropdownMenu.RadioGroup>
     </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
   </DropdownMenu.Root>;

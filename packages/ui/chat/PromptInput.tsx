@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
+import { useCallback, useLayoutEffect, useRef, type CSSProperties, type ReactNode, type Ref, type TextareaHTMLAttributes } from 'react';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { cn } from '../ui/cn';
 import { markRoom, type CommandMark } from './slashCommands';
@@ -31,23 +31,39 @@ export function PromptInput({ ref, marks, className, value, onScroll, ...props }
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
+  const scrolled = useRef(false);
   const merged = useMergedRefs(input, ref);
-  const sync = () => {
+  const syncScroll = useCallback(() => {
+    if (!input.current || !mirror.current) return;
+    const top = input.current.scrollTop;
+    const left = input.current.scrollLeft;
+    scrolled.current = top !== 0 || left !== 0;
+    mirror.current.scrollTop = top;
+    mirror.current.scrollLeft = left;
+  }, []);
+  const sync = useCallback(() => {
     if (!input.current || !mirror.current) return;
     // clientWidth excludes the native scrollbar; both layers must wrap there.
     mirror.current.style.width = `${input.current.clientWidth}px`;
-    mirror.current.scrollTop = input.current.scrollTop;
-    mirror.current.scrollLeft = input.current.scrollLeft;
-  };
+    syncScroll();
+  }, [syncScroll]);
   const hasMarks = !!marks?.length;
-  const markKey = marks?.map(m => `${m.start}:${m.sigil ?? '/'}${m.name}`).join();
+  // Sync mirror geometry once when marks mount and on textarea resizes (including scrollbar appearance) instead of reading
+  // layout properties on every keystroke; scrolled drafts re-sync scroll offset on edits as well.
   useLayoutEffect(() => {
-    if (!hasMarks) return;
+    if (!hasMarks || !input.current) {
+      scrolled.current = false;
+      return;
+    }
     sync();
     const observer = new ResizeObserver(sync);
-    if (input.current) observer.observe(input.current);
+    observer.observe(input.current);
     return () => observer.disconnect();
-  }, [hasMarks, value, markKey]);
+  }, [hasMarks, sync]);
+  useLayoutEffect(() => {
+    if (!hasMarks || !scrolled.current) return;
+    syncScroll();
+  }, [hasMarks, value, syncScroll]);
   return <div className="relative min-w-0">
     {marks?.length ? <div ref={mirror} aria-hidden="true" className={cn(className,
       'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word]',

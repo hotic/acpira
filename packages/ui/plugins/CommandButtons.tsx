@@ -8,7 +8,7 @@ import { Chip, ChipTag } from '../ui/Button';
 import { DropdownMenu, optionClass } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { cn } from '../ui/cn';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { callPluginCommand } from '../pluginSlots';
 import { vscodeApi } from '../vscodeApi';
 import { useArrival } from './Pieces';
@@ -43,12 +43,15 @@ const OPEN = {
   icon: 'data-[popup-open]:bg-chip-hover',
 };
 
-export const CommandButtons = memo(function CommandButtons({ commands, sessionId, draft, attachments, disabled, onSend, onSendBare, onDraft, onRewriting, onNotice, onOpenChange }: {
+export const CommandButtons = memo(function CommandButtons({ commands, sessionId, draft, getDraft, attachments, getAttachments, disabled, onSend, onSendBare, onDraft, onRewriting, onNotice, onOpenChange }: {
   commands?: SlashCommand[];
   sessionId?: string;
-  draft: string;
+  draft?: string;
+  // Lazy reader so keystrokes do not invalidate this memoized toolbar block; read only when a button is clicked.
+  getDraft?: () => string;
   // The draft's attachments, handed to a draft command with its text (a rewrite that reads the pasted images)
   attachments?: readonly Draft[];
+  getAttachments?: () => readonly Draft[] | undefined;
   disabled?: boolean;
   // In the draft's place, with its attachments; `onSendBare` leaves both in the field
   onSend: (text: string) => void;
@@ -61,16 +64,17 @@ export const CommandButtons = memo(function CommandButtons({ commands, sessionId
   // A menu chip's menu opened or closed, as the mode chip reports it
   onOpenChange?: (open: boolean) => void;
 }) {
+  useLocale();
   const buttons = commands?.filter(c => c.plugin && c.button) ?? [];
   if (!buttons.length) return null;
-  const args = draft.trim();
   const run = (c: SlashCommand) => async () => {
+    const args = (getDraft ? getDraft() : draft ?? '').trim();
     if (!c.takesDraft && !c.draft) { onSendBare(`/${c.name}`); return; }
     if (!c.draft) { onSend(args ? `/${c.name} ${args}` : `/${c.name}`); return; }
     if (!sessionId) return;
     onRewriting(true);
     try {
-      const text = await callPluginCommand(sessionId, c.name, args, attachments);
+      const text = await callPluginCommand(sessionId, c.name, args, getAttachments ? getAttachments() : attachments);
       onRewriting(false);
       if (text !== undefined) onDraft(text, args);
     } catch (e) {

@@ -311,11 +311,22 @@ export function PanelTabList({ children }: { children: ReactNode }) {
     }
     // A title squeezed narrower than two letters shows a sliver of a glyph, too narrow for its ellipsis: hide it and leave
     // the icon. Hidden by opacity, so the measure stays the same. Only a truncated title counts: a whole two-character CJK
-    // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit
-    for (const title of list.querySelectorAll<HTMLElement>('[data-tab-label]')) {
-      const squeezed = title.scrollWidth > title.clientWidth && title.clientWidth < 2 * parseFloat(getComputedStyle(title).fontSize);
-      const opacity = squeezed ? '0' : '';
-      if (title.style.opacity !== opacity) title.style.opacity = opacity;
+    // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit.
+    // Batch all layout/style reads before any opacity writes (all tab labels share the same font size).
+    const titles = list.querySelectorAll<HTMLElement>('[data-tab-label]');
+    if (titles.length) {
+      const minWidth = 2 * parseFloat(getComputedStyle(titles[0]!).fontSize);
+      const opacities = new Array<string>(titles.length);
+      for (let i = 0; i < titles.length; i++) {
+        const title = titles[i]!;
+        const squeezed = title.scrollWidth > title.clientWidth && title.clientWidth < minWidth;
+        opacities[i] = squeezed ? '0' : '';
+      }
+      for (let i = 0; i < titles.length; i++) {
+        const title = titles[i]!;
+        const opacity = opacities[i]!;
+        if (title.style.opacity !== opacity) title.style.opacity = opacity;
+      }
     }
     if (active) revealInline(list, active);
   }, [ref]);

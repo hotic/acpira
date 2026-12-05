@@ -4,13 +4,13 @@ import type { DiffLine } from '@acpira/shared/transcript';
 import type { ProjectBase, ProjectChange, ProjectHunk } from '@acpira/shared/protocol';
 import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, Image as ImageIcon, Layers, MessageSquarePlus, WrapText, X } from 'lucide-react';
 import type { TextBlock } from '@acpira/shared/transcript';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { useTheme, type Theme } from '../look';
 import { Button, IconButton } from '../ui/Button';
 import { popupClass } from '../ui/Overlay';
 import { cn } from '../ui/cn';
 import { isSelectAllKey, selectElementContents } from '../ui/selection';
-import { DiffBlock } from '../markdown/CodeBlock';
+import { DiffBlock, elementHasFocusOrSelection } from '../markdown/CodeBlock';
 import { DiffStat } from '../chat/ToolCall';
 import { Lightbox } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
@@ -33,6 +33,8 @@ interface ViewRow { kind: 'ctx' | 'add' | 'del'; line?: number; text: string; hu
 const linesOf = (text: string) => text.replace(/\r?\n$/, '').split(/\r?\n/);
 const NO_HUNKS: ProjectHunk[] = [];
 const NO_LINES: string[] = [];
+const HORZ_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab']);
+const SCROLL_X_IDLE_MS = 120;
 
 function viewRows(lines: string[], hunks: ProjectHunk[]): ViewRow[] {
   if (!hunks.length) return lines.map((text, i) => ({ kind: 'ctx', line: i + 1, text }));
@@ -759,6 +761,72 @@ export function FileViewer(p: FileViewerProps) {
   };
   const selStart = p.selection?.start;
   const selEnd = p.selection?.end;
+  const scrolledX = useRef(false);
+  const horzHint = useRef(false);
+  // Conservative initial true until ResizeObserver reports both scroller and content widths.
+  const hasOverflowX = useRef(true);
+  const wrapRef = useRef(wrap);
+  wrapRef.current = wrap;
+  const scrollXRaf = useRef(0);
+  const scrollIdleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const cancelScrollX = useCallback(() => {
+    if (scrollXRaf.current) { cancelAnimationFrame(scrollXRaf.current); scrollXRaf.current = 0; }
+    if (scrollIdleTimer.current !== undefined) { clearTimeout(scrollIdleTimer.current); scrollIdleTimer.current = undefined; }
+  }, []);
+  // Reset cached horizontal-scroll state whenever the scroller DOM node detaches/remounts (e.g. toggling Markdown/SVG
+  // preview or passing through a media/error state) so `scrolledX` never stays stale against a fresh element.
+  const bindScroller = useCallback((el: HTMLDivElement | null) => {
+    if (scroller.current !== el) {
+      cancelScrollX();
+      scrolledX.current = false;
+      horzHint.current = false;
+      hasOverflowX.current = !wrapRef.current;
+    }
+    scroller.current = el;
+  }, [cancelScrollX]);
+  const hasMedia = !!p.media;
+  const hasError = current?.error !== undefined;
+  // Track horizontal overflow via post-layout ResizeObserver (zero forced layout) so vertical scrolling skips all
+  // horizontal-gutter sync work whenever the content fits, and clears sticky gutters automatically if overflow disappears.
+  useEffect(() => {
+    if (wrap) {
+      hasOverflowX.current = false;
+      horzHint.current = false;
+      cancelScrollX();
+      if (scrolledX.current) {
+        scrolledX.current = false;
+        scroller.current?.removeAttribute('data-scrolled-x');
+      }
+      return;
+    }
+    const sc = scroller.current;
+    const inner = content.current;
+    if (!sc || !inner || typeof ResizeObserver === 'undefined') {
+      hasOverflowX.current = true;
+      return;
+    }
+    hasOverflowX.current = true;
+    let scWidth = -1;
+    let contentWidth = -1;
+    const ro = new ResizeObserver(entries => {
+      for (const entry of entries) {
+        if (entry.target === sc) scWidth = entry.contentRect.width;
+        else if (entry.target === inner) contentWidth = entry.contentRect.width;
+      }
+      if (scWidth < 0 || contentWidth < 0) return;
+      const overflow = contentWidth > scWidth + 0.5;
+      hasOverflowX.current = overflow;
+      if (!overflow && scrolledX.current) {
+        scrolledX.current = false;
+        horzHint.current = false;
+        sc.removeAttribute('data-scrolled-x');
+      }
+    });
+    ro.observe(sc);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [wrap, previewing, hasMedia, hasError, p.path, cancelScrollX]);
+  useEffect(() => cancelScrollX, [cancelScrollX]);
   const codeBlocks = useMemo(() => {
     if (p.media || current?.error !== undefined || previewing) return null;
     return blocks.map((block, b) => {
@@ -808,9 +876,70 @@ export function FileViewer(p: FileViewerProps) {
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
           : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} onOpenLink={p.onOpenLink} />)
           : (
-            <div ref={scroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
-              onWheel={e => { if (!wrap && e.deltaX > 0) e.currentTarget.setAttribute('data-scrolled-x', ''); }}
-              onScroll={e => e.currentTarget.toggleAttribute('data-scrolled-x', !wrap && e.currentTarget.scrollLeft > 0)}>
+            <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
+              onWheel={e => {
+                if (!wrap && hasOverflowX.current && (e.deltaX !== 0 || (e.shiftKey && e.deltaY !== 0))) {
+                  horzHint.current = true;
+                  if (e.deltaX > 0 && !scrolledX.current) {
+                    const el = e.currentTarget;
+                    scrolledX.current = true;
+                    el.setAttribute('data-scrolled-x', '');
+                    // Verify on the next frame in case the wheel event did not actually advance scrollLeft.
+                    if (!scrollXRaf.current && typeof requestAnimationFrame === 'function') {
+                      scrollXRaf.current = requestAnimationFrame(() => {
+                        scrollXRaf.current = 0;
+                        const next = !wrapRef.current && hasOverflowX.current && el.scrollLeft > 0;
+                        if (next !== scrolledX.current) {
+                          scrolledX.current = next;
+                          el.toggleAttribute('data-scrolled-x', next);
+                        }
+                        if (!next) horzHint.current = false;
+                      });
+                    }
+                  }
+                }
+              }}
+              onPointerDown={() => { if (!wrap && hasOverflowX.current) horzHint.current = true; }}
+              onTouchStart={() => { if (!wrap && hasOverflowX.current) horzHint.current = true; }}
+              onKeyDown={e => { if (!wrap && hasOverflowX.current && HORZ_KEYS.has(e.key)) horzHint.current = true; }}
+              onScroll={e => {
+                const el = e.currentTarget;
+                if (wrapRef.current || !hasOverflowX.current) {
+                  if (scrolledX.current) {
+                    scrolledX.current = false;
+                    el.removeAttribute('data-scrolled-x');
+                  }
+                  return;
+                }
+                const sync = () => {
+                  const next = !wrapRef.current && hasOverflowX.current && el.scrollLeft > 0;
+                  if (next !== scrolledX.current) {
+                    scrolledX.current = next;
+                    el.toggleAttribute('data-scrolled-x', next);
+                  }
+                  if (!next) horzHint.current = false;
+                };
+                // Active horizontal scroll (or already scrolled horizontally): track returning to 0 via one rAF.
+                if (scrolledX.current || horzHint.current) {
+                  if (scrollIdleTimer.current !== undefined) {
+                    clearTimeout(scrollIdleTimer.current);
+                    scrollIdleTimer.current = undefined;
+                  }
+                  if (!scrollXRaf.current) {
+                    scrollXRaf.current = typeof requestAnimationFrame === 'function'
+                      ? requestAnimationFrame(() => { scrollXRaf.current = 0; sync(); })
+                      : (sync(), 0);
+                  }
+                  return;
+                }
+                // Pure vertical scroll: avoid per-frame scrollLeft reads and rAF/MessageChannel churn; verify once
+                // scrolling settles (covers programmatic scrollLeft writes with zero per-frame forced layout).
+                if (scrollIdleTimer.current !== undefined) clearTimeout(scrollIdleTimer.current);
+                scrollIdleTimer.current = setTimeout(() => {
+                  scrollIdleTimer.current = undefined;
+                  sync();
+                }, SCROLL_X_IDLE_MS);
+              }}>
               <div ref={content} className={cn('relative', wrap ? 'w-full' : 'w-max min-w-full')}>
                 {codeBlocks}
                 {p.selection && barTop !== undefined && (
@@ -840,10 +969,90 @@ export function FileViewer(p: FileViewerProps) {
   );
 }
 
+interface ReviewObserverHub {
+  observeFetch(el: Element, onFetch: () => void): () => void;
+  observeNear(el: Element, onNear: (near: boolean, height: number, anchor: number) => void): () => void;
+}
+
+// How far beyond the visible part of the review a card starts reading its file and how far past it stays mounted
+// (kept slightly inside CodeBlock's DIFF_CHUNK_MARGIN = 1100px so remounted anchor chunks stay mounted without churn).
+const REVIEW_AHEAD = '600px 0px';
+const REVIEW_KEEP = '1000px 0px';
+
 // Everything the session changed, file after file, in the transcript's own diff blocks; a file name opens it
 export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, treeOpen, onToggleTree, onClose }: { sessionId: string; changes: ProjectChange[]; refresh: number; shown?: boolean; onOpen: (path: string) => void; treeOpen?: boolean; onToggleTree?: () => void; onClose?: () => void }) {
   const add = changes.reduce((n, c) => n + c.add, 0), del = changes.reduce((n, c) => n + c.del, 0);
   const scroller = useRef<HTMLDivElement>(null);
+  // Two shared IntersectionObservers for the whole review list instead of one per file card: one triggers the initial
+  // file read at REVIEW_AHEAD, and one recycles far-offscreen DiffBlocks beyond REVIEW_KEEP while preserving exact height.
+  const hubRef = useRef<{
+    fetchIo?: IntersectionObserver;
+    nearIo?: IntersectionObserver;
+    fetchCbs: Map<Element, () => void>;
+    nearCbs: Map<Element, (near: boolean, height: number, anchor: number) => void>;
+  } | undefined>(undefined);
+  if (!hubRef.current) hubRef.current = { fetchCbs: new Map(), nearCbs: new Map() };
+  useEffect(() => () => {
+    const h = hubRef.current;
+    if (!h) return;
+    h.fetchIo?.disconnect();
+    h.nearIo?.disconnect();
+    h.fetchIo = h.nearIo = undefined;
+    h.fetchCbs.clear();
+    h.nearCbs.clear();
+  }, []);
+  const observer = useMemo<ReviewObserverHub>(() => ({
+    observeFetch(el, onFetch) {
+      const h = hubRef.current!;
+      const root = scroller.current;
+      if (h.fetchIo && h.fetchIo.root !== root) {
+        h.fetchIo.disconnect();
+        h.fetchIo = undefined;
+      }
+      const io = h.fetchIo ??= new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const cb = h.fetchCbs.get(entry.target);
+          if (!cb) continue;
+          h.fetchCbs.delete(entry.target);
+          io.unobserve(entry.target);
+          cb();
+        }
+      }, { root, rootMargin: REVIEW_AHEAD });
+      h.fetchCbs.set(el, onFetch);
+      io.observe(el);
+      return () => {
+        if (h.fetchCbs.delete(el)) h.fetchIo?.unobserve(el);
+      };
+    },
+    observeNear(el, onNear) {
+      const h = hubRef.current!;
+      const root = scroller.current;
+      if (h.nearIo && h.nearIo.root !== root) {
+        h.nearIo.disconnect();
+        h.nearIo = undefined;
+      }
+      const io = h.nearIo ??= new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const bounds = entry.rootBounds;
+          // Ignore exits reported while the panel is collapsed so visible cards stay mounted for the reopening frame.
+          if (!entry.isIntersecting && bounds && (bounds.width === 0 || bounds.height === 0)) continue;
+          const rect = entry.boundingClientRect;
+          // Normalized position of the viewport centre within this card (0 = approaching from top, 1 = approaching from
+          // bottom while scrolling up) — computed purely from IO geometry with zero DOM reads.
+          const anchor = bounds && rect.height > 0
+            ? Math.max(0, Math.min(1, ((bounds.top + bounds.bottom) / 2 - rect.top) / rect.height))
+            : 0;
+          h.nearCbs.get(entry.target)?.(entry.isIntersecting, rect.height, anchor);
+        }
+      }, { root, rootMargin: REVIEW_KEEP });
+      h.nearCbs.set(el, onNear);
+      io.observe(el);
+      return () => {
+        if (h.nearCbs.delete(el)) h.nearIo?.unobserve(el);
+      };
+    },
+  }), []);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-viewer data-review>
       <div className={cn(VIEW_BAR, '@container/viewer')}>
@@ -855,57 +1064,83 @@ export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, 
         {onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={treeOpen} onClick={onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
         {onClose && <CloseView onClose={onClose} />}
       </div>
-      <div ref={scroller} className="scroll-thin flex min-h-0 flex-1 flex-col gap-pad overflow-auto p-pad">
-        {changes.map(c => <ReviewFile key={`${sessionId}\n${c.path}`} sessionId={sessionId} change={c} refresh={refresh} shown={shown} onOpen={onOpen} scroller={scroller} />)}
+      <div className="relative min-h-0 flex-1">
+        <div ref={scroller} data-review-scroller className="scroll-thin absolute inset-0 flex flex-col gap-pad overflow-auto p-pad contain-strict">
+          {changes.map(c => <ReviewFile key={`${sessionId}\n${c.path}`} sessionId={sessionId} change={c} refresh={refresh} shown={shown} onOpen={onOpen} observer={observer} />)}
+        </div>
       </div>
     </div>
   );
 }
 
-// How far beyond the visible part of the review a card starts reading its file and lays out its diff
-const REVIEW_AHEAD = '600px 0px';
-
-// One changed file of the review. It reads and renders only once it comes near the visible part of the list (36 files
-// read and laid out together froze the panel on opening); until then it holds the height its diff is expected to take,
-// so the scrollbar and the cards below stay put. `shrink-0`: the cards sit in a scrolling flex column, which squeezed
-// them to their headers
-function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { sessionId: string; change: ProjectChange; refresh: number; shown: boolean; onOpen: (path: string) => void; scroller: RefObject<HTMLDivElement | null> }) {
+// One changed file of the review. It reads only once it comes within REVIEW_AHEAD of the visible viewport, and recycles
+// its DiffBlock DOM when far beyond REVIEW_KEEP (holding exact outer height from the IntersectionObserverEntry while
+// keeping `read` and DiffBlock's syntax-token cache in memory so scrolling back up remounts coloured rows with zero jump).
+// `shrink-0`: the cards sit in a scrolling flex column, which squeezed them to their headers
+const ReviewFile = memo(function ReviewFile({ sessionId, change, refresh, shown, onOpen, observer }: { sessionId: string; change: ProjectChange; refresh: number; shown: boolean; onOpen: (path: string) => void; observer: ReviewObserverHub }) {
+  useLocale();
   const [read, setRead] = useState<ReviewRead>();
+  const [near, setNear] = useState(true);
+  const [savedHeight, setSavedHeight] = useState<number>();
+  const mountAnchorRef = useRef(0);
   const card = useRef<HTMLElement>(null);
+  const readRef = useRef<ReviewRead | undefined>(undefined);
+  const inRangeRef = useRef(true);
+  const hasLinesRef = useRef(false);
   // A file that is gone has nothing to read; its card names it only
   const readable = !change.gone;
+  const lines = readable ? read?.lines : undefined;
+  hasLinesRef.current = !!lines?.length;
   useEffect(() => {
     if (!shown || !readable) return;
     let live = true;
-    const fetchFile = () => {
+    const el = card.current;
+    if (!el) return;
+    const unobserve = observer.observeFetch(el, () => {
       void project.file(sessionId, change.path, 'session').then(r => {
         // Reopening refreshes from disk. An unchanged answer must not discard the highlighted rows.
         if (!live) return;
         const next = compactReview(r);
-        setRead(prev => prev && sameRead(prev, next) ? prev : next);
+        if (readRef.current && sameRead(readRef.current, next)) return;
+        readRef.current = next;
+        setRead(next);
+        setSavedHeight(undefined);
+        if (!inRangeRef.current && next.lines.length > 0 && !elementHasFocusOrSelection(el)) setNear(false);
       });
-    };
+    });
+    return () => { live = false; unobserve(); };
+  }, [shown, readable, sessionId, change.path, change.add, change.del, refresh, observer]);
+  useEffect(() => {
+    if (!shown || !readable) return;
     const el = card.current;
     if (!el) return;
-    const observer = new IntersectionObserver(entries => {
-      if (live && entries.some(e => e.isIntersecting)) {
-        observer.disconnect();
-        fetchFile();
+    return observer.observeNear(el, (isNear, height, anchor) => {
+      inRangeRef.current = isNear;
+      if (isNear) {
+        mountAnchorRef.current = anchor;
+        setNear(true);
+        return;
       }
-    }, { root: scroller.current, rootMargin: REVIEW_AHEAD });
-    observer.observe(el);
-    return () => { live = false; observer.disconnect(); };
-  }, [shown, readable, sessionId, change.path, change.add, change.del, refresh]);
-  const lines = readable ? read?.lines : undefined;
+      // Never recycle without a valid measured outer height (e.g. hidden ancestor with null rootBounds).
+      if (!hasLinesRef.current || height <= 0 || elementHasFocusOrSelection(el)) return;
+      setSavedHeight(height);
+      setNear(false);
+    });
+  }, [shown, readable, observer]);
   const rest = readable ? read?.rest ?? 0 : 0;
   // Until the diff is there: its changed lines plus a hunk header, capped like a shown diff (at least one line)
   const estimate = Math.min(change.add + change.del + 1, REVIEW_LINES);
   const expected = readable && !read ? estimate : 0;
+  const recycled = !!lines?.length && !near;
+  const cardStyle = useMemo<CSSProperties>(() => (
+    recycled && savedHeight
+      ? { '--review-rows': readable ? estimate : 0, height: savedHeight } as CSSProperties
+      : { '--review-rows': readable ? estimate : 0 } as CSSProperties
+  ), [readable, estimate, recycled, savedHeight]);
   // review-card: out of sight the card skips layout and paint (panel.css), sized by the same estimate until it has been
   // laid out once; 40 laid-out cards made every scroll frame cost a quarter of a second in WebKit
   return (
-    <section ref={card} className="review-card shrink-0 overflow-hidden rounded-lg border border-conversation-line"
-      style={{ '--review-rows': readable ? estimate : 0 } as CSSProperties}>
+    <section ref={card} className="review-card shrink-0 overflow-hidden rounded-lg border border-conversation-line" style={cardStyle}>
       <button type="button" onClick={() => onOpen(change.path)} disabled={!readable}
         className="flex h-row w-full items-center gap-1.5 bg-bg-1 px-gap text-left transition-colors enabled:hover:bg-hover">
         <FileGlyph name={change.path} className="text-fg-3" />
@@ -913,9 +1148,9 @@ function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { s
         <span className="min-w-0 flex-1 truncate text-3 text-fg-3">{dirOf(change.path)}</span>
         <span className="shrink-0 text-3"><DiffStat add={change.add} del={change.del} /></span>
       </button>
-      {expected > 0 && <div aria-hidden className="review-pending" />}
-      {!!lines?.length && <DiffBlock lines={lines} path={change.path} whole />}
-      {rest > 0 && (
+      {(expected > 0 || (recycled && !savedHeight)) && <div aria-hidden className="review-pending" />}
+      {!!lines?.length && !recycled && <DiffBlock lines={lines} path={change.path} whole windowed initialAnchor={mountAnchorRef.current} />}
+      {rest > 0 && !recycled && (
         <button type="button" onClick={() => onOpen(change.path)}
           className="flex h-row w-full items-center border-t border-conversation-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
           {t('panel.reviewMore', { n: rest })}
@@ -924,4 +1159,4 @@ function ReviewFile({ sessionId, change, refresh, shown, onOpen, scroller }: { s
       {readable && read?.error !== undefined && <div className="px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
     </section>
   );
-}
+});

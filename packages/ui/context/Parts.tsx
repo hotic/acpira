@@ -3,8 +3,10 @@ import { Braces, Check, Copy, ExternalLink, TextAlignStart, type LucideIcon } fr
 import type { ContextContent } from '@acpira/shared/context';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
+import { Collapsible } from '../ui/Collapsible';
 import { Row } from '../ui/Row';
 import { cn } from '../ui/cn';
+import { scrollbarRoom } from '../ui/scrollbarRoom';
 import { contextApi, replyBytes } from './api';
 import type { TNode } from './tree';
 
@@ -70,7 +72,10 @@ export function CopyButton({ text }: { text: string }) {
 }
 
 const BOX = 'scroll-thin mt-0.5 mb-1.5 max-h-(--report-part-h) overflow-auto rounded-sm bg-bg-1 px-2 py-1 font-mono text-mono text-fg-2';
-const pre = (text: string, wrap: boolean) => <pre className={cn(BOX, 'm-0', wrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre')}>{text}</pre>;
+// A box that keeps its lines whole scrolls sideways. Its bar is there from the start and stands in for the bottom padding:
+// a bar that came with the overflow left one long line with more room under it than over it, and WebKit added it after
+// the fold around the box had taken its height (ui/scrollbarRoom.ts)
+const pre = (text: string, wrap: boolean) => <pre className={cn(BOX, wrap ? 'whitespace-pre-wrap break-words' : 'overflow-x-scroll whitespace-pre pb-0')}>{text}</pre>;
 const json = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
 const lines = (s: string) => s.split('\n').length;
 
@@ -86,7 +91,7 @@ function Input({ text }: { text: string }) {
         return [
           <span key={`${k}-k`} className="text-fg-3">{k}</span>,
           // Values with line breaks keep them and scroll sideways
-          <span key={`${k}-v`} className={cn('min-w-0 text-fg-1', s.includes('\n') ? 'scroll-thin overflow-x-auto whitespace-pre' : 'whitespace-pre-wrap break-words')}>{s}</span>,
+          <span key={`${k}-v`} ref={s.includes('\n') ? scrollbarRoom : undefined} className={cn('min-w-0 text-fg-1', s.includes('\n') ? 'scroll-thin overflow-x-auto whitespace-pre' : 'whitespace-pre-wrap break-words')}>{s}</span>,
         ];
       })}
     </div>
@@ -156,7 +161,7 @@ export function Parts({ node, sessionId, rev, file, onOpenFile }: {
           <span className={cn('shrink-0', p.error ? 'text-danger' : 'text-fg-1')}>{p.label}</span>
           {p.meta && <span className="min-w-0 truncate text-3 text-fg-3">{p.meta}</span>}
         </Row>
-        {isOpen && p.body}
+        {p.body && <Collapsible.Section open={isOpen}>{p.body}</Collapsible.Section>}
       </li>
     );
   })}{cut}</>;
