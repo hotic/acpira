@@ -144,6 +144,141 @@ pub enum ProjectEditOp {
   Delete { path: String },
 }
 
+/// A repository of a session's project as the tool panel's source control tab lists it (`scm`): the project folders'
+/// own, the ones nested in them and their work trees. `dir` is its top folder on the machine the project is on and names
+/// it in every later ask
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmRepo {
+  pub dir: String,
+  pub name: String,
+  /// A linked work tree of `parent`
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub worktree: bool,
+  /// The repository it is listed under: the one it is a work tree of, or the one whose folder holds it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub parent: Option<String>,
+  /// Absent on a detached HEAD, which `head` names by its short hash
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branch: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub head: Option<String>,
+  /// The branch it tracks; `ahead` / `behind` count against it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub upstream: Option<String>,
+  #[serde(default)]
+  pub ahead: u32,
+  #[serde(default)]
+  pub behind: u32,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub dirty: bool,
+}
+
+/// One changed path of a repository, relative to its top folder: `M` modified, `A` added, `D` deleted, `R` renamed
+/// (`from`), `U` untracked, `C` in conflict
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmChange {
+  pub path: String,
+  pub mark: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub from: Option<String>,
+}
+
+/// A repository's work: what the index holds against the last commit, and what the work tree holds against the index
+/// (untracked files among them). `cut` when the lists stop short of everything
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmStatus {
+  pub repo: ScmRepo,
+  pub staged: Vec<ScmChange>,
+  pub changes: Vec<ScmChange>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmCommit {
+  pub hash: String,
+  pub short: String,
+  pub parents: Vec<String>,
+  pub author: String,
+  /// Seconds since the epoch
+  pub time: i64,
+  /// Branch and tag names on it, `HEAD` first when it is there
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub refs: Vec<String>,
+  pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmBranch {
+  pub name: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub remote: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub current: bool,
+}
+
+/// What the source control tab asks of a session's project (`scm`). `repo` is a listed repository's `dir`; `paths` are
+/// relative to it, and none means every path. A change answers with the repository's status after it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum ScmAsk {
+  Repos,
+  Status { repo: String },
+  Log {
+    repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
+  },
+  Branches { repo: String },
+  Stage { repo: String, #[serde(default)] paths: Vec<String> },
+  Unstage { repo: String, #[serde(default)] paths: Vec<String> },
+  /// Tracked files go back to what the index holds; untracked ones go to the trash (for good on an SSH host)
+  Discard { repo: String, #[serde(default)] paths: Vec<String> },
+  /// `all` stages everything first; `amend` rewrites the last commit, keeping its message when `message` is empty
+  Commit {
+    repo: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    all: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    amend: bool,
+  },
+  /// Fast-forward only: a branch that has diverged is left for a terminal or an agent
+  Pull { repo: String },
+  /// Sets the upstream on a branch that has none
+  Push { repo: String },
+  Fetch { repo: String },
+  /// Switches to a branch (a remote one by its local name, tracking it), or makes one from HEAD with `create`
+  Checkout {
+    repo: String,
+    branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    create: bool,
+  },
+}
+
+impl ScmAsk {
+  /// Whether it only reads: a paired device may ask these (`devices.rs`)
+  pub fn reads(&self) -> bool {
+    matches!(self, ScmAsk::Repos | ScmAsk::Status { .. } | ScmAsk::Log { .. } | ScmAsk::Branches { .. })
+  }
+}
+
+/// The answer to an `scm` ask: the field its op names, and `status` after a change
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmReply {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub repos: Option<Vec<ScmRepo>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub status: Option<ScmStatus>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub commits: Option<Vec<ScmCommit>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branches: Option<Vec<ScmBranch>>,
+}
+
 /// A session whose conversation contains every term of a history search, with the text around the first match
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionHit {
@@ -530,6 +665,13 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
+  /// Reply to scm: what was asked, or `error` (`noProject`, `outside`, or git's own message) when it failed
+  Scm {
+    seq: i64,
+    reply: ScmReply,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
   /// Reply to sessionChanges: the files the session's edits left changed, in the order it first edited them
   SessionChanges {
     seq: i64,
@@ -680,6 +822,7 @@ impl HostMsg {
       HostMsg::ProjectStatus { .. } => "projectStatus",
       HostMsg::ProjectFile { .. } => "projectFile",
       HostMsg::ProjectEdit { .. } => "projectEdit",
+      HostMsg::Scm { .. } => "scm",
       HostMsg::SessionChanges { .. } => "sessionChanges",
       HostMsg::SessionContext { .. } => "sessionContext",
       HostMsg::SessionContextItem { .. } => "sessionContextItem",
@@ -909,6 +1052,13 @@ pub enum WebviewMsg {
   ProjectEdit {
     session_id: String,
     edit: ProjectEditOp,
+    #[serde(deserialize_with = "crate::num::lenient_i64")]
+    seq: i64,
+  },
+  /// Source control of the session's project (`ScmAsk`), answered with `scm`
+  Scm {
+    session_id: String,
+    ask: ScmAsk,
     #[serde(deserialize_with = "crate::num::lenient_i64")]
     seq: i64,
   },

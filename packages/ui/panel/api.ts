@@ -1,4 +1,4 @@
-import type { GitMark, HostMsg, ProjectBase, ProjectChange, ProjectEdit, ProjectEntry, ProjectHunk, WebviewMsg } from '@acpira/shared/protocol';
+import type { GitMark, HostMsg, ProjectBase, ProjectChange, ProjectEdit, ProjectEntry, ProjectHunk, ScmAsk, ScmReply, WebviewMsg } from '@acpira/shared/protocol';
 import { vscodeApi } from '../vscodeApi';
 import { requestTable } from '../requestTable';
 import { RecentReplies } from '../context/api';
@@ -15,6 +15,11 @@ const requests = requestTable<ProjectReply | undefined>(20000, undefined);
 
 // App's message switch hands every reply here
 export const settleProject = (m: ProjectReply) => requests.settle(m.seq, m);
+
+// Source control asks wait as long as the engine lets a commit's hooks or a push run (scm.rs WRITE_WAIT / NET_WAIT)
+type ScmAnswer = Extract<HostMsg, { type: 'scm' }>;
+const scmRequests = requestTable<ScmAnswer | undefined>(320000, undefined);
+export const settleScm = (m: ScmAnswer) => scmRequests.settle(m.seq, m);
 
 function ask<T extends ProjectReply['type']>(type: T, rest: Omit<Extract<ProjectAsk, { type: T }>, 'seq' | 'type'>): Promise<Extract<ProjectReply, { type: T }> | undefined> {
   return requests.ask(seq => vscodeApi().postMessage({ type, ...rest, seq })) as Promise<Extract<ProjectReply, { type: T }> | undefined>;
@@ -91,6 +96,11 @@ export const project = {
   async edit(sessionId: string, edit: ProjectEdit): Promise<string | undefined> {
     const m = await ask('projectEdit', { sessionId, edit });
     return m ? m.error : 'timeout';
+  },
+  // Source control (the Scm tab): what was asked, or git's own words when it failed
+  async scm(sessionId: string, ask: ScmAsk): Promise<ScmReply & { error?: string }> {
+    const m = await scmRequests.ask(seq => vscodeApi().postMessage({ type: 'scm', sessionId, ask, seq }));
+    return m ? { ...m.reply, ...(m.error ? { error: m.error } : {}) } : { error: 'timeout' };
   },
   async changes(sessionId: string): Promise<ProjectChange[]> {
     return (await ask('sessionChanges', { sessionId }))?.files ?? [];

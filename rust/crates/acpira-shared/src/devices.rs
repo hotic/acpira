@@ -68,6 +68,7 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::DeselectSession { .. }
     | W::NewSession { .. }
     | W::RenameSession { .. }
+    | W::SuggestSessionTitle { .. }
     | W::PinSession { .. }
     | W::ArchiveSession { .. }
     | W::SetSessionUnread { .. }
@@ -120,6 +121,8 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::InstallInTerminal { .. } => false,
     // Changes the computer's files with no agent's permission flow in between
     W::ProjectEdit { .. } => false,
+    // Source control: reading a repository is a project read, changing one (the index, a commit, a push) is not
+    W::Scm { ask, .. } => ask.reads(),
     // Stages a path into the blob store: only one the session shows (the engine checks), never any path of the computer
     W::ImageBlob { shown, .. } => *shown,
     // Stages a file of the session's project for the device to download: no more than `projectFile` already reads (any

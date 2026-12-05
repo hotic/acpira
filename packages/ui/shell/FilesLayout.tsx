@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FileHit } from '@acpira/shared/protocol';
-import { Layers, PanelRight, Plus } from 'lucide-react';
+import { Folder, GitBranch, Layers, PanelRight, Plus } from 'lucide-react';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -8,6 +8,7 @@ import { hitShortcut } from '../keybindings';
 import { TitleSpace } from './DesktopFrame';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { FileTree } from '../panel/FileTree';
+import { ScmTab } from '../panel/Scm';
 import { FileGlyph, nameOf } from '../panel/files';
 import { NewTab, type TabPick } from '../panel/NewTab';
 import { FILES_TAB, allLiveTabs, panel, sameView, scopedRoot, usePanel } from '../panel/store';
@@ -51,9 +52,19 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const s = usePanel();
   const onFiles = s.tabs.find(tab => tab.id === s.tab)?.kind === 'files';
   const f = useProjectFiles({ sessionId: p.sessionId, root, running: p.running, shareSelection: p.shareSelection, shown: !s.explorerHidden || onFiles, reviewByDefault: false });
+  // The explorer holds the project's tree or its source control, as an editor's side bar does: the conversation layout's
+  // two panel tabs, here on a row of their own at the column's top
+  const scm = s.files && s.explorerTab === 'scm';
   const aside = useRef<HTMLElement>(null);
   const hidden = s.explorerHidden;
-  const [dragW, setDragW] = useState<number>();
+  const explorerWRef = useRef(s.explorerW);
+  explorerWRef.current = s.explorerW;
+  const explorerStyle = (w: number | undefined) => (w !== undefined ? `clamp(var(--explorer-min), ${w}px, var(--explorer-max))` : 'var(--explorer-w)');
+  // Write live drag width directly to the aside element so dragging never re-renders the file tree or stage.
+  const dragExplorer = useCallback((w: number) => { aside.current?.style.setProperty('width', explorerStyle(w)); }, []);
+  const commitExplorer = useCallback((w: number) => { panel.setExplorerW(w); }, []);
+  const resetExplorer = useCallback(() => { aside.current?.style.setProperty('width', 'var(--explorer-w)'); panel.setExplorerW(undefined); }, []);
+  const cancelExplorer = useCallback(() => { aside.current?.style.setProperty('width', explorerStyle(explorerWRef.current)); }, []);
   const bounds = useCallback((): PaneBounds => {
     const px = (name: string) => Number.parseFloat(getComputedStyle(aside.current ?? document.documentElement).getPropertyValue(name));
     return fitPaneBounds(aside.current, { min: px('--explorer-min'), max: px('--explorer-max'), initial: px('--explorer-w') }, px('--explorer-max'));
@@ -88,22 +99,31 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [active]);
   const fresh = useFreshTab();
-  const width = dragW ?? s.explorerW;
+  const width = s.explorerW;
   // On the stage: the project's files open as tabs (the one shown among them even if it never was), then the pages
   // A Files tab the conversation layout opened from "+" has no place here: the stage shows the first one's files, and the
   // first one takes the selection so a file link lands where this layout shows it
   useEffect(() => { if (onFiles && s.tab !== FILES_TAB) panel.select(FILES_TAB); }, [onFiles, s.tab]);
+  // A source control tab the conversation layout opened is the explorer's here: the stage keeps the files
+  const onScm = s.tabs.find(tab => tab.id === s.tab)?.kind === 'scm';
+  useEffect(() => { if (onScm) { panel.setExplorerTab('scm'); panel.select(FILES_TAB); } }, [onScm]);
   const shown = onFiles ? f.view : undefined;
   const r = scopedRoot(root, p.sessionId);
   const opened = s.opened[r] ?? [];
   const views = f.view && !opened.some(v => sameView(v, f.view!)) ? [...opened, f.view] : opened;
-  const pages = s.tabs.filter(tab => tab.kind !== 'files');
+  const pages = s.tabs.filter(tab => tab.kind !== 'files' && tab.kind !== 'scm');
   const livePages = allLiveTabs(s);
   const pluginTabs = usePluginPieces('panel.tab');
   const sessionsLabel = p.sessionsShown ? t('desktop.hideSessions') : t('desktop.showSessions');
   // A pick on the stage: Files unfolds the explorer (the project's tree) and gives the stage back to the files; a terminal
   // or a page in place of the new tab `tab` (none: the stage's empty state)
   const pick = (choice: TabPick, tab?: string) => {
+    if (choice.kind === 'scm') {
+      panel.setExplorerTab('scm');
+      panel.toggleExplorer(false);
+      if (tab) { panel.select(FILES_TAB); panel.close(tab); }
+      return;
+    }
     if (choice.kind !== 'files') {
       if (tab) pickNewTab(tab, choice, root);
       else if (choice.kind === 'terminal') panel.openTerminal(root);
@@ -112,6 +132,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
       return;
     }
     // The explorer is this layout's one tree: no Files tab of its own here
+    panel.setExplorerTab('files');
     panel.toggleExplorer(false);
     if (tab) { panel.select(FILES_TAB); panel.close(tab); }
   };
@@ -121,16 +142,29 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
         className="relative order-1 flex min-h-0 shrink flex-col"
         style={{ width: hidden ? 0 : width !== undefined ? `clamp(var(--explorer-min), ${width}px, var(--explorer-max))` : 'var(--explorer-w)' }}>
         {!hidden && !moving && (
-          <InspectorSplitter side="left" width={width} bounds={bounds} onDrag={setDragW}
-            onCommit={w => { setDragW(undefined); panel.setExplorerW(w); }} onReset={() => { setDragW(undefined); panel.setExplorerW(undefined); }} />
+          <InspectorSplitter side="left" width={width} bounds={bounds} onDrag={dragExplorer}
+            onCommit={commitExplorer} onReset={resetExplorer} onCancel={cancelExplorer} />
         )}
         <div className="flex min-h-0 flex-1 flex-col">
           <TitleSpace />
           {/* One tree per project: its listings and filter belong to that root (the tree caches folders it was asked for, so
               a session in another project kept the last project's tree). A switch paints the project's cached tree */}
-          <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden} refresh={f.refresh} mark={f.mark} changes={f.changes} active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined}
-            review={shown === 'review'} expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onReview={() => panel.showView(r, 'review')}
-            onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
+          {s.files && (
+            // The tabs' fills stand on the column's edge line, as the rows under them do
+            <div data-explorer-tabs className="flex shrink-0 items-center pr-[var(--tree-trail,var(--spacing-gap-half))] pl-[var(--tree-lead,var(--spacing-gap-half))]">
+              <PanelTabList>
+                <TabButton label={t('panel.files')} on={!scm} closable={false} icon={className => <Folder strokeWidth={1.5} className={className} />} onSelect={() => panel.setExplorerTab('files')} onClose={() => {}} />
+                <TabButton label={t('panel.scm')} on={scm} closable={false} icon={className => <GitBranch strokeWidth={1.5} className={className} />} onSelect={() => panel.setExplorerTab('scm')} onClose={() => {}} />
+              </PanelTabList>
+            </div>
+          )}
+          <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')}>
+            <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined}
+              expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
+              onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
+          </div>
+          {scm && <div className="relative min-h-0 flex-1"><ScmTab sessionId={p.sessionId} root={root} running={p.running} shown={!hidden} explorer onOpen={f.open} onChanged={f.reload}
+            active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined} review={shown === 'review'} /></div>}
           {p.foot}
         </div>
       </aside>

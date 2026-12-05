@@ -157,6 +157,70 @@ export type ProjectEdit =
   | { op: 'rename'; path: string; to: string }
   | { op: 'delete'; path: string };
 
+// Source control of a session's project, the tool panel's tab (rust/crates/acpira-host/src/scm.rs). A repository is named
+// by `dir`, its top folder on the machine the project is on; a change's path is relative to it with `/` separators
+export interface ScmRepo {
+  dir: string;
+  name: string;
+  // A linked work tree of `parent`
+  worktree?: boolean;
+  // The repository it is listed under: the one it is a work tree of, or the one whose folder holds it
+  parent?: string;
+  // Absent on a detached HEAD, which `head` names by its short hash
+  branch?: string;
+  head?: string;
+  // The branch it tracks; `ahead` / `behind` count against it
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  dirty?: boolean;
+}
+// R renamed (`from`), C in conflict, the rest as GitMark
+export type ScmMark = 'M' | 'A' | 'D' | 'R' | 'U' | 'C';
+export interface ScmChange {
+  path: string;
+  mark: ScmMark;
+  from?: string;
+}
+// What the index holds against the last commit, and what the work tree holds against the index (untracked files among
+// them); `cut` when the lists stop short of everything
+export interface ScmStatus {
+  repo: ScmRepo;
+  staged: ScmChange[];
+  changes: ScmChange[];
+  cut?: boolean;
+}
+export interface ScmCommit {
+  hash: string;
+  short: string;
+  parents: string[];
+  author: string;
+  // Seconds since the epoch
+  time: number;
+  refs?: string[];
+  subject: string;
+}
+export interface ScmBranch {
+  name: string;
+  remote?: boolean;
+  current?: boolean;
+}
+// No `paths` means every path. A change answers with the repository's status after it. `pull` is fast-forward only,
+// `push` sets the upstream on a branch that has none, `discard` sends untracked files to the trash (for good on an SSH host)
+export type ScmAsk =
+  | { op: 'repos' }
+  | { op: 'status' | 'branches' | 'pull' | 'push' | 'fetch'; repo: string }
+  | { op: 'log'; repo: string; limit?: number }
+  | { op: 'stage' | 'unstage' | 'discard'; repo: string; paths?: string[] }
+  | { op: 'commit'; repo: string; message: string; all?: boolean; amend?: boolean }
+  | { op: 'checkout'; repo: string; branch: string; create?: boolean };
+export interface ScmReply {
+  repos?: ScmRepo[];
+  status?: ScmStatus;
+  commits?: ScmCommit[];
+  branches?: ScmBranch[];
+}
+
 // A session whose saved conversation contains every term of a history search, with the text around the first match
 export interface SessionHit {
   id: string;
@@ -377,6 +441,7 @@ export type HostMsg =
   | { type: 'projectStatus'; seq: number; root?: string; marks: Record<string, GitMark> }
   | { type: 'projectFile'; seq: number; text?: string; hunks?: ProjectHunk[]; error?: ProjectError | string }
   | { type: 'projectEdit'; seq: number; error?: ProjectError | string }
+  | { type: 'scm'; seq: number; reply: ScmReply; error?: ProjectError | string }
   | { type: 'sessionChanges'; seq: number; files: ProjectChange[] }
   // Replies to the context reads (context.ts), each echoing its request's seq: absent when the session's agent reports no
   // split (or no longer holds the conversation it was asked about)
@@ -498,6 +563,8 @@ export type WebviewMsg =
   | { type: 'projectStatus'; sessionId: string; seq: number }
   | { type: 'projectFile'; sessionId: string; path: string; base?: ProjectBase; seq: number }
   | { type: 'projectEdit'; sessionId: string; edit: ProjectEdit; seq: number }
+  // Source control of the session's project (ScmAsk), answered with scm
+  | { type: 'scm'; sessionId: string; ask: ScmAsk; seq: number }
   | { type: 'sessionChanges'; sessionId: string; seq: number }
   // A session's context split (context.ts): the category sums for the composer ring's card, the whole tree (`detail`) for
   // the report tab; one leaf's content in the report `rev` describes; the last request as sent. Each answered with

@@ -328,6 +328,25 @@ impl BridgeCore {
           core.post_now(HostMsg::ProjectStatus { seq, root, marks });
         });
       }
+      W::Scm { session_id, ask, seq } => {
+        let (core, root) = (self.clone(), manager.session_cwd(&session_id));
+        // The project's other folders on this machine list their repositories beside the session folder's own
+        let others: Vec<std::path::PathBuf> = match &root {
+          Some(r) if !crate::workspace::is_remote(r) => manager.categories().other_folders(r).iter().filter(|f| !crate::workspace::is_remote(f)).map(|f| crate::workspace::folder_path(f)).collect(),
+          _ => vec![],
+        };
+        spawn_on(self.wire, async move {
+          let done = match core.workspace(root).await {
+            Ok(ws) => ws.scm(&others, ask).await,
+            Err(e) => Err(e.code()),
+          };
+          let (reply, error) = match done {
+            Ok(reply) => (reply, None),
+            Err(e) => (Default::default(), Some(e)),
+          };
+          core.post_now(HostMsg::Scm { seq, reply, error });
+        });
+      }
       W::ProjectFile { session_id, path, base, seq } => self.on_project_file(session_id, path, base, seq).await?,
       // The tool panel's terminal tabs (terminal.rs). Handled inline, so keys reach the shell in the order typed
       W::TerminalOpen { id, cwd, cols, rows } => {

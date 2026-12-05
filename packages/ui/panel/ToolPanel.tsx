@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ChartBarStacked, Folder, Globe, LayoutGrid, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ChartBarStacked, Folder, GitBranch, Globe, LayoutGrid, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -24,6 +24,7 @@ import { FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
 import { NewTab, type TabPick } from './NewTab';
 import { PluginFrame } from '../plugins/PluginFrame';
 import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
+import { ScmTab } from './Scm';
 import { pieceKey, pluginPiece, usePluginPieces } from '../pluginSlots';
 import { takeArrival } from '../plugins/arrivals';
 import { flyStandIn } from '../plugins/Pieces';
@@ -258,7 +259,7 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
   );
 });
 
-export const TAB_ICON: Record<PanelTab['kind'], LucideIcon> = { files: Folder, new: LayoutGrid, terminal: SquareTerminal, browser: Globe, plugin: Puzzle, context: ChartBarStacked };
+export const TAB_ICON: Record<PanelTab['kind'], LucideIcon> = { files: Folder, new: LayoutGrid, terminal: SquareTerminal, browser: Globe, plugin: Puzzle, context: ChartBarStacked, scm: GitBranch };
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 export function tabLabel(tab: PanelTab): string {
   switch (tab.kind) {
@@ -269,6 +270,7 @@ export function tabLabel(tab: PanelTab): string {
     case 'browser': return tab.title || (tab.url ? hostOf(tab.url) : t('panel.browser'));
     case 'plugin': return tab.title || tab.plugin;
     case 'context': return t('usage.title');
+    case 'scm': return t('panel.scm');
   }
 }
 // A tab's tooltip: a terminal's folder, a plugin piece's plugin, else its label
@@ -442,6 +444,7 @@ export function pickNewTab(tab: string, choice: TabPick, root: string) {
   if (choice.kind === 'browser') panel.openBrowser(choice.url, tab);
   else if (choice.kind === 'terminal') panel.openTerminal(root, tab);
   else if (choice.kind === 'plugin') panel.openPlugin(choice.plugin, choice.piece, choice.title, tab);
+  else if (choice.kind === 'scm') panel.openScm(tab);
   else panel.openFiles(tab);
 }
 
@@ -522,6 +525,8 @@ function ToolPanel(p: ToolPanelProps) {
           if (tab.kind === 'context') {
             return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(r, rel) => panel.openFile(r, rel)} />;
           }
+          // A change opens in the Files tab's viewer, which takes the selection
+          if (tab.kind === 'scm') return s.files ? <ScmTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} onOpen={path => panel.openFile(p.root, path)} /> : null;
           return null;
         })}
         {livePages.map(tab => {
@@ -787,8 +792,8 @@ function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan,
           <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
             onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
         )}
-        <FileTree key={root} sessionId={sessionId} root={root} shown={visible && showTree} refresh={f.refresh} mark={f.mark} changes={f.changes} active={f.file?.text === undefined ? f.file?.path : undefined} review={f.view === 'review'}
-          expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onReview={() => panel.setView(f.key, 'review')} onMention={f.mention} search={searchFiles}
+        <FileTree key={root} sessionId={sessionId} root={root} shown={visible && showTree} refresh={f.refresh} mark={f.mark} active={f.file?.text === undefined ? f.file?.path : undefined}
+          expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onMention={f.mention} search={searchFiles}
           onChanged={f.reload} openEditor={openEditor} terminal={s.terminal} />
       </div>
     </div>

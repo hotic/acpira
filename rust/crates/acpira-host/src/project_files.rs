@@ -144,7 +144,7 @@ pub async fn edit(root: &Path, edit: &ProjectEditOp, trash: bool) -> Result<(), 
   }
 }
 
-fn to_trash(path: &Path) -> Result<(), ProjectError> {
+pub(crate) fn to_trash(path: &Path) -> Result<(), ProjectError> {
   #[cfg_attr(not(target_os = "macos"), expect(unused_mut, reason = "only macOS picks a method"))]
   let mut ctx = trash::TrashContext::new();
   // The default asks Finder through AppleScript, which wants the Automation permission
@@ -286,10 +286,14 @@ pub async fn read_text(path: &Path) -> Result<String, ProjectError> {
 
 /// The file as the last commit has it: Some("") for a file the commit does not have, None outside a work tree
 pub async fn head_text(root: &Path, rel: &str) -> Option<String> {
-  git(root, &["rev-parse", "--is-inside-work-tree"]).await?;
-  // `./` keeps the path relative to the project folder rather than the work tree's top level
-  let spec = format!("HEAD:./{rel}");
-  Some(git(root, &["show", &spec]).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
+  // Asked in the file's own folder, so a repository nested in the project answers for its files (the project's own
+  // knows them only as untracked content). A deleted file's folder may be gone with it: the nearest one left stands in
+  let file = root.join(rel);
+  let dir = file.ancestors().skip(1).find(|d| d.is_dir())?;
+  git(dir, &["rev-parse", "--is-inside-work-tree"]).await?;
+  // `./` keeps the path relative to that folder rather than the work tree's top level
+  let spec = format!("HEAD:./{}", relative(dir, &file.to_string_lossy()));
+  Some(git(dir, &["show", &spec]).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
 }
 
 /// The stretches of `now` that differ from `base`, as the viewer marks them: added lines by position in `now`, removed

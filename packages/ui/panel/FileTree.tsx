@@ -1,8 +1,8 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import type { FileHit, GitMark, ProjectChange, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
+import type { FileHit, GitMark, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Layers, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
+import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -13,7 +13,6 @@ import { imeKey } from '../ui/ime';
 import { Row } from '../ui/Row';
 import { cn } from '../ui/cn';
 import { useScrollFade } from '../ui/useScrollFade';
-import { DiffStat } from '../chat/ToolCall';
 import { fileUriOf, folderUriOf, nameOf as uriName } from '../chat/drafts';
 import { carryDrafts } from '../chat/pageDrag';
 import { contextMenuCollision } from '../chat/SessionMenu';
@@ -25,16 +24,18 @@ import { panel } from './store';
 import { useNearBlocks } from './nearBlocks';
 import { isChatRoot } from './chat';
 
-// The Files tab's tree, Codex-like (picked in the LAB, 2026-10-23): a filter, the session's changed files pinned over the
-// project's folders, open folders sticking under their ancestors, git marks at rest and an @ on hover. Folders are listed
+// The Files tab's tree (picked in the LAB, 2026-10-23): a filter over the project's folders, open folders sticking under
+// their ancestors, git marks at rest and an @ on hover. What changed is the source control tab's (Scm.tsx): the tree is
+// the files, as an editor's explorer is. Folders are listed
 // one at a time as they open (projectDir); the filter searches the whole project with the composer's @ index
 
 // The fill is one tint over a base (panel.css .tree-row): hover and selection only change the tint. The lead glyph sits a
-// pixel low: centred on the line box it rode high beside the names' lowercase letters (as the session list's project folder)
-const TREE_ROW = 'tree-row group/row relative cursor-pointer gap-1.5 rounded-md pr-2 [&>.row-lead]:w-icon [&>.row-lead]:translate-y-px';
+// pixel low: centred on the line box it rode high beside the names' lowercase letters (as the session list's project folder),
+// and a step brighter than a row's own: the glyphs are the tree's left line, the chevrons before them stay dim
+export const TREE_ROW = 'tree-row group/row relative cursor-pointer gap-1.5 rounded-md pr-2 [&>.row-lead]:w-icon [&>.row-lead]:translate-y-px [&>.row-lead]:text-fg-2';
 // Share the indent and sticky offsets among all rows at the same depth.
 const depthStyles = new Map<number, { row: CSSProperties; chevron: CSSProperties; sticky: CSSProperties }>();
-function stylesAt(depth: number) {
+export function stylesAt(depth: number) {
   let styles = depthStyles.get(depth);
   if (!styles) {
     const row = { paddingLeft: `calc(var(--gap) / 2 + var(--tree-chevron) + ${depth} * var(--tree-indent))` };
@@ -184,7 +185,8 @@ const TreeRow = memo(function TreeRow({ name, path, dir, head, depth, open, mark
       // `sticky` as a class: the rows' `relative` utility outranks a position set in panel.css's components layer, which
       // left open folders relative and pushed each one down by its own sticky offset over its first child. An ignored row
       // dims its content, not itself: a stuck one has to stay opaque over the rows scrolling under it
-      className={cn(TREE_ROW, stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
+      // A marked row ends in the mark's slot, which stands under the section's last action: the slot is the row's end
+      className={cn(TREE_ROW, mark && !ignored && 'pr-0', stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
       lead={dir ? (open ? FOLDER_OPEN : FOLDER_CLOSED) : <FileGlyph name={name} />}
       trailing={
         // The git mark; a row reaches the composer by dragging it there or through its menu
@@ -197,8 +199,10 @@ const TreeRow = memo(function TreeRow({ name, path, dir, head, depth, open, mark
         ) : undefined
       }>
       {dir && (
-        <span aria-hidden className="absolute inset-y-0 flex w-tree-chevron items-center justify-center text-fg-3" style={styles.chevron}>
-          <ChevronRight strokeWidth={1.5} className={cn('size-3 transition-transform duration-(--dur-open) ease-out', open && 'rotate-90')} />
+        // The chevron fills its slot from the leading side, pulled out by its own blank margin: an open one's ink starts on
+        // the line the section labels' rows put their glyphs on
+        <span aria-hidden className="absolute inset-y-0 -ml-0.5 flex w-tree-chevron items-center text-fg-3" style={styles.chevron}>
+          <ChevronRight strokeWidth={1.5} className={cn('size-4 transition-transform duration-(--dur-open) ease-out', open && 'rotate-90')} />
         </span>
       )}
       {stuck && <span aria-hidden data-stuck-edge className="pointer-events-none absolute inset-x-0 -bottom-px h-px bg-line opacity-0" />}
@@ -269,7 +273,7 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
     // (SessionListSections.tsx EmptyProjectRow): a muted plus and its words, a row of the tree, so the name typed after
     // a click starts where the words stood
     if (!dir && !listing.error && !ctx.chat) return (
-      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1')} style={stylesAt(depth).row}
+      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1 [&>.row-lead]:text-inherit')} style={stylesAt(depth).row}
         lead={<Plus strokeWidth={1.5} className="size-icon" />}>
         <span className="truncate">{t('panel.menu.newFile')}</span>
       </Row>
@@ -279,7 +283,7 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
     if (listing.error) {
       const why = listError(listing.error);
       return (
-        <Row role="treeitem" data-read-failed onClick={() => ctx.actions.retry(dir)} title={why} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1')} style={stylesAt(depth).row}
+        <Row role="treeitem" data-read-failed onClick={() => ctx.actions.retry(dir)} title={why} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1 [&>.row-lead]:text-inherit')} style={stylesAt(depth).row}
           lead={<RotateCw strokeWidth={1.5} className="size-icon" aria-label={t('common.retry')} />}>
           <span className="truncate">{why}</span>
         </Row>
@@ -288,7 +292,7 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
     // The root's own line starts where its section's label does. A folder's starts where its entries' names would: on
     // their glyphs' column it lined up with nothing, between the folder's own glyph and its name
     return (
-      <div className={cn('flex min-h-row items-center gap-1.5 text-3 text-fg-3', !dir && 'px-2')} style={dir ? stylesAt(depth).row : undefined}>
+      <div className={cn('flex min-h-row items-center gap-1.5 text-3 text-fg-3', !dir && 'pl-0.5')} style={dir ? stylesAt(depth).row : undefined}>
         {dir && <span aria-hidden className="w-icon shrink-0" />}
         {t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}
       </div>
@@ -345,7 +349,12 @@ function Matches({ nodes, depth, ctx }: { nodes: TreeNode[]; depth: number; ctx:
 const REVEAL_CALM_FRAMES = 3;
 const REVEAL_MAX_MS = 1000;
 
-const SECTION = 'group/section flex min-h-row shrink-0 items-center gap-gap px-2 text-3 text-fg-3';
+// A section's label stands on the leading edge of the boxes around it (the filter, the rows' fills), drawn in by a
+// quarter of their radius as bare text over a box is
+// The section's actions are drawn a step under the rows' glyphs: beside a small dim label a full-size closed glyph (the
+// locate ring) outweighed everything on its line
+export const SECTION_ICON = '[&_svg]:size-3';
+const SECTION = 'group/section flex min-h-row shrink-0 items-center gap-gap pr-2 pl-0.5 text-3 text-fg-3';
 
 export interface FileTreeProps {
   sessionId: string;
@@ -354,13 +363,10 @@ export interface FileTreeProps {
   // Bumped when the project may have changed on disk (a turn ended): listed folders are read again
   refresh: number;
   mark: MarkLookup;
-  changes: ProjectChange[];
   active?: string;
-  review: boolean;
   expanded: string[];
   setExpanded: (fn: (open: string[]) => string[]) => void;
   onOpen: (path: string) => void;
-  onReview: () => void;
   onMention: (path: string) => void;
   search?: (query: string) => Promise<FileHit[]>;
   // The tree changed the project (a new entry, a rename, a delete): what is shown is read again
@@ -419,7 +425,6 @@ export function FileTree(p: FileTreeProps) {
   const [dirs, setDirs] = useState<TreeDirs>(() => lastRead.dirs.get(p.root) ?? {});
   const expanded = useMemo(() => new Set(p.expanded), [p.expanded]);
   const [seen, setSeen] = useState(() => new Set(p.expanded));
-  const [changesOpen, setChangesOpen] = useState(true);
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
   const [hits, setHits] = useState<string[]>();
@@ -659,20 +664,18 @@ export function FileTree(p: FileTreeProps) {
     retry: dir => latest.current.retry(dir),
   }));
   const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
-  const add = p.changes.reduce((n, c) => n + c.add, 0), del = p.changes.reduce((n, c) => n + c.del, 0);
-  const shownChanges = p.changes.filter(c => !q || c.path.toLowerCase().includes(q));
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
   // Nothing to filter, find or fold in a folder that holds nothing or was not read: the filter and the section's actions
   // wait for a row
-  const bare = !!dirs[''] && !dirs[''].entries.length && !p.changes.length && !query;
+  const bare = !!dirs[''] && !dirs[''].entries.length && !query;
 
   return (
     <ContextMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
-    <ContextMenu.Trigger render={<div className="flex min-h-0 flex-1 flex-col" data-tree onContextMenuCapture={target} />}>
+    <ContextMenu.Trigger render={<div className="flex min-h-0 flex-1 flex-col [--row:var(--row-dense)]" data-tree onContextMenuCapture={target} />}>
       {/* The side insets are the tool panel's when the tree sits in it (panel.css --tree-lead / --tree-trail): the filter, the
           sections and the rows share its edge lines, and the filter starts at the tab's top there (--tree-top). No rule under it, a stuck folder
           draws its own edge once the tree scrolls */}
-      {/* The filter keeps the system's menu, and the session's changes have none: only the project's own rows are entries */}
+      {/* The filter keeps the system's menu: only the project's own rows are entries */}
       <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--spacing-gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
         {!bare && <label className="flex h-ctl min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-chip px-2 text-2 focus-within:border-line-strong">
           <Search strokeWidth={1.5} className="size-3.5 shrink-0 text-fg-3" />
@@ -682,45 +685,16 @@ export function FileTree(p: FileTreeProps) {
           {query && <button type="button" onClick={() => setQuery('')} aria-label={t('panel.clear')} title={t('panel.clear')} className="text-fg-3 hover:text-fg-1"><X strokeWidth={1.5} className="size-3.5" /></button>}
         </label>}
       </div>
-      {p.changes.length > 0 && (
-        <div className="shrink-0 pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]" data-changes onContextMenu={e => e.stopPropagation()}>
-          <div className={SECTION}>
-            <button type="button" onClick={() => setChangesOpen(o => !o)} aria-expanded={changesOpen} className="flex items-center gap-1 hover:text-fg-1">
-              {t('panel.changes')}<ChevronRight strokeWidth={1.5} className={cn('size-3 opacity-0 transition-[rotate,opacity] duration-(--dur-open) group-hover/section:opacity-100', changesOpen && 'rotate-90')} />
-            </button>
-            <span className="flex-1" />
-            <DiffStat add={add} del={del} />
-          </div>
-          <Fold open={changesOpen}>
-            <div role="tree" aria-label={t('panel.changes')}>
-              <Row role="treeitem" aria-selected={p.review} onClick={p.onReview} className={cn(TREE_ROW, 'px-2', p.review ? 'text-fg-1' : 'hover:text-fg-1')}
-                lead={<Layers strokeWidth={1.5} className="size-icon" />} trailing={t('panel.fileCount', { n: p.changes.length })}>
-                <span className="truncate">{t('panel.allChanges')}</span>
-              </Row>
-              {shownChanges.map(c => {
-                const on = p.active === c.path && !p.review;
-                return (
-                  <Row key={c.path} role="treeitem" aria-selected={on} onClick={() => p.onOpen(c.path)} title={c.path}
-                    className={cn(TREE_ROW, 'px-2', on ? 'text-fg-1' : 'hover:text-fg-1', c.gone && 'line-through decoration-fg-3')}
-                    lead={<FileGlyph name={c.path} />} trailing={c.gone && !c.del ? t('panel.mark.D') : <DiffStat add={c.add} del={c.del} />}>
-                    {/* The folder gives way first (no basis), then the name truncates instead of running under the counts */}
-                    <span className="min-w-0 truncate"><Highlighted text={nameOf(c.path)} query={q} /></span>
-                    <span className="min-w-0 flex-1 truncate text-3 text-fg-3" dir="rtl"><bdi>{dirOf(c.path)}</bdi></span>
-                  </Row>
-                );
-              })}
-            </div>
-          </Fold>
-        </div>
-      )}
-      <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))]')}>
-        {/* A chat's folder is named by date and random (never by the prompt): it is titled for what it holds instead */}
-        <span className="truncate">{chat ? t('panel.chatFiles') : nameOf(p.root.replace(/\\/g, '/').replace(/\/+$/, ''))}</span>
+      {/* Its actions end on the fills' edge: the last one stands over the rows' marks */}
+      <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))] pr-0')}>
+        {/* Titled for what it holds: the folder's own name is the window's, the project row's and the tab's business, and
+            a chat's is a date and random */}
+        <span className="truncate">{t(chat ? 'panel.chatFiles' : 'panel.tree')}</span>
         <span className="flex-1" />
         {!bare && <span className="flex items-center gap-0.5 opacity-0 transition-opacity group-hover/section:opacity-100 focus-within:opacity-100">
           {p.active && !/^([a-z]:)?[\\/]/i.test(p.active) && <IconButton size="sm" title={t('panel.locate')} aria-label={t('panel.locate')}
-            onClick={locate}><Crosshair strokeWidth={1.5} /></IconButton>}
-          <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
+            onClick={locate} className={SECTION_ICON}><Crosshair strokeWidth={1.5} /></IconButton>}
+          <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])} className={SECTION_ICON}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
         </span>}
       </div>
       <div ref={treeRef} role="tree" aria-label={t('panel.tree')} className="list-fade scroll-thin relative min-h-0 flex-1 overflow-auto pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]">

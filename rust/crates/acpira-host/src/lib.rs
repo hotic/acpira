@@ -26,6 +26,7 @@ pub mod platform;
 pub mod plugins;
 pub mod preview;
 pub mod project_files;
+pub mod scm;
 pub mod providers;
 pub mod relay;
 pub mod relay_roster;

@@ -32,7 +32,9 @@ export type PanelTab =
   // while the plugin's pieces have not arrived yet
   | { id: string; kind: 'plugin'; plugin: string; piece: string; title?: string }
   // The context report of the session the panel is on (context/ContextTab.tsx), opened from the composer ring's card
-  | { id: string; kind: 'context' };
+  | { id: string; kind: 'context' }
+  // Source control of the session's project (panel/Scm.tsx), one per panel, part of the Files module
+  | { id: string; kind: 'scm' };
 
 // What a Files tab shows: a file (scrolled to `line`, with `selection` picked; `text` / `planId` for a plan outside the
 // project folder), the session's whole review, or nothing (the tree takes the tab)
@@ -72,6 +74,8 @@ interface Saved {
   explorerHidden?: boolean;
   explorerW?: number;
   chatW?: number;
+  explorerTab?: 'scm';
+  scmTree?: boolean;
 }
 
 export interface PanelState {
@@ -100,6 +104,10 @@ export interface PanelState {
   explorerHidden: boolean;
   explorerW?: number;
   chatW?: number;
+  // The files layout's explorer shows the project's tree or its source control; source control lists changes under
+  // their folders (`scmTree`) or one row a file
+  explorerTab: 'files' | 'scm';
+  scmTree: boolean;
   // Bumped by each View report: the dock widens the panel to read the report (not saved, a counter so every ask counts)
   widen?: number;
 }
@@ -135,6 +143,7 @@ function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = fa
         || (m.terminal && t.kind === 'terminal' && typeof t.cwd === 'string')
         || (t.kind === 'plugin' && typeof t.plugin === 'string' && typeof t.piece === 'string')
         || t.kind === 'context'
+        || (m.files && t.kind === 'scm')
       )).map(t => {
         if (t.kind !== 'browser') return t;
         const folder = remoteFolderOf(typeof t.folder === 'string' ? t.folder : slotFolder);
@@ -156,7 +165,7 @@ function validSlot(raw: SavedSlot | undefined, m: PanelModules = ALL_MODULES, sl
 // Files module just switched on) or nothing else is left
 function normalizeSlot(slot: PanelSlot, m: PanelModules, ensureFiles = false): PanelSlot {
   const kept = slot.tabs.filter(t => {
-    if (t.kind === 'files') return m.files;
+    if (t.kind === 'files' || t.kind === 'scm') return m.files;
     if (t.kind === 'terminal') return m.terminal;
     if (t.kind === 'browser') return m.browser;
     if (t.kind === 'plugin' || t.kind === 'context') return true;
@@ -236,6 +245,8 @@ function restore(): PanelState {
     explorerHidden: saved?.explorerHidden === true,
     ...(typeof saved?.explorerW === 'number' ? { explorerW: saved.explorerW } : {}),
     ...(typeof saved?.chatW === 'number' ? { chatW: saved.chatW } : {}),
+    explorerTab: saved?.explorerTab === 'scm' ? 'scm' : 'files',
+    scmTree: saved?.scmTree === true,
   };
 }
 
@@ -244,7 +255,7 @@ const listeners = new Set<() => void>();
 const current = () => (state ??= restore());
 
 function persist(s: PanelState) {
-  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW } = s;
+  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree } = s;
   const savedSlots: Record<string, SavedSlot> = {};
   for (const [k, v] of Object.entries(slots)) {
     if (!v) continue;
@@ -268,6 +279,8 @@ function persist(s: PanelState) {
     explorerHidden: explorerHidden || undefined,
     explorerW,
     chatW,
+    ...(explorerTab === 'scm' ? { explorerTab } : {}),
+    scmTree: scmTree || undefined,
   } satisfies Saved);
 }
 
@@ -647,6 +660,17 @@ export const panel = {
     update({ open: true, tabs: [...s.tabs, tab], tab: tab.id, widen });
     return tab.id;
   },
+  // Source control: the tab already showing it takes the selection, else a new one (or the new-tab page `replace`)
+  openScm(replace?: string): string {
+    const s = current();
+    const same = s.tabs.find(t => t.kind === 'scm');
+    if (same) { update({ open: true, tab: same.id, tabs: replace ? s.tabs.filter(t => t.id !== replace) : s.tabs }); return same.id; }
+    const tab: PanelTab = { id: nextId('scm'), kind: 'scm' };
+    update({ open: true, tabs: replace ? s.tabs.map(t => (t.id === replace ? tab : t)) : [...s.tabs, tab], tab: tab.id });
+    return tab.id;
+  },
+  setExplorerTab(explorerTab: 'files' | 'scm') { update({ explorerTab }); },
+  setScmTree(scmTree: boolean) { update({ scmTree }); },
   // The plugins' pieces in effect changed: tabs of pieces gone close everywhere, the rest keep their piece's title
   syncPlugins() {
     const s = current();

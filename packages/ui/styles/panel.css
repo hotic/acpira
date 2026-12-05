@@ -13,9 +13,9 @@
   --tree-share: 38%;
   /* What the viewer keeps for code when the tree is dragged wider */
   --viewer-min: 280px;
-  /* One tree level; the disclosure chevron's slot */
+  /* One tree level; the disclosure chevron's slot (its glyph and the breath before the row's own) */
   --tree-indent: 8px;
-  --tree-chevron: 16px;
+  --tree-chevron: 18px;
   /* The viewer: a changed line's bar, the line numbers' column, the overview ruler at the right edge */
   --code-bar: 3px;
   --code-gutter: 6ch;
@@ -139,6 +139,8 @@
      folders composite the tint over the opaque canvas base so rows scrolling under them stay hidden, while only --tint
      eases so opening or closing a folder under the pointer never blinks its hover (the LAB, 2026-10-23) */
   [data-tree] .tree-row { background-color: var(--tint); transition: --tint 120ms ease-out, color 120ms ease-out; }
+  /* Folders carry a wash of their stroke, so a folder and a file differ by mass as well as by outline */
+  [data-tree] .tree-row > .row-lead :is(.lucide-folder, .lucide-folder-open) { fill: color-mix(in srgb, currentColor 22%, transparent); }
   [data-tree] .tree-row:hover, [data-tree] .tree-row[data-menu-open] { --tint: var(--hover); }
   [data-tree] .tree-row[aria-selected="true"] { --tint: var(--active); }
   /* Open folders stick under their ancestors while their own rows scroll by; the rule under one shows once it is stuck */

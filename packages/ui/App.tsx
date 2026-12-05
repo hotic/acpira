@@ -19,7 +19,7 @@ import { setProviderMarks } from './chrome/marks';
 import { setProviderBrands } from '@acpira/shared/models';
 import { lookFromSettings, resolveTheme } from './look';
 import { useVsCodeTheme } from './useVsCodeTheme';
-import { settleProject } from './panel/api';
+import { settleProject, settleScm } from './panel/api';
 import { replyBytes, settleContext } from './context/api';
 import { deliverToBrowserTab, installBrowserTabs, setRecentPages } from './panel/browserTabs';
 import { panel, panelState } from './panel/store';
@@ -497,6 +497,7 @@ export function App() {
         case 'diffSource': diffRequests.settle(m.seq, m.source); break;
         case 'imageBlob': imageBlobRequests.settle(m.seq, m.blob); break;
         case 'projectDir': case 'projectStatus': case 'projectFile': case 'projectEdit': case 'sessionChanges': settleProject(m); break;
+        case 'scm': settleScm(m); break;
         case 'sessionContext': case 'sessionContextItem': case 'sessionContextRaw': settleContext(m); break;
         case 'terminalOutput': case 'terminalState': deliverTerminal(m); break;
         // SSH hosts: the pushed list, the ~/.ssh/config hosts and the remote folder picker's listings (remote/api.ts)
