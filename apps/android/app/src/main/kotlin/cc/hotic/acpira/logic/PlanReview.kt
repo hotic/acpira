@@ -132,19 +132,19 @@ class PlanExecutor(controls: SessionControls, selected: String?, brandOf: (Sessi
   val families: List<ModelFamily> = control?.let { ModelCatalog.group(it.options, brandOf) }.orEmpty()
   val family: ModelFamily? = families.firstOrNull { f -> f.variants.any { it.id == value } }
   val variant: ModelVariant? = family?.variants?.firstOrNull { it.id == value }
-  /** The chip's faint parameters: the variant's effort, Fast and 1M, then the session's reasoning level */
+  /** The chip's faint parameters: effort (variant or session reasoning), then Fast, then 1M */
   val meta: String? = run {
     val tags = ArrayList<String>()
-    variant?.let { v ->
-      if (v.effort.isNotEmpty()) tags += v.effort
-      if (v.fast) tags += "Fast"
-      if (v.long) tags += "1M"
-    }
-    if (variant?.effort.isNullOrEmpty()) {
+    val variantEffort = variant?.effort.orEmpty()
+    if (variantEffort.isNotEmpty()) {
+      tags += variantEffort
+    } else {
       controls.options.firstOrNull { ComposerControls.isReasoning(it) }?.let { c ->
         c.options.firstOrNull { it.id == c.value }?.let { tags += ComposerControls.effortLabel(it) }
       }
     }
+    if (variant?.fast == true) tags += "Fast"
+    if (variant?.long == true) tags += "1M"
     tags.takeIf { it.isNotEmpty() }?.joinToString(" ")
   }
 

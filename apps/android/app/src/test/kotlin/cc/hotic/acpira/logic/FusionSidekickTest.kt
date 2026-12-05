@@ -181,6 +181,11 @@ class FusionSidekickTest {
     assertEquals(true, c.sidekickFast?.on)
     c.sidekickFast?.set(false)
     assertEquals(listOf("model=opus-5-5-fast", "host_sidekick=droid/opus-5-5"), sets)
+
+    // Plan executor chip puts native reasoning effort before embedded Fast Mode
+    val effort = ConfigControl("reasoning_effort", "Reasoning", "thought_level", options = options("low" to "Low", "medium" to "Medium"), value = "medium")
+    val plan = PlanExecutor(SessionControls(options = listOf(lead.copy(value = "opus-5-5-fast"), effort)), null) { null }
+    assertEquals("Medium Fast", plan.meta)
   }
 
   @Test fun ultraFastKeepsNameSpeedJoinsModelConfigAndAgentJoinsLeftControls() {

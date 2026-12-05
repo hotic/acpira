@@ -165,32 +165,37 @@ function levelTag(label: string): ChipTagItem {
 }
 
 // The model chip's badges, in the order they give way when the toolbar is narrow: effort (or Ultra), then Fast, then the
-// rest. Provider identity stays in the expanded list; the chip reads as one model name plus its parameters. `standard` is
-// the localized name of an embedded family's level-less variant
+// rest — regardless of whether a parameter comes from the model name (Droid's "Opus 5.5 Fast Mode") or a native control.
+// Provider identity stays in the expanded list; the chip reads as one model name plus its parameters. `standard` is the
+// localized name of an embedded family's level-less variant
 export function chipTags(cur: ModelFamily | undefined, curVar: ModelVariant | undefined, reasoning: ConfigControl[], modelConfig: ConfigControl[], standard: string): ChipTagItem[] {
-  const tags: ChipTagItem[] = [];
+  const efforts: ChipTagItem[] = [];
+  const speeds: ChipTagItem[] = [];
+  const rest: ChipTagItem[] = [];
   const fast: ChipTagItem = { label: 'Fast', short: '', fast: true };
   const ultraFast: ChipTagItem = { label: 'Ultra Fast', short: '', fast: true, ultraFast: true };
   // Devin 3000.12 bakes one lead level into each Fusion id ("Claude Fable 5.2 Medium + …") next to its own thought_level
   // select: the select is the effort that runs, so the baked level stays in the pair's tooltip, not on the chip
   const nativeLevel = reasoning.some(control => !!reasoningChip(control));
   if (cur && curVar && (curVar.lead || cur.efforts.length > 1 || curVar.effort || curVar.fast || curVar.long)) {
-    if (curVar.effort && !(curVar.lead && nativeLevel)) tags.push(levelTag(curVar.effort));
+    if (curVar.effort && !(curVar.lead && nativeLevel)) efforts.push(levelTag(curVar.effort));
     // The localized Standard shortens to its first character (S, 标)
-    else if (!curVar.lead && cur.efforts.length > 1) tags.push({ label: standard, short: Array.from(standard)[0] ?? '' });
-    if (curVar.fast) tags.push(fast);
-    if (curVar.long) tags.push({ label: '1M' });
+    else if (!curVar.lead && cur.efforts.length > 1) efforts.push({ label: standard, short: Array.from(standard)[0] ?? '' });
+    if (curVar.fast) speeds.push(fast);
+    if (curVar.long) rest.push({ label: '1M' });
   }
   // Codex's real `ultra` effort and Claude's host-made Ultra level (ultracode) read the same: an Ultra badge
   for (const control of reasoning) {
     const level = reasoningChip(control);
-    if (level) tags.push(levelTag(level));
+    if (level) efforts.push(levelTag(level));
   }
   for (const control of modelConfig) {
     const label = modelConfigChip(control);
-    if (label) tags.push(isFastControl(control) ? (speedTier(control) === 'ultrafast' ? ultraFast : fast) : { label });
+    if (!label) continue;
+    if (isFastControl(control)) speeds.push(speedTier(control) === 'ultrafast' ? ultraFast : fast);
+    else rest.push({ label });
   }
-  return tags;
+  return [...efforts, ...speeds, ...rest];
 }
 
 // Settings rows reuse composer labels; hide/show keys stay on the original ACP names.

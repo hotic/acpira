@@ -554,6 +554,14 @@ private let fusionOptions: [SessionOption] = [
     #expect(tags.map(\.label) == ["XHigh", "Fast"])
     #expect(tags[1].fast)
     #expect(ComposerControls.chipTags(fams[1], fams[1].variants[0], reasoning: [], modelConfig: [], standard: "标准").isEmpty)
+
+    // Embedded Fast Mode (Factory Droid) with a native reasoning control still puts effort before Fast
+    let droid = ModelCatalog.group(opts(["Opus 5.5", "Opus 5.5 Fast Mode"]))[0]
+    let droidFast = droid.variants.first { $0.fast }!
+    let medium = control(#"{"id":"reasoning_effort","name":"Reasoning","category":"thought_level","value":"medium","options":[{"id":"low","name":"Low"},{"id":"medium","name":"Medium"},{"id":"high","name":"High"}]}"#)
+    let mixed = ComposerControls.chipTags(droid, droidFast, reasoning: [medium], modelConfig: [], standard: "标准")
+    #expect(mixed.map(\.label) == ["Medium", "Fast"])
+    #expect(mixed[1].fast)
   }
 
   @Test func everyFastShapeIsOneSwitch() {
