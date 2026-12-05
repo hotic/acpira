@@ -1,5 +1,8 @@
 package cc.hotic.acpira.ui.files
 
+import android.util.Base64
+import android.view.ViewGroup
+import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -48,6 +51,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.viewinterop.AndroidView
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
@@ -69,6 +73,7 @@ import cc.hotic.acpira.store.changeStarts
 import cc.hotic.acpira.store.fileName
 import cc.hotic.acpira.store.folderOf
 import cc.hotic.acpira.store.isMarkdownPath
+import cc.hotic.acpira.store.isSvgPath
 import cc.hotic.acpira.store.joinPath
 import cc.hotic.acpira.store.markdownPreviewText
 import cc.hotic.acpira.ui.DiffStatText
@@ -165,15 +170,17 @@ private var previewMarkdown = true
 
 /**
  * One project file, read-only, its changes marked; opens at [line] or else at the first change. A Markdown file opens
- * rendered unless a link named its line, with a bar toggle back to the marked source. A video or a picture, and a file
- * that is binary or over the text limit, offers its download instead (FileDownload)
+ * rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. A video or a
+ * picture, and a file that is binary or over the text limit, offers its download instead (FileDownload)
  */
 @Composable
 fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
   val direct = remember(path) { opensDirectly(path) }
   var content by remember(session, path) { mutableStateOf<FileContent?>(null) }
   // A linked line can only be placed in the source
-  var preview by remember(path) { mutableStateOf(isMarkdownPath(path) && line == null && previewMarkdown) }
+  val svg = remember(path) { isSvgPath(path) }
+  // An SVG opens drawn, whatever Markdown was last left in
+  var preview by remember(path) { mutableStateOf(line == null && (svg || isMarkdownPath(path) && previewMarkdown)) }
   LaunchedEffect(session, path) { if (!direct) content = model.files.file(session, path) }
   val lines = (content as? FileContent.Lines)?.lines
   val starts = remember(lines) { lines?.let(::changeStarts).orEmpty() }
@@ -200,10 +207,13 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
             Lucide("chevronDown", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("panel.nextChange"))
           }
         }
-        if (lines != null && isMarkdownPath(path)) {
-          IconButton(onClick = { preview = !preview; previewMarkdown = preview }, modifier = Modifier.testTag("file.preview")) {
+        if (lines != null && (svg || isMarkdownPath(path))) {
+          IconButton(onClick = { preview = !preview; if (!svg) previewMarkdown = preview }, modifier = Modifier.testTag("file.preview")) {
             // The glyph names where the toggle goes: the source from the preview, the preview from the source
-            Lucide(if (preview) "code" else "bookOpen", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("panel.markdownPreview"))
+            Lucide(
+              if (preview) "code" else if (svg) "image" else "bookOpen", Palette.fg1, size = Metrics.iconCtl,
+              contentDescription = t(if (svg) "panel.imagePreview" else "panel.markdownPreview"),
+            )
           }
         }
       }
@@ -215,6 +225,7 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
         direct -> Download(model, session, path, null)
         c is FileContent.Failed && (c.error == ProjectError.Binary || c.error == ProjectError.TooLarge) ->
           Download(model, session, path, message(c.error))
+        c is FileContent.Lines && preview && svg -> SvgPreview(c.lines)
         c is FileContent.Lines && preview -> MarkdownPreview(model, session, path, c.lines)
         c is FileContent.Lines -> SourceRows(c.lines, path, line, starts, listState)
         c is FileContent.Failed -> Text(
@@ -278,6 +289,43 @@ private fun SourceRows(lines: List<DiffLine>, path: String, line: Int?, starts: 
       }
     }
   }
+}
+
+/**
+ * An SVG drawn from its source (FileViewer.tsx SvgPreview): as an image in a page without scripts, so its own never run
+ * and it loads nothing, fitted to the page and zoomed by a pinch. The page's background shows around it
+ */
+@Composable
+private fun SvgPreview(lines: List<DiffLine>) {
+  val pad = Metrics.pad.value.toInt()
+  val html = remember(lines) {
+    val svg = lines.filter { it.kind != DiffLine.Kind.del }.joinToString("\n") { it.code }
+    val style = "html,body{margin:0;height:100%;background:transparent}" +
+      "img{display:block;box-sizing:border-box;width:100%;height:100%;padding:${pad}px;object-fit:contain}"
+    "<!doctype html><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>$style</style>" +
+      "<img src=\"data:image/svg+xml;base64,${Base64.encodeToString(svg.toByteArray(), Base64.NO_WRAP)}\">"
+  }
+  AndroidView(
+    factory = { context ->
+      WebView(context).apply {
+        // A web view without them takes its height from its content, and the page's 100% is then nothing
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        setBackgroundColor(0)
+        settings.builtInZoomControls = true
+        settings.displayZoomControls = false
+        settings.blockNetworkLoads = true
+        settings.allowFileAccess = false
+      }
+    },
+    update = { web ->
+      // Loaded once per source: every recomposition comes through here
+      if (web.tag != html) {
+        web.tag = html
+        web.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+      }
+    },
+    modifier = Modifier.fillMaxSize().navigationBarsPadding().testTag("file.svg"),
+  )
 }
 
 /** The file as it is now, rendered the way a reply is; its file links open from the file's folder */

@@ -82,8 +82,8 @@ struct DiffCounts: View {
 @MainActor private var previewMarkdown = true
 
 /// One project file, read-only, its changes marked; opens at `line` or else at the first change. A Markdown file
-/// opens rendered unless a link named its line, with a bar toggle back to the marked source. A video or a picture, and
-/// a file that is binary or over the text limit, offers its download instead (`FileDownload`)
+/// opens rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. What
+/// Quick Look shows (`FileDownload.Kind`), and a file that is binary or over the text limit, offers its download instead
 struct FileScreen: View {
   let sessionId: String
   let path: String
@@ -101,7 +101,8 @@ struct FileScreen: View {
     self.path = path
     self.line = line
     // A linked line can only be placed in the source
-    _preview = State(initialValue: isMarkdownPath(path) && line == nil && previewMarkdown)
+    // An SVG opens drawn, whatever Markdown was last left in
+    _preview = State(initialValue: line == nil && (isSvgPath(path) || isMarkdownPath(path) && previewMarkdown))
   }
 
   var body: some View {
@@ -112,7 +113,7 @@ struct FileScreen: View {
       case .failed(let error)? where error == .binary || error == .tooLarge:
         FileDownload(sessionId: sessionId, path: path, reason: message(error))
       case .lines(let lines)? where preview:
-        markdownPreview(lines)
+        if isSvgPath(path) { SvgPreview(text: currentText(lines)) } else { markdownPreview(lines) }
       case .lines(let lines)?:
         rows(lines)
       case .failed(let error)?:
@@ -130,16 +131,17 @@ struct FileScreen: View {
       content = await model.file(sessionId, path: path)
     }
     .toolbar {
-      if isMarkdownPath(path), case .lines? = content {
+      let svg = isSvgPath(path)
+      if svg || isMarkdownPath(path), case .lines? = content {
         ToolbarItem(placement: .primaryAction) {
           Button {
             preview.toggle()
-            previewMarkdown = preview
+            if !svg { previewMarkdown = preview }
           } label: {
-            Image(systemName: preview ? "book.fill" : "book")
+            Image(systemName: (svg ? "photo" : "book") + (preview ? ".fill" : ""))
           }
           .barButtonBase()
-          .accessibilityLabel(Text(web: t("panel.markdownPreview")))
+          .accessibilityLabel(Text(web: t(svg ? "panel.imagePreview" : "panel.markdownPreview")))
           .accessibilityAddTraits(preview ? .isSelected : [])
         }
       }
@@ -215,9 +217,8 @@ struct FileScreen: View {
 
   /// The file as it is now, rendered the way a reply is; its file links open from the file's folder
   private func markdownPreview(_ lines: [DiffLine]) -> some View {
-    let text = lines.filter { $0.kind != .del }.map(\.code).joined(separator: "\n")
-    return ScrollView(.vertical) {
-      Prose(markdown: markdownPreviewText(text))
+    ScrollView(.vertical) {
+      Prose(markdown: markdownPreviewText(currentText(lines)))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Metrics.pad)
     }
@@ -260,6 +261,11 @@ struct FileScreen: View {
   }
 }
 
+/// The file as it is now: its rows without the removed lines put back
+nonisolated func currentText(_ lines: [DiffLine]) -> String {
+  lines.filter { $0.kind != .del }.map(\.code).joined(separator: "\n")
+}
+
 /// Where each run of changed lines starts
 nonisolated func changeStarts(_ lines: [DiffLine]) -> [Int] {
   lines.indices.filter { i in lines[i].kind != .ctx && (i == 0 || lines[i - 1].kind == .ctx) }
@@ -271,6 +277,8 @@ nonisolated func isMarkdownPath(_ path: String) -> Bool {
   guard let dot = name.lastIndex(of: ".") else { return false }
   return ["md", "markdown", "mdx"].contains(name[name.index(after: dot)...].lowercased())
 }
+
+nonisolated func isSvgPath(_ path: String) -> Bool { fileName(path).lowercased().hasSuffix(".svg") }
 
 /// FileViewer.tsx previewText: YAML front matter (a plan's or a skill's header) would render as a rule and a setext
 /// heading, so it shows as a YAML block
