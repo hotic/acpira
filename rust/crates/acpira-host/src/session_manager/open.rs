@@ -372,9 +372,9 @@ impl SessionManager {
       st.live.insert(id.to_owned(), s.clone());
     }
     self.emit_session(&s);
-    if queued_id.is_some() {
-      self.emit_sessions();
-    }
+    // With a prompt to send (this one, or one a stalled promotion kept) the list shows it working from here on: a
+    // promotion that stalls then reads as work that failed, which is how a peer's plugins hear of it (`attention_edges`)
+    self.emit_sessions();
     s.start().await;
     s.adopt_controls_held(settings).await;
     self.sync_leases();

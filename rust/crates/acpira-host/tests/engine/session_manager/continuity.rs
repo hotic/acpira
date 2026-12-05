@@ -116,6 +116,9 @@ async fn a_promotion_stopped_on_sign_in_lets_the_owners_copies_land() {
   assert_eq!(stalled["status"], "auth_required", "{:#?}", m.logs());
   assert_eq!(stalled["queued"][0]["text"], "keep me");
   assert!(m.m.live_session(&record.id).is_none());
+  // Its record says nothing happened; the list must not, with a prompt nobody ran
+  let listed = m.m.sessions().into_iter().find(|s| s.id == record.id).unwrap();
+  assert_eq!(listed.state, Some(acpira_shared::transcript::SummaryState::Error));
   record.updated_at = "2026-01-02T00:00:00.000Z".into();
   record.turns.extend(serde_json::from_value::<Vec<Turn>>(json!([
     { "role": "user", "text": "owner kept going" },

@@ -820,6 +820,38 @@ mod tests {
   }
 
   #[test]
+  fn a_host_list_tells_what_wants_attention() {
+    use super::events::attention_edges;
+    let summary = |id: &str, state: Option<&str>, done: Option<i64>, question: bool| -> SessionSummary {
+      serde_json::from_value(json!({ "id": id, "agent": "droid", "title": "", "cwd": "/w", "updatedAt": "", "completedAt": done,
+        "state": state, "question": question.then_some(true) })).unwrap()
+    };
+    let before = [
+      summary("finished", Some("working"), None, false),
+      summary("stopped", Some("working"), None, false),
+      // A copy whose promotion stalls there: working while it starts, then listed as failed
+      summary("stalled", Some("working"), Some(1), false),
+      summary("asks", Some("working"), None, false),
+      summary("still-asks", Some("waiting"), None, true),
+      // An old failed session the host merely opened: no work stopped
+      summary("opened", None, Some(1), false),
+      summary("idle", None, Some(1), false),
+    ];
+    let items = [
+      summary("finished", Some("unread"), Some(2), false),
+      summary("stopped", None, None, false),
+      summary("stalled", Some("error"), Some(1), false),
+      summary("asks", Some("waiting"), None, true),
+      summary("still-asks", Some("waiting"), None, true),
+      summary("opened", Some("error"), Some(1), false),
+      summary("idle", None, Some(1), false),
+      summary("new", Some("error"), None, false),
+    ];
+    let edges: Vec<(String, &str, Option<&str>)> = attention_edges(&before, &items).into_iter().map(|(s, kind, reason)| (s.id, kind, reason)).collect();
+    assert_eq!(edges, [("finished".to_owned(), "done", None), ("stalled".to_owned(), "error", None), ("asks".to_owned(), "waiting", Some("question"))]);
+  }
+
+  #[test]
   fn host_summary_ranking_prefers_newer_completed_owner_over_stale_copy() {
     use super::actions::summary_rank;
     let moved_owner: SessionSummary = serde_json::from_value(json!({

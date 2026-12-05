@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use acpira_shared::protocol::{HostMsg, RawJson};
 use acpira_shared::session_patch::{LastTurnParts, ViewParts};
-use acpira_shared::transcript::SessionSummary;
+use acpira_shared::transcript::{SessionSummary, SummaryState};
 
 use super::blobs::blob_refs;
 use super::{HostRun, LIST_VIEW, SessionManager, Shown, host_folder_selected, local_folder};
@@ -202,6 +202,7 @@ impl SessionManager {
       return;
     }
     self.emit_host_turns_ended(run, &items);
+    self.emit_host_attention(run, &items);
     run.deleted.lock().retain(|id, until| *until > tokio::time::Instant::now() && !items.iter().any(|s| &s.id == id));
     self.save_host_list(&run.alias, &items);
     *run.items.lock() = items;
@@ -237,6 +238,20 @@ impl SessionManager {
     let ended = turns_ended(&run.items.lock(), items);
     for s in ended {
       rt.emit("turn.ended", || json!({ "session": s.id, "agent": s.agent, "cwd": s.cwd, "host": run.alias }));
+    }
+  }
+
+  /// `session.attention` for this engine's plugins from a host-run session's list entry, as `emit_host_turns_ended` tells
+  /// them `turn.ended`: the host's engine watches the session, so nothing here would say that it waits on the user,
+  /// finished or failed (a copy whose promotion stopped there on sign-in included). `host` names where it ran; the
+  /// entry holds no `detail`, `session/get` reads the view from the host
+  fn emit_host_attention(&self, run: &Arc<HostRun>, items: &[SessionSummary]) {
+    let Some(rt) = self.deps.plugin_runtime.as_ref().filter(|rt| rt.hears("session.attention")) else { return };
+    let edges = attention_edges(&run.items.lock(), items);
+    for (s, kind, reason) in edges {
+      rt.emit("session.attention", || {
+        json!({ "session": s.id, "agent": s.agent, "cwd": s.cwd, "host": run.alias, "kind": kind, "reason": reason, "title": s.title, "detail": "" })
+      });
     }
   }
 
@@ -378,6 +393,29 @@ pub(super) fn turns_ended(before: &[SessionSummary], items: &[SessionSummary]) -
       before.iter().find(|b| b.id == s.id).is_some_and(|b| b.completed_at.is_none_or(|was| done > was))
     })
     .cloned()
+    .collect()
+}
+
+/// The edges of a new host list a user away from those sessions wants to hear about, as `watch_attention` finds them
+/// for a session run here: `(entry, kind, reason)`. A card now waiting (`waiting`, on a `question` or a `permission`),
+/// and work that stopped: on a failure (`error`) or with a finished turn (`done`; a turn the user stopped leaves no
+/// `completedAt` and is silent). Only an entry that was busy tells of a stop, so an old failed session merely opened
+/// there says nothing, and a session first seen tells nothing at all
+pub(super) fn attention_edges(before: &[SessionSummary], items: &[SessionSummary]) -> Vec<(SessionSummary, &'static str, Option<&'static str>)> {
+  use SummaryState::{Background, Error, Unread, Waiting, Working};
+  items
+    .iter()
+    .filter_map(|s| {
+      let was = before.iter().find(|b| b.id == s.id)?;
+      let was_busy = matches!(was.state, Some(Working | Waiting | Background));
+      let (kind, reason) = match s.state {
+        Some(Waiting) if was.state != Some(Waiting) => ("waiting", Some(if s.question == Some(true) { "question" } else { "permission" })),
+        Some(Error) if was_busy => ("error", None),
+        Some(Unread) | None if was_busy && s.completed_at.is_some() => ("done", None),
+        _ => return None,
+      };
+      Some((s.clone(), kind, reason))
+    })
     .collect()
 }
 

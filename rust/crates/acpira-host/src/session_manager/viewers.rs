@@ -68,7 +68,7 @@ pub(super) async fn flush_loop(weak: Weak<SessionManager>) {
 
 impl SessionManager {
   pub fn sessions(&self) -> Vec<SessionSummary> {
-    let (index, live, unread, elsewhere, deleting, trash) = {
+    let (index, live, unread, elsewhere, deleting, trash, stalled) = {
       let st = self.state.lock();
       // Run by another engine: its entry as that engine announced it (one owner per session, so ids never collide)
       let elsewhere = (!st.elsewhere.is_empty()).then(|| st.elsewhere.values().flatten().map(|s| (s.id.clone(), s.clone())).collect::<HashMap<_, _>>());
@@ -79,6 +79,9 @@ impl SessionManager {
         elsewhere,
         st.deleting.clone(),
         (!st.trash.is_empty()).then(|| st.trash.keys().cloned().collect::<HashSet<_>>()),
+        // A copy whose promotion stopped (sign-in, a missing CLI) with prompts nobody ran: listed as failed, never as
+        // a session with nothing going on, which is all its record says
+        st.stalled_copies.iter().filter(|(_, (_, stall))| !stall.queue.is_empty()).map(|(id, _)| id.clone()).collect::<HashSet<_>>(),
       )
     };
     let mark = |mut s: SessionSummary, live_state: Option<SummaryState>| {
@@ -104,7 +107,10 @@ impl SessionManager {
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),
-        (None, None) => mark(s, None),
+        (None, None) => {
+          let failed = stalled.contains(&s.id).then_some(SummaryState::Error);
+          mark(s, failed)
+        }
       };
       merged.push(session);
     }

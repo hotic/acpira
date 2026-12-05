@@ -84,7 +84,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Events
 
-- Live only, from the engine owning the session; an SSH host's session raises a bare `turn.ended` when its `completedAt` moves on (`hosts/events.rs`). `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides.
+- Live only, from the engine owning the session; an SSH host's list entry raises a bare `turn.ended` and `session.attention` here (`hosts/events.rs`). `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides.
 
 ## Session API
 
