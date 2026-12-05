@@ -123,10 +123,16 @@ export function isWaiting(node: SubagentSummary): boolean {
   return !!node.permissions?.length || !!node.question;
 }
 
+// Alive child parked on its board (Antigravity swarm worker in wake_mode mentions/anything); pending user cards win
+export function isIdle(node: SubagentSummary): boolean {
+  return node.state === 'running' && !!node.idle && !isWaiting(node);
+}
+
 // Header tallies like "2 running · 1 waiting · 3 done"; a node waiting on a card counts in both buckets
 export function countsLabel(nodes: SubagentSummary[], t: T): string {
   const buckets: [MsgKey, number][] = [
-    ['subagents.running', nodes.filter(n => n.state === 'running').length],
+    ['subagents.running', nodes.filter(n => n.state === 'running' && !isIdle(n)).length],
+    ['subagents.idle', nodes.filter(isIdle).length],
     ['subagents.waiting', nodes.filter(isWaiting).length],
     ['subagents.completed', nodes.filter(n => n.state === 'completed').length],
     ['subagents.failed', nodes.filter(n => n.state === 'failed').length],
@@ -167,6 +173,7 @@ export function flattenTree(all: SubagentSummary[]): { node: SubagentSummary; de
 }
 
 export function stateLabel(node: SubagentSummary, t: T): string {
+  if (isIdle(node)) return t('subagents.state.idle');
   return t(`subagents.state.${node.state}` as MsgKey);
 }
 
@@ -174,10 +181,16 @@ export function subagentTitle(node: SubagentSummary, t: T): string {
   return node.title ?? node.role ?? t('subagents.untitled');
 }
 
-// The group row's second line: a pending decision beats the live activity, a finished child quotes its result
+// The group row's second line: a pending decision beats the live activity, a finished or parked child quotes its latest report
 export function secondLine(node: SubagentSummary, t: T): string {
   if (node.permissions?.length) return t('host.awaitingApproval');
   if (node.question) return t('host.awaitingAnswers');
+  if (isIdle(node)) {
+    if (node.activity) return node.activity;
+    const line = node.result && firstPlainLine(resultText(node.result));
+    if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+    return stateLabel(node, t);
+  }
   if (node.state === 'running') return node.activity ?? t('host.working');
   const line = node.result && firstPlainLine(resultText(node.result));
   if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;

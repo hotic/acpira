@@ -1065,6 +1065,7 @@ export const zhCN = {
 
   'subagents.group': '子代理 {n}',
   'subagents.running': '{n} 运行中',
+  'subagents.idle': '{n} 待命',
   'subagents.waiting': '{n} 待处理',
   'subagents.completed': '{n} 已完成',
   'subagents.failed': '{n} 失败',
@@ -1082,6 +1083,7 @@ export const zhCN = {
   'subagents.descendants': '{n} 子代理',
   'subagents.toolCount': '{n} 次工具调用',
   'subagents.state.running': '运行中',
+  'subagents.state.idle': '待命',
   'subagents.state.completed': '已完成',
   'subagents.state.failed': '失败',
   'subagents.state.cancelled': '已取消',

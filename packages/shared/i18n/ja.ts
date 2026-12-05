@@ -1043,6 +1043,7 @@ export const ja = {
 
   'subagents.group': 'サブエージェント {n}',
   'subagents.running': '{n} 実行中',
+  'subagents.idle': '{n} 待機',
   'subagents.waiting': '{n} 待機中',
   'subagents.completed': '{n} 完了',
   'subagents.failed': '{n} 失敗',
@@ -1060,6 +1061,7 @@ export const ja = {
   'subagents.descendants': 'サブエージェント {n} 個',
   'subagents.toolCount': 'ツール呼び出し {n} 回',
   'subagents.state.running': '実行中',
+  'subagents.state.idle': '待機',
   'subagents.state.completed': '完了',
   'subagents.state.failed': '失敗',
   'subagents.state.cancelled': 'キャンセル',

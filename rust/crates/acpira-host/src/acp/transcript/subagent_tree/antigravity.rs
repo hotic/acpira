@@ -61,6 +61,17 @@ impl SubagentTree {
     let Some(tid) = u.get("toolCallId").and_then(Value::as_str) else { return false };
     let Some((child_cid, _)) = split_child_tool_call_id(tid, root_peer) else { return false };
     let node_id = self.open_or_find_antigravity_child(child_cid, ctx);
+    // A fresh in-flight wire tool call wakes a parked swarm worker immediately before the next disk poll lands
+    let active_call = match u.get("status").and_then(Value::as_str) {
+      Some("pending" | "in_progress") => true,
+      None => kind == "tool_call",
+      _ => false,
+    };
+    if active_call
+      && let Some(i) = self.idx(&node_id)
+    {
+      self.nodes[i].agy_waiting = false;
+    }
     self.apply_child(&node_id, u, ctx);
     true
   }
@@ -596,15 +607,18 @@ mod tests {
     assert_eq!(s.model.as_deref(), Some("gemini-4-neon-xhigh"));
     assert_eq!(s.tool_count, 1);
     assert_eq!(s.state, SubagentState::Running);
+    assert_eq!(s.idle, Some(true));
     assert_eq!(s.activity.as_deref(), Some("@core The form is ready"));
+    assert!(!t.transcript(&launch_node_id).unwrap().2, "parked swarm worker inspector must not show running");
     // Root turn has only the launch call block, no leftover stand-in anchor
     assert_eq!(root.turns[0].as_agent().unwrap().blocks.len(), 1);
 
     // 4. Parent prompt finishes (`end_turn`): worker outlives prompt under `native_outlive = true`
     t.settle("prompt-returned", true);
     assert_eq!(t.summaries()[0].core.state, SubagentState::Running);
+    assert_eq!(t.summaries()[0].core.idle, Some(true));
 
-    // 5. Subsequent wire call routes directly to the merged node
+    // 5. Subsequent wire call routes directly to the merged node and wakes it from standby immediately
     let child_call_2 = json!({
       "sessionUpdate": "tool_call",
       "toolCallId": format!("{child_id}:call_run_2"),
@@ -615,6 +629,8 @@ mod tests {
     });
     assert!(t.route_antigravity_child(&child_call_2, Some(root_id), &mut RouteCtx { turn_index: 0, root_turns: &mut root.turns }));
     assert_eq!(t.summaries()[0].core.tool_count, 2);
+    assert_eq!(t.summaries()[0].core.idle, None);
+    assert!(t.transcript(&launch_node_id).unwrap().2, "woken swarm worker inspector resumes running");
     assert!(t.summaries()[0].core.activity.as_deref().unwrap_or("").contains("cargo test"));
 
     // 6. Worker killed on disk -> completed with latest board post as result
@@ -637,6 +653,7 @@ mod tests {
     assert!(t.sync_antigravity(end_snap, &mut RouteCtx { turn_index: 0, root_turns: &mut root.turns }));
     let done = &t.summaries()[0].core;
     assert_eq!(done.state, SubagentState::Completed);
+    assert_eq!(done.idle, None);
     assert_eq!(done.result.as_deref(), Some("@core The form is ready"));
   }
 

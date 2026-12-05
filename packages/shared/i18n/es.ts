@@ -1041,6 +1041,7 @@ export const es = {
 
   'subagents.group': 'Subagentes {n}',
   'subagents.running': '{n} en curso',
+  'subagents.idle': '{n} en reposo',
   'subagents.waiting': '{n} en espera',
   'subagents.completed': '{n} terminados',
   'subagents.failed': '{n} fallidos',
@@ -1061,6 +1062,7 @@ export const es = {
   'subagents.toolCount': '{n} llamadas a herramientas',
   'subagents.toolCount#one': '{n} llamada a herramienta',
   'subagents.state.running': 'En curso',
+  'subagents.state.idle': 'En reposo',
   'subagents.state.completed': 'Completado',
   'subagents.state.failed': 'Fallido',
   'subagents.state.cancelled': 'Cancelado',

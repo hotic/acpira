@@ -1065,6 +1065,7 @@ export const ru = {
 
   'subagents.group': 'Субагенты {n}',
   'subagents.running': 'Выполняется: {n}',
+  'subagents.idle': 'В ожидании: {n}',
   'subagents.waiting': 'Ожидает: {n}',
   'subagents.completed': 'Готово: {n}',
   'subagents.failed': 'С ошибкой: {n}',
@@ -1088,6 +1089,7 @@ export const ru = {
   'subagents.toolCount#one': '{n} вызов инструмента',
   'subagents.toolCount#few': '{n} вызова инструментов',
   'subagents.state.running': 'Выполняется',
+  'subagents.state.idle': 'В ожидании',
   'subagents.state.completed': 'Завершён',
   'subagents.state.failed': 'Ошибка',
   'subagents.state.cancelled': 'Отменён',

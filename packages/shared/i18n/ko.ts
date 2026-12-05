@@ -1037,6 +1037,7 @@ export const ko = {
 
   'subagents.group': '서브에이전트 {n}',
   'subagents.running': '{n} 실행 중',
+  'subagents.idle': '{n} 대기',
   'subagents.waiting': '{n} 대기 중',
   'subagents.completed': '{n} 완료',
   'subagents.failed': '{n} 실패',
@@ -1054,6 +1055,7 @@ export const ko = {
   'subagents.descendants': '서브에이전트 {n}개',
   'subagents.toolCount': '도구 호출 {n}회',
   'subagents.state.running': '실행 중',
+  'subagents.state.idle': '대기',
   'subagents.state.completed': '완료됨',
   'subagents.state.failed': '실패',
   'subagents.state.cancelled': '취소됨',

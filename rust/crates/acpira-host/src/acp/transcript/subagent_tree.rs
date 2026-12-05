@@ -202,6 +202,13 @@ struct Node {
   agy_settled_step: Option<u64>,
 }
 
+impl Node {
+  /// Alive Antigravity swarm worker currently parked on its board with no in-flight tool call
+  pub(super) fn is_idle(&self) -> bool {
+    self.status == SubagentState::Running && self.agy_waiting && live_activity(&self.state.turns).is_none()
+  }
+}
+
 /// A root `SendMessage` call: an AIR client gets its first report without input and later ones without the tool name
 /// (claude-agent-acp 0.84.0 `ChangedMetaFilter`), so the call is known by id once it named itself
 struct SendCall {
@@ -672,6 +679,7 @@ impl SubagentTree {
       task: n.task.clone(),
       role: n.role.clone(),
       state: n.status,
+      idle: n.is_idle().then_some(true),
       state_source: n.state_source,
       controls: SubagentControls { cancel: n.cancel },
       cancel_requested: n.cancel_requested.then_some(true),
@@ -750,7 +758,7 @@ impl SubagentTree {
   /// rev sums the shown rounds' revs, which only grows while they stream
   pub fn transcript(&self, id: &str) -> Option<(Vec<Cow<'_, Turn>>, i64, bool)> {
     let n = self.nodes.iter().find(|n| n.id == id)?;
-    let running = n.status == SubagentState::Running;
+    let running = n.status == SubagentState::Running && !n.is_idle();
     let mut rounds: Vec<&Node> = if let Some(h) = n.harness.as_ref() {
       let mut rounds: Vec<&Node> = self
         .nodes

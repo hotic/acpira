@@ -7,7 +7,7 @@ import { Row } from '../../ui/Row';
 import { cn } from '../../ui/cn';
 import { AgentMark } from '../AgentMark';
 import { stateIcon } from './icons';
-import { descendantCount, isWaiting, resumeRound, rootRows, secondLine, stateLabel, subagentTitle } from './subagentState';
+import { descendantCount, isIdle, isWaiting, resumeRound, rootRows, secondLine, stateLabel, subagentTitle } from './subagentState';
 import { useElapsed } from './useElapsed';
 import { SidekickRelay, isSidekick } from './SidekickRelay';
 
@@ -52,6 +52,7 @@ function SubagentRow({ node, all, onInspect }: { node: SubagentSummary; all: Sub
   const elapsed = useElapsed(node);
   const line = secondLine(node, t);
   const waiting = isWaiting(node);
+  const idle = isIdle(node);
   const status = waiting
     ? (node.permissions?.length ? t('host.awaitingApproval') : t('host.awaitingAnswers'))
     : stateLabel(node, t);
@@ -70,7 +71,7 @@ function SubagentRow({ node, all, onInspect }: { node: SubagentSummary; all: Sub
       // Vertical padding matches a single-line row's breathing room (row height minus one line), so the hover fill
       // does not hug the title and the detail line. A row without a detail line centres its mark like other rows
       className={cn('subagent-row py-gap-half [&>.row-lead]:size-subagent-mark [&_.subagent-mark]:size-subagent-mark', detail ? 'subagent-row-two items-start' : 'items-center')}
-      aria-label={`${title} · ${who ? `${who} · ` : ''}${status} · ${elapsed}${detail ? ` · ${detail}` : ''}`}
+      aria-label={`${title} · ${who ? `${who} · ` : ''}${status}${!idle ? ` · ${elapsed}` : ''}${detail ? ` · ${detail}` : ''}`}
       title={who || undefined}
       onClick={() => onInspect(node.id)}
       lead={h ? <span className="subagent-harness">{stateIcon(node)}<AgentMark id={h.agent} className="subagent-harness-mark" /></span> : stateIcon(node)}
@@ -89,7 +90,7 @@ function SubagentRow({ node, all, onInspect }: { node: SubagentSummary; all: Sub
           {descendants > 0 && <span className="min-w-0 truncate text-3 text-fg-3 [flex-shrink:4]">{t('subagents.descendants', { n: descendants })}</span>}
           <span className="ml-auto flex shrink-0 items-baseline gap-gap text-3 tabular-nums">
             <span className={cn('whitespace-nowrap', statusTone)}>{status}</span>
-            <span className="whitespace-nowrap text-fg-3">{elapsed}</span>
+            {!idle && <span className="whitespace-nowrap text-fg-3">{elapsed}</span>}
           </span>
         </span>
         {detail && <span className="block min-w-0 truncate text-3 text-fg-3" title={detail}>{detail}</span>}

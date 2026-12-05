@@ -1059,6 +1059,7 @@ export const zhTW = {
 
   'subagents.group': '子代理 {n}',
   'subagents.running': '{n} 執行中',
+  'subagents.idle': '{n} 待命',
   'subagents.waiting': '{n} 待處理',
   'subagents.completed': '{n} 已完成',
   'subagents.failed': '{n} 失敗',
@@ -1076,6 +1077,7 @@ export const zhTW = {
   'subagents.descendants': '{n} 子代理',
   'subagents.toolCount': '{n} 次工具呼叫',
   'subagents.state.running': '執行中',
+  'subagents.state.idle': '待命',
   'subagents.state.completed': '已完成',
   'subagents.state.failed': '失敗',
   'subagents.state.cancelled': '已取消',

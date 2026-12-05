@@ -1060,6 +1060,7 @@ export const en = {
   // Delegated child agents: the group row inside a turn, the inspector, and the relations tree
   'subagents.group': 'Subagents {n}',
   'subagents.running': '{n} running',
+  'subagents.idle': '{n} standby',
   'subagents.waiting': '{n} waiting',
   'subagents.completed': '{n} done',
   'subagents.failed': '{n} failed',
@@ -1077,6 +1078,7 @@ export const en = {
   'subagents.descendants': '{n} subagents',
   'subagents.toolCount': '{n} tool calls',
   'subagents.state.running': 'Running',
+  'subagents.state.idle': 'Standby',
   'subagents.state.completed': 'Completed',
   'subagents.state.failed': 'Failed',
   'subagents.state.cancelled': 'Cancelled',

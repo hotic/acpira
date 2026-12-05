@@ -32,6 +32,8 @@ const CHILD_LOG_TAIL_BYTES: u64 = 256 * 1024;
 /// Tail window read from the session's own `transcript.jsonl` for the latest step's model: one step's line holds its
 /// whole reply and thinking
 const ROOT_LOG_TAIL_BYTES: u64 = 256 * 1024;
+/// Maximum recent board posts retained in memory to enrich root `read_board` rows
+const BOARD_HISTORY_MAX: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -172,6 +174,13 @@ struct ChildTranscript {
   final_reply: Option<String>,
 }
 
+#[derive(Clone)]
+struct BoardEntry {
+  seq: u64,
+  agent: String,
+  text: String,
+}
+
 /// Incremental disk reader for one Antigravity session's `.system_generated/` directory
 #[derive(Default)]
 pub struct AntigravityMetaCursor {
@@ -183,6 +192,8 @@ pub struct AntigravityMetaCursor {
   board_offset: u64,
   board_buf: String,
   board_last_seq: u64,
+  /// Recent non-brief board posts in seq order, used to enrich root `read_board` rows whose wire updates omit content
+  board_entries: Vec<BoardEntry>,
   /// Initial brief per swarm worker name (`kind == "brief"`)
   briefs: HashMap<String, String>,
   /// Latest post text per swarm worker name
@@ -498,13 +509,98 @@ impl AntigravityMetaCursor {
         }
         continue;
       }
-      if agent == "coordinator" || agent == "system" {
+      if agent == "system" {
+        continue;
+      }
+      if seq != 0 {
+        self.board_entries.push(BoardEntry { seq, agent: agent.to_owned(), text: text.to_owned() });
+        if self.board_entries.len() > BOARD_HISTORY_MAX {
+          let drop = self.board_entries.len() - BOARD_HISTORY_MAX;
+          self.board_entries.drain(..drop);
+        }
+      }
+      if agent == "coordinator" {
         continue;
       }
       self.latest_posts.insert(agent.to_owned(), text.to_owned());
       posts.entry(agent.to_owned()).or_default().push(BoardPost { seq, text: text.to_owned() });
     }
     posts
+  }
+
+  /// Compact one-line summary and full expandable transcript of board posts after `since`, for enriching root
+  /// `read_board` rows (`agy acp` omits their tool output on the wire)
+  pub fn board_since(&self, since: u64) -> Option<(String, String)> {
+    let matched: Vec<&BoardEntry> = self.board_entries.iter().filter(|e| e.seq > since).collect();
+    if matched.is_empty() {
+      return None;
+    }
+    let target = if matched.len() == 1 {
+      let only = matched[0];
+      format!("#{} {}", only.seq, only.agent)
+    } else {
+      let mut authors: Vec<&str> = Vec::new();
+      for e in &matched {
+        if !authors.contains(&e.agent.as_str()) {
+          authors.push(&e.agent);
+        }
+      }
+      let shown = if authors.len() <= 3 {
+        authors.join(", ")
+      } else {
+        format!("{} +{}", authors[..3].join(", "), authors.len() - 3)
+      };
+      format!("#{}–#{} · {shown}", matched[0].seq, matched[matched.len() - 1].seq)
+    };
+    let body = matched
+      .iter()
+      .map(|e| format!("#{} {}\n{}", e.seq, e.agent, e.text.trim()))
+      .collect::<Vec<_>>()
+      .join("\n\n---\n\n");
+    Some((target, body))
+  }
+
+  /// Compact roster summary and full per-member breakdown from `swarm/members.json`, for enriching root
+  /// `swarm { action: "status" }` rows (`agy acp` omits their tool output on the wire)
+  pub fn roster_snapshot(&self) -> Option<(String, String)> {
+    if self.members.is_empty() {
+      return None;
+    }
+    let mut running = 0usize;
+    let mut idle = 0usize;
+    let mut done = 0usize;
+    let mut lines = Vec::with_capacity(self.members.len());
+    for m in self.members.values() {
+      let state = if m.killed {
+        done += 1;
+        crate::i18n::t("subagents.state.completed")
+      } else if m.waiting {
+        idle += 1;
+        crate::i18n::t("subagents.state.idle")
+      } else {
+        running += 1;
+        crate::i18n::t("subagents.state.running")
+      };
+      let mut line = format!("{} · {state}", m.name);
+      if let Some(task) = self.plan_tasks.get(&m.name) {
+        line.push_str(&format!(" · {task}"));
+      }
+      if let Some(model) = &m.model {
+        line.push_str(&format!(" ({model})"));
+      }
+      lines.push(line);
+    }
+    let mut parts = Vec::new();
+    if running > 0 {
+      parts.push(crate::i18n::tp("subagents.running", &[("n", &running.to_string())]));
+    }
+    if idle > 0 {
+      parts.push(crate::i18n::tp("subagents.idle", &[("n", &idle.to_string())]));
+    }
+    if done > 0 {
+      parts.push(crate::i18n::tp("subagents.completed", &[("n", &done.to_string())]));
+    }
+    Some((parts.join(" · "), lines.join("\n")))
   }
 }
 
@@ -653,6 +749,15 @@ mod tests {
     assert!(c2.ended && !c2.waiting);
     assert_eq!(c2.new_posts, vec![BoardPost { seq: 2, text: "@core The form is ready".into() }]);
     assert_eq!(c2.latest_report.as_deref(), Some("@core The form is ready"));
+
+    // Board history and roster snapshot enrich root `read_board` / `swarm status` rows
+    let (board_target, board_body) = cur.board_since(1).expect("post #2 after seq 1");
+    assert_eq!(board_target, "#2 ui");
+    assert!(board_body.contains("#2 ui\n@core The form is ready"));
+    assert!(cur.board_since(2).is_none());
+    let (roster_target, roster_body) = cur.roster_snapshot().expect("roster snapshot");
+    assert!(roster_target.contains('1'));
+    assert!(roster_body.contains("ui · ") && roster_body.contains("Settings form") && roster_body.contains("gemini-4-neon-xhigh"));
   }
 
   #[test]

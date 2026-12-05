@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { translate, type MsgKey, type Params } from '@acpira/shared/i18n';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { PermissionBlock, QuestionBlock } from '@acpira/shared/transcript';
-import { breadcrumb, countsLabel, delegatedIds, placeNodes, descendantCount, elapsedMs, elapsedText, flattenTree, nodesByTurn, receiptOnly, resultText, rootRows, secondLine, stateLabel, subagentTitle, workflowProgress } from '../chat/subagents/subagentState';
+import { breadcrumb, countsLabel, delegatedIds, isIdle, placeNodes, descendantCount, elapsedMs, elapsedText, flattenTree, nodesByTurn, receiptOnly, resultText, resumeRound, rootRows, scopeSubagentsByTurn, secondLine, stateLabel, subagentTitle, workflowProgress } from '../chat/subagents/subagentState';
 
 const zh = (key: MsgKey, params?: Params) => translate('zh-CN', key, params);
 const en = (key: MsgKey, params?: Params) => translate('en', key, params);
@@ -129,28 +129,36 @@ describe('labels', () => {
   it('countsLabel only lists non-zero buckets in order', () => {
     const nodes = [
       node({ state: 'running' }),
+      node({ state: 'running', idle: true }),
       node({ state: 'running', permissions: [perm] }),
       node({ state: 'completed' }),
       node({ state: 'completed' }),
       node({ state: 'disconnected' }),
     ];
-    expect(countsLabel(nodes, zh)).toBe('2 运行中 · 1 待处理 · 2 已完成 · 1 结果未知');
+    expect(countsLabel(nodes, zh)).toBe('2 运行中 · 1 待命 · 1 待处理 · 2 已完成 · 1 结果未知');
     expect(countsLabel([node({ state: 'failed' })], zh)).toBe('1 失败');
     expect(countsLabel([], zh)).toBe('');
   });
 
-  it('stateLabel / title fallbacks', () => {
+  it('stateLabel / title fallbacks and standby semantics', () => {
     expect(stateLabel(node({ state: 'disconnected' }), zh)).toBe('结果未知');
+    expect(stateLabel(node({ state: 'running', idle: true }), zh)).toBe('待命');
+    expect(stateLabel(node({ state: 'running', idle: true }), en)).toBe('Standby');
+    expect(isIdle(node({ state: 'running', idle: true }))).toBe(true);
+    expect(isIdle(node({ state: 'running', idle: true, permissions: [perm] }))).toBe(false);
+    expect(isIdle(node({ state: 'completed', idle: true }))).toBe(false);
     expect(subagentTitle(node({}), zh)).toBe('子代理');
     expect(subagentTitle(node({ role: 'Explore' }), zh)).toBe('Explore');
     expect(subagentTitle(node({ title: 'T', role: 'R' }), zh)).toBe('T');
   });
 
-  it('secondLine: waiting beats running, running beats result', () => {
+  it('secondLine: waiting beats running, running beats result, standby prefers latest board note', () => {
     expect(secondLine(node({ permissions: [perm], activity: 'Reading x' }), zh)).toBe('等待批准');
     expect(secondLine(node({ question: ques }), zh)).toBe('等待你的回答');
     expect(secondLine(node({ activity: 'Reading x' }), zh)).toBe('Reading x');
     expect(secondLine(node({}), zh)).toBe('正在处理');
+    expect(secondLine(node({ idle: true, activity: '@coordinator [done] Wave 1' }), zh)).toBe('@coordinator [done] Wave 1');
+    expect(secondLine(node({ idle: true }), zh)).toBe('待命');
     expect(secondLine(node({ state: 'completed', result: '\n\n  done line  \nsecond' }), zh)).toBe('done line');
     expect(secondLine(node({ state: 'completed' }), zh)).toBe('已完成');
     const long = 'x'.repeat(200);
