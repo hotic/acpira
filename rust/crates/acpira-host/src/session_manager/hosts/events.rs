@@ -11,6 +11,7 @@ use acpira_shared::transcript::{SessionSummary, SummaryState};
 
 use super::blobs::blob_refs;
 use super::{HostRun, LIST_VIEW, SessionManager, Shown, host_folder_selected, local_folder};
+use crate::session_manager::{ATTENTION_SETTLE, Attention, AttentionKind};
 
 impl SessionManager {
   /// One envelope from a host's engine
@@ -201,13 +202,15 @@ impl SessionManager {
     if *run.items.lock() == items {
       return;
     }
+    let edges = attention_edges(&run.items.lock(), &items);
     self.emit_host_turns_ended(run, &items);
-    self.emit_host_attention(run, &items);
+    self.emit_host_attention(run, &edges);
     run.deleted.lock().retain(|id, until| *until > tokio::time::Instant::now() && !items.iter().any(|s| &s.id == id));
     self.save_host_list(&run.alias, &items);
     *run.items.lock() = items;
     drop(scope);
     self.emit_sessions();
+    self.announce_host_attention(run, edges);
     // If a viewer was showing a stale copy on another host while this host was reconnecting, switch to this higher-ranked
     // host now so the viewer sees the authoritative transcript and clears its unread mark there
     let reclaim: Vec<(String, Arc<crate::session_manager::Viewer>)> = self
@@ -245,12 +248,44 @@ impl SessionManager {
   /// them `turn.ended`: the host's engine watches the session, so nothing here would say that it waits on the user,
   /// finished or failed (a copy whose promotion stopped there on sign-in included). `host` names where it ran; the
   /// entry holds no `detail`, `session/get` reads the view from the host
-  fn emit_host_attention(&self, run: &Arc<HostRun>, items: &[SessionSummary]) {
+  fn emit_host_attention(&self, run: &Arc<HostRun>, edges: &[AttentionEdge]) {
     let Some(rt) = self.deps.plugin_runtime.as_ref().filter(|rt| rt.hears("session.attention")) else { return };
-    let edges = attention_edges(&run.items.lock(), items);
     for (s, kind, reason) in edges {
       rt.emit("session.attention", || {
         json!({ "session": s.id, "agent": s.agent, "cwd": s.cwd, "host": run.alias, "kind": kind, "reason": reason, "title": s.title, "detail": "" })
+      });
+    }
+  }
+
+  /// This machine's chime, notification and paired phones for the same edges: the host's engine announces only to a
+  /// shell of its own, so its sessions shown here are told from here, under this machine's settings and language. A
+  /// stop waits out `ATTENTION_SETTLE` as `watch_attention` does, and is dropped when the entry went back to work or
+  /// stopped again meanwhile (that stop tells itself). Called with the new list in place
+  fn announce_host_attention(&self, run: &Arc<HostRun>, edges: Vec<AttentionEdge>) {
+    let Some(announce) = self.deps.attention.clone() else { return };
+    for (s, kind, _) in edges {
+      // An id this engine resolves elsewhere (its own record, another host's newer copy) would bring that one up
+      if !self.host_of(&s.id).is_some_and(|owner| owner.alias == run.alias) {
+        continue;
+      }
+      let kind = match kind {
+        "waiting" => AttentionKind::Waiting,
+        "error" => AttentionKind::Error,
+        _ => AttentionKind::Done,
+      };
+      let agent = self.registry().try_get(&s.agent).map(|d| d.name.clone()).unwrap_or_else(|| s.agent.clone());
+      // The list entry carries no detail
+      let note = Attention { session_id: s.id.clone(), title: s.title.clone(), agent, kind, detail: String::new() };
+      if kind == AttentionKind::Waiting {
+        announce(note);
+        continue;
+      }
+      let (announce, run) = (announce.clone(), run.clone());
+      tokio::spawn(async move {
+        tokio::time::sleep(ATTENTION_SETTLE).await;
+        if still_stopped(&run.items.lock(), &s) {
+          announce(note);
+        }
       });
     }
   }
@@ -396,12 +431,15 @@ pub(super) fn turns_ended(before: &[SessionSummary], items: &[SessionSummary]) -
     .collect()
 }
 
+/// One edge of `attention_edges`: the entry, its kind and, for a waiting card, the reason
+pub(super) type AttentionEdge = (SessionSummary, &'static str, Option<&'static str>);
+
 /// The edges of a new host list a user away from those sessions wants to hear about, as `watch_attention` finds them
 /// for a session run here: `(entry, kind, reason)`. A card now waiting (`waiting`, on a `question` or a `permission`),
 /// and work that stopped: on a failure (`error`) or with a finished turn (`done`; a turn the user stopped leaves no
 /// `completedAt` and is silent). Only an entry that was busy tells of a stop, so an old failed session merely opened
 /// there says nothing, and a session first seen tells nothing at all
-pub(super) fn attention_edges(before: &[SessionSummary], items: &[SessionSummary]) -> Vec<(SessionSummary, &'static str, Option<&'static str>)> {
+pub(super) fn attention_edges(before: &[SessionSummary], items: &[SessionSummary]) -> Vec<AttentionEdge> {
   use SummaryState::{Background, Error, Unread, Waiting, Working};
   items
     .iter()
@@ -417,6 +455,13 @@ pub(super) fn attention_edges(before: &[SessionSummary], items: &[SessionSummary
       Some((s.clone(), kind, reason))
     })
     .collect()
+}
+
+/// Whether a stop `attention_edges` found still stands in the list as it is now: the entry is there, not busy again,
+/// and no later turn has finished since
+fn still_stopped(items: &[SessionSummary], edge: &SessionSummary) -> bool {
+  use SummaryState::{Background, Waiting, Working};
+  items.iter().any(|now| now.id == edge.id && !matches!(now.state, Some(Working | Waiting | Background)) && now.completed_at == edge.completed_at)
 }
 
 /// A whole view as parts: its head without turns, every turn, and the live agent turn split into its head and blocks

@@ -49,7 +49,9 @@ const OPEN_WAIT: Duration = Duration::from_secs(30);
 /// What this engine serves for the host's engine (the requests its views cause come back here).
 /// Terminal commands run on the host through `ssh -t`; a fresh SSH login still has its own security session and
 /// cannot unlock a background engine's macOS keychain. `openBrowser` forwards to this engine's shell with `folder` /
-/// `cwd` rewritten to `ssh://<alias>/...` so the preview proxy tunnels the host's loopback ports.
+/// `cwd` rewritten to `ssh://<alias>/...` so the preview proxy tunnels the host's loopback ports. `notify` stays out:
+/// a host session's attention is told here from its list entry, under this machine's settings (`events.rs`
+/// `announce_host_attention`), and a host that also sent it would tell twice.
 const PEER_CAPS: &[&str] = &["toast", "runInTerminal", "openBrowser"];
 const PEER_CAPS_NO_BROWSER: &[&str] = &["toast", "runInTerminal"];
 /// Blob fetches from one host at a time: a session full of pictures must not queue the view stream behind them all
@@ -70,7 +72,7 @@ pub(super) struct Hosts {
   sub: parking_lot::Mutex<Option<u64>>,
 }
 
-struct HostRun {
+pub(super) struct HostRun {
   alias: String,
   /// Envelopes to the host's engine while it is connected
   out: parking_lot::Mutex<Option<mpsc::UnboundedSender<Value>>>,

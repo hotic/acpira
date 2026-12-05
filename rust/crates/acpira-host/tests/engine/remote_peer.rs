@@ -399,6 +399,12 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   assert!(matches!(item, acpira_shared::context::ContextContent::Text { ref text, .. } if text == "hello from here"), "{item:?}");
   assert_eq!(m.m.session_context_raw(&id).await, Ok(None));
 
+  // The host's engine tells only a shell of its own: a turn its list showed at work is announced here once it settles
+  m.handle(json!({ "type": "send", "sessionId": id, "text": "slow" })).await;
+  wait(&m, "the finished host turn announced here", 30_000, || {
+    m.attentions.lock().unwrap().iter().any(|a| a.session_id == id && a.kind == acpira_host::session_manager::AttentionKind::Done)
+  }).await;
+
   // Another page (a paired phone) opens the cached host view. Selecting it must read the host's mark too, even when
   // a desktop page keeps that view alive and the mark was explicitly kept while it was on screen.
   m.handle(json!({ "type": "setSessionUnread", "id": id, "unread": true })).await;
@@ -834,6 +840,55 @@ async fn a_host_sessions_view_shows_at_once_and_its_blobs_follow() {
   // A file the host session shows by path may be staged for a paired page (`imageBlob` with `shown`); no other path
   assert!(m.m.shows_file("s-pic", &work.join("shown.png").to_string_lossy()));
   assert!(!m.m.shows_file("s-pic", &work.join("other.png").to_string_lossy()));
+  m.dispose().await;
+  connections.dispose();
+}
+
+/// A fork is a session of the machine it is asked on. Of a host session whose agent runs here it starts here, in the
+/// host's folder, with nothing of where its source ran (an account only its owner's machine holds) and its blobs
+/// fetched from the host. Forwarded to the host it started there on that account and stopped on sign-in
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_of_a_host_session_starts_on_this_machine_when_its_agent_runs_here() {
+  let fake = crate::fake_or_skip!();
+  let lab = Lab::new();
+  let _stop = StopEngines::for_lab(&lab);
+  let connections = lab.engine("engine");
+  connections.op(ConnectionOp::Add { alias: "example-host".into() }).await.unwrap();
+  let work = lab.path().join("hostfs").join("work");
+  std::fs::create_dir_all(&work).unwrap();
+  let folder = format!("ssh://example-host{}", work.display());
+  let pixels = b"\x89PNG\r\n\x1a\nnot really a picture".to_vec();
+  let name = acpira_host::store::transcript_store::blob_name(".png", &pixels);
+  let host = lab.host_home().join(".acpira").join("sessions");
+  std::fs::create_dir_all(host.join("s-src")).unwrap();
+  std::fs::write(host.join("s-src").join(&name), &pixels).unwrap();
+  let at = "2026-10-01T00:00:00.000Z";
+  let record = json!({ "id": "s-src", "agent": "fake", "accountId": "laptop-account", "cwd": work.display().to_string(),
+    "title": "From the laptop", "createdAt": at, "updatedAt": at,
+    "turns": [
+      { "role": "user", "text": "draw it", "attachments": [{ "kind": "image", "name": "shot.png", "blob": name, "mimeType": "image/png" }] },
+      { "role": "agent", "blocks": [{ "type": "text", "markdown": "drawn" }], "stop": "end_turn" },
+    ],
+    "controls": { "modes": [], "options": [] }, "commands": [], "copyOf": { "machine": "other-machine", "name": "Laptop" } });
+  std::fs::write(host.join("s-src.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+
+  let dir = tempfile::tempdir().unwrap();
+  let mut opts = crate::session_manager::Opts::with_agents(fake.setting(json!({ "localRun": true })), "fake").projects();
+  opts.remote = Some(connections.clone());
+  let m = crate::session_manager::Mgr::new(dir.path(), opts);
+  m.init().await;
+  m.handle(json!({ "type": "categoryOp", "op": "addProject", "cwd": folder })).await;
+  wait(&m, "the host's list", 30_000, || m.sessions().iter().any(|s| s["id"] == "s-src")).await;
+
+  m.handle(json!({ "type": "forkSession", "sessionId": "s-src", "turnIndex": 1 })).await;
+  let id = m.active_id().expect("the fork is on screen");
+  assert_ne!(id, "s-src");
+  let fork = m.m.live_session(&id).unwrap_or_else(|| panic!("the fork is this machine's own session; log: {:#?}", m.logs())).to_record();
+  assert_eq!(fork.cwd, folder);
+  assert_eq!(fork.account_id, None, "the owner's account stays with its machine");
+  assert_eq!(fork.forked_from.as_ref().map(|f| f.session_id.as_str()), Some("s-src"));
+  assert_eq!(fork.turns.len(), 2);
+  assert_eq!(std::fs::read(dir.path().join(&id).join(&name)).ok(), Some(pixels), "the picture came from the host; log: {:#?}", m.logs());
   m.dispose().await;
   connections.dispose();
 }

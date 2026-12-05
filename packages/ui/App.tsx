@@ -608,22 +608,31 @@ export function App() {
   sshLocal.current = settings?.sshLocalAgents;
   const agentsRef = useRef<AgentInfo[]>([]);
   agentsRef.current = agents;
-  const hosts = useConnections();
-  const hostsRef = useRef(hosts);
-  hostsRef.current = hosts;
   const hostSay = (cwd: string) => {
     const alias = parseRemoteFolder(cwd)?.alias;
-    return alias ? { alias, say: hostsRef.current?.find(c => c.alias === alias)?.localAgents } : undefined;
+    return alias ? { alias, say: getConnections()?.find(c => c.alias === alias)?.localAgents } : undefined;
   };
-  const runHerePending = useRef<{ agent: string; cwd: string }>(undefined);
-  useEffect(() => {
+  // "Use this machine's agent" on a host session carries the conversation on: a fork up to its last reply, which the
+  // engine starts on this machine once the agent runs here (`host_action`). A blank session only when nothing was said
+  type RunHere = { agent: string; cwd: string; from?: { sessionId: string; turnIndex: number } };
+  const startHere = (want: RunHere) => post(want.from
+    ? { type: 'forkSession', sessionId: want.from.sessionId, turnIndex: want.from.turnIndex }
+    : { type: 'newSession', agent: want.agent, cwd: want.cwd });
+  const runHerePending = useRef<RunHere>(undefined);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const tryRunHere = useCallback(() => {
     const want = runHerePending.current;
-    if (!want || !settings) return;
-    const info = agents.find(a => a.id === want.agent);
-    if (!info || !runsHereOnSsh(info, settings.sshLocalAgents, hostSay(want.cwd)?.say)) return;
+    const currentSettings = settingsRef.current;
+    if (!want || !currentSettings) return;
+    const info = agentsRef.current.find(a => a.id === want.agent);
+    if (!info || !runsHereOnSsh(info, currentSettings.sshLocalAgents, hostSay(want.cwd)?.say)) return;
     runHerePending.current = undefined;
-    post({ type: 'newSession', agent: want.agent, cwd: want.cwd });
-  }, [settings, agents, hosts]);
+    startHere(want);
+  }, []);
+  useEffect(() => { tryRunHere(); }, [settings, agents, tryRunHere]);
+  // Listen imperatively to connection updates so periodic SSH RTT pings never re-render the root App tree.
+  useEffect(() => subscribeConnections(tryRunHere), [tryRunHere]);
 
   // A new engine must get a fresh observe even if the inspector stays open on exactly the same node.
   const epoch = observationEpoch.current;
@@ -677,15 +686,15 @@ export function App() {
     removeAccount: id => post({ type: 'removeAccount', sessionId: activeId.current, id }),
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', sessionId: activeId.current, agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', sessionId: activeId.current, agent }),
-    runHere: (agent, cwd) => {
+    runHere: (agent, cwd, from) => {
       const info = agentsRef.current.find(a => a.id === agent) ?? { id: agent };
       const host = hostSay(cwd);
-      // Already routed locally for new sessions: open a fresh local-run session in this folder right away
+      // Already routed locally for new sessions: start here in this folder right away
       if (runsHereOnSsh(info, sshLocal.current, host?.say)) {
-        post({ type: 'newSession', agent, cwd });
+        startHere({ agent, cwd, from });
         return;
       }
-      runHerePending.current = { agent, cwd };
+      runHerePending.current = { agent, cwd, from };
       // A host that keeps this agent on itself outranks the agent's own setting: its say is the one to change, and
       // the agent's setting stays as it is for every other host
       if (host?.say && Object.hasOwn(host.say, agent)) connectionOp({ op: 'setLocalAgent', alias: host.alias, agent, on: true });

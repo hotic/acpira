@@ -14,6 +14,9 @@ use super::{AUTO_BLOB_MAX, BLOB_SETTLE, HostRun, PARTIAL_KEEP, SessionManager};
 use crate::session_manager::remote_view;
 use crate::remote::client::Event;
 
+/// How long a reader that needs a blob now waits for a background fetch of it already under way
+const FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 impl SessionManager {
   /// Bring the blobs a host session's view shows into this machine's store, where every page loads them from (the
   /// webview's blob URLs, a paired phone's blob requests). True while the session's view is held for a fetch, its own
@@ -45,6 +48,34 @@ impl SessionManager {
         }
       });
     }
+  }
+
+  /// One blob of a host session brought into this machine's store now, for a reader that cannot wait for the background
+  /// fetch (a fork copying it, `fork_host_session`). False when it is not here afterwards: the host is away, the blob
+  /// is over the size cap or gone there
+  pub(in crate::session_manager) async fn ensure_host_blob(&self, run: &HostRun, id: &str, name: &str) -> bool {
+    let here = || self.deps.store.blob_path(id, name).is_some_and(|p| p.is_file());
+    if here() {
+      return true;
+    }
+    let key = format!("{id}/{name}");
+    // The background fetch writes the same partial file: wait for that one instead of racing it
+    if !run.blobs.lock().insert(key.clone()) {
+      let until = tokio::time::Instant::now() + FETCH_WAIT;
+      while run.blobs.lock().contains(&key) && tokio::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+      }
+      return here();
+    }
+    let fetched = match self.deps.remote.as_ref().and_then(|c| c.client(&run.alias)) {
+      Some(client) => fetch_host_blob(&client, &self.deps.store, id, name).await,
+      None => Ok(false),
+    };
+    run.blobs.lock().remove(&key);
+    if let Err(e) = &fetched {
+      self.log(&format!("remote run: {id}/{name} from {}: {e:#}", run.alias));
+    }
+    fetched.unwrap_or(false)
   }
 
   /// A blob of a shown host session is on this machine now: its view goes out again with it, once for the blobs that
@@ -186,9 +217,15 @@ async fn fetch_host_blob(
     let _ = tokio::fs::remove_file(&part).await;
     bail!("the host sent the blob from its start again; fetching it whole next time");
   }
-  let (check, ext_of) = (part.clone(), ext.clone());
-  let got = tokio::task::spawn_blocking(move || crate::store::transcript_store::blob_name_of_file(&ext_of, &check)).await??;
-  if got != name {
+  // A diff text blob is named by the text it holds compressed (`store::diff_texts`), every other blob by its bytes
+  let fits = if crate::store::diff_texts::is_text_blob(name) {
+    let bytes = tokio::fs::read(&part).await?;
+    crate::store::diff_texts::decode(&bytes).is_ok_and(|text| crate::store::diff_texts::name_of(&text) == name)
+  } else {
+    let (check, ext_of) = (part.clone(), ext.clone());
+    tokio::task::spawn_blocking(move || crate::store::transcript_store::blob_name_of_file(&ext_of, &check)).await?? == name
+  };
+  if !fits {
     let _ = tokio::fs::remove_file(&part).await;
     bail!("the host's bytes do not match the name");
   }
