@@ -264,7 +264,7 @@ extension PlanDetails where Trailing == EmptyView {
   }
 }
 
-/// The entry list: a status dot in the lead slot, the title dimming once done, a faint priority glyph for high / low
+/// The entry list: a status dot in the lead slot, the title dimming once done
 struct PlanEntries: View {
   let entries: [PlanEntry]
   var showStatus = true
@@ -300,12 +300,6 @@ struct PlanEntryRow: View {
       Text(web: entry.title)
         .foregroundStyle(ink)
         .fixedSize(horizontal: false, vertical: true)
-    } trailing: {
-      if entry.priority == "high" {
-        Icon(.chevronsUp, size: WebMetrics.chevron, strokeWidth: 1.75)
-      } else if entry.priority == "low" {
-        Icon(.chevronsDown, size: WebMetrics.chevron, strokeWidth: 1.75)
-      }
     }
   }
 }

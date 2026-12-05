@@ -124,7 +124,7 @@ export function blockSig(b: Block): string {
 
 // Plans
 
-/** The entry list: a status dot in the lead slot, the title dimming once done, a faint priority glyph for high / low */
+/** The entry list: a status dot in the lead slot, the title dimming once done */
 @ComponentV2
 export struct PlanEntries {
   @Param entries: PlanEntry[] = [];
@@ -144,18 +144,8 @@ export struct PlanEntries {
   build() {
     Column() {
       ForEach(this.entries, (e: PlanEntry) => {
-        Row() {
-          AcpRow({ spec: this.spec(e) })
-            .layoutWeight(1)
-          if (e.priority === 'high' || e.priority === 'low') {
-            Lucide({
-              name: e.priority === 'high' ? 'chevronsUp' : 'chevronsDown', tint: $r('app.color.fg3'), extent: WebMetrics.chevron,
-              weight: WebMetrics.strokeChevron
-            })
-              .margin({ left: Metrics.gap })
-          }
-        }
-        .width('100%')
+        AcpRow({ spec: this.spec(e) })
+          .width('100%')
       }, (e: PlanEntry, i: number) => `${i}:${e.status}:${e.title}`)
     }
     .width('100%')

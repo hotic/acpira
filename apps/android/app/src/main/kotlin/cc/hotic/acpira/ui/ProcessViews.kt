@@ -286,7 +286,7 @@ fun PlanDetails(
   }
 }
 
-/** The entry list: a status dot in the lead slot, the title dimming once done, a faint priority glyph for high / low */
+/** The entry list: a status dot in the lead slot, the title dimming once done */
 @Composable
 fun PlanEntries(entries: List<PlanEntry>) {
   Column {
@@ -299,11 +299,6 @@ fun PlanEntries(entries: List<PlanEntry>) {
       AcpRow(
         dense = true, leadTop = true,
         lead = { PlanDot(entry.status) },
-        trailing = when (entry.priority) {
-          "high" -> ({ Glyph("chevronsUp", Palette.fg3, WebMetrics.chevron, IconStroke.chevron) })
-          "low" -> ({ Glyph("chevronsDown", Palette.fg3, WebMetrics.chevron, IconStroke.chevron) })
-          else -> null
-        },
       ) {
         Text(entry.title, color = ink)
       }
