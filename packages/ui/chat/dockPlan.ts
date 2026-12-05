@@ -1,5 +1,38 @@
-import type { PlanEntry, Turn } from '@acpira/shared/transcript';
+import type { AgentBlock, AgentTurn, PlanEntry, Turn } from '@acpira/shared/transcript';
 import { toolTodoEntries } from '@acpira/shared/todoTools';
+
+interface TurnPlanSummary {
+  blocks: AgentBlock[];
+  length: number;
+  entries?: PlanEntry[];
+  unbuiltPlanDoc: boolean;
+}
+
+// Per-turn cache keyed by immutable AgentTurn identity (with blocks/length guard against in-place test mutations).
+const turnPlanCache = new WeakMap<AgentTurn, TurnPlanSummary>();
+
+function summarizeTurnPlan(turn: AgentTurn): TurnPlanSummary {
+  const cached = turnPlanCache.get(turn);
+  if (cached && cached.blocks === turn.blocks && cached.length === turn.blocks.length) return cached;
+  let entries: PlanEntry[] | undefined;
+  let todos: PlanEntry[] | undefined;
+  let unbuiltPlanDoc = false;
+  for (let j = turn.blocks.length - 1; j >= 0; j--) {
+    const b = turn.blocks[j];
+    if (!b) continue;
+    if (!entries && b.type === 'plan') entries = b.entries;
+    else if (!entries && !todos && b.type === 'tool_call') todos = toolTodoEntries(b);
+    else if (!unbuiltPlanDoc && b.type === 'plan_document' && b.status !== 'approved' && b.status !== 'executing') unbuiltPlanDoc = true;
+  }
+  const summary: TurnPlanSummary = {
+    blocks: turn.blocks,
+    length: turn.blocks.length,
+    entries: entries ?? todos,
+    unbuiltPlanDoc,
+  };
+  turnPlanCache.set(turn, summary);
+  return summary;
+}
 
 // Open entries stay in the dock across turns. A finished list stays only while
 // its own turn is still running, so a later prompt does not resurrect it.
@@ -9,7 +42,7 @@ export function dockPlan(turns: Turn[], running: boolean): PlanEntry[] | undefin
   // A list written while planning is part of the plan, not work under way: the dock waits until that turn's plan is
   // built (approved / executing), as Cursor's to-dos appear with Build. A drafted, pending or revised plan keeps it hidden
   const turn = turns[found.index];
-  if (turn?.role === 'agent' && turn.blocks.some(b => b.type === 'plan_document' && b.status !== 'approved' && b.status !== 'executing')) return undefined;
+  if (turn?.role === 'agent' && summarizeTurnPlan(turn).unbuiltPlanDoc) return undefined;
   if (found.entries.some(entry => entry.status !== 'completed')) return found.entries;
   if (running && found.index === turns.length - 1) return found.entries;
   return undefined;
@@ -23,13 +56,8 @@ export function latestPlan(turns: Turn[]): { entries: PlanEntry[]; index: number
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i];
     if (turn?.role !== 'agent') continue;
-    let todos: PlanEntry[] | undefined;
-    for (let j = turn.blocks.length - 1; j >= 0; j--) {
-      const b = turn.blocks[j];
-      if (b?.type === 'plan') return { entries: b.entries, index: i };
-      if (!todos && b?.type === 'tool_call') todos = toolTodoEntries(b);
-    }
-    if (todos) return { entries: todos, index: i };
+    const { entries } = summarizeTurnPlan(turn);
+    if (entries) return { entries, index: i };
   }
   return undefined;
 }

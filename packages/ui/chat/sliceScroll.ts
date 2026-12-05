@@ -29,20 +29,65 @@ export function captureSliceScroll(scroller: HTMLElement, following = false): Sl
   };
 }
 
-export function restoreSliceScroll({ scroller, content, contentHeight, contentBottom, top, bottom, atBottom }: SliceScroll) {
-  const added = content.getBoundingClientRect().height - contentHeight;
+// Frame-scoped programmatic scroll guard: tracks scrollers whose scrollTop was just moved by
+// pinTranscriptBottom or restoreSliceScroll across all programmatic scroll events in the 2-rAF window
+// (cleared immediately on real user input via clearSelfScroll, surviving >50ms frames and double writes).
+const selfScrolled = new WeakMap<HTMLElement, { top: number; frame: number }>();
+
+export function markSelfScroll(scroller: HTMLElement, top: number) {
+  if (typeof requestAnimationFrame !== 'function') return;
+  const prev = selfScrolled.get(scroller);
+  if (prev && prev.frame) cancelAnimationFrame(prev.frame);
+  const frame = requestAnimationFrame(() => {
+    const nextFrame = requestAnimationFrame(() => { selfScrolled.delete(scroller); });
+    const cur = selfScrolled.get(scroller);
+    if (cur) cur.frame = nextFrame;
+  });
+  selfScrolled.set(scroller, { top, frame });
+}
+
+export function clearSelfScroll(scroller: HTMLElement) {
+  const prev = selfScrolled.get(scroller);
+  if (!prev) return;
+  if (prev.frame) cancelAnimationFrame(prev.frame);
+  selfScrolled.delete(scroller);
+}
+
+// Peek without deleting: pinTranscriptBottom (margin clear + re-pin) or stacked pins can queue multiple
+// programmatic scroll events before the 2-rAF window expires; user gestures clear it via clearSelfScroll.
+export function peekSelfScroll(scroller: HTMLElement): number | undefined {
+  return selfScrolled.get(scroller)?.top;
+}
+
+function restoreSliceScrollWithEnd({ scroller, content, contentHeight, contentBottom, top, bottom, atBottom }: SliceScroll, needEnd: boolean): { added: number; end: number | undefined } {
+  const rect = content.getBoundingClientRect();
+  const portTop = scroller.getBoundingClientRect().top;
+  const added = rect.height - contentHeight;
   const margin = Number.parseFloat(content.style.marginTop) || 0;
+  // Read scrollTop and natural scrollHeight before any margin write to avoid an intermediate forced layout.
+  const prevTop = scroller.scrollTop;
+  const naturalScrollHeight = bottom && !margin ? scroller.scrollHeight : 0;
   // Normalize the old adjustment first so rounding errors cannot accumulate across slices or inspector transcripts.
   if (margin) content.style.marginTop = '';
-  scroller.scrollTop = bottom ? scroller.scrollHeight : top + added - margin;
+  scroller.scrollTop = bottom ? (margin ? scroller.scrollHeight : naturalScrollHeight) : top + added - margin;
+  const afterTop = scroller.scrollTop;
+  const r = readers.get(scroller);
+  if (r) r.scrolled = undefined;
+  if (bottom && (afterTop !== prevTop || margin !== 0)) markSelfScroll(scroller, afterTop);
   // A short view gaining overflow, or a following view with a gap, deliberately moves to the new bottom.
-  if (bottom && !atBottom) return added;
+  if (bottom && !atBottom) return { added, end: needEnd ? content.getBoundingClientRect().bottom - portTop : undefined };
   // Absorb the difference between fractional layout growth and the scroll the browser actually applied. Its step
   // changes with page zoom, so assuming one CSS pixel still made a zoomed WebKit transcript shake on every slice.
-  const next = contentBottom - (content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
+  const afterBottom = content.getBoundingClientRect().bottom - portTop;
+  const next = contentBottom - afterBottom;
   const marginTop = next ? `${next}px` : '';
   if (content.style.marginTop !== marginTop) content.style.marginTop = marginTop;
-  return added;
+  // Adding `marginTop = next` shifts content's bottom by `+next`, landing at `contentBottom` without another layout read.
+  return { added, end: contentBottom };
+}
+
+export function restoreSliceScroll(kept: SliceScroll) {
+  return restoreSliceScrollWithEnd(kept, false).added;
 }
 
 // The same margin absorbs native scroll rounding while following the tail. It is outside the observed border box:
@@ -62,8 +107,18 @@ export function pinTranscriptBottom(scroller: HTMLElement, content: HTMLElement)
     return true;
   }
   if (Math.abs(rect.bottom - edge) < 0.001 && scrollHeight - scroller.scrollTop - height <= 1) return false;
-  // Start from the natural height, so the adjustment never accumulates across history slices or streamed growth.
-  if (margin) content.style.marginTop = '';
+  const reader = readers.get(scroller);
+  if (reader) reader.scrolled = undefined;
+  // Fast path when a rounding margin is already set: scroll without clearing marginTop first. When streaming
+  // grows by whole lines the existing adjustment still lands flush on `edge`, avoiding two extra full layouts.
+  if (margin) {
+    const prevMargin = Number.parseFloat(margin) || 0;
+    if (Math.abs(prevMargin) <= 4) {
+      scroller.scrollTop = scrollHeight;
+      if (Math.abs(edge - content.getBoundingClientRect().bottom) < 0.001) return true;
+    }
+    content.style.marginTop = '';
+  }
   scroller.scrollTop = margin ? scroller.scrollHeight : scrollHeight;
   const shift = edge - content.getBoundingClientRect().bottom;
   // Overflowing descendants can extend the scroll range beyond the transcript box. Only compensate for rounding
@@ -89,6 +144,8 @@ const OVERRIDE_ROUNDING_PX = 4;
 interface Reader {
   // Until when the reader counts as scrolling
   until: number;
+  // Cached `scroller.scrollTop > 0` updated on scroll events so idle-timer sweeps avoid forcing layout on dirty DOM
+  scrolled?: boolean;
   // Slices landed lately, oldest first, and where the content's end showed in the last frame
   landed?: { content: HTMLElement; heights: number[]; until: number; end: number };
 }
@@ -100,16 +157,24 @@ function readerOf(scroller: HTMLElement): Reader {
   let reader = readers.get(scroller);
   if (reader) return reader;
   const state: Reader = reader = { until: -Infinity };
-  const input = () => { state.until = performance.now() + SCROLL_QUIET_MS; };
+  const input = () => {
+    const now = performance.now();
+    // Keep the cached scrollTop>0 verdict across continuous wheel notches so sweeps do not force layout mid-scroll.
+    if (now >= state.until) state.scrolled = undefined;
+    state.until = now + SCROLL_QUIET_MS;
+  };
   // A press or a key moves the view on purpose (a jump to a prompt, Home): nothing to undo after it
-  const pressed = () => { state.landed = undefined; input(); };
+  const pressed = () => { state.landed = undefined; state.scrolled = undefined; state.until = performance.now() + SCROLL_QUIET_MS; };
   for (const type of ['wheel', 'touchmove']) scroller.addEventListener(type, input, { passive: true });
   for (const type of ['keydown', 'pointerdown']) scroller.addEventListener(type, pressed, { passive: true });
   // Momentum, a wheel animation or a dragged scrollbar keep scrolling with no further input. A scroll with no input
   // before it is the page's own (a pin, a slice's correction) and holds nothing
   scroller.addEventListener('scroll', () => {
     const now = performance.now();
-    if (now < state.until) state.until = now + SCROLL_QUIET_MS;
+    if (now < state.until) {
+      state.until = now + SCROLL_QUIET_MS;
+      state.scrolled = scroller.scrollTop > 0;
+    }
   }, { passive: true });
   readers.set(scroller, reader);
   return reader;
@@ -119,7 +184,12 @@ function readerOf(scroller: HTMLElement): Reader {
 // which must come before any slice can land (the hooks call it as they mount). At the very top nothing is in flight,
 // the offset being clamped there: a reader who outran what is mounted gets the next slice at once
 export function readerScrolling(scroller: HTMLElement): boolean {
-  return performance.now() < readerOf(scroller).until && scroller.scrollTop > 0;
+  const state = readerOf(scroller);
+  if (performance.now() >= state.until) return false;
+  if (state.scrolled !== undefined) return state.scrolled;
+  const scrolled = scroller.scrollTop > 0;
+  state.scrolled = scrolled;
+  return scrolled;
 }
 
 // The height of the run of landed slices that `dropped` matches, forgetting that run; 0 when it is the reader's scroll
@@ -140,7 +210,7 @@ export function overriddenBy(heights: number[], dropped: number): number {
 // `restoreSliceScroll`, then the watch for the engine undoing it (OVERRIDE_WATCH_MS)
 export function landSlice(kept: SliceScroll) {
   const { scroller, content } = kept;
-  const added = restoreSliceScroll(kept);
+  const { added, end: initialEnd } = restoreSliceScrollWithEnd(kept, true);
   if (added <= 0 || typeof requestAnimationFrame !== 'function') return;
   const reader = readerOf(scroller);
   const end = () => content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
@@ -150,10 +220,10 @@ export function landSlice(kept: SliceScroll) {
     watched.heights.push(added);
     if (watched.heights.length > OVERRIDE_SLICES) watched.heights.shift();
     watched.until = until;
-    watched.end = end();
+    watched.end = initialEnd ?? end();
     return;
   }
-  const landed = reader.landed = { content, heights: [added], until, end: end() };
+  const landed = reader.landed = { content, heights: [added], until, end: initialEnd ?? end() };
   const check = () => {
     if (reader.landed !== landed) return;
     if (!content.isConnected || !landed.heights.length || performance.now() > landed.until) {
@@ -162,7 +232,10 @@ export function landSlice(kept: SliceScroll) {
     }
     const now = end();
     const undone = overriddenBy(landed.heights, now - landed.end);
-    if (undone) scroller.scrollTop += undone;
+    if (undone) {
+      scroller.scrollTop += undone;
+      reader.scrolled = undefined;
+    }
     landed.end = undone ? end() : now;
     requestAnimationFrame(check);
   };

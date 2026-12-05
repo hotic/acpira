@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureSliceScroll, overriddenBy, pinTranscriptBottom, readerScrolling, restoreSliceScroll } from '../chat/sliceScroll';
+import { captureSliceScroll, clearSelfScroll, markSelfScroll, overriddenBy, peekSelfScroll, pinTranscriptBottom, readerScrolling, restoreSliceScroll } from '../chat/sliceScroll';
 
 // Model the browser's rounded scrollHeight separately from its fractional layout and scroll offset.
 function transcript(step: number, bottom: boolean, initialHeight = 1000.25) {
@@ -142,6 +142,31 @@ describe('history slices and the reader\'s own scroll', () => {
     expect(readerScrolling(view.scroller)).toBe(false);
   });
 
+  it('caches scrollTop > 0 across continuous scroll events and resets when scrolling reaches top', () => {
+    const handlers = new Map<string, () => void>();
+    let scrollTop = 500;
+    let reads = 0;
+    const scroller = {
+      get scrollTop() { reads++; return scrollTop; },
+      addEventListener: (type: string, handler: () => void) => { handlers.set(type, handler); },
+    } as unknown as HTMLElement;
+    let now = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    readerScrolling(scroller);
+    handlers.get('wheel')!();
+    handlers.get('scroll')!();
+    const afterScroll = reads;
+    // Repeated idle-timer sweeps during active scrolling use the cached verdict without reading scrollTop again
+    expect(readerScrolling(scroller)).toBe(true);
+    expect(readerScrolling(scroller)).toBe(true);
+    expect(reads).toBe(afterScroll);
+    // Reaching scrollTop === 0 updates the cached verdict on the scroll event so slices land immediately
+    now += 16;
+    scrollTop = 0;
+    handlers.get('scroll')!();
+    expect(readerScrolling(scroller)).toBe(false);
+  });
+
   it('tells a drop by a landed slice\'s height from the reader\'s scroll', () => {
     const heights = [3957, 4427, 6778];
     expect(overriddenBy(heights, 40)).toBe(0);
@@ -153,5 +178,33 @@ describe('history slices and the reader\'s own scroll', () => {
     // Two slices whose commits were overridden in the same frame
     expect(overriddenBy(heights, 3957 + 6778 + 3)).toBe(3957 + 6778);
     expect(heights).toEqual([]);
+  });
+
+  it('keeps frame-scoped programmatic scroll guards active across stacked scroll events until 2 rAFs or user clear', () => {
+    const scroller = {} as HTMLElement;
+    const frames: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = (cb => { frames.push(cb); return frames.length; }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+    try {
+      expect(peekSelfScroll(scroller)).toBeUndefined();
+      markSelfScroll(scroller, 1234);
+      // Survives multiple programmatic scroll events in the same window (e.g. margin clear + re-pin)
+      expect(peekSelfScroll(scroller)).toBe(1234);
+      expect(peekSelfScroll(scroller)).toBe(1234);
+      // Still active after 1st rAF, expires cleanly on 2nd rAF
+      frames.shift()!(16);
+      expect(peekSelfScroll(scroller)).toBe(1234);
+      frames.shift()!(32);
+      expect(peekSelfScroll(scroller)).toBeUndefined();
+      // Immediate clear on real user input
+      markSelfScroll(scroller, 999);
+      clearSelfScroll(scroller);
+      expect(peekSelfScroll(scroller)).toBeUndefined();
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
+    }
   });
 });

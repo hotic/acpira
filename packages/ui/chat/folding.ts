@@ -1,5 +1,5 @@
 import { isSessionTool, sessionRead, splitSessionTarget, type SessionRead } from '@acpira/shared/sessionLinks';
-import type { AgentBlock, AgentTurn, CompactionBlock, GoalBlock, NoticeBlock, TextBlock, ToolCallBlock, ToolKind } from '@acpira/shared/transcript';
+import type { AgentBlock, AgentTurn, CompactionBlock, GoalBlock, NoticeBlock, PermissionBlock, TextBlock, ToolCallBlock, ToolKind } from '@acpira/shared/transcript';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { getLocale, t } from '../i18n';
 import { commandDuration } from './commandDuration';
@@ -7,7 +7,7 @@ import { planApprovalTitle } from './permissionOptions';
 import { visibleToolContents } from './toolDetails';
 import { isImageResultBlock } from '@acpira/shared/imageTools';
 import type { Appearance } from '@acpira/shared/appearance';
-import { computerApp, isComputerTool } from './computerTools';
+import { computerApp, computerNote, isComputerTool } from './computerTools';
 
 // The kinds of process step the reader can leave out of a turn (Appearance `show*`). Everything else always shows:
 // plans, questions, notices, steered prompts, delegations, and a call whose result is a picture or a widget
@@ -33,9 +33,11 @@ const STEP_AXES: [StepKind, 'showThoughts' | 'showCommentary' | 'showReads' | 's
 
 // The process blocks left after the hidden kinds; the same array when nothing is hidden, so memo chains hold
 export function visibleSteps<B extends AgentBlock>(blocks: B[], a: Appearance): B[] {
-  const hidden = STEP_AXES.filter(([, axis]) => a[axis] === 'off').map(([kind]) => kind);
-  if (!hidden.length) return blocks;
-  return blocks.filter(b => { const kind = stepKind(b); return !kind || !hidden.includes(kind); });
+  if (a.showThoughts !== 'off' && a.showCommentary !== 'off' && a.showReads !== 'off'
+    && a.showCommands !== 'off' && a.showEdits !== 'off' && a.showOtherTools !== 'off') return blocks;
+  const hidden = new Set<StepKind>();
+  for (const [kind, axis] of STEP_AXES) if (a[axis] === 'off') hidden.add(kind);
+  return blocks.filter(b => { const kind = stepKind(b); return !kind || !hidden.has(kind); });
 }
 
 // Thinking and to-do bookkeeping between closing paragraphs do not end the reply; in a foldable turn they join
@@ -57,52 +59,104 @@ function isAdvisory(b: NoticeBlock) {
 // fold it rendered above the text it follows. The open fold shows that text in place, and once the turn settles a
 // thought between closing paragraphs joins the fold again so summary and coda read as one reply
 export function splitCodexBlocks(blocks: AgentBlock[], live = false) {
-  const permissions = blocks.filter(b => b.type === 'permission');
-  // AIR sessionFailure notices are status rows, not process detail: they never fold away under tools. An advisory
-  // (warning, category unknown, no remedy) is the exception: codex-acp sends "Heads up: Long threads and multiple
-  // compactions …" after every automatic compaction inside a turn, each under a new id, and lifted out they would
-  // stack under the live fold for the rest of the turn, so they keep their place after the compaction row instead
-  // A retry row is process too: a step of the work like a tool call, folding away with it once the turn is done
-  const lifted = (b: AgentBlock): b is NoticeBlock => b.type === 'notice' && !isAdvisory(b) && !b.retry;
-  const notices = blocks.filter(lifted);
+  const n = blocks.length;
   // Goal milestones are status rows too: the ones before any other content (a `/goal` prompt's own "Goal set") open
   // the turn above the fold, the ones after the last action (met, cleared …) follow the reply. A milestone that more
   // actions follow (a `/goal` steered into a running turn) keeps its place in the process history; lifted out, it would
-  // sit under the whole live process until the turn ends
+  // sit under the whole live process until the turn ends.
   const isAction = (b: AgentBlock) => b.type !== 'goal' && b.type !== 'text' && b.type !== 'permission' && b.type !== 'notice' && (b.type !== 'question' || !!b.outcome);
   // A compaction after the reply (the built-in agent's threshold compaction once the last call is answered) or after
   // trailing work with no reply is upkeep for the next turn, not work the reply came out of: counted as an action it
   // turned the whole reply into process history, and a collapsed fold showed nothing of it. It follows as a status row
   // instead; a compaction before the reply text stays in the process where it happened, and a compaction-only turn
   // keeps its row in place
-  let lastWork = blocks.length - 1;
+  let lastWork = n - 1;
   while (lastWork >= 0 && (!isAction(blocks[lastWork]!) || blocks[lastWork]!.type === 'compaction')) lastWork--;
-  const firstReply = blocks.findIndex((b, i) => i > lastWork && b.type === 'text');
-  const upkeep = (b: AgentBlock, i: number): b is CompactionBlock =>
-    b.type === 'compaction' && (firstReply >= 0 ? i > firstReply : lastWork >= 0 && i > lastWork);
-  const firstOther = blocks.findIndex(b => b.type !== 'goal');
-  let lastAction = blocks.length - 1;
-  while (lastAction >= 0 && (!isAction(blocks[lastAction]!) || upkeep(blocks[lastAction]!, lastAction))) lastAction--;
-  const goalsLead = blocks.filter((b, i): b is GoalBlock => b.type === 'goal' && (firstOther < 0 || i < firstOther));
-  const goals = blocks.filter((b, i): b is GoalBlock => b.type === 'goal' && firstOther >= 0 && i > firstOther && i > lastAction);
-  const content = blocks.filter((b, i) => b.type === 'goal' ? firstOther >= 0 && i > firstOther && i < lastAction
-    : b.type !== 'permission' && !lifted(b) && !upkeep(b, i) && (b.type !== 'question' || !!b.outcome));
-  const foldable = content.some(b => b.type === 'tool_call');
+  let firstReply = -1;
+  for (let i = lastWork + 1; i < n; i++) {
+    if (blocks[i]!.type === 'text') { firstReply = i; break; }
+  }
+  const upkeepAfter = firstReply >= 0 ? firstReply : lastWork >= 0 ? lastWork : n;
+  let firstOther = -1;
+  for (let i = 0; i < n; i++) {
+    if (blocks[i]!.type !== 'goal') { firstOther = i; break; }
+  }
+  let lastAction = n - 1;
+  while (lastAction >= 0) {
+    const b = blocks[lastAction]!;
+    if (isAction(b) && !(b.type === 'compaction' && lastAction > upkeepAfter)) break;
+    lastAction--;
+  }
+
+  // AIR sessionFailure notices are status rows, not process detail: they never fold away under tools. An advisory
+  // (warning, category unknown, no remedy) is the exception: codex-acp sends "Heads up: Long threads and multiple
+  // compactions …" after every automatic compaction inside a turn, each under a new id, and lifted out they would
+  // stack under the live fold for the rest of the turn, so they keep their place after the compaction row instead.
+  // A retry row is process too: a step of the work like a tool call, folding away with it once the turn is done
+  const permissions: PermissionBlock[] = [];
+  const notices: NoticeBlock[] = [];
+  const goalsLead: GoalBlock[] = [];
+  const goals: GoalBlock[] = [];
+  const compactions: CompactionBlock[] = [];
+  const content: AgentBlock[] = [];
+  let foldable = false;
+  for (let i = 0; i < n; i++) {
+    const b = blocks[i]!;
+    switch (b.type) {
+      case 'permission':
+        permissions.push(b);
+        break;
+      case 'notice':
+        if (!isAdvisory(b) && !b.retry) notices.push(b);
+        else content.push(b);
+        break;
+      case 'compaction':
+        if (i > upkeepAfter) compactions.push(b);
+        else content.push(b);
+        break;
+      case 'goal':
+        if (firstOther < 0 || i < firstOther) goalsLead.push(b);
+        else if (i > lastAction) goals.push(b);
+        else content.push(b);
+        break;
+      case 'question':
+        if (b.outcome) content.push(b);
+        break;
+      case 'tool_call':
+        foldable = true;
+        content.push(b);
+        break;
+      default:
+        content.push(b);
+        break;
+    }
+  }
+
   let end = content.length;
-  while (end > 0 && (content[end - 1]!.type === 'text' || (foldable && !live && TAIL_PROCESS.has(content[end - 1]!.type)))) end--;
-  const tail = content.slice(end);
-  return {
-    // Explicit source phases win; unannotated ACP text keeps the trailing-text heuristic.
-    process: [...content.slice(0, end).filter(b => b.type !== 'text' || b.phase !== 'final'),
-      ...tail.filter(b => b.type !== 'text' || b.phase === 'commentary')],
-    reply: content.filter((b, i): b is TextBlock => b.type === 'text' &&
-      (b.phase === 'final' || (i >= end && b.phase !== 'commentary'))),
-    permissions,
-    notices,
-    goalsLead,
-    goals,
-    compactions: blocks.filter(upkeep),
-  };
+  while (end > 0) {
+    const type = content[end - 1]!.type;
+    if (type === 'text' || (foldable && !live && TAIL_PROCESS.has(type))) end--;
+    else break;
+  }
+  const process: AgentBlock[] = [];
+  const reply: TextBlock[] = [];
+  // Explicit source phases win; unannotated ACP text keeps the trailing-text heuristic.
+  for (let i = 0; i < content.length; i++) {
+    const b = content[i]!;
+    if (b.type === 'text') {
+      if (i < end) {
+        if (b.phase === 'final') reply.push(b);
+        else process.push(b);
+      } else if (b.phase === 'commentary') {
+        process.push(b);
+      } else {
+        reply.push(b);
+      }
+    } else {
+      process.push(b);
+    }
+  }
+  return { process, reply, permissions, notices, goalsLead, goals, compactions };
 }
 
 const FOLD_KEY: Record<ToolCallBlock['status'], MsgKey> = {
@@ -141,8 +195,8 @@ export function toolTarget(block: ToolCallBlock): string | undefined {
     if (paths.length) return paths.map(path => path.split(/[\\/]/).pop()).join(', ');
   }
   if (isWorkflowRun(block)) return block.asyncTask!.name ?? block.target;
-  // A computer row names the app; an act's steps sit beside it (ToolCall ComputerTarget)
-  if (isComputerTool(block)) return computerApp(block);
+  // A computer row names the app, or the step note when there is no app (Codex cua_repl)
+  if (isComputerTool(block)) return computerApp(block) ?? computerNote(block);
   // A session tool's session shows as its title on the row (ToolCall SessionToolTarget); this is the rest: a read's turns, a search's query
   if (isSessionTool(block)) {
     const { rest } = splitSessionTarget(block.target);

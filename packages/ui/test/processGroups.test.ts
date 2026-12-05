@@ -210,4 +210,50 @@ describe('process chunks', () => {
     expect(chunks.map(chunk => chunk.items.length)).toEqual([4, 2, 1]);
     expect(chunks.map(chunk => chunk.afterText)).toEqual([false, true, false]);
   });
+
+  it('reuses settled items, parts and chunks incrementally while matching fresh recomputation', () => {
+    const step1: AgentBlock[] = [thought, read('r1', '/a.ts'), read('r2', '/b.ts'), run('c1'), run('c2'), run('c3')];
+    const items1 = groupProcess(step1);
+    const parts1 = processParts(items1);
+    const chunks1 = chunkItems(items1, 3);
+
+    // Extending the tail preserves earlier items and chunks by reference.
+    const step2: AgentBlock[] = [...step1, run('c4'), run('c5')];
+    const items2 = groupProcess(step2, items1);
+    expect(items2).toEqual(groupProcess(step2));
+    expect(items2[0]).toBe(items1[0]);
+    expect(items2[1]).toBe(items1[1]);
+    const chunks2 = chunkItems(items2, 3, chunks1);
+    expect(chunks2).toEqual(chunkItems(items2, 3));
+    expect(chunks2[0]).toBe(chunks1[0]);
+
+    // Appending a same-kind read merges into the trailing read group without mutating the prior group.
+    const read1: AgentBlock[] = [thought, read('r1', '/a.ts')];
+    const g1 = groupProcess(read1);
+    const read2: AgentBlock[] = [...read1, read('r2', '/b.ts')];
+    const g2 = groupProcess(read2, g1);
+    expect(g2).toEqual(groupProcess(read2));
+    expect(g2[0]).toBe(g1[0]);
+    expect(g1[1]!.type).toBe('block');
+    expect(g2[1]!.type).toBe('group');
+
+    // Replacing a chunk boundary item with narrative text attaches it to the prior chunk identically to a fresh pass.
+    const withText: AgentBlock[] = [run('a'), run('b'), run('c'), run('d')];
+    const cBefore = chunkItems(groupProcess(withText), 2);
+    const replaced: AgentBlock[] = [run('a'), run('b'), text('note'), run('d')];
+    const cAfter = chunkItems(groupProcess(replaced), 2, cBefore);
+    expect(cAfter).toEqual(chunkItems(groupProcess(replaced), 2));
+
+    // Unchanged earlier FoldParts keep reference identity when a later part grows.
+    const steer: AgentBlock = { type: 'steer', id: 's1', text: 'go on' };
+    const steered1: AgentBlock[] = [run('a'), steer, run('b')];
+    const steeredItems1 = groupProcess(steered1);
+    const p1 = processParts(steeredItems1);
+    const steered2: AgentBlock[] = [...steered1, run('c')];
+    const p2 = processParts(groupProcess(steered2, steeredItems1), p1);
+    expect(p2).toEqual(processParts(groupProcess(steered2)));
+    expect(p2[0]).toBe(p1[0]);
+    expect(p2[1]).toBe(p1[1]);
+    expect(processParts(items1, parts1)).toBe(parts1);
+  });
 });

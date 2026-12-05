@@ -194,6 +194,47 @@ describe('placing nodes at their delegation', () => {
   });
 });
 
+describe('scopeSubagentsByTurn', () => {
+  it('isolates unrelated turns while preserving descendant counts, breadcrumbs and resume rounds', () => {
+    const root1 = node({ id: 'r1', turnIndex: 1, state: 'completed', peer: { sessionId: 'agent-a' } });
+    const child1 = node({ id: 'c1', turnIndex: 3, parentId: 'r1', state: 'completed' });
+    const resumed = node({ id: 'r1-resumed', turnIndex: 5, state: 'completed', peer: { sidechainId: 'agent-a' } });
+    const other = node({ id: 'other', turnIndex: 7, state: 'running', activity: 'step 1' });
+    const all1 = [root1, child1, resumed, other];
+    const byTurn1 = nodesByTurn(all1);
+    const scoped1 = scopeSubagentsByTurn(all1, byTurn1);
+
+    // Every derived metric against the scoped slice matches the full session array.
+    for (const n of all1) {
+      const slice = scoped1.get(n.turnIndex)!;
+      expect(descendantCount(n.id, slice)).toBe(descendantCount(n.id, all1));
+      expect(resumeRound(n, slice)).toBe(resumeRound(n, all1));
+      expect(breadcrumb(n.id, slice)).toEqual(breadcrumb(n.id, all1));
+    }
+    expect(resumeRound(resumed, scoped1.get(5)!)).toBe(2);
+    expect(descendantCount('r1', scoped1.get(1)!)).toBe(1);
+
+    // Updating the unrelated turn-7 subagent preserves scoped references for turns 1, 3 and 5.
+    const other2 = { ...other, activity: 'step 2' };
+    const all2 = [root1, child1, resumed, other2];
+    const byTurn2 = nodesByTurn(all2, byTurn1);
+    const scoped2 = scopeSubagentsByTurn(all2, byTurn2, scoped1);
+    expect(scoped2.get(1)).toBe(scoped1.get(1));
+    expect(scoped2.get(3)).toBe(scoped1.get(3));
+    expect(scoped2.get(5)).toBe(scoped1.get(5));
+    expect(scoped2.get(7)).not.toBe(scoped1.get(7));
+
+    // Spawning a new descendant under r1 on turn 9 updates turn 1's scoped slice so its count stays live.
+    const grand1 = node({ id: 'g1', turnIndex: 9, parentId: 'c1', state: 'running' });
+    const all3 = [root1, child1, resumed, other2, grand1];
+    const byTurn3 = nodesByTurn(all3, byTurn2);
+    const scoped3 = scopeSubagentsByTurn(all3, byTurn3, scoped2);
+    expect(descendantCount('r1', scoped3.get(1)!)).toBe(2);
+    expect(scoped3.get(1)).not.toBe(scoped2.get(1));
+    expect(scoped3.get(7)).toBe(scoped2.get(7));
+  });
+});
+
 describe('receiptOnly', () => {
   it('keeps the receipt note until a receipt node carries a process of its own', () => {
     expect(receiptOnly(node({ visibility: 'receipt' }))).toBe(true);

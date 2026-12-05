@@ -1,11 +1,11 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
+import { createContext, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
-import type { ConfigControl, PermissionBlock, PlanDocumentBlock, SessionControls } from '@acpira/shared/transcript';
-import { groupModels, variantLabel } from '@acpira/shared/models';
-import { composerControls, reasoningChip } from '@acpira/shared/composerControls';
+import type { ConfigControl, PermissionBlock, PlanDocumentBlock, SessionControls, TextBlock } from '@acpira/shared/transcript';
+import { groupModels } from '@acpira/shared/models';
+import { chipTags, composerControls } from '@acpira/shared/composerControls';
 import { Button, Chip, IconButton } from '../ui/Button';
 import { Card } from '../ui/Card';
-import { getLocale, t } from '../i18n';
+import { getLocale, t, useLocale } from '../i18n';
 import { Popover } from '../ui/Popover';
 import { PanelFooter, PanelHeader, OptionContent } from '../ui/Panel';
 import { RadioGroup } from '../ui/RadioGroup';
@@ -30,28 +30,33 @@ export const PlanDocumentContext = createContext<{
 
 // Saved plans stay outside the process fold. Model selection is local until Build,
 // so choosing an executor never changes the model generating the current plan.
-export function PlanDocument({ block, permission: suppliedPermission, onChoose }: {
+export const PlanDocument = memo(function PlanDocument({ block, permission: suppliedPermission, onChoose }: {
   block: PlanDocumentBlock;
   permission?: PermissionBlock;
   onChoose: (blockId: string, optionId: string) => void;
 }) {
+  const locale = useLocale();
   const ctx = useContext(PlanDocumentContext);
   const permission = suppliedPermission ?? ctx.permissions?.find(p => p.planId === block.id);
   const [menuOpen, setMenuOpen] = useState(false);
   const [selected, setSelected] = useState<ExecutionModel>();
-  const model = ctx.controls.options.find(c => c.category === 'model');
-  const choice = model && selected?.configId === model.id && model.options.some(o => o.id === selected.value)
-    ? selected : model?.value ? { configId: model.id, value: model.value } : undefined;
-  const family = model && groupModels(model.options).find(f => f.variants.some(v => v.id === choice?.value));
-  const variant = family?.variants.find(v => v.id === choice?.value);
-  const params = family && variant && (family.efforts.length > 1 || variant.effort || variant.fast || variant.long)
-    ? variantLabel(variant, family, { standard: t('composer.standard') }) : undefined;
-  const levels = composerControls(ctx.controls.options).reasoning.map(reasoningChip);
-  const meta = [params, ...levels].filter(Boolean).join(' ') || undefined;
-  // Match the composer chip; source identity remains in the expanded model list.
-  const executor = family && variant
-    ? [family.name, meta].filter(Boolean).join(' ')
-    : model?.options.find(o => o.id === choice?.value)?.name;
+  const started = block.status === 'approved' || block.status === 'executing';
+  // Skip executor picker model grouping once the plan has started building, and cache while waiting.
+  const { model, choice, family, meta, executor } = useMemo(() => {
+    if (started) return { model: undefined, choice: undefined, family: undefined, meta: undefined, executor: undefined };
+    const foundModel = ctx.controls.options.find(c => c.category === 'model');
+    const foundChoice = foundModel && selected?.configId === foundModel.id && foundModel.options.some(o => o.id === selected.value)
+      ? selected : foundModel?.value ? { configId: foundModel.id, value: foundModel.value } : undefined;
+    const foundFamily = foundModel && groupModels(foundModel.options).find(f => f.variants.some(v => v.id === foundChoice?.value));
+    const foundVariant = foundFamily?.variants.find(v => v.id === foundChoice?.value);
+    const foundMeta = chipTags(foundFamily, foundVariant, composerControls(ctx.controls.options).reasoning, [], t('composer.standard'))
+      .map(tag => tag.label).join(' ') || undefined;
+    // Match the composer chip; source identity remains in the expanded model list.
+    const foundExecutor = foundFamily && foundVariant
+      ? [foundFamily.name, foundMeta].filter(Boolean).join(' ')
+      : foundModel?.options.find(o => o.id === foundChoice?.value)?.name;
+    return { model: foundModel, choice: foundChoice, family: foundFamily, meta: foundMeta, executor: foundExecutor };
+  }, [started, ctx.controls.options, selected, locale]);
   const busy = !ctx.ready || (ctx.running && !permission) || block.status === 'draft' || block.status === 'executing';
   const primary = permission?.options.find(o => o.kind === 'allow_once');
   // Revising is a message, as in Cursor: the card has no Revise button, and a send in the composer answers this option
@@ -59,7 +64,6 @@ export function PlanDocument({ block, permission: suppliedPermission, onChoose }
   // a revision and remains there
   const revise = permission && reviseOption(permission);
   const extra = permission?.options.filter(o => o.id !== primary?.id && o.id !== revise?.id) ?? [];
-  const started = block.status === 'approved' || block.status === 'executing';
   const choose = (optionId: string) => {
     const option = permission?.options.find(o => o.id === optionId);
     if (option?.kind.startsWith('allow')) ctx.build?.(block.id, choice, optionId);
@@ -68,7 +72,9 @@ export function PlanDocument({ block, permission: suppliedPermission, onChoose }
   const canBuild = !busy && !!ctx.build && !!block.markdown;
   // No header, title or status word: the card is the plan itself, and the actions bar below shows it can still be
   // built. The leading `# Title` is dropped too; the card's accessible name and the plan file keep it
-  const { title, body } = planHeading(block);
+  const { title, body } = useMemo(() => planHeading(block), [block, locale]);
+  // Stable TextBlock reference so Prose's memo skips re-parsing markdown across context/streaming updates.
+  const proseBlock = useMemo<TextBlock | undefined>(() => body ? { type: 'text', markdown: body } : undefined, [body]);
   const fade = useScrollFade<HTMLDivElement>();
   return (
     <Card className="plan-document group/plan relative flex min-w-0 flex-col overflow-hidden" aria-label={title}
@@ -81,8 +87,8 @@ export function PlanDocument({ block, permission: suppliedPermission, onChoose }
         </IconButton>
       </div>
       {/* Body at the card's own inset; a long plan scrolls inside so the actions stay in reach */}
-      {body && <div ref={fade} className="scroll-fade scroll-thin max-h-plan-body overflow-y-auto p-pad">
-        <Prose block={{ type: 'text', markdown: body }} />
+      {proseBlock && <div ref={fade} className="scroll-fade scroll-thin max-h-plan-body overflow-y-auto p-pad">
+        <Prose block={proseBlock} />
       </div>}
       {!started && <div className="@container flex min-w-0 items-center justify-end gap-gap border-t border-line py-gap-half pr-gap-half pl-pad">
         <div className="ml-auto flex min-w-0 items-center gap-gap">
@@ -106,7 +112,7 @@ export function PlanDocument({ block, permission: suppliedPermission, onChoose }
       </div>}
     </Card>
   );
-}
+});
 
 const LEADING_H1 = /^#[ \t]+(.+?)[ \t]*#*[ \t]*(?:\r?\n|$)/;
 

@@ -78,21 +78,144 @@ export function workflowProgress(nodes: SubagentSummary[] | undefined): Map<stri
   return out;
 }
 
-// All descendants through parentId edges; the visited set keeps a malformed cycle from looping
-export function descendantCount(id: string, all: SubagentSummary[]): number {
-  const seen = new Set([id]);
-  const queue = [id];
-  let count = 0;
-  while (queue.length) {
-    const cur = queue.shift()!;
-    for (const n of all) {
-      if (n.parentId === cur && !seen.has(n.id)) {
-        seen.add(n.id);
-        queue.push(n.id);
-        count++;
+// Nodes from `all` that can affect a turn's own rows: the turn's nodes, their ancestors (breadcrumbs),
+// their descendants (descendant counts), and earlier session runs for any resumed node (resume rounds).
+// Returned in `all`'s original order and reused member-wise so unrelated subagent ticks keep historical
+// turns referentially identical.
+export function scopeSubagentsByTurn(
+  all: SubagentSummary[],
+  byTurn: ReadonlyMap<number, SubagentSummary[]>,
+  prev?: ReadonlyMap<number, SubagentSummary[]>,
+): Map<number, SubagentSummary[]> {
+  const out = new Map<number, SubagentSummary[]>();
+  if (!byTurn.size) return out;
+  const byId = new Map<string, SubagentSummary>();
+  const indexOf = new Map<string, number>();
+  const children = childrenByParent(all);
+  const bySessionAgent = new Map<string, number[]>();
+  for (let i = 0; i < all.length; i++) {
+    const n = all[i]!;
+    byId.set(n.id, n);
+    indexOf.set(n.id, i);
+    if (n.visibility === 'session') {
+      const sid = n.peer.sessionId;
+      const sc = n.peer.sidechainId;
+      if (sid !== undefined) {
+        const list = bySessionAgent.get(sid);
+        if (list) list.push(i);
+        else bySessionAgent.set(sid, [i]);
+      }
+      if (sc !== undefined && sc !== sid) {
+        const list = bySessionAgent.get(sc);
+        if (list) list.push(i);
+        else bySessionAgent.set(sc, [i]);
       }
     }
   }
+  for (const [ti, mine] of byTurn) {
+    const indices = new Set<number>();
+    const visitedDown = new Set<string>();
+    const queue: string[] = [];
+    for (const n of mine) {
+      const idx = indexOf.get(n.id);
+      if (idx !== undefined) indices.add(idx);
+      if (!visitedDown.has(n.id)) {
+        visitedDown.add(n.id);
+        queue.push(n.id);
+      }
+      const visitedUp = new Set<string>([n.id]);
+      let parentId = n.parentId;
+      let steps = 0;
+      while (parentId !== undefined && !visitedUp.has(parentId) && steps < 16) {
+        visitedUp.add(parentId);
+        steps++;
+        const parent = byId.get(parentId);
+        if (!parent) break;
+        const pIdx = indexOf.get(parent.id);
+        if (pIdx !== undefined) indices.add(pIdx);
+        parentId = parent.parentId;
+      }
+      const agent = resumedAgent(n);
+      if (agent !== undefined && idx !== undefined) {
+        const runs = bySessionAgent.get(agent);
+        if (runs) {
+          for (const rIdx of runs) {
+            if (rIdx >= idx) break;
+            indices.add(rIdx);
+          }
+        }
+      }
+    }
+    for (let head = 0; head < queue.length; head++) {
+      const kids = children.get(queue[head]!);
+      if (!kids) continue;
+      for (const kid of kids) {
+        if (visitedDown.has(kid.id)) continue;
+        visitedDown.add(kid.id);
+        queue.push(kid.id);
+        const kIdx = indexOf.get(kid.id);
+        if (kIdx !== undefined) indices.add(kIdx);
+      }
+    }
+    let scoped: SubagentSummary[];
+    if (indices.size === mine.length && mine.every(n => indexOf.has(n.id))) {
+      scoped = mine;
+    } else {
+      const sorted = [...indices].sort((a, b) => a - b);
+      scoped = new Array<SubagentSummary>(sorted.length);
+      for (let i = 0; i < sorted.length; i++) scoped[i] = all[sorted[i]!]!;
+    }
+    const old = prev?.get(ti);
+    if (old && old.length === scoped.length && old.every((x, i) => x === scoped[i])) scoped = old;
+    out.set(ti, scoped);
+  }
+  return out;
+}
+
+const childrenCache = new WeakMap<SubagentSummary[], Map<string, SubagentSummary[]>>();
+const descendantCountCache = new WeakMap<SubagentSummary[], Map<string, number>>();
+
+function childrenByParent(all: SubagentSummary[]): Map<string, SubagentSummary[]> {
+  let map = childrenCache.get(all);
+  if (map) return map;
+  map = new Map<string, SubagentSummary[]>();
+  for (let i = 0; i < all.length; i++) {
+    const n = all[i]!;
+    if (n.parentId === undefined) continue;
+    const list = map.get(n.parentId);
+    if (list) list.push(n);
+    else map.set(n.parentId, [n]);
+  }
+  childrenCache.set(all, map);
+  return map;
+}
+
+// All descendants through parentId edges; the visited set keeps a malformed cycle from looping
+export function descendantCount(id: string, all: SubagentSummary[]): number {
+  let counts = descendantCountCache.get(all);
+  if (counts) {
+    const hit = counts.get(id);
+    if (hit !== undefined) return hit;
+  } else {
+    counts = new Map<string, number>();
+    descendantCountCache.set(all, counts);
+  }
+  const children = childrenByParent(all);
+  const seen = new Set<string>([id]);
+  const queue = [id];
+  let count = 0;
+  for (let head = 0; head < queue.length; head++) {
+    const kids = children.get(queue[head]!);
+    if (!kids) continue;
+    for (let i = 0; i < kids.length; i++) {
+      const kid = kids[i]!;
+      if (seen.has(kid.id)) continue;
+      seen.add(kid.id);
+      queue.push(kid.id);
+      count++;
+    }
+  }
+  counts.set(id, count);
   return count;
 }
 
@@ -158,14 +281,17 @@ export function breadcrumb(id: string, all: SubagentSummary[]): SubagentSummary[
 
 // Depth-first listing in announce order; children of a missing or cyclic parent still appear, flat
 export function flattenTree(all: SubagentSummary[]): { node: SubagentSummary; depth: number }[] {
-  const byId = new Map(all.map(n => [n.id, n]));
+  const byId = new Map<string, SubagentSummary>();
+  for (let i = 0; i < all.length; i++) byId.set(all[i]!.id, all[i]!);
+  const children = childrenByParent(all);
   const out: { node: SubagentSummary; depth: number }[] = [];
   const seen = new Set<string>();
   const walk = (n: SubagentSummary, depth: number) => {
     if (seen.has(n.id)) return;
     seen.add(n.id);
     out.push({ node: n, depth: Math.min(depth, 8) });
-    for (const c of all) if (c.parentId === n.id) walk(c, depth + 1);
+    const kids = children.get(n.id);
+    if (kids) for (let i = 0; i < kids.length; i++) walk(kids[i]!, depth + 1);
   };
   for (const r of all) if (r.parentId === undefined || !byId.has(r.parentId)) walk(r, 0);
   for (const n of all) walk(n, 0);

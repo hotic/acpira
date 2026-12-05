@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useState, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { capToChat, fitPaneBounds, usePreferredPaneWidth, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 
 // Whether the subagent inspector docks beside the chat column, and the docked pane's width: the user's (drag its left
@@ -29,12 +29,20 @@ export function useInspectorDock(mainColumn: RefObject<HTMLDivElement | null>, i
     // Its left edge borders the chat: widening takes from the chat, never from the tool panel right of it
     return capToChat(bounds, inspectorPane.current, mainColumn.current);
   }, []);
+  const preferredRef = useRef(preferredPane);
+  preferredRef.current = preferredPane;
   // The live width of a drag goes to the pane itself, not through state: a state change renders the whole shell, long
   // transcripts included, in every frame of the drag. The release commits it, and the render writes the same value
   const dragPane = useCallback((w: number) => { inspectorPane.current?.style.setProperty('width', paneWidthStyle(w)); }, []);
+  const cancelPane = useCallback(() => {
+    const el = inspectorPane.current;
+    if (!el) return;
+    if (preferredRef.current !== undefined) el.style.setProperty('width', paneWidthStyle(preferredRef.current));
+    else el.style.removeProperty('width');
+  }, []);
   // Double click: back to the token default, also after a drag that ended where it started and committed nothing
   const resetPane = useCallback(() => { inspectorPane.current?.style.removeProperty('width'); setPreferredPane(undefined); }, [setPreferredPane]);
-  return { canDockInspector, paneWidth: preferredPane, paneBounds, dragPane, resetPane, setPreferredPane };
+  return { canDockInspector, paneWidth: preferredPane, paneBounds, dragPane, cancelPane, resetPane, setPreferredPane };
 }
 
 // The docked pane's width as chosen, clamped by CSS so the conversation keeps --subagent-main-min

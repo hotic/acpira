@@ -40,8 +40,9 @@ import { GoalRow } from './Goal';
 import { rememberFold, rememberedFold } from './foldMemory';
 import { ProcessHistory } from './ProcessHistory';
 import { compactionForDisplay } from './compactionDisplay';
-import { splitPlanSections } from './planSections';
+import { splitPlanSections, type PlanSection } from './planSections';
 import { PluginCard, shownCards } from '../plugins/PluginCard';
+import { PluginAvatar } from '../plugins/WorkspaceRows';
 import { TurnActions } from './TurnActions';
 import { LiveElapsed } from './TurnClock';
 import { SubagentGroup } from './subagents/SubagentGroup';
@@ -88,6 +89,17 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
           userMessage === 'plain' && 'bg-bg-0 py-gap font-medium',
         )}
       >
+        {turn.author && (
+          <div data-turn-author className="mb-1 flex items-center gap-1.5 text-3 font-medium text-fg-2">
+            <PluginAvatar
+              text={turn.author.text ?? turn.author.name[0] ?? '?'}
+              hue={turn.author.hue}
+              image={turn.author.image}
+              size="sm"
+            />
+            <span className="min-w-0 truncate">{turn.author.name}</span>
+          </div>
+        )}
         {/* Attachments and text share one scrollport, so thumbnails scroll away instead of holding a fixed share of the cap;
             expand the scrollport by --mark-overhang without shifting content so overhanging command / attachment pills are never clipped */}
         <div ref={fade} className={cn(
@@ -198,6 +210,13 @@ export function NoticeRow({ block }: { block: NoticeBlock }) {
   );
 }
 
+function sameSet<T>(a: ReadonlySet<T> | undefined, b: ReadonlySet<T> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const x of a) if (!b.has(x)) return false;
+  return true;
+}
+
 // Agent message: consecutive "lines" (thought / plan / tool, commands included) are grouped together; prose / permission cards each stand alone as blocks.
 // Each turn's activity owns its Orb (observed subagent transcripts included); detailed rows show their own verbs with static icons.
 // Memoized: the host pushes the whole view on every stream chunk and `reuse` keeps finished turns by reference, so only the live turn renders.
@@ -229,9 +248,55 @@ export const AgentMessage = memo(function AgentMessage({ turn, index, running, o
   // Subagent rows sit where they were delegated: a placed delegation row (tool call with `subagentId`) stays in the
   // turn's one process, and its node plus that node's same-turn descendants render at that point (`DelegatedSubagents`).
   // Nodes with no delegation row in this turn trail the content as before. Delegation rows never render as tools.
-  const placed = useMemo(() => subagents?.length && onInspect ? delegatedIds(raw.blocks, subagents) : undefined, [raw.blocks, subagents, onInspect]);
+  const placedRef = useRef<Set<string> | undefined>(undefined);
+  const placed = useMemo(() => {
+    const next = subagents?.length && onInspect ? delegatedIds(raw.blocks, subagents) : undefined;
+    const prev = placedRef.current;
+    if (sameSet(prev, next)) return prev;
+    placedRef.current = next;
+    return next;
+  }, [raw.blocks, subagents, onInspect]);
   const { byId: placedNodes, rest: restNodes } = useMemo(() => placed?.size ? placeNodes(subagents!, placed) : { byId: undefined, rest: subagents }, [placed, subagents]);
-  const sections = useMemo(() => splitPlanSections(raw.blocks, placed), [raw.blocks, placed]);
+  const sectionsRef = useRef<PlanSection[] | undefined>(undefined);
+  const sections = useMemo(() => {
+    const next = splitPlanSections(raw.blocks, placed, sectionsRef.current);
+    sectionsRef.current = next;
+    return next;
+  }, [raw.blocks, placed]);
+  // Reuse per-stretch AgentTurn objects for finished earlier stretches so memoized AgentContent skips them while a later stretch streams.
+  const sectionTurnsRef = useRef<Map<string, AgentTurn> | undefined>(undefined);
+  const sectionTurns = useMemo(() => {
+    const prev = sectionTurnsRef.current;
+    let next: Map<string, AgentTurn> | undefined;
+    const out = sections.map((section, i) => {
+      const firstSection = i === 0;
+      const lastSection = i === sections.length - 1;
+      const startedAt = firstSection ? shown.startedAt : section.startedAt;
+      const respondedAt = firstSection ? shown.respondedAt : section.startedAt;
+      const endedAt = lastSection ? shown.endedAt : section.endedAt;
+      const old = !lastSection ? prev?.get(section.key) : undefined;
+      if (old && old.blocks === section.blocks && old.startedAt === startedAt
+        && old.respondedAt === respondedAt && old.endedAt === endedAt
+        && old.observation === shown.observation) {
+        (next ??= new Map()).set(section.key, old);
+        return old;
+      }
+      // Only the continuation owns live activity and the turn outcome. Each stretch reads its own boundary timestamps
+      // (undefined on legacy records, so an untimed split still shows bare Done instead of repeating the whole turn)
+      const turnObj: AgentTurn = {
+        ...shown,
+        blocks: section.blocks,
+        ...(!lastSection ? { stop: undefined, error: undefined, command: undefined, retry: undefined } : {}),
+        startedAt,
+        respondedAt,
+        endedAt,
+      };
+      if (!lastSection) (next ??= new Map()).set(section.key, turnObj);
+      return turnObj;
+    });
+    sectionTurnsRef.current = next;
+    return out;
+  }, [sections, shown]);
   // Plugin cards follow the reply once the turn has ended: `plugin_activate` returns at once and the agent goes on
   // working, so a card offered mid-turn read as a stop in the work. The offering call stays a row of the process
   const cards = running ? undefined : shownCards(turn.pluginCards);
@@ -256,16 +321,8 @@ export const AgentMessage = memo(function AgentMessage({ turn, index, running, o
   // `ProcessBlocks`) so streamed content stays in step while closed
   return <LazyPanelContext.Provider value={!running}><EntranceScopeContext.Provider value={entrance}><RowEntranceContext.Provider value={running}><NoticeActionContext.Provider value={noticeActions}><WorkflowProgressContext.Provider value={workflows}><DelegationContext.Provider value={delegations}><div data-part="agent-message" data-turn={turnIndex} className={cn('group/turn flex min-w-0 flex-col gap-gap px-pad [--row:var(--chat-row)]', joined === 'rows' && rowFirst ? '-mt-msg' : joined && '-mt-msg-join')}>
     {sections.map((section, i) => {
-      const firstSection = i === 0;
       const lastSection = i === sections.length - 1;
-      // Only the continuation owns live activity and the turn outcome. Each stretch reads its own boundary timestamps
-      // (undefined on legacy records, so an untimed split still shows bare Done instead of repeating the whole turn)
-      const content = { ...shown, blocks: section.blocks,
-        ...(!lastSection ? { stop: undefined, error: undefined, command: undefined } : {}),
-        startedAt: firstSection ? shown.startedAt : section.startedAt,
-        respondedAt: firstSection ? shown.respondedAt : section.startedAt,
-        endedAt: lastSection ? shown.endedAt : section.endedAt,
-      };
+      const content = sectionTurns[i]!;
       // A plan approval renders on its card. A section holding nothing else while the card waits has no working row to
       // show: the Codex fold head there used to say "awaiting approval" under the card that already asks for it
       const visible = section.blocks.some(b => b.type !== 'permission' || !b.planId);
@@ -293,12 +350,13 @@ interface SubagentSlots {
   onInspect?: (id: string) => void;
 }
 
-function AgentContent({ turn, index, running, compactionOnly, onPermission, memoryKey, subagents, allSubagents, onInspect }: { turn: AgentTurn; index: number; running: boolean; compactionOnly?: boolean; onPermission: OnPermission; memoryKey?: string } & SubagentSlots) {
+const AgentContent = memo(function AgentContent({ turn, index, running, compactionOnly, onPermission, memoryKey, subagents, allSubagents, onInspect }: { turn: AgentTurn; index: number; running: boolean; compactionOnly?: boolean; onPermission: OnPermission; memoryKey?: string } & SubagentSlots) {
+  useLocale();
   const { fold } = useAppearance();
   const working = running && !compactionOnly;
   if (fold === 'codex') return <CodexMessage turn={turn} running={running} working={working} onPermission={onPermission} memoryKey={memoryKey} subagents={subagents} allSubagents={allSubagents} onInspect={onInspect} />;
   return <FlatMessage turn={turn} running={running} working={working} fold={fold} onPermission={onPermission} subagents={subagents} allSubagents={allSubagents} onInspect={onInspect} />;
-}
+});
 
 // Every fold mode but codex: lines and standalone blocks in transcript order
 function FlatMessage({ turn, running, working, fold, onPermission, subagents, allSubagents, onInspect }: { turn: AgentTurn; running: boolean; working: boolean; fold: Appearance['fold']; onPermission: OnPermission } & SubagentSlots) {
@@ -347,11 +405,12 @@ interface Delegations { byId: Map<string, SubagentSummary[]>; all: SubagentSumma
 const DelegationContext = createContext<Delegations | undefined>(undefined);
 
 // The subagent rows of one delegation point (a parallel launch is one point), read from the turn's placed nodes
-function DelegatedSubagents({ ids }: { ids: string[] }) {
+const DelegatedSubagents = memo(function DelegatedSubagents({ ids }: { ids: string[] }) {
+  useLocale();
   const ctx = useContext(DelegationContext);
   if (!ctx) return null;
   return <PlacedSubagents nodes={ids.flatMap(id => ctx.byId.get(id) ?? [])} all={ctx.all} onInspect={ctx.onInspect} onPermission={ctx.onPermission} />;
-}
+});
 
 // Subagent rows at their delegation point, with any pending child approvals right under them
 function PlacedSubagents({ nodes, all, onInspect, onPermission }: { nodes: SubagentSummary[]; all: SubagentSummary[]; onInspect: (id: string) => void; onPermission: OnPermission }) {
@@ -630,13 +689,19 @@ function CodexMessage({ turn, running, working = running, onPermission, memoryKe
 
 const EMPTY_ITEMS: ProcessItem[] = [];
 const EMPTY_PARTS: FoldPart[] = [];
+const EMPTY_SET: ReadonlySet<string> = new Set();
+const waitStateCache = new WeakMap<AgentTurn, number>();
 
 function waitState(turn: AgentTurn): number {
+  const cached = waitStateCache.get(turn);
+  if (cached !== undefined) return cached;
   let mask = 0;
-  for (const b of turn.blocks) {
+  for (let i = 0; i < turn.blocks.length; i++) {
+    const b = turn.blocks[i]!;
     if (b.type === 'permission') mask |= b.planId ? 2 : 1;
     else if (b.type === 'question' && !b.outcome) mask |= 4;
   }
+  waitStateCache.set(turn, mask);
   return mask;
 }
 
@@ -665,13 +730,18 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
   const emptyProcess = !hasTools && !blocks.some(b => b.type !== 'compaction');
   const retired = !live && emptyProcess;
   const open = retired || (manual ?? auto);
-  // Defer grouping restored steps until the fold opens unless their order relative to exposed cards is needed.
-  const hasExposed = useMemo(() => blocks.some(b => b.type === 'steer' || isDelegation(b)
-    || (b.type === 'tool_call' && hasProcessResult(b))), [blocks]);
   const everOpen = useRef(open);
   if (open) everOpen.current = true;
-  const activeProcess = running || everOpen.current || hasExposed;
-  const items = useMemo(() => activeProcess ? groupProcess(blocks) : EMPTY_ITEMS, [activeProcess, blocks]);
+  // Defer grouping restored steps until the fold opens unless their order relative to exposed cards is needed.
+  const activeProcess = running || everOpen.current || blocks.some(b => b.type === 'steer' || isDelegation(b)
+    || (b.type === 'tool_call' && hasProcessResult(b)));
+  const prevItems = useRef<ProcessItem[] | undefined>(undefined);
+  const items = useMemo(() => {
+    if (!activeProcess) { prevItems.current = undefined; return EMPTY_ITEMS; }
+    const next = groupProcess(blocks, prevItems.current);
+    prevItems.current = next;
+    return next;
+  }, [activeProcess, blocks]);
   const continuing = continuingToolItem(items, running && turn.blocks.at(-1) === blocks.at(-1));
   const store = useProcessFolds(items, manual === undefined && keepProcess === 'off', live, following, memoryKey);
   const activity = liveActivity(turn);
@@ -686,7 +756,13 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
     ? elapsedDuration(turn)
     : undefined;
   // Cards between foldable sections keep their position in the DOM throughout a toggle.
-  const parts = useMemo(() => activeProcess ? processParts(items) : EMPTY_PARTS, [activeProcess, items]);
+  const prevParts = useRef<FoldPart[] | undefined>(undefined);
+  const parts = useMemo(() => {
+    if (!activeProcess) { prevParts.current = undefined; return EMPTY_PARTS; }
+    const next = processParts(items, prevParts.current);
+    prevParts.current = next;
+    return next;
+  }, [activeProcess, items]);
   // The reply retains the full prose gap under a card (chat.css).
   const isCard = (part: FoldPart | undefined) => part?.type === 'steer' || part?.type === 'result';
   const cardTail = open ? isCard(parts.at(-1)) : parts.some(isCard);
@@ -748,10 +824,11 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
               );
               // The padding folds with its part: the prose gap after a card, the tail on the last. The first part gets none, so
               // the head and the first row stand one row pitch apart like the rows below them
+              const partContinuing = continuing !== undefined && part.items.at(-1)?.id === continuing ? continuing : undefined;
               const body = (
                 <div data-under-head={(!retired && i === 0) || undefined} className={cn(!retired && i > 0 && 'pt-(--process-prose-gap)', !retired && i === parts.length - 1 && 'pb-1.5')}>
                   <ProcessHistory>
-                    <ProcessChunks items={part.items} open={open} tail={running || bornOpen} growing={running && i === parts.length - 1}>{rows => <ProcessBlocks blocks={blocks} items={rows} continuing={continuing} externalResult />}</ProcessChunks>
+                    <ProcessChunks items={part.items} open={open} tail={running || bornOpen} growing={running && i === parts.length - 1} continuing={partContinuing} renderRows={ProcessChunkRows} />
                   </ProcessHistory>
                 </div>
               );
@@ -798,7 +875,7 @@ function useProcessFolds(items: ProcessItem[], settle: boolean, live: boolean, f
   };
   const [, wake] = useState(0);
   const doneAt = useRef<Map<string, number> | undefined>(undefined);
-  const held = useRef(new Set<string>());
+  const held = useRef<ReadonlySet<string>>(EMPTY_SET);
   const settleUntil = useRef(0);
   const wasLive = useRef(live);
   const now = performance.now();
@@ -824,26 +901,44 @@ function useProcessFolds(items: ProcessItem[], settle: boolean, live: boolean, f
   return store;
 }
 
+const ProcessChunkRows = memo(function ProcessChunkRows({ items, continuing }: { items: ProcessItem[]; continuing?: string }) {
+  useLocale();
+  return <ProcessBlocks items={items} continuing={continuing} externalResult />;
+});
+
+const ProcessRow = memo(function ProcessRow({ item, lazy, continuing, externalResult }: {
+  item: ProcessItem;
+  lazy: boolean;
+  continuing: boolean;
+  externalResult?: boolean;
+}) {
+  useLocale();
+  return (
+    <EntranceOnce id={itemEntrance(item.id)}>
+      <LazyPanelContext.Provider value={lazy || itemSettled(item)}>
+        <AutoFoldItem id={item.id}>{item.type === 'group' ? <ToolGroup kind={item.kind} blocks={item.blocks} continuing={continuing} />
+          : item.block.type === 'tool_call' ? <ToolCall block={item.block} grouped continuing={continuing} externalResult={externalResult} />
+          : item.block.type === 'text' ? <Prose block={item.block} />
+          : <LineBlock block={item.block} />}</AutoFoldItem>
+      </LazyPanelContext.Provider>
+    </EntranceOnce>
+  );
+});
+
 // Process details retain static icons; only the currently running verb shimmers. Each item enters once under its
 // own id at the list level, whatever row component draws it: a single call that becomes a group keeps its first
 // call's id, and a remounted transcript replays nothing. Unkeyed blocks take their transcript position
 // A finished item mounts its fold bodies only while open, in a live turn too: only what still streams keeps a closed
 // body mounted (a 700-block live turn held ~35k nodes, 9k with this)
-function ProcessBlocks({ blocks, items, continuing, externalResult }: { blocks: AgentBlock[]; items?: ProcessItem[]; continuing?: string; externalResult?: boolean }) {
+function ProcessBlocks({ blocks, items, continuing, externalResult }: { blocks?: AgentBlock[]; items?: ProcessItem[]; continuing?: string; externalResult?: boolean }) {
   const lazy = useContext(LazyPanelContext);
-  return (items ?? groupProcess(blocks)).map(item => (
-    <EntranceOnce key={item.id} id={itemEntrance(item.id)}>
-      <LazyPanelContext.Provider value={lazy || itemSettled(item)}>
-        <AutoFoldItem id={item.id}>{item.type === 'group' ? <ToolGroup kind={item.kind} blocks={item.blocks} continuing={item.id === continuing} />
-          : item.block.type === 'tool_call' ? <ToolCall block={item.block} grouped continuing={item.id === continuing} externalResult={externalResult} />
-          : item.block.type === 'text' ? <Prose block={item.block} />
-          : <LineBlock block={item.block} />}</AutoFoldItem>
-      </LazyPanelContext.Provider>
-    </EntranceOnce>
+  return (items ?? groupProcess(blocks!)).map(item => (
+    <ProcessRow key={item.id} item={item} lazy={lazy} continuing={item.id === continuing} externalResult={externalResult} />
   ));
 }
 
-function LineBlock({ block }: { block: AgentBlock }) {
+const LineBlock = memo(function LineBlock({ block }: { block: AgentBlock }) {
+  useLocale();
   if (block.type === 'notice') return <NoticeRow block={block} />;
   if (block.type === 'goal') return <GoalRow block={block} />;
   if (block.type === 'thought') return <Thought block={block} />;
@@ -855,7 +950,7 @@ function LineBlock({ block }: { block: AgentBlock }) {
   // The open card is pinned above the composer by the shell; only a resolved one has a place in the message
   if (block.type === 'question') return block.outcome ? <QuestionRecord block={block} /> : null;
   return null;
-}
+});
 
 // Context compaction is an action row like a tool call: same lead slot (the context panel's compact icon), and the
 // live status shimmers in place until the agent reports the outcome, while the icon's four arrows keep pushing inward. The host turns structured compaction_update and

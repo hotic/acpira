@@ -1,4 +1,4 @@
-import { Fragment, useContext, useState, type ReactNode } from 'react';
+import { Fragment, memo, useContext, useMemo, useState, type ReactNode } from 'react';
 import { ChartNoAxesColumn, Check, Copy, GitBranch, ImageIcon } from 'lucide-react';
 import type { AgentTurn, TurnSettings } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
@@ -21,9 +21,10 @@ export { TurnActionsContext };
 // The row keeps its height (hover must not shift the transcript) but stands in for the spacing around it: it hugs the reply
 // (`-mt-gap` cancels the turn's row gap, with padding around the buttons) and the exchange below it starts one row gap
 // after it instead of a message gap (`Thread` in Shell.tsx marks `data-ends-actions` / `data-tail-actions` for it)
-export function TurnActions({ turn, turnIndex, settings }: { turn: AgentTurn; turnIndex: number; settings?: TurnSettings }) {
+export const TurnActions = memo(function TurnActions({ turn, turnIndex, settings }: { turn: AgentTurn; turnIndex: number; settings?: TurnSettings }) {
+  useLocale();
   const ctx = useContext(TurnActionsContext);
-  const reply = replyMarkdown(turn);
+  const reply = useMemo(() => replyMarkdown(turn), [turn]);
   const copyState = useCopied(reply);
   const [statsOpen, setStatsOpen] = useState(false);
   const [forkOpen, setForkOpen] = useState(false);
@@ -97,7 +98,7 @@ export function TurnActions({ turn, turnIndex, settings }: { turn: AgentTurn; tu
       </Popover.Root>}
     </div>
   );
-}
+});
 
 // A label / value line; an optional chip (cache share, context share) rides with the value on the right, so the label
 // column stays a clean list
@@ -121,15 +122,32 @@ function Figure({ text }: { text: string }) {
     : <span key={i} className="text-4 font-normal text-fg-3/60">{part}</span>))}</>;
 }
 
+const intFormats = new Map<string, Intl.NumberFormat>();
+const pctFormats = new Map<string, Intl.NumberFormat>();
+
+function intFormat(locale: string): Intl.NumberFormat {
+  let fmt = intFormats.get(locale);
+  if (!fmt) { fmt = new Intl.NumberFormat(locale); intFormats.set(locale, fmt); }
+  return fmt;
+}
+
+function pctFormat(locale: string): Intl.NumberFormat {
+  let fmt = pctFormats.get(locale);
+  if (!fmt) { fmt = new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }); pctFormats.set(locale, fmt); }
+  return fmt;
+}
+
 // Per-turn response statistics, no colour: the timing facts as tiles (duration, first token, output speed), then the
 // token lines with the cache share as a chip on the input line, then the post-turn context with its share. Only what the
 // peer actually reported: Kimi reports no tokens at all, so its card is the tiles plus the context line
 function StatsCard({ turn, model }: { turn: AgentTurn; model?: string }) {
   const usage = turn.usage;
   const locale = useLocale();
-  const fmt = new Intl.NumberFormat(locale).format;
+  const numberFormatter = intFormat(locale);
+  const percentFormatter = pctFormat(locale);
+  const fmt = (n: number) => numberFormatter.format(n);
   // Floored, so a 99.6% hit never reads as a full 100%
-  const pct = (part: number, whole: number) => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0 }).format(Math.floor(part / whole * 100) / 100);
+  const pct = (part: number, whole: number) => percentFormatter.format(Math.floor(part / whole * 100) / 100);
   const requestId = usage?.requestId;
   const copied = useCopied(requestId ?? '');
 

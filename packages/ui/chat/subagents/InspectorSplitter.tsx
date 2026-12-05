@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { memo, useCallback, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { t, useLocale } from '../../i18n';
 import { setWebviewState, webviewState } from '../../vscodeApi';
 
@@ -67,6 +67,8 @@ interface SplitterProps {
   onDrag: (width: number) => void;
   onCommit: (width: number) => void;
   onReset: () => void;
+  // Drag moved then returned to its starting width without committing; restore any DOM inline width set during onDrag
+  onCancel?: () => void;
   // Before a drag or a nudge reads the layout (Shell: a squeezed tool panel keeps the width it shows)
   onStart?: () => void;
   // The pane's side of the shell: on the right its left edge drags (leftwards widens), on the left its right edge
@@ -75,13 +77,21 @@ interface SplitterProps {
 
 // Arrow keys nudge, double-click restores the default width. Memoized: the session column's edge is mounted for good
 // beside a shell that renders on every stream chunk, and its bounds read computed styles
-export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen, bounds, onDrag, onCommit, onReset, onStart, side = 'right' }: SplitterProps) {
+export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen, bounds, onDrag, onCommit, onReset, onCancel, onStart, side = 'right' }: SplitterProps) {
   // memo keeps a row from rendering again; the locale context still reaches it after a language change
   useLocale();
   const dir = side === 'right' ? 1 : -1;
   const [dragging, setDragging] = useState(false);
-  const { min, max, initial } = bounds();
-  const width = chosen ?? initial;
+  // Defer bounds() out of render so mount/memo updates never force synchronous layout; sync ARIA attributes on focus / interaction.
+  const syncAria = (target: HTMLElement, b: PaneBounds, value: number) => {
+    target.setAttribute('aria-valuenow', String(value));
+    target.setAttribute('aria-valuemin', String(b.min));
+    target.setAttribute('aria-valuemax', String(Math.max(b.min, b.max)));
+  };
+  const onFocus = (e: FocusEvent<HTMLDivElement>) => {
+    const b = bounds();
+    syncAria(e.currentTarget, b, chosen ?? e.currentTarget.parentElement?.offsetWidth ?? b.initial);
+  };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
@@ -90,19 +100,23 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
     // Capture keeps the drag alive over iframes / outside the pane; a synthetic pointer has nothing to capture
     try { target.setPointerCapture(e.pointerId); } catch { /* keep the listeners */ }
     const startX = e.clientX;
-    // The pane as laid out: CSS may have clamped the chosen width to a narrow shell
-    const startW = target.parentElement?.offsetWidth ?? width;
     // Read once per drag: bounds() reads computed styles and widths, which per move forced a style recalc and a layout
     // on top of the one the new width causes (a resize mid-drag is rare, and the release commits a clamped width anyway)
     const b = bounds();
+    // The pane as laid out: CSS may have clamped the chosen width to a narrow shell
+    const startW = target.parentElement?.offsetWidth ?? chosen ?? b.initial;
+    syncAria(target, b, startW);
     let last = startW;
     let shown = startW;
+    let dragged = false;
     // One width per frame: pointer moves can outpace frames, and every applied width relays the shell out
     let frame: number | undefined;
     const apply = () => {
       frame = undefined;
       if (last === shown) return;
       shown = last;
+      dragged = true;
+      target.setAttribute('aria-valuenow', String(last));
       onDrag(last);
     };
     setDragging(true);
@@ -118,6 +132,7 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
       if (frame !== undefined) { cancelAnimationFrame(frame); apply(); }
       setDragging(false);
       if (last !== startW) onCommit(last);
+      else if (dragged) onCancel?.();
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
@@ -129,7 +144,10 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
     e.preventDefault();
     onStart?.();
     const b = bounds();
-    onCommit(clamp(width + delta, b.min, b.max));
+    const current = chosen ?? e.currentTarget.parentElement?.offsetWidth ?? b.initial;
+    const next = clamp(current + delta, b.min, b.max);
+    syncAria(e.currentTarget, b, next);
+    onCommit(next);
   };
   return (
     <div
@@ -137,13 +155,12 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
       aria-orientation="vertical"
       aria-label={t('subagents.resize')}
       title={t('subagents.resize')}
-      aria-valuenow={width}
-      aria-valuemin={min}
-      aria-valuemax={Math.max(min, max)}
+      aria-valuenow={chosen}
       tabIndex={0}
       data-dragging={dragging || undefined}
       data-side={side}
       className="subagent-splitter"
+      onFocus={onFocus}
       onPointerDown={onPointerDown}
       onKeyDown={onKeyDown}
       onDoubleClick={onReset}

@@ -41,7 +41,8 @@ interface InspectorProps {
 
 // Read-only drill-down for one delegated child: the parent's delegation row opens this, and nothing
 // inside it steers the session except cancelling the child or stopping one of its running commands.
-export function SubagentInspector(p: InspectorProps) {
+export const SubagentInspector = memo(function SubagentInspector(p: InspectorProps) {
+  useLocale();
   const { node, mode } = p;
   const desktop = useDesktop();
   const root = useRef<HTMLDivElement>(null);
@@ -103,7 +104,7 @@ export function SubagentInspector(p: InspectorProps) {
       </DiffSourceContext.Provider>
     </div>
   );
-}
+});
 
 // A parent stream update leaves the observed child's history alone, including the user's scroll position.
 const SessionTab = memo(function SessionTab({ node, transcript, onPermission, question, onAnswer, wide, blobUrl }: Pick<InspectorProps, 'node' | 'transcript' | 'onPermission' | 'question' | 'onAnswer' | 'wide' | 'blobUrl'>) {
@@ -117,18 +118,46 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
   // Stick to the bottom while the child streams, exactly like the main thread; scrolling up releases the follow
   const follow = useBottomFollow(scroll, body, undefined, [transcript?.turns, transcript?.running]);
   // Edge fades (pane-fade): the top while rows sit scrolled under the header, the bottom while the reader left the tail.
-  // The bottom keys off the follow state like the main thread's, so streamed chunks never flash it
+  // The bottom keys off the follow state like the main thread's, so streamed chunks never flash it.
+  // Defer `scrollTop` reads until after paint so streaming scroll events never force synchronous layout on dirty frames.
   useEffect(() => {
     const el = scroll.current;
     if (!el) return;
-    const sync = () => {
-      el.toggleAttribute('data-more-above', el.scrollTop > 1);
-      el.toggleAttribute('data-more-below', !follow.value);
+    let lastAbove: boolean | undefined;
+    let lastBelow: boolean | undefined;
+    let scheduled = false;
+    let cancelAbove: (() => void) | undefined;
+    const syncAbove = () => {
+      scheduled = false;
+      cancelAbove = undefined;
+      const above = el.scrollTop > 1;
+      if (above === lastAbove) return;
+      lastAbove = above;
+      el.toggleAttribute('data-more-above', above);
     };
-    sync();
-    el.addEventListener('scroll', sync, { passive: true });
-    const unsubscribe = follow.subscribe(sync);
-    return () => { el.removeEventListener('scroll', sync); unsubscribe(); };
+    const scheduleAbove = () => {
+      if (scheduled) return;
+      scheduled = true;
+      const cancel = afterInspectorPaint(syncAbove);
+      if (scheduled) cancelAbove = cancel;
+    };
+    const syncBelow = () => {
+      const below = !follow.value;
+      if (below === lastBelow) return;
+      lastBelow = below;
+      el.toggleAttribute('data-more-below', below);
+    };
+    syncBelow();
+    scheduleAbove();
+    el.addEventListener('scroll', scheduleAbove, { passive: true });
+    const unsubscribe = follow.subscribe(syncBelow);
+    return () => {
+      cancelAbove?.();
+      scheduled = false;
+      cancelAbove = undefined;
+      el.removeEventListener('scroll', scheduleAbove);
+      unsubscribe();
+    };
   }, [follow]);
   const lastAgent = transcript ? transcript.turns.reduce((at, turn, i) => (turn.role === 'agent' ? i : at), -1) : -1;
   // A summoned round's transcript is its whole thread, each round led by its task: the card would repeat the last one
@@ -136,6 +165,8 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
   const threaded = node.harness !== undefined || resumedAgent(node) !== undefined;
   const taskInTurns = threaded
     && (transcript !== undefined ? transcript.turns[0]?.role === 'user' : node.harness === undefined || node.harness.round > 1);
+  // Keep Prose's block prop stable across transcript/status updates while the result text is unchanged.
+  const resultBlock = useMemo(() => node.result !== undefined ? textOf(node.result) : undefined, [node.result]);
   return (
     <QuietEntranceContext.Provider value={opening}>
       {/* The main thread's column: share its dock margins, scrollbar gutter, row keylines and prompt spacing */}
@@ -144,10 +175,10 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
           {node.task !== undefined && !taskInTurns && <TaskCard task={node.task} />}
           {/* A delegation without a process of its own keeps only what the parent received */}
           {receiptOnly(node) ? (
-            node.result !== undefined && (
+            resultBlock !== undefined && (
               <section className="flex min-w-0 flex-col gap-1 px-pad">
                 <div className="text-3 text-fg-3">{t('subagents.result')}</div>
-                <Prose block={textOf(node.result)} />
+                <Prose block={resultBlock} />
               </section>
             )
           ) : transcript === undefined ? (
@@ -181,10 +212,10 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
               </HistoryContext.Provider>
             </TurnActionsContext.Provider>
           )}
-          {node.visibility === 'nested' && node.result !== undefined && (
+          {node.visibility === 'nested' && resultBlock !== undefined && (
             <section className="flex min-w-0 flex-col gap-1 px-pad">
               <div className="text-3 text-fg-3">{t('subagents.result')}</div>
-              <Prose block={textOf(node.result)} />
+              <Prose block={resultBlock} />
             </section>
           )}
           {node.state === 'disconnected' && (
@@ -198,6 +229,32 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
     </QuietEntranceContext.Provider>
   );
 });
+
+let inspectorPaintChannel: MessageChannel | undefined;
+const inspectorPaintQueue: (() => void)[] = [];
+
+// Run a DOM read right after the browser finishes Style/Layout/Paint so scroll events during streaming do not trigger
+// synchronous forced layouts. Falls back to synchronous execution outside browser environments (jsdom/SSR).
+function afterInspectorPaint(fn: () => void): () => void {
+  let cancelled = false;
+  if (typeof requestAnimationFrame !== 'function' || typeof MessageChannel !== 'function') {
+    fn();
+    return () => {};
+  }
+  const raf = requestAnimationFrame(() => {
+    if (cancelled) return;
+    if (!inspectorPaintChannel) {
+      inspectorPaintChannel = new MessageChannel();
+      inspectorPaintChannel.port1.onmessage = () => {
+        const batch = inspectorPaintQueue.splice(0);
+        for (const run of batch) run();
+      };
+    }
+    inspectorPaintQueue.push(() => { if (!cancelled) fn(); });
+    inspectorPaintChannel.port2.postMessage(0);
+  });
+  return () => { cancelled = true; cancelAnimationFrame(raf); };
+}
 
 // The prompt settings of the user turn right before an agent turn, which the stats card reads the model from
 function previousSettings(turns: Turn[], index: number): TurnSettings | undefined {
