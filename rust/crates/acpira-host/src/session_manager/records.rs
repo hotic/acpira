@@ -525,6 +525,9 @@ impl SessionManager {
   /// The working directory of a session a viewer shows: live, a mirror of another engine's session,
   /// else whatever the index recorded (a session not opened here yet)
   pub fn session_cwd(&self, id: &str) -> Option<String> {
+    if let Some(cwd) = self.plugin_view_cwd(id) {
+      return Some(cwd);
+    }
     if let Some(cwd) = self.host_cwd(id) {
       return Some(cwd);
     }

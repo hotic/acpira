@@ -2,6 +2,7 @@
 
 import type { SubagentSummary } from './subagents';
 import type { ModelMemory, ModelShapes } from './modelShapes';
+import type { PluginSessionView } from './plugins';
 import type { AccountAction, AccountInfo, AgentId, AgentInfo, AgentInstallProgress, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionControls, SessionGoal, SessionStatus, SlashCommand, Turn, Usage } from './transcriptCore';
 
 export type * from './transcriptCore';
@@ -75,6 +76,8 @@ export interface SessionView {
   // A fork whose copied turns are still in its transcript: the source session, the last copied turn's index, and the
   // source's agent when the fork moved to another one; the thread draws the boundary under that turn
   forkedFrom?: ForkOrigin;
+  // Set when this virtual session view is supplied by a plugin runtime (`view/set`), never persisted
+  pluginView?: PluginSessionView;
   createdAt: string;
   updatedAt: string;
 }

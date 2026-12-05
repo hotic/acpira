@@ -141,6 +141,9 @@ impl SessionManager {
   /// The serialized view of a session
   pub fn view_of(&self, id: Option<&str>) -> Option<(RawJson, bool)> {
     let id = id?;
+    if let Some(v) = self.plugin_view(id) {
+      return Some(v.view_json());
+    }
     if let Some(HostMsg::Session { session, running, .. }) = self.host_msg(id) {
       return Some((session.raw().clone(), running));
     }
@@ -155,6 +158,9 @@ impl SessionManager {
   /// The session push for one viewer, as `emit_session` would send it
   pub fn session_msg(&self, id: Option<&str>) -> Option<HostMsg> {
     let id = id?;
+    if let Some(m) = self.plugin_view_msg(id) {
+      return Some(m);
+    }
     if let Some(m) = self.host_msg(id) {
       return Some(m);
     }
@@ -167,7 +173,7 @@ impl SessionManager {
   }
 
   pub(super) fn has_view(&self, id: &str) -> bool {
-    self.host_msg(id).is_some() || self.live(id).is_some() || self.mirror_of(id).is_some()
+    self.plugin_view(id).is_some() || self.host_msg(id).is_some() || self.live(id).is_some() || self.mirror_of(id).is_some()
   }
 
   /// The newest session in the scope of a viewer's window (`shell`; None: the engine-wide one), `except` aside
@@ -226,8 +232,10 @@ impl SessionManager {
   }
 
   pub fn detach(&self, v: &Viewer) {
+    let previous = v.active_id();
     *v.sink.lock() = None;
     self.state.lock().viewers.retain(|x| x.id != v.id);
+    self.maybe_close_plugin_view(previous.as_deref());
     self.prune_host_views();
     self.sync_node_subs();
     self.viewers_moved();
@@ -442,17 +450,24 @@ impl SessionManager {
 
   /// Landing on a session also reads it; callers push the session list afterwards
   pub(super) fn set_active(&self, v: &Viewer, id: Option<String>) {
-    if let Some(id) = &id {
+    if let Some(id) = &id
+      && !acpira_shared::plugins::is_plugin_view_id(id)
+    {
       self.mark_read(id);
     }
-    {
+    let left = {
       let mut st = v.state.lock();
-      if st.active_id != id {
+      let left = if st.active_id != id {
         st.observing = None;
         st.last_subagent_rev = None;
-      }
+        st.active_id.take()
+      } else {
+        None
+      };
       st.active_id = id;
-    }
+      left
+    };
+    self.maybe_close_plugin_view(left.as_deref());
     self.sync_node_subs();
   }
 

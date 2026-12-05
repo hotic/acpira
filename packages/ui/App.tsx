@@ -42,13 +42,19 @@ import { isWidgetFrame } from './chat/AgentWidget';
 import { receivePluginBackdrop, receivePluginTheme, setPluginsView, useSkin } from './plugins/skin';
 import { SkinBackdrop } from './plugins/SkinBackdrop';
 import { deliverPluginCalled, deliverPluginPost, setPluginSlots } from './pluginSlots';
+import { setPluginRows } from './plugins/pluginSurfaces';
 import type { SettingsPage } from './settings/Nav';
 import type { SharedState } from './settings/SharedPage';
 import type { StorageState } from './settings/StoragePage';
 import type { ProvidersState } from './settings/ProvidersSection';
 import { ProviderWrites } from './settings/providerWrites';
-import { SampleShell } from './welcome/SampleShell';
-import { Welcome, type WelcomeMode } from './welcome/Welcome';
+import type { WelcomeMode } from './welcome/Welcome';
+
+// Cold routes split out of the chat bundle so normal startups skip parsing settings, usage, and onboarding code.
+const loadSettingsShell = () => import('./settings/SettingsShell');
+const SettingsShell = lazy(() => loadSettingsShell().then(m => ({ default: m.SettingsShell })));
+const SampleShell = lazy(() => import('./welcome/SampleShell').then(m => ({ default: m.SampleShell })));
+const Welcome = lazy(() => import('./welcome/Welcome').then(m => ({ default: m.Welcome })));
 
 declare global {
   // `font`: the configured UI face, for fontPreload.ts (VS Code only says so; other hosts get the default).
@@ -413,6 +419,7 @@ export function App() {
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
         case 'session': resyncAsked.current = false; setNoProject(false); setSession(views.whole(m.session)); views.evict(m.evicted); break;
+        case 'sessionUnavailable': setPending(cur => (cur === m.id ? undefined : cur)); break;
         case 'noSession': setNoProject(true); setSession(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
         case 'pickedFile': { const settle = filePick.current; filePick.current = undefined; settle?.(m.path); break; }
@@ -426,9 +433,20 @@ export function App() {
         case 'pluginBackdrop': receivePluginBackdrop(m); break;
         // Plugins' interface pieces and their frames' traffic (pluginSlots.ts); the tool panel closes tabs of pieces gone
         case 'pluginUi': setPluginSlots(m.slots); panel.syncPlugins(); break;
+        case 'pluginRows': setPluginRows(m.groups); break;
         case 'pluginCalled': deliverPluginCalled(m); break;
         case 'pluginPost': deliverPluginPost(m); break;
-        case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session); break;
+        case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session, m.attachments); break;
+        case 'pluginOpen': {
+          if (!document.hasFocus()) break;
+          const kept = views.select(m.session);
+          if (kept) { setNoProject(false); setSession(kept); }
+          setCatchingUp(views.catchingUp);
+          setPending(kept ? undefined : m.session);
+          post({ type: 'selectSession', id: m.session });
+          setView('chat');
+          break;
+        }
         case 'updateState': setUpdateState(m.state); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
         case 'windowState': setWindowMaximized(m.maximized); break;
@@ -968,6 +986,7 @@ export function App() {
       noProject={desktop && noProject}
       home={init.home}
       chats={init.chats}
+      pluginView={session?.pluginView}
     />
     </LocaleContext.Provider>
     {layer}

@@ -31,24 +31,24 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Contributions
 
-- `tools`: on a change the MCP server sends `tools/list_changed`; CLIs that do not re-list get the tool next session (`agent-quirks.md`; next-turn pickup unverified).
-- `mcp`: entries for new local sessions after the shared servers (a shared entry of the same name shadows it). Never sent to SSH sessions: the remote agent cannot start a local program.
-- `hooks`: chained after the project's `.agents/hooks.json` (`HooksConfig.chained`), also where it has none. Runs in the frozen copy with the project's `cwd` / `ACPIRA_PROJECT_DIR`; only the project's `watch` / `rounds` count. Not on SSH sessions.
-- `theme`: one skin in effect (`state.json` `skin`; absent = last committed theme, `""` = none), dropped in safe mode. The page drops a theme push older than the generation it shows.
-  - Tokens go on `.acp-shell.acp-shell[data-skin]` to beat palette.css's automatic-mode derivation by one class; `styles/skin.css` derives the rest from the seeds, never from the host's `--vscode-*` colours. Glass tiers are page CSS; a plugin only names a tier.
-- `style`: every plugin's sheet applies after the skin's; a detail look (rows by state) belongs here since a theme is exclusive.
-- `prompts` are taken at session start only (a mid-session change breaks the prompt cache). Skills reach external agents as a `<plugin-skills>` block, never linked into a CLI's skills folder.
-- `providers`: a key in the file is refused (keys come from the vault or `keyEnv`); the fast-model pick reads only the user's file.
-- `agent`: an `agents.json` entry of the same id wins; a built-in id is never taken. A CLI not yet on PATH passes the check. `mark` is path data only (`registry.rs` `mark_paths`), so no plugin markup reaches the page.
-- `agent.builtin` (`acpira-agent/src/profile.rs`): agent and static check load the profile the same way. Its tool list is enforced in the loop and fixed per session for the prompt cache. `runtime.scope: "agent"` keeps its hooks out of other sessions; events are not scoped.
+- `tools`: changes emit `tools/list_changed`; CLIs that do not re-list pick them up next session (`agent-quirks.md`).
+- `mcp`: appended after shared servers on new local sessions (shared entries win clashes). Skipped on SSH sessions.
+- `hooks`: chained after `.agents/hooks.json` (`HooksConfig.chained`), even when absent. Runs in the frozen copy with project `cwd` / `ACPIRA_PROJECT_DIR`; only the project's `watch` / `rounds` count. Skipped on SSH sessions.
+- `theme`: exclusive (`state.json` `skin`; absent = last committed, `""` = none), dropped in safe mode; page drops stale generations.
+  - Tokens live on `.acp-shell.acp-shell[data-skin]` to beat `palette.css` auto-derivation; `styles/skin.css` derives the rest from seeds, never `--vscode-*`. Glass tiers are page CSS.
+- `style`: every plugin's sheet layers after the skin; detail rules (rows by state) belong here.
+- `prompts`: read at session start only (mid-session changes break prompt cache). Skills reach external agents as a `<plugin-skills>` block, never linked into CLI folders.
+- `providers`: literal keys refused (use vault or `keyEnv`); fast-model pick reads only user providers.
+- `agent`: `agents.json` wins clashes; built-in ids reserved. Missing CLIs pass check. `mark` is path data only (`registry.rs` `mark_paths`).
+- `agent.builtin` (`acpira-agent/src/profile.rs`): agent and static check load profiles identically; tool allowlist is fixed per session for prompt cache. `runtime.scope: "agent"` scopes hooks only, not events.
 
 ## Commands
 
-- After the agent's own (the agent's wins a clash), expanded before the `prompt` hook.
-- `button` is a native composer chip (`plugins/CommandButtons.tsx`), working in every host unlike a frame. A button that takes no draft (`CommandDef::takes_draft`) sends `/name` alone and leaves the draft, so a fixed prompt never swallows half-typed text.
-- A `menu` button is a setting: picks live per session in the record (`PluginState::menus`), so the menu never waits on a process; hooks read them as `menus`, stored before the `menu` hook hears a pick.
-- `draft` + `menu` is a split chip. A draft button's `command` (with the draft's attachments) and a page's method call get `CLICK_TIMEOUT` (`runtime.rs`): the user waits on the button; a typed `/name` keeps the hook limit.
-- A `draft` result is dropped if the draft changed meanwhile, parked as the session's draft if the composer went. Steering a queued plugin `/name` sends it now: a steer would carry the raw text (`queue.rs`).
+- After the agent's own (agent wins clashes), expanded before `prompt`.
+- `button` is a native composer chip (`plugins/CommandButtons.tsx`), working in every host. No-draft buttons (`CommandDef::takes_draft`) send `/name` alone and preserve typed text.
+- `menu` picks persist per session (`PluginState::menus`), so menus never wait on a runtime; hooks read `menus`, stored before `menu` hears a pick.
+- `draft` + `menu` splits the chip. Draft buttons (with draft attachments) and page method calls get `CLICK_TIMEOUT` (`runtime.rs`); typed `/name` keeps the hook timeout.
+- Stale `draft` results are dropped if text changed, or parked if the composer unmounted. Steering a queued plugin `/name` sends immediately (`queue.rs`).
 
 ## Script tools
 
@@ -57,11 +57,11 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Runtime
 
-- One process per plugin in effect, ndjson JSON-RPC 2.0; it must exit when stdin closes. The engine never waits on a plugin: events are queued per process and dropped with a count when full.
-- `initialize` may narrow the manifest's hooks, never widen them: only hooks the user saw on the card are called. A failed or late call is no opinion; repeated failures pause the plugin.
-- A new version initializes before the old one stops; a failed start leaves the old one serving, and a later pass never revives a plugin switched off meanwhile. A process restarts when a dependency comes or goes, so `initialize` stays true.
-- **SDK** (`sdk.rs`): node / python plugins get a frozen copy, so an engine upgrade never changes their code; a TypeScript plugin's `@acpira/plugin` is the engine's at compile time, so the SDK wire stays backward compatible.
-- `migrate` (never on first install) and `activate` run before `initialize` is answered; two engines starting one new version migrate once (lease via `storage/swap`, version re-checked under it). The dynamic check's `probe` runs neither, so an unconfirmed version changes no data.
+- One process per enabled plugin, ndjson JSON-RPC 2.0; exits on stdin EOF. Events queue per process and drop with a count when full.
+- `initialize` may narrow manifest hooks, never widen. Failed/late calls count as no opinion; repeated failures pause the plugin.
+- New versions initialize before stopping the old one; failed starts keep the old version, and disabled plugins never revive. Dependency changes restart the process.
+- **SDK** (`sdk.rs`): Node/Python freeze their copy; TypeScript compiles against the engine's `@acpira/plugin`, so wire changes stay backward compatible.
+- `migrate` (skipped on first install) and `activate` run before `initialize` answers; concurrent engines serialize migration via `storage/swap`. Dynamic-check `probe` runs neither.
 
 ## Building
 
@@ -89,8 +89,15 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 ## Session API
 
 - `session_manager/plugin_api.rs`: a pending `ui/ask` holds no other request; its card names the plugin, unseen by the agent.
-- `session/act` uses the plugin's own viewer, never moving a window's selection. Permission answers, plugin / account / settings messages and full-access modes are refused: a plugin never approves.
-- `session/start`: a cursor per call (on a shared one, starts replace each other's empty session); picks skip `pick_config`, staying out of the user's last picks, which it inherits, full access included.
+- `session/act` uses the plugin's own viewer, never moving a window's selection. Permission answers, plugin / account / settings messages and full-access modes are refused.
+- `session/start`: one cursor per call (shared cursors overwrite empty sessions); picks skip `pick_config`, keeping user last picks untouched while inheriting them (full access included).
+- `ui/composer` accepts optional `attachments`; targeting a `session` off-screen parks text and attachments in `DRAFTS` (`useComposerDraft.ts`) so `ui/open` restores them without a race. `ui/open` navigates only the focused page (`HostMsg::PluginOpen`).
+
+## Workspace rows and hosted views
+
+- `plugins/surfaces.rs`, `session_manager/plugin_views.rs`, `packages/ui/plugins/WorkspaceRows.tsx`, `PluginViewGate.tsx`: memory-only, scoped to the publishing plugin's active snapshot, cleared on crash / upgrade / disable / safe mode (same lifecycle as `accounts/set`, keeping the worker alive in `retire_unused` while non-empty).
+- `rows/set` (`HostMsg::PluginRows`): replaces a plugin's workspace row groups (local or `ssh://alias/path`, normalized to match `SessionList` project keys; unregistered desktop projects stay hidden). Capped per plugin / group / depth 1 (`.branch-tree` children); leads accept whitelisted `ROW_ICONS` (`test/pluginRowIcons.test.ts`), validated `mark_paths` SVG paths, or avatars (`https://` or raster `data:image/*;base64` up to 64 KB matching webview CSP). Clicking opens `plugin:<plugin>:<view>` or calls `rows.open` `{ id, folder }`.
+- `view/set` / `view/delete`: virtual sessions `plugin:<plugin>:<id>` (`is_session_id` refuses `:`, so they never touch `sessions.db` or disk). Strips `AgentTurn.plugin_cards` and builds `ViewParts` so `BridgeCore`/`SentViews` streams `HostMsg::SessionPatch` deltas identically to real sessions. Supports read-only `gate` (`view.action`) or interactive `composer.enabled` (`Send` -> `view.send`, `Stop` -> `view.stop`; all other session mutations ignored), plus refcounted `view.open` / `view.close` lifecycle calls.
 
 ## Accounts
 
@@ -113,25 +120,23 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Interface
 
-- Pieces go to `UI_SLOTS` (`acpira-shared`); an empty push and safe mode remove them.
-- A piece runs in `<iframe sandbox="allow-scripts">` without `allow-same-origin`: desktop loads `/plugin-frame.html` (`document.open` keeps the no-network policy and `acpira` in WKWebView); other webview hosts render a nonce-stamped `srcdoc` under a stricter no-network CSP (`plugins/pluginFrameDoc.ts`).
-- The host-message handler (`App.tsx`) ignores child frames, so a piece cannot forge `pluginUi` and borrow another plugin's methods. The bridge accepts only registered frames whose origin reads `null`. The outline sent to frames carries counts, never text, paths or commands.
-- Page-held documents (backdrop, thumbnails) may be unconfirmed versions, so they neither call methods nor hear `ui/post`. Thumbnails run 2D (few WebGL contexts per page).
-- The sandbox keeps page state and sessions out of a piece's reach, not the plugin out of anything.
-- Frame and page hear none of each other's drags or keys. `drop`: a layer over the piece catches it while a row is held (`plugins/SessionDrop.tsx`), told by `plugins/heldSession.ts`, never `dataTransfer.types` (WKWebView may drop the custom type). Keys a frame forwards are replayed only for `FRAME_SHORTCUTS` (`pluginSlots.ts`): a plugin can post any key, so never one that sends, steers or switches mode.
-- `composer.above` takes no clicks, never covering a control, so no drops either; its height joins the dock's clearance so reply actions stay clear. `BUTTON_SLOTS` are native buttons: a frame per message costs too much, and no frame sees the selection.
-- Theme `css` and `style` reach the page only through `STYLE_HOOKS` (`test/pluginStyleHooks.test.ts`): renaming a hook or a `data-state` value breaks plugins.
+- Pieces mount in `UI_SLOTS` (`acpira-shared`); empty pushes and safe mode clear them.
+- Frames run in `<iframe sandbox="allow-scripts">` (opaque origin `null`): desktop loads `/plugin-frame.html` (`document.open` keeps no-network + `acpira` in WKWebView); other hosts use nonce-stamped `srcdoc` (`plugins/pluginFrameDoc.ts`).
+- `App.tsx` ignores child-frame messages so pieces cannot spoof `pluginUi`. The bridge accepts only registered `null`-origin frames; outlines carry counts only, never text/paths/commands.
+- Page-held documents (backdrop, thumbnails) may be unconfirmed, so they cannot call methods or hear `ui/post`. Thumbnails render 2D.
+- The sandbox isolates page state from a piece, not the host from the plugin.
+- Frame and page isolate drags and keys. `drop` overlays catch held rows (`plugins/SessionDrop.tsx` + `heldSession.ts`, avoiding `dataTransfer.types` in WKWebView). Forwarded keys replay only `FRAME_SHORTCUTS` (`pluginSlots.ts`), never send/steer/mode keys.
+- `composer.above` is pointer-events-none and joins dock clearance. `BUTTON_SLOTS` are native buttons.
+- Theme `css` / `style` target `STYLE_HOOKS` only (`test/pluginStyleHooks.test.ts`).
 
 ## Activation
 
-- `source → freeze → static check → user confirms → dynamic check → commit`, every step bound to one hash; an edit after the freeze is a new activation. The freeze refuses symlinks and is re-verified against its hash on load.
-- Confirmation happens only in the host's own UI (plugin page, or the card `plugin_activate` adds). `acpira plugin propose` only files a proposal: nothing on the command line enables a plugin, so a model with a shell cannot skip the card. A frame's `reloadPlugin` (user gesture) and a process's `plugin/reload` re-freeze the source and run both checks, keeping the old snapshot for rollback.
-- The card is `AgentTurn.pluginCards`, not a block kind: old engines and the iOS decoder ignore an unknown field, a new block kind breaks their records. Its state is read from the plugins view so every window agrees.
-- Cards show after the reply once the turn ends (`Turns.tsx`): a card mid-turn read as a stop while the agent kept working. `PluginCard.after` names the offering row (`offering_call`).
-- The skin reveal (`plugins/skin.ts`) runs only for a click on this page; on WebKitGTK only the backdrop layer is uncovered: View Transitions can crash its UI process.
-- `plugin_activate` returns once its card is shown: a turn never waits on a click. The dynamic check runs plugin code, so never before the click.
-- A failed check returns its output verbatim so a model can retry: the static one as the call's answer, the dynamic one queued to the offering session with the runtime's stderr tail (a module throwing on load says why only there).
-- Removal keeps snapshots and data; leftovers (`store::leftovers`) under a day old (the folder's own time) stay so a pending card's freeze survives; activation re-freezes once if its copy was cleaned meanwhile.
+- `source → freeze → static check → user confirms → dynamic check → commit`, bound to one hash; edits after freeze need a new activation. Freeze refuses symlinks and re-verifies hashes on load.
+- Confirmation happens only in host UI (plugin page or `plugin_activate` card). `acpira plugin propose` never enables a plugin. `reloadPlugin` (user gesture) and `plugin/reload` re-freeze and run both checks, keeping rollback.
+- Cards live on `AgentTurn.pluginCards` (not a new block kind, preserving older / mobile decoders) and read live state from `PluginsView`. Rendered after a reply settles (`Turns.tsx`); `PluginCard.after` names the offering row.
+- Skin reveal (`plugins/skin.ts`) runs only for local clicks; WebKitGTK skips View Transitions (UI-process crashes).
+- `plugin_activate` returns once shown; dynamic checks run plugin code only after confirmation. Failed checks return verbatim output (static inline; dynamic queued to the offering session with stderr tail).
+- Removal keeps snapshots and data; leftovers (`store::leftovers`) under a day old survive pending cards (re-frozen once if cleaned).
 
 ## Provenance
 

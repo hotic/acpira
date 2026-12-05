@@ -131,6 +131,11 @@ impl BridgeCore {
         }
       })));
     }
+    drop(pages);
+    let rows = self.plugins.runtimes().plugin_rows();
+    if !rows.is_empty() {
+      self.post_now(HostMsg::PluginRows { groups: rows });
+    }
     Ok(())
   }
 

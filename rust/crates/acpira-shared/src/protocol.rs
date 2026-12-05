@@ -8,7 +8,7 @@ use crate::appearance::Appearance;
 use crate::i18n::Locale;
 use crate::inventory::AgentInventory;
 use crate::model_shapes::ModelShapes;
-use crate::plugins::{PluginAction, PluginCardOp, PluginSkin, PluginSlot, PluginsView};
+use crate::plugins::{PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView};
 use crate::providers::{ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView};
 use crate::remote::{ConnectionOp, ConnectionView, RemoteDirEntry, SshHost};
 use crate::settings::{HiddenMap, SettingsView};
@@ -545,14 +545,26 @@ pub enum HostMsg {
     plugin: String,
     message: Value,
   },
-  /// Text a plugin's process puts into the composer of the session on screen (`ui/composer`): at the cursor, or in
-  /// place of the draft. With `session` only a page showing that session takes it; without, only the focused page
+  /// Text (and optional attachments) a plugin's process puts into the composer of a session (`ui/composer`): at the
+  /// cursor, or in place of the draft. With `session` a page showing it applies at once and other pages park it;
+  /// without, only the focused page takes it
   PluginComposer {
     plugin: String,
     text: String,
     replace: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Draft>,
+  },
+  /// Native rows plugins mount inside matching project groups of the session list (`rows/set`), memory-only
+  PluginRows {
+    groups: Vec<PluginRowGroup>,
+  },
+  /// Bring a session or virtual plugin view forward on the focused page (`ui/open`)
+  PluginOpen {
+    plugin: String,
+    session: String,
   },
   /// The answer to `PluginCall` with the same id: the method's result, or why there is none
   PluginCalled {
@@ -816,6 +828,8 @@ impl HostMsg {
       HostMsg::PluginUi { .. } => "pluginUi",
       HostMsg::PluginPost { .. } => "pluginPost",
       HostMsg::PluginComposer { .. } => "pluginComposer",
+      HostMsg::PluginRows { .. } => "pluginRows",
+      HostMsg::PluginOpen { .. } => "pluginOpen",
       HostMsg::ProviderMarks { .. } => "providerMarks",
       HostMsg::Providers { .. } => "providers",
       HostMsg::ProviderProbed { .. } => "providerProbed",

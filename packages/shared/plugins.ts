@@ -213,3 +213,86 @@ export interface PluginSkin {
 
 // What a plugin card does: enable the version it offers (and make it the skin), or put back what applying it changed
 export type PluginCardOp = 'apply' | 'undo';
+
+// Virtual session ids supplied by plugins (`plugin:<plugin>:<id>`): never collide with persisted session ids
+export const PLUGIN_VIEW_PREFIX = 'plugin:';
+
+export function pluginViewId(plugin: string, id: string): string {
+  return `${PLUGIN_VIEW_PREFIX}${plugin}:${id}`;
+}
+
+export function parsePluginViewId(id: string): { plugin: string; id: string } | undefined {
+  if (!id.startsWith(PLUGIN_VIEW_PREFIX)) return undefined;
+  const rest = id.slice(PLUGIN_VIEW_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0 || sep === rest.length - 1) return undefined;
+  return { plugin: rest.slice(0, sep), id: rest.slice(sep + 1) };
+}
+
+export function isPluginViewId(id: string): boolean {
+  return parsePluginViewId(id) !== undefined;
+}
+
+export type PluginRowState = 'working' | 'waiting' | 'done' | 'queued' | 'locked' | 'error';
+export type PluginAvatarShape = 'rounded' | 'circle';
+export type PluginRowSuffixTone = 'muted' | 'strong' | 'warn';
+
+// Leading visual of a workspace row or hosted view header: never raw HTML
+export type PluginRowLead =
+  | { kind: 'avatar'; text: string; hue?: number; image?: string; ring?: PluginRowState; shape?: PluginAvatarShape }
+  | { kind: 'icon'; icon: string }
+  | { kind: 'path'; paths: string[] };
+
+// One native row mounted inside a matching project group in the session list (`rows/set`)
+export interface PluginRow {
+  id: string;
+  lead?: PluginRowLead;
+  name?: string;
+  title: string;
+  suffix?: string;
+  suffixTone?: PluginRowSuffixTone;
+  state?: PluginRowState;
+  dim?: boolean;
+  tooltip?: string;
+  // Virtual session view id within this plugin: clicking selects `plugin:<plugin>:<view>`
+  view?: string;
+  // True when clicking a row without `view` calls runtime method `rows.open`
+  action?: boolean;
+  // One level of nested child rows, drawn on `.branch-tree`
+  children?: PluginRow[];
+}
+
+// A plugin's workspace rows for one project folder (local path or `ssh://alias/path`)
+export interface PluginRowGroup {
+  plugin: string;
+  folder: string;
+  rows: PluginRow[];
+  preview?: PluginRowLead[];
+}
+
+export interface PluginViewGateAction {
+  label: string;
+  busy?: boolean;
+}
+
+export interface PluginViewGate {
+  line: string;
+  action?: PluginViewGateAction;
+}
+
+export interface PluginViewComposer {
+  enabled: boolean;
+  placeholder?: string;
+  canStop?: boolean;
+  attachments?: boolean;
+}
+
+// Metadata stamped onto a SessionView supplied by a plugin runtime (`view/set`)
+export interface PluginSessionView {
+  plugin: string;
+  id: string;
+  lead?: PluginRowLead;
+  subtitle?: string;
+  gate?: PluginViewGate;
+  composer?: PluginViewComposer;
+}

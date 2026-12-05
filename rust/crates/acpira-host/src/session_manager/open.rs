@@ -223,6 +223,11 @@ impl SessionManager {
     let v = v.clone();
     let id = id.to_owned();
     Box::pin(async move {
+      if acpira_shared::plugins::is_plugin_view_id(&id) {
+        let previous = v.active_id();
+        me.select_plugin_view(&v, &id, previous).await;
+        return;
+      }
       if !is_session_id(&id) {
         return;
       }

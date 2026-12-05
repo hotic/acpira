@@ -252,6 +252,8 @@ pub struct HookReply {
 
 /// The runtime method a plugin answers to let go of an account it lists
 pub const ACCOUNT_REMOVE: &str = "account.remove";
+/// The runtime method a plugin answers when the user clicks a workspace row without a `view` (`rows/set`)
+pub const ROWS_OPEN: &str = "rows.open";
 
 /// Engine-side handler for a running plugin requesting a self-reload from its source folder (`plugin/reload`)
 pub(crate) type ReloadSelfFn = Arc<dyn Fn(String, String) -> BoxFuture<Result<Value, String>> + Send + Sync>;
@@ -281,7 +283,9 @@ pub struct Runtimes {
   dropped_schedules: parking_lot::Mutex<Vec<String>>,
   /// Where `accounts/set` lands: the engine's account layer, once the composition root hands it over
   accounts: parking_lot::RwLock<Option<Arc<crate::accounts::account_manager::AccountManager>>>,
-  /// The pages that hear what a process sends them (`ui/post`, `ui/composer`): every bridge of this engine
+  /// Live native UI surfaces (`rows/set`, `view/set`, `view/delete`), memory-only per snapshot
+  surfaces: Arc<crate::plugins::surfaces::PluginSurfaces>,
+  /// The pages that hear what a process sends them (`ui/post`, `ui/composer`, `rows/set`, `ui/open`): every bridge of this engine
   pages: parking_lot::RwLock<Vec<(u64, PageFn)>>,
   kvs: parking_lot::Mutex<HashMap<String, Arc<Kv>>>,
   next_page: std::sync::atomic::AtomicU64,
@@ -323,6 +327,7 @@ impl Runtimes {
       live_schedules: Default::default(),
       dropped_schedules: Default::default(),
       accounts: Default::default(),
+      surfaces: Default::default(),
       providers_write: Default::default(),
       pages: Default::default(),
       kvs: Default::default(),
@@ -417,6 +422,92 @@ impl Runtimes {
 
   pub fn has_accounts(&self) -> bool {
     self.accounts.read().is_some()
+  }
+
+  /// Live native UI surfaces store (`rows/set`, `view/set`)
+  pub fn surfaces(&self) -> &Arc<crate::plugins::surfaces::PluginSurfaces> {
+    &self.surfaces
+  }
+
+  /// All active workspace rows across loaded plugins, in plugin load order
+  pub fn plugin_rows(&self) -> Vec<acpira_shared::plugins::PluginRowGroup> {
+    let order = self.order.read().clone();
+    self.surfaces.all_rows(&order)
+  }
+
+  /// Broadcast the current workspace rows snapshot to all attached pages
+  pub(crate) fn push_rows(&self) {
+    let groups = self.plugin_rows();
+    self.to_pages(acpira_shared::protocol::HostMsg::PluginRows { groups });
+  }
+
+  /// Replace the workspace rows `plugin`'s process of version `hash` publishes (`rows/set`)
+  pub fn set_live_rows(&self, plugin: &str, hash: &str, raw: &[Value], has_open: bool) -> Result<usize, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    let groups = crate::plugins::surfaces::parse_row_groups(plugin, raw, has_open)?;
+    let wanted = self.wanted.lock();
+    let Some(want) = wanted.iter().find(|w| w.id == plugin) else {
+      return Err(format!("plugin {plugin} is not in effect"));
+    };
+    if want.hash != hash {
+      return Err(format!("plugin {plugin}: this version is being replaced"));
+    }
+    let count = self.surfaces.set_rows(plugin, hash, groups);
+    drop(wanted);
+    self.push_rows();
+    Ok(count)
+  }
+
+  /// Upsert or patch one virtual session view (`view/set`)
+  pub fn set_live_view(&self, plugin: &str, hash: &str, params: &Value) -> Result<(String, i64), String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    let wanted = self.wanted.lock();
+    let Some(want) = wanted.iter().find(|w| w.id == plugin) else {
+      return Err(format!("plugin {plugin} is not in effect"));
+    };
+    if want.hash != hash {
+      return Err(format!("plugin {plugin}: this version is being replaced"));
+    }
+    drop(wanted);
+    self.surfaces.set_view(plugin, hash, params)
+  }
+
+  /// Remove one virtual session view (`view/delete`)
+  pub fn delete_live_view(&self, plugin: &str, hash: &str, view_id: &str) -> Result<bool, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    let wanted = self.wanted.lock();
+    let Some(want) = wanted.iter().find(|w| w.id == plugin) else {
+      return Err(format!("plugin {plugin} is not in effect"));
+    };
+    if want.hash != hash {
+      return Err(format!("plugin {plugin}: this version is being replaced"));
+    }
+    drop(wanted);
+    Ok(self.surfaces.delete_view(plugin, view_id))
+  }
+
+  /// Drop workspace rows and virtual views published by `plugin` (unless replaced by `unless_from` hash)
+  pub(crate) fn drop_live_surfaces(&self, plugin: &str, unless_from: Option<&str>) {
+    if self.draining() {
+      return;
+    }
+    if self.surfaces.drop_plugin(plugin, unless_from) {
+      self.push_rows();
+    }
+  }
+
+  /// Whether `plugin`'s active manifest declares runtime method `method`
+  pub fn has_method(&self, plugin: &str, method: &str) -> bool {
+    if let Some(w) = self.workers.read().get(plugin) {
+      return w.want.def.methods.iter().any(|m| m == method);
+    }
+    self.wanted.lock().iter().find(|w| w.id == plugin).is_some_and(|w| w.def.methods.iter().any(|m| m == method))
   }
 
   /// Replace the accounts `plugin`'s process of version `hash` lists (`accounts/set`). Only the version in effect
@@ -747,6 +838,9 @@ impl Runtimes {
   /// Update the dispatch order for hooks and events without restarting plugin processes
   pub fn set_order(&self, ids: Vec<String>) {
     *self.order.write() = ids;
+    if !self.plugin_rows().is_empty() {
+      self.push_rows();
+    }
   }
 
   /// Running workers in saved load order, with any unlisted id following in id order

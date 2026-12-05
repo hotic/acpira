@@ -317,3 +317,203 @@ pub enum PluginCardOp {
   Apply,
   Undo,
 }
+
+/// Prefix of virtual session ids owned by a plugin (`plugin:<plugin>:<id>`): never collides with stored session ids
+/// (`is_session_id` refuses `:`) and never reaches disk or `sessions.db`
+pub const PLUGIN_VIEW_PREFIX: &str = "plugin:";
+
+/// Build a virtual session id owned by `plugin`
+pub fn plugin_view_id(plugin: &str, id: &str) -> String {
+  format!("{PLUGIN_VIEW_PREFIX}{plugin}:{id}")
+}
+
+/// Split `plugin:<plugin>:<id>` into `(plugin, id)`
+pub fn parse_plugin_view_id(id: &str) -> Option<(&str, &str)> {
+  let rest = id.strip_prefix(PLUGIN_VIEW_PREFIX)?;
+  let (plugin, view_id) = rest.split_once(':')?;
+  (!plugin.is_empty() && !view_id.is_empty()).then_some((plugin, view_id))
+}
+
+/// Whether `id` names a plugin-supplied virtual session view
+pub fn is_plugin_view_id(id: &str) -> bool {
+  parse_plugin_view_id(id).is_some()
+}
+
+/// Whitelisted Lucide icon names a plugin row's leading slot may ask for (`rows/set`, `view/set`). Kept in parity with
+/// `ROW_ICONS` in `packages/ui/plugins/WorkspaceRows.tsx` (verified by contract test)
+pub const ROW_ICONS: &[&str] = &[
+  "bell",
+  "bookmark",
+  "bot",
+  "check-circle",
+  "circle-dot",
+  "diamond",
+  "flag",
+  "folder",
+  "git-branch",
+  "git-pull-request",
+  "globe",
+  "inbox",
+  "kanban",
+  "layers",
+  "lock",
+  "scroll",
+  "shield",
+  "sparkles",
+  "target",
+  "terminal",
+  "ticket",
+  "users",
+  "workflow",
+  "zap",
+];
+
+/// Status state on a workspace row or its avatar ring (`rows/set`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRowState {
+  Working,
+  Waiting,
+  Done,
+  Queued,
+  Locked,
+  Error,
+}
+
+/// Shape of a plugin avatar badge (default: `rounded`, a 16 px rounded square matching Acpira's controls)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginAvatarShape {
+  Rounded,
+  Circle,
+}
+
+/// Leading visual of a workspace row or hosted view header: never raw HTML
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PluginRowLead {
+  /// Monogram / image avatar, with an optional status ring
+  Avatar {
+    text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hue: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ring: Option<PluginRowState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shape: Option<PluginAvatarShape>,
+  },
+  /// Whitelisted icon name from `ROW_ICONS`
+  Icon { icon: String },
+  /// Safe SVG path data on a 24 x 24 box (same validation as agent marks)
+  Path { paths: Vec<String> },
+}
+
+/// Visual emphasis for a row's trailing suffix text
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginRowSuffixTone {
+  Muted,
+  Strong,
+  Warn,
+}
+
+/// One native row a plugin mounts inside a matching project group in the session list (`rows/set`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRow {
+  pub id: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub lead: Option<PluginRowLead>,
+  /// Optional short actor / prefix label shown before `title`
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub name: Option<String>,
+  pub title: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub suffix: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub suffix_tone: Option<PluginRowSuffixTone>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub state: Option<PluginRowState>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub dim: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub tooltip: Option<String>,
+  /// Virtual session view id within this plugin: clicking selects `plugin:<plugin>:<view>`
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub view: Option<String>,
+  /// True when clicking a row without `view` calls runtime method `rows.open`
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub action: bool,
+  /// One level of nested child rows, drawn on `.branch-tree`
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub children: Vec<PluginRow>,
+}
+
+/// A plugin's workspace rows for one project folder (`folder`: local path or `ssh://alias/path`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRowGroup {
+  pub plugin: String,
+  pub folder: String,
+  pub rows: Vec<PluginRow>,
+  /// Optional avatars shown at the tail of a collapsed project row; when empty, derived from row leads
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub preview: Vec<PluginRowLead>,
+}
+
+/// Action button inside a read-only plugin view's composer gate (`view/set`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewGateAction {
+  pub label: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub busy: bool,
+}
+
+/// Read-only composer gate shown in place of text input on a plugin view (`view/set`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewGate {
+  pub line: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub action: Option<PluginViewGateAction>,
+}
+
+fn default_true() -> bool {
+  true
+}
+
+fn is_true(v: &bool) -> bool {
+  *v
+}
+
+/// Open composer configuration for an interactive plugin-hosted session view (`view/set`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginViewComposer {
+  pub enabled: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub placeholder: Option<String>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub can_stop: bool,
+  #[serde(default = "default_true", skip_serializing_if = "is_true")]
+  pub attachments: bool,
+}
+
+/// Metadata stamped onto a `SessionView` supplied by a plugin runtime (`view/set`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSessionView {
+  pub plugin: String,
+  pub id: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub lead: Option<PluginRowLead>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub subtitle: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub gate: Option<PluginViewGate>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub composer: Option<PluginViewComposer>,
+}

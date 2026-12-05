@@ -99,6 +99,9 @@ impl SessionManager {
 
   /// An edit sends the turn again: like a send, the next turn reads the settings of the machine `from` (`turn_sent_by`)
   pub async fn edit_turn_from(self: &Arc<Self>, edit: EditTurnRequest, from: &SentFrom) -> Result<()> {
+    if acpira_shared::plugins::is_plugin_view_id(&edit.session_id) {
+      return Err(anyhow!(t("history.unavailable")));
+    }
     self.promote_copy(&edit.session_id, false).await?;
     if let Some(result) = self.edit_on_host(&edit).await {
       return result;
@@ -225,6 +228,11 @@ impl SessionManager {
   pub(super) async fn dispatch(self: &Arc<Self>, v: &Arc<Viewer>, m: WebviewMsg) -> Result<()> {
     use WebviewMsg as W;
     let target_id = session_id_of(&m).or_else(|| v.active_id());
+    if let Some(tid) = target_id.as_deref()
+      && let Some(result) = self.dispatch_plugin_view(tid, &m)
+    {
+      return result;
+    }
     // Picker changes on standby stay process-free and survive later disk updates.
     if let Some(id) = target_id.as_deref().filter(|id| self.state.lock().copies.contains(*id)) {
       let pick = match &m {

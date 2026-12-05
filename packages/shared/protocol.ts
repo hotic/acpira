@@ -9,7 +9,7 @@ import type { HiddenMap, SettingKey, SettingsView } from './settings';
 import type { Locale } from './i18n';
 import type { AgentInventory } from './inventory';
 import type { SharedAction, SharedView } from './sharedConfig';
-import type { PluginAction, PluginCardOp, PluginSkin, PluginSlot, PluginsView } from './plugins';
+import type { PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView } from './plugins';
 import type { StorageAction, StorageDetail, StorageOutcome, StorageView } from './storage';
 import type { UsageView } from './usage';
 import type { ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView } from './providers';
@@ -408,9 +408,13 @@ export type HostMsg =
   | { type: 'pluginUi'; slots: PluginSlot[] }
   // A message a plugin's process sends its frames (ui/post), for that plugin's frames only
   | { type: 'pluginPost'; plugin: string; message: unknown }
-  // Text a plugin's process puts into the composer on screen (ui/composer): at the cursor, or in place of the draft
-  // With `session` only a page showing that session takes it; without, only the focused page
-  | { type: 'pluginComposer'; plugin: string; text: string; replace: boolean; session?: string }
+  // Text (and optional attachments) a plugin's process puts into the composer (ui/composer): at the cursor, or in place of
+  // the draft. With `session` a page showing it applies at once and other pages park it; without, only the focused page
+  | { type: 'pluginComposer'; plugin: string; text: string; replace: boolean; session?: string; attachments?: Draft[] }
+  // Native rows plugins mount inside matching project groups of the session list (`rows/set`), memory-only
+  | { type: 'pluginRows'; groups: PluginRowGroup[] }
+  // Bring a session or virtual plugin view forward on the focused page (`ui/open`)
+  | { type: 'pluginOpen'; plugin: string; session: string }
   // The answer to the pluginCall with the same id: the method's result, or why there is none
   | { type: 'pluginCalled'; id: string; result?: unknown; error?: string }
   // shapes: the agent's remembered per-model parameters (modelShapes.ts), so a model picked in settings shows its own efforts

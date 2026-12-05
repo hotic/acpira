@@ -342,6 +342,9 @@ pub struct SessionView {
   /// A fork whose copied turns are still in its transcript: where they came from (the boundary drawn under them)
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub forked_from: Option<ForkOrigin>,
+  /// Set when this virtual session view is supplied by a plugin runtime (`view/set`), never persisted
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub plugin_view: Option<crate::plugins::PluginSessionView>,
   pub created_at: String,
   pub updated_at: String,
 }

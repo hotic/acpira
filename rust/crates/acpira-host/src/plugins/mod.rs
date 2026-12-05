@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod schedule;
 pub mod sdk;
 pub mod store;
+pub mod surfaces;
 
 /// The plugins folder under the data root
 pub const DIR: &str = "plugins";

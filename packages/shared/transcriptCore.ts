@@ -529,10 +529,19 @@ export type Attachment =
   // Quotes are short and kept inline
   | { kind: 'quote'; text: string; comment?: string };
 
+// Speaker attribution on a user turn (plugin-hosted / multi-user views)
+export interface TurnAuthor {
+  name: string;
+  text?: string;
+  hue?: number;
+  image?: string;
+}
+
 export interface UserTurn {
   role: 'user';
   id?: string;
   text: string;
+  author?: TurnAuthor;
   // Advertised command selected at send time; retained for historical highlighting.
   command?: string;
   attachments?: Attachment[];
