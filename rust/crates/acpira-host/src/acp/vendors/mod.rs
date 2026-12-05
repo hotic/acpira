@@ -21,6 +21,7 @@ pub(crate) mod droid_usage;
 pub mod goal;
 pub mod grok;
 pub mod hermes;
+pub mod omp;
 pub mod kimi_failure;
 pub mod logged_failure;
 pub mod pi_failure;
@@ -40,6 +41,7 @@ pub enum Vendor {
   Grok,
   Hermes,
   Kimi,
+  Omp,
   Pi,
   Other,
 }
@@ -81,6 +83,7 @@ impl Vendor {
       "grok" => Vendor::Grok,
       "hermes" => Vendor::Hermes,
       "kimi" => Vendor::Kimi,
+      "omp" => Vendor::Omp,
       "pi" => Vendor::Pi,
       _ => Vendor::Other,
     }
@@ -104,6 +107,11 @@ impl Vendor {
   /// reply ends with the reasoning and the reply again (`hermes::reasoning_recap`)
   pub fn hermes_output(self) -> bool {
     self == Vendor::Hermes
+  }
+
+  /// A bash row echoes its command and repeats its streamed output (`omp::tidy_tool`)
+  pub fn omp_output(self) -> bool {
+    self == Vendor::Omp
   }
 
   /// session/resume streams the history back like session/load (hermes-agent 0.22.5 `_session_response_fields`), so a
