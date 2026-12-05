@@ -172,7 +172,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
     None => {}
   }
-  if b.verb_key.as_deref() == Some(SHOW_IMAGE_VERB) || is_show_image_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_IMAGE_VERB) || is_show_image_call(u, meta, title, raw) {
     set_verb(b, SHOW_IMAGE_VERB);
     // codex-acp reports every MCP call as `execute`; this one is no command
     b.kind = ToolKind::Other;
@@ -180,7 +180,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
       b.locations = Some(paths.into_iter().map(|path| Location { path, line: None }).collect());
     }
   }
-  if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) || is_show_video_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) || is_show_video_call(u, meta, title, raw) {
     set_verb(b, SHOW_VIDEO_VERB);
     b.kind = ToolKind::Other;
     if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
@@ -188,7 +188,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
   }
   // Acpira's show_widget: one HTML file, kept as the row's location until the call completes and the file is read
-  if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) || is_show_widget_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) || is_show_widget_call(u, meta, title, raw) {
     set_verb(b, SHOW_WIDGET_VERB);
     b.kind = ToolKind::Other;
     if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
@@ -196,12 +196,12 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
   }
   // Acpira's session tools read "Search sessions" / "Read session" with what they looked for, not "Call acpira"
-  if let Some(key) = b.verb_key.as_deref().filter(|k| matches!(*k, SEARCH_SESSIONS_VERB | READ_SESSION_VERB)).map(str::to_owned).or_else(|| session_tool_verb(u, title, raw).map(str::to_owned)) {
+  if let Some(key) = b.verb_key.as_deref().filter(|k| matches!(*k, SEARCH_SESSIONS_VERB | READ_SESSION_VERB)).map(str::to_owned).or_else(|| session_tool_verb(u, meta, title, raw).map(str::to_owned)) {
     set_verb(b, &key);
     b.kind = ToolKind::Other;
   }
   // Acpira's computer tools read as what they do to which app, not "Call acpira"
-  if let Some(key) = b.verb_key.as_deref().filter(|k| COMPUTER_VERBS.contains(k)).map(str::to_owned).or_else(|| computer_tool_verb(u, title, raw).map(str::to_owned)) {
+  if let Some(key) = b.verb_key.as_deref().filter(|k| COMPUTER_VERBS.contains(k)).map(str::to_owned).or_else(|| computer_tool_verb(u, meta, title, raw).map(str::to_owned)) {
     set_verb(b, &key);
     b.kind = ToolKind::Other;
   }

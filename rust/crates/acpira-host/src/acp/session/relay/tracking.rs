@@ -23,13 +23,18 @@ use crate::i18n::t;
 /// counts even without the name
 pub(super) fn names_ask_agent(u: &Value) -> bool {
   let named = |x: Option<&Value>| x.and_then(Value::as_str).is_some_and(is_ask_name);
-  named(u.get("title")) || named(u.get("name")) || named(u.get("rawInput").and_then(|r| r.get("tool")))
+  let factory_ask = u.pointer("/_meta/factory").and_then(Value::as_object).is_some_and(|f| {
+    f.get("source").and_then(Value::as_str) == Some("mcp")
+      && f.get("server").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+      && f.get("tool").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case(acpira_shared::host_tools::ASK_AGENT))
+  });
+  named(u.get("title")) || named(u.get("name")) || named(u.get("rawInput").and_then(|r| r.get("tool"))) || factory_ask
 }
 
 /// Whether a tool name is Acpira's `ask_agent` (bare, or the way an adapter prefixes its server)
 pub(super) fn is_ask_name(x: &str) -> bool {
   static ASK: std::sync::LazyLock<regex::Regex> =
-    std::sync::LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)ask_agent$"));
+    std::sync::LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)ask_agent$"));
   ASK.is_match(x.trim())
 }
 

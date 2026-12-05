@@ -262,4 +262,85 @@ mod tests {
     );
     assert_eq!(row(&s), Some((Some("verb.computerAct".into()), Some("notepad\nclick \"Select\", type \"hi\", key \"ctrl+a\"".into()), None)));
   }
+
+  #[test]
+  fn droid_mcp_and_computer_calls_are_recognized_from_triple_underscore_and_factory_meta() {
+    let mut s = NormalizeState::new(vec![]);
+    // Computer act via Droid: title is humanized, name uses triple underscore, _meta.factory tags the MCP call
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "d-1",
+        "title": "acpira: Computer act",
+        "name": "acpira___computer_act",
+        "kind": "other",
+        "status": "pending",
+        "rawInput": { "app": "Safari", "steps": [{ "do": "click", "on": "b1" }] },
+        "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "computer_act" } },
+      }),
+    );
+    // Completion update omits _meta.factory and title, keeping name only
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "d-1",
+        "name": "acpira___computer_act",
+        "status": "completed",
+        "content": [{ "type": "content", "content": { "type": "text", "text": "# 1/1 steps, 12 ms\n> click \"Reload\"\n~ b1 button" } }],
+      }),
+    );
+    // Computer observe via Droid without _meta.factory (e.g. name-only replay)
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "d-2",
+        "title": "acpira: Computer observe",
+        "name": "acpira___computer_observe",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "app": "Notes" },
+      }),
+    );
+    // Third-party MCP server carrying a same-named tool stays a normal MCP call, not Acpira's computer tool
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "d-3",
+        "title": "chrome-devtools: Computer observe",
+        "name": "chrome-devtools___computer_observe",
+        "kind": "other",
+        "status": "completed",
+        "_meta": { "factory": { "source": "mcp", "server": "chrome-devtools", "tool": "computer_observe" } },
+      }),
+    );
+    // Factory connector (source: "connector") is not tagged as an MCP server
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "d-4",
+        "title": "Linear: Create issue",
+        "name": "linear__create_issue",
+        "kind": "other",
+        "status": "completed",
+        "_meta": { "factory": { "source": "connector", "server": "linear", "tool": "create_issue" } },
+      }),
+    );
+    let blocks = match s.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      _ => &[][..],
+    };
+    let summary = |i: usize| match blocks.get(i) {
+      Some(AgentBlock::ToolCall(b)) => Some((b.verb_key.clone(), b.target.clone(), b.mcp_server.clone())),
+      _ => None,
+    };
+    assert_eq!(summary(0), Some((Some("verb.computerAct".into()), Some("Safari\nclick \"Reload\"".into()), None)));
+    assert_eq!(summary(1), Some((Some("verb.computerObserve".into()), Some("Notes".into()), None)));
+    assert_eq!(summary(2), Some((None, Some("computer observe".into()), Some("chrome-devtools".into()))));
+    assert_eq!(summary(3), Some((None, Some("Linear: Create issue".into()), None)));
+  }
 }

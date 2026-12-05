@@ -160,40 +160,68 @@ pub(super) fn infer_kind(title: Option<&str>) -> Option<ToolKind> {
 /// Acpira's own MCP tool (`acpira mcp`, see `host_mcp.rs`) as each adapter names it: claude-agent-acp
 /// `mcp__acpira__show_image`, codex-acp `mcp.acpira.show_image` (+ rawInput `{ server, tool, arguments }`), OpenCode
 /// `acpira_show_image`, `agy acp` `mcp_acpira_show_image` or, under its alias for the server (`AGY_MCP`),
-/// `mcp_acpira_0db272fb_show_image`, and a bare `show_image` from adapters that drop the server prefix
-static SHOW_IMAGE: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)show_image$"));
+/// `mcp_acpira_0db272fb_show_image`, Factory Droid `acpira___show_image` (+ `_meta.factory`), and a bare `show_image`
+/// from adapters that drop the server prefix
+static SHOW_IMAGE: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_image$"));
 pub const SHOW_IMAGE_VERB: &str = "verb.showImage";
 
-pub(super) fn is_show_image_call(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
-  let named = |x: Option<&str>| x.map(str::trim).is_some_and(|x| SHOW_IMAGE.is_match(x));
-  named(title) || named(str_of(u, "name")) || named(raw.and_then(|r| r.get("tool")).and_then(Value::as_str))
+/// Factory Droid (`droid` 1.27.0) tags MCP calls with `_meta.factory { source: "mcp", server, tool }`
+/// (`source: "connector"` is a Factory connector, not an MCP server).
+fn factory_mcp(meta: Option<&Map<String, Value>>) -> Option<(&str, &str)> {
+  let f = meta?.get("factory")?.as_object()?;
+  if f.get("source").and_then(Value::as_str) != Some("mcp") {
+    return None;
+  }
+  let server = f.get("server").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let tool = f.get("tool").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  Some((server, tool))
+}
+
+/// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool`, and Droid's `_meta.factory`
+fn acpira_tool_candidates<'a>(
+  u: &'a Value,
+  meta: Option<&'a Map<String, Value>>,
+  title: Option<&'a str>,
+  raw: Option<&'a Map<String, Value>>,
+) -> [Option<&'a str>; 4] {
+  let factory = factory_mcp(meta)
+    .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+    .map(|(_, tool)| tool);
+  [title, str_of(u, "name"), raw.and_then(|r| r.get("tool")).and_then(Value::as_str), factory]
+}
+
+pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
+  acpira_tool_candidates(u, meta, title, raw).into_iter().flatten().any(|x| SHOW_IMAGE.is_match(x.trim()))
 }
 
 /// Acpira's `show_video`, in the same adapter namings as show_image.
-static SHOW_VIDEO: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)show_video$"));
+static SHOW_VIDEO: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_video$"));
 pub const SHOW_VIDEO_VERB: &str = "verb.showVideo";
 
-pub(super) fn is_show_video_call(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
-  let named = |x: Option<&str>| x.map(str::trim).is_some_and(|x| SHOW_VIDEO.is_match(x));
-  named(title) || named(str_of(u, "name")) || named(raw.and_then(|r| r.get("tool")).and_then(Value::as_str))
+pub(super) fn is_show_video_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
+  acpira_tool_candidates(u, meta, title, raw).into_iter().flatten().any(|x| SHOW_VIDEO.is_match(x.trim()))
 }
 
 /// Acpira's `show_widget`, in the same namings as show_image
-static SHOW_WIDGET: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)show_widget$"));
+static SHOW_WIDGET: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_widget$"));
 pub const SHOW_WIDGET_VERB: &str = "verb.showWidget";
 
-pub(super) fn is_show_widget_call(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
-  let named = |x: Option<&str>| x.map(str::trim).is_some_and(|x| SHOW_WIDGET.is_match(x));
-  named(title) || named(str_of(u, "name")) || named(raw.and_then(|r| r.get("tool")).and_then(Value::as_str))
+pub(super) fn is_show_widget_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
+  acpira_tool_candidates(u, meta, title, raw).into_iter().flatten().any(|x| SHOW_WIDGET.is_match(x.trim()))
 }
 
 /// Acpira's session tools (`host_mcp.rs` search_sessions / read_session), in the same namings as show_image
-static SESSION_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)(search_sessions|read_session)$"));
+static SESSION_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)(search_sessions|read_session)$"));
 pub const SEARCH_SESSIONS_VERB: &str = "verb.searchSessions";
 pub const READ_SESSION_VERB: &str = "verb.readSession";
 
-pub(super) fn session_tool_verb(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<&'static str> {
-  let tool = [title, str_of(u, "name"), raw.and_then(|r| r.get("tool")).and_then(Value::as_str)]
+pub(super) fn session_tool_verb(
+  u: &Value,
+  meta: Option<&Map<String, Value>>,
+  title: Option<&str>,
+  raw: Option<&Map<String, Value>>,
+) -> Option<&'static str> {
+  let tool = acpira_tool_candidates(u, meta, title, raw)
     .into_iter()
     .flatten()
     .find_map(|x| SESSION_TOOL.captures(x.trim()).map(|c| c[1].to_ascii_lowercase()))?;
@@ -201,15 +229,20 @@ pub(super) fn session_tool_verb(u: &Value, title: Option<&str>, raw: Option<&Map
 }
 
 /// Acpira's computer-use tools (`host_mcp/tools.rs`), in the same namings as show_image
-static COMPUTER_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,2}(?:[0-9a-f]{8}_)?)computer_(apps|observe|act|see)$"));
+static COMPUTER_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)computer_(apps|observe|act|see)$"));
 pub const COMPUTER_APPS_VERB: &str = "verb.computerApps";
 pub const COMPUTER_OBSERVE_VERB: &str = "verb.computerObserve";
 pub const COMPUTER_ACT_VERB: &str = "verb.computerAct";
 pub const COMPUTER_SEE_VERB: &str = "verb.computerSee";
 pub const COMPUTER_VERBS: [&str; 4] = [COMPUTER_APPS_VERB, COMPUTER_OBSERVE_VERB, COMPUTER_ACT_VERB, COMPUTER_SEE_VERB];
 
-pub(super) fn computer_tool_verb(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<&'static str> {
-  let tool = [title, str_of(u, "name"), raw.and_then(|r| r.get("tool")).and_then(Value::as_str)]
+pub(super) fn computer_tool_verb(
+  u: &Value,
+  meta: Option<&Map<String, Value>>,
+  title: Option<&str>,
+  raw: Option<&Map<String, Value>>,
+) -> Option<&'static str> {
+  let tool = acpira_tool_candidates(u, meta, title, raw)
     .into_iter()
     .flatten()
     .find_map(|x| COMPUTER_TOOL.captures(x.trim()).map(|c| c[1].to_ascii_lowercase()))?;
@@ -308,7 +341,8 @@ pub(super) struct McpCall {
 }
 
 /// Who an MCP call went to, from whichever naming the adapter used: the built-in agent says so in
-/// `_meta["acpira/mcp"] { server, tool, title }`; claude-agent-acp names the call `mcp__<server>__<tool>` (title or
+/// `_meta["acpira/mcp"] { server, tool, title }`; Factory Droid tags MCP calls in
+/// `_meta.factory { source: "mcp", server, tool }`; claude-agent-acp names the call `mcp__<server>__<tool>` (title or
 /// `name`); codex-acp titles it `mcp.<server>.<tool>` with rawInput `{ server, tool, arguments }`. OpenCode's
 /// `<server>_<tool>` cannot be told from an ordinary tool name and is left alone; `agy acp` names the call
 /// `mcp_<server>_<tool>` and titles it `Run <name>`, and only that pair counts. The engine's own `ask_agent` keeps its
@@ -317,6 +351,8 @@ pub(super) fn mcp_identity(u: &Value, meta: Option<&Map<String, Value>>, title: 
   let s = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned);
   let call = if let Some(m) = meta.and_then(|m| m.get("acpira/mcp")) {
     McpCall { server: s(m.get("server"))?, tool: s(m.get("tool"))?, title: s(m.get("title")) }
+  } else if let Some((server, tool)) = factory_mcp(meta) {
+    McpCall { server: server.to_owned(), tool: tool.to_owned(), title: None }
   } else if let Some(c) = [title, str_of(u, "name")].into_iter().flatten().find_map(|x| CLAUDE_MCP.captures(x.trim())) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
   } else if let Some(c) = str_of(u, "name").filter(|n| title.is_some_and(|t| t.trim().strip_prefix("Run ") == Some(*n))).and_then(|n| AGY_MCP.captures(n)) {
