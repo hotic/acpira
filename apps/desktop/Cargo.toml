@@ -50,6 +50,7 @@ block2 = "0.6"
 tauri = { version = "2.12", default-features = false, features = ["wry", "devtools", "x11", "dbus"] }
 rfd = { version = "0.15", default-features = false, features = ["tokio", "gtk3"] }
 gtk = "0.18"
+webkit2gtk = { version = "=2.0.2", features = ["v2_20"] }
 
 # Windows ships one exe: the engine's command line runs inside it (main.rs dispatches by the first argument), with the
 # engine crates at the versions rust/Cargo.lock locks (test/desktopLock.test.ts). Win32 for src/win.rs: the version tauri

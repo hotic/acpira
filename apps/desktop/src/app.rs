@@ -211,8 +211,8 @@ pub struct App {
   page_menu: Mutex<Option<Value>>,
   /// When each page's WebContent process last ended (page_process_ended), by window label
   page_ended: Mutex<HashMap<String, Instant>>,
-  /// Recent WebView2 render-process exits per window label, to bound automatic reloads (page_process_failed)
-  #[cfg(windows)]
+  /// Recent render-process exits per window label, to bound automatic reloads (Windows WebView2, Linux WebKitGTK)
+  #[cfg(any(windows, target_os = "linux"))]
   page_crashes: Mutex<HashMap<String, Vec<Instant>>>,
   /// The data folder was missing at launch and the user has not said yes yet (acpira_desktop::first_run): no engine runs
   first_run: AtomicBool,
@@ -290,7 +290,7 @@ impl App {
       update_phase: Mutex::new(Phase::Idle),
       page_menu: Mutex::new(None),
       page_ended: Mutex::new(HashMap::new()),
-      #[cfg(windows)]
+      #[cfg(any(windows, target_os = "linux"))]
       page_crashes: Mutex::new(HashMap::new()),
       first_run: AtomicBool::new(first_run),
       welcome_pending: AtomicBool::new(welcome_pending),

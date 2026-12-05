@@ -79,6 +79,7 @@ dependencies = [
  "tauri-build",
  "tokio",
  "uuid",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "zstd",

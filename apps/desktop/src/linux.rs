@@ -208,13 +208,17 @@ pub fn drag_paths() -> Vec<String> {
   DRAG.lock().clone()
 }
 
-/// What every webview of the app gets before its first page: the file paths of a drag (its text/uri-list), recorded as
-/// WebKitGTK receives the drag's data, which it asks for before the page sees `dragenter`. A list of links only (a
-/// browser's) clears them, so nothing of an earlier drag is left over; the other formats WebKit asks for leave them.
-/// WebKit's own handler runs as before
+/// What every webview of the app gets before its first page:
+/// - the file paths of a drag (its text/uri-list), recorded as WebKitGTK receives the drag's data, which it asks for
+///   before the page sees `dragenter`. A list of links only (a browser's) clears them, so nothing of an earlier drag is
+///   left over; the other formats WebKit asks for leave them. WebKit's own handler runs as before
+/// - `web-process-terminated` recovery, so a crashed WebKitWebProcess reloads the window instead of leaving it blank
 pub fn hook_webview(window: &tauri::WebviewWindow, log: Log) {
-  let hooked = window.with_webview(|wv| {
-    wv.inner().connect_drag_data_received(|_, _, _, _, data, _, _| {
+  use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+  let label = window.label().to_owned();
+  let hooked = window.with_webview(move |wv| {
+    let inner = wv.inner();
+    inner.connect_drag_data_received(|_, _, _, _, data, _, _| {
       let uris = data.uris();
       if uris.is_empty() {
         return;
@@ -227,6 +231,17 @@ pub fn hook_webview(window: &tauri::WebviewWindow, log: Log) {
           if p.is_dir() && !s.ends_with('/') { format!("{s}/") } else { s }
         })
         .collect();
+    });
+    inner.connect_web_process_terminated(move |_, reason| {
+      let (name, reloadable) = match reason {
+        WebProcessTerminationReason::Crashed => ("crashed", true),
+        WebProcessTerminationReason::ExceededMemoryLimit => ("exceeded-memory-limit", true),
+        WebProcessTerminationReason::TerminatedByApi => ("terminated-by-api", false),
+        _ => ("unknown", true),
+      };
+      if let Some(a) = crate::app::try_app() {
+        a.page_process_terminated(&label, name, reloadable);
+      }
     });
   });
   if let Err(e) = hooked {
