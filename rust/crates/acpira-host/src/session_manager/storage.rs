@@ -15,8 +15,104 @@ use acpira_shared::storage::{StorageAction, StorageBlock, StorageDetail, Storage
 
 use super::SessionManager;
 use crate::i18n::t;
-use crate::store::storage::{ExtraDirResidue, FRESH, Residue, Scan, ScanInput, clean, clean_with, scan};
+use crate::store::storage::{ExtraDirResidue, FRESH, Residue, Scan, ScanInput, clean, clean_with, residue_kind, scan, scan_residue, session_sizes_for};
 use crate::store::transcript_store::TranscriptStore;
+
+/// Coordinates storage scans and mutating actions: mutating actions run one at a time, and concurrent scans join the
+/// pass already in flight instead of hammering the data root in parallel.
+#[derive(Default)]
+pub(super) struct StorageCoordinator {
+  action: tokio::sync::Mutex<()>,
+  scan: parking_lot::Mutex<ScanSlot>,
+}
+
+#[derive(Default)]
+struct ScanSlot {
+  generation: u64,
+  mutation: u64,
+  running: Option<(u64, tokio::sync::watch::Receiver<Option<Arc<Scan>>>)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ScanMode {
+  JoinInFlight,
+  Fresh,
+}
+
+enum ScanRole {
+  Wait(tokio::sync::watch::Receiver<Option<Arc<Scan>>>),
+  Lead { generation: u64, tx: tokio::sync::watch::Sender<Option<Arc<Scan>>> },
+}
+
+struct ScanGuard<'a> {
+  slot: &'a parking_lot::Mutex<ScanSlot>,
+  generation: u64,
+}
+
+impl Drop for ScanGuard<'_> {
+  fn drop(&mut self) {
+    let mut slot = self.slot.lock();
+    if slot.running.as_ref().is_some_and(|(g, _)| *g == self.generation) {
+      slot.running = None;
+    }
+  }
+}
+
+impl StorageCoordinator {
+  /// Invalidate any scan started before a completed mutation so it cannot overwrite the newer view.
+  fn mark_mutated(&self) {
+    let mut slot = self.scan.lock();
+    slot.mutation += 1;
+    slot.running = None;
+  }
+
+  /// Run or join an in-flight scan. Under `JoinInFlight`, if a mutation finishes before the joined scan returns,
+  /// retry once against the post-mutation generation so a slow earlier scan never overwrites newer state.
+  async fn run_scan<F, Fut>(&self, mode: ScanMode, mut scan_fn: F) -> Arc<Scan>
+  where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Scan>,
+  {
+    loop {
+      let (mut_before, role) = {
+        let mut slot = self.scan.lock();
+        if mode == ScanMode::JoinInFlight
+          && let Some((_, rx)) = slot.running.as_ref()
+        {
+          (slot.mutation, ScanRole::Wait(rx.clone()))
+        } else {
+          slot.generation += 1;
+          let generation = slot.generation;
+          let (tx, rx) = tokio::sync::watch::channel(None);
+          slot.running = Some((generation, rx));
+          (slot.mutation, ScanRole::Lead { generation, tx })
+        }
+      };
+      let scan = match role {
+        ScanRole::Wait(mut rx) => {
+          let Ok(guard) = rx.wait_for(|v| v.is_some()).await else {
+            continue;
+          };
+          match guard.as_ref() {
+            Some(scan) => Arc::clone(scan),
+            None => continue,
+          }
+        }
+        ScanRole::Lead { generation, tx } => {
+          let _clear = ScanGuard { slot: &self.scan, generation };
+          let scan = Arc::new(scan_fn().await);
+          drop(_clear);
+          let _ = tx.send(Some(Arc::clone(&scan)));
+          scan
+        }
+      };
+      if mode == ScanMode::JoinInFlight && self.scan.lock().mutation != mut_before {
+        continue;
+      }
+      return scan;
+    }
+  }
+}
 
 /// A plugin version or build output a freeze may be about to name.
 fn plugin_fresh(p: &Path, now: SystemTime) -> bool {
@@ -165,6 +261,47 @@ impl SessionManager {
     })
   }
 
+  async fn scan_storage_shared(self: &Arc<Self>, mode: ScanMode) -> Arc<Scan> {
+    self.storage.run_scan(mode, || self.scan_storage()).await
+  }
+
+  /// Verify only the leftover kinds referenced by `ids`, skipping unrelated directories and owned files.
+  async fn scan_residue_for(self: &Arc<Self>, kinds: &HashSet<StorageResidueKind>) -> Vec<Residue> {
+    if kinds.is_empty() {
+      return vec![];
+    }
+    let needs_sessions =
+      kinds.contains(&StorageResidueKind::Blob) || kinds.contains(&StorageResidueKind::Unreadable) || kinds.contains(&StorageResidueKind::AgentLog);
+    let needs_blobs = kinds.contains(&StorageResidueKind::Blob);
+    let needs_agent = kinds.contains(&StorageResidueKind::AgentLog);
+    let needs_plugins = kinds.contains(&StorageResidueKind::PluginFiles) || kinds.contains(&StorageResidueKind::PluginData);
+    let sessions = if needs_sessions {
+      self.refresh_index().await;
+      let mut all = self.state.lock().index.clone();
+      all.extend(self.host_summaries(&all));
+      all
+    } else {
+      vec![]
+    };
+    let body: Option<crate::store::storage::BodyText> = needs_blobs.then(|| {
+      let store = self.deps.store.clone();
+      Arc::new(move |id: &str| store.body_text(id, false)) as crate::store::storage::BodyText
+    });
+    let body_sizes = if needs_blobs { self.deps.store.body_sizes().await } else { HashMap::new() };
+    let trashed = if needs_agent { self.deps.store.trashed_summaries().await } else { vec![] };
+    let root = self.data_root();
+    let sessions_dir = self.deps.store.dir().to_path_buf();
+    let agent_sessions_root = Some(acpira_agent::acp::sessions_root(&root));
+    let kinds = kinds.clone();
+    tokio::task::spawn_blocking(move || {
+      let now = SystemTime::now();
+      let extra_dirs = if needs_plugins { vec![plugin_extra_dir(&root, now)] } else { vec![] };
+      scan_residue(&ScanInput { root, sessions_dir, agent_sessions_root, sessions, body, body_sizes, trashed, extra_dirs, now }, &kinds)
+    })
+    .await
+    .unwrap_or_default()
+  }
+
   /// Why this session cannot be picked right now
   pub(super) fn storage_block(&self, id: &str, pinned: bool) -> Option<StorageBlock> {
     if self.live(id).is_some_and(|s| s.is_running()) {
@@ -178,8 +315,8 @@ impl SessionManager {
     }
   }
 
-  async fn storage_details(self: &Arc<Self>, scan: Scan, detail: &[StorageDetail]) -> StorageView {
-    let Scan { mut view, usage, residue } = scan;
+  async fn storage_details(self: &Arc<Self>, scan: &Scan, detail: &[StorageDetail]) -> StorageView {
+    let mut view = scan.view.clone();
     if detail.contains(&StorageDetail::Sessions) {
       let index: Vec<_> = self.state.lock().index.clone();
       let slim = detail.contains(&StorageDetail::Slim);
@@ -190,7 +327,7 @@ impl SessionManager {
         .into_iter()
         .zip(facts.into_iter().chain(std::iter::repeat(Facts::default())))
         .map(|(s, f)| StorageSession {
-          bytes: usage.get(&s.id).map(|u| u.total()).unwrap_or(0),
+          bytes: scan.usage.get(&s.id).map(|u| u.total()).unwrap_or(0),
           subagents: (f.subagents > 0).then_some(f.subagents),
           blocked: self.storage_block(&s.id, s.pinned.unwrap_or(false)),
           open: self.live(&s.id).is_some(),
@@ -205,21 +342,23 @@ impl SessionManager {
       view.sessions = Some(rows);
     }
     if detail.contains(&StorageDetail::Residue) {
-      view.residue = Some(residue.into_iter().map(|r| r.item).collect());
+      view.residue = Some(scan.residue.iter().map(|r| r.item.clone()).collect());
     }
     view
   }
 
   /// The Storage tab: the data root by owner, plus what the open review needs
   pub async fn storage_view(self: &Arc<Self>, detail: &[StorageDetail]) -> StorageView {
-    let scan = self.scan_storage().await;
-    self.storage_details(scan, detail).await
+    let scan = self.scan_storage_shared(ScanMode::JoinInFlight).await;
+    self.storage_details(&scan, detail).await
   }
 
   pub async fn storage_action(self: &Arc<Self>, action: StorageAction, detail: &[StorageDetail]) -> StorageReply {
     let kind = action.kind().to_owned();
     let mut outcome = StorageOutcome { action: kind, done: vec![], skipped: vec![], freed: 0 };
     let mut reveal = None;
+    let mutating = !matches!(action, StorageAction::Reveal { .. });
+    let _guard = if mutating { Some(self.storage.action.lock().await) } else { None };
     let result: Result<()> = async {
       match action {
         StorageAction::DeleteSessions { ids } => self.storage_delete(&ids, &mut outcome).await,
@@ -238,21 +377,44 @@ impl SessionManager {
       Ok(())
     }
     .await;
-    let view = self.storage_view(detail).await;
+    let scan = if mutating {
+      self.storage.mark_mutated();
+      self.scan_storage_shared(ScanMode::Fresh).await
+    } else {
+      self.scan_storage_shared(ScanMode::JoinInFlight).await
+    };
+    let view = self.storage_details(&scan, detail).await;
     StorageReply { view, outcome: Some(outcome), error: result.err().map(|e| format!("{e:#}")), reveal }
   }
 
   async fn storage_delete(self: &Arc<Self>, ids: &[String], outcome: &mut StorageOutcome) {
+    // Reconcile with disk first so pins or deletions from another window are seen before deleting
+    self.refresh_index().await;
     let sizes: HashMap<String, u64> = {
-      let scan = self.scan_storage().await;
-      scan.usage.into_iter().map(|(id, u)| (id, u.total())).collect()
+      let sessions = self.state.lock().index.clone();
+      let body_sizes = self.deps.store.body_sizes().await;
+      let root = self.data_root();
+      let sessions_dir = self.deps.store.dir().to_path_buf();
+      let agent_sessions_root = Some(acpira_agent::acp::sessions_root(&root));
+      let wanted = ids.to_vec();
+      tokio::task::spawn_blocking(move || {
+        let set: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+        session_sizes_for(
+          &ScanInput { root, sessions_dir, agent_sessions_root, sessions, body: None, body_sizes, trashed: vec![], extra_dirs: vec![], now: SystemTime::now() },
+          &set,
+        )
+      })
+      .await
+      .unwrap_or_default()
     };
     for id in ids {
-      let pinned = self.state.lock().index.iter().find(|s| &s.id == id).map(|s| s.pinned.unwrap_or(false));
-      let Some(pinned) = pinned else {
+      let listed_pinned = self.state.lock().index.iter().find(|s| &s.id == id).map(|s| s.pinned.unwrap_or(false));
+      let Some(listed_pinned) = listed_pinned else {
         outcome.skipped.push(StorageSkip { id: id.clone(), reason: t("host.storage.gone") });
         continue;
       };
+      // Prefer the live session's pin state when an unpin/pin save is still flushing to the index
+      let pinned = self.live(id).map_or(listed_pinned, |s| s.summary().pinned.unwrap_or(false));
       if let Some(block) = self.storage_block(id, pinned) {
         outcome.skipped.push(StorageSkip { id: id.clone(), reason: block_reason(block) });
         continue;
@@ -268,12 +430,18 @@ impl SessionManager {
   }
 
   async fn storage_clean(self: &Arc<Self>, ids: &[String], outcome: &mut StorageOutcome) {
-    // What the review showed may have changed: only what a fresh scan still finds is removed
-    let scan = self.scan_storage().await;
+    // What the review showed may have changed: verify only the leftover kinds referenced by `ids`
+    let kinds: HashSet<StorageResidueKind> = ids.iter().filter_map(|id| residue_kind(id)).collect();
+    let residue = self.scan_residue_for(&kinds).await;
+    let by_id: HashMap<&str, &Residue> = residue.iter().map(|r| (r.item.id.as_str(), r)).collect();
     let root = self.data_root();
     let mut files = vec![];
+    let mut seen_ids = HashSet::new();
     for id in ids {
-      let Some(r) = scan.residue.iter().find(|r| &r.item.id == id) else {
+      if !seen_ids.insert(id.as_str()) {
+        continue;
+      }
+      let Some(&r) = by_id.get(id.as_str()) else {
         outcome.skipped.push(StorageSkip { id: id.clone(), reason: t("host.storage.gone") });
         continue;
       };
@@ -384,8 +552,8 @@ impl SessionManager {
     if inside {
       return Ok(p);
     }
-    let scan = self.scan_storage().await;
-    if scan.residue.iter().any(|r| Path::new(&r.item.path) == p) {
+    let legacy = self.scan_residue_for(&HashSet::from([StorageResidueKind::Legacy])).await;
+    if legacy.iter().any(|r| Path::new(&r.item.path) == p) {
       return Ok(p);
     }
     Err(anyhow::anyhow!(t("host.storage.outside")))
@@ -398,4 +566,97 @@ fn block_reason(b: StorageBlock) -> String {
     StorageBlock::Running => "host.storage.running",
     StorageBlock::Elsewhere => "host.sessionBusyElsewhere",
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::atomic::{AtomicUsize, Ordering};
+
+  use super::*;
+  use acpira_shared::storage::StorageView;
+
+  fn dummy_scan(tag: &str) -> Scan {
+    Scan {
+      view: StorageView { root: tag.into(), total: 0, segments: vec![], other: vec![], scanned_at: tag.into(), sessions: None, residue: None },
+      usage: HashMap::new(),
+      residue: vec![],
+    }
+  }
+
+  #[tokio::test]
+  async fn coordinator_coalesces_concurrent_scans_into_one_walk() {
+    let coord = Arc::new(StorageCoordinator::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+
+    let (c1, calls1, s1, r1) = (coord.clone(), calls.clone(), started.clone(), release.clone());
+    let first = tokio::spawn(async move {
+      c1.run_scan(ScanMode::JoinInFlight, || {
+        let (calls, started, release) = (calls1.clone(), s1.clone(), r1.clone());
+        async move {
+          let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+          started.notify_one();
+          release.notified().await;
+          dummy_scan(&format!("scan-{n}"))
+        }
+      })
+      .await
+    });
+
+    started.notified().await;
+    let (c2, calls2) = (coord.clone(), calls.clone());
+    let second = tokio::spawn(async move {
+      c2.run_scan(ScanMode::JoinInFlight, || {
+        let calls = calls2.clone();
+        async move {
+          calls.fetch_add(1, Ordering::SeqCst);
+          dummy_scan("unexpected-second")
+        }
+      })
+      .await
+    });
+
+    tokio::task::yield_now().await;
+    release.notify_one();
+    let (a, b) = tokio::join!(first, second);
+    assert_eq!(a.unwrap().view.root, "scan-1");
+    assert_eq!(b.unwrap().view.root, "scan-1");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+  }
+
+  #[tokio::test]
+  async fn coordinator_retries_stale_scan_after_mutation() {
+    let coord = Arc::new(StorageCoordinator::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+
+    let (c1, calls1, s1, r1) = (coord.clone(), calls.clone(), started.clone(), release.clone());
+    let reader = tokio::spawn(async move {
+      c1.run_scan(ScanMode::JoinInFlight, || {
+        let (calls, started, release) = (calls1.clone(), s1.clone(), r1.clone());
+        async move {
+          let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+          if n == 1 {
+            started.notify_one();
+            release.notified().await;
+          }
+          dummy_scan(&format!("scan-{n}"))
+        }
+      })
+      .await
+    });
+
+    started.notified().await;
+    // Mutation lands while scan-1 is still in flight; reader must not return stale scan-1
+    coord.mark_mutated();
+    let post = coord.run_scan(ScanMode::Fresh, || async { dummy_scan("post-clean") }).await;
+    assert_eq!(post.view.root, "post-clean");
+
+    release.notify_one();
+    let got = reader.await.unwrap();
+    assert_ne!(got.view.root, "scan-1", "pre-mutation scan must not be returned after mark_mutated");
+    assert_eq!(got.view.root, "scan-2");
+  }
 }
