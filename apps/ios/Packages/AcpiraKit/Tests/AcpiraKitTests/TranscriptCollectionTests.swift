@@ -271,7 +271,7 @@ import UIKit
   /// mount selection views on demand for a double tap or context menu "Select text".
   @Test func hostedRowsDeferSelectionViewsUntilActivated() async throws {
     let control = TranscriptControl()
-    let md = "第一段测试文字，含有一个 [示例链接](https://example.com) 和 `src/main.swift`。\n\n第二段普通文字，用于验证按需创建选择层。"
+    let md = "- 第一段测试文字，含有一个 [示例链接](https://example.com) 和 `src/main.swift`。\n- 第二项普通文字，用于验证按需创建选择层。"
     let turn = AgentTurn(blocks: [.text(TextBlock(markdown: md))], stop: .end_turn)
     let items = [ThreadItem(id: "a1", kind: .agent(turn, index: 1, scope: "s:1", running: false, last: true,
                                                    settings: nil, retry: false, subagents: []), exchange: 0)]
@@ -306,11 +306,15 @@ import UIKit
     #expect(dismissal.view.window == nil)
     #expect(dismissal.target.container === view)
     delegate.contextMenuInteraction?(interaction, willEndFor: config, animator: nil)
-    // On-demand probe resolves web links inside list items without mounting persistent selection views
-    let listBlock = try #require(Markdown.parse("- 第一项\n- 详见 [docs](https://example.com/docs)").first)
-    let inspected = TextSelectionProbe.inspect(block: listBlock, quoteBlock: listBlock, width: 360,
-                                               pointInBlock: CGPoint(x: 90, y: 48))
-    #expect(inspected.link?.absoluteString == "https://example.com/docs")
+    // A long press on a link in the same list lifts its rendered fragment, even before text selection is mounted.
+    let paragraph = try #require(view.hitTest(point, with: nil) as? TranscriptLinkView)
+    let region = try #require(paragraph.regions.first { $0.link.url.absoluteString == "https://example.com" })
+    let press = paragraph.convert(CGPoint(x: region.bounds.midX, y: region.bounds.midY), to: view)
+    let linkMenu = try #require(delegate.contextMenuInteraction(interaction, configurationForMenuAtLocation: press))
+    let lift = try #require(delegate.contextMenuInteraction?(interaction, configuration: linkMenu,
+                                                             highlightPreviewForItemWithIdentifier: linkMenu.identifier))
+    #expect(abs(lift.view.bounds.width - region.bounds.width) < 1)
+    #expect(selectionViews(in: cell).isEmpty)
   }
 
   /// A view that starts at the session's tail (`SessionView.earlier`), read at its top: the spinner, the turn the view

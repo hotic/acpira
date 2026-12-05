@@ -390,7 +390,7 @@ struct TranscriptCollection: UIViewRepresentable {
 
     // MARK: - On-demand selection & context menu
 
-    private enum SelectionMode { case selectAll, selectWord }
+    private enum SelectionMode { case menu(InlineLink?), selectWord }
 
     /// Mounts native `SelectionTextView` overlays on `rowID` only, then begins range selection at `pointInCell`.
     private func activateSelection(rowID: String, pointInCell: CGPoint, mode: SelectionMode) {
@@ -409,8 +409,10 @@ struct TranscriptCollection: UIViewRepresentable {
             let target = nearestSelectionView(in: cell, to: pointInCell) else { return }
       let localPoint = cell.contentView.convert(pointInCell, to: target)
       switch mode {
-      case .selectAll:
-        DispatchQueue.main.async { [weak target] in target?.beginSelection() }
+      case .menu(let link):
+        DispatchQueue.main.async { [weak self, weak target] in
+          if target?.beginSelection(link: link) != true { self?.deactivateSelection(rowID) }
+        }
       case .selectWord:
         target.beginWordSelection(at: localPoint)
       }
@@ -475,49 +477,53 @@ struct TranscriptCollection: UIViewRepresentable {
       activateSelection(rowID: hit.id, pointInCell: hit.pointInCell, mode: .selectWord)
     }
 
+    /// Use the same rendered fragment for the tap, the menu's contents and its lift animation.
+    private func pressedLink(at point: CGPoint, in view: UIView) -> (link: InlineLink, frame: CGRect)? {
+      guard let paragraph = view.hitTest(point, with: nil) as? TranscriptLinkView,
+            let region = paragraph.region(at: view.convert(point, to: paragraph)) else { return nil }
+      return (region.link, paragraph.convert(region.bounds, to: view))
+    }
+
     @objc private func handleSingleTap(_ tap: UITapGestureRecognizer) {
       guard tap.state == .ended, let view = collectionView else { return }
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
       let loc = tap.location(in: view)
+      if let pressed = pressedLink(at: loc, in: view) {
+        environment.openURL(pressed.link.url)
+        return
+      }
       guard let hit = hitBlock(at: loc),
             let targets = hitTargets[hit.id],
             targets.canTapActions, let turnIndex = targets.turnIndex else { return }
-      // Leave taps on links alone so `openURL` handles them without flipping the action row
-      let localPoint = CGPoint(x: hit.pointInCell.x - hit.frameInCell.minX,
-                               y: hit.pointInCell.y - hit.frameInCell.minY)
-      if TextSelectionProbe.anyLink(in: hit.entry.renderedBlock, width: hit.frameInCell.width,
-                                    pointInBlock: localPoint) != nil {
-        return
-      }
       control.reveal.toggle(turnIndex)
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-      guard !environment.subagentTranscript else { return nil }
+      guard !environment.subagentTranscript, let view = collectionView else { return nil }
       guard let hit = hitBlock(at: location) else { return nil }
       // While native range selection is active on this row, leave gestures to `SelectionTextView`
       if interactiveRowID == hit.id { return nil }
       let localPoint = CGPoint(x: hit.pointInCell.x - hit.frameInCell.minX,
                                y: hit.pointInCell.y - hit.frameInCell.minY)
-      let inspection = TextSelectionProbe.inspect(block: hit.entry.renderedBlock, quoteBlock: hit.entry.quoteBlock,
-                                                  width: hit.frameInCell.width, pointInBlock: localPoint)
-      let quoteText = QuoteText.of(hit.entry.quoteBlock)
+      let pressed = pressedLink(at: location, in: view)
+      let link = pressed?.link
+      let quoteText = link?.label ?? QuoteText.of(hit.entry.quoteBlock)
+      let preview = link?.label ?? TextSelectionProbe.preview(block: hit.entry.renderedBlock, fallback: quoteText,
+                                                              width: hit.frameInCell.width, point: localPoint)
       let quoteAction = environment.sessionActions.quote
-      let offersSelection = hit.entry.offersSelection
+      let offersSelection = link != nil || hit.entry.offersSelection
       let rowID = hit.id
       let pointInCell = hit.pointInCell
       let scheme = collectionView?.traitCollection.userInterfaceStyle == .light ? ColorScheme.light : .dark
 
       let identifier = UUID().uuidString as NSString
-      let fallbackCenter = collectionView.map { view in
-        hit.cell.contentView.convert(CGPoint(x: hit.frameInCell.midX, y: hit.frameInCell.midY), to: view)
-      } ?? location
-      activeContextMenu = ContextMenuTarget(identifier: identifier, rowID: rowID,
-                                            frameInCell: hit.frameInCell, fallbackCenter: fallbackCenter)
+      let frame = pressed.map { view.convert($0.frame, to: hit.cell.contentView) } ?? hit.frameInCell
+      let center = hit.cell.contentView.convert(CGPoint(x: frame.midX, y: frame.midY), to: view)
+      activeContextMenu = ContextMenuTarget(identifier: identifier, rowID: rowID, frameInCell: frame, fallbackCenter: center)
 
       let previewProvider: UIContextMenuContentPreviewProvider? = offersSelection ? {
-        let card = QuotePreviewCard(text: inspection.previewText)
+        let card = QuotePreviewCard(text: preview)
           .environment(\.colorScheme, scheme)
         let host = UIHostingController(rootView: card)
         host.view.backgroundColor = .clear
@@ -528,7 +534,7 @@ struct TranscriptCollection: UIViewRepresentable {
 
       return UIContextMenuConfiguration(identifier: identifier, previewProvider: previewProvider) { [weak self] _ in
         var items: [UIMenuElement] = []
-        if let link = inspection.link {
+        if let link = link?.url, link.isWebPage {
           let openSystem = UIAction(title: t("browser.openSystem"), image: UIImage(systemName: "safari")) { _ in
             WebPage.openOutside(link)
           }
@@ -546,7 +552,7 @@ struct TranscriptCollection: UIViewRepresentable {
         if offersSelection {
           items.append(UIAction(title: t("history.selectText"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in
             DispatchQueue.main.async {
-              self?.activateSelection(rowID: rowID, pointInCell: pointInCell, mode: .selectAll)
+              self?.activateSelection(rowID: rowID, pointInCell: pointInCell, mode: .menu(link))
             }
           })
         }

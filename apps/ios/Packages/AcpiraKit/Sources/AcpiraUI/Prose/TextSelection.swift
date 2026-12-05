@@ -132,14 +132,13 @@ struct SelectionAction {
 @Observable final class TextSelectionScope {
   var active = false
   var previewText: String?
-  /// The web link under the last touch on the block's text: its long-press menu leads with the link's own actions.
-  /// A press between the texts (a bullet, a gap) reaches no text view and keeps the last one
-  var link: URL?
+  /// The inline link under the last touch on this selection surface.
+  var link: InlineLink?
   @ObservationIgnored weak var target: SelectionTextView?
 
-  func select() {
+  func select(_ link: InlineLink? = nil) {
     // Let the message context menu dismiss before presenting the native handles and edit menu.
-    DispatchQueue.main.async { [weak self] in self?.target?.beginSelection() }
+    DispatchQueue.main.async { [weak target] in target?.beginSelection(link: link) }
   }
 }
 
@@ -216,8 +215,8 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
   }
 
   @objc private func linkTapped(_ tap: UITapGestureRecognizer) {
-    guard !tapClearsSelection, let url = link(at: tap.location(in: self)) else { return }
-    open(url)
+    guard !tapClearsSelection, let link = link(at: tap.location(in: self)) else { return }
+    open(link.url)
   }
 
   func open(_ url: URL) {
@@ -238,16 +237,16 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
 
   /// The link whose glyph lies under the point. The closest position is a caret between two characters, so the
   /// one on each side is asked for its own rect: the nearest caret alone names the neighbour for half of each glyph
-  func link(at point: CGPoint) -> URL? {
+  func link(at point: CGPoint) -> InlineLink? {
     guard let position = closestPosition(to: point) else { return nil }
     let caret = offset(from: beginningOfDocument, to: position)
     for at in [caret, caret - 1] where at >= 0 && at < attributedText.length {
-      guard let url = attributedText.attribute(.link, at: at, effectiveRange: nil) as? URL,
+      guard let link = attributedText.attribute(inlineLinkKey, at: at, effectiveRange: nil) as? InlineLink,
             let start = self.position(from: beginningOfDocument, offset: at),
             let end = self.position(from: start, offset: 1),
             let glyph = textRange(from: start, to: end),
             firstRect(for: glyph).contains(point) else { continue }
-      return url
+      return link
     }
     return nil
   }
@@ -271,9 +270,7 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
       if event?.type == .touches {
         selectionScope?.previewText = previewText
         tapClearsSelection = selectedRange.length > 0
-        // File and session links are the app's own pages: only a web address has somewhere else to go
-        let web = link(at: point).flatMap { $0.isWebPage ? $0 : nil }
-        if selectionScope?.link != web { selectionScope?.link = web }
+        if let selectionScope { selectionScope.link = link(at: point) }
       }
     }
     return hit
@@ -285,13 +282,25 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
     return super.gestureRecognizerShouldBegin(gestureRecognizer)
   }
 
-  func beginSelection() {
-    guard window != nil else { return }
-    // The block menu's Select may reach a paragraph no touch has laid out
+  @discardableResult
+  func beginSelection(link: InlineLink? = nil) -> Bool {
+    guard window != nil else { return false }
     loadText()
-    becomeFirstResponder()
-    selectAll(nil)
+    if let link {
+      // Resolve the pressed occurrence in the mounted text, including its invisible wrapping hints.
+      var match: NSRange?
+      attributedText.enumerateAttribute(inlineLinkKey, in: NSRange(location: 0, length: attributedText.length)) { value, range, stop in
+        if value as? InlineLink == link { match = range; stop.pointee = true }
+      }
+      guard let match else { return false }
+      becomeFirstResponder()
+      selectedRange = match
+    } else {
+      becomeFirstResponder()
+      selectAll(nil)
+    }
     showSelectionMenu()
+    return true
   }
 
   /// Enters native range selection at `point` (for an on-demand double tap), selecting the word under the finger
@@ -369,6 +378,7 @@ private final class LinkTouches: NSObject, UIGestureRecognizerDelegate {
                          shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 }
 
+private let inlineLinkKey = NSAttributedString.Key("acpira.inlineLink")
 private let selectionDecorationKey = NSAttributedString.Key("acpira.selectionDecoration")
 
 private func selectionDecoration(_ string: String, style: TextStyle) -> NSAttributedString {
@@ -437,7 +447,7 @@ extension InlineBuilder {
     return result
   }
 
-  private func selectionInlines(_ inlines: [MDInline], _ marks: Marks) -> NSMutableAttributedString {
+  private func selectionInlines(_ inlines: [MDInline], _ marks: Marks, at parent: IndexPath = IndexPath()) -> NSMutableAttributedString {
     let result = NSMutableAttributedString(string: "")
     for (index, inline) in inlines.enumerated() {
       let before = index > 0 ? Markdown.plain([inlines[index - 1]]) : ""
@@ -456,16 +466,19 @@ extension InlineBuilder {
         result.append(selectionContent("\n", style: style, paragraph: false))
       case .strong(let children):
         var next = marks; next.weight = .semibold
-        result.append(selectionInlines(children, next))
+        result.append(selectionInlines(children, next, at: parent.appending(index)))
       case .emphasis(let children):
         var next = marks; next.italic = true
-        result.append(selectionInlines(children, next))
+        result.append(selectionInlines(children, next, at: parent.appending(index)))
       case .strike(let children):
-        result.append(selectionInlines(children, marks))
+        result.append(selectionInlines(children, marks, at: parent.appending(index)))
       case .link(let url, let children):
-        let run = selectionInlines(children, marks)
+        let run = selectionInlines(children, marks, at: parent.appending(index))
         let target = SessionLinks.id(ofLink: url) == nil ? FileLinks.parse(url).flatMap(FileLinks.url) : nil
-        if let link = target ?? URL(string: url) { run.addAttribute(.link, value: link, range: NSRange(location: 0, length: run.length)) }
+        if let url = target ?? URL(string: url) {
+          let link = InlineLink(url: url, label: Markdown.plain(children), index: parent.appending(index))
+          run.addAttributes([.link: url, inlineLinkKey: link], range: NSRange(location: 0, length: run.length))
+        }
         result.append(run)
       case .code(let text):
         let codeStyle = TextStyle(size: WebType.mono.size, lineHeight: style.lineHeight, mono: true)
@@ -491,7 +504,8 @@ extension InlineBuilder {
         }
         for offset in slashes.reversed() { code.insert(selectionDecoration("\u{2060}", style: codeStyle), at: offset) }
         if SessionLinks.id(ofLink: text) == nil, let file = FileLinks.parse(text), let url = FileLinks.url(file) {
-          code.addAttribute(.link, value: url, range: NSRange(location: 0, length: code.length))
+          let link = InlineLink(url: url, label: text, index: parent.appending(index))
+          code.addAttributes([.link: url, inlineLinkKey: link], range: NSRange(location: 0, length: code.length))
         }
         result.append(code)
         result.append(pad)
@@ -503,169 +517,24 @@ extension InlineBuilder {
     return result
   }
 }
-/// On-demand offscreen text probe used only at the instant of a long press (or link hit) when no persistent
-/// `SelectionTextView` is mounted on the paragraph. Computes the exact web link and touched-line excerpt.
+
+/// For an ordinary long press, begin a long paragraph's preview at the touched line.
 @MainActor enum TextSelectionProbe {
-  struct Inspection {
-    var link: URL?
-    var previewText: String
-  }
-
-  /// Whether `block` contains any `http`/`https` web link worth probing on long press
-  static func hasWebLink(_ block: MDBlock) -> Bool {
-    switch block {
-    case .paragraph(let inlines), .heading(_, let inlines):
-      inlinesHaveWebLink(inlines)
-    case .list(_, _, let items):
-      items.contains { $0.contains(where: hasWebLink) }
-    case .quote(let inner):
-      inner.contains(where: hasWebLink)
-    case .table(_, let header, let rows):
-      header.contains(where: inlinesHaveWebLink) || rows.contains { $0.contains(where: inlinesHaveWebLink) }
-    case .code, .math, .rule:
-      false
-    }
-  }
-
-  private static func inlinesHaveWebLink(_ inlines: [MDInline]) -> Bool {
-    inlines.contains { inline in
-      switch inline {
-      case .link(let url, _):
-        URL(string: url)?.isWebPage == true
-      case .strong(let c), .emphasis(let c), .strike(let c):
-        inlinesHaveWebLink(c)
-      default:
-        false
-      }
-    }
-  }
-
-  /// Whether `block` contains any link (web, file path in backticks, or session link)
-  static func hasAnyLink(_ block: MDBlock) -> Bool {
-    switch block {
-    case .paragraph(let inlines), .heading(_, let inlines):
-      inlinesHaveAnyLink(inlines)
-    case .list(_, _, let items):
-      items.contains { $0.contains(where: hasAnyLink) }
-    case .quote(let inner):
-      inner.contains(where: hasAnyLink)
-    case .table(_, let header, let rows):
-      header.contains(where: inlinesHaveAnyLink) || rows.contains { $0.contains(where: inlinesHaveAnyLink) }
-    case .code, .math, .rule:
-      false
-    }
-  }
-
-  private static func inlinesHaveAnyLink(_ inlines: [MDInline]) -> Bool {
-    inlines.contains { inline in
-      switch inline {
-      case .link: true
-      case .code(let text): SessionLinks.id(ofLink: text) == nil && FileLinks.parse(text) != nil
-      case .strong(let c), .emphasis(let c), .strike(let c): inlinesHaveAnyLink(c)
-      default: false
-      }
-    }
-  }
-
-  /// Resolves any link (web, file, or session) at `pointInBlock`, used only when a tap lands on an older reply block
-  /// that contains links so tapping a link never toggles the turn's action row.
-  static func anyLink(in block: MDBlock, width: CGFloat, pointInBlock: CGPoint) -> URL? {
-    guard width > 1, hasAnyLink(block) else { return nil }
-    return probe(block: block, width: width, point: pointInBlock,
-                 style: ProseStyle(tone: .reply, accent: Palette.brand), includePreview: false).link
-  }
-
-  /// Inspects a single block at `pointInBlock` for a web link and line-local preview excerpt.
-  /// Only called on user long press, never during scrolling or streaming.
-  static func inspect(block: MDBlock, quoteBlock: MDBlock, width: CGFloat, pointInBlock: CGPoint) -> Inspection {
-    let fallback = QuoteText.of(quoteBlock)
-    guard width > 1 else { return Inspection(link: nil, previewText: fallback) }
-    // Only lay out offscreen when the block has a web link or is long enough to benefit from line-local preview
-    guard hasWebLink(block) || fallback.utf8.count > 100 else {
-      return Inspection(link: nil, previewText: fallback)
-    }
-    let hit = probe(block: block, width: width, point: pointInBlock,
-                    style: ProseStyle(tone: .reply, accent: Palette.brand), includePreview: true)
-    let web = hit.link.flatMap { $0.isWebPage ? $0 : nil }
-    // For container blocks (lists/quotes), keep the whole quote text as preview unless a single long paragraph was pressed
-    let preview: String
-    switch block {
-    case .paragraph, .heading, .code:
-      preview = hit.preview ?? fallback
-    default:
-      preview = fallback
-    }
-    return Inspection(link: web, previewText: preview)
-  }
-
-  private struct ProbeHit {
-    var height: CGFloat
-    var link: URL?
-    var preview: String?
-  }
-
-  /// Walks leaf and container blocks (`list`, `quote`) using the same vertical gaps and indents as `ProseList` /
-  /// `ProseQuote` to resolve link hits and line-local previews without keeping any persistent `UITextView` mounted.
-  private static func probe(block: MDBlock, width: CGFloat, point: CGPoint, style: ProseStyle,
-                            includePreview: Bool) -> ProbeHit {
+  static func preview(block: MDBlock, fallback: String, width: CGFloat, point: CGPoint) -> String {
+    guard fallback.utf8.count > 100, width > 1 else { return fallback }
+    let style = ProseStyle(tone: .reply, accent: Palette.brand)
+    let attributed: NSAttributedString
     switch block {
     case .paragraph(let inlines):
-      let attr = InlineBuilder(style: style.body, ink: style.ink, strongInk: style.strongInk, accent: style.accent)
+      attributed = InlineBuilder(style: style.body, ink: style.ink, strongInk: style.strongInk, accent: style.accent)
         .selectionParagraph(inlines, weight: .regular)
-      return measureLeaf(attr, width: width, point: point, includePreview: includePreview)
     case .heading(let level, let inlines):
-      let headingStyle = style.heading(level)
-      let attr = InlineBuilder(style: headingStyle, ink: style.strongInk, strongInk: style.strongInk, accent: style.accent)
+      attributed = InlineBuilder(style: style.heading(level), ink: style.strongInk, strongInk: style.strongInk, accent: style.accent)
         .selectionParagraph(inlines, weight: .semibold)
-      return measureLeaf(attr, width: width, point: point, includePreview: includePreview)
     case .code(_, let text):
-      let attr = selectionContent(text, style: WebType.mono)
-      return measureLeaf(attr, width: width, point: point, includePreview: includePreview)
-    case .list(_, _, let items):
-      let indent = style.listIndent
-      let innerWidth = max(1, width - indent)
-      var y: CGFloat = 0
-      var foundLink: URL?
-      for (itemIndex, item) in items.enumerated() {
-        if itemIndex > 0 { y += Metrics.s0_5 }
-        y += Metrics.s1
-        for (blockIndex, inner) in item.enumerated() {
-          if blockIndex > 0 { y += Metrics.s0_5 }
-          let local = CGPoint(x: point.x - indent, y: point.y - y)
-          let child = probe(block: inner, width: innerWidth, point: local, style: style, includePreview: false)
-          if foundLink == nil, point.y >= y - Metrics.s1, point.y <= y + child.height + Metrics.s1, let url = child.link {
-            foundLink = url
-          }
-          y += child.height
-        }
-        y += Metrics.s1
-      }
-      return ProbeHit(height: y, link: foundLink, preview: nil)
-    case .quote(let inner):
-      let innerWidth = max(1, width - Metrics.pad * 2)
-      var quiet = style
-      quiet.inkOverride = Palette.fg2
-      var y = Metrics.gap
-      var foundLink: URL?
-      for (i, childBlock) in inner.enumerated() {
-        if i > 0 { y += Metrics.gap }
-        let local = CGPoint(x: point.x - Metrics.pad, y: point.y - y)
-        let child = probe(block: childBlock, width: innerWidth, point: local, style: quiet, includePreview: false)
-        if foundLink == nil, point.y >= y - Metrics.gap / 2, point.y <= y + child.height + Metrics.gap / 2,
-           let url = child.link {
-          foundLink = url
-        }
-        y += child.height
-      }
-      y += Metrics.gap
-      return ProbeHit(height: y, link: foundLink, preview: nil)
-    default:
-      return ProbeHit(height: 0, link: nil, preview: nil)
+      attributed = selectionContent(text, style: WebType.mono)
+    default: return fallback
     }
-  }
-
-  private static func measureLeaf(_ attributed: NSAttributedString, width: CGFloat, point: CGPoint,
-                                  includePreview: Bool) -> ProbeHit {
     let storage = NSTextStorage(attributedString: attributed)
     let layout = NSLayoutManager()
     let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
@@ -675,32 +544,14 @@ extension InlineBuilder {
     layout.ensureLayout(for: container)
     let height = layout.usedRect(for: container).height
     let clamped = CGPoint(x: max(0, min(point.x, width - 1)), y: max(0, min(point.y, max(0, height - 1))))
-    var link: URL?
-    if point.y >= -Metrics.s1, point.y <= height + Metrics.s1, attributed.length > 0 {
-      var fraction: CGFloat = 0
-      let glyph = layout.glyphIndex(for: clamped, in: container, fractionOfDistanceThroughGlyph: &fraction)
-      if glyph < layout.numberOfGlyphs {
-        let charIdx = layout.characterIndexForGlyph(at: glyph)
-        let glyphRect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
-        if glyphRect.insetBy(dx: -2, dy: -2).contains(clamped),
-           charIdx < attributed.length,
-           let url = attributed.attribute(.link, at: charIdx, effectiveRange: nil) as? URL {
-          link = url
-        }
-      }
-    }
-    var preview: String?
-    if includePreview, attributed.length > 0 {
-      let glyph = layout.glyphIndex(for: clamped, in: container)
-      if glyph < layout.numberOfGlyphs {
-        var lineRange = NSRange()
-        _ = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineRange)
-        let start = layout.characterIndexForGlyph(at: lineRange.location)
-        let excerpt = selectionText(attributed, range: NSRange(location: start, length: attributed.length - start))
-        if !excerpt.isEmpty { preview = excerpt }
-      }
-    }
-    return ProbeHit(height: height, link: link, preview: preview)
+    guard attributed.length > 0 else { return fallback }
+    let glyph = layout.glyphIndex(for: clamped, in: container)
+    guard glyph < layout.numberOfGlyphs else { return fallback }
+    var lineRange = NSRange()
+    _ = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineRange)
+    let start = layout.characterIndexForGlyph(at: lineRange.location)
+    let excerpt = selectionText(attributed, range: NSRange(location: start, length: attributed.length - start))
+    return excerpt.isEmpty ? fallback : excerpt
   }
 }
 #endif

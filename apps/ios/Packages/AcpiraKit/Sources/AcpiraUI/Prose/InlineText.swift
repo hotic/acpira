@@ -9,6 +9,14 @@ import SwiftUI
 /// Marks the glyphs that sit on an inline code chip
 struct InlineCodeChip: TextAttribute {}
 
+/// The destination on a rendered run, including each fragment of a link that wraps.
+struct InlineLink: TextAttribute {
+  let url: URL
+  let label: String
+  /// Position in the paragraph's inline tree; adjacent links can share both a label and a destination.
+  let index: IndexPath
+}
+
 /// Marks the figure-space padding runs flanking an inline code chip so glyph-based streaming fades
 /// ignore synthetic padding when indexing rendered glyphs
 struct InlineCodePad: TextAttribute {}
@@ -123,10 +131,12 @@ struct InlineText: View {
   @Environment(\.snapshot) private var snapshot
   @Environment(\.deferSelectionSurface) private var deferSelection
   @Environment(\.selectionSurfaceActive) private var selectionActive
+  @Environment(\.codeSheet) private var inSheet
 
   var body: some View {
     let liveFade = snapshot ? nil : fade
-    let needsSelection = !snapshot && (!deferSelection || selectionActive)
+    // A sheet raised by a transcript row has its own scroll view, outside the collection's tap recognizer.
+    let needsSelection = !snapshot && (!deferSelection || selectionActive || inSheet)
     if let liveFade {
       LiveInlineText(inlines: inlines, style: style, ink: ink, strongInk: strongInk, accent: accent,
                      weight: weight, expand: expand, fade: liveFade, needsSelection: needsSelection)
@@ -151,8 +161,9 @@ private struct StaticInlineText: View {
 
   var body: some View {
     let builder = InlineBuilder(style: style, ink: ink, strongInk: strongInk, accent: accent)
-    let chipped = hasCode(inlines)
-    let paragraph = builder.paragraph(inlines, weight: weight, chipped: chipped)
+    let runs = InlineRuns(inlines)
+    let chipped = runs.contains(.code)
+    let paragraph = builder.paragraph(inlines, weight: weight, runs: runs)
     Group {
       if chipped {
         ChippedInlineParagraph(paragraph: paragraph, style: style, ink: ink, expand: expand)
@@ -172,7 +183,7 @@ private struct StaticInlineText: View {
       }
     }
     #if canImport(UIKit)
-    .modifier(OptionalSelectionOverlay(active: needsSelection) {
+    .modifier(OptionalSelectionOverlay(active: needsSelection, linked: runs.contains(.link), style: style) {
       TextSelectionSurface(text: builder.selectionParagraph(inlines, weight: weight))
     })
     #else
@@ -243,8 +254,9 @@ private struct LiveInlineText: View {
 
   var body: some View {
     let builder = InlineBuilder(style: style, ink: ink, strongInk: strongInk, accent: accent)
-    let chipped = hasCode(inlines)
-    let paragraph = builder.paragraph(inlines, weight: weight, chipped: chipped)
+    let runs = InlineRuns(inlines)
+    let chipped = runs.contains(.code)
+    let paragraph = builder.paragraph(inlines, weight: weight, runs: runs)
     let growth = chipped ? style.inlineGrowth(WebType.mono) : (top: CGFloat(0), bottom: CGFloat(0))
     let content = Markdown.plain(inlines)
     let _ = tracker.prepare(content: content, signal: fade)
@@ -269,7 +281,7 @@ private struct LiveInlineText: View {
       fading = false
     }
     #if canImport(UIKit)
-    .modifier(OptionalSelectionOverlay(active: needsSelection) {
+    .modifier(OptionalSelectionOverlay(active: needsSelection, linked: runs.contains(.link), style: style) {
       TextSelectionSurface(text: builder.selectionParagraph(inlines, weight: weight))
     })
     #else
@@ -315,6 +327,9 @@ private struct LiveInlineText: View {
 /// accessible and `UITextView`-free during idle scrolling and streaming.
 private struct OptionalSelectionOverlay<Surface: View>: ViewModifier {
   let active: Bool
+  let linked: Bool
+  let style: TextStyle
+  @Environment(\.snapshot) private var snapshot
   @ViewBuilder let surface: () -> Surface
 
   func body(content: Content) -> some View {
@@ -322,6 +337,15 @@ private struct OptionalSelectionOverlay<Surface: View>: ViewModifier {
       content
         .accessibilityHidden(true)
         .overlay { LiveOnly { surface() } }
+    } else if linked && !snapshot {
+      content.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+        GeometryReader { proxy in
+          TranscriptLinkOverlay(regions: layouts.flatMap { anchored in
+            linkRegions(in: anchored.layout, origin: proxy[anchored.origin], style: style)
+          })
+          .accessibilityHidden(true)
+        }
+      }
     } else {
       content
     }
@@ -329,15 +353,63 @@ private struct OptionalSelectionOverlay<Surface: View>: ViewModifier {
 }
 #endif
 
-private func hasCode(_ inlines: [MDInline]) -> Bool {
-  inlines.contains {
-    switch $0 {
-    case .code: true
-    case .strong(let c), .emphasis(let c), .strike(let c), .link(_, let c): hasCode(c)
-    case .text, .lineBreak, .image: false
+/// Only chips and links need a custom text attribute; other inlines coalesce into one attributed string.
+struct InlineRuns: OptionSet {
+  let rawValue: Int
+  static let code = Self(rawValue: 1)
+  static let link = Self(rawValue: 2)
+  init(rawValue: Int) { self.rawValue = rawValue }
+
+  init(_ inlines: [MDInline]) {
+    self = []
+    for inline in inlines {
+      switch inline {
+      case .code(let path):
+        insert(.code)
+        if FileLinks.parse(path) != nil && SessionLinks.id(ofLink: path) == nil { insert(.link) }
+      case .link: insert(.link)
+      case .strong(let c), .emphasis(let c), .strike(let c): formUnion(Self(c))
+      case .text, .lineBreak, .image: break
+      }
     }
   }
 }
+
+#if canImport(UIKit)
+/// One lightweight hit surface per linked paragraph. The collection's single tap reads it after double tap
+/// fails. The original Text still exposes its semantic links to VoiceOver.
+final class TranscriptLinkView: UIView {
+  typealias Region = (bounds: CGRect, link: InlineLink)
+  var regions: [Region] = []
+  func region(at point: CGPoint) -> Region? { regions.first { $0.bounds.contains(point) } }
+}
+
+private struct TranscriptLinkOverlay: UIViewRepresentable {
+  let regions: [TranscriptLinkView.Region]
+  func makeUIView(context: Context) -> TranscriptLinkView { TranscriptLinkView() }
+  func updateUIView(_ view: TranscriptLinkView, context: Context) { view.regions = regions }
+}
+
+/// SwiftUI's native link hits use a different line height from the drawn text. Read the run's horizontal extent
+/// and the renderer's line box so a tap follows the visible link through wraps and inline chip growth.
+private func linkRegions(in layout: Text.Layout, origin: CGPoint, style: TextStyle) -> [TranscriptLinkView.Region] {
+  let growth = style.inlineGrowth(WebType.mono)
+  var regions: [TranscriptLinkView.Region] = []
+  var y = origin.y
+  for line in layout {
+    let box = line.typographicBounds.rect
+    let extra = hasChip(line) ? growth.top + growth.bottom : 0
+    for run in line {
+      guard let link = run[InlineLink.self] else { continue }
+      let bounds = run.typographicBounds.rect
+      regions.append((CGRect(x: origin.x + bounds.minX, y: y + box.minY,
+                             width: bounds.width, height: box.height + extra), link))
+    }
+    y += extra
+  }
+  return regions
+}
+#endif
 
 /// Builds the styled `Text` for an inline tree
 struct InlineBuilder {
@@ -353,14 +425,13 @@ struct InlineBuilder {
   }
 
   /// A whole paragraph: builds one flat `AttributedString` (or bare `Text(verbatim:)` for pure ASCII) whenever no
-  /// inline code chip needs a `TextAttribute`, avoiding SwiftUI's `LocalizedStringKey` interpolation resolution tree.
-  func paragraph(_ inlines: [MDInline], weight: FontWeight = .regular, chipped: Bool? = nil) -> Text {
+  /// inline chip or link needs a `TextAttribute`, avoiding SwiftUI's `LocalizedStringKey` interpolation resolution tree.
+  func paragraph(_ inlines: [MDInline], weight: FontWeight = .regular, runs: InlineRuns? = nil) -> Text {
     guard !inlines.isEmpty else { return Text(verbatim: "") }
     if inlines.count == 1, case .text(let s) = inlines[0], s.utf8.allSatisfy({ $0 < 0x80 }) {
       return Text(verbatim: s).font(style.font(weight))
     }
-    let hasChips = chipped ?? hasCode(inlines)
-    if !hasChips {
+    if (runs ?? InlineRuns(inlines)).isEmpty {
       var out = AttributedString()
       appendList(inlines, Marks(weight: weight), to: &out)
       if Self.hasBreakable(inlines) {
@@ -412,12 +483,7 @@ struct InlineBuilder {
     case .image(_, let alt):
       appendPlain(alt, marks, to: &out)
     case .link(let url, let children):
-      var a = CJKWidth.attributed(Markdown.plain(children), size: style.size, paragraph: false)
-      a.font = style.font(marks.weight, italic: marks.italic)
-      a.foregroundColor = accent
-      a.underlineStyle = .single
-      a.link = fileTarget(url) ?? URL(string: url)
-      out.append(a)
+      out.append(linkLabel(url, children, marks))
     }
   }
 
@@ -435,7 +501,7 @@ struct InlineBuilder {
   /// Siblings in order; a code span looks at its neighbours to place its line-break opportunities, and two runs
   /// meeting between ideographs ("中文**粗体**") get the zero-width space `CJKWidth` puts inside a run. Consecutive
   /// non-code siblings coalesce into one `AttributedString` to keep `Text` interpolation trees shallow.
-  func list(_ inlines: [MDInline], _ marks: Marks) -> Text {
+  func list(_ inlines: [MDInline], _ marks: Marks, at parent: IndexPath = IndexPath()) -> Text {
     var parts: [Text] = []
     parts.reserveCapacity(inlines.count)
     var pending = AttributedString()
@@ -455,13 +521,13 @@ struct InlineBuilder {
       }
       if case .code(let s) = cur {
         flushPending()
-        parts.append(code(s, after: i > 0 ? Self.lastChar(of: inlines[i - 1]) : nil,
+        parts.append(code(s, at: parent.appending(i), after: i > 0 ? Self.lastChar(of: inlines[i - 1]) : nil,
                           before: i + 1 < inlines.count ? Self.firstChar(of: inlines[i + 1]) : nil))
-      } else if !hasCode([cur]) {
+      } else if InlineRuns([cur]).isEmpty {
         appendPiece(cur, marks, to: &pending)
       } else {
         flushPending()
-        parts.append(piece(cur, marks))
+        parts.append(piece(cur, marks, at: parent.appending(i)))
       }
     }
     flushPending()
@@ -534,35 +600,40 @@ struct InlineBuilder {
     Text.joined(parts)
   }
 
-  func piece(_ inline: MDInline, _ marks: Marks) -> Text {
+  private func piece(_ inline: MDInline, _ marks: Marks, at index: IndexPath) -> Text {
     switch inline {
     case .text(let s):
       return plain(s, marks)
     case .lineBreak:
       return Text(web: "\n")
     case .code(let s):
-      return code(s, after: nil, before: nil)
+      return code(s, at: index, after: nil, before: nil)
     case .strong(let children):
       var m = marks; m.weight = .semibold; m.strong = true
-      return list(children, m)
+      return list(children, m, at: index)
     case .emphasis(let children):
       var m = marks; m.italic = true
-      return list(children, m)
+      return list(children, m, at: index)
     case .strike(let children):
       var m = marks; m.strike = true
-      return list(children, m)
+      return list(children, m, at: index)
     case .image(_, let alt):
       // An image inside a run (a badge in a link): its alt text; a paragraph's own images stand as views (Prose)
       return plain(alt, marks)
     case .link(let url, let children):
-      var a = CJKWidth.attributed(Markdown.plain(children), size: style.size, paragraph: false)
-      a.font = style.font(marks.weight, italic: marks.italic)
-      a.foregroundColor = accent
-      a.underlineStyle = .single
-      // A workspace path opens the file page (chat/Link.tsx); session links and the rest go to openLink as they are
-      a.link = fileTarget(url) ?? URL(string: url)
-      return Text(a)
+      let label = linkLabel(url, children, marks)
+      guard let target = label.link else { return Text(label) }
+      return Text(label).customAttribute(InlineLink(url: target, label: Markdown.plain(children), index: index))
     }
+  }
+
+  private func linkLabel(_ url: String, _ children: [MDInline], _ marks: Marks) -> AttributedString {
+    var label = CJKWidth.attributed(Markdown.plain(children), size: style.size, paragraph: false)
+    label.font = style.font(marks.weight, italic: marks.italic)
+    label.foregroundColor = accent
+    label.underlineStyle = .single
+    label.link = fileTarget(url) ?? URL(string: url)
+    return label
   }
 
   func plain(_ s: String, _ marks: Marks) -> Text {
@@ -578,7 +649,7 @@ struct InlineBuilder {
   /// except after opening punctuation or before closing punctuation, where CSS has none either.
   /// The pad is a figure space, not U+00A0: when the code is wider than a whole line, TextKit's fallback break still
   /// splits after a U+00A0 and leaves the leading pad as an empty chip on the line before (iOS 27 / macOS 27)
-  func code(_ s: String, after previous: Character?, before next: Character?) -> Text {
+  private func code(_ s: String, at index: IndexPath, after previous: Character?, before next: Character?) -> Text {
     let mono = WebType.mono
     // A mono figure space is .6em; the pad is .4em of the code size
     let pad = Text(web: Self.codePad)
@@ -587,11 +658,13 @@ struct InlineBuilder {
     // A word joiner after each slash: Chrome finds no break opportunity after `/` before a letter, CoreText does
     var text = CJKWidth.attributed(s.replacingOccurrences(of: "/", with: "/\u{2060}"), size: WebType.mono.size, paragraph: false)
     // A path in backticks opens the file page (chat/Link.tsx InlineFileCode), still looking like code
-    if let target = fileTarget(s) {
+    let target = fileTarget(s)
+    if let target {
       text.link = target
       text.foregroundColor = Palette.fg1
     }
-    let body = Text(text).styled(mono).foregroundStyle(Palette.fg1)
+    var body = Text(text).styled(mono).foregroundStyle(Palette.fg1)
+    if let target { body = body.customAttribute(InlineLink(url: target, label: s, index: index)) }
     let chip = Text("\(pad)\(body)\(pad)").customAttribute(InlineCodeChip())
     let lead = previous.map { !$0.isWhitespace && opens($0) } ?? true ? "" : "\u{200B}"
     let trail = next.map { !$0.isWhitespace && !$0.isPunctuation && !$0.isSymbol } ?? false ? "\u{200B}" : ""
