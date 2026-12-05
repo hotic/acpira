@@ -224,6 +224,9 @@
      still paints. This WebKit-only property leaves Chromium's off-screen optimization intact. */
   @supports (-webkit-nbsp-mode: space) {
     [data-session] { content-visibility: visible; }
+    /* Nested auto regions can paint a blank reply for one frame when a session opens.
+       Let the process chunks skip off-screen rows inside these exchanges. */
+    [data-exchange][data-seen]:has([data-chunk]) { content-visibility: visible; }
   }
 
   /* Transcript and to-do dock rows put the icon's box on the text edge, so row icons and the prose or composer text around

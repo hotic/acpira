@@ -4,8 +4,7 @@
 //    `preventDefault()` on `mousedown` (apps/desktop/src/init.js), blocking the native clear on every engine.
 // 2. Under `contain: paint` / `content-visibility: auto` (transcript `[data-exchange]`, file viewer blocks) paired with
 //    `position: sticky` prompt cards, WebKit can leave ghost blue `::selection` pixels painted on some blocks even after
-//    the DOM selection has collapsed. Nudging those previously selected blocks for one painted frame forces re-rasterization
-//    without altering layout or breaking `position: sticky`.
+//    the DOM selection has collapsed. Invalidate the text paint while keeping each block on its existing layer.
 
 const PRESERVE = '[data-quote-toolbar], [data-app-menus], [role="menu"], [role="menuitem"], [data-preserve-selection]';
 const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
@@ -59,12 +58,6 @@ interface SelectionSnapshot {
   anchorOffset: number;
   focusNode: Node | null;
   focusOffset: number;
-}
-
-interface SavedStyle {
-  contain: string;
-  contentVisibility: string;
-  textShadow: string;
 }
 
 export interface SelectionFixOptions {
@@ -157,17 +150,13 @@ export function fixStaleSelection(doc: Document = document, options?: SelectionF
 
   // Repaint nudge state (WebKit only): apply in frame N, restore in frame N+1 so WebKit actually composites one clean frame
   const queued = new Set<HTMLElement>();
-  const saved = new Map<HTMLElement, SavedStyle>();
+  const saved = new Map<HTMLElement, string>();
   let applyFrame = 0;
   let restoreFrame = 0;
 
   const restore = () => {
     restoreFrame = 0;
-    for (const [el, prev] of saved) {
-      el.style.contain = prev.contain;
-      el.style.contentVisibility = prev.contentVisibility;
-      el.style.textShadow = prev.textShadow;
-    }
+    for (const [el, shadow] of saved) el.style.textShadow = shadow;
     saved.clear();
   };
 
@@ -176,17 +165,8 @@ export function fixStaleSelection(doc: Document = document, options?: SelectionF
     let nudged = false;
     for (const el of queued) {
       if (!el.isConnected) continue;
-      if (!saved.has(el)) {
-        saved.set(el, {
-          contain: el.style.contain,
-          contentVisibility: el.style.contentVisibility,
-          textShadow: el.style.textShadow,
-        });
-      }
-      // Temporarily drop paint containment so WebKit rebuilds the layer and re-rasterizes stale selection tiles;
-      // transparent text-shadow marks every text run (including inside sticky prompt layers) dirty without relayout
-      el.style.contain = 'none';
-      el.style.contentVisibility = 'visible';
+      if (!saved.has(el)) saved.set(el, el.style.textShadow);
+      // Dropping containment here can blank the entire reply for the frame between apply and restore.
       el.style.textShadow = '0 0 0 transparent';
       nudged = true;
     }

@@ -363,8 +363,8 @@ describe('fixStaleSelection', () => {
     // Frame 1 applies temporary repaint styles
     h.flushRaf();
     for (const ex of [ex1, ex2, ex3]) {
-      expect(ex.style.contain).toBe('none');
-      expect(ex.style.contentVisibility).toBe('visible');
+      expect(ex.style.contain).toBe('');
+      expect(ex.style.contentVisibility).toBe('');
       expect(ex.style.textShadow).toBe('0 0 0 transparent');
     }
 
@@ -384,21 +384,22 @@ describe('fixStaleSelection', () => {
     nonWebkit.selectRange(child);
     nonWebkit.collapseSelection();
     nonWebkit.flushRaf();
-    expect(ex.style.contain).toBe('');
+    expect(ex.style.textShadow).toBe('');
     nonWebkit.dispose();
   });
 
   it('restores inline styles if disposed mid-repaint', () => {
     const h = makeHarness(true);
     const ex = makeElement({ matches: ['[data-exchange]'] });
+    ex.style.textShadow = '1px 1px black';
     const child = makeElement({ parent: ex });
     h.selectRange(child);
     h.collapseSelection();
     h.flushRaf();
-    expect(ex.style.contain).toBe('none');
+    expect(ex.style.textShadow).toBe('0 0 0 transparent');
     h.dispose();
     expect(ex.style.contain).toBe('');
     expect(ex.style.contentVisibility).toBe('');
-    expect(ex.style.textShadow).toBe('');
+    expect(ex.style.textShadow).toBe('1px 1px black');
   });
 });
