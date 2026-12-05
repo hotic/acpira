@@ -111,6 +111,14 @@ const deleteSession = (id: string) => new Promise<boolean>(resolve => {
   post({ type: 'deleteSession', id, requestId });
 });
 
+// Model-generated title suggestion for an inline rename
+const suggestTitleWaits = new Map<string, { resolve: (title: string) => void; reject: (error: Error) => void }>();
+const suggestSessionTitle = (id: string) => new Promise<string>((resolve, reject) => {
+  const requestId = crypto.randomUUID();
+  suggestTitleWaits.set(requestId, { resolve, reject });
+  post({ type: 'suggestSessionTitle', requestId, id });
+});
+
 // Request/response pairs over postMessage (requestTable.ts): file search for @ mentions and the history list's
 // conversation search, a diff's whole files, an image staged as a blob, a session's Markdown export
 const fileRequests = requestTable<FileHit[]>(5000, []);
@@ -345,13 +353,20 @@ export function App() {
           settle?.(!m.error && m.undo);
           break;
         }
+        case 'suggestSessionTitleResult': {
+          const wait = suggestTitleWaits.get(m.requestId);
+          suggestTitleWaits.delete(m.requestId);
+          if (m.error || !m.title) wait?.reject(new Error(m.error || 'Failed to generate title'));
+          else wait?.resolve(m.title);
+          break;
+        }
         // A sidecar that came back answers nothing it was asked before: pending controls requests go out again
         case 'init': {
           const s = m.state;
           observed.current = undefined;
           observationEpoch.current++;
           setSubagentTranscripts({});
-          controlsAsked.current.clear();
+          controlsAsked.clear();
           setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats });
           setAppearance(s.appearance);
           lastAgents.current = s.agents;
@@ -645,6 +660,7 @@ export function App() {
     },
     newSession: (agent, category, cwd, chat) => post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) }),
     renameSession: (id, title) => post({ type: 'renameSession', id, title }),
+    suggestSessionTitle,
     deleteSession,
     restoreSession: id => post({ type: 'restoreSession', id }),
     pinSession: (id, pinned) => post({ type: 'pinSession', id, pinned }),

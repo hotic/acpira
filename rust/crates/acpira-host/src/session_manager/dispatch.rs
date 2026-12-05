@@ -414,6 +414,17 @@ impl SessionManager {
       }
       W::NewSession { agent, category, cwd, .. } => self.new_session_for(v, agent, None, category, cwd).await?,
       W::RenameSession { id, title } => self.rename_session(&id, &title).await?,
+      W::SuggestSessionTitle { request_id, id } => {
+        let m = self.clone();
+        let v = v.clone();
+        tokio::spawn(async move {
+          let msg = match m.suggest_session_title(&id).await {
+            Ok(title) => HostMsg::SuggestSessionTitleResult { request_id, title: Some(title), error: None },
+            Err(e) => HostMsg::SuggestSessionTitleResult { request_id, title: None, error: Some(error_text(&e)) },
+          };
+          v.emit(msg);
+        });
+      }
       W::DeleteSession { id, request_id } => {
         let undo = self.delete_record(&id).await?;
         if let Some(request_id) = request_id {

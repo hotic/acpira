@@ -36,6 +36,8 @@ export interface ShellHandlers {
   // `cwd` (a project shell, the desktop app) starts it in that folder; `chat` in a fresh folder of its own (no project)
   newSession: (agent?: AgentInfo['id'], category?: string, cwd?: string, chat?: boolean) => void;
   renameSession: (id: string, title: string) => void;
+  // Ask the engine's fast/default model to suggest a short title from the session's conversation
+  suggestSessionTitle?: (id: string) => Promise<string | undefined>;
   // Resolves only when deletion commits; true means this engine can undo it. Errors are shown by the host.
   deleteSession: (id: string) => Promise<boolean> | void;
   restoreSession: (id: string) => void;

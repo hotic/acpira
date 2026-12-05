@@ -90,6 +90,7 @@ export interface SessionListProps {
   onImportNative?: (agent: AgentId, s: NativeSessionInfo) => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
+  onSuggestTitle?: (id: string) => Promise<string | undefined>;
   onDelete: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   // The row menu's "archive" (beside delete) and "mark as unread"; absent where the host does not offer them
@@ -207,13 +208,12 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
   const projectMarks = useAppearance().projectMarks === 'on';
   // The SSH hosts the add menu offers folders on; undefined until the engine answered for them
-  const connections = useConnections();
-  const remoteHosts = onAddRemote ? connections : undefined;
+  const remoteHosts = useRemoteHostTargets(!!onAddRemote);
   const [query, setQuery] = useState('');
   // The view menu's choices (grouping, ordering, what rows show, filters), kept per window across reloads
   const [view, setViewState] = useState<ListView>(() => readView(webviewState(VIEW_KEY)));
@@ -591,6 +591,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     select: s => { onSelect(s.id); if (s.state === 'unread' || s.unread) patchSearch(s.id, { state: s.state === 'unread' ? undefined : s.state, unread: false }); },
     edit: s => setEditing(s.id),
     rename: (s, title) => { setEditing(undefined); if (title.trim() && title.trim() !== s.title) { onRename(s.id, title); patchSearch(s.id, { title }); } },
+    suggestTitle: onSuggestTitle ? s => onSuggestTitle(s.id) : undefined,
     delete: s => { setEditing(undefined); onDelete(s.id); patchSearch(s.id); },
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
@@ -643,6 +644,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         exportable={!!onExport}
         copyable={!!onCopy}
         archivable={!!onArchive}
+        suggestible={!!onSuggestTitle}
         markable={!!onUnread}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}

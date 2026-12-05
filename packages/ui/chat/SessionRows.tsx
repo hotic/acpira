@@ -108,6 +108,8 @@ interface ItemProps {
   copyable?: boolean;
   // The menu's "archive" and "mark as unread / read"
   archivable?: boolean;
+  // Offer the model-generated title wand button inside inline RenameInput
+  suggestible?: boolean;
   markable?: boolean;
   // Native drag: the row may be filed by dragging (not pinned); every row still drags into a composer
   drag?: boolean;
@@ -122,6 +124,7 @@ export interface RowActions {
   select: (s: SessionSummary) => void;
   edit: (s: SessionSummary) => void;
   rename: (s: SessionSummary, title: string) => void;
+  suggestTitle?: (s: SessionSummary) => Promise<string | undefined>;
   delete: (s: SessionSummary) => void;
   pin: (s: SessionSummary) => void;
   archive: (s: SessionSummary, archived: boolean) => void;
@@ -146,7 +149,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, markable, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -220,15 +223,17 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
           : <AgentMark id={s.agent} name={agentName} />}
       </span>
       {editing
-        ? <RenameInput initial={s.title} onDone={value => {
-          const title = value.trim();
-          if (title && title !== s.title) {
-            const waiting = new Set([session.title, ...(pending?.waiting ?? []), s.title]);
-            waiting.delete(title);
-            setRenamed({ title, waiting: [...waiting] });
-          }
-          actions.current.rename(s, title);
-        }} />
+        ? <RenameInput initial={s.title}
+          onSuggest={suggestible ? () => actions.current.suggestTitle?.(s) ?? Promise.resolve(undefined) : undefined}
+          onDone={value => {
+            const title = value.trim();
+            if (title && title !== s.title) {
+              const waiting = new Set([session.title, ...(pending?.waiting ?? []), s.title]);
+              waiting.delete(title);
+              setRenamed({ title, waiting: [...waiting] });
+            }
+            actions.current.rename(s, title);
+          }} />
         : (
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate"><Marked text={s.title} terms={terms} /></span>
@@ -266,28 +271,86 @@ function Marked({ text, terms }: { text: string; terms: string[] }) {
   return <>{markParts(text, terms).map((part, i) => i % 2 ? <mark key={i} className="bg-transparent font-medium text-fg-strong">{part}</mark> : part)}</>;
 }
 
-// Inline rename: ⏎ commits, Esc cancels, blur commits; the callback fires only once (the blur right after Esc doesn't count)
-export function RenameInput({ initial, label = t('session.titleAria'), onDone }: { initial: string; label?: string; onDone: (title: string) => void }) {
+// Inline rename: ⏎ commits, Esc cancels, blur commits; the callback fires only once (the blur right after Esc doesn't count).
+// With `onSuggest`, a magic-wand button sits at the right end to fill the field with a model-generated title while staying in edit mode
+export function RenameInput({ initial, label = t('session.titleAria'), onDone, onSuggest }: {
+  initial: string;
+  label?: string;
+  onDone: (title: string) => void;
+  onSuggest?: () => Promise<string | undefined>;
+}) {
   const ref = useRef<HTMLInputElement>(null);
   const done = useRef(false);
+  const mounted = useRef(true);
+  const generatingRef = useRef(false);
   const [value, setValue] = useState(initial);
-  useEffect(() => { ref.current?.focus(); ref.current?.select(); }, []);
+  const [generating, setGenerating] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    ref.current?.focus();
+    ref.current?.select();
+    return () => { mounted.current = false; };
+  }, []);
   const finish = (v: string) => { if (done.current) return; done.current = true; onDone(v); };
-  return (
+  const runSuggest = async () => {
+    if (!onSuggest || generatingRef.current || done.current) return;
+    generatingRef.current = true;
+    setGenerating(true);
+    try {
+      const title = await onSuggest();
+      if (mounted.current && !done.current && title) {
+        setValue(title);
+        requestAnimationFrame(() => {
+          if (!mounted.current || done.current) return;
+          ref.current?.focus();
+          ref.current?.select();
+        });
+      }
+    } finally {
+      generatingRef.current = false;
+      if (mounted.current) {
+        setGenerating(false);
+        if (!done.current) ref.current?.focus();
+      }
+    }
+  };
+  const input = (
     <input
       ref={ref}
       value={value}
+      readOnly={generating}
       onChange={e => setValue(e.target.value)}
       onClick={e => e.stopPropagation()}
       onKeyDown={e => {
         e.stopPropagation();
         if (imeKey(e.nativeEvent)) return;
-        if (e.key === 'Enter') finish(value);
+        if (e.key === 'Enter' && !generatingRef.current) finish(value);
         if (e.key === 'Escape') finish(initial);
       }}
-      onBlur={() => finish(value)}
+      onBlur={() => { if (!generatingRef.current) finish(value); }}
       aria-label={label}
-      className="min-w-0 flex-1 bg-transparent px-0 text-2 text-fg-1 outline-none"
+      className={cn('min-w-0 flex-1 bg-transparent px-0 text-2 text-fg-1 outline-none', generating && 'opacity-60')}
     />
+  );
+  if (!onSuggest) return input;
+  const wandLabel = t(generating ? 'session.suggestTitle.generating' : 'session.suggestTitle');
+  return (
+    <span className="flex min-w-0 flex-1 items-center gap-1" onClick={e => e.stopPropagation()}>
+      {input}
+      <button
+        type="button"
+        disabled={generating}
+        title={wandLabel}
+        aria-label={wandLabel}
+        onMouseDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onPointerDown={e => { e.preventDefault(); e.stopPropagation(); }}
+        onClick={e => { e.stopPropagation(); void runSuggest(); }}
+        className="inline-flex size-lead shrink-0 items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1 disabled:pointer-events-none"
+      >
+        {generating
+          ? <span className="inline-flex size-3 animate-spin live-spin text-fg-2"><LoaderCircle className="size-full" strokeWidth={2} /></span>
+          : <WandSparkles className="size-3" strokeWidth={1.5} />}
+      </button>
+    </span>
   );
 }

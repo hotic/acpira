@@ -359,6 +359,8 @@ export type HostMsg =
   | { type: 'editTurnResult'; requestId: string; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.
   | { type: 'deleteSessionResult'; requestId: string; undo: boolean; error?: string }
+  // Model-generated title suggestion for an inline rename
+  | { type: 'suggestSessionTitleResult'; requestId: string; title?: string; error?: string }
   | { type: 'init'; state: InitState }
   | { type: 'appearance'; appearance: Appearance }
   | { type: 'agents'; agents: AgentInfo[] }
@@ -601,6 +603,7 @@ export type WebviewMsg =
   // `chat` (project shells): the engine makes the session a fresh folder under InitState.chats, `cwd` ignored
   | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean }
   | { type: 'renameSession'; id: string; title: string }
+  | { type: 'suggestSessionTitle'; requestId: string; id: string }
   | { type: 'deleteSession'; id: string; requestId?: string }
   | { type: 'restoreSession'; id: string }
   | { type: 'pinSession'; id: string; pinned: boolean }

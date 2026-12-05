@@ -684,6 +684,7 @@ export function Shell(p: ShellProps) {
       scope={desktop ? 'all' : p.sessionScope}
       onSelect={openSession}
       onRename={on.renameSession}
+      onSuggestTitle={handlers.suggestSessionTitle}
       onDelete={handlers.deleteSession}
       onPin={on.pinSession}
       onArchive={handlers.archiveSession}
