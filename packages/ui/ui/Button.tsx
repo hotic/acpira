@@ -23,14 +23,14 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 // No inverted solid (that look belongs to the send button alone) and no colored buttons (accent is reserved for status dots); the danger tone only tints a secondary's text.
 // Hover is the same clear step on both tiers: the outline firms and the button fills with --active
 // (--hover alone, a list row's step, was too faint to read on a button)
-const buttonVariants = cva('inline-flex h-ctl items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-2 transition-colors', {
+const buttonVariants = cva('inline-flex h-ctl items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-2 transition-colors disabled:cursor-default disabled:opacity-40', {
   variants: {
     variant: {
-      primary: 'border border-line-strong text-fg-strong font-medium hover:bg-active focus-visible:bg-active',
-      secondary: 'border border-line text-fg-2 font-medium hover:border-line-strong hover:bg-active hover:text-fg-1 focus-visible:border-line-strong focus-visible:bg-active focus-visible:text-fg-1',
+      primary: 'border border-line-strong text-fg-strong font-medium enabled:hover:bg-active focus-visible:bg-active',
+      secondary: 'border border-line text-fg-2 font-medium enabled:hover:border-line-strong enabled:hover:bg-active enabled:hover:text-fg-1 focus-visible:border-line-strong focus-visible:bg-active focus-visible:text-fg-1',
     },
     tone: {
-      danger: 'text-danger hover:border-danger/40 hover:bg-danger/10 hover:text-danger focus-visible:border-danger/40 focus-visible:bg-danger/10 focus-visible:text-danger',
+      danger: 'text-danger enabled:hover:border-danger/40 enabled:hover:bg-danger/10 enabled:hover:text-danger focus-visible:border-danger/40 focus-visible:bg-danger/10 focus-visible:text-danger',
     },
   }, defaultVariants: { variant: 'secondary' },
 });

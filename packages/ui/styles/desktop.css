@@ -133,6 +133,8 @@
   --tool-fit-min: min(var(--tool-panel-min), calc(var(--shell-w) * .30));
   --inspector-sessions: 0px;
   --inspector-tools: 0px;
+  /* Resolved on the shell so --shell-w stays non-inherited (registerProperties.ts). */
+  --inspector-max: calc(var(--shell-w) - var(--chat-fit-min) - var(--inspector-sessions) - var(--inspector-tools) - 2 * var(--sheet-inset));
 }
 .acp-shell[data-desktop][data-subagent-docked][data-column] { --inspector-sessions: var(--session-fit-min); }
 .acp-shell[data-desktop][data-subagent-docked]:not([data-layout="files"]):has(> [data-tool-panel-wrap][data-shown]) { --inspector-tools: var(--tool-fit-min); }
@@ -150,7 +152,7 @@
   /* Clamp the basis before flex layout: shrinking it afterwards made a widening drag narrow the pane. */
   .acp-shell[data-desktop][data-subagent-docked] > [data-subagent-panel="docked"] {
     min-width: var(--inspector-fit-min);
-    max-width: calc(var(--shell-w) - var(--chat-fit-min) - var(--inspector-sessions) - var(--inspector-tools) - 2 * var(--sheet-inset));
+    max-width: var(--inspector-max);
   }
   .acp-shell[data-desktop][data-subagent-docked] > [data-session-panel]:not([data-column-hidden], [data-moving]) { min-width: var(--session-fit-min); }
   .acp-shell[data-desktop] [data-sheet] {
@@ -289,8 +291,8 @@
     box-shadow: 0 0 0 1px var(--line-strong), 0 2px 10px rgb(0 0 0 / 0.18);
   }
   .acp-shell[data-desktop][data-caption] [data-stage-body] { clip-path: inset(0 round var(--r-lg)); }
-  /* A sheet without a header (the settings page) starts its content under the title bar, on the card */
-  .acp-shell[data-desktop][data-caption] [data-sheet]:not(:has([data-sheet-header])) { padding-top: var(--hdr); }
+  /* A sheet without a header (the wide settings page, SettingsShell data-drag-top) starts its content under the title bar */
+  .acp-shell[data-desktop][data-caption] [data-sheet][data-drag-top] { padding-top: var(--hdr); }
   /* The window's caption on Windows and Linux (chat/DesktopFrame.tsx WindowCaption): Windows 11's buttons in its glyph
      font (lucide's glyphs on Linux, which has no such font), the title bar's full height, a faint fill under the pointer
      and Close red, flush with the window's top-right corner (Windows rounds that corner, so the red does too) */

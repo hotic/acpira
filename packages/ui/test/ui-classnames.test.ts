@@ -27,4 +27,17 @@ describe('token-aware class merging', () => {
     const unknown = themeSpacing.filter(key => cn('px-pad', `px-${key}`) !== `px-${key}`);
     expect(unknown).toEqual([]);
   });
+  it('handles empty, single-token, object/array, whitespace and cache rollover inputs identically', () => {
+    expect(cn()).toBe('');
+    expect(cn('', false, null, undefined, 0)).toBe('');
+    expect(cn('   ')).toBe('');
+    expect(cn('   ')).toBe('');
+    expect(cn('flex')).toBe('flex');
+    expect(cn('  flex  ')).toBe('flex');
+    expect(cn('\u00a0flex\u00a0')).toBe('flex');
+    expect(cn('px-pad', { 'px-page': true, 'py-pad-y': false }, ['text-2', 'text-3'])).toBe('px-page text-3');
+    // Roll past the 2048-entry generation boundary and verify results remain exact.
+    for (let i = 0; i < 2100; i++) expect(cn('px-pad', `custom-${i}`, 'px-page')).toBe(`custom-${i} px-page`);
+    expect(cn('px-pad', 'custom-0', 'px-page')).toBe('custom-0 px-page');
+  });
 });

@@ -28,6 +28,9 @@ export const CSS_PROPERTIES: readonly CssPropertyDef[] = [
   { name: '--thread-fade-span', syntax: '<length>', inherits: false, initialValue: '0px' },
   { name: '--thread-tail-room', syntax: '<length>', inherits: false, initialValue: '0px' },
 
+  // Desktop shell width for docked subagent pane sizing (styles/desktop.css): non-inherited so resizes do not restyle descendants
+  { name: '--shell-w', syntax: '<length>', inherits: false, initialValue: '0px' },
+
   // Composer focus beam (styles/beam.css): keyframe-animated custom properties registered once
   { name: '--bb-fade', syntax: '<number>', inherits: true, initialValue: '0' },
   { name: '--bb-angle', syntax: '<angle>', inherits: true, initialValue: '0deg' },

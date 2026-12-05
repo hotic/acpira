@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import type { HostMsg, WebviewMsg } from '@acpira/shared/protocol';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { parseRemoteFolder, type ConnectionOp, type ConnectionState, type ConnectionView, type RemoteDirEntry, type SshHost } from '@acpira/shared/remote';
@@ -21,6 +21,43 @@ const post = (m: WebviewMsg) => vscodeApi().postMessage(m);
 let connections: ConnectionView[] | undefined;
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const noopSubscribe = () => () => {};
+const undefinedSnapshot = () => undefined;
+
+export interface RemoteHostTarget {
+  alias: string;
+  address?: string;
+}
+
+// Derived snapshots cached at module level so RTT pings only notify subscribers whose selected slice actually changed.
+let hostLocalAgentsKey = '[]';
+let remoteHostTargets: readonly RemoteHostTarget[] | undefined;
+
+function refreshDerivedSnapshots(next: ConnectionView[] | undefined) {
+  const nextKey = JSON.stringify((next ?? []).filter(c => c.localAgents).map(c => [c.alias, c.localAgents]));
+  if (nextKey !== hostLocalAgentsKey) hostLocalAgentsKey = nextKey;
+
+  if (!next) {
+    remoteHostTargets = undefined;
+    return;
+  }
+  const sameTargets = remoteHostTargets !== undefined
+    && remoteHostTargets.length === next.length
+    && remoteHostTargets.every((t, i) => t.alias === next[i]!.alias && t.address === next[i]!.address);
+  if (!sameTargets) {
+    remoteHostTargets = next.map(c => ({ alias: c.alias, address: c.address }));
+  }
+}
+
+/** Read the latest host list imperatively without subscribing a component to RTT pushes. */
+export function getConnections(): ConnectionView[] | undefined {
+  return connections;
+}
+
+/** Subscribe imperatively to host list updates without re-rendering React on every RTT push. */
+export function subscribeConnections(listener: () => void): () => void {
+  return subscribe(listener);
+}
 
 /** Whether this page offers SSH hosts at all: the desktop app, and the harness (test/host-preview/shim.js) */
 export function remoteOffered(): boolean {
@@ -38,17 +75,49 @@ export function watchConnections() {
 const snapshot = () => connections;
 export const useConnections = () => useSyncExternalStore(subscribe, snapshot, snapshot);
 
-/** One host by alias; undefined while the list is not in or does not hold it */
-export function useConnection(alias: string | undefined): ConnectionView | undefined {
-  const list = useConnections();
-  return alias === undefined ? undefined : list?.find(c => c.alias === alias);
+/** Serialized per-host `localAgents` overrides; unchanged across SSH RTT pings. */
+const hostLocalAgentsSnapshot = () => hostLocalAgentsKey;
+export const useHostLocalAgentsKey = () => useSyncExternalStore(subscribe, hostLocalAgentsSnapshot, hostLocalAgentsSnapshot);
+
+/** Host aliases and addresses for menus; ignores RTT and state transitions, and skips subscribing when disabled. */
+const remoteHostTargetsSnapshot = () => remoteHostTargets;
+export function useRemoteHostTargets(enabled = true): readonly RemoteHostTarget[] | undefined {
+  return useSyncExternalStore(
+    enabled ? subscribe : noopSubscribe,
+    enabled ? remoteHostTargetsSnapshot : undefinedSnapshot,
+    enabled ? remoteHostTargetsSnapshot : undefinedSnapshot,
+  );
 }
 
-/** The host of a folder written `ssh://<alias>/<path>`, when the folder is one */
+/** One host by alias; undefined while the list is not in or does not hold it. Skips subscribing when alias is undefined. */
+export function useConnection(alias: string | undefined): ConnectionView | undefined {
+  const get = useCallback(() => (alias === undefined ? undefined : connections?.find(c => c.alias === alias)), [alias]);
+  return useSyncExternalStore(alias === undefined ? noopSubscribe : subscribe, get, get);
+}
+
+/** The host of a folder written `ssh://<alias>/<path>`, when the folder is one. Ignores RTT-only changes. */
 export function useFolderHost(folder: string | undefined): { alias: string; view?: ConnectionView } | undefined {
   const remote = folder ? parseRemoteFolder(folder) : undefined;
-  const view = useConnection(remote?.alias);
-  return remote ? { alias: remote.alias, view } : undefined;
+  const alias = remote?.alias;
+  const cached = useRef<{ alias: string; view?: ConnectionView } | undefined>(undefined);
+  const get = useCallback(() => {
+    if (alias === undefined) return undefined;
+    const view = connections?.find(c => c.alias === alias);
+    const prev = cached.current;
+    if (
+      prev
+      && prev.alias === alias
+      && Boolean(prev.view) === Boolean(view)
+      && prev.view?.state === view?.state
+      && prev.view?.error?.message === view?.error?.message
+    ) {
+      return prev;
+    }
+    const next = { alias, view };
+    cached.current = next;
+    return next;
+  }, [alias]);
+  return useSyncExternalStore(alias === undefined ? noopSubscribe : subscribe, get, get);
 }
 
 /** Every op answers with a pushed list; a failure also shows the engine's toast */
@@ -97,6 +166,7 @@ export function deliverRemote(m: RemoteReply) {
   switch (m.type) {
     case 'connections':
       connections = m.connections;
+      refreshDerivedSnapshots(m.connections);
       for (const l of listeners) l();
       break;
     case 'sshHosts': {

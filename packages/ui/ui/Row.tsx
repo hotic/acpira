@@ -56,6 +56,36 @@ function nextListStep(list: Element): number {
 // True while the page draws no frames (occluded window, background tab). Absent `document` (tests without a DOM) counts as visible
 export const pageHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
+// Schedule a callback after the current frame has painted (when style & layout are clean), avoiding forced recalcs.
+function afterPaint(fn: () => void): () => void {
+  if (typeof requestAnimationFrame !== 'function') {
+    fn();
+    return () => {};
+  }
+  let cancelled = false;
+  let channel: MessageChannel | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const frame = requestAnimationFrame(() => {
+    if (cancelled) return;
+    if (typeof MessageChannel !== 'undefined') {
+      channel = new MessageChannel();
+      channel.port1.onmessage = () => {
+        if (channel) { channel.port1.onmessage = null; channel.port1.close(); channel.port2.close(); channel = undefined; }
+        if (!cancelled) fn();
+      };
+      channel.port2.postMessage(undefined);
+    } else {
+      timer = setTimeout(() => { if (!cancelled) fn(); }, 0);
+    }
+  });
+  return () => {
+    cancelled = true;
+    cancelAnimationFrame(frame);
+    if (channel) { channel.port1.onmessage = null; channel.port1.close(); channel.port2.close(); }
+    if (timer !== undefined) clearTimeout(timer);
+  };
+}
+
 // Ends an entrance that is not Row's own (the sidekick relay, a command's outcome) once the named CSS animations under
 // `ref` have finished or were cancelled, at once when none run (motion off, reduced motion) and as soon as the page goes
 // hidden, for the reasons Row drops its own: a flag left behind replays the entrance on every return to the window
@@ -65,19 +95,113 @@ export function useEntranceEnd(on: boolean, ref: RefObject<Element | null>, name
   useEffect(() => {
     if (!on) return;
     const finish = () => latest.current();
-    if (pageHidden()) { finish(); return; }
-    const pending = ref.current?.getAnimations?.({ subtree: true })
-      .filter(a => a instanceof CSSAnimation && names.includes(a.animationName) && a.playState !== 'finished') ?? [];
-    if (!pending.length) { finish(); return; }
+    if (pageHidden() || (ref.current && rowMotionDisabled(ref.current))) { finish(); return; }
     let disposed = false;
     const onVisibility = () => { if (pageHidden() && !disposed) finish(); };
     document.addEventListener('visibilitychange', onVisibility);
-    void Promise.allSettled(pending.map(a => a.finished)).then(() => { if (!disposed) finish(); });
+    // Defer getAnimations() until after paint so style is already clean instead of forcing a full-document recalc.
+    const cancelPaint = afterPaint(() => {
+      if (disposed) return;
+      if (pageHidden() || (ref.current && rowMotionDisabled(ref.current))) { finish(); return; }
+      const pending = ref.current?.getAnimations?.({ subtree: true })
+        .filter(a => a instanceof CSSAnimation && names.includes(a.animationName) && a.playState !== 'finished') ?? [];
+      if (!pending.length) { finish(); return; }
+      void Promise.allSettled(pending.map(a => a.finished)).then(() => { if (!disposed) finish(); });
+    });
     return () => {
       disposed = true;
+      cancelPaint();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [on]);
+}
+
+// Defaults matching styles/tokens.css (--row-enter-*); refreshed lazily once per .acp-shell root so Row entrances
+// drop their class after the animation finishes without calling getAnimations() (which forced full-document style recalcs).
+interface RowEnterTimings {
+  duration: number;
+  part: number;
+  file: number;
+  stagger: number;
+  staggerMax: number;
+  listDuration: number;
+}
+const DEFAULT_ROW_TIMINGS: RowEnterTimings = {
+  duration: 460,
+  part: 65,
+  file: 180,
+  stagger: 60,
+  staggerMax: 600,
+  listDuration: 220,
+};
+const rowTimingsCache = new WeakMap<Element, RowEnterTimings>();
+
+function parseMs(raw: string, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number.parseFloat(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return trimmed.endsWith('ms') ? n : trimmed.endsWith('s') ? n * 1000 : n;
+}
+
+function readRowTimings(el: Element): RowEnterTimings {
+  const scope = el.closest('.acp-shell') ?? (typeof document !== 'undefined' ? document.documentElement : null);
+  if (!scope || typeof getComputedStyle !== 'function') return DEFAULT_ROW_TIMINGS;
+  const cached = rowTimingsCache.get(scope);
+  if (cached) return cached;
+  const css = getComputedStyle(scope);
+  const timings: RowEnterTimings = {
+    duration: parseMs(css.getPropertyValue('--row-enter-duration'), DEFAULT_ROW_TIMINGS.duration),
+    part: parseMs(css.getPropertyValue('--row-enter-part'), DEFAULT_ROW_TIMINGS.part),
+    file: parseMs(css.getPropertyValue('--row-enter-file'), DEFAULT_ROW_TIMINGS.file),
+    stagger: parseMs(css.getPropertyValue('--row-enter-stagger'), DEFAULT_ROW_TIMINGS.stagger),
+    staggerMax: parseMs(css.getPropertyValue('--row-enter-stagger-max'), DEFAULT_ROW_TIMINGS.staggerMax),
+    listDuration: parseMs(css.getPropertyValue('--row-enter-list-duration'), DEFAULT_ROW_TIMINGS.listDuration),
+  };
+  rowTimingsCache.set(scope, timings);
+  return timings;
+}
+
+function rowMotionDisabled(el: Element): boolean {
+  return !!el.closest('[data-motion="none"]')
+    || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+// Shared visibility listener & rAF starter across all concurrently entering rows so mounting 60 rows in one batch
+// registers 1 visibilitychange listener and 1 rAF callback instead of 60 each.
+const activeRowEntrances = new Set<() => void>();
+const pendingRowStarters = new Set<() => void>();
+let pendingRowFrame: number | undefined;
+
+function onRowVisibility() {
+  if (!pageHidden()) return;
+  for (const drop of [...activeRowEntrances]) drop();
+}
+
+function addActiveRowEntrance(drop: () => void) {
+  if (!activeRowEntrances.size && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onRowVisibility);
+  }
+  activeRowEntrances.add(drop);
+}
+
+function removeActiveRowEntrance(drop: () => void) {
+  activeRowEntrances.delete(drop);
+  if (!activeRowEntrances.size && typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onRowVisibility);
+  }
+}
+
+function scheduleRowStart(start: () => void) {
+  if (typeof requestAnimationFrame !== 'function') { start(); return; }
+  pendingRowStarters.add(start);
+  if (pendingRowFrame !== undefined) return;
+  pendingRowFrame = requestAnimationFrame(() => {
+    pendingRowFrame = undefined;
+    const batch = [...pendingRowStarters];
+    pendingRowStarters.clear();
+    for (const fn of batch) fn();
+  });
 }
 
 // False where rows drop their lead icon (Appearance `stepIcons` off, set around a turn's process): a row then renders
@@ -118,32 +242,60 @@ export function Row({ lead: given, trailing, children, interactive, as = 'div', 
   // arrived in the meantime faded in at once, while the prose beside it appeared already in place
   const [enter, setEnter] = useState(() => live && !quiet.current && !pageHidden());
   const self = useRef<HTMLElement>(null);
+  const stepRef = useRef<number | null>(null);
   const merged = useMergedRefs(self, ref);
   // Layout effects run children first, so every row of the batch is numbered before the rail around it measures
   // Only the mount enters: `enter` goes false afterwards and never back
   useLayoutEffect(() => {
     const row = self.current;
     const list = enter ? row?.closest('.tool-results') : null;
-    if (row && list) row.style.setProperty('--row-enter-step', String(nextListStep(list)));
+    if (row && list) {
+      const step = nextListStep(list);
+      stepRef.current = step;
+      row.style.setProperty('--row-enter-step', String(step));
+    }
   }, []);
   // Drop the entrance class once it has played: a hidden webview (display: none) restarts every CSS animation when
   // it is shown again, so a class left behind replays the fade on each return to the window. The rail segment
-  // beside the row shares the keyframes, so the sibling animations are awaited as well. A page that goes hidden
-  // mid-entrance drops it at once, since the paused remainder would otherwise play out on return
+  // beside the row shares the keyframes, so the timer covers its delay too. Timed from the animation-start frame
+  // via cached CSS tokens instead of parentElement.getAnimations({ subtree: true }) (which forced a full-container
+  // style recalc per mounted row).
   useEffect(() => {
     if (!enter) return;
-    if (pageHidden()) { setEnter(false); return; }
-    const scope = self.current?.parentElement ?? self.current;
-    const pending = scope?.getAnimations?.({ subtree: true })
-      .filter(a => a instanceof CSSAnimation && a.animationName === 'acp-row-part-in' && a.playState !== 'finished') ?? [];
-    if (!pending.length) { setEnter(false); return; }
+    const row = self.current;
+    if (!row || pageHidden() || rowMotionDisabled(row)) { setEnter(false); return; }
+    const timings = readRowTimings(row);
+    const step = stepRef.current;
+    let maxEnd: number;
+    if (step !== null) {
+      const delay = timings.file + Math.min(step * timings.stagger, timings.staggerMax);
+      maxEnd = delay + timings.listDuration + timings.part * 2;
+    } else {
+      const rowEnd = timings.duration + timings.part * 2;
+      const railEnd = row.parentElement?.classList.contains('connected-rail') ? timings.duration + timings.file : 0;
+      maxEnd = Math.max(rowEnd, railEnd);
+    }
     let disposed = false;
-    const onVisibility = () => { if (pageHidden() && !disposed) setEnter(false); };
-    document.addEventListener('visibilitychange', onVisibility);
-    void Promise.allSettled(pending.map(a => a.finished)).then(() => { if (!disposed) setEnter(false); });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = () => {
+      if (disposed) return;
+      disposed = true;
+      if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+      removeActiveRowEntrance(finish);
+      setEnter(false);
+    };
+    const startTimer = () => {
+      if (disposed) return;
+      if (pageHidden()) { finish(); return; }
+      timer = setTimeout(finish, maxEnd + 48);
+    };
+    addActiveRowEntrance(finish);
+    scheduleRowStart(startTimer);
     return () => {
       disposed = true;
-      document.removeEventListener('visibilitychange', onVisibility);
+      pendingRowStarters.delete(startTimer);
+      if (timer !== undefined) clearTimeout(timer);
+      removeActiveRowEntrance(finish);
     };
   }, [enter]);
   return (

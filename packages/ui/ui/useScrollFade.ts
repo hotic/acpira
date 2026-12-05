@@ -1,9 +1,12 @@
 import { useCallback } from 'react';
 
-// Batch scroll-fade measurements into one read-then-write pass per animation frame so mounting many
-// scrollable cards (user messages, code blocks) never triggers forced synchronous layout thrashing.
+// Batch scroll-fade measurements into a read-then-write pass after paint (for scroll / MutationObserver)
+// or directly inside ResizeObserver (post-layout, pre-paint), so mounting or mutating scrollable trees and
+// cards never forces a synchronous style+layout pass.
 const pending = new Set<HTMLElement>();
 let frameId: number | undefined;
+let postChannel: MessageChannel | undefined;
+let postQueued = false;
 let sharedResize: ResizeObserver | undefined;
 
 function updateOne(el: HTMLElement) {
@@ -15,20 +18,18 @@ function updateOne(el: HTMLElement) {
   if (el.hasAttribute('data-more-below') !== below) el.toggleAttribute('data-more-below', below);
 }
 
-function flush() {
-  frameId = undefined;
-  if (!pending.size) return;
-  const batch = [...pending];
-  pending.clear();
+function applyBatch(elements: HTMLElement[]) {
+  if (!elements.length) return;
   // Read pass: read all geometry before mutating any attribute so the browser layouts at most once.
-  const next = batch.map(el => {
+  const next = elements.map(el => {
+    if (!el.isConnected) return undefined;
     const ch = el.clientHeight;
     if (ch < 1) return undefined;
     const overflow = el.scrollHeight - ch;
     const top = el.scrollTop;
     return { el, above: overflow > 1 && top > 1, below: overflow > 1 && overflow - top > 1 };
   });
-  // Write pass: only touch attributes that actually flipped.
+  // Write pass: only touch attributes that actually flipped (paint-only custom props/masks, never resizes).
   for (const item of next) {
     if (!item) continue;
     const { el, above, below } = item;
@@ -37,16 +38,55 @@ function flush() {
   }
 }
 
+function flush() {
+  frameId = undefined;
+  postQueued = false;
+  if (!pending.size) return;
+  const batch = [...pending];
+  pending.clear();
+  applyBatch(batch);
+}
+
+function schedulePostPaintFlush() {
+  if (postQueued) return;
+  postQueued = true;
+  if (typeof MessageChannel !== 'undefined') {
+    if (!postChannel) {
+      postChannel = new MessageChannel();
+      postChannel.port1.onmessage = flush;
+    }
+    postChannel.port2.postMessage(undefined);
+  } else {
+    setTimeout(flush, 0);
+  }
+}
+
 function scheduleElement(el: HTMLElement) {
   if (typeof requestAnimationFrame === 'undefined') { updateOne(el); return; }
   pending.add(el);
-  if (frameId === undefined) frameId = requestAnimationFrame(flush);
+  if (frameId !== undefined || postQueued) return;
+  // Defer past the frame's layout & paint via rAF -> MessageChannel: if ResizeObserver already measured the
+  // element post-layout (deleting it from `pending`), the post-paint callback is a no-op; otherwise it reads
+  // already-clean layout with zero forced recalc.
+  frameId = requestAnimationFrame(() => {
+    frameId = undefined;
+    if (!pending.size) return;
+    schedulePostPaintFlush();
+  });
 }
 
 function resizeObserver(): ResizeObserver | undefined {
   if (typeof ResizeObserver === 'undefined') return undefined;
   return (sharedResize ??= new ResizeObserver(entries => {
-    for (const entry of entries) scheduleElement(entry.target as HTMLElement);
+    // ResizeObserver delivers right after layout and before paint; measuring here reads already-clean layout
+    // instead of deferring into next frame's rAF (where scroll/React mutations have dirtied layout again).
+    const batch: HTMLElement[] = [];
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement;
+      pending.delete(el);
+      batch.push(el);
+    }
+    applyBatch(batch);
   }));
 }
 
@@ -56,10 +96,10 @@ export function useScrollFade<T extends HTMLElement>() {
   return useCallback((element: T | null) => {
     if (!element) return;
     const schedule = () => scheduleElement(element);
-    schedule();
-    element.addEventListener('scroll', schedule, { passive: true });
     const size = resizeObserver();
-    size?.observe(element);
+    if (size) size.observe(element);
+    else schedule();
+    element.addEventListener('scroll', schedule, { passive: true });
     const content = new MutationObserver(schedule);
     content.observe(element, { childList: true, characterData: true, subtree: true });
     return () => {

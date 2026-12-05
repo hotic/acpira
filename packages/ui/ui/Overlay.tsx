@@ -32,18 +32,19 @@ const DEFAULT_METRICS: ShellMetrics = { gap: 4, pad: 0, width: 0 };
 
 interface ShellStore {
   metrics: ShellMetrics;
+  getMetrics: () => ShellMetrics;
   listeners: Set<(m: ShellMetrics) => void>;
   disconnect: () => void;
 }
 
 const shellStores = new WeakMap<HTMLElement, ShellStore>();
 
-function readShellMetrics(shell: HTMLElement): ShellMetrics {
+function readShellMetrics(shell: HTMLElement, width?: number): ShellMetrics {
   const css = getComputedStyle(shell);
   return {
     gap: parseFloat(css.getPropertyValue('--pop-gap')) || 0,
     pad: parseFloat(css.getPropertyValue('--pad')) || 0,
-    width: shell.clientWidth,
+    width: width ?? shell.clientWidth,
   };
 }
 
@@ -51,6 +52,11 @@ function ensureShellStore(shell: HTMLElement): ShellStore {
   let store = shellStores.get(shell);
   if (!store) {
     const listeners = new Set<(m: ShellMetrics) => void>();
+    // Defer getComputedStyle when no popup is subscribed; style writes like --shell-w on resize
+    // must never force synchronous full-shell style recalculations.
+    let dirty = false;
+    let inlinePad = shell.style.getPropertyValue('--pad');
+    let inlineGap = shell.style.getPropertyValue('--pop-gap');
     const notify = (next: ShellMetrics) => {
       if (!store) return;
       const prev = store.metrics;
@@ -58,17 +64,56 @@ function ensureShellStore(shell: HTMLElement): ShellStore {
       store.metrics = next;
       for (const fn of listeners) fn(next);
     };
-    const onResize = () => {
-      if (!store) return;
-      notify({ ...store.metrics, width: shell.clientWidth });
+    const refresh = () => {
+      if (!store) return store;
+      if (dirty) {
+        dirty = false;
+        store.metrics = readShellMetrics(shell, store.metrics.width || undefined);
+      }
+      return store;
     };
-    const onAttrs = () => notify(readShellMetrics(shell));
+    const onResize = (entries?: ResizeObserverEntry[]) => {
+      if (!store) return;
+      const boxWidth = entries?.[0]?.contentRect.width;
+      const width = boxWidth !== undefined ? Math.round(boxWidth) : shell.clientWidth;
+      if (width === store.metrics.width) return;
+      const next = { ...store.metrics, width };
+      store.metrics = next;
+      if (listeners.size) {
+        if (dirty) {
+          dirty = false;
+          store.metrics = readShellMetrics(shell, width);
+        }
+        for (const fn of listeners) fn(store.metrics);
+      }
+    };
+    const onAttrs = (records: MutationRecord[]) => {
+      // Inline style writes to unrelated custom properties (such as --shell-w during window resize)
+      // cannot affect --pad or --pop-gap and must not trigger getComputedStyle().
+      let relevant = false;
+      for (const record of records) {
+        if (record.attributeName !== 'style') { relevant = true; break; }
+        const nextPad = shell.style.getPropertyValue('--pad');
+        const nextGap = shell.style.getPropertyValue('--pop-gap');
+        if (nextPad !== inlinePad || nextGap !== inlineGap) {
+          inlinePad = nextPad;
+          inlineGap = nextGap;
+          relevant = true;
+          break;
+        }
+      }
+      if (!relevant) return;
+      if (!listeners.size) { dirty = true; return; }
+      dirty = false;
+      notify(readShellMetrics(shell));
+    };
     const resize = new ResizeObserver(onResize);
     resize.observe(shell);
     const attributes = new MutationObserver(onAttrs);
-    attributes.observe(shell, { attributes: true, attributeFilter: ['data-density', 'style', 'class'] });
+    attributes.observe(shell, { attributes: true, attributeFilter: ['data-density', 'data-skin', 'style', 'class'] });
     store = {
       metrics: readShellMetrics(shell),
+      getMetrics: () => { refresh(); return store!.metrics; },
       listeners,
       disconnect: () => { resize.disconnect(); attributes.disconnect(); shellStores.delete(shell); },
     };
@@ -80,7 +125,7 @@ function ensureShellStore(shell: HTMLElement): ShellStore {
 function subscribeShell(shell: HTMLElement, listener: (m: ShellMetrics) => void) {
   const store = ensureShellStore(shell);
   store.listeners.add(listener);
-  listener(store.metrics);
+  listener(store.getMetrics());
   return () => {
     store.listeners.delete(listener);
   };
@@ -99,7 +144,7 @@ export function useShellLayer(layer: RefObject<HTMLElement | null>) {
 
 export function useShellPosition() {
   const layer = useContext(ShellLayerContext);
-  const [metrics, setMetrics] = useState<ShellMetrics>(() => (layer?.current ? ensureShellStore(layer.current).metrics : undefined) ?? DEFAULT_METRICS);
+  const [metrics, setMetrics] = useState<ShellMetrics>(() => (layer?.current ? ensureShellStore(layer.current).getMetrics() : undefined) ?? DEFAULT_METRICS);
   useLayoutEffect(() => {
     const shell = layer?.current;
     if (!shell) return;
