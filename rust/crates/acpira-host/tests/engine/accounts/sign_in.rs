@@ -42,6 +42,34 @@ async fn a_locked_credential_store_is_reported_and_unlocking_it_reconnects_sessi
   m.dispose().await;
 }
 
+// A copy another machine left here names that machine's saved account, an id this store never held. With no saved
+// account of the agent here nothing replaces it, and every start stopped on a credential that "went away": promoted, the
+// session is unbound and starts on this machine's own login, as a new one would
+#[tokio::test(flavor = "multi_thread")]
+async fn a_promoted_copy_drops_the_account_of_the_machine_it_came_from() {
+  let fake = fake_or_skip!();
+  let s = setup(&fake, false);
+  let m = &s.m;
+  let work = s.dir.path().join("work");
+  std::fs::create_dir(&work).unwrap();
+  let record: acpira_host::store::record::SessionRecord = serde_json::from_value(json!({
+    "id": "from-the-laptop", "agent": "fake", "accountId": "laptop-account", "cwd": work, "title": "Copied",
+    "acpSessionId": "foreign-native", "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+    "turns": [{ "role": "user", "text": "earlier question" },
+      { "role": "agent", "blocks": [{ "type": "text", "markdown": "earlier answer" }], "stop": "end_turn" }],
+    "controls": { "modes": [], "options": [] }, "commands": [],
+    "copyOf": { "machine": "other-machine", "name": "Laptop" }
+  })).unwrap();
+  m.store.flush(Arc::new(record.clone())).await.unwrap();
+  m.init().await;
+  m.handle(json!({ "type": "selectSession", "id": record.id })).await;
+  m.handle(json!({ "type": "send", "text": "carry on" })).await;
+  until(|| m.active().is_some_and(|a| a["status"] == "ready" && turns_in(&a) == 4), 5000).await;
+  let live = m.m.live_session(&record.id).expect("the copy was promoted");
+  assert_eq!(live.to_record().account_id, None, "{:#?}", m.logs());
+  m.dispose().await;
+}
+
 // Opening an idle phone session from an SSH security session must not move it onto a locked keychain. The phone may
 // already be on its list (no viewer in the owner); other viewers must still act through the authenticated owner.
 #[tokio::test(flavor = "multi_thread")]

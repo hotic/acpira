@@ -263,6 +263,15 @@ impl SessionManager {
 
   pub(super) fn prepare_copy_takeover(&self, record: &mut crate::store::record::SessionRecord) {
     record.copy_of = None;
+    // The binding names a saved account of the machine the copy came from, an id this store never held: kept, every
+    // start here stops on a credential that "went away" though this machine's own login works. Unbound, the session
+    // starts on the account a new one would (`replace_removed_account`). A plugin's account keeps its id on every
+    // machine and has its own replacement path
+    if let Some(accounts) = &self.deps.accounts
+      && record.account_id.as_deref().is_some_and(|id| crate::accounts::plugin_accounts::split_id(id).is_none() && accounts.get(id).is_none())
+    {
+      record.account_id = None;
+    }
     let native = record.agent == crate::acp::agents::registry::SELF_AGENT_ID
       && record.acp_session_id.as_deref().filter(|sid| is_session_id(sid)).is_some_and(|sid| {
         self.deps.lease_root.join("agent/sessions").join(format!("{sid}.jsonl")).is_file()
