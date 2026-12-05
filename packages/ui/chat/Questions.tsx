@@ -9,6 +9,7 @@ import { Row, RowLabel } from '../ui/Row';
 import { cn } from '../ui/cn';
 import { useScrollFade } from '../ui/useScrollFade';
 import { imeKey } from '../ui/ime';
+import { hitShortcut, shortcutHint, useActiveKeybindings } from '../keybindings';
 import { questionOptionIndex } from './questionKeys';
 import { DraftChips, TurnAttachments } from './Attachments';
 import { collectImages } from './drafts';
@@ -45,6 +46,8 @@ function answerOf(q: Question, p: Pick): QuestionAnswer | undefined {
 // navigation a single meaning; selecting an answer never changes the page.
 // `subtitle` is a faint provenance line above the question (a subagent's card pinned at the root).
 export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock; onAnswer: OnAnswer; subtitle?: string }) {
+  useActiveKeybindings();
+  const submitKey = shortcutHint('submitQuestion');
   const root = useRef<HTMLDivElement>(null);
   const titleId = useId();
   const [picks, setPicks] = useState<Record<string, Pick>>({});
@@ -114,6 +117,23 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
     if (last) submit();
     else go(page + 1);
   };
+  const advanceRef = useRef(advance);
+  advanceRef.current = advance;
+  // Submit / advance shortcut works even when focus drifted outside the card (e.g. reading the thread),
+  // without stealing keys from another input, textarea (composer), terminal or dialog
+  useEffect(() => {
+    const onGlobalKey = (e: globalThis.KeyboardEvent) => {
+      if (imeKey(e) || e.defaultPrevented || !hitShortcut(e, 'submitQuestion')) return;
+      if (document.querySelector('[data-settings-dialog], [data-quick-open], [role="menu"]')) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target && root.current?.contains(target)) return;
+      if (target?.closest('.xterm, input, textarea, [contenteditable="true"]')) return;
+      e.preventDefault();
+      advanceRef.current();
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
   const choose = (q: Question, optionId: string) => {
     if (q.kind === 'multiple') update(q.id, p => ({ ...p, options: p.options.includes(optionId) ? p.options.filter(o => o !== optionId) : [...p.options, optionId] }));
     else update(q.id, p => ({ ...p, other: false, options: [optionId] }));
@@ -124,8 +144,16 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
     if (q.kind !== 'multiple' || !selected) setFocusField(true);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (imeKey(e.nativeEvent)) return;
+    // Submit / advance shortcut (default ⌘↵ / Ctrl+Enter) works from anywhere inside the card, including focused option buttons and inputs
+    if (hitShortcut(e.nativeEvent, 'submitQuestion')) {
+      e.preventDefault();
+      e.stopPropagation();
+      advance();
+      return;
+    }
     // Composition and modified keys belong to the editor or the operating system.
-    if (imeKey(e.nativeEvent) || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const target = e.target as HTMLElement;
     const typing = target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable;
     if (e.key === 'Escape') {
@@ -197,7 +225,7 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
           <Button variant="secondary" onClick={skip} className={cn(focusRing, 'h-ctl-sm border-line/50')}>{t('question.skip')}</Button>
           <div className="flex items-center gap-gap">
             {page > 0 && <Button variant="secondary" onClick={() => go(page - 1)} className={cn(focusRing, 'h-ctl-sm border-line/50')}>{t('question.prev')}</Button>}
-            <Button variant="primary" disabled={!canAdvance} onClick={advance} className={cn(focusRing, 'h-ctl-sm disabled:cursor-not-allowed disabled:border-line/50 disabled:bg-transparent disabled:text-fg-3')}>
+            <Button variant="primary" disabled={!canAdvance} onClick={advance} kbd={submitKey || undefined} className={cn(focusRing, 'h-ctl-sm disabled:cursor-not-allowed disabled:opacity-100 disabled:border-line/50 disabled:bg-transparent disabled:text-fg-3')}>
               {t(last ? 'question.submit' : 'question.next')}
             </Button>
           </div>

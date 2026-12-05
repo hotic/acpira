@@ -4,6 +4,9 @@
 
 export type ShortcutGroup = 'general' | 'chat' | 'sessions' | 'panel';
 
+// Scopes whose keybindings operate in mutually exclusive surfaces (composer vs question card) so they can share a chord
+export type ShortcutScope = 'composer' | 'question';
+
 export type ShortcutId =
   | 'openSettings'
   | 'openShortcuts'
@@ -16,12 +19,15 @@ export type ShortcutId =
   | 'focusComposer'
   | 'cycleMode'
   | 'openModelPicker'
+  | 'sendMessage'
   | 'invertSteerSend'
+  | 'submitQuestion'
   | 'findInChat'
   | 'findNext'
   | 'findPrev'
   | 'newSession'
   | 'searchSessions'
+  | 'archiveSession'
   | 'nextSession'
   | 'prevSession'
   | 'nextAttention'
@@ -40,6 +46,9 @@ export interface ShortcutDef {
   secondaryMacKey?: string;
   secondaryOtherKey?: string;
   desktopOnly?: boolean;
+  // Plain Enter (no modifiers) is valid only for dedicated submit actions like sendMessage
+  allowBareEnter?: boolean;
+  scope?: ShortcutScope;
 }
 
 export const SHORTCUT_DEFS: readonly ShortcutDef[] = [
@@ -56,13 +65,16 @@ export const SHORTCUT_DEFS: readonly ShortcutDef[] = [
   { id: 'focusComposer', group: 'chat', defaultKey: 'Ctrl+L' },
   { id: 'cycleMode', group: 'chat', defaultKey: 'Shift+Tab' },
   { id: 'openModelPicker', group: 'chat', defaultKey: 'CmdOrCtrl+Shift+M' },
-  { id: 'invertSteerSend', group: 'chat', defaultKey: 'CmdOrCtrl+Enter' },
+  { id: 'sendMessage', group: 'chat', defaultKey: 'Enter', allowBareEnter: true, scope: 'composer' },
+  { id: 'invertSteerSend', group: 'chat', defaultKey: 'CmdOrCtrl+Enter', scope: 'composer' },
+  { id: 'submitQuestion', group: 'chat', defaultKey: 'CmdOrCtrl+Enter', scope: 'question' },
   { id: 'findInChat', group: 'chat', defaultKey: 'CmdOrCtrl+F' },
   { id: 'findNext', group: 'chat', defaultKey: 'CmdOrCtrl+G', secondaryOtherKey: 'F3' },
   { id: 'findPrev', group: 'chat', defaultKey: 'CmdOrCtrl+Shift+G', secondaryOtherKey: 'Shift+F3' },
   // Sessions
   { id: 'newSession', group: 'sessions', defaultKey: 'CmdOrCtrl+N', desktopOnly: true },
   { id: 'searchSessions', group: 'sessions', defaultKey: 'CmdOrCtrl+K' },
+  { id: 'archiveSession', group: 'sessions', defaultKey: 'CmdOrCtrl+Shift+E' },
   { id: 'nextSession', group: 'sessions', defaultKey: 'Ctrl+Tab', secondaryMacKey: 'CmdOrCtrl+Shift+]' },
   { id: 'prevSession', group: 'sessions', defaultKey: 'Ctrl+Shift+Tab', secondaryMacKey: 'CmdOrCtrl+Shift+[' },
   { id: 'nextAttention', group: 'sessions', defaultKey: 'Alt+CmdOrCtrl+A' },
@@ -110,8 +122,19 @@ function canonicalKey(raw: string): string | undefined {
   return NAMED_KEYS.get(t.toLowerCase());
 }
 
+export interface NormalizeOptions {
+  allowBareEnter?: boolean;
+}
+
+// Two shortcuts conflict unless they belong to disjoint interactive scopes (e.g. composer vs question card)
+export function shortcutsConflict(a: ShortcutDef, b: ShortcutDef): boolean {
+  if (a.id === b.id) return false;
+  if (a.scope && b.scope && a.scope !== b.scope) return false;
+  return true;
+}
+
 // Validates and normalizes an accelerator string; returns undefined for malformed or unsafe (plain typing) bindings
-export function normalizeAccelerator(raw: string): string | undefined {
+export function normalizeAccelerator(raw: string, opts?: NormalizeOptions): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
   const parts = trimmed.split('+').map(p => p.trim()).filter(Boolean);
@@ -133,10 +156,11 @@ export function normalizeAccelerator(raw: string): string | undefined {
     else return undefined;
   }
 
-  // Plain keys (or Shift+letter/symbol) belong to text input; only function keys or Shift+Tab/Enter may omit primary modifiers
+  // Plain keys (or Shift+letter/symbol) belong to text input; only function keys, Shift+Tab/Enter, or bare Enter where opted in may omit primary modifiers
   const hasPrimaryMod = cmdOrCtrl || ctrl || alt;
   const allowedShiftOnly = shift && (key === 'Tab' || key === 'Enter' || FUNCTION_KEYS.has(key));
-  if (!hasPrimaryMod && !allowedShiftOnly && !FUNCTION_KEYS.has(key)) return undefined;
+  const allowedBareEnter = !!opts?.allowBareEnter && !shift && key === 'Enter';
+  if (!hasPrimaryMod && !allowedShiftOnly && !allowedBareEnter && !FUNCTION_KEYS.has(key)) return undefined;
 
   const out: string[] = [];
   if (ctrl) out.push('Ctrl');
@@ -158,7 +182,7 @@ export function sanitizeKeybindings(value: unknown): KeybindingMap {
       out[def.id] = '';
       continue;
     }
-    const norm = normalizeAccelerator(trimmed);
+    const norm = normalizeAccelerator(trimmed, { allowBareEnter: def.allowBareEnter });
     if (norm && norm !== def.defaultKey) out[def.id] = norm;
   }
   return out;
@@ -212,8 +236,8 @@ function keyFromEvent(e: KeyEventLike): string | undefined {
   return canonicalKey(e.key);
 }
 
-export function matchesAccelerator(e: KeyEventLike, accel: string, mac: boolean): boolean {
-  const norm = normalizeAccelerator(accel);
+export function matchesAccelerator(e: KeyEventLike, accel: string, mac: boolean, opts?: NormalizeOptions): boolean {
+  const norm = normalizeAccelerator(accel, opts);
   if (!norm) return false;
   const parts = norm.split('+');
   const key = parts.pop()!;
@@ -236,17 +260,18 @@ export function matchesAccelerator(e: KeyEventLike, accel: string, mac: boolean)
 export function matchesShortcut(e: KeyEventLike, id: ShortcutId, map: KeybindingMap | undefined, mac: boolean): boolean {
   const active = effectiveShortcut(id, map);
   if (!active) return false;
-  if (matchesAccelerator(e, active, mac)) return true;
-  if (map?.[id] !== undefined) return false;
   const def = DEF_BY_ID.get(id);
+  const opts = def?.allowBareEnter ? { allowBareEnter: true } : undefined;
+  if (matchesAccelerator(e, active, mac, opts)) return true;
+  if (map?.[id] !== undefined) return false;
   const secondary = mac ? def?.secondaryMacKey : def?.secondaryOtherKey;
-  return secondary ? matchesAccelerator(e, secondary, mac) : false;
+  return secondary ? matchesAccelerator(e, secondary, mac, opts) : false;
 }
 
 const MODIFIER_KEYS = new Set(['Meta', 'Control', 'Shift', 'Alt']);
 
 // Captures a keydown inside the shortcut recorder: 'cancel' on Esc, 'clear' on Backspace/Delete, or a canonical accelerator
-export function recordShortcutEvent(e: KeyEventLike, mac: boolean): 'cancel' | 'clear' | string | undefined {
+export function recordShortcutEvent(e: KeyEventLike, mac: boolean, opts?: NormalizeOptions): 'cancel' | 'clear' | string | undefined {
   if (MODIFIER_KEYS.has(e.key)) return undefined;
   const noMods = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey;
   if (noMods && e.key === 'Escape') return 'cancel';
@@ -265,7 +290,7 @@ export function recordShortcutEvent(e: KeyEventLike, mac: boolean): 'cancel' | '
     if (e.ctrlKey) parts.push('CmdOrCtrl');
   }
   parts.push(key);
-  return normalizeAccelerator(parts.join('+'));
+  return normalizeAccelerator(parts.join('+'), opts);
 }
 
 const MAC_KEY_GLYPHS: Record<string, string> = {
@@ -287,7 +312,7 @@ const OTHER_KEY_LABELS: Record<string, string> = {
 };
 
 export function formatShortcut(accel: string, mac: boolean): string {
-  const norm = normalizeAccelerator(accel);
+  const norm = normalizeAccelerator(accel, { allowBareEnter: true });
   if (!norm) return '';
   const parts = norm.split('+');
   const key = parts.pop()!;

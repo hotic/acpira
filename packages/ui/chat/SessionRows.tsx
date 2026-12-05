@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
-import { Circle, FolderInput, LoaderCircle, Pin, PinOff } from 'lucide-react';
+import { Archive, ArchiveRestore, Circle, FolderInput, LoaderCircle, Pin, PinOff, WandSparkles } from 'lucide-react';
 import type { SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import { foreignBrand } from '@acpira/shared/models';
@@ -7,6 +7,7 @@ import { cn } from '../ui/cn';
 import { useTapActivate } from '../ui/useTapActivate';
 import { imeKey } from '../ui/ime';
 import { dateFormat, getLocale, t, useLocale } from '../i18n';
+import { shortcutHint } from '../keybindings';
 import { AgentMark } from './AgentMark';
 import { ModelMark } from './ModelMark';
 import { SessionContextMenu, type MoveProject, type SessionCopyKind, type SessionMenuItemsProps } from './SessionMenu';
@@ -141,7 +142,7 @@ export interface RowActions {
 }
 
 // One item: the whole row is clickable to select; the tail shows a status dot + time by default, cross-fading to the actions on hover / keyboard focus. Action buttons can't nest inside a button, so the whole row is a div[role=option].
-// The hover cluster keeps the two quick toggles (move / pin, pin rightmost); rename, export and delete live in the row's
+// The hover cluster keeps the quick toggles (move / pin / archive, archive rightmost); rename, export and delete live in the row's
 // context menu (right click, not while renaming, where the input keeps the native one). It keeps the cluster alive while
 // open — the row tracks menuOpen because a pointer inside the portaled popup is no longer a hover.
 // The agent mark rests a notch back from the title and comes forward with the row; when the session's model comes from
@@ -213,7 +214,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     >
       {/* The mark at 90 %: a filled vendor logo carries more ink than the outlined folder above it (picked over 100 / 86 % in
           lab/desk-files.preview, 2026-10-24) */}
-      <span className="mark-flip -mr-gap-half flex size-lead shrink-0 scale-90 items-center justify-center text-fg-3 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-selected:opacity-100 group-data-[menu-open]:opacity-100"
+      <span className={cn(foreign && 'mark-flip', '-mr-gap-half flex size-lead shrink-0 scale-90 items-center justify-center text-fg-3 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-selected:opacity-100 group-data-[menu-open]:opacity-100')}
         title={s.model ? `${agentName}${t('common.metaSep')}${s.model.name}` : agentName}>
         {foreign
           ? <span className="mark-flip-card size-icon">
@@ -257,6 +258,15 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
             <button type="button" title={s.pinned ? t('common.unpin') : t('common.pin')} aria-label={s.pinned ? t('common.unpin') : t('common.pin')} onClick={e => { e.stopPropagation(); actions.current.pin(s); }} className={act}>
               {s.pinned ? <PinOff className="size-3" strokeWidth={1.5} /> : <Pin className="size-3" strokeWidth={1.5} />}
             </button>
+            {archivable && (() => {
+              const label = t(s.archived ? 'session.unarchive' : 'session.archive');
+              const key = active ? shortcutHint('archiveSession') : '';
+              return (
+                <button type="button" title={key ? `${label} ${key}` : label} aria-label={label} onClick={e => { e.stopPropagation(); actions.current.archive(s, !s.archived); }} className={act}>
+                  {s.archived ? <ArchiveRestore className="size-3" strokeWidth={1.5} /> : <Archive className="size-3" strokeWidth={1.5} />}
+                </button>
+              );
+            })()}
           </span>
         </span>
       )}
