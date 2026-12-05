@@ -612,6 +612,8 @@ export const ja = {
   'notice.method.droid:factory-api-key': 'FACTORY_API_KEY を使用',
   'notice.method.hermes:custom': 'Hermes に設定済みの認証情報を使用',
   'notice.method.hermes:hermes-setup': 'Hermes を設定（ターミナル）',
+  'notice.method.omp:agent': 'omp に設定済みの認証情報を使用',
+  'notice.method.omp:terminal': 'omp を設定（ターミナル）',
   'notice.method.antigravity:oauth-personal': 'Google でサインイン（ブラウザ）',
   'notice.method.antigravity:oauth-business': 'Gemini Enterprise でサインイン（ブラウザ）',
   'notice.method.antigravity:gemini-api-key': 'GEMINI_API_KEY を使用',

@@ -602,6 +602,8 @@
   "notice.method.droid:factory-api-key": "FACTORY_API_KEY verwenden",
   "notice.method.hermes:custom": "In Hermes eingerichtete Zugangsdaten verwenden",
   "notice.method.hermes:hermes-setup": "Hermes einrichten (Terminal)",
+  "notice.method.omp:agent": "In omp eingerichtete Zugangsdaten verwenden",
+  "notice.method.omp:terminal": "omp einrichten (Terminal)",
   "notice.method.antigravity:oauth-personal": "Mit Google anmelden (Browser)",
   "notice.method.antigravity:oauth-business": "Mit Gemini Enterprise anmelden (Browser)",
   "notice.method.antigravity:gemini-api-key": "GEMINI_API_KEY verwenden",

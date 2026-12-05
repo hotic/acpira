@@ -610,6 +610,8 @@ export const ko = {
   'notice.method.droid:factory-api-key': 'FACTORY_API_KEY 사용',
   'notice.method.hermes:custom': 'Hermes에 설정된 자격 증명 사용',
   'notice.method.hermes:hermes-setup': 'Hermes 설정 (터미널)',
+  'notice.method.omp:agent': 'omp에 설정된 자격 증명 사용',
+  'notice.method.omp:terminal': 'omp 설정 (터미널)',
   'notice.method.antigravity:oauth-personal': 'Google로 로그인 (브라우저)',
   'notice.method.antigravity:oauth-business': 'Gemini Enterprise로 로그인 (브라우저)',
   'notice.method.antigravity:gemini-api-key': 'GEMINI_API_KEY 사용',

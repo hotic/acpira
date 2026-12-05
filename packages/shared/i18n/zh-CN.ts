@@ -621,6 +621,8 @@ export const zhCN = {
   'notice.method.droid:factory-api-key': '用 FACTORY_API_KEY',
   'notice.method.hermes:custom': '用 Hermes 已配置的凭据',
   'notice.method.hermes:hermes-setup': '配置 Hermes（终端）',
+  'notice.method.omp:agent': '用 omp 已配置的凭据',
+  'notice.method.omp:terminal': '配置 omp（终端）',
   'notice.method.antigravity:oauth-personal': '用 Google 账号登录（浏览器）',
   'notice.method.antigravity:oauth-business': '用 Gemini Enterprise 登录（浏览器）',
   'notice.method.antigravity:gemini-api-key': '用 GEMINI_API_KEY',

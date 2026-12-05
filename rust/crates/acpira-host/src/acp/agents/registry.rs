@@ -362,6 +362,15 @@ pub fn builtin_agents() -> Vec<AgentDef> {
       ),
       ..base("hermes", "Hermes Agent", "hermes", &["acp"], &["~/.local/bin/hermes", "/opt/homebrew/bin/hermes", "/usr/local/bin/hermes"])
     },
+    AgentDef {
+      // omp 19.4.4 has its own ACP server (no pi-acp). Its only ACP auth method reuses what `omp login` (or
+      // ~/.omp/agent/models.yml) configured. The install script drops a standalone binary; the npm package needs bun
+      login: login("omp", &["login"]),
+      release: Some(super::cli_latest::ReleaseSource::Omp),
+      version_prefix: Some("omp"),
+      install: install("curl -fsSL https://omp.sh/install | sh", "irm https://omp.sh/install.ps1 | iex", "https://github.com/can1357/oh-my-pi"),
+      ..base("omp", "Oh My Pi", "omp", &["acp"], &["~/.local/bin/omp", "/opt/homebrew/bin/omp", "/usr/local/bin/omp", "~/.bun/bin/omp"])
+    },
   ]
 }
 
@@ -990,7 +999,8 @@ pub fn search_paths(command: &str, candidates: &[String], os: Os, env: &dyn Env)
   } else {
     // Windows installers update User PATH and their child shell, not the running IDE's environment. Probe the official
     // install directories directly so a refresh finds a new install without restarting the IDE (Devin 3000.11.3;
-    // Antigravity's install.ps1 uses %LOCALAPPDATA%\agy\bin; Hermes's directory is from its install docs)
+    // Antigravity's install.ps1 uses %LOCALAPPDATA%\agy\bin; Hermes's directory is from its install docs; omp's
+    // install.ps1 uses %LOCALAPPDATA%\omp)
     let cmd_lower = command.to_ascii_lowercase();
     let local = env.get("LOCALAPPDATA").filter(|d| !d.is_empty());
     let appdata = env.get("APPDATA").filter(|d| !d.is_empty());
@@ -999,6 +1009,7 @@ pub fn search_paths(command: &str, candidates: &[String], os: Os, env: &dyn Env)
       "devin" => &["devin", "cli", "bin"],
       "hermes" => &["hermes", "bin"],
       "agy" => &["agy", "bin"],
+      "omp" => &["omp"],
       _ => &[],
     };
     if let Some(local) = local.as_deref()

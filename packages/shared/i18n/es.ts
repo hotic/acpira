@@ -606,6 +606,8 @@ export const es = {
   'notice.method.droid:factory-api-key': 'Usar FACTORY_API_KEY',
   'notice.method.hermes:custom': 'Usar las credenciales configuradas en Hermes',
   'notice.method.hermes:hermes-setup': 'Configurar Hermes (terminal)',
+  'notice.method.omp:agent': 'Usar las credenciales configuradas en omp',
+  'notice.method.omp:terminal': 'Configurar omp (terminal)',
   'notice.method.antigravity:oauth-personal': 'Iniciar sesión con Google (navegador)',
   'notice.method.antigravity:oauth-business': 'Iniciar sesión con Gemini Enterprise (navegador)',
   'notice.method.antigravity:gemini-api-key': 'Usar GEMINI_API_KEY',

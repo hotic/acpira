@@ -616,6 +616,8 @@ export const ru = {
   'notice.method.droid:factory-api-key': 'Использовать FACTORY_API_KEY',
   'notice.method.hermes:custom': 'Использовать учётные данные, настроенные в Hermes',
   'notice.method.hermes:hermes-setup': 'Настроить Hermes (терминал)',
+  'notice.method.omp:agent': 'Использовать учётные данные, настроенные в omp',
+  'notice.method.omp:terminal': 'Настроить omp (терминал)',
   'notice.method.antigravity:oauth-personal': 'Войти через Google (браузер)',
   'notice.method.antigravity:oauth-business': 'Войти через Gemini Enterprise (браузер)',
   'notice.method.antigravity:gemini-api-key': 'Использовать GEMINI_API_KEY',

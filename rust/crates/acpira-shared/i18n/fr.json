@@ -598,6 +598,8 @@
   "notice.method.droid:factory-api-key": "Utiliser FACTORY_API_KEY",
   "notice.method.hermes:custom": "Utiliser les identifiants configurés dans Hermes",
   "notice.method.hermes:hermes-setup": "Configurer Hermes (terminal)",
+  "notice.method.omp:agent": "Utiliser les identifiants configurés dans omp",
+  "notice.method.omp:terminal": "Configurer omp (terminal)",
   "notice.method.antigravity:oauth-personal": "Se connecter avec Google (navigateur)",
   "notice.method.antigravity:oauth-business": "Se connecter avec Gemini Enterprise (navigateur)",
   "notice.method.antigravity:gemini-api-key": "Utiliser GEMINI_API_KEY",

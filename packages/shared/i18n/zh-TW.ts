@@ -617,6 +617,8 @@ export const zhTW = {
   'notice.method.droid:factory-api-key': '用 FACTORY_API_KEY',
   'notice.method.hermes:custom': '用 Hermes 已設定的憑證',
   'notice.method.hermes:hermes-setup': '設定 Hermes（終端）',
+  'notice.method.omp:agent': '用 omp 已設定的憑證',
+  'notice.method.omp:terminal': '設定 omp（終端）',
   'notice.method.antigravity:oauth-personal': '用 Google 帳號登入（瀏覽器）',
   'notice.method.antigravity:oauth-business': '用 Gemini Enterprise 登入（瀏覽器）',
   'notice.method.antigravity:gemini-api-key': '用 GEMINI_API_KEY',
