@@ -198,17 +198,27 @@ export const viewKey = (tab: string, root: string, sessionId?: string) => {
   return tab === FILES_TAB ? r : `${tab}\n${r}`;
 };
 
+// First-seen mount order per live tab id: React moves a keyed child whose position shifts via insertBefore /
+// appendChild, which detaches and reloads an iframe (wiping its browsing context, WebSockets and SandboxFrame window)
+const liveOrder = new Map<string, number>();
+let liveSeq = 0;
+
 // Every browser, terminal and plugin tab alive across all scopes, so switching projects or sessions hides background tabs
 // in place instead of unmounting their iframes or killing their shells
 const live = (t: PanelTab) => t.kind === 'browser' || t.kind === 'terminal' || t.kind === 'plugin';
 export function allLiveTabs(s: PanelState = current()): PanelTab[] {
   const byId = new Map<string, PanelTab>();
-  for (const t of s.tabs) if (live(t)) byId.set(t.id, t);
   for (const slot of Object.values(s.slots)) {
     if (!slot) continue;
     for (const t of slot.tabs) if (live(t) && !byId.has(t.id)) byId.set(t.id, t);
   }
-  return [...byId.values()];
+  // Active slot's copies overwrite metadata in place without moving already-seen entries to the front
+  for (const t of s.tabs) if (live(t)) byId.set(t.id, t);
+  for (const id of byId.keys()) if (!liveOrder.has(id)) liveOrder.set(id, ++liveSeq);
+  if (s === state) {
+    for (const id of liveOrder.keys()) if (!byId.has(id)) liveOrder.delete(id);
+  }
+  return [...byId.values()].sort((a, b) => liveOrder.get(a.id)! - liveOrder.get(b.id)!);
 }
 
 function restore(): PanelState {

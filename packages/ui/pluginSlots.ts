@@ -53,6 +53,8 @@ export function usePluginPiece(plugin: string, id: string): PluginSlot | undefin
 // methods nor hears its runtime: those belong to the version in effect. `inline` marks a srcdoc frame (non-desktop
 // hosts), whose document already carries the piece and runtime; its `ready` only asks for the latest live theme / state
 interface Frame {
+  win: Window;
+  element?: HTMLIFrameElement;
   plugin: string;
   piece: string;
   snapshot?: string;
@@ -66,6 +68,24 @@ interface Frame {
   ready?: () => void;
 }
 const frames = new Map<Window, Frame>();
+const frameWindow = (f: Frame): Window | null => (f.element ? f.element.contentWindow : f.win);
+
+// Re-inserting an iframe in the DOM (e.g. plugin load-order reorder) destroys its browsing context and creates a new
+// contentWindow without unmounting SandboxFrame; rebind the entry so the reloaded frame's handshake and calls still work
+function frameForSource(source: Window): Frame | undefined {
+  const direct = frames.get(source);
+  if (direct) return direct;
+  for (const [oldWin, f] of frames) {
+    if (f.element?.contentWindow !== source) continue;
+    frames.delete(oldWin);
+    for (const [id, c] of calls) if (c.win === oldWin) calls.delete(id);
+    f.reloadUntil = undefined;
+    f.win = source;
+    frames.set(source, f);
+    return f;
+  }
+  return undefined;
+}
 // Only a chat with a tool panel registers an opener, scoped to the project on screen.
 let openPanelTab: ((piece: PluginSlot) => void) | undefined;
 export function registerPanelTabOpener(open: (piece: PluginSlot) => void) {
@@ -96,13 +116,14 @@ function updateSessionConsumers(delta: number) {
 // Calls in flight: the engine's answer goes back to the frame that asked, under the frame's own id
 const calls = new Map<string, { win: Window; id: unknown }>();
 let seq = 0;
-let listening = false;
+let listenTarget: Window | undefined;
 
 function onMessage(e: MessageEvent) {
-  const win = e.source as Window | null;
-  const f = win && frames.get(win);
   // A sandboxed frame without allow-same-origin always says "null"; anything else is not one of ours
-  if (!f || e.origin !== 'null') return;
+  if (e.origin !== 'null') return;
+  const win = e.source as Window | null;
+  const f = win && frameForSource(win);
+  if (!f) return;
   const m = e.data as { acpira?: unknown; id?: unknown; method?: unknown; params?: unknown; turn?: unknown; key?: unknown } | null;
   if (!m || typeof m !== 'object') return;
   if (m.acpira === 'ready') {
@@ -212,7 +233,7 @@ function replayKey(win: Window, raw: unknown) {
 
 // A message to the frames of a piece in effect, never a document the page holds: what a drop layer sees over them
 export function postToPiece(plugin: string, piece: string, message: unknown) {
-  for (const [win, f] of frames) if (f.plugin === plugin && f.piece === piece && !f.html) win.postMessage(message, '*');
+  for (const f of frames.values()) if (f.plugin === plugin && f.piece === piece && !f.html) frameWindow(f)?.postMessage(message, '*');
 }
 
 // Every piece in effect that takes a dropped session (`drop`), for the session menu's "Send to"
@@ -248,18 +269,22 @@ export function loadPluginRuntime(): Promise<string> {
 
 // A frame of `plugin`'s piece; `css` gives the page's theme tokens as declarations for the frame's root; `own` for a
 // document the page holds rather than a piece in effect
-export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready'>): () => void {
-  if (!listening) { listening = true; window.addEventListener('message', onMessage); }
+export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'element' | 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready'>): () => void {
+  if (listenTarget !== window) {
+    listenTarget?.removeEventListener('message', onMessage);
+    listenTarget = window;
+    window.addEventListener('message', onMessage);
+  }
   const previous = frames.get(win);
-  const frame: Frame = { plugin, piece, css, ...own };
+  const frame: Frame = { win, plugin, piece, css, ...own };
   const wasConsumer = previous !== undefined && !previous.html;
   const isConsumer = !frame.html;
   frames.set(win, frame);
   if (wasConsumer !== isConsumer) updateSessionConsumers(isConsumer ? 1 : -1);
   return () => {
-    if (frames.get(win) !== frame) return;
-    frames.delete(win);
-    for (const [id, c] of calls) if (c.win === win) calls.delete(id);
+    if (frames.get(frame.win) !== frame) return;
+    frames.delete(frame.win);
+    for (const [id, c] of calls) if (c.win === frame.win) calls.delete(id);
     if (isConsumer) updateSessionConsumers(-1);
   };
 }
@@ -323,7 +348,7 @@ export function publishSessionOutline(next: SessionOutline | undefined) {
   if (text === outlineText) return;
   outline = next;
   outlineText = text;
-  for (const [win, f] of frames) if (!f.html) win.postMessage({ acpira: 'session', session: next ?? null }, '*');
+  for (const f of frames.values()) if (!f.html) frameWindow(f)?.postMessage({ acpira: 'session', session: next ?? null }, '*');
 }
 
 // acpira.scrollTo(turn): the thread on screen brings that exchange into view
@@ -334,5 +359,5 @@ export function setScrollToExchange(fn: ((turn: number) => void) | undefined, wa
 }
 
 export function deliverPluginPost(m: Extract<HostMsg, { type: 'pluginPost' }>) {
-  for (const [win, f] of frames) if (f.plugin === m.plugin && !f.html) win.postMessage({ acpira: 'post', message: m.message }, '*');
+  for (const f of frames.values()) if (f.plugin === m.plugin && !f.html) frameWindow(f)?.postMessage({ acpira: 'post', message: m.message }, '*');
 }

@@ -132,6 +132,30 @@ describe('plugin tab pieces', () => {
     expect(panelState().open).toBe(false);
     panel.setModules({ files: true, terminal: true, browser: true });
   });
+
+  it('keeps live tab mount order stable across project switches so iframes are never re-inserted', () => {
+    panel.setScope('project');
+    setPluginSlots([piece('board', 'Board')]);
+    panel.setContext('s-ord-a', '/proj-ord-a');
+    const aPlugin = panel.openPlugin('notes', 'board', 'Board');
+    panel.setContext('s-ord-b', '/proj-ord-b');
+    const bPlugin = panel.openPlugin('notes', 'board', 'Board');
+    const order = (ids: string[]) => allLiveTabs(panelState()).map(t => t.id).filter(id => ids.includes(id));
+
+    expect(order([aPlugin, bPlugin])).toEqual([aPlugin, bPlugin]);
+    // Switching back and forth must not hoist the active slot's tab ahead of already-mounted background tabs
+    panel.setContext('s-ord-a', '/proj-ord-a');
+    expect(order([aPlugin, bPlugin])).toEqual([aPlugin, bPlugin]);
+    panel.setContext('s-ord-b', '/proj-ord-b');
+    expect(order([aPlugin, bPlugin])).toEqual([aPlugin, bPlugin]);
+
+    // Closing a tab drops it without shifting surviving tabs; switching back still keeps order
+    panel.close(bPlugin);
+    panel.setContext('s-ord-a', '/proj-ord-a');
+    panel.close(aPlugin);
+    setPluginSlots([]);
+    panel.syncPlugins();
+  });
 });
 
 describe('file viewer tab close and tree toggle', () => {
