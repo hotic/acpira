@@ -667,6 +667,8 @@ mod tests {
   fn recognizes_ask_agent_rows_across_adapter_namings() {
     let claude = json!({ "toolCallId": "t", "title": "mcp__acpira__ask_agent", "rawInput": { "agent": "codex-review", "prompt": "look" } });
     let codex = json!({ "toolCallId": "t", "title": "mcp.acpira.ask_agent", "rawInput": { "server": "acpira", "tool": "ask_agent", "arguments": { "prompt": "look" } } });
+    let codex_v2 = json!({ "toolCallId": "t", "title": "acpira: ask_agent", "rawInput": { "server": "acpira", "tool": "ask_agent", "arguments": { "prompt": "look" } }, "_meta": { "is_mcp_tool_call": true } });
+    let codex_other = json!({ "toolCallId": "t", "title": "other: ask_agent", "rawInput": { "server": "other", "tool": "ask_agent", "arguments": { "prompt": "look" } }, "_meta": { "is_mcp_tool_call": true } });
     let droid = json!({
       "toolCallId": "t",
       "title": "acpira: Ask agent",
@@ -681,7 +683,7 @@ mod tests {
       "_meta": { "factory": { "source": "mcp", "server": "other", "tool": "ask_agent" } },
     });
     let other = json!({ "toolCallId": "t", "title": "mcp__acpira__show_image", "rawInput": {} });
-    assert!(names_ask_agent(&claude) && names_ask_agent(&codex) && names_ask_agent(&droid) && !names_ask_agent(&droid_other) && !names_ask_agent(&other));
+    assert!(names_ask_agent(&claude) && names_ask_agent(&codex) && names_ask_agent(&codex_v2) && !names_ask_agent(&codex_other) && names_ask_agent(&droid) && !names_ask_agent(&droid_other) && !names_ask_agent(&other));
     assert_eq!(ask_agent_args(&claude).unwrap()["agent"], "codex-review");
     assert_eq!(ask_agent_args(&codex).unwrap()["prompt"], "look");
     // claude-agent-acp 0.83.0 refinements carry the grown rawInput without the title

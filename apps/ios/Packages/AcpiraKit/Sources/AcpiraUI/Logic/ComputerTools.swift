@@ -44,7 +44,7 @@ func computerSteps(_ block: ToolCallBlock) -> [ComputerStep] {
   var at = 0
   while at < line.length {
     let rest = NSRange(location: at, length: line.length - at)
-    guard let m = stepPattern.firstMatch(in: text, options: .anchored, range: rest), m.range.length > 0 else { break }
+    guard let m = stepPattern.firstMatch(in: text, options: .anchored, range: rest), m.range.length > 0 else { return [] }
     var what: String?
     if m.range(at: 2).location != NSNotFound {
       let raw = line.substring(with: m.range(at: 2))
@@ -54,6 +54,13 @@ func computerSteps(_ block: ToolCallBlock) -> [ComputerStep] {
     at = m.range.location + m.range.length
   }
   return steps
+}
+
+/// A free-form step description on the second line when the call does not use structured step tokens (e.g. Codex cua_repl)
+func computerNote(_ block: ToolCallBlock) -> String? {
+  guard let raw = targetLine(block, 1) else { return nil }
+  let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+  return !trimmed.isEmpty && computerSteps(block).isEmpty ? trimmed : nil
 }
 
 private let stepKeys: [String: String] = [
@@ -90,5 +97,6 @@ func computerStepsLabel(_ block: ToolCallBlock) -> String? {
 func computerEntryLabel(_ block: ToolCallBlock) -> String? {
   if block.verbKey == "verb.computerObserve" { return t("computer.observeEntry") }
   if block.verbKey == "verb.computerSee" { return t("computer.seeEntry") }
+  if let note = computerNote(block) { return note }
   return computerSteps(block).isEmpty ? t("verb.computerAct") : nil
 }

@@ -4,7 +4,7 @@ import {
   commandDuration, diffStatOf, editEntries, editSpan, fileName, groupNames, isImageResult, namesLabel, splitHit,
   toolFiles, toolIcon, toolVerb, tp, visibleToolContents
 } from '../logic/Folding';
-import { computerApp, computerEntryLabel, computerIcon, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
+import { computerApp, computerEntryLabel, computerIcon, computerNote, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
 import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
@@ -56,8 +56,10 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
     s.targetMono = true;
   } else if (isComputerTool(b)) {
     // A computer row: the app, then for an act what its steps did, which truncates first
-    s.target = computerApp(b);
-    s.detail = b.verbKey === 'verb.computerAct' ? computerStepsLabel(b) : '';
+    const app = computerApp(b);
+    const note = b.verbKey === 'verb.computerAct' ? computerNote(b) : '';
+    s.target = app.length > 0 ? app : note;
+    s.detail = b.verbKey === 'verb.computerAct' ? (app.length > 0 ? (computerStepsLabel(b) || note) : '') : '';
   } else if (!(b.kind === 'read' && files.length > 0) && (b.target ?? '').length > 0) {
     s.target = b.target ?? '';
     s.targetMono = b.targetMono === true;

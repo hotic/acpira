@@ -28,7 +28,18 @@ pub(super) fn names_ask_agent(u: &Value) -> bool {
       && f.get("server").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
       && f.get("tool").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case(acpira_shared::host_tools::ASK_AGENT))
   });
-  named(u.get("title")) || named(u.get("name")) || named(u.get("rawInput").and_then(|r| r.get("tool"))) || factory_ask
+  let raw_tool = u
+    .get("rawInput")
+    .filter(|r| {
+      r.get("server")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+    })
+    .and_then(|r| r.get("tool"));
+  let colon_ask = u.get("title").and_then(Value::as_str).and_then(|t| t.trim().split_once(": ")).is_some_and(|(s, tool)| {
+    s.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER) && tool.trim().eq_ignore_ascii_case(acpira_shared::host_tools::ASK_AGENT)
+  });
+  named(u.get("title")) || named(u.get("name")) || named(raw_tool) || colon_ask || factory_ask
 }
 
 /// Whether a tool name is Acpira's `ask_agent` (bare, or the way an adapter prefixes its server)

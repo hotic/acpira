@@ -177,17 +177,30 @@ fn factory_mcp(meta: Option<&Map<String, Value>>) -> Option<(&str, &str)> {
   Some((server, tool))
 }
 
-/// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool`, and Droid's `_meta.factory`
+/// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool` (when `server` is absent or
+/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, and Droid's `_meta.factory`
 fn acpira_tool_candidates<'a>(
   u: &'a Value,
   meta: Option<&'a Map<String, Value>>,
   title: Option<&'a str>,
   raw: Option<&'a Map<String, Value>>,
-) -> [Option<&'a str>; 4] {
+) -> [Option<&'a str>; 5] {
   let factory = factory_mcp(meta)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
-  [title, str_of(u, "name"), raw.and_then(|r| r.get("tool")).and_then(Value::as_str), factory]
+  let raw_tool = raw
+    .filter(|r| {
+      r.get("server")
+        .and_then(Value::as_str)
+        .is_none_or(|s| s.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+    })
+    .and_then(|r| r.get("tool"))
+    .and_then(Value::as_str);
+  let colon_tool = title.and_then(|t| {
+    let (server, tool) = t.trim().split_once(": ")?;
+    server.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER).then(|| tool.trim())
+  });
+  [title, str_of(u, "name"), raw_tool, colon_tool, factory]
 }
 
 pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -236,38 +249,74 @@ pub const COMPUTER_ACT_VERB: &str = "verb.computerAct";
 pub const COMPUTER_SEE_VERB: &str = "verb.computerSee";
 pub const COMPUTER_VERBS: [&str; 4] = [COMPUTER_APPS_VERB, COMPUTER_OBSERVE_VERB, COMPUTER_ACT_VERB, COMPUTER_SEE_VERB];
 
+/// Codex's bundled computer-use MCP server (`unified-computer-use@openai-bundled`): `cua_repl` exposes `js` and
+/// `js_reset`, arriving via codex-acp 2.x (`cua_repl: js` + `rawInput { server, tool, arguments }`) or 1.x (`mcp.cua_repl.js`)
+fn is_codex_cua_call(meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
+  let matches = |server: &str, tool: &str| {
+    server.eq_ignore_ascii_case("cua_repl") && matches!(tool.to_ascii_lowercase().as_str(), "js" | "js_reset")
+  };
+  if let Some((server, tool)) = codex_mcp(meta, title, raw)
+    && matches(&server, &tool)
+  {
+    return true;
+  }
+  if let (Some(server), Some(tool)) = (
+    raw.and_then(|r| r.get("server")).and_then(Value::as_str),
+    raw.and_then(|r| r.get("tool")).and_then(Value::as_str),
+  ) && matches(server.trim(), tool.trim())
+  {
+    return true;
+  }
+  title.and_then(|t| t.trim().split_once(": ")).is_some_and(|(s, tool)| matches(s.trim(), tool.trim()))
+}
+
 pub(super) fn computer_tool_verb(
   u: &Value,
   meta: Option<&Map<String, Value>>,
   title: Option<&str>,
   raw: Option<&Map<String, Value>>,
 ) -> Option<&'static str> {
-  let tool = acpira_tool_candidates(u, meta, title, raw)
+  if let Some(tool) = acpira_tool_candidates(u, meta, title, raw)
     .into_iter()
     .flatten()
-    .find_map(|x| COMPUTER_TOOL.captures(x.trim()).map(|c| c[1].to_ascii_lowercase()))?;
-  Some(match tool.as_str() {
-    "apps" => COMPUTER_APPS_VERB,
-    "observe" => COMPUTER_OBSERVE_VERB,
-    "act" => COMPUTER_ACT_VERB,
-    _ => COMPUTER_SEE_VERB,
-  })
+    .find_map(|x| COMPUTER_TOOL.captures(x.trim()).map(|c| c[1].to_ascii_lowercase()))
+  {
+    return Some(match tool.as_str() {
+      "apps" => COMPUTER_APPS_VERB,
+      "observe" => COMPUTER_OBSERVE_VERB,
+      "act" => COMPUTER_ACT_VERB,
+      _ => COMPUTER_SEE_VERB,
+    });
+  }
+  is_codex_cua_call(meta, title, raw).then_some(COMPUTER_ACT_VERB)
 }
 
 /// A computer tool's target, which the webview reads back (`chat/computerTools.ts`): the app as the agent named it (a
 /// path or bundle id cut to its last part), and for `act` a second line with what the steps do, in the driver's `> `
 /// line format (`click "Select", type "hello"`). Refs mean nothing on a row, so a click names its element only once the
-/// driver's reply has said which one it was (`computer_did`)
+/// driver's reply has said which one it was (`computer_did`). Codex's `cua_repl` carries no app argument, only a
+/// user-facing `title`, which goes on the second line with an empty first line so consecutive calls group together
 pub(super) fn computer_tool_target(key: &str, args: Option<&Map<String, Value>>) -> Option<Target> {
   let args = args?;
-  let app = args.get("app").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty())?;
-  let app = app.rsplit(['/', '\\']).next().unwrap_or(app);
-  let app = app.strip_suffix(".exe").or_else(|| app.strip_suffix(".app")).unwrap_or(app);
-  let text = match (key, args.get("steps").and_then(Value::as_array)) {
-    (COMPUTER_ACT_VERB, Some(steps)) => format!("{app}\n{}", steps.iter().map(step_label).collect::<Vec<_>>().join(", ")),
-    _ => app.to_owned(),
-  };
-  Some(Target { text, mono: false, from_title: false })
+  if let Some(app) = args.get("app").and_then(Value::as_str).map(str::trim).filter(|a| !a.is_empty()) {
+    let app = app.rsplit(['/', '\\']).next().unwrap_or(app);
+    let app = app.strip_suffix(".exe").or_else(|| app.strip_suffix(".app")).unwrap_or(app);
+    let text = match (key, args.get("steps").and_then(Value::as_array)) {
+      (COMPUTER_ACT_VERB, Some(steps)) => format!("{app}\n{}", steps.iter().map(step_label).collect::<Vec<_>>().join(", ")),
+      _ => app.to_owned(),
+    };
+    return Some(Target { text, mono: false, from_title: false });
+  }
+  if key == COMPUTER_ACT_VERB
+    && let Some(title) = args.get("title").and_then(Value::as_str)
+  {
+    let cleaned: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let cleaned = cleaned.trim();
+    if !cleaned.is_empty() {
+      return Some(Target { text: format!("\n{cleaned}"), mono: false, from_title: false });
+    }
+  }
+  None
 }
 
 /// One step as the driver's `> ` line writes it, from the step the agent sent (object or short array form)
@@ -340,10 +389,38 @@ pub(super) struct McpCall {
   pub(super) title: Option<String>,
 }
 
+/// codex-acp's MCP call shape: 1.x titles `mcp.<server>.<tool>` and 2.x titles `<server>: <tool>` with
+/// `_meta.is_mcp_tool_call: true` and `rawInput: { server, tool, arguments }`
+fn codex_mcp(meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<(String, String)> {
+  let s = |v: Option<&Value>| v.and_then(Value::as_str).map(str::trim).filter(|x| !x.is_empty()).map(str::to_owned);
+  if let Some(c) = title.and_then(|x| CODEX_MCP.captures(x.trim())) {
+    let server = s(raw.and_then(|r| r.get("server"))).unwrap_or_else(|| c[1].to_owned());
+    let tool = s(raw.and_then(|r| r.get("tool"))).unwrap_or_else(|| c[2].to_owned());
+    return Some((server, tool));
+  }
+  if meta.and_then(|m| m.get("is_mcp_tool_call")) == Some(&Value::Bool(true)) {
+    if let (Some(server), Some(tool)) = (s(raw.and_then(|r| r.get("server"))), s(raw.and_then(|r| r.get("tool")))) {
+      return Some((server, tool));
+    }
+    if let Some((server, tool)) = title.and_then(|t| t.trim().split_once(": ")) {
+      let (server, tool) = (server.trim(), tool.trim());
+      if !server.is_empty()
+        && !tool.is_empty()
+        && !server.chars().any(char::is_whitespace)
+        && !tool.chars().any(char::is_whitespace)
+      {
+        return Some((server.to_owned(), tool.to_owned()));
+      }
+    }
+  }
+  None
+}
+
 /// Who an MCP call went to, from whichever naming the adapter used: the built-in agent says so in
 /// `_meta["acpira/mcp"] { server, tool, title }`; Factory Droid tags MCP calls in
 /// `_meta.factory { source: "mcp", server, tool }`; claude-agent-acp names the call `mcp__<server>__<tool>` (title or
-/// `name`); codex-acp titles it `mcp.<server>.<tool>` with rawInput `{ server, tool, arguments }`. OpenCode's
+/// `name`); codex-acp 1.x titles it `mcp.<server>.<tool>` and 2.x titles it `<server>: <tool>` with
+/// `_meta.is_mcp_tool_call: true` and rawInput `{ server, tool, arguments }`. OpenCode's
 /// `<server>_<tool>` cannot be told from an ordinary tool name and is left alone; `agy acp` names the call
 /// `mcp_<server>_<tool>` and titles it `Run <name>`, and only that pair counts. The engine's own `ask_agent` keeps its
 /// row as it is: the summoned agent's node stands for it
@@ -357,11 +434,10 @@ pub(super) fn mcp_identity(u: &Value, meta: Option<&Map<String, Value>>, title: 
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
   } else if let Some(c) = str_of(u, "name").filter(|n| title.is_some_and(|t| t.trim().strip_prefix("Run ") == Some(*n))).and_then(|n| AGY_MCP.captures(n)) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
-  } else {
-    let c = title.and_then(|x| CODEX_MCP.captures(x.trim()))?;
-    let server = s(raw.and_then(|r| r.get("server"))).unwrap_or_else(|| c[1].to_owned());
-    let tool = s(raw.and_then(|r| r.get("tool"))).unwrap_or_else(|| c[2].to_owned());
+  } else if let Some((server, tool)) = codex_mcp(meta, title, raw) {
     McpCall { server, tool, title: None }
+  } else {
+    return None;
   };
   (!(call.server == acpira_shared::host_tools::SERVER && call.tool == acpira_shared::host_tools::ASK_AGENT)).then_some(call)
 }
@@ -495,6 +571,10 @@ fn stopped_command(u: &Value) -> Option<Target> {
   (!command.is_empty()).then(|| Target { mono: true, ..plain(command) })
 }
 
+fn uint_arg(raw: Option<&Map<String, Value>>, key: &str) -> Option<u64> {
+  raw?.get(key).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
+}
+
 /// Antigravity's own tools (`agy` 1.5.16), all `Run <name>` rows of kind `other`: the step list, the swarm board,
 /// swarm / subagent bookkeeping and background tasks. `swarm add` and `invoke_subagent` stay with the subagent tree
 fn agy_tool(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
@@ -505,16 +585,18 @@ fn agy_tool(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) ->
   let arg = |k: &str| str_arg(raw, k);
   // `<conversation>/task-<n>`: the conversation half repeats the session id
   let task = || arg("TaskId").map(|id| Target { mono: true, ..plain(id.rsplit('/').next().unwrap_or(id)) });
+  let since = |suffix: &str| uint_arg(raw, "since").filter(|n| *n > 0).map(|n| Target { mono: true, ..plain(&format!("#{n}{suffix}")) });
   let (verb, target, meta) = match (name, arg("action").or_else(|| arg("Action"))) {
     ("update_steps", _) => ("verb.todo", None, None),
     // Its questions go over `elicitation/create`; the row is only the call
     ("ask_question", _) => ("verb.ask", first_question(raw), None),
-    ("swarm_wait", _) => ("verb.awaitSubagent", None, None),
-    ("read_board", _) => ("verb.readBoard", None, None),
+    ("swarm_wait", _) => ("verb.awaitSubagent", since(""), None),
+    ("read_board", _) => ("verb.readBoard", since("+"), None),
     ("post_message", _) => ("verb.sendMessage", prose(arg("text")), None),
     ("send_message", _) => ("verb.sendMessage", prose(arg("Message")), None),
     ("swarm", Some("status")) | ("manage_subagents", Some("list")) => ("verb.subagentStatus", None, None),
     ("swarm", Some("title")) => ("verb.swarmTitle", arg("title").map(plain), None),
+    ("swarm", Some("kill")) => ("verb.stopSubagent", arg("name").map(plain), None),
     ("manage_subagents", Some("kill")) => ("verb.stopSubagent", None, None),
     // `status` answers with the task's latest output, like Devin's `get_output`
     ("manage_task", Some("status")) => ("verb.wait", task(), None),

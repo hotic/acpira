@@ -343,4 +343,123 @@ mod tests {
     assert_eq!(summary(2), Some((None, Some("computer observe".into()), Some("chrome-devtools".into()))));
     assert_eq!(summary(3), Some((None, Some("Linear: Create issue".into()), None)));
   }
+
+  #[test]
+  fn codex_v2_mcp_calls_and_cua_repl_unwrap_identity_target_and_output() {
+    let mut s = NormalizeState::new(vec![]);
+    // codex-acp 2.x generic MCP call: `<server>: <tool>`, kind execute, _meta.is_mcp_tool_call, rawOutput { result, error }
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "m-1",
+        "title": "codex_apps: github.fetch_file",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": { "server": "codex_apps", "tool": "github.fetch_file", "arguments": { "path": "README.md" } },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "m-1",
+        "title": "codex_apps: github.fetch_file",
+        "status": "completed",
+        "rawInput": { "server": "codex_apps", "tool": "github.fetch_file", "arguments": { "path": "README.md" } },
+        "rawOutput": { "result": { "content": [{ "type": "text", "text": "# Hello\nworld" }] }, "error": null },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    // Third-party MCP server carrying a same-named Acpira tool stays a normal MCP call
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "m-2",
+        "title": "other: show_image",
+        "kind": "execute",
+        "status": "completed",
+        "rawInput": { "server": "other", "tool": "show_image", "arguments": { "path": "/tmp/a.png" } },
+        "rawOutput": { "result": null, "error": { "message": "denied" } },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    // Codex bundled computer-use (`cua_repl: js`) becomes verb.computerAct with its user-facing title on line 2
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cua-1",
+        "title": "cua_repl: js",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": { "server": "cua_repl", "tool": "js", "arguments": { "code": "await cua.getState()", "title": "查找 Ollama 浏览器会话" } },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "cua-1",
+        "title": "cua_repl: js",
+        "status": "completed",
+        "rawInput": { "server": "cua_repl", "tool": "js", "arguments": { "code": "await cua.getState()", "title": "查找 Ollama 浏览器会话" } },
+        "rawOutput": { "result": { "content": [{ "type": "text", "text": "Window: Chrome" }] }, "error": null },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    // Acpira's own computer_act via codex-acp 2.x also unwraps rawOutput so `computer_did` names the elements
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cu-2",
+        "title": "acpira: computer_act",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": { "server": "acpira", "tool": "computer_act", "arguments": { "app": "Safari", "steps": [{ "do": "click", "on": "b1" }] } },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "cu-2",
+        "title": "acpira: computer_act",
+        "status": "completed",
+        "rawOutput": { "result": { "content": [{ "type": "text", "text": "# 1/1 steps\n> click \"Reload\"" }] }, "error": null },
+        "_meta": { "is_mcp_tool_call": true },
+      }),
+    );
+
+    let blocks = match s.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      _ => &[][..],
+    };
+    let tool = |i: usize| match blocks.get(i) {
+      Some(AgentBlock::ToolCall(b)) => b,
+      other => panic!("expected tool block at {i}, got {other:?}"),
+    };
+    assert_eq!(tool(0).kind, ToolKind::Other);
+    assert_eq!(tool(0).mcp_server.as_deref(), Some("codex_apps"));
+    assert_eq!(tool(0).target.as_deref(), Some("github.fetch file"));
+    assert_eq!(tool(0).content, Some(ToolContent::Text { text: "# Hello\nworld".into() }));
+
+    assert_eq!(tool(1).verb_key, None);
+    assert_eq!(tool(1).mcp_server.as_deref(), Some("other"));
+    assert_eq!(tool(1).content, Some(ToolContent::Text { text: "denied".into() }));
+
+    assert_eq!(tool(2).kind, ToolKind::Other);
+    assert_eq!(tool(2).verb_key.as_deref(), Some("verb.computerAct"));
+    assert_eq!(tool(2).mcp_server, None);
+    assert_eq!(tool(2).target.as_deref(), Some("\n查找 Ollama 浏览器会话"));
+    assert_eq!(tool(2).content, Some(ToolContent::Text { text: "Window: Chrome".into() }));
+
+    assert_eq!(tool(3).verb_key.as_deref(), Some("verb.computerAct"));
+    assert_eq!(tool(3).target.as_deref(), Some("Safari\nclick \"Reload\""));
+  }
 }

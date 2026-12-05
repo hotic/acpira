@@ -298,19 +298,63 @@ fn file_image_content(c: &Value, ctx: Option<&ToolCtx>) -> Option<ToolContent> {
   Some(ToolContent::Image(ImageRef { blob: Some(blob), mime_type: mime.to_owned(), uri: Some(uri.to_owned()) }))
 }
 
+fn push_text(out: &mut Vec<ToolContent>, text: &str) {
+  if text.is_empty() {
+    return;
+  }
+  if let Some(ToolContent::Text { text: last }) = out.last_mut() {
+    *last = slice16(&format!("{last}\n{text}"), TOOL_OUTPUT_MAX);
+  } else {
+    out.push(ToolContent::Text { text: slice16(text, TOOL_OUTPUT_MAX) });
+  }
+}
+
+fn push_content_item(out: &mut Vec<ToolContent>, content: &Value, ctx: Option<&ToolCtx>) {
+  match image_content(content, ctx).or_else(|| file_image_content(content, ctx)) {
+    Some(ToolContent::Text { text }) => push_text(out, &text),
+    Some(img) => out.push(img),
+    None => push_text(out, &content_text(content)),
+  }
+}
+
+/// codex-acp 2.x wraps MCP results in `rawOutput: { result: { content: [...] }, error }` instead of ACP `content`
+pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>) -> Option<Vec<ToolContent>> {
+  let map = raw.as_object()?;
+  if map.is_empty() || !map.keys().all(|k| matches!(k.as_str(), "result" | "error")) {
+    return None;
+  }
+  if let Some(err) = map.get("error").filter(|v| !v.is_null()) {
+    let msg = err
+      .as_str()
+      .or_else(|| err.get("message").and_then(Value::as_str))
+      .map(str::to_owned)
+      .unwrap_or_else(|| crate::json::pretty(err));
+    if !msg.trim().is_empty() {
+      return Some(vec![ToolContent::Text { text: slice16(&msg, TOOL_OUTPUT_MAX) }]);
+    }
+  }
+  let result = map.get("result")?.as_object()?;
+  if let Some(items) = result.get("content").and_then(Value::as_array) {
+    let mut out = Vec::new();
+    for item in items {
+      push_content_item(&mut out, item, ctx);
+    }
+    if !out.is_empty() {
+      return Some(out);
+    }
+  }
+  if let Some(sc) = result.get("structuredContent").filter(|v| !v.is_null()) {
+    let text = crate::json::pretty(sc);
+    if !text.trim().is_empty() {
+      return Some(vec![ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) }]);
+    }
+  }
+  None
+}
+
 /// Every renderable content item, in wire order
 pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>) -> Vec<ToolContent> {
   let mut out: Vec<ToolContent> = vec![];
-  fn push_text(out: &mut Vec<ToolContent>, text: &str) {
-    if text.is_empty() {
-      return;
-    }
-    if let Some(ToolContent::Text { text: last }) = out.last_mut() {
-      *last = slice16(&format!("{last}\n{text}"), TOOL_OUTPUT_MAX);
-    } else {
-      out.push(ToolContent::Text { text: slice16(text, TOOL_OUTPUT_MAX) });
-    }
-  }
   for item in items {
     match str_of(item, "type") {
       Some("diff") => {
@@ -323,11 +367,7 @@ pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>) -> Vec<ToolC
       }
       Some("content") => {
         let content = item.get("content").unwrap_or(&Value::Null);
-        match image_content(content, ctx).or_else(|| file_image_content(content, ctx)) {
-          Some(ToolContent::Text { text }) => push_text(&mut out, &text),
-          Some(img) => out.push(img),
-          None => push_text(&mut out, &content_text(content)),
-        }
+        push_content_item(&mut out, content, ctx);
       }
       _ => {}
     }

@@ -17,7 +17,7 @@ use crate::util::{js_num, now_ms};
 use super::ToolCtx;
 use super::content::{
   append_exit_code, attach_read_image_uris, attach_saved_images, attach_shown_images, attach_shown_video, attach_shown_widget, formatted_output,
-  show_image_paths, tool_contents,
+  mcp_raw_output, show_image_paths, tool_contents,
 };
 use super::tool_kind::{
   ASK_TITLE, named_tool, NAMED_TOOL_VERBS, IMAGE_GEN, IMAGE_GEN_TITLE, IMAGE_GEN_VERB, READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, SHOW_VIDEO_VERB, SHOW_WIDGET_VERB,
@@ -514,17 +514,33 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   if b.content.is_none()
     && let Some(out) = u.get("rawOutput").filter(|v| !v.is_null() && !job_link(v))
   {
-    let text = match formatted_output(out) {
-      Some((text, Some(code))) => append_exit_code(&text, &code),
-      Some((text, None)) => text,
-      None => match out {
-        Value::String(s) => s.clone(),
-        other => pretty(other),
-      },
-    };
-    if !text.trim().is_empty() {
-      b.content = Some(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+    if let Some(list) = mcp_raw_output(out, ctx.as_deref()) {
+      b.content = list.first().cloned();
+      b.contents = if list.len() > 1 { Some(list) } else { None };
+    } else {
+      let text = match formatted_output(out) {
+        Some((text, Some(code))) => append_exit_code(&text, &code),
+        Some((text, None)) => text,
+        None => match out {
+          Value::String(s) => s.clone(),
+          other => pretty(other),
+        },
+      };
+      if !text.trim().is_empty() {
+        b.content = Some(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+      }
     }
+  }
+  if b.content.is_none()
+    && b.verb_key.as_deref() == Some("verb.sendMessage")
+    && let Some(full) = raw
+      .and_then(|r| r.get("text").or_else(|| r.get("Message")))
+      .and_then(Value::as_str)
+      .map(str::trim)
+      .filter(|s| !s.is_empty() && (s.contains('\n') || b.target.as_deref() != Some(*s)))
+  {
+    // Preserve the full body of a multi-line or truncated `post_message` / `send_message` call so the row expands
+    b.content = Some(ToolContent::Text { text: slice16(full, TOOL_OUTPUT_MAX) });
   }
   if is_todo_tool(b) && b.status == ToolStatus::Completed {
     // Parse the full wire result before the preview's size limit
@@ -541,6 +557,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     && let Some(ToolContent::Text { text }) = &b.content
     && let Some(did) = computer_did(text)
     && let Some((app, _)) = b.target.as_deref().and_then(|t| t.split_once('\n'))
+    && !app.is_empty()
   {
     b.target = Some(format!("{app}\n{did}"));
   }

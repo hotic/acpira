@@ -47,7 +47,7 @@ export function computerSteps(b: Block): ComputerStep[] {
     const at = STEP.lastIndex;
     const m = STEP.exec(line);
     if (m === null || STEP.lastIndex === at) {
-      break;
+      return [];
     }
     const step = new ComputerStep();
     step.verb = m[1];
@@ -62,6 +62,12 @@ export function computerSteps(b: Block): ComputerStep[] {
     steps.push(step);
   }
   return steps;
+}
+
+/** A free-form step description on the second line when the call does not use structured step tokens (e.g. Codex cua_repl) */
+export function computerNote(b: Block): string {
+  const line = targetLine(b, 1).trim();
+  return line.length > 0 && computerSteps(b).length === 0 ? line : '';
 }
 
 const STEP_KEYS: Map<string, string> = new Map<string, string>([
@@ -100,6 +106,10 @@ export function computerEntryLabel(b: Block): string {
   }
   if (b.verbKey === 'verb.computerSee') {
     return t('computer.seeEntry');
+  }
+  const note = computerNote(b);
+  if (note.length > 0) {
+    return note;
   }
   const steps = computerStepsLabel(b);
   return steps.length > 0 ? steps : t('verb.computerAct');

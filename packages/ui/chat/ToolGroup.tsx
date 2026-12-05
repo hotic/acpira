@@ -63,7 +63,10 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
       {/* A computer run reads as work on the app whichever call is current: 正在操作 记事本 */}
       <ToolLabel block={kind === 'computer' ? { ...current, verbKey: 'verb.computerAct' } : current} continuing={continuing} />
       {kind === 'wait' && current.target && <RowTarget mono>{current.target}</RowTarget>}
-      {kind === 'computer' && <span className="flex min-w-0 items-baseline gap-1"><RowTarget>{computerApp(current)}</RowTarget><Aside>{t('computer.steps', { n: blocks.length })}</Aside></span>}
+      {kind === 'computer' && (() => {
+        const app = computerApp(current);
+        return <span className="flex min-w-0 items-baseline gap-1">{app && <RowTarget>{app}</RowTarget>}<Aside>{t('computer.steps', { n: blocks.length })}</Aside></span>;
+      })()}
       {turns > 0 ? <TurnsTarget title={names[0]!} n={turns} /> : names.length > 0 && <RowTarget mono={kind !== 'session'}>{namesLabel(names)}</RowTarget>}
     </Disclosure></div>
   );

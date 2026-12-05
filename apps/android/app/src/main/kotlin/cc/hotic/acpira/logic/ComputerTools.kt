@@ -34,12 +34,18 @@ fun computerSteps(block: ToolCallBlock): List<ComputerStep> {
   val steps = ArrayList<ComputerStep>()
   var at = 0
   while (at < line.length) {
-    val m = stepPattern.matchAt(line, at)?.takeIf { it.value.isNotEmpty() } ?: break
+    val m = stepPattern.matchAt(line, at)?.takeIf { it.value.isNotEmpty() } ?: return emptyList()
     val raw = m.groups[2]?.value
     steps += ComputerStep(m.groupValues[1], raw?.let { runCatching { Json.decodeFromString<String>(it) }.getOrDefault(it) })
     at = m.range.last + 1
   }
   return steps
+}
+
+/** A free-form step description on the second line when the call does not use structured step tokens (e.g. Codex cua_repl) */
+fun computerNote(block: ToolCallBlock): String? {
+  val trimmed = targetLine(block, 1)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+  return if (computerSteps(block).isEmpty()) trimmed else null
 }
 
 private val stepKeys = mapOf(
@@ -70,6 +76,5 @@ fun computerStepsLabel(block: ToolCallBlock): String? =
 fun computerEntryLabel(block: ToolCallBlock): String? = when {
   block.verbKey == "verb.computerObserve" -> t("computer.observeEntry")
   block.verbKey == "verb.computerSee" -> t("computer.seeEntry")
-  computerSteps(block).isEmpty() -> t("verb.computerAct")
-  else -> null
+  else -> computerNote(block) ?: if (computerSteps(block).isEmpty()) t("verb.computerAct") else null
 }
