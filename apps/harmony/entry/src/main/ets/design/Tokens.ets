@@ -135,6 +135,15 @@ export class FormMetrics {
   static readonly dot: number = 7;
 }
 
+/** The quota bars (apps/ios Tokens.swift quotaTrack / quotaWide) */
+export class QuotaMetrics {
+  static readonly track: number = 3;
+  /** From this width two windows share a line */
+  static readonly wide: number = 480;
+  /** The metadata line over a tube: text4's line */
+  static readonly line: number = 18;
+}
+
 export class RingMetrics {
   static readonly heroTile: number = 64;
   static readonly heroBare: number = 38;

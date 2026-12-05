@@ -4,7 +4,7 @@ import SwiftUI
 
 // The engine's settings the phone offers (General.tsx, PluginsPage.tsx, AgentPage.tsx), as system form rows: the
 // agents (switches, order, the default), how sessions run (steering, compaction, account switching), and per agent the
-// Plan-mode approval and which models its menus show, and the built-in agent's model sources (ProvidersSettings.swift).
+// accounts' quotas, the Plan-mode approval and which models its menus show, and the built-in agent's model sources (ProvidersSettings.swift).
 // MCP, the proxy and the rest stay on the computer.
 
 /// The pages the settings push
@@ -147,7 +147,7 @@ struct AgentRow: View {
   }
 }
 
-/// One agent: on or off for new sessions, Plan-mode approval, and the models its menus show
+/// One agent: on or off for new sessions, its accounts' quotas, Plan-mode approval, and the models its menus show
 struct AgentSettingsPage: View {
   @Environment(AppModel.self) private var model
   let id: AgentId
@@ -164,6 +164,9 @@ struct AgentSettingsPage: View {
         .tint(.green)
         // The last agent on stays on: a new session needs one
         .disabled(enabled.map(\.id) == [id])
+      }
+      if hasAccountMenu(agent) {
+        AccountQuotaSection(agent: agent, accounts: model.accounts.filter { $0.agent == id })
       }
       Section {
         Toggle(isOn: Binding(get: { settings.planAutoApprove.contains(id) }, set: { model.setPlanAutoApprove(id, $0) })) {
@@ -205,7 +208,80 @@ struct AgentSettingsPage: View {
     .formPage()
     .navigationTitle(agent.name)
     .navigationBarTitleDisplayModeInline()
-    .onAppear { model.loadControls(id) }
+    .onAppear {
+      model.loadControls(id)
+      // The quotas are fetched when an account list comes into view, as on the desktop
+      if hasAccountMenu(agent) { model.refreshQuota(id) }
+    }
+  }
+}
+
+/// The logins of the connected computer with their quotas, read without opening a session of this agent (picking one
+/// stays in a session's account sheet). Form rows, not the sheet's list rows: the name is the row's label and its plan,
+/// source or issue the trailing value, with the quota bars between the same two edges
+private struct AccountQuotaSection: View {
+  let agent: AgentInfo
+  let accounts: [AccountInfo]
+
+  var body: some View {
+    Section {
+      if let local = agent.localAccount {
+        // Before a login is found the label is only the product name the page's title already shows
+        let known = local.label != agent.name || local.detail != nil
+        AccountQuotaRow(title: known ? local.label : t(local.status == "login_required" ? "composer.notLoggedIn" : "quota.officialAccount"),
+                        value: known ? local.detail : nil, quota: local.quota,
+                        stale: local.status != "ready" && local.status != "loading",
+                        status: local.quota == nil ? t("quota.status.\(local.status)") : nil)
+      } else {
+        if accounts.isEmpty {
+          Text(web: t("settings.agent.accounts.none"), paragraph: false).foregroundStyle(Palette.fg3)
+        }
+        ForEach(accounts) { a in
+          // A failed read names its issue in the value's place and dims any last-known bars
+          let issue = savedAccountIssue(agent: agent, account: a)
+          AccountQuotaRow(title: a.label, value: issue?.text ?? a.badge ?? a.detail, warn: issue?.warn == true, quota: a.quota,
+                          stale: issue != nil,
+                          status: a.quota == nil ? a.quotaIssue.flatMap { $0 == .unknown ? nil : t("quota.status.\($0.rawValue)") } : nil)
+        }
+      }
+    } header: {
+      Text(web: t("settings.agent.accounts"))
+    } footer: {
+      if agent.localAccount?.quota != nil {
+        Text(web: t("quota.local.desc"))
+      } else if agent.localAccount == nil, agent.credentialsLocked == true {
+        Text(web: t("notice.locked.short"))
+      }
+    }
+  }
+}
+
+/// One login as a form row: a label / value line as every row of the page has, then its quota bars (or why there are none)
+private struct AccountQuotaRow: View {
+  var title: String
+  var value: String?
+  var warn = false
+  var quota: AccountQuota?
+  var stale = false
+  var status: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Metrics.s2) {
+      HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+        Text(web: title, paragraph: false).lineLimit(1).truncationMode(.middle)
+        Spacer(minLength: 0)
+        if let value {
+          Text(web: value, paragraph: false).foregroundStyle(warn ? AnyShapeStyle(Palette.warn) : AnyShapeStyle(.secondary)).lineLimit(1).fixedSize()
+        }
+      }
+      if let quota {
+        QuotaBars(quota: quota, stale: stale)
+      } else if let status {
+        Text(web: status, paragraph: true).textStyle(TypeScale.text4).foregroundStyle(Palette.fg3)
+      }
+    }
+    // The label line keeps a one-line row's distance from the card's edge; the thin bar under it needs a step more
+    .padding(.bottom, Metrics.s1)
   }
 }
 

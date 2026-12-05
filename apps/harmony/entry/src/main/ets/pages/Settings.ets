@@ -1,12 +1,13 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
-import { AgentInfo } from '../wire/Wire';
+import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/Wire';
 import { FormMetrics, ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { LOCALES, t } from '../store/L10n';
 import { PrefKey, prefs, processLook } from '../store/Prefs';
 import { STEP_KINDS } from '../logic/Folding';
 import { AgentMark, Lucide } from '../components/Glyphs';
+import { QuotaBars } from '../components/QuotaBars';
 import { Lead, LeadButton } from '../components/ChatBar';
 import { MenuCard, MenuRow, menuOptions } from '../components/Menu';
 import { confirmDestructive, openTextPrompt, PromptArgs } from '../components/Dialogs';
@@ -533,7 +534,142 @@ export struct SettingsPage {
   }
 }
 
-/** One agent: on or off for new sessions, Plan-mode approval, and the models its menus show */
+/** The failed quota reads a row names (the other clients' AccountQuotaIssue; anything else shows no issue) */
+const QUOTA_ISSUES: string[] = ['rate_limited', 'expired', 'unavailable'];
+
+/** What is wrong with a stored account's quota read, shown in its value's place: the keychain locked, or the last read failed */
+function accountIssue(agent: AgentInfo, account: AccountInfo): string {
+  // A plugin's account signs in with what the plugin gives, never through the locked store
+  if (agent.credentialsLocked === true && account.plugin === undefined) {
+    return 'locked';
+  }
+  const issue = account.quotaIssue;
+  return issue !== undefined && QUOTA_ISSUES.includes(issue) ? issue : '';
+}
+
+/**
+ * The logins of the connected computer with their quotas, read without opening a session of this agent (apps/ios
+ * EngineSettings.swift AccountQuotaSection). Form rows: the name is the row's label and its plan, source or issue the
+ * trailing value, with the quota bars between the same two edges. The quotas are fetched as the list comes into view
+ */
+@ComponentV2
+struct AccountQuotaSection {
+  @Require @Param model: AppModel;
+  @Require @Param agent: AgentInfo;
+
+  aboutToAppear(): void {
+    this.model.refreshQuota(this.agent.id);
+  }
+
+  accounts(): AccountInfo[] {
+    return this.model.accounts.filter((a: AccountInfo) => a.agent === this.agent.id);
+  }
+
+  /** Before a login is found the label is only the product name the page's title already shows */
+  known(local: LocalAccountInfo): boolean {
+    return local.label !== this.agent.name || local.detail !== undefined;
+  }
+
+  footer(): string {
+    const local = this.agent.localAccount;
+    if (local !== undefined) {
+      return local.quota !== undefined ? t('quota.local.desc') : '';
+    }
+    return this.agent.credentialsLocked === true ? t('notice.locked.short') : '';
+  }
+
+  @Builder
+  localRow(local: LocalAccountInfo) {
+    AccountQuotaRow({
+      title: this.known(local) ? local.label : t(local.status === 'login_required' ? 'composer.notLoggedIn' : 'quota.officialAccount'),
+      value: this.known(local) ? (local.detail ?? '') : '',
+      quota: local.quota,
+      stale: local.status !== 'ready' && local.status !== 'loading',
+      status: local.quota === undefined ? t(`quota.status.${local.status}`) : '',
+      now: this.model.now(),
+      tag: 'agent.account'
+    })
+  }
+
+  @Builder
+  savedRow(a: AccountInfo) {
+    AccountQuotaRow({
+      title: a.label,
+      value: accountIssue(this.agent, a).length > 0 ? t(`quota.short.${accountIssue(this.agent, a)}`) : (a.badge ?? a.detail ?? ''),
+      warn: accountIssue(this.agent, a) === 'locked' || accountIssue(this.agent, a) === 'expired',
+      quota: a.quota,
+      stale: accountIssue(this.agent, a).length > 0,
+      status: a.quota === undefined && a.quotaIssue !== undefined && QUOTA_ISSUES.includes(a.quotaIssue) ? t(`quota.status.${a.quotaIssue}`) : '',
+      now: this.model.now(),
+      tag: `agent.account:${a.id}`
+    })
+  }
+
+  build() {
+    FormSection({ title: t('settings.agent.accounts'), footer: this.footer() }) {
+      if (this.agent.localAccount !== undefined) {
+        this.localRow(this.agent.localAccount)
+      } else {
+        if (this.accounts().length === 0) {
+          ValueRow({ label: t('settings.agent.accounts.none'), active: false, tag: 'agent.account.none' })
+        }
+        // The key carries the row's content: ForEach keeps a child whose key is unchanged
+        ForEach(this.accounts(), (a: AccountInfo, i: number) => {
+          if (i > 0) {
+            rowRule(false)
+          }
+          this.savedRow(a)
+        }, (a: AccountInfo, i: number) => `${i}:${JSON.stringify(a)}:${this.agent.credentialsLocked === true}`)
+      }
+    }
+  }
+}
+
+/** One login as a form row: a label / value line as every row of the page has, then its quota bars (or why there are none) */
+@ComponentV2
+struct AccountQuotaRow {
+  @Param title: string = '';
+  @Param value: string = '';
+  @Param warn: boolean = false;
+  @Param quota: AccountQuota | undefined = undefined;
+  @Param stale: boolean = false;
+  @Param status: string = '';
+  @Param now: number = 0;
+  @Param tag: string = '';
+
+  build() {
+    Column({ space: Metrics.s2 }) {
+      Row({ space: Metrics.s2 }) {
+        Text(this.title)
+          .fontSize(Type.text1)
+          .fontColor($r('app.color.fg1'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .ellipsisMode(EllipsisMode.CENTER)
+          .layoutWeight(1)
+        if (this.value.length > 0) {
+          Text(this.value)
+            .fontSize(Type.text1)
+            .fontColor(this.warn ? $r('app.color.warn') : $r('app.color.fg2'))
+            .maxLines(1)
+        }
+      }
+      .width('100%')
+      if (this.quota !== undefined) {
+        QuotaBars({ quota: this.quota as AccountQuota, now: this.now, stale: this.stale })
+      } else if (this.status.length > 0) {
+        Text(this.status).fontSize(Type.text3).fontColor($r('app.color.fg3'))
+      }
+    }
+    .id(this.tag)
+    .alignItems(HorizontalAlign.Start)
+    // The label line keeps a one-line row's distance from the card's edge; the thin bar under it needs a step more
+    .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s3 + ListMetrics.s0_5, bottom: Metrics.s3 + Metrics.s1 })
+    .width('100%')
+  }
+}
+
+/** One agent: on or off for new sessions, its accounts' quotas, Plan-mode approval, and the models its menus show */
 @ComponentV2
 export struct AgentSettingsPage {
   @Require @Param model: AppModel;
@@ -554,6 +690,9 @@ export struct AgentSettingsPage {
           active: !(this.model.agents.filter((a: AgentInfo) => a.disabled !== true).length === 1 && this.agent()?.disabled !== true),
           onChange: (on: boolean) => this.model.setAgentEnabled(this.agentId, on)
         })
+      }
+      if (this.agent() !== undefined && (this.agent()?.accounts === true || this.agent()?.localAccount !== undefined)) {
+        AccountQuotaSection({ model: this.model, agent: this.agent() as AgentInfo })
       }
       FormSection({
         title: t('settings.agent.permissions'),

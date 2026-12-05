@@ -323,6 +323,22 @@
     {
       "name": "usage_cell",
       "value": "#0A0D0D0D"
+    },
+    {
+      "name": "quota_ok",
+      "value": "#FF73A490"
+    },
+    {
+      "name": "quota_warn",
+      "value": "#FFB08A3C"
+    },
+    {
+      "name": "quota_danger",
+      "value": "#FFD96069"
+    },
+    {
+      "name": "quota_track",
+      "value": "#1C0D0D0D"
     }
   ]
 }

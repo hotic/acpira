@@ -78,7 +78,10 @@ export struct Scene {
       } else if (this.scene === 'usage') {
         UsagePage({ model: this.model })
       } else if (this.scene === 'agent') {
-        AgentSettingsPage({ model: this.model, agentId: 'claude' })
+        // Devin's stored logins and Grok's own one cover both shapes of the accounts group
+        AgentSettingsPage({ model: this.model, agentId: 'devin' })
+      } else if (this.scene === 'agent.own') {
+        AgentSettingsPage({ model: this.model, agentId: 'grok' })
       } else if (this.scene === 'new') {
         NewSession({ model: this.model, ringOnLaunch: true })
       } else if (this.scene === 'chat') {
@@ -91,7 +94,7 @@ export struct Scene {
     .width(PHONE)
     .height('100%')
     .clip(true)
-    .backgroundColor(this.scene === 'settings' || this.scene === 'agent' || this.scene === 'usage' ? $r('app.color.form_page') : $r('app.color.bg0'))
+    .backgroundColor(this.scene === 'settings' || this.scene.startsWith('agent') || this.scene === 'usage' ? $r('app.color.form_page') : $r('app.color.bg0'))
   }
 }
 
