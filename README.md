@@ -8,7 +8,7 @@
 
 **A native workbench for coding agents.**
 
-Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It runs Claude Code and Codex on your own login and their own harness, or its built-in agent on any model API. The same engine powers a native desktop app, extensions for VS Code, Cursor, and IntelliJ IDEA, and a paired iPhone app.
+Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It runs Claude Code and Codex on your own login and their own harness, or its built-in agent on any model API. The same engine powers a native desktop app, extensions for VS Code, Cursor, and IntelliJ IDEA, and paired phone apps for iPhone and Android.
 
 **English** ｜ [简体中文](README.zh.md) ｜ [Website](https://acpira.com)
 
@@ -21,7 +21,7 @@ Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It r
 - **An agent of its own.** The built-in agent reads, edits, runs commands, searches the web, and plans with any OpenAI- or Anthropic-compatible endpoint. Vendor CLIs keep their own harness and run beside it.
 - **Cross-agent delegation.** Summon any agent from another with `@name`. It works inside the running turn and reports back, and in Team mode the built-in agent calls on others by itself. Skills, MCP servers, instructions, and workspace hooks are shared across all of them.
 - **Hot-pluggable, self-extending plugins.** A plugin is a folder that adds tools, hooks, MCP servers, panels, themes, or a whole agent. Agents can write their own, each one goes live on the spot, and every version waits for your confirmation and can be rolled back.
-- **Remote built in.** Open folders on SSH hosts from the desktop app. Pair an iPhone with your computer by scanning a code, with no account needed.
+- **Remote built in.** Open folders on SSH hosts from the desktop app. Pair a phone with your computer by scanning a code, with no account needed.
 - **A clear record of the work.** File reads, diffs, and command output appear in the conversation. Queue or steer follow-ups while the agent works, and approve plans and actions in place.
 - **Small and native.** The engine is written in Rust, and the desktop app renders with the system WebView.
 
@@ -72,16 +72,18 @@ Acpira is built on [ACP](https://agentclientprotocol.com) with a Rust core. It r
 
 ## Where it runs
 
-The desktop app and the IDE plugins run the same engine and share sessions, accounts, and settings in `~/.acpira`. The iPhone app drives the engine on your computer.
+The desktop app and the IDE plugins run the same engine and share sessions, accounts, and settings in `~/.acpira`. The iPhone and Android apps drive the engine on your computer.
 
 | | Platforms | Get it |
 | --- | --- | --- |
-| **Desktop app** | macOS on Apple silicon, Windows x64 | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) |
+| **Desktop app** | macOS on Apple silicon, Windows x64, and Linux x64 as a preview | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) |
 | **VS Code and Cursor** | macOS, Linux, Alpine, and Windows on x64 and arm64 | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira), [Open VSX](https://open-vsx.org/extension/hotic/acpira) |
 | **IntelliJ IDEA** 2026.1 and later | macOS, Linux, and Windows, including remote development | [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira) |
 | **iPhone** | iOS, paired with a computer running Acpira | In testing, not yet on the App Store |
+| **Android** | Android 10 and later, paired with a computer running Acpira | APK on [GitHub Releases](https://github.com/hotic/acpira/releases/latest), not yet on Google Play |
+| **HarmonyOS** | HarmonyOS, paired with a computer running Acpira | In development, not yet on AppGallery |
 
-The desktop app adds a tool panel beside the conversation with files, terminals, and a browser, plus SSH remote folders and device pairing. A Linux build of the desktop app works but is not released yet.
+The desktop app adds a tool panel beside the conversation with files, terminals, and a browser, plus SSH remote folders and device pairing. The Linux build ships as deb, rpm, and AppImage packages and is still a preview.
 
 <table width="100%">
   <tr>
@@ -147,7 +149,7 @@ A plugin is a folder under `~/.acpira/plugins/<id>/` with one `plugin.json`. It 
 ## Remote access
 
 - **SSH hosts.** Add hosts from `~/.ssh/config` on the Connections settings page of the desktop app, then open folders on them like local ones. Local run keeps sign-ins and the built-in agent on your computer and runs only tools on the host. Remote run uses the host's own sign-ins and every agent installed there. Each host folder keeps one session history. VS Code and IntelliJ IDEA keep using their own remote development.
-- **Paired devices.** The Devices card shows a pairing code. Scan it with the iPhone app and the phone can drive the sessions on your computer: chat, approvals, plans, terminals, and reviews. Pairing needs no account. The connection goes over your LAN at home, over Tailscale or a direct link when one is reachable, and through a relay otherwise, end-to-end encrypted on every path. Remote access runs on macOS, Linux, and Windows.
+- **Paired devices.** The Devices card shows a pairing code. Scan it with the iPhone or Android app and the phone can drive the sessions on your computer: chat, approvals, plans, terminals, and reviews. Pairing needs no account. The connection goes over your LAN at home, over Tailscale or a direct link when one is reachable, and through a relay otherwise, end-to-end encrypted on every path. Remote access runs on macOS, Linux, and Windows.
 
 ## Agents
 
@@ -185,8 +187,9 @@ Optional fields include `env`, `login`, `install`, `requires`, `subagents` and `
 
 ## Install
 
-- **Desktop app.** Download the dmg for macOS, the zip for Windows, or the deb, rpm or AppImage for Linux (x64, a preview) from the [latest release](https://github.com/hotic/acpira/releases/latest). The macOS app is signed and notarized. The Windows app is a single portable, code-signed `Acpira.exe`. The app updates itself.
+- **Desktop app.** Download the dmg for macOS, the zip for Windows, or the deb, rpm or AppImage for Linux (x64, a preview) from the [latest release](https://github.com/hotic/acpira/releases/latest). The macOS app is signed and notarized. The Windows app is a single portable, code-signed `Acpira.exe`. The macOS and Windows apps update themselves; the Linux packages do not yet.
 - **VS Code and Cursor.** Install **Acpira** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira) or [Open VSX](https://open-vsx.org/extension/hotic/acpira). Each release also attaches platform `.vsix` packages (**Extensions: Install from VSIX…**). Open it from the Acpira icon in the **Activity Bar**; if it is hidden, right-click the Activity Bar and enable **Acpira**. The view can be dragged to the secondary sidebar.
+- **Android.** Download the `android.apk` from the [latest release](https://github.com/hotic/acpira/releases/latest) and install it on Android 10 or later, then pair it with your computer as described in [Remote access](#remote-access).
 - **IntelliJ IDEA.** Install the plugin from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira). The plugin carries the native backend for every supported platform and supports remote development with different client and backend operating systems. Open the **Acpira** tool window on the right; its title bar action opens a conversation as an editor tab.
 
 ## Get started
@@ -249,11 +252,10 @@ General settings also hold notifications, the network proxy, and a CPU cap. Noti
 
 ## Roadmap
 
-- More agent integrations: Cursor CLI and others through ACP or adapters.
 - One place to configure models and sync settings to different agents. The built-in agent's model sources are the first step.
 - Installing skills from Git repositories and URLs into the shared set.
 - Per-agent instructions on top of the shared prompt.
-- The iPhone app on the App Store.
+- The phone apps on the App Store, Google Play, and AppGallery.
 
 See the [roadmap](docs/roadmap.md) for the planned directions.
 

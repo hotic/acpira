@@ -8,7 +8,7 @@
 
 **原生的编程 Agent 工作台。**
 
-Acpira 用 Rust 写成，通过 [ACP](https://agentclientprotocol.com) 让 Claude Code、Codex 用你自己的登录跑在各自的原生 Harness 上，也可以用自带的 Agent 对接任意模型 API。同一套引擎驱动原生桌面应用、VS Code、Cursor 和 IntelliJ IDEA 的扩展，以及配对使用的 iPhone 应用。
+Acpira 用 Rust 写成，通过 [ACP](https://agentclientprotocol.com) 让 Claude Code、Codex 用你自己的登录跑在各自的原生 Harness 上，也可以用自带的 Agent 对接任意模型 API。同一套引擎驱动原生桌面应用、VS Code、Cursor 和 IntelliJ IDEA 的扩展，以及配对使用的 iPhone 与 Android 应用。
 
 [English](README.md) ｜ **简体中文** ｜ [官网](https://acpira.com)
 
@@ -21,7 +21,7 @@ Acpira 用 Rust 写成，通过 [ACP](https://agentclientprotocol.com) 让 Claud
 - **自带 Agent。** 内置 Agent 接上任何 OpenAI 或 Anthropic 兼容的端点，就能读文件、改代码、跑命令、联网搜索和制定计划。厂商的 CLI 保留自己的 Harness，与它并列可选。
 - **跨 Agent 委派。** 在一个 Agent 里用 `@名称` 召唤另一个，它在当前回合里工作，完成后结果交回对话；Team 模式下内置 Agent 会自己调度其他 Agent。Skills、MCP 服务、指令和工作区 Hooks 对所有 Agent 共享。
 - **可热插拔、可自迭代的插件。** 一个插件就是一个文件夹，可以加工具、Hooks、MCP 服务、面板、主题，甚至一整个 Agent。Agent 可以自己编写插件，写完即刻生效；每个版本都要你确认，也都能回滚。
-- **内置远程。** 桌面端可以直接打开 SSH 主机上的文件夹。iPhone 扫码即可与电脑配对，不用注册任何账号。
+- **内置远程。** 桌面端可以直接打开 SSH 主机上的文件夹。手机扫码即可与电脑配对，不用注册任何账号。
 - **执行过程一目了然。** 文件读取、代码差异和命令输出都显示在对话中。Agent 工作时可以排队或插入后续消息，计划和操作在原地审批。
 - **小巧，原生。** 引擎用 Rust 编写，桌面端用系统自带的 WebView 绘制界面。
 
@@ -72,16 +72,18 @@ Acpira 用 Rust 写成，通过 [ACP](https://agentclientprotocol.com) 让 Claud
 
 ## 在哪里用
 
-桌面端和各 IDE 插件运行同一套引擎，共用 `~/.acpira` 里的会话、账号与设置。iPhone 版驱动的是你电脑上的引擎。
+桌面端和各 IDE 插件运行同一套引擎，共用 `~/.acpira` 里的会话、账号与设置。iPhone 版和 Android 版驱动的是你电脑上的引擎。
 
 | | 平台 | 获取 |
 | --- | --- | --- |
-| **桌面端** | Apple 芯片的 macOS、Windows x64 | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) |
+| **桌面端** | Apple 芯片的 macOS、Windows x64，Linux x64 为预览版 | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) |
 | **VS Code 与 Cursor** | macOS、Linux、Alpine、Windows，x64 与 arm64 | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira)、[Open VSX](https://open-vsx.org/extension/hotic/acpira) |
 | **IntelliJ IDEA** 2026.1 及以上 | macOS、Linux、Windows，支持远程开发 | [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira) |
 | **iPhone** | iOS，与运行 Acpira 的电脑配对使用 | 测试中，尚未上架 App Store |
+| **Android** | Android 10 及以上，与运行 Acpira 的电脑配对使用 | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) 下载 APK，尚未上架 Google Play |
+| **鸿蒙** | HarmonyOS，与运行 Acpira 的电脑配对使用 | 开发中，尚未上架华为应用市场 |
 
-桌面端在对话旁边多了一个工具面板，内含文件、终端和浏览器，另外还支持 SSH 远程文件夹和设备配对。Linux 版桌面端已经能用，但还没有正式发布。
+桌面端在对话旁边多了一个工具面板，内含文件、终端和浏览器，另外还支持 SSH 远程文件夹和设备配对。Linux 版桌面端以 deb、rpm 和 AppImage 发布，目前仍是预览版。
 
 <table width="100%">
   <tr>
@@ -147,7 +149,7 @@ Acpira 通过 [ACP](https://agentclientprotocol.com) 连接 Agent CLI，把模�
 ## 远程访问
 
 - **SSH 主机。** 在桌面端设置的「连接」页从 `~/.ssh/config` 添加主机，然后像本地一样打开主机上的文件夹。「本机运行」把登录和内置 Agent 留在你的电脑上，只在主机上执行工具；「远端运行」使用主机自己的登录和主机上装好的所有 Agent。每个主机文件夹只保留一份会话历史。VS Code 和 IntelliJ IDEA 继续使用它们自己的远程开发功能。
-- **配对设备。** 「设备」卡片会显示配对码，用 iPhone 版扫码后，手机就能操作电脑上的会话：对话、审批、计划、终端和审阅。配对不需要账号。在家走局域网，能直连时走 Tailscale 或直连，否则走中继，每条路径都端到端加密。远程访问支持 macOS、Linux 和 Windows。
+- **配对设备。** 「设备」卡片会显示配对码，用 iPhone 版或 Android 版扫码后，手机就能操作电脑上的会话：对话、审批、计划、终端和审阅。配对不需要账号。在家走局域网，能直连时走 Tailscale 或直连，否则走中继，每条路径都端到端加密。远程访问支持 macOS、Linux 和 Windows。
 
 ## Agent
 
@@ -185,8 +187,9 @@ Agent 启动配置保存在 Agent 所在机器的 `~/.acpira/agents.json` 中，
 
 ## 安装
 
-- **桌面端。** 从[最新 Release](https://github.com/hotic/acpira/releases/latest) 下载 macOS 的 dmg 或 Windows 的 zip。macOS 版经过签名与公证。Windows 版是单个便携的 `Acpira.exe`，暂未代码签名。应用会自行更新。
+- **桌面端。** 从[最新 Release](https://github.com/hotic/acpira/releases/latest) 下载 macOS 的 dmg、Windows 的 zip，或 Linux 的 deb、rpm、AppImage（x64，预览版）。macOS 版经过签名与公证。Windows 版是单个便携、带代码签名的 `Acpira.exe`。macOS 与 Windows 版会自行更新，Linux 版暂不支持。
 - **VS Code 与 Cursor。** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira) 或 [Open VSX](https://open-vsx.org/extension/hotic/acpira) 安装 **Acpira**。每个 Release 也附有各平台的 `.vsix`，可用 **从 VSIX 安装…** 安装。点击**活动栏**中的 Acpira 图标打开；若未显示，在活动栏空白处右键勾选 **Acpira**。也可把视图拖到副侧栏。
+- **Android。** 从[最新 Release](https://github.com/hotic/acpira/releases/latest) 下载 `android.apk`，安装到 Android 10 及以上的手机，再按[远程访问](#远程访问)里的说明与电脑配对。
 - **IntelliJ IDEA。** 从 [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira) 安装插件。插件内置各支持平台的原生后端，并支持客户端与后端操作系统不同的远程开发。打开右侧的 **Acpira** 工具窗，标题栏按钮可把对话开成编辑器标签。
 
 ## 开始使用
@@ -249,11 +252,10 @@ Acpira 可为 Devin、Codex、Claude 保存多份登录，并在创建会话时�
 
 ## 路线图
 
-- 更多 Agent 接入：通过 ACP 或适配器支持 Cursor CLI 等。
 - 统一模型配置入口，自动同步到不同 Agent；内置 Agent 的模型来源是第一步。
 - 从 Git 仓库、URL 安装 Skills 到共享集合。
 - 在共享提示词之上为单个 Agent 追加专属指令。
-- iPhone 版上架 App Store。
+- 手机端上架 App Store、Google Play 和华为应用市场。
 
 具体方向见[路线图](docs/roadmap.md#简体中文)。
 
