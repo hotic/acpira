@@ -71,3 +71,11 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - **Failed turns**: pi-acp 0.0.33 settles every prompt `end_turn` and drops rejected RPCs, so provider failures are empty turns. pi 0.86.0 still writes an assistant entry with `stopReason: error` and `errorMessage`; `vendors/pi_failure.rs` reads it.
 - Pi 0.86.0 skips a project's `.agents/skills` unless trusted in its `trust.json` and never asks over ACP (`shared_config/pi_trust.rs`). Trust keys use Node realpath spelling, so Rust's `\\?\` prefix is stripped on Windows.
 - Probes point `PI_CODING_AGENT_DIR` at a copy of `~/.pi/agent` to keep sessions out of the real store.
+
+## Oh My Pi (omp)
+
+- omp 19.4.4 has its own ACP server; the npm package's launcher needs bun, so the install line is `omp.sh/install` (a standalone binary). It shares nothing with `pi` / `pi-acp`: its store is `~/.omp`, its models `~/.omp/agent/models.yml` (Pi's `models.json` schema).
+- A bash row's every update repeats the whole `content`: a `$ <command>` echo, the output streamed so far, the same output trimmed. `vendors/omp.rs`.
+- `default` never asks before writes or edits, only before bash.
+- Plan approval is a form `elicitation/create` from its `propose` tool, not a permission request; refusing or refining keeps plan mode on and the agent proposes again in the same turn. That is why a consult round in `plan` can loop (`docs/acp-agents-compat.md`).
+- The `terminal` auth method (`--acp-terminal-auth`) is offered only to a client advertising `auth.terminal`.

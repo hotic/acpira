@@ -50,6 +50,7 @@ Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): gro
 | Pi | `pi` 0.86.0 (`@earendil-works/pi-coding-agent`) | `pi-acp` 0.0.33 (svkozak/pi-acp; spawns `pi --mode rpc`) | same |
 | Droid | `droid` 1.6.0 (bundled with the Factory desktop app 1.6.0) | built in (`droid exec --output-format acp`) | same |
 | Hermes Agent | `hermes-agent` 0.22.5 (git install, Python 3.14) | built in (`hermes acp`) | same |
+| Oh My Pi | `omp` 19.4.4 (`omp.sh/install` standalone binary) | built in (`omp acp`) | same |
 
 Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 0.1.6-alpha.2, `svkozak/pi-acp` @ 0.0.33 (`src/acp/agent.ts`, `translate/bash.ts`, `session-store.ts`).
 
@@ -237,6 +238,43 @@ Open:
 - Whether Hermes's `accept_edits` / `dont_ask` skip its permission requests.
 - Hermes `/steer` as a stand-in for `_session/steering`, which Hermes does not advertise.
 - Windows: Hermes's `%LOCALAPPDATA%\hermes\bin` comes from its install docs, and neither CLI has run on Windows.
+
+## Oh My Pi (omp 19.4.4)
+
+omp runs as `omp acp` (its own server, not `pi-acp`) from the standalone binary `omp.sh/install` drops in `~/.local/bin`; its npm package's launcher needs bun. The same version handshakes identically on Linux x86_64 (`pcrun`, found through the registry's lookup).
+
+Probed but not built in, for lack of a usable personal sign-in:
+
+- GitHub Copilot CLI 1.0.121: `copilot --acp` answers `session/new` with -32603 `403 unauthorized` on an account without Copilot, and works through `COPILOT_PROVIDER_*` (BYOK) without a GitHub login.
+- CodeBuddy 2.189.0 (`codebuddy --acp`, `@tencent-ai/codebuddy-code`): auth methods `iOA`, `external`, `internal` (WeChat), `selfhosted`, none `type: terminal`; signed out, `session/new` → -32000 with data `{ category: auth }`. Sign-in is the interactive `codebuddy`, behind a phone check with a daily code limit.
+- TRAE CLI 0.219.0 (`traecli acp serve`, public channel, a Codex fork): auth methods only `trae-tob-browser` / `trae-tob-pat`, and `traecli login` opens the enterprise sign-in; `--from-app` needs a signed-in TRAE App. Signed out, `session/new` → -32000 with no data. Advertises `_meta.steering` and `_meta.goal`.
+
+| Fact | omp | Grade |
+|---|---|---|
+| `agentInfo` | `omp` 19.4.4 | verified |
+| `loadSession` / `sessionCapabilities` | true / `list fork resume close` | verified |
+| `promptCapabilities` | image + embeddedContext | verified |
+| client MCP servers | `http`, `sse`; launches a stdio server from `session/new` (`initialize`, `tools/list`) | verified |
+| `authMethods` | `agent` (the providers in `~/.omp`), plus `terminal` (`type: terminal`, args `--acp-terminal-auth`) once the client advertises `auth.terminal` | verified (shape) |
+| signed out | `session/new` works with no provider; there is then no `model` option | verified |
+| modes and controls | `default` / `plan`, mirrored by a `mode` select; `thinking` (`thought_level`), `model` (`<provider>/<id>`) | verified |
+| `available_commands_update` | after `session/new`: built-ins plus skills as `/skill:<name>` | verified |
+| steering | advertises `_meta.steering.supported`; a steered prompt joins the running turn | verified (`steering-host.ts`) |
+| permissions | bash asks (`allow_once` / `allow_always` / `reject_once` / `reject_always`); writes and edits in `default` never ask | verified |
+| plan review | `plan` writes the plan to `local://<slug>-plan.md` and its `propose` tool asks through a form `elicitation/create` (one `value` select: "Approve and execute" / "Refine plan"), shown as a question card; no `plan_document`. Refine keeps plan mode on and the agent proposes again in the same turn | verified |
+| shell rows | every update repeats the whole `content`: a `$ <command>` echo, the output streamed so far and the same output trimmed; `vendors/omp.rs` keeps the output once | verified |
+| images | the model reads an inline image (answered its colour) | verified |
+| cancel | a stop during `sleep 30` ends the prompt `cancelled`; the next prompt is a turn of its own | verified |
+| restore | `session/resume` keeps the history, no replay, no duplicates; `session/list` import replays sealed turns | verified |
+| teardown | exits on SIGTERM (prints `omp --resume <id>` on stderr, exit 143); no orphan | verified |
+| skills / rules | `~/.omp/agent/skills`, `.omp/skills`, `~/.agents/skills`, `.agents/skills`, `.claude/skills`; `AGENTS.md` / `CLAUDE.md` up to the repo root, `.agents/rules`, `~/.omp/agent/AGENTS.md` and `~/.agents/AGENTS.md`, so the shared prompt needs no link | source (omp 19.4.4 `discovery/`) |
+| own MCP config | `~/.omp/agent/mcp.json`, `.omp/mcp.json`, `.mcp.json` | source |
+| update feed | `build.stencil.so/api/products/omp/latest/<target>?channel=stable` (what `omp.sh/install` reads) | verified |
+
+Open:
+
+- omp in a consult round: `plan` is its read-only mode, but a review question there still ends in `propose`, whose approval goes back to the caller as a question; with nobody approving, a small model (DeepSeek V4.1 Flash) kept proposing for minutes.
+- Windows: omp's `%LOCALAPPDATA%\omp` comes from its install script; omp has not run on Windows.
 
 ## Open items (not yet verified)
 
