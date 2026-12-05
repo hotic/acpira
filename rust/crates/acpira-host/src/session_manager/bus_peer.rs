@@ -218,11 +218,10 @@ impl SessionManager {
       .live_sessions()
       .into_iter()
       .filter_map(|s| {
-        let mut sum = s.summary();
-        let (state, question) = s.list_marks();
+        let (mut sum, (state, question), wake_at) = s.bus_live_snapshot();
         sum.state = state;
         sum.question = question.then_some(true);
-        sum.wake_at = (state == Some(SummaryState::Background)).then(|| s.wake_at()).flatten();
+        sum.wake_at = (state == Some(SummaryState::Background)).then_some(wake_at).flatten();
         serde_json::to_value(&sum).ok().map(|v| (s.id.clone(), v))
       })
       .collect();

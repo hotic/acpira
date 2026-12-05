@@ -23,9 +23,9 @@ const RUNNING_KINDS: [&str; 6] =
   ["user_message_chunk", "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"];
 
 impl AcpSession {
-  pub(crate) fn on_update(self: &Arc<Self>, n: Value) {
+  pub(crate) fn on_update(self: &Arc<Self>, mut n: Value) {
     let session_id = n.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
-    let mut u = n.get("update").cloned().unwrap_or(Value::Null);
+    let mut u = n.get_mut("update").map(Value::take).unwrap_or(Value::Null);
     let kind = u.get("sessionUpdate").and_then(Value::as_str).unwrap_or("").to_owned();
     // A stand-in CLI's project tools on an SSH host read as its native tools
     self.nativize_remote(&session_id, &kind, &mut u);
@@ -46,6 +46,9 @@ impl AcpSession {
     if c.phase.editing {
       if matches!(kind.as_str(), "available_commands_update" | "usage_update") || crate::acp::transport::wire::raw_extension(&u).is_some() {
         let generation = c.proc_gen;
+        if let Some(obj) = n.as_object_mut() {
+          obj.insert("update".to_owned(), u);
+        }
         c.phase.edit_notifications.push(serde_json::json!({ "generation": generation, "notification": n }));
       }
       return;
@@ -266,6 +269,45 @@ impl AcpSession {
       self.touch(&mut c);
       return;
     }
+    // Capture pre-update live-turn shape so streaming chunks can mark exact DirtyTurns and skip refine_controls.
+    let stream_kind = matches!(kind.as_str(), "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update");
+    let turns_before = c.state.turns.len();
+    let (
+      last_blocks_before,
+      idle_before,
+      responded_before,
+      retry_before,
+      had_activity,
+      open_retry_before,
+      continuing_tail_len,
+    ) = if stream_kind {
+      match c.state.turns.last() {
+        Some(Turn::Agent(a)) => {
+          let tail_len = match (kind.as_str(), a.blocks.last()) {
+            ("agent_message_chunk", Some(AgentBlock::Text(t))) if t.streaming == Some(true) => Some(t.markdown.len()),
+            ("agent_thought_chunk", Some(AgentBlock::Thought(t))) if t.streaming == Some(true) => Some(t.text.len()),
+            _ => None,
+          };
+          let open_retry = a
+            .blocks
+            .iter()
+            .rev()
+            .any(|b| matches!(b, AgentBlock::Notice(n) if n.retry.as_ref().is_some_and(|r| r.status == ToolStatus::InProgress)));
+          (Some(a.blocks.len()), a.idle_ms, a.responded_at, a.retry.clone(), a.activity.is_some(), open_retry, tail_len)
+        }
+        _ => (None, None, None, None, false, false, None),
+      }
+    } else {
+      (None, None, None, None, false, false, None)
+    };
+    let tool_loc_before = if matches!(kind.as_str(), "tool_call" | "tool_call_update") {
+      u.get("toolCallId").and_then(Value::as_str).and_then(|id| crate::acp::transcript::normalize::find_tool(&c.state.turns, id))
+    } else {
+      None
+    };
+    let has_async_tasks_before = matches!(kind.as_str(), "tool_call" | "tool_call_update") && !c.state.tasks.tasks.is_empty();
+    let tree_stamp_before = c.tree.summary_stamp();
+    let mode_before = (kind == "tool_call_update" && self.vendor.plan_exit_in_tool_output()).then(|| c.state.controls.mode_id.clone());
     // Claude's task-notification followups stream with no prompt on the wire: show them running only after routing
     // child updates. A nested tool from a detached child can look like ordinary content, but it must not reopen the root.
     self.open_autonomous(&mut c, &kind);
@@ -319,6 +361,8 @@ impl AcpSession {
     } else if c.phase.running {
       self.schedule_usage_poll(&mut c);
     }
+    let mut plan_captured = false;
+    let mut agy_delegated_any = false;
     if matches!(kind.as_str(), "tool_call" | "tool_call_update") {
       let agy_delegated = {
         let Core { tree, state, replaying, .. } = &mut *c;
@@ -326,8 +370,12 @@ impl AcpSession {
         self.vendor == Vendor::Antigravity
           && tree.annotate_antigravity_root(&u, &mut RouteCtx { turn_index, root_turns: &mut state.turns })
       };
+      agy_delegated_any = agy_delegated;
       if agy_delegated {
         self.schedule_antigravity_subagents(&mut c, true);
+      }
+      if self.track_antigravity_swarm_call(&mut c, &u) {
+        agy_delegated_any = true;
       }
       // A delegation that named its child session: the CLI streams the child once it is loaded (`child_sessions.rs`)
       self.load_child_sessions(&mut c);
@@ -337,6 +385,7 @@ impl AcpSession {
       self.drain_terminal(&mut c);
       c.questions.raw.remember(&session_id, &u);
       let plan = capture_plan(&mut c.state.turns, &u);
+      plan_captured = plan.is_some();
       // Kimi 0.41.0 confirms the plan exit in tool output but omits current_mode_update
       let tool_call_id = u.get("toolCallId").and_then(Value::as_str).unwrap_or("");
       if self.vendor.plan_exit_in_tool_output()
@@ -352,13 +401,101 @@ impl AcpSession {
         self.watch_wake(&c);
       }
     }
-    if c.phase.running {
+    let same_live_turn = stream_kind
+      && c.pending_prompt.is_none()
+      && c.state.turns.len() == turns_before
+      && last_blocks_before.is_some()
+      && mode_before.as_ref().is_none_or(|m| *m == c.state.controls.mode_id);
+    let (same_block_count, tail_still_streaming_and_grew, retry_changed, last_is_compaction) = if same_live_turn {
+      match c.state.turns.last() {
+        Some(Turn::Agent(a)) => {
+          let same_len = Some(a.blocks.len()) == last_blocks_before;
+          let grew = continuing_tail_len.is_some_and(|before_len| match (kind.as_str(), a.blocks.last()) {
+            ("agent_message_chunk", Some(AgentBlock::Text(t))) => t.streaming == Some(true) && t.markdown.len() > before_len,
+            ("agent_thought_chunk", Some(AgentBlock::Thought(t))) => t.streaming == Some(true) && t.text.len() > before_len,
+            _ => false,
+          });
+          let compaction = matches!(a.blocks.last(), Some(AgentBlock::Compaction(_)));
+          (same_len, grew, a.retry != retry_before, compaction)
+        }
+        _ => (false, false, true, false),
+      }
+    } else {
+      (false, false, true, false)
+    };
+    // Pure tail append: tail stayed streaming, its text actually grew (excluding compaction/retry markers), no retry
+    // row/label changed, and block count did not change.
+    let pure_tail_chunk = tail_still_streaming_and_grew && same_block_count && !retry_changed && !open_retry_before;
+    let mut activity_changed = false;
+    if c.phase.running && !(pure_tail_chunk && had_activity) {
       let activity = activity_of(&c.state.turns);
-      if let Some(Turn::Agent(last)) = c.state.turns.last_mut() {
+      if let Some(Turn::Agent(last)) = c.state.turns.last_mut()
+        && last.activity != activity
+      {
         last.activity = activity;
+        activity_changed = true;
       }
     }
-    self.touch(&mut c);
+    if same_live_turn {
+      let (idle_after, responded_after) = match c.state.turns.last() {
+        Some(Turn::Agent(a)) => (a.idle_ms, a.responded_at),
+        _ => (None, None),
+      };
+      let head_changed = activity_changed || retry_changed || idle_after != idle_before || responded_after != responded_before;
+      let tree_changed = c.tree.summary_stamp() != tree_stamp_before;
+      let dirty = if pure_tail_chunk {
+        let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
+        d.mark_live_block(last_blocks_before.unwrap_or(1).saturating_sub(1));
+        if head_changed {
+          d.mark_live_head();
+        }
+        d
+      } else if matches!(kind.as_str(), "tool_call" | "tool_call_update") {
+        let cross_turn_risk = plan_captured
+          || agy_delegated_any
+          || has_async_tasks_before
+          || tree_changed
+          || open_retry_before
+          || tool_loc_before.is_some_and(|(ti, _)| ti + 1 < turns_before);
+        if cross_turn_risk {
+          acpira_shared::session_patch::DirtyTurns::ALL
+        } else if kind == "tool_call_update" {
+          if let Some((_, bi)) = tool_loc_before.filter(|_| same_block_count) {
+            let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
+            d.mark_live_block(bi);
+            if head_changed {
+              d.mark_live_head();
+            }
+            d
+          } else if tool_loc_before.is_some() {
+            let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
+            d.mark_live_block(0);
+            d.mark_live_head();
+            d
+          } else {
+            acpira_shared::session_patch::DirtyTurns::ALL
+          }
+        } else {
+          // New `tool_call` in live turn (or merging into an open tool in the live turn): earlier turns stay clean.
+          let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
+          d.mark_live_block(0);
+          d.mark_live_head();
+          d
+        }
+      } else if kind == "agent_message_chunk" && (same_block_count || last_is_compaction || retry_changed || open_retry_before) {
+        // Non-growing or compaction/retry-bearing message chunks can settle an earlier turn's compaction row or retry notice.
+        acpira_shared::session_patch::DirtyTurns::ALL
+      } else {
+        // New text/thought block appended on the live turn: earlier turns stay clean.
+        let mut d = acpira_shared::session_patch::DirtyTurns::CLEAN;
+        d.mark_live_block(0);
+        d.mark_live_head();
+        d
+      };
+      self.touch_stream(&mut c, dirty);
+    } else {
+      self.touch(&mut c);
+    }
     // Kimi reports usage after the prompt response: re-evaluate only the live, successfully completed user turn
     let reevaluate =
       !c.replaying && !c.phase.running && c.compaction.auto_eligible && matches!(kind.as_str(), "usage_update" | "available_commands_update");

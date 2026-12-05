@@ -4,9 +4,8 @@
 use std::sync::Arc;
 
 use acpira_shared::protocol::{HostMsg, RawJson, ViewJson};
-use acpira_shared::session_patch::{ViewParts, raw};
-use acpira_shared::subagents::SubagentSummary;
-use acpira_shared::model_shapes::{ModelMemory, ModelShapes, session_model};
+use acpira_shared::session_patch::{DirtyTurns, ViewParts, raw};
+use acpira_shared::model_shapes::session_model;
 use acpira_shared::transcript::*;
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -16,8 +15,32 @@ use crate::acp::session::host_sidekick::{native_option_shapes, ours};
 use crate::acp::session::queue::queue_snapshot;
 use crate::util::now_ms;
 use crate::acp::transcript::normalize::has_live_async_task;
-use crate::acp::session::{AcpSession, Core};
+use crate::acp::session::{AcpSession, Core, StartOutcome};
 use crate::store::record::{ForkedFrom, ImportedFrom, RecordParts, RecordSource, SessionRecord, TurnPart};
+
+/// Single-lock snapshot of every session metadata field `SessionManager::process_change` inspects.
+pub struct ChangeSnapshot {
+  pub status: SessionStatus,
+  pub running: bool,
+  pub controls_rev: u64,
+  pub summary: SessionSummary,
+  pub list_marks: (Option<SummaryState>, bool),
+  pub wake_at: Option<i64>,
+  pub turn_busy: bool,
+  pub background_running: bool,
+  pub last_stop: Option<TurnStop>,
+  pub start_outcome: Option<StartOutcome>,
+  pub has_ended_lease: bool,
+  pub account_id: Option<String>,
+}
+
+fn opt_arc_eq<T: PartialEq>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+  match (a, b) {
+    (None, None) => true,
+    (Some(x), Some(y)) => Arc::ptr_eq(x, y) || *x == *y,
+    _ => false,
+  }
+}
 
 impl AcpSession {
   /// The list entry of this session
@@ -63,31 +86,95 @@ impl AcpSession {
   /// `list_state`, and beside `Waiting` whether only questions wait (`SessionSummary::question`)
   pub fn list_marks(&self) -> (Option<SummaryState>, bool) {
     let c = self.core.lock();
-    // A child's card (a summoned one may ask long after the root turn ended) waits on the user just the same, unless only
-    // its caller is asked yet
-    let blocks = || visible_turns(&c).filter_map(Turn::as_agent).flat_map(|a| a.blocks.iter());
-    let permission = blocks().any(|b| matches!(b, AgentBlock::Permission(_))) || c.perms.pending.iter().any(|p| p.node_id.is_some());
-    let question = blocks().any(|b| matches!(b, AgentBlock::Question(q) if q.outcome.is_none()))
-      || c.questions.pending.iter().any(|q| q.node_id.is_some() && !c.questions.callers.contains(&q.block_id));
+    Self::list_marks_of(&c, now_ms()).0
+  }
+
+  /// Single-pass computation of `list_marks`, `wake_at`, and `background_running` under an already-held `Core` lock.
+  fn list_marks_of(c: &Core, now: i64) -> ((Option<SummaryState>, bool), Option<i64>, bool) {
+    let wake_at = c.wake.pending(now);
+    let mut permission = c.perms.pending.iter().any(|p| p.node_id.is_some());
+    let mut question = !permission && c.questions.pending.iter().any(|q| q.node_id.is_some() && !c.questions.callers.contains(&q.block_id));
+    if !permission {
+      'turns: for t in visible_turns(c) {
+        if let Some(a) = t.as_agent() {
+          for b in &a.blocks {
+            match b {
+              AgentBlock::Permission(_) => {
+                permission = true;
+                break 'turns;
+              }
+              AgentBlock::Question(q) if q.outcome.is_none() => question = true,
+              _ => {}
+            }
+          }
+        }
+      }
+    }
+    let bg = |c: &Core, wake_at: Option<i64>| wake_at.is_some() || Self::relay_background(c) || has_live_async_task(&c.state);
     if permission || question {
-      return (Some(SummaryState::Waiting), !permission);
+      return ((Some(SummaryState::Waiting), !permission), wake_at, bg(c, wake_at));
     }
     if c.phase.running
       || c.pending_prompt.is_some()
       || c.hooks.gating
       || (matches!(c.status, SessionStatus::Starting | SessionStatus::Ready) && !c.queue.entries.is_empty())
     {
-      return (Some(SummaryState::Working), false);
+      return ((Some(SummaryState::Working), false), wake_at, bg(c, wake_at));
     }
-    let state = match visible_turns(&c).last() {
+    let background_running = bg(c, wake_at);
+    let state = match visible_turns(c).last() {
       // A process crash / lost connection settles the running turn as Cancelled with SessionStatus::Error (matching `lost_connection`)
       Some(Turn::Agent(a)) if a.stop == Some(TurnStop::Error) || (a.stop == Some(TurnStop::Cancelled) && c.status == SessionStatus::Error) => {
         Some(SummaryState::Error)
       }
-      _ if has_live_async_task(&c.state) || Self::relay_background(&c) || c.wake.pending(now_ms()).is_some() => Some(SummaryState::Background),
+      _ if background_running => Some(SummaryState::Background),
       _ => None,
     };
-    (state, false)
+    ((state, false), wake_at, background_running)
+  }
+
+  /// Single-lock snapshot for `SessionManager::process_change` so streaming ticks avoid repeated lock acquisitions and
+  /// redundant full-transcript scans.
+  pub fn change_snapshot(&self) -> ChangeSnapshot {
+    let c = self.core.lock();
+    let now = now_ms();
+    let summary = self.summary_of(&c);
+    let (list_marks, wake_at, background_running) = Self::list_marks_of(&c, now);
+    let last_stop = match visible_turns(&c).last() {
+      Some(Turn::Agent(a)) => a.stop,
+      _ => None,
+    };
+    let turn_busy = c.phase.running || c.pending_prompt.is_some() || c.hooks.gating;
+    let has_ended_lease = c.lease_pin.is_some() && !turn_busy && !Self::relay_background(&c);
+    ChangeSnapshot {
+      status: c.status,
+      running: c.phase.running,
+      controls_rev: c.controls_rev,
+      summary,
+      list_marks,
+      wake_at,
+      turn_busy,
+      background_running,
+      last_stop,
+      start_outcome: c.start_outcome.clone(),
+      has_ended_lease,
+      account_id: c.account_id.clone(),
+    }
+  }
+
+  /// Single-lock metadata for `SessionManager::sessions`: `((state, question), wake_at, completed_at)`.
+  pub fn list_row_snapshot(&self) -> ((Option<SummaryState>, bool), Option<i64>, Option<i64>) {
+    let c = self.core.lock();
+    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
+    (marks, wake_at, completed_at(visible_turns(&c)))
+  }
+
+  /// Single-lock metadata for `SessionManager::own_live`: `(summary, (state, question), wake_at)`.
+  pub fn bus_live_snapshot(&self) -> (SessionSummary, (Option<SummaryState>, bool), Option<i64>) {
+    let c = self.core.lock();
+    let summary = self.summary_of(&c);
+    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
+    (summary, marks, wake_at)
   }
 
   /// What a notification about this session says below its title (`SessionManager::watch_attention`): the open card's
@@ -169,54 +256,111 @@ impl AcpSession {
   }
 
   fn view_encoded(&self) -> (ViewJson, bool, ViewParts) {
-    let (shapes, memory) = (self.deps.policy.model_shapes(&self.agent), self.deps.policy.model_memory(&self.agent));
+    let (shapes, memory) = (self.deps.policy.model_shapes_arc(&self.agent), self.deps.policy.model_memory_arc(&self.agent));
     let mut c = self.core.lock();
     if let Some((rev, status, running, (ref cached_shapes, ref cached_memory), ref full, ref parts)) = c.cached_view
       && rev == c.rev
       && status == c.status
       && running == c.phase.running
-      && *cached_shapes == shapes
-      && *cached_memory == memory
+      && opt_arc_eq(cached_shapes, &shapes)
+      && opt_arc_eq(cached_memory, &memory)
     {
       return (full.clone(), running, parts.clone());
     }
     // Each visible turn is encoded on its own, the last one also block by block when it is an agent turn, and only where
-    // it changed since the last view (`Reuse`): a streamed chunk costs its own blocks, not the transcript. The whole view
-    // is spliced from the same fragments when a viewer needs it (`ViewJson`). Diff sources go without their file texts
-    // (`encode_for_view`): the page asks for them when it needs them
+    // dirty watermarks mark changes since the last view (`Reuse::encode_dirty`): a streamed chunk costs its own tail
+    // block, not a full transcript deep-equality walk. Diff sources go without their file texts (`encode_for_view`).
     let turns = encode_for_view(|| {
       let core = &mut *c;
+      let dirty = core.turns_dirty;
       match core.pending_prompt.as_mut() {
-        Some(p) => core.encoded.encode(&core.state.turns, Some(p)),
+        Some(p) => core.encoded.encode_dirty(&core.state.turns, Some(p), dirty),
         None => match core.state.turns.split_last_mut() {
-          Some((last, before)) => core.encoded.encode(before, Some(last)),
-          None => core.encoded.encode(&[], None),
+          Some((last, before)) => core.encoded.encode_dirty(before, Some(last), dirty),
+          None => core.encoded.encode_dirty(&[], None, dirty),
         },
       }
     });
+    let meta_rev = c.head_meta_rev;
+    // Reuse pre-serialized JSON fragments for unchanged static ViewRef metadata fields.
+    let model_shapes_raw: Option<Arc<RawValue>> = match c.head_cache.model_shapes.as_ref() {
+      Some((cached, raw_val)) if opt_arc_eq(cached, &shapes) => raw_val.clone(),
+      _ => {
+        let encoded = shapes.as_deref().map(|s| Arc::from(raw(s)));
+        c.head_cache.model_shapes = Some((shapes.clone(), encoded.clone()));
+        encoded
+      }
+    };
+    let model_memory_raw: Option<Arc<RawValue>> = match c.head_cache.model_memory.as_ref() {
+      Some((cached, raw_val)) if opt_arc_eq(cached, &memory) => raw_val.clone(),
+      _ => {
+        let encoded = memory.as_deref().map(|m| Arc::from(raw(m)));
+        c.head_cache.model_memory = Some((memory.clone(), encoded.clone()));
+        encoded
+      }
+    };
+    let (controls_raw, sidekick_shapes_raw): (Arc<RawValue>, Option<Arc<RawValue>>) = if c.picks.values.is_empty() {
+      let controls_raw = match c.head_cache.controls.as_ref() {
+        Some((rev, cached)) if *rev == meta_rev => cached.clone(),
+        _ => {
+          let encoded: Arc<RawValue> = Arc::from(raw(&c.state.controls));
+          c.head_cache.controls = Some((meta_rev, encoded.clone()));
+          encoded
+        }
+      };
+      let sidekick_shapes_raw = match c.head_cache.sidekick_shapes.as_ref() {
+        Some((rev, cached_shapes, cached)) if *rev == meta_rev && opt_arc_eq(cached_shapes, &shapes) => cached.clone(),
+        _ => {
+          let has_sidekick = c.state.controls.options.iter().any(ours);
+          let native_sidekick = if has_sidekick { None } else { native_option_shapes(&c.state.controls.options, shapes.as_deref()) };
+          let sidekick_shapes = if has_sidekick { Some(&c.sidekick.shapes) } else { native_sidekick.as_ref() };
+          let encoded = sidekick_shapes.filter(|s| !s.is_empty()).map(|s| Arc::from(raw(s)));
+          c.head_cache.sidekick_shapes = Some((meta_rev, shapes.clone(), encoded.clone()));
+          encoded
+        }
+      };
+      (controls_raw, sidekick_shapes_raw)
+    } else {
+      let picked = picked_controls(&c, shapes.as_deref());
+      let controls_raw: Arc<RawValue> = Arc::from(raw(&picked));
+      let has_sidekick = picked.options.iter().any(ours);
+      let native_sidekick = if has_sidekick { None } else { native_option_shapes(&picked.options, shapes.as_deref()) };
+      let sidekick_shapes = if has_sidekick { Some(&c.sidekick.shapes) } else { native_sidekick.as_ref() };
+      let sidekick_shapes_raw = sidekick_shapes.filter(|s| !s.is_empty()).map(|s| Arc::from(raw(s)));
+      (controls_raw, sidekick_shapes_raw)
+    };
+    let commands_raw: Arc<RawValue> = match c.head_cache.commands.as_ref() {
+      Some((rev, cached)) if *rev == meta_rev => cached.clone(),
+      _ => {
+        // The plugins' slash commands join the agent's own in the menu, a stand-in CLI's skills on its host leading them
+        let merged = self.plugin_commands(&c.state.commands, &c.plugin_state.menus);
+        let merged = crate::acp::local_run::skills::with_commands(merged, &c.state.commands, &c.host_skills);
+        let encoded: Arc<RawValue> = Arc::from(raw(merged.as_deref().unwrap_or(&c.state.commands)));
+        c.head_cache.commands = Some((meta_rev, encoded.clone()));
+        encoded
+      }
+    };
     // A card only the child's caller is asked about is not offered to the user (`relay_escalate`)
-    let subagents = if c.tree.is_empty() {
+    let subagents_raw: Option<Arc<RawValue>> = if c.tree.is_empty() {
       None
     } else {
-      let mut list = c.tree.summaries();
-      for s in &mut list {
-        if s.question.as_ref().is_some_and(|q| c.questions.callers.contains(&q.id)) {
-          s.question = None;
+      let stamp = c.tree.summary_stamp();
+      match c.head_cache.subagents.as_ref() {
+        Some((rev, cached_stamp, cached)) if *rev == meta_rev && *cached_stamp == stamp => cached.clone(),
+        _ => {
+          let mut list = c.tree.summaries();
+          for s in &mut list {
+            if s.question.as_ref().is_some_and(|q| c.questions.callers.contains(&q.id)) {
+              s.question = None;
+            }
+          }
+          let encoded = Some(Arc::from(raw(&list)));
+          c.head_cache.subagents = Some((meta_rev, stamp, encoded.clone()));
+          encoded
         }
       }
-      Some(list)
     };
-    let picked = (!c.picks.values.is_empty()).then(|| picked_controls(&c, shapes.as_ref()));
-    // What each sidekick option runs with once picked, so its row offers its level and Fast before it is picked: the
-    // host's select keeps them beside it, the built-in agent's are read from its models' shapes
-    let controls = picked.as_ref().unwrap_or(&c.state.controls);
-    let has_sidekick = controls.options.iter().any(ours);
-    let native_sidekick = if has_sidekick { None } else { native_option_shapes(&controls.options, shapes.as_ref()) };
-    let sidekick_shapes = if has_sidekick { Some(&c.sidekick.shapes) } else { native_sidekick.as_ref() };
     let queued = queue_snapshot(&c);
-    // The plugins' slash commands join the agent's own in the menu, a stand-in CLI's skills on its host leading them
-    let merged = self.plugin_commands(&c.state.commands, &c.plugin_state.menus);
-    let merged = crate::acp::local_run::skills::with_commands(merged, &c.state.commands, &c.host_skills);
     let head = ViewRef {
       id: &self.id,
       agent: &self.agent,
@@ -230,18 +374,18 @@ impl AcpSession {
       turns: &[],
       running: c.phase.running,
       rev: c.rev,
-      controls,
-      model_shapes: shapes.as_ref(),
-      sidekick_shapes: sidekick_shapes.filter(|s| !s.is_empty()),
-      model_memory: memory.as_ref(),
+      controls: &controls_raw,
+      model_shapes: model_shapes_raw.as_deref(),
+      sidekick_shapes: sidekick_shapes_raw.as_deref(),
+      model_memory: model_memory_raw.as_deref(),
       usage: c.state.usage.as_ref(),
-      commands: merged.as_deref().unwrap_or(&c.state.commands),
+      commands: &commands_raw,
       queued,
       can_steer: self.can_steer_of(&c),
       can_stop_commands: self.can_stop_commands_of(&c),
       goal: c.state.goal.as_ref(),
       goal_actions: self.goal_actions_of(&c),
-      subagents: subagents.as_deref(),
+      subagents: subagents_raw.as_deref(),
       forked_from: c.lineage.forked_from.as_ref().filter(|f| f.turn_index >= 0).map(|f| ForkOrigin {
         session_id: f.session_id.clone(),
         turn_index: f.turn_index,
@@ -253,6 +397,7 @@ impl AcpSession {
     let encoded_head = raw(&head);
     let parts = turns.view(self.id.clone(), self.epoch, c.rev, encoded_head);
     c.encoded.keep(&parts);
+    c.turns_dirty = DirtyTurns::CLEAN;
     let full = ViewJson::of(parts.clone());
     let running = c.phase.running;
     c.cached_view = Some((c.rev, c.status, running, (shapes, memory), full.clone(), parts.clone()));
@@ -271,9 +416,12 @@ impl AcpSession {
   }
 
   pub fn subagent_transcript(&self, id: &str) -> Option<(RawJson, i64, bool)> {
-    let c = self.core.lock();
-    let (turns, rev, running) = c.tree.transcript(id)?;
-    Some((encode_for_view(|| RawJson::new(&turns)), rev, running))
+    self.subagent_transcript_if_newer(id, None)
+  }
+
+  /// Like `subagent_transcript`, returning `None` immediately when the node's rev already equals `known_rev`.
+  pub fn subagent_transcript_if_newer(&self, id: &str, known_rev: Option<i64>) -> Option<(RawJson, i64, bool)> {
+    self.core.lock().tree.transcript_encoded_if_newer(id, known_rev)
   }
 
   /// The whole files behind the `nth` diff of tool call `tool_call_id` (counted in `contents`, or `content` when that is
@@ -412,16 +560,16 @@ struct ViewRef<'a> {
   turns: &'a [Box<RawValue>],
   running: bool,
   rev: i64,
-  controls: &'a SessionControls,
+  controls: &'a RawValue,
   #[serde(skip_serializing_if = "Option::is_none")]
-  model_shapes: Option<&'a ModelShapes>,
+  model_shapes: Option<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  sidekick_shapes: Option<&'a ModelShapes>,
+  sidekick_shapes: Option<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  model_memory: Option<&'a ModelMemory>,
+  model_memory: Option<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
   usage: Option<&'a Usage>,
-  commands: &'a [SlashCommand],
+  commands: &'a RawValue,
   #[serde(skip_serializing_if = "Option::is_none")]
   queued: Option<Vec<QueuedPrompt>>,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -433,7 +581,7 @@ struct ViewRef<'a> {
   #[serde(skip_serializing_if = "Option::is_none")]
   goal_actions: Option<Vec<GoalAction>>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  subagents: Option<&'a [SubagentSummary]>,
+  subagents: Option<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
   forked_from: Option<ForkOrigin>,
   created_at: &'a str,
@@ -700,5 +848,131 @@ mod attention_tests {
     check();
     s.core.lock().state.turns = old;
     check();
+  }
+
+  #[test]
+  fn streaming_view_encoded_with_head_cache_and_dirty_reuse_matches_fresh_view_byte_for_byte() {
+    use super::*;
+    use serde_json::json;
+    let (_dir, s) = test_session(json!({
+      "id": "s", "agent": "claude", "cwd": "/w", "createdAt": "a", "updatedAt": "b",
+      "controls": {
+        "modes": [{ "id": "default", "name": "Default" }],
+        "modeId": "default",
+        "options": [{ "id": "model", "name": "Model", "category": "model", "value": "m1", "options": [{ "id": "m1", "name": "M1" }] }]
+      },
+      "commands": [{ "name": "help", "description": "Help" }],
+      "turns": [
+        { "role": "user", "text": "start" },
+        { "role": "agent", "startedAt": 1000, "blocks": [] }
+      ]
+    }));
+    {
+      let mut c = s.core.lock();
+      c.status = SessionStatus::Ready;
+      c.phase.running = true;
+      c.acp_session_id = Some("acp-1".into());
+    }
+    let check_fresh = || {
+      let cached = s.view_json().0;
+      let mut c = s.core.lock();
+      c.cached_view = None;
+      c.head_cache = crate::acp::session::HeadCache::default();
+      c.encoded = acpira_shared::session_patch::Reuse::default();
+      c.turns_dirty = DirtyTurns::ALL;
+      drop(c);
+      let fresh = s.view_json().0;
+      assert_eq!(cached.get(), fresh.get());
+    };
+    let send = |u| s.on_update(json!({ "sessionId": "acp-1", "update": u }));
+
+    // Initial view + thought + text streaming + tool call + terminal delta + mode change
+    let _ = s.view_json();
+    send(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "think 1" } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": " think 2" } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "tool_call", "toolCallId": "tc1", "kind": "execute", "title": "Run cargo", "status": "in_progress" }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "compiling...\n" } } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "ok\n" } } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "status": "completed" }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Hello" } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": " world" } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "default" }));
+    check_fresh();
+  }
+
+  #[tokio::test]
+  async fn streaming_compaction_and_retry_markers_match_fresh_view_byte_for_byte() {
+    use super::*;
+    use serde_json::json;
+    let (_dir, s) = test_session(json!({
+      "id": "s", "agent": "pi", "cwd": "/w", "createdAt": "a", "updatedAt": "b",
+      "turns": [
+        { "role": "user", "text": "t1" },
+        { "role": "agent", "startedAt": 1000, "blocks": [
+          { "type": "compaction", "id": "text-compaction-1-1", "status": "in_progress" }
+        ] },
+        { "role": "user", "text": "t2" },
+        { "role": "agent", "startedAt": 2000, "blocks": [] }
+      ]
+    }));
+    {
+      let mut c = s.core.lock();
+      c.status = SessionStatus::Ready;
+      c.phase.running = true;
+      c.acp_session_id = Some("acp-1".into());
+      // Open background compaction in earlier turn and clear `restore_interrupted_turns`'s seal on the live turn
+      if let Some(Turn::Agent(a)) = c.state.turns.get_mut(1) {
+        a.blocks = vec![AgentBlock::Compaction(CompactionBlock {
+          id: "text-compaction-1-1".into(),
+          status: CompactionStatus::InProgress,
+          error: None,
+        })];
+      }
+      if let Some(Turn::Agent(a)) = c.state.turns.last_mut() {
+        a.stop = None;
+        a.ended_at = None;
+      }
+      c.invalidate_view_caches();
+    }
+    let check_fresh = || {
+      let cached = s.view_json().0;
+      let mut c = s.core.lock();
+      c.cached_view = None;
+      c.head_cache = crate::acp::session::HeadCache::default();
+      c.encoded = acpira_shared::session_patch::Reuse::default();
+      c.turns_dirty = DirtyTurns::ALL;
+      drop(c);
+      let fresh = s.view_json().0;
+      assert_eq!(cached.get(), fresh.get());
+      cached
+    };
+    let send = |u| s.on_update(json!({ "sessionId": "acp-1", "update": u }));
+
+    let _ = s.view_json();
+    // Start streaming text so tail is streaming with had_activity == true
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "working " } }));
+    check_fresh();
+    // Prose compaction Done settles the earlier turn's text-compaction block AND seals streaming text
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Compaction completed." } }));
+    let v = check_fresh();
+    assert!(v.get().contains(r#""id":"text-compaction-1-1","status":"completed""#));
+    // Resume streaming, then hit prose retry attempt, retry finished, and recovery chunk (pi-acp markers)
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "again " } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Retrying (attempt 1/3, waiting 2s)..." } }));
+    let v = check_fresh();
+    assert!(v.get().contains(r#""attempt":1"#));
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Retry finished, resuming." } }));
+    check_fresh();
+    send(json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "done" } }));
+    check_fresh();
   }
 }

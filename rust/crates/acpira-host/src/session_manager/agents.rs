@@ -143,6 +143,7 @@ impl SessionManager {
         return;
       }
       st.prefs.model_memory.insert(s.agent.clone(), memory);
+      st.memory_cache.remove(&s.agent);
     }
     for other in self.live_sessions() {
       if other.agent == s.agent {
@@ -212,7 +213,11 @@ impl SessionManager {
       learn_shape(st.prefs.model_shapes.as_ref().and_then(|m| m.get(&s.agent)), &controls)
     };
     let Some(next) = next else { return };
-    self.state.lock().prefs.model_shapes.get_or_insert_with(Default::default).insert(s.agent.clone(), next);
+    {
+      let mut st = self.state.lock();
+      st.prefs.model_shapes.get_or_insert_with(Default::default).insert(s.agent.clone(), next);
+      st.shapes_cache.remove(&s.agent);
+    }
     self.save_prefs(&s.agent);
   }
 
@@ -253,12 +258,16 @@ impl SessionManager {
             entry.insert(k.clone(), v.clone());
           }
         }
+        for agent in &changed {
+          st.shapes_cache.remove(agent);
+        }
       }
       for (agent, theirs) in &prefs.model_memory {
         let mut memory = st.prefs.model_memory.get(agent).cloned().unwrap_or_default();
         memory.absorb(theirs);
         if st.prefs.model_memory.get(agent) != Some(&memory) && !memory.recent.is_empty() {
           st.prefs.model_memory.insert(agent.clone(), memory);
+          st.memory_cache.remove(agent);
           if !changed.contains(agent) {
             changed.push(agent.clone());
           }
@@ -462,17 +471,39 @@ impl SessionManager {
 
   /// The parameters each of this agent's models came with, as remembered from its sessions (`model_shapes.rs`)
   pub fn model_shapes(&self, agent: &str) -> Option<ModelShapes> {
-    let mut shapes = self.state.lock().prefs.model_shapes.as_ref().and_then(|s| s.get(agent).cloned())?;
+    self.model_shapes_arc(agent).map(|s| (*s).clone())
+  }
+
+  /// Cached, already-tidied `Arc<ModelShapes>` for `agent` (O(1) clone on every 16 ms view push).
+  pub fn model_shapes_arc(&self, agent: &str) -> Option<Arc<ModelShapes>> {
+    let mut st = self.state.lock();
+    if let Some(cached) = st.shapes_cache.get(agent) {
+      return Some(cached.clone());
+    }
+    let mut shapes = st.prefs.model_shapes.as_ref().and_then(|s| s.get(agent).cloned())?;
     let vendor = crate::acp::vendors::Vendor::of(agent);
     for opts in shapes.values_mut() {
       vendor.tidy_controls(opts);
     }
-    Some(shapes)
+    let arc = Arc::new(shapes);
+    st.shapes_cache.insert(agent.to_owned(), arc.clone());
+    Some(arc)
   }
 
   /// What the user last ran each of this agent's models with
   pub fn model_memory(&self, agent: &str) -> Option<ModelMemory> {
-    self.state.lock().prefs.model_memory.get(agent).cloned()
+    self.model_memory_arc(agent).map(|m| (*m).clone())
+  }
+
+  /// Cached `Arc<ModelMemory>` for `agent` (O(1) clone on every 16 ms view push).
+  pub fn model_memory_arc(&self, agent: &str) -> Option<Arc<ModelMemory>> {
+    let mut st = self.state.lock();
+    if let Some(cached) = st.memory_cache.get(agent) {
+      return Some(cached.clone());
+    }
+    let arc = Arc::new(st.prefs.model_memory.get(agent).cloned()?);
+    st.memory_cache.insert(agent.to_owned(), arc.clone());
+    Some(arc)
   }
 
   /// What a new session of this agent paints before session/new: the probe's or a stored session's options (the built-in

@@ -57,8 +57,10 @@ use serde_json::Value;
 use acpira_shared::inventory::{AgentHealthStage, AgentRuntimeInfo};
 use acpira_shared::model_shapes::{ModelMemory, ModelShapes};
 use acpira_shared::num::Num;
+use acpira_shared::session_patch::DirtyTurns;
 use acpira_shared::slash_commands::restore_command_receipts;
 use acpira_shared::transcript::*;
+use serde_json::value::RawValue;
 
 use crate::acp::agents::pool::AgentPool;
 use crate::acp::agents::registry::AgentRegistry;
@@ -91,8 +93,23 @@ pub struct CompactionPolicy {
   pub auto: bool,
 }
 
-/// What a view shows of the agent's prefs: its model shapes and model memory
-pub type ViewPrefs = (Option<ModelShapes>, Option<ModelMemory>);
+type OptShapes = Option<Arc<ModelShapes>>;
+type OptMemory = Option<Arc<ModelMemory>>;
+type OptRaw = Option<Arc<RawValue>>;
+
+/// What a view shows of the agent's prefs: its model shapes and model memory (shared via `Arc` to avoid deep cloning on every push)
+pub type ViewPrefs = (OptShapes, OptMemory);
+
+/// Pre-serialized `ViewRef` head fragments reused across 16 ms streaming pushes whenever their inputs have not changed.
+#[derive(Default)]
+pub(crate) struct HeadCache {
+  pub controls: Option<(u64, Arc<RawValue>)>,
+  pub model_shapes: Option<(OptShapes, OptRaw)>,
+  pub sidekick_shapes: Option<(u64, OptShapes, OptRaw)>,
+  pub model_memory: Option<(OptMemory, OptRaw)>,
+  pub commands: Option<(u64, Arc<RawValue>)>,
+  pub subagents: Option<(u64, (usize, i64), OptRaw)>,
+}
 
 pub type OnChange = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
@@ -111,9 +128,17 @@ pub trait SessionPolicy: Send + Sync {
   fn model_shapes(&self, _agent: &str) -> Option<ModelShapes> {
     None
   }
+  /// Shared, already-tidied model shapes for `agent` (hot path in `view_encoded`)
+  fn model_shapes_arc(&self, agent: &str) -> Option<Arc<ModelShapes>> {
+    self.model_shapes(agent).map(Arc::new)
+  }
   /// What the user last ran each of `agent`'s models with
   fn model_memory(&self, _agent: &str) -> Option<ModelMemory> {
     None
+  }
+  /// Shared model memory for `agent` (hot path in `view_encoded`)
+  fn model_memory_arc(&self, agent: &str) -> Option<Arc<ModelMemory>> {
+    self.model_memory(agent).map(Arc::new)
   }
   /// The CLIs a host-owned sidekick can run in, with the models each last offered (`host_sidekick.rs`)
   fn sidekick_sources(&self) -> BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
@@ -335,6 +360,26 @@ pub(crate) struct Core {
   pub cached_view: Option<(i64, SessionStatus, bool, ViewPrefs, acpira_shared::protocol::ViewJson, acpira_shared::session_patch::ViewParts)>,
   /// What the last view's turns were encoded from: the next view encodes only the turns and blocks that changed
   pub encoded: acpira_shared::session_patch::Reuse,
+  /// Turn/block mutation watermarks since the last `view_encoded` keep (conservative `ALL` on non-streaming `touch`)
+  pub turns_dirty: DirtyTurns,
+  /// Monotonic counter bumped whenever controls may have changed (gates `learn_shape_of` in `process_change`)
+  pub controls_rev: u64,
+  /// Monotonic counter bumped whenever non-streaming head metadata (controls, commands, picks, callers) may have changed
+  pub head_meta_rev: u64,
+  /// Last session-level background flag fed into `sync_idle`, so streaming chunks skip redundant `idle::tick` scans
+  pub last_idle_bg: bool,
+  /// Cached pre-serialized JSON fragments for unchanged static `ViewRef` fields
+  pub head_cache: HeadCache,
+}
+
+impl Core {
+  /// Mark view, head, control, and turn caches dirty after direct `Core` mutations that drop the lock before `touch()`.
+  pub(crate) fn invalidate_view_caches(&mut self) {
+    self.controls_rev += 1;
+    self.head_meta_rev += 1;
+    self.turns_dirty.mark_all();
+    self.cached_view = None;
+  }
 }
 
 pub struct AcpSession {
@@ -569,6 +614,11 @@ impl AcpSession {
           plugin_state: plugin_hooks::PluginState { menus: record.plugin_menus, ..Default::default() },
           cached_view: None,
           encoded: Default::default(),
+          turns_dirty: DirtyTurns::ALL,
+          controls_rev: 1,
+          head_meta_rev: 1,
+          last_idle_bg: false,
+          head_cache: HeadCache::default(),
         }),
         deps,
         me: me.clone(),
@@ -718,8 +768,36 @@ impl AcpSession {
     if !c.replaying {
       let bg = c.tree.any_running() || Self::relay_background(c) || c.wake.pending(crate::util::now_ms()).is_some();
       sync_idle(&mut c.state, bg);
+      c.last_idle_bg = bg;
     }
     self.refine_controls(c);
+    c.controls_rev += 1;
+    c.head_meta_rev += 1;
+    c.turns_dirty.mark_all();
+    c.rev += 1;
+    c.cached_view = None;
+    (self.deps.on_change)(&self.id, c.phase.running);
+  }
+
+  /// Fast publish path for hot streaming updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
+  /// `tool_call_update`) that leave controls, commands, and non-dirty turns untouched: skips `refine_controls`, skips
+  /// redundant `sync_idle` when `apply_update` just ran `idle::tick` with the same `bg`, and preserves `DirtyTurns`.
+  pub(crate) fn touch_stream(&self, c: &mut Core, mut dirty: DirtyTurns) {
+    if !c.replaying {
+      let bg = c.tree.any_running() || Self::relay_background(c) || c.wake.pending(crate::util::now_ms()).is_some();
+      if bg != c.last_idle_bg {
+        let idle_before = c.state.turns.last().and_then(Turn::as_agent).and_then(|a| a.idle_ms);
+        sync_idle(&mut c.state, bg);
+        c.last_idle_bg = bg;
+        let idle_after = c.state.turns.last().and_then(Turn::as_agent).and_then(|a| a.idle_ms);
+        if idle_after != idle_before {
+          dirty.mark_live_head();
+        }
+      }
+    }
+    c.turns_dirty.from_turn = c.turns_dirty.from_turn.min(dirty.from_turn);
+    c.turns_dirty.live_blocks_from = c.turns_dirty.live_blocks_from.min(dirty.live_blocks_from);
+    c.turns_dirty.live_head |= dirty.live_head;
     c.rev += 1;
     c.cached_view = None;
     (self.deps.on_change)(&self.id, c.phase.running);
@@ -901,4 +979,42 @@ impl AcpSession {
 
 pub(crate) fn num(n: f64) -> Num {
   Num(n)
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+  use super::*;
+  use crate::acp::session::handlers::SessionHandlers;
+  use crate::acp::transport::process::ClientHandlers;
+
+  pub(crate) fn make_session(record: serde_json::Value) -> (tempfile::TempDir, Arc<AcpSession>) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None);
+    let deps = SessionDeps {
+      registry: Arc::new(AgentRegistry::new(&serde_json::json!({}))),
+      log: Arc::new(|_| {}),
+      on_change: Arc::new(|_, _| {}),
+      blobs: store,
+      notify: None,
+      accounts: None,
+      policy: Arc::new(InertPolicy),
+      pool: None,
+      host_mcp: None,
+      shared_mcp: None,
+      plugin_hooks: None,
+      plugin_prompts: None,
+      data_home: None,
+      plugin_runtime: None,
+      remote: None,
+    };
+    (dir, AcpSession::new(serde_json::from_value(record).unwrap(), deps))
+  }
+
+  pub(crate) fn attach_duplex(s: &Arc<AcpSession>, init: Value) -> (Arc<AgentProcess>, tokio::io::DuplexStream) {
+    let gen_id = s.core.lock().proc_gen;
+    let handlers: Arc<dyn ClientHandlers> = Arc::new(SessionHandlers { session: s.me.clone(), gen_id });
+    let (proc, peer) = AgentProcess::from_duplex(init, handlers);
+    s.core.lock().proc = Some(proc.clone());
+    (proc, peer)
+  }
 }

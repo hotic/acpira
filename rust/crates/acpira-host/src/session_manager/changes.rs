@@ -8,8 +8,9 @@ use anyhow::{Result, anyhow};
 use acpira_shared::inventory::{AgentHealth, HealthSource};
 use acpira_shared::transcript::*;
 
-use super::{ATTENTION_SETTLE, Attention, AttentionKind, SessionManager};
+use super::{ATTENTION_SETTLE, Attention, AttentionKind, SessionChangeMemo, SessionListSig, SessionManager};
 use crate::accounts::account_manager::AccountHooks;
+use crate::acp::session::view::ChangeSnapshot;
 use crate::acp::session::{AcpSession, CompactionPolicy, SessionAccountHooks, SessionDeps, SessionPolicy};
 use acpira_shared::model_shapes::{ModelMemory, ModelShapes};
 use crate::store::record::RecordSource;
@@ -19,73 +20,136 @@ impl SessionManager {
   /// What TS onChange did, for one session: list entry, disk, pushes, health, quota, warm pool
   pub(super) fn process_change(&self, id: &str) {
     let Some(s) = self.live(id) else { return };
-    self.learn_shape_of(&s);
-    let ready = s.status() == SessionStatus::Ready;
+    let mut snap = s.change_snapshot();
+    // Promote a standby copy before recording its summary so `mark_owned()`'s fresh `updated_at` reaches the index,
+    // sort order, `save_index()`, `list_sig`, and `emit_sessions()`.
     let promoted = {
-      let mut st = self.state.lock();
-      ready && !st.loading.contains_key(id) && st.pending_copies.remove(id)
-    };
-    if promoted { s.mark_owned(); }
-    let sum = s.summary();
-    {
       let mut st = self.state.lock();
       if st.deleting.contains_key(id) || !st.live.get(id).is_some_and(|live| Arc::ptr_eq(live, &s)) {
         return;
       }
-      match st.index.iter().position(|x| x.id == sum.id) {
-        Some(i) => st.index[i] = sum,
-        None => st.index.insert(0, sum),
-      }
-      sort_index(&mut st.index);
+      snap.status == SessionStatus::Ready && !st.loading.contains_key(id) && st.pending_copies.remove(id)
+    };
+    if promoted {
+      s.mark_owned();
+      snap = s.change_snapshot();
     }
-    if !self.state.lock().pending_copies.contains(id) {
-      self.deps.store.save(s.clone() as Arc<dyn RecordSource>);
-    }
-    self.save_index();
-    let running = s.is_running();
-    let idle_edge = {
+    let list_sig = SessionListSig {
+      summary: snap.summary.clone(),
+      marks: snap.list_marks,
+      wake_at: snap.wake_at,
+      completed_at: snap.summary.completed_at,
+    };
+    let (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool) = {
       let mut st = self.state.lock();
-      if running {
+      if st.deleting.contains_key(id) || !st.live.get(id).is_some_and(|live| Arc::ptr_eq(live, &s)) {
+        return;
+      }
+      let ready = snap.status == SessionStatus::Ready;
+      let index_changed = match st.index.iter().position(|x| x.id == snap.summary.id) {
+        Some(i) if st.index[i] == snap.summary => false,
+        Some(i) => {
+          st.index[i] = snap.summary.clone();
+          sort_index(&mut st.index);
+          true
+        }
+        None => {
+          st.index.insert(0, snap.summary.clone());
+          sort_index(&mut st.index);
+          true
+        }
+      };
+      let is_pending_copy = st.pending_copies.contains(id);
+      let idle_edge = if snap.running {
         st.was_running.insert(id.to_owned());
         false
       } else {
         st.was_running.remove(id)
+      };
+      if let Some(outcome) = &snap.start_outcome
+        && st.health_seen.get(id) != Some(outcome)
+      {
+        st.health_seen.insert(id.to_owned(), outcome.clone());
+        st.health.insert(
+          s.agent.clone(),
+          AgentHealth { stage: outcome.stage, at: outcome.at.clone(), error: outcome.error.clone(), source: HealthSource::Session },
+        );
       }
+      let memo = st.change_memo.entry(id.to_owned()).or_insert_with(|| SessionChangeMemo {
+        epoch: s.epoch,
+        learned_controls_rev: None,
+        pool_ensured: None,
+        last_running: false,
+        list_sig: None,
+      });
+      if memo.epoch != s.epoch {
+        *memo = SessionChangeMemo {
+          epoch: s.epoch,
+          learned_controls_rev: None,
+          pool_ensured: None,
+          last_running: false,
+          list_sig: None,
+        };
+      }
+      // `mark_dirty` already inserts running sessions into `st.was_running`, so track turn starts on the memo itself.
+      let start_edge = snap.running && !memo.last_running;
+      memo.last_running = snap.running;
+      let first_change = memo.list_sig.is_none();
+      let need_learn = ready && memo.learned_controls_rev != Some(snap.controls_rev);
+      if need_learn {
+        memo.learned_controls_rev = Some(snap.controls_rev);
+      }
+      let list_changed = index_changed || promoted || memo.list_sig.as_ref() != Some(&list_sig);
+      if list_changed {
+        memo.list_sig = Some(list_sig);
+      }
+      let need_pool = ready && (memo.pool_ensured.as_ref() != Some(&snap.account_id) || idle_edge);
+      if need_pool {
+        memo.pool_ensured = Some(snap.account_id.clone());
+      }
+      (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool)
     };
+    if need_learn {
+      self.learn_shape_of(&s);
+    }
+    if !is_pending_copy {
+      self.deps.store.save(s.clone() as Arc<dyn RecordSource>);
+    }
+    if index_changed {
+      self.save_index();
+    }
     // The lease outlives the turn until its final record is on disk: another engine opening it must read the ended turn.
     // Taken on any change that finds the turn over (not only the observed edge), so a pin is never left behind
-    if let Some(pin) = s.take_ended_lease() {
+    let ended_lease = if snap.has_ended_lease { s.take_ended_lease() } else { None };
+    if let Some(pin) = ended_lease {
       self.release_after_save(s.clone(), pin);
     }
     // A turn starting or ending moves this session's lease (another engine must not open it mid-turn)
-    self.sync_leases();
+    if first_change || promoted || start_edge || idle_edge || ended_lease.is_some() {
+      self.sync_leases();
+    }
     // Decided before the list goes out, so the push that shows the turn ending already carries the unread dot. Nobody looked
     // means nobody anywhere: a page of another engine showing it subscribes, which the bus counts as watching.
     // Cancelled or errored turns have no finished reply to mark unread (errored turns carry the error dot instead).
     let finished_reply = matches!(
-      s.last_stop(),
+      snap.last_stop,
       Some(TurnStop::EndTurn | TurnStop::MaxTokens | TurnStop::MaxTurnRequests | TurnStop::Refusal)
     );
-    if idle_edge && finished_reply && self.viewers_on(id, None).is_empty() && !self.bus.watching(id) {
+    let marked_unread = if idle_edge && finished_reply && self.viewers_on(id, None).is_empty() && !self.bus.watching(id) {
       self.mark_unread(id);
-    }
+      true
+    } else {
+      false
+    };
     self.emit_session(&s);
-    self.emit_sessions();
-    self.watch_attention(&s);
-    if let Some(outcome) = s.start_outcome() {
-      let mut st = self.state.lock();
-      if st.health_seen.get(id) != Some(&outcome) {
-        st.health_seen.insert(id.to_owned(), outcome.clone());
-        st.health.insert(
-          s.agent.clone(),
-          AgentHealth { stage: outcome.stage, at: outcome.at, error: outcome.error, source: HealthSource::Session },
-        );
-      }
+    if list_changed || marked_unread {
+      self.emit_sessions();
     }
+    self.watch_attention(&s, &snap);
     if idle_edge {
-      match (s.account_id(), &self.deps.accounts, &self.deps.local_accounts) {
+      match (&snap.account_id, &self.deps.accounts, &self.deps.local_accounts) {
         (Some(acc), Some(m), _) => {
-          tokio::spawn(m.refresh_quota(&acc, true));
+          tokio::spawn(m.refresh_quota(acc, true));
         }
         (None, _, Some(l)) => {
           let (l, agent) = (l.clone(), s.agent.clone());
@@ -96,8 +160,8 @@ impl SessionManager {
     }
     // The next session's process, warmed where this one's runs (an SSH host's folder is no folder here, its stand-in
     // is), unless a stand-in's own launch arguments mean no warm process would ever be taken (`lifecycle.rs`)
-    if s.status() == SessionStatus::Ready && !s.remote_stand().is_some_and(|st| st.profile.launches()) {
-      self.pool.ensure(&s.agent, &s.process_cwd(), s.account_id().as_deref());
+    if need_pool && !s.remote_stand().is_some_and(|st| st.profile.launches()) {
+      self.pool.ensure(&s.agent, &s.process_cwd(), snap.account_id.as_deref());
     }
   }
 
@@ -108,30 +172,31 @@ impl SessionManager {
   /// A turn the user cancelled is not announced; one cut by its agent going away is, as an error. Whether the user is
   /// already looking is the shell's call. Plugins hear the same edges as `session.attention`, the lost agent as waiting on
   /// `lost_connection`
-  fn watch_attention(&self, s: &Arc<AcpSession>) {
+  fn watch_attention(&self, s: &Arc<AcpSession>, snap: &ChangeSnapshot) {
     let announce = self.deps.attention.clone();
     let plugins = s.deps.plugin_runtime.as_ref().is_some_and(|rt| rt.hears("session.attention"));
     if announce.is_none() && !plugins {
       return;
     }
-    let id = s.id.clone();
-    let (state, question) = s.list_marks();
+    let (state, question) = snap.list_marks;
     let waiting = state == Some(SummaryState::Waiting);
     let held = |s: &AcpSession| s.turn_busy() || (s.background_running() && s.last_stop() != Some(TurnStop::Error));
-    let busy = held(s);
+    let busy = snap.turn_busy || (snap.background_running && snap.last_stop != Some(TurnStop::Error));
     let (asked, settled) = {
       let mut st = self.state.lock();
       let asked = if waiting {
-        st.was_waiting.insert(id.clone())
+        !st.was_waiting.contains(&s.id) && st.was_waiting.insert(s.id.clone())
       } else {
-        st.was_waiting.remove(&id);
+        st.was_waiting.remove(&s.id);
         false
       };
       let settled = if busy {
-        st.was_busy.insert(id.clone());
+        if !st.was_busy.contains(&s.id) {
+          st.was_busy.insert(s.id.clone());
+        }
         None
-      } else if st.was_busy.remove(&id) {
-        let seq = st.settle_seq.entry(id.clone()).or_default();
+      } else if st.was_busy.remove(&s.id) {
+        let seq = st.settle_seq.entry(s.id.clone()).or_default();
         *seq += 1;
         Some(*seq)
       } else {
@@ -139,6 +204,10 @@ impl SessionManager {
       };
       (asked, settled)
     };
+    if !asked && settled.is_none() {
+      return;
+    }
+    let id = s.id.clone();
     let agent = self.registry().try_get(&s.agent).map(|d| d.name.clone()).unwrap_or_else(|| s.agent.clone());
     if asked {
       let detail = s.attention_detail(true);
@@ -252,8 +321,16 @@ impl SessionPolicy for ManagerPolicy {
     self.me.upgrade().and_then(|m| m.model_shapes(agent))
   }
 
+  fn model_shapes_arc(&self, agent: &str) -> Option<Arc<ModelShapes>> {
+    self.me.upgrade().and_then(|m| m.model_shapes_arc(agent))
+  }
+
   fn model_memory(&self, agent: &str) -> Option<ModelMemory> {
-    self.me.upgrade().and_then(|m| m.state.lock().prefs.model_memory.get(agent).cloned())
+    self.me.upgrade().and_then(|m| m.model_memory(agent))
+  }
+
+  fn model_memory_arc(&self, agent: &str) -> Option<Arc<ModelMemory>> {
+    self.me.upgrade().and_then(|m| m.model_memory_arc(agent))
   }
 
   fn sidekick_sources(&self) -> crate::acp::transport::rpc::BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
@@ -276,5 +353,170 @@ impl SessionPolicy for ManagerPolicy {
 
   fn other_folders(&self, cwd: &str) -> Vec<String> {
     self.me.upgrade().map(|m| m.state.lock().categories.other_folders(cwd)).unwrap_or_default()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use acpira_shared::agent_order::AgentPrefs;
+  use acpira_shared::protocol::HostMsg;
+  use acpira_shared::transcript::{AgentBlock, PermissionBlock, SessionStatus, SummaryState, Turn, TurnStop};
+  use serde_json::json;
+
+  use super::*;
+  use crate::acp::agents::registry::AgentRegistry;
+  use crate::acp::session::AcpSession;
+  use crate::session_manager::{ManagerDeps, SessionManager};
+  use crate::store::record::SessionRecord;
+  use crate::store::transcript_store::TranscriptStore;
+
+  fn test_manager(dir: &std::path::Path) -> Arc<SessionManager> {
+    let store = TranscriptStore::new(dir.join("sessions"), Arc::new(|_| {}), None);
+    let registry = Arc::new(AgentRegistry::new(&serde_json::Value::Null));
+    SessionManager::new(
+      registry,
+      ManagerDeps {
+        store,
+        log: Arc::new(|_| {}),
+        cwd: Arc::new(|| "/w".into()),
+        projects: Arc::new(|| false),
+        default_agent: Arc::new(|| "claude".into()),
+        agent_prefs: Arc::new(AgentPrefs::default),
+        run_in_terminal: Arc::new(|_, _, _, _| {}),
+        toast: Arc::new(|_, _| {}),
+        accounts: None,
+        local_accounts: None,
+        compaction: Arc::new(|| CompactionPolicy { at_tokens: 0.0, auto: false }),
+        plan_auto_approve: Arc::new(Vec::new),
+        ssh_local_agents: Arc::new(Default::default),
+        hidden: Arc::new(Default::default),
+        scope: Arc::new(|| "workspace".into()),
+        shared_mcp: None,
+        plugin_hooks: None,
+        plugin_prompts: None,
+        plugin_runtime: None,
+        host_mcp: None,
+        lease_root: dir.to_path_buf(),
+        bus: false,
+        attention: None,
+        remote: None,
+        browser: None,
+      },
+    )
+  }
+
+  #[tokio::test]
+  async fn process_change_gates_redundant_work_and_matches_full_sessions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = test_manager(dir.path());
+    let record: SessionRecord = serde_json::from_value(json!({
+      "id": "s1", "agent": "claude", "cwd": "/w", "title": "hello", "createdAt": "a", "updatedAt": "2026-01-01T00:00:00Z",
+      "turns": [
+        { "role": "user", "text": "hi" },
+        { "role": "agent", "startedAt": 1000, "blocks": [] }
+      ]
+    }))
+    .unwrap();
+    let session = AcpSession::new(record, mgr.session_deps());
+    {
+      let mut c = session.core.lock();
+      c.status = SessionStatus::Ready;
+      c.phase.running = true;
+      c.acp_session_id = Some("acp-1".into());
+    }
+    mgr.state.lock().live.insert("s1".into(), session.clone());
+
+    let emitted = Arc::new(parking_lot::Mutex::new(Vec::<Vec<SessionSummary>>::new()));
+    let viewer = mgr.attach(None);
+    let sink_emitted = emitted.clone();
+    viewer.subscribe(Arc::new(move |msg| {
+      if let HostMsg::Sessions { sessions } = msg {
+        sink_emitted.lock().push(sessions);
+      }
+    }));
+
+    // First process_change populates index and emits Sessions with Working state
+    mgr.process_change("s1");
+    assert_eq!(emitted.lock().len(), 1);
+    assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
+    assert_eq!(emitted.lock().last().unwrap()[0].state, Some(SummaryState::Working));
+
+    // Clear sync_due timer so we can verify streaming chunks do NOT schedule save_index
+    mgr.state.lock().sync_due = None;
+
+    // Stream text chunks: summary and list_marks are unchanged -> no redundant save_index or emit_sessions
+    for text in ["one", " two", " three"] {
+      session.on_update(json!({ "sessionId": "acp-1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": text } } }));
+      mgr.process_change("s1");
+    }
+    assert_eq!(emitted.lock().len(), 1, "streaming chunks with unchanged list state must not re-emit sessions");
+    assert!(mgr.state.lock().sync_due.is_none(), "unchanged summary must not schedule save_index");
+    assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
+
+    // Permission card opens -> Waiting state must emit and match full sessions()
+    {
+      let mut c = session.core.lock();
+      if let Some(Turn::Agent(a)) = c.state.turns.last_mut() {
+        a.blocks.push(AgentBlock::Permission(PermissionBlock {
+          id: "p1".into(),
+          title: "Run".into(),
+          command: None,
+          description: None,
+          plan_id: None,
+          default_to_no: None,
+          options: vec![],
+        }));
+      }
+    }
+    mgr.process_change("s1");
+    assert_eq!(emitted.lock().len(), 2);
+    assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
+    assert_eq!(emitted.lock().last().unwrap()[0].state, Some(SummaryState::Waiting));
+
+    // Permission resolved and turn ends -> emits settled summary matching full sessions()
+    {
+      let mut c = session.core.lock();
+      c.phase.running = false;
+      if let Some(Turn::Agent(a)) = c.state.turns.last_mut() {
+        a.blocks.pop();
+        a.stop = Some(TurnStop::EndTurn);
+        a.ended_at = Some(2000);
+      }
+    }
+    mgr.process_change("s1");
+    assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
+    assert_eq!(emitted.lock().last().unwrap()[0].completed_at, Some(2000));
+
+    // A second turn starting after `mark_dirty` already inserted into `was_running` still fires `start_edge` -> `sync_leases`
+    mgr.leases.sync(&Default::default());
+    assert!(mgr.leases.held().is_empty());
+    mgr.mark_dirty("s1", true);
+    session.core.lock().phase.running = true;
+    mgr.process_change("s1");
+    assert!(mgr.leases.held().contains(&"s1".to_owned()), "turn start after mark_dirty must still sync leases");
+
+    // Promoting a standby copy updates `updated_at` in index and emitted sessions before sorting
+    let old_updated = "2020-01-01T00:00:00Z";
+    let record2: SessionRecord = serde_json::from_value(json!({
+      "id": "s2", "agent": "claude", "cwd": "/w", "title": "standby", "createdAt": "a", "updatedAt": old_updated, "turns": []
+    }))
+    .unwrap();
+    let s2 = AcpSession::new(record2, mgr.session_deps());
+    s2.core.lock().status = SessionStatus::Ready;
+    {
+      let mut st = mgr.state.lock();
+      st.live.insert("s2".into(), s2.clone());
+      st.pending_copies.insert("s2".into());
+    }
+    mgr.process_change("s2");
+    let pushed_s2 = emitted.lock().last().unwrap().iter().find(|x| x.id == "s2").unwrap().clone();
+    assert_ne!(pushed_s2.updated_at, old_updated, "promoted standby must carry mark_owned()'s fresh updated_at");
+    assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
+
+    // `forget` clears `change_memo` entry without leaking
+    mgr.forget("s2");
+    assert!(!mgr.state.lock().change_memo.contains_key("s2"));
   }
 }

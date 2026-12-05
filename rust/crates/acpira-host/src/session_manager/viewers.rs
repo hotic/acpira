@@ -101,9 +101,9 @@ impl SessionManager {
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
-          let (state, question) = l.list_marks();
+          let ((state, question), wake_at, completed_at) = l.list_row_snapshot();
           // The index entry is written with the record; the live session knows a turn's end first
-          let s = SessionSummary { question: question.then_some(true), wake_at: l.wake_at(), completed_at: l.completed_at(), ..s };
+          let s = SessionSummary { question: question.then_some(true), wake_at, completed_at, ..s };
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),
@@ -260,12 +260,16 @@ impl SessionManager {
         continue;
       }
       v.emit(view.get_or_insert_with(|| s.view_msg()).clone());
-      let obs = v.state.lock().observing.clone();
-      let Some((sid, sub)) = obs.filter(|(sid, _)| *sid == s.id) else { continue };
-      if let Some((turns, rev, running)) = s.subagent_transcript(&sub) {
+      let Some((sid, sub, last_rev)) = ({
+        let vs = v.state.lock();
+        vs.observing.as_ref().filter(|(sid, _)| *sid == s.id).map(|(sid, sub)| (sid.clone(), sub.clone(), vs.last_subagent_rev))
+      }) else {
+        continue;
+      };
+      if let Some((turns, rev, running)) = s.subagent_transcript_if_newer(&sub, last_rev) {
         let fresh = {
           let mut vs = v.state.lock();
-          let fresh = vs.last_subagent_rev != Some(rev);
+          let fresh = vs.observing.as_ref().is_some_and(|(osid, osub)| *osid == sid && *osub == sub) && vs.last_subagent_rev != Some(rev);
           if fresh {
             vs.last_subagent_rev = Some(rev);
           }
@@ -295,7 +299,8 @@ impl SessionManager {
 
   /// Owner: a watched subagent's transcript goes to the engines observing it when its rev moved since the last send
   pub(super) fn publish_node(&self, s: &AcpSession, node: &str) {
-    let Some((turns, rev, running)) = s.subagent_transcript(node) else { return };
+    let Some(last_rev) = self.state.lock().node_watch.get(&(s.id.clone(), node.to_owned())).copied() else { return };
+    let Some((turns, rev, running)) = s.subagent_transcript_if_newer(node, last_rev) else { return };
     {
       let mut st = self.state.lock();
       match st.node_watch.get_mut(&(s.id.clone(), node.to_owned())) {

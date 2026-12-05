@@ -469,6 +469,7 @@ impl AcpSession {
   /// queue prompts meanwhile: session/new's defaults never flash, and a first prompt never runs under them
   pub fn hold_settings(&self, settings: &TurnSettings) {
     let mut c = self.core.lock();
+    c.head_meta_rev += 1;
     c.cached_view = None;
     let config = settings.config.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), v.clone()));
     let mode = settings.mode_id.clone().filter(|m| !m.is_empty()).map(|m| (MODE_PICK.to_owned(), m));
@@ -753,6 +754,8 @@ impl AcpSession {
   /// over the options and modes an earlier session of this agent showed
   pub fn preview_controls(&self, known: &SessionControls, settings: Option<&TurnSettings>) {
     let mut c = self.core.lock();
+    c.controls_rev += 1;
+    c.head_meta_rev += 1;
     c.cached_view = None;
     self.seed_ultracode(&mut c, settings);
     let remembered_mode = settings.and_then(|s| s.mode_id.clone());

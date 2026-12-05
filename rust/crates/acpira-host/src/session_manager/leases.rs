@@ -22,8 +22,16 @@ impl SessionPolicy for MirrorPolicy {
     self.0.model_shapes(agent)
   }
 
+  fn model_shapes_arc(&self, agent: &str) -> Option<Arc<acpira_shared::model_shapes::ModelShapes>> {
+    self.0.model_shapes_arc(agent)
+  }
+
   fn model_memory(&self, agent: &str) -> Option<acpira_shared::model_shapes::ModelMemory> {
     self.0.model_memory(agent)
+  }
+
+  fn model_memory_arc(&self, agent: &str) -> Option<Arc<acpira_shared::model_shapes::ModelMemory>> {
+    self.0.model_memory_arc(agent)
   }
 
   fn claim(&self, _session: &str) -> Option<Result<u64, String>> {

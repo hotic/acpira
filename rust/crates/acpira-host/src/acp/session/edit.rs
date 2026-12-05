@@ -512,6 +512,7 @@ impl AcpSession {
           c.phase.editing = false;
           c.phase.running = false;
           c.phase.staging = false;
+          c.invalidate_view_caches();
           std::mem::take(&mut c.phase.edit_notifications)
         };
         self.replay_edit_notifications(notes, Some(sid.as_str()), true);
@@ -594,6 +595,7 @@ impl AcpSession {
         c.phase.editing = false;
         c.phase.running = false;
         c.phase.staging = false;
+        c.invalidate_view_caches();
         (std::mem::take(&mut c.phase.edit_notifications), replaced)
       };
       // Only the new session's command inventory replays, never old content or usage
@@ -686,6 +688,7 @@ impl AcpSession {
           c.state.turns.truncate(keep);
           c.lineage.truncated(keep);
           self.relay_truncate(&mut c, keep);
+          c.invalidate_view_caches();
         }
         c.retry_pending = true;
       }
@@ -729,6 +732,7 @@ impl AcpSession {
         c.state.turns.truncate(keep);
         c.lineage.truncated(keep);
         self.relay_truncate(&mut c, keep);
+        c.invalidate_view_caches();
         c.retry_pending = true;
       }
       self.clone().prompt_inner(user.text, vec![], Origin::Subagents, None, None).await;
@@ -747,6 +751,7 @@ impl AcpSession {
       c.state.turns.truncate(keep);
       c.lineage.truncated(keep);
       self.relay_truncate(&mut c, keep);
+      c.invalidate_view_caches();
       c.retry_pending = true;
     }
     self.prompt(user.text, drafts, false, None, plan_id).await;
