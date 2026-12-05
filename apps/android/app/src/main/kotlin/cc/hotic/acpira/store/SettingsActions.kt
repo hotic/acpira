@@ -36,7 +36,7 @@ fun pickDefaultAgent(agents: List<AgentInfo>, preferred: AgentId): AgentId {
 
 /** Switches an agent on or off for new sessions; the last one on stays on (the desktop greys its switch out) */
 fun AppModel.setAgentEnabled(id: AgentId, on: Boolean) {
-  if (!on && agents.filter { it.disabled != true }.map { it.id } == listOf(id)) return
+  if (!on && launchable.map { it.id } == listOf(id)) return
   val rest = settings.disabledAgents.filter { it != id }
   val next = if (on) rest else rest + id
   update(settings.copy(disabledAgents = next), "disabledAgents", ids(next))

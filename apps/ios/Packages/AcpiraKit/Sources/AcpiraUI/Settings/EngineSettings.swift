@@ -126,17 +126,21 @@ struct SettingLabel: View {
 /// enabled installed agent
 func pickDefaultAgent(_ agents: [AgentInfo], _ preferred: AgentId) -> AgentId {
   guard let own = agents.first(where: { $0.id == preferred }), own.disabled == true || own.available == false else { return preferred }
-  let open = launchable(agents)
+  let open = agents.filter { $0.disabled != true }
   return (open.first { $0.available != false } ?? (own.disabled == true ? open.first : nil))?.id ?? preferred
 }
 
-/// The agent's mark and name, and "Off" while it is switched off
+/// The agent's mark and name, and "Not installed" or "Off" while new sessions cannot start on it
 struct AgentRow: View {
   let agent: AgentInfo
 
   var body: some View {
     LabeledContent {
-      if agent.disabled == true { Text(web: t("mobile.settings.agentOff"), paragraph: false) }
+      if agent.available == false {
+        Text(web: t("mobile.agent.notInstalled"), paragraph: false)
+      } else if agent.disabled == true {
+        Text(web: t("mobile.settings.agentOff"), paragraph: false)
+      }
     } label: {
       Label {
         Text(verbatim: agent.name).lineLimit(1)
@@ -155,15 +159,17 @@ struct AgentSettingsPage: View {
   var body: some View {
     let agent = model.agent(id)
     let settings = model.settings ?? .defaults
-    let enabled = model.agents.filter { $0.disabled != true }
+    let enabled = launchable(model.agents)
+    // Not installed on that computer: it reads off whatever is stored, and the switch waits for the install
+    let missing = agent.available == false
     Form {
       Section {
-        Toggle(isOn: Binding(get: { agent.disabled != true }, set: { model.setAgentEnabled(id, $0) })) {
+        Toggle(isOn: Binding(get: { agent.disabled != true && !missing }, set: { model.setAgentEnabled(id, $0) })) {
           Text(web: t("settings.agent.enable"), paragraph: false)
         }
         .tint(.green)
         // The last agent on stays on: a new session needs one
-        .disabled(enabled.map(\.id) == [id])
+        .disabled(enabled.map(\.id) == [id] || missing)
       }
       if hasAccountMenu(agent) {
         AccountQuotaSection(agent: agent, accounts: model.accounts.filter { $0.agent == id })

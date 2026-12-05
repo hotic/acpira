@@ -95,10 +95,10 @@ val LocalHiddenModels = compositionLocalOf<Map<String, Map<String, List<String>>
 @Composable
 internal fun AgentsSections(model: AppModel) {
   val agents = model.agents
-  // Switched-off agents are not offered; a default that was switched off reads as the agent new sessions fall back to
+  // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions fall back to
   FormSection(t("mobile.settings.agents")) {
     PickRow(
-      t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true }.map { it.id },
+      t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true && it.available != false }.map { it.id },
       name = { id -> model.agent(id).name }, tag = "settings.defaultAgent", onPick = model::setDefaultAgent,
     )
   }
@@ -171,7 +171,9 @@ private fun ColumnScope.AgentList(model: AppModel, agents: List<AgentInfo>) {
         ) {
           VendorMark(a.id, a.name, Palette.fg2, size = Metrics.rowMark, fit = true)
           Text(a.name, color = Palette.fg1, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-          if (a.disabled == true) Text(t("mobile.settings.agentOff"), color = Palette.fg2, fontSize = Type.text1)
+          // Not installed on that computer reads before a stored off: the switch means nothing until it is there
+          val state = if (a.available == false) "mobile.agent.notInstalled" else if (a.disabled == true) "mobile.settings.agentOff" else null
+          if (state != null) Text(t(state), color = Palette.fg2, fontSize = Type.text1)
           Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
         }
       }
@@ -258,13 +260,15 @@ internal fun FormPage(model: AppModel, title: String, actions: @Composable () ->
 fun AgentSettingsScreen(model: AppModel, id: String) {
   val agent = model.agent(id)
   val settings = model.settings
-  val enabled = model.agents.filter { it.disabled != true }
+  val enabled = model.launchable
+  // Not installed on that computer: it reads off whatever is stored, and the switch waits for the install
+  val missing = agent.available == false
   LaunchedEffect(id) { model.loadControls(id) }
   FormPage(model, agent.name) {
     FormCard {
       // The last agent on stays on: a new session needs one
       SwitchRow(
-        t("settings.agent.enable"), agent.disabled != true, tag = "agent.enable", enabled = enabled.map { it.id } != listOf(id),
+        t("settings.agent.enable"), agent.disabled != true && !missing, tag = "agent.enable", enabled = enabled.map { it.id } != listOf(id) && !missing,
       ) { model.setAgentEnabled(id, it) }
     }
     if (hasAccountMenu(agent)) AccountQuotaSection(model, agent)

@@ -300,18 +300,15 @@ class AppModel(
   fun agent(id: String): AgentInfo = agents.firstOrNull { it.id == id } ?: AgentInfo(id, id)
 
   /**
-   * The agents a new session can offer, in the user's order (agentOrder.ts launchable): the switched-off ones left out,
-   * the ones not installed kept, so the agent ring shows them dimmed (apps/ios `launchable`)
+   * The agents a new session can start on, in the user's order (agentOrder.ts launchable): switched on and installed on
+   * that computer. One whose CLI is missing reads as off and comes back once it is found
    */
   val launchable: List<AgentInfo>
     get() {
       val order = settings.agentOrder
-      return agents.filter { it.disabled != true && it.id !in settings.disabledAgents }
+      return agents.filter { it.disabled != true && it.id !in settings.disabledAgents && it.available != false }
         .sortedBy { a -> order.indexOf(a.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
-
-  /** Agents a new session can start on right now: [launchable] and installed */
-  val startable: List<AgentInfo> get() = launchable.filter { it.available != false }
 
   /** A chat's folder: directly inside [chatRoot], in either separator (sessionTree.ts isChatFolder) */
   fun isChat(cwd: String): Boolean {

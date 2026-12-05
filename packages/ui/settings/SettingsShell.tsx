@@ -5,6 +5,7 @@ import type { ModelShapes } from '@acpira/shared/modelShapes';
 import type { AgentInventory } from '@acpira/shared/inventory';
 import type { AccountAction, AgentInstallProgress } from '@acpira/shared/protocol';
 import type { SettingKey, SettingsView } from '@acpira/shared/settings';
+import { launchable } from '@acpira/shared/agentOrder';
 import type { SubagentGroup, SubagentPersona } from '@acpira/shared/subagents';
 import type { Locale } from '@acpira/shared/i18n/core';
 import { AppearanceContext, appearanceDataAttrs, type Appearance, type AxisKey } from '../appearance';
@@ -246,8 +247,8 @@ export function SettingsShell(p: SettingsShellProps) {
   const remote = useConnections() !== undefined;
   // Remote access (paired devices) once the engine answered for it (remote/access.ts); it heads the same page
   const access = useRemoteAccess();
-  // The agents on, for the dialog's switch: the last one cannot be switched off
-  const enabledAgents = p.agents.filter(a => !a.disabled);
+  // The agents on and installed, for the dialog's switch: the last one cannot be switched off
+  const enabledAgents = launchable(p.agents);
   // Desktop: the rail takes the chat column's width (the same stored value, clamped as Shell clamps it), so the sheet does not
   // jump sideways when the page switches
   const [columnWidth] = usePreferredPaneWidth('sessionPaneW');
@@ -372,7 +373,7 @@ export function SettingsShell(p: SettingsShellProps) {
                       env={p.env}
                       on={p.on}
                       busy={busy}
-                      enabled={!agent.disabled}
+                      enabled={!agent.disabled && agent.available !== false}
                       last={enabledAgents.length === 1 && enabledAgents[0]!.id === agent.id}
                       onEnabled={on => p.on.setSetting('disabledAgents', on
                         ? p.settings.disabledAgents.filter(id => id !== agent.id)

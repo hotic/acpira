@@ -381,7 +381,7 @@ export struct SettingsPage {
       FormSection({ title: t('mobile.settings.agents') }) {
         PickRow({
           label: t('settings.defaultAgent'), value: this.model.defaultAgent(), tag: 'settings.defaultAgent',
-          choices: this.model.agents.filter((a: AgentInfo) => a.disabled !== true).map((a: AgentInfo) => choice(a.id, a.name)),
+          choices: this.model.agents.filter((a: AgentInfo) => a.disabled !== true && a.available !== false).map((a: AgentInfo) => choice(a.id, a.name)),
           onPick: (v: string) => this.model.setDefaultAgent(v)
         })
       }
@@ -510,7 +510,10 @@ export struct SettingsPage {
                 .fontColor($r('app.color.fg1'))
                 .maxLines(1)
                 .layoutWeight(1)
-              if (a.disabled === true) {
+              // Not installed on that computer reads before a stored off: the switch means nothing until it is there
+              if (a.available === false) {
+                Text(t('mobile.agent.notInstalled')).fontSize(Type.text1).fontColor($r('app.color.fg2'))
+              } else if (a.disabled === true) {
                 Text(t('mobile.settings.agentOff')).fontSize(Type.text1).fontColor($r('app.color.fg2'))
               }
               Lucide({ name: 'chevronRight', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
@@ -524,7 +527,7 @@ export struct SettingsPage {
         .id(`settings.agent:${a.id}`)
         .onClick(() => this.routes.agent(a.id))
       // No index in the key: a move keeps every row, only the moved one changes place
-      }, (a: AgentInfo) => `${a.id}:${a.name}:${a.disabled === true}`)
+      }, (a: AgentInfo) => `${a.id}:${a.name}:${a.disabled === true}:${a.available === false}`)
         .onMove((from: number, to: number) => this.model.moveAgent(from, to))
     }
     .scrollBar(BarState.Off)
@@ -686,8 +689,9 @@ export struct AgentSettingsPage {
       FormSection() {
         // The last agent on stays on: a new session needs one
         SwitchRow({
-          label: t('settings.agent.enable'), on: this.agent()?.disabled !== true, tag: 'agent.enable',
-          active: !(this.model.agents.filter((a: AgentInfo) => a.disabled !== true).length === 1 && this.agent()?.disabled !== true),
+          // Not installed on that computer: it reads off whatever is stored, and the switch waits for the install
+          label: t('settings.agent.enable'), on: this.agent()?.disabled !== true && this.agent()?.available !== false, tag: 'agent.enable',
+          active: this.agent()?.available !== false && !(this.model.startable().length === 1 && this.model.startable()[0].id === this.agentId),
           onChange: (on: boolean) => this.model.setAgentEnabled(this.agentId, on)
         })
       }

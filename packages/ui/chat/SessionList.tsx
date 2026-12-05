@@ -938,7 +938,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 <DropdownMenu.Trigger render={<button type="button" data-land="agents" data-part="session-new" className={NAV_ROW}><span className={NAV_LEAD}><SquarePen className="size-icon" strokeWidth={1.5} /></span><span className="min-w-0 truncate">{t('session.new')}</span></button>} />
                 <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="start" width="md"><DropdownMenu.Popup>
                   <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-                    {fresh.map(a => <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined} onClick={() => onNew(a.id)}>
+                    {fresh.map(a => <DropdownMenu.Item key={a.id} onClick={() => onNew(a.id)}>
                       <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
                     </DropdownMenu.Item>)}
                   </div>

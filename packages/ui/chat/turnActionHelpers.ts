@@ -125,7 +125,7 @@ export function turnOutputTps(turn: AgentTurn): number | undefined {
 }
 
 // The fork menu's agents: the ones the plus menu offers, in its order, with the session's own agent first (forking
-// onto it is the plain fork). An agent the list no longer has (switched off since) is still offered first
+// onto it is the plain fork). An agent the list no longer has (switched off or uninstalled since) is still offered first
 export function forkTargets(agents: AgentInfo[], current: AgentId): AgentInfo[] {
   const open = launchable(agents);
   const own = open.find(a => a.id === current) ?? agents.find(a => a.id === current);

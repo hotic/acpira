@@ -19,8 +19,10 @@ export function arrangeAgents<A extends AgentInfo>(list: A[], prefs: AgentPrefs)
     .map(x => x.a);
 }
 
-// Agents a new-session entry point offers (the plus menu, the default agent picker)
-export const launchable = (agents: AgentInfo[]) => agents.filter(a => !a.disabled);
+// Agents a new-session entry point offers (the plus menu, the default agent picker): switched on and installed. One whose
+// CLI is missing counts as off wherever it would be offered and comes back by itself once the CLI is found, so a fresh
+// install lists only what the machine has; not probed yet (`available` undefined) still counts as installed
+export const launchable = (agents: AgentInfo[]) => agents.filter(a => !a.disabled && a.available !== false);
 
 // Keep this machine's order and enabled choices, but probe availability where a new session would actually run.
 // Older peers omit their agent list: unknown stays selectable instead of inheriting a missing local CLI.
@@ -40,7 +42,7 @@ export function agentsForFolder(agents: AgentInfo[], cwd: string | undefined, ho
 export function pickDefaultAgent(agents: AgentInfo[], preferred: AgentId): AgentId {
   const own = agents.find(a => a.id === preferred);
   if (!own || (!own.disabled && own.available !== false)) return preferred;
-  const open = launchable(agents);
+  const open = agents.filter(a => !a.disabled);
   const installed = open.find(a => a.available !== false);
   return (installed ?? (own.disabled ? open[0] : undefined))?.id ?? preferred;
 }

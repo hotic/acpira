@@ -840,7 +840,7 @@ export class AppModel implements ListHost {
 
   /** Switches an agent on or off for new sessions; the last one on stays on */
   setAgentEnabled(id: string, on: boolean): void {
-    const enabled = this.agents.filter((a: AgentInfo) => a.disabled !== true).map((a: AgentInfo) => a.id);
+    const enabled = this.startable().map((a: AgentInfo) => a.id);
     if (!on && enabled.length === 1 && enabled[0] === id) {
       return;
     }

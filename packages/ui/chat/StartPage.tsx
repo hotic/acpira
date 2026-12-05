@@ -58,12 +58,10 @@ export function StartPicker({ open, agents, current, onPick }: { open: boolean; 
             onPointerMove={() => { if (settling) setSettling(false); }}>
             {offered.map(a => {
               const sel = a.id === pick;
-              const off = a.available === false;
-              const why = t('agent.notInstalled');
               return (
-                <button key={a.id} type="button" role="radio" aria-checked={sel} disabled={off} title={off ? `${a.name}${t('common.metaSep')}${why}` : a.name}
+                <button key={a.id} type="button" role="radio" aria-checked={sel} title={a.name}
                   onClick={() => { if (!sel) { setSettling(true); setWant(a.id); onPick(a.id); } }}
-                  className={cn('inline-flex h-ctl-sm shrink-0 items-center rounded-md px-2 transition-[background-color,color] duration-300 ease-(--start-ease) disabled:opacity-40',
+                  className={cn('inline-flex h-ctl-sm shrink-0 items-center rounded-md px-2 transition-[background-color,color] duration-300 ease-(--start-ease)',
                     sel ? 'bg-active text-fg-strong' : cn('text-fg-3', !settling && 'enabled:hover:bg-hover enabled:hover:text-fg-1'))}>
                   <AgentMark id={a.id} name={a.name} />
                   <span className={cn('grid transition-[grid-template-columns,opacity] duration-300 ease-(--start-ease)', sel ? 'grid-cols-[1fr] opacity-100' : 'grid-cols-[0fr] opacity-0')}>

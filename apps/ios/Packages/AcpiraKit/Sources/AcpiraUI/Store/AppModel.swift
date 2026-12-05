@@ -37,8 +37,9 @@ public enum Route: Hashable {
   }
 }
 
-/// agentOrder.ts launchable: the agents a new session can start with, the disabled ones left out
-func launchable(_ agents: [AgentInfo]) -> [AgentInfo] { agents.filter { $0.disabled != true } }
+/// agentOrder.ts launchable: the agents a new session can start with, switched on and installed on that computer (one
+/// whose CLI is missing reads as off, and comes back once it is found)
+func launchable(_ agents: [AgentInfo]) -> [AgentInfo] { agents.filter { $0.disabled != true && $0.available != false } }
 
 /// A short confirmation floating over the screen (copied, pinned, forked …), with an action when the step can be taken
 /// back (a deleted session, a project taken off the list)

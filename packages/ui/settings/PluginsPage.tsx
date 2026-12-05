@@ -23,8 +23,9 @@ import { ComputerUseTile, SkinPicker, UserPluginTile } from './UserPlugins';
 import { PLUGIN_KIND_LABEL } from './search';
 
 // Settings → Models: a tile per agent (the built-in one and any a plugin adds among them) with its switch (an off agent
-// leaves the new-session entry points, acpira.disabledAgents) and its gear, which opens the agent's dialog with its
-// models; dragging a tile (or Alt+arrow on it) reorders the agents everywhere they are listed (acpira.agentOrder).
+// leaves the new-session entry points, acpira.disabledAgents, and one not installed reads off) and its gear, which opens
+// the agent's dialog with its models; dragging a tile (or Alt+arrow on it) reorders the agents everywhere they are listed
+// (acpira.agentOrder).
 // Settings → Plugins: every plugin the user has in one list, filtered by what it adds (shared/plugins.ts PLUGIN_KINDS);
 // the skin in effect is picked at the head of the Appearance filter. Drafted in lab/plugin-home.preview.tsx
 
@@ -376,8 +377,11 @@ function AgentTiles({ agents, inventories, filter, resetKey, onReorder, onDisabl
   const settled = pending.order ?? ids;
   const byId = new Map(agents.map(a => [a.id, a]));
   const shown = settled.map(id => byId.get(id)).filter((a): a is AgentInfo => !!a);
+  // What the switch stores. A tile shows on only when its CLI is there too (agentOrder.ts launchable): a missing one reads
+  // off whatever is stored, and lights up by itself once installed unless it was switched off by hand
   const enabled = (a: AgentInfo) => pending.enabled?.[a.id] ?? !a.disabled;
-  const enabledCount = shown.filter(enabled).length;
+  const offered = (a: AgentInfo) => enabled(a) && a.available !== false;
+  const offeredCount = shown.filter(offered).length;
   const visible = filter ? shown.filter(filter) : shown;
 
   const commit = (next: AgentId[]) => {
@@ -399,8 +403,8 @@ function AgentTiles({ agents, inventories, filter, resetKey, onReorder, onDisabl
       dataAttr="data-agent-tile"
       onReorder={commit}
       renderTile={(a, { dragging }) => {
-        const on = enabled(a);
-        const last = on && enabledCount === 1;
+        const on = offered(a);
+        const last = on && offeredCount === 1;
         const runningInstall = installs?.find(i => i.status === 'running');
         const updating = runningInstall?.agent === a.id;
         const blockedBy = runningInstall && runningInstall.agent !== a.id
@@ -434,6 +438,8 @@ function AgentTile({ agent: a, on, last, dragging, inventory, updating, blockedB
   const vendor = VENDOR[a.id] ?? a.vendor;
   const desc = builtin ? t('settings.plugins.builtinDesc') : vendor ? t('settings.plugins.officialCli', { vendor }) : t('settings.plugins.acpAgent');
   const missing = a.available === false || inventory?.binary === null;
+  // Nothing to switch on yet: the switch leads to the dialog, where the install is
+  const absent = a.available === false;
   const version = missing ? undefined : inventoryVersion(inventory);
   const versionStatus = missing ? 'settings.plugins.notInstalled' : inventory ? 'settings.fact.versionUnknown' : 'settings.agent.probing';
   const settings = t('settings.plugins.settings', { name: a.name });
@@ -449,9 +455,9 @@ function AgentTile({ agent: a, on, last, dragging, inventory, updating, blockedB
           <span className="truncate text-3 text-fg-3">{desc}</span>
         </span>
         <span data-no-drag className="flex shrink-0 items-center">
-          <Switch checked={on} disabled={last} onCheckedChange={onToggle}
+          <Switch checked={on} disabled={last} onCheckedChange={absent ? onOpen : onToggle}
             aria-label={t('settings.agent.enabled', { agent: a.name })}
-            title={last ? t('settings.agent.lastEnabled') : t('settings.agent.enabled', { agent: a.name })} />
+            title={last ? t('settings.agent.lastEnabled') : absent ? t('agent.notInstalled') : t('settings.agent.enabled', { agent: a.name })} />
         </span>
       </div>
       {/* The version on the left, after Built in for the agent that ships inside Acpira (which never shows a CLI probe or
