@@ -98,21 +98,100 @@ const MAX_PREFIXES = 16;
 const MAX_HISTORY_CHARS = 256 * 1024;
 const PREFIX_IDLE_MS = 5_000;
 
-// Tokenize each complete side before diffing so multiline strings and comments
-// keep their grammar state across line boundaries and omitted context. `theme`: the scheme whose colours the tokens get
-export async function tokenizeCode(text: string, language: Language | null, theme: CodeTheme, pause?: () => Promise<void>,
-  progress?: (lines: readonly CodeToken[][]) => void, prefixes?: CodePrefixCache): Promise<CodeToken[][]> {
-  if (!language) return sourceLines(text).map(line => [{ text: line }]);
+async function loadGrammar(language: Language) {
   const h = await getHighlighter();
   let task = loading.get(language);
   if (!task) { task = h.loadLanguage(grammars[language]()); loading.set(language, task); }
   await task;
+  return h;
+}
+
+async function tokenizeLinesRange(
+  h: Awaited<ReturnType<typeof createHighlighterCore>>,
+  lines: string[],
+  from: number,
+  to: number,
+  language: Language,
+  theme: CodeTheme,
+  initialState: GrammarState | undefined,
+  pause?: () => Promise<void>,
+  progress?: (lines: readonly CodeToken[][]) => void,
+  out: CodeToken[][] = [],
+  checkpointLimit?: number,
+): Promise<{ out: CodeToken[][]; state: GrammarState | undefined; failedState: boolean }> {
+  let state = initialState;
+  for (let at = from, budget = FIRST_SLICE; at < to;) {
+    const started = performance.now();
+    // The slice: whole lines up to `budget` characters, at least one; `tokenized` leaves out blank lines and lines past
+    // MAX_LINE
+    let end = at;
+    let chars = 0;
+    let tokenized = 0;
+    // Stop just before the unfinished line to take its incoming grammar state.
+    const limit = checkpointLimit !== undefined && at < checkpointLimit ? checkpointLimit : to;
+    while (end < limit && (end === at || chars < budget)) {
+      const size = lines[end++]!.length + 1;
+      chars += size;
+      if (size <= MAX_LINE && /\S/.test(lines[end - 1]!)) tokenized += size;
+    }
+    const tokens = h.codeToTokensBase(lines.slice(at, end).join('\n'), { lang: language, theme: THEMES[theme], grammarState: state, tokenizeMaxLineLength: MAX_LINE });
+    for (const line of tokens) out.push(mergeTokens(line, theme));
+    at = end;
+    if (at < to || checkpointLimit !== undefined) {
+      state = h.getLastGrammarState(tokens);
+      if (checkpointLimit !== undefined && !state && at < to) {
+        return { out, state: undefined, failedState: true };
+      }
+    }
+    if (at < to) {
+      // A slice of blank or skipped lines alone says nothing of the rate, and keeps the budget
+      if (tokenized) budget = Math.max(1, Math.min(budget * 2, Math.round(tokenized * SLICE_MS / Math.max(1, performance.now() - started))));
+      progress?.(out);
+    }
+    await pause?.();
+  }
+  return { out, state, failedState: false };
+}
+
+// Tokenize each complete side before diffing so multiline strings and comments
+// keep their grammar state across line boundaries and omitted context. `theme`: the scheme whose colours the tokens get
+export async function tokenizeCode(text: string, language: Language | null, theme: CodeTheme, pause?: () => Promise<void>,
+  progress?: (lines: readonly CodeToken[][]) => void, prefixes?: CodePrefixCache): Promise<CodeToken[][]> {
+  return (await tokenizeCodeInternal(text, language, theme, 0, pause, progress, prefixes)).lines;
+}
+
+// Like tokenizeCode, but when `fromLine > 0` and the prefix cache hits on the same grammar identity, returns only lines
+// starting at `fromLine` so streaming fences avoid O(N^2) worker postMessage structured-cloning.
+export async function tokenizeCodeIncremental(
+  text: string,
+  language: Language | null,
+  theme: CodeTheme,
+  fromLine: number,
+  pause?: () => Promise<void>,
+  prefixes?: CodePrefixCache,
+): Promise<{ lines: CodeToken[][]; fromLine: number }> {
+  return tokenizeCodeInternal(text, language, theme, fromLine, pause, undefined, prefixes);
+}
+
+async function tokenizeCodeInternal(
+  text: string,
+  language: Language | null,
+  theme: CodeTheme,
+  fromLine: number,
+  pause?: () => Promise<void>,
+  progress?: (lines: readonly CodeToken[][]) => void,
+  prefixes?: CodePrefixCache,
+): Promise<{ lines: CodeToken[][]; fromLine: number }> {
+  if (!language) return { lines: sourceLines(text).map(line => [{ text: line }]), fromLine: 0 };
+  const h = await loadGrammar(language);
   const grammar = prefixes && h.getLanguage(language);
   const hit = prefixes?.find(p => p.grammar === grammar && p.theme === theme && text.startsWith(p.source));
   const suffix = hit ? text.slice(hit.source.length) : text;
   // Shiki also normalizes CRLF inside a slice. Preserve the original slice boundaries
   // for double CRs, whose second normalization would otherwise depend on the checkpoint.
-  if (prefixes && suffix.includes('\r\r\n')) return tokenizeCode(text, language, theme, pause, progress);
+  if (prefixes && suffix.includes('\r\r\n')) {
+    return { lines: await tokenizeCode(text, language, theme, pause, progress), fromLine: 0 };
+  }
   const source = suffix.replace(/\r\n/g, '\n');
   const lines = pause || prefixes ? source.split('\n') : [source];
   const out = hit ? hit.lines.slice() : [];
@@ -140,7 +219,7 @@ export async function tokenizeCode(text: string, language: Language | null, them
       if (prefixes && !state) {
         const full = await tokenizeCode(text, language, theme);
         await pause?.();
-        return full;
+        return { lines: full, fromLine: 0 };
       }
       if (grammar && state && at === lines.length - 1) {
         checkpoint = { grammar, theme, source: text.slice(0, text.lastIndexOf('\n') + 1), lines: out.slice(), state };
@@ -171,6 +250,63 @@ export async function tokenizeCode(text: string, language: Language | null, them
       }
     }
   }
-  return out;
+  // Only slice off `fromLine` when the cached prefix matched on the same grammar identity, so lazy embedded
+  // grammar loads (which invalidate `hit`) still send back every updated line.
+  if (fromLine > 0 && hit && hit.lines.length >= fromLine && fromLine <= out.length) {
+    return { lines: out.slice(fromLine), fromLine };
+  }
+  return { lines: out, fromLine: 0 };
+}
+
+// Tokenize old and new diff sides while sharing the tokenization of identical leading lines: the prefix runs once,
+// captures Shiki's immutable GrammarState, and both diverging tails resume from that exact state.
+export async function tokenizeDiffSides(
+  oldText: string | undefined,
+  newText: string | undefined,
+  language: Language,
+  theme: CodeTheme,
+  pause?: () => Promise<void>,
+): Promise<{ oldTokens: CodeToken[][]; newTokens: CodeToken[][] }> {
+  if (oldText === undefined && newText === undefined) return { oldTokens: [], newTokens: [] };
+  if (oldText === undefined) return { oldTokens: [], newTokens: await tokenizeCode(newText!, language, theme, pause) };
+  if (newText === undefined) return { oldTokens: await tokenizeCode(oldText, language, theme, pause), newTokens: [] };
+  if (oldText.includes('\r\r\n') || newText.includes('\r\r\n')) {
+    const [oldTokens, newTokens] = await Promise.all([
+      tokenizeCode(oldText, language, theme, pause),
+      tokenizeCode(newText, language, theme, pause),
+    ]);
+    return { oldTokens, newTokens };
+  }
+  const oldLines = oldText.replace(/\r\n/g, '\n').split('\n');
+  const newLines = newText.replace(/\r\n/g, '\n').split('\n');
+  const sharedLimit = Math.min(oldLines.length, newLines.length);
+  let prefixLen = 0;
+  while (prefixLen < sharedLimit && oldLines[prefixLen] === newLines[prefixLen]) prefixLen++;
+  if (prefixLen === 0) {
+    const [oldTokens, newTokens] = await Promise.all([
+      tokenizeCode(oldText, language, theme, pause),
+      tokenizeCode(newText, language, theme, pause),
+    ]);
+    return { oldTokens, newTokens };
+  }
+  const h = await loadGrammar(language);
+  const prefix = await tokenizeLinesRange(h, oldLines, 0, prefixLen, language, theme, undefined, pause, undefined, [], prefixLen);
+  if (prefixLen === oldLines.length && prefixLen === newLines.length) {
+    return { oldTokens: prefix.out, newTokens: prefix.out };
+  }
+  if (prefix.failedState || !prefix.state) {
+    const [oldTokens, newTokens] = await Promise.all([
+      tokenizeCode(oldText, language, theme, pause),
+      tokenizeCode(newText, language, theme, pause),
+    ]);
+    return { oldTokens, newTokens };
+  }
+  const oldTokens = prefixLen < oldLines.length
+    ? (await tokenizeLinesRange(h, oldLines, prefixLen, oldLines.length, language, theme, prefix.state, pause, undefined, prefix.out.slice())).out
+    : prefix.out;
+  const newTokens = prefixLen < newLines.length
+    ? (await tokenizeLinesRange(h, newLines, prefixLen, newLines.length, language, theme, prefix.state, pause, undefined, prefix.out.slice())).out
+    : prefix.out;
+  return { oldTokens, newTokens };
 }
 

@@ -1,4 +1,4 @@
-import { cloneElement, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { Block, Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, type BlockProps, type Components, type ExtraProps } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
 import { createMathPlugin } from '@streamdown/math';
@@ -24,13 +24,23 @@ import { TASK_NOTE_TAG, isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from
 
 // singleDollarTextMath stays off: "$5 and $10" in prose must not become math.
 // cjk relaxes CommonMark's flanking rules so `**…。**范围` still closes the bold run when punctuation meets a CJK letter
-const PLUGINS = { cjk, math: createMathPlugin(), mermaid: mermaidDiagram };
+const MATH_PLUGIN = createMathPlugin();
+const PLUGINS = { cjk, math: MATH_PLUGIN, mermaid: mermaidDiagram };
+const PLUGINS_NO_MATH = { cjk, mermaid: mermaidDiagram };
 // Module-level: streamdown's top-level memo compares props by reference, so every config object must be stable
 const LINK_SAFETY = { enabled: false };
 const { raw: rehypeRaw, sanitize: rehypeSanitize, harden: rehypeHarden } = defaultRehypePlugins;
 if (!rehypeRaw || !rehypeSanitize || !rehypeHarden) throw new Error('streamdown default rehype plugins missing');
+const TASK_SANITIZE = withTaskNotes(rehypeSanitize);
 // Rewrite file:// before sanitize/harden; urlTransform runs too late and harden would paint ` [blocked]`.
-const REHYPE = [rehypeRaw, rewriteFileHrefs, rewriteTaskNotes, withTaskNotes(rehypeSanitize), rehypeHarden, wrapListItemRuns];
+const REHYPE = [rehypeRaw, rewriteFileHrefs, rewriteTaskNotes, TASK_SANITIZE, rehypeHarden, wrapListItemRuns];
+// Plain Markdown without `<` or `|` has no raw HTML, task notifications or GFM tables (rehypeRaw's HTML parser only
+// changes table whitespace); keeping sanitize + harden preserves identical attribute and URL filtering.
+const REHYPE_NO_RAW = [rewriteFileHrefs, TASK_SANITIZE, rehypeHarden, wrapListItemRuns];
+// rehype-katex renders both `$$...$$` spans and fenced/raw `language-math` blocks (```math / ~~~math).
+const FENCED_OR_RAW_MATH = /(?:`{3,}|~{3,})[ \t]*math\b|language-math\b/i;
+const needsMath = (content: string) =>
+  content.includes('$$') || ((content.includes('```') || content.includes('~~~') || content.includes('language-math')) && FENCED_OR_RAW_MATH.test(content));
 const REPLY_CLASS = 'acp-prose flex min-w-0 flex-col gap-gap text-1 text-fg-1';
 const THOUGHT_CLASS = 'acp-prose acp-thought flex min-w-0 flex-col gap-gap text-2 text-fg-2';
 // Static mode renders the whole markdown at once without splitting into blocks; passing a single-element splitter skips
@@ -66,26 +76,31 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   useEffect(() => () => onBusy?.(false), [onBusy]);
   // The turn heading already indicates waiting before the first visible words.
   if (!smooth.text.trim()) return null;
+  const content = isolateTaskNotes(smooth.text);
+  // Keep top-level plugin arrays stable while streaming so Streamdown never resets per-block plugin caches mid-turn;
+  // SettlingBlock narrows plugins per block while streaming, and static mode narrows them directly here.
+  const hasMath = busy || needsMath(content);
+  const hasRaw = busy || content.includes('<') || content.includes('|');
   return (
     <MarkdownImages.Provider value={block.images}>
     <LiveBlocks.Provider value={blocks}>
     <Streamdown
-      mode={streaming || animating ? 'streaming' : 'static'}
-      isAnimating={streaming || animating}
+      mode={busy ? 'streaming' : 'static'}
+      isAnimating={busy}
       animated={animated}
       controls={false}
       lineNumbers={false}
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
       linkSafety={LINK_SAFETY}
-      rehypePlugins={REHYPE}
-      plugins={PLUGINS}
+      rehypePlugins={hasRaw ? REHYPE : REHYPE_NO_RAW}
+      plugins={hasMath ? PLUGINS : PLUGINS_NO_MATH}
       components={COMPONENTS}
       BlockComponent={SettlingBlock}
       parseMarkdownIntoBlocksFn={busy ? blocks.parse : STATIC_BLOCKS}
       className={tone === 'thought' ? THOUGHT_CLASS : REPLY_CLASS}
     >
-      {isolateTaskNotes(smooth.text)}
+      {content}
     </Streamdown>
     </LiveBlocks.Provider>
     </MarkdownImages.Provider>
@@ -158,53 +173,186 @@ export function createLiveBlocks(resume: boolean): LiveBlocksState {
 
 const LiveBlocks = createContext<LiveBlocksState | undefined>(undefined);
 
-// One stripped plugin list per animated list, so a settled block keeps a stable `rehypePlugins` and Block's memo holds
-const settledPlugins = new WeakMap<object, BlockProps['rehypePlugins']>();
+type RehypeList = NonNullable<BlockProps['rehypePlugins']>;
 
-// A live block's glyph runs and the plugin list that draws them, one per streamdown animate plugin (it keeps one per
-// block), so the list stays stable across passes and Block's memo holds while the content does
-const runPlugins = new WeakMap<object, { state: GlyphRunState; list: BlockProps['rehypePlugins'] }>();
+// Bit 0: block contains `$$` or fenced/raw math (` ```math ` / `~~~math`); bit 1: block contains `<` or `|`
+// (needs rehypeRaw + rewriteTaskNotes).
+const blockVariant = (content: string) =>
+  (needsMath(content) ? 1 : 0) | (content.includes('<') || content.includes('|') ? 2 : 0);
+
+const noMathRemark = new WeakMap<object, BlockProps['remarkPlugins']>();
+function remarkForBlock(remarkPlugins: BlockProps['remarkPlugins'], hasMath: boolean): BlockProps['remarkPlugins'] {
+  if (hasMath || !remarkPlugins) return remarkPlugins;
+  let stripped = noMathRemark.get(remarkPlugins);
+  if (!stripped) {
+    stripped = remarkPlugins.filter(p => p !== MATH_PLUGIN.remarkPlugin);
+    noMathRemark.set(remarkPlugins, stripped);
+  }
+  return stripped;
+}
+
+function buildRehypeVariant(
+  list: RehypeList,
+  variant: number,
+  drop?: unknown,
+  replace?: { from: unknown; to: RehypeList[number] },
+): RehypeList {
+  const keepMath = (variant & 1) !== 0;
+  const keepRaw = (variant & 2) !== 0;
+  const out: RehypeList[number][] = [];
+  for (const p of list) {
+    if (p === drop) continue;
+    if (!keepMath && p === MATH_PLUGIN.rehypePlugin) continue;
+    if (!keepRaw && (p === rehypeRaw || p === rewriteTaskNotes)) continue;
+    out.push(replace && p === replace.from ? replace.to : p);
+  }
+  return out;
+}
+
+// Per-list cached variant tuples (indexed 0..3 by blockVariant) so Block's reference-equality memo stays intact.
+const settledPlugins = new WeakMap<object, (RehypeList | undefined)[]>();
+const animatedPlugins = new WeakMap<object, (RehypeList | undefined)[]>();
+
+function settledRehypeList(animatePlugin: NonNullable<BlockProps['animatePlugin']>, rehypePlugins: RehypeList, variant: number): RehypeList {
+  let table = settledPlugins.get(rehypePlugins);
+  if (!table) {
+    table = [];
+    settledPlugins.set(rehypePlugins, table);
+  }
+  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant, animatePlugin.rehypePlugin);
+}
+
+function animatedRehypeList(rehypePlugins: RehypeList, variant: number): RehypeList {
+  if (variant === 3) return rehypePlugins;
+  let table = animatedPlugins.get(rehypePlugins);
+  if (!table) {
+    table = [];
+    animatedPlugins.set(rehypePlugins, table);
+  }
+  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant);
+}
+
 // A run is drawn as a fading span until its fade has surely ended (the CSS duration, --stream-char-duration, plus a frame or two)
 const RUN_FADE_MS = STREAM_DURATION_MS + 40;
-// Gives each block's glyph run plugin its own name (see glyphRunPlugins)
-let glyphRunPluginSeq = 0;
 
-function glyphRunPlugins(animatePlugin: NonNullable<BlockProps['animatePlugin']>, rehypePlugins: NonNullable<BlockProps['rehypePlugins']>) {
-  let entry = runPlugins.get(animatePlugin);
-  if (!entry) {
-    const state = createGlyphRuns();
-    const plugin = () => (tree: Parameters<typeof applyGlyphRuns>[1]) => applyGlyphRuns(state, tree, performance.now(), RUN_FADE_MS);
-    // streamdown (2.6) caches its unified processors by the plugins' function names, so one name for every block ran the
-    // first block's run state everywhere: a seeded resume never reached the state that drew, and a new block faded only
-    // past the character count of another one
-    Object.defineProperty(plugin, 'name', { value: `acpGlyphRuns${++glyphRunPluginSeq}` });
-    entry = { state, list: rehypePlugins.map(p => (p === animatePlugin.rehypePlugin ? plugin : p)) };
-    runPlugins.set(animatePlugin, entry);
+// streamdown (2.6) caches its unified processors by plugin function name (100-entry LRU). Minting a new name per block
+// built a fresh unified pipeline for every streamed paragraph and evicted cached processors; leasing a small pool of
+// named slots keeps concurrent live tail blocks isolated while reusing compiled processors across the session.
+interface GlyphSlot {
+  state: GlyphRunState;
+  plugin: () => (tree: Parameters<typeof applyGlyphRuns>[1]) => void;
+  inUse: boolean;
+  committed: boolean;
+  acquiredAt: number;
+  lists: WeakMap<object, (RehypeList | undefined)[]>;
+}
+const glyphSlots: GlyphSlot[] = [];
+const MAX_UNCOMMITTED_POOL = 16;
+const STALE_UNCOMMITTED_MS = 1000;
+
+export function acquireGlyphSlot(): GlyphSlot {
+  const now = performance.now();
+  for (const slot of glyphSlots) {
+    if (!slot.inUse) {
+      slot.inUse = true;
+      slot.committed = false;
+      slot.acquiredAt = now;
+      slot.state = createGlyphRuns();
+      return slot;
+    }
   }
-  return entry;
+  // Reclaim stale uncommitted slots (e.g. SSR or abandoned concurrent renders from earlier ticks) once the pool
+  // reaches its soft cap, never stealing a sibling slot acquired during the current render pass.
+  if (glyphSlots.length >= MAX_UNCOMMITTED_POOL) {
+    for (const slot of glyphSlots) {
+      if (!slot.committed && now - slot.acquiredAt > STALE_UNCOMMITTED_MS) {
+        slot.inUse = true;
+        slot.acquiredAt = now;
+        slot.state = createGlyphRuns();
+        return slot;
+      }
+    }
+  }
+  const slot: GlyphSlot = {
+    state: createGlyphRuns(),
+    plugin: () => (tree: Parameters<typeof applyGlyphRuns>[1]) => applyGlyphRuns(slot.state, tree, performance.now(), RUN_FADE_MS),
+    inUse: true,
+    committed: false,
+    acquiredAt: now,
+    lists: new WeakMap(),
+  };
+  Object.defineProperty(slot.plugin, 'name', { value: `acpGlyphRuns_${glyphSlots.length}` });
+  glyphSlots.push(slot);
+  return slot;
+}
+
+export function releaseGlyphSlot(slot: GlyphSlot): void {
+  slot.inUse = false;
+  slot.committed = false;
+}
+
+function slotRehypeList(slot: GlyphSlot, animatePlugin: NonNullable<BlockProps['animatePlugin']>, rehypePlugins: RehypeList, variant: number): RehypeList {
+  let table = slot.lists.get(rehypePlugins);
+  if (!table) {
+    table = [];
+    slot.lists.set(rehypePlugins, table);
+  }
+  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant, undefined, { from: animatePlugin.rehypePlugin, to: slot.plugin });
+}
+
+/** @internal Exposed for unit tests verifying slot reuse across streamed blocks. */
+export function glyphSlotPoolSize(): number {
+  return glyphSlots.length;
 }
 
 function SettlingBlock(props: BlockProps) {
   const live = useContext(LiveBlocks);
   const { animatePlugin, rehypePlugins } = props;
+  const inTail = !!live && !!animatePlugin && !!rehypePlugins && props.index >= live.count - ANIMATED_TAIL_BLOCKS;
+  const usingRuns = inTail && live.runs;
+  const slotRef = useRef<GlyphSlot | undefined>(undefined);
+  const ownerRef = useRef<object | undefined>(undefined);
+
+  // Use useLayoutEffect so `committed` flips synchronously on commit and settled/unmounted slots return immediately.
+  useLayoutEffect(() => {
+    if (!usingRuns) {
+      slotRef.current = undefined;
+      ownerRef.current = undefined;
+      return;
+    }
+    const slot = slotRef.current;
+    if (slot) {
+      slot.inUse = true;
+      slot.committed = true;
+    }
+    return () => {
+      if (slot) releaseGlyphSlot(slot);
+    };
+  }, [usingRuns]);
+
   if (!live || !animatePlugin || !rehypePlugins) return <Block {...props} />;
-  if (props.index >= live.count - ANIMATED_TAIL_BLOCKS) {
-    if (live.runs) {
-      const runs = glyphRunPlugins(animatePlugin, rehypePlugins);
-      if (live.resume) seedGlyphRuns(runs.state);
-      return <Block {...props} animatePlugin={null} rehypePlugins={runs.list} />;
+  const variant = blockVariant(props.content);
+  const remarkPlugins = remarkForBlock(props.remarkPlugins, (variant & 1) !== 0);
+  if (inTail) {
+    if (usingRuns) {
+      let slot = slotRef.current;
+      if (!slot) {
+        slot = acquireGlyphSlot();
+        slotRef.current = slot;
+        ownerRef.current = animatePlugin;
+      } else if (ownerRef.current !== animatePlugin) {
+        slot.state = createGlyphRuns();
+        ownerRef.current = animatePlugin;
+      }
+      if (live.resume) seedGlyphRuns(slot.state);
+      return <Block {...props} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={slotRehypeList(slot, animatePlugin, rehypePlugins, variant)} />;
     }
     // The plugin counts rendered characters, which never exceed the markdown source, so every glyph of this
     // render counts as already shown; Block's commit then records the real count for the next chunk
     if (live.resume) animatePlugin.setPrevContentLength(props.content.length);
-    return <Block {...props} />;
+    return <Block {...props} remarkPlugins={remarkPlugins} rehypePlugins={animatedRehypeList(rehypePlugins, variant)} />;
   }
-  let plain = settledPlugins.get(rehypePlugins);
-  if (!plain) {
-    plain = rehypePlugins.filter(plugin => plugin !== animatePlugin.rehypePlugin);
-    settledPlugins.set(rehypePlugins, plain);
-  }
-  return <Block {...props} animatePlugin={null} rehypePlugins={plain} />;
+  return <Block {...props} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={settledRehypeList(animatePlugin, rehypePlugins, variant)} />;
 }
 
 // streamdown routes fenced code through `code` and inline through `inlineCode`, telling them apart by a `data-block`

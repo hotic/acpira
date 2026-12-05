@@ -1,5 +1,6 @@
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { compactReview } from '../panel/FileViewer';
+import { elementHasFocusOrSelection, initialChunkIndices } from '../markdown/CodeBlock';
 import { lastRead, sameRead, type DirListing } from '../panel/api';
 
 it('merges touching context, keeps line numbers, and counts complete hunks even across the cap', () => {
@@ -45,4 +46,63 @@ it('compares host reads structurally and keeps recently used project roots and f
   expect(dirs.get('0')?.['']).toBe(listing);
   expect(dirs.get('0')?.d139).toBe(listing);
   expect(dirs.get('0')?.d0).toBeUndefined();
+});
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it('picks initial diff chunk indices from the viewport approach anchor (top, middle, bottom)', () => {
+  expect(initialChunkIndices(10, 0)).toEqual([0, 1]);
+  expect(initialChunkIndices(10, 1)).toEqual([8, 9]);
+  expect(initialChunkIndices(10, 0.5)).toEqual([4, 5]);
+  expect(initialChunkIndices(10, -0.5)).toEqual([0, 1]);
+  expect(initialChunkIndices(10, 2)).toEqual([8, 9]);
+  expect(initialChunkIndices(2, 1)).toEqual([0, 1]);
+  expect(initialChunkIndices(1, 1)).toEqual([0, 0]);
+});
+
+it('skips getSelection() during idle scroll and tracks active selections via selectionchange', () => {
+  const listeners = new Map<string, () => void>();
+  const body = {};
+  const docEl = {};
+  let activeEl: unknown = body;
+  let selection: { rangeCount: number; isCollapsed: boolean; getRangeAt: () => { intersectsNode: (n: unknown) => boolean } } = {
+    rangeCount: 0,
+    isCollapsed: true,
+    getRangeAt: () => ({ intersectsNode: () => false }),
+  };
+  let getSelectionCalls = 0;
+  vi.stubGlobal('document', {
+    body,
+    documentElement: docEl,
+    get activeElement() { return activeEl; },
+    addEventListener: (type: string, fn: () => void) => { listeners.set(type, fn); },
+  });
+  vi.stubGlobal('getSelection', () => { getSelectionCalls++; return selection; });
+
+  const target = { contains: (node: unknown) => node === child } as unknown as Element;
+  const child = {};
+
+  // First call attaches selectionchange listener (1 initial read); subsequent scroll exits make 0 getSelection calls
+  expect(elementHasFocusOrSelection(target)).toBe(false);
+  const afterAttach = getSelectionCalls;
+  for (let i = 0; i < 20; i++) expect(elementHasFocusOrSelection(target)).toBe(false);
+  expect(getSelectionCalls).toBe(afterAttach);
+
+  // Focusing a descendant inside target keeps it mounted without querying getSelection()
+  activeEl = child;
+  expect(elementHasFocusOrSelection(target)).toBe(true);
+  expect(getSelectionCalls).toBe(afterAttach);
+  activeEl = body;
+
+  // Non-collapsed selection arriving via selectionchange triggers intersectsNode check
+  selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => ({ intersectsNode: n => n === target }) };
+  listeners.get('selectionchange')?.();
+  expect(elementHasFocusOrSelection(target)).toBe(true);
+
+  // Clearing selection returns to zero-call fast path
+  selection = { rangeCount: 0, isCollapsed: true, getRangeAt: () => ({ intersectsNode: () => false }) };
+  listeners.get('selectionchange')?.();
+  const afterClear = getSelectionCalls;
+  for (let i = 0; i < 10; i++) expect(elementHasFocusOrSelection(target)).toBe(false);
+  expect(getSelectionCalls).toBe(afterClear);
 });

@@ -1,13 +1,20 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { Streamdown, defaultRehypePlugins } from 'streamdown';
+import { cjk } from '@streamdown/cjk';
+import { createMathPlugin } from '@streamdown/math';
 import { describe, expect, it } from 'vitest';
-import { Prose } from './Prose';
+import { Prose, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
 import { CodeBlock } from './CodeBlock';
 import { fenceLanguage } from './codeSyntax';
 import { QuietEntranceContext } from '../ui/Row';
-import { OpenSessionContext, OpenToolFileContext } from './fileLinks';
+import { OpenSessionContext, OpenToolFileContext, rewriteFileHrefs } from './fileLinks';
+import { isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
 
 const prose = (markdown: string) => renderToStaticMarkup(createElement(Prose, { block: { type: 'text', markdown } as never }));
+const streamingProse = (markdown: string) => renderToStaticMarkup(
+  createElement(QuietEntranceContext.Provider, { value: { current: true } },
+    createElement(Prose, { block: { type: 'text', markdown, streaming: true } as never })));
 
 describe('markdown prose', () => {
   it('closes bold runs that end on CJK punctuation directly before a CJK letter', () => {
@@ -105,4 +112,119 @@ describe('fence languages', () => {
 
   it.each([undefined, '', 'text', 'plaintext', 'constructor', 'toString', 'kotlin'])('keeps %s plain', tag =>
     expect(fenceLanguage(tag)).toBeNull());
+});
+
+describe('Prose fast-path plugin parity & glyph slot pooling', () => {
+  const fullPlugins = { cjk, math: createMathPlugin() };
+  const fullRehype = [
+    defaultRehypePlugins.raw!,
+    rewriteFileHrefs,
+    rewriteTaskNotes,
+    withTaskNotes(defaultRehypePlugins.sanitize!),
+    defaultRehypePlugins.harden!,
+  ];
+
+  // Compare static Prose output against a reference full-plugin Streamdown on cases without custom components/list-wraps
+  const refStatic = (markdown: string) => renderToStaticMarkup(createElement(Streamdown, {
+    mode: 'static',
+    isAnimating: false,
+    controls: false,
+    lineNumbers: false,
+    codeBlockMaxHeight: 0,
+    tableMaxHeight: 0,
+    linkSafety: { enabled: false },
+    rehypePlugins: fullRehype,
+    plugins: fullPlugins,
+    className: 'acp-prose flex min-w-0 flex-col gap-gap text-1 text-fg-1',
+  }, isolateTaskNotes(markdown)));
+
+  it.each([
+    ['plain text & entities', 'Hello **world** with *italic*, ~~strike~~, and &amp; entity.'],
+    ['headings', '## Section Title\n\nBody paragraph under heading.'],
+    ['task lists', '- [x] finished item\n- [ ] pending item'],
+    ['single dollar prose', 'Costs $5 and $10 total, not math.'],
+    ['backslash paren/bracket', 'Keep \\(x^2\\) and \\[y^2\\] literal.'],
+    ['double dollar math', 'Display math:\n\n$$\nx^2 + y^2 = z^2\n$$'],
+    ['fenced math block (backticks)', '```math\nx^2 + y^2\n```'],
+    ['fenced math block (tildes)', '~~~math\na + b\n~~~'],
+  ])('matches full-plugin Streamdown output for %s', (_label, md) => {
+    expect(prose(md)).toBe(refStatic(md));
+  });
+
+  it('preserves blocked javascript: URLs, tables, fences, math, and task notifications in static and streaming modes', () => {
+    const jsLink = 'Try [evil](javascript:alert(1)) and [safe](https://example.com/ok).';
+    for (const html of [prose(jsLink), streamingProse(jsLink)]) {
+      expect(html).toContain('[blocked]');
+      expect(html).not.toContain('javascript:');
+      expect(html).toContain('href="https://example.com/ok"');
+    }
+
+    const table = '| Col A | Col B |\n| :--- | ---: |\n| 1 | 2 |';
+    for (const html of [prose(table), streamingProse(table)]) {
+      expect(html).toContain('class="acp-table');
+      expect(html).toContain('<table');
+      expect(html).toContain('Col A');
+      expect(html).toContain('Col B');
+    }
+
+    const fence = '```ts\nconst n: number = 42;\n```';
+    for (const html of [prose(fence), streamingProse(fence)]) {
+      expect(html).toContain('code-fence');
+      expect(html).toContain('const n: number = 42;');
+    }
+
+    const math = 'Inline $$x^2 + 1$$ stays KaTeX.';
+    for (const html of [prose(math), streamingProse(math)]) {
+      expect(html).toContain('katex');
+    }
+
+    const fencedMath = '```math\nx^2 + y^2\n```';
+    for (const html of [prose(fencedMath), streamingProse(fencedMath)]) {
+      expect(html).toContain('katex');
+      expect(html).not.toContain('code-fence');
+    }
+
+    const nonMath = 'Price is $5 or $10 and \\(a+b\\).';
+    for (const html of [prose(nonMath), streamingProse(nonMath)]) {
+      expect(html).not.toContain('katex');
+      expect(html).toContain('$5');
+      expect(html).toContain('$10');
+    }
+
+    const taskNote = 'Done.\n\n<task-notification>\n<task-id>t99</task-id>\n<status>completed</status>\n<summary>Build passed</summary>\n</task-notification>';
+    for (const html of [prose(taskNote), streamingProse(taskNote)]) {
+      expect(html).toContain('data-task-note');
+      expect(html).toContain('Build passed');
+      expect(html).toContain('t99');
+    }
+  });
+
+  it('isolates concurrent streaming blocks and reuses leased glyph slots across settled blocks', () => {
+    // Concurrent streaming Prose renders with different block counts keep isolated content
+    const a = streamingProse('First alpha.\n\nSecond alpha.\n\nThird alpha.\n\nFourth alpha.');
+    const b = streamingProse('Beta one.\n\nBeta two.');
+    expect(a).toContain('First alpha.');
+    expect(a).toContain('Fourth alpha.');
+    expect(a).not.toContain('Beta');
+    expect(b).toContain('Beta one.');
+    expect(b).toContain('Beta two.');
+    expect(b).not.toContain('alpha');
+
+    // Direct slot lease/release lifecycle: peak concurrent leases determine pool size, sequential blocks reuse slots
+    const initial = glyphSlotPoolSize();
+    const s1 = acquireGlyphSlot();
+    const s2 = acquireGlyphSlot();
+    expect(s1.plugin.name).not.toBe(s2.plugin.name);
+    expect(s1.state).not.toBe(s2.state);
+    releaseGlyphSlot(s1);
+    releaseGlyphSlot(s2);
+    const afterPair = glyphSlotPoolSize();
+    expect(afterPair).toBeGreaterThanOrEqual(initial);
+    for (let i = 0; i < 20; i++) {
+      const leased = acquireGlyphSlot();
+      expect(leased.plugin.name).toMatch(/^acpGlyphRuns_\d+$/);
+      releaseGlyphSlot(leased);
+    }
+    expect(glyphSlotPoolSize()).toBe(afterPair);
+  });
 });

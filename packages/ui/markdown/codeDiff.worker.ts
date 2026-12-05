@@ -1,18 +1,20 @@
 import type { DiffLine, DiffSource } from '@acpira/shared/transcript';
 import type { CodeDiffRow } from './codeDiff';
 import { highlightDiff } from './codeDiffHighlight';
-import { tokenizeCode, type CodePrefixCache, type CodeTheme, type CodeToken, type Language } from './codeSyntax';
+import { tokenizeCode, tokenizeCodeIncremental, type CodePrefixCache, type CodeTheme, type CodeToken, type Language } from './codeSyntax';
 
 // `theme`: the scheme the tokens get their colours for; `parts`: the lines tokenized so far are sent ahead of the whole
-// result (`part`), for a file shown while it colours; `codes`: many short sources (a file's removed hunks) as one run,
-// each from the grammar's first state; `cancel`: the request `id` is no longer wanted (its view went away)
+// result (`part`), for a file shown while it colours; `fromLine`: complete prefix lines the caller already rendered
+// for a streaming fence (worker returns only the tail when the prefix cache hits on the same grammar); `codes`: many
+// short sources (a file's removed hunks) as one run, each from the grammar's first state; `cancel`: the request `id` is
+// no longer wanted (its view went away)
 export type HighlightRequest =
   | { id: number; kind: 'diff'; lines: DiffLine[]; source?: DiffSource; path: string; theme: CodeTheme }
-  | { id: number; kind: 'code'; text: string; language: Language; theme: CodeTheme; parts?: boolean }
+  | { id: number; kind: 'code'; text: string; language: Language; theme: CodeTheme; parts?: boolean; fromLine?: number }
   | { id: number; kind: 'codes'; texts: string[]; language: Language; theme: CodeTheme }
   | { id: number; kind: 'cancel' };
 export type HighlightResult = CodeDiffRow[] | CodeToken[][] | CodeToken[][][];
-export type HighlightResponse = { id: number; result: HighlightResult; error?: never; part?: never }
+export type HighlightResponse = { id: number; result: HighlightResult; fromLine?: number; error?: never; part?: never }
   | { id: number; result?: never; error: string; part?: never }
   | { id: number; result?: never; error?: never; part: CodeToken[][]; done?: true };
 
@@ -72,21 +74,28 @@ self.onmessage = async ({ data }: MessageEvent<HighlightRequest>) => {
       due = now + PART_MS;
     } : undefined;
     let result: HighlightResult;
+    let fromLine: number | undefined;
     if (data.kind === 'diff') result = await highlightDiff(data.lines, data.theme, data.source, data.path, pause);
     else if (data.kind === 'code') {
-      const lines = await tokenizeCode(data.text, data.language, data.theme, pause, progress, data.parts ? undefined : fencePrefixes);
       if (data.parts) {
+        const lines = await tokenizeCode(data.text, data.language, data.theme, pause, progress);
         self.postMessage({ id: data.id, part: sent ? lines.slice(sent) : lines, done: true } satisfies HighlightResponse);
         return;
       }
-      result = lines;
+      if (data.fromLine) {
+        const delta = await tokenizeCodeIncremental(data.text, data.language, data.theme, data.fromLine, pause, fencePrefixes);
+        result = delta.lines;
+        fromLine = delta.fromLine;
+      } else {
+        result = await tokenizeCode(data.text, data.language, data.theme, pause, undefined, fencePrefixes);
+      }
     }
     else {
       const each: CodeToken[][][] = [];
       for (const text of data.texts) each.push(await tokenizeCode(text, data.language, data.theme, pause));
       result = each;
     }
-    response = { id: data.id, result };
+    response = fromLine !== undefined ? { id: data.id, result, fromLine } : { id: data.id, result };
   } catch (error) {
     if (error instanceof Cancelled) return;
     response = { id: data.id, error: error instanceof Error ? error.message : String(error) };
