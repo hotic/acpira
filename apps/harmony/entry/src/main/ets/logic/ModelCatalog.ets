@@ -88,7 +88,7 @@ const BRANDS: BrandRule[] = [
   { pattern: /\bmuse(?![a-z])|\bllama(?![a-z])/, brand: 'meta' },
   { pattern: /\bcommand(?![a-z])|\bcohere\b|\baya(?![a-z])/, brand: 'cohere' },
   { pattern: /\bphi(?![a-z])|\bmai-ds(?![a-z])/, brand: 'microsoft' },
-  { pattern: /\bnova(?![a-z])|\bamazon\b/, brand: 'aws' },
+  { pattern: /\bnova(?![a-z])|\bergo(?![a-z])|\bamazon\b/, brand: 'aws' },
   { pattern: /\bdoubao(?![a-z])/, brand: 'doubao' },
   { pattern: /\bseed(?![a-z])|\bui-tars\b|\bbytedance\b/, brand: 'bytedance' },
   { pattern: /\bhunyuan(?![a-z])|\bhy[- ]?\d|\btencent\b/, brand: 'hunyuan' },

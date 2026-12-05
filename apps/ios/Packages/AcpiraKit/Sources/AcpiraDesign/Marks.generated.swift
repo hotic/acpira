@@ -102,7 +102,7 @@ public enum VendorMarks {
     (#"\bcommand(?![a-z])|\bcohere\b|\baya(?![a-z])"#, "cohere"),
     (#"\bjamba(?![a-z])|\bai21\b"#, "ai21"),
     (#"\bphi(?![a-z])|\bmai-ds(?![a-z])"#, "microsoft"),
-    (#"\bnova(?![a-z])|\bamazon\b"#, "aws"),
+    (#"\bnova(?![a-z])|\bergo(?![a-z])|\bamazon\b"#, "aws"),
     (#"\bernie(?![a-z])|\bwenxin\b"#, "wenxin"),
     (#"\bdoubao(?![a-z])"#, "doubao"),
     (#"\bseed(?![a-z])|\bui-tars\b|\bbytedance\b"#, "bytedance"),
