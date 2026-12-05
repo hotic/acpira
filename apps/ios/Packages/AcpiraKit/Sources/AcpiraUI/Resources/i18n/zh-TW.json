@@ -1123,7 +1123,7 @@
   "settings.update.manual.unconfigured": "此版本未啟用自動更新",
   "settings.update.manual.system": "新版本需要更新的 macOS",
   "settings.steerQueued": "執行中送出的訊息直接引導",
-  "settings.steerQueued.desc": "直接插入目前回合，支援 Acpira、Claude 和 Codex",
+  "settings.steerQueued.desc": "代理支援引導時，新訊息會插入目前回合",
   "settings.notifications.title": "通知",
   "settings.notifySound": "提示音",
   "settings.notifySound.desc": "工作階段跑完或等你處理、而你沒在看它時響一聲",

@@ -1,7 +1,7 @@
 //! The turn itself: prompt, settle and cancel. The follow-up queue, usage snapshots, update routing, compaction policy,
 //! the automatic account switch and plan execution are further `impl AcpSession` blocks in sibling modules
 
-mod droid;
+pub(super) mod droid;
 
 use std::sync::Arc;
 
@@ -318,7 +318,10 @@ impl AcpSession {
   /// The turn's `session/prompt`. On an agent that steers by prompt (`Vendor::steers_by_prompt`) each steer is a prompt
   /// of its own that answers the one before it at once and owns the rest of the turn (`steer_by_prompt`): the turn
   /// follows them to the last one's answer, which carries the usage every earlier answer reported
-  async fn send_prompt(&self, p: &AgentProcess, params: Value) -> Result<Value, RpcError> {
+  async fn send_prompt(&self, p: &Arc<AgentProcess>, params: Value) -> Result<Value, RpcError> {
+    if self.vendor.batches_prompts(&p.init) {
+      return self.send_droid_batch(p, params).await;
+    }
     if !self.vendor.steers_by_prompt(&p.init) {
       return p.request("session/prompt", params).await;
     }
@@ -1115,6 +1118,11 @@ impl AcpSession {
       self.requeue_unanswered_steers(&mut c);
     }
     if let Some(sid) = c.acp_session_id.clone() {
+      // A Factory prompt written after this cancel could start a fresh turn on the peer.
+      if self.vendor.batches_prompts(&proc.init) {
+        c.peer.idle = true;
+        c.peer.droid_steers = None;
+      }
       proc.notify("session/cancel", json!({ "sessionId": sid }));
     }
     // After the cancel, so Codex takes its host command's end as the stop's and not as a failure to retry

@@ -378,6 +378,79 @@ async fn a_stop_leaves_an_answered_steer_in_the_turn() {
   assert_eq!(user_texts(&vw), [json!("slow")]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn droid_steers_share_a_turn_until_all_concurrent_prompts_answer() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "droid", json!({ "env": { "FAKE_STEERING": "droid", "FAKE_SLOW_STEP_MS": "15" } }));
+  let s = started(&h, "/tmp").await;
+  assert_eq!(view(&s)["canSteer"], true);
+  let running = spawn_prompt(&s, "slow");
+  until(|| agent_text(&view(&s)["turns"][1]).contains("2 "), 5000).await;
+  prompt(&s, "queued").await;
+  s.prompt("late answer".into(), drafts(json!([{ "kind": "text", "name": "note.txt", "text": "context" }])), false, None, None).await;
+  let row = view(&s)["queued"][1].clone();
+  s.steer_queued(row["id"].as_str().unwrap()).await.unwrap();
+  s.steer_prompt("early answer".into(), vec![]).await.unwrap();
+  until(|| agent_text(&view(&s)["turns"][1]).contains("steered:early answer"), 5000).await;
+  let v = view(&s);
+  assert_eq!(v["running"], true);
+  expect_match(&v["queued"], json!([{ "text": "queued" }]));
+  let steers: Vec<_> = v["turns"][1]["blocks"].as_array().unwrap().iter().filter(|b| b["type"] == "steer").collect();
+  assert_eq!(steers.len(), 2);
+  expect_match(steers[0], json!({ "id": row["id"], "text": "late answer", "attachments": row["attachments"] }));
+  assert_eq!(steers[1]["text"], "early answer");
+  running.await.unwrap();
+  until(|| !s.is_running(), 5000).await;
+  let v = view(&s);
+  assert_eq!(user_prompts(&v), [json!("slow"), json!("queued")]);
+  assert!(agent_text(&v["turns"][1]).contains("finished:late answer"));
+  expect_match(&v["turns"][1], json!({ "stop": "end_turn" }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn droid_queues_a_refused_steer_once_and_stop_ends_the_batch() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "droid", json!({ "env": { "FAKE_STEERING": "droid" } }));
+  let s = started(&h, "/tmp").await;
+  let running = spawn_prompt(&s, "slow");
+  until(|| agent_text(&view(&s)["turns"][1]).contains("2 "), 5000).await;
+  prompt(&s, "refused").await;
+  prompt(&s, "queued").await;
+  prompt(&s, "also refused").await;
+  let rows = view(&s)["queued"].clone();
+  for i in [2, 0] {
+    s.steer_queued(rows[i]["id"].as_str().unwrap()).await.unwrap();
+  }
+  until(|| view(&s)["queued"] == rows, 5000).await;
+  s.steer_prompt("accepted".into(), vec![]).await.unwrap();
+  until(|| agent_text(&view(&s)["turns"][1]).contains("steered:accepted"), 5000).await;
+  s.cancel().await;
+  running.await.unwrap();
+  until(|| !s.is_running(), 5000).await;
+  let v = view(&s);
+  expect_match(&v["turns"][1], json!({ "stop": "cancelled" }));
+  assert_eq!(user_prompts(&v), [json!("slow"), json!("refused"), json!("queued"), json!("also refused")]);
+  let steers: Vec<_> = v["turns"][1]["blocks"].as_array().unwrap().iter().filter(|b| b["type"] == "steer").map(|b| &b["text"]).collect();
+  assert_eq!(steers, [&json!("accepted")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn droid_does_not_resend_a_steer_after_a_terminal_provider_error() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "droid", json!({ "env": { "FAKE_STEERING": "droid", "FAKE_SLOW_STEP_MS": "15" } }));
+  let s = started(&h, "/tmp").await;
+  let running = spawn_prompt(&s, "slow");
+  until(|| agent_text(&view(&s)["turns"][1]).contains("2 "), 5000).await;
+  s.steer_prompt("provider failed".into(), vec![]).await.unwrap();
+  running.await.unwrap();
+  let v = view(&s);
+  assert!(!s.is_running());
+  assert!(v["queued"].is_null());
+  assert_eq!(user_prompts(&v), [json!("slow")]);
+  expect_match(&v["turns"][1], json!({ "stop": "error" }));
+  assert!(agent_text(&v["turns"][1]).contains("steered:provider failed"));
+}
+
 /// agy acp 1.5.x: no `_session/steering`, a prompt sent mid-turn is the steer (`FAKE_STEERING=agy`)
 fn agy(fake: &FakeAgent) -> Harness {
   Harness::for_agent(fake, "antigravity", json!({ "env": { "FAKE_STEERING": "agy", "FAKE_AGENT_VERSION": "1.5.12" } }))

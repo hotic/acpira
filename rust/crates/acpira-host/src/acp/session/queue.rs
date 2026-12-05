@@ -24,6 +24,9 @@ pub(crate) struct QueuedEntry {
   pub id: String,
   pub text: String,
   pub prepared: PreparedPrompt,
+  /// Each enqueue bumps the session revision. A refused concurrent prompt keeps its place
+  /// even if other entries were removed or the peer answered them out of order.
+  pub queued_rev: i64,
 }
 
 /// A `session/prompt` answer read in order: the reader handles nothing after it until the Handoff is dropped
@@ -94,6 +97,9 @@ impl PromptQueue {
 /// What the peer reports about its own turns (Codex `threadStatus`); starts over with every process
 #[derive(Default)]
 pub(crate) struct PeerTurn {
+  /// Open only while the original Factory prompt is on the wire. Each submitted steer holds its own
+  /// sender until its reply, so the turn can drain the entire batch before flushing a follow-up.
+  pub droid_steers: Option<tokio::sync::mpsc::UnboundedSender<super::prompt::droid::SteerReply>>,
   /// The peer brackets its turns, so a turn it starts on its own has an observable end
   pub status_seen: bool,
   /// The running turn's peer already reported its thread idle: the prompt response is on its way and a steer would miss
@@ -135,7 +141,8 @@ impl AcpSession {
     c.phase.running = false;
     c.phase.staging = false;
     if let Some((id, prepared)) = parked.filter(|(_, p)| !p.blocks.is_empty()) {
-      c.queue.entries.insert(0, QueuedEntry { id: id.unwrap_or_else(random_uuid), text, prepared });
+      let queued_rev = c.rev;
+      c.queue.entries.insert(0, QueuedEntry { id: id.unwrap_or_else(random_uuid), text, prepared, queued_rev });
     }
     self.touch(&mut c);
   }
@@ -159,7 +166,8 @@ impl AcpSession {
       if prepared.blocks.is_empty() || !matches!(c.status, SessionStatus::Ready | SessionStatus::Starting) {
         return None;
       }
-      c.queue.entries.push(QueuedEntry { id: id.clone(), text, prepared });
+      let queued_rev = c.rev;
+      c.queue.entries.push(QueuedEntry { id: id.clone(), text, prepared, queued_rev });
       if hidden {
         c.queue.hidden_id = Some(id.clone());
       }
@@ -344,6 +352,11 @@ impl AcpSession {
         Some(_) if !steerable && !send_now => return Ok(()),
         Some(_) if !steerable => None,
         Some(entry) => {
+          if let Some(proc) = c.proc.as_ref().filter(|p| self.vendor.batches_prompts(&p.init)).cloned() {
+            // An opening, stopped or finishing batch leaves the message available as a follow-up.
+            self.send_droid_steer(&mut c, id, proc);
+            return Ok(());
+          }
           let blocks = entry.prepared.blocks.clone();
           c.queue.steering_id = Some(id.to_owned());
           // Registered under the claim, so the running prompt's answer cannot slip past it unseen (`land_prompt_steer`)

@@ -1151,7 +1151,7 @@
   "settings.update.manual.unconfigured": "В этой сборке автоматические обновления не настроены.",
   "settings.update.manual.system": "Для новой версии нужна более новая macOS.",
   "settings.steerQueued": "Направлять текущий ход новыми сообщениями",
-  "settings.steerQueued.desc": "Вставляется в текущий ход в Acpira, Claude и Codex",
+  "settings.steerQueued.desc": "Добавляет новые сообщения в текущий ход, если агент это поддерживает",
   "settings.notifications.title": "Уведомления",
   "settings.notifySound": "Звук",
   "settings.notifySound.desc": "Звук, когда сессия вне поля зрения закончилась или ждёт вас",

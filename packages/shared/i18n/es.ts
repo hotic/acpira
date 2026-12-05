@@ -1144,7 +1144,7 @@ export const es = {
   'settings.update.manual.unconfigured': 'Las actualizaciones automáticas no están configuradas en esta compilación.',
   'settings.update.manual.system': 'La versión nueva necesita una versión más reciente de macOS.',
   'settings.steerQueued': 'Intercalar mensajes enviados en curso',
-  'settings.steerQueued.desc': 'Se suman al turno actual en Acpira, Claude y Codex',
+  'settings.steerQueued.desc': 'Añade los mensajes nuevos al turno en curso si el agente lo permite',
   'settings.notifications.title': 'Notificaciones',
   'settings.notifySound': 'Sonido',
   'settings.notifySound.desc': 'Un sonido cuando una sesión que no estás mirando termina o te necesita',

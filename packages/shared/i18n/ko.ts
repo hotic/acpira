@@ -1137,7 +1137,7 @@ export const ko = {
   'settings.update.manual.unconfigured': '이 빌드에서는 자동 업데이트가 설정되지 않았습니다',
   'settings.update.manual.system': '새 버전에는 최신 macOS가 필요합니다',
   'settings.steerQueued': '실행 중 보낸 메시지 바로 끼워 넣기',
-  'settings.steerQueued.desc': '현재 턴에 합침 (Acpira, Claude, Codex)',
+  'settings.steerQueued.desc': '에이전트가 지원하면 새 메시지를 진행 중인 턴에 추가합니다',
   'settings.notifications.title': '알림',
   'settings.notifySound': '알림음',
   'settings.notifySound.desc': '보고 있지 않은 세션이 끝나거나 응답이 필요할 때 알림음',

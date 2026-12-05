@@ -106,6 +106,7 @@ if (process.argv.slice(-4).join(' ') === '--cli auth status --json') {
 // end_turn (usage 50 / 5) or cancelled when it is over; a further prompt takes over from it the same way. "slow perm" first
 // waits on a permission card (allow), refusing every prompt meanwhile with agy's error; "slow perm bounce" refuses for 600 ms
 // before the card even reaches the client, the way a steer can cross a card on the wire.
+// =droid advertises Factory's promptWhileRunning. Concurrent prompts can answer on either side of the original reply.
 // A "slow tool" turn opens a tool call and holds every steer unanswered until it is cancelled, which drops them: a foreground
 // Bash on claude-agent-acp 0.86.0+, whose cancel drops the steered messages Claude Code has not picked up yet
 // FAKE_AGENT_VERSION → the version `initialize` reports in agentInfo (default 0.0.0)
@@ -148,6 +149,7 @@ const steered = new Map<string, string[]>();
 // "slow compacting": the session's mid-turn compaction still under way
 const compactingMidTurn = new Map<string, string>();
 const steerMode = process.env.FAKE_STEERING ?? '';
+const droidReplies = new Map<string, Array<() => void>>();
 const goalMode = process.env.FAKE_GOAL ?? '';
 // The goal snapshot per session, published at the dialect's key
 const goals = new Map<string, { objective: string; status: string; tokensUsed: number; timeUsedSeconds: number } | null>();
@@ -336,6 +338,7 @@ const app = acp.agent({ name: 'fake-agent' })
       protocolVersion: acp.PROTOCOL_VERSION,
       agentInfo: { name: 'fake', version: process.env.FAKE_AGENT_VERSION ?? '0.0.0' },
       agentCapabilities: {
+        ...(steerMode === 'droid' ? { _meta: { factory: { promptWhileRunning: true } } } : {}),
         loadSession: !process.env.FAKE_NO_RESTORE,
         sessionCapabilities: process.env.FAKE_LOAD_ONLY || process.env.FAKE_NO_RESTORE ? {} : { resume: {}, ...(process.env.FAKE_CLOSE_LOG ? { close: {} } : {}), ...(sessionDir || lateMs ? { list: {} } : {}), ...(process.env.FAKE_EXTRA_DIRS ? { additionalDirectories: {} } : {}) },
         promptCapabilities: process.env.FAKE_PROMPT_CAPS === 'strict' ? { embeddedContext: false, image: false } : { embeddedContext: true },
@@ -344,7 +347,7 @@ const app = acp.agent({ name: 'fake-agent' })
       },
       // Only a fake with an extension to advertise answers with `_meta` at all
       ...(process.env.FAKE_STEERING || Object.keys(goalCap()).length
-        ? { _meta: { ...(process.env.FAKE_STEERING && process.env.FAKE_STEERING !== 'agy' ? { steering: { supported: true } } : {}), ...goalCap() } } : {}),
+        ? { _meta: { ...(steerMode && !['agy', 'droid'].includes(steerMode) ? { steering: { supported: true } } : {}), ...goalCap() } } : {}),
       authMethods: [
         { id: 'fake.login', name: 'Fake login', description: 'run fake login' },
         // Terminal methods are only offered to clients that can run them (claude-agent-acp gates its logins the same way)
@@ -706,6 +709,16 @@ const app = acp.agent({ name: 'fake-agent' })
     // One JSON line per prompt as it reached the agent (after the host's expansion of slash commands and hooks)
     if (process.env.FAKE_PROMPT_LOG) appendFileSync(process.env.FAKE_PROMPT_LOG, `${JSON.stringify({ sessionId: sid, text: full })}\n`);
     const send = (update: acp.SessionUpdate) => client.notify(acp.methods.client.session.update, { sessionId: sid, update });
+    if (steerMode === 'droid' && steerable.has(sid)) {
+      if (text === 'refused' || text === 'also refused') throw acp.RequestError.internalError(undefined, 'The prompt was not sent');
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${text} ` } });
+      if (text === 'provider failed') throw acp.RequestError.internalError({ reason: 'model_provider_unavailable' }, 'Connection error.');
+      if (text !== 'early answer') {
+        await new Promise<void>(resolve => droidReplies.set(sid, [...droidReplies.get(sid) ?? [], resolve]));
+        if (!cancelled.has(sid)) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `finished:${text} ` } });
+      }
+      return { stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn' };
+    }
     cancelled.delete(sid);
     // FAKE_STEERING=agy: a prompt while "slow" runs is a steer that carries the turn on, unless a card holds the turn
     if (steerMode === 'agy' && agyCard.has(sid)) {
@@ -2260,6 +2273,8 @@ const app = acp.agent({ name: 'fake-agent' })
         steerable.delete(sid);
         steered.delete(sid);
         compactingMidTurn.delete(sid);
+        for (const reply of droidReplies.get(sid) ?? []) setTimeout(reply, 60);
+        droidReplies.delete(sid);
         // codex-late: the steer is looked at only once this turn's response is on the wire
         const pending = late.get(sid);
         if (pending) {

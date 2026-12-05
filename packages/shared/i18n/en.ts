@@ -1169,7 +1169,7 @@ export const en = {
   'settings.update.manual.unconfigured': 'Automatic updates are not set up in this build.',
   'settings.update.manual.system': 'The new version needs a newer version of macOS.',
   'settings.steerQueued': 'Steer messages sent while running',
-  'settings.steerQueued.desc': 'Joins the running turn on Acpira, Claude and Codex',
+  'settings.steerQueued.desc': 'Sends messages into the current turn when the agent supports steering',
   'settings.notifications.title': 'Notifications',
   'settings.notifySound': 'Sound',
   'settings.notifySound.desc': 'A chime when a session finishes or needs you while you are not watching it',

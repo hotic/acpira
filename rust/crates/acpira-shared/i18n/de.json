@@ -1127,7 +1127,7 @@
   "settings.update.manual.unconfigured": "Automatische Updates sind in diesem Build nicht eingerichtet.",
   "settings.update.manual.system": "Die neue Version benötigt eine neuere macOS-Version.",
   "settings.steerQueued": "Nachrichten im Lauf direkt einsteuern",
-  "settings.steerQueued.desc": "Fließt in den aktuellen Turn ein (Acpira, Claude, Codex)",
+  "settings.steerQueued.desc": "Fügt neue Nachrichten in den laufenden Turn ein, wenn der Agent dies unterstützt",
   "settings.notifications.title": "Benachrichtigungen",
   "settings.notifySound": "Ton",
   "settings.notifySound.desc": "Ein Ton, wenn eine nicht angezeigte Sitzung fertig ist oder dich braucht",

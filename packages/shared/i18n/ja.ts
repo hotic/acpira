@@ -1143,7 +1143,7 @@ export const ja = {
   'settings.update.manual.unconfigured': 'このビルドでは自動アップデートが設定されていません',
   'settings.update.manual.system': '新しいバージョンにはより新しい macOS が必要です',
   'settings.steerQueued': '実行中に送るメッセージを割り込ませる',
-  'settings.steerQueued.desc': '今のターンに追加（Acpira・Claude・Codex）',
+  'settings.steerQueued.desc': 'エージェントが対応している場合、新しいメッセージを進行中のターンに追加します',
   'settings.notifications.title': '通知',
   'settings.notifySound': '通知音',
   'settings.notifySound.desc': 'セッションが終わったり対応が必要になったりしたとき、見ていなければ音を鳴らす',

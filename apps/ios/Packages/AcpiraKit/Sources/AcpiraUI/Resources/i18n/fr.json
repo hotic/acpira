@@ -1128,7 +1128,7 @@
   "settings.update.manual.unconfigured": "Les mises à jour automatiques ne sont pas configurées dans cette version.",
   "settings.update.manual.system": "La nouvelle version nécessite une version plus récente de macOS.",
   "settings.steerQueued": "Orienter avec les messages envoyés en cours",
-  "settings.steerQueued.desc": "S’ajoute au tour en cours sur Acpira, Claude et Codex",
+  "settings.steerQueued.desc": "Ajoute les nouveaux messages au tour en cours si l’agent le permet",
   "settings.notifications.title": "Notifications",
   "settings.notifySound": "Son",
   "settings.notifySound.desc": "Un son quand une session hors de vue se termine ou a besoin de vous",
