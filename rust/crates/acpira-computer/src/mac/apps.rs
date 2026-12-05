@@ -49,6 +49,17 @@ pub fn running() -> Vec<App> {
   apps
 }
 
+/// Asks the system to put the app in front again, with the windows it had in front before.
+pub fn activate(pid: i32) {
+  // SAFETY: AppKit calls with their declared signatures; a running application may be used from any thread.
+  unsafe {
+    let app: *mut AnyObject = msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid];
+    if !app.is_null() {
+      let _: bool = msg_send![app, activateWithOptions: 0usize];
+    }
+  }
+}
+
 /// Chromium and Electron apps insert typed text only into the window AppKit considers key, and publish their web
 /// content to accessibility only when asked.
 pub fn is_chromium(app: &App) -> bool {

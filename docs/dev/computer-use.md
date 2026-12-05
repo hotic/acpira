@@ -31,6 +31,8 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 - Waiting is by `AXObserver` notifications going quiet, not by sleeping.
 - AppKit takes posted keys in the background as it is, in its key window. Keys for another window of the app, any keys for Chromium, and commands need the app to believe it is active (below). Keys never go to the user's front app when the target is another of its windows.
 - A background app reports the menu items that act on its key window (Undo, Select All) as disabled, and a command shortcut reaches the menus only of the front app. So: a shortcut presses its menu item, and a disabled or missing item is tried again while the app believes it is active.
+- Chromium gives a menu command chosen with no key window to its app delegate, which brings the browser window used last to the front and acts there (`ActivateBrowser` in its `app_controller_mac.mm`: New Tab, Open Location, History, Downloads and more). Its commands, by shortcut or by menu path, are pressed only while it believes it is active with the target window key.
+- Some commands bring their app forward whoever delivers them: Chromium's New Tab asks to show its window (`kShowWindow` in `chrome::NewTab`, the tab strip's button too). The driver cannot stop that. After each step it asks the window server who is in front and, when the target took it, gives the front back to the app that had it (`keep_front`); the reply names the step. The target's window stays raised among the others. Seen with Chrome 158 on macOS 27.2.
 - Menu titles follow the system's language; an unknown one is answered with what that menu offers.
 
 ## Private macOS calls
@@ -77,7 +79,7 @@ Run on Windows 11 26200 with a Chinese UI: Notepad (WinUI), Character Map and Sy
 
 ## Checking
 
-- Live checks need a real, unlocked screen. Use a fixture app, a scratch file in TextEdit and a dedicated Chrome window, and check the front app after every step.
+- Live checks need a real, unlocked screen. Use a fixture app, a scratch file in TextEdit and a dedicated Chrome window, and check the front app after every step. A check after the step misses a front that was taken and given back: sample it while the step runs.
 - A test never types into an app's current window: apps hold the user's open documents. It names its own window in every call.
 - A browser launched for a test brings itself forward when the user is idle, whatever `open -g` says.
 - Windows: SSH runs in session 0, which has no desktop; live checks run as a scheduled task with `/it` in the logged-on session. An app the test starts inherits the right to take the front, and simulated keys (`keybd_event`) do not end it the way the user's own input does, so a front change in such a run may be the harness. The faithful check for covered windows and concurrent typing is the user's app as a process of its own that takes the front and calls `LockSetForegroundWindow`, with the targets started behind it.
@@ -88,6 +90,7 @@ Run on Windows 11 26200 with a Chinese UI: Notepad (WinUI), Character Map and Sy
 - Under an editor extension the grants are attributed to the editor.
 - Posted events (click by position, scroll, keys) cannot reach a hidden app; only element actions do.
 - Windows on another Space are not listed by `AXWindows`.
+- The hand-back cannot tell the target taking the front from the user bringing it forward while a step runs: both lose it again.
 - Windows, not run yet: `CoreWindow` packaged apps (Calculator, Settings), Chromium / Electron, a program running as administrator, radio button groups.
 - Windows: whether the user's own recent input, without a lock, keeps an app that asks for the front (Notepad on a text change) from getting it, with the default foreground lock timeout.
 - Linux has no driver. AT-SPI could read and press on X11 and Wayland; Wayland gives no background input to a third party.

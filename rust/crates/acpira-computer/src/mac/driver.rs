@@ -38,6 +38,8 @@ const WEB_AREA: &str = "AXWebArea";
 const KEY_PROOF: Duration = Duration::from_millis(250);
 /// The messaging timeout for an app that is only being listed.
 const LIST_TIMEOUT: f32 = 0.3;
+/// How long the system may take to put the user's app back in front.
+const HAND_BACK: Duration = Duration::from_millis(400);
 
 struct Names {
   windows: CFString,
@@ -80,6 +82,8 @@ pub struct Mac {
   names: Names,
   menus: Menus,
   apps: HashMap<i32, AppState>,
+  /// The app in front when the step under way began, when that is not the target: who gets the front back.
+  user_front: Option<i32>,
 }
 
 impl Mac {
@@ -105,6 +109,7 @@ impl Mac {
       },
       menus: Menus::new(),
       apps: HashMap::new(),
+      user_front: None,
     }
   }
 
@@ -281,6 +286,14 @@ impl Mac {
     Ok(out)
   }
 
+  /// Whether the app's menu commands may only be pressed while it believes the target window is its key window.
+  /// Chromium gives a command chosen with no key window to its app delegate, which brings the browser window used
+  /// last to the front and acts there (`ActivateBrowser` in its `app_controller_mac.mm`): New Tab, Open Location,
+  /// History and more. With a key window the same item goes to that window and nothing comes forward.
+  fn commands_need_key(&self, target: &MacTarget) -> bool {
+    !target.app.frontmost && target.window().is_some() && self.chromium(target.app.pid)
+  }
+
   /// Runs `send`, which posts key events to the app, so that the events are used and land in the target window.
   /// AppKit takes posted keys in the background as it is, in its key window. Chromium and Electron insert typed text
   /// only while they believe they are active, and so do the commands a shortcut stands for (`active`).
@@ -345,11 +358,23 @@ impl Mac {
     let pid = target.app.pid;
     if combo.flags & input::CMD != 0 && !target.app.frontmost {
       let app = self.app_elem(pid)?;
-      let mut pressed = 0;
-      // An item that is disabled, or missing, leaves the shortcut to the keys below
-      while pressed < repeat && self.menus.press_shortcut(&app, &combo) == Ok(true) {
-        pressed += 1;
+      // An item that is disabled, or missing, leaves the shortcut to the keys
+      let press = || {
+        let mut pressed = 0;
+        while pressed < repeat && self.menus.press_shortcut(&app, &combo) == Ok(true) {
+          pressed += 1;
+        }
+        pressed
+      };
+      if self.commands_need_key(target) {
+        return self.focused(target, "this shortcut", || {
+          let pressed = press();
+          if pressed < repeat {
+            input::press(pid, combo, repeat - pressed);
+          }
+        });
       }
+      let pressed = press();
       if pressed == repeat {
         return Ok(());
       }
@@ -484,8 +509,25 @@ impl Platform for Mac {
     state.watch.stamp.settle(mark, QUIET, first, MAX)
   }
 
+  /// Some commands bring their app forward whatever delivers them: Chromium's New Tab asks to show its window. The
+  /// driver cannot stop that, only undo it.
+  fn keep_front(&mut self, app: &App) -> bool {
+    let Some(user) = self.user_front.take() else { return false };
+    if private::front_pid() != Some(app.pid) {
+      return false;
+    }
+    apps::activate(user);
+    // The next step must not start while the target still is in front
+    let started = Instant::now();
+    while private::front_pid() == Some(app.pid) && started.elapsed() < HAND_BACK {
+      sleep(Duration::from_millis(2));
+    }
+    true
+  }
+
   fn step(&mut self, scene: &MacScene, step: &Step) -> Result<(), String> {
     let target = scene.target;
+    self.user_front = private::front_pid().filter(|front| *front != target.app.pid);
     match step {
       Step::Click { place, button, count } => self.click(scene, place, *button, *count),
       Step::Type { on, text } => self.type_text(scene, on.as_deref(), text),
@@ -502,6 +544,9 @@ impl Platform for Mac {
       Step::Scroll { place, down, right } => self.scroll(scene, place.as_ref(), *down, *right),
       Step::Menu { path } => {
         let app = self.app_elem(target.app.pid)?;
+        if self.commands_need_key(target) {
+          return self.focused(target, "this menu item", || self.menus.press_path(&app, path))?.map_err(|refusal| refusal.text);
+        }
         match self.menus.press_path(&app, path) {
           Err(refusal) if refusal.disabled && !target.app.frontmost && target.window().is_some() => {
             self.focused(target, "this menu item", || self.menus.press_path(&app, path))?.map_err(|refusal| refusal.text)

@@ -141,6 +141,22 @@ fn activation(window: u32, focused: bool) -> [u8; RECORD] {
   record
 }
 
+/// The pid of the app the window server has in front, asked of it directly: the workspace's own answer arrives with
+/// the main thread's next pass. `None` when the calls are missing or nothing is in front.
+pub fn front_pid() -> Option<i32> {
+  type Front = unsafe extern "C" fn(*mut u8) -> i32;
+  type Pid = unsafe extern "C" fn(*const u8, *mut i32) -> i32;
+  // Apart from `Api`: background input does not depend on these two.
+  static CALLS: OnceLock<Option<(Front, Pid)>> = OnceLock::new();
+  // SAFETY: the signatures yabai declares for both, each taking a ProcessSerialNumber by pointer.
+  let (front, pid_of) = (*CALLS.get_or_init(|| unsafe { Some((function(SKYLIGHT, c"_SLPSGetFrontProcess")?, function(APPLICATION_SERVICES, c"GetProcessPID")?)) }))?;
+  let mut psn = [0u8; 8];
+  let mut pid = 0;
+  // SAFETY: `psn` has room for a ProcessSerialNumber and `pid` for a pid.
+  let found = unsafe { front(psn.as_mut_ptr()) == 0 && pid_of(psn.as_ptr(), &mut pid) == 0 };
+  (found && pid > 0).then_some(pid)
+}
+
 /// A +1 CGImage of the window's backing store, covered parts included, or `None` when the window server has no
 /// picture (minimized, closed, or Screen Recording is off).
 pub fn capture_window(window: u32) -> Option<*mut c_void> {

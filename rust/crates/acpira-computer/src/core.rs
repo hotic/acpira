@@ -116,6 +116,11 @@ pub trait Platform {
   fn settle(&self, app: &App, mark: u64, step: &Step) -> Settled;
   /// Carries out one step. Never a `Wait`.
   fn step(&mut self, scene: &Scene<Self::Elem>, step: &Step) -> Result<(), String>;
+  /// Gives the front back to the user's app when the target brought itself forward on the step just run; `true`
+  /// when it had to. A driver never asks for the front itself.
+  fn keep_front(&mut self, _app: &App) -> bool {
+    false
+  }
   fn picture(&mut self, window: &Window<Self::Elem>) -> Result<Shot, String>;
   /// Requests beyond the four, for test benches. `scene` is there when the request names an app. `None` for a request
   /// the system does not know.
@@ -335,6 +340,8 @@ impl<P: Platform> Driver<P> {
     }
     let (mut acting, mut settling, mut events, mut done) = (Duration::ZERO, Duration::ZERO, 0, 0);
     let (mut failure, mut restless) = (None, false);
+    // The first step on which the app came to the front by itself
+    let mut forward = None;
     // Named from the outline the steps were written against, before they change it
     let did = did_line(scene(&self.known, &target).rows, &steps);
     // The batch's last step that lands somewhere is the agent's own pointer's; the ones before it are clones'.
@@ -354,13 +361,19 @@ impl<P: Platform> Driver<P> {
       acting += at.elapsed();
       if let Err(error) = result {
         failure = Some(format!("step {} failed: {error}", index + 1));
+      } else {
+        done += 1;
+        let settled = self.platform.settle(&target.app, mark, step);
+        settling += settled.waited;
+        events += settled.events;
+        restless |= settled.timed_out;
+      }
+      if self.platform.keep_front(&target.app) {
+        forward.get_or_insert(index + 1);
+      }
+      if failure.is_some() {
         break;
       }
-      done += 1;
-      let settled = self.platform.settle(&target.app, mark, step);
-      settling += settled.waited;
-      events += settled.events;
-      restless |= settled.timed_out;
     }
 
     let at = Instant::now();
@@ -368,6 +381,9 @@ impl<P: Platform> Driver<P> {
     let mut text = format!("# {done}/{} steps, {:.0} ms\n{did}", steps.len(), ms(started.elapsed()));
     if let Some(error) = &failure {
       text.push_str(&format!("! {error}\n"));
+    }
+    if let Some(step) = forward {
+      text.push_str(&format!("! {} brought itself to the front on step {step}; the front was given back to the app the user works in. Reach the goal without that step when there is another way\n", target.app.name));
     }
     if restless {
       text.push_str("! the app was still changing when this was read; observe again for the final state\n");
