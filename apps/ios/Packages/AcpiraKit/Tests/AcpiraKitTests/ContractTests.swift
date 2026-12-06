@@ -192,12 +192,13 @@ struct ContractTests {
       case .projectFile(_, _, let hunks, _): try checkStruct(try need(hunks?.first), try need(TS.interface(proto, "ProjectHunk")))
       case .sessionChanges(_, let files): try checkStruct(try need(files.first), try need(TS.interface(proto, "ProjectChange")))
       case .terminalState(_, _, _, _, _, let exit, _): try checkStruct(try need(exit), try need(TS.interface(proto, "TerminalExit")))
-      case .connections(let hosts):
+      case .connections(let hosts, let inbound):
         // The list and the new session read a few fields of a host; the rest is the settings page's
         let remote = try Self.source("remote.ts")
         let host = try need(hosts.first)
         try checkStruct(host, try need(TS.interface(remote, "ConnectionView")), subset: true)
         try checkStruct(try need(host.error), try need(TS.interface(remote, "ConnectionError")), subset: true)
+        try checkStruct(try need(inbound?.first), try need(TS.interface(remote, "InboundPeer")))
       case .usage(let view):
         let usage = try Self.source("usage.ts")
         try checkStruct(view, try need(TS.interface(usage, "UsageView")))
@@ -727,7 +728,7 @@ enum ContractSamples {
     #"{"type":"deleteSessionResult","requestId":"d1","undo":false,"error":"busy"}"#,
     #"{"type":"suggestSessionTitleResult","requestId":"t1","title":"Fix the build","error":"no model"}"#,
     #"{"type":"appearance","appearance":{"density":"airy","motion":"none"}}"#,
-    #"{"type":"connections","connections":[{"alias":"example-host","disabled":false,"state":"error","error":{"message":"denied"}}]}"#,
+    #"{"type":"connections","connections":[{"alias":"example-host","disabled":false,"state":"error","error":{"message":"denied"}}],"inbound":[{"machine":"m1","name":"MacBook","address":"203.0.113.2"}]}"#,
     #"{"type":"localDir","seq":31,"path":"/Users/me/code","parent":"/Users/me","entries":[{"name":"acpira","dir":true,"git":true}],"error":"slow"}"#,
     #"{"type":"providers","view":{"providers":[{"id":"gw","name":"Gateway","preset":"custom","format":"openai-chat","baseUrl":"https://gw.example/v1","fullUrl":false,"enabled":true,"hasKey":true,"models":[],"headers":{"X-Team":"a"}}],"families":["generic"]},"error":"locked"}"#,
     #"{"type":"providerProbed","id":"p1","outcome":{"kind":"failed","error":"401"}}"#,

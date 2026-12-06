@@ -1242,8 +1242,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case suggestSessionTitleResult(requestId: String, title: String? = nil, error: String? = nil)
   /// The appearance axes changed
   case appearance(appearance: Appearance)
-  /// The SSH hosts, after `connections` was asked and on every change since
-  case connections(connections: [ConnectionView])
+  /// The SSH hosts and inbound SSH peers, after `connections` was asked and on every change since
+  case connections(connections: [ConnectionView], inbound: [InboundPeer]? = nil)
   /// The answer to localDir: the folder's normalized path, its parent (nil at a root) and the folders in it
   case localDir(seq: Int, path: String, parent: String? = nil, entries: [RemoteDirEntry], error: String? = nil)
   /// The model sources, answering `providers` and every providerAction; error: why that action failed
@@ -1313,7 +1313,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case controls, shapes, commands, cwd, seq, hits
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
-    case reason, chunk, evicted
+    case reason, chunk, evicted, inbound
   }
 
   public init(from decoder: Decoder) throws {
@@ -1372,7 +1372,9 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case "deleteSessionResult": self = .deleteSessionResult(requestId: try str(.requestId), undo: try c.decode(Bool.self, forKey: .undo), error: try opt(.error))
     case "suggestSessionTitleResult": self = .suggestSessionTitleResult(requestId: try str(.requestId), title: try opt(.title), error: try opt(.error))
     case "appearance": self = .appearance(appearance: try c.decode(Appearance.self, forKey: .appearance))
-    case "connections": self = .connections(connections: try c.decode([ConnectionView].self, forKey: .connections))
+    case "connections":
+      self = .connections(connections: try c.decode([ConnectionView].self, forKey: .connections),
+                          inbound: try c.decodeIfPresent([InboundPeer].self, forKey: .inbound))
     case "localDir":
       self = .localDir(seq: try int(.seq), path: try str(.path), parent: try opt(.parent),
                        entries: try c.decode([RemoteDirEntry].self, forKey: .entries), error: try opt(.error))
@@ -1478,8 +1480,9 @@ public enum HostMsg: Codable, Hashable, Sendable {
       try c.encodeIfPresent(error, forKey: .error)
     case .appearance(let appearance):
       try c.encode(appearance, forKey: .appearance)
-    case .connections(let connections):
+    case let .connections(connections, inbound):
       try c.encode(connections, forKey: .connections)
+      try c.encodeIfPresent(inbound, forKey: .inbound)
     case let .localDir(seq, path, parent, entries, error):
       try c.encode(seq, forKey: .seq)
       try c.encode(path, forKey: .path)

@@ -124,7 +124,7 @@ extension AppModel {
       summaries = list.map { pendingSummary($0) }
     case .categories(let categories):
       follow(categories)
-    case .connections(let hosts):
+    case .connections(let hosts, _):
       connections = hosts
     case .accounts(let list):
       accounts = list
