@@ -1393,7 +1393,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
             </>
           )}
           {/* Desktop, narrow: out of reach while the list page covers it */}
-          <div ref={mainColumn} data-sheet={desktop || undefined} data-switching={p.pendingSessionId !== undefined || undefined} inert={(desktop && !canDock && drawerOpen) || undefined}
+          <div ref={mainColumn} data-sheet={desktop || undefined} inert={(desktop && !canDock && drawerOpen) || undefined}
             // Files layout: the chat lies on the canvas right of the stage (desktop.css), as wide as the user made it. Beside
             // the docked tool panel, panel.css sets its basis without re-rendering Shell on each toggle.
             className={cn('relative flex flex-col', desktop && dockedInspect ? 'min-w-(--chat-fit-min)' : files ? 'min-w-(--files-chat-min)' : 'min-w-0', files ? 'order-3 shrink' : cn(desktop ? 'grow' : 'flex-1', dockedInspect && 'basis-(--tool-main-min)'))}
@@ -1474,8 +1474,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
                     data-plan-dock
                     className={cn('pointer-events-none absolute inset-x-0 bottom-0 z-10', wide && a.composer === 'island' && 'mx-auto w-full max-w-[calc(var(--chat-w)+2*var(--page))]')}
                   >
-                    {/* A held prompt already owns a Working row; the floating startup row would duplicate and overlap it. */}
-                    {!isPluginView && !held.running && <ConnectingNotice status={p.status} agent={p.agent} />}
+                    {/* A held prompt already owns a Working row. A switch between starting sessions restarts the notice's delay. */}
+                    {!isPluginView && !held.running && <ConnectingNotice key={p.activeSessionId} status={p.status} agent={p.agent} />}
                     <div ref={planDock}>
                       {/* Plugin pieces on the dock's top edge (plugins/ComposerAbove.tsx): over the plan card when there
                           is one, else over the question, the queue or the composer, never on top of their controls. Inside
