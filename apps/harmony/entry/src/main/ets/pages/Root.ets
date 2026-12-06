@@ -329,8 +329,8 @@ export struct Root {
 
   build() {
     Stack({ alignContent: Alignment.Top }) {
-      // A language pick rebuilds every page in the new table (apps/ios the root's `.id(locale)`)
-      ForEach([this.model.language], (language: string) => {
+      // A language or text size pick rebuilds every page in the new table / type scale (apps/ios the root's `.id`)
+      ForEach([`${this.model.language}|${this.model.textSize}`], (look: string) => {
         Navigation(this.stack) {
           // No computer paired, its lists not in yet, or its wire failed: the connect frame in the list's place
           if (this.covering() && this.model.pairing !== undefined) {
@@ -381,7 +381,7 @@ export struct Root {
             }
           }
         })
-      }, (language: string) => language)
+      }, (look: string) => look)
       ToastLayer({ model: this.model })
         // The component's own wrapper node is hit-testable by default (docs/dev/harmony.md)
         .hitTestBehavior(toastHitTest(this.model))

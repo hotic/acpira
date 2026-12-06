@@ -244,6 +244,10 @@ class AppModel(
     private set
   var language by mutableStateOf(options.locale ?: prefs.getString("locale", null) ?: "auto")
     private set
+  var textSize by mutableStateOf(
+    cc.hotic.acpira.design.TextSize.fromKey(options.textSize ?: prefs.getString("textSize", null)).key,
+  )
+    private set
   var motion by mutableStateOf(options.motion && prefs.getBoolean("motion", true))
     private set
 
@@ -257,6 +261,12 @@ class AppModel(
     L10n.setup(context, id.takeUnless { it == "auto" })
     language = id
     prefs.edit().putString("locale", id).apply()
+  }
+
+  fun pickTextSize(id: String) {
+    val picked = cc.hotic.acpira.design.TextSize.fromKey(id).key
+    textSize = picked
+    prefs.edit().putString("textSize", picked).apply()
   }
 
   fun pickMotion(on: Boolean) {

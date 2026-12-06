@@ -69,33 +69,36 @@ public struct TextStyle: Hashable, Sendable {
 }
 
 public enum TypeScale {
-  private static let ui = Tokens.uiFont
-  private static let code = Tokens.codeFont
+  private static let ui = Tokens.baseUiFont
+  private static let code = Tokens.baseCodeFont
+  private static func step(_ size: CGFloat, _ lineHeight: CGFloat, mono: Bool = false) -> TextStyle {
+    TextStyle(size: Tokens.scaled(size), lineHeight: Tokens.scaled(lineHeight), mono: mono)
+  }
   // The phone's own steps, not the desktop's: prose at iOS body size with CJK leading, rows a step under it, captions
   // at subheadline, micro at footnote, code a point up
   /// Body (prose, user cards): 17 / 27
-  public static let text1: TextStyle = TextStyle(size: ui + 1, lineHeight: ui + 11)
+  public static var text1: TextStyle { step(ui + 1, ui + 11) }
   /// Line (rows): 16 / 22
-  public static let text2: TextStyle = TextStyle(size: ui, lineHeight: ui + 6)
+  public static var text2: TextStyle { step(ui, ui + 6) }
   /// Caption: 15 / 20
-  public static let text3: TextStyle = TextStyle(size: ui - 1, lineHeight: ui + 4)
+  public static var text3: TextStyle { step(ui - 1, ui + 4) }
   /// Micro: 13 / 18 (iOS footnote)
-  public static let text4: TextStyle = TextStyle(size: ui - 3, lineHeight: ui + 2)
+  public static var text4: TextStyle { step(ui - 3, ui + 2) }
   /// A question option's key letter inside its glyph-sized ring: 11 / 14
-  public static let optionKey: TextStyle = TextStyle(size: ui - 5, lineHeight: ui - 2)
+  public static var optionKey: TextStyle { step(ui - 5, ui - 2) }
   /// The phone's own steps for system surfaces (sheets, forms): iOS body (17) and footnote (13) at the default size
-  public static let body = TextStyle(size: ui + 1, lineHeight: ui + 6)
-  public static let footnote = TextStyle(size: ui - 3, lineHeight: ui + 2)
+  public static var body: TextStyle { step(ui + 1, ui + 6) }
+  public static var footnote: TextStyle { step(ui - 3, ui + 2) }
   /// The phone composer's field: iOS body size (17), a step above the transcript's body
-  public static let field = TextStyle(size: ui + 1, lineHeight: ui + 8)
+  public static var field: TextStyle { step(ui + 1, ui + 8) }
   /// The session list's bar title: 22 / 28, sized to stand level with the bar's 44 pt glass buttons
-  public static let barTitle = TextStyle(size: ui + 6, lineHeight: ui + 12)
+  public static var barTitle: TextStyle { step(ui + 6, ui + 12) }
   /// Usage page summary tile figure: 24 / 28, semibold
-  public static let usageFigure = TextStyle(size: ui + 8, lineHeight: ui + 12)
+  public static var usageFigure: TextStyle { step(ui + 8, ui + 12) }
   /// Code: 14 / 21
-  public static let mono: TextStyle = TextStyle(size: code + 1, lineHeight: code + 8, mono: true)
+  public static var mono: TextStyle { step(code + 1, code + 8, mono: true) }
   /// Command output lines (--code-output-line-height)
-  public static var codeOutput: TextStyle { TextStyle(size: code, lineHeight: Metrics.codeOutputLine, mono: true) }
+  public static var codeOutput: TextStyle { step(code, Metrics.codeOutputLine, mono: true) }
 }
 
 /// Menlo, the face the desktop's `--font-mono` ends on ("SF Mono" by name does not resolve on macOS). It has a regular

@@ -56,12 +56,12 @@ nonisolated extension Metrics {
 
 nonisolated extension TypeScale {
   /// The computer's name under the glyph
-  static let pairName = TextStyle(size: Tokens.uiFont + 6, lineHeight: Tokens.uiFont + 12)
+  static var pairName: TextStyle { TextStyle(size: Tokens.scaled(Tokens.baseUiFont + 6), lineHeight: Tokens.scaled(Tokens.baseUiFont + 12)) }
   /// The frame's sentence: body size on a looser line, since a two-line CJK sentence at body's leading reads cramped
   /// (Android Type.body / bodyLine)
-  static let pairLine = TextStyle(size: TypeScale.body.size, lineHeight: Tokens.uiFont + 10)
+  static var pairLine: TextStyle { TextStyle(size: TypeScale.body.size, lineHeight: Tokens.scaled(Tokens.baseUiFont + 10)) }
   /// A digit in a code box
-  static let pairDigit = TextStyle(size: Tokens.uiFont + 12, lineHeight: Tokens.uiFont + 18)
+  static var pairDigit: TextStyle { TextStyle(size: Tokens.scaled(Tokens.baseUiFont + 12), lineHeight: Tokens.scaled(Tokens.baseUiFont + 18)) }
 }
 
 nonisolated extension Motion {

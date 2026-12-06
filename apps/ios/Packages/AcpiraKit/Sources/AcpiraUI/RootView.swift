@@ -15,6 +15,7 @@ public struct LaunchOptions: Sendable {
   public var theme: ColorScheme?
   public var motion: Bool
   public var locale: String?
+  public var textSize: String?
   /// `-screen chat|list|new|settings|changes|file`: the screen on launch (`changes` / `file`: the review pages over the
   /// fixture's chat)
   public var screen: String
@@ -65,7 +66,7 @@ public struct LaunchOptions: Sendable {
     }
     let theme: ColorScheme? = switch value("-theme") { case "light": .light; case "dark": .dark; default: nil }
     return LaunchOptions(fixture: value("-fixture") ?? "showcase", theme: theme, motion: value("-motion") != "none",
-                         locale: value("-locale"), screen: value("-screen") ?? "chat", render: value("-render"),
+                         locale: value("-locale"), textSize: value("-textSize"), screen: value("-screen") ?? "chat", render: value("-render"),
                          popup: value("-popup"), replay: arguments.contains("-replay"), open: value("-open"),
                          prompt: value("-prompt"), draft: value("-draft"), engine: value("-engine"),
                          session: value("-session"), start: value("-start"), terminal: value("-terminal"),
@@ -116,6 +117,7 @@ public struct RootView: View {
   @State private var handoff = BarHandoff()
   @AppStorage(Prefs.theme) private var theme = "system"
   @AppStorage(Prefs.locale) private var locale = "auto"
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
   @AppStorage(Prefs.motion) private var motion = true
   @AppStorage(Prefs.hiddenSteps) private var hiddenSteps = ""
   @AppStorage(Prefs.stepIcons) private var stepIcons = true
@@ -136,6 +138,7 @@ public struct RootView: View {
     self.options = options
     // `-locale` pins a screenshot's language; otherwise the stored choice, then the device's
     L10n.setLocale(options.locale ?? Prefs.resolve(UserDefaults.standard.string(forKey: Prefs.locale) ?? "auto"))
+    Tokens.setTextSize(TextSize.resolve(options.textSize ?? UserDefaults.standard.string(forKey: Prefs.textSize)))
     InterFont.register()
     #if os(iOS)
     LegacyBackIndicator.install()
@@ -324,8 +327,9 @@ public struct RootView: View {
     shell
     // Over the whole stack, so it stays put while the pages slide under it
     .overlay { BarHandoffLayer() }
-    // A language switch redraws every screen with the new table (the settings switch the table first)
-    .id(locale)
+    // A language or text size switch redraws every screen with the new table / type scale
+    .id("\(locale)|\(options.textSize ?? textSize)")
+    .applyTextSize(options.textSize ?? textSize)
     // The window's room, outside the `.id` so a language switch keeps it (LayoutRoom)
     .measuresRoom()
     .toastLayer(model)

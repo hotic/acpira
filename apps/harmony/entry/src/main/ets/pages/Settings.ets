@@ -1,7 +1,7 @@
 import { bundleManager, common } from '@kit.AbilityKit';
 import { notificationManager } from '@kit.NotificationKit';
 import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/Wire';
-import { FormMetrics, ListMetrics, Metrics, Type } from '../design/Tokens';
+import { FormMetrics, ListMetrics, Metrics, TEXT_SIZES, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { LOCALES, t } from '../store/L10n';
 import { PrefKey, prefs, processLook } from '../store/Prefs';
@@ -358,6 +358,12 @@ export struct SettingsPage {
           label: t('settings.language'), value: this.model.language, tag: 'settings.language',
           choices: [choice('auto', t('mobile.language.system'))].concat(LOCALES.map((l: string) => choice(l, t(`settings.language.${l}`)))),
           onPick: (v: string) => this.model.pickLanguage(v)
+        })
+        rowRule(false)
+        PickRow({
+          label: t('mobile.textSize'), value: this.model.textSize, tag: 'settings.textSize',
+          choices: TEXT_SIZES.map((s: string) => choice(s, t(`mobile.textSize.${s}`))),
+          onPick: (v: string) => this.model.pickTextSize(v)
         })
         rowRule(false)
         SwitchRow({ label: t('settings.motion'), on: this.model.motion, tag: 'settings.motion', onChange: (on: boolean) => this.model.pickMotion(on) })

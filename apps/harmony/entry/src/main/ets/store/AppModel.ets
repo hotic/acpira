@@ -9,6 +9,7 @@ import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { defaultSettings, InitState, ListHostMsg, SessionCategories, SettingsView } from '../wire/Wire';
 import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
+import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { projectName } from './SessionLogic';
 import {
@@ -601,6 +602,7 @@ export class AppModel implements ListHost {
   /** The phone's own look: system | light | dark, auto | a dictionary id, motion on or off */
   @Trace theme: string = 'system';
   @Trace language: string = 'auto';
+  @Trace textSize: string = 'default';
   @Trace motion: boolean = true;
   /** `host:port` of the engine followed, empty for the demo */
   @Trace engineAddress: string = '';
@@ -620,10 +622,12 @@ export class AppModel implements ListHost {
     }
     this.theme = prefs.string(PrefKey.theme, 'system');
     this.language = prefs.string(PrefKey.locale, 'auto');
+    this.textSize = resolveTextSize(prefs.string(PrefKey.textSize, 'default'));
     this.motion = prefs.bool(PrefKey.motion, true);
     processLook.load();
     this.lists.restore();
     setLocale(this.language, systemLanguage);
+    setTextSize(this.textSize);
     this.applyTheme();
   }
 
@@ -642,6 +646,14 @@ export class AppModel implements ListHost {
     setLocale(id, this.systemLanguage);
     prefs.set(PrefKey.locale, id);
     this.language = id;
+  }
+
+  /** Updates the active type scale first, so the rebuilt pages read the new sizes */
+  pickTextSize(id: string): void {
+    const picked = resolveTextSize(id);
+    setTextSize(picked);
+    prefs.set(PrefKey.textSize, picked);
+    this.textSize = picked;
   }
 
   pickMotion(on: boolean): void {

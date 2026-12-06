@@ -26,7 +26,7 @@ struct TerminalOutput: View {
   /// The lines the transcript's card can show. It is cut at --code-output-max and never scrolls there, so a running
   /// command's streamed output is built and laid out only down to the cut, not whole on every patch; one line more
   /// keeps the card past the cut so its fade still shows. The code sheet shows every line
-  private static let previewLines = Int((WebMetrics.codeOutputMax / WebType.mono.lineHeight).rounded(.up)) + 1
+  private static var previewLines: Int { Int((WebMetrics.codeOutputMax / WebType.mono.lineHeight).rounded(.up)) + 1 }
   private static let sheetLines = 60
 
   var body: some View {
@@ -85,7 +85,7 @@ struct ToolOutput: View {
 
   /// Lines of the transcript's card, which is cut at --code-output-max and never scrolls (as `TerminalOutput`): one
   /// line more keeps the card past the cut, so its fade still shows
-  private static let previewLines = Int((WebMetrics.codeOutputMax / WebType.mono.lineHeight).rounded(.up)) + 1
+  private static var previewLines: Int { Int((WebMetrics.codeOutputMax / WebType.mono.lineHeight).rounded(.up)) + 1 }
   /// Characters a wrapped line can hold at most, in the widest column: the card's head keeps as many visual lines as
   /// the line count above even when the text is one long line (a JSON reply)
   private static let lineChars = 100

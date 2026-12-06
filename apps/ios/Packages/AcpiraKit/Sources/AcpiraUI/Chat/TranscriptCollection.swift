@@ -169,6 +169,7 @@ struct TranscriptCollection: UIViewRepresentable {
     var clockOffset: TimeInterval
     var clockHeld: Date?
     var dynamicTypeSize: DynamicTypeSize
+    var textSize: TextSize
     var legibilityWeight: LegibilityWeight?
     var layoutDirection: LayoutDirection
     var accessibilityReduceMotion: Bool
@@ -200,6 +201,7 @@ struct TranscriptCollection: UIViewRepresentable {
       clockOffset = env.clockOffset
       clockHeld = env.clockHeld
       dynamicTypeSize = env.dynamicTypeSize
+      textSize = Tokens.textSize
       legibilityWeight = env.legibilityWeight
       layoutDirection = env.layoutDirection
       accessibilityReduceMotion = env.accessibilityReduceMotion

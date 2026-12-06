@@ -376,6 +376,20 @@ object Metrics {
   val usageSegH = 26.dp
 }
 
+/** The app's own text size multiplier on top of the system font scale (apps/ios AcpiraDesign TextSize) */
+enum class TextSize(val key: String, val scale: Float) {
+  XSmall("xsmall", 0.82f),
+  Small("small", 0.90f),
+  Default("default", 1f),
+  Large("large", 1.12f),
+  XLarge("xlarge", 1.25f);
+
+  companion object {
+    val keys: List<String> = entries.map { it.key }
+    fun fromKey(key: String?): TextSize = entries.firstOrNull { it.key == key } ?: Default
+  }
+}
+
 /** The phone type scale: ui 16 / code 13, as the iOS app and the web reference page */
 object Type {
   val ui = 16.sp

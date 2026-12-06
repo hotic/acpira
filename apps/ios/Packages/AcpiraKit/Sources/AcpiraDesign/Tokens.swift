@@ -3,10 +3,64 @@ import SwiftUI
 // The webview's design tokens (packages/ui/styles/tokens.css) at the baseline appearance the app ships:
 // density airy, radius 12, surface tonal, font Inter, accent agent. Components read only these names, never raw numbers,
 // the same rule AGENTS.md sets for the webview. The phone type scale is ui 16 / code 13 (the web reference page uses the same).
+/// The app's own text size step (shared with Android and HarmonyOS; default = 1.0 keeps the baseline unchanged)
+public enum TextSize: String, CaseIterable, Sendable {
+  case xsmall, small, `default`, large, xlarge
+
+  public var scale: CGFloat {
+    switch self {
+    case .xsmall: 0.82
+    case .small: 0.90
+    case .default: 1
+    case .large: 1.12
+    case .xlarge: 1.25
+    }
+  }
+
+  /// Dynamic Type step paired with the custom scale so system form rows scale along; nil on default leaves the system choice intact
+  public var dynamicTypeSize: DynamicTypeSize? {
+    switch self {
+    case .xsmall: .xSmall
+    case .small: .small
+    case .default: nil
+    case .large: .xLarge
+    case .xlarge: .xxLarge
+    }
+  }
+
+  public static func resolve(_ raw: String?) -> TextSize {
+    raw.flatMap(TextSize.init(rawValue:)) ?? .default
+  }
+}
+
 public enum Tokens {
-  /// acpira.uiFontSize / acpira.codeFontSize on the phone
-  public static let uiFont: CGFloat = 16
-  public static let codeFont: CGFloat = 13
+  /// Baseline acpira.uiFontSize / acpira.codeFontSize on the phone before the user's text size step
+  public static let baseUiFont: CGFloat = 16
+  public static let baseCodeFont: CGFloat = 13
+
+  private static let scaleLock = NSLock()
+  nonisolated(unsafe) private static var _textSize: TextSize = .default
+
+  public static var textSize: TextSize {
+    scaleLock.withLock { _textSize }
+  }
+
+  public static var textScale: CGFloat { textSize.scale }
+
+  public static func setTextSize(_ size: TextSize) {
+    scaleLock.withLock { _textSize = size }
+  }
+
+  /// Scales a type size or line height to half-point steps; 1.0 returns the baseline value unchanged
+  public static func scaled(_ points: CGFloat) -> CGFloat {
+    let k = textScale
+    guard k != 1 else { return points }
+    return (points * k * 2).rounded() / 2
+  }
+
+  /// acpira.uiFontSize / acpira.codeFontSize on the phone at the active text size step
+  public static var uiFont: CGFloat { scaled(baseUiFont) }
+  public static var codeFont: CGFloat { scaled(baseCodeFont) }
 }
 
 // MARK: - Colour

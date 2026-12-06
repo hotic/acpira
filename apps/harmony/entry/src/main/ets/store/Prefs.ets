@@ -11,6 +11,8 @@ export class PrefKey {
   static readonly theme: string = 'theme';
   /** `auto` or a dictionary id (`en`, `zh-CN` …) */
   static readonly locale: string = 'locale';
+  /** `xsmall | small | default | large | xlarge` */
+  static readonly textSize: string = 'textSize';
   static readonly motion: string = 'motion';
   /** The list's grouping: time | project | agent | none */
   static readonly listView: string = 'listView';

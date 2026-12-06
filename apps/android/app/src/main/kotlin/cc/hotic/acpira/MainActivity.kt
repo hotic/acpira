@@ -88,7 +88,10 @@ class MainActivity : ComponentActivity() {
       // the stack, so the reader stays where they were)
       LaunchedEffect(app.theme) { enableEdgeToEdge(app.theme) }
       key(app.language) {
-        AcpiraTheme(dark = darkOf(app.theme) ?: isSystemInDarkTheme()) {
+        AcpiraTheme(
+          dark = darkOf(app.theme) ?: isSystemInDarkTheme(),
+          textScale = cc.hotic.acpira.design.TextSize.fromKey(app.textSize).scale,
+        ) {
           cc.hotic.acpira.ui.Root(app, pairing)
         }
       }
