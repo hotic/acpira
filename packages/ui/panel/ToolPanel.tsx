@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ChartBarStacked, Folder, GitBranch, Globe, LayoutGrid, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, Globe, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -17,10 +17,10 @@ import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../cha
 import { lastRead, project, sameRead, shellResizeIdleIn, type GitStatus } from './api';
 import { registerBrowserFrame } from './browserTabs';
 import { FileGlyph, absPath, dirOf, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
-import { FileTree, ancestors, fileTabMenuItems } from './FileTree';
+import { FileTree, ancestors, fileTabMenuItems, menuItem, menuRule } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
 import { heldSession } from '../plugins/heldSession';
-import { FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
+import { CommitReviewView, FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
 import { NewTab, type TabPick } from './NewTab';
 import { PluginFrame } from '../plugins/PluginFrame';
 import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
@@ -31,7 +31,7 @@ import { flyStandIn } from '../plugins/Pieces';
 import { motionOff } from '../effects/magic';
 import { playWhoosh } from '../effects/whoosh';
 import { useDocumentHidden } from '../chrome/motion';
-import { FILES_TAB, allLiveTabs, anyTab, panel, panelState, usePanel, viewKey, type LineRange, type PanelTab, type PanelView } from './store';
+import { FILES_TAB, allLiveTabs, anyTab, isCommitReview, isFileView, panel, panelState, usePanel, viewKey, type LineRange, type PanelTab, type PanelView, type TabGroup } from './store';
 import { TerminalFrame } from './TerminalFrame';
 
 // The desktop app's tool panel (picked in the LAB, lab/desk-panel.preview, 2026-10-23): right of the chat sheet on the
@@ -381,7 +381,7 @@ interface TabGuard { leave: () => void; move: () => void }
 // A session row held over a plugin tab that takes drops opens it after this pause, so the row can go on into its frame
 const SPRING_MS = 600;
 
-export function TabButton({ label, title, icon, on, closable, guard, closeAt = macOS ? 'start' : 'end', menu, spring, onSelect, onClose }: {
+export function TabButton({ label, title, icon, on, closable, guard, closeAt = macOS ? 'start' : 'end', group, menu, spring, onSelect, onClose }: {
   label: string;
   title?: string;
   // The icon drawn with the classes given (they fade it for the close button)
@@ -391,7 +391,8 @@ export function TabButton({ label, title, icon, on, closable, guard, closeAt = m
   guard?: TabGuard;
   // Overridden only by the LAB, to show the other platform's tab
   closeAt?: 'start' | 'end';
-  // The tab's right-click menu (a file tab: the tree's entries for its file)
+  group?: TabGroup;
+  // Additional menu items for the file under this tab.
   menu?: () => ReactNode;
   // A plugin tab whose piece takes dropped sessions (`drop`): a held session row hovering on it selects it
   spring?: boolean;
@@ -432,7 +433,13 @@ export function TabButton({ label, title, icon, on, closable, guard, closeAt = m
       {atEnd && <span className="relative flex size-icon shrink-0">{close(on ? 'opacity-100' : 'group-hover/tab:opacity-100')}</span>}
     </button>
   );
-  return menu ? <RowContextMenu items={menu}>{button}</RowContextMenu> : button;
+  if (!closable) return button;
+  return <RowContextMenu items={() => <>
+    {menuItem('close', X, t('common.close'), onClose)}
+    {menuItem('others', ListX, t('panel.closeOthers'), () => group && panel.closeSiblings(group, 'others'), !group || group.tabs.length < 2)}
+    {menuItem('right', ArrowRightToLine, t('panel.closeRight'), () => group && panel.closeSiblings(group, 'right'), !group || group.index === group.tabs.length - 1)}
+    {menu && <>{menuRule('file-actions')}{menu()}</>}
+  </>}>{button}</RowContextMenu>;
 }
 
 // A file (relative to the project, or absolute) or the project folder (an empty path) as a mention in the main composer
@@ -442,9 +449,9 @@ export function mentionFile(root: string, path: string) {
   updateMainComposer(d => (d.some(x => x.kind === 'file' && x.uri === uri) ? d : [...d, { kind: 'file', uri, name: path || nameOf(root) }]), true);
 }
 
-// A file tab's right-click menu; none for the review, or for a plan shown from its Markdown with no file of its own
+// A file tab's right-click menu; none for the review, a commit review, or a plan shown from its Markdown with no file of its own
 export function fileTabMenu(view: PanelView | null | undefined, root: string, openEditor?: (path: string) => void, terminal?: boolean): (() => ReactNode) | undefined {
-  if (!view || view === 'review' || (view.planId && !/^([a-z]:)?[\\/]/i.test(view.path))) return undefined;
+  if (!isFileView(view) || (view.planId && !/^([a-z]:)?[\\/]/i.test(view.path))) return undefined;
   const path = view.path;
   return () => fileTabMenuItems({ root, path, openEditor, terminal, onMention: rel => mentionFile(root, rel) });
 }
@@ -459,9 +466,15 @@ export function pickNewTab(tab: string, choice: TabPick, root: string) {
   else panel.openFiles(tab);
 }
 
-// A Files tab on the title line: the file it shows, else the tab's own name
+// A Files tab on the title line: the file (or commit diff) it shows, else the tab's own name
 function filesTabFace(view: PanelView | null | undefined): { label: string; title?: string; path?: string } {
-  return view && view !== 'review' ? { label: nameOf(view.path), title: view.path, path: view.path } : { label: t('panel.files') };
+  if (isFileView(view)) {
+    return view.commit
+      ? { label: `${nameOf(view.path)} (${view.commit.short})`, title: `${view.path} @ ${view.commit.short}${view.commit.subject ? ` — ${view.commit.subject}` : ''}`, path: view.path }
+      : { label: nameOf(view.path), title: view.path, path: view.path };
+  }
+  if (isCommitReview(view)) return { label: view.commitReview.short, title: `${view.commitReview.short} ${view.commitReview.subject}` };
+  return { label: t('panel.files') };
 }
 
 // A path a terminal printed (absolute): a file of the project opens in the viewer (`reveal`: and shows in the files
@@ -513,11 +526,11 @@ function ToolPanel(p: ToolPanelProps) {
           window's panel covers the title row, and --tabs-lead (panel.css) starts the tabs after the traffic lights */}
       <div data-drag-region data-panel-tabs className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-[calc(var(--start-x)+var(--ctl)+var(--gap)+var(--caps-w,0px))] pl-[var(--tabs-lead,var(--start-x))]">
         <PanelTabList>
-          {s.tabs.map(tab => {
+          {s.tabs.map((tab, index) => {
             const Icon = TAB_ICON[tab.kind];
             const face = tab.kind === 'files' ? filesTabFace(s.views[viewKey(tab.id, p.root, p.sessionId)]) : { label: tabLabel(tab), title: tabTitle(tab) };
             return (
-              <TabButton key={tab.id} label={face.label} title={face.title} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)}
+              <TabButton key={tab.id} label={face.label} title={face.title} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={{ tabs: s.tabs, index }}
                 menu={tab.kind === 'files' ? fileTabMenu(s.views[viewKey(tab.id, p.root, p.sessionId)], p.root, p.openEditor, s.terminal) : undefined}
                 spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                 icon={className => (face.path ? <FileGlyph name={face.path} className={className} /> : <Icon strokeWidth={1.5} className={className} />)}
@@ -537,7 +550,13 @@ function ToolPanel(p: ToolPanelProps) {
             return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(r, rel) => panel.openFile(r, rel)} />;
           }
           // A change opens in the Files tab's viewer, which takes the selection
-          if (tab.kind === 'scm') return s.files ? <ScmTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} onOpen={path => panel.openFile(p.root, path)} /> : null;
+          if (tab.kind === 'scm') return s.files ? (
+            <ScmTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id}
+              onOpen={path => panel.openFile(p.root, path)}
+              onOpenCommitFile={(path, commit) => panel.openCommitFile(p.root, path, commit)}
+              onOpenCommitReview={commit => panel.openCommitReview(p.root, commit)}
+              onMention={rel => mentionFile(p.root, rel)} openEditor={p.openEditor} />
+          ) : null;
           return null;
         })}
         {livePages.map(tab => {
@@ -683,7 +702,7 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
   const changed = useMemo(() => new Set(changes.map(c => c.path)), [changes]);
   const picked = s.views[key];
   const view = picked === null ? undefined : picked ?? (reviewByDefault && changes.length ? 'review' : undefined);
-  const file = view && view !== 'review' ? view : undefined;
+  const file = isFileView(view) ? view : undefined;
   const expanded = s.expanded[root] ?? [];
   const setExpanded = useCallback((fn: (open: string[]) => string[]) => panel.setExpanded(root, fn), [root]);
   const reveal = (path: string) => {
@@ -706,6 +725,7 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
     ...(file.text !== undefined ? { text: file.text } : {}),
     ...(file.planId !== undefined ? { planId: file.planId } : {}),
     ...(file.line !== undefined ? { line: file.line } : {}),
+    ...(file.commit ? { commit: file.commit } : {}),
     ...(r ? { selection: r } : {}),
   });
   // A picked range is the live editor selection the composer offers, like an IDE editor's
@@ -726,8 +746,9 @@ export function useProjectFiles({ sessionId, root, running, shareSelection, show
 }
 
 // What the viewer side shows: the session's review, or a file of the project with its changes against a base. `onClose`
-// (the tool panel's Files tab, which has no file tabs to close): a × on the viewer's bar gives the tab back to the tree
-export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onToggleTree, onClose }: {
+// (the tool panel's Files tab, which has no file tabs to close): a × on the viewer's bar gives the tab back to the tree.
+// `actionsSlot` (the files layout, whose tabs name the file): a file's actions go there and its viewer has no bar
+export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onToggleTree, onClose, actionsSlot }: {
   f: ProjectFiles;
   shown?: boolean;
   openEditor?: (path: string, line?: number) => void;
@@ -735,10 +756,24 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
   treeOpen?: boolean;
   onToggleTree?: () => void;
   onClose?: () => void;
+  actionsSlot?: HTMLElement | null;
 }) {
   const { file, root } = f;
   if (f.view === 'review') {
     return <ReviewView sessionId={f.sessionId} changes={f.changes} refresh={f.refresh} shown={shown} onOpen={path => f.open(projectPath(root, path) ?? path)} treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} />;
+  }
+  if (isCommitReview(f.view)) {
+    const commit = f.view.commitReview;
+    const base = parseRemoteFolder(root)?.path ?? root;
+    return (
+      <CommitReviewView key={`${commit.repo}:${commit.hash}`} sessionId={f.sessionId} commit={commit} shown={shown}
+        onOpenFile={c => {
+          const full = `${commit.repo.replace(/[\\/]+$/, '')}/${c.path}`;
+          const path = relPath(base, full) ?? full;
+          panel.openCommitFile(root, path, { repo: commit.repo, hash: commit.hash, short: commit.short, file: c.path, ...(c.from ? { from: c.from } : {}), subject: commit.subject });
+        }}
+        treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} />
+    );
   }
   if (!file) return null;
   const inProject = !file.media && file.text === undefined && projectPath(root, file.path) !== undefined;
@@ -750,12 +785,12 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       }
     : openEditor && ((line?: number) => openEditor(absPath(parseRemoteFolder(root)?.path ?? root, file.path), line));
   // A file on this machine: media loads from the shell by its path, and anything the viewer cannot show opens in the
-  // system's own app. A file on an SSH host has neither
-  const local = !file.media && file.text === undefined && !parseRemoteFolder(root) ? absPath(root, file.path) : undefined;
+  // system's own app. A file on an SSH host or a historical commit diff has neither
+  const local = !file.commit && !file.media && file.text === undefined && !parseRemoteFolder(root) ? absPath(root, file.path) : undefined;
   const kind = local !== undefined ? mediaKind(file.path) : undefined;
   const src = kind && mediaUrl(local!);
   return (
-    <FileViewer key={file.path} sessionId={f.sessionId} path={file.path} text={file.text} base={f.base} shown={shown}
+    <FileViewer key={file.commit ? `${file.commit.hash}:${file.path}` : file.path} sessionId={f.sessionId} path={file.path} text={file.text} commit={file.commit} base={f.base} shown={shown}
       media={file.media ?? (kind && src ? { kind, src } : undefined)}
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}
@@ -763,7 +798,7 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       onReveal={inProject ? () => { panel.toggleTree(true); f.reveal(file.path); } : undefined}
       onOpenEditor={file.media ? undefined : openInEditor}
       onOpenLink={(target, line) => void openMarkdownLink(f, inProject ? file.path : '', target, line, openEditor)}
-      treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} />
+      treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} actionsSlot={actionsSlot} />
   );
 }
 
@@ -797,7 +832,7 @@ function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan,
           <ViewPane f={f} shown={visible} openEditor={openEditor} openPlan={openPlan} treeOpen={s.treeOpen} onToggleTree={() => panel.toggleTree()} onClose={closeView} />
         </div>
       )}
-      <div className={cn('relative flex min-h-0 shrink-0 flex-col', !showTree && 'hidden', dragW === undefined && 'transition-[width] duration-300 ease-[cubic-bezier(.3,.7,.2,1)]', split && 'border-l border-line')}
+      <div className={cn('relative flex min-h-0 shrink-0 flex-col', !showTree && 'hidden', split && 'border-l border-line')}
         style={{ width: split ? (treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))') : '100%' }}>
         {split && (
           <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}

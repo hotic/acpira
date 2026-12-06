@@ -159,6 +159,52 @@ describe('plugin tab pieces', () => {
 });
 
 describe('file viewer tab close and tree toggle', () => {
+  it('closes siblings in stage order across files and pages and keeps a surviving selection', () => {
+    const root = '/proj-stage-close';
+    panel.setContext('s-stage-close', root);
+    panel.openFile(root, 'a.ts', 12);
+    panel.openFile(root, 'b.ts');
+    const page = panel.newTab();
+    const strip = () => [...panelState().opened[root]!, ...panelState().tabs.filter(t => t.kind !== 'files')];
+    panel.openFile(root, 'a.ts', 12);
+    panel.closeSiblings({ tabs: strip(), index: 1, stageKey: root }, 'right');
+    expect(panelState().tabs.some(t => t.id === page)).toBe(false);
+    expect(panelState().views[root]).toEqual({ path: 'a.ts', line: 12 });
+
+    // Closing the selected page moves focus to the clicked file, ahead of it on the stage.
+    panel.newTab();
+    panel.closeSiblings({ tabs: strip(), index: 1, stageKey: root }, 'right');
+    expect(panelState().tab).toBe(FILES_TAB);
+    expect(panelState().views[root]).toEqual({ path: 'b.ts' });
+
+    const onlyPage = panel.newTab();
+    panel.showView(root, 'review');
+    panel.closeSiblings({ tabs: strip(), index: 3, stageKey: root }, 'others');
+    expect(panelState().tab).toBe(onlyPage);
+    expect(panelState().opened[root]).toEqual([]);
+    expect(panelState().views[root]).toBeUndefined();
+  });
+
+  it('closes only the other tabs in the current tool panel and clears their file views', () => {
+    panel.setScope('project');
+    panel.setContext('s-close-away', '/proj-close-away');
+    const away = panel.openTerminal('/proj-close-away');
+    const root = '/proj-panel-close';
+    panel.setContext('s-panel-close', root);
+    panel.openFile(root, 'first.ts');
+    const second = panel.openFiles(panel.newTab());
+    panel.openFile(root, 'second.ts');
+    const terminal = panel.openTerminal(root);
+    panel.select(second);
+    const tabs = panelState().tabs;
+    panel.closeSiblings({ tabs, index: tabs.findIndex(t => t.id === terminal) }, 'others');
+    expect(panelState().tabs.map(t => t.id)).toEqual([terminal]);
+    expect(panelState().tab).toBe(terminal);
+    expect(panelState().views[root]).toBeNull();
+    expect(panelState().views[`${second}\n${root}`]).toBeUndefined();
+    expect(allLiveTabs().some(t => t.id === away)).toBe(true);
+  });
+
   it('opens a file without the tree by default, toggles the tree on demand, and closes the panel when the last tab closes', () => {
     expect(projectPath('/proj', '~/.agents/plans/test.plan.md')).toBeUndefined();
     expect(projectPath('/proj', '/proj/src/a.ts')).toBe('src/a.ts');
@@ -261,5 +307,51 @@ describe('browserSleepDelay', () => {
   it('never sleeps the active tab and only sleeps hidden background tabs after the grace window', () => {
     expect(browserSleepDelay(true)).toBeUndefined();
     expect(browserSleepDelay(false)).toBe(BROWSER_SLEEP_MS);
+  });
+});
+
+describe('commit diff and commit review views', () => {
+  it('keeps working-tree files, per-commit diffs, and commit reviews as distinct stage tabs', () => {
+    panel.setScope('project');
+    panel.setContext('s-commit', '/proj-commit');
+    panel.openFile('/proj-commit', 'src/a.ts');
+    panel.openCommitFile('/proj-commit', 'src/a.ts', {
+      repo: '/proj-commit',
+      hash: '1111111aaaaaaa',
+      short: '1111111',
+      file: 'src/a.ts',
+      subject: 'first',
+    });
+    panel.openCommitFile('/proj-commit', 'src/a.ts', {
+      repo: '/proj-commit',
+      hash: '2222222bbbbbbb',
+      short: '2222222',
+      file: 'src/a.ts',
+      subject: 'second',
+    });
+    // Re-opening the same commit file focuses it without duplicating the tab
+    panel.openCommitFile('/proj-commit', 'src/a.ts', {
+      repo: '/proj-commit',
+      hash: '1111111aaaaaaa',
+      short: '1111111',
+      file: 'src/a.ts',
+      subject: 'first',
+    });
+    panel.openCommitReview('/proj-commit', {
+      repo: '/proj-commit',
+      hash: '1111111aaaaaaa',
+      short: '1111111',
+      subject: 'first',
+    });
+
+    const opened = panelState().opened['/proj-commit'] ?? [];
+    expect(opened).toHaveLength(4);
+    expect(panelState().views['/proj-commit']).toEqual({
+      commitReview: { repo: '/proj-commit', hash: '1111111aaaaaaa', short: '1111111', subject: 'first' },
+    });
+
+    // Closing the commit review returns to the previous commit file tab
+    panel.closeView('/proj-commit', panelState().views['/proj-commit']!);
+    expect(panelState().opened['/proj-commit']).toHaveLength(3);
   });
 });

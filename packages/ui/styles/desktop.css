@@ -109,8 +109,21 @@
    session column folds. Its palette counts from the canvas (palette.css), so cards and the composer keep their contrast
    and what paints the page's colour (sticky prompts, fades) paints the canvas */
 .acp-shell[data-desktop][data-layout="files"] [data-sheet-header] { --sheet-lead: calc(var(--start-x) + 2px); }
-.acp-shell[data-desktop][data-layout="files"]:not([data-column]):not([data-subagent-docked]) [data-sheet-header] { --sheet-trail: calc(var(--line-end) + var(--ctl) + var(--line-step) + var(--caps-w)); }
 .acp-shell[data-desktop][data-layout="files"] > :is([data-sheet], [data-subagent-panel="docked"]) { --bg-0: var(--canvas); }
+/* The pinned session toggle (FilesLayout.tsx) ends the line where the tool panel's toggle does in the conversation layout.
+   On macOS (the lights take the other end of the line, no caption here) it stands over the session column as that
+   column's title-row button: its fill ends on the rows' fills under it, the column's padding (--column-pad, spelled out:
+   that token lives on the column) off the window's edge, as the default layout's title-row button stands over its rows.
+   It is a window anchor like the lights, so it stays there with the column folded */
+.acp-shell[data-desktop][data-layout="files"] { --toggle-trail: calc(var(--sheet-inset) + var(--line-end) + var(--caps-w)); }
+.acp-shell[data-desktop][data-os="mac"][data-layout="files"] {
+  --toggle-trail: calc(var(--sheet-inset) + var(--start-x) - 8px - (var(--lead) - var(--icon)) / 2 - var(--icon-fill-inset));
+}
+/* Folded, the chat's header ends a step before the toggle. The chat reaches the window's edge here, less the folded
+   column's hairline, so the reserve counts from there */
+.acp-shell[data-desktop][data-layout="files"]:not([data-column]):not([data-subagent-docked]) [data-sheet-header] {
+  --sheet-trail: calc(var(--toggle-trail) + var(--ctl) + var(--line-step) - 1px);
+}
 /* The docked subagent pane (chat/Shell.tsx, data-subagent-panel="docked"): its header line starts and ends at the dock's
    margin. When the pane ends the window's line (the tool panel closed, or the files layout's session column folded), the
    room the sheet's header kept there for the pinned toggle and a page-drawn caption is the pane's (the rules above skip the

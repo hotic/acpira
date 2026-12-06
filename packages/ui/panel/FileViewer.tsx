@@ -1,8 +1,8 @@
 import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import type { DiffLine } from '@acpira/shared/transcript';
-import type { ProjectBase, ProjectChange, ProjectHunk } from '@acpira/shared/protocol';
-import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, Image as ImageIcon, Layers, MessageSquarePlus, WrapText, X } from 'lucide-react';
+import type { GitMark, ProjectBase, ProjectChange, ProjectHunk, ScmChange, ScmMark } from '@acpira/shared/protocol';
+import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, GitCommitHorizontal, Image as ImageIcon, Layers, MessageSquarePlus, WrapText, X } from 'lucide-react';
 import type { TextBlock } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { useTheme, type Theme } from '../look';
@@ -12,15 +12,15 @@ import { cn } from '../ui/cn';
 import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock, elementHasFocusOrSelection } from '../markdown/CodeBlock';
 import { DiffStat } from '../chat/ToolCall';
-import { Lightbox } from '../markdown/Lightbox';
+import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
 import { OpenToolFileContext } from '../markdown/fileLinks';
 import { requestCodeHighlight, requestCodesHighlight } from '../markdown/diffHighlight';
 import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
-import type { LineRange } from './store';
+import { panel, panelState, usePanelValue, type CommitFileRef, type CommitReviewRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, nameOf, refreshMediaUrl, type MediaKind } from './files';
+import { FileGlyph, MARK_TEXT, dirOf, nameOf, refreshMediaUrl, type MediaKind } from './files';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -260,24 +260,57 @@ function Notice({ text, onOpenDefault }: { text: string; onOpenDefault?: () => v
   );
 }
 
-// An SVG drawn from its source: as an image, so its scripts never run; click opens the Lightbox for zoom/pan
-function SvgPreview({ text, name }: { text: string; name: string }) {
-  const src = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, [text]);
-  const [preview, setPreview] = useState(false);
+// How far a picture zooms past its fitted size whatever its own (an icon a few dozen pixels wide still fills the pane),
+// what a click multiplies it by, and from how many screen pixels to a source pixel it is drawn in hard pixels, not blurred
+const IMAGE_MAX_ZOOM = 16;
+const IMAGE_CLICK_ZOOM = 2;
+const IMAGE_PIXEL_FROM = 3;
+
+// A picture zoomed where it stands, not in the chat's Lightbox: a click steps in at the pointer and, at the limit, back
+// to the fitted size (Alt-click steps out), the wheel or a pinch zooms freely and a drag pans. `vector`: an SVG, which
+// stays smooth however far in
+function ZoomImage({ src, name, vector, onLoad, onError }: { src: string; name: string; vector?: boolean; onLoad?: (img: HTMLImageElement) => void; onError?: () => void }) {
+  const zoom = useImageZoom(src, {
+    maxScale: IMAGE_MAX_ZOOM,
+    // Written to the picture itself: the zoom's own writes never render either
+    onViewChange: () => {
+      const img = zoom.imgRef.current;
+      if (!img) return;
+      const scale = zoom.getScale();
+      img.toggleAttribute('data-maxed', scale >= zoom.getMaxScale() - 0.01);
+      img.toggleAttribute('data-pixel', !vector && img.naturalWidth > 0 && (scale * img.clientWidth) / img.naturalWidth >= IMAGE_PIXEL_FROM);
+    },
+  });
   return (
-    <div className="scroll-thin absolute inset-0 flex items-center justify-center overflow-auto p-pad" data-media="image">
+    <div ref={zoom.surfaceRef} className="flex min-h-0 min-w-0 flex-1 touch-none items-center justify-center overflow-hidden p-pad">
       <button
         type="button"
         title={name}
         aria-label={t('common.previewImage', { name })}
-        onClick={() => setPreview(true)}
-        className="flex max-h-full max-w-full cursor-zoom-in items-center justify-center rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
+        onClick={e => {
+          // The end of a pan is no click
+          if (zoom.consumeDrag()) return;
+          // A key press has no pointer: the picture's middle holds
+          const at: [number?, number?] = e.detail ? [e.clientX, e.clientY] : [];
+          const scale = zoom.getScale();
+          if (e.altKey) zoom.zoomTo(Math.max(1, scale / IMAGE_CLICK_ZOOM), ...at);
+          else if (scale >= zoom.getMaxScale() - 0.01) zoom.reset();
+          else zoom.zoomTo(scale * IMAGE_CLICK_ZOOM, ...at);
+        }}
+        className="flex max-h-full max-w-full items-center justify-center rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
       >
-        <img src={src} alt={name} draggable={false} className="max-h-full max-w-full object-contain" />
+        <img ref={zoom.imgRef} src={src} alt={name} draggable={false} onPointerDown={zoom.onPointerDown} onError={onError}
+          onLoad={e => onLoad?.(e.currentTarget)}
+          className={cn('max-h-full max-w-full object-contain select-none data-pixel:[image-rendering:pixelated]', zoom.dragging ? 'cursor-grabbing' : 'cursor-zoom-in data-maxed:cursor-zoom-out')} />
       </button>
-      {preview && <Lightbox src={src} name={name} mimeType="image/svg+xml" onClose={() => setPreview(false)} />}
     </div>
   );
+}
+
+// An SVG drawn from its source: as an image, so its scripts never run
+function SvgPreview({ text, name }: { text: string; name: string }) {
+  const src = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, [text]);
+  return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} vector /></div>;
 }
 
 // A local image, video, audio file or PDF, loaded from the shell's /file route rather than read as text. A picture or a
@@ -285,7 +318,6 @@ function SvgPreview({ text, name }: { text: string; name: string }) {
 function MediaView({ kind, src, name, onOpenDefault }: { kind: MediaKind; src: string; name: string; onOpenDefault?: () => void }) {
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState<string>();
-  const [preview, setPreview] = useState(false);
   const player = useRef<HTMLMediaElement>(null);
   // A player out of sight (its tab hidden, the panel closed) stops instead of playing on unseen
   useEffect(() => {
@@ -300,30 +332,19 @@ function MediaView({ kind, src, name, onOpenDefault }: { kind: MediaKind; src: s
   const fail = () => setFailed(true);
   return (
     <div className="absolute inset-0 flex flex-col" data-media={kind}>
-      <div className="flex min-h-0 flex-1 items-center justify-center p-pad">
-        {kind === 'image' && (
-          <button
-            type="button"
-            title={name}
-            aria-label={t('common.previewImage', { name })}
-            onClick={() => setPreview(true)}
-            className="flex max-h-full max-w-full cursor-zoom-in items-center justify-center rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
-          >
-            <img src={src} alt={name} draggable={false} className="max-h-full max-w-full object-contain" onError={fail}
-              onLoad={e => setSize(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)} />
-          </button>
-        )}
-        {kind === 'video' && <video ref={player as RefObject<HTMLVideoElement>} src={src} controls preload="metadata" className="max-h-full max-w-full" onError={fail}
-          onLoadedMetadata={e => {
-            const v = e.currentTarget;
-            setSize(`${v.videoWidth} × ${v.videoHeight}`);
-            // With only the metadata loaded WebKit paints no frame; a tiny seek loads just the first one as the poster
-            if (!v.currentTime) v.currentTime = 0.001;
-          }} />}
-        {kind === 'audio' && <audio ref={player as RefObject<HTMLAudioElement>} src={src} controls preload="metadata" className="w-full" onError={fail} />}
-      </div>
+      {kind === 'image' ? <ZoomImage src={src} name={name} onError={fail} onLoad={img => setSize(`${img.naturalWidth} × ${img.naturalHeight}`)} /> : (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-pad">
+          {kind === 'video' && <video ref={player as RefObject<HTMLVideoElement>} src={src} controls preload="metadata" className="max-h-full max-w-full" onError={fail}
+            onLoadedMetadata={e => {
+              const v = e.currentTarget;
+              setSize(`${v.videoWidth} × ${v.videoHeight}`);
+              // With only the metadata loaded WebKit paints no frame; a tiny seek loads just the first one as the poster
+              if (!v.currentTime) v.currentTime = 0.001;
+            }} />}
+          {kind === 'audio' && <audio ref={player as RefObject<HTMLAudioElement>} src={src} controls preload="metadata" className="w-full" onError={fail} />}
+        </div>
+      )}
       {kind !== 'audio' && <div className="flex h-ctl shrink-0 items-center justify-center text-3 text-fg-3 tabular-nums">{size}</div>}
-      {preview && kind === 'image' && <Lightbox src={src} name={name} onClose={() => setPreview(false)} />}
     </div>
   );
 }
@@ -342,6 +363,8 @@ export interface FileViewerProps {
   shown?: boolean;
   // Inline text for a plan document whose file is not inside the project folder
   text?: string;
+  // A file viewed at a git commit (diff against its first parent) instead of the working tree
+  commit?: CommitFileRef;
   // A local image, video, audio file or PDF the shell can load: shown from `src` instead of read as text, loaded again when
   // `refresh` bumps (the file may have been written anew)
   media?: { kind: MediaKind; src: string };
@@ -367,6 +390,9 @@ export interface FileViewerProps {
   onToggleTree?: () => void;
   // Closes the viewer, leaving the tree alone (the tool panel's Files tab; the files layout closes its file tabs instead)
   onClose?: () => void;
+  // Where the bar's actions go instead (the files layout's tab row, null until it mounts): the tab already names the
+  // file, so the viewer has no bar of its own
+  actionsSlot?: HTMLElement | null;
 }
 
 interface RowBlock {
@@ -471,19 +497,31 @@ function CloseView({ onClose }: { onClose: () => void }) {
 export function FileViewer(p: FileViewerProps) {
   const theme = useTheme();
   const light = theme === 'light';
-  const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase }>();
+  const commitKey = p.commit ? `${p.commit.repo}\0${p.commit.hash}\0${p.commit.file}\0${p.commit.from ?? ''}` : undefined;
+  const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase; commitKey?: string }>();
   const inline = useMemo<FileRead | undefined>(() => (p.text !== undefined ? { text: p.text, hunks: [] } : undefined), [p.text]);
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
   // Against `head` the file and its diff belong to the project, not to a conversation, so switching sessions does not
-  // re-read the file; against `session` the hunks are that conversation's own
-  const readTarget = p.base === 'session' ? `${p.path}\n${p.base}\n${p.sessionId}` : `${p.path}\n${p.base}`;
+  // re-read the file; against `session` the hunks are that conversation's own; at a commit, history is immutable
+  const readTarget = commitKey !== undefined
+    ? `commit\n${commitKey}`
+    : p.base === 'session' ? `${p.path}\n${p.base}\n${p.sessionId}` : `${p.path}\n${p.base}`;
+  const commitRef = useRef(p.commit);
+  commitRef.current = p.commit;
   useEffect(() => {
     if (p.shown === false || p.text !== undefined || p.media) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (sid: string) => {
-      void project.file(sid, p.path, p.base).then(r => {
+      const c = commitRef.current;
+      const req: Promise<FileRead> = c
+        ? project.scm(sid, { op: 'commitFile', repo: c.repo, hash: c.hash, path: c.file, ...(c.from ? { from: c.from } : {}) })
+            .then(res => (res.file
+              ? { ...(res.file.text !== undefined ? { text: res.file.text } : {}), hunks: res.file.hunks ?? [], ...(res.file.error ? { error: res.file.error } : {}) }
+              : { hunks: [], error: res.error ?? 'missing' }))
+        : project.file(sid, p.path, p.base);
+      void req.then(r => {
         const apply = () => {
           if (!live) return;
           if ((r.error === 'noProject' || r.error === 'timeout') && sessionRef.current !== sid) {
@@ -493,9 +531,9 @@ export function FileViewer(p: FileViewerProps) {
           const wait = shellResizeIdleIn();
           if (wait > 0) { timer = setTimeout(apply, wait); return; }
           setRead(prev => {
-            if ((r.error === 'noProject' || r.error === 'timeout') && prev?.path === p.path && prev.text !== undefined) return prev;
-            if (prev && prev.path === p.path && prev.base === p.base && prev.text === r.text && prev.error === r.error && sameRead(prev.hunks, r.hunks)) return prev;
-            return { ...r, path: p.path, base: p.base };
+            if ((r.error === 'noProject' || r.error === 'timeout') && prev?.path === p.path && prev.commitKey === commitKey && prev.text !== undefined) return prev;
+            if (prev && prev.path === p.path && prev.base === p.base && prev.commitKey === commitKey && prev.text === r.text && prev.error === r.error && sameRead(prev.hunks, r.hunks)) return prev;
+            return { ...r, path: p.path, base: p.base, commitKey };
           });
         };
         apply();
@@ -503,9 +541,9 @@ export function FileViewer(p: FileViewerProps) {
     };
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [p.shown, readTarget, p.refresh, p.text !== undefined, !!p.media]);
+  }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, !!p.media]);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
-  const current = inline ?? (read?.path === p.path ? read : undefined);
+  const current = inline ?? (read?.path === p.path && read.commitKey === commitKey ? read : undefined);
   const colored = useHighlight(p.path, current, theme);
   const hunks = current?.hunks ?? NO_HUNKS;
   const lines = useMemo(() => current?.text === undefined ? NO_LINES : linesOf(current.text), [current?.text]);
@@ -540,9 +578,9 @@ export function FileViewer(p: FileViewerProps) {
   // Unwrapped by default, like the transcript's diff blocks; wrapped, a continuation line hangs two columns past the line's own indentation
   const [wrap, setWrap] = useState(false);
   const markdown = isMarkdown(p.path) || p.text !== undefined;
-  // An SVG opens drawn, whatever Markdown was last left in
+  // An SVG opens drawn, whatever Markdown was last left in; a commit diff always opens on source so hunks show at once
   const svg = !markdown && isSvg(p.path);
-  const [preview, setPreview] = useState(svg || previewMarkdown);
+  const [preview, setPreview] = useState(!p.commit && (svg || previewMarkdown));
   const lastAsk = useRef(previewAsk);
   if (lastAsk.current !== previewAsk) {
     lastAsk.current = previewAsk;
@@ -899,34 +937,46 @@ export function FileViewer(p: FileViewerProps) {
       );
     });
   }, [p.media, current?.error, previewing, blocks, blockStyles, near, watch, selStart, selEnd, rows, colored?.after, colored?.removed, hunkStart, wrap, light, onPick]);
+  const actions = (
+    <>
+      {!previewing && hunks.length > 0 && <>
+        <IconButton size="sm" className="shrink-0" title={t('panel.prevChange')} aria-label={t('panel.prevChange')} onClick={() => go((hunk + hunks.length - 1) % hunks.length)}><ChevronUp strokeWidth={1.5} /></IconButton>
+        <span className="min-w-[3ch] shrink-0 text-center text-3 text-fg-2 tabular-nums @max-bar-count/viewer:hidden">{Math.min(hunk, hunks.length - 1) + 1}/{hunks.length}</span>
+        <IconButton size="sm" className="shrink-0" title={t('panel.nextChange')} aria-label={t('panel.nextChange')} onClick={() => go((hunk + 1) % hunks.length)}><ChevronDown strokeWidth={1.5} /></IconButton>
+      </>}
+      {!p.media && <IconButton size="sm" className="shrink-0 disabled:pointer-events-none disabled:opacity-40" title={t('panel.wrap')} aria-label={t('panel.wrap')} aria-pressed={wrap} disabled={previewing} onClick={() => setWrap(w => !w)}><WrapText strokeWidth={1.5} /></IconButton>}
+      {/* The one toggle here with a pressed fill: the view changes wholesale, so its state has to read at a glance */}
+      {markdown && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.markdownPreview')} aria-label={t('panel.markdownPreview')} aria-pressed={preview} onClick={togglePreview}><BookOpen strokeWidth={1.5} /></IconButton>}
+      {svg && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.imagePreview')} aria-label={t('panel.imagePreview')} aria-pressed={preview} onClick={togglePreview}><ImageIcon strokeWidth={1.5} /></IconButton>}
+      {p.onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={p.treeOpen} onClick={p.onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
+      {/* Open-in-editor stands after the view toggles, only the close button past it */}
+      {/* Media goes to the system's own app instead: a code editor has nothing to show for it */}
+      {p.media && p.onOpenDefault
+        ? <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openDefault')} aria-label={t('panel.openDefault')} onClick={p.onOpenDefault}><ExternalLink strokeWidth={1.5} /></IconButton>
+        : p.onOpenEditor && <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openFile')} aria-label={t('panel.openFile')} onClick={() => p.onOpenEditor!(p.selection?.start ?? p.line)}><ExternalLink strokeWidth={1.5} /></IconButton>}
+      {p.onClose && <CloseView onClose={p.onClose} />}
+    </>
+  );
   // Focusable like the transcript: a press here takes focus off the composer, so select-all and copy act on this file
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none" data-viewer tabIndex={-1} onKeyDown={onViewerKeyDown}>
       {/* A narrow viewer sheds the folder, then open-in-editor and the count; the name truncates last */}
-      <div className={cn(VIEW_BAR, '@container/viewer')}>
-        <FileGlyph name={p.path} className="text-fg-3" />
-        <button type="button" onClick={p.onReveal} disabled={!p.onReveal} title={p.onReveal ? t('panel.reveal', { path: p.path }) : p.path} className="flex min-w-0 shrink items-baseline gap-1.5 text-left">
-          <span className="min-w-0 truncate text-2 font-medium text-fg-1">{nameOf(p.path)}</span>
-          {dir && <span className="min-w-0 truncate text-3 text-fg-3 @max-bar-path/viewer:hidden" dir="rtl"><bdi>{dir}</bdi></span>}
-        </button>
-        <span className="min-w-0 flex-1" />
-        {!previewing && hunks.length > 0 && <>
-          <IconButton size="sm" className="shrink-0" title={t('panel.prevChange')} aria-label={t('panel.prevChange')} onClick={() => go((hunk + hunks.length - 1) % hunks.length)}><ChevronUp strokeWidth={1.5} /></IconButton>
-          <span className="min-w-[3ch] shrink-0 text-center text-3 text-fg-2 tabular-nums @max-bar-count/viewer:hidden">{Math.min(hunk, hunks.length - 1) + 1}/{hunks.length}</span>
-          <IconButton size="sm" className="shrink-0" title={t('panel.nextChange')} aria-label={t('panel.nextChange')} onClick={() => go((hunk + 1) % hunks.length)}><ChevronDown strokeWidth={1.5} /></IconButton>
-        </>}
-        {!p.media && <IconButton size="sm" className="shrink-0 disabled:pointer-events-none disabled:opacity-40" title={t('panel.wrap')} aria-label={t('panel.wrap')} aria-pressed={wrap} disabled={previewing} onClick={() => setWrap(w => !w)}><WrapText strokeWidth={1.5} /></IconButton>}
-        {/* The one toggle here with a pressed fill: the view changes wholesale, so its state has to read at a glance */}
-        {markdown && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.markdownPreview')} aria-label={t('panel.markdownPreview')} aria-pressed={preview} onClick={togglePreview}><BookOpen strokeWidth={1.5} /></IconButton>}
-        {svg && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.imagePreview')} aria-label={t('panel.imagePreview')} aria-pressed={preview} onClick={togglePreview}><ImageIcon strokeWidth={1.5} /></IconButton>}
-        {p.onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={p.treeOpen} onClick={p.onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
-        {/* Open-in-editor stands after the view toggles, only the close button past it */}
-        {/* Media goes to the system's own app instead: a code editor has nothing to show for it */}
-        {p.media && p.onOpenDefault
-          ? <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openDefault')} aria-label={t('panel.openDefault')} onClick={p.onOpenDefault}><ExternalLink strokeWidth={1.5} /></IconButton>
-          : p.onOpenEditor && <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openFile')} aria-label={t('panel.openFile')} onClick={() => p.onOpenEditor!(p.selection?.start ?? p.line)}><ExternalLink strokeWidth={1.5} /></IconButton>}
-        {p.onClose && <CloseView onClose={p.onClose} />}
-      </div>
+      {p.actionsSlot !== undefined ? p.actionsSlot && createPortal(actions, p.actionsSlot) : (
+        <div className={cn(VIEW_BAR, '@container/viewer')}>
+          <FileGlyph name={p.path} className="text-fg-3" />
+          <button type="button" onClick={p.onReveal} disabled={!p.onReveal} title={p.commit?.from ? `${p.commit.from} → ${p.path}` : p.onReveal ? t('panel.reveal', { path: p.path }) : p.path} className="flex min-w-0 shrink items-baseline gap-1.5 text-left">
+            <span className="min-w-0 truncate text-2 font-medium text-fg-1">{nameOf(p.path)}</span>
+            {dir && <span className="min-w-0 truncate text-3 text-fg-3 @max-bar-path/viewer:hidden" dir="rtl"><bdi>{dir}</bdi></span>}
+          </button>
+          {p.commit && (
+            <span title={p.commit.subject ? `${p.commit.short} ${p.commit.subject}` : p.commit.short} className="shrink-0 rounded-sm bg-chip px-1.5 py-0.5 font-mono text-3 text-fg-2">
+              {p.commit.short}
+            </span>
+          )}
+          <span className="min-w-0 flex-1" />
+          {actions}
+        </div>
+      )}
       <div className="relative min-h-0 flex-1">
         {p.media
           ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} onOpenDefault={p.onOpenDefault} />
@@ -1039,12 +1089,9 @@ interface ReviewObserverHub {
 const REVIEW_AHEAD = '600px 0px';
 const REVIEW_KEEP = '1000px 0px';
 
-// Everything the session changed, file after file, in the transcript's own diff blocks; a file name opens it
-export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, treeOpen, onToggleTree, onClose }: { sessionId: string; changes: ProjectChange[]; refresh: number; shown?: boolean; onOpen: (path: string) => void; treeOpen?: boolean; onToggleTree?: () => void; onClose?: () => void }) {
-  const add = changes.reduce((n, c) => n + c.add, 0), del = changes.reduce((n, c) => n + c.del, 0);
-  const scroller = useRef<HTMLDivElement>(null);
-  // Two shared IntersectionObservers for the whole review list instead of one per file card: one triggers the initial
-  // file read at REVIEW_AHEAD, and one recycles far-offscreen DiffBlocks beyond REVIEW_KEEP while preserving exact height.
+// Two shared IntersectionObservers for a review list instead of one per file card: one triggers the initial
+// file read at REVIEW_AHEAD, and one recycles far-offscreen DiffBlocks beyond REVIEW_KEEP while preserving exact height.
+function useReviewObserver(scroller: RefObject<HTMLDivElement | null>): ReviewObserverHub {
   const hubRef = useRef<{
     fetchIo?: IntersectionObserver;
     nearIo?: IntersectionObserver;
@@ -1061,7 +1108,7 @@ export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, 
     h.fetchCbs.clear();
     h.nearCbs.clear();
   }, []);
-  const observer = useMemo<ReviewObserverHub>(() => ({
+  return useMemo<ReviewObserverHub>(() => ({
     observeFetch(el, onFetch) {
       const h = hubRef.current!;
       const root = scroller.current;
@@ -1112,7 +1159,14 @@ export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, 
         if (h.nearCbs.delete(el)) h.nearIo?.unobserve(el);
       };
     },
-  }), []);
+  }), [scroller]);
+}
+
+// Everything the session changed, file after file, in the transcript's own diff blocks; a file name opens it
+export function ReviewView({ sessionId, changes, refresh, shown = true, onOpen, treeOpen, onToggleTree, onClose }: { sessionId: string; changes: ProjectChange[]; refresh: number; shown?: boolean; onOpen: (path: string) => void; treeOpen?: boolean; onToggleTree?: () => void; onClose?: () => void }) {
+  const add = changes.reduce((n, c) => n + c.add, 0), del = changes.reduce((n, c) => n + c.del, 0);
+  const scroller = useRef<HTMLDivElement>(null);
+  const observer = useReviewObserver(scroller);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-viewer data-review>
       <div className={cn(VIEW_BAR, '@container/viewer')}>
@@ -1217,6 +1271,148 @@ const ReviewFile = memo(function ReviewFile({ sessionId, change, refresh, shown,
         </button>
       )}
       {readable && read?.error !== undefined && <div className="px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
+    </section>
+  );
+});
+
+const commitMarkTone = (mark: ScmMark): GitMark => (mark === 'R' ? 'A' : mark === 'C' ? 'D' : mark);
+
+// All files changed in one git commit, stacked as diff cards like ReviewView; clicking a file header opens its full diff
+export function CommitReviewView({ sessionId, commit, shown = true, onOpenFile, treeOpen, onToggleTree, onClose }: {
+  sessionId: string;
+  commit: CommitReviewRef;
+  shown?: boolean;
+  onOpenFile: (change: ScmChange) => void;
+  treeOpen?: boolean;
+  onToggleTree?: () => void;
+  onClose?: () => void;
+}) {
+  useLocale();
+  const [files, setFiles] = useState<ScmChange[]>();
+  const [error, setError] = useState<string>();
+  const scroller = useRef<HTMLDivElement>(null);
+  const observer = useReviewObserver(scroller);
+  useEffect(() => {
+    if (!shown) return;
+    let live = true;
+    setFiles(undefined);
+    setError(undefined);
+    void project.scm(sessionId, { op: 'commitFiles', repo: commit.repo, hash: commit.hash }).then(r => {
+      if (!live) return;
+      if (r.error) setError(r.error);
+      else setFiles(r.files ?? []);
+    });
+    return () => { live = false; };
+  }, [shown, sessionId, commit.repo, commit.hash]);
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-viewer data-review>
+      <div className={cn(VIEW_BAR, '@container/viewer')}>
+        <GitCommitHorizontal strokeWidth={1.5} className="size-icon shrink-0 text-fg-3" />
+        <span className="min-w-0 truncate text-2 font-medium text-fg-1" title={commit.subject}>{commit.subject}</span>
+        <span className="shrink-0 rounded-sm bg-chip px-1.5 py-0.5 font-mono text-3 text-fg-2">{commit.short}</span>
+        {files && <span className="shrink-0 text-3 text-fg-3 @max-bar-files/viewer:hidden">{t('panel.fileCount', { n: files.length })}</span>}
+        <span className="min-w-0 flex-1" />
+        {onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={treeOpen} onClick={onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
+        {onClose && <CloseView onClose={onClose} />}
+      </div>
+      <div className="relative min-h-0 flex-1">
+        {error !== undefined ? (
+          <Notice text={readError(error)} />
+        ) : files && !files.length ? (
+          <Notice text={t('scm.noCommitChanges')} />
+        ) : (
+          <div ref={scroller} data-review-scroller className="scroll-thin absolute inset-0 flex flex-col gap-pad overflow-auto p-pad contain-strict">
+            {files?.map(c => (
+              <CommitReviewFile key={`${commit.hash}\n${c.path}`} sessionId={sessionId} commit={commit} change={c} shown={shown} onOpen={() => onOpenFile(c)} observer={observer} />
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const CommitReviewFile = memo(function CommitReviewFile({ sessionId, commit, change, shown, onOpen, observer }: {
+  sessionId: string;
+  commit: CommitReviewRef;
+  change: ScmChange;
+  shown: boolean;
+  onOpen: () => void;
+  observer: ReviewObserverHub;
+}) {
+  useLocale();
+  const [read, setRead] = useState<ReviewRead & { add: number; del: number }>();
+  const [near, setNear] = useState(true);
+  const [savedHeight, setSavedHeight] = useState<number>();
+  const mountAnchorRef = useRef(0);
+  const card = useRef<HTMLElement>(null);
+  const inRangeRef = useRef(true);
+  const hasLinesRef = useRef(false);
+  const lines = read?.lines;
+  hasLinesRef.current = !!lines?.length;
+  useEffect(() => {
+    if (!shown) return;
+    let live = true;
+    const el = card.current;
+    if (!el) return;
+    const unobserve = observer.observeFetch(el, () => {
+      void project.scm(sessionId, { op: 'commitFile', repo: commit.repo, hash: commit.hash, path: change.path, ...(change.from ? { from: change.from } : {}) }).then(res => {
+        if (!live) return;
+        const file: FileRead = res.file
+          ? { ...(res.file.text !== undefined ? { text: res.file.text } : {}), hunks: res.file.hunks ?? [], ...(res.file.error ? { error: res.file.error } : {}) }
+          : { hunks: [], error: res.error ?? 'missing' };
+        let add = 0, del = 0;
+        for (const h of file.hunks) { add += h.add; del += h.del?.length ?? 0; }
+        const next = { ...compactReview(file), add, del };
+        setRead(next);
+        setSavedHeight(undefined);
+        if (!inRangeRef.current && next.lines.length > 0 && !elementHasFocusOrSelection(el)) setNear(false);
+      });
+    });
+    return () => { live = false; unobserve(); };
+  }, [shown, sessionId, commit.repo, commit.hash, change.path, change.from, observer]);
+  useEffect(() => {
+    if (!shown) return;
+    const el = card.current;
+    if (!el) return;
+    return observer.observeNear(el, (isNear, height, anchor) => {
+      inRangeRef.current = isNear;
+      if (isNear) {
+        mountAnchorRef.current = anchor;
+        setNear(true);
+        return;
+      }
+      if (!hasLinesRef.current || height <= 0 || elementHasFocusOrSelection(el)) return;
+      setSavedHeight(height);
+      setNear(false);
+    });
+  }, [shown, observer]);
+  const rest = read?.rest ?? 0;
+  const recycled = !!lines?.length && !near;
+  const cardStyle = useMemo<CSSProperties>(() => (
+    recycled && savedHeight
+      ? { '--review-rows': 8, height: savedHeight } as CSSProperties
+      : { '--review-rows': 8 } as CSSProperties
+  ), [recycled, savedHeight]);
+  return (
+    <section ref={card} className="review-card shrink-0 overflow-hidden rounded-lg border border-conversation-line" style={cardStyle}>
+      <button type="button" onClick={onOpen} title={change.from ? `${change.from} → ${change.path}` : change.path}
+        className="flex h-row w-full items-center gap-1.5 bg-bg-1 px-gap text-left transition-colors hover:bg-hover">
+        <FileGlyph name={change.path} className="text-fg-3" />
+        <span className={cn('shrink-0 text-2 text-fg-1', change.mark === 'D' && 'line-through')}>{nameOf(change.path)}</span>
+        <span className="min-w-0 flex-1 truncate text-3 text-fg-3">{change.from ? `${change.from} → ${dirOf(change.path) || change.path}` : dirOf(change.path)}</span>
+        {read && !read.error && (read.add > 0 || read.del > 0) && <span className="shrink-0 text-3"><DiffStat add={read.add} del={read.del} /></span>}
+        <span className={cn('shrink-0 text-3', MARK_TEXT[commitMarkTone(change.mark)])}>{change.mark}</span>
+      </button>
+      {(!read || (recycled && !savedHeight)) && <div aria-hidden className="review-pending" />}
+      {!!lines?.length && !recycled && <DiffBlock lines={lines} path={change.path} whole windowed initialAnchor={mountAnchorRef.current} />}
+      {rest > 0 && !recycled && (
+        <button type="button" onClick={onOpen}
+          className="flex h-row w-full items-center border-t border-conversation-line px-gap text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1">
+          {t('panel.reviewMore', { n: rest })}
+        </button>
+      )}
+      {read?.error !== undefined && <div className="px-gap py-gap-half text-3 text-fg-3">{readError(read.error)}</div>}
     </section>
   );
 });

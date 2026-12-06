@@ -383,10 +383,10 @@ const trashLabel = () => t(windowsOS ? 'panel.menu.recycle' : 'panel.menu.trash'
 const joinPath = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const under = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
 
-const menuItem = (key: string, Icon: typeof Copy, label: string, run: () => void, disabled?: boolean) => (
+export const menuItem = (key: string, Icon: typeof Copy, label: string, run: () => void, disabled?: boolean) => (
   <DropdownMenu.Item key={key} disabled={disabled} onClick={run}><OptionContent icon={<Icon strokeWidth={1.5} />}>{label}</OptionContent></DropdownMenu.Item>
 );
-const menuRule = (key: string) => <DropdownMenu.Separator key={key} className="my-1 h-px bg-line" />;
+export const menuRule = (key: string) => <DropdownMenu.Separator key={key} className="my-1 h-px bg-line" />;
 
 export interface FileTabMenu {
   root: string;

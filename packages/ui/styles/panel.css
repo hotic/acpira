@@ -134,6 +134,9 @@
   [data-stage][data-edge] { margin-left: var(--sheet-inset); }
   [data-stage][data-moving] { transition: margin var(--sidebar-duration) var(--sidebar-ease); }
   [data-stage][data-moving] [data-stage-tabs] { transition: padding var(--sidebar-duration) var(--sidebar-ease); }
+  /* The last tab closed: the empty list still takes the row's gap, so "+" steps back over it and its fill's inset, and its
+     fill stands where the first tab's would */
+  [data-stage-tabs] > [role="tablist"]:empty + [data-part="tab-new"] { margin-inline-start: calc(-1 * (var(--spacing) + var(--icon-fill-inset))); }
 
   /* Every tree row: a tint (hover, selected) over a base. Plain file rows use background-color directly; sticky open
      folders composite the tint over the opaque canvas base so rows scrolling under them stay hidden, while only --tint

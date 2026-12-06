@@ -22,6 +22,8 @@ export interface ZoomOptions {
   wheelMode?: 'zoom' | 'ctrl-only';
   // Called after each transform write, so a caller can re-rasterize its content once the view settles.
   onViewChange?: () => void;
+  // The least the zoom can always reach, in place of MAX_SCALE (a viewer whose small pictures should still fill it).
+  maxScale?: number;
 }
 
 // WebKit's non-standard pinch gesture event (macOS trackpads and touch displays).
@@ -220,19 +222,22 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     return Math.min(MAX_FIT_SCALE, Math.max(1, sw, sh));
   }, []);
 
+  const maxScaleOf = useCallback((el: HTMLElement, geom: BaseGeom | null) => {
+    const nat = optionsRef.current?.naturalSize;
+    const cw = geom?.clientW ?? el.clientWidth;
+    const fitCap = nat
+      ? Math.min(MAX_FIT_SCALE, getActualScale(geom) * 2.5)
+      : cw > 0 && el instanceof HTMLImageElement && el.naturalWidth > 0
+        ? Math.min(MAX_FIT_SCALE, el.naturalWidth / cw)
+        : MAX_SCALE;
+    return Math.max(optionsRef.current?.maxScale ?? MAX_SCALE, fitCap);
+  }, [getActualScale]);
+
   const zoomBy = useCallback((factor: number, clientX?: number, clientY?: number, panX = 0, panY = 0) => {
     const el = targetRef.current;
     if (!el || !Number.isFinite(factor) || factor <= 0) return;
     const geom = readBaseGeom(el);
-    const nat = optionsRef.current?.naturalSize;
-    const actual = getActualScale(geom);
-    const cw = geom?.clientW ?? el.clientWidth;
-    const fitCap = nat
-      ? Math.min(MAX_FIT_SCALE, actual * 2.5)
-      : cw > 0 && el instanceof HTMLImageElement && el.naturalWidth > 0
-        ? Math.min(MAX_FIT_SCALE, el.naturalWidth / cw)
-        : MAX_SCALE;
-    const maxScale = Math.max(MAX_SCALE, fitCap);
+    const maxScale = maxScaleOf(el, geom);
 
     const cur = viewRef.current;
     const nextScale = Math.min(maxScale, Math.max(MIN_SCALE, cur.scale * factor));
@@ -263,7 +268,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
 
     viewRef.current = next;
     scheduleApply();
-  }, [getActualScale, readBaseGeom, scheduleApply]);
+  }, [maxScaleOf, readBaseGeom, scheduleApply]);
 
   useEffect(() => {
     cleanupDrag.current?.();
@@ -494,6 +499,10 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
   }, [zoomBy]);
 
   const getScale = useCallback(() => viewRef.current.scale, []);
+  const getMaxScale = useCallback(() => {
+    const el = targetRef.current;
+    return el ? maxScaleOf(el, readBaseGeom(el)) : MAX_SCALE;
+  }, [maxScaleOf, readBaseGeom]);
   const isTransformed = useCallback(() => flagsOf(viewRef.current).transformed, []);
 
   const consumeDrag = useCallback(() => {
@@ -522,11 +531,12 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     zoomOut,
     zoomTo,
     getScale,
+    getMaxScale,
     isTransformed,
     getActualScale,
     consumeDrag,
     onBackdropClick,
-  }), [flags, dragging, onPointerDown, reset, zoomIn, zoomOut, zoomTo, getScale, isTransformed, getActualScale, consumeDrag, onBackdropClick]);
+  }), [flags, dragging, onPointerDown, reset, zoomIn, zoomOut, zoomTo, getScale, getMaxScale, isTransformed, getActualScale, consumeDrag, onBackdropClick]);
 }
 
 // Full-shell image preview, portaled into the shell layer (same home as Popover, so theme tokens and the shell's

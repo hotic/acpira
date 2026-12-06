@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { FileHit } from '@acpira/shared/protocol';
-import { Folder, GitBranch, Layers, PanelRight, Plus } from 'lucide-react';
+import { Folder, GitBranch, GitCommitHorizontal, Layers, PanelRight, Plus } from 'lucide-react';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -11,7 +11,7 @@ import { FileTree } from '../panel/FileTree';
 import { ScmTab } from '../panel/Scm';
 import { FileGlyph, nameOf } from '../panel/files';
 import { NewTab, type TabPick } from '../panel/NewTab';
-import { FILES_TAB, allLiveTabs, panel, sameView, scopedRoot, usePanel } from '../panel/store';
+import { FILES_TAB, allLiveTabs, isCommitReview, isFileView, panel, sameView, scopedRoot, usePanel } from '../panel/store';
 import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
 import { TerminalFrame } from '../panel/TerminalFrame';
 import { PluginFrame } from '../plugins/PluginFrame';
@@ -56,6 +56,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   // two panel tabs, here on a row of their own at the column's top
   const scm = s.files && s.explorerTab === 'scm';
   const aside = useRef<HTMLElement>(null);
+  const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
   const hidden = s.explorerHidden;
   const explorerWRef = useRef(s.explorerW);
   explorerWRef.current = s.explorerW;
@@ -108,10 +109,18 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const onScm = s.tabs.find(tab => tab.id === s.tab)?.kind === 'scm';
   useEffect(() => { if (onScm) { panel.setExplorerTab('scm'); panel.select(FILES_TAB); } }, [onScm]);
   const shown = onFiles ? f.view : undefined;
+  const activeFile = isFileView(shown) && shown.text === undefined && !shown.commit ? shown.path : undefined;
+  const activeCommit = isFileView(shown) && shown.commit
+    ? { repo: shown.commit.repo, hash: shown.commit.hash, file: shown.commit.file }
+    : isCommitReview(shown)
+      ? { repo: shown.commitReview.repo, hash: shown.commitReview.hash }
+      : undefined;
   const r = scopedRoot(root, p.sessionId);
   const opened = s.opened[r] ?? [];
   const views = f.view && !opened.some(v => sameView(v, f.view!)) ? [...opened, f.view] : opened;
   const pages = s.tabs.filter(tab => tab.kind !== 'files' && tab.kind !== 'scm');
+  const tabs = [...views, ...pages];
+  const groupAt = (index: number) => ({ tabs, index, stageKey: r });
   const livePages = allLiveTabs(s);
   const pluginTabs = usePluginPieces('panel.tab');
   const sessionsLabel = p.sessionsShown ? t('desktop.hideSessions') : t('desktop.showSessions');
@@ -159,29 +168,40 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
             </div>
           )}
           <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')}>
-            <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined}
+            <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
               expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
               onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
           </div>
-          {scm && <div className="relative min-h-0 flex-1"><ScmTab sessionId={p.sessionId} root={root} running={p.running} shown={!hidden} explorer onOpen={f.open} onChanged={f.reload}
-            active={shown && shown !== 'review' && shown.text === undefined ? shown.path : undefined} review={shown === 'review'} /></div>}
+          {scm && <div className="relative min-h-0 flex-1"><ScmTab sessionId={p.sessionId} root={root} running={p.running} shown={!hidden} explorer onOpen={f.open}
+            onOpenCommitFile={(path, commit) => panel.openCommitFile(root, path, commit)}
+            onOpenCommitReview={commit => panel.openCommitReview(root, commit)}
+            onMention={f.mention} openEditor={p.openEditor}
+            onChanged={f.reload} active={activeFile} activeCommit={activeCommit} review={shown === 'review'} /></div>}
           {p.foot}
         </div>
       </aside>
       {/* At the window's left edge while the explorer is folded: the pinned title row sits over its tabs' start */}
       <div data-stage data-edge={hidden || undefined} data-moving={moving || undefined} className="relative order-2 flex min-w-(--stage-fit-min) flex-1 flex-col">
+        {/* The row sits inside the stage's card: it grows by the title line's drop instead of padding it in, so the tabs stay
+            on the line and still stand as far off the card's top as off the rule under them, and off its side (the corner rule) */}
         <div data-drag-region data-stage-tabs
-          className={cn('flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-gap', hidden ? 'pl-[calc(var(--title-w)-var(--sheet-inset))]' : 'pl-gap-half')}>
+          className={cn('flex h-[calc(var(--hdr)+var(--hdr-drop,0px))] shrink-0 items-center gap-1 pr-[calc((var(--hdr)+var(--hdr-drop,0px)-var(--ctl-sm))/2)]', hidden ? 'pl-[calc(var(--title-w)-var(--sheet-inset))]' : 'pl-[calc((var(--hdr)+var(--hdr-drop,0px)-var(--ctl))/2+var(--icon-fill-inset))]')}>
           <PanelTabList>
-            {views.map(v => (v === 'review'
-              ? <TabButton key="review" label={t('panel.allChanges')} on={!!shown && sameView(shown, v)} closable
+            {views.map((v, index) => (v === 'review'
+              ? <TabButton key="review" label={t('panel.allChanges')} on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
                   icon={className => <Layers strokeWidth={1.5} className={className} />} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />
-              : <TabButton key={`file:${v.path}`} label={nameOf(v.path)} title={v.path} on={!!shown && sameView(shown, v)} closable
-                  icon={className => <FileGlyph name={v.path} className={className} />} menu={fileTabMenu(v, root, p.openEditor, s.terminal)} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />))}
-            {pages.map(tab => {
+              : isCommitReview(v)
+                ? <TabButton key={`commit:${v.commitReview.repo}:${v.commitReview.hash}`} label={`${v.commitReview.short} ${v.commitReview.subject}`} title={`${v.commitReview.short} ${v.commitReview.subject}`} on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                    icon={className => <GitCommitHorizontal strokeWidth={1.5} className={className} />} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />
+                : <TabButton key={`file:${v.commit ? `${v.commit.hash}:` : ''}${v.path}`}
+                    label={v.commit ? `${nameOf(v.path)} (${v.commit.short})` : nameOf(v.path)}
+                    title={v.commit ? `${v.path} @ ${v.commit.short}${v.commit.subject ? ` — ${v.commit.subject}` : ''}` : v.path}
+                    on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                    icon={className => <FileGlyph name={v.path} className={className} />} menu={fileTabMenu(v, root, p.openEditor, s.terminal)} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />))}
+            {pages.map((tab, index) => {
               const Icon = TAB_ICON[tab.kind];
               return (
-                <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)}
+                <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={groupAt(views.length + index)}
                   spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                   icon={className => <Icon strokeWidth={1.5} className={className} />} onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
               );
@@ -190,12 +210,15 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           {(s.terminal || s.browser || pluginTabs.length > 0) && (
             <IconButton data-part="tab-new" title={t('panel.newTab')} aria-label={t('panel.newTab')} onClick={() => fresh.made(panel.newTab())}><Plus strokeWidth={1.5} /></IconButton>
           )}
+          {/* The open file's actions (FileViewer `actionsSlot`), at the row's end as an editor has them: as far off the
+              card's side as off its top (the row's trailing padding) */}
+          <div ref={setActionsSlot} data-stage-actions className="ml-auto flex shrink-0 items-center gap-1" />
         </div>
         <div data-stage-body className="relative min-h-0 flex-1 border-t border-[var(--stage-rule,var(--line))]">
           {onFiles && (shown
-            ? <div className="absolute inset-0 flex"><div className="flex min-w-0 flex-1 flex-col"><ViewPane f={f} openEditor={p.openEditor} openPlan={p.openPlan} /></div></div>
-            // Nothing open: what to open, this session's changed files first; the chat never moves back to the middle
-            : <NewTab focus={false} changes={{ files: f.changes, onOpen: f.open }} onPick={choice => pick(choice)} />)}
+            ? <div className="absolute inset-0 flex"><div className="flex min-w-0 flex-1 flex-col"><ViewPane f={f} openEditor={p.openEditor} openPlan={p.openPlan} actionsSlot={actionsSlot} /></div></div>
+            // Nothing open: what to open; the chat never moves back to the middle
+            : <NewTab focus={false} onPick={choice => pick(choice)} />)}
           {pages.map(tab => {
             if (tab.kind === 'new' && tab.id === s.tab) return <NewTab key={tab.id} onPick={choice => pick(choice, tab.id)} />;
             if (tab.kind === 'context') return <ContextTab key={tab.id} sessionId={p.sessionId} root={root} running={p.running} shown={s.tab === tab.id} info={p.context ?? {}} onOpenProjectFile={(r, rel) => panel.openFile(r, rel)} />;
@@ -210,8 +233,9 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           })}
         </div>
       </div>
-      {/* Pinned at the window's top-right corner, where the tool panel's toggle sits in the conversation layout */}
-      <div data-panel-toggle className="pointer-events-none absolute top-0 right-0 z-40 flex h-[calc(var(--hdr)+var(--title-top))] items-center pt-[calc(var(--title-top)+var(--hdr-drop,0px))] pr-[calc(var(--sheet-inset)+var(--line-end)+var(--caps-w,0px))]">
+      {/* Pinned at the window's top-right corner, where the tool panel's toggle sits in the conversation layout. Its inset
+          is the layout's (desktop.css --toggle-trail) */}
+      <div data-panel-toggle className="pointer-events-none absolute top-0 right-0 z-40 flex h-[calc(var(--hdr)+var(--title-top))] items-center pt-[calc(var(--title-top)+var(--hdr-drop,0px))] pr-(--toggle-trail)">
         <IconButton className="pointer-events-auto" title={`${sessionsLabel} ${TOGGLE_KEY}`} aria-label={t('desktop.sessionList')} aria-pressed={p.sessionsShown} onClick={p.onToggleSessions}>
           <PanelRight strokeWidth={1.5} />
         </IconButton>
