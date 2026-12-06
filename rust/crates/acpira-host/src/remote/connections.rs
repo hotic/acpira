@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use acpira_shared::remote::{
-  ConnectFailure, ConnectStep, ConnectionError, ConnectionOp, ConnectionState, ConnectionView, RemoteDirEntry, SshHost, is_alias,
+  ConnectFailure, ConnectStep, ConnectionError, ConnectionOp, ConnectionState, ConnectionView, InboundPeer, RemoteDirEntry, SshHost, is_alias,
   normalize_remote_path, parse_remote_folder,
 };
 use anyhow::{Result, anyhow, bail};
@@ -147,6 +147,8 @@ pub struct Connections {
   log: LogFn,
   terminal: Option<RunInTerminal>,
   hosts: Mutex<Vec<Entry>>,
+  /// The peers reaching this engine over SSH right now, by their wire (`sidecar/server.rs`)
+  inbound: Mutex<Vec<(u64, InboundPeer)>>,
   listeners: Mutex<Vec<(u64, Listener)>>,
   seq: AtomicU64,
   projects: Mutex<Option<ProjectsFn>>,
@@ -187,6 +189,7 @@ impl Connections {
       log,
       terminal,
       hosts: Mutex::new(hosts),
+      inbound: Default::default(),
       listeners: Default::default(),
       seq: AtomicU64::new(1),
       projects: Default::default(),
@@ -235,6 +238,38 @@ impl Connections {
         projects: projects.iter().filter(|p| parse_remote_folder(p).is_some_and(|f| f.alias == e.saved.alias)).cloned().collect(),
       })
       .collect()
+  }
+
+  /// The computers reaching this engine over SSH, one entry per machine (a reconnect overlaps its old wire for a
+  /// moment), by name
+  pub fn inbound(&self) -> Vec<InboundPeer> {
+    let mut list: Vec<InboundPeer> = vec![];
+    // The newest wire of a machine describes it
+    for (_, p) in self.inbound.lock().iter().rev() {
+      if !list.iter().any(|q| q.machine == p.machine) {
+        list.push(p.clone());
+      }
+    }
+    list.sort_by(|a, b| (a.name.as_deref().unwrap_or(""), &a.machine).cmp(&(b.name.as_deref().unwrap_or(""), &b.machine)));
+    list
+  }
+
+  /// A peer wire joined from another machine's engine; the pages hear of it
+  pub fn peer_joined(&self, wire: u64, peer: InboundPeer) {
+    self.inbound.lock().push((wire, peer));
+    self.emit();
+  }
+
+  /// A wire left; the pages hear of it when it was such a peer's
+  pub fn peer_left(&self, wire: u64) {
+    let mut inbound = self.inbound.lock();
+    let before = inbound.len();
+    inbound.retain(|(w, _)| *w != wire);
+    let gone = inbound.len() != before;
+    drop(inbound);
+    if gone {
+      self.emit();
+    }
   }
 
   pub fn emit(&self) {
@@ -987,5 +1022,32 @@ mod tests {
     c.op(ConnectionOp::SetLocalAgent { alias: "box".into(), agent: "claude".into(), on: None }).await.unwrap();
     assert_eq!(c.local_agent("box", "claude"), None);
     assert!(!std::fs::read_to_string(dir.path().join("connections.json")).unwrap().contains("localAgents"));
+  }
+
+  /// A machine reconnecting holds two wires for a moment: it is listed once, as its newest wire describes it, until
+  /// its last wire is gone; the pages hear of every change
+  #[test]
+  fn a_machine_reaching_this_one_is_listed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Connections::new(dir.path(), dir.path(), Arc::new(|_| {}), None, ConnectionsOpts::default());
+    let pushes = Arc::new(AtomicU64::new(0));
+    let n = pushes.clone();
+    c.subscribe(Arc::new(move |_| {
+      n.fetch_add(1, Ordering::Relaxed);
+    }));
+    let peer = |machine: &str, name: &str, address: Option<&str>| InboundPeer { machine: machine.into(), name: Some(name.into()), address: address.map(str::to_owned) };
+
+    c.peer_joined(1, peer("m1", "studio", None));
+    c.peer_joined(2, peer("m2", "air", Some("203.0.113.7")));
+    c.peer_joined(3, peer("m1", "studio", Some("203.0.113.9")));
+    assert_eq!(c.inbound(), vec![peer("m2", "air", Some("203.0.113.7")), peer("m1", "studio", Some("203.0.113.9"))]);
+
+    c.peer_left(3);
+    assert_eq!(c.inbound().len(), 2);
+    c.peer_left(1);
+    // A window's wire leaving is no news
+    c.peer_left(9);
+    assert_eq!(c.inbound(), vec![peer("m2", "air", Some("203.0.113.7"))]);
+    assert_eq!(pushes.load(Ordering::Relaxed), 5);
   }
 }

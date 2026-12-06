@@ -1,7 +1,7 @@
 import { useCallback, useRef, useSyncExternalStore } from 'react';
 import type { HostMsg, WebviewMsg } from '@acpira/shared/protocol';
 import type { MsgKey } from '@acpira/shared/i18n/core';
-import { parseRemoteFolder, type ConnectionOp, type ConnectionState, type ConnectionView, type RemoteDirEntry, type SshHost } from '@acpira/shared/remote';
+import { parseRemoteFolder, type ConnectionOp, type ConnectionState, type ConnectionView, type InboundPeer, type RemoteDirEntry, type SshHost } from '@acpira/shared/remote';
 import { vscodeApi } from '../vscodeApi';
 
 // SSH hosts (docs/dev/remote.md) as the pages see them. Pages that offer remote folders (the desktop app, the browser
@@ -19,6 +19,10 @@ export const CONNECTION_STATE_NAME: Record<ConnectionState, MsgKey> = {
 const post = (m: WebviewMsg) => vscodeApi().postMessage(m);
 
 let connections: ConnectionView[] | undefined;
+// The computers reaching this one over SSH; one array for as long as the list holds the same peers, so a host's RTT push
+// re-renders nothing that reads it
+const NO_PEERS: readonly InboundPeer[] = [];
+let inbound: readonly InboundPeer[] = NO_PEERS;
 const listeners = new Set<() => void>();
 const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
 const noopSubscribe = () => () => {};
@@ -74,6 +78,14 @@ export function watchConnections() {
 /** The latest host list; undefined until the engine answered (a server render, the suites' static markup, reads it too) */
 const snapshot = () => connections;
 export const useConnections = () => useSyncExternalStore(subscribe, snapshot, snapshot);
+
+/** Whether the engine answered with its hosts yet; unchanged across every later push */
+const knownSnapshot = () => connections !== undefined;
+export const useHostsKnown = () => useSyncExternalStore(subscribe, knownSnapshot, knownSnapshot);
+
+/** The computers reaching this one over SSH right now (the foot's host card) */
+const inboundSnapshot = () => inbound;
+export const useInbound = () => useSyncExternalStore(subscribe, inboundSnapshot, inboundSnapshot);
 
 /** Serialized per-host `localAgents` overrides; unchanged across SSH RTT pings. */
 const hostLocalAgentsSnapshot = () => hostLocalAgentsKey;
@@ -166,6 +178,7 @@ export function deliverRemote(m: RemoteReply) {
   switch (m.type) {
     case 'connections':
       connections = m.connections;
+      if (JSON.stringify(m.inbound ?? NO_PEERS) !== JSON.stringify(inbound)) inbound = m.inbound ?? NO_PEERS;
       refreshDerivedSnapshots(m.connections);
       for (const l of listeners) l();
       break;

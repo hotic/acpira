@@ -10,7 +10,7 @@ use crate::inventory::AgentInventory;
 use crate::model_shapes::ModelShapes;
 use crate::plugins::{PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView};
 use crate::providers::{ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView};
-use crate::remote::{ConnectionOp, ConnectionView, RemoteDirEntry, SshHost};
+use crate::remote::{ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost};
 use crate::settings::{HiddenMap, SettingsView};
 use crate::shared_config::{SharedAction, SharedView};
 use crate::storage::{StorageAction, StorageDetail, StorageOutcome, StorageView};
@@ -753,9 +753,11 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
-  /// SSH hosts (helloOk.features has `remote`): the list on every change
+  /// SSH hosts (helloOk.features has `remote`): the list on every change, and the computers reaching this one
   Connections {
     connections: Vec<ConnectionView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inbound: Vec<InboundPeer>,
   },
   /// Remote access: the gateway, its paired devices and the open pairing window (WebviewMsg `remoteAccess`)
   RemoteAccess {

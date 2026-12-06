@@ -1,6 +1,6 @@
 import type { ContextContent, ContextRaw, ContextReport } from './context';
 import type { RemoteAccessOp, RemoteAccessView } from './devices';
-import type { ConnectionOp, ConnectionView, RemoteDirEntry, SshHost } from './remote';
+import type { ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost } from './remote';
 import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
@@ -464,9 +464,10 @@ export type HostMsg =
   | { type: 'sessionContext'; seq: number; report?: ContextReport }
   | { type: 'sessionContextItem'; seq: number; content?: ContextContent }
   | { type: 'sessionContextRaw'; seq: number; raw?: ContextRaw; error?: string }
-  // SSH hosts (helloOk.features has 'remote'): the list on every change, the add dialog's ~/.ssh/config hosts, and a folder
-  // listing of a host for the remote folder picker, echoing its request's seq
-  | { type: 'connections'; connections: ConnectionView[] }
+  // SSH hosts (helloOk.features has 'remote'): the list on every change with the computers reaching this one over SSH
+  // (`inbound`, absent when none), the add dialog's ~/.ssh/config hosts, and a folder listing of a host for the remote
+  // folder picker, echoing its request's seq
+  | { type: 'connections'; connections: ConnectionView[]; inbound?: InboundPeer[] }
   | { type: 'sshHosts'; hosts: SshHost[]; error?: string }
   | { type: 'remoteDir'; seq: number; alias: string; path: string; entries: RemoteDirEntry[]; error?: string }
   // A folder of the engine's own computer for a paired device's add-project picker, echoing its request's seq: the

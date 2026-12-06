@@ -129,6 +129,10 @@ export interface ConnectionView {
   localAgents?: SshLocalMap;
 }
 
+/** A computer whose engine reaches this one over SSH right now. `name` is its host name (an older peer sends none),
+ * `address` where its SSH login comes from, when the helper it came through says */
+export interface InboundPeer { machine: string; name?: string; address?: string }
+
 /** A host ~/.ssh/config names, for the add dialog */
 export interface SshHost { alias: string; address?: string }
 

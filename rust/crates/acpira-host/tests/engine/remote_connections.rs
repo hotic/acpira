@@ -36,7 +36,7 @@ case " $* " in *" -G "*) printf 'hostname 10.0.0.9\nuser dev\nport 2222\n'; exit
 case "$last" in *"gzip -dc"*) kind=upload;; *ACPIRA-PROBE*) kind=probe;; *"remote --stdio"*) kind=start;; *) kind=other;; esac
 echo "$kind" >> "$D/calls.log"
 if [ -f "$D/fail" ]; then cat "$D/fail" >&2; exit 255; fi
-HOME="$D/host"; ACPIRA_REMOTE_MACHINE_ID=$(cat "$D/machine"); export HOME ACPIRA_REMOTE_MACHINE_ID
+HOME="$D/host"; ACPIRA_REMOTE_MACHINE_ID=$(cat "$D/machine"); SSH_CONNECTION='203.0.113.7 50022 203.0.113.9 22'; export HOME ACPIRA_REMOTE_MACHINE_ID SSH_CONNECTION
 if [ -f "$D/rootmap" ]; then ACPIRA_REMOTE_ROOT_MAP=$(cat "$D/rootmap"); export ACPIRA_REMOTE_ROOT_MAP; fi
 if [ "$kind" = upload ] && [ -f "$D/corrupt" ]; then printf 'not the binary' | gzip -c | /bin/sh -c "$last"; exit $?; fi
 exec /bin/sh -c "$last"

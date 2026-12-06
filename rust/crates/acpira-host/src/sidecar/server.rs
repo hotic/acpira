@@ -22,6 +22,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use acpira_shared::protocol::HostMsg;
+use acpira_shared::remote::InboundPeer;
 use acpira_shared::sidecar::{Hello, PlatformEvent, SIDECAR_PROTOCOL_MIN, SIDECAR_PROTOCOL_VERSION, ShellMsg, SidecarInfo, SidecarMsg};
 
 use super::platform::SidecarPlatform;
@@ -271,9 +272,15 @@ impl Engine {
 
   /// Serve one wire until it closes, asks to leave or the engine ends; resolves to the wire's exit code (2 = protocol
   /// rejected). For an attached engine that is also the end of the engine
-  pub async fn serve(self: &Arc<Self>, out: mpsc::UnboundedSender<String>, mut lines: mpsc::UnboundedReceiver<String>) -> i32 {
+  pub async fn serve(self: &Arc<Self>, out: mpsc::UnboundedSender<String>, lines: mpsc::UnboundedReceiver<String>) -> i32 {
+    self.serve_from(out, lines, None).await
+  }
+
+  /// `serve` for a connection to the engine's socket, `from` the process at its other end: a peer's helper, whose SSH
+  /// login says where that machine reaches this one from
+  pub async fn serve_from(self: &Arc<Self>, out: mpsc::UnboundedSender<String>, mut lines: mpsc::UnboundedReceiver<String>, from: Option<u32>) -> i32 {
     let id = self.next_wire.fetch_add(1, Ordering::Relaxed);
-    let mut wire = Wire { id, peer: false, engine: self.clone(), me: WireOut { out, closed: Default::default() }, views: HashMap::new() };
+    let mut wire = Wire { id, peer: false, from, engine: self.clone(), me: WireOut { out, closed: Default::default() }, views: HashMap::new() };
     let mut released = self.wires_released.subscribe();
     let code = loop {
       let next = tokio::select! {
@@ -331,6 +338,7 @@ impl Engine {
       for (_, core) in wire.views.drain() {
         rt.detach_view(&core);
       }
+      rt.connections.peer_left(wire.id);
     }
     if let Some(p) = &platform {
       p.drop_wire(wire.id);
@@ -663,6 +671,8 @@ struct Wire {
   id: u64,
   /// Its hello said `role: peer`
   peer: bool,
+  /// The process at the other end, where the connection tells (`Engine::serve_from`)
+  from: Option<u32>,
   engine: Arc<Engine>,
   me: WireOut,
   views: HashMap<String, Arc<BridgeCore>>,
@@ -928,6 +938,16 @@ impl Wire {
         if engine.persistent {
           let role = if self.peer { " (peer)" } else { "" };
           engine.log(&format!("wire {}{role} joined; {} connected", self.id, engine.wire_count()));
+        }
+        // Another machine's engine over SSH names its machine; a paired device (the gateway's hello) names none
+        if let Some(machine) = m.client.machine.clone().filter(|id| self.peer && !id.is_empty()) {
+          // Where it comes from is read here, off the helper's SSH login, so a peer of any version has an address
+          #[cfg(unix)]
+          let login = self.from.and_then(|pid| crate::platform::process_tree::env_var(pid, "SSH_CONNECTION"));
+          #[cfg(not(unix))]
+          let login = self.from.and(None::<String>);
+          let address = login.and_then(|c| c.split_whitespace().next().map(str::to_owned));
+          rt.connections.peer_joined(self.id, InboundPeer { machine, name: m.client.machine_name.clone().filter(|s| !s.is_empty()), address });
         }
         self.send(engine.hello_ok(m.request_id, &rt));
         Flow::Continue

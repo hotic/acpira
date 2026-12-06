@@ -294,6 +294,12 @@ async fn a_peer_reaches_the_hosts_engine_which_outlives_the_connection() {
   link.send(&json!({ "type": "webviewMessage", "viewId": "P", "message": { "type": "ready" } }));
   let init = next_of(&mut link, |v| v["type"] == "hostMessage" && v["message"]["type"] == "init").await;
   assert_eq!(init["viewId"], "P");
+  // The host's pages list this machine among the computers reaching it, by the name its hello gave and the address
+  // the host's engine read off the helper's SSH login (the fake ssh sets one as sshd does)
+  link.send(&json!({ "type": "webviewMessage", "viewId": "P", "message": { "type": "connections" } }));
+  let hosts = next_of(&mut link, |v| v["type"] == "hostMessage" && v["message"]["type"] == "connections").await;
+  let me = acpira_host::remote::host_store::this_machine();
+  assert_eq!(hosts["message"]["inbound"], json!([{ "machine": me.0, "name": me.1, "address": "203.0.113.7" }]));
   drop(link);
 
   // The engine stays for the next connection, which finds it rather than starting another

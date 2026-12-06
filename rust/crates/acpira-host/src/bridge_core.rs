@@ -399,12 +399,12 @@ impl BridgeCore {
           let weak = self.me.clone();
           *sub = Some(self.connections.subscribe(Arc::new(move |views| {
             if let Some(c) = weak.upgrade() {
-              c.post_now(HostMsg::Connections { connections: views.to_vec() });
+              c.post_now(HostMsg::Connections { connections: views.to_vec(), inbound: c.connections.inbound() });
             }
           })));
         }
         drop(sub);
-        self.post_now(HostMsg::Connections { connections: self.connections.views() });
+        self.post_now(HostMsg::Connections { connections: self.connections.views(), inbound: self.connections.inbound() });
       }
       W::ConnectionOp { op } => {
         let (core, connections) = (self.clone(), self.connections.clone());
@@ -412,7 +412,7 @@ impl BridgeCore {
           if let Err(e) = connections.op(op).await {
             core.platform.toast("error", &format!("{e:#}"));
             // The page may have shown the edit already: the list as it is puts it right
-            core.post_now(HostMsg::Connections { connections: connections.views() });
+            core.post_now(HostMsg::Connections { connections: connections.views(), inbound: connections.inbound() });
           }
         });
       }
