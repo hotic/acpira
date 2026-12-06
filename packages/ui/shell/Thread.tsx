@@ -304,10 +304,10 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   // execCommand('copy') after refocusing the last focused element whenever the body holds focus (pre/index.html, 1.143),
   // which moved the selection into the composer and copied nothing
   return (
-    <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable min-h-0 min-w-0 flex-1 overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
+    <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
       {/* The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
           plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css) */}
-      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
+      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
         {renderedExchanges}
       </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
     </div>

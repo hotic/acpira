@@ -66,10 +66,11 @@
   &[data-more-below] { --fade-bottom: var(--scroll-fade-size); }
 }
 
-/* Opaque surfaces can paint just the two edge strips. Zero-height sticky boxes leave scroll metrics, the
-   reading anchor and sticky prompts alone. A border-image outset paints outside the box without adding scroll
-   overflow; the inline outsets reach across the padding exactly to the scrollbar gutter. Translucent skins
-   need a real alpha fade to show their backdrop through the content. */
+/* Opaque surfaces paint the two edge strips directly as sticky overlays instead of masking the whole scroller.
+   Each pseudo-element holds a real non-zero height cancelled by an equal negative block margin: live macOS WKWebView
+   composited scrolling skips height-0 sticky layers that paint only through border-image-outset. Negative inline
+   margins reach across the padding exactly to the scrollbar gutter without adding overflow. Translucent skins still
+   use an alpha mask to let their backdrop show through the content. */
 @layer components {
   .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade, .pane-fade) {
     position: relative;
@@ -78,26 +79,26 @@
       content: '';
       display: block;
       position: sticky;
-      height: 0;
       flex: none;
       z-index: 51; /* Above the file tree's deepest sticky stack, inside the scroller's own stacking context. */
       pointer-events: none;
-      border-image-slice: 0 fill;
-      border-image-width: 0;
+      margin-inline: calc(-1 * var(--edge-left)) calc(-1 * var(--edge-right));
     }
     &::before {
       top: 0;
-      border-image-source: linear-gradient(to bottom, var(--edge-surface), transparent);
-      border-image-outset: 0 var(--edge-right) var(--fade-top) var(--edge-left);
       --fade-top: inherit;
+      height: var(--fade-top);
+      margin-bottom: calc(-1 * var(--fade-top));
+      background: linear-gradient(to bottom, var(--edge-surface), transparent);
     }
     &::after {
-      top: 100%;
+      top: calc(100% - var(--fade-bottom));
       bottom: 0;
       --thread-fade-clear: inherit;
       --fade-bottom: inherit;
-      border-image-source: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
-      border-image-outset: var(--fade-bottom) var(--edge-right) 0 var(--edge-left);
+      height: var(--fade-bottom);
+      margin-top: calc(-1 * var(--fade-bottom));
+      background: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
     }
   }
 }
@@ -186,6 +187,8 @@
   --fade-top: 0px;
   --fade-bottom: calc(var(--gap) * 2);
   &[data-more-above] { --fade-top: calc(var(--gap) * 2); }
+  /* Sticky stops at the content edge. Cover the list's bottom padding too, or rows reappear below the fade. */
+  &.pb-gap::after { translate: 0 var(--gap); }
   [data-backdrop] & {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--gap) * 2), transparent), linear-gradient(#000, #000);
     mask-size: 100% 100%, var(--scrollbar-thin) 100%;
