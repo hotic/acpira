@@ -1,0 +1,45 @@
+[package]
+name = "acpira-net-chaos"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Standalone crate outside rust/Cargo.toml so benchmark iterations never touch workspace manifests.
+[workspace]
+
+[dependencies]
+acpira-gateway = { path = "../../../rust/crates/acpira-gateway" }
+acpira-mobile = { path = "../../../rust/crates/acpira-mobile" }
+acpira-net = { path = "../../../rust/crates/acpira-net", default-features = false }
+acpira-shared = { path = "../../../rust/crates/acpira-shared" }
+anyhow = "1.0"
+clap = { version = "4", features = ["derive"] }
+# Pin to exact versions locked in rust/Cargo.lock so benchmarks match the real Acpira stack.
+iroh = { version = "=1.4.1", default-features = false, features = ["unstable-custom-transports"] }
+iroh-base = { version = "=1.4.1", default-features = false }
+iroh-dns = "=1.4.1"
+iroh-relay = { version = "=1.4.1", default-features = false, features = ["server"] }
+netwatch = "=0.19.3"
+noq = { version = "=1.4.0", default-features = false }
+noq-proto = { version = "=1.4.0", default-features = false }
+rand = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "io-std", "process", "sync", "time", "signal", "net"] }
+
+# Keep crypto and QUIC framing fast in dev builds without release LTO memory spikes on the bench host.
+[profile.dev.package.ring]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[patch.crates-io]
+simple-dns = { path = "../../../rust/patches/simple-dns" }
