@@ -102,7 +102,7 @@ impl SessionManager {
     if acpira_shared::plugins::is_plugin_view_id(&edit.session_id) {
       return Err(anyhow!(t("history.unavailable")));
     }
-    self.promote_copy(&edit.session_id, false).await?;
+    self.promote_copy(&edit.session_id, false, false).await?;
     if let Some(result) = self.edit_on_host(&edit).await {
       return result;
     }
@@ -276,6 +276,7 @@ impl SessionManager {
             wire: v.wire(),
           }),
           false,
+          false,
         )
         .await?
       {
@@ -296,8 +297,9 @@ impl SessionManager {
     } else if is_execution(&m) && !matches!(m, W::SetMode { .. } | W::SetConfig { .. } | W::Stop { .. })
       && let Some(id) = target_id.as_deref()
     {
-      // Signing in needs the agent process, so those keep a promotion that stops on sign-in
-      self.promote_copy(id, matches!(m, W::Login { .. } | W::SelectAccount { .. })).await?;
+      // Signing in needs the agent process, so those keep a promotion that stops on sign-in. A takeover is the one
+      // action that promotes a copy its owner still works on
+      self.promote_copy(id, matches!(m, W::Login { .. } | W::SelectAccount { .. }), matches!(m, W::TakeOverSession { .. })).await?;
     }
     // Shown here read-only while another engine owns it and pushes its view: the action runs there
     if let Some(tid) = &target_id

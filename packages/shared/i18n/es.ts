@@ -799,7 +799,7 @@ export const es = {
   'host.controlTimeout': 'El agente no aplicó el ajuste en {seconds} segundos; inténtalo de nuevo.',
   'host.cancelTimeout': 'El agente no detuvo el turno, así que se cerró su proceso. Reintenta para reconectar.',
   'host.sessionBusyElsewhere': 'Otro motor de Acpira tiene esta sesión abierta; tómala aquí para continuar.',
-  'host.sessionCopy': 'Esta sesión se ejecuta en {machine}. Aquí solo se puede leer; continúala en ese equipo.',
+  'host.sessionCopy': 'Esta sesión se está ejecutando en {machine}, así que aquí es de solo lectura. Tómala aquí para continuar; el turno en curso allí se detiene.',
   'host.sessionCopyAnother': 'otro equipo',
   'host.storage.gone': 'Ya no existe.',
   'host.storage.pinned': 'Las sesiones fijadas se conservan.',

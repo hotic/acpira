@@ -790,7 +790,7 @@
   "host.controlTimeout": "The agent did not apply the setting within {seconds} seconds. Try again.",
   "host.cancelTimeout": "The agent did not stop the turn, so its process was closed. Retry to reconnect.",
   "host.sessionBusyElsewhere": "Another Acpira engine has this session open right now. Take it over to continue here.",
-  "host.sessionCopy": "This session runs on {machine}. It is read-only here, so continue it on that computer.",
+  "host.sessionCopy": "This session is running on {machine}, so it is read-only here. Take it over to continue here, and the turn running there stops.",
   "host.sessionCopyAnother": "another computer",
   "host.storage.gone": "Already gone.",
   "host.storage.pinned": "Pinned sessions are kept.",

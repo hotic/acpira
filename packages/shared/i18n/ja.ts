@@ -803,7 +803,7 @@ export const ja = {
   'host.controlTimeout': 'エージェントが {seconds} 秒以内に設定を反映しませんでした。もう一度お試しください。',
   'host.cancelTimeout': 'エージェントがターンを停止しなかったため、プロセスを終了しました。再試行して再接続してください。',
   'host.sessionBusyElsewhere': '別の Acpira エンジンがこのセッションを開いています。続けるにはここで引き継いでください。',
-  'host.sessionCopy': 'このセッションは {machine} で実行されています。ここでは閲覧のみです。続けるにはそのコンピューターで操作してください。',
+  'host.sessionCopy': 'このセッションは {machine} で実行中のため、ここでは読み取り専用です。ここで引き継ぐと続行でき、向こうで実行中のターンは停止します。',
   'host.sessionCopyAnother': '別のコンピューター',
   'host.storage.gone': 'すでにありません。',
   'host.storage.pinned': 'ピン留めしたセッションは残します。',

@@ -344,7 +344,8 @@ impl SessionManager {
   /// A standby view of a foreign copy, with the failure and queued prompts of a promotion that stalled on it
   pub(super) fn standby_copy(&self, record: SessionRecord, epoch: u64) -> Arc<AcpSession> {
     let stall = self.state.lock().stalled_copies.get(&record.id).map(|(_, s)| s.clone());
-    let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch);
+    let running = super::open::copy_running_note(&record);
+    let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch, running);
     if let Some(stall) = stall {
       copy.show_stall(&stall);
     }

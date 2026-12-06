@@ -800,7 +800,7 @@ export const fr = {
   'host.controlTimeout': 'L\'agent n\'a pas appliqué le réglage en {seconds} secondes ; réessayez.',
   'host.cancelTimeout': 'L\'agent n\'a pas arrêté le tour, son processus a donc été fermé. Réessayez pour vous reconnecter.',
   'host.sessionBusyElsewhere': 'Un autre moteur Acpira a cette session ouverte ; reprenez-la ici pour continuer.',
-  'host.sessionCopy': 'Cette session s\'exécute sur {machine}. Ici, elle est en lecture seule ; poursuivez-la sur cet ordinateur.',
+  'host.sessionCopy': 'Cette session est en cours d\'exécution sur {machine} ; elle est donc en lecture seule ici. Reprenez-la ici pour continuer ; le tour en cours là-bas s\'arrête.',
   'host.sessionCopyAnother': 'un autre ordinateur',
   'host.storage.gone': 'Déjà supprimé.',
   'host.storage.pinned': 'Les sessions épinglées sont conservées.',

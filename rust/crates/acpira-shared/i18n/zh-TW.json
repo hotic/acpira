@@ -786,7 +786,7 @@
   "host.controlTimeout": "agent {seconds} 秒內沒有回應這項設定變更，請再試一次。",
   "host.cancelTimeout": "agent 沒有回應停止指令，已關閉程序。點重試重新連線。",
   "host.sessionBusyElsewhere": "另一個 Acpira 引擎正開著這個工作階段，先在此接管才能繼續。",
-  "host.sessionCopy": "這個工作階段在 {machine} 上執行，這裡只能檢視；要繼續請回到那台電腦。",
+  "host.sessionCopy": "這個工作階段正在 {machine} 上執行，這裡只能檢視。在此接管即可繼續，那邊正在執行的這一輪會停止。",
   "host.sessionCopyAnother": "另一台電腦",
   "host.storage.gone": "已經不在了。",
   "host.storage.pinned": "置頂的工作階段不刪除。",

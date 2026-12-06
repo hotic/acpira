@@ -54,6 +54,10 @@ pub struct CopyOf {
   /// Its name, for the note a copy shows
   #[serde(default)]
   pub name: String,
+  /// It had work in flight on the session when it sent this copy: the host keeps the copy read-only until a later
+  /// copy says otherwise or the user takes the session over
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

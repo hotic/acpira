@@ -399,6 +399,8 @@ impl HostRuntime {
         Box::pin(async move { m.retire_host_copy(&id, &host).await }) as crate::acp::transport::rpc::BoxFuture<Result<()>>
       })
     }));
+    let weak = Arc::downgrade(&runtime.manager);
+    runtime.host_mirror.set_busy_hook(Arc::new(move |id: &str| weak.upgrade().is_some_and(|m| m.live_session(id).is_some_and(|s| s.in_flight()))));
     runtime.host_mirror.start();
     runtime.model_mirror.start();
     let ra = runtime.remote_access.clone();

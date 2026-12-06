@@ -461,11 +461,19 @@ impl AcpSession {
     Self::build(record, deps, true, next_view_epoch())
   }
 
-  /// A foreign copy is writable in the UI but stays process-free until the manager promotes it.
-  pub fn standby(record: SessionRecord, deps: SessionDeps, rev: i64, epoch: u64) -> Arc<AcpSession> {
+  /// A foreign copy is writable in the UI but stays process-free until the manager promotes it. `running`: the notice
+  /// of a copy whose owner still works on it, read-only here until the user takes it over
+  pub fn standby(record: SessionRecord, deps: SessionDeps, rev: i64, epoch: u64, running: Option<String>) -> Arc<AcpSession> {
     let s = Self::build(record, deps, false, epoch);
     let mut c = s.core.lock();
-    c.status = SessionStatus::Ready;
+    match running {
+      Some(note) => {
+        c.status = SessionStatus::Readonly;
+        c.error = Some(note);
+        c.elsewhere = true;
+      }
+      None => c.status = SessionStatus::Ready,
+    }
     c.rev = rev;
     drop(c);
     s

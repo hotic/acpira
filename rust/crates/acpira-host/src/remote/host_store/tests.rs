@@ -16,7 +16,7 @@ async fn owned_records_and_native_logs_refuse_later_foreign_writes() {
     "updatedAt": "2026-01-01T00:00:00.000Z", "turns": []
   })).unwrap();
   store.flush(Arc::new(record.clone())).await.unwrap();
-  record.copy_of = Some(crate::store::record::CopyOf { machine: "source".into(), name: "Source".into() });
+  record.copy_of = Some(crate::store::record::CopyOf { machine: "source".into(), name: "Source".into(), running: false });
   record.updated_at = "2999-01-01T00:00:00.000Z".into();
   let args = json!({ "home": dir.path(), "sessionId": "session", "id": "native" });
   let result = serve("storePut", &args, body_of(gzip(&serde_json::to_vec(&record).unwrap()).unwrap())).await.unwrap();

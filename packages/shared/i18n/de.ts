@@ -801,7 +801,7 @@ export const de = {
   'host.controlTimeout': 'Der Agent hat die Einstellung nicht innerhalb von {seconds} Sekunden übernommen; versuche es erneut.',
   'host.cancelTimeout': 'Der Agent hat den Turn nicht beendet, daher wurde sein Prozess geschlossen. Versuche es erneut, um die Verbindung wiederherzustellen.',
   'host.sessionBusyElsewhere': 'Eine andere Acpira-Engine hat diese Sitzung gerade geöffnet; übernimm sie hier, um fortzufahren.',
-  'host.sessionCopy': 'Diese Sitzung läuft auf {machine}. Hier ist sie nur lesbar; fahre auf diesem Computer fort.',
+  'host.sessionCopy': 'Diese Sitzung läuft gerade auf {machine} und ist hier deshalb schreibgeschützt. Übernimm sie hier, um fortzufahren; der dort laufende Zug wird gestoppt.',
   'host.sessionCopyAnother': 'einem anderen Computer',
   'host.storage.gone': 'Bereits entfernt.',
   'host.storage.pinned': 'Angeheftete Sitzungen bleiben erhalten.',

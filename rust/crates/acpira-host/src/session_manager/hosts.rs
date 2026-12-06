@@ -26,7 +26,7 @@ use acpira_shared::sidecar::SessionListScope;
 use acpira_shared::model_shapes::ModelShapes;
 use acpira_shared::transcript::{ConfigControl, SessionSummary, SlashCommand};
 
-use super::{SessionManager, Viewer, remote_view};
+use super::{SessionManager, Viewer, YIELD_SETTLE, remote_view};
 use crate::store::record::SessionRecord;
 use crate::remote::peer::{PeerHello, PeerLink};
 
@@ -537,7 +537,8 @@ impl SessionManager {
     }
   }
 
-  /// Retire a source-side record after its host took ownership. A running turn is never cut off by reconciliation.
+  /// Retire a source-side record after its host took ownership. The host's agent works on the session from then on, so
+  /// work still in flight here stops as it does for a takeover between engines; what it wrote stays as a branch.
   pub async fn retire_host_copy(self: &Arc<Self>, id: &str, host: &SessionRecord) -> Result<()> {
     let op = self.session_op(id).await;
     if !self.yielding.lock().insert(id.to_owned()) {
@@ -555,8 +556,16 @@ impl SessionManager {
     };
     let hold = super::leases::LeaseHold { leases: &self.leases, id, pin };
     let live = self.live(id);
-    if live.as_ref().is_some_and(|s| s.in_flight()) {
-      return Err(anyhow!("the local turn has not settled"));
+    if let Some(s) = live.as_ref().filter(|s| s.in_flight()) {
+      self.log(&format!("session {id}: its host took it over, stopping the work in flight here"));
+      s.cancel_for_handover().await;
+      let t0 = tokio::time::Instant::now();
+      while s.is_running() && t0.elapsed() < YIELD_SETTLE {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+      }
+      if s.is_running() {
+        return Err(anyhow!("the local turn has not settled"));
+      }
     }
     let local = match &live {
       Some(s) => Some(s.to_record()),
