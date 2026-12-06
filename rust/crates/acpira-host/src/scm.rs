@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use acpira_shared::protocol::{ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmReply, ScmRepo, ScmStatus};
+use acpira_shared::protocol::{ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmFile, ScmReply, ScmRepo, ScmStatus};
 
 use crate::project_files::{self, ProjectError};
 
@@ -32,6 +32,12 @@ const MAX_BRANCHES: usize = 300;
 const PATHS_PER_RUN: usize = 200;
 /// How much of git's own words an error carries
 const ERROR_CHARS: usize = 600;
+/// Budget for diff and untracked previews sent to the commit message model
+const COMMIT_DIFF_CHARS: usize = 16_000;
+const UNTRACKED_PREVIEW_FILES: usize = 5;
+const UNTRACKED_PREVIEW_BYTES: u64 = 64 * 1024;
+const UNTRACKED_PREVIEW_CHARS: usize = 2_000;
+const RECENT_COMMITS: &str = "-20";
 
 fn command(dir: &Path, args: &[&str]) -> tokio::process::Command {
   let mut cmd = tokio::process::Command::new("git");
@@ -309,6 +315,108 @@ async fn branches(dir: &Path) -> Vec<ScmBranch> {
   found
 }
 
+fn valid_hash(hash: &str) -> Result<(), String> {
+  if (4..=64).contains(&hash.len()) && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+    Ok(())
+  } else {
+    Err("invalid commit hash".into())
+  }
+}
+
+/// `git diff-tree --name-status -z` entries: `<status>\0<path>\0`, or `<R|C><score>\0<from>\0<path>\0`
+fn parse_diff_tree(out: &[u8], cap: usize) -> Vec<ScmChange> {
+  let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
+  let mut files = vec![];
+  while let Some(status) = fields.next() {
+    let code = status.first().copied().unwrap_or(0);
+    let mark = mark_of(code).unwrap_or("M");
+    let (from, path) = if matches!(code, b'R' | b'C') {
+      let Some(old) = fields.next() else { break };
+      let Some(new) = fields.next() else { break };
+      (Some(String::from_utf8_lossy(old).into_owned()), String::from_utf8_lossy(new).into_owned())
+    } else {
+      let Some(p) = fields.next() else { break };
+      (None, String::from_utf8_lossy(p).into_owned())
+    };
+    files.push(ScmChange { path, mark: mark.to_owned(), from });
+    if files.len() >= cap {
+      break;
+    }
+  }
+  files
+}
+
+/// Changed paths of `hash` against its first parent (merge commits diff against first parent, root commits against the
+/// empty tree)
+async fn commit_files(dir: &Path, hash: &str) -> Result<Vec<ScmChange>, String> {
+  valid_hash(hash)?;
+  let args = [
+    "--no-optional-locks",
+    "-c",
+    "core.quotepath=off",
+    "diff-tree",
+    "--no-commit-id",
+    "--name-status",
+    "-r",
+    "-M",
+    "-z",
+    "-m",
+    "--first-parent",
+    "--root",
+    hash,
+  ];
+  let out = git(dir, &args, READ_WAIT).await?;
+  Ok(parse_diff_tree(&out, MAX_CHANGES))
+}
+
+/// One blob at `rev:path`, checked for size and binary NUL bytes before returning text; None when absent or not a blob
+async fn read_blob(dir: &Path, rev: &str, path: &str) -> Result<Option<String>, ProjectError> {
+  let spec = format!("{rev}:{path}");
+  let Some(size) = read(dir, &["cat-file", "-s", &spec]).await else { return Ok(None) };
+  if text(size).parse::<u64>().unwrap_or(0) > project_files::MAX_FILE_BYTES {
+    return Err(ProjectError::TooLarge);
+  }
+  let Some(bytes) = read(dir, &["cat-file", "blob", &spec]).await else { return Ok(None) };
+  if bytes[..bytes.len().min(8192)].contains(&0) {
+    return Err(ProjectError::Binary);
+  }
+  Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// A file's text at `hash` with its diff hunks against its first parent (`from` when renamed)
+async fn commit_file(dir: &Path, hash: &str, path: &str, from: Option<&str>) -> Result<ScmFile, String> {
+  valid_hash(hash)?;
+  if path.is_empty() {
+    return Err(ProjectError::Outside.code());
+  }
+  inside(&[path.to_owned()])?;
+  if let Some(f) = from {
+    if f.is_empty() {
+      return Err(ProjectError::Outside.code());
+    }
+    inside(&[f.to_owned()])?;
+  }
+  let parent = format!("{hash}^1");
+  let has_parent = read(dir, &["rev-parse", "--verify", "-q", &parent]).await.is_some();
+  let before = if has_parent { read_blob(dir, &parent, from.unwrap_or(path)).await } else { Ok(None) };
+  let after = read_blob(dir, hash, path).await;
+  match (before, after) {
+    (_, Err(e)) | (Err(e), Ok(None)) => Ok(ScmFile { text: None, hunks: vec![], error: Some(e.code()) }),
+    (Ok(None), Ok(None)) => Ok(ScmFile { text: None, hunks: vec![], error: Some(ProjectError::Missing.code()) }),
+    (before, Ok(after)) => {
+      let before_text = before.ok().flatten().unwrap_or_default();
+      let after_text = after.unwrap_or_default();
+      let (text, hunks) = tokio::task::spawn_blocking(move || {
+        let h = project_files::hunks(&before_text, &after_text);
+        (after_text, h)
+      })
+      .await
+      .unwrap_or_default();
+      Ok(ScmFile { text: Some(text), hunks, error: None })
+    }
+  }
+}
+
 /// Paths as the page names them, refused when one could leave the repository
 fn inside(paths: &[String]) -> Result<(), String> {
   let out = |p: &String| Path::new(p).components().any(|c| !matches!(c, Component::Normal(_)));
@@ -402,6 +510,107 @@ async fn checkout(dir: &Path, branch: &str, create: bool) -> Result<(), String> 
   git(dir, &["switch", "-q", branch], WRITE_WAIT).await.map(drop)
 }
 
+fn clip_chars(s: &str, max: usize) -> (String, bool) {
+  let mut iter = s.chars();
+  let taken: String = iter.by_ref().take(max).collect();
+  (taken, iter.next().is_some())
+}
+
+/// Collect recent commit subjects and the current diff (staged only when anything is staged, else the whole working
+/// tree plus small untracked file previews) as input for the commit message model
+async fn commit_context(dir: &Path) -> Result<String, String> {
+  let staged_names = text(read(dir, &["diff", "--cached", "--name-only"]).await.unwrap_or_default());
+  let staged_only = !staged_names.trim().is_empty();
+  let mut parts = Vec::new();
+
+  let recent = text(read(dir, &["log", "--format=%s", RECENT_COMMITS]).await.unwrap_or_default());
+  if recent.trim().is_empty() {
+    parts.push("Recent commit subjects:\n(none)".to_owned());
+  } else {
+    parts.push(format!("Recent commit subjects (newest first):\n{recent}"));
+  }
+
+  let (scope, stat, diff, untracked_section) = if staged_only {
+    let stat = text(read(dir, &["diff", "--cached", "--stat"]).await.unwrap_or_default());
+    let diff = text(read(dir, &["diff", "--cached", "--no-color"]).await.unwrap_or_default());
+    ("staged changes", stat, diff, None)
+  } else {
+    let short = text(read(dir, &["status", "--short", "--untracked-files=normal"]).await.unwrap_or_default());
+    if short.trim().is_empty() {
+      return Err("no changes".into());
+    }
+    let stat = text(read(dir, &["diff", "--stat"]).await.unwrap_or_default());
+    let diff = text(read(dir, &["diff", "--no-color"]).await.unwrap_or_default());
+    let untracked = text(read(dir, &["ls-files", "--others", "--exclude-standard"]).await.unwrap_or_default());
+    let mut extra = String::new();
+    if !short.trim().is_empty() {
+      extra.push_str(&format!("Status:\n{short}"));
+    }
+    if !untracked.trim().is_empty() {
+      let mut previews = Vec::new();
+      for rel in untracked.lines().map(str::trim).filter(|l| !l.is_empty()).take(UNTRACKED_PREVIEW_FILES) {
+        let path = dir.join(rel);
+        let Ok(meta) = tokio::fs::metadata(&path).await else { continue };
+        if !meta.is_file() || meta.len() > UNTRACKED_PREVIEW_BYTES {
+          continue;
+        }
+        let Ok(bytes) = tokio::fs::read(&path).await else { continue };
+        if bytes.contains(&0) {
+          continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else { continue };
+        let (snippet, cut) = clip_chars(content.trim_end(), UNTRACKED_PREVIEW_CHARS);
+        let suffix = if cut { "\n[truncated]" } else { "" };
+        previews.push(format!("--- {rel} (new file) ---\n{snippet}{suffix}"));
+      }
+      if !previews.is_empty() {
+        if !extra.is_empty() {
+          extra.push_str("\n\n");
+        }
+        extra.push_str("Untracked files:\n");
+        extra.push_str(&previews.join("\n\n"));
+      }
+    }
+    ("working tree changes", stat, diff, (!extra.is_empty()).then_some(extra))
+  };
+
+  parts.push(format!("Scope: {scope}"));
+  if !stat.trim().is_empty() {
+    parts.push(format!("Summary:\n{stat}"));
+  }
+  if !diff.trim().is_empty() {
+    let (clipped, cut) = clip_chars(&diff, COMMIT_DIFF_CHARS);
+    let suffix = if cut { "\n[diff truncated]" } else { "" };
+    parts.push(format!("Diff:\n{clipped}{suffix}"));
+  }
+  if let Some(extra) = untracked_section {
+    parts.push(extra);
+  }
+  Ok(parts.join("\n\n"))
+}
+
+/// Strip inline reasoning blocks, markdown code fences, and outer quotes from a model-generated commit message
+pub fn clean_commit_message(raw: &str) -> Option<String> {
+  let raw = raw.rsplit_once("</think>").map_or(raw, |(_, after)| after);
+  let mut s = raw.trim();
+  if let Some(rest) = s.strip_prefix("```") {
+    let after_fence = rest.split_once('\n').map_or("", |(_, tail)| tail);
+    if let Some(inner) = after_fence.trim_end().strip_suffix("```") {
+      s = inner.trim();
+    }
+  }
+  if !s.contains('\n') {
+    for (open, close) in [('"', '"'), ('\'', '\''), ('`', '`')] {
+      if let Some(inner) = s.strip_prefix(open).and_then(|t| t.strip_suffix(close)) {
+        s = inner.trim();
+      }
+    }
+  }
+  let cleaned = s.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+  let cleaned = cleaned.trim().to_owned();
+  (!cleaned.is_empty()).then_some(cleaned)
+}
+
 /// The repository an ask names: one of the project's own (a folder's, one inside a folder, a work tree of a folder's)
 async fn resolve(folders: &[PathBuf], repo: &str) -> Result<PathBuf, String> {
   let dir = PathBuf::from(repo);
@@ -472,6 +681,18 @@ pub async fn run(folders: &[PathBuf], ask: ScmAsk, trash: bool) -> Result<ScmRep
       let dir = resolve(folders, &repo).await?;
       checkout(&dir, &branch, create).await?;
       changed(dir).await
+    }
+    ScmAsk::CommitMessage { repo } => {
+      let dir = resolve(folders, &repo).await?;
+      Ok(ScmReply { message: Some(commit_context(&dir).await?), ..Default::default() })
+    }
+    ScmAsk::CommitFiles { repo, hash } => {
+      let dir = resolve(folders, &repo).await?;
+      Ok(ScmReply { files: Some(commit_files(&dir, &hash).await?), ..Default::default() })
+    }
+    ScmAsk::CommitFile { repo, hash, path, from } => {
+      let dir = resolve(folders, &repo).await?;
+      Ok(ScmReply { file: Some(commit_file(&dir, &hash, &path, from.as_deref()).await?), ..Default::default() })
     }
   }
 }
@@ -554,13 +775,13 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
 
     let s = ask(root, ScmAsk::Commit { repo: dir.clone(), message: "second".into(), all: false, amend: false }).await;
     assert!(s.staged.is_empty() && !s.repo.dirty);
-    let commits = run(&[root.clone()], ScmAsk::Log { repo: dir.clone(), limit: None }, false).await.unwrap().commits.unwrap();
+    let commits = run(std::slice::from_ref(root), ScmAsk::Log { repo: dir.clone(), limit: None }, false).await.unwrap().commits.unwrap();
     assert_eq!(commits.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["second", "base"]);
     assert_eq!((commits[0].refs.as_slice(), commits[0].parents.len(), commits[1].parents.len()), (&["main".to_owned()][..], 1, 0));
 
-    let failed = run(&[root.clone()], ScmAsk::Commit { repo: dir.clone(), message: "nothing".into(), all: false, amend: false }, false).await;
+    let failed = run(std::slice::from_ref(root), ScmAsk::Commit { repo: dir.clone(), message: "nothing".into(), all: false, amend: false }, false).await;
     assert!(failed.is_err());
-    assert_eq!(run(&[root.clone()], ScmAsk::Stage { repo: dir.clone(), paths: vec!["../x".into()] }, false).await, Err("outside".into()));
+    assert_eq!(run(std::slice::from_ref(root), ScmAsk::Stage { repo: dir.clone(), paths: vec!["../x".into()] }, false).await, Err("outside".into()));
   }
 
   #[tokio::test]
@@ -571,12 +792,12 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     let dir = root.to_string_lossy().into_owned();
     let s = ask(root, ScmAsk::Checkout { repo: dir.clone(), branch: "topic".into(), create: true }).await;
     assert_eq!(s.repo.branch.as_deref(), Some("topic"));
-    let found = run(&[root.clone()], ScmAsk::Branches { repo: dir.clone() }, false).await.unwrap().branches.unwrap();
+    let found = run(std::slice::from_ref(root), ScmAsk::Branches { repo: dir.clone() }, false).await.unwrap().branches.unwrap();
     assert_eq!(found.iter().filter(|b| b.current).map(|b| b.name.as_str()).collect::<Vec<_>>(), ["topic"]);
     assert_eq!(found.len(), 2);
     let s = ask(root, ScmAsk::Checkout { repo: dir.clone(), branch: "main".into(), create: false }).await;
     assert_eq!(s.repo.branch.as_deref(), Some("main"));
-    assert!(run(&[root.clone()], ScmAsk::Checkout { repo: dir, branch: "--orphan".into(), create: false }, false).await.is_err());
+    assert!(run(std::slice::from_ref(root), ScmAsk::Checkout { repo: dir, branch: "--orphan".into(), create: false }, false).await.is_err());
 
     let fresh = &tmp.path().join("fresh");
     std::fs::create_dir_all(fresh).unwrap();
@@ -601,7 +822,7 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     let other = &tmp.path().join("other");
     repo(other, &["d.txt"]);
 
-    let found = repos(&[root.clone()]).await;
+    let found = repos(std::slice::from_ref(root)).await;
     let rows: Vec<_> = found.iter().map(|r| (r.name.as_str(), r.worktree, r.branch.as_deref(), r.parent.is_some())).collect();
     assert_eq!(rows, [("work", false, Some("main"), false), ("work-topic", true, Some("topic"), true), ("inner", false, Some("main"), true)]);
     // The nested repository is untracked content of the outer one, which reads as dirty
@@ -612,5 +833,110 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     assert!(resolve(&folders, &found[2].dir).await.is_ok());
     assert_eq!(resolve(&folders, &other.to_string_lossy()).await, Err("outside".into()));
     assert_eq!(resolve(&folders, "relative").await, Err("missing".into()));
+  }
+
+  #[tokio::test]
+  async fn commit_context_prefers_staged_and_includes_recent_subjects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &tmp.path().join("work");
+    repo(root, &["a.txt", "b.txt"]);
+    let dir = root.to_string_lossy().into_owned();
+
+    // Clean repo returns "no changes"
+    assert_eq!(run(std::slice::from_ref(root), ScmAsk::CommitMessage { repo: dir.clone() }, false).await, Err("no changes".into()));
+
+    // Unstaged + untracked changes appear when nothing is staged
+    std::fs::write(root.join("a.txt"), "edited a\n").unwrap();
+    std::fs::write(root.join("fresh.txt"), "hello world\n").unwrap();
+    let ctx = run(std::slice::from_ref(root), ScmAsk::CommitMessage { repo: dir.clone() }, false).await.unwrap().message.unwrap();
+    assert!(ctx.contains("Recent commit subjects (newest first):\nbase"));
+    assert!(ctx.contains("Scope: working tree changes"));
+    assert!(ctx.contains("edited a"));
+    assert!(ctx.contains("fresh.txt"));
+    assert!(ctx.contains("hello world"));
+
+    // Once a file is staged, only staged changes are included
+    std::fs::write(root.join("b.txt"), "edited b\n").unwrap();
+    let _ = ask(root, ScmAsk::Stage { repo: dir.clone(), paths: vec!["b.txt".into()] }).await;
+    let staged_ctx = run(std::slice::from_ref(root), ScmAsk::CommitMessage { repo: dir, }, false).await.unwrap().message.unwrap();
+    assert!(staged_ctx.contains("Scope: staged changes"));
+    assert!(staged_ctx.contains("edited b"));
+    assert!(!staged_ctx.contains("edited a"));
+    assert!(!staged_ctx.contains("fresh.txt"));
+  }
+
+  #[test]
+  fn cleans_model_commit_message_output() {
+    assert_eq!(clean_commit_message("feat(scm): add commit message generator").as_deref(), Some("feat(scm): add commit message generator"));
+    assert_eq!(clean_commit_message("<think>plan</think>\n```\nfix(ui): 修复对齐问题\n\n- 对齐文件图标与分组标题\n```").as_deref(), Some("fix(ui): 修复对齐问题\n\n- 对齐文件图标与分组标题"));
+    assert_eq!(clean_commit_message("`chore: bump deps`").as_deref(), Some("chore: bump deps"));
+    assert_eq!(clean_commit_message("  \n  "), None);
+  }
+
+  #[tokio::test]
+  async fn reads_commit_files_and_diffs_including_root_rename_delete_and_binary() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &tmp.path().join("work");
+    repo(root, &["a.txt", "gone.txt"]);
+    // Give old.txt enough lines so git -M detects rename + edit above the 50% similarity threshold
+    std::fs::write(root.join("old.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    sh(root, &["add", "old.txt"]);
+    sh(root, &["commit", "-q", "--amend", "--no-edit"]);
+    let dir = root.to_string_lossy().into_owned();
+
+    // Second commit: modify a.txt, delete gone.txt, rename+edit old.txt -> moved.txt, add new.txt and bin.dat
+    std::fs::write(root.join("a.txt"), "base\nadded line\n").unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    std::fs::remove_file(root.join("old.txt")).unwrap();
+    std::fs::write(root.join("moved.txt"), "one\ntwo\nthree\nfour\nrenamed\n").unwrap();
+    std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
+    std::fs::write(root.join("bin.dat"), [1u8, 0, 2, 3]).unwrap();
+    sh(root, &["add", "-A"]);
+    sh(root, &["commit", "-q", "-m", "second"]);
+
+    let commits = run(std::slice::from_ref(root), ScmAsk::Log { repo: dir.clone(), limit: None }, false).await.unwrap().commits.unwrap();
+    assert_eq!(commits.len(), 2);
+    let head = &commits[0].hash;
+    let initial = &commits[1].hash;
+
+    // Root commit lists its initial files and diffs against empty
+    let root_files = run(std::slice::from_ref(root), ScmAsk::CommitFiles { repo: dir.clone(), hash: initial.clone() }, false).await.unwrap().files.unwrap();
+    assert_eq!(paths(&root_files), [("a.txt", "A"), ("gone.txt", "A"), ("old.txt", "A")]);
+    let root_a = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: initial.clone(), path: "a.txt".into(), from: None }, false).await.unwrap().file.unwrap();
+    assert_eq!(root_a.text.as_deref(), Some("base\n"));
+    assert_eq!(root_a.hunks.len(), 1);
+    assert_eq!(root_a.hunks[0].add, 1);
+
+    // Second commit lists A/M/D/R
+    let files = run(std::slice::from_ref(root), ScmAsk::CommitFiles { repo: dir.clone(), hash: head.clone() }, false).await.unwrap().files.unwrap();
+    assert!(files.iter().any(|f| f.path == "a.txt" && f.mark == "M"));
+    assert!(files.iter().any(|f| f.path == "gone.txt" && f.mark == "D"));
+    assert!(files.iter().any(|f| f.path == "new.txt" && f.mark == "A"));
+    assert!(files.iter().any(|f| f.path == "bin.dat" && f.mark == "A"));
+    let moved = files.iter().find(|f| f.path == "moved.txt").unwrap();
+    assert_eq!((moved.mark.as_str(), moved.from.as_deref()), ("R", Some("old.txt")));
+
+    // Modified file diff
+    let a = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: head.clone(), path: "a.txt".into(), from: None }, false).await.unwrap().file.unwrap();
+    assert_eq!(a.text.as_deref(), Some("base\nadded line\n"));
+    assert_eq!(a.hunks, vec![acpira_shared::protocol::ProjectHunk { at: 2, add: 1, del: vec![] }]);
+
+    // Deleted file returns empty text and a delete hunk
+    let gone = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: head.clone(), path: "gone.txt".into(), from: None }, false).await.unwrap().file.unwrap();
+    assert_eq!(gone.text.as_deref(), Some(""));
+    assert_eq!(gone.hunks, vec![acpira_shared::protocol::ProjectHunk { at: 1, add: 0, del: vec!["base".into()] }]);
+
+    // Renamed file diffs against `from` in parent
+    let renamed = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: head.clone(), path: "moved.txt".into(), from: Some("old.txt".into()) }, false).await.unwrap().file.unwrap();
+    assert_eq!(renamed.text.as_deref(), Some("one\ntwo\nthree\nfour\nrenamed\n"));
+    assert_eq!(renamed.hunks, vec![acpira_shared::protocol::ProjectHunk { at: 5, add: 1, del: vec![] }]);
+
+    // Binary file reports binary error
+    let bin = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: head.clone(), path: "bin.dat".into(), from: None }, false).await.unwrap().file.unwrap();
+    assert_eq!(bin.error.as_deref(), Some("binary"));
+
+    // Invalid hash or outside path is rejected
+    assert!(run(std::slice::from_ref(root), ScmAsk::CommitFiles { repo: dir.clone(), hash: "--all".into() }, false).await.is_err());
+    assert_eq!(run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir, hash: head.clone(), path: "../x".into(), from: None }, false).await, Err("outside".into()));
   }
 }

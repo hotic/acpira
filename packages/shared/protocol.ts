@@ -205,12 +205,19 @@ export interface ScmBranch {
   remote?: boolean;
   current?: boolean;
 }
+export interface ScmFile {
+  text?: string;
+  hunks?: ProjectHunk[];
+  error?: ProjectError | string;
+}
 // No `paths` means every path. A change answers with the repository's status after it. `pull` is fast-forward only,
 // `push` sets the upstream on a branch that has none, `discard` sends untracked files to the trash (for good on an SSH host)
 export type ScmAsk =
   | { op: 'repos' }
-  | { op: 'status' | 'branches' | 'pull' | 'push' | 'fetch'; repo: string }
+  | { op: 'status' | 'branches' | 'pull' | 'push' | 'fetch' | 'commitMessage'; repo: string }
   | { op: 'log'; repo: string; limit?: number }
+  | { op: 'commitFiles'; repo: string; hash: string }
+  | { op: 'commitFile'; repo: string; hash: string; path: string; from?: string }
   | { op: 'stage' | 'unstage' | 'discard'; repo: string; paths?: string[] }
   | { op: 'commit'; repo: string; message: string; all?: boolean; amend?: boolean }
   | { op: 'checkout'; repo: string; branch: string; create?: boolean };
@@ -219,6 +226,9 @@ export interface ScmReply {
   status?: ScmStatus;
   commits?: ScmCommit[];
   branches?: ScmBranch[];
+  message?: string;
+  files?: ScmChange[];
+  file?: ScmFile;
 }
 
 // A session whose saved conversation contains every term of a history search, with the text around the first match

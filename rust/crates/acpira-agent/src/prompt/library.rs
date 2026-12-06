@@ -41,6 +41,7 @@ const BUILTIN: &[(&str, &str)] = &[
   ("goal/no-progress", include_str!("builtin/goal/no-progress.md")),
   ("goal/rules", include_str!("builtin/goal/rules.md")),
   ("title/system", include_str!("builtin/title/system.md")),
+  ("scm/commit", include_str!("builtin/scm/commit.md")),
   ("steer/note", include_str!("builtin/steer/note.md")),
   ("sidekick/lead", include_str!("builtin/sidekick/lead.md")),
   ("sidekick/brief", include_str!("builtin/sidekick/brief.md")),

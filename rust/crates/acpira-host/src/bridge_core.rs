@@ -330,14 +330,43 @@ impl BridgeCore {
       }
       W::Scm { session_id, ask, seq } => {
         let (core, root) = (self.clone(), manager.session_cwd(&session_id));
+        let data_root = manager.data_root();
         // The project's other folders on this machine list their repositories beside the session folder's own
         let others: Vec<std::path::PathBuf> = match &root {
           Some(r) if !crate::workspace::is_remote(r) => manager.categories().other_folders(r).iter().filter(|f| !crate::workspace::is_remote(f)).map(|f| crate::workspace::folder_path(f)).collect(),
           _ => vec![],
         };
         spawn_on(self.wire, async move {
-          let done = match core.workspace(root).await {
-            Ok(ws) => ws.scm(&others, ask).await,
+          let done = match core.workspace(root.clone()).await {
+            Ok(ws) => match ask {
+              acpira_shared::protocol::ScmAsk::CommitMessage { ref repo } => {
+                let repo_path = repo.clone();
+                let is_remote = root.as_deref().is_some_and(crate::workspace::is_remote);
+                match ws.scm(&others, ask).await {
+                  Ok(reply) => {
+                    let context = reply.message.unwrap_or_default();
+                    let places = if is_remote {
+                      acpira_agent::prompt::Places::on_host(std::path::Path::new(&repo_path), Default::default())
+                    } else {
+                      acpira_agent::prompt::Places::new(std::path::Path::new(&repo_path), acpira_agent::turn::user_home().as_deref())
+                    };
+                    let prompts = acpira_agent::prompt::Library::load(&places.with_data(Some(&data_root)));
+                    let system = prompts.text("scm/commit", acpira_agent::prompt::library::BASE);
+                    match acpira_agent::generate::generate(&data_root, None, &system, &context, vec![], Some(512)).await {
+                      Ok(generated) => match crate::scm::clean_commit_message(&generated.text) {
+                        Some(msg) => Ok(acpira_shared::protocol::ScmReply { message: Some(msg), ..Default::default() }),
+                        None => Err(t("scm.generateMessage.failed")),
+                      },
+                      Err(e) if e.contains("no model source") => Err(t("scm.generateMessage.noModel")),
+                      Err(e) => Err(e),
+                    }
+                  }
+                  Err(e) if e == "no changes" => Err(t("scm.clean")),
+                  Err(e) => Err(e),
+                }
+              }
+              other => ws.scm(&others, other).await,
+            },
             Err(e) => Err(e.code()),
           };
           let (reply, error) = match done {

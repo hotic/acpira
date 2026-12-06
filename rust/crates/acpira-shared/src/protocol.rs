@@ -257,13 +257,45 @@ pub enum ScmAsk {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     create: bool,
   },
+  /// Draft a commit message from the staged changes (or the whole work tree when nothing is staged) using the fast model
+  CommitMessage { repo: String },
+  /// Files changed in a commit (against its first parent, or empty tree for a root commit)
+  CommitFiles { repo: String, hash: String },
+  /// One file's text at a commit with its diff hunks against its first parent
+  CommitFile {
+    repo: String,
+    hash: String,
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+  },
 }
 
 impl ScmAsk {
   /// Whether it only reads: a paired device may ask these (`devices.rs`)
   pub fn reads(&self) -> bool {
-    matches!(self, ScmAsk::Repos | ScmAsk::Status { .. } | ScmAsk::Log { .. } | ScmAsk::Branches { .. })
+    matches!(
+      self,
+      ScmAsk::Repos
+        | ScmAsk::Status { .. }
+        | ScmAsk::Log { .. }
+        | ScmAsk::Branches { .. }
+        | ScmAsk::CommitFiles { .. }
+        | ScmAsk::CommitFile { .. }
+    )
   }
+}
+
+/// One file read at a commit: its text at that commit with diff hunks against its first parent (empty text + delete
+/// hunk for a removed file), or a read error code (`binary`, `tooLarge`, `missing`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmFile {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub text: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub hunks: Vec<ProjectHunk>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
 }
 
 /// The answer to an `scm` ask: the field its op names, and `status` after a change
@@ -277,6 +309,12 @@ pub struct ScmReply {
   pub commits: Option<Vec<ScmCommit>>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub branches: Option<Vec<ScmBranch>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub message: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub files: Option<Vec<ScmChange>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub file: Option<ScmFile>,
 }
 
 /// A session whose conversation contains every term of a history search, with the text around the first match
