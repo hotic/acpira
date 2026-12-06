@@ -9,8 +9,7 @@ import { t } from '../store/L10n';
 import { copyText } from './Copy';
 import { AgentMark, Lucide } from './Glyphs';
 import { Prose } from './Prose';
-import { captureShare, shareBlocks, shareMeta, SharePayload, SharePreview } from './ShareCard';
-import { image } from '@kit.ImageKit';
+import { shareBlocks } from './ShareCard';
 
 // The transcript's cards (apps/ios Transcript/Cards.swift PermissionCard + TurnActions, PlanDocumentCard.swift; apps/android
 // ui/Transcript.kt PermissionCard / TurnActions, ui/Cards.kt PlanDocumentCard): a permission request with every option,
@@ -564,10 +563,6 @@ export struct TurnActions {
   @Param retry: boolean = false;
   /** Fork and retry are offered only when the chat wires them */
   @Param actions: boolean = false;
-  /** The screenshot's watermark: the session's title, agent and controls (the model control), read loosely */
-  @Param title: string = '';
-  @Param agent: string = '';
-  @Param controls: Object | undefined = undefined;
   /**
    * Only the newest reply shows the row at rest; an older one while a tap has it open. Hidden, it keeps its height (a
    * tap showing it moves nothing), takes no touches (they reach the turn, which opens it) and reads as nothing
@@ -575,36 +570,9 @@ export struct TurnActions {
   @Param shown: boolean = true;
   @Event onRetry: () => void = () => {};
   @Event onFork: () => void = () => {};
+  @Event onShare: () => void = () => {};
   @Local copied: boolean = false;
   @Local stats: boolean = false;
-  /** The reply's screenshot while its preview is up */
-  @Local shot: image.PixelMap | undefined = undefined;
-  /** A screenshot is being drawn: a second tap waits for it */
-  private sharing: boolean = false;
-
-  private share(): void {
-    if (this.sharing) {
-      return;
-    }
-    const payload = new SharePayload();
-    payload.meta = shareMeta(this.title, this.agent, this.controls, this.turn);
-    payload.blocks = shareBlocks(this.turn);
-    payload.cardWidth = Metrics.contentW;
-    this.sharing = true;
-    captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
-      this.sharing = false;
-      this.shot = picture;
-    });
-  }
-
-  @Builder
-  sharePreview() {
-    SharePreview({
-      picture: this.shot, onClose: () => {
-        this.shot = undefined;
-      }
-    })
-  }
 
   @Builder
   statsCard() {
@@ -694,7 +662,7 @@ export struct TurnActions {
         })
       }
       if (shareBlocks(this.turn).length > 0) {
-        ActionGlyph({ icon: 'image', label: t('turn.share'), onTap: () => this.share() })
+        ActionGlyph({ icon: 'image', label: t('turn.share'), onTap: () => this.onShare() })
       }
       if (this.actions) {
         ActionGlyph({ icon: 'gitBranch', label: t('turn.fork'), onTap: () => this.onFork() })
@@ -723,13 +691,6 @@ export struct TurnActions {
     .animation({ duration: WebMetrics.revealMs, curve: Curve.EaseOut })
     .hitTestBehavior(this.shown ? HitTestMode.Default : HitTestMode.None)
     .accessibilityLevel(this.shown ? 'auto' : 'no-hide-descendants')
-    .bindContentCover(this.shot !== undefined, this.sharePreview(), {
-      modalTransition: ModalTransition.ALPHA,
-      backgroundColor: Color.Black,
-      onDisappear: () => {
-        this.shot = undefined;
-      }
-    })
   }
 }
 

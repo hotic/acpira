@@ -1,5 +1,6 @@
 import AcpiraDesign
 import AcpiraMarkdown
+import AcpiraModels
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -17,6 +18,12 @@ struct TextSelectionSurface: UIViewRepresentable {
   @Environment(\.openURL) private var openURL
   @Environment(\.replyTap) private var replyTap
   @Environment(\.selectionEndHandler) private var onSelectionEnd
+  @Environment(\.selectionScreenshotTurn) private var screenshotTurn
+  @Environment(\.media) private var media
+  @Environment(\.chatAgent) private var agent
+  @Environment(\.agentAccent) private var accent
+  @Environment(\.displayScale) private var displayScale
+  @Environment(AppModel.self) private var model: AppModel?
 
   func makeUIView(context: Context) -> SelectionTextView {
     let view = SelectionTextView()
@@ -41,6 +48,10 @@ struct TextSelectionSurface: UIViewRepresentable {
     view.selectionScope = selection
     view.replyTap = replyTap
     view.onSelectionEnd = onSelectionEnd?.run
+    view.onScreenshot = nil
+    if screenshotTurn != nil, media.lightbox != nil {
+      view.onScreenshot = { selected in screenshot(selected) }
+    }
     view.openLink = { [openURL] url in openURL(url) }
     if selection?.target == nil { selection?.target = view }
     view.actions = actions
@@ -69,6 +80,21 @@ struct TextSelectionSurface: UIViewRepresentable {
   }
 
   func makeCoordinator() -> Coordinator { Coordinator(surface: self) }
+
+  private func screenshot(_ selected: NSAttributedString) {
+    guard let screenshotTurn, let session = media.session, let view = model?.views[session] else { return }
+    let index = screenshotTurn - view.turnBase
+    guard view.turns.indices.contains(index), case .agent(let turn) = view.turns[index] else { return }
+    let prompt = view.turns[..<index].last { if case .user = $0 { true } else { false } }
+    let settings = if case .user(let user) = prompt { user.settings } else { nil as TurnSettings? }
+    let meta = shareMeta(title: view.title, agent: agent?.id ?? view.agent, agentName: agent?.name ?? view.agent,
+                         usage: turn.usage, settings: settings, controls: view.controls)
+    let excerpt = screenshotText(selected, accent: accent)
+    guard excerpt.characters.contains(where: { !$0.isWhitespace }) else { return }
+    let card = ShareCard(meta: meta, content: ShareContent(selection: excerpt))
+    Haptics.play(.copy)
+    Task { await ShareCapture.open(card, scale: displayScale, media: media, accent: accent) }
+  }
 
   static func dismantleUIView(_ view: SelectionTextView, coordinator: Coordinator) { coordinator.painter.detach() }
 
@@ -148,6 +174,7 @@ extension EnvironmentValues {
 
 final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
   var actions: [SelectionAction] = []
+  var onScreenshot: ((NSAttributedString) -> Void)?
   weak var selectionScope: TextSelectionScope?
   lazy var selectionMenu = UIEditMenuInteraction(delegate: self)
   private var previewOffset = 0
@@ -341,11 +368,21 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
 
   func menu(for range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu {
     let selected = selectionText(attributedText, range: range)
-    let custom = actions.map { action in
+    var custom = actions.map { action in
       UIAction(title: action.title, image: UIImage(systemName: action.image)) { [weak self] _ in
-        self?.resignFirstResponder()
+        _ = self?.resignFirstResponder()
         action.run(selected)
       }
+    }
+    if onScreenshot != nil, !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+      custom.append(UIAction(title: t("turn.share"), image: UIImage(systemName: "photo")) { [weak self] _ in
+        guard let self, let onScreenshot, selectedRange.length > 0,
+              NSMaxRange(selectedRange) <= attributedText.length else { return }
+        // The handles can move while the menu is up. Freeze the current range before clearing it.
+        let excerpt = attributedText.attributedSubstring(from: selectedRange)
+        _ = resignFirstResponder()
+        onScreenshot(excerpt)
+      })
     }
     return UIMenu(children: custom + suggestedActions)
   }
@@ -380,6 +417,32 @@ private final class LinkTouches: NSObject, UIGestureRecognizerDelegate {
 
 private let inlineLinkKey = NSAttributedString.Key("acpira.inlineLink")
 private let selectionDecorationKey = NSAttributedString.Key("acpira.selectionDecoration")
+private let selectionStrikeKey = NSAttributedString.Key("acpira.selectionStrike")
+private let selectionCodeKey = NSAttributedString.Key("acpira.selectionCode")
+
+/// The selection surface carries clear glyphs. Give the selected runs visible ink for the share card.
+private func screenshotText(_ text: NSAttributedString, accent: Color) -> AttributedString {
+  let source = text.string as NSString
+  var result = AttributedString()
+  text.enumerateAttributes(in: NSRange(location: 0, length: text.length)) { attributes, run, _ in
+    guard attributes[selectionDecorationKey] == nil else { return }
+    var part = AttributedString(source.substring(with: run))
+    if let font = attributes[.font] as? UIFont {
+      part.font = Font(font as CTFont)
+      if font.fontDescriptor.symbolicTraits.contains(.traitBold) { part.foregroundColor = Palette.fgStrong }
+    }
+    part.kern = attributes[.kern] as? CGFloat
+    if attributes[selectionStrikeKey] != nil { part.strikethroughStyle = .single }
+    if attributes[selectionCodeKey] != nil {
+      part.backgroundColor = Palette.hover
+    } else if attributes[inlineLinkKey] != nil {
+      part.foregroundColor = accent
+      part.underlineStyle = .single
+    }
+    result.append(part)
+  }
+  return result
+}
 
 private func selectionDecoration(_ string: String, style: TextStyle) -> NSAttributedString {
   let text = NSMutableAttributedString(attributedString: selectionContent(string, style: style, paragraph: false))
@@ -471,7 +534,9 @@ extension InlineBuilder {
         var next = marks; next.italic = true
         result.append(selectionInlines(children, next, at: parent.appending(index)))
       case .strike(let children):
-        result.append(selectionInlines(children, marks, at: parent.appending(index)))
+        let run = selectionInlines(children, marks, at: parent.appending(index))
+        run.addAttribute(selectionStrikeKey, value: true, range: NSRange(location: 0, length: run.length))
+        result.append(run)
       case .link(let url, let children):
         let run = selectionInlines(children, marks, at: parent.appending(index))
         let target = SessionLinks.id(ofLink: url) == nil ? FileLinks.parse(url).flatMap(FileLinks.url) : nil
@@ -503,6 +568,7 @@ extension InlineBuilder {
           search = NSRange(location: NSMaxRange(slash), length: source.length - NSMaxRange(slash))
         }
         for offset in slashes.reversed() { code.insert(selectionDecoration("\u{2060}", style: codeStyle), at: offset) }
+        code.addAttribute(selectionCodeKey, value: true, range: NSRange(location: 0, length: code.length))
         if SessionLinks.id(ofLink: text) == nil, let file = FileLinks.parse(text), let url = FileLinks.url(file) {
           let link = InlineLink(url: url, label: text, index: parent.appending(index))
           code.addAttributes([.link: url, inlineLinkKey: link], range: NSRange(location: 0, length: code.length))
@@ -555,6 +621,11 @@ extension InlineBuilder {
   }
 }
 #endif
+
+extension EnvironmentValues {
+  /// The session-relative index of the reply containing the selection.
+  @Entry var selectionScreenshotTurn: Int?
+}
 
 /// Equatable wrapper for the on-demand selection dismissal callback so `EnvironmentValues` comparisons stay cheap.
 struct SelectionEndHandler: Equatable {

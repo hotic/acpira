@@ -53,6 +53,7 @@ struct ReplyPieceView: View {
     ProseRun(segments: segments)
       .environment(\.markdownImages, images)
       .environment(\.quoteProse, quote)
+      .environment(\.selectionScreenshotTurn, readOnly ? nil : turnIndex)
       .environment(\.replyTap, tap)
       .padding(.horizontal, Metrics.pad)
       .modifier(OptionalReplyTap(tap: deferSelection ? nil : tap))
@@ -92,6 +93,7 @@ struct LiveReplyTailView: View {
                   onFreezePrefix: onFreeze)
         .id(payload.textIndex)
         .environment(\.quoteProse, quote)
+        .environment(\.selectionScreenshotTurn, readOnly ? nil : payload.index)
       ForEach(payload.compactions, id: \.id) { CompactionRow(block: $0) }
       ForEach(Array(payload.goals.enumerated()), id: \.offset) { _, goal in GoalRow(block: goal) }
       ForEach(payload.permissions, id: \.id) { block in
@@ -195,7 +197,7 @@ struct AgentMessage: View {
                        running: lastSection && running, working: lastSection && running && !compactionOnly,
                        onPermission: sessionActions.permission,
                        subagents: lastSection ? placement.rest : [], stretch: i == 0 ? nil : section.key,
-                       cut: lastSection ? cut : .whole)
+                       cut: lastSection ? cut : .whole, screenshotTurn: readOnly ? nil : index)
         }
         if cut.opens, let plan = section.plan {
           PlanDocumentCard(block: plan, permission: shown.blocks.lazy.compactMap { block -> PermissionBlock? in
@@ -248,6 +250,7 @@ struct CodexMessage: View {
   var stretch: String?
   /// The part of a long settled reply the row draws (`AgentMessage.cut`)
   var cut: ReplyCut = .whole
+  var screenshotTurn: Int?
   @Environment(\.sessionActions) private var actions
   @Environment(\.subagentTranscript) private var readOnly
   @Environment(\.processPrefs) private var prefs
@@ -278,6 +281,7 @@ struct CodexMessage: View {
       } else if cut == .whole {
         ForEach(Array(split.reply.enumerated()), id: \.offset) { _, block in
           StreamProse(block: block).environment(\.quoteProse, quote)
+            .environment(\.selectionScreenshotTurn, screenshotTurn)
             // The reply sits under the process fold and moves with every frame of its reveal. As a group it moves as
             // one piece; without it each paragraph was recorded and its glyphs drawn again per frame (`ThreadItemView`)
             .geometryGroup()
@@ -288,6 +292,7 @@ struct CodexMessage: View {
           ProseRun(segments: slice.segments)
             .environment(\.markdownImages, slice.text.images)
             .environment(\.quoteProse, quote)
+            .environment(\.selectionScreenshotTurn, screenshotTurn)
             .geometryGroup()
         }
       }

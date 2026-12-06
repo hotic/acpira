@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -47,6 +48,7 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.logic.ModelCatalog
+import cc.hotic.acpira.logic.CodexSplit
 import cc.hotic.acpira.logic.isFusion
 import cc.hotic.acpira.logic.splitCodexBlocks
 import cc.hotic.acpira.model.AgentTurn
@@ -102,20 +104,24 @@ fun shareMeta(
  * What a reply's picture holds: the image results that stay in view outside the process fold, then the reply's prose.
  * Videos and widgets are left out: neither is a still the card can hold
  */
-class ShareContent(turn: AgentTurn) {
-  val images: List<ToolCallBlock>
-  val reply: List<TextBlock>
+class ShareContent private constructor(
+  val images: List<ToolCallBlock>,
+  val reply: List<TextBlock>,
+  val selection: AnnotatedString? = null,
+) {
+  constructor(turn: AgentTurn) : this(turn, splitCodexBlocks(turn.blocks))
 
-  init {
-    val split = splitCodexBlocks(turn.blocks)
+  private constructor(turn: AgentTurn, split: CodexSplit) : this(
     images = split.process.filterIsInstance<ToolCallBlock>().filter {
       isImageResult(it) && it.verbKey != "verb.showVideo" && it.verbKey != "verb.showWidget" && toolImages(it).isNotEmpty()
-    }
+    },
     // A tail the split finds nothing in: the turn's plain text, as the copy action takes it
-    reply = split.reply.ifEmpty { turn.blocks.filterIsInstance<TextBlock>() }
-  }
+    reply = split.reply.ifEmpty { turn.blocks.filterIsInstance<TextBlock>() },
+  )
 
-  val isEmpty: Boolean get() = images.isEmpty() && reply.none { it.markdown.isNotBlank() }
+  constructor(selection: AnnotatedString) : this(emptyList(), emptyList(), selection)
+
+  val isEmpty: Boolean get() = selection == null && images.isEmpty() && reply.none { it.markdown.isNotBlank() }
 }
 
 private object ShareTokens {
@@ -177,6 +183,7 @@ fun ShareCard(meta: ShareMeta, content: ShareContent, modifier: Modifier = Modif
         for (block in content.reply) {
           if (block.markdown.isNotBlank()) CompositionLocalProvider(LocalMarkdownImages provides block.images) { Prose(block.markdown) }
         }
+        content.selection?.let { Text(it, color = Palette.fg1, style = WebType.text1) }
       }
     }
     Row(

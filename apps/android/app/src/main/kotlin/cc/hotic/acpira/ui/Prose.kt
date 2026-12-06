@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -54,6 +55,7 @@ import cc.hotic.acpira.ui.prose.BlockSelection
 import cc.hotic.acpira.ui.prose.CodeSurface
 import cc.hotic.acpira.ui.prose.InlineInks
 import cc.hotic.acpira.ui.prose.InlineText
+import cc.hotic.acpira.ui.prose.LIST_MARKER_TAG
 import cc.hotic.acpira.ui.prose.MathBlock
 import cc.hotic.acpira.ui.prose.MermaidDiagram
 import cc.hotic.acpira.ui.prose.ProseTable
@@ -338,16 +340,22 @@ private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFa
 @Composable
 private fun ListMarker(ordered: Boolean, number: Int, style: ProseStyle, space: Dp, disc: Dp, discAfter: Dp) {
   val fg3 = Palette.fg3
+  val marker = remember(ordered, number) {
+    buildAnnotatedString {
+      append(if (ordered) "$number." else "•")
+      addStringAnnotation(LIST_MARKER_TAG, "", 0, length)
+    }
+  }
   if (ordered) {
     Text(
-      "$number.", style = proseTextStyle(style.body), color = fg3, textAlign = TextAlign.End, softWrap = false,
+      marker, style = proseTextStyle(style.body), color = fg3, textAlign = TextAlign.End, softWrap = false,
       modifier = Modifier.fillMaxWidth().padding(end = space),
     )
   } else {
     // Chrome's disc: a filled circle about a third of an em, centred on the bullet glyph's box
     Box(Modifier.fillMaxWidth().padding(end = space + discAfter), contentAlignment = Alignment.CenterEnd) {
       Text(
-        "•", style = proseTextStyle(style.body), color = Color.Transparent, softWrap = false,
+        marker, style = proseTextStyle(style.body), color = Color.Transparent, softWrap = false,
         modifier = Modifier.drawBehind { drawCircle(fg3, radius = disc.toPx() / 2, center = Offset(size.width / 2, size.height / 2)) },
       )
     }

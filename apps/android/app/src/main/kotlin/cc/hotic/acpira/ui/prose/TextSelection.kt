@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -72,6 +73,9 @@ internal fun selectionText(texts: List<AnnotatedString>): String = texts.joinToS
   for (d in text.getStringAnnotations(DECORATION_TAG, 0, text.length)) for (k in d.start until d.end) marks[k] = true
   buildString { text.forEachIndexed { k, c -> if (!marks[k] && c != '\u200B' && c != '\u2060') append(c) } }
 }
+
+internal val LocalSelectionScreenshot = compositionLocalOf<((AnnotatedString) -> Unit)?> { null }
+internal const val LIST_MARKER_TAG = "acpira.listMarker"
 
 /** Blocks with text to select: diagrams, formulas and image-only blocks have none (Quotes.swift offersSelection) */
 private fun offersSelection(block: MdBlock): Boolean = when (block) {
@@ -236,11 +240,12 @@ private suspend fun selectAllUntilDropped(state: SelectionState) {
   }
 }
 
-/** The block inside range selection: its menu quotes ([onQuote]) or copies just the selected source text */
+/** The block inside range selection: the menu uses only the selected runs */
 @Composable
 private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state: SelectionState, content: @Composable () -> Unit) {
   val context = LocalContext.current
   val quote by rememberUpdatedState(onQuote)
+  val screenshot by rememberUpdatedState(LocalSelectionScreenshot.current)
   SelectionContainer(
     state,
     Modifier
@@ -252,6 +257,30 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
             quote?.invoke(selectionText(state.selectedTexts).ifEmpty { QuoteText.of(block) })
             state.clear()
             close()
+          }
+        }
+        if (screenshot != null) {
+          item(ScreenshotKey, t("turn.share")) {
+            val selected = state.selectedTexts
+            if (selectionText(selected).isNotBlank()) {
+              val excerpt = AnnotatedString.Builder().apply {
+                var afterMarker = false
+                selected.forEachIndexed { index, run ->
+                  // A list marker is its own selectable Text, laid out beside the item.
+                  if (index > 0) append(if (afterMarker) ' ' else '\n')
+                  afterMarker = run.getStringAnnotations(LIST_MARKER_TAG, 0, run.length).isNotEmpty()
+                  // A picture keeps the link's appearance without its interactive annotation.
+                  val start = length
+                  append(AnnotatedString(run.text, run.spanStyles, run.paragraphStyles))
+                  run.getLinkAnnotations(0, run.length).forEach { link ->
+                    link.item.styles?.style?.let { addStyle(it, start + link.start, start + link.end) }
+                  }
+                }
+              }.toAnnotatedString()
+              state.clear()
+              close()
+              screenshot?.invoke(excerpt)
+            }
           }
         }
         item(CopyKey, t("common.copy")) {
@@ -266,6 +295,7 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
 private const val SELECTION_POLL_MS = 100L
 
 private object QuoteKey
+private object ScreenshotKey
 private object CopyKey
 
 /** The plain text a quoted block carries: what a selection over it would copy (Quotes.swift QuoteText) */
