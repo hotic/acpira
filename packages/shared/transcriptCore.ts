@@ -722,6 +722,18 @@ export interface SessionSummary {
   // The model the session last ran: the wire id is its identity (the vendor is read from it), the name its label. Absent
   // while no model control is known and on index entries written before the field existed
   model?: { id: string; name: string };
+  // Only beside `working` and `waiting`: the turn in flight for a surface outside the transcript (a phone's lock
+  // screen), built by the engine (`live_of`). The step under way is not in it: the list goes to every page whole
+  live?: SessionLive;
+}
+
+export interface SessionLive {
+  // When the turn in flight began, epoch ms
+  since?: number;
+  // The dock's to-do list as its head row reads it; `current` is the entry in progress, else the next pending one
+  todo?: { done: number; total: number; current?: string };
+  // The waiting permission card and its allow-once / reject-once options, for a one-tap `permission` answer
+  ask?: { blockId: string; text: string; allow?: string; deny?: string };
 }
 
 // A user-made group of sessions inside one project (cwd), shown between the project and its sessions

@@ -95,15 +95,19 @@ impl SessionManager {
       if s.state != Some(SummaryState::Background) {
         s.wake_at = None;
       }
+      // An entry another engine announced carries its own; a session that neither runs nor waits has none
+      if !matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)) {
+        s.live = None;
+      }
       s
     };
     let mut merged = Vec::with_capacity(index.len());
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
-          let ((state, question), wake_at, completed_at) = l.list_row_snapshot();
+          let crate::acp::session::view::ListRow { marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
           // The index entry is written with the record; the live session knows a turn's end first
-          let s = SessionSummary { question: question.then_some(true), wake_at, completed_at, ..s };
+          let s = SessionSummary { question: question.then_some(true), wake_at, completed_at, live, ..s };
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),

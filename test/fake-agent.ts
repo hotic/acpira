@@ -2336,6 +2336,30 @@ const app = acp.agent({ name: 'fake-agent' })
       return { stopReason: 'end_turn' };
     }
 
+    // A turn long enough to leave the app during: a to-do list under way, then a permission card with a plain yes and
+    // no (what a phone shows of a turn in flight, `SessionSummary.live`)
+    if (text === 'live turn') {
+      const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+      const todo = (status: ('pending' | 'in_progress' | 'completed')[]) => send({ sessionUpdate: 'plan', entries: ['Read the sidebar code', 'Fix the scroll jump', 'Add a regression test'].map((content, i) => ({ content, priority: 'medium' as const, status: status[i]! })) });
+      await send({ sessionUpdate: 'session_info_update', title: 'Fix the sidebar scroll jump' });
+      await todo(['completed', 'in_progress', 'pending']);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working on it' } });
+      await sleep(20_000);
+      await todo(['completed', 'completed', 'in_progress']);
+      await sleep(10_000);
+      await send({ sessionUpdate: 'tool_call', toolCallId: 'live1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'git push origin main' } });
+      const perm = await client.request(acp.methods.client.session.requestPermission, {
+        sessionId: sid,
+        toolCall: { toolCallId: 'live1', title: 'Run `git push origin main`' },
+        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+      });
+      const allowed = perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'allow';
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'live1', status: allowed ? 'completed' : 'failed' });
+      await sleep(10_000);
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' pushed' : ' not pushed' } });
+      return { stopReason: 'end_turn' };
+    }
+
     if (text.includes('tool')) {
       await send({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'pnpm test' } });
       const perm = await client.request(acp.methods.client.session.requestPermission, {

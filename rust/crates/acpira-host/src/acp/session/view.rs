@@ -25,6 +25,7 @@ pub struct ChangeSnapshot {
   pub controls_rev: u64,
   pub summary: SessionSummary,
   pub list_marks: (Option<SummaryState>, bool),
+  pub live: Option<SessionLive>,
   pub wake_at: Option<i64>,
   pub turn_busy: bool,
   pub background_running: bool,
@@ -32,6 +33,14 @@ pub struct ChangeSnapshot {
   pub start_outcome: Option<StartOutcome>,
   pub has_ended_lease: bool,
   pub account_id: Option<String>,
+}
+
+/// What a live session knows of its list entry ahead of the index: `(state, question)`, and the fields that follow them
+pub struct ListRow {
+  pub marks: (Option<SummaryState>, bool),
+  pub wake_at: Option<i64>,
+  pub completed_at: Option<i64>,
+  pub live: Option<SessionLive>,
 }
 
 fn opt_arc_eq<T: PartialEq>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
@@ -68,6 +77,7 @@ impl AcpSession {
       wake_at: None,
       completed_at: completed_at(visible_turns(c)),
       model: session_model(&c.state.controls),
+      live: None,
     }
   }
 
@@ -133,6 +143,11 @@ impl AcpSession {
     ((state, false), wake_at, background_running)
   }
 
+  /// `SessionSummary::live` beside the list state it belongs to: only a turn that runs or waits has one
+  fn live_for(c: &Core, state: Option<SummaryState>) -> Option<SessionLive> {
+    matches!(state, Some(SummaryState::Working | SummaryState::Waiting)).then(|| live_of(visible_turns(c)))
+  }
+
   /// Single-lock snapshot for `SessionManager::process_change` so streaming ticks avoid repeated lock acquisitions and
   /// redundant full-transcript scans.
   pub fn change_snapshot(&self) -> ChangeSnapshot {
@@ -140,6 +155,7 @@ impl AcpSession {
     let now = now_ms();
     let summary = self.summary_of(&c);
     let (list_marks, wake_at, background_running) = Self::list_marks_of(&c, now);
+    let live = Self::live_for(&c, list_marks.0);
     let last_stop = match visible_turns(&c).last() {
       Some(Turn::Agent(a)) => a.stop,
       _ => None,
@@ -152,6 +168,7 @@ impl AcpSession {
       controls_rev: c.controls_rev,
       summary,
       list_marks,
+      live,
       wake_at,
       turn_busy,
       background_running,
@@ -162,18 +179,19 @@ impl AcpSession {
     }
   }
 
-  /// Single-lock metadata for `SessionManager::sessions`: `((state, question), wake_at, completed_at)`.
-  pub fn list_row_snapshot(&self) -> ((Option<SummaryState>, bool), Option<i64>, Option<i64>) {
+  /// Single-lock metadata for `SessionManager::sessions`
+  pub fn list_row_snapshot(&self) -> ListRow {
     let c = self.core.lock();
     let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
-    (marks, wake_at, completed_at(visible_turns(&c)))
+    ListRow { marks, wake_at, completed_at: completed_at(visible_turns(&c)), live: Self::live_for(&c, marks.0) }
   }
 
   /// Single-lock metadata for `SessionManager::own_live`: `(summary, (state, question), wake_at)`.
   pub fn bus_live_snapshot(&self) -> (SessionSummary, (Option<SummaryState>, bool), Option<i64>) {
     let c = self.core.lock();
-    let summary = self.summary_of(&c);
+    let mut summary = self.summary_of(&c);
     let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
+    summary.live = Self::live_for(&c, marks.0);
     (summary, marks, wake_at)
   }
 

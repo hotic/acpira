@@ -159,6 +159,7 @@ impl SessionRecord {
       wake_at: None,
       completed_at: completed_at(self.turns.iter()),
       model: session_model(&self.controls),
+      live: None,
     }
   }
 }

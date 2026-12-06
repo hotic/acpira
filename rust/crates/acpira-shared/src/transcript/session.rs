@@ -61,7 +61,110 @@ pub struct SessionSummary {
   /// entries written before the field existed
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub model: Option<SessionModel>,
+  /// Only beside `Working` and `Waiting`: the turn in flight for a surface outside the transcript (`live_of`)
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub live: Option<SessionLive>,
 }
+
+/// A turn in flight as a surface outside the transcript shows it (a phone's lock screen or status bar): how long it
+/// has run, how far its to-do list is, and the permission card holding it up. Never stored, it changes with the turn.
+/// The step under way is left out on purpose: it changes every few seconds and the list goes to every page whole
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLive {
+  /// When the turn in flight began, epoch ms. The turn's identity, not its clock's start (`responded_at`), which would
+  /// move the entry once more on every turn's first output
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub since: Option<i64>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub todo: Option<LiveTodo>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ask: Option<LiveAsk>,
+}
+
+/// The to-do list the dock shows (packages/ui/chat/dockPlan.ts), as its head row reads it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveTodo {
+  pub done: u32,
+  pub total: u32,
+  /// The entry in progress, else the next pending one; absent once every entry is done
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub current: Option<String>,
+}
+
+/// A waiting permission card, with what a one-tap answer needs (the `permission` message's block and option ids)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveAsk {
+  pub block_id: String,
+  /// What it asks, one line
+  pub text: String,
+  /// The card's allow-once and reject-once options; a card without one is answered in the transcript
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub allow: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub deny: Option<String>,
+}
+
+/// `SessionSummary::live` of a session whose turn runs or waits. The to-do list follows the dock's rules: the newest
+/// list any turn reported, a turn's `plan` block before its to-do rows, hidden while that turn's plan document is not
+/// built yet, and a finished list only while its own turn is the one in flight
+pub fn live_of<'a>(turns: impl DoubleEndedIterator<Item = &'a Turn>) -> SessionLive {
+  let mut live = SessionLive::default();
+  let mut todo_seen = false;
+  // The round in flight: the turns after the last prompt
+  let mut in_round = true;
+  for (back, turn) in turns.rev().enumerate() {
+    let Turn::Agent(a) = turn else {
+      if todo_seen {
+        break;
+      }
+      in_round = false;
+      continue;
+    };
+    if back == 0 && a.stop.is_none() {
+      live.since = a.started_at;
+    }
+    let (mut plan, mut rows, mut unbuilt) = (None, None, false);
+    for b in a.blocks.iter().rev() {
+      match b {
+        AgentBlock::Plan(p) if plan.is_none() => plan = Some(&p.entries),
+        AgentBlock::ToolCall(t) if plan.is_none() && rows.is_none() => rows = t.todo_entries.as_ref(),
+        AgentBlock::PlanDocument(d) if !matches!(d.status, PlanDocStatus::Approved | PlanDocStatus::Executing) => unbuilt = true,
+        AgentBlock::Permission(p) if in_round && live.ask.is_none() => {
+          let option = |kind| p.options.iter().find(|o| o.kind == kind).map(|o| o.id.clone());
+          let text = match p.command.as_deref().map(str::trim).filter(|cmd| !cmd.is_empty()) {
+            Some(cmd) if !p.title.contains(cmd) => format!("{} {cmd}", p.title.trim()),
+            _ => p.title.trim().to_owned(),
+          };
+          let line = text.lines().next().unwrap_or_default().chars().take(LIVE_LINE).collect();
+          live.ask = Some(LiveAsk { block_id: p.id.clone(), text: line, allow: option(PermissionKind::AllowOnce), deny: option(PermissionKind::RejectOnce) });
+        }
+        _ => {}
+      }
+    }
+    if !todo_seen && let Some(entries) = plan.or(rows) {
+      todo_seen = true;
+      let open = entries.iter().any(|e| e.status != PlanStatus::Completed);
+      if !unbuilt && !entries.is_empty() && (open || back == 0) {
+        let current = entries.iter().find(|e| e.status == PlanStatus::InProgress).or_else(|| entries.iter().find(|e| e.status == PlanStatus::Pending));
+        live.todo = Some(LiveTodo {
+          done: entries.iter().filter(|e| e.status == PlanStatus::Completed).count() as u32,
+          total: entries.len() as u32,
+          current: current.map(|e| e.title.lines().next().unwrap_or_default().chars().take(LIVE_LINE).collect()),
+        });
+      }
+    }
+    if todo_seen && !in_round {
+      break;
+    }
+  }
+  live
+}
+
+/// A lock screen shows one line: longer text is cut here rather than on every device
+const LIVE_LINE: usize = 160;
 
 /// `SessionSummary::completed_at` of a session's turns: the end of the last one when it finished
 pub fn completed_at<'a>(mut turns: impl DoubleEndedIterator<Item = &'a Turn>) -> Option<i64> {
@@ -359,4 +462,63 @@ pub struct ForkOrigin {
   pub turn_index: i64,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub agent: Option<AgentId>,
+}
+
+#[cfg(test)]
+mod live_tests {
+  use super::*;
+  use serde_json::json;
+
+  fn turns(v: serde_json::Value) -> Vec<Turn> {
+    serde_json::from_value(v).expect("turns")
+  }
+
+  fn plan(entries: &[(&str, &str)]) -> serde_json::Value {
+    json!({ "type": "plan", "entries": entries.iter().map(|(title, status)| json!({ "title": title, "status": status })).collect::<Vec<_>>() })
+  }
+
+  #[test]
+  fn the_running_turn_gives_its_clock_and_the_dock_list() {
+    let t = turns(json!([
+      { "role": "user", "text": "go" },
+      { "role": "agent", "startedAt": 100, "respondedAt": 140, "blocks": [plan(&[("read", "completed"), ("fix", "in_progress"), ("test", "pending")])] },
+    ]));
+    let live = live_of(t.iter());
+    assert_eq!(live.since, Some(100));
+    assert_eq!(live.todo, Some(LiveTodo { done: 1, total: 3, current: Some("fix".into()) }));
+    assert_eq!(live.ask, None);
+  }
+
+  // dockPlan: open entries stay across turns, a finished list only while its own turn is the one in flight
+  #[test]
+  fn an_older_list_stays_only_while_it_has_open_entries() {
+    let older = |status: &str| {
+      turns(json!([
+        { "role": "agent", "stop": "end_turn", "blocks": [plan(&[("a", "completed"), ("b", status)])] },
+        { "role": "user", "text": "go" },
+        { "role": "agent", "startedAt": 5, "blocks": [] },
+      ]))
+    };
+    assert_eq!(live_of(older("pending").iter()).todo, Some(LiveTodo { done: 1, total: 2, current: Some("b".into()) }));
+    assert_eq!(live_of(older("completed").iter()).todo, None);
+    let own = turns(json!([{ "role": "agent", "startedAt": 5, "blocks": [plan(&[("a", "completed")])] }]));
+    assert_eq!(live_of(own.iter()).todo, Some(LiveTodo { done: 1, total: 1, current: None }));
+  }
+
+  #[test]
+  fn a_waiting_card_carries_its_one_tap_answers() {
+    let t = turns(json!([
+      { "role": "agent", "startedAt": 5, "blocks": [{
+        "type": "permission", "id": "p1", "title": "Run command", "command": "git push origin main\n--force",
+        "options": [
+          { "id": "always", "label": "Always", "kind": "allow_always" },
+          { "id": "yes", "label": "Allow", "kind": "allow_once" },
+          { "id": "no", "label": "Deny", "kind": "reject_once" },
+        ],
+      }] },
+    ]));
+    let ask = live_of(t.iter()).ask.expect("the card");
+    assert_eq!((ask.block_id.as_str(), ask.text.as_str()), ("p1", "Run command git push origin main"));
+    assert_eq!((ask.allow.as_deref(), ask.deny.as_deref()), (Some("yes"), Some("no")));
+  }
 }

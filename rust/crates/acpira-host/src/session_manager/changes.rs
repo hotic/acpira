@@ -5,12 +5,14 @@ use std::sync::{Arc, Weak};
 
 use anyhow::{Result, anyhow};
 
+use acpira_shared::devices::{LiveNote, LiveState};
 use acpira_shared::inventory::{AgentHealth, HealthSource};
 use acpira_shared::transcript::*;
 
 use super::{ATTENTION_SETTLE, Attention, AttentionKind, SessionChangeMemo, SessionListSig, SessionManager};
 use crate::accounts::account_manager::AccountHooks;
 use crate::acp::session::view::ChangeSnapshot;
+use crate::i18n::{t, tp};
 use crate::acp::session::{AcpSession, CompactionPolicy, SessionAccountHooks, SessionDeps, SessionPolicy};
 use acpira_shared::model_shapes::{ModelMemory, ModelShapes};
 use crate::store::record::RecordSource;
@@ -37,10 +39,12 @@ impl SessionManager {
     let list_sig = SessionListSig {
       summary: snap.summary.clone(),
       marks: snap.list_marks,
+      live: snap.live.clone(),
       wake_at: snap.wake_at,
       completed_at: snap.summary.completed_at,
     };
-    let (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool) = {
+    let live_state = self.deps.live.as_ref().and_then(|_| self.live_state(&s, &snap));
+    let (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool, live_note) = {
       let mut st = self.state.lock();
       if st.deleting.contains_key(id) || !st.live.get(id).is_some_and(|live| Arc::ptr_eq(live, &s)) {
         return;
@@ -81,6 +85,7 @@ impl SessionManager {
         pool_ensured: None,
         last_running: false,
         list_sig: None,
+        live_state: None,
       });
       if memo.epoch != s.epoch {
         *memo = SessionChangeMemo {
@@ -89,8 +94,17 @@ impl SessionManager {
           pool_ensured: None,
           last_running: false,
           list_sig: None,
+          // What the phones show is the session's, not this copy's: a new copy goes on from it
+          live_state: memo.live_state.take(),
         };
       }
+      let live_note = if memo.live_state == live_state {
+        None
+      } else {
+        let ended = live_state.is_none();
+        let last = std::mem::replace(&mut memo.live_state, live_state);
+        memo.live_state.clone().or(last).map(|state| LiveNote { session_id: id.to_owned(), state, ended })
+      };
       // `mark_dirty` already inserts running sessions into `st.was_running`, so track turn starts on the memo itself.
       let start_edge = snap.running && !memo.last_running;
       memo.last_running = snap.running;
@@ -107,8 +121,11 @@ impl SessionManager {
       if need_pool {
         memo.pool_ensured = Some(snap.account_id.clone());
       }
-      (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool)
+      (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool, live_note)
     };
+    if let (Some(tell), Some(note)) = (&self.deps.live, live_note) {
+      tell(note);
+    }
     if need_learn {
       self.learn_shape_of(&s);
     }
@@ -172,6 +189,31 @@ impl SessionManager {
   /// A turn the user cancelled is not announced; one cut by its agent going away is, as an error. Whether the user is
   /// already looking is the shell's call. Plugins hear the same edges as `session.attention`, the lost agent as waiting on
   /// `lost_connection`
+  /// What a phone's Live Activity shows for the session: its title, the to-do under way with the list's count, and
+  /// while it waits on the user, why, with the card's request in the to-do's place. None when no turn runs or waits
+  fn live_state(&self, s: &AcpSession, snap: &ChangeSnapshot) -> Option<LiveState> {
+    let live = snap.live.as_ref()?;
+    let waiting = snap.list_marks.0 == Some(SummaryState::Waiting);
+    let ask = live.ask.as_ref().filter(|_| waiting);
+    let status = match ask {
+      Some(_) => Some(t("host.awaitingApproval")),
+      // A question, or the agent's connection lost
+      None if waiting => {
+        let agent = self.registry().try_get(&s.agent).map(|d| d.name.clone()).unwrap_or_else(|| s.agent.clone());
+        Some(tp("host.attention.waiting", &[("agent", &agent)]))
+      }
+      None => None,
+    };
+    let todo = live.todo.as_ref().filter(|_| ask.is_none());
+    Some(LiveState {
+      title: snap.summary.title.clone(),
+      status,
+      line: ask.map(|a| a.text.clone()).or_else(|| todo.and_then(|t| t.current.clone())),
+      count: todo.map(|t| tp("mobile.live.todoCount", &[("done", &t.done.to_string()), ("total", &t.total.to_string())])),
+      since: live.since,
+    })
+  }
+
   fn watch_attention(&self, s: &Arc<AcpSession>, snap: &ChangeSnapshot) {
     let announce = self.deps.attention.clone();
     let plugins = s.deps.plugin_runtime.as_ref().is_some_and(|rt| rt.hears("session.attention"));
@@ -372,7 +414,7 @@ mod tests {
   use crate::store::record::SessionRecord;
   use crate::store::transcript_store::TranscriptStore;
 
-  fn test_manager(dir: &std::path::Path) -> Arc<SessionManager> {
+  fn test_manager(dir: &std::path::Path, live: Option<crate::session_manager::LiveFn>) -> Arc<SessionManager> {
     let store = TranscriptStore::new(dir.join("sessions"), Arc::new(|_| {}), None);
     let registry = Arc::new(AgentRegistry::new(&serde_json::Value::Null));
     SessionManager::new(
@@ -401,6 +443,7 @@ mod tests {
         lease_root: dir.to_path_buf(),
         bus: false,
         attention: None,
+        live,
         remote: None,
         browser: None,
       },
@@ -410,7 +453,9 @@ mod tests {
   #[tokio::test]
   async fn process_change_gates_redundant_work_and_matches_full_sessions() {
     let dir = tempfile::tempdir().unwrap();
-    let mgr = test_manager(dir.path());
+    let notes = Arc::new(parking_lot::Mutex::new(Vec::<LiveNote>::new()));
+    let told = notes.clone();
+    let mgr = test_manager(dir.path(), Some(Arc::new(move |n| told.lock().push(n))));
     let record: SessionRecord = serde_json::from_value(json!({
       "id": "s1", "agent": "claude", "cwd": "/w", "title": "hello", "createdAt": "a", "updatedAt": "2026-01-01T00:00:00Z",
       "turns": [
@@ -442,6 +487,10 @@ mod tests {
     assert_eq!(emitted.lock().len(), 1);
     assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
     assert_eq!(emitted.lock().last().unwrap()[0].state, Some(SummaryState::Working));
+    assert!(emitted.lock().last().unwrap()[0].live.is_some(), "a working session carries its turn in flight");
+    assert_eq!(notes.lock().len(), 1, "the phones hear of a turn in flight");
+    let first = notes.lock()[0].clone();
+    assert_eq!((first.state.title.as_str(), first.state.status.is_some(), first.ended), ("hello", false, false));
 
     // Clear sync_due timer so we can verify streaming chunks do NOT schedule save_index
     mgr.state.lock().sync_due = None;
@@ -452,6 +501,7 @@ mod tests {
       mgr.process_change("s1");
     }
     assert_eq!(emitted.lock().len(), 1, "streaming chunks with unchanged list state must not re-emit sessions");
+    assert_eq!(notes.lock().len(), 1, "a Live Activity is told only what changes it");
     assert!(mgr.state.lock().sync_due.is_none(), "unchanged summary must not schedule save_index");
     assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
 
@@ -472,8 +522,12 @@ mod tests {
     }
     mgr.process_change("s1");
     assert_eq!(emitted.lock().len(), 2);
+    assert_eq!(emitted.lock().last().unwrap()[0].live.as_ref().and_then(|l| l.ask.as_ref()).map(|a| a.block_id.as_str()), Some("p1"));
     assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
     assert_eq!(emitted.lock().last().unwrap()[0].state, Some(SummaryState::Waiting));
+    assert_eq!(notes.lock().len(), 2);
+    let asked = notes.lock()[1].clone();
+    assert!(asked.state.status.is_some() && !asked.ended, "a waiting card shows on the Live Activity");
 
     // Permission resolved and turn ends -> emits settled summary matching full sessions()
     {
@@ -488,6 +542,11 @@ mod tests {
     mgr.process_change("s1");
     assert_eq!(emitted.lock().last().unwrap(), &mgr.sessions());
     assert_eq!(emitted.lock().last().unwrap()[0].completed_at, Some(2000));
+    assert_eq!(emitted.lock().last().unwrap()[0].live, None, "a settled session has no turn in flight");
+    assert_eq!(notes.lock().len(), 3);
+    let last = notes.lock()[2].clone();
+    assert!(last.ended, "the turn's end takes the Live Activity away");
+    assert_eq!(last.state.title, "hello", "with what it showed last");
 
     // A second turn starting after `mark_dirty` already inserted into `was_running` still fires `start_edge` -> `sync_leases`
     mgr.leases.sync(&Default::default());

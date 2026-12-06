@@ -128,6 +128,9 @@ pub struct Attention {
 
 pub type AttentionFn = Arc<dyn Fn(Attention) + Send + Sync>;
 
+/// A session's Live Activity changed (`changes.rs` `live_state`)
+pub type LiveFn = Arc<dyn Fn(acpira_shared::devices::LiveNote) + Send + Sync>;
+
 /// How long a finished turn must stay settled before it is announced: a queued follow-up starts well within it
 const ATTENTION_SETTLE: Duration = Duration::from_millis(1500);
 
@@ -166,6 +169,9 @@ pub struct ManagerDeps {
   /// Sessions that need the user or have settled (`watch_attention`); the runtime turns them into sound / system
   /// notifications per the settings, the shell decides whether the user is already looking. None: nobody listens
   pub attention: Option<AttentionFn>,
+  /// What the paired phones' Live Activities show, on every change of a running or waiting turn and once when it is
+  /// over. None: nobody listens
+  pub live: Option<LiveFn>,
   /// SSH hosts (`remote/connections.rs`) for sessions whose folder is on one; None: no remote folders
   pub remote: Option<Arc<crate::remote::connections::Connections>>,
   /// Local shell browser opener (`SidecarPlatform`), for `openBrowser` requests forwarded from SSH host engines
@@ -269,6 +275,7 @@ struct Trash {
 struct SessionListSig {
   summary: SessionSummary,
   marks: (Option<SummaryState>, bool),
+  live: Option<SessionLive>,
   wake_at: Option<i64>,
   completed_at: Option<i64>,
 }
@@ -281,6 +288,8 @@ struct SessionChangeMemo {
   pool_ensured: Option<Option<String>>,
   last_running: bool,
   list_sig: Option<SessionListSig>,
+  /// What the session's Live Activity was last told to show; none when no turn runs or waits
+  live_state: Option<acpira_shared::devices::LiveState>,
 }
 
 struct State {

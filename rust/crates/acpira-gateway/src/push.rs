@@ -4,6 +4,10 @@
 //! APNs key and posts it. The key is the user's own file under `<ACPIRA_HOME>/apns/` (`AuthKey_<KEY ID>.p8`, as Apple's
 //! portal names it) and never leaves this computer; without it nothing is sent.
 //!
+//! A Live Activity (the running turn on the lock screen and in the Dynamic Island) is updated the same way: the phone
+//! starts it and sends that activity's own token (`Control::Live`), the engines send what it shows on every change
+//! (`GatewayRequest::Live`), and the gateway posts each as a `liveactivity` push, whoever sits at the computer.
+//!
 //! APNs speaks HTTP/2 only, which Windows' own curl lacks: the request goes through reqwest with its HTTP/2 enabled, on
 //! the rustls and ring the network stack links already, trusting the bundled Mozilla roots as the stack's relay client
 //! does (a static Linux build finds no system store it could rely on).
@@ -14,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use acpira_host_base::json_file::{read_json, write_json_strict};
-use acpira_shared::devices::{PushKind, PushNote, PushTarget};
+use acpira_shared::devices::{LiveNote, LiveState, PushKind, PushNote, PushTarget};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -38,7 +42,19 @@ pub struct Push {
   /// The signed provider token and the team it is for
   token: parking_lot::Mutex<Option<ProviderToken>>,
   recent: parking_lot::Mutex<HashMap<(String, PushKind), Instant>>,
+  /// The Live Activities the devices show, by device and session. In memory only: an activity does not outlive its turn
+  lives: parking_lot::Mutex<HashMap<(String, String), LiveSlot>>,
+  /// Live updates in the order the engine sent them: one worker posts them one after another, since an update that
+  /// overtook the turn's end would leave the activity on the phone
+  live_queue: OnceLock<tokio::sync::mpsc::UnboundedSender<LiveNote>>,
   log: Log,
+}
+
+struct LiveSlot {
+  /// The activity's own token, with the device's topic, team and environment
+  target: PushTarget,
+  /// The activity shows a waiting card: the update that takes it away is as urgent as the one that put it there
+  waiting: bool,
 }
 
 struct ProviderToken {
@@ -58,15 +74,22 @@ impl Push {
       key_dir: home.join("apns"),
       token: Default::default(),
       recent: Default::default(),
+      lives: Default::default(),
+      live_queue: OnceLock::new(),
       log,
     })
+  }
+
+  /// Whether an APNs key is here, so anything can be sent at all
+  pub fn has_key(&self) -> bool {
+    find_key(&self.key_dir).is_ok()
   }
 
   /// A device's registration, or none to stop its notifications
   pub fn set(&self, device: &str, target: Option<PushTarget>) {
     let mut targets = self.targets.lock();
     let changed = match target {
-      Some(t) if t.token.len() >= 32 && t.token.chars().all(|c| c.is_ascii_hexdigit()) => targets.insert(device.to_owned(), t.clone()).as_ref() != Some(&t),
+      Some(t) if valid(&t.token) => targets.insert(device.to_owned(), t.clone()).as_ref() != Some(&t),
       Some(_) => return,
       None => targets.remove(device).is_some(),
     };
@@ -75,8 +98,89 @@ impl Push {
     }
   }
 
+  /// A device's Live Activity for a session: where its updates go, or none once the device ended it
+  pub fn set_live(&self, device: &str, session: &str, target: Option<PushTarget>) {
+    let key = (device.to_owned(), session.to_owned());
+    match target {
+      Some(target) if valid(&target.token) => drop(self.lives.lock().insert(key, LiveSlot { target, waiting: false })),
+      Some(_) => {}
+      None => drop(self.lives.lock().remove(&key)),
+    }
+  }
+
+  /// What a session's Live Activity shows now, or that its turn ended: posted to every device that shows one for it,
+  /// in the order the notes arrive
+  pub fn live(self: &Arc<Self>, note: LiveNote) {
+    if !self.lives.lock().keys().any(|(_, session)| *session == note.session_id) {
+      return;
+    }
+    let queue = self.live_queue.get_or_init(|| {
+      let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LiveNote>();
+      let me = Arc::downgrade(self);
+      tokio::spawn(async move {
+        while let Some(note) = rx.recv().await {
+          let Some(me) = me.upgrade() else { return };
+          me.post_live(&note).await;
+        }
+      });
+      tx
+    });
+    let _ = queue.send(note);
+  }
+
+  async fn post_live(&self, note: &LiveNote) {
+    let waiting = note.state.status.is_some();
+    let targets: Vec<(String, PushTarget, bool)> = self
+      .lives
+      .lock()
+      .iter_mut()
+      .filter(|((_, session), _)| *session == note.session_id)
+      .map(|((device, _), slot)| {
+        let was_waiting = std::mem::replace(&mut slot.waiting, waiting);
+        (device.clone(), slot.target.clone(), note.ended || waiting || was_waiting)
+      })
+      .collect();
+    let payload = live_payload(note, crate::store::now_ms() / 1000);
+    for (device, target, urgent) in targets {
+      if let Err(e) = self.post_live_to(&device, &note.session_id, &target, urgent, &payload).await {
+        (self.log)(&format!("live activity of {}: {e:#}", short(&device)));
+      }
+    }
+    if note.ended {
+      self.lives.lock().retain(|(_, session), _| *session != note.session_id);
+    }
+  }
+
+  /// `urgent`: a waiting card comes or goes, or the turn ends. APNs budgets priority 10 for an activity, so a to-do
+  /// moving on goes at 5, which it may hold back a little
+  async fn post_live_to(&self, device: &str, session: &str, target: &PushTarget, urgent: bool, payload: &Value) -> Result<()> {
+    let jwt = self.provider_token(&target.team)?;
+    let req = client()?
+      .post(format!("https://{}/3/device/{}", host(target.sandbox), target.token))
+      .header("authorization", format!("bearer {jwt}"))
+      .header("apns-topic", format!("{}.push-type.liveactivity", target.topic))
+      .header("apns-push-type", "liveactivity")
+      .header("apns-priority", if urgent { "10" } else { "5" })
+      .body(payload.to_string());
+    let (status, body) = send(req).await?;
+    match status {
+      200 => Ok(()),
+      // The activity is over on the phone (ended there, or dismissed by the user)
+      400 | 410 if ["BadDeviceToken", "Unregistered", "ExpiredToken", "DeviceTokenNotForTopic"].contains(&reason(&body).as_str()) => {
+        self.lives.lock().remove(&(device.to_owned(), session.to_owned()));
+        bail!("dropped it ({})", reason(&body))
+      }
+      403 => {
+        self.token.lock().take();
+        bail!("APNs refused the key ({}): is it an APNs key of team {}?", reason(&body), target.team)
+      }
+      _ => bail!("APNs answered {status} {}", reason(&body)),
+    }
+  }
+
   /// A removed device gets nothing more
   pub fn forget(&self, device: &str) {
+    self.lives.lock().retain(|(d, _), _| d != device);
     let mut targets = self.targets.lock();
     if targets.remove(device).is_some() {
       self.save(&targets);
@@ -121,9 +225,8 @@ impl Push {
 
   async fn post(&self, device: &str, target: &PushTarget, note: &PushNote, payload: &Value) -> Result<()> {
     let jwt = self.provider_token(&target.team)?;
-    let host = if target.sandbox { "api.sandbox.push.apple.com" } else { "api.push.apple.com" };
     let req = client()?
-      .post(format!("https://{host}/3/device/{}", target.token))
+      .post(format!("https://{}/3/device/{}", host(target.sandbox), target.token))
       .header("authorization", format!("bearer {jwt}"))
       .header("apns-topic", &target.topic)
       .header("apns-push-type", "alert")
@@ -166,7 +269,7 @@ impl Push {
 pub async fn check(home: &Path, team: &str, topic: &str, sandbox: bool) -> Result<String> {
   let (key_id, pem) = find_key(&home.join("apns"))?;
   let jwt = sign_jwt(&pem, &key_id, team, crate::store::now_ms() / 1000)?;
-  let host = if sandbox { "api.sandbox.push.apple.com" } else { "api.push.apple.com" };
+  let host = host(sandbox);
   let req = client()?
     .post(format!("https://{host}/3/device/{}", "0".repeat(64)))
     .header("authorization", format!("bearer {jwt}"))
@@ -178,6 +281,16 @@ pub async fn check(home: &Path, team: &str, topic: &str, sandbox: bool) -> Resul
     (400, "BadDeviceToken") => Ok(format!("APNs accepts key {key_id} for team {team} ({host})")),
     (_, why) => bail!("APNs answered {status} {why} for key {key_id}, team {team}, topic {topic}"),
   }
+}
+
+/// APNs' host: a development build's tokens belong to the sandbox
+fn host(sandbox: bool) -> &'static str {
+  if sandbox { "api.sandbox.push.apple.com" } else { "api.push.apple.com" }
+}
+
+/// An APNs token as a device sends it: hex, a device's or an activity's
+fn valid(token: &str) -> bool {
+  token.len() >= 32 && token.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 /// The APNs key in `dir`: the first `AuthKey_<KEY ID>.p8`
@@ -222,6 +335,23 @@ fn payload(note: &PushNote, computer: &str) -> Value {
     "aps": { "alert": alert, "sound": "default", "thread-id": note.session_id, "interruption-level": level },
     "acpira": { "session": note.session_id, "computer": computer, "kind": note.kind },
   })
+}
+
+/// A Live Activity push: the content state the phone's widget decodes, replacing what the activity shows. The end
+/// carries the last state and dismisses the activity at once: the turn's own notification says how it ended.
+/// `now_s` orders the updates on the phone, which keeps the newest
+fn live_payload(note: &LiveNote, now_s: u64) -> Value {
+  let s = &note.state;
+  let state = LiveState {
+    title: clip(&s.title, MAX_TITLE),
+    line: s.line.as_deref().map(|l| clip(l, MAX_BODY)),
+    ..s.clone()
+  };
+  let mut aps = json!({ "timestamp": now_s, "event": if note.ended { "end" } else { "update" }, "content-state": state });
+  if note.ended {
+    aps["dismissal-date"] = now_s.into();
+  }
+  json!({ "aps": aps })
 }
 
 /// The HTTP/2 client, made once: TLS through rustls on ring with the bundled roots, HTTP/2 from the first byte (APNs
@@ -301,6 +431,41 @@ mod tests {
     let long = "x".repeat(5000);
     let p = payload(&note(PushKind::Done, &long), "gw");
     assert_eq!(p["aps"]["alert"]["body"].as_str().unwrap().chars().count(), MAX_BODY);
+  }
+
+  #[test]
+  fn a_live_update_carries_the_content_state_and_the_end_dismisses() {
+    let state = LiveState { title: "Fix the build".into(), status: None, line: Some("Add a test".into()), count: Some("To-do 1/3".into()), since: Some(1_700_000_000_000) };
+    let p = live_payload(&LiveNote { session_id: "s1".into(), state: state.clone(), ended: false }, 1_700_000_100);
+    assert_eq!(
+      p,
+      json!({ "aps": {
+        "timestamp": 1_700_000_100u64,
+        "event": "update",
+        "content-state": { "title": "Fix the build", "line": "Add a test", "count": "To-do 1/3", "since": 1_700_000_000_000i64 },
+      } })
+    );
+    let p = live_payload(&LiveNote { session_id: "s1".into(), state, ended: true }, 1_700_000_100);
+    assert_eq!(p["aps"]["event"], "end");
+    assert_eq!(p["aps"]["dismissal-date"], 1_700_000_100u64);
+    assert_eq!(p["aps"]["content-state"]["title"], "Fix the build");
+  }
+
+  #[test]
+  fn live_activities_are_kept_per_device_and_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Push::load(dir.path(), Arc::new(|_| {}));
+    let t = PushTarget { token: "cd".repeat(40), topic: "cc.hotic.acpira".into(), team: "T".into(), sandbox: true };
+    p.set_live("dev1", "s1", Some(t.clone()));
+    p.set_live("dev1", "s2", Some(PushTarget { token: "not hex".into(), ..t.clone() }));
+    p.set_live("dev2", "s1", Some(t.clone()));
+    assert_eq!(p.lives.lock().len(), 2);
+    p.set_live("dev2", "s1", None);
+    assert_eq!(p.lives.lock().keys().cloned().collect::<Vec<_>>(), vec![("dev1".to_owned(), "s1".to_owned())]);
+    p.forget("dev1");
+    assert!(p.lives.lock().is_empty());
+    // Nothing on disk: an activity's token dies with it
+    assert!(Push::load(dir.path(), Arc::new(|_| {})).lives.lock().is_empty());
   }
 
   #[test]

@@ -81,6 +81,8 @@ pub struct Link {
   tasks: Vec<JoinHandle<()>>,
   /// The gateway takes tunnel streams (`Welcome.features`)
   tunnels: bool,
+  /// The gateway updates Live Activities (`Welcome.features`)
+  live_updates: bool,
   /// Tunnel streams this link may hold open, shared by its tunnels
   tunnel_slots: Arc<Semaphore>,
 }
@@ -116,13 +118,13 @@ pub(crate) async fn open(ep: Endpoint, addr: EndpointAddr, protocol_version: i64
       if kind == FrameKind::Control
         && let Ok(Control::Welcome { name, version, protocol, features }) = serde_json::from_slice(&body)
       {
-        let tunnels = features.iter().any(|f| f == acpira_net::tunnel::FEATURE);
-        return Some((tx, rx, Welcome { name, version, protocol_version: protocol }, tunnels));
+        let has = |feature: &str| features.iter().any(|f| f == feature);
+        return Some((tx, rx, Welcome { name, version, protocol_version: protocol }, has(acpira_net::tunnel::FEATURE), has(link::FEATURE_LIVE)));
       }
     }
   })
   .await;
-  let (tx, rx, welcome, tunnels) = match greeted {
+  let (tx, rx, welcome, tunnels, live_updates) = match greeted {
     Ok(Some(g)) => g,
     // The gateway closes a device it does not admit right after the handshake: read why
     Ok(None) => {
@@ -142,7 +144,7 @@ pub(crate) async fn open(ep: Endpoint, addr: EndpointAddr, protocol_version: i64
     let message = format!("the computer speaks protocol {}, this app {protocol_version}: {side}", welcome.protocol_version);
     return Err(OpenFailure { failure: LinkFailure::Incompatible { message: message.clone() }, step: DialStep::Greeting, detail: message, greeted: Some((welcome.version, welcome.protocol_version)) });
   }
-  Ok(Link::start(conn, tx, rx, welcome, tunnels))
+  Ok(Link::start(conn, tx, rx, welcome, tunnels, live_updates))
 }
 
 /// Why a link ended, from the connection's close: `None` when this side closed it
@@ -173,7 +175,7 @@ async fn ended(conn: &Connection) -> Option<LinkFailure> {
 
 impl Link {
   /// Starts the reader and the path watcher. Runs on the runtime (both spawn)
-  fn start(conn: Connection, tx: EnvelopeTx, rx: EnvelopeRx, welcome: Welcome, tunnels: bool) -> Link {
+  fn start(conn: Connection, tx: EnvelopeTx, rx: EnvelopeRx, welcome: Welcome, tunnels: bool, live_updates: bool) -> Link {
     let tx = Arc::new(Mutex::new(tx));
     let (events_tx, events) = mpsc::channel(READ_AHEAD);
     let (paths_tx, paths) = mpsc::unbounded_channel();
@@ -204,6 +206,7 @@ impl Link {
       closed_here,
       tasks: vec![reader],
       tunnels,
+      live_updates,
       tunnel_slots: Arc::new(Semaphore::new(acpira_net::tunnel::MAX_STREAMS)),
     }
   }
@@ -244,6 +247,12 @@ impl Drop for PingGuard {
 impl Link {
   pub fn welcome(&self) -> Welcome {
     self.welcome.clone()
+  }
+
+  /// Whether the computer can update a Live Activity this device starts (`set_live`): its gateway holds an APNs key.
+  /// Without one the device starts none, since nothing would change or end it once the app is suspended
+  pub fn live_updates(&self) -> bool {
+    self.live_updates
   }
 
   /// Sends envelopes: one JSON line, or several separated by newlines (each goes as its own frame)
@@ -360,6 +369,18 @@ impl Link {
     }
   }
 
+  /// The Live Activity this device shows for `session`: where its updates go (`target.token` is the activity's own
+  /// ActivityKit token), or `None` once the device ended it. The gateway forgets it when the turn ends
+  pub async fn set_live(&self, session: String, target: Option<PushRegistration>) -> Result<(), LinkFailure> {
+    let target = target.map(|t| PushTarget { token: t.token, topic: t.topic, team: t.team, sandbox: t.sandbox });
+    let tx = self.tx.clone();
+    let sent = on_runtime(async move { tx.lock().await.send(FrameKind::Control, &link::control(&Control::Live { session, target })).await }).await;
+    match sent {
+      Ok(Ok(())) => Ok(()),
+      _ => Err(self.failure_now("the write failed")),
+    }
+  }
+
   /// A tunnel to the machine `folder` lives on (a local path on the computer, or `ssh://<alias>/<path>`), for a webview
   /// to show a dev server there through its SOCKS proxy or a forward. The computer checks first that it can reach that
   /// machine: an SSH host it is not connected to fails here with its words. A computer whose Acpira predates tunnels
@@ -432,7 +453,7 @@ impl Reader {
           Ok(Control::Addresses { relay, relay_tokens, addrs }) => LinkEvent::Addresses { relay, addrs, relay_tokens: crate::tokens(relay_tokens) },
           Ok(Control::Denied { what }) => LinkEvent::Denied { what },
           // A second welcome, a device's own message echoed, or one a newer gateway sends that this build does not know
-          Ok(Control::Welcome { .. } | Control::Push { .. }) | Err(_) => continue,
+          Ok(Control::Welcome { .. } | Control::Push { .. } | Control::Live { .. }) | Err(_) => continue,
         },
       };
       // The Link was dropped

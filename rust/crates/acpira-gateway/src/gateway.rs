@@ -399,6 +399,11 @@ impl Gateway {
     self.push.send(note, self.ep.id().to_string());
   }
 
+  /// A session's Live Activity changed or ended: update the phones that show one for it
+  pub fn live_note(&self, note: acpira_shared::devices::LiveNote) {
+    self.push.live(note);
+  }
+
   pub fn rename(&self, id: &str, name: &str) -> Result<bool> {
     let r = self.devices.rename(id, name)?;
     self.bump();
@@ -535,7 +540,7 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
     })
   };
   let sessions_dir = Arc::new(parking_lot::Mutex::new(None::<PathBuf>));
-  let who = Who { id: id.clone(), device: device.name.clone(), kind: device.kind, computer: g.name(), version: VERSION.to_owned(), addresses: None, addrs_rx: None };
+  let who = Who { id: id.clone(), device: device.name.clone(), kind: device.kind, computer: g.name(), version: VERSION.to_owned(), live: g.push.has_key(), addresses: None, addrs_rx: None };
   let mut current: Option<tokio::task::JoinHandle<()>> = None;
   // The device's tunnel streams: dropped with this function, so a link that goes ends every one of them
   let mut tunnels = tokio::task::JoinSet::new();
@@ -557,7 +562,10 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
         let addresses = addrs_rx.borrow_and_update().clone().or(refreshed);
         let (g2, conn2, who, dir) = (g.clone(), conn.clone(), Who { addresses, addrs_rx: Some(addrs_rx), ..who.clone() }, sessions_dir.clone());
         let (push, device_id) = (g.push.clone(), id.clone());
-        let on_push: bridge::OnPush = Arc::new(move |target| push.set(&device_id, target));
+        let on_push: bridge::OnPush = Arc::new(move |session, target| match session {
+          Some(session) => push.set_live(&device_id, &session, target),
+          None => push.set(&device_id, target),
+        });
         let became_live2 = became_live.clone();
         current = Some(tokio::spawn(async move {
           let stats = Arc::new(wire_stats::WireStats::default());

@@ -266,6 +266,7 @@ fn format_control_for_log(v: &Value) -> String {
     Ok(Control::Pong { n }) => format!("pong(n={n})"),
     Ok(Control::Denied { what }) => format!("denied(what={what:?})"),
     Ok(Control::Push { target }) => format!("push(registered={})", target.is_some()),
+    Ok(Control::Live { session, target }) => format!("live(session={session:?}, registered={})", target.is_some()),
     Err(_) => format!("control(type={:?})", v["type"].as_str().unwrap_or("unknown")),
   }
 }

@@ -334,6 +334,9 @@ pub enum GatewayRequest {
   /// A session wants the user: the gateway pushes it to the paired phones that registered for notifications. Sent by
   /// the engine that runs the session, whatever its shell; the gateway decides whether the user is at the computer
   Notify(PushNote),
+  /// A session's running turn changed what its Live Activity shows, or ended: the gateway updates the phones that
+  /// show one for it. Sent on every such change, whether or not a phone listens
+  Live(LiveNote),
 }
 
 /// Why a session wants the user (the engine's `AttentionKind`)
@@ -375,6 +378,40 @@ pub struct PushTarget {
   /// A development build: APNs' sandbox
   #[serde(default)]
   pub sandbox: bool,
+}
+
+/// What a session's Live Activity shows on a phone, already in the engine's language. The field names are the
+/// activity's content state as the phone decodes it (apps/ios `LiveAttributes.ContentState`): a rename breaks the
+/// phones in use
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveState {
+  /// The session's title
+  pub title: String,
+  /// Why the turn waits on the user ("Awaiting approval"), in place of the card's second line; none while it runs
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub status: Option<String>,
+  /// The third line: the to-do under way, or the waiting card's request
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub line: Option<String>,
+  /// The to-do list's count ("To-do 3/7"), at the end of that line
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub count: Option<String>,
+  /// When the turn started, in ms since the epoch: the card's clock counts up from it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub since: Option<i64>,
+}
+
+/// One change of a session's Live Activity (`GatewayRequest::Live`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveNote {
+  pub session_id: String,
+  /// What the card shows; with `ended`, what it showed last
+  pub state: LiveState,
+  /// The turn is over: the activity leaves the phone
+  #[serde(default)]
+  pub ended: bool,
 }
 
 /// The settings page's remote access (HostMsg `remoteAccess`)

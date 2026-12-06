@@ -370,7 +370,12 @@ impl SessionManager {
     let live = {
       let mut st = self.state.lock();
       st.was_running.remove(id);
-      st.change_memo.remove(id);
+      // Gone mid-turn: its Live Activity ends with it
+      if let Some(state) = st.change_memo.remove(id).and_then(|m| m.live_state)
+        && let Some(tell) = &self.deps.live
+      {
+        tell(acpira_shared::devices::LiveNote { session_id: id.to_owned(), state, ended: true });
+      }
       st.node_watch.retain(|(sid, _), _| sid != id);
       st.was_busy.remove(id);
       st.was_waiting.remove(id);

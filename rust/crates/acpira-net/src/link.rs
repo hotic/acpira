@@ -61,7 +61,16 @@ pub enum Control {
   /// Device to gateway: where this device's notifications go, or none to stop them. A gateway that predates it reads
   /// an unknown control frame and ignores it
   Push { target: Option<acpira_shared::devices::PushTarget> },
+  /// Device to gateway: the device shows a Live Activity for `session`, and `target` is where that activity's updates
+  /// go (its own ActivityKit token, not the device's); none when the device ended it. Kept in memory only: an
+  /// activity does not outlive its turn
+  Live { session: String, target: Option<acpira_shared::devices::PushTarget> },
 }
+
+/// What `Control::Welcome` lists in `features` when the gateway can update a Live Activity the device starts
+/// (`Control::Live`): it holds an APNs key. Without it the device starts none, since nothing would ever change or end
+/// one once the app is suspended
+pub const FEATURE_LIVE: &str = "live";
 
 /// Why the gateway closed a link: the QUIC application close code, which the device reads to say what happened
 pub mod close {

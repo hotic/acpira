@@ -160,6 +160,7 @@ impl Mgr {
         lease_root: dir.join("lease-home"),
         bus: opts.bus,
         attention: Some(Arc::new(move |a| at.lock().unwrap().push(a))),
+        live: None,
         remote: opts.remote.clone(),
         browser: opts.browser.clone(),
       },
