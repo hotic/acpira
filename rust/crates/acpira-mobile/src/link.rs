@@ -228,6 +228,18 @@ impl Drop for Link {
   }
 }
 
+/// Removes a pending ping entry on drop so timeouts, errors, and caller cancellation never leak `Link::pings`
+struct PingGuard {
+  pings: Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<()>>>>,
+  n: u64,
+}
+
+impl Drop for PingGuard {
+  fn drop(&mut self) {
+    self.pings.lock().remove(&self.n);
+  }
+}
+
 #[uniffi::export]
 impl Link {
   pub fn welcome(&self) -> Welcome {
@@ -303,15 +315,30 @@ impl Link {
     let n = self.ping_seq.fetch_add(1, Ordering::Relaxed);
     let (answered, answer) = oneshot::channel();
     self.pings.lock().insert(n, answered);
+    // Guard both the caller's future (immediate cleanup on cancel) and the spawned task (cleanup on completion/unwind)
+    let _outer_guard = PingGuard { pings: self.pings.clone(), n };
+    let inner_guard = PingGuard { pings: self.pings.clone(), n };
     let tx = self.tx.clone();
+    let conn = self.conn.clone();
     let rtt = on_runtime(async move {
+      let _guard = inner_guard;
+      let deadline = tokio::time::Instant::now() + ms(within_ms);
       let t = Instant::now();
-      tx.lock().await.send(FrameKind::Control, &link::control(&Control::Ping { n })).await.ok()?;
-      tokio::time::timeout(ms(within_ms), answer).await.ok()?.ok()?;
+      let mut guard = tokio::time::timeout_at(deadline, tx.lock()).await.ok()?;
+      match tokio::time::timeout_at(deadline, guard.send(FrameKind::Control, &link::control(&Control::Ping { n }))).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => return None,
+        Err(_) => {
+          // Cancelling FrameWriter::send mid-frame can desync the deflate codec; close while holding `tx` so nothing writes after it
+          conn.close(0u32.into(), b"ping write timeout");
+          return None;
+        }
+      }
+      drop(guard);
+      tokio::time::timeout_at(deadline, answer).await.ok()?.ok()?;
       Some(t.elapsed().as_millis() as u64)
     })
     .await;
-    self.pings.lock().remove(&n);
     match rtt {
       Ok(Some(rtt)) => Ok(rtt),
       _ => Err(match self.end.get() {
@@ -478,5 +505,93 @@ mod tests {
     server.abort();
     client.close().await;
     silent.close().await;
+  }
+
+  /// Opens a loopback `Link` on the library runtime against a peer that greets and then ignores pings
+  async fn open_silent_pong_link() -> (Link, JoinHandle<()>, Endpoint, Endpoint) {
+    on_runtime(async move {
+      let peer = endpoint::bind(Options {
+        secret: SecretKey::generate(),
+        relays: Relays::Off,
+        alpns: vec![ALPN_LINK.to_vec()],
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        port: None,
+        bypass: None,
+      })
+      .await
+      .unwrap();
+      let server = {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+          if let Some(incoming) = peer.accept().await
+            && let Ok(conn) = incoming.await
+            && let Ok(link::Incoming::Envelopes(mut tx, mut rx)) = link::accept(&conn).await
+          {
+            let welcome = Control::Welcome { name: "test".into(), version: "0".into(), protocol: 1, features: vec![] };
+            let _ = tx.send(FrameKind::Control, &link::control(&welcome)).await;
+            while let Ok(Some(_)) = rx.next().await {}
+            conn.closed().await;
+          }
+        })
+      };
+      let client = endpoint::bind(Options {
+        secret: SecretKey::generate(),
+        relays: Relays::Off,
+        alpns: vec![],
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        port: None,
+        bypass: None,
+      })
+      .await
+      .unwrap();
+      let addr = EndpointAddr::from_parts(peer.id(), peer.bound_sockets().into_iter().map(acpira_net::iroh::TransportAddr::Ip));
+      let link = open(client.clone(), addr, 1, Duration::from_secs(5)).await.ok().unwrap();
+      (link, server, client, peer)
+    })
+    .await
+    .unwrap()
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn ping_enforces_deadline_while_tx_is_locked() {
+    let (link, server, client, peer) = open_silent_pong_link().await;
+    let held = link.tx.lock().await;
+    let t = Instant::now();
+    let res = link.ping(200).await;
+    let elapsed = t.elapsed();
+    assert_eq!(res, Err(LinkFailure::Offline));
+    assert!(elapsed < Duration::from_millis(700), "ping must fail within deadline while tx is held: {elapsed:?}");
+    assert!(link.pings.lock().is_empty(), "timed-out ping must remove its entry from pings");
+    drop(held);
+
+    link.close();
+    server.abort();
+    let _ = on_runtime(async move {
+      client.close().await;
+      peer.close().await;
+    })
+    .await;
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn dropping_pending_ping_cleans_up_pings_immediately() {
+    let (link, server, client, peer) = open_silent_pong_link().await;
+    {
+      let mut fut = Box::pin(link.ping(5_000));
+      tokio::select! {
+        res = &mut fut => panic!("ping without pong unexpectedly resolved: {res:?}"),
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+      }
+      assert_eq!(link.pings.lock().len(), 1, "pending ping must be registered before drop");
+    }
+    assert!(link.pings.lock().is_empty(), "dropping a pending ping future must immediately remove its pings entry");
+
+    link.close();
+    server.abort();
+    let _ = on_runtime(async move {
+      client.close().await;
+      peer.close().await;
+    })
+    .await;
   }
 }
