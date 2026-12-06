@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { compactReview } from '../panel/FileViewer';
+import { compactReview } from '../panel/ReviewView';
 import { elementHasFocusOrSelection, initialChunkIndices } from '../markdown/CodeBlock';
 import { lastRead, sameRead, type DirListing } from '../panel/api';
 

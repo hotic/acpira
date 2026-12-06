@@ -20,7 +20,8 @@ import { FileGlyph, absPath, dirOf, markIndex, mediaKind, mediaUrl, nameOf, relP
 import { FileTree, ancestors, fileTabMenuItems, menuItem, menuRule } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
 import { heldSession } from '../plugins/heldSession';
-import { CommitReviewView, FileViewer, ReviewView, preferMarkdownPreview } from './FileViewer';
+import { FileViewer, preferMarkdownPreview } from './FileViewer';
+import { CommitReviewView, ReviewView } from './ReviewView';
 import { NewTab, type TabPick } from './NewTab';
 import { PluginFrame } from '../plugins/PluginFrame';
 import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
