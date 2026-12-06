@@ -2200,7 +2200,7 @@
   "devices.relays.n0": "Öffentliche Relays",
   "devices.relays.custom": "Eigene Relays",
   "devices.relays.off": "Keine",
-  "devices.relays.help": "Das Relay mit der geringsten Latenz wird verwendet, und öffentliche Relays springen ein, wenn die eigenen nicht erreichbar sind. Im selben Netzwerk verbinden sich Geräte immer direkt.",
+  "devices.relays.help": "Das Relay mit der geringsten Latenz wird verwendet, und öffentliche Relays springen ein, wenn die eigenen nicht erreichbar sind. Im selben Netzwerk hat die direkte Verbindung Vorrang.",
   "devices.relays.add": "Relay hinzufügen",
   "devices.relays.address": "Adresse",
   "devices.relays.key": "Zugriffstoken",
