@@ -197,14 +197,48 @@ pub enum Relays {
   /// use only: a public release needs another default
   #[default]
   N0,
-  /// Own (or paid) relays and no n0 service at all; `token` is the relay's `shared_token`
+  /// Own (or paid) relays; iroh homes on whichever of them answers fastest. With `fallback` n0's relays take their
+  /// place while none of the own connects (and n0's lookup publishes the home relay). Without it no n0 service is
+  /// touched at all
   Custom {
     urls: Vec<String>,
+    /// The `shared_token` of every relay `tokens` does not name
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    /// Tokens by relay, keyed as `urls` spells it
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    tokens: std::collections::BTreeMap<String, String>,
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    fallback: bool,
   },
   /// LAN, Tailscale and punched holes only: a connection that needs a relay fails instead
   Off,
+}
+
+fn on() -> bool {
+  true
+}
+
+fn is_on(b: &bool) -> bool {
+  *b
+}
+
+impl Relays {
+  /// The token an own relay asks for: its entry in `tokens`, else the shared `token`
+  pub fn token_for(&self, url: &str) -> Option<&str> {
+    match self {
+      Relays::Custom { token, tokens, .. } => tokens.get(url).or(token.as_ref()).map(String::as_str).filter(|t| !t.is_empty()),
+      _ => None,
+    }
+  }
+
+  /// The same relays with no n0 service beside them
+  pub fn without_fallback(self) -> Self {
+    match self {
+      Relays::Custom { urls, token, tokens, .. } => Relays::Custom { urls, token, tokens, fallback: false },
+      other => other,
+    }
+  }
 }
 
 /// A device the gateway admits. `id` is its EndpointId: the TLS handshake proves it, nothing else is checked

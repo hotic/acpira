@@ -196,6 +196,7 @@ impl RemoteAccess {
       O::Rename { id, name } => self.request(&GatewayRequest::Rename { id, name }).await.map(drop),
       O::AllowLan => self.request(&GatewayRequest::AllowLan).await.map(drop),
       O::SetRelays { relays } => {
+        acpira_gateway::store::check_relays(&relays)?;
         self.edit_config(|c| c["relays"] = serde_json::to_value(&relays).unwrap_or_default()).await?;
         // The endpoint is bound with its relays: a running gateway starts over in its engine (its devices reconnect
         // on their own)

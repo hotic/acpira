@@ -9,6 +9,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 
+use crate::link::RelayToken;
+
 pub const LINK_PREFIX: &str = "acpira://pair/";
 const VERSION: u8 = 1;
 
@@ -20,6 +22,8 @@ pub struct PairTicket {
   pub secret: [u8; 32],
   /// Its home relay when the ticket was made
   pub relay: Option<RelayUrl>,
+  /// The computer's own relays that ask for a token (`Relays::Custom`), so the device gets through to pair
+  pub relay_tokens: Vec<RelayToken>,
   /// LAN, Tailscale and public addresses it had then
   pub addrs: Vec<SocketAddr>,
 }
@@ -50,6 +54,14 @@ impl PairTicket {
         }
       }
       b.extend_from_slice(&a.port().to_be_bytes());
+    }
+    // A tail only a ticket with tokens has: builds that predate it stop reading after the addresses
+    if !self.relay_tokens.is_empty() {
+      b.push(self.relay_tokens.len().min(255) as u8);
+      for r in self.relay_tokens.iter().take(255) {
+        put_str(&mut b, &r.url);
+        put_str(&mut b, &r.token);
+      }
     }
     URL_SAFE_NO_PAD.encode(b)
   }
@@ -83,7 +95,13 @@ impl PairTicket {
       };
       addrs.push(SocketAddr::new(ip, u16::from_be_bytes(r.array::<2>()?)));
     }
-    Ok(Self { id, name, secret, relay, addrs })
+    let mut relay_tokens = Vec::new();
+    if r.pos < r.b.len() {
+      for _ in 0..r.u8()? {
+        relay_tokens.push(RelayToken { url: r.str()?, token: r.str()? });
+      }
+    }
+    Ok(Self { id, name, secret, relay, relay_tokens, addrs })
   }
 }
 
@@ -137,6 +155,7 @@ mod tests {
       name: "书房的电脑".into(),
       secret: [9; 32],
       relay: Some("https://usw1-1.relay.n0.iroh.link./".parse().unwrap()),
+      relay_tokens: vec![],
       addrs: vec!["192.168.50.85:51433".parse().unwrap(), "100.64.10.70:51433".parse().unwrap(), "[2001:db8:1::1]:50483".parse().unwrap()],
     };
     let link = t.link();
@@ -145,5 +164,15 @@ mod tests {
     assert_eq!(PairTicket::decode(&format!("  {}\n", t.encode())).unwrap(), t);
     assert!(PairTicket::decode("acpira://pair/abc").is_err());
     assert!(PairTicket::decode(link.get(..link.len() - 6).unwrap()).is_err());
+  }
+
+  #[test]
+  fn a_relay_token_rides_behind_what_older_builds_read() {
+    let plain = PairTicket { id: iroh::SecretKey::generate().public(), name: "vps".into(), secret: [3; 32], relay: Some("https://relay.example.com/".parse().unwrap()), relay_tokens: vec![], addrs: vec![] };
+    let own = |url: &str, token: &str| RelayToken { url: url.into(), token: token.into() };
+    let with = PairTicket { relay_tokens: vec![own("https://relay.example.com/", "s3cret"), own("https://relay2.example.com/", "other")], ..plain.clone() };
+    assert_eq!(PairTicket::decode(&with.link()).unwrap(), with);
+    let (a, b) = (URL_SAFE_NO_PAD.decode(plain.encode()).unwrap(), URL_SAFE_NO_PAD.decode(with.encode()).unwrap());
+    assert_eq!(b.get(..a.len()), Some(a.as_slice()));
   }
 }

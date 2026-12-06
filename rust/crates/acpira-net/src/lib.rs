@@ -9,6 +9,7 @@ pub mod identity;
 pub mod link;
 pub mod pair;
 pub mod path;
+pub mod path_selector;
 pub mod ticket;
 pub mod tun;
 pub mod tunnel;

@@ -59,6 +59,9 @@ pub enum PairReply {
     name: String,
     #[serde(default)]
     relay: Option<String>,
+    /// The computer's own relays that ask for a token
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relay_tokens: Vec<crate::link::RelayToken>,
     #[serde(default)]
     addrs: Vec<String>,
   },
@@ -264,9 +267,10 @@ fn constant_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Device side: pair with the computer a ticket names
 pub async fn pair_with(ep: &Endpoint, ticket: &PairTicket, name: &str, kind: DeviceKind, version: &str, within: Duration) -> Result<PairReply> {
+  let deadline = tokio::time::Instant::now() + within;
   let conn = dial(ep, ticket.endpoint_addr(), ALPN_PAIR, within).await?;
   let req = PairRequest { secret: URL_SAFE_NO_PAD.encode(ticket.secret), name: name.to_owned(), kind, version: version.to_owned() };
-  let reply = tokio::time::timeout(within, async {
+  let reply = tokio::time::timeout_at(deadline, async {
     let (mut send, recv) = conn.open_bi().await?;
     send.write_all(&[STREAM_SECRET]).await?;
     let mut tx = FrameWriter::start(send, Codec::Plain).await?;
@@ -275,19 +279,19 @@ pub async fn pair_with(ep: &Endpoint, ticket: &PairTicket, name: &str, kind: Dev
     let (_, body) = rx.next().await?.ok_or_else(|| anyhow!("the computer closed the pairing"))?;
     anyhow::Ok(serde_json::from_slice::<PairReply>(&body)?)
   })
-  .await
-  .map_err(|_| anyhow!("the computer did not answer"))??;
+  .await;
   conn.close(0u32.into(), b"paired");
-  Ok(reply)
+  reply.map_err(|_| anyhow!("the computer did not answer"))?
 }
 
 /// Device side: pair with a computer found on this network, by the code its pairing card shows. `computer` is where
 /// the broadcast said it is; the code exchange, not the broadcast, proves it. Errors with `CodeNotProven` when the
 /// computer cannot prove the code
 pub async fn pair_with_code(ep: &Endpoint, computer: EndpointAddr, code: &str, name: &str, kind: DeviceKind, version: &str, within: Duration) -> Result<PairReply> {
+  let deadline = tokio::time::Instant::now() + within;
   let (me, them) = (ep.id(), computer.id);
   let conn = dial(ep, computer, ALPN_PAIR, within).await?;
-  let reply = tokio::time::timeout(within, async {
+  let reply = tokio::time::timeout_at(deadline, async {
     let (mut send, recv) = conn.open_bi().await?;
     send.write_all(&[STREAM_CODE]).await?;
     let mut tx = FrameWriter::start(send, Codec::Plain).await?;
@@ -309,10 +313,9 @@ pub async fn pair_with_code(ep: &Endpoint, computer: EndpointAddr, code: &str, n
     }
     anyhow::Ok(done.reply)
   })
-  .await
-  .map_err(|_| anyhow!("the computer did not answer"))??;
+  .await;
   conn.close(0u32.into(), b"paired");
-  Ok(reply)
+  reply.map_err(|_| anyhow!("the computer did not answer"))?
 }
 
 async fn next_json<T: serde::de::DeserializeOwned, R: tokio::io::AsyncRead + Unpin>(rx: &mut FrameReader<R>) -> Result<T> {

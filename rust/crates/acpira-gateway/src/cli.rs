@@ -170,7 +170,11 @@ async fn try_cmd(args: &[String]) -> Result<()> {
   let dir = Paths::new(&home).dir;
   let me = identity::load_or_create(&dir.join("client.key"))?;
   let t0 = Instant::now();
-  let ep = endpoint::bind(Options { secret: me, relays: Relays::N0, alpns: vec![], bind: None, bypass: None }).await?;
+  let ep = endpoint::bind(Options { secret: me, relays: Relays::N0, alpns: vec![], bind: None, port: None, bypass: None }).await?;
+  // The computer's own relays ask for tokens only the link carries
+  for r in &ticket.relay_tokens {
+    endpoint::admit_relay(&ep, &r.url, &r.token).await;
+  }
   let known = dir.join("computers.json");
   let mut computers: Vec<Value> = acpira_host_base::json_file::read_json(&known).and_then(|v| v.as_array().cloned()).unwrap_or_default();
   let id = ticket.id.to_string();

@@ -34,6 +34,10 @@ pub struct Who {
   /// The computer, as the device shows it
   pub computer: String,
   pub version: String,
+  /// Where the device finds this computer next time (`Gateway::addresses`), sent right after the welcome
+  pub addresses: Option<Control>,
+  /// Live updates to `addresses` while the link stays open, pushed as `Control::Addresses` frames
+  pub addrs_rx: Option<tokio::sync::watch::Receiver<Option<Control>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -69,6 +73,11 @@ pub async fn run(
     features: vec![acpira_net::tunnel::FEATURE.to_owned()],
   };
   if tx.send(FrameKind::Control, &link::control(&welcome)).await.is_err() {
+    return Ended::Device;
+  }
+  if let Some(a) = &who.addresses
+    && tx.send(FrameKind::Control, &link::control(a)).await.is_err()
+  {
     return Ended::Device;
   }
   // The device's hello, answering its pings meanwhile
@@ -139,6 +148,18 @@ pub async fn run(
     }
   };
   let push = Arc::new(push);
+
+  // Push updated reachable addresses / home relay to the device whenever the gateway sees them move
+  if let Some(mut addrs_rx) = who.addrs_rx.clone() {
+    let push = push.clone();
+    tasks.spawn(async move {
+      while addrs_rx.changed().await.is_ok() {
+        if let Some(a) = addrs_rx.borrow_and_update().clone() {
+          push(FrameKind::Control, link::control(&a));
+        }
+      }
+    });
+  }
 
   // From the engine
   let (engine_end_tx, engine_end) = oneshot::channel::<String>();

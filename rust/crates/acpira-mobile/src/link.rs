@@ -54,7 +54,13 @@ pub enum LinkEvent {
   /// One sidecar envelope (JSON, no newline)
   Envelope { line: String },
   /// Where the computer can be reached now, to keep for the next dial
-  Addresses { relay: Option<String>, addrs: Vec<String> },
+  Addresses {
+    relay: Option<String>,
+    addrs: Vec<String>,
+    /// The computer's own relays that ask for a token: the whole set, replacing what the app kept
+    #[uniffi(default = [])]
+    relay_tokens: Vec<crate::RelayToken>,
+  },
   /// The gateway did not pass a message on: only the computer itself may send `what`
   Denied { what: String },
 }
@@ -97,14 +103,13 @@ impl OpenFailure {
 
 /// Dials, opens the envelope stream and waits for the gateway's `Welcome`, all within `within`. Runs on the runtime
 pub(crate) async fn open(ep: Endpoint, addr: EndpointAddr, protocol_version: i64, within: Duration) -> Result<Link, OpenFailure> {
-  let dialed = tokio::time::timeout(within, endpoint::dial(&ep, addr, ALPN_LINK, within)).await;
+  let deadline = tokio::time::Instant::now() + within;
   // Nothing at the addresses, no route to the relay, or no answer in time: the computer is not there for this device
-  let conn = match dialed {
-    Ok(Ok(conn)) => conn,
-    Ok(Err(e)) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("{e:#}"))),
-    Err(_) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("no answer within {} s", within.as_secs()))),
+  let conn = match endpoint::dial(&ep, addr, ALPN_LINK, within).await {
+    Ok(conn) => conn,
+    Err(e) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("{e:#}"))),
   };
-  let greeted = tokio::time::timeout(within, async {
+  let greeted = tokio::time::timeout_at(deadline, async {
     let (tx, mut rx) = link::open_envelopes(&conn).await.ok()?;
     loop {
       let (kind, body) = rx.next().await.ok()??;
@@ -397,7 +402,7 @@ impl Reader {
             });
             continue;
           }
-          Ok(Control::Addresses { relay, addrs }) => LinkEvent::Addresses { relay, addrs },
+          Ok(Control::Addresses { relay, relay_tokens, addrs }) => LinkEvent::Addresses { relay, addrs, relay_tokens: crate::tokens(relay_tokens) },
           Ok(Control::Denied { what }) => LinkEvent::Denied { what },
           // A second welcome, a device's own message echoed, or one a newer gateway sends that this build does not know
           Ok(Control::Welcome { .. } | Control::Push { .. }) | Err(_) => continue,
@@ -415,5 +420,63 @@ impl Reader {
     }
     let _ = self.end.set(outcome);
     watcher.abort();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use acpira_net::SecretKey;
+  use acpira_net::endpoint::{Options, Relays};
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn open_enforces_a_single_overall_deadline_across_dial_and_greeting() {
+    let silent = endpoint::bind(Options {
+      secret: SecretKey::generate(),
+      relays: Relays::Off,
+      alpns: vec![ALPN_LINK.to_vec()],
+      bind: Some("127.0.0.1:0".parse().unwrap()),
+      port: None,
+      bypass: None,
+    })
+    .await
+    .unwrap();
+    let server = {
+      let silent = silent.clone();
+      tokio::spawn(async move {
+        if let Some(incoming) = silent.accept().await
+          && let Ok(conn) = incoming.await
+          && let Ok((_send, _recv)) = conn.accept_bi().await
+        {
+          conn.closed().await;
+        }
+      })
+    };
+
+    let client = endpoint::bind(Options {
+      secret: SecretKey::generate(),
+      relays: Relays::Off,
+      alpns: vec![],
+      bind: Some("127.0.0.1:0".parse().unwrap()),
+      port: None,
+      bypass: None,
+    })
+    .await
+    .unwrap();
+    let addr = EndpointAddr::from_parts(silent.id(), silent.bound_sockets().into_iter().map(acpira_net::iroh::TransportAddr::Ip));
+
+    let t = Instant::now();
+    let err = match open(client.clone(), addr, 1, Duration::from_millis(600)).await {
+      Err(f) => f,
+      Ok(_) => panic!("silent peer must not greet"),
+    };
+    let elapsed = t.elapsed();
+    assert_eq!(err.step, DialStep::Greeting);
+    assert_eq!(err.failure, LinkFailure::Offline);
+    assert!(elapsed < Duration::from_millis(1_100), "single deadline held: {elapsed:?}");
+
+    server.abort();
+    client.close().await;
+    silent.close().await;
   }
 }

@@ -19,6 +19,14 @@ pub const STREAM_TCP: u8 = b'T';
 /// A blob larger than this is refused: transcripts hold screenshots and pasted images, not files
 pub const MAX_BLOB: u64 = 64 << 20;
 
+/// An own relay of the computer and the token it asks for. A device learns every one (the pairing ticket, the pairing
+/// reply, `Control::Addresses`), not only the home relay's: the computer homes on whichever answers fastest
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayToken {
+  pub url: String,
+  pub token: String,
+}
+
 /// The link's own messages, next to the envelopes on the same stream
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -40,6 +48,9 @@ pub enum Control {
   Addresses {
     #[serde(default)]
     relay: Option<String>,
+    /// The computer's own relays that ask for a token: the whole set, replacing what the device held
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relay_tokens: Vec<RelayToken>,
     #[serde(default)]
     addrs: Vec<String>,
   },
