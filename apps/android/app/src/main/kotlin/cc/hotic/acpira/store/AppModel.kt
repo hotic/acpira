@@ -41,11 +41,13 @@ import cc.hotic.acpira.sync.EngineTransport
 import cc.hotic.acpira.sync.SessionFeed
 import cc.hotic.acpira.sync.VIEW_CACHE_ENTRIES
 import cc.hotic.acpira.sync.WebSocketTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 
@@ -223,6 +225,8 @@ class AppModel(
    * the answer. One request a session at a time: the engine cuts each chunk for the window it sent last
    */
   private val earlierAsked = mutableStateMapOf<String, Job>()
+  /** Waiters for an explicit pull-to-refresh `ResyncSessions` to land */
+  private val resyncWaiters = ArrayList<CompletableDeferred<Boolean>>()
   private var demoSeq = 0
 
   val live: Boolean get() = client != null
@@ -440,6 +444,32 @@ class AppModel(
     val c = client ?: return false
     c.post(message)
     return true
+  }
+
+  /**
+   * Asks the engine for a fresh session list (pull-to-refresh on the home screen) and waits briefly for the response
+   * so the spinner settles once fresh data arrives without ever hanging offline
+   */
+  suspend fun resyncSessions(withinMs: Long = RESYNC_WAIT_MS): Boolean {
+    if (!live) return false
+    val waiter = CompletableDeferred<Boolean>()
+    resyncWaiters += waiter
+    if (!post(WebviewMsg.ResyncSessions)) {
+      resyncWaiters.remove(waiter)
+      return false
+    }
+    return try {
+      withTimeoutOrNull(withinMs) { waiter.await() } ?: false
+    } finally {
+      resyncWaiters.remove(waiter)
+    }
+  }
+
+  private fun settleResync(ok: Boolean) {
+    if (resyncWaiters.isEmpty()) return
+    val pending = resyncWaiters.toList()
+    resyncWaiters.clear()
+    pending.forEach { it.complete(ok) }
   }
 
   fun send(sessionId: String, text: String, attachments: List<Draft> = emptyList()) {
@@ -824,6 +854,7 @@ class AppModel(
         Log.i(TAG, "closed ${event.reason}")
         connection = Connection.Closed(event.reason)
         holdClock()
+        settleResync(false)
         // A paired computer's wire has its own screens for an ended connection; the development engine gets a toast
         val ended = onClosed
         if (ended != null) ended(event.reason) else showToast(t("mobile.engine.disconnected"))
@@ -850,6 +881,7 @@ class AppModel(
         media.init(s)
         present(message)
         synced = true
+        settleResync(true)
         if (resumed) reopen()
         // The launch asks: a session to open, or one to start
         options.session?.let {
@@ -866,6 +898,7 @@ class AppModel(
         engineSummaries = message.sessions
         engineListRev = 0
         summaries = lists.shown(message.sessions)
+        settleResync(true)
       }
       is HostMsg.ListPatch -> engineListRev?.let { rev ->
         // A patch that does not fit the held list (one before it failed to decode) asks for the whole list, once
@@ -953,6 +986,7 @@ class AppModel(
   }
 
   fun close() {
+    settleResync(false)
     client?.stop()
   }
 
@@ -1028,6 +1062,8 @@ class AppModel(
     private const val TOAST_MS = 3200L
     /** How long a loadEarlier waits for its answer before the reader may ask again */
     private const val EARLIER_WAIT_MS = 15_000L
+    /** Upper bound on waiting for a pull-to-refresh ResyncSessions answer */
+    private const val RESYNC_WAIT_MS = 2_000L
     private const val DEMO_STEP_MS = 700L
     private const val DEMO_WORD_MS = 60L
   }

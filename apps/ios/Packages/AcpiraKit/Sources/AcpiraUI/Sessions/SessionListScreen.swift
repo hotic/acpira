@@ -79,6 +79,17 @@ struct SessionListScreen: View {
     picks?.count += 1
   }
 
+  /// Pull-to-refresh: fast-probes / recycles a paired wire and resyncs sessions, or directly resyncs a dev engine
+  private func refresh() async {
+    if let pairing {
+      await pairing.manualRefresh {
+        model.post(.resyncSessions)
+      }
+    } else if model.live {
+      model.post(.resyncSessions)
+    }
+  }
+
   @ViewBuilder private func list(covered: Bool) -> some View {
     let terms = searchTerms(query)
     let searching = !terms.isEmpty
@@ -118,6 +129,9 @@ struct SessionListScreen: View {
       .animation(Motion.ease, value: model.listedProjects)
       .animation(Motion.ease, value: model.sections)
       .animation(Motion.ease, value: view)
+    }
+    .refreshable {
+      await refresh()
     }
     .scrollIndicators(.hidden)
     .environment(\.sendingSessions, model.sending)

@@ -41,6 +41,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -87,6 +91,7 @@ import cc.hotic.acpira.store.PinPlace
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.SessionListView
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -126,6 +131,26 @@ fun SessionListScreen(model: AppModel) {
   // both, so the frame giving way to the list moves nothing in it
   val pairing = LocalPairing.current
   val covered = pairing != null && covers(pairing, model)
+  var refreshing by remember { mutableStateOf(false) }
+  val refreshScope = rememberCoroutineScope()
+  val triggerRefresh: () -> Unit = {
+    if (!refreshing) {
+      refreshScope.launch {
+        refreshing = true
+        try {
+          if (pairing != null) {
+            var alive = false
+            pairing.refresh(onAlive = { alive = true })
+            if (alive) model.resyncSessions()
+          } else {
+            model.resyncSessions()
+          }
+        } finally {
+          refreshing = false
+        }
+      }
+    }
+  }
   // Listed folders alone keep the filter too: from another view its menu is the way back to them
   val filter = !covered && terms.isEmpty() && !(model.summaries.isEmpty() && lists.listedProjects.isEmpty() && lists.sections.isEmpty())
   // Standing in a wide window's sidebar (ui/Root.kt Split), and how to put it away there
@@ -214,7 +239,28 @@ fun SessionListScreen(model: AppModel) {
     },
   ) { padding ->
     if (covered) {
-      PairHeroList(pairing!!, Modifier.padding(padding))
+      if (pairing.loaded && pairing.selected != null) {
+        val pullState = rememberPullToRefreshState()
+        PullToRefreshBox(
+          isRefreshing = refreshing,
+          onRefresh = triggerRefresh,
+          state = pullState,
+          indicator = {
+            PullToRefreshDefaults.Indicator(
+              state = pullState,
+              isRefreshing = refreshing,
+              containerColor = Palette.bg1,
+              color = Palette.fg1,
+              modifier = Modifier.align(Alignment.TopCenter),
+            )
+          },
+          modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+          PairHeroList(pairing, Modifier.fillMaxSize())
+        }
+      } else {
+        PairHeroList(pairing, Modifier.padding(padding))
+      }
       return@Scaffold
     }
     val scene = ListScene(
@@ -224,16 +270,34 @@ fun SessionListScreen(model: AppModel) {
     )
     // Rows leave under the bar through a fade, once the list has moved off its top
     val scrolled by remember(listState) { derivedStateOf { listState.canScrollBackward } }
+    val pullState = rememberPullToRefreshState()
     // A phone held sideways reads the list in the centred column, its bounds still full width so a drag anywhere scrolls
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-      LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize().topFade(scrolled, padding.calculateTopPadding()).testTag("list.sessions")
-          // A drag held near the top or bottom scrolls the list under it
-          .listDragAutoScroll(drag, listState, padding.calculateTopPadding(), padding.calculateBottomPadding()),
-        contentPadding = readablePadding(maxWidth, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Metrics.msgGap),
-      ) { scene.content(this) }
-      ListDragLayer(drag)
+    PullToRefreshBox(
+      isRefreshing = refreshing,
+      onRefresh = triggerRefresh,
+      state = pullState,
+      indicator = {
+        PullToRefreshDefaults.Indicator(
+          state = pullState,
+          isRefreshing = refreshing,
+          containerColor = Palette.bg1,
+          color = Palette.fg1,
+          // The list runs under the top bar through topFade, so keep the spinner clear of the bar
+          modifier = Modifier.align(Alignment.TopCenter).padding(top = padding.calculateTopPadding()),
+        )
+      },
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      BoxWithConstraints(Modifier.fillMaxSize()) {
+        LazyColumn(
+          state = listState,
+          modifier = Modifier.fillMaxSize().topFade(scrolled, padding.calculateTopPadding()).testTag("list.sessions")
+            // A drag held near the top or bottom scrolls the list under it
+            .listDragAutoScroll(drag, listState, padding.calculateTopPadding(), padding.calculateBottomPadding()),
+          contentPadding = readablePadding(maxWidth, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Metrics.msgGap),
+        ) { scene.content(this) }
+        ListDragLayer(drag)
+      }
     }
   }
   renaming?.let { id ->
