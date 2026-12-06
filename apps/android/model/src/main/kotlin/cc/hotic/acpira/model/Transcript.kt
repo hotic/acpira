@@ -754,6 +754,8 @@ data class SubagentSummary(
   /** The agent's profile / subagent type; absent when not structured */
   val role: String? = null,
   val state: SubagentState = SubagentState.unknown,
+  /** Alive child parked waiting for work (e.g. an Antigravity swarm worker on its board) */
+  val idle: Boolean? = null,
   /** The latest activity label, kept engine-side */
   val activity: String? = null,
   val toolCount: Int = 0,

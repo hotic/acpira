@@ -441,8 +441,9 @@ sealed interface HostMsg {
   data object NoSession : HostMsg
   /** The session this view picked cannot be shown (record gone or unreadable); [reason] is the engine's sentence */
   data class SessionUnavailable(val id: String, val reason: String) : HostMsg
-  data class Session(val session: SessionView) : HostMsg
-  data class Patch(val patch: SessionPatch) : HostMsg
+  /** evicted: views the engine no longer counts as sent (its SentViews budget), whose kept copies the page drops */
+  data class Session(val session: SessionView, val evicted: List<String>? = null) : HostMsg
+  data class Patch(val patch: SessionPatch, val evicted: List<String>? = null) : HostMsg
   /** sessionEarlier: the answer to loadEarlier, only to pages that said `window` in ready */
   data class Earlier(val chunk: SessionEarlier) : HostMsg
   /** sessionsPatch: the session list as runs over the list sent last; only to pages that said `listPatches` in ready */
@@ -547,8 +548,8 @@ sealed interface HostMsg {
         "categories" -> Categories(field("categories", SessionCategories.serializer()))
         "noSession" -> NoSession
         "sessionUnavailable" -> SessionUnavailable(obj.string("id") ?: "", obj.string("reason") ?: "")
-        "session" -> Session(field("session", SessionView.serializer()))
-        "sessionPatch" -> Patch(field("patch", SessionPatch.serializer()))
+        "session" -> Session(field("session", SessionView.serializer()), optional("evicted", ListSerializer(String.serializer())))
+        "sessionPatch" -> Patch(field("patch", SessionPatch.serializer()), optional("evicted", ListSerializer(String.serializer())))
         "sessionEarlier" -> Earlier(field("chunk", SessionEarlier.serializer()))
         "sessionsPatch" -> ListPatch(field("patch", SessionsPatch.serializer()))
         "accounts" -> Accounts(field("accounts", ListSerializer(AccountInfo.serializer())))
