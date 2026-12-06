@@ -36,6 +36,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.UUID
+
+/** What came of a title request (apps/ios SuggestedTitle): the model's title, or why there is none */
+sealed interface SuggestedTitle {
+  data class Title(val title: String) : SuggestedTitle
+  data class Failed(val why: String) : SuggestedTitle
+}
 
 /** A toast's button (apps/ios ToastAction): Undo after a delete, an archive or a project taken off the list */
 class ToastAction(val label: String, val run: () -> Unit)
@@ -109,6 +116,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   private var searchQuery = ""
   private var askSeq = 0
   private val asks = HashMap<Int, CompletableDeferred<String?>>()
+  /** Title requests waiting for `suggestSessionTitleResult`, by request id */
+  private val titleWaits = HashMap<String, CompletableDeferred<SuggestedTitle>>()
 
   val openProjects: Set<String>
     get() = opened ?: if (model.live) emptySet() else setOfNotNull(model.summaries.firstOrNull()?.cwd)
@@ -180,6 +189,11 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
         hits = SessionHits(searchQuery, message.hits.associate { it.id to it.snippet }, message.hits.mapNotNull { it.summary })
       }
       is HostMsg.SessionMarkdown -> asks.remove(message.seq)?.complete(message.markdown)
+      // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one
+      is HostMsg.SuggestSessionTitleResult -> titleWaits.remove(message.requestId)?.complete(
+        message.title?.takeIf { it.isNotEmpty() && message.error == null }?.let { SuggestedTitle.Title(it) }
+          ?: SuggestedTitle.Failed(message.error ?: t("session.suggestTitle.failed")),
+      )
       is HostMsg.Connections -> connections = message.connections
       else -> {}
     }
@@ -431,6 +445,29 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     model.summaries = model.summaries.map { if (it.id == id) it.copy(title = trimmed) else it }
   }
 
+  /**
+   * A title for the session from its conversation, written by the fast model on the computer (apps/ios
+   * AppModel.suggestTitle, App.tsx `suggestSessionTitle`). The demo has no model: after a model's pause, the
+   * fixture's own title
+   */
+  suspend fun suggestTitle(id: String): SuggestedTitle {
+    if (!model.live) {
+      delay(DEMO_TITLE_MS)
+      return SuggestedTitle.Title(titleOf(id))
+    }
+    val request = UUID.randomUUID().toString()
+    val answer = CompletableDeferred<SuggestedTitle>()
+    titleWaits[request] = answer
+    model.post(WebviewMsg.SuggestSessionTitle(request, id))
+    // A model call on the computer: one that never answers ends the wait
+    try {
+      return withTimeoutOrNull(TITLE_TIMEOUT_MS) { answer.await() } ?: SuggestedTitle.Failed(t("session.suggestTitle.failed"))
+    } finally {
+      // Also when the dialog closed meanwhile
+      titleWaits.remove(request)
+    }
+  }
+
   /** Deletes at once, as the desktop does; the toast's undo restores the session */
   fun delete(id: String) {
     val summary = model.summaries.firstOrNull { it.id == id }
@@ -580,6 +617,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     private const val UNDO_TOAST_MS = 6_000L
     /** How long an export waits for the engine's answer */
     private const val ASK_TIMEOUT_MS = 15_000L
+    private const val TITLE_TIMEOUT_MS = 60_000L
+    private const val DEMO_TITLE_MS = 1_000L
     private const val TITLE_MAX = 40
     private const val EXPORT_DIR = "exports"
   }

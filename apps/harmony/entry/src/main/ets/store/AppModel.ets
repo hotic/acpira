@@ -575,6 +575,11 @@ export class AppModel implements ListHost {
   /** Usage statistics across every session (Settings → Usage), undefined until loaded */
   @Trace usageView: UsageView | undefined = undefined;
 
+  /** The engine answers `suggestSessionTitle`: the rename prompt offers its wand (the demo always does) */
+  get suggestsTitles(): boolean {
+    return !this.live || this.engineFeatures.includes('suggestTitle');
+  }
+
   get supportsUsage(): boolean {
     return !this.live || this.engineFeatures.includes('usage');
   }

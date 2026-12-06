@@ -2,6 +2,7 @@ package cc.hotic.acpira.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -28,7 +29,8 @@ import cc.hotic.acpira.design.Type
 
 /**
  * One line of text in a form: a card row (as the system's form text field sits), or [boxed] on its own fill (inside a
- * dialog). Paths, URLs and keys go in as typed: no autocorrect or capitals. mono: URLs and paths; secret: a key
+ * dialog). Paths, URLs and keys go in as typed: no autocorrect or capitals. mono: URLs and paths; secret: a key;
+ * trailing: what the field holds at its end (the rename field's wand)
  */
 @Composable
 internal fun TextInput(
@@ -42,24 +44,28 @@ internal fun TextInput(
   secret: Boolean = false,
   keyboard: KeyboardType = KeyboardType.Text,
   onDone: (() -> Unit)? = null,
+  trailing: (@Composable () -> Unit)? = null,
 ) {
   val style = if (mono) TextStyle(color = Palette.fg1, fontSize = Type.mono, fontFamily = FontFamily.Monospace)
   else TextStyle(color = Palette.fg1, fontSize = Type.text1)
   val shell = if (boxed) Modifier.background(Palette.chip, RoundedCornerShape(Metrics.rLg)).heightIn(min = Metrics.ctl).padding(horizontal = Metrics.gap)
   else Modifier.heightIn(min = Metrics.formRowHeight).padding(horizontal = Metrics.pad)
-  Box(modifier.fillMaxWidth().then(shell), contentAlignment = Alignment.CenterStart) {
-    if (value.isEmpty()) Text(placeholder, style = style.copy(color = Palette.fg3), maxLines = 1)
-    BasicTextField(
-      value = value, onValueChange = onValue, singleLine = true, textStyle = style,
-      cursorBrush = SolidColor(Palette.fg1),
-      visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-      keyboardOptions = KeyboardOptions(
-        capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
-        keyboardType = if (secret) KeyboardType.Password else keyboard,
-        imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default,
-      ),
-      keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
-      modifier = Modifier.fillMaxWidth().testTag(tag),
-    )
+  Row(modifier.fillMaxWidth().then(shell), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+      if (value.isEmpty()) Text(placeholder, style = style.copy(color = Palette.fg3), maxLines = 1)
+      BasicTextField(
+        value = value, onValueChange = onValue, singleLine = true, textStyle = style,
+        cursorBrush = SolidColor(Palette.fg1),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(
+          capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false,
+          keyboardType = if (secret) KeyboardType.Password else keyboard,
+          imeAction = if (onDone != null) ImeAction.Done else ImeAction.Default,
+        ),
+        keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
+        modifier = Modifier.fillMaxWidth().testTag(tag),
+      )
+    }
+    trailing?.invoke()
   }
 }

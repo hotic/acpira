@@ -438,7 +438,7 @@ export interface SessionHit {
   summary?: SessionSummary;
 }
 
-/** The list's HostMsgs: `categories`, `settings`, `sessionHits`, `sessionMarkdown` */
+/** The list's HostMsgs: `categories`, `settings`, `sessionHits`, `sessionMarkdown`, `suggestSessionTitleResult` */
 export interface ListHostMsg {
   type: string;
   categories?: SessionCategories;
@@ -446,6 +446,8 @@ export interface ListHostMsg {
   seq?: number;
   hits?: SessionHit[];
   markdown?: string;
+  requestId?: string;
+  title?: string;
   error?: string;
 }
 

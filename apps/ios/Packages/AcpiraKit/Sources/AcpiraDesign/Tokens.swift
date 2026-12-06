@@ -387,6 +387,11 @@ public enum Metrics {
   public static let barSink: CGFloat = 6
   /// A list row a thumb finds easily (empty list, project header, "N more")
   public static let sheetRow: CGFloat = 52
+  /// The rename sheet: its bar, one field and a line under it for why no title came. The system stands a sheet on the
+  /// keyboard, so a taller detent is an empty page over it
+  public static let renameSheet: CGFloat = 200
+  /// Its field's text while the model writes a title (RenameInput's `opacity-60`)
+  public static let renameBusy: Double = 0.6
   /// A session in the phone's list: two lines beside the agent's mark with room above and below
   public static let sessionRow: CGFloat = 68
   /// How far a list row slides to bare its swipe action (Delete), the capsule and its margins included

@@ -160,6 +160,12 @@ class AppModel(
   /** Usage across every session as the engine last sent it (Settings → Usage), null until asked */
   var usageView by mutableStateOf<UsageView?>(null)
     private set
+  /**
+   * The rename dialog's wand for a session, null where the engine does not answer `suggestSessionTitle` (the demo
+   * always does)
+   */
+  fun titleWand(id: String): (suspend () -> SuggestedTitle)? =
+    if (!live || "suggestTitle" in engineFeatures) ({ lists.suggestTitle(id) }) else null
   /** The engine lets this device read usage statistics (demo always supports it) */
   val supportsUsage: Boolean get() = !live || "usage" in engineFeatures
 

@@ -20,7 +20,6 @@ struct ChatScreen: View {
   /// A composer picker is out: its dim covers the page up to the screen's top, and the bar steps aside under it
   @State private var picking = false
   @Environment(\.motionEnabled) private var motion
-  @State private var newTitle = ""
   @State private var deleting = false
   /// The move menu's "Add folder" alert
   @State private var addingFolder = false
@@ -113,6 +112,7 @@ struct ChatScreen: View {
       // `-popup account`: the account sheet open on launch (screenshots); `-popup toast`: a moment later, the toast of
       // switching to the agent's first account
       if initialPopup == "account" { accountOpen = true }
+      if initialPopup == "rename" { renaming = true }
       if initialPopup == "quotes" { model.seedQuotes(id) }
       // `staged`, `staged.expand`, and any popup ending in `.staged` (`focus.model.staged`) seed the staged strip
       if let popup = initialPopup, popup == "staged" || popup == "staged.expand" || popup.hasSuffix(".staged") {
@@ -163,11 +163,7 @@ struct ChatScreen: View {
         // The quotas are fetched when an account list comes into view, as on the desktop
         .onAppear { model.refreshQuota(agent.id) }
     }
-    .alert(t("common.rename"), isPresented: $renaming) {
-      TextField(text: $newTitle) { Text(web: t("session.titleAria")) }
-      Button(t("mobile.cancel"), role: .cancel) {}
-      Button(t("mobile.save")) { model.rename(id, to: newTitle) }
-    }
+    .sheet(isPresented: $renaming) { RenameSheet(id: id, title: session.title).environment(model) }
     .confirmationDialog(t("mobile.deleteConfirm", ["title": session.title]), isPresented: $deleting, titleVisibility: .visible) {
       Button(t("common.delete"), role: .destructive) { model.delete(id) }
       Button(t("mobile.cancel"), role: .cancel) {}
@@ -214,7 +210,7 @@ struct ChatScreen: View {
         model.setArchived(id, archived)
         if archived && !model.path.isEmpty { model.path.removeLast() }
       },
-      rename: { newTitle = model.views[id]?.title ?? ""; renaming = true },
+      rename: { renaming = true },
       export: { model.export(id, format: $0) },
       terminal: { if let cwd = model.views[id]?.cwd { model.openTerminal(cwd) } },
       subagents: { model.push(.subagents(session: id)) },

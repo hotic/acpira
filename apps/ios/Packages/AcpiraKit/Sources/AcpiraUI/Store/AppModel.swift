@@ -194,6 +194,10 @@ final class AppModel {
   @ObservationIgnored var probing: [String: CheckedContinuation<ProbeOutcome?, Never>] = [:]
   @ObservationIgnored var probeSeq = 0
   @ObservationIgnored var writeWaits: [Int: CheckedContinuation<String?, Never>] = [:]
+  /// Title requests waiting for `suggestSessionTitleResult`, by request id
+  @ObservationIgnored var titleWaits: [String: CheckedContinuation<SuggestedTitle, Never>] = [:]
+  /// Pull-to-refresh callers waiting for the next `.initState` or `.sessions` list push (`resyncSessions`)
+  @ObservationIgnored var resyncWaits: [UUID: CheckedContinuation<Bool, Never>] = [:]
   /// The engine turned this app down for another protocol version; the close that follows says nothing more
   @ObservationIgnored var incompatible = false
   /// The last history search sent to the engine: its reply echoes the seq
@@ -659,6 +663,35 @@ final class AppModel {
     if let at = summaries.firstIndex(where: { $0.id == id }) { summaries[at].title = trimmed }
   }
 
+  /// The engine answers `suggestSessionTitle` (helloOk.features): the rename sheet offers its wand. The demo always does
+  var suggestsTitles: Bool { !live || engineFeatures.contains("suggestTitle") }
+
+  /// A title for the session from its conversation, written by the fast model on the computer (App.tsx
+  /// `suggestSessionTitle`): the title, or the engine's reason when none came
+  func suggestTitle(_ id: String) async -> SuggestedTitle {
+    guard suggestsTitles else { return .failed(t("mobile.engineNeeded")) }
+    guard live else {
+      // The demo has no model: after a model's pause, the fixture's own title
+      try? await Task.sleep(for: .seconds(1))
+      return .title(views[id]?.title ?? summaries.first { $0.id == id }?.title ?? "")
+    }
+    let request = UUID().uuidString
+    return await withCheckedContinuation { done in
+      titleWaits[request] = done
+      post(.suggestSessionTitle(requestId: request, id: id))
+      // A model call on the computer: one that never answers ends the wait. The model is held until then, so a wait
+      // on a wire since replaced ends too
+      Task { @MainActor in
+        try? await Task.sleep(for: .seconds(60))
+        self.titleAnswered(request, .failed(t("session.suggestTitle.failed")))
+      }
+    }
+  }
+
+  func titleAnswered(_ request: String, _ answer: SuggestedTitle) {
+    titleWaits.removeValue(forKey: request)?.resume(returning: answer)
+  }
+
   /// Deletes at once, as the desktop does; the toast's undo restores the session
   func delete(_ id: String) {
     runs[id]?.cancel()
@@ -742,6 +775,12 @@ final class AppModel {
   func holdsWholeView(_ id: String) -> Bool {
     _views[id].map { $0.earlier == nil } ?? false
   }
+}
+
+/// What came of a title request: the model's title, or why there is none
+enum SuggestedTitle: Equatable {
+  case title(String)
+  case failed(String)
 }
 
 /// A file waiting for the share sheet

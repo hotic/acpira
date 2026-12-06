@@ -173,6 +173,13 @@ extension AppModel {
       fileSearch.receive(seq: seq, files: files)
     case let .editTurnResult(requestId, error):
       editAnswered(requestId, error: error)
+    case let .suggestSessionTitleResult(requestId, title, error):
+      // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one
+      if let title, !title.isEmpty, error == nil {
+        titleAnswered(requestId, .title(title))
+      } else {
+        titleAnswered(requestId, .failed(error ?? t("session.suggestTitle.failed")))
+      }
     case let .subagent(sessionId, subagentId, rev, running, turns):
       subagentFeed.receive(session: sessionId, id: subagentId, transcript: SubagentTranscript(rev: rev, running: running, turns: turns))
     default:

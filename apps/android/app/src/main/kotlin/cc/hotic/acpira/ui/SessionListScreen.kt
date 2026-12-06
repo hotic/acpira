@@ -302,7 +302,7 @@ fun SessionListScreen(model: AppModel) {
   }
   renaming?.let { id ->
     val title = model.summaries.firstOrNull { it.id == id }?.title.orEmpty()
-    RenameDialog(title, onDismiss = { renaming = null }) { lists.rename(id, it) }
+    RenameDialog(title, onDismiss = { renaming = null }, onSuggest = model.titleWand(id)) { lists.rename(id, it) }
   }
   sectionPrompt?.let { prompt ->
     when (prompt) {

@@ -20,7 +20,7 @@ public struct LaunchOptions: Sendable {
   public var screen: String
   /// `-render closed|open|all`: draw the fixture's full-length chat into tmp/acpira-render.png instead of the screens
   public var render: String?
-  /// `-popup attach|attach.N|attach.paste|model|model.N|model.N.model|focus…|demo|ring|ring.pick|account|toast|code|lightbox|context|quotes|
+  /// `-popup attach|attach.N|attach.paste|model|model.N|model.N.model|focus…|demo|ring|ring.pick|account|rename|toast|code|lightbox|context|quotes|
   /// fold:N|menu:X,Y`: open that picker, sheet, card or fold, or play the liquid transitions, on launch (screenshots and
   /// recordings, docs/dev/ios.md)
   public var popup: String?

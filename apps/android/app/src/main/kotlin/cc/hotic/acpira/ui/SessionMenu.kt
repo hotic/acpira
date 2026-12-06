@@ -1,9 +1,15 @@
 package cc.hotic.acpira.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -11,14 +17,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
+import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.isUnread
 import cc.hotic.acpira.model.ExportFormat
@@ -26,6 +36,8 @@ import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.SessionCopy
+import cc.hotic.acpira.store.SuggestedTitle
+import kotlinx.coroutines.launch
 
 // The session's "…" menu (apps/ios Design/NativeChrome.swift NativeSessionMenu, its actions Chat/ChatScreen.swift
 // HeaderActions): the account and the session's changes, pin, unread and rename, copy / move / export in submenus, the
@@ -246,24 +258,67 @@ private fun folderSubtitle(folder: String): String {
 
 /** The session's title, typed anew (apps/ios the list's and the chat's rename alert) */
 @Composable
-fun RenameDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+fun RenameDialog(initial: String, onDismiss: () -> Unit, onSuggest: (suspend () -> SuggestedTitle)? = null, onSave: (String) -> Unit) {
   var title by remember { mutableStateOf(initial) }
+  var generating by remember { mutableStateOf(false) }
+  var failure by remember { mutableStateOf<String?>(null) }
+  val scope = rememberCoroutineScope()
+  val canSave = title.isNotBlank() && !generating
+  val save = { if (canSave) { onSave(title); onDismiss() } }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(t("common.rename")) },
     text = {
       // A dialog is a window of its own: its tags need the resource-id switch again
       Column(Modifier.semantics { testTagsAsResourceId = true }) {
-        TextInput(title, { title = it }, t("session.titleAria"), tag = "rename.field", boxed = true, onDone = { onSave(title); onDismiss() })
+        TextInput(
+          // A typed title answers the last refusal
+          title, { title = it; failure = null }, t("session.titleAria"), tag = "rename.field", boxed = true,
+          // Never read-only while the model writes: that lets go of the keyboard, and the dialog jumps with it
+          onDone = save,
+          trailing = onSuggest?.let { suggest ->
+            {
+              TitleWand(generating) {
+                generating = true
+                failure = null
+                scope.launch {
+                  when (val answer = suggest()) {
+                    is SuggestedTitle.Title -> title = answer.title
+                    is SuggestedTitle.Failed -> failure = answer.why
+                  }
+                  generating = false
+                }
+              }
+            }
+          },
+        )
+        failure?.let { Text(it, color = Palette.danger, fontSize = Type.text3, modifier = Modifier.padding(top = Metrics.s2).testTag("rename.failure")) }
       }
     },
     confirmButton = {
-      TextButton(onClick = { onSave(title); onDismiss() }, enabled = title.isNotBlank(), modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("rename.save")) {
-        Text(t("mobile.save"), color = if (title.isNotBlank()) Palette.fg1 else Palette.fg3)
+      TextButton(onClick = save, enabled = canSave, modifier = Modifier.semantics { testTagsAsResourceId = true }.testTag("rename.save")) {
+        Text(t("mobile.save"), color = if (canSave) Palette.fg1 else Palette.fg3)
       }
     },
     dismissButton = { TextButton(onClick = onDismiss) { Text(t("mobile.cancel"), color = Palette.fg1) } },
   )
+}
+
+/**
+ * The rename field's wand (SessionRows.tsx `RenameInput`, apps/ios RenameSheet): asks the model for a title. It keeps
+ * its slot as a spinner while the model writes, so nothing in the field moves
+ */
+@Composable
+private fun TitleWand(generating: Boolean, onClick: () -> Unit) {
+  val label = t(if (generating) "session.suggestTitle.generating" else "session.suggestTitle")
+  Box(
+    // Out by its own padding: the glyph ends as far from the field's edge as the text starts from it
+    Modifier.offset(x = Metrics.s1).clip(CircleShape).clickable(enabled = !generating, onClickLabel = label, onClick = onClick).padding(Metrics.s1).testTag("rename.wand"),
+    contentAlignment = Alignment.Center,
+  ) {
+    if (generating) CircularProgressIndicator(Modifier.size(Metrics.icon), color = Palette.fg2, strokeWidth = Metrics.pairCodeLine)
+    else Lucide("wandSparkles", Palette.fg2, contentDescription = label)
+  }
 }
 
 /** The chat's delete asks first (apps/ios ChatScreen confirmationDialog); the list's swipe deletes at once */
@@ -307,7 +362,7 @@ fun ChatMenuButton(model: AppModel, id: String, chat: ChatEntries? = null) {
     )
   }
   val title = model.views[id]?.title ?: model.summaries.firstOrNull { it.id == id }?.title.orEmpty()
-  if (renaming) RenameDialog(title, onDismiss = { renaming = false }) { model.lists.rename(id, it) }
+  if (renaming) RenameDialog(title, onDismiss = { renaming = false }, onSuggest = model.titleWand(id)) { model.lists.rename(id, it) }
   if (deleting) DeleteConfirm(title, onDismiss = { deleting = false }) { model.lists.delete(id) }
   // As in the new session's folder menu, a typed folder joins the project list; the session moves into it
   AddProject(model, adding, onClose = { adding = false }, onAdded = { model.lists.move(id, it) })

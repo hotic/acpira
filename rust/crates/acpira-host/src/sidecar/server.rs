@@ -648,6 +648,9 @@ impl Engine {
         "localDir".into(),
         "providers".into(),
         "usage".into(),
+        // `suggestSessionTitle` is answered: a device offers the rename field's wand only then, since an engine before
+        // it never replies
+        "suggestTitle".into(),
         // The built-in agent's sessions a peer drives read the settings that peer keeps here (`remote/host_models.rs`)
         crate::remote::host_models::SET_FEATURE.into(),
       ],
