@@ -22,6 +22,7 @@ import uniffi.acpira_mobile.LinkEvent
 import uniffi.acpira_mobile.LinkFailure
 import uniffi.acpira_mobile.LinkPath
 import uniffi.acpira_mobile.PairFailure
+import uniffi.acpira_mobile.RelayToken
 
 /**
  * A wire to a paired computer's engine over an acpira-mobile link (apps/ios AcpiraRemote/RemoteConnection.swift):
@@ -40,7 +41,7 @@ class RemoteConnection internal constructor(
 
   class Hooks(
     val path: (PathKind) -> Unit = {},
-    val addresses: (relay: String?, addrs: List<String>) -> Unit = { _, _ -> },
+    val addresses: (relay: String?, relayTokens: List<RelayToken>, addrs: List<String>) -> Unit = { _, _, _ -> },
     val ended: () -> Unit = {},
   )
 
@@ -77,7 +78,7 @@ class RemoteConnection internal constructor(
           heard = now()
           when (event) {
             is LinkEvent.Envelope -> send(event.line)
-            is LinkEvent.Addresses -> hooks.addresses(event.relay, event.addrs)
+            is LinkEvent.Addresses -> hooks.addresses(event.relay, event.relayTokens, event.addrs)
             // The engine never saw it, so no answer comes; nothing the phone sends today is refused
             is LinkEvent.Denied -> {}
           }
@@ -132,7 +133,7 @@ class RemoteConnection internal constructor(
   }
 
   /** A round trip through the gateway within the deadline; no answer throws [ConnectionError.Offline] */
-  suspend fun probe(withinMs: Long): Long = try {
+  suspend fun ping(withinMs: Long): Long = try {
     link.ping(withinMs.toULong()).toLong()
   } catch (e: CancellationException) {
     throw e
@@ -146,9 +147,11 @@ class RemoteConnection internal constructor(
    */
   suspend fun alive(withinMs: Long): Boolean {
     val asked = now()
-    if (runCatching { probe(withinMs) }.isSuccess) return true
+    if (runCatching { ping(withinMs) }.isSuccess) return true
     return !ended && failure == null && heard > asked
   }
+
+  override suspend fun probe(withinMs: Long): Boolean = alive(withinMs)
 
   /** Ends the link from this side, reporting [error] to the reader of [frames] */
   fun fail(error: ConnectionError) {

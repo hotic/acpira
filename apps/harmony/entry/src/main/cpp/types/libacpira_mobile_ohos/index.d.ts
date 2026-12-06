@@ -9,6 +9,14 @@ export interface Computer {
   id: string;
   relay?: string;
   addrs: string[];
+  /** The computer's own relays that ask for a token, as a pairing or an `addresses` event gave them */
+  relayTokens?: RelayToken[];
+}
+
+/** An own relay of a computer and the token it asks for */
+export interface RelayToken {
+  url: string;
+  token: string;
 }
 
 /** A computer with its name: what a pairing link names, and what a pairing answers */
@@ -17,6 +25,8 @@ export interface NamedComputer {
   name: string;
   relay?: string;
   addrs: string[];
+  /** The computer's own relays that ask for a token (a pairing's answer only), kept with the computer */
+  relayTokens: RelayToken[];
 }
 
 /** The gateway's greeting on a new link */
@@ -26,13 +36,14 @@ export interface Greeting {
   protocolVersion: number;
 }
 
-/** `envelope` (line), `addresses` (relay, addrs) or `denied` (what) */
+/** `envelope` (line), `addresses` (relay, relayTokens, addrs) or `denied` (what) */
 export interface LinkEvent {
   kind: string;
   line?: string;
   relay?: string;
   addrs?: string[];
   what?: string;
+  relayTokens?: RelayToken[];
 }
 
 /** The last failed dial to a computer, for a failure page that says where it stopped */

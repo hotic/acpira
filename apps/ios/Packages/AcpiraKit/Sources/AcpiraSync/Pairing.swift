@@ -14,19 +14,34 @@ public struct PairedComputer: Codable, Hashable, Identifiable, Sendable {
   public var model: String?
   /// Where the computer was last reachable, handed to iroh on every connect
   public var relay: String?
+  /// The computer's own relays that ask for a token: given by the computer, never typed here
+  public var relayTokens: [PairedRelay]?
   public var addrs: [String]
   public var pairedAt: Date
   /// The remote Acpira version last reported by the computer's gateway
   public var version: String?
 
-  public init(id: String, name: String, model: String? = nil, relay: String? = nil, addrs: [String] = [], pairedAt: Date = .now, version: String? = nil) {
+  public init(id: String, name: String, model: String? = nil, relay: String? = nil, relayTokens: [PairedRelay]? = nil, addrs: [String] = [], pairedAt: Date = .now,
+              version: String? = nil) {
     self.id = id
     self.name = name
     self.model = model
     self.relay = relay
+    self.relayTokens = relayTokens
     self.addrs = addrs
     self.pairedAt = pairedAt
     self.version = version
+  }
+}
+
+/// An own relay of a paired computer and the token it asks for
+public struct PairedRelay: Codable, Hashable, Sendable {
+  public var url: String
+  public var token: String
+
+  public init(url: String, token: String) {
+    self.url = url
+    self.token = token
   }
 }
 
@@ -132,11 +147,14 @@ public protocol PairedConnection: EngineTransport {
   /// Where this phone's notifications go, or nil to stop them; the computer keeps it until it changes or the phone is
   /// removed (acpira-net `Control::Push`)
   func registerPush(_ target: PushTarget?) async
+  /// Whether this wire still carries traffic within `withinMs` (a ping answer or an incoming frame)
+  func probe(withinMs: UInt64) async -> Bool
 }
 
 public extension PairedConnection {
   func endReason() -> ConnectionError? { nil }
   func registerPush(_ target: PushTarget?) async {}
+  func probe(withinMs: UInt64) async -> Bool { true }
 }
 
 /// An APNs registration as the computer's gateway needs it (acpira-shared `devices::PushTarget`)
@@ -180,6 +198,11 @@ public protocol PairingService: AnyObject, Sendable {
   /// Where the last `connect` to this computer stopped; nil once one opened a wire, before any failed, or when the
   /// computer removed this phone (that page says it all)
   func diagnosis(of computer: PairedComputer) async -> ConnectionDiagnosis?
+  /// Called when the app returns to the foreground, before dialing, so the service clears background state and probes
+  /// or rebuilds its endpoint first. Idempotent when already called for the same foreground transition
+  func enterForeground() async
+  /// Drops the current endpoint (closing it in the background) so the next dial starts on a fresh healthy node
+  func resetNode() async
 }
 
 /// A paired computer's state as a probe saw it
@@ -195,4 +218,6 @@ extension PairingService {
   /// A service without a cheap probe says nothing; the screens then show a computer's state once connected to it
   public func presence(of computer: PairedComputer) async -> Presence? { nil }
   public func diagnosis(of computer: PairedComputer) async -> ConnectionDiagnosis? { nil }
+  public func enterForeground() async {}
+  public func resetNode() async {}
 }

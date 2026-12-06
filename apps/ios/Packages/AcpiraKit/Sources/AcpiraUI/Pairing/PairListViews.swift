@@ -132,7 +132,7 @@ struct PairHeroList: View {
     }
     let named = ["name": current.name]
     let symbol = computerSymbol(current.model)
-    let retry = { pairing.connectSelected() }
+    let retry: () -> Void = { Task { await pairing.manualRefresh {} } }
     return switch pairing.link {
     case .failed(.offline): (symbol, false, told("mobile.pair.offline", named), t("mobile.pair.retry"), true, retry)
     case .failed(.revoked): (symbol, false, t("mobile.pair.revoked", named), t("mobile.pair.again"), true, { pairing.addOpen = true })

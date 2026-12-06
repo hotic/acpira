@@ -2,7 +2,7 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { SIDECAR_PROTOCOL_VERSION } from '../wire/Wire';
-import { Computer, DialReport, failureDetail, failureKind, Link, net, Node, Relays } from './Net';
+import { Computer, DialReport, failureDetail, failureKind, Link, net, Node, Relays, RelayToken } from './Net';
 import { NearbyBrowser, NetworkState, NetworkWatch } from './Network';
 import { ConnectionError, connectionError, PairedTransport } from './PairedTransport';
 import { ComputerStore, IdentityStore, NearbyComputer, PairedComputer } from './Stores';
@@ -22,10 +22,14 @@ const TAG = 'AcpiraPair';
 /** What a connection reports while the device has no network at all */
 export const NO_NETWORK = 'no network';
 const BACKGROUND_GRACE_MS = 20000;
+/** Fast probe deadline when returning within BACKGROUND_GRACE_MS */
+const FOREGROUND_PROBE_MS = 1500;
+/** Probe deadline after a network switch */
+const NETWORK_PROBE_MS = 4000;
 /** A network that dropped away entirely may stay away this long before the connections end */
 const OFFLINE_GRACE_MS = 10000;
 const LAN_PROBE_MS = 3000;
-/** The probe deadline once the network moved: the way through the relay takes longer than a LAN answer */
+/** The dial deadline once the network moved: the way through the relay takes longer than a LAN answer */
 const RELAY_PROBE_MS = 15000;
 const PAIR_MS = 20000;
 const PATH_WAIT_MS = 1000;
@@ -193,7 +197,7 @@ export class PairingService {
     const node = await this.pairingNode();
     try {
       const p = await node.pairLink(link.trim(), deviceName(), deviceKind(), appVersion(), PAIR_MS);
-      return this.keep({ id: p.id, name: p.name, relay: p.relay, addrs: p.addrs, pairedAt: Date.now() });
+      return this.keep({ id: p.id, name: p.name, relay: p.relay, relayTokens: p.relayTokens, addrs: p.addrs, pairedAt: Date.now() });
     } catch (e) {
       const error = pairingError(e);
       if (error.kind !== 'Unreachable' || this.relays.mode === 'off') {
@@ -223,7 +227,7 @@ export class PairingService {
       // The addresses the code exchange just reached it on go first: the likeliest to answer the first dial
       const addrs = nearby.addrs.filter((a: string) => p.addrs.includes(a))
         .concat(p.addrs.filter((a: string) => !nearby.addrs.includes(a)));
-      return this.keep({ id: p.id, name: p.name, model: nearby.model, relay: p.relay, addrs: addrs, pairedAt: Date.now() });
+      return this.keep({ id: p.id, name: p.name, model: nearby.model, relay: p.relay, relayTokens: p.relayTokens, addrs: addrs, pairedAt: Date.now() });
     } catch (e) {
       throw pairingError(e);
     }
@@ -282,7 +286,7 @@ export class PairingService {
       path: (kind: string) => {
         this.lastPath.set(id, kind);
       },
-      addresses: (relay: string | undefined, addrs: string[]) => this.moved(id, relay, addrs),
+      addresses: (relay: string | undefined, tokens: RelayToken[], addrs: string[]) => this.moved(id, relay, tokens, addrs),
       ended: () => {
         this.live.delete(transport);
       }
@@ -366,8 +370,9 @@ export class PairingService {
   }
 
   /**
-   * Within the grace the node and its connections never closed: iroh hears the network may have moved and every
-   * connection is probed. Later, a fresh node from the same key
+   * Within BACKGROUND_GRACE_MS the node and its connections stay up: iroh hears the network may have moved and every
+   * connection gets a fast probe (FOREGROUND_PROBE_MS), recycling the stale node on failure. Past the grace (or when
+   * the node is gone), a fresh node from the same key starts without blocking on the old endpoint's close
    */
   enterForeground(): void {
     this.background = false;
@@ -384,14 +389,16 @@ export class PairingService {
     const n = this.node;
     if (n !== undefined && Date.now() - since < BACKGROUND_GRACE_MS) {
       n.networkChanged();
-      this.probeLive();
+      this.probeLive(FOREGROUND_PROBE_MS, n);
       return;
     }
-    // A fresh node reaches the computer over the relay first and finds the LAN path only after, so the next dial waits
-    // for the relay rather than the short LAN guess
-    for (const id of Array.from(this.lastPath.keys())) {
-      if (this.lastPath.get(id) === 'lan') {
-        this.lastPath.delete(id);
+    // Preserve the LAN hint when still on a local network (Wi-Fi / Ethernet); drop it otherwise so the next dial
+    // waits for the relay rather than the short LAN guess
+    if (this.network?.local !== true) {
+      for (const id of Array.from(this.lastPath.keys())) {
+        if (this.lastPath.get(id) === 'lan') {
+          this.lastPath.delete(id);
+        }
       }
     }
     const wanted = this.rebuild || n !== undefined;
@@ -399,6 +406,11 @@ export class PairingService {
     if (wanted) {
       this.liveNode().catch(() => {});
     }
+  }
+
+  /** Tears down the current node immediately so the next dial starts on a fresh endpoint */
+  resetNode(): void {
+    this.dropNode(false, new ConnectionError('Offline', ''));
   }
 
   /** The app stopped following paired computers (an engine by address took over): every connection and the node end */
@@ -416,7 +428,7 @@ export class PairingService {
     return this.lastPath.get(id) === 'lan' && this.network?.local !== false ? LAN_PROBE_MS : RELAY_PROBE_MS;
   }
 
-  private dropNode(rebuildLater: boolean): void {
+  private dropNode(rebuildLater: boolean, reason: ConnectionError = new ConnectionError('Suspended', '')): void {
     const closing = Array.from(this.live);
     this.live.clear();
     this.starting = undefined;
@@ -425,10 +437,35 @@ export class PairingService {
       this.node = undefined;
       this.rebuild = rebuildLater;
     }
-    for (const t of closing) {
-      t.fail(new ConnectionError('Suspended', ''));
+    // Detach and close fire-and-forget before failing wires so foreground return never blocks on dead sockets
+    if (n !== undefined) {
+      n.close().catch(() => {});
     }
-    n?.close();
+    for (const t of closing) {
+      t.fail(reason);
+    }
+  }
+
+  /**
+   * Detaches `stale` if it is still the active node and closes it asynchronously so the next dial starts on a fresh
+   * healthy endpoint instead of reusing a frozen socket
+   */
+  private recycleStaleNode(stale: Node | undefined): void {
+    if (stale !== undefined && this.node !== stale) {
+      return;
+    }
+    const n = this.node;
+    if (n === undefined) {
+      return;
+    }
+    this.node = undefined;
+    this.starting = undefined;
+    const closing = Array.from(this.live);
+    this.live.clear();
+    n.close().catch(() => {});
+    for (const t of closing) {
+      t.fail(new ConnectionError('Offline', ''));
+    }
   }
 
   private async pairingNode(): Promise<Node> {
@@ -468,7 +505,7 @@ export class PairingService {
     // Sent to the background (or dropped) while it started
     if (this.starting !== task || this.background) {
       if (this.node !== n) {
-        n.close();
+        n.close().catch(() => {});
       }
       throw new ConnectionError('Suspended', '');
     }
@@ -494,9 +531,10 @@ export class PairingService {
     return computer;
   }
 
-  private moved(id: string, relay: string | undefined, addrs: string[]): void {
+  private moved(id: string, relay: string | undefined, relayTokens: RelayToken[], addrs: string[]): void {
+    // The whole set of tokens each time: a relay the computer dropped leaves with it
     this.list = this.list.map((c: PairedComputer): PairedComputer => c.id !== id ? c : {
-      id: c.id, name: c.name, model: c.model, version: c.version, relay: relay ?? c.relay,
+      id: c.id, name: c.name, model: c.model, version: c.version, relay: relay ?? c.relay, relayTokens: relayTokens,
       addrs: addrs.length > 0 ? addrs : c.addrs, pairedAt: c.pairedAt
     });
     this.saveList();
@@ -541,7 +579,7 @@ export class PairingService {
         this.lastPath.delete(id);
       }
     }
-    this.probeLive();
+    this.probeLive(NETWORK_PROBE_MS, this.node);
   }
 
   /** The network dropped away at `since` and has not come back: the connections end, and the screens say so */
@@ -555,11 +593,12 @@ export class PairingService {
     }
   }
 
-  /** Every connection asked whether it still carries anything, with the relay's deadline; a silent one ends as offline */
-  private probeLive(): void {
+  /** Every connection asked whether it still carries anything within `withinMs`; a silent one recycles the node and ends as offline */
+  private probeLive(withinMs: number, expectedNode?: Node): void {
     for (const t of Array.from(this.live)) {
-      t.alive(RELAY_PROBE_MS).then((alive: boolean) => {
+      t.alive(withinMs).then((alive: boolean) => {
         if (!alive) {
+          this.recycleStaleNode(expectedNode);
           t.fail(new ConnectionError('Offline', ''));
         }
       });
@@ -568,12 +607,12 @@ export class PairingService {
 }
 
 function addr(c: PairedComputer): Computer {
-  return { id: c.id, relay: c.relay, addrs: c.addrs };
+  return { id: c.id, relay: c.relay, addrs: c.addrs, relayTokens: c.relayTokens };
 }
 
 /** The entry with what the computer's greeting said of itself */
 function greeted(c: PairedComputer, name: string, version: string | undefined): PairedComputer {
-  return { id: c.id, name: name, model: c.model, version: version, relay: c.relay, addrs: c.addrs, pairedAt: c.pairedAt };
+  return { id: c.id, name: name, model: c.model, version: version, relay: c.relay, relayTokens: c.relayTokens, addrs: c.addrs, pairedAt: c.pairedAt };
 }
 
 /** The library's word on the dial that just failed; undefined when it kept none, or was built before it kept any */

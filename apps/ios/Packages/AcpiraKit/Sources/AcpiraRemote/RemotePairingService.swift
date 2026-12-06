@@ -23,11 +23,14 @@ public actor RemotePairingService: PairingService {
   /// How long connections outlive the app going to the background. iOS grants a background task about 30 s, and the
   /// close has to run before that ends
   public static let backgroundGrace: Duration = .seconds(20)
+  /// Probe deadline for live wires on return within `backgroundGrace`
+  public static let foregroundProbeMs: UInt64 = 1_500
+  /// Probe deadline for live wires after an interface or gateway change
+  public static let networkProbeMs: UInt64 = 4_000
   /// How long a network that dropped away entirely may stay away before the connections end: walking out of Wi-Fi
   /// before cellular takes over, or a lift, comes back within seconds, and QUIC outlives the gap
   static let offlineGrace: Duration = .seconds(10)
-  /// The probe deadline once the network moved: the path a link took may be gone, and the way through the relay takes
-  /// longer than a LAN answer
+  /// The dial deadline when reaching a computer over a relay or punching a hole
   static let relayProbeMs: UInt64 = 15_000
 
   /// How this device introduces itself to a computer; nil fields are read from the system when pairing
@@ -41,10 +44,17 @@ public actor RemotePairingService: PairingService {
     }
   }
 
+  typealias NodeFactory = @Sendable (Data, RelayChoice) async throws -> Node
+
   private let keys: any IdentityStore
   private let store: ComputerStore
   private let relays: RelayChoice
   private let device: Device
+  private let makeNode: NodeFactory
+  private let foregroundProbeMs: UInt64
+  private let networkProbeMs: UInt64
+  private let now: @Sendable () -> ContinuousClock.Instant
+  private let watchesNetwork: Bool
   private var list: [PairedComputer]
   private var node: Node?
   private var starting: Task<Node, any Error>?
@@ -53,6 +63,10 @@ public actor RemotePairingService: PairingService {
   private var background = false
   /// When the app last went to the background; the close at the end of the grace belongs to that trip only
   private var backgroundSince: ContinuousClock.Instant?
+  /// Network snapshot taken when entering the background, so returning on the same Wi-Fi preserves LAN hints
+  private var backgroundNetwork: NetworkState?
+  /// In-flight foreground recovery task, coalescing `willEnterForeground` and `scenePhase == .active`
+  private var foregroundTask: (id: UUID, task: Task<Void, Never>)?
   /// When the network last dropped away entirely, while it stays away
   private var offlineSince: ContinuousClock.Instant?
   private var live: [UUID: RemoteConnection] = [:]
@@ -72,12 +86,29 @@ public actor RemotePairingService: PairingService {
   /// `enterBackground()` / `enterForeground()` itself
   public init(directory: URL? = nil, keys: any IdentityStore = KeychainIdentityStore(), relays: RelayChoice = .n0,
               device: Device = Device(), observesLifecycle: Bool = true) {
+    self.init(directory: directory, keys: keys, relays: relays, device: device, observesLifecycle: observesLifecycle,
+              watchesNetwork: true, foregroundProbeMs: Self.foregroundProbeMs, networkProbeMs: Self.networkProbeMs,
+              now: { .now }, makeNode: { try await startNode(secret: $0, relays: $1) })
+  }
+
+  /// Internal initializer allowing tests to inject mock nodes, timing thresholds, and deterministic clocks.
+  init(directory: URL? = nil, keys: any IdentityStore = KeychainIdentityStore(), relays: RelayChoice = .n0,
+       device: Device = Device(), observesLifecycle: Bool = false, watchesNetwork: Bool = false,
+       foregroundProbeMs: UInt64 = RemotePairingService.foregroundProbeMs,
+       networkProbeMs: UInt64 = RemotePairingService.networkProbeMs,
+       now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
+       makeNode: @escaping NodeFactory = { try await startNode(secret: $0, relays: $1) }) {
     store = ComputerStore(directory: directory ?? ComputerStore.defaultDirectory())
     list = store.load()
     self.keys = keys
     self.relays = relays
     self.device = device
     self.observesLifecycle = observesLifecycle
+    self.watchesNetwork = watchesNetwork
+    self.foregroundProbeMs = foregroundProbeMs
+    self.networkProbeMs = networkProbeMs
+    self.now = now
+    self.makeNode = makeNode
   }
 
   // MARK: PairingService
@@ -99,7 +130,7 @@ public actor RemotePairingService: PairingService {
     let me = await introduction()
     do {
       let p = try await node.pairLink(link: link, name: me.name, kind: me.kind, version: me.version, withinMs: 20_000)
-      return try keep(PairedComputer(id: p.id, name: p.name, relay: p.relay, addrs: p.addrs))
+      return try keep(PairedComputer(id: p.id, name: p.name, relay: p.relay, relayTokens: Self.kept(p.relayTokens), addrs: p.addrs))
     } catch {
       let e = PairingError(error)
       guard e == .unreachable, relays != .off else { throw e }
@@ -116,7 +147,7 @@ public actor RemotePairingService: PairingService {
     do {
       let at = ComputerAddr(id: nearby.id, relay: nil, addrs: nearby.addrs)
       let p = try await node.pairCode(computer: at, code: code, name: me.name, kind: me.kind, version: me.version, withinMs: 20_000)
-      return try keep(PairedComputer(id: p.id, name: p.name, model: nearby.model, relay: p.relay, addrs: p.addrs))
+      return try keep(PairedComputer(id: p.id, name: p.name, model: nearby.model, relay: p.relay, relayTokens: Self.kept(p.relayTokens), addrs: p.addrs))
     } catch {
       throw PairingError(error)
     }
@@ -147,7 +178,7 @@ public actor RemotePairingService: PairingService {
     }
     // The stored entry carries the addresses later links reported; the caller's copy may be older
     let known = list.first { $0.id == computer.id } ?? computer
-    let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs)
+    let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs, relayTokens: Self.given(known.relayTokens))
     let link: Link
     dialing[computer.id, default: 0] += 1
     defer { dialing[computer.id, default: 1] -= 1 }
@@ -166,7 +197,7 @@ public actor RemotePairingService: PairingService {
     let key = UUID()
     let hooks = RemoteConnection.Hooks(
       path: { [weak self] kind in Task { await self?.reached(id, on: kind) } },
-      addresses: { [weak self] relay, addrs in Task { await self?.moved(id, relay: relay, addrs: addrs) } },
+      addresses: { [weak self] relay, tokens, addrs in Task { await self?.moved(id, relay: relay, relayTokens: tokens, addrs: addrs) } },
       ended: { [weak self] in Task { await self?.ended(key) } }
     )
     let connection = RemoteConnection(link: link, computerId: id, hooks: hooks)
@@ -209,7 +240,7 @@ public actor RemotePairingService: PairingService {
     if network?.satisfied == false { return .offline }
     guard let node = try? await liveNode() else { return nil }
     let known = list.first { $0.id == computer.id } ?? computer
-    let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs)
+    let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs, relayTokens: Self.given(known.relayTokens))
     do {
       let link = try await node.connect(computer: at, protocolVersion: Int64(SidecarProtocol.version), withinMs: probeMs(computer.id))
       defer { link.close() }
@@ -247,35 +278,72 @@ public actor RemotePairingService: PairingService {
   /// The app went to the background: after `grace` (shorter when iOS grants less time), unless it came back meanwhile,
   /// end every connection and close the node. No new dial starts in between
   public func enterBackground(grace: Duration = backgroundGrace) async {
+    foregroundTask?.task.cancel()
+    foregroundTask = nil
     background = true
-    let since = ContinuousClock.now
+    let since = now()
     backgroundSince = since
+    backgroundNetwork = network
     try? await Task.sleep(for: grace)
     // Back meanwhile, or this trip's close was overtaken by a later one
     guard background, backgroundSince == since else { return }
-    await dropNode(rebuildLater: true)
+    dropNode(rebuildLater: true)
   }
 
-  /// The app is back. Within the grace the node and its connections never closed: iroh hears the network may have
-  /// moved and every connection is probed. Later, a fresh node from the same key, whether or not the background close
-  /// got to run (iOS may suspend the app before it does, and an endpoint can come back silently dead)
+  /// The app is back. Within `backgroundGrace` (`away < backgroundGrace + 2 s`) while the node is still alive, notify
+  /// iroh and fast-probe every live wire (`foregroundProbeMs = 1_500 ms`): healthy wires keep going with zero
+  /// reconnect, while silently dead wires immediately recycle the stale node and fail as `.offline`. Past the grace
+  /// (or once the node dropped), immediately detach and rebuild a fresh node without awaiting the old node's close.
+  /// Idempotent when invoked by both `willEnterForeground` and SwiftUI `scenePhase == .active`.
   public func enterForeground() async {
-    let away = backgroundSince.map { ContinuousClock.now - $0 }
-    background = false
-    backgroundSince = nil
-    if let node, let away, away < Self.backgroundGrace + .seconds(2) {
-      node.networkChanged()
-      probeLive()
+    if let inFlight = foregroundTask {
+      await inFlight.task.value
       return
     }
-    // Never left (a foreground notice without a background one): nothing to rebuild
-    if node != nil, away == nil { return }
-    // A fresh node reaches the computer over the relay first and finds the LAN path only after, so the next dial
-    // waits for the relay rather than the LAN guess: round trips on that first path can run to seconds
-    lastPath = lastPath.filter { $0.value != .lan }
+    guard background || backgroundSince != nil else { return }
+    let away = backgroundSince.map { now() - $0 }
+    let previousNetwork = backgroundNetwork
+    background = false
+    backgroundSince = nil
+    backgroundNetwork = nil
+
+    // Preserve LAN hints when Wi-Fi/Ethernet stayed on the same router across the background trip.
+    if network?.local == false || network?.gateways != previousNetwork?.gateways {
+      lastPath = lastPath.filter { $0.value != .lan }
+    }
+
+    if let node, let away, away < Self.backgroundGrace + .seconds(2) {
+      node.networkChanged()
+      let probeMs = foregroundProbeMs
+      let id = UUID()
+      let task = Task<Void, Never> { [weak self] in
+        await self?.probeLive(withinMs: probeMs, recycleOnAnyFailure: true)
+      }
+      foregroundTask = (id: id, task: task)
+      await task.value
+      if foregroundTask?.id == id { foregroundTask = nil }
+      return
+    }
+
+    // Past backgroundGrace or already dropped: detach old endpoint (fire-and-forget close) and rebuild afresh immediately.
     let wanted = rebuild || node != nil
-    await dropNode(rebuildLater: false)
-    if wanted { _ = try? await liveNode() }
+    dropNode(rebuildLater: false)
+    if wanted {
+      let id = UUID()
+      let task = Task<Void, Never> { [weak self] in
+        _ = try? await self?.liveNode()
+      }
+      foregroundTask = (id: id, task: task)
+      await task.value
+      if foregroundTask?.id == id { foregroundTask = nil }
+    }
+  }
+
+  /// Detaches the current endpoint (closing it in the background) so the next dial starts on a fresh healthy node.
+  public func resetNode() async {
+    foregroundTask?.task.cancel()
+    foregroundTask = nil
+    dropNode(rebuildLater: false, reason: .offline)
   }
 
   /// The deadline a connect or a probe gets: an answer on the LAN comes within milliseconds, so 3 s without one means
@@ -286,15 +354,22 @@ public actor RemotePairingService: PairingService {
 
   // MARK: Internals
 
-  private func dropNode(rebuildLater: Bool) async {
-    for c in live.values { c.fail(.suspended) }
+  /// Detaches the current node and fails live wires synchronously; closes the old node off the critical path.
+  private func dropNode(rebuildLater: Bool, reason: ConnectionError = .suspended) {
+    let wires = Array(live.values)
     live = [:]
     starting?.cancel()
     starting = nil
-    if let n = node {
-      node = nil
+    let stale = node
+    node = nil
+    if stale != nil {
       rebuild = rebuildLater
-      await n.close()
+    } else if !rebuildLater {
+      rebuild = false
+    }
+    for c in wires { c.fail(reason) }
+    if let stale {
+      Task.detached { await stale.close() }
     }
   }
 
@@ -313,22 +388,30 @@ public actor RemotePairingService: PairingService {
     if let starting { return try await starting.value }
     let key = try identityKey()
     let relays = relays
-    let task = Task { try await startNode(secret: key, relays: relays) }
+    let factory = makeNode
+    let task = Task { try await factory(key, relays) }
     starting = task
     let n: Node
     do {
       n = try await task.value
     } catch {
-      starting = nil
+      if starting == task { starting = nil }
       throw error
     }
-    starting = nil
+    if starting == task { starting = nil }
     // Sent to the background while it started
     if background {
-      await n.close()
+      Task.detached { await n.close() }
       throw ConnectionError.suspended
     }
-    if let node { return node }
+    if task.isCancelled {
+      Task.detached { await n.close() }
+      throw CancellationError()
+    }
+    if let node {
+      Task.detached { await n.close() }
+      return node
+    }
     node = n
     return n
   }
@@ -356,10 +439,25 @@ public actor RemotePairingService: PairingService {
     try? store.save(list)
   }
 
-  private func moved(_ id: String, relay: String?, addrs: [String]) {
+  /// The computer's own relays as the store keeps them, and as a dial hands them back
+  private static func kept(_ tokens: [RelayToken]) -> [PairedRelay]? {
+    tokens.isEmpty ? nil : tokens.map { PairedRelay(url: $0.url, token: $0.token) }
+  }
+
+  private static func given(_ relays: [PairedRelay]?) -> [RelayToken] {
+    (relays ?? []).map { RelayToken(url: $0.url, token: $0.token) }
+  }
+
+  private func moved(_ id: String, relay: String?, relayTokens: [RelayToken], addrs: [String]) {
     guard let i = list.firstIndex(where: { $0.id == id }) else { return }
-    if let relay { list[i].relay = relay }
-    if !addrs.isEmpty { list[i].addrs = addrs }
+    let nextRelay = relay ?? list[i].relay
+    // The whole set each time: a relay the computer dropped leaves with it
+    let nextTokens = Self.kept(relayTokens)
+    let nextAddrs = addrs.isEmpty ? list[i].addrs : addrs
+    guard list[i].relay != nextRelay || list[i].relayTokens != nextTokens || list[i].addrs != nextAddrs else { return }
+    list[i].relay = nextRelay
+    list[i].relayTokens = nextTokens
+    list[i].addrs = nextAddrs
     try? store.save(list)
   }
 
@@ -384,7 +482,9 @@ public actor RemotePairingService: PairingService {
   /// NWPathMonitor and, on iOS, the app's lifecycle; started with the first node
   private func watchSystem() {
     guard watchers.isEmpty else { return }
-    watchers.append(NetworkWatch { [weak self] state in Task { await self?.networkChanged(state) } })
+    if watchesNetwork {
+      watchers.append(NetworkWatch { [weak self] state in Task { await self?.networkChanged(state) } })
+    }
     #if canImport(UIKit)
       if observesLifecycle {
         Task { @MainActor [weak self] in
@@ -401,14 +501,14 @@ public actor RemotePairingService: PairingService {
     watchers.append(watcher)
   }
 
-  private func networkChanged(_ state: NetworkState) {
+  func networkChanged(_ state: NetworkState) async {
     let before = network
     network = state
     // The monitor's first report is the network as it is, not a change
     guard let before, before != state else { return }
     node?.networkChanged()
     guard state.satisfied else {
-      let since = ContinuousClock.now
+      let since = now()
       if offlineSince == nil { offlineSince = since }
       Task { [weak self] in
         try? await Task.sleep(for: Self.offlineGrace)
@@ -417,9 +517,11 @@ public actor RemotePairingService: PairingService {
       return
     }
     offlineSince = nil
-    // The LAN a computer was reached on may not be this one: the next dial waits for the relay
-    lastPath = lastPath.filter { $0.value != .lan }
-    probeLive()
+    // Only clear LAN hints when leaving local Wi-Fi/Ethernet or moving to a different router
+    if !state.local || state.gateways != before.gateways {
+      lastPath = lastPath.filter { $0.value != .lan }
+    }
+    await probeLive(withinMs: networkProbeMs, recycleOnAnyFailure: false)
   }
 
   /// The network dropped away at `since` and has not come back: the connections end, and the screens say so
@@ -428,14 +530,49 @@ public actor RemotePairingService: PairingService {
     for c in live.values { c.fail(.other(Self.noNetwork)) }
   }
 
-  /// Every connection asked whether it still carries anything, with the relay's deadline; a silent one ends as offline
-  /// and its owner dials again
-  private func probeLive() {
-    for c in live.values {
-      Task {
-        if await !c.alive(withinMs: Self.relayProbeMs) { c.fail(.offline) }
+  /// Probes every live wire within `withinMs`. Any silent wire ends as `.offline`, and the node is recycled (detached
+  /// with a fire-and-forget close) either on any failure (short-background fast probe) or once no healthy live wire
+  /// remains (network interface/gateway change).
+  private func probeLive(withinMs: UInt64, recycleOnAnyFailure: Bool) async {
+    let probedNode = node
+    let entries = Array(live)
+    guard !entries.isEmpty else { return }
+    let dead = await withTaskGroup(of: (UUID, RemoteConnection)?.self) { group in
+      for (key, conn) in entries {
+        group.addTask {
+          let ok = await conn.alive(withinMs: withinMs)
+          return ok ? nil : (key, conn)
+        }
+      }
+      var failed: [(UUID, RemoteConnection)] = []
+      for await result in group {
+        if let result { failed.append(result) }
+      }
+      return failed
+    }
+    guard !Task.isCancelled, !dead.isEmpty else { return }
+
+    var toFail: [RemoteConnection] = []
+    for (key, conn) in dead {
+      if live.removeValue(forKey: key) != nil {
+        toFail.append(conn)
       }
     }
+    let shouldRecycle = probedNode != nil && node === probedNode && (recycleOnAnyFailure || live.isEmpty)
+    if shouldRecycle, let stale = node {
+      node = nil
+      starting?.cancel()
+      starting = nil
+      // Any remaining wires from the probed snapshot belonged to the recycled endpoint and cannot outlive its close.
+      let probedKeys = Set(entries.map(\.0))
+      for key in probedKeys {
+        if let conn = live.removeValue(forKey: key) {
+          toFail.append(conn)
+        }
+      }
+      Task.detached { await stale.close() }
+    }
+    for conn in toFail { conn.fail(.offline) }
   }
 }
 

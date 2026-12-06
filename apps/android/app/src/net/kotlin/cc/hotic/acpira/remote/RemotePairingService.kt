@@ -9,6 +9,7 @@ import cc.hotic.acpira.sync.ConnectionError
 import cc.hotic.acpira.sync.NearbyComputer
 import cc.hotic.acpira.sync.PairedComputer
 import cc.hotic.acpira.sync.PairedConnection
+import cc.hotic.acpira.sync.PairedRelay
 import cc.hotic.acpira.sync.PairingError
 import cc.hotic.acpira.sync.PairingService
 import cc.hotic.acpira.sync.PathKind
@@ -35,11 +36,13 @@ import uniffi.acpira_mobile.DialStep
 import uniffi.acpira_mobile.Link
 import uniffi.acpira_mobile.Node
 import uniffi.acpira_mobile.RelayChoice
+import uniffi.acpira_mobile.RelayToken
 import uniffi.acpira_mobile.decodeLink
 import uniffi.acpira_mobile.generateKey
 import uniffi.acpira_mobile.startNode
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * `PairingService` over acpira-mobile (apps/ios AcpiraRemote/RemotePairingService.swift): the identity key sealed by the
@@ -67,8 +70,10 @@ class RemotePairingService(
   /** Rebuild the node on the way back from the background (it was in use before) */
   private var rebuild = false
   @Volatile private var background = false
-  /** When the app last went to the background; the close at the end of the grace belongs to that trip only */
-  private var backgroundSince: Long? = null
+  /** Monotonic lifecycle transition counter so an older background launch never overwrites a newer return */
+  private val lifecycleEpoch = AtomicLong(0L)
+  /** Monotonic ns when the app entered background (0 while in front), read atomically on foreground return */
+  private val backgroundTripSince = AtomicLong(0L)
   private var backgroundClose: Job? = null
   /** When the network last dropped away entirely, while it stays away */
   private var offlineSince: Long? = null
@@ -94,7 +99,7 @@ class RemotePairingService(
     val node = pairingNode()
     try {
       val p = node.pairLink(link, deviceName(), deviceType(), appVersion(), PAIR_MS.toULong())
-      return keep(PairedComputer(id = p.id, name = p.name, relay = p.relay, addrs = p.addrs))
+      return keep(PairedComputer(id = p.id, name = p.name, relay = p.relay, relayTokens = kept(p.relayTokens), addrs = p.addrs))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -115,7 +120,7 @@ class RemotePairingService(
       val p = node.pairCode(at, code, deviceName(), deviceType(), appVersion(), PAIR_MS.toULong())
       // The addresses the code exchange just reached it on go first: the likeliest to answer the first dial
       val addrs = nearby.addrs.filter { it in p.addrs } + p.addrs.filter { it !in nearby.addrs }
-      return keep(PairedComputer(id = p.id, name = p.name, model = nearby.model, relay = p.relay, addrs = addrs))
+      return keep(PairedComputer(id = p.id, name = p.name, model = nearby.model, relay = p.relay, relayTokens = kept(p.relayTokens), addrs = addrs))
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -174,7 +179,7 @@ class RemotePairingService(
     val key = UUID.randomUUID().toString()
     val hooks = RemoteConnection.Hooks(
       path = { kind -> scope.launch { lock.withLock { lastPath[id] = kind } } },
-      addresses = { relay, addrs -> scope.launch { moved(id, relay, addrs) } },
+      addresses = { relay, tokens, addrs -> scope.launch { moved(id, relay, tokens, addrs) } },
       ended = { scope.launch { lock.withLock { live.remove(key) } } },
     )
     val connection = RemoteConnection(link, id, scope, hooks)
@@ -232,15 +237,17 @@ class RemotePairingService(
 
   /** After the grace, unless the app came back meanwhile, every connection ends and the node closes */
   override fun enterBackground() {
-    background = true
+    val trip = lifecycleEpoch.incrementAndGet()
     val since = System.nanoTime()
+    background = true
+    backgroundTripSince.set(since)
     scope.launch {
       lock.withLock {
-        backgroundSince = since
+        if (lifecycleEpoch.get() != trip) return@withLock
         backgroundClose?.cancel()
         backgroundClose = scope.launch {
           delay(BACKGROUND_GRACE_MS)
-          val still = lock.withLock { background && backgroundSince == since }
+          val still = lock.withLock { background && lifecycleEpoch.get() == trip }
           if (still) dropNode(rebuildLater = true)
         }
       }
@@ -248,31 +255,45 @@ class RemotePairingService(
   }
 
   /**
-   * Within the grace the node and its connections never closed: iroh hears the network may have moved and every
-   * connection is probed. Later, a fresh node from the same key
+   * Within [BACKGROUND_GRACE_MS] the node and its connections stay up: iroh hears the network may have moved and every
+   * connection gets a fast probe ([FOREGROUND_PROBE_MS]), recycling the stale node on failure. Past the grace (or when
+   * the node is gone), a fresh node from the same key starts without blocking on the old endpoint's shutdown
    */
   override fun enterForeground() {
     background = false
-    scope.launch {
-      val (n, away) = lock.withLock {
-        backgroundClose?.cancel()
-        backgroundClose = null
-        val away = backgroundSince?.let { (System.nanoTime() - it) / 1_000_000 }
-        backgroundSince = null
-        node to away
-      }
-      // Never left: Android starts the activity (a foreground notice) on launch too, while the first dial may be
-      // starting the node; dropping it here cancelled that dial
-      if (away == null) return@launch
-      if (n != null && away < BACKGROUND_GRACE_MS) {
-        n.networkChanged()
-        probeLive()
-        return@launch
-      }
-      val wanted = lock.withLock { rebuild } || n != null
-      dropNode(rebuildLater = false)
-      if (wanted) runCatching { liveNode() }
+    scope.launch { enterForegroundSuspend() }
+  }
+
+  override suspend fun enterForegroundSuspend() {
+    lifecycleEpoch.incrementAndGet()
+    background = false
+    val since = backgroundTripSince.getAndSet(0L)
+    val n = lock.withLock {
+      backgroundClose?.cancel()
+      backgroundClose = null
+      node
     }
+    // Never left: Android starts the activity (a foreground notice) on launch too, while the first dial may be
+    // starting the node; dropping it here cancelled that dial
+    if (since == 0L) return
+    val awayMs = (System.nanoTime() - since) / 1_000_000
+    if (n != null && awayMs < BACKGROUND_GRACE_MS) {
+      n.networkChanged()
+      probeLive(FOREGROUND_PROBE_MS, recycleOnFailure = true, expectedNode = n)
+      return
+    }
+    val wanted = lock.withLock {
+      // Preserve the LAN hint when still on a local network (Wi-Fi / Ethernet); drop it otherwise so the next dial
+      // waits for the relay instead of spending the LAN deadline on a cellular link
+      if (network?.local != true) lastPath.entries.removeAll { it.value == PathKind.lan }
+      rebuild || n != null
+    }
+    dropNode(rebuildLater = false)
+    if (wanted) runCatching { liveNode() }
+  }
+
+  override suspend fun resetNode() {
+    dropNode(rebuildLater = false, reason = ConnectionError.Offline)
   }
 
   /**
@@ -284,7 +305,7 @@ class RemotePairingService(
 
   // Internals
 
-  private suspend fun dropNode(rebuildLater: Boolean) {
+  private suspend fun dropNode(rebuildLater: Boolean, reason: ConnectionError = ConnectionError.Suspended) {
     val (closing, n) = lock.withLock {
       val closing = live.values.toList()
       live.clear()
@@ -297,8 +318,28 @@ class RemotePairingService(
       }
       closing to n
     }
-    closing.forEach { it.fail(ConnectionError.Suspended) }
-    n?.shutdown()
+    // Detach before failing wires and shut down fire-and-forget so foreground return never blocks 3s on dead sockets
+    if (n != null) scope.launch { runCatching { n.shutdown() } }
+    closing.forEach { it.fail(reason) }
+  }
+
+  /**
+   * Detaches [stale] if it is still the active node and shuts it down asynchronously so the next dial starts on a
+   * fresh healthy endpoint instead of reusing a frozen socket
+   */
+  private suspend fun recycleStaleNode(stale: Node?) {
+    val (closing, detached) = lock.withLock {
+      if (stale != null && node !== stale) return
+      val n = node ?: return
+      node = null
+      starting?.cancel()
+      starting = null
+      val closing = live.values.toList()
+      live.clear()
+      closing to n
+    }
+    scope.launch { runCatching { detached.shutdown() } }
+    closing.forEach { it.fail(ConnectionError.Offline) }
   }
 
   private suspend fun pairingNode(): Node = try {
@@ -332,7 +373,7 @@ class RemotePairingService(
     // Sent to the background while it started
     if (background) {
       lock.withLock { if (starting === task) starting = null }
-      n.shutdown()
+      scope.launch { runCatching { n.shutdown() } }
       throw ConnectionError.Suspended
     }
     return lock.withLock {
@@ -358,9 +399,22 @@ class RemotePairingService(
     computer
   }
 
-  private suspend fun moved(id: String, relay: String?, addrs: List<String>) = lock.withLock {
-    list = list.map { if (it.id == id) it.copy(relay = relay ?: it.relay, addrs = addrs.ifEmpty { it.addrs }) else it }
-    runCatching { store.save(list) }
+  private suspend fun moved(id: String, relay: String?, relayTokens: List<RelayToken>, addrs: List<String>) = lock.withLock {
+    val nextTokens = kept(relayTokens)
+    val nextRelay = relay?.takeIf { it.isNotEmpty() }
+    var changed = false
+    // The whole set of tokens each time: a relay the computer dropped leaves with it
+    list = list.map { cur ->
+      if (cur.id != id) return@map cur
+      val updated = cur.copy(
+        relay = nextRelay ?: cur.relay,
+        relayTokens = nextTokens,
+        addrs = addrs.ifEmpty { cur.addrs },
+      )
+      if (updated != cur) changed = true
+      updated
+    }
+    if (changed) runCatching { store.save(list) }
   }
 
   /** The default network's changes; started with the first node. Called under [lock] */
@@ -390,7 +444,7 @@ class RemotePairingService(
       // The LAN a computer was reached on may not be this one: the next dial waits for the relay
       lastPath.entries.removeAll { it.value == PathKind.lan }
     }
-    probeLive()
+    probeLive(NETWORK_PROBE_MS, recycleOnFailure = true, expectedNode = n)
   }
 
   /** The network dropped away at [since] and has not come back: the connections end, and the screens say so */
@@ -403,13 +457,23 @@ class RemotePairingService(
     closing.forEach { it.fail(ConnectionError.Other(NO_NETWORK)) }
   }
 
-  /** Every connection asked whether it still carries anything, with the relay's deadline; a silent one ends as offline */
-  private suspend fun probeLive() {
+  /** Every connection asked whether it still carries anything within [withinMs]; a silent one ends as offline */
+  private suspend fun probeLive(withinMs: Long, recycleOnFailure: Boolean = false, expectedNode: Node? = null) {
     val wires = lock.withLock { live.values.toList() }
-    for (c in wires) scope.launch { if (!c.alive(RELAY_PROBE_MS)) c.fail(ConnectionError.Offline) }
+    for (c in wires) {
+      scope.launch {
+        if (!c.alive(withinMs)) {
+          if (recycleOnFailure) recycleStaleNode(expectedNode)
+          c.fail(ConnectionError.Offline)
+        }
+      }
+    }
   }
 
-  private fun addr(c: PairedComputer) = ComputerAddr(c.id, c.relay, c.addrs)
+  private fun addr(c: PairedComputer) = ComputerAddr(c.id, c.relay, c.addrs, c.relayTokens.map { RelayToken(it.url, it.token) })
+
+  /** The computer's own relays as the store keeps them */
+  private fun kept(tokens: List<RelayToken>) = tokens.map { PairedRelay(it.url, it.token) }
 
   /** The name the computer's device list shows: the one set in the system's settings, else the model */
   private fun deviceName(): String =
@@ -458,10 +522,14 @@ class RemotePairingService(
     /** What a connection reports while the device has no network at all */
     const val NO_NETWORK = "no network"
     const val BACKGROUND_GRACE_MS = 20_000L
+    /** Fast probe deadline when returning within [BACKGROUND_GRACE_MS] */
+    const val FOREGROUND_PROBE_MS = 1_500L
+    /** Probe deadline after a network switch */
+    const val NETWORK_PROBE_MS = 4_000L
     /** A network that dropped away entirely may stay away this long before the connections end */
     const val OFFLINE_GRACE_MS = 10_000L
     const val LAN_PROBE_MS = 3_000L
-    /** The probe deadline once the network moved: the way through the relay takes longer than a LAN answer */
+    /** The dial deadline once the network moved: the way through the relay takes longer than a LAN answer */
     const val RELAY_PROBE_MS = 15_000L
     const val PAIR_MS = 20_000L
     const val PATH_WAIT_MS = 1_000L

@@ -184,6 +184,7 @@ nonisolated final class PreviewConnection: PairedConnection {
   private let pathSink: AsyncStream<PathKind>.Continuation
   private let frameStream: AsyncThrowingStream<String, Error>
   private let frameSink: AsyncThrowingStream<String, Error>.Continuation
+  private let closed = Mutex(false)
 
   init(path: PathKind) {
     (pathStream, pathSink) = AsyncStream.makeStream(of: PathKind.self)
@@ -194,8 +195,10 @@ nonisolated final class PreviewConnection: PairedConnection {
   func paths() -> AsyncStream<PathKind> { pathStream }
   func frames() -> AsyncThrowingStream<String, Error> { frameStream }
   func send(_ text: String) async throws {}
+  func probe(withinMs: UInt64) async -> Bool { !closed.withLock { $0 } }
 
   func close() {
+    closed.withLock { $0 = true }
     pathSink.finish()
     frameSink.finish()
   }

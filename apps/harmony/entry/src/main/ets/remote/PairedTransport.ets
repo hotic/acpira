@@ -1,5 +1,5 @@
 import { EngineTransport, TransportHandlers } from '../wire/EngineClient';
-import { failureDetail, failureKind, Link, LinkEvent } from './Net';
+import { failureDetail, failureKind, Link, LinkEvent, RelayToken } from './Net';
 
 // A wire to a paired computer's engine over an acpira-mobile link (apps/ios AcpiraRemote/RemoteConnection.swift,
 // apps/android remote/RemoteConnection.kt): envelope lines both ways, plus the path the link travels on. One transport is
@@ -43,7 +43,7 @@ export function connectionError(e: Object | undefined): ConnectionError {
 /** What the pairing service hears from a transport */
 export interface TransportHooks {
   path: (kind: string) => void;
-  addresses: (relay: string | undefined, addrs: string[]) => void;
+  addresses: (relay: string | undefined, relayTokens: RelayToken[], addrs: string[]) => void;
   ended: () => void;
 }
 
@@ -151,7 +151,7 @@ export class PairedTransport implements EngineTransport {
         if (event.kind === 'envelope' && event.line !== undefined) {
           handlers.frame(event.line);
         } else if (event.kind === 'addresses') {
-          this.hooks.addresses(event.relay, event.addrs ?? []);
+          this.hooks.addresses(event.relay, event.relayTokens ?? [], event.addrs ?? []);
         }
         // `denied`: the engine never saw it and no answer comes; nothing the phone sends today is refused
       }

@@ -24,7 +24,6 @@ import cc.hotic.acpira.design.AcpiraTheme
 import cc.hotic.acpira.remote.Remote
 import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.LaunchOptions
-import cc.hotic.acpira.store.PairLink
 import cc.hotic.acpira.store.PairingModel
 import cc.hotic.acpira.store.Wire
 import cc.hotic.acpira.store.openLink
@@ -161,7 +160,7 @@ class MainActivity : ComponentActivity() {
     if (!holding) return
     holding = false
     cc.hotic.acpira.store.AttentionService.stop(this)
-    if (!inFront) pairing?.service?.enterBackground()
+    if (!inFront) pairing?.enterBackground()
   }
 
   /** A tapped notice: the session it names on the computer it came from */
@@ -238,10 +237,8 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     inFront = true
     model?.setAway(false)
-    val pairing = pairing ?: return
-    pairing.service.enterForeground()
-    // Back from the background, where the service closed the wire: dial the followed computer again
-    if (pairing.loaded && pairing.connection == null && pairing.selected != null && pairing.link != PairLink.Connecting) pairing.connectSelected()
+    // Awaits the service's foreground rebuild/probe before deciding whether to dial so onStart() never races dropNode()
+    pairing?.resumeFromForeground()
   }
 
   override fun onStop() {
@@ -249,7 +246,7 @@ class MainActivity : ComponentActivity() {
     inFront = false
     model?.setAway(true)
     // While the running-turn service holds the wire, the grace starts only once it lets go
-    if (!holding) pairing?.service?.enterBackground()
+    if (!holding) pairing?.enterBackground()
     super.onStop()
   }
 

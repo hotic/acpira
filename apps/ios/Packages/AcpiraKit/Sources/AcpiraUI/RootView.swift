@@ -365,9 +365,9 @@ public struct RootView: View {
       // Away in the background, back once active; a passing inactive phase (the app switcher, a sheet) changes nothing
       if now == .background { model.setAway(true) } else if now == .active { model.setAway(false) }
       if now != .inactive { pairing?.front = now == .active }
-      // Back from the background, where the service closed the wire: dial the followed computer again
-      if now == .active, let pairing, pairing.connection == nil, pairing.selected != nil, pairing.link.canAutoRedial {
-        pairing.connectSelected(resuming: true)
+      // Back from the background: let the service clear background state and probe or rebuild its endpoint before dialing
+      if now == .active, let pairing {
+        pairing.resumeFromForeground()
       }
       // Notifications may have been switched in the system's Settings meanwhile
       if now == .active { Task { await push.refresh() } }
