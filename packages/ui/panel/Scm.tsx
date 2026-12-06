@@ -52,16 +52,17 @@ const DONE_FLASH_MS = 900;
 // Tactile press feedback on interactive controls; disabled controls stay still
 const PRESS = 'enabled:active:scale-[0.95] transition-[color,background-color,border-color,transform] duration-(--dur)';
 
-// Wrapped in a span rather than spinning the SVG directly so Blink keeps the transform on the compositor
+// Wrapped in a span rather than spinning the SVG directly so Blink keeps the transform on the compositor;
+// size-full! overrides parent IconButton [&_svg]:size-icon rules so the rotating box and SVG share one centre
 const Spin = ({ className = 'size-icon', strokeWidth = 1.75 }: { className?: string; strokeWidth?: number }) => (
-  <span className={cn('inline-flex shrink-0 animate-spin live-spin', className)}>
-    <LoaderCircle className="size-full" strokeWidth={strokeWidth} />
+  <span className={cn('inline-flex shrink-0 items-center justify-center animate-spin live-spin', className)}>
+    <LoaderCircle className="size-full!" strokeWidth={strokeWidth} />
   </span>
 );
 
 const DoneTick = ({ className = 'size-3' }: { className?: string }) => (
-  <span className={cn('fade-in inline-flex shrink-0 text-ok', className)}>
-    <Check className="size-full" strokeWidth={2.25} />
+  <span className={cn('fade-in inline-flex shrink-0 items-center justify-center text-ok', className)}>
+    <Check className="size-full!" strokeWidth={2.25} />
   </span>
 );
 
@@ -613,8 +614,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   }, []);
   const [mine, setMine] = useState<ProjectChange[]>(() => lastRead.changes.get(sessionId) ?? []);
   const [asking, setAsking] = useState<string[] | undefined>();
-  // Cross-fade only the part that actually switched, never on first paint or unrelated toggles
-  const [repoSwitched, setRepoSwitched] = useState(false);
+  // Cross-fade only when toggling tree vs list view, never on first paint, unrelated toggles, or repo switches
   const [viewSwitched, setViewSwitched] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fadeList = useScrollFade<HTMLDivElement>(), fadeGraph = useScrollFade<HTMLDivElement>();
@@ -670,15 +670,24 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     return () => { window.removeEventListener('focus', onFocus); clearInterval(timer); };
   }, [shown, running, load]);
   // Another repository picked: its last answer at once, its own message, a fresh read behind them
+  const syncRepoState = (dir: string) => {
+    memory.picked = dir;
+    setStatus(memory.status.get(dir));
+    setText(memory.drafts.get(dir) ?? '');
+    setCommits(undefined);
+    setExpandedCommits(prev => (prev.size ? new Set() : prev));
+  };
   useEffect(() => {
     if (!curDir) return;
-    memory.picked = curDir;
-    setStatus(memory.status.get(curDir));
-    setText(memory.drafts.get(curDir) ?? '');
-    setCommits(undefined);
-    setExpandedCommits(new Set());
+    syncRepoState(curDir);
     if (shown) void load();
   }, [curDir]);
+  const pickRepo = (dir: string) => {
+    if (dir === cur?.dir) return;
+    setViewSwitched(false);
+    setPicked(dir);
+    syncRepoState(dir);
+  };
   useEffect(() => { if (shown && fold.graph && curDir) void loadLog(curDir); }, [shown, fold.graph, curDir, loadLog]);
 
   const refresh = useCallback(() => {
@@ -917,7 +926,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       {!!repos?.length && (
         <div className={cn('shrink-0', SIDES)}>
           <div role="tree" aria-label={t('scm.repos')} className={cn('@container/repos scroll-thin', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
-            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => { if (r.dir !== cur?.dir) { setRepoSwitched(true); setPicked(r.dir); } }} act={act} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
+            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
           </div>
           {/* The Pane title row below centres 12px glyphs in --row, adding ~7px optical slack above its ink; mt-gap balances the solid row edge above the rule against that slack below it. */}
           <div role="presentation" className={cn(RULE, 'mt-gap')} />
@@ -934,11 +943,11 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 <span key={tree ? 'list' : 'tree'} className={cn('inline-flex', viewSwitched && 'fade-in')}>{tree ? <List strokeWidth={1.5} /> : <ListTree strokeWidth={1.5} />}</span>
               </IconButton>
               <IconButton size="sm" className={cn(SECTION_ICON, PRESS, END_ALIGN, 'text-fg-3')} title={t('common.refresh')} aria-label={t('common.refresh')} onClick={refresh}>
-                <span className={cn('inline-flex', refreshing && 'animate-spin live-spin')}><RefreshCw strokeWidth={1.5} /></span>
+                <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RefreshCw strokeWidth={1.5} /></span>
               </IconButton>
             </>}>
             {/* The title row's bottom slack couples tightly to the message box; gap-chip-gap binds message + commit into one form, while pb-gap separates the form from the file list below. */}
-            <div className={cn('flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pb-gap', repoSwitched && 'fade-in')} key={`form:${cur.dir}`}>
+            <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pb-gap">
               <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
                 <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false} placeholder={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })} aria-label={t('scm.messageLabel')}
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
@@ -958,7 +967,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 <CommitMenu disabled={!canCommit} onPick={mode => void commit(mode)} />
               </div>
             </div>
-            <div key={`list:${listScope}`} ref={fadeList} style={EDGE} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', (repoSwitched || viewSwitched) && 'fade-in')}>
+            <div key={`list:${listScope}`} ref={fadeList} style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
               <ScmFlip scope={listScope} layout={listLayout}>
                 {staged.length > 0 && (
                   <Group id="staged" label={t('scm.staged')} count={staged.length} open={fold.staged} onToggle={() => flip('staged')}
@@ -976,9 +985,6 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                     </>}>
                     <Changes changes={changes} staged={false} label={t('scm.unstaged')} acts={acts} both={both} />
                   </Group>
-                )}
-                {status && !staged.length && !changes.length && (
-                  <div data-scm-row="clean" style={stylesAt(0).row} className="flex min-h-row items-center text-2 text-fg-3">{t('scm.clean')}</div>
                 )}
                 {status?.cut && <div style={stylesAt(0).row} className="flex min-h-row items-center text-3 text-fg-3">{t('scm.cut')}</div>}
               </ScmFlip>
