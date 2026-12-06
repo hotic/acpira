@@ -33,12 +33,18 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
   // A relay change restarts the gateway: what it ran on stays shown until it answers again
   const known = useRef(gateway?.relays);
   if (gateway) known.current = gateway.relays;
-  const relays = known.current;
-  // As the switch: the pick shows at once and the engine's state takes over once its op settles. Own relays send no op
-  // until an address is given (the gateway keeps what it runs on), so that pick holds
-  const [pick, setPick] = useState<RelayPick>();
-  useEffect(() => { if (!view.busy) setPick(p => p === 'custom' ? p : undefined); }, [gateway?.relays.mode, view.busy, view.error]);
-  const relay: RelayPick = pick ?? relays?.mode ?? 'n0';
+  // What was sent reads as saved until the engine answers (the restarted gateway is back, it reports the same, or it
+  // refused), so the pick shows at once and a second edit builds on the first instead of on the list before it
+  const [sent, setSent] = useState<Relays>();
+  const restarted = useRef(false);
+  if (sent && !gateway) restarted.current = true;
+  useEffect(() => { if (sent && gateway && (restarted.current || sameRelays(gateway.relays, sent))) setSent(undefined); }, [gateway, sent]);
+  useEffect(() => setSent(undefined), [view.error]);
+  const send = (next: Relays) => { restarted.current = false; setSent(next); remoteAccessOp({ op: 'setRelays', relays: next }); };
+  const relays = sent ?? known.current;
+  // Own relays picked with none saved: no op goes out until an address is given, the gateway keeps what it runs on
+  const [drafting, setDrafting] = useState(false);
+  const relay: RelayPick = drafting ? 'custom' : relays?.mode ?? 'n0';
   const state = !view.enabled ? 'off' : view.busy ? 'busy' : running ? 'running' : 'stopped';
   const STATE = {
     off: t('devices.allowDesc.off'),
@@ -47,11 +53,15 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
     stopped: t('devices.allowDesc.stopped'),
   };
   const custom = relays?.mode === 'custom' ? relays : undefined;
+  // The own relays last saved, for a pick of the public relays or none that is taken back in this visit
+  const kept = useRef(custom);
+  if (custom) kept.current = custom;
   const home = gateway?.relayConnected ? gateway.relay : undefined;
   // The public relays carry the links while own ones are set: none of the own connects (the engine puts them first)
-  const onPublic = !!custom && !pick && home !== undefined && !custom.urls.some(u => hostOf(u) === hostOf(home));
+  const onPublic = !!custom && !sent && home !== undefined && !custom.urls.some(u => relayKey(u) === relayKey(home));
   const own = view.enabled && relay === 'custom' && <OwnRelays saved={custom} home={home}
-    onNone={() => { setPick(undefined); remoteAccessOp({ op: 'setRelays', relays: { mode: 'n0' } }); }} />;
+    onSave={next => { setDrafting(false); send(next); }}
+    onNone={() => { setDrafting(false); kept.current = undefined; send({ mode: 'n0' }); }} />;
   const device = devices.find(d => d.id === open);
   // A device revoked (here or elsewhere) closes its dialog
   useEffect(() => { if (open && !device) setOpen(undefined); }, [open, device]);
@@ -77,7 +87,11 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
           { key: 'public', text: <span className="flex items-center gap-1.5"><Dot ok={false} warn />{t('devices.relays.onPublic')}</span> },
         ]} />}>
         <Select<RelayPick> label={t('devices.relays')} value={relay}
-          onChange={mode => { setPick(mode); if (mode !== 'custom') remoteAccessOp({ op: 'setRelays', relays: { mode } }); }}
+          onChange={mode => {
+            setDrafting(mode === 'custom' && !custom && !kept.current);
+            if (mode !== 'custom') send({ mode });
+            else if (!custom && kept.current) send(kept.current);
+          }}
           options={[
             { value: 'n0', label: t('devices.relays.n0') },
             { value: 'custom', label: t('devices.relays.custom') },
@@ -101,23 +115,31 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
 type OwnRelays = Extract<Relays, { mode: 'custom' }>;
 type OwnRelay = { url: string; token: string };
 
-// One address as typed, a bare host read as https. Undefined when it is no URL
+// One address as typed, a bare host read as https, in the one spelling rows are saved and compared in. Undefined when
+// the engine would refuse it (`store::check_relays`): no http(s) URL, or credentials inside it
 export function relayUrl(text: string): string | undefined {
-  const url = /^https?:\/\//i.test(text) ? text : `https://${text}`;
-  return !/\s/.test(text) && URL.canParse(url) ? url : undefined;
+  if (!text || /\s/.test(text)) return undefined;
+  let url: URL;
+  try { url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`); } catch { return undefined; }
+  if (!/^https?:$/.test(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) return undefined;
+  return url.href;
 }
+
+const sameRelays = (a: Relays, b: Relays) => a.mode === b.mode && (a.mode !== 'custom' || b.mode !== 'custom'
+  || (a.urls.join('\n') === b.urls.join('\n') && a.urls.every(u => (a.tokens?.[u] ?? a.token ?? '') === (b.tokens?.[u] ?? b.token ?? ''))));
 
 // A saved address as its box shows it: the host alone for https (what `relayUrl` reads a bare host as), so it fits
 const shown = (url: string) => url.replace(/^https:\/\//i, '').replace(/\/$/, '');
 
-// The host a relay address names, as rows and the home relay are compared (iroh spells a host with a closing dot)
-const hostOf = (url: string) => { try { return new URL(url).host.replace(/\.$/, ''); } catch { return url; } };
+// A relay address as rows and the home relay are compared (iroh spells a host with a closing dot)
+const relayKey = (url: string) => {
+  try { const u = new URL(url); return `${u.protocol}//${u.hostname.replace(/\.$/, '')}:${u.port}${u.pathname}`; } catch { return url; }
+};
 
 // Own relays in the devices' grammar: a row each (the one the computer homes on says so), added and edited in a dialog
 // whose button takes the change, so the gateway restarts once. Removing the last one goes back to the public relays.
-// Devices get every address and token from the computer, so nothing is typed on a phone. `as`: rows inside the remote
-// access card, closed by an add row, or a section of their own with the add action in its header
-function OwnRelays({ saved, home, onNone }: { saved?: OwnRelays; home?: string; onNone: () => void }) {
+// Devices get every address and token from the computer, so nothing is typed on a phone
+function OwnRelays({ saved, home, onSave, onNone }: { saved?: OwnRelays; home?: string; onSave: (relays: OwnRelays) => void; onNone: () => void }) {
   const rows: OwnRelay[] = saved?.urls.map(url => ({ url, token: saved.tokens?.[url] ?? saved.token ?? '' })) ?? [];
   // The row whose dialog is open; `rows.length` is the one being added
   const [open, setOpen] = useState<number>();
@@ -126,15 +148,13 @@ function OwnRelays({ saved, home, onNone }: { saved?: OwnRelays; home?: string; 
     setOpen(undefined);
     if (!next.length) return onNone();
     const tokens = Object.fromEntries(next.filter(r => r.token).map(r => [r.url, r.token]));
-    remoteAccessOp({ op: 'setRelays', relays: {
-      mode: 'custom', urls: next.map(r => r.url), ...(Object.keys(tokens).length ? { tokens } : {}), ...(saved?.fallback === false ? { fallback: false } : {}),
-    } });
+    onSave({ mode: 'custom', urls: next.map(r => r.url), ...(Object.keys(tokens).length ? { tokens } : {}), ...(saved?.fallback === false ? { fallback: false } : {}) });
   };
   const list = rows.map((r, i) => <ItemRow key={r.url} lead={<Server />} title={shown(r.url)} editLabel={shown(r.url)}
     desc={t(r.token ? 'devices.relays.hasKey' : 'devices.relays.noKey')}
-    trailing={home !== undefined && hostOf(home) === hostOf(r.url) ? <span className="flex shrink-0 items-center gap-1.5 text-2 text-fg-2"><Dot ok />{t('devices.relays.inUse')}</span> : undefined}
+    trailing={home !== undefined && relayKey(home) === relayKey(r.url) ? <span className="flex shrink-0 items-center gap-1.5 text-2 text-fg-2"><Dot ok />{t('devices.relays.inUse')}</span> : undefined}
     onEdit={() => setOpen(i)} />);
-  const dialog = open !== undefined && <RelayDialog relay={rows[open]} taken={rows.filter((_, i) => i !== open).map(r => r.url)}
+  const dialog = open !== undefined && <RelayDialog relay={rows[open]} taken={rows.filter((_, i) => i !== open).map(r => relayUrl(r.url) ?? r.url)}
     onSave={row => put(open, row)} onRemove={() => put(open, undefined)} onClose={() => setOpen(undefined)} />;
   return <Section title={t('devices.relays.custom')} count={rows.length}
     action={<SectionAction icon={<Plus />} onClick={() => setOpen(rows.length)}>{t('devices.relays.add')}</SectionAction>}>
@@ -152,7 +172,7 @@ function RelayDialog({ relay, taken, onSave, onRemove, onClose }: {
   const [address, setAddress] = useState(relay ? shown(relay.url) : '');
   const [token, setToken] = useState(relay?.token ?? '');
   const url = relayUrl(address.trim());
-  const ok = !!url && !taken.includes(url) && (url !== relay?.url || token.trim() !== relay.token);
+  const ok = !!url && !taken.includes(url) && (!relay || url !== (relayUrl(relay.url) ?? relay.url) || token.trim() !== relay.token);
   const save = () => { if (url && ok) onSave({ url, token: token.trim() }); };
   const box = (value: string, set: (v: string) => void, label: string, placeholder: string, focus?: boolean) =>
     <input autoFocus={focus} value={value} onChange={e => set(e.target.value)} aria-label={label} placeholder={placeholder} spellCheck={false}

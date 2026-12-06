@@ -2226,7 +2226,7 @@ export const es = {
   'devices.relays.n0': 'Relés públicos',
   'devices.relays.custom': 'Relés propios',
   'devices.relays.off': 'Ninguno',
-  'devices.relays.help': 'Se usa el relé con menor latencia y los relés públicos toman el relevo cuando los propios no responden. En la misma red los dispositivos siempre se conectan directamente.',
+  'devices.relays.help': 'Se usa el relé con menor latencia y los relés públicos toman el relevo cuando los propios no responden. En la misma red tiene prioridad la conexión directa.',
   'devices.relays.add': 'Añadir relé',
   'devices.relays.address': 'Dirección',
   'devices.relays.key': 'Token de acceso',

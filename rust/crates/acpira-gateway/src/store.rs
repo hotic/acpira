@@ -161,13 +161,19 @@ fn yes() -> bool {
   true
 }
 
-/// Whether these relays can be bound: own ones need an address, each a URL. Checked before `gateway.json` takes them,
-/// so a typo is refused at the settings page instead of stopping the gateway at its next start
+/// Whether these relays can be bound: own ones need an address, each an http(s) URL. Checked before `gateway.json`
+/// takes them, so a typo is refused at the settings page instead of stopping the gateway at its next start.
+/// - No credentials inside the address: n0's lookup publishes the home relay's whole url, a token belongs in `tokens`.
+/// - A token no longer than a pairing ticket can carry (`ticket::put_str` cuts a string at 255 bytes)
 pub fn check_relays(relays: &Relays) -> Result<()> {
   if let Relays::Custom { urls, .. } = relays {
     anyhow::ensure!(!urls.is_empty(), "no relay address");
     for u in urls {
-      u.parse::<acpira_net::RelayUrl>().map_err(|e| anyhow::anyhow!("relay address {u}: {e}"))?;
+      let url = u.parse::<acpira_net::RelayUrl>().map_err(|e| anyhow::anyhow!("relay address {u}: {e}"))?;
+      anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.host_str().is_some(), "relay address {u}: not an http(s) address");
+      anyhow::ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none(), "relay address {u}: holds credentials");
+      anyhow::ensure!(url.as_str().len() <= 255, "relay address {u}: too long");
+      anyhow::ensure!(relays.token_for(u).is_none_or(|t| t.len() <= 255), "relay address {u}: its token is too long");
     }
   }
   Ok(())
@@ -182,6 +188,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn own_relays_are_checked_before_they_are_saved() {
+    let own = |url: &str, token: &str| Relays::Custom { urls: vec![url.into()], token: None, tokens: [(url.to_owned(), token.to_owned())].into(), fallback: true };
+    assert!(check_relays(&own("https://relay.example.com", "s3cret")).is_ok());
+    assert!(check_relays(&own("http://203.0.113.5:3340", "")).is_ok());
+    assert!(check_relays(&Relays::Custom { urls: vec![], token: None, tokens: Default::default(), fallback: true }).is_err());
+    assert!(check_relays(&own("relay.example.com", "")).is_err());
+    assert!(check_relays(&own("wss://relay.example.com", "")).is_err());
+    // n0's lookup publishes the url: a token inside it would be public
+    assert!(check_relays(&own("https://user:s3cret@relay.example.com", "")).is_err());
+    assert!(check_relays(&own("https://relay.example.com/?token=s3cret", "")).is_err());
+    // A pairing ticket cuts a longer token
+    assert!(check_relays(&own("https://relay.example.com", &"k".repeat(256))).is_err());
+  }
 
   #[test]
   fn persists_and_validates_the_gateway_port() {

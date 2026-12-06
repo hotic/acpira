@@ -2225,7 +2225,7 @@ export const fr = {
   'devices.relays.n0': 'Relais publics',
   'devices.relays.custom': 'Relais personnels',
   'devices.relays.off': 'Aucun',
-  'devices.relays.help': 'Le relais à la latence la plus faible est utilisé, et les relais publics prennent la suite quand les vôtres sont injoignables. Sur le même réseau, les appareils se connectent toujours directement.',
+  'devices.relays.help': 'Le relais à la latence la plus faible est utilisé, et les relais publics prennent la suite quand les vôtres sont injoignables. Sur le même réseau, la connexion directe est prioritaire.',
   'devices.relays.add': 'Ajouter un relais',
   'devices.relays.address': 'Adresse',
   'devices.relays.key': 'Jeton',

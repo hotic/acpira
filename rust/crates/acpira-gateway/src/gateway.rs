@@ -162,7 +162,7 @@ impl Gateway {
       let log = g.log.clone();
       tasks.push(endpoint::watch_relay(g.ep.clone(), Duration::from_secs(30), move |l| log(l)));
     }
-    if matches!(g.relays, Relays::Custom { fallback: true, .. }) {
+    if matches!(g.relays, Relays::Custom { .. }) {
       let log = g.log.clone();
       tasks.push(endpoint::prefer_own_relays(g.ep.clone(), bound, move |l| log(l)));
     }
@@ -275,7 +275,10 @@ impl Gateway {
     if self.test_bind {
       addrs = self.ep.bound_sockets();
     }
-    PairTicket { id: self.ep.id(), name: self.name(), secret, relay_tokens: self.relay_tokens(), relay, addrs }
+    // The token of the relay the first dial goes through, no more: every other one would only make the QR code denser,
+    // and the pairing reply brings the whole list
+    let relay_tokens = self.relay_tokens().into_iter().filter(|r| !r.token.is_empty() && relay.as_ref().is_some_and(|h| h.as_str() == r.url)).collect();
+    PairTicket { id: self.ep.id(), name: self.name(), secret, relay_tokens, relay, addrs }
   }
 
   /// Open a pairing window (a fresh secret and code: the previous ones stop working) and advertise it on the network
@@ -312,13 +315,20 @@ impl Gateway {
     endpoint::reachable_without(&self.ep, &virtual_ips())
   }
 
-  /// This computer's own relays that ask for a token (`Relays::Custom`), their urls as iroh spells them
+  /// This computer's own relays (`Relays::Custom`), their urls as iroh spells them, each with the token it asks for
+  /// (empty: none). All of them, not only the home relay: a device away while the home relay moves dials the others too
   fn relay_tokens(&self) -> Vec<RelayToken> {
     let Relays::Custom { urls, .. } = &self.relays else { return vec![] };
     urls
       .iter()
-      .filter_map(|u| Some(RelayToken { url: u.parse::<acpira_net::RelayUrl>().ok()?.to_string(), token: self.relays.token_for(u)?.to_owned() }))
+      .filter_map(|u| Some(RelayToken { url: u.parse::<acpira_net::RelayUrl>().ok()?.to_string(), token: self.relays.token_for(u).unwrap_or_default().to_owned() }))
       .collect()
+  }
+
+  /// Whether `url` is one of this computer's own relays
+  fn own_relay(&self, url: &acpira_net::RelayUrl) -> bool {
+    let Relays::Custom { urls, .. } = &self.relays else { return false };
+    urls.iter().any(|u| u.parse::<acpira_net::RelayUrl>().ok().as_ref() == Some(url))
   }
 
   /// What a device keeps for its next dial, sent as its link opens and again whenever reachable addresses or the home
@@ -346,12 +356,12 @@ impl Gateway {
     next
   }
 
-  /// Closes every link whose selected path runs through a relay other than `home`, for its device to dial again
-  /// (a device takes this close as the path dying). Links on a direct path stay
-  fn leave_other_relays(&self, home: &acpira_net::RelayUrl) {
+  /// Closes every link whose selected path runs through a public relay, for its device to dial again through `home`
+  /// (a device takes this close as the path dying). Links on a direct path or on another own relay stay
+  fn leave_public_relays(&self, home: &acpira_net::RelayUrl) {
     for l in self.live.lock().values() {
-      if endpoint::selected_relay(&l.conn).is_some_and(|at| at != *home) {
-        (self.log)(&format!("a link still runs through another relay: closing it to come back through {home}"));
+      if endpoint::selected_relay(&l.conn).is_some_and(|at| !self.own_relay(&at)) {
+        (self.log)(&format!("a link still runs through a public relay: closing it to come back through {home}"));
         l.conn.close(close::SHUTDOWN.into(), b"relay moved");
       }
     }
@@ -660,10 +670,10 @@ async fn check_lan(g: Arc<Gateway>) {
   }
 }
 
-/// After the home relay moved, the looks (2 s apart) at which links still on another relay are closed. More than one:
-/// this endpoint stays on the relay it left for as long as a link uses it, and a device dialing again may come in
-/// through it once more when its connection to the new relay is not up yet. Bounded, so a device that the old relay
-/// always serves faster is not closed forever
+/// After the home relay came back to an own relay, the looks (2 s apart) at which links still on a public relay are
+/// closed. More than one: this endpoint stays on the relay it left for as long as a link uses it, and a device dialing
+/// again was seen to come in through it once more. Bounded, so a device that the public relay always serves faster is
+/// not closed forever
 const MOVE_LOOKS: [u32; 3] = [1, 5, 15];
 
 /// The home relay comes and goes (a network change, a relay restart): the status shows it, and the log keeps each
@@ -678,8 +688,9 @@ async fn relay_watch(g: Arc<Gateway>) {
       *n += 1;
       if MOVE_LOOKS.contains(n)
         && let (true, Some(home)) = &now
+        && g.own_relay(home)
       {
-        g.leave_other_relays(home);
+        g.leave_public_relays(home);
       }
       if *n >= MOVE_LOOKS[MOVE_LOOKS.len() - 1] {
         moved = None;
@@ -688,7 +699,7 @@ async fn relay_watch(g: Arc<Gateway>) {
     if last.as_ref() != Some(&now) {
       // Own relays: a link keeps the relay it was dialed through, so one that came in over a public relay would stay
       // there after an own relay is back. Its device hears the new address now and is made to dial again a look later
-      if now.0 && matches!(g.relays, Relays::Custom { .. }) {
+      if now.0 && now.1.as_ref().is_some_and(|home| g.own_relay(home)) {
         g.refresh_addresses();
         moved = Some(0);
       }

@@ -19,8 +19,9 @@ pub const STREAM_TCP: u8 = b'T';
 /// A blob larger than this is refused: transcripts hold screenshots and pasted images, not files
 pub const MAX_BLOB: u64 = 64 << 20;
 
-/// An own relay of the computer and the token it asks for. A device learns every one (the pairing ticket, the pairing
-/// reply, `Control::Addresses`), not only the home relay's: the computer homes on whichever answers fastest
+/// An own relay of the computer and the token it asks for (empty: none). A device learns every one (the pairing
+/// reply, `Control::Addresses`), not only the home relay: the computer homes on whichever answers fastest, and the
+/// device dials them all. The pairing ticket names the home relay's alone
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayToken {
   pub url: String,

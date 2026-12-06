@@ -142,8 +142,10 @@ impl ComputerAddr {
   fn endpoint_addr(&self) -> Option<EndpointAddr> {
     let id: EndpointId = self.id.trim().parse().ok()?;
     let ips = self.addrs.iter().filter_map(|a| a.trim().parse::<SocketAddr>().ok()).map(TransportAddr::Ip);
-    let relay = self.relay.as_deref().and_then(|r| r.parse::<RelayUrl>().ok()).map(TransportAddr::Relay);
-    Some(EndpointAddr::from_parts(id, ips.chain(relay)))
+    // The relay the computer was last at, and its other own relays: it may have moved to one of them meanwhile, and
+    // without n0's lookup nothing else says so
+    let relays = self.relay.iter().chain(self.relay_tokens.iter().map(|r| &r.url)).filter_map(|r| r.parse::<RelayUrl>().ok()).map(TransportAddr::Relay);
+    Some(EndpointAddr::from_parts(id, ips.chain(relays)))
   }
 }
 

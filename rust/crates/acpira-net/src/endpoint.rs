@@ -170,8 +170,11 @@ fn own_relays(relays: &Relays) -> Result<Vec<(RelayUrl, Arc<iroh::RelayConfig>)>
 /// idles out, about a minute after the last dial
 pub async fn admit_relay(ep: &Endpoint, url: &str, token: &str) {
   let Ok(url) = url.parse::<RelayUrl>() else { return };
-  let config = iroh::RelayConfig::from(url.clone()).with_auth_token(token);
-  ep.insert_relay(url, std::sync::Arc::new(config)).await;
+  let mut config = iroh::RelayConfig::from(url.clone());
+  if !token.is_empty() {
+    config = config.with_auth_token(token);
+  }
+  ep.insert_relay(url, Arc::new(config)).await;
 }
 
 /// Whether the endpoint reached its home relay within `within` (with relays off: at once)
@@ -372,13 +375,16 @@ pub struct OwnFirst {
   public: bool,
   connected: bool,
   down_since: Option<std::time::Instant>,
+  /// The wait before the first look once the public relays take over: longer after a return to the own relays that
+  /// did not hold, so a relay that answers the look but not the endpoint is not tried every half minute
+  retry: Duration,
   wait: Duration,
   probe_at: Option<std::time::Instant>,
 }
 
 impl Default for OwnFirst {
   fn default() -> Self {
-    Self { public: false, connected: false, down_since: None, wait: OWN_RELAY_RETRY, probe_at: None }
+    Self { public: false, connected: false, down_since: None, retry: OWN_RELAY_RETRY, wait: OWN_RELAY_RETRY, probe_at: None }
   }
 }
 
@@ -390,19 +396,20 @@ impl OwnFirst {
     if !self.public {
       if connected {
         self.down_since = None;
+        self.retry = OWN_RELAY_RETRY;
         return None;
       }
       if now.duration_since(*self.down_since.get_or_insert(now)) < OWN_RELAY_GRACE {
         return None;
       }
       self.public = true;
-      self.wait = OWN_RELAY_RETRY;
+      self.wait = self.retry;
       self.probe_at = Some(now + self.wait);
       return Some(RelayStep::ToPublic);
     }
     // A public relay just connected: the network is back, so the own relays may be too
     if came_up {
-      self.wait = OWN_RELAY_RETRY;
+      self.wait = self.retry;
       self.probe_at = self.probe_at.map(|at| at.min(now + self.wait));
     }
     let due = self.probe_at.is_some_and(|at| now >= at);
@@ -415,54 +422,89 @@ impl OwnFirst {
 
   /// The answer to `RelayStep::ProbeOwn`; with `up` the own relays are back in the map
   pub fn probed(&mut self, up: bool, now: std::time::Instant) {
+    let longer = (self.wait * 2).min(MAX_NUDGE_WAIT);
     if up {
-      *self = Self::default();
+      *self = Self { retry: longer, ..Self::default() };
       return;
     }
-    self.wait = (self.wait * 2).min(MAX_NUDGE_WAIT);
+    self.wait = longer;
     self.probe_at = Some(now + self.wait);
+  }
+
+  /// Whether the public relays stand in right now
+  pub fn on_public(&self) -> bool {
+    self.public
   }
 }
 
-/// Keeps an endpoint built with `Relays::Custom { fallback: true }` on its own relays while one of them connects and
-/// on the public ones otherwise (`OwnFirst`), until the endpoint closes. `own` is how the endpoint was bound: the look
-/// at the own relays binds a second endpoint from it (same key, since a relay may admit by endpoint id; no ALPNs, the
-/// own relays only), so the links the public relays carry are not disturbed by it
+/// The home relays that refuse this endpoint's token or id, with the reason each gives. iroh keeps presenting the same
+/// credentials, so such a relay never connects by waiting
+fn refusing(ep: &Endpoint) -> Vec<(RelayUrl, String)> {
+  ep.home_relay_status().get().iter().filter_map(|s| Some((s.url().clone(), s.auth_denied_reason()?.to_owned()))).collect()
+}
+
+/// Keeps an endpoint built with `Relays::Custom` on the own relays that take it, until the endpoint closes. `own` is
+/// how the endpoint was bound.
+/// - iroh homes on the relay that answers its probes fastest, and the probes carry no token: an own relay that refuses
+///   this endpoint would stay the home relay with a working one beside it, so it is taken out of the map (until the
+///   gateway starts again).
+/// - With `fallback`, the public relays stand in while no own relay connects (`OwnFirst`). The look back at the own
+///   relays binds a second endpoint from `own` (same key, since a relay may admit by endpoint id; no ALPNs, the own
+///   relays only), so the links the public relays carry are not disturbed by it
 pub fn prefer_own_relays(ep: Endpoint, own: Options, log: impl Fn(&str) + Send + 'static) -> tokio::task::JoinHandle<()> {
-  let probe = Options { relays: own.relays.clone().without_fallback(), alpns: vec![], port: None, ..own };
+  let fallback = matches!(own.relays, Relays::Custom { fallback: true, .. });
+  let mut probe = Options { relays: own.relays.clone().without_fallback(), alpns: vec![], port: None, ..own };
   tokio::spawn(async move {
-    let Ok(own) = own_relays(&probe.relays) else { return };
+    let Ok(mut own) = own_relays(&probe.relays) else { return };
     let public: Vec<Arc<iroh::RelayConfig>> = RelayMode::Default.relay_map().relays();
     let mut plan = OwnFirst::default();
     let closed = ep.closed();
     closed
       .run_until(async move {
         while !ep.is_closed() {
-          match plan.tick(relay_connected(&ep, true), std::time::Instant::now()) {
+          if !plan.on_public() {
+            for (url, reason) in refusing(&ep) {
+              if let Some(i) = own.iter().position(|(u, _)| *u == url) {
+                log(&format!("relay {url} refuses this computer ({reason}): leaving it out"));
+                own.remove(i);
+                if let Relays::Custom { urls, .. } = &mut probe.relays {
+                  urls.retain(|u| u.parse::<RelayUrl>().ok().as_ref() != Some(&url));
+                }
+                ep.remove_relay(&url).await;
+              }
+            }
+          }
+          let step = if fallback { plan.tick(relay_connected(&ep, true), std::time::Instant::now()) } else { None };
+          match step {
             Some(RelayStep::ToPublic) => {
               log("no own relay connects: using the public relays");
               for c in &public {
                 ep.insert_relay(c.url.clone(), c.clone()).await;
               }
-              for (url, _) in &own {
-                ep.remove_relay(url).await;
+              // A relay listed as an own one too stays, with the token given for it
+              for (url, config) in &own {
+                if public.iter().any(|c| c.url == *url) {
+                  ep.insert_relay(url.clone(), config.clone()).await;
+                } else {
+                  ep.remove_relay(url).await;
+                }
               }
             }
             Some(RelayStep::ProbeOwn) => {
               let up = match bind(probe.clone()).await {
-                Ok(p) => {
+                Ok(p) if !own.is_empty() => {
                   let up = online(&p, OWN_RELAY_PROBE).await;
                   p.close().await;
                   up
                 }
-                Err(_) => false,
+                _ => false,
               };
               if up {
                 log("an own relay connects again: leaving the public relays");
                 for (url, config) in &own {
                   ep.insert_relay(url.clone(), config.clone()).await;
                 }
-                for c in &public {
+                for c in public.iter().filter(|c| !own.iter().any(|(u, _)| *u == c.url)) {
                   ep.remove_relay(&c.url).await;
                 }
               }
@@ -510,6 +552,17 @@ mod tests {
     p.probed(true, t0 + s(182));
     assert_eq!(p.tick(false, t0 + s(184)), None);
     assert_eq!(p.tick(false, t0 + s(194)), Some(RelayStep::ToPublic));
+    // That return did not hold: the next look waits longer than the first one did
+    assert_eq!(p.tick(true, t0 + s(196)), None);
+    assert_eq!(p.tick(true, t0 + s(252)), None);
+    assert_eq!(p.tick(true, t0 + s(254)), Some(RelayStep::ProbeOwn));
+    // A return that holds forgets it
+    p.probed(true, t0 + s(256));
+    assert_eq!(p.tick(true, t0 + s(258)), None);
+    assert_eq!(p.tick(false, t0 + s(300)), None);
+    assert_eq!(p.tick(false, t0 + s(310)), Some(RelayStep::ToPublic));
+    assert_eq!(p.tick(true, t0 + s(339)), None);
+    assert_eq!(p.tick(true, t0 + s(340)), Some(RelayStep::ProbeOwn));
   }
 
   #[test]
