@@ -862,6 +862,30 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var wakeAt: Double?
   /// Absent while no model control is known and on older index entries
   public var model: Model?
+  /// Only beside `.working` and `.waiting`: the turn in flight, for the Live Activity outside the app
+  public var live: Live?
+
+  /// `since`: when the turn began (epoch ms)
+  public struct Live: Codable, Hashable, Sendable {
+    public var since: Double?
+    public var todo: Todo?
+    public var ask: Ask?
+  }
+
+  /// The dock's to-do list as its head row reads it; `current` is the entry in progress, else the next pending one
+  public struct Todo: Codable, Hashable, Sendable {
+    public var done: Int
+    public var total: Int
+    public var current: String?
+  }
+
+  /// The waiting permission card and its allow-once / reject-once options, for a one-tap `permission` answer
+  public struct Ask: Codable, Hashable, Sendable {
+    public var blockId: String
+    public var text: String
+    public var allow: String?
+    public var deny: String?
+  }
 }
 
 public struct Usage: Codable, Hashable, Sendable {

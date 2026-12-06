@@ -25,6 +25,10 @@
 	     (Pairing/PushCenter.swift) -->
 	<key>AcpiraTeamID</key>
 	<string>$(DEVELOPMENT_TEAM)</string>
+	<!-- The running turn on the lock screen and in the Dynamic Island (the AcpiraWidgets extension, AcpiraUI
+	     Pairing/LiveCenter.swift) -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
 	<!-- One window (the generated manifest offers several): every window's root view would claim the shared push and
 	     pairing state (PushCenter's on-screen check, the paired wire), so a second iPad window is not offered -->
 	<key>UIApplicationSceneManifest</key>

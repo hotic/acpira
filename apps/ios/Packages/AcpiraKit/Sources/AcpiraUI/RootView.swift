@@ -1,5 +1,6 @@
 import AcpiraDesign
 import AcpiraFixtures
+import AcpiraLive
 import AcpiraModels
 import AcpiraSync
 import SwiftUI
@@ -219,6 +220,7 @@ public struct RootView: View {
       }
       push.showing = { [weak next] computer, session in next?.computer == computer && next?.path.last == .chat(session) }
       model = next
+      LiveCenter.shared.follow(next, wire: wire, computerName: computer.name)
       // The first wire asks for permission, unless the first-run flow asks (or asked) in its own step; every wire tells
       // its computer where notifications go
       Task {
@@ -348,7 +350,14 @@ public struct RootView: View {
     .environment(\.openURL, openURLMemo("\(ObjectIdentifier(model).hashValue)") { [model] in
       OpenURLAction { url in model.openLink(url) || WebPage.open(url) ? .handled : .systemAction }
     })
-    .onOpenURL { url in _ = model.openLink(url) }
+    .onOpenURL { url in
+      // A tapped Live Activity opens its session like an opened notification, following its computer first
+      if let live = LiveLink.parse(url) {
+        push.opening = PushOpen(computer: live.computer ?? "", session: live.session)
+      } else {
+        _ = model.openLink(url)
+      }
+    }
     .preferredColorScheme(scheme)
     .environment(\.motionEnabled, options.motion && motion)
     .environment(\.processPrefs, ProcessPrefs(hidden: ProcessPrefs.hidden(hiddenSteps), stepIcons: stepIcons,
@@ -362,7 +371,11 @@ public struct RootView: View {
     .environment(\.clockHeld, model.clockHeld)
     .environment(\.syncing, !model.current)
     .tint(Palette.fg1)
-    .onAppear(perform: followPairing)
+    .onAppear {
+      // A development engine's model is followed from here; a paired computer's from its wire (`followPairing`)
+      LiveCenter.shared.follow(model, wire: nil, computerName: nil)
+      followPairing()
+    }
     // A chat that left the screen is no longer watched from the engine's view (its turn ending gets the unread dot)
     .onChange(of: model.path) { _, _ in model.syncWatching() }
     .onChange(of: phase) { _, now in

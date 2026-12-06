@@ -4,7 +4,7 @@
 
 ## Layout
 
-- `Acpira.xcodeproj`: app target `Acpira` (iPhone and iPad, iOS 18+: newer APIs go through `AcpiraDesign/Compat26.swift`; Swift 6, main-actor default isolation; one window — the scene manifest comes from `Acpira-Info.plist`, since every window's root view would claim the shared push and pairing state) and the hosted `AcpiraTests`. Synchronized groups: new files join their target without editing `project.pbxproj`. No signing team set.
+- `Acpira.xcodeproj`: app target `Acpira` (iPhone and iPad, iOS 18+: newer APIs go through `AcpiraDesign/Compat26.swift`; Swift 6, main-actor default isolation; one window — the scene manifest comes from `Acpira-Info.plist`, since every window's root view would claim the shared push and pairing state), the hosted `AcpiraTests` and the widget extension `AcpiraWidgets` (the Live Activity; it links `AcpiraLive` alone). Synchronized groups: new files join their target without editing `project.pbxproj`. No signing team set.
 - `Packages/AcpiraKit` holds nearly all code:
   - `AcpiraModels`: Codable mirrors of the wire; decoding is tolerant (unknown kind → placeholder) — the Mac's engine ships faster than the App Store.
   - `AcpiraSync`: transport, envelope client, session patches (reference: `sessionPatch.ts` / `sessionViews.ts`; views are values, so `reuse.ts` has no counterpart); no SwiftUI or UIKit. `SyncTests` replays `test/fixtures/engine-patches.json`.
@@ -55,7 +55,7 @@
 - A network change probes every wire with the relay's deadline; one that brought anything meanwhile counts as alive (the pong queues behind gateway traffic). A network gone entirely ends wires only once it stays away — QUIC outlives a short gap.
 - A presence probe never dials the followed computer while it is dialed or connected: the gateway keeps one connection per device, so a second replaced the app's wire.
 - Blobs: a paired wire fetches over its own link (`PairedBlobs`); the computer's blob route is loopback only. A device stages only a shown path (`imageBlob` with `shown`) or a project file (`stageFile`). Videos and downloads stream into `<blob>.partial`, resuming from its length (`offset`; old gateways send all); only a stall ends one — a whole-file deadline failed big videos on a relay. A sent photo is aliased under the blob name the engine will store (`MediaLoader.adopt` mirrors `transcript_store.rs` `blob_name` / `ext_of_mime`), else the thumbnail shows its placeholder. A blob name always holds a dot; base64 never does.
-- Notifications (`Pairing/PushCenter.swift`; gateway side in host-architecture.md): every wire sends `registerPush`, nil while notifications are off, nothing while permission or token is pending (a nil would stop them). The APNs environment comes from the embedded provisioning profile; TestFlight and App Store builds carry none, use production. The team id reaches the app as `AcpiraTeamID` in the Info.plist.
+- Notifications (`Pairing/PushCenter.swift`; gateway side in host-architecture.md): every wire sends `registerPush`, nil while notifications are off, nothing while permission or token is pending (a nil would stop them). The APNs environment comes from the embedded provisioning profile; TestFlight and App Store builds carry none, use production. The team id reaches the app as `AcpiraTeamID` in the Info.plist. Unverified: Live Activity pushes on a device.
 - First run (`Welcome/WelcomeFlow.swift`): only a bare launch with no computer paired, once (`Prefs.welcomed`, also set when one is found); its pairing step is `PairSheet(inline:)`, keeping the add sheet down (`PairingModel.onboarding`). Notification permission is its own step, so a wire asks only on installs that never saw the flow. Until a computer's lists are in, regular width shows the connect page full-window, not split.
 - A scanned code is redrawn from Vision's descriptor: CoreImage's encoder picks another mask than the gateway's `qrcode`. The paired moment is the pair reply, not the wire; `PairingTokens.swift` mirrors `devices.css` / `DevicesCard.tsx` timings.
 - Two sheets cannot share a presenter: the add-computer sheet is raised by settings while up, else the root.
@@ -67,7 +67,7 @@
 - `scripts/check.sh [simulator]` is the done check: `swift test` on macOS, `AcpiraKit` on the simulator, then app tests. Derived data: `apps/ios/build/`.
 - `engine.sh [port]` serves `acpira --ws` on a throwaway home with only the fake agent enabled, prints `-engine PORT:TOKEN`; `gateway.sh` is the paired equivalent. The fake agent keeps no sessions: one made by another connection reopens read-only; start live ones from the app (`-start`).
 - Launch arguments, including every `-popup` name, are parsed by `LaunchOptions` in `AcpiraUI/RootView.swift`; popup names match where each popup opens (grep `popup`). Debug-only `menu:X,Y` uses UIKit's private `_presentMenuAtLocation:`.
-- `simctl` takes no taps and the repo has no UI-test target; a scratch UI-test bundle can drive the app by bundle id, but XCTest waits for idle before every event (no mid-animation taps; a streaming chat stalls): take frame timings from the app.
+- `simctl` takes no taps and the repo has no UI-test target; XCTest waits for idle before every event (a streaming chat stalls): take frame timings from the app.
 - Scripts default `DEVELOPER_DIR` to Xcode: Command Line Tools have no iOS SDK.
 - CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`, no signing secrets. TestFlight stays local: `scripts/testflight-upload.sh` exports, uploads, runs `testflight-public.mjs` (their headers hold the why).
 
@@ -87,7 +87,7 @@
 
 Observed: Xcode 27 / iOS 27 simulator.
 
-- A package test target referenced from the project's scheme is not run (`-only-testing` fails; scheme "not configured for the test action"); `xcodebuild -scheme AcpiraKit test` from the package directory works.
+- A package test target referenced from the project's scheme is not run (`-only-testing` fails; scheme "not configured for the test action"); from the package directory `-scheme AcpiraKit-Package` runs them.
 - SwiftTerm 1.99.1: the iOS view draws its ground from the layer colour `nativeBackgroundColor` sets; setting `backgroundColor` too clears it and the ground draws black.
 - iPhone Duo puts every bar on the side in every pose; `verticalBarEdge` is read by selector so pre-27.1 SDKs still build.
 

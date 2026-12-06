@@ -92,14 +92,23 @@ public final class PushCenter: NSObject {
   }
 
   private func updateTarget() {
-    let info = Bundle.main.infoDictionary
-    guard permission == .on, let token, let team = info?["AcpiraTeamID"] as? String, !team.isEmpty,
-          let topic = Bundle.main.bundleIdentifier else {
+    guard permission == .on, let token, let next = Self.target(hex: token) else {
       if target != nil { target = nil }
       return
     }
-    let next = PushTarget(token: token, topic: topic, team: team, sandbox: Self.sandbox)
     if next != target { target = next }
+  }
+
+  /// Where a token's pushes are signed for: this build's bundle, team and APNs environment
+  private static func target(hex token: String) -> PushTarget? {
+    guard let team = Bundle.main.infoDictionary?["AcpiraTeamID"] as? String, !team.isEmpty,
+          let topic = Bundle.main.bundleIdentifier else { return nil }
+    return PushTarget(token: token, topic: topic, team: team, sandbox: sandbox)
+  }
+
+  /// A Live Activity's own token (LiveCenter): it needs no permission, an activity is not a notification
+  static func target(token: Data) -> PushTarget? {
+    target(hex: token.map { String(format: "%02x", $0) }.joined())
   }
 
   /// Whether this build's token is a sandbox one: a development-signed build carries a provisioning profile with

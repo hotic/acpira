@@ -147,6 +147,12 @@ public protocol PairedConnection: EngineTransport {
   /// Where this phone's notifications go, or nil to stop them; the computer keeps it until it changes or the phone is
   /// removed (acpira-net `Control::Push`)
   func registerPush(_ target: PushTarget?) async
+  /// Whether the computer can update a Live Activity this phone starts: its gateway holds an APNs key (acpira-net
+  /// `FEATURE_LIVE`)
+  var liveUpdates: Bool { get }
+  /// Where the updates of the Live Activity shown for `session` go (`target.token` is the activity's own), or nil
+  /// once the phone ended it; the computer forgets it with the turn (acpira-net `Control::Live`)
+  func registerLive(session: String, _ target: PushTarget?) async
   /// Whether this wire still carries traffic within `withinMs` (a ping answer or an incoming frame)
   func probe(withinMs: UInt64) async -> Bool
 }
@@ -154,6 +160,8 @@ public protocol PairedConnection: EngineTransport {
 public extension PairedConnection {
   func endReason() -> ConnectionError? { nil }
   func registerPush(_ target: PushTarget?) async {}
+  var liveUpdates: Bool { false }
+  func registerLive(session: String, _ target: PushTarget?) async {}
   func probe(withinMs: UInt64) async -> Bool { true }
 }
 
