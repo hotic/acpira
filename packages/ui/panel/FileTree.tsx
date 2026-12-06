@@ -42,7 +42,7 @@ export function stylesAt(depth: number) {
     styles = {
       row,
       chevron: { left: `calc(var(--gap) / 2 + ${depth} * var(--tree-indent))` },
-      sticky: { ...row, top: `calc(${depth} * var(--row))`, zIndex: STUCK_Z - depth },
+      sticky: { ...row, top: `calc(${depth} * var(--row) - var(--tree-clipped, 0px))`, zIndex: STUCK_Z - depth },
     };
     depthStyles.set(depth, styles);
   }
@@ -111,7 +111,7 @@ function NameInput({ initial, file, onDone }: { initial: string; file: boolean; 
 type TreeDirs = Record<string, (DirListing & { failedSession?: string }) | undefined>;
 
 interface RowActions {
-  toggle: (path: string) => void;
+  toggle: (path: string, row: HTMLElement) => void;
   open: (path: string) => void;
   // Starts a row's drag into a composer
   drag: (path: string, dir: boolean, e: ReactDragEvent<HTMLElement>) => void;
@@ -181,7 +181,7 @@ const TreeRow = memo(function TreeRow({ name, path, dir, head, depth, open, mark
       draggable={!renaming}
       onDragStart={renaming ? undefined : e => actions.drag(path, dir, e)}
       style={stuck ? styles.sticky : styles.row}
-      onClick={() => { if (!dir) actions.open(path); else if (head !== undefined) actions.toggle(head); }}
+      onClick={e => { if (!dir) actions.open(path); else if (head !== undefined) actions.toggle(head, e.currentTarget); }}
       // `sticky` as a class: the rows' `relative` utility outranks a position set in panel.css's components layer, which
       // left open folders relative and pushed each one down by its own sticky offset over its first child. An ignored row
       // dims its content, not itself: a stuck one has to stay opaque over the rows scrolling under it
@@ -552,7 +552,39 @@ export function FileTree(p: FileTreeProps) {
     setLocateSeq(n => n + 1);
   };
 
-  const toggle = (path: string) => {
+  // A folder opened halfway under the sticky stack keeps the visible part of its heading under the pointer.
+  // Its descendants share the inset. Scrolling in either direction gives it back pixel for pixel.
+  const clipped = useRef(new Map<HTMLElement, { scroll: number; inset: number }>());
+  const scrollTree = (tree: HTMLElement) => {
+    for (const [branch, { scroll, inset }] of clipped.current) {
+      const left = inset - Math.abs(tree.scrollTop - scroll);
+      if (left > 0 && tree.contains(branch)) branch.style.setProperty('--tree-clipped', `${left}px`);
+      else {
+        branch.style.removeProperty('--tree-clipped');
+        clipped.current.delete(branch);
+      }
+    }
+  };
+  const toggle = (path: string, row: HTMLElement) => {
+    const tree = list.current;
+    const branch = row.parentElement;
+    const depth = Number(row.dataset.depth);
+    if (tree && branch && depth < STUCK_MAX) {
+      const box = row.getBoundingClientRect();
+      if (expanded.has(path)) {
+        // A pinned heading returns to its place in the branch on close. Keep that place at the pressed row.
+        const pinned = box.top - branch.getBoundingClientRect().top;
+        if (pinned > 0) tree.scrollTop -= pinned;
+        branch.style.removeProperty('--tree-clipped');
+        clipped.current.delete(branch);
+      } else {
+        const inset = tree.getBoundingClientRect().top + depth * box.height - box.top;
+        if (inset > 0) {
+          clipped.current.set(branch, { scroll: tree.scrollTop, inset });
+          branch.style.setProperty('--tree-clipped', `${inset}px`);
+        }
+      }
+    }
     if (!asked.current.has(path)) load(path);
     setSeen(s => new Set(s).add(path));
     p.setExpanded(open => (open.includes(path) ? open.filter(x => x !== path) : [...open, path]));
@@ -656,7 +688,7 @@ export function FileTree(p: FileTreeProps) {
   const latest = useRef(handlers);
   latest.current = handlers;
   const [actions] = useState<RowActions>(() => ({
-    toggle: path => latest.current.toggle(path),
+    toggle: (path, row) => latest.current.toggle(path, row),
     open: path => latest.current.open(path),
     drag: (path, dir, e) => latest.current.drag(path, dir, e),
     commit: name => latest.current.commit(name),
@@ -697,7 +729,7 @@ export function FileTree(p: FileTreeProps) {
           <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])} className={SECTION_ICON}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
         </span>}
       </div>
-      <div ref={treeRef} role="tree" aria-label={t('panel.tree')} className="list-fade scroll-thin relative min-h-0 flex-1 overflow-auto pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]">
+      <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="list-fade scroll-thin relative min-h-0 flex-1 overflow-auto pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]">
         {matches
           ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
           : <Branch dir="" depth={0} ctx={ctx} />}
