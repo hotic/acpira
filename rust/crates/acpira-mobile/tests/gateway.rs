@@ -369,6 +369,65 @@ fn link_open_bounds_dial_and_greeting_under_one_deadline() {
   });
 }
 
+#[test]
+fn presence_probe_without_hello_does_not_evict_live_session() {
+  quiet_engine();
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    let desk = Desk::start(true).await;
+    let node = phone().await;
+    let paired = node.pair_link(desk.g.open_pairing().link, "iPhone".into(), DeviceType::Phone, "1.0".into(), 10_000).await.unwrap();
+    let to = ComputerAddr { id: paired.id, relay: paired.relay, addrs: paired.addrs, relay_tokens: vec![] };
+
+    // Session A connects: pre-hello it is admitted, not yet marked live
+    let a = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(!desk.g.status().devices[0].online, "device must not be live before hello");
+    a.send(hello()).await.unwrap();
+    envelope(&a, "helloOk").await;
+    assert!(desk.g.status().devices[0].online);
+    assert!(desk.g.status().devices[0].path.is_some(), "path is populated immediately on hello");
+
+    // Presence-style probe B connects, reads Welcome, pings, and closes without sending hello
+    let b = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(b.ping(3_000).await.unwrap() < 3_000);
+    b.close();
+    assert_eq!(end_of(&b).await, Ok(None));
+
+    // Session A must stay alive, answer pings, and still exchange envelopes with the engine
+    assert!(desk.g.status().devices[0].online);
+    assert!(a.ping(3_000).await.unwrap() < 3_000);
+    a.send(
+      [
+        json!({ "type": "attachView", "viewId": "V", "host": "sidebar", "initial": { "empty": true } }).to_string(),
+        json!({ "type": "webviewMessage", "viewId": "V", "message": { "type": "ready" } }).to_string(),
+      ]
+      .join("\n"),
+    )
+    .await
+    .unwrap();
+    let init = envelope(&a, "hostMessage").await;
+    assert_eq!(init["message"]["type"], "init");
+
+    // Session C connects: still pre-hello, so A remains alive until C sends hello
+    let c = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(a.ping(3_000).await.unwrap() < 3_000);
+    c.send(hello()).await.unwrap();
+    envelope(&c, "helloOk").await;
+    assert_eq!(end_of(&a).await, Err(LinkFailure::Offline), "Session C hello must replace Session A");
+    assert!(c.ping(3_000).await.unwrap() < 3_000);
+    c.close();
+    assert_eq!(end_of(&c).await, Ok(None));
+
+    // A pre-hello connection is still tracked in `admitted` and dropped immediately on revoke
+    let d = node.connect(to, protocol_version(), 10_000).await.unwrap();
+    assert!(desk.g.revoke(&node.id()).unwrap());
+    assert_eq!(end_of(&d).await, Err(LinkFailure::Revoked));
+
+    node.close().await;
+    desk.stop().await;
+  });
+}
+
 /// A relay that asks for a token as the only path between the two: the link carries the token, the pairing hands it
 /// on, and a later dial with what the app kept gets in and is told again. Needs such a relay on this machine:
 /// `iroh-relay --dev` with `access.shared_token = ["<token>"]` in its config, then

@@ -53,8 +53,9 @@ pub enum Ended {
 /// Where a device's notifications go, or none to stop them (`Control::Push`, read before and after its hello)
 pub type OnPush = Arc<dyn Fn(Option<PushTarget>) + Send + Sync>;
 
-/// Runs until either side ends. `sessions_dir` receives the engine's (from `helloOk`) for the blob streams; `stats`
-/// counts what passes each way (`wire_stats`)
+/// Runs until either side ends. `on_hello` fires once the device sends its `hello` envelope (before connecting it to
+/// the engine); `sessions_dir` receives the engine's (from `helloOk`) for the blob streams; `stats` counts what passes
+/// each way (`wire_stats`)
 #[expect(clippy::too_many_arguments, reason = "one stream's wiring, called from one place")]
 pub async fn run(
   engine: &Link,
@@ -64,6 +65,7 @@ pub async fn run(
   mut rx: EnvelopeRx,
   sessions_dir: Arc<parking_lot::Mutex<Option<PathBuf>>>,
   on_push: OnPush,
+  on_hello: impl FnOnce() + Send,
   stats: Arc<WireStats>,
 ) -> Ended {
   let welcome = Control::Welcome {
@@ -99,6 +101,7 @@ pub async fn run(
       _ => return Ended::Device,
     }
   };
+  on_hello();
   // What the gateway itself tells the device is in the device's language
   let locale = acpira_shared::i18n::resolve_locale(None, hello["env"]["hostLanguage"].as_str().unwrap_or("en"));
   let hello = peer_hello(&hello, who);

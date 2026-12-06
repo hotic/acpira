@@ -59,6 +59,8 @@ pub struct Gateway {
   /// Windows Firewall turns away devices on this network (`firewall.rs`); read at start and with each pairing window
   lan_blocked: std::sync::atomic::AtomicBool,
   window: parking_lot::Mutex<Option<OpenWindow>>,
+  /// Every admitted connection per device id (including pre-hello probes), so `revoke` and `stop` close all of them
+  admitted: parking_lot::Mutex<HashMap<String, Vec<Connection>>>,
   live: parking_lot::Mutex<HashMap<String, Live>>,
   changed: tokio::sync::watch::Sender<u64>,
   /// Latest `Control::Addresses` snapshot pushed to connected devices when reachable addresses or relay change
@@ -133,6 +135,7 @@ impl Gateway {
       awake_error: Default::default(),
       lan_blocked: Default::default(),
       window: Default::default(),
+      admitted: Default::default(),
       live: Default::default(),
       changed: tokio::sync::watch::channel(0).0,
       addrs_tx: tokio::sync::watch::channel(None).0,
@@ -369,6 +372,11 @@ impl Gateway {
   pub fn revoke(&self, id: &str) -> Result<bool> {
     let removed = self.devices.remove(id)?;
     self.push.forget(id);
+    if let Some(conns) = self.admitted.lock().remove(id) {
+      for c in conns {
+        c.close(close::REVOKED.into(), b"revoked");
+      }
+    }
     if let Some(l) = self.live.lock().remove(id) {
       l.conn.close(close::REVOKED.into(), b"revoked");
     }
@@ -391,6 +399,11 @@ impl Gateway {
     let tasks: Vec<_> = self.tasks.lock().drain(..).collect();
     for t in &tasks {
       t.abort();
+    }
+    for (_, conns) in self.admitted.lock().drain() {
+      for c in conns {
+        c.close(close::SHUTDOWN.into(), b"shutdown");
+      }
     }
     for (_, l) in self.live.lock().drain() {
       l.conn.close(close::SHUTDOWN.into(), b"shutdown");
@@ -465,15 +478,39 @@ async fn accept_loop(g: Arc<Gateway>) {
   }
 }
 
+/// Removes a connection from `Gateway::admitted` whenever `serve_device` exits
+struct AdmittedGuard {
+  g: Arc<Gateway>,
+  id: String,
+  stable_id: usize,
+}
+
+impl Drop for AdmittedGuard {
+  fn drop(&mut self) {
+    let mut admitted = self.g.admitted.lock();
+    if let Some(conns) = admitted.get_mut(&self.id) {
+      conns.retain(|c| c.stable_id() != self.stable_id);
+      if conns.is_empty() {
+        admitted.remove(&self.id);
+      }
+    }
+  }
+}
+
 async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
   let id = device.id.clone();
-  // A reconnect replaces the device's previous connection
-  if let Some(old) = g.live.lock().insert(id.clone(), Live { conn: conn.clone(), path: None }) {
-    old.conn.close(close::SHUTDOWN.into(), b"replaced");
+  g.admitted.lock().entry(id.clone()).or_default().push(conn.clone());
+  let _admitted = AdmittedGuard { g: g.clone(), id: id.clone(), stable_id: conn.stable_id() };
+  // Close immediately if the gateway stopped or the device was revoked between admission and registration
+  if g.ep.is_closed() {
+    conn.close(close::SHUTDOWN.into(), b"shutdown");
+    return;
   }
-  g.devices.seen(&id);
-  g.bump();
-  (g.log)(&format!("{} connected", device.name));
+  if g.devices.get(&id).is_none() {
+    conn.close(close::REVOKED.into(), b"revoked");
+    return;
+  }
+  let became_live = Arc::new(std::sync::atomic::AtomicBool::new(false));
   let paths = {
     let g = g.clone();
     let (id, conn2, name) = (id.clone(), conn.clone(), device.name.clone());
@@ -483,8 +520,8 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
       // The log keeps every move between paths (direct and relay), with the round trip right after it
       if changed {
         (g.log)(&format!("{name}: path {}", wire_stats::path_label(endpoint::selected_path(&conn2))));
+        g.bump();
       }
-      g.bump();
     })
   };
   let sessions_dir = Arc::new(parking_lot::Mutex::new(None::<PathBuf>));
@@ -504,16 +541,49 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
         if let Some(t) = current.take() {
           t.abort();
         }
-        let addresses = g.refresh_addresses();
-        let addrs_rx = Some(g.addrs_tx.subscribe());
-        let (g2, conn2, who, dir) = (g.clone(), conn.clone(), Who { addresses, addrs_rx, ..who.clone() }, sessions_dir.clone());
+        // Subscribe before computing the snapshot so no address update is lost or duplicated between the two
+        let mut addrs_rx = g.addrs_tx.subscribe();
+        let refreshed = g.refresh_addresses();
+        let addresses = addrs_rx.borrow_and_update().clone().or(refreshed);
+        let (g2, conn2, who, dir) = (g.clone(), conn.clone(), Who { addresses, addrs_rx: Some(addrs_rx), ..who.clone() }, sessions_dir.clone());
         let (push, device_id) = (g.push.clone(), id.clone());
         let on_push: bridge::OnPush = Arc::new(move |target| push.set(&device_id, target));
+        let became_live2 = became_live.clone();
         current = Some(tokio::spawn(async move {
           let stats = Arc::new(wire_stats::WireStats::default());
           // Logs while the stream is up and once when this task ends or is aborted
           let _report = wire_stats::Report::start(&stats, &conn2, &g2.log, format!("{} ({})", who.device, conn2.remote_id().fmt_short()));
-          let ended = bridge::run(&g2.engine, &g2.log, &who, tx, rx, dir, on_push, stats).await;
+          // Defer replacing `g.live[id]` until `hello` so presence probes that only read `Welcome` never evict a live session
+          let on_hello = {
+            let (g, conn, id, name, became_live) = (g2.clone(), conn2.clone(), who.id.clone(), who.device.clone(), became_live2);
+            move || {
+              if conn.close_reason().is_some() {
+                return;
+              }
+              let old = {
+                let mut live = g.live.lock();
+                if conn.close_reason().is_some() || g.devices.get(&id).is_none() {
+                  return;
+                }
+                let prev_path = live.get(&id).filter(|l| l.conn.stable_id() == conn.stable_id()).and_then(|l| l.path);
+                let path = endpoint::selected_path(&conn).map(|(k, _)| k).or(prev_path);
+                live.insert(id.clone(), Live { conn: conn.clone(), path })
+              };
+              became_live.store(true, std::sync::atomic::Ordering::Relaxed);
+              let same_conn = old.as_ref().is_some_and(|o| o.conn.stable_id() == conn.stable_id());
+              if let Some(old) = old
+                && !same_conn
+              {
+                old.conn.close(close::SHUTDOWN.into(), b"replaced");
+              }
+              if !same_conn {
+                (g.log)(&format!("{name} connected"));
+              }
+              g.devices.seen(&id);
+              g.bump();
+            }
+          };
+          let ended = bridge::run(&g2.engine, &g2.log, &who, tx, rx, dir, on_push, on_hello, stats).await;
           (g2.log)(&format!("{}: {ended:?}", who.device));
           match ended {
             bridge::Ended::Behind => conn2.close(close::BEHIND.into(), b"behind"),
@@ -559,9 +629,11 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
       live.remove(&id);
     }
   }
-  g.devices.seen(&id);
-  g.bump();
-  (g.log)(&format!("{} disconnected", device.name));
+  if became_live.load(std::sync::atomic::Ordering::Relaxed) {
+    g.devices.seen(&id);
+    g.bump();
+    (g.log)(&format!("{} disconnected", device.name));
+  }
 }
 
 /// A file of a session's blob directory: both names single plain path segments, so nothing outside it is reachable
