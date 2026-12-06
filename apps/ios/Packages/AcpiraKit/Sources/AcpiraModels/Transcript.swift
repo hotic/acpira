@@ -990,6 +990,8 @@ public struct SubagentSummary: Codable, Hashable, Sendable, Identifiable {
   /// The agent's profile / subagent type; absent when not structured
   public var role: String?
   public var state: SubagentState
+  /// Alive child parked waiting for work (e.g. an Antigravity swarm worker on its board)
+  public var idle: Bool?
   public var stateSource: StateSource
   public var controls: Controls
   public var cancelRequested: Bool?
@@ -1027,6 +1029,7 @@ public struct SubagentSummary: Codable, Hashable, Sendable, Identifiable {
     task = try c.decodeIfPresent(String.self, forKey: .task)
     role = try c.decodeIfPresent(String.self, forKey: .role)
     state = try c.decode(.state, or: .unknown)
+    idle = try c.decodeIfPresent(Bool.self, forKey: .idle)
     stateSource = try c.decode(.stateSource, or: .unknown)
     controls = try c.decodeIfPresent(Controls.self, forKey: .controls) ?? Controls()
     cancelRequested = try c.decodeIfPresent(Bool.self, forKey: .cancelRequested)

@@ -167,7 +167,8 @@ struct ContractTests {
   func transcriptFieldsExist() throws {
     let transcript = try Self.source("transcript.ts")
     guard case .initState(let state) = try decode(ContractSamples.pushes[0]) as HostMsg else { Issue.record("not init"); return }
-    try checkStruct(try need(state.active), try need(TS.interface(transcript, "SessionView")), leftOut: ["modelMemory", "sidekickShapes"])
+    // pluginView is a desktop-only plugin-hosted session surface; the phone does not render plugin views
+    try checkStruct(try need(state.active), try need(TS.interface(transcript, "SessionView")), leftOut: ["modelMemory", "sidekickShapes", "pluginView"])
     // completedAt / question feed the page's plugin style hooks (data-done, data-state="question"); the phone has none
     try checkStruct(try need(state.sessions.first), try need(TS.interface(transcript, "SessionSummary")), leftOut: ["completedAt", "question"])
     try checkStruct(try need(state.accounts.first), try need(TS.interface(transcript, "AccountInfo")), subset: true)
@@ -216,7 +217,8 @@ struct ContractTests {
     func inline(_ fields: [TSField], _ name: String) throws -> [TSField] {
       try TS.inline(try need(fields.first { $0.name == name }, name).type)
     }
-    try checkStruct(view, try need(TS.interface(transcript, "SessionView")), leftOut: ["modelMemory", "sidekickShapes"])
+    // pluginView is a desktop-only plugin-hosted session surface; the phone does not render plugin views
+    try checkStruct(view, try need(TS.interface(transcript, "SessionView")), leftOut: ["modelMemory", "sidekickShapes", "pluginView"])
     let auth = try need(view.authMethods?.first), authFields = try need(TS.interface(transcript, "AuthMethodInfo"))
     try checkStruct(auth, authFields)
     try checkStruct(try need(auth.terminal), try inline(authFields, "terminal"))
@@ -235,7 +237,8 @@ struct ContractTests {
     guard case .user(let user) = view.turns.first, case .agent(let agent) = view.turns.last else {
       Issue.record("not a user turn then an agent turn"); return
     }
-    try checkStruct(user, try need(TS.interface(transcript, "UserTurn")), leftOut: ["role"])
+    // author attributes speakers in desktop plugin-hosted views; the phone does not render them
+    try checkStruct(user, try need(TS.interface(transcript, "UserTurn")), leftOut: ["role", "author"])
     try checkStruct(try need(user.settings), try need(TS.interface(transcript, "TurnSettings")))
     let agentFields = try need(TS.interface(transcript, "AgentTurn"))
     // Plugin confirmation cards are desktop-only; the iOS decoder intentionally ignores their envelope field.
@@ -689,7 +692,7 @@ enum ContractSamples {
   static let richView = #"{"id":"s1","agent":"claude","accountId":"acc-1","title":"t","cwd":"/w","status":"auth_required","error":"sign in","canTakeOver":true,"authMethods":[{"id":"chatgpt","name":"ChatGPT","description":"browser login","terminal":{"args":["login"],"env":{"NO_COLOR":"1"}}}],"turns":[\#(userTurn),\#(agentTurn)],"earlier":{"turns":4,"blocks":2},"running":true,"rev":2,"controls":{"modes":[],"options":[]},"modelShapes":{"opus":[{"id":"effort","name":"Effort","options":[{"id":"high","name":"High"}],"value":"high"}]},"usage":{"used":1000,"size":200000,"cost":0.5,"compactedFrom":150000},"commands":[],"queued":[{"id":"q1","text":"next","attachments":[],"sending":true}],"canSteer":true,"goal":{"objective":"ship it","status":"active","iterations":2,"tokenBudget":100000,"tokensUsed":1200,"timeUsedSeconds":40,"updatedAt":1761593614971},"goalActions":["set","pause","resume","clear"],"subagents":[\#(subagent)],"forkedFrom":{"sessionId":"s0","turnIndex":3,"agent":"codex"},"createdAt":"2026-10-27T19:33:34.971Z","updatedAt":"2026-10-27T19:33:34.971Z"}"#
   static let userTurn = #"{"role":"user","id":"u1","text":"go","command":"goal","attachments":[{"kind":"text","blob":"b.txt","name":"notes.txt","context":{"sourceId":"browser","sourceName":"Browser"}},{"kind":"selection","blob":"s.txt","uri":"file:///w/a.ts","name":"a.ts","startLine":1,"endLine":3}],"settings":{"modeId":"agent","config":{"model":"opus"}},"edited":true,"planId":"p1","auto":true,"autoReason":"goal","goalContinue":true}"#
   static let agentTurn = #"{"role":"agent","observation":"unknown","blocks":[\#(blocks[11])],"usage":{"input":10,"output":20,"cachedRead":5,"cachedWrite":1,"reasoning":3,"total":39,"modelCalls":2,"decodeMs":800,"model":"opus","requestId":"r1","context":{"used":1000,"size":200000}},"startedAt":1000,"respondedAt":1100,"endedAt":2000,"idleMs":300,"activity":{"kind":"read","label":"Reading"},"stop":"error","error":{"message":"boom","code":-32603,"kind":"overloaded","retryable":true,"failureId":"f1","actions":["retry"]},"command":{"name":"goal","mode":"agent","options":[{"name":"Model","value":"opus"}]},"retry":{"attempt":1,"max":3,"detail":"retrying"}}"#
-  static let subagent = #"{"id":"n1","parentId":"n0","turnIndex":1,"visibility":"session","title":"Scout","task":"find it","role":"scout","state":"running","stateSource":"agent","controls":{"cancel":true},"cancelRequested":false,"background":true,"announcedAt":1000,"endedAt":2000,"model":"opus","usage":{"used":10,"size":100},"peer":{"sessionId":"ps1","agentId":"a1","toolCallId":"call-1","sidechainId":"sc1"},"activity":"Reading","toolCount":3,"result":"done","hasProcess":true,"permissions":[\#(blocks[4])],"question":\#(blocks[7]),"harness":{"agent":"codex","persona":"scout","mode":"consult","thread":"n1","round":1,"sessionId":"cs1","effort":"high","group":"g1"}}"#
+  static let subagent = #"{"id":"n1","parentId":"n0","turnIndex":1,"visibility":"session","title":"Scout","task":"find it","role":"scout","state":"running","idle":true,"stateSource":"agent","controls":{"cancel":true},"cancelRequested":false,"background":true,"announcedAt":1000,"endedAt":2000,"model":"opus","usage":{"used":10,"size":100},"peer":{"sessionId":"ps1","agentId":"a1","toolCallId":"call-1","sidechainId":"sc1"},"activity":"Reading","toolCount":3,"result":"done","hasProcess":true,"permissions":[\#(blocks[4])],"question":\#(blocks[7]),"harness":{"agent":"codex","persona":"scout","mode":"consult","thread":"n1","round":1,"sessionId":"cs1","effort":"high","group":"g1"}}"#
 
   /// In HostMsg.types order (the struct checks above index into it)
   static let pushes = [
