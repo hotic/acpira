@@ -7,7 +7,7 @@ import {
 import { pluginViewId, type PluginAvatarShape, type PluginRow, type PluginRowGroup, type PluginRowLead, type PluginRowState } from '@acpira/shared/plugins';
 import { cn } from '../ui/cn';
 import { useTapActivate } from '../ui/useTapActivate';
-import { ROW_INDENT_CLASS, StateMark, type Mark, type RowIndent } from '../chat/SessionRows';
+import { ROW_INDENT_CLASS, StateMark, type Mark, type RowIndent } from '../ui/StateMark';
 import { callPluginMethod } from '../pluginSlots';
 import { pushShellToast } from '../desktop';
 

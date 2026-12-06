@@ -553,8 +553,8 @@ const HOST_LAYERS: Record<string, number> = {
   accounts: 5, remote_seam: 5,
   // L06: providers, shared config, handoff & local hooks
   providers: 6, shared_config: 6, handoff: 6, hooks: 6,
-  // L07: transcript normalization, probing, usage analytics, relay wire/roster & workspace seam
-  'acp/transcript': 7, 'acp/probe': 7, usage_index: 7, relay_wire: 7, relay_roster: 7, project_files: 7, node_files: 7, workspace: 7,
+  // L07: transcript normalization, probing, usage analytics, relay wire/roster, workspace seam & source control
+  'acp/transcript': 7, 'acp/probe': 7, usage_index: 7, relay_wire: 7, relay_roster: 7, project_files: 7, node_files: 7, workspace: 7, scm: 7,
   // L08: single-session state machine
   'acp/session': 8,
   // L09: remote connections, terminals & preview proxy

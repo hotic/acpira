@@ -18,7 +18,8 @@ import { draggable } from './sessionTree';
 import { CONNECTION_STATE_NAME, useFolderHost } from '../remote/api';
 import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { still } from './SessionListMotion';
-import { Mark, StateMark, aggregate, RowIndent, ROW_INDENT_CLASS, REVEAL, CONCEAL, STACK, RenameInput } from './SessionRows';
+import { aggregate, REVEAL, CONCEAL, STACK, RenameInput } from './SessionRows';
+import { Mark, StateMark, RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 
 export const MORE_MARKS = 3;
 // Each click on the "more" row shows this many more, as Codex does; once all are out it reads "show less"
