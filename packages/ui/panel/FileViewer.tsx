@@ -35,6 +35,12 @@ const NO_HUNKS: ProjectHunk[] = [];
 const NO_LINES: string[] = [];
 const HORZ_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Tab']);
 const SCROLL_X_IDLE_MS = 120;
+// Ctrl / ⌘ + wheel sizes the code: the wheel travel that makes a step (under a mouse's slowest notch, so each notch is
+// one), how often a step may follow another (a trackpad's stream would run through every size at once), and the pause
+// after which travel counts anew
+const ZOOM_TRAVEL = 3;
+const ZOOM_STEP_MS = 50;
+const ZOOM_IDLE_MS = 200;
 
 function viewRows(lines: string[], hunks: ProjectHunk[]): ViewRow[] {
   if (!hunks.length) return lines.map((text, i) => ({ kind: 'ctx', line: i + 1, text }));
@@ -773,6 +779,58 @@ export function FileViewer(p: FileViewerProps) {
     if (scrollXRaf.current) { cancelAnimationFrame(scrollXRaf.current); scrollXRaf.current = 0; }
     if (scrollIdleTimer.current !== undefined) { clearTimeout(scrollIdleTimer.current); scrollIdleTimer.current = undefined; }
   }, []);
+  // Ctrl / ⌘ + wheel over the code sizes it for every viewer (the window's own zoom stays on the menu's keys). The row
+  // under the pointer stays under it
+  const codeZoom = usePanelValue(s => s.codeZoom) ?? 0;
+  const zoomWheel = useRef({ travel: 0, last: 0, stepped: 0, armed: null as HTMLElement | null });
+  const onZoomWheel = useCallback((e: WheelEvent) => {
+    const z = zoomWheel.current;
+    const sc = scroller.current;
+    if (!(e.ctrlKey || e.metaKey) || !sc) { disarmZoom(); return; }
+    if (!e.deltaY) return;
+    e.preventDefault();
+    if (e.timeStamp - z.last > ZOOM_IDLE_MS || (z.travel < 0) !== (e.deltaY < 0)) z.travel = 0;
+    z.last = e.timeStamp;
+    z.travel += e.deltaY;
+    if (Math.abs(z.travel) < ZOOM_TRAVEL || e.timeStamp - z.stepped < ZOOM_STEP_MS) return;
+    const step = z.travel < 0 ? 1 : -1;
+    z.travel = 0;
+    z.stepped = e.timeStamp;
+    const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest('.code-row, .code-block');
+    const row = hit && sc.contains(hit) ? hit : undefined;
+    const box = row?.getBoundingClientRect();
+    const part = box?.height ? (e.clientY - box.top) / box.height : 0;
+    flushSync(() => panel.setCodeZoom((panelState().codeZoom ?? 0) + step));
+    if (!row?.isConnected) return;
+    const now = row.getBoundingClientRect();
+    sc.scrollTop += now.top + part * now.height - e.clientY;
+  }, []);
+  // The listener that may cancel a scroll is on the scroller only while the key is held: one always there would take
+  // every plain scroll through the main thread. A wheel event that shows the key held arms it too (onWheel below): the
+  // key's press went elsewhere while a frame (a terminal, a page) had the focus
+  const disarmZoom = () => {
+    zoomWheel.current.armed?.removeEventListener('wheel', onZoomWheel);
+    zoomWheel.current.armed = null;
+  };
+  const armZoom = () => {
+    const sc = scroller.current;
+    if (zoomWheel.current.armed === sc) return;
+    disarmZoom();
+    sc?.addEventListener('wheel', onZoomWheel, { passive: false });
+    zoomWheel.current.armed = sc;
+  };
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.ctrlKey || e.metaKey) armZoom(); else disarmZoom(); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    window.addEventListener('blur', disarmZoom);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('blur', disarmZoom);
+      disarmZoom();
+    };
+  }, []);
   // Reset cached horizontal-scroll state whenever the scroller DOM node detaches/remounts (e.g. toggling Markdown/SVG
   // preview or passing through a media/error state) so `scrolledX` never stays stale against a fresh element.
   const bindScroller = useCallback((el: HTMLDivElement | null) => {
@@ -877,7 +935,9 @@ export function FileViewer(p: FileViewerProps) {
           : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
+              style={codeZoom ? { '--code-zoom': codeZoom } as CSSProperties : undefined}
               onWheel={e => {
+                if (e.ctrlKey || e.metaKey) armZoom();
                 if (!wrap && hasOverflowX.current && (e.deltaX !== 0 || (e.shiftKey && e.deltaY !== 0))) {
                   horzHint.current = true;
                   if (e.deltaX > 0 && !scrolledX.current) {

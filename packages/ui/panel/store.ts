@@ -76,6 +76,7 @@ interface Saved {
   chatW?: number;
   explorerTab?: 'scm';
   scmTree?: boolean;
+  codeZoom?: number;
 }
 
 export interface PanelState {
@@ -110,6 +111,8 @@ export interface PanelState {
   scmTree: boolean;
   // Bumped by each View report: the dock widens the panel to read the report (not saved, a counter so every ask counts)
   widen?: number;
+  // The file viewer's code size, in pixels over the code font's own (Ctrl / ⌘ + wheel over the code; undefined: none)
+  codeZoom?: number;
 }
 
 const KEY = 'toolPanel';
@@ -221,6 +224,11 @@ export function allLiveTabs(s: PanelState = current()): PanelTab[] {
   return [...byId.values()].sort((a, b) => liveOrder.get(a.id)! - liveOrder.get(b.id)!);
 }
 
+// How far the viewer's code shrinks and grows from the code font's own size, in pixels
+const CODE_ZOOM_MIN = -4;
+const CODE_ZOOM_MAX = 20;
+const clampCodeZoom = (px: number) => Math.max(CODE_ZOOM_MIN, Math.min(CODE_ZOOM_MAX, Math.round(px)));
+
 function restore(): PanelState {
   const saved = webviewState(KEY) as Saved | undefined;
   const m: PanelModules = {
@@ -257,6 +265,7 @@ function restore(): PanelState {
     ...(typeof saved?.chatW === 'number' ? { chatW: saved.chatW } : {}),
     explorerTab: saved?.explorerTab === 'scm' ? 'scm' : 'files',
     scmTree: saved?.scmTree === true,
+    ...(typeof saved?.codeZoom === 'number' && saved.codeZoom ? { codeZoom: clampCodeZoom(saved.codeZoom) } : {}),
   };
 }
 
@@ -265,7 +274,7 @@ const listeners = new Set<() => void>();
 const current = () => (state ??= restore());
 
 function persist(s: PanelState) {
-  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree } = s;
+  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree, codeZoom } = s;
   const savedSlots: Record<string, SavedSlot> = {};
   for (const [k, v] of Object.entries(slots)) {
     if (!v) continue;
@@ -291,6 +300,7 @@ function persist(s: PanelState) {
     chatW,
     ...(explorerTab === 'scm' ? { explorerTab } : {}),
     scmTree: scmTree || undefined,
+    codeZoom: codeZoom || undefined,
   } satisfies Saved);
 }
 
@@ -783,4 +793,8 @@ export const panel = {
   toggleExplorer(hidden = !current().explorerHidden) { update({ explorerHidden: hidden }); },
   setExplorerW(explorerW: number | undefined) { update({ explorerW }); },
   setChatW(chatW: number | undefined) { update({ chatW }); },
+  setCodeZoom(px: number) {
+    const codeZoom = clampCodeZoom(px) || undefined;
+    if (codeZoom !== current().codeZoom) update({ codeZoom });
+  },
 };
