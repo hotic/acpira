@@ -607,16 +607,26 @@ mod tests {
   #[tokio::test(flavor = "multi_thread")]
   async fn reuses_a_preferred_udp_port_and_falls_back_when_busy() {
     let has_v6 = ipv6_available();
-    let ep1 = bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: None, port: None, bypass: None }).await.unwrap();
-    let port = ep1.bound_sockets().into_iter().find_map(|s| s.is_ipv4().then_some(s.port())).unwrap();
-    assert_ne!(port, 0);
-    ep1.close().await;
-    drop(ep1);
+    // A port freed by `ep1` can be handed to a concurrent test's ephemeral bind before `ep2` asks for it (seen on
+    // Windows CI), so a lost port starts the round again with a fresh one
+    let mut attempt = 0;
+    let (port, ep2) = loop {
+      attempt += 1;
+      let ep1 = bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: None, port: None, bypass: None }).await.unwrap();
+      let port = ep1.bound_sockets().into_iter().find_map(|s| s.is_ipv4().then_some(s.port())).unwrap();
+      assert_ne!(port, 0);
+      ep1.close().await;
+      drop(ep1);
 
-    let ep2 = bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: None, port: Some(port), bypass: None }).await.unwrap();
+      let ep2 = bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: None, port: Some(port), bypass: None }).await.unwrap();
+      let reused = ep2.bound_sockets().into_iter().find_map(|s| s.is_ipv4().then_some(s.port())).unwrap();
+      if reused == port || attempt == 5 {
+        assert_eq!(reused, port, "reuses the preferred UDP port when free");
+        break (port, ep2);
+      }
+      ep2.close().await;
+    };
     let sockets2 = ep2.bound_sockets();
-    let reused = sockets2.iter().find_map(|s| s.is_ipv4().then_some(s.port())).unwrap();
-    assert_eq!(reused, port, "reuses the preferred UDP port when free");
     if has_v6 {
       assert!(sockets2.iter().any(SocketAddr::is_ipv6), "keeps dual-stack IPv6 alongside persisted IPv4 port: {sockets2:?}");
     }
