@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
   private var inFront = false
   /** The running-turn service holds the wire while the app is away; the background grace starts once it lets go */
   private var holding = false
+  /** What the service's notice shows now */
+  private var held: cc.hotic.acpira.store.AttentionService.Live? = null
   /** The activity stopped while [holding] was active: returning still needs a fast foreground probe */
   private var leftWhileHolding = false
 
@@ -80,6 +82,7 @@ class MainActivity : ComponentActivity() {
       }
     }
     followAttention()
+    cc.hotic.acpira.store.Attention.answer = ::answerNotice
     openNotice(intent)
     openLink(intent)
     setContent {
@@ -141,14 +144,33 @@ class MainActivity : ComponentActivity() {
         // The first live wire asks once for notifications (iOS asks on its first wire too)
         if (connection == cc.hotic.acpira.store.Connection.Live) askNotifications(ask)
         if (holding) {
-          val running = running(app)
-          if (running == 0) letGo() else cc.hotic.acpira.store.AttentionService.start(this@MainActivity, running, pairing?.selected?.name)
+          val live = live(app)
+          if (live == null) letGo() else hold(live)
         }
       }
     }
   }
 
-  private fun running(app: AppModel) = app.summaries.count { it.state == cc.hotic.acpira.model.SessionState.working }
+  /** The running-turn notice for [app]'s list; null when nothing holds the wire */
+  private fun live(app: AppModel) = cc.hotic.acpira.store.AttentionService.live(app, pairing?.selected?.name)
+
+  /** Starts the service or brings its notice up to date; a list that changes nothing the notice shows posts nothing */
+  private fun hold(live: cc.hotic.acpira.store.AttentionService.Live): Boolean {
+    if (holding && live == held) return true
+    held = live
+    return cc.hotic.acpira.store.AttentionService.start(this, live)
+  }
+
+  /**
+   * A permission notification's answer (store/Attention.kt): sent on the followed wire when the card is that
+   * computer's and the wire is up
+   */
+  private fun answerNotice(computer: String?, session: String, block: String, option: String): Boolean {
+    val app = model ?: return false
+    if (app.computer != computer || app.connection != cc.hotic.acpira.store.Connection.Live) return false
+    app.permission(session, block, option)
+    return true
+  }
 
   private fun askNotifications(ask: androidx.activity.result.ActivityResultLauncher<String>) {
     if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) return
@@ -211,9 +233,9 @@ class MainActivity : ComponentActivity() {
     super.onPause()
     // Still visible here, where a foreground service may start: turns still running keep the wire up until they end
     val app = model ?: return
-    val running = running(app)
-    if (running > 0 && cc.hotic.acpira.store.Attention.allowed(this)) {
-      holding = cc.hotic.acpira.store.AttentionService.start(this, running, pairing?.selected?.name)
+    val live = live(app)
+    if (live != null && cc.hotic.acpira.store.Attention.allowed(this)) {
+      holding = hold(live)
     }
   }
 
@@ -290,6 +312,7 @@ class MainActivity : ComponentActivity() {
     // Always release the service allocated in onCreate(), including across configuration changes
     pairing?.close()
     if (isFinishing) {
+      cc.hotic.acpira.store.Attention.answer = null
       cc.hotic.acpira.store.AttentionService.stop(this)
       model?.close()
     }

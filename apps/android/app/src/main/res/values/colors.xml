@@ -1,4 +1,10 @@
 <resources>
   <!-- Swatches.bg0 (apps/ios AcpiraDesign/Tokens.swift), the page under the first frame -->
   <color name="page">#F8F8F8</color>
+  <!-- The permission notification's buttons (layout/notice_ask.xml): a quiet fill and the one filled answer, drawn
+       by the system's process, so they follow the device's theme, not the app's -->
+  <color name="notice_button">#14000000</color>
+  <color name="notice_button_text">#1B1B1F</color>
+  <color name="notice_primary">#1B1B1F</color>
+  <color name="notice_primary_text">#FFFFFF</color>
 </resources>

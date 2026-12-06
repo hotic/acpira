@@ -75,9 +75,9 @@
 
 ## Notifications
 
-- No push channel: APNs has no Android twin without a Firebase project, and phones sold without Google services have none anyway. Notices come from the followed wire's list instead (`store/Attention.kt`): a session turning to waiting, or ending unread, posts the desktop's `host.attention.*` text. A model's first list is only a baseline.
+- No push channel: no Firebase project, and phones sold without Google services have none anyway. Notices come from the followed wire's list instead (`store/Attention.kt`): a session turning to waiting, or ending unread, posts the desktop's `host.attention.*` text. A model's first list is only a baseline.
 - Unread needs the engine to see the chat as unwatched: `setAway(true)` deselects the chat on screen, as iOS does.
-- `store/AttentionService.kt` (foreground service, type `remoteMessaging`) holds the process while a turn still runs as the app leaves, started in `onPause` (still visible: a background start is refused); the pairing grace (`enterBackground`) starts only once it lets go. With nothing running the app leaves as before. Open: Doze and vendor task killers (HyperOS) on a real phone.
+- `store/AttentionService.kt` (foreground service, type `remoteMessaging`) holds the process while a turn runs, or waits on a card its notice can answer, as the app leaves, started in `onPause` (still visible: a background start is refused); the pairing grace (`enterBackground`) starts only once it lets go. With nothing running the app leaves as before. Its notice is an Android 16 Live Update: vendors may add promotion criteria. Open: those, Doze and vendor task killers (HyperOS) on a real phone.
 
 ## Wire traps
 

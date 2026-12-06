@@ -64,6 +64,30 @@ export interface SessionSummary {
   archived?: boolean;
   state?: string;
   unread?: boolean;
+  /** Only beside `working` and `waiting`: the turn in flight (transcriptCore.ts `SessionLive`) */
+  live?: SessionLive;
+}
+
+export interface SessionLive {
+  /** When the turn began, epoch ms */
+  since?: number;
+  todo?: LiveTodo;
+  ask?: LiveAsk;
+}
+
+/** The to-do list as its head row reads it; `current` is the entry in progress, else the next pending one */
+export interface LiveTodo {
+  done: number;
+  total: number;
+  current?: string;
+}
+
+/** The waiting permission card and its allow-once / reject-once options */
+export interface LiveAsk {
+  blockId: string;
+  text: string;
+  allow?: string;
+  deny?: string;
 }
 
 export interface PermissionOption {
