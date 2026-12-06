@@ -23,6 +23,16 @@ const FIRST_QUIET_REDIAL_MS = 3000;
 const FIRST_QUIET_REDIALS = 2;
 /** A wire up this long counts as a success, so the next loss starts the quick dials over */
 const SETTLED_MS = 10000;
+/** Fast liveness probe deadline used by pull-to-refresh on an open wire */
+const REFRESH_PROBE_MS = 2000;
+/** Upper bound on holding the pull-to-refresh spinner while a redial settles */
+const REFRESH_WAIT_MS = 3000;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise<void>((resolve: () => void) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 /** The followed computer's wire: `idle`, `connecting`, `online` (with its path) or `failed` (with why) */
 export class PairLink {
@@ -65,6 +75,7 @@ export class PairingModel {
   onEmpty: (() => void) | undefined = undefined;
   /** Bumped on every dial: a dial or a redial that finds another one started after it gives way */
   private generation: number = 0;
+  private activeDial: Promise<void> | undefined = undefined;
   private redialTimer: number | undefined = undefined;
   /** Wires in a row that failed or ended before they settled */
   private failures: number = 0;
@@ -78,6 +89,7 @@ export class PairingModel {
   constructor(service: PairingService) {
     this.service = service;
     this.selectedId = service.selected();
+    this.service.onNetworkRestored = () => this.onNetworkRestored();
   }
 
   /** The computer the session list follows: the chosen one, else the most recently paired */
@@ -141,6 +153,7 @@ export class PairingModel {
 
   /** Stops following: no dial or redial any more, the wire and the node close */
   stop(): void {
+    this.service.onNetworkRestored = undefined;
     this.cancelRedial();
     this.generation++;
     const wire = this.connection;
@@ -148,6 +161,92 @@ export class PairingModel {
     wire?.close();
     this.link = new PairLink('idle');
     this.service.close();
+  }
+
+  /** Wakes a backed-off redial immediately once the device regains a network route */
+  private onNetworkRestored(): void {
+    const err = this.link.error?.kind;
+    if (this.away || !this.loaded || this.connection !== undefined || this.selected === undefined ||
+      this.link.kind === 'connecting' || err === 'Revoked' || err === 'Incompatible') {
+      return;
+    }
+    this.cancelRedial();
+    this.connectSelected(this.reconnecting);
+  }
+
+  /** Cancels any backoff, recycles the node and dials immediately (used by the offline page's Retry action) */
+  forceReconnect(): void {
+    this.cancelRedial();
+    this.generation++;
+    const previous = this.connection;
+    this.connection = undefined;
+    previous?.close();
+    this.service.resetNode();
+    this.connectSelected();
+  }
+
+  /**
+   * User-triggered pull-to-refresh: probes a live wire first (preserving a newer healthy wire if one swapped in),
+   * otherwise cancels any backoff, recycles the node and dials immediately. Bounded so the spinner never hangs
+   */
+  async refresh(onAlive?: () => void): Promise<boolean> {
+    const computer = this.selected;
+    if (computer === undefined) {
+      return false;
+    }
+    const wire = this.connection;
+    if (wire !== undefined) {
+      const alive = await Promise.race([
+        wire.alive(REFRESH_PROBE_MS).catch((): boolean => false),
+        sleep(REFRESH_PROBE_MS).then((): boolean => false)
+      ]);
+      if (this.selected?.id !== computer.id) {
+        return false;
+      }
+      if (alive && this.connection === wire) {
+        onAlive?.();
+        this.refreshPresence();
+        return true;
+      }
+      // A newer healthy wire already took over while the probe was in flight: preserve it instead of resetting the node
+      const current = this.connection;
+      if (current !== undefined && current !== wire && current.endReason() === undefined) {
+        onAlive?.();
+        this.refreshPresence();
+        return true;
+      }
+      if (this.connection === wire) {
+        const up = this.wiredAt;
+        if (up !== undefined) {
+          this.reconnecting = true;
+          if (Date.now() - up >= SETTLED_MS) {
+            this.failures = 0;
+          }
+        }
+        this.connection = undefined;
+        this.wiredAt = undefined;
+        wire.close();
+      }
+    }
+    this.cancelRedial();
+    this.generation++;
+    this.diagnosis = undefined;
+    this.link = new PairLink('connecting');
+    this.service.resetNode();
+    if (this.selected?.id !== computer.id) {
+      return false;
+    }
+    if (this.away) {
+      this.link = new PairLink('idle');
+      return false;
+    }
+    this.failures = 0;
+    this.dial(false);
+    const pending = this.activeDial;
+    if (pending !== undefined) {
+      await Promise.race([pending, sleep(REFRESH_WAIT_MS)]);
+    }
+    return this.connection !== undefined;
   }
 
   /** Follows another computer */
@@ -191,7 +290,7 @@ export class PairingModel {
       this.link = new PairLink('connecting');
     }
     hilog.info(DOMAIN, TAG, 'dialing %{public}s (quiet %{public}s)', computer.id.slice(0, 10), `${quiet}`);
-    this.service.connect(computer).then((wire: PairedTransport) => {
+    const attempt = this.service.connect(computer).then((wire: PairedTransport) => {
       if (generation !== this.generation || this.selected?.id !== computer.id) {
         wire.close();
         return;
@@ -229,6 +328,7 @@ export class PairingModel {
       this.diagnosis = this.service.diagnosis(computer);
       this.ended(e instanceof ConnectionError ? e : new ConnectionError('Other', `${e}`), computer.id);
     });
+    this.activeDial = attempt;
   }
 
   private ended(error: ConnectionError, id: string): void {

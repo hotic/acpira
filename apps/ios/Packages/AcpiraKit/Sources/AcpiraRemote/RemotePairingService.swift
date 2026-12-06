@@ -2,6 +2,7 @@ import AcpiraModels
 import AcpiraNet
 import AcpiraSync
 import Foundation
+import Synchronization
 
 #if canImport(UIKit)
   import UIKit
@@ -75,6 +76,10 @@ public actor RemotePairingService: PairingService {
   /// Computers being dialed now. The gateway keeps one connection per device and a new one replaces the old, so a
   /// presence probe must never dial a computer this app is connecting to or connected to
   private var dialing: [String: Int] = [:]
+  /// Active presence probe tasks per computer id, cancelled immediately when `connect(_:)` begins dialing that computer
+  private var presenceTasks: [String: [UUID: Task<Presence?, Never>]] = [:]
+  /// Listeners notified when network reachability returns (`!before.satisfied -> state.satisfied`)
+  private let networkRestoredListeners = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
   /// The path each computer was last reached on, for the probe deadline
   private var lastPath: [String: PathKind] = [:]
   private var network: NetworkState?
@@ -109,6 +114,15 @@ public actor RemotePairingService: PairingService {
     self.networkProbeMs = networkProbeMs
     self.now = now
     self.makeNode = makeNode
+  }
+
+  deinit {
+    let listeners = networkRestoredListeners.withLock { map -> [AsyncStream<Void>.Continuation] in
+      let values = Array(map.values)
+      map.removeAll()
+      return values
+    }
+    for continuation in listeners { continuation.finish() }
   }
 
   // MARK: PairingService
@@ -158,6 +172,7 @@ public actor RemotePairingService: PairingService {
   }
 
   public func remove(_ id: String) {
+    cancelPresence(for: id)
     list.removeAll { $0.id == id }
     try? store.save(list)
     for c in live.values where c.computerId == id { c.close() }
@@ -168,6 +183,14 @@ public actor RemotePairingService: PairingService {
     if network?.satisfied == false {
       diagnoses[computer.id] = ConnectionDiagnosis(stop: .network, detail: Self.noNetwork)
       throw ConnectionError.other(Self.noNetwork)
+    }
+    // Cancel in-flight presence probes for this computer before dialing: the gateway keeps one connection per device,
+    // so a probe landing alongside or after our dial would replace this wire.
+    cancelPresence(for: computer.id)
+    dialing[computer.id, default: 0] += 1
+    defer {
+      let left = dialing[computer.id, default: 1] - 1
+      dialing[computer.id] = left > 0 ? left : nil
     }
     let node: Node
     do {
@@ -180,8 +203,6 @@ public actor RemotePairingService: PairingService {
     let known = list.first { $0.id == computer.id } ?? computer
     let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs, relayTokens: Self.given(known.relayTokens))
     let link: Link
-    dialing[computer.id, default: 0] += 1
-    defer { dialing[computer.id, default: 1] -= 1 }
     let within = probeMs(computer.id)
     do {
       link = try await node.connect(computer: at, protocolVersion: Int64(SidecarProtocol.version), withinMs: within)
@@ -236,14 +257,44 @@ public actor RemotePairingService: PairingService {
   public func presence(of computer: PairedComputer) async -> Presence? {
     if let wire = live.values.first(where: { $0.computerId == computer.id }) { return wire.path.map(Presence.online) }
     // Its own dial will tell; a probe now would replace that connection on the gateway
-    if dialing[computer.id, default: 0] > 0 { return nil }
+    if dialing[computer.id, default: 0] > 0 || Task.isCancelled { return nil }
+    if network?.satisfied == false { return .offline }
+
+    let token = UUID()
+    let task = Task<Presence?, Never> { [weak self] in
+      guard let self else { return nil }
+      return await self.runPresence(of: computer)
+    }
+    presenceTasks[computer.id, default: [:]][token] = task
+    defer {
+      presenceTasks[computer.id]?[token] = nil
+      if presenceTasks[computer.id]?.isEmpty == true { presenceTasks[computer.id] = nil }
+    }
+    return await withTaskCancellationHandler {
+      await task.value
+    } onCancel: {
+      task.cancel()
+    }
+  }
+
+  private func runPresence(of computer: PairedComputer) async -> Presence? {
+    if Task.isCancelled || dialing[computer.id, default: 0] > 0 { return nil }
+    if let wire = live.values.first(where: { $0.computerId == computer.id }) { return wire.path.map(Presence.online) }
     if network?.satisfied == false { return .offline }
     guard let node = try? await liveNode() else { return nil }
+    // Re-check after `liveNode()` suspension: a real `connect()`, live wire, offline transition, or cancellation may
+    // have arrived while the node was starting.
+    if Task.isCancelled || dialing[computer.id, default: 0] > 0 { return nil }
+    if let wire = live.values.first(where: { $0.computerId == computer.id }) { return wire.path.map(Presence.online) }
+    if network?.satisfied == false { return .offline }
     let known = list.first { $0.id == computer.id } ?? computer
     let at = ComputerAddr(id: known.id, relay: known.relay, addrs: known.addrs, relayTokens: Self.given(known.relayTokens))
     do {
       let link = try await node.connect(computer: at, protocolVersion: Int64(SidecarProtocol.version), withinMs: probeMs(computer.id))
       defer { link.close() }
+      // Close the probe immediately if a real dial started, a live wire already exists, or the probe was cancelled.
+      if Task.isCancelled || dialing[computer.id, default: 0] > 0 { return nil }
+      if let wire = live.values.first(where: { $0.computerId == computer.id }) { return wire.path.map(Presence.online) }
       greeted(computer.id, link.welcome())
       var path = link.path()
       if path == nil {
@@ -261,16 +312,39 @@ public actor RemotePairingService: PairingService {
           return first
         }
       }
+      if let wire = live.values.first(where: { $0.computerId == computer.id }) { return wire.path.map(Presence.online) }
+      if dialing[computer.id, default: 0] > 0 || Task.isCancelled { return nil }
       let kind = path.map(PathKind.init) ?? lastPath[computer.id] ?? .relay
       lastPath[computer.id] = kind
       return .online(kind)
     } catch {
+      if Task.isCancelled || dialing[computer.id, default: 0] > 0 { return nil }
       switch ConnectionError(error) {
       case .offline: return .offline
       case .revoked: return .revoked
       default: return nil
       }
     }
+  }
+
+  private func cancelPresence(for computerId: String) {
+    guard let probes = presenceTasks.removeValue(forKey: computerId) else { return }
+    for task in probes.values { task.cancel() }
+  }
+
+  public nonisolated func networkRestored() -> AsyncStream<Void> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    networkRestoredListeners.withLock { $0[id] = continuation }
+    continuation.onTermination = { [weak self] _ in
+      self?.networkRestoredListeners.withLock { $0[id] = nil }
+    }
+    return stream
+  }
+
+  private func notifyNetworkRestored() {
+    let listeners = networkRestoredListeners.withLock { Array($0.values) }
+    for continuation in listeners { continuation.yield(()) }
   }
 
   // MARK: Lifecycle
@@ -317,7 +391,7 @@ public actor RemotePairingService: PairingService {
       let probeMs = foregroundProbeMs
       let id = UUID()
       let task = Task<Void, Never> { [weak self] in
-        await self?.probeLive(withinMs: probeMs, recycleOnAnyFailure: true)
+        await self?.probeLive(withinMs: probeMs)
       }
       foregroundTask = (id: id, task: task)
       await task.value
@@ -521,7 +595,10 @@ public actor RemotePairingService: PairingService {
     if !state.local || state.gateways != before.gateways {
       lastPath = lastPath.filter { $0.value != .lan }
     }
-    await probeLive(withinMs: networkProbeMs, recycleOnAnyFailure: false)
+    await probeLive(withinMs: networkProbeMs)
+    if !before.satisfied {
+      notifyNetworkRestored()
+    }
   }
 
   /// The network dropped away at `since` and has not come back: the connections end, and the screens say so
@@ -530,10 +607,9 @@ public actor RemotePairingService: PairingService {
     for c in live.values { c.fail(.other(Self.noNetwork)) }
   }
 
-  /// Probes every live wire within `withinMs`. Any silent wire ends as `.offline`, and the node is recycled (detached
-  /// with a fire-and-forget close) either on any failure (short-background fast probe) or once no healthy live wire
-  /// remains (network interface/gateway change).
-  private func probeLive(withinMs: UInt64, recycleOnAnyFailure: Bool) async {
+  /// Probes every live wire within `withinMs`. Any still-live silent wire ends as `.offline`, and the probed node is
+  /// recycled (detached with a fire-and-forget close) only if it is still current and no healthy live wire remains on it.
+  private func probeLive(withinMs: UInt64) async {
     let probedNode = node
     let entries = Array(live)
     guard !entries.isEmpty else { return }
@@ -558,19 +634,14 @@ public actor RemotePairingService: PairingService {
         toFail.append(conn)
       }
     }
-    let shouldRecycle = probedNode != nil && node === probedNode && (recycleOnAnyFailure || live.isEmpty)
-    if shouldRecycle, let stale = node {
+    // Stale probe results for wires already closed or superseded must not tear down the current node or wires.
+    guard !toFail.isEmpty else { return }
+
+    if let probedNode, node === probedNode, live.isEmpty {
       node = nil
       starting?.cancel()
       starting = nil
-      // Any remaining wires from the probed snapshot belonged to the recycled endpoint and cannot outlive its close.
-      let probedKeys = Set(entries.map(\.0))
-      for key in probedKeys {
-        if let conn = live.removeValue(forKey: key) {
-          toFail.append(conn)
-        }
-      }
-      Task.detached { await stale.close() }
+      Task.detached { await probedNode.close() }
     }
     for conn in toFail { conn.fail(.offline) }
   }

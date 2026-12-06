@@ -78,14 +78,14 @@ struct SessionListScreen: View {
     picks?.count += 1
   }
 
-  /// Pull-to-refresh: fast-probes / recycles a paired wire and resyncs sessions, or directly resyncs a dev engine
+  /// Pull-to-refresh: fast-probes / recycles a paired wire and awaits a real session list resync, or directly resyncs a dev engine
   private func refresh() async {
     if let pairing {
       await pairing.manualRefresh {
-        model.post(.resyncSessions)
+        await model.resyncSessions()
       }
     } else if model.live {
-      model.post(.resyncSessions)
+      await model.resyncSessions()
     }
   }
 

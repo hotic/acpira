@@ -85,7 +85,16 @@ struct PairHeroList: View {
   var body: some View {
     ZStack(alignment: .top) {
       if pairing.loaded {
-        PairHeroPlacement { hero }
+        ScrollView(.vertical) {
+          PairHeroPlacement { hero }
+            .containerRelativeFrame(.vertical)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.always, axes: .vertical)
+        .refreshable {
+          guard pairing.selected != nil, pairing.link != .failed(.revoked) else { return }
+          await pairing.manualRefresh {}
+        }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)

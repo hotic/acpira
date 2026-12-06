@@ -70,6 +70,8 @@ final class PairingModel {
   /// In-flight foreground recovery coordinating `service.enterForeground()` with auto-redial
   @ObservationIgnored private var resumingTask: Task<Void, Never>?
   @ObservationIgnored private var resumingId: UUID?
+  /// Listens to `service.networkRestored()` to wake backed-off redials as soon as connectivity returns
+  @ObservationIgnored private var networkObserver: Task<Void, Never>?
   /// Wires in a row that failed or ended before they settled
   @ObservationIgnored private var failures = 0
   /// Dialing again after a wire that was up got lost, as opposed to a computer that never answered
@@ -142,6 +144,10 @@ final class PairingModel {
     selectedId = remembers ? UserDefaults.standard.string(forKey: Self.selectedKey) : nil
   }
 
+  isolated deinit {
+    networkObserver?.cancel()
+  }
+
   /// Whether a foreground recovery, dial, or redial timer is active (used by lifecycle soak tests)
   var hasActiveTask: Bool {
     resumingTask != nil || dialing != nil || redial != nil
@@ -152,10 +158,27 @@ final class PairingModel {
 
   /// Reads the paired computers, probes them and dials the followed one
   func load() async {
+    startNetworkObserver()
     computers = await service.computers()
     loaded = true
     connectSelected()
     await refreshPresence()
+  }
+
+  private func startNetworkObserver() {
+    guard networkObserver == nil else { return }
+    let stream = service.networkRestored()
+    networkObserver = Task { [weak self] in
+      for await _ in stream {
+        guard !Task.isCancelled, let self else { return }
+        self.handleNetworkRestored()
+      }
+    }
+  }
+
+  private func handleNetworkRestored() {
+    guard front, connection == nil, selected != nil, resumingTask == nil, link.canAutoRedial else { return }
+    connectSelected(resuming: reconnecting)
   }
 
   /// Every computer's state, probed side by side; the followed one keeps its live wire's word. It is not probed while
@@ -212,18 +235,27 @@ final class PairingModel {
     }
   }
 
-  /// User-initiated refresh (home pull-to-refresh or Retry): fast-probes a live wire and invokes `onAlive` plus
-  /// presence refresh; if dead, or while connecting / backing off / offline / idle, cancels backoff, resets the
-  /// endpoint, and dials immediately while capping the spinner wait.
-  func manualRefresh(onAlive: () -> Void) async {
+  /// User-initiated refresh (home pull-to-refresh or Retry): fast-probes a live wire and awaits `onAlive` while
+  /// triggering background presence refresh; if a newer healthy wire already replaced the probed wire mid-probe,
+  /// preserves it instead of smashing it; otherwise cancels backoff, resets the endpoint, and dials immediately while
+  /// capping the spinner wait.
+  func manualRefresh(onAlive: @escaping () async -> Void = {}) async {
     guard let computer = selected else { return }
     if let wire = connection, wire.endReason() == nil {
       let alive = await wire.probe(withinMs: timing.refreshProbeMs)
       guard selected?.id == computer.id else { return }
-      if alive, connection as AnyObject === wire as AnyObject, wire.endReason() == nil {
-        onAlive()
-        let presenceTask = Task { await self.refreshPresence() }
-        await waitUpTo(timing.refreshWaitCap, for: presenceTask)
+      if connection as AnyObject === wire as AnyObject {
+        if alive && wire.endReason() == nil {
+          await onAlive()
+          Task { await self.refreshPresence() }
+          return
+        }
+        await forceFreshDial(preserveReconnecting: true)
+        return
+      }
+      if let newer = connection, newer.endReason() == nil {
+        await onAlive()
+        Task { await self.refreshPresence() }
         return
       }
       await forceFreshDial(preserveReconnecting: true)

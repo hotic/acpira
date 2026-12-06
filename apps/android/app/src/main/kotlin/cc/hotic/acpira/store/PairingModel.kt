@@ -97,6 +97,8 @@ class PairingModel internal constructor(
   private var redial: Job? = null
   /** Awaits the service's foreground return before deciding whether to redial */
   private var resumeJob: Job? = null
+  /** Collects network restoration signals from the service to wake backed-off redials */
+  private var networkWatch: Job? = null
   /** Wires in a row that failed or ended before they settled */
   private var failures = 0
   /** Dialing again after a wire that was up got lost, as opposed to a computer that never answered */
@@ -115,6 +117,17 @@ class PairingModel internal constructor(
 
   /** Reads the paired computers, dials the followed one and probes the rest */
   fun load() {
+    if (networkWatch == null) {
+      networkWatch = scope.launch {
+        service.networkRestored().collect {
+          if (front && loaded && connection == null && selected != null && resumeJob?.isActive != true && link.canAutoRedial) {
+            redial?.cancel()
+            redial = null
+            connectSelected(resuming = reconnecting)
+          }
+        }
+      }
+    }
     scope.launch {
       computers = service.computers()
       loaded = true
@@ -123,6 +136,26 @@ class PairingModel internal constructor(
         refreshPresence()
       }
     }
+  }
+
+  /** Releases every background job, open wire, and the underlying pairing service */
+  fun close() {
+    front = false
+    networkWatch?.cancel()
+    networkWatch = null
+    resumeJob?.cancel()
+    resumeJob = null
+    redial?.cancel()
+    redial = null
+    dialing?.cancel()
+    dialing = null
+    watching?.cancel()
+    watching = null
+    pathDebounce?.cancel()
+    pathDebounce = null
+    connection?.close()
+    connection = null
+    service.close()
   }
 
   /**
@@ -166,13 +199,14 @@ class PairingModel internal constructor(
 
   /**
    * The app returned to the foreground: waits for the service's foreground rebuild/probe handoff before deciding
-   * whether to dial so onStart() never races enterForeground()'s node teardown
+   * whether to dial so onStart() never races enterForeground()'s node teardown. When [probeOnly] is true (returning
+   * after an attention-service held background trip), fast-probes live wires without triggering a full node drop
    */
-  fun resumeFromForeground() {
+  fun resumeFromForeground(probeOnly: Boolean = false) {
     front = true
     resumeJob?.cancel()
     resumeJob = scope.launch {
-      service.enterForegroundSuspend()
+      if (probeOnly) service.probeLiveForeground() else service.enterForegroundSuspend()
       if (!front || !loaded) return@launch
       val current = connection
       val dead = current == null || current.endReason() != null
@@ -216,6 +250,13 @@ class PairingModel internal constructor(
       }
       if (selected?.id != computer.id) return false
       if (alive && connection === wire) {
+        onAlive()
+        scope.launch { refreshPresence() }
+        return true
+      }
+      // A newer healthy wire already took over while the probe was in flight: preserve it instead of resetting the node
+      val current = connection
+      if (current != null && current !== wire && current.endReason() == null) {
         onAlive()
         scope.launch { refreshPresence() }
         return true

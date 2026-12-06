@@ -12,6 +12,7 @@ final class ScriptedWire: PairedConnection, @unchecked Sendable {
   private let reason: Mutex<ConnectionError?> = Mutex(nil)
   let probeResult = Mutex(true)
   let probeDeadlines = Mutex<[UInt64]>([])
+  let probeHandler = Mutex<(@Sendable (UInt64) async -> Bool)?>(nil)
 
   init(initialPath: PathKind = .relay) { pathFeed.yield(initialPath) }
 
@@ -22,6 +23,9 @@ final class ScriptedWire: PairedConnection, @unchecked Sendable {
   func endReason() -> ConnectionError? { reason.withLock { $0 } }
   func probe(withinMs: UInt64) async -> Bool {
     probeDeadlines.withLock { $0.append(withinMs) }
+    if let handler = probeHandler.withLock({ $0 }) {
+      return await handler(withinMs)
+    }
     return probeResult.withLock { $0 } && reason.withLock { $0 == nil }
   }
 
@@ -56,8 +60,10 @@ final class ScriptedService: PairingService, @unchecked Sendable {
   let connectDelay = Mutex<Duration>(.zero)
   let presenceResponses = Mutex<[String: Presence]>([:])
   let presenceCalls = Mutex<[String]>([])
+  let presenceDelay = Mutex<Duration>(.zero)
   let onEnterForeground = Mutex<(@Sendable () -> Void)?>(nil)
   private let inFlightForeground = Mutex<Task<Void, Never>?>(nil)
+  private let restoredListeners = Mutex<[UUID: AsyncStream<Void>.Continuation]>([:])
 
   init(_ outcomes: [ConnectionError?], version: String? = nil, other: PairedComputer? = nil, initialPath: PathKind = .relay) {
     script = Mutex(outcomes)
@@ -84,7 +90,22 @@ final class ScriptedService: PairingService, @unchecked Sendable {
   func remove(_ id: String) async {}
   func presence(of computer: PairedComputer) async -> Presence? {
     presenceCalls.withLock { $0.append(computer.id) }
+    let delay = presenceDelay.withLock { $0 }
+    if delay > .zero { try? await Task.sleep(for: delay) }
     return presenceResponses.withLock { $0[computer.id] }
+  }
+  func networkRestored() -> AsyncStream<Void> {
+    let id = UUID()
+    let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    restoredListeners.withLock { $0[id] = continuation }
+    continuation.onTermination = { [weak self] _ in
+      self?.restoredListeners.withLock { $0[id] = nil }
+    }
+    return stream
+  }
+  func emitNetworkRestored() {
+    let listeners = restoredListeners.withLock { Array($0.values) }
+    for continuation in listeners { continuation.yield(()) }
   }
   func enterForeground() async {
     enterForegroundCalls.withLock { $0 += 1 }
@@ -366,7 +387,149 @@ struct PairingModelTests {
     #expect(resyncs == 1)
     #expect(service.resetNodeCalls.withLock { $0 } == 0)
     #expect(service.dials == 1)
+    try await until { pairing.presence[other.id] == .online(.tailscale) }
     #expect(pairing.presence[other.id] == .online(.tailscale))
+  }
+
+  /// When a newer healthy wire replaces the probed wire while `manualRefresh` is awaiting `wire.probe()`,
+  /// `manualRefresh` preserves the newer wire and awaits `onAlive` instead of calling `resetNode()` or redialing.
+  @Test func manualRefreshPreservesNewerHealthyWireEstablishedMidProbe() async throws {
+    let service = ScriptedService([])
+    let timing = PairingModel.Timing(quickRedials: [.milliseconds(10)])
+    let pairing = PairingModel(service: service, remembers: false, timing: timing)
+    await pairing.load()
+    try await until { pairing.link == .online(.relay) }
+
+    let wire1 = service.wires.withLock { $0[0] }
+    let (probeStartedStream, probeStartedFeed) = AsyncStream<Void>.makeStream()
+    let (releaseProbeStream, releaseProbeFeed) = AsyncStream<Void>.makeStream()
+    wire1.probeHandler.withLock {
+      $0 = { _ in
+        probeStartedFeed.yield(())
+        var it = releaseProbeStream.makeAsyncIterator()
+        _ = await it.next()
+        return false
+      }
+    }
+
+    var resyncs = 0
+    let refresh = Task {
+      await pairing.manualRefresh {
+        resyncs += 1
+      }
+    }
+    var startedIt = probeStartedStream.makeAsyncIterator()
+    _ = await startedIt.next()
+
+    // While wire 1's probe is paused, wire 1 drops and quick-redial establishes a healthy wire 2.
+    wire1.end(.offline)
+    try await until { service.wires.withLock { $0.count } == 2 && pairing.link == .online(.relay) }
+    let wire2 = service.wires.withLock { $0[1] }
+
+    // Unblock wire 1's stale failing probe and wait for manualRefresh to finish.
+    releaseProbeFeed.yield(())
+    await refresh.value
+
+    #expect(service.resetNodeCalls.withLock { $0 } == 0, "must not reset node when a newer healthy wire already replaced the probed wire")
+    #expect(service.dials == 2, "must not redial over a newer healthy wire")
+    #expect(pairing.connection as AnyObject === wire2 as AnyObject)
+    #expect(wire2.endReason() == nil)
+    #expect(resyncs == 1)
+  }
+
+  /// `manualRefresh` awaits `onAlive` (the real list resync) and fires `refreshPresence` in the background so an
+  /// offline secondary computer's slow presence probe never blocks the pull-to-refresh spinner.
+  @Test func manualRefreshAwaitsOnAliveWithoutBlockingOnSlowOfflinePresence() async throws {
+    let other = PairedComputer(id: "pc", name: "PC")
+    let service = ScriptedService([], other: other)
+    service.presenceResponses.withLock { $0[other.id] = .offline }
+    let pairing = PairingModel(service: service, remembers: false)
+    await pairing.load()
+    try await until { pairing.link == .online(.relay) }
+
+    // Slow down presence probing of the offline secondary computer after initial load.
+    service.presenceDelay.withLock { $0 = .seconds(5) }
+    var resyncDone = false
+    let started = ContinuousClock.now
+    await pairing.manualRefresh {
+      try? await Task.sleep(for: .milliseconds(60))
+      resyncDone = true
+    }
+    let elapsed = ContinuousClock.now - started
+
+    #expect(resyncDone, "manualRefresh must await onAlive before releasing the spinner")
+    #expect(elapsed < .seconds(1), "manualRefresh must not block on slow secondary computer presence")
+    #expect(service.resetNodeCalls.withLock { $0 } == 0)
+    #expect(service.dials == 1)
+  }
+
+  /// Network recovery immediately wakes a 15 s slow redial backoff, while leaving `.failed(.revoked)` and
+  /// `.failed(.incompatible)` untouched.
+  @Test func networkRestoredImmediatelyWakesSlowRedialAndIgnoresRevokedOrIncompatible() async throws {
+    let timing = PairingModel.Timing(
+      quickRedials: [.seconds(15)],
+      firstQuietRedial: .seconds(15),
+      slowRedial: .seconds(15)
+    )
+
+    // 1. Offline computer sleeping in a 15 s quiet redial wakes immediately on `networkRestored()`.
+    let service1 = ScriptedService([.offline])
+    let pairing1 = PairingModel(service: service1, remembers: false, timing: timing)
+    await pairing1.load()
+    try await until { pairing1.link == .failed(.offline) }
+    #expect(service1.dials == 1)
+
+    let started = ContinuousClock.now
+    service1.emitNetworkRestored()
+    try await until { pairing1.link == .online(.relay) }
+    let elapsed = ContinuousClock.now - started
+    #expect(elapsed < .seconds(2), "networkRestored must cancel the 15 s slow redial timer immediately")
+    #expect(service1.dials == 2)
+
+    // 2. `.failed(.revoked)` must never auto-redial on network recovery.
+    let service2 = ScriptedService([.revoked])
+    let pairing2 = PairingModel(service: service2, remembers: false, timing: timing)
+    await pairing2.load()
+    try await until { pairing2.link == .failed(.revoked) }
+    service2.emitNetworkRestored()
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(service2.dials == 1)
+    #expect(pairing2.link == .failed(.revoked))
+
+    // 3. `.failed(.incompatible)` must never auto-redial on network recovery.
+    let service3 = ScriptedService([.incompatible("update app")])
+    let pairing3 = PairingModel(service: service3, remembers: false, timing: timing)
+    await pairing3.load()
+    try await until { pairing3.link == .failed(.incompatible("update app")) }
+    service3.emitNetworkRestored()
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(service3.dials == 1)
+    #expect(pairing3.link == .failed(.incompatible("update app")))
+  }
+
+  /// `AppModel.resyncSessions` posts `.resyncSessions`, waits for `.sessions`, and settles `false` on close or timeout.
+  @Test func appModelResyncSessionsWaitsForPushAndSettlesOnCloseOrTimeout() async throws {
+    let wire = FakeTransport()
+    let model = AppModel(link: EngineLink(transport: wire, language: "en"), options: LaunchOptions.current(["app"]))
+    wire.feed.yield(EngineClientTests.helloOk)
+    wire.feed.yield(#"{"type":"hostMessage","viewId":"phone","message":{"type":"init","state":{"host":"sidebar","agents":[],"accounts":[],"hidden":{},"sessions":[],"settings":{},"locale":"en","home":"/h","cwd":"/w"}}}"#)
+    try await until { model.synced }
+
+    // Resolves `true` when `.sessions` arrives.
+    let waiter = Task { await model.resyncSessions(within: .seconds(3)) }
+    try await until { wire.types.contains("webviewMessage:resyncSessions") }
+    wire.feed.yield(#"{"type":"hostMessage","viewId":"phone","message":{"type":"sessions","sessions":[{"id":"s1","title":"Fresh","agent":"fake","cwd":"/w","updatedAt":"2026-10-28T00:00:00.000Z"}]}}"#)
+    #expect(await waiter.value == true)
+    #expect(model.summaries.map(\.id) == ["s1"])
+
+    // Resolves `false` on timeout when no list push arrives.
+    #expect(await model.resyncSessions(within: .milliseconds(40)) == false)
+
+    // Resolves `false` immediately when the wire closes mid-resync.
+    let closeWaiter = Task { await model.resyncSessions(within: .seconds(3)) }
+    try await until { wire.types.filter { $0 == "webviewMessage:resyncSessions" }.count == 3 }
+    wire.feed.finish()
+    #expect(await closeWaiter.value == false)
   }
 
   /// Pull-to-refresh on a dead wire recycles the node and dials immediately; on a wire stuck in long backoff or

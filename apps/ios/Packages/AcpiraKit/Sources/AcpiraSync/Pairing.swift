@@ -203,6 +203,8 @@ public protocol PairingService: AnyObject, Sendable {
   func enterForeground() async
   /// Drops the current endpoint (closing it in the background) so the next dial starts on a fresh healthy node
   func resetNode() async
+  /// Emits when network reachability returns after being offline so backed-off redials can wake immediately
+  func networkRestored() -> AsyncStream<Void>
 }
 
 /// A paired computer's state as a probe saw it
@@ -220,4 +222,5 @@ extension PairingService {
   public func diagnosis(of computer: PairedComputer) async -> ConnectionDiagnosis? { nil }
   public func enterForeground() async {}
   public func resetNode() async {}
+  public func networkRestored() -> AsyncStream<Void> { AsyncStream { $0.finish() } }
 }

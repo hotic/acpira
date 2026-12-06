@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
   private var inFront = false
   /** The running-turn service holds the wire while the app is away; the background grace starts once it lets go */
   private var holding = false
+  /** The activity stopped while [holding] was active: returning still needs a fast foreground probe */
+  private var leftWhileHolding = false
 
   override fun onCreate(savedInstanceState: Bundle?) {
     val options = LaunchOptions.from(intent)
@@ -160,7 +162,10 @@ class MainActivity : ComponentActivity() {
     if (!holding) return
     holding = false
     cc.hotic.acpira.store.AttentionService.stop(this)
-    if (!inFront) pairing?.enterBackground()
+    if (!inFront) {
+      leftWhileHolding = false
+      pairing?.enterBackground()
+    }
   }
 
   /** A tapped notice: the session it names on the computer it came from */
@@ -237,8 +242,10 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     inFront = true
     model?.setAway(false)
+    val probeOnly = leftWhileHolding
+    leftWhileHolding = false
     // Awaits the service's foreground rebuild/probe before deciding whether to dial so onStart() never races dropNode()
-    pairing?.resumeFromForeground()
+    pairing?.resumeFromForeground(probeOnly = probeOnly)
   }
 
   override fun onStop() {
@@ -246,7 +253,12 @@ class MainActivity : ComponentActivity() {
     inFront = false
     model?.setAway(true)
     // While the running-turn service holds the wire, the grace starts only once it lets go
-    if (!holding) pairing?.enterBackground()
+    if (holding) {
+      leftWhileHolding = true
+    } else {
+      leftWhileHolding = false
+      pairing?.enterBackground()
+    }
     super.onStop()
   }
 
@@ -272,6 +284,8 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun onDestroy() {
+    // Always release the service allocated in onCreate(), including across configuration changes
+    pairing?.close()
     if (isFinishing) {
       cc.hotic.acpira.store.AttentionService.stop(this)
       model?.close()

@@ -10,9 +10,11 @@ import cc.hotic.acpira.sync.PathKind
 import cc.hotic.acpira.sync.Presence
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
@@ -51,6 +53,7 @@ class PairingModelTest {
       private set
     var lastProbeMs: Long? = null
       private set
+    var probeGate: CompletableDeferred<Boolean>? = null
 
     init {
       pathChannel.trySend(initialPath)
@@ -64,6 +67,7 @@ class PairingModelTest {
     override suspend fun probe(withinMs: Long): Boolean {
       probeCalls += 1
       lastProbeMs = withinMs
+      probeGate?.let { return it.await() }
       if (probeDelayMs > 0L) delay(probeDelayMs)
       return !closed && reason == null && probeResult
     }
@@ -96,15 +100,25 @@ class PairingModelTest {
     var initialPath: PathKind = PathKind.relay
     var foregroundGate: CompletableDeferred<Unit>? = null
     var onEnterForeground: (() -> Unit)? = null
+    var onProbeLiveForeground: (() -> Unit)? = null
+    private val restoredFlow = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     var enterBackgroundCalls = 0
       private set
     var enterForegroundCalls = 0
       private set
+    var probeLiveForegroundCalls = 0
+      private set
     var resetNodeCalls = 0
+      private set
+    var closeCalls = 0
       private set
     var dialCount = 0
       private set
     var foregroundReady = true
+
+    fun emitNetworkRestored() {
+      restoredFlow.tryEmit(Unit)
+    }
 
     override suspend fun computers(): List<PairedComputer> = list
     override fun computerName(link: String): String = list.firstOrNull()?.name ?: "Mac"
@@ -148,8 +162,19 @@ class PairingModelTest {
       foregroundReady = true
     }
 
+    override suspend fun probeLiveForeground() {
+      probeLiveForegroundCalls += 1
+      onProbeLiveForeground?.invoke()
+    }
+
     override suspend fun resetNode() {
       resetNodeCalls += 1
+    }
+
+    override fun networkRestored(): Flow<Unit> = restoredFlow
+
+    override fun close() {
+      closeCalls += 1
     }
   }
 
@@ -387,6 +412,130 @@ class PairingModelTest {
     assertEquals(2_500L, elapsed)
     assertEquals(1, service.resetNodeCalls)
     assertEquals(2, service.dialCount)
+  }
+
+  @Test fun pullToRefreshPreservesNewerHealthyWireWhenSwappedDuringProbe() = runTest {
+    val service = FakeService(listOf(MAC, LINUX))
+    val pairing = model(service)
+    pairing.load()
+    runCurrent()
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+    val oldWire = service.wires[0]
+    val gate = CompletableDeferred<Boolean>()
+    oldWire.probeGate = gate
+
+    var resynced = 0
+    val refreshJob = async { pairing.refresh(onAlive = { resynced += 1 }) }
+    runCurrent()
+    assertEquals(1, oldWire.probeCalls)
+
+    // A newer healthy wire replaces oldWire while the probe is still in flight
+    pairing.connectSelected()
+    runCurrent()
+    assertEquals(2, service.dialCount)
+    val newerWire = service.wires[1]
+    assertTrue(pairing.connection === newerWire)
+
+    // Stale probe finishes false: refresh must preserve newerWire without calling resetNode()
+    gate.complete(false)
+    val ok = refreshJob.await()
+    runCurrent()
+
+    assertTrue(ok)
+    assertEquals(1, resynced)
+    assertEquals(0, service.resetNodeCalls)
+    assertEquals(2, service.dialCount)
+    assertTrue(pairing.connection === newerWire)
+    assertFalse(newerWire.closed)
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+  }
+
+  @Test fun networkRestoredWakesSlowRedialImmediately() = runTest {
+    val service = FakeService()
+    // Initial dial + FIRST_QUIET_REDIALS failures puts the model into SLOW_REDIAL_MS (15s) backoff
+    repeat(1 + PairingModel.FIRST_QUIET_REDIALS) { service.outcomes.addLast(ConnectionError.Offline) }
+    val pairing = model(service)
+    pairing.load()
+    runCurrent()
+    assertEquals(1, service.dialCount)
+    assertEquals(PairLink.Failed(ConnectionError.Offline), pairing.link)
+
+    // Burn the two fast quiet redials so the next scheduled redial is SLOW_REDIAL_MS (15s)
+    advanceTimeBy(PairingModel.FIRST_QUIET_REDIAL_MS * PairingModel.FIRST_QUIET_REDIALS + 100L)
+    runCurrent()
+    assertEquals(1 + PairingModel.FIRST_QUIET_REDIALS, service.dialCount)
+    assertEquals(PairLink.Failed(ConnectionError.Offline), pairing.link)
+
+    // Still waiting inside the 15s slow backoff
+    advanceTimeBy(1_000L)
+    runCurrent()
+    assertEquals(1 + PairingModel.FIRST_QUIET_REDIALS, service.dialCount)
+
+    // Network recovery wakes the backed-off redial immediately
+    service.emitNetworkRestored()
+    runCurrent()
+    assertEquals(2 + PairingModel.FIRST_QUIET_REDIALS, service.dialCount)
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+    assertNotNull(pairing.connection)
+  }
+
+  @Test fun networkRestoredIgnoresRevokedAndIncompatible() = runTest {
+    val revokedService = FakeService()
+    revokedService.outcomes.addLast(ConnectionError.Revoked)
+    val revokedPairing = model(revokedService)
+    revokedPairing.load()
+    runCurrent()
+    assertEquals(PairLink.Failed(ConnectionError.Revoked), revokedPairing.link)
+    assertEquals(1, revokedService.dialCount)
+
+    revokedService.emitNetworkRestored()
+    runCurrent()
+    assertEquals(1, revokedService.dialCount)
+    assertEquals(PairLink.Failed(ConnectionError.Revoked), revokedPairing.link)
+
+    val incompatService = FakeService()
+    incompatService.outcomes.addLast(ConnectionError.Incompatible("update app"))
+    val incompatPairing = model(incompatService)
+    incompatPairing.load()
+    runCurrent()
+    assertIs<PairLink.Failed>(incompatPairing.link)
+    assertIs<ConnectionError.Incompatible>((incompatPairing.link as PairLink.Failed).error)
+    assertEquals(1, incompatService.dialCount)
+
+    incompatService.emitNetworkRestored()
+    runCurrent()
+    assertEquals(1, incompatService.dialCount)
+    assertIs<ConnectionError.Incompatible>((incompatPairing.link as PairLink.Failed).error)
+  }
+
+  @Test fun resumeFromForegroundProbeOnlyPreservesHealthyWireAndRedialsWhenProbeFails() = runTest {
+    val service = FakeService()
+    val pairing = model(service)
+    pairing.load()
+    runCurrent()
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+    val healthyWire = service.wires[0]
+
+    // Returning from an attention-held background trip probes without dropping a healthy wire
+    pairing.resumeFromForeground(probeOnly = true)
+    runCurrent()
+    assertEquals(1, service.probeLiveForegroundCalls)
+    assertEquals(0, service.enterForegroundCalls)
+    assertEquals(1, service.dialCount)
+    assertTrue(pairing.connection === healthyWire)
+    assertFalse(healthyWire.closed)
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+
+    // When the foreground probe fails the dead wire, resumeFromForeground redials immediately
+    service.onProbeLiveForeground = { healthyWire.end(ConnectionError.Offline) }
+    pairing.resumeFromForeground(probeOnly = true)
+    runCurrent()
+    assertEquals(2, service.probeLiveForegroundCalls)
+    assertEquals(0, service.enterForegroundCalls)
+    assertEquals(2, service.dialCount)
+    assertNotNull(pairing.connection)
+    assertTrue(pairing.connection !== healthyWire)
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
   }
 
   @Test fun pathFlapDebouncePublishesFirstImmediatelyAndSmoothsTransientJitter() = runTest {

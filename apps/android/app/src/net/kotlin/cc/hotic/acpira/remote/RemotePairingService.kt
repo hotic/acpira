@@ -2,6 +2,7 @@ package cc.hotic.acpira.remote
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import cc.hotic.acpira.model.SidecarProtocol
 import cc.hotic.acpira.sync.ConnectionDiagnosis
@@ -19,15 +20,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.acpira_mobile.ComputerAddr
 import uniffi.acpira_mobile.DeviceType
@@ -70,22 +78,29 @@ class RemotePairingService(
   /** Rebuild the node on the way back from the background (it was in use before) */
   private var rebuild = false
   @Volatile private var background = false
+  @Volatile private var closed = false
   /** Monotonic lifecycle transition counter so an older background launch never overwrites a newer return */
   private val lifecycleEpoch = AtomicLong(0L)
-  /** Monotonic ns when the app entered background (0 while in front), read atomically on foreground return */
+  /** Monotonic ms (elapsedRealtime) when the app entered background (0 while in front), read atomically on foreground return */
   private val backgroundTripSince = AtomicLong(0L)
   private var backgroundClose: Job? = null
-  /** When the network last dropped away entirely, while it stays away */
+  /** When the network last dropped away entirely (monotonic ms), while it stays away */
   private var offlineSince: Long? = null
   private val live = HashMap<String, RemoteConnection>()
   /** Where the last failed [connect] to each computer stopped, dropped by the next one that opens a wire */
   private val diagnoses = HashMap<String, ConnectionDiagnosis>()
   /** Computers being dialed now: the gateway keeps one connection per device, so a probe must never dial one of them */
   private val dialing = HashMap<String, Int>()
+  /** In-flight presence probes per computer so an active [connect] cancels any colliding probe */
+  private val presenceJobs = HashMap<String, MutableSet<Job>>()
   /** The path each computer was last reached on, for the probe deadline */
   private val lastPath = HashMap<String, PathKind>()
   @Volatile private var network: NetworkState? = null
+  private val watchLock = Any()
   private var watch: NetworkWatch? = null
+  private val restored = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+
+  override fun networkRestored(): Flow<Unit> = restored.asSharedFlow()
 
   override suspend fun computers(): List<PairedComputer> = lock.withLock { list.sortedByDescending { it.pairedAt } }
 
@@ -140,6 +155,7 @@ class RemotePairingService(
   }
 
   override suspend fun connect(computer: PairedComputer): PairedConnection {
+    cancelPresence(computer.id)
     if (network?.satisfied == false) {
       lock.withLock { diagnoses[computer.id] = ConnectionDiagnosis(ConnectionDiagnosis.Stop.network, NO_NETWORK) }
       throw ConnectionError.Other(NO_NETWORK)
@@ -154,10 +170,12 @@ class RemotePairingService(
       throw connectionError(e)
     }
     // The stored entry carries the addresses later links reported; the caller's copy may be older
-    val (known, within) = lock.withLock {
+    val (known, within, colliding) = lock.withLock {
       dialing[computer.id] = (dialing[computer.id] ?: 0) + 1
-      (list.firstOrNull { it.id == computer.id } ?: computer) to probeMs(computer.id)
+      val jobs = presenceJobs.remove(computer.id)?.toList().orEmpty()
+      Triple(list.firstOrNull { it.id == computer.id } ?: computer, probeMs(computer.id), jobs)
     }
+    colliding.forEach { it.cancel() }
     val link: Link = try {
       node.connect(addr(known), SidecarProtocol.VERSION.toLong(), within.toULong())
     } catch (e: CancellationException) {
@@ -173,7 +191,9 @@ class RemotePairingService(
       }
       throw failed
     } finally {
-      lock.withLock { dialing[computer.id] = (dialing[computer.id] ?: 1) - 1 }
+      withContext(NonCancellable) {
+        lock.withLock { dialing[computer.id] = ((dialing[computer.id] ?: 1) - 1).coerceAtLeast(0) }
+      }
     }
     val id = computer.id
     val key = UUID.randomUUID().toString()
@@ -202,27 +222,49 @@ class RemotePairingService(
    * closed again. The gateway starts no engine for it: that waits for a hello, which a probe never sends
    */
   override suspend fun presence(computer: PairedComputer): Presence? {
-    val (wire, busy, known, within) = lock.withLock {
-      Quad(live.values.firstOrNull { it.computerId == computer.id }, (dialing[computer.id] ?: 0) > 0,
-        list.firstOrNull { it.id == computer.id } ?: computer, probeMs(computer.id))
+    val (wire, busy, known) = lock.withLock {
+      Triple(
+        live.values.firstOrNull { it.computerId == computer.id },
+        (dialing[computer.id] ?: 0) > 0,
+        list.firstOrNull { it.id == computer.id } ?: computer,
+      )
     }
     if (wire != null) return wire.path?.let { Presence.Online(it) }
     // Its own dial will tell; a probe now would replace that connection on the gateway
     if (busy) return null
     if (network?.satisfied == false) return Presence.Offline
     val node = runCatching { liveNode() }.getOrNull() ?: return null
+    // Re-check live/dialing after liveNode() in case a wire or dial started while the node was coming up
+    var probeJob: Deferred<Presence?>? = null
     return try {
-      val link = node.connect(addr(known), SidecarProtocol.VERSION.toLong(), within.toULong())
-      try {
-        // iroh names the selected path right after the handshake
-        val path = link.path() ?: withTimeoutOrNull(PATH_WAIT_MS) { link.nextPath() }
-        val kind = path?.let(::pathKind) ?: lock.withLock { lastPath[computer.id] } ?: PathKind.relay
-        lock.withLock { lastPath[computer.id] = kind }
-        Presence.Online(kind)
-      } finally {
-        link.end()
+      val (wireAfter, job) = lock.withLock {
+        val active = live.values.firstOrNull { it.computerId == computer.id }
+        if (active != null) return@withLock active to null
+        if ((dialing[computer.id] ?: 0) > 0 || network?.satisfied == false) return@withLock null to null
+        val latest = list.firstOrNull { it.id == computer.id } ?: known
+        val deadline = probeMs(computer.id)
+        val started = scope.async {
+          val link = node.connect(addr(latest), SidecarProtocol.VERSION.toLong(), deadline.toULong())
+          try {
+            // iroh names the selected path right after the handshake
+            val path = link.path() ?: withTimeoutOrNull(PATH_WAIT_MS) { link.nextPath() }
+            val kind = path?.let(::pathKind) ?: lock.withLock { lastPath[computer.id] } ?: PathKind.relay
+            lock.withLock { lastPath[computer.id] = kind }
+            Presence.Online(kind)
+          } finally {
+            link.end()
+          }
+        }
+        presenceJobs.getOrPut(computer.id) { HashSet() }.add(started)
+        null to started
       }
+      if (wireAfter != null) return wireAfter.path?.let { Presence.Online(it) }
+      if (job == null) return if (network?.satisfied == false) Presence.Offline else null
+      probeJob = job
+      job.await()
     } catch (e: CancellationException) {
+      // Cancelled by a concurrent connect() for this computer rather than the caller's scope
+      if (currentCoroutineContext().isActive) return null
       throw e
     } catch (e: Exception) {
       when (connectionError(e)) {
@@ -230,7 +272,24 @@ class RemotePairingService(
         ConnectionError.Revoked -> Presence.Revoked
         else -> null
       }
+    } finally {
+      probeJob?.let { job ->
+        job.cancel()
+        withContext(NonCancellable) {
+          lock.withLock {
+            presenceJobs[computer.id]?.let { set ->
+              set.remove(job)
+              if (set.isEmpty()) presenceJobs.remove(computer.id)
+            }
+          }
+        }
+      }
     }
+  }
+
+  private suspend fun cancelPresence(computerId: String) {
+    val jobs = lock.withLock { presenceJobs.remove(computerId)?.toList().orEmpty() }
+    jobs.forEach { it.cancel() }
   }
 
   // Lifecycle
@@ -238,7 +297,7 @@ class RemotePairingService(
   /** After the grace, unless the app came back meanwhile, every connection ends and the node closes */
   override fun enterBackground() {
     val trip = lifecycleEpoch.incrementAndGet()
-    val since = System.nanoTime()
+    val since = monotonicMs()
     background = true
     backgroundTripSince.set(since)
     scope.launch {
@@ -276,7 +335,7 @@ class RemotePairingService(
     // Never left: Android starts the activity (a foreground notice) on launch too, while the first dial may be
     // starting the node; dropping it here cancelled that dial
     if (since == 0L) return
-    val awayMs = (System.nanoTime() - since) / 1_000_000
+    val awayMs = monotonicMs() - since
     if (n != null && awayMs < BACKGROUND_GRACE_MS) {
       n.networkChanged()
       probeLive(FOREGROUND_PROBE_MS, recycleOnFailure = true, expectedNode = n)
@@ -292,8 +351,37 @@ class RemotePairingService(
     if (wanted) runCatching { liveNode() }
   }
 
+  override suspend fun probeLiveForeground() {
+    val n = lock.withLock { node } ?: return
+    n.networkChanged()
+    probeLive(FOREGROUND_PROBE_MS, recycleOnFailure = true, expectedNode = n)
+  }
+
   override suspend fun resetNode() {
     dropNode(rebuildLater = false, reason = ConnectionError.Offline)
+  }
+
+  override fun close() {
+    closed = true
+    val w = synchronized(watchLock) { watch.also { watch = null } }
+    w?.stop()
+    scope.cancel()
+    // Detach and shut down the node and any remaining wires off the cancelled scope
+    CoroutineScope(Dispatchers.IO).launch {
+      val (closing, n) = lock.withLock {
+        val closing = live.values.toList()
+        live.clear()
+        presenceJobs.values.forEach { set -> set.forEach { it.cancel() } }
+        presenceJobs.clear()
+        starting?.cancel()
+        starting = null
+        val n = node
+        node = null
+        closing to n
+      }
+      closing.forEach { it.close() }
+      if (n != null) runCatching { n.shutdown() }
+    }
   }
 
   /**
@@ -323,25 +411,6 @@ class RemotePairingService(
     closing.forEach { it.fail(reason) }
   }
 
-  /**
-   * Detaches [stale] if it is still the active node and shuts it down asynchronously so the next dial starts on a
-   * fresh healthy endpoint instead of reusing a frozen socket
-   */
-  private suspend fun recycleStaleNode(stale: Node?) {
-    val (closing, detached) = lock.withLock {
-      if (stale != null && node !== stale) return
-      val n = node ?: return
-      node = null
-      starting?.cancel()
-      starting = null
-      val closing = live.values.toList()
-      live.clear()
-      closing to n
-    }
-    scope.launch { runCatching { detached.shutdown() } }
-    closing.forEach { it.fail(ConnectionError.Offline) }
-  }
-
   private suspend fun pairingNode(): Node = try {
     liveNode()
   } catch (e: CancellationException) {
@@ -351,7 +420,7 @@ class RemotePairingService(
   }
 
   private suspend fun liveNode(): Node {
-    if (background) throw ConnectionError.Suspended
+    if (background || closed) throw ConnectionError.Suspended
     val task = lock.withLock {
       watchSystem()
       node?.let { return it }
@@ -370,10 +439,10 @@ class RemotePairingService(
       lock.withLock { if (starting === task) starting = null }
       throw e
     }
-    // Sent to the background while it started
-    if (background) {
+    // Sent to the background or closed while it started
+    if (background || closed) {
       lock.withLock { if (starting === task) starting = null }
-      scope.launch { runCatching { n.shutdown() } }
+      CoroutineScope(Dispatchers.IO).launch { runCatching { n.shutdown() } }
       throw ConnectionError.Suspended
     }
     return lock.withLock {
@@ -417,10 +486,12 @@ class RemotePairingService(
     if (changed) runCatching { store.save(list) }
   }
 
-  /** The default network's changes; started with the first node. Called under [lock] */
+  /** The default network's changes; started with the first node */
   private fun watchSystem() {
-    if (watch != null) return
-    watch = NetworkWatch(context) { state -> scope.launch { networkChanged(state) } }
+    synchronized(watchLock) {
+      if (closed || watch != null) return
+      watch = NetworkWatch(context) { state -> scope.launch { networkChanged(state) } }
+    }
   }
 
   private suspend fun networkChanged(state: NetworkState) {
@@ -431,7 +502,7 @@ class RemotePairingService(
     val n = lock.withLock { node }
     n?.networkChanged()
     if (!state.satisfied) {
-      val since = System.nanoTime()
+      val since = monotonicMs()
       lock.withLock { if (offlineSince == null) offlineSince = since }
       scope.launch {
         delay(OFFLINE_GRACE_MS)
@@ -444,6 +515,7 @@ class RemotePairingService(
       // The LAN a computer was reached on may not be this one: the next dial waits for the relay
       lastPath.entries.removeAll { it.value == PathKind.lan }
     }
+    if (!before.satisfied) restored.tryEmit(Unit)
     probeLive(NETWORK_PROBE_MS, recycleOnFailure = true, expectedNode = n)
   }
 
@@ -457,18 +529,44 @@ class RemotePairingService(
     closing.forEach { it.fail(ConnectionError.Other(NO_NETWORK)) }
   }
 
-  /** Every connection asked whether it still carries anything within [withinMs]; a silent one ends as offline */
+  /**
+   * Every connection asked whether it still carries anything within [withinMs]; silent ones end as offline and only
+   * recycle [expectedNode] when no healthy wire remains on it
+   */
   private suspend fun probeLive(withinMs: Long, recycleOnFailure: Boolean = false, expectedNode: Node? = null) {
-    val wires = lock.withLock { live.values.toList() }
-    for (c in wires) {
-      scope.launch {
-        if (!c.alive(withinMs)) {
-          if (recycleOnFailure) recycleStaleNode(expectedNode)
-          c.fail(ConnectionError.Offline)
+    val (entries, probedNode) = lock.withLock { live.entries.map { it.key to it.value } to (expectedNode ?: node) }
+    if (entries.isEmpty()) return
+    val failed = coroutineScope {
+      entries.map { (key, conn) ->
+        async { if (conn.alive(withinMs)) null else (key to conn) }
+      }.awaitAll().filterNotNull()
+    }
+    if (failed.isEmpty()) return
+    val (toFail, detached) = lock.withLock {
+      val stale = ArrayList<RemoteConnection>(failed.size)
+      for ((key, conn) in failed) {
+        if (live[key] === conn) {
+          live.remove(key)
+          stale.add(conn)
         }
       }
+      if (stale.isEmpty()) return
+      val recycle = if (recycleOnFailure && probedNode != null && node === probedNode && live.isEmpty()) {
+        node = null
+        starting?.cancel()
+        starting = null
+        probedNode
+      } else {
+        null
+      }
+      stale to recycle
     }
+    if (detached != null) scope.launch { runCatching { detached.shutdown() } }
+    toFail.forEach { it.fail(ConnectionError.Offline) }
   }
+
+  /** Monotonic milliseconds including deep sleep */
+  private fun monotonicMs(): Long = SystemClock.elapsedRealtime()
 
   private fun addr(c: PairedComputer) = ComputerAddr(c.id, c.relay, c.addrs, c.relayTokens.map { RelayToken(it.url, it.token) })
 
@@ -486,8 +584,6 @@ class RemotePairingService(
   private fun appVersion(): String = runCatching {
     context.packageManager.getPackageInfo(context.packageName, 0).versionName
   }.getOrNull() ?: "0"
-
-  private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
   companion object {
     /**

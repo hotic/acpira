@@ -1,6 +1,7 @@
 package cc.hotic.acpira.sync
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.Serializable
 
 // The phone's side of paired remote access (apps/ios AcpiraSync/Pairing.swift): the computers it paired with, finding
@@ -154,8 +155,14 @@ interface PairingService {
   fun enterForeground() {}
   /** Suspending foreground return: completes any node rebuild or fast-probe handoff before callers redial */
   suspend fun enterForegroundSuspend() { enterForeground() }
+  /** Fast foreground probe of live wires after returning from a service-held background trip */
+  suspend fun probeLiveForeground() {}
   /** Tears down the current node immediately so the next dial starts on a fresh endpoint */
   suspend fun resetNode() {}
+  /** Emits whenever the device transitions from offline to having a satisfied network route */
+  fun networkRestored(): Flow<Unit> = emptyFlow()
+  /** Releases system callbacks, coroutines and the underlying node */
+  fun close() {}
 }
 
 /** `acpira://pair/…`, as a scan, a paste or a link opened from outside hands it over */

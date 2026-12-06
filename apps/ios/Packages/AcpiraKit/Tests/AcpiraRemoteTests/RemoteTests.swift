@@ -698,3 +698,134 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool, timeou
   #expect(node1.closeStarted)
   conn2.close()
 }
+
+@Test func staleProbeFailureDoesNotCloseOrRecycleNewlyEstablishedWire() async throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: "acpira-remote-\(UUID().uuidString)")
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let macA = PairedComputer(id: "mac-a", name: "Mac A")
+  let macB = PairedComputer(id: "mac-b", name: "Mac B")
+  try ComputerStore(directory: dir).save([macA, macB])
+
+  let clock = FakeClock()
+  let nodes = Mutex<[MockNode]>([])
+  let probeStarted = SignalQueue<String>()
+  let releaseProbe = SignalQueue<Void>()
+  let service = RemotePairingService(
+    directory: dir,
+    keys: MemoryIdentityStore(),
+    relays: .off,
+    now: { clock.now() },
+    makeNode: { _, _ in
+      let idx = nodes.withLock { $0.count + 1 }
+      let node = MockNode(index: idx) { computer, _ in
+        MockLink(initialPath: .direct) { _ in
+          if computer.id == macA.id {
+            await probeStarted.push(computer.id)
+            _ = await releaseProbe.next()
+            throw LinkFailure.Offline
+          }
+          return 4
+        }
+      }
+      nodes.withLock { $0.append(node) }
+      return node
+    }
+  )
+
+  // Case 1: wire A is closed and replaced by wire B on the same node while wire A's probe is still in flight.
+  let wireA = try await service.connect(macA)
+  let node1 = try #require(nodes.withLock { $0.first })
+  let bg1 = Task { await service.enterBackground(grace: .seconds(20)) }
+  try await Task.sleep(for: .milliseconds(15))
+  clock.advance(by: .seconds(5))
+  let fg1 = Task { await service.enterForeground() }
+  #expect(await probeStarted.next() == macA.id)
+
+  wireA.close()
+  let wireB = try await service.connect(macB)
+  await releaseProbe.push(())
+  await fg1.value
+  bg1.cancel()
+
+  #expect(wireB.endReason() == nil, "stale probe failure for superseded wire A must not close wire B")
+  #expect(!node1.closeStarted, "stale probe failure must not recycle the shared node")
+  #expect(nodes.withLock { $0.count } == 1)
+
+  // Case 2: wire A2 remains in `live` and fails its probe while healthy wire B2 is already live on the same node.
+  let wireA2 = try await service.connect(macA)
+  let bg2 = Task { await service.enterBackground(grace: .seconds(20)) }
+  try await Task.sleep(for: .milliseconds(15))
+  clock.advance(by: .seconds(5))
+  let fg2 = Task { await service.enterForeground() }
+  #expect(await probeStarted.next() == macA.id)
+  await releaseProbe.push(())
+  await fg2.value
+  bg2.cancel()
+
+  #expect(wireA2.endReason() == .offline)
+  #expect(wireB.endReason() == nil, "healthy wire B on the same node must survive wire A2's probe failure")
+  #expect(!node1.closeStarted, "node stays alive while any healthy live wire remains")
+  #expect(nodes.withLock { $0.count } == 1)
+  wireB.close()
+}
+
+@Test func presenceRaceWithConnectCancelsProbeAndNetworkRestoredEmitsOnRecovery() async throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: "acpira-remote-\(UUID().uuidString)")
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let mac = PairedComputer(id: "mac-1", name: "Mac")
+  try ComputerStore(directory: dir).save([mac])
+
+  let nodeStarted = SignalQueue<Void>()
+  let releaseNode = SignalQueue<Void>()
+  let nodes = Mutex<[MockNode]>([])
+  let service = RemotePairingService(
+    directory: dir,
+    keys: MemoryIdentityStore(),
+    relays: .off,
+    makeNode: { _, _ in
+      await nodeStarted.push(())
+      _ = await releaseNode.next()
+      let node = MockNode(index: 1) { _, _ in MockLink(initialPath: .direct) }
+      nodes.withLock { $0.append(node) }
+      return node
+    }
+  )
+
+  // Start `presence(of:)` while `liveNode()` is blocked, then start `connect(_:)` for the same computer:
+  // `connect` cancels the presence probe and only `connect` dials `node.connect(...)`.
+  let presenceTask = Task { await service.presence(of: mac) }
+  _ = await nodeStarted.next()
+  let connectTask = Task { try await service.connect(mac) }
+  try await Task.sleep(for: .milliseconds(20))
+  await releaseNode.push(())
+
+  let conn = try await connectTask.value
+  let presenceResult = await presenceTask.value
+  let node1 = try #require(nodes.withLock { $0.first })
+  #expect(presenceResult == nil, "cancelled presence probe must bail out instead of racing connect")
+  #expect(node1.connectCalls.count == 1, "only connect should dial when presence was cancelled before liveNode finished")
+  conn.close()
+
+  // `networkRestored()` emits only on offline -> online (`!before.satisfied -> state.satisfied`).
+  let offline = NetworkState(satisfied: false, local: false, interfaces: [], gateways: [])
+  let wifi = NetworkState(satisfied: true, local: true, interfaces: ["en0"], gateways: ["192.168.1.1"])
+  let cellular = NetworkState(satisfied: true, local: false, interfaces: ["pdp_ip0"], gateways: ["10.0.0.1"])
+
+  let restoredCount = Mutex(0)
+  let stream = service.networkRestored()
+  let reader = Task {
+    for await _ in stream {
+      restoredCount.withLock { $0 += 1 }
+    }
+  }
+  await service.networkChanged(wifi)
+  await service.networkChanged(cellular)
+  try await Task.sleep(for: .milliseconds(20))
+  #expect(restoredCount.withLock { $0 } == 0, "satisfied -> satisfied must not emit networkRestored")
+
+  await service.networkChanged(offline)
+  await service.networkChanged(wifi)
+  await waitUntil { restoredCount.withLock { $0 } == 1 }
+  #expect(restoredCount.withLock { $0 } == 1, "offline -> online must emit networkRestored")
+  reader.cancel()
+}
