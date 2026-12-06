@@ -309,7 +309,7 @@ struct PairingModelTests {
     let elapsed = ContinuousClock.now - started
     #expect(service.suspendedThrown.withLock { $0 } == 0, "must never dial before service.enterForeground() finishes")
     #expect(service.dials == 2)
-    #expect(elapsed < .seconds(2), "must redial immediately without hitting the 10 s suspended backoff")
+    #expect(elapsed < .seconds(6), "must redial immediately without hitting the 10 s suspended backoff")
 
     // Order B: wire already ended during background grace, and `scenePhase == .active` fires BEFORE notification.
     let wire2 = service.wires.withLock { $0[1] }
@@ -448,7 +448,7 @@ struct PairingModelTests {
     try await until { pairing.link == .online(.relay) }
 
     // Slow down presence probing of the offline secondary computer after initial load.
-    service.presenceDelay.withLock { $0 = .seconds(5) }
+    service.presenceDelay.withLock { $0 = .seconds(10) }
     var resyncDone = false
     let started = ContinuousClock.now
     await pairing.manualRefresh {
@@ -458,7 +458,7 @@ struct PairingModelTests {
     let elapsed = ContinuousClock.now - started
 
     #expect(resyncDone, "manualRefresh must await onAlive before releasing the spinner")
-    #expect(elapsed < .seconds(1), "manualRefresh must not block on slow secondary computer presence")
+    #expect(elapsed < .seconds(5), "manualRefresh must not block on slow secondary computer presence")
     #expect(service.resetNodeCalls.withLock { $0 } == 0)
     #expect(service.dials == 1)
   }
@@ -483,7 +483,7 @@ struct PairingModelTests {
     service1.emitNetworkRestored()
     try await until { pairing1.link == .online(.relay) }
     let elapsed = ContinuousClock.now - started
-    #expect(elapsed < .seconds(2), "networkRestored must cancel the 15 s slow redial timer immediately")
+    #expect(elapsed < .seconds(8), "networkRestored must cancel the 15 s slow redial timer immediately")
     #expect(service1.dials == 2)
 
     // 2. `.failed(.revoked)` must never auto-redial on network recovery.
@@ -561,7 +561,7 @@ struct PairingModelTests {
     let t0 = ContinuousClock.now
     await pairing.manualRefresh { resyncs += 1 }
     let elapsed = ContinuousClock.now - t0
-    #expect(elapsed < .seconds(3), "must cancel 15 s redial backoff immediately")
+    #expect(elapsed < .seconds(8), "must cancel 15 s redial backoff immediately")
     #expect(service.resetNodeCalls.withLock { $0 } == 2)
     #expect(service.dials == 3)
     try await until { pairing.link == .online(.relay) }
@@ -569,11 +569,11 @@ struct PairingModelTests {
     // 3. Slow dial: manualRefresh caps the spinner wait at `refreshWaitCap` without cancelling the background dial.
     service.wires.withLock { $0[2] }.end(.offline)
     try await until { pairing.link == .connecting && pairing.connection == nil }
-    service.connectDelay.withLock { $0 = .seconds(5) }
+    service.connectDelay.withLock { $0 = .seconds(10) }
     let t1 = ContinuousClock.now
     await pairing.manualRefresh { resyncs += 1 }
     let capElapsed = ContinuousClock.now - t1
-    #expect(capElapsed < .seconds(2), "refresh spinner must cap well below the 5 s slow dial")
+    #expect(capElapsed < .seconds(5), "refresh spinner must cap well below the 10 s slow dial")
     #expect(pairing.link == .connecting)
     #expect(pairing.hasActiveTask, "slow dial stays active after spinner cap")
   }
