@@ -136,6 +136,7 @@ mod tests {
       ("Hermes Agent", "Hermes Agent v0.22.5+1115.g930e5ed (2026.9.24)\nPython: 3.14.9", Some("0.22.5+1115.g930e5ed")),
       ("Hermes Agent", "Python: 3.14.9\nOpenAI SDK: 2.54.0", None),
       ("kimi", "Warning: update available to 2.2.0", None),
+      ("astracode-cli", "astracode-cli 0.7.2-nolicense\n", Some("0.7.2-nolicense")),
     ] {
       assert_eq!(parse_version(output, label).as_deref(), expected);
     }

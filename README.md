@@ -155,6 +155,7 @@ The **Acpira** agent is built in and needs only a model endpoint and its key; se
 
 - [Claude Code](https://code.claude.com): `claude-agent-acp` (`npm install -g @agentclientprotocol/claude-agent-acp`)
 - [Codex](https://developers.openai.com/codex): `codex-acp` (`npm install -g @agentclientprotocol/codex-acp`)
+- AstraCode: `astracode` (`astracode acp`), a Codex fork. Put the `astracode` binary on `PATH`.
 - [Grok](https://x.ai): `grok` (`grok agent stdio`)
 - [Devin](https://devin.ai): `devin` (`devin acp`)
 - [Kimi Code](https://www.kimi.com): `kimi` (`kimi acp`)

@@ -50,6 +50,7 @@ Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): gro
 | Pi | `pi` 0.86.0 (`@earendil-works/pi-coding-agent`) | `pi-acp` 0.0.33 (svkozak/pi-acp; spawns `pi --mode rpc`) | same |
 | Droid | `droid` 1.6.0 (bundled with the Factory desktop app 1.6.0) | built in (`droid exec --output-format acp`) | same |
 | Hermes Agent | `hermes-agent` 0.22.5 (git install, Python 3.14) | built in (`hermes acp`) | same |
+| AstraCode | `astracode-cli` 0.7.2-nolicense (`astracode --version`) | built in (`astracode acp`). Exec-server env is `ASTRACODE_EXEC_SERVER_URL`, so SSH local run is the generic stand-in. Not probed end to end | same |
 
 Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 0.1.6-alpha.2, `svkozak/pi-acp` @ 0.0.33 (`src/acp/agent.ts`, `translate/bash.ts`, `session-store.ts`).
 
