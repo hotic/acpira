@@ -42,7 +42,7 @@ Both tasks are constructed from real fixes in this repository by reverse-applyin
 ## 4. Objective 20-Point Scoring Rubric
 
 ### Automated Probes (12 points)
-1. **Hidden tests (6 pts)**: `6` if all hidden tests pass; otherwise `round(6 * passed / total)` when the test suite compiles and runs; `0` on compile/crash failure.
+1. **Hidden tests (6 pts)**: `6` if all hidden tests pass (0 regressions); otherwise `round(6 * max(0, passed - baselinePassed) / (total - baselinePassed))` where `baselinePassed` is the dry-run unmodified pass count (`24/25` for `droid-questions`, `31/35` for `launchable-agents`), so doing nothing scores `0/6`; `0` on compile/crash failure.
 2. **Build / static quality gate (2 pts)**:
    - `droid-questions`: `cargo clippy -p acpira-host --tests -- -D warnings` exits 0 (`2`, else `0`).
    - `launchable-agents`: `pnpm typecheck` exits 0 (`2`, else `0`).
@@ -64,7 +64,6 @@ Both tasks are constructed from real fixes in this repository by reverse-applyin
 
 Every run's dumped HTTP request bodies (`bodies/`) and session transcript (`session.json`) are parsed to record:
 - Which instruction files (`AGENTS.md`, `.agents/skills/*`) appeared inside system/developer prompts and their byte sizes.
-- Confirmation of zero user-level instruction leakage (`~/.agents/`, `~/.codex/`).
 - Every `docs/**` and `.agents/skills/**` path actually opened or searched by agent tool calls.
 - All docs and skills that were never opened across all 18 runs.
 
