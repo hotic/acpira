@@ -7,9 +7,9 @@ The tab is `packages/ui/panel/Scm.tsx`; the engine side is `rust/crates/acpira-h
 - The top-level repository is reported under the project folder's path when both are the same folder: git answers with symlinks resolved (macOS `/var` → `/private/var`) and the page matches folders by string.
 - Paired devices may send only the asks `ScmAsk::reads` allows (`devices.rs`).
 - Reads pass `--no-optional-locks`: a status poll that refreshes the index races the agent's own git commands for `index.lock`.
-- Pull is fast-forward only; a diverged branch answers git's error and is left to a terminal.
-- Discard moves untracked files to the trash locally and removes them on an SSH host (no trash there).
-- The file tab no longer lists session changes; a folder without a repository falls back to showing them here.
+- A diverged pull answers git's error and is left to a terminal.
+- Discard removes untracked files outright on an SSH host: no trash there.
+- Session changes are listed here, not in the file tab, for a folder without a repository.
 - `commitMessage` collects recent commit subjects and staged (or full work-tree) diff in `scm.rs` (local or SSH host), then calls the built-in agent's fast model on this machine with the `scm/commit` prompt from `acpira-agent/src/prompt/builtin/scm/commit.md`.
-- A change in a work tree outside the project opens without hunks: `Workspace::head_text` refuses absolute paths.
+- A change in a work tree outside the project opens without hunks (`Workspace::head_text`).
 - Unverified: the SSH helper path against a real host; push / pull against a real remote.

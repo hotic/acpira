@@ -18,9 +18,8 @@
 - Every AcpiraKit module also builds for macOS (`swift test` builds them all): UIKit-only code goes behind `#if canImport(UIKit)`.
 - SwiftTerm is pinned `exact:` (its 2.0 API moves between releases), linked into `AcpiraUI` on iOS only. Its build plugin needs `-skipPackagePluginValidation` (scripts pass it) and Xcode "Trust & Enable".
 - The package uses the app target's concurrency dialect (`dialect`, `Package.swift`).
-- Views use no raw numbers: sizes, spacing, radii, type, motion come from `AcpiraDesign`; rows share `Row`.
-- One look, no style switch: a variant is tried on a branch, not behind a flag.
-- Real prompts from the app spend model calls: develop against fixtures or the fake agent; ask before a real CLI turn.
+- Views use no raw numbers (`AcpiraDesign`); rows share `Row`.
+- One look, no style switch: try variants on a branch, not behind a flag.
 
 ## Engine contracts
 
@@ -29,7 +28,7 @@
 - A chat's wait page ends on the view or on `sessionUnavailable` (record gone / unreadable), also set when an envelope fails to decode while it waits. Open: a host session whose host never answers and a mirror waiting for its owner's first push send neither; engines before the message send nothing.
 - Session actions carry a `clientId` (`AcpiraSync/Outbox.swift`), run once by the engine. A resumed model resends what the lost wire may not have delivered (the composer cleared the prompt) and holds session actions until init: the engine refuses an action for a session its view does not show yet. Claimed ids save with the session record — the engine may be a new one when the device returns (upgrade, crash). A prompt the session already shows is never resent: resending selects its session first, clearing the unread dot even when the duplicate is refused.
 - `observeSubagent` answers only once the view shows the parent session, never later for an early observe. The engine keeps one observed child per view, ignores an unobserve naming another, and drops it with its session (a return observes again); `SubagentFeed` ends the previous child first and drops pushes whose `rev` is not newer.
-- New-session controls (`loadControls`) are asked for every agent up front and again on every new wire (a lost wire's answer never comes); an empty answer gets one probe per wire; picks are kept per agent for the draft, never replaced by a later answer, incl. after switching away and back. No session answers `set_config_option` there, so a model pick reshapes the draft from the answer's `shapes` (`editTurnConfig`); writing only the model value kept the previous model's Fast. An unknown model drops the previous model's reasoning / model parameters until its shape is known, rather than offer an unverified effort. The first prompt's picks replay after its model switch even when equal to startup values: the switch may reset them. The answer's `commands` (the agent's newest session's) give the draft its `/` menu — the CLI only starts with the first prompt.
+- New-session controls (`loadControls`) are requested per agent up front and on each new wire (one probe per wire on empty); draft picks persist per agent across switches. Model picks reshape the draft from `shapes` (`editTurnConfig`), dropping previous reasoning/parameters for unknown models; first-prompt picks replay after model switch even if equal to startup values. `commands` feed the draft's `/` menu before the CLI starts.
 - Turn edits use `openTurnControls` / `editTurnConfig`, never `setConfig`; they post `editTurn`.
 - A paired phone's writes pass the gateway only where `devices::device_allowed` lets them (settings: `DEVICE_SETTINGS`); others return a denial the phone ignores. Folder picker / model sources / the rename wand also need helloOk.features `localDir` / `providers` / `suggestTitle` (else typed path, disabled row, no wand).
 - Chats: a session whose folder sits directly in init's `chats` (host-architecture.md). A folderless draft or one started from a chat posts `chat: true`; only a project shell's engine honours it, others use the default folder.
@@ -64,12 +63,10 @@
 
 ## Commands
 
-- `scripts/check.sh [simulator]` is the done check: `swift test` on macOS, `AcpiraKit` on the simulator, then app tests. Derived data: `apps/ios/build/`.
-- `engine.sh [port]` serves `acpira --ws` on a throwaway home with only the fake agent enabled, prints `-engine PORT:TOKEN`; `gateway.sh` is the paired equivalent. The fake agent keeps no sessions: one made by another connection reopens read-only; start live ones from the app (`-start`).
-- Launch arguments, including every `-popup` name, are parsed by `LaunchOptions` in `AcpiraUI/RootView.swift`; popup names match where each popup opens (grep `popup`). Debug-only `menu:X,Y` uses UIKit's private `_presentMenuAtLocation:`.
-- `simctl` takes no taps and the repo has no UI-test target; XCTest waits for idle before every event (a streaming chat stalls): take frame timings from the app.
-- Scripts default `DEVELOPER_DIR` to Xcode: Command Line Tools have no iOS SDK.
-- CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`, no signing secrets. TestFlight stays local: `scripts/testflight-upload.sh` exports, uploads, runs `testflight-public.mjs` (their headers hold the why).
+- `scripts/check.sh [simulator]` is the done check (`apps/ios/build/`). `engine.sh` / `gateway.sh` serve fake-agent dev wires (sessions from another connection reopen read-only; start live ones with `-start`).
+- Launch arguments and `-popup` names: `LaunchOptions` in `AcpiraUI/RootView.swift` (debug `menu:X,Y` uses private `_presentMenuAtLocation:`).
+- `simctl` takes no taps and XCTest waits for idle (stalls on streaming): take frame timings from the app. Scripts default `DEVELOPER_DIR` to Xcode (CLT has no iOS SDK).
+- CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`. TestFlight is local (`scripts/testflight-upload.sh`, `testflight-public.mjs`).
 
 ## Simulator
 

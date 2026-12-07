@@ -4,14 +4,14 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Edits and retries
 
-- ACP has no turn-addressed rewind, so an edit rebuilds: fresh `session/new` with the current prompt first, then recent earlier attachments, then the retained transcript (`edit.rs`, history in `edit/history.rs`, shared `EDIT_CONTEXT_MAX_BYTES` non-image budget; older / pre-compaction tool outputs slim first). Never truncate only the UI while the peer keeps the old context; never replay past tool actions as prompts; workspace files do not roll back.
-- Oversized history (still above `EDIT_CONTEXT_MAX_BYTES` after slimming tool outputs) continues in the same native session behind a `superseded_note`; else the agent saw a duplicate send.
+- ACP has no turn-addressed rewind, so an edit rebuilds: fresh `session/new` with the current prompt first, then recent earlier attachments, then the retained transcript (`edit.rs`, history in `edit/history.rs`, budget `EDIT_CONTEXT_MAX_BYTES`). Never truncate only the UI while the peer keeps the old context; never replay past tool actions as prompts; workspace files do not roll back.
+- Oversized history continues in the same native session behind a `superseded_note`; else the agent saw a duplicate send.
 - `_meta["acpira/rewind"].supported` (the built-in agent) rewinds natively (`rewind_to`); settings apply first — the transcript must follow a rewind that succeeded.
-- An edit during a running turn cancels it first; `phase.edit_waiting` holds the queue flush, else a queued prompt takes the freed turn.
+- An edit during a running turn cancels it first and holds the queue flush, else a queued prompt takes the freed turn.
 - An unchanged message after only empty failed attempts is a retry, not an edit (native session kept): reserializing a multi-MB transcript overflowed Devin's window.
 - An edit in a fork or rebound session whose history has not gone out (`pending` / `stale`) truncates and goes out as the peer's first prompt, carrying the shortened prefix once; editing the first turn owes no history.
 - Tool call ids are unique per agent session only (a rebuilt peer reuses them, e.g. `call-N`): an id naming a settled row of an earlier turn opens a new row (`settled_before`, `annotate_root`).
-- Edit controls prefer the learned per-model shape (`modelShapes`) over the live view, which mid-switch pairs a model with another's parameters. `applyEditSettings` is strict about model and mode; a dependent value the new model lacks yields to the agent's.
+- Edit controls prefer the learned per-model shape (`modelShapes`) over the live view, which mid-switch pairs a model with another's parameters. `apply_edit_settings` is strict about model and mode; a dependent value the new model lacks yields to the agent's.
 - `retry_turn` uses current controls and never resends a message the peer acted on (an attempt with output gets a hidden continue): resending made Claude restart atop partial work.
 - A failed `session/prompt` leaves the session `ready`, except auth (`is_auth`) → `auth_required` and a gone native session or dead process → `error`. A second Retry reconnects first (Grok keeps answering `-32603` on a broken session).
 
@@ -25,7 +25,6 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 - Plan approval dialects: Grok 1.0.18 `_x.ai/exit_plan_mode` (`vendors/grok.rs`; an unhandled method misreports as a client disconnect); Devin / Kimi `session/request_permission` (Devin marks `cognition.ai/isPlanFileEdit` / `isExitPlan`, Kimi puts the plan in content); Codex `kind: 'switch_mode'` + `rawInput.plan`; Claude ExitPlanMode. All land as `plan_document` linked by `planId`; the chosen option id returns verbatim.
 - Claude's refinement drops `kind` / `title`, so `capture_plan` reads a `rawInput.plan` on an applied `switch_mode` row as the approval. A later ExitPlanMode replaces the document; Devin's exit `plan` is a summary and never does.
-- The built-in agent's `exit_plan` mirrors Claude's shape plus `_meta["acpira/planApproval"]`, and follows an approval with its own `current_mode_update` to `agent`.
 - Claude ends the turn `cancelled` on a Revise `reject`, so Revise goes with the user's words as the queued next prompt; that turn counts as settled, not stopped (`revisedPlanEnd`).
 - A failed model switch leaves plan approval pending. Kimi 0.41.0 omits `current_mode_update` after approval: sync to Default only once its ExitPlanMode output confirms.
 
@@ -62,7 +61,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 - `<root>/.agents/hooks.json` gates every agent identically whatever the CLI's own hooks do; verdicts follow Claude Code's rules (`hooks/run.rs`), any other failure warns, never blocks. Span and reach: `acp/session/hooks.rs`.
 - An unknown key skips with a notice so a newer file keeps its gates; malformed JSON, a mistyped known key or an unreadable file invalidates it, never reads as absent.
 - `hooks::GUIDE` (the `workspace_hooks` tool) sits beside the parser: edit both together.
-- `beforePrompt` asks User / Goal origins only. `context` files go in once, on the first prompt the native peer sees (new session, fork, rebuild).
+- `context` files go in once, on the first prompt the native peer sees (new session, fork, rebuild).
 - Detached turns gate too; with summoned children running, the gate defers. While gating, the queue holds and the cross-engine lease stays: the follow-up starts on it.
 - Known limits: a span that ran a command takes others' concurrent edits; a background command writing in a later read-only span is unseen; a stopped span never prompted again goes unaudited.
 
@@ -71,7 +70,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 - Host picks (most recent, next after delete) respect `ManagerDeps.scope`, never another project's session. `moveSession` refuses a missing destination (the agent would spawn there).
 - **Categories** (`sessions/categories.json`) ops hit the disk copy under the file lock; placement is exclusive (pin clears category, filing unpins). View messages run concurrently (`util::run_prefix`), so "create and file" is one op. An older engine drops `sections` on its next category edit: every shell sharing `~/.acpira` needs a current one.
 - **Deletion** is soft (`sessions/trash/`); `init` sweeps only expired entries — another host may still undo. A session another local engine holds deletes after its stop / save / release handshake. `deleteSessionResult` echoes `requestId` after the move; only `undo: true` may offer Restore; list gaps and elapsed time never confirm deletion. A built-in agent session's log goes unless another record drives it.
-- Deletion wins over a live window: `TranscriptStore.write` never recreates a record it knew and lost; `syncIndex` treats a vanished live session as deleted elsewhere.
+- Deletion wins over a live window: `TranscriptStore::write` never recreates a record it knew and lost; `sync_index` treats a vanished live session as deleted elsewhere.
 
 ## Prefs and account binding
 
@@ -101,9 +100,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 - Kimi 0.41.0: the same form **with** `toolCallId`, no descriptions, question texts joined in `message`; partial `accept` is fine.
 - Grok 1.0.18: private `_x.ai/ask_user_question`, `outcome` `accepted` / `skip_interview` / `chat_about_this`. A model claiming the tool unavailable is not a client failure.
 - Claude (claude-agent-acp ≥ 0.81.0), Codex (codex-acp 1.13.0) and Antigravity (`agy acp` 1.5.12) add a free-text companion property per question (Claude's AIR `customAnswer` marker from 0.83.0, Codex `<id>_note` + a `None of the above` choice, Antigravity `q<n>_other` with no `_meta` and `Optional free-form answer to: …` description) and fixed English `message`s; companions fold into `other`, those messages drop.
-- The built-in agent's `question` tool: Kimi's form plus descriptions and `_meta["acpira/allowOther"]`.
 - Answer images only where Acpira owns both ends (ACP form answers are flat primitives): `_meta["acpira/answerImages"]` on the form and the `accept`.
-- Skip maps to Grok `skip_interview` / form `decline` (or partial `accept`); Stop and turn end cancel.
 
 ## To-dos
 
@@ -113,6 +110,5 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Errors and SDK traps
 
-- The ACP SDK answers a thrown `Error` with `-32603 "Internal error"`, real text in `data.details`; `error_text` (`acp/session/errors.rs`) appends `data` fields.
-- The SDK's `ctx.request(method, params)` inference degrades to `unknown` when params is a separate variable: annotate it as `acp.XxxRequest`.
+- The ACP SDK answers a thrown `Error` with `-32603 "Internal error"`, real text in `data.details`; `error_text` (`acp/transport/errors.rs`) appends `data` fields.
 - VS Code `getConfiguration().get()` returns a read-only Proxy that cannot be posted: JSON round-trip it.

@@ -4,8 +4,8 @@ The engine side of agent CLIs: registry, launching, installs, cross-harness suba
 
 ## Registry and launching
 
-- `acp/agents/`: user definitions live in `$ACPIRA_HOME/agents.json` (`store/agent_config.rs`), shared by every sidecar. IDE definitions seed it only when the file is missing; an existing file, `{}` included, wins; malformed edits keep the last good registry.
-  - An entry under a built-in id with the built-in's own command overlays it (`registry.rs` `overlay`), so adapter, lookup paths and the install line survive; an install line naming that adapter package is treated as a stale seeded copy and loses to the built-in one. A path whose file name (less `.cmd` / `.exe`) is the built-in's command counts as the same launcher and stays what runs: an absolute shim path written into agents.json otherwise dropped the update offer. A different command replaces the built-in outright and drops its update offer.
+- `acp/agents/`: user definitions live in `$ACPIRA_HOME/agents.json` (`acp/agents/config.rs`), shared by every sidecar. IDE definitions seed it only when the file is missing; an existing file, `{}` included, wins; malformed edits keep the last good registry.
+  - An entry under a built-in id with the built-in's own command overlays it (`registry.rs` `overlay`), so adapter, lookup paths and the install line survive; an install line naming that adapter package is treated as a stale seeded copy and loses to the built-in one. A path whose file name (less `.cmd` / `.exe`) is the built-in's command counts as the same launcher and stays what runs: an absolute shim path written into agents.json otherwise dropped the update offer.
   - VS Code Remote windows omit the legacy Agent setting: merged values cannot say which machine supplied them (a local Windows path reached a Linux remote; Devin 3000.11.3).
 - Disabled agents are flagged, never dropped, so their sessions stay reachable (`shared/agentOrder.ts`, mirrored by `SessionManager::default_agent`).
 - `launch.rs`: on win32 an extensionless npm POSIX shim must not hide its `.cmd` sibling (error 193). `%LOCALAPPDATA%/devin/cli/bin` is a Devin fallback (installer 3000.11.3); Antigravity's IDE-managed `~/.gemini/bin` is intentionally not auto-scanned (private extension lock/version store, may carry pre-ACP builds) — custom paths go through `agents.json` (`setAgentBinary`).
@@ -30,12 +30,12 @@ The engine side of agent CLIs: registry, launching, installs, cross-harness suba
 
 Rounds, threads, duties and delivery: `transcript-pipeline.md` (Cross-harness subagents). Here: personas, groups, hub, tool.
 
-- Personas live in `~/.acpira/subagents.json` (`relay/roster.rs`), not a host setting, so every window and IDE shares them. Saves apply only the diff against the page's `base` under the lock, so two windows editing different personas keep both.
+- Personas live in `~/.acpira/subagents.json` (`relay_roster.rs`), not a host setting, so every window and IDE shares them. Saves apply only the diff against the page's `base` under the lock, so two windows editing different personas keep both.
   - `sanitize_personas` and TS `sanitizePersonas` must agree (`test/fixtures/personas-sanitize.json`). Unknown modes read as consult, which is how an older sidecar reads `inherit`.
   - Duty presets (`DUTY_BRIEFS`) are shared with TS via `test/fixtures/duty-presets.json`.
 - A consult round switches the child to its CLI's read-only mode, and Plan counts as one; but a plan ends in an approval, which would reach the user. So the built-in agent lists a Read-only mode to summoned sessions only (`acpira/summoned` in `_meta`), and a consult child's request to leave its mode (Claude Code's ExitPlanMode) is declined without a card (`gates/permissions.rs`). Claude Code's reaction to that decline is untested on a live CLI.
 - The sidekick is the root's other half, not a helper granted access: every round takes the root's access as it is (the call's `mode` is ignored) and copies its `approval` level, and a running round follows a root mode or approval change at once (`sync_sidekick_access`). The listing marks it as such, so the lead is not invited to pick a mode.
-- Host-owned sidekick (`acp/session/host_sidekick.rs`): a session whose CLI offers no `_sidekick` select gets the host's, made like Claude's Ultra level (put back after every agent answer, a pick never reaches the wire). Same categories as the built-in agent's, ids of its own (`host_sidekick`, `host_sidekick_effort`), so clients go by category and a CLI's own select always wins.
+- Host-owned sidekick (`acp/session/host_sidekick.rs`): a session whose CLI offers no `_sidekick` select gets the host's, made like Claude's Ultra level (put back after every agent answer, a pick never reaches the wire). Same categories as the built-in agent's, ids of its own, so clients go by category and a CLI's own select always wins.
   - A value is `<agent>/<model id>`: `sidekick_persona` runs it in that CLI. Candidates are read once per connection (probe, live session, newest records); models hidden in the settings are still listed.
   - An option names its CLI in `group` (agent id and name) and its channel in `source` (the CLI's own source for the model, else its ACP group); `description` keeps the CLI's name for older clients. Clients file by `group` (the panel's rail, the phones' agent bean) and label groups from `source` only, so a group label never means a CLI (`sidekickClis` / `sidekickChannel` in `packages/shared/composerControls.ts`, ported to the three phone clients).
   - Offered only where `ask_agent` can be called: the CLI takes MCP servers and was handed Acpira's.
@@ -52,14 +52,14 @@ Rounds, threads, duties and delivery: `transcript-pipeline.md` (Cross-harness su
   - Live roster via `tools.listChanged`: Claude Code 2.1.299 re-lists; Codex 0.162.1 has a handler, unverified over ACP; others unverified.
   - `readOnlyHint: true` because Claude Code 2.1.224 runs MCP tools concurrently only then; `_meta` `anthropic/alwaysLoad` keeps it out of ToolSearch.
   - Server instructions say `@name` means a persona; without that, a model seeing only a deferred tool name takes `@name` for its own agent.
-  - `wait: true` blocks up to 25 min for Claude Code and the built-in agent, else 50 s, under Codex's 60 s `tool_timeout_sec` default; then it answers "still working".
+  - `wait: true` blocks long only for Claude Code and the built-in agent; the rest stay under Codex's 60 s `tool_timeout_sec` default (`relay_client.rs`); then it answers "still working".
   - A steer can overtake prompt startup in Codex or agy even over one stdin. Wait for child activity and keep agy's replacement prompt or Codex's late detached turn on the original node.
 
 ## Handoff pack
 
 - `handoff.rs` (`acpira handoff-pack`): a session's changes for a summoned agent, from git alone (git 2.54.0).
   - Hunks widen to their function via a temporary `core.attributesFile`, which a repository's `.gitattributes` still overrides; JS / TS have no built-in rule.
-  - `readPaths` is off by default so a reviewer does not inherit the author's blind spots.
+  - `readPaths` is opt-in so a reviewer does not inherit the author's blind spots.
 
 ## Shared config
 
@@ -69,8 +69,8 @@ Rounds, threads, duties and delivery: `transcript-pipeline.md` (Cross-harness su
 - Link safety: only an absent path or an identical copy is replaced (backed up); a non-UTF-8 file is never written over; inside a project a copy is never replaced (it may be committed). `unlink` removes only links still resolving to the recorded target.
 - The prompt editor writes in place, not tmp + rename, so symlinks and hard links stay valid; refused when the file no longer holds `base`.
 - Pi loads project skills only in trusted projects (`pi_trust.rs`); keys use `canonical_for_cli`, matching Node's `realpathSync` (Node 24.13.0 and 22), not Rust's canonicalize, which expands Windows 8.3 names.
-- Every path sent to the webview goes through `platform/paths.rs` `wire_path`, since `PathBuf::join` keeps a template's `/`.
-- Shared MCP never touches a CLI config: `session_request` adds `mcpServers` from `mcp::session_servers`, skipping names the agent's own config declares (a project `.mcp.json` counts as its own only for Claude and Devin, `LOADS_MCP_JSON`).
+- Every path sent to the webview goes through `acpira-host-base/src/paths.rs` `wire_path`, since `PathBuf::join` keeps a template's `/`.
+- Shared MCP never touches a CLI config: `session_request` adds `mcpServers` from `mcp::session_servers`, skipping names the agent's own config declares (a project `.mcp.json` counts as its own only for `LOADS_MCP_JSON` agents).
 - `test/sharedContract.test.ts` on Windows also needs `APPDATA` / `XDG_CONFIG_HOME` set.
 
 ## Prompt library

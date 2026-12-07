@@ -14,10 +14,9 @@
 
 ## Rules
 
-- Components use no raw numbers: sizes, spacing, radii and type come from `design/Tokens.kt`.
-- Compose test tags double as resource ids (`testTagsAsResourceId` in `ui/Root.kt`): `scripts/ui.py`, `scripts/e2e.sh` and the touch-sim skill find controls by them, so a renamed tag breaks those.
-- Real prompts from the app spend model calls: develop against fixtures or the fake agent.
-- Menus go through `ui/Menu.kt` (the iOS menu look), never a bare Material `DropdownMenu`.
+- Components use no raw numbers (`design/Tokens.kt`).
+- Compose test tags double as resource ids (`testTagsAsResourceId` in `ui/Root.kt`): `scripts/ui.py`, `scripts/e2e.sh` and the touch-sim skill rely on them.
+- Menus go through `ui/Menu.kt`, never bare Material `DropdownMenu`.
 - Transcript rows, folds and code cards read `design/WebScale.kt` (the iOS app's `WebType` / `WebMetrics`), not the chrome's `Metrics` / `Type`, and go through `ui/Rows.kt` (`AcpRow`, `Disclosure`, `Reveal`, `RailColumn`). A fold never uses `AnimatedVisibility`'s defaults: outside a `ColumnScope` they resolve to `expandIn`, which grows the body from its top-left corner on both axes. A long choice list goes behind a submenu level (the new session's folders), as the iOS system menus do.
 - A `clickable` on a shaped background clips to that shape first, or the press lights a square.
 - The launcher foreground is the iOS `AppIcon.png`'s glyph alone, scaled so the whole iOS icon maps onto the launcher's visible 72 of 108 dp; the full icon as the foreground reads oversized next to other apps.
@@ -87,7 +86,5 @@
 
 ## Checks
 
-- `cd apps/android && ./gradlew :model:test :sync:test :app:assembleDebug` (JDK 21: `JAVA_HOME=$(/usr/libexec/java_home -v 21)`).
-- `apps/android/scripts/e2e.sh`: the app against `apps/ios/scripts/engine.sh` (fake agent only) on a booted emulator, driven through its screens: a new chat's reply, then a permission approved.
-- `apps/android/scripts/e2e-paired.sh`: a fresh install against `apps/ios/scripts/gateway.sh` (fake agent, relays off): pair by code, the wire, a reply and a permission over the link. It clears the app's data.
-- An `adb install -r` relaunches the replaced activity with its old intent; a launch right after it can show the old screen. Force-stop and wait a second first, as the scripts do. The same goes after `pm clear` / `pm grant`: the system's teardown can kill a launch that follows at once, leaving the splash up.
+- `cd apps/android && ./gradlew :model:test :sync:test :app:assembleDebug` (JDK 21). `scripts/e2e.sh` and `scripts/e2e-paired.sh` run fake-agent end-to-end flows (`e2e-paired.sh` clears app data).
+- `adb install -r` relaunches the replaced activity with its old intent, and teardown after `pm clear` / `pm grant` can kill an immediate launch: force-stop and wait 1 s first, as the scripts do.

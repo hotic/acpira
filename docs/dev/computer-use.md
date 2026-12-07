@@ -4,11 +4,11 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 
 ## Shape
 
-- `core.rs` is the driver every system shares (requests, the deny list, refs, diff, reply texts) over the `Platform` trait; `mac/` and `win/` implement it. Everything below up to "Windows" is the macOS side.
-- The driver is the engine's own binary run as `acpira computer-use serve`, a child process and never an app or bundle of its own: macOS attributes its Accessibility and Screen Recording use to the app that owns the engine, so the grants are that app's and the user sees one name in System Settings.
+- `core.rs` is the driver every system shares. Everything below up to "Windows" is the macOS side.
+- The driver is the engine's own binary, a child process and never an app or bundle of its own: macOS attributes its Accessibility and Screen Recording use to the app that owns the engine, so the grants are that app's and the user sees one name in System Settings.
 - A process of its own, because the overlay needs AppKit's main thread and a hung target app must not hang the engine. One per engine; every session's calls queue for it.
-- The `computer` tool group is the only one off by default (`host_tools::OFF_BY_DEFAULT`), and its switch is the whole consent: no per-app question, every app may be driven once it is on. Its tools are not in `host_tools::ALL`: the built-in agent asks for `computer_act` like for any MCP tool.
-- Never driven, switch or not: password stores and system prompts (`NEVER`), and the app the engine itself belongs to (its bundle on macOS, the exe itself on Windows), since it shows Acpira's permission cards and settings and an agent clicking there would grant itself more. The driver refuses them from the `deny` list every request carries; an entry is a system id, a whole path or a program's file name. An editor hosting the extension is not covered: the agent can reach Acpira's cards inside it.
+- The `computer` tool group's switch is the whole consent: no per-app question, every app may be driven once it is on. Its tools are not in `host_tools::ALL`: the built-in agent asks for `computer_act` like for any MCP tool.
+- Never driven, switch or not: the `NEVER` list in `computer.rs`, and the app the engine itself belongs to, since it shows Acpira's permission cards and settings and an agent clicking there would grant itself more. The driver refuses them from the `deny` list every request carries. An editor hosting the extension is not covered: the agent can reach Acpira's cards inside it.
 - A request that fails midway is never sent again: its steps may have run.
 
 - Transcript rows: the four tools are not shown as MCP calls. The target is the app, and an act's second line is the driver's `> ` line (`did_line` in `core.rs`), read back from the reply (`computer_did` in the engine's normalizer) so clicks name elements instead of refs; the webview parses the same format (`chat/computerTools.ts`). Changing it means changing all three.
@@ -31,7 +31,7 @@ An agent reads and operates the windows of other apps on the user's computer: `c
 - Waiting is by `AXObserver` notifications going quiet, not by sleeping.
 - AppKit takes posted keys in the background as it is, in its key window. Keys for another window of the app, any keys for Chromium, and commands need the app to believe it is active (below). Keys never go to the user's front app when the target is another of its windows.
 - A background app reports the menu items that act on its key window (Undo, Select All) as disabled, and a command shortcut reaches the menus only of the front app. So: a shortcut presses its menu item, and a disabled or missing item is tried again while the app believes it is active.
-- Chromium gives a menu command chosen with no key window to its app delegate, which brings the browser window used last to the front and acts there (`ActivateBrowser` in its `app_controller_mac.mm`: New Tab, Open Location, History, Downloads and more). Its commands, by shortcut or by menu path, are pressed only while it believes it is active with the target window key.
+- Chromium gives a menu command chosen with no key window to its app delegate, which brings the browser window used last to the front and acts there (`ActivateBrowser` in its `app_controller_mac` source: New Tab, Open Location, History, Downloads and more). Its commands, by shortcut or by menu path, are pressed only while it believes it is active with the target window key.
 - Some commands bring their app forward whoever delivers them: Chromium's New Tab asks to show its window (`kShowWindow` in `chrome::NewTab`, the tab strip's button too). The driver cannot stop that. After each step it asks the window server who is in front and, when the target took it, gives the front back to the app that had it (`keep_front`); the reply names the step. The target's window stays raised among the others. Seen with Chrome 158 on macOS 27.2.
 - Menu titles follow the system's language; an unknown one is answered with what that menu offers.
 
@@ -44,13 +44,12 @@ All in `private.rs`, resolved at run time. Facts verified on macOS 26 and 27 by 
 - A click is a move, a primer press outside the window, then the real press, with gaps; at zero gaps every click fails.
 - The synthetic activation and make-key records make an app believe it is active with a given key window, and the deactivation after undoes it: the window server's front app never changes. The make-key pair is a pointer press whose location is not a number, on purpose: with a real point, even outside the window, Chromium takes it for a click and comes to the front. An app that turns event locations into integers traps on it (the bench fixture does).
 - Scroll events carry points and a scroll count but no gesture phase. Event taps see posted events, so a plain wheel event gets reversed by the tools people run for their mice (Mos tells a mouse by a zero count, LinearMouse by line units), and a gesture phase starts AppKit's own tracking loop, which reads the real trackpad and scrolls to the end.
-- `SLSHWCaptureWindowList` with `0x800` pictures a covered window whole.
+- `SLSHWCaptureWindowList` pictures a covered window whole, given the option flag the call passes.
 
 ## Overlay
 
 - A transparent click-through window ordered directly above the target window (`NSWindowAbove` relative to its id), not above everything: what covers the target covers the frame and pointer too.
 - Never drawn for a hidden, minimized or off-Space window.
-- The frame is white over a thin dark rim; a blue one read as another product's look. Click rings sit under the pointers.
 - The pointer is one bitmap from `paint.rs` on every system (macOS shows it as a layer's contents), so its look changes in one place. A test binary that makes a Core Graphics bitmap context stalls for minutes: the main bundle lookup lists `target/debug/deps`.
 - In one `act`, every step that lands somewhere except the last is shown by a clone flying in from outside the window; the agent's own pointer takes the last. `core.rs` marks the steps, `motion.rs` holds the curve and timing both systems draw with, so macOS and Windows move alike.
 - objc2 cannot send `functionWithControlPoints::::` (unnamed selector parts), so macOS moves are keyframe animations sampled from `motion.rs` rather than a timing function.

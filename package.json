@@ -16,6 +16,7 @@
     "watch:webview": "pnpm --filter @acpira/ui watch",
     "dev": "pnpm build && (pnpm watch:host & pnpm watch:picker & pnpm watch:webview & wait)",
     "typecheck": "node scripts/typecheck.mjs",
+    "check": "node scripts/check-changed.mjs",
     "test": "vitest run",
     "probe": "tsx scripts/probe/acp.ts",
     "harness": "cargo run --release --quiet --manifest-path rust/Cargo.toml --bin acpira -- --ws",
