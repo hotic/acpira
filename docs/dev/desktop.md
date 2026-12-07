@@ -5,11 +5,11 @@
 ## Layout
 
 - `rust/crates/acpira-desktop` holds window-free / Tauri-free code (covered by `rust/` gates). `apps/desktop/` is its own Cargo workspace (Tauri needs webkit2gtk on Linux; `rust/` gates must not) and not a pnpm package.
-- Dev runs: temp `ACPIRA_HOME` (a real `~/.acpira` gets projects seeded) and `ACPIRA_DESKTOP_BACKGROUND=1` (never steals focus, renders while covered).
+- Dev runs: temp `ACPIRA_HOME` (a real `~/.acpira` gets projects seeded) and a background mode (never steals focus, renders while covered).
 
 ## Contracts
 
-- One `SidecarClient` per app on the machine engine the IDE windows share (`host-architecture.md`, Machine engine); quitting only disconnects. Hello sends `env.projects: true`, no `cwd`, no `searchFiles` (the engine walks the project).
+- One `SidecarClient` per app on the machine engine the IDE windows share (`host-architecture.md`, Machine engine); quitting only disconnects.
 - Multi-folder projects (`SessionCategories.projectMeta`, `editProject`) stay keyed by primary folder (the ACP `cwd`); other folders pass as `additionalDirectories` on new / load / resume. A folder belongs to one project (`projectOf`). Only local folders reach an agent in a local session (`with_other_folders`); extra SSH folders leave the host's list scope (`host_folders`). The built-in agent names them only in a new session's prompt.
 - Origin `acpira-app://localhost/` (secure context, no back entry); responses are `no-store` except content-hashed session blobs (`immutable` — WebView2 refetches `no-store` `<img>` on fold moves, causing a blank frame); blobs never fall back to `.zst`.
 - `src/init.js` (top frame only) sends one `invoke('acpira_post')` at a time carrying everything posted meanwhile — separate invokes may overtake; down, `Channel` messages carry an index the page reorders by.
@@ -26,7 +26,7 @@
 - `Info.plist` needs `CFBundleLocalizations` (else macOS withholds the user's language) and `CFBundleURLTypes` for `acpira://`.
 - Icon attention is shell-local, not the shared unread marks: an unfocused window still counts as a viewer.
 - `mac.rs` `smooth_wheel` eases wheel notches (WebKit jumps them in one frame) with copies of the notch's CGEvent: a fresh one has no window. Set the pixel delta last; the line axis recomputes it.
-- Touch displays (macOS 27.2, MacBook Pro M5): WKWebView takes direct touches iOS-style (tap on `:hover` only hovers, `pointerType` stays `mouse`, `maxTouchPoints` 0, no `hover: none` / `pointer: coarse`). Sliding immediately scrolls; hold-then-drag becomes mouse events, but `performWindowDrag` returns at once. WKWebView recognizers never win, so `touch.rs` overlays the regions `init.js` reports and drags the window in screen coordinates (window coordinates smear).
+- Touch displays (macOS 27.2): WKWebView takes direct touches iOS-style (tap on `:hover` only hovers, `pointerType` stays `mouse`, `maxTouchPoints` 0, no `hover: none` / `pointer: coarse`). Sliding immediately scrolls; hold-then-drag becomes mouse events, but `performWindowDrag` returns at once. WKWebView recognizers never win, so `touch.rs` overlays the regions `init.js` reports and drags the window in screen coordinates (window coordinates smear).
 - Tap-is-a-hover withholds click when hover reveals clickable content (including opacity-0): clickable rows with hover actions activate on release via `ui/useTapActivate.ts`.
 - A finger pinch arrives as WebKit `gesture*` events after `pointerdown` / `pointercancel`; a trackpad pinch has no press — how `init.js` keeps it out of the zoom steps. A page surface that prevents default on `gesturestart` (the image lightbox) keeps the pinch to itself.
 - Tauri's drag-drop handler is off: it swallowed every drag, internal reordering included. WKWebView gives a drop no path, so Finder paths come from the drag pasteboard at `dragenter`, matched by name.
@@ -70,12 +70,12 @@ No Sparkle or `tauri-plugin-updater`: `acpira-desktop/src/update/`, shell side `
 - The bundle must match the base byte for byte, else the full package; the result checks against the manifest file list (incl. `_CodeSignature` and the stapled ticket), so the client never signs.
 - https to GitHub, then its mirror (`acpira_shared::release`), each hop checked. Staging sits on the install's volume, passes `codesign --verify --deep --strict` with the team and `spctl`, then `renamex_np(RENAME_SWAP)`.
 - Running turns survive: the updated app's engine binary is a newer build that takes the machine engine over while the old one finishes its turns.
-- Windows: a running exe renames but cannot overwrite, so it moves to `.old` (held by the old engine too, deleted best effort later). The updater never checks the exe's Authenticode — the signed manifest is the whole check. Writability is a probe file: the read-only attribute means nothing.
+- Windows: a running exe renames but cannot overwrite, so it is renamed aside (held by the old engine too, deleted best effort later). The updater never checks the exe's Authenticode — the signed manifest is the whole check. Writability is a probe file: the read-only attribute means nothing.
 - Unverified: a real update's team check, App Translocation, read-only volumes, a proxied download, release update jobs.
 
 ## WebKit performance
 
-Observed: WebKit 22625 (macOS 27), tauri 2.12.5.
+Observed: WebKit 22625 (macOS 27).
 
 - `panic = "abort"` ends the process on panic and voids `objc2::exception::catch` (an NSException unwinding through Rust aborts), so Cocoa calls that may throw stay on the main thread (`serve::reply`, since WebKit stops tasks on session switch). Keep the embedded window icon tiny (raw RGBA).
 - WebKit lays a block out incrementally only when appending at its end; inline-box edits, removals, pre-child inserts, floats, bidi, `::first-letter`, `text-wrap: balance | pretty`, `text-autospace` drop its `LineLayout`. Dropped layouts park until an idle frame of a visible key window (`Page::deleteRemovedNodesAndDetachedRenderers`), memory pressure, or list cap (rare at 120 Hz+), so `markdown/glyphRuns.ts` keeps spans and `markdown/CodeBlock.tsx` makes each fence line a block. Open: streaming inside inline code/bold/links relays its paragraph.
@@ -84,7 +84,7 @@ Observed: WebKit 22625 (macOS 27), tauri 2.12.5.
 
 ## Windows
 
-One portable `Acpira.exe` (WebView2) carrying engine and page; observed: wry 0.57.1.
+One portable `Acpira.exe` (WebView2) carrying engine and page.
 
 - The custom scheme is `http://acpira-app.localhost` in navigation and `location` (the handler sees `acpira-app://`); `page::app_origin` is the one source. Windows start on the page, not `/blank`, which WebView2 keeps as back entry.
 - One exe, roles by first argument (`is_engine_command`: the engine's commands, `gateway` among them); the attached engine needs explicit `stdio`, a bare start is the window. `test/rustWorkspace.test.ts` keeps `apps/desktop/Cargo.lock`'s engine crates at `rust/Cargo.lock`'s versions.
@@ -100,7 +100,7 @@ One portable `Acpira.exe` (WebView2) carrying engine and page; observed: wry 0.5
 
 ## Linux
 
-WebKitGTK 4.1, deb / rpm / AppImage, no in-app updates; observed: WebKitGTK 2.50.4 (Ubuntu 22.04), wry 0.57.1, tao 0.37.2.
+WebKitGTK 4.1, deb / rpm / AppImage, no in-app updates; observed: WebKitGTK 2.50.4 (Ubuntu 22.04).
 
 - XDG portals before 1.15 wrap `color-scheme` twice; tao's `ThemeChanged` names no window and Tauri drops it — hence `linux::watch_theme`.
 - Notifications use GIO D-Bus from the main context: a call from another thread never completes.

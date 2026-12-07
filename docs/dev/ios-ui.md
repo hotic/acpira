@@ -9,9 +9,9 @@ UI traps in `apps/ios/Packages/AcpiraKit/Sources/AcpiraUI` and webview parity. E
 - `DiffLine.text` carries its sign column (`transcript/diff.rs`): the gutter draws the sign, the code drops the first character.
 - Code is set in Menlo: the webview names SF Mono, which CoreText does not resolve on macOS, so the desktop really draws Menlo.
 - The webview redefines `--fg-2` inside the composer field; the composer sets `\.composerInk` and controls read `Palette.cmpFg2`.
-- Code colours: shiki in JavaScriptCore (`Logic/Syntax.swift`) with the webview's regex options, off the main actor, cached by source. Its per-line time cap is raised: a language's first line converts the grammar, which on a busy device passed shiki's 500 ms default and cached a half-coloured line. Drawing never waits on the JavaScript lock; cache reads use a separate lock.
+- Code colours: shiki in JavaScriptCore (`Logic/Syntax.swift`) with the webview's regex options, off the main actor, cached by source, with a raised per-line cap: a language's first line converts the grammar, which on a busy device passed shiki's default and cached a half-coloured line. Drawing never waits on the JavaScript lock; cache reads use a separate lock.
 - streamdown runs remend in default mode (block KaTeX on, inline off): `$x$` stays literal on the web and in the app.
-- LAB reference `lab/ios-reference.preview.tsx` (local only): shoot 402 wide @2x, the transcript 430 (web margins are 14 pt wider); `Metrics.threadInset` has no LAB counterpart, so compares are offset by it.
+- LAB reference `lab/ios-reference.preview.tsx` (local only): shoot 402 wide @2x, the transcript 430 (web margins are 14 pt wider); the thread inset has no LAB counterpart, so compares are offset by it.
 
 ## Text layout against Chrome
 
@@ -40,7 +40,7 @@ UI traps in `apps/ios/Packages/AcpiraKit/Sources/AcpiraUI` and webview parity. E
 - System `Menu` labels become native actions: `lineLimit` and the label's frame do not apply. Compact path subtitles first; `.menuOrder(.fixed)` keeps an upward-opening menu's order.
 - Rails mark leads by preference, not environment: `Group(subviews:)` subviews keep the environment they were built in. `ImageRenderer` draws them as live; it runs no tasks, so `render.sh` preloads images.
 - Any outer `.animation(value:)` can hijack an inner insertion's curve; pin the inner animation.
-- `.scrollBounceBehavior(.basedOnSize)` still bounces overflowing content; `Scroller` turns `bouncesHorizontally` off.
+- `.scrollBounceBehavior(.basedOnSize)` still bounces overflowing content (so `Scroller` disables horizontal bounce).
 
 ## Keyboard, focus, scrolling
 
@@ -90,6 +90,6 @@ UI traps in `apps/ios/Packages/AcpiraKit/Sources/AcpiraUI` and webview parity. E
 ## Deviations
 
 - Deliberate: the Lightbox swipes through the session's images in reading order (`MediaLoader.entries`, each source once, so a repeated image opens at its first place); the desktop's shows one.
-- Deliberate: no auto-focused search in menus (the keyboard covers them); a queued prompt is a faint bubble at the thread's end with a system menu, not the web's toolbar rows; Retry sits in the newest reply's row (Alert.tsx's rule).
-- Deliberate: a start with no prompt waiting shows in the navigation bar's title slot (`StartingTitle`), not as the web's row at the thread's end. That row bumped the bottom-anchored history; a pill above the composer covered the last reply's closing line.
+- Deliberate: no auto-focused search in menus (the keyboard covers them); a queued prompt shows at the thread's end with a system menu, not the web's toolbar rows; Retry sits in the newest reply's row (Alert.tsx's rule).
+- Deliberate: a start with no prompt waiting shows in the navigation bar's title slot (`StartingTitle`), not as the web's row at the thread's end.
 - Not ported: account choices on the session card, opening a plan file on the computer, a workflow task's agent count and links.

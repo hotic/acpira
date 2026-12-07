@@ -4,9 +4,9 @@ A modular Kotlin shell (frontend tool window + JCEF, backend sidecar, native pla
 
 ## Platform and build
 
-- Built against 2026.1 (branch 261, JDK 21, no `untilBuild`); 262 runs 261-compiled plugins. The platform ships Kotlin 2.3 metadata, so the Kotlin Gradle plugin must be 2.3. `useInstaller = true`: the SDK archive has no JCEF natives.
+- Built against 2026.1 (branch 261); 262 runs 261-compiled plugins. The platform ships Kotlin 2.3 metadata, so the Kotlin Gradle plugin must be 2.3. `useInstaller = true`: the SDK archive has no JCEF natives.
 - No `bundledPlugin("intellij.platform.ui.jcef")`: it does not exist on 261.
-- Release builds pass `--rerun-tasks --no-build-cache`: a cached `compileTestKotlin` once failed a test against a changed constant.
+- Release builds pass `--rerun-tasks --no-build-cache`: a cached build can keep a constant inlined from another build.
 
 ## Modules and JCEF loading
 
@@ -27,7 +27,7 @@ A modular Kotlin shell (frontend tool window + JCEF, backend sidecar, native pla
 - `ProjectRemoteTopic`'s listener API is internal on 261 and fails Plugin Verifier, hence the `uiRequests` flow.
 - `SidecarService` (one per project): start, handshake, attach, outbox drain and sends share one single-thread executor and a generation number: two views cannot spawn two processes, and a replaced process's callbacks cannot touch the new one.
 - The link is a connection to the machine engine (`MachineEngine.kt`, `acpira engine` off the executor so sends keep queueing); on Windows a child `acpira engine --attach` relays it (its `shutdown` only detaches); `ACPIRA_ENGINE=stdio` keeps a child per project. A closed connection or a "shutting down" hello reject (a newer build took over) counts as an exit: the restart re-runs `acpira engine` and lands on whatever serves now. Reads and writes go straight to the `SocketChannel`: `Channels.newInputStream` / `newOutputStream` share one blocking lock, so a write can wait behind a parked read.
-- `helloOk` does not reset the restart counter (only a >60 s run or Retry), so a crash-on-start loop still ends in `FAILED`.
+- `helloOk` does not reset the restart counter (only a long run or Retry), so a crash-on-start loop still ends in `FAILED`.
 - `AcpiraSettings` stores the `acpira.*` JSON as one string: `SerializablePersistentStateComponent` over an immutable data class saved an empty `<State />` (`AcpiraSettingsStateTest`).
 - `IdeTerminalRunner`: a `null` env value must unset the variable in the shell's own dialect (`env -u`, `$env:X=$null`, `set "X="`).
 - `FileRank` / `EditorRange` port `apps/vscode/src/fileRank.ts` / `editorSelection.ts`; their tests mirror VS Code's to keep both identical.

@@ -18,7 +18,7 @@ const DEV = TRACKED.filter(f => /^docs\/dev\/[^/]+\.md$/.test(f));
 const PUBLIC = TRACKED.filter(f => /^docs\/[^/]+\.md$/.test(f));
 
 // Some hosts truncate an instruction file at 16 KB, and a doc past its budget is read less carefully than a short one
-const INDEX_LIMIT = 8_000;
+const INDEX_LIMIT = 6_000;
 const DEV_LIMIT = 16_000;
 
 function lines(files: string[], pick: RegExp): string[] {
@@ -52,6 +52,14 @@ describe('doc content', () => {
   it('docs/dev carries no dates', () => {
     // A date inside an identifier (an API version header) is not one
     expect(lines(DEV, /(?<![\w-])20\d\d-\d\d-\d\d(?![\w-])/)).toEqual([]);
+  });
+
+  it('CHANGELOG.md [Unreleased] carries no per-bullet dates', () => {
+    // Release dates belong only on versioned headings (`## [x.y.z] - YYYY-MM-DD`), never inside Unreleased dev notes
+    const changelog = read('CHANGELOG.md');
+    const unreleased = /## \[Unreleased\]([\s\S]*?)(?=\n## \[|$)/.exec(changelog)?.[1] ?? '';
+    const dated = unreleased.split('\n').filter(l => /(?<![\w-])20\d\d-\d\d-\d\d(?![\w-])/.test(l));
+    expect(dated).toEqual([]);
   });
 
   it('docs/dev carries no commit hashes', () => {

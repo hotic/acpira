@@ -52,8 +52,6 @@ Automated checks in `test/repo-rules.test.ts`, `test/docs-rules.test.ts`, `test/
 | Plugins (manifest, runtime, hooks); computer use | `docs/dev/plugins.md`, `computer-use.md` |
 | SSH remote workspaces; local run | `docs/dev/remote.md`, `local-run.md` |
 | Eval benches | `docs/dev/evals.md` |
-| CLI-specific behaviour | `docs/dev/agent-quirks.md` (`agent-quirks-<cli>.md`), `docs/acp-agents-compat.md` |
+| CLI-specific behaviour | `docs/dev/agent-quirks.md` (`agent-quirks-<cli>.md`) |
 | Shells: IntelliJ / Desktop / iOS / Android / Harmony | `docs/dev/intellij.md`, `desktop.md`, `ios.md`, `ios-ui.md`, `android.md`, `harmony.md` |
 | Windows compatibility boundaries & regressions | `docs/dev/windows-compatibility.md` |
-
-Public docs: `docs/context-api.md`, `docs/releasing.md`, `docs/roadmap.md`, `docs/harness-evaluations.md`.

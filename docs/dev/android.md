@@ -4,12 +4,12 @@
 
 ## Layout
 
-- One Gradle build (AGP with built-in Kotlin, JDK 21, target 17): `:model` and `:sync` are plain JVM modules so their tests run without a device, `:app` is the Compose app.
+- One Gradle build (AGP with built-in Kotlin): `:model` and `:sync` are plain JVM modules so their tests run without a device, `:app` is the Compose app.
   - `:model`: kotlinx.serialization mirrors of `packages/shared/transcript.ts`, `protocol.ts` and `sidecar.ts`. Decoding is tolerant (unknown enum value or block type → placeholder, never a failed view). They cover the same messages and fields as the iOS `AcpiraModels` (a feature ported from iOS needs no protocol change), except `selection` drafts: `ui/Attachments.kt` switches exhaustively over `Draft`. `ContractTest` pins the mirrors to the TypeScript sources (a small TS reader: each action sample must encode exactly its union member's fields, so a new action needs a sample setting every field), decodes the iOS `ContractSamples` and every iOS fixture.
   - `:sync`: transport, envelope client and session patches (`sessionPatch.ts` / `sessionViews.ts` are the reference, as for iOS). `SessionPatchTest` replays `test/fixtures/engine-patches.json`.
   - `:app`: `design/` tokens, fonts, icons; `logic/` pure ports of the iOS `Logic/` files; `store/` the app model and launch options; `ui/` the screens.
 - Shared with the iOS app, not copied: fonts, i18n tables and synthetic fixtures are synced from `apps/ios/Packages/AcpiraKit/Sources` into the build by the `syncSharedAssets` task. `app/src/main/assets/icons.json` (lucide, vendor marks, model brand rules) is written by `scripts/export/android-icons.ts`, drift test `test/android-icons.test.ts`.
-- Build types: `debug`, `release` (what the GitHub Release ships, signed with the permanent release key: `docs/releasing.md`, "Android app"), and `bench` (release code, debug-signed, profileable) for frame timing.
+- Build types: `debug`, `release` (what the GitHub Release ships, signed with the permanent release key: `docs/releasing.md`, "Android app"), and `bench` for frame timing (debug-signed).
 - `net/` (git-ignored) is `rust/crates/acpira-mobile` as `.so` plus UniFFI Kotlin bindings, from `scripts/build-net.sh`. `app/build.gradle.kts` compiles `src/net` (the iroh-backed `PairingService`) only while `net/stamp` exists, else `src/nonet` (no pairing); rerun the script after acpira-mobile, acpira-net or acpira-shared change (`--if-stale` does nothing otherwise).
 
 ## Rules
@@ -19,7 +19,7 @@
 - Menus go through `ui/Menu.kt`, never bare Material `DropdownMenu`.
 - Transcript rows, folds and code cards read `design/WebScale.kt` (the iOS app's `WebType` / `WebMetrics`), not the chrome's `Metrics` / `Type`, and go through `ui/Rows.kt` (`AcpRow`, `Disclosure`, `Reveal`, `RailColumn`). A fold never uses `AnimatedVisibility`'s defaults: outside a `ColumnScope` they resolve to `expandIn`, which grows the body from its top-left corner on both axes. A long choice list goes behind a submenu level (the new session's folders), as the iOS system menus do.
 - A `clickable` on a shaped background clips to that shape first, or the press lights a square.
-- The launcher foreground is the iOS `AppIcon.png`'s glyph alone, scaled so the whole iOS icon maps onto the launcher's visible 72 of 108 dp; the full icon as the foreground reads oversized next to other apps.
+- The launcher foreground is the iOS `AppIcon.png`'s glyph alone, scaled so the whole iOS icon maps onto the launcher's visible zone; the full icon as the foreground reads oversized next to other apps.
 - The developer overlay (`design/PerfHud.kt`) is a window of its own, not a Compose layer: every dialog, bottom sheet and focusable popup is a newer app window that covers anything older, so the overlay is added again each time the activity's window loses focus.
 - A `SelectionContainer` keeps its selection on a tap outside it, and `SelectionState.selectedTexts` is not snapshot state (`snapshotFlow` never fires): Select text on a block or a sent prompt goes through `SelectAllWhile` in `ui/prose/TextSelection.kt`, which polls the selection and clears it on the thread's taps (`ThreadTaps`).
 - A recorded `GraphicsLayer` hides through its alpha, never by being left out of the frame: once no display list draws it, the renderer drops its children's own layers' content, and they come back empty because Compose does not re-record them (`ui/BarHandoff.kt`).
@@ -28,11 +28,11 @@
 
 ## Wide windows
 
-- `ui/Root.kt` splits a window at least `Metrics.splitMinW` wide and `splitMinH` tall (tablets, an unfolded foldable) into the list and a detail column: the path's first page is the column's root, the rest stack over it, so a rotation or fold keeps the page (apps/ios RootView `shell`). A phone held sideways is wide but short and keeps the stack.
+- `ui/Root.kt` splits a wide-enough window (`Metrics` thresholds; tablets, an unfolded foldable) into the list and a detail column: the path's first page is the column's root, the rest stack over it, so a rotation or fold keeps the page (apps/ios RootView `shell`). A phone held sideways is wide but short and keeps the stack.
 - In the split, list picks go through `AppModel.open` (replace the root, deselect the chat left) rather than `push`; `listInSidebar` says which. The sidebar stands beside the detail only while the detail keeps the reading column, else it slides over from the root page's leading button: a page bar's leading button is `LeadButton`, never a bare back button.
 - Pages hold to the reading column (`design/Layout.kt`): a scrolling list pads its sides (`readablePadding`) instead of narrowing itself, so a drag beside the column still scrolls it.
 - The activity is not recreated on rotation or fold (`configChanges`): state survives, and a layout reads its size from `BoxWithConstraints`, not the configuration.
-- Emulators: `acpira_tablet` and `acpira_fold` (`cmd device_state state 0|2` folds it; two displays, so `screencap -d <id>` from `dumpsys SurfaceFlinger --display-id`). With several devices up, scripts need `ANDROID_SERIAL`.
+- Emulators: `cmd device_state` folds a foldable AVD; its two displays need `screencap -d <id>` from `dumpsys SurfaceFlinger --display-id`. With several devices up, scripts need `ANDROID_SERIAL`.
 
 ## Short windows
 
@@ -49,7 +49,7 @@
 - The field runs on `TextFieldState` (`ui/PromptField.kt`): the `/` and `@` lists need the caret, and a long paste is caught by its `InputTransformation`, which only sees user input, so a restored draft is never turned into an attachment. Drafts live in `ChatState` for the process only, as on iOS and in the webview.
 - The quote card and the expanded editor are their own windows (`Popup` / `Dialog`): each sets `testTagsAsResourceId` again and the dialog its own status-bar ink.
 - A new session's sidekick pick takes its level select from the `controls` answer's `shapes` (`editTurnConfig`), since no session answers it; other picks there only set the value.
-- Launch extras `draft` and `popup` (`model`, `model.N`, `model.N.sidekick`, `attach`, `quotes`) open a chat with text typed or a picker out, for screenshots against the demo.
+- Launch extras (`store/LaunchOptions.kt`) open a chat with text typed or a picker out, for screenshots against the demo.
 
 ## Tool pages
 
@@ -63,7 +63,7 @@
 - `scripts/uniffi.toml` renames acpira-mobile's `close` methods and `message` fields for Kotlin only (they clash with `AutoCloseable` / `Throwable`); the Swift bindings keep the Rust names.
 - The bindings are generated from the unstripped library (`strip` removes UniFFI's metadata symbols); the copies that ship are stripped afterwards.
 - `onStart` runs on launch too: the service treats a foreground notice with no background trip before it as nothing, or it would drop the node the first dial is starting.
-- Android 17 (target 37): LAN dials and NSD need the runtime `ACCESS_LOCAL_NETWORK`; without it NSD raises the system's device picker and only the relay is left. Asked when the add sheet opens, and on launch once a computer is paired.
+- Android 17: LAN dials and NSD need the runtime `ACCESS_LOCAL_NETWORK`; without it NSD raises the system's device picker and only the relay is left. Asked when the add sheet opens, and on launch once a computer is paired.
 - A sheet or menu is a window of its own: its test tags need `testTagsAsResourceId` again.
 - Emulator: it reaches the computer only as 10.0.2.2 (its loopback), not its LAN addresses or Bonjour, so iroh's first dial spends its deadline on the LAN addresses. Behind a proxy TUN the gateway binds IPv4 on the physical address only (`tun::detect`), out of the emulator's reach: the test `gateway.sh` sets `ACPIRA_NET_BYPASS=0` for the wildcard socket. Debug builds take `nearby=ID@10.0.2.2:PORT` to list the gateway in the sheet; a code pairing stores the address it reached first.
 - First run (`ui/Welcome.kt`, the iOS flow's rules: a bare launch with no computer paired, until it finishes once): its pairing step is the add sheet's own `PairFlow` in place, so `PairingModel.onboarding` keeps the sheet down meanwhile. Its notification step asks once (the `notify` prefs' `asked`), so a wire asks only on installs that never saw it. A fresh install opens on it, so scripts that pair go through `welcome.start`.
@@ -76,7 +76,7 @@
 
 - No push channel: no Firebase project, and phones sold without Google services have none anyway. Notices come from the followed wire's list instead (`store/Attention.kt`): a session turning to waiting, or ending unread, posts the desktop's `host.attention.*` text. A model's first list is only a baseline.
 - Unread needs the engine to see the chat as unwatched: `setAway(true)` deselects the chat on screen, as iOS does.
-- `store/AttentionService.kt` (foreground service, type `remoteMessaging`) holds the process while a turn runs, or waits on a card its notice can answer, as the app leaves, started in `onPause` (still visible: a background start is refused); the pairing grace (`enterBackground`) starts only once it lets go. With nothing running the app leaves as before. Its notice is an Android 16 Live Update: vendors may add promotion criteria. Open: those, Doze and vendor task killers (HyperOS) on a real phone.
+- `store/AttentionService.kt` (foreground service) holds the process while a turn runs, or waits on a card its notice can answer, as the app leaves, started in `onPause` (still visible: a background start is refused); the pairing grace (`enterBackground`) starts only once it lets go. With nothing running the app leaves as before. Its notice is an Android 16 Live Update: vendors may add promotion criteria. Open: those, Doze and vendor task killers (HyperOS) on a real phone.
 
 ## Wire traps
 
@@ -86,5 +86,5 @@
 
 ## Checks
 
-- `cd apps/android && ./gradlew :model:test :sync:test :app:assembleDebug` (JDK 21). `scripts/e2e.sh` and `scripts/e2e-paired.sh` run fake-agent end-to-end flows (`e2e-paired.sh` clears app data).
+- `cd apps/android && ./gradlew :model:test :sync:test :app:assembleDebug`. `scripts/e2e.sh` and `scripts/e2e-paired.sh` run fake-agent end-to-end flows (`e2e-paired.sh` clears app data).
 - `adb install -r` relaunches the replaced activity with its old intent, and teardown after `pm clear` / `pm grant` can kill an immediate launch: force-stop and wait 1 s first, as the scripts do.

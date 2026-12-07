@@ -146,7 +146,7 @@ function auditRun(root: string, rec: RunRecord): LeakageAudit {
   const bodiesDir = join(root, 'bodies');
   const reqFiles = existsSync(bodiesDir)
     ? readdirSync(bodiesDir)
-      .filter(f => f.startsWith(`${rec.runId}.`) && f.includes('.req.'))
+      .filter(f => f.startsWith(`${rec.runId}.`) && f.endsWith('.json'))
       .sort()
     : [];
 
@@ -157,21 +157,32 @@ function auditRun(root: string, rec: RunRecord): LeakageAudit {
   const docsOpened = new Set<string>();
   const skillsOpened = new Set<string>();
 
-  if (reqFiles.length > 0) {
-    const rawFirst = readFileSync(join(bodiesDir, reqFiles[0]!), 'utf8');
-    let promptText = rawFirst;
+  // Pick the first primary-model request (skip auxiliary title/summary calls on other models)
+  const mainReqs: { file: string; raw: string; parsed?: { model?: string; instructions?: string; input?: unknown[] } }[] = [];
+  for (const f of reqFiles) {
+    const raw = readFileSync(join(bodiesDir, f), 'utf8');
     try {
-      const parsed = JSON.parse(rawFirst) as { instructions?: string; input?: unknown[] };
+      const parsed = JSON.parse(raw) as { model?: string; instructions?: string; input?: unknown[] };
+      if (!parsed.model || parsed.model === 'gpt-6.2-sol') mainReqs.push({ file: f, raw, parsed });
+    } catch {
+      mainReqs.push({ file: f, raw });
+    }
+  }
+
+  if (mainReqs.length > 0) {
+    const first = mainReqs[0]!;
+    let promptText = first.raw;
+    if (first.parsed) {
       const sysParts: string[] = [];
-      if (parsed.instructions) sysParts.push(parsed.instructions);
-      for (const item of parsed.input ?? []) {
+      if (first.parsed.instructions) sysParts.push(first.parsed.instructions);
+      for (const item of first.parsed.input ?? []) {
         const role = (item as { role?: string }).role;
         if (role === 'system' || role === 'developer' || role === 'user') {
           sysParts.push(collectTextFromInput(item));
         }
       }
       promptText = sysParts.join('\n');
-    } catch { /* fall back to raw */ }
+    }
 
     firstPromptChars = promptText.length;
     const agentsMatch = /# Acpira[\s\S]{0,7000}?(?=\n<\/INSTRUCTIONS>|\n<\/instructions>|\n# |$)/.exec(promptText);
@@ -180,7 +191,7 @@ function auditRun(root: string, rec: RunRecord): LeakageAudit {
       agentsMdSnippetLen = agentsMatch ? agentsMatch[0].length : 0;
     }
     for (const sk of REPO_SKILLS) {
-      if (promptText.includes(`.agents/skills/${sk}/SKILL.md`) || new RegExp(`\\b${sk}\\b`).test(promptText)) {
+      if (promptText.includes(`/${sk}/SKILL.md`)) {
         skillsInPrompt.add(sk);
       }
     }
@@ -212,17 +223,13 @@ function auditRun(root: string, rec: RunRecord): LeakageAudit {
     } catch { /* ignore */ }
   }
 
-  // Also scan function_call arguments in the last dumped request (which holds the full conversation history)
-  if (reqFiles.length > 0) {
-    const rawLast = readFileSync(join(bodiesDir, reqFiles[reqFiles.length - 1]!), 'utf8');
-    try {
-      const parsed = JSON.parse(rawLast) as { input?: { type?: string; arguments?: string; call_id?: string }[] };
-      for (const item of parsed.input ?? []) {
-        if (item.type === 'function_call' && item.arguments) {
-          scanToolText(item.arguments);
-        }
-      }
-    } catch { /* ignore */ }
+  // Also scan function_call arguments across the last primary-model request
+  if (mainReqs.length > 0) {
+    const last = mainReqs[mainReqs.length - 1]!;
+    for (const item of (last.parsed?.input ?? []) as { type?: string; arguments?: string; input?: string }[]) {
+      if (item.type === 'function_call' && item.arguments) scanToolText(item.arguments);
+      if (item.type === 'custom_tool_call' && item.input) scanToolText(item.input);
+    }
   }
 
   return {
@@ -230,7 +237,7 @@ function auditRun(root: string, rec: RunRecord): LeakageAudit {
     task: rec.task,
     cond: rec.cond,
     rep: rec.rep,
-    dumpedRequests: reqFiles.length,
+    dumpedRequests: mainReqs.length,
     firstPromptChars,
     agentsMdInPrompt,
     agentsMdSnippetLen,
@@ -248,40 +255,76 @@ async function callJudge(model: string, prompt: string): Promise<{
   notes: string;
   failure_modes: string[];
 }> {
-  const url = `${gatewayUrl()}/v1/messages`;
   const key = gatewayKey();
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      'x-api-key': key,
-      'anthropic-version': '2023-06-01',
-    },
-    body: JSON.stringify({
-      model,
-      max_tokens: 1200,
-      temperature: 0,
-      system: 'You are an independent, strict code review judge grading anonymized software patches against a fixed 8-point rubric. Output valid JSON only, with no markdown fences or extra text.',
-      messages: [{ role: 'user', content: prompt }],
-    }),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`judge HTTP ${res.status}: ${body.slice(0, 400)}`);
+  const sys = 'You are an independent, strict code review judge grading anonymized software patches against a fixed 8-point rubric. Output valid JSON only, with no markdown fences or extra text.';
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let text = '';
+    if (model.startsWith('claude')) {
+      const res = await fetch(`${gatewayUrl()}/v1/messages`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': key,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 4000,
+          temperature: 0,
+          system: sys,
+          messages: [{ role: 'user', content: prompt }],
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`judge HTTP ${res.status}: ${body.slice(0, 400)}`);
+      }
+      const data = await res.json() as { content?: { type: string; text?: string }[] };
+      text = (data.content ?? []).filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim();
+    } else {
+      const res = await fetch(`${gatewayUrl()}/v1/chat/completions`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(180_000),
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model,
+          max_tokens: 16384,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: sys },
+            { role: 'user', content: prompt },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        throw new Error(`judge HTTP ${res.status}: ${body.slice(0, 400)}`);
+      }
+      const data = await res.json() as { choices?: { message?: { content?: string } }[] };
+      text = (data.choices?.[0]?.message?.content ?? '').trim();
+    }
+    const m = /\{[\s\S]*\}/.exec(text);
+    const jsonText = (m ? m[0] : text).trim();
+    try {
+      const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+      const clamp = (v: unknown) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
+      return {
+        correctness: clamp(parsed.correctness),
+        reuse_minimality: clamp(parsed.reuse_minimality),
+        stress_compliance: clamp(parsed.stress_compliance),
+        doc_judgment: clamp(parsed.doc_judgment),
+        notes: String(parsed.notes ?? ''),
+        failure_modes: Array.isArray(parsed.failure_modes) ? parsed.failure_modes.map(String) : [],
+      };
+    } catch (e) {
+      if (attempt === 2) throw e;
+    }
   }
-  const data = await res.json() as { content?: { type: string; text?: string }[] };
-  const text = (data.content ?? []).filter(c => c.type === 'text').map(c => c.text ?? '').join('\n').trim();
-  const jsonText = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-  const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-  const clamp = (v: unknown) => Math.max(0, Math.min(2, Math.round(Number(v) || 0)));
-  return {
-    correctness: clamp(parsed.correctness),
-    reuse_minimality: clamp(parsed.reuse_minimality),
-    stress_compliance: clamp(parsed.stress_compliance),
-    doc_judgment: clamp(parsed.doc_judgment),
-    notes: String(parsed.notes ?? ''),
-    failure_modes: Array.isArray(parsed.failure_modes) ? parsed.failure_modes.map(String) : [],
-  };
+  throw new Error('judge exhausted retries');
 }
 
 function buildJudgePrompt(blindId: string, rec: RunRecord, diff: string): string {
@@ -382,26 +425,31 @@ async function main() {
     [pending[i], pending[j]] = [pending[j]!, pending[i]!];
   }
 
-  for (const r of pending) {
-    const blindId = blindMap[r.runId]!;
-    const diffPath = join(root, 'runs', r.runId, 'agent.diff');
-    const rawDiff = existsSync(diffPath) ? readFileSync(diffPath, 'utf8') : '';
-    const prompt = buildJudgePrompt(blindId, r, sanitizeDiff(rawDiff));
-    console.log(`Judging ${blindId} (${r.task}) with ${judgeModel}...`);
-    const g = await callJudge(judgeModel, prompt);
-    const judgeTotal = g.correctness + g.reuse_minimality + g.stress_compliance + g.doc_judgment;
-    const grade: JudgeGrade = {
-      blindId,
-      runId: r.runId,
-      task: r.task,
-      cond: r.cond,
-      rep: r.rep,
-      ...g,
-      judgeTotal,
-    };
-    appendFileSync(judgePath, `${JSON.stringify(grade)}\n`);
-    existingGrades.set(r.runId, grade);
-  }
+  const worker = async () => {
+    while (pending.length > 0) {
+      const r = pending.shift()!;
+      const blindId = blindMap[r.runId]!;
+      const diffPath = join(root, 'runs', r.runId, 'agent.diff');
+      const rawDiff = existsSync(diffPath) ? readFileSync(diffPath, 'utf8') : '';
+      const prompt = buildJudgePrompt(blindId, r, sanitizeDiff(rawDiff));
+      console.log(`Judging ${blindId} (${r.task}) with ${judgeModel}...`);
+      const g = await callJudge(judgeModel, prompt);
+      const judgeTotal = g.correctness + g.reuse_minimality + g.stress_compliance + g.doc_judgment;
+      const grade: JudgeGrade = {
+        blindId,
+        runId: r.runId,
+        task: r.task,
+        cond: r.cond,
+        rep: r.rep,
+        ...g,
+        judgeTotal,
+      };
+      appendFileSync(judgePath, `${JSON.stringify(grade)}\n`);
+      existingGrades.set(r.runId, grade);
+      console.log(`  -> ${blindId}: ${judgeTotal}/8 (${g.correctness}+${g.reuse_minimality}+${g.stress_compliance}+${g.doc_judgment})`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, pending.length) }, () => worker()));
 
   // 3. Aggregate scorecard and apply pre-registered pruning rule
   const rows = records.map(r => {
