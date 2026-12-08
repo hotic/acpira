@@ -363,6 +363,7 @@ struct CodexFold: View {
     let parts = cut.parts
     // What the fold shows last: closed, only the parts outside the reveals stay (Turns.tsx `steerTail`)
     let tail = open ? parts.last : parts.last { if case .items = $0 { false } else { true } }
+    let animation: Animation? = motion ? (open ? Motion.processOpen : Motion.processClose) : nil
     if !(retired && blocks.isEmpty) {
       VStack(alignment: .leading, spacing: 0) {
         if !retired {
@@ -376,8 +377,7 @@ struct CodexFold: View {
               // Folds with the rows it stands for
               EarlierSteps(count: cut.hidden) { loadEarlier() }
                 .padding(.top, retired ? 0 : Metrics.s1)
-                .reveal(open)
-                .animation(foldAnimation(opening: open, motion: motion), value: open)
+                .reveal(open, fadeWithHeight: true)
             }
             // The head keeps its status mark either way; the steps under it trade their icons for the rail's bead
             // with the step icons off (the earlier-steps row above is a control and keeps its chevron)
@@ -387,9 +387,6 @@ struct CodexFold: View {
                 // User prompts stay visible while the surrounding process parts fold, as on the desktop.
                 EntranceOnce(id: itemEntrance(part.id)) { SteeredMessage(block: block) }
                   .padding(.top, Metrics.processProseGap)
-                  // A steered prompt reads as a prompt: the reply under it stands a message gap off, not a row gap
-                  .padding(.bottom, replyBelow && tail?.id == part.id ? WebMetrics.msgGap - Metrics.gap : 0)
-                  .animation(foldAnimation(opening: open, motion: motion), value: open)
               case .subagents(_, let ids):
                 // The rows of a delegation stay in view: in the stream while the parts show, under the head once they
                 // have folded away, never a fold of their own
@@ -401,10 +398,7 @@ struct CodexFold: View {
                   .padding(.top, retired ? 0
                            : i == 0 ? (cut.hidden > 0 ? Metrics.processRowGap : Metrics.s1) : Metrics.processProseGap)
                   .padding(.bottom, !retired && i == parts.count - 1 ? Metrics.s1_5 : 0)
-                  .reveal(open)
-                  // An automatic close has no button transaction. Collapse over the fold curve, not in a single
-                  // self-sizing pass that makes UIKit clamp the transcript before the bottom glide can catch up.
-                  .animation(foldAnimation(opening: open, motion: motion), value: open)
+                  .reveal(open, fadeWithHeight: true)
               case .media(_, let block):
                 // Keep one live result outside every reveal. Cross-fading two clipped copies wipes the image white
                 // midway through a fold; only the process rows around it should collapse.
@@ -415,18 +409,26 @@ struct CodexFold: View {
               }
             }
             .environment(\.rowLeads, prefs.stepIcons)
+            if replyBelow {
+              // Animate the measured space before the reply. Toggling ordinary padding resized the hosted cell
+              // immediately and shifted its centred contents by half the gap until the animation caught up.
+              let steerTail = if case .steer = tail { true } else { false }
+              FoldLayout(progress: steerTail ? 1 : 0) {
+                Color.clear.frame(width: 0, height: WebMetrics.msgGap - Metrics.gap)
+              }
+            }
           }
           .environment(\.imageInFold, false)
         }
       }
+      .animation(animation, value: open)
     }
   }
 
   /// A tap on the head: the thread holds its offset, then the fold turns on its direction's curve
   private func toggle(from open: Bool) {
-    let next = !open
     holdScroll()
-    withAnimation(foldAnimation(opening: next, motion: motion)) { fold.wrappedValue = next }
+    fold.wrappedValue = !open
   }
 
   private var loadedPages: Int { pages ?? folds?.pages[memoryKey] ?? 1 }

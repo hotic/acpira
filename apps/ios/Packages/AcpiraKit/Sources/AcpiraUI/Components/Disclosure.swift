@@ -6,19 +6,22 @@ import SwiftUI
 
 /// Height reveal between 0 and the content's natural height; at rest open the content sizes itself
 struct Reveal: ViewModifier, Animatable {
+  let open: Bool
+  let fadeWithHeight: Bool
   var progress: Double
   var animatableData: Double {
     get { progress }
     set { progress = newValue }
   }
   func body(content: Content) -> some View {
-    if progress <= 0 {
+    // Mount on the opening transaction so the first moving frame has a measured body. Keep it until closed.
+    if !open && progress <= 0 {
       Color.clear.frame(height: 0)
     } else {
       FoldLayout(progress: progress) { content.geometryGroup() }
         .clipped()
-        // The body fades in over the first part of the reveal, as the system's disclosures do
-        .opacity(min(1, progress * 2))
+        // Process panels match the web panel's opacity throughout; compact disclosures become opaque earlier.
+        .opacity(fadeWithHeight ? progress : min(1, progress * 2))
     }
   }
 }
@@ -44,7 +47,9 @@ struct FoldLayout: Layout {
 
 extension View {
   /// Collapses to zero height when closed; animate the change with `Motion.open` / `Motion.close`
-  func reveal(_ open: Bool) -> some View { modifier(Reveal(progress: open ? 1 : 0)) }
+  func reveal(_ open: Bool, fadeWithHeight: Bool = false) -> some View {
+    modifier(Reveal(open: open, fadeWithHeight: fadeWithHeight, progress: open ? 1 : 0))
+  }
 }
 
 /// Folds a screenshot or a preview opens before anyone taps (`-render all`); a tap still wins
