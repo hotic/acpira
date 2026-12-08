@@ -239,13 +239,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
         deleting.delete(id);
       }
     },
-    // The link and the folder are written inside the click; the Markdown is handed over as pending text (writeClipboardLater)
+    // Copy transcript exports as pending text so the clipboard write starts inside the click, before the host replies.
     copySession: (id, what) => {
       const cwd = sessionsRef.current.find(s => s.id === id)?.cwd || (id === p.activeSessionId ? cwdRef.current : undefined);
       const write = what === 'link' ? navigator.clipboard.writeText(sessionLink(id, sessionLinkBase()))
         : what === 'cwd' ? (cwd ? navigator.clipboard.writeText(cwd) : Promise.reject(new Error('no working directory')))
-        : on.sessionMarkdown ? writeClipboardLater(() => on.sessionMarkdown!(id)) : Promise.reject(new Error('unavailable'));
-      copied(write, t(`session.copied.${what}`));
+        : on.sessionMarkdown ? writeClipboardLater(() => on.sessionMarkdown!(id, what)) : Promise.reject(new Error('unavailable'));
+      copied(write, what === 'text' ? t('code.copied') : t(`session.copied.${what}`));
     },
     // Model-generated title suggestion: errors surface as a toast while leaving the rename input open
     suggestSessionTitle: on.suggestSessionTitle && (async id => {

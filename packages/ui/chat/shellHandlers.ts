@@ -88,11 +88,11 @@ export interface ShellHandlers {
   // Start a new session whose transcript is this session's turns through the given agent turn
   // `agent`: the agent the fork continues on (the session's own for a plain fork)
   forkSession?: (sessionId: string, turnIndex: number, agent?: AgentId) => void;
-  // Write the session as Markdown or JSON under the data dir's exports/; the toast that follows offers to open it
+  // Write the session under the data dir's exports/; the toast that follows offers to open it
   exportSession?: (id: string, format: ExportFormat) => void;
-  // The session as Markdown (the export's text, nothing written); rejects with the reason it could not be read
-  sessionMarkdown?: (id: string) => Promise<string>;
-  // "Copy" in the session menu; the Shell supplies it (clipboard write + toast), from sessionMarkdown for the Markdown
+  // The session in an export format (Markdown by default), without writing a file; rejects if it could not be read
+  sessionMarkdown?: (id: string, format?: ExportFormat) => Promise<string>;
+  // "Copy" in the session menu; the Shell supplies it (clipboard write + toast)
   copySession?: (id: string, what: SessionCopyKind) => void;
   // Open the session in an editor tab
   openInEditor?: (sessionId: string) => void;

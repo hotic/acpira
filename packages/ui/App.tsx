@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, FileHit, HostMsg, InitState, NativeSessionsState, SessionHit, WebviewMsg } from '@acpira/shared/protocol';
+import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, ExportFormat, FileHit, HostMsg, InitState, NativeSessionsState, SessionHit, WebviewMsg } from '@acpira/shared/protocol';
 import type { AccountInfo, AgentId, AgentInfo, ConfigControl, FullDiffSource, SessionCategories, SessionControls, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
 import type { HiddenMap, PanelScope, SettingKey, SettingsView, SshLocalMap } from '@acpira/shared/settings';
@@ -126,7 +126,7 @@ const suggestSessionTitle = (id: string) => new Promise<string>((resolve, reject
 });
 
 // Request/response pairs over postMessage (requestTable.ts): file search for @ mentions and the history list's
-// conversation search, a diff's whole files, an image staged as a blob, a session's Markdown export
+// conversation search, a diff's whole files, an image staged as a blob, a session's export content
 const fileRequests = requestTable<FileHit[]>(5000, []);
 const searchFiles = (query: string) => fileRequests.ask(seq => post({ type: 'searchFiles', query, seq }));
 // The first conversation search reads every saved record, so it gets more time than a file lookup
@@ -143,11 +143,10 @@ const imageBlobRequests = requestTable<string | undefined>(10000, undefined);
 const imageBlob = (sessionId: string, path: string, shown?: boolean) =>
   imageBlobRequests.ask(seq => post({ type: 'imageBlob', sessionId, path, seq, ...(shown ? { shown } : {}) }));
 
-// "Copy as Markdown": the engine renders the export's Markdown and always answers; an error or no answer rejects, so the copy
-// toast says it failed instead of leaving the clipboard's pending write hanging
+// The engine renders the requested export format; an error or no answer rejects so the clipboard write can fail visibly.
 const markdownRequests = requestTable<{ markdown?: string; error?: string }>(15000, { error: 'timed out' });
-const sessionMarkdown = async (id: string) => {
-  const r = await markdownRequests.ask(seq => post({ type: 'sessionMarkdown', id, seq }));
+const sessionMarkdown = async (id: string, format: ExportFormat = 'markdown') => {
+  const r = await markdownRequests.ask(seq => post({ type: 'sessionMarkdown', id, seq, ...(format !== 'markdown' ? { format } : {}) }));
   if (r.markdown === undefined) throw new Error(r.error ?? 'no reply');
   return r.markdown;
 };
