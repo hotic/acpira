@@ -44,7 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Droid: factory MCP calls read as remote tools, and `TaskOutput` reads as waiting for its subagent.
 - Reopening a session that is still loaded clears its unread mark, on an SSH host's list too.
 - Composer plugin frames stay mounted across session switches.
-- Desktop app (WebKit): exchanges no longer paint blank for a frame.
+- Desktop app (WebKit): exchanges no longer paint blank for a frame, and a session switch keeps the chat's scroll layer instead of replacing it, which could leave its graphics memory behind.
 - Source control: expanding a commit works and grows inside the graph instead of over Changes, and a clean work tree shows a row.
 - The @ in the prompt input no longer changes shape while a name is deleted.
 - Agent settings list only the config files that exist.
