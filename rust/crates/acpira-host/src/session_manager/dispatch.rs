@@ -207,9 +207,19 @@ impl SessionManager {
         | WebviewMsg::NewSession { .. }
         | WebviewMsg::DeleteSession { .. }
     );
-    let done = match self.host_action(v, &m).await {
-      Some(r) => r,
-      None => self.dispatch(v, m).await,
+    // A stale picker (including an older SSH client) must not start an agent switched off on this machine.
+    // Guard new requests only: selecting an existing session still opens its history.
+    let done = if let WebviewMsg::NewSession { agent: Some(id), .. } = &m
+      && (self.deps.agent_prefs)().disabled.contains(id)
+    {
+      let reg = self.registry();
+      let name = reg.try_get(id).map_or(id.as_str(), |d| d.name.as_str());
+      Err(anyhow!("{name}: {}", t("settings.mcp.disabled")))
+    } else {
+      match self.host_action(v, &m).await {
+        Some(r) => r,
+        None => self.dispatch(v, m).await,
+      }
     };
     // A viewer that moved off a host session lets its view there go
     if moves {

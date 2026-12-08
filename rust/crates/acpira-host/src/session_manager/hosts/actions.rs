@@ -347,24 +347,58 @@ impl SessionManager {
       let mut up = run.up.subscribe();
       let _ = tokio::time::timeout(NEW_WAIT, up.wait_for(|u| *u)).await;
       // Keep the host's current viewer so its normal empty-session replacement runs. A shared view stays on the old
-      // session for the other pages; this page then needs a separate view on the host.
+      // session for the other pages; this page then needs a separate view on the host. Also reuse an in-flight
+      // `newSession` view on the same host so rapid agent switches queue on one host viewer instead of spawning extras.
       let current = v.active_id().filter(|id| self.viewers_on(id, Some(v)).is_empty());
-      let reuse = current.and_then(|id| run.shown.lock().get(&id).map(|s| s.view_id.clone()));
+      let reuse = current
+        .and_then(|id| run.shown.lock().get(&id).map(|s| s.view_id.clone()))
+        .or_else(|| {
+          run
+            .asked
+            .lock()
+            .iter()
+            .find(|(_, a)| !a.abandoned && a.viewer.upgrade().is_some_and(|u| Arc::ptr_eq(&u, v)))
+            .map(|(vid, _)| vid.clone())
+        });
+      // Any empty session or in-flight request this viewer left on another host goes
+      self.drop_empty_host_current(v, Some(&run.alias));
       if let Some(view_id) = reuse {
         // Only this page follows the view to its new session; a page that opens the old one meanwhile stays there
-        run.asked.lock().insert(view_id.clone(), Asked { viewer: Arc::downgrade(v), category, cwd: folder });
+        {
+          let mut asked = run.asked.lock();
+          match asked.get_mut(&view_id) {
+            Some(prev) if !prev.abandoned => {
+              if prev.agent != *agent || prev.cwd != folder {
+                prev.pending += 1;
+              }
+              prev.viewer = Arc::downgrade(v);
+              prev.category = category;
+              prev.cwd = folder;
+              prev.agent = agent.clone();
+            }
+            _ => {
+              asked.insert(
+                view_id.clone(),
+                Asked { viewer: Arc::downgrade(v), category, cwd: folder, agent: agent.clone(), pending: 1, abandoned: false },
+              );
+            }
+          }
+        }
         let sent = run.send_to_view(&view_id, json!({ "type": "newSession", "agent": agent, "cwd": f.path }));
         return Some(if sent { Ok(()) } else { Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &f.alias)]))) });
       }
       let view_id = run.next_view_id();
-      run.asked.lock().insert(view_id.clone(), Asked { viewer: Arc::downgrade(v), category, cwd: folder });
+      run.asked.lock().insert(
+        view_id.clone(),
+        Asked { viewer: Arc::downgrade(v), category, cwd: folder, agent: agent.clone(), pending: 1, abandoned: false },
+      );
       run.open_view(&view_id, json!({ "sessionList": { "folders": [] } }));
       // The host's categories are its own: the new session starts unfiled there and is filed locally once its id lands
       let sent = run.send_to_view(&view_id, json!({ "type": "newSession", "agent": agent, "cwd": f.path }));
       // An empty session this page left here (an agent run here, then one run on the host) goes, as `new_session_for`
       // drops it when the next one starts here
       if sent {
-        self.drop_empty_current(v).await;
+        self.drop_empty_local_current(v).await;
       }
       return Some(if sent { Ok(()) } else { Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &f.alias)]))) });
     }
@@ -524,6 +558,55 @@ impl SessionManager {
       }
     }
   }
+
+  /// Drop any empty host session (or abandon any in-flight `newSession` request) owned exclusively by `v` on SSH hosts
+  /// other than `except_alias`. Mirrors `drop_empty_local_current` when switching from a host-run agent to a local-run
+  /// agent, a local project, or another host.
+  pub(crate) fn drop_empty_host_current(&self, v: &Viewer, except_alias: Option<&str>) {
+    let runs: Vec<Arc<HostRun>> = self.hosts.runs.lock().values().cloned().collect();
+    if runs.is_empty() {
+      return;
+    }
+    let current = v.active_id().filter(|id| self.viewers_on(id, Some(v)).is_empty());
+    for run in runs {
+      if except_alias == Some(run.alias.as_str()) {
+        continue;
+      }
+      // Mark any pending `newSession` from this viewer on `run` as abandoned so it discards its empty session on arrival
+      for entry in run.asked.lock().values_mut() {
+        if !entry.abandoned && entry.viewer.upgrade().is_some_and(|u| u.id == v.id) {
+          entry.abandoned = true;
+        }
+      }
+      if let Some(id) = &current {
+        let drop_view = {
+          let mut shown = run.shown.lock();
+          if shown.get(id).is_some_and(is_empty_shown) {
+            shown.remove(id).map(|s| s.view_id)
+          } else {
+            None
+          }
+        };
+        if let Some(view_id) = drop_view {
+          // Detach the host view first so `delete_record` -> `rehome` sees no viewers on that session
+          run.send(json!({ "type": "detachView", "viewId": view_id }));
+          run.send_to_view(LIST_VIEW, json!({ "type": "deleteSession", "id": id }));
+        }
+      }
+    }
+  }
+}
+
+/// True when a shown host session has no turns, no queued prompts and is not running
+fn is_empty_shown(s: &Shown) -> bool {
+  let Some(parts) = &s.parts else { return false };
+  if !parts.0.turns.is_empty() {
+    return false;
+  }
+  serde_json::from_str::<Value>(parts.0.head.get()).ok().is_some_and(|h| {
+    h.get("running").and_then(Value::as_bool) != Some(true)
+      && h.get("queued").and_then(Value::as_array).is_none_or(Vec::is_empty)
+  })
 }
 
 /// Deterministic preference when two SSH hosts both hold a record for the same session id (for example an orphaned

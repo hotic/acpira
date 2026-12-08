@@ -121,6 +121,12 @@ struct Asked {
   viewer: Weak<Viewer>,
   category: Option<String>,
   cwd: String,
+  /// Agent last requested on this view, to detect duplicate in-flight requests (`keep_empty` sends no second id)
+  agent: Option<String>,
+  /// In-flight `newSession` requests queued on this view; only the last landing session claims `category`
+  pending: usize,
+  /// Set when the viewer moved elsewhere (local run or another host) before this request landed
+  abandoned: bool,
 }
 
 /// One host session's view here
@@ -710,6 +716,7 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
           }
         }
         run.up.send_replace(false);
+        connections.set_launchable_agents(&run.alias, vec![]);
         *run.out.lock() = None;
         run.requests.lock().clear();
         *run.pid.lock() = None;

@@ -170,6 +170,9 @@ pub struct ConnectionView {
   /// the agent's own `sshLocalAgents` entry; an agent without one follows that setting
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub local_agents: BTreeMap<String, bool>,
+  /// Agents offered by the peer engine for a new session. Empty until its registry arrives.
+  #[serde(default)]
+  pub launchable_agents: Vec<String>,
 }
 
 /// A computer whose engine reaches this one over SSH right now, as a peer (HostMsg `connections`)

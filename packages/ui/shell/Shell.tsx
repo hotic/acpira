@@ -45,9 +45,9 @@ import { modelBrand, optionBrand, parseFusionName } from '@acpira/shared/models'
 import { imageMimeOf, stagedFileBlob } from '@acpira/shared/attachments';
 import { mediaKind, relPath } from '../panel/files';
 import { agentsForFolder, launchable, pickFolderAgent } from '@acpira/shared/agentOrder';
-import { canRunHere, parseRemoteFolder, sshLocalAgents } from '@acpira/shared/remote';
+import { canRunHere, parseRemoteFolder, sshLocalAgents, type ConnectionView } from '@acpira/shared/remote';
 import type { SshLocalMap } from '@acpira/shared/settings';
-import { useHostLocalAgentsKey } from '../remote/api';
+import { useHostAgentChoicesKey } from '../remote/api';
 import { RemoteFolderDialog } from '../remote/RemoteFolderDialog';
 import { ProjectDialog } from '../chat/ProjectDialog';
 import { COLUMN_HIDDEN_KEY, DesktopContext, desktopOS, desktopShell, pageCaption, postWindowControl, useShellToasts, useWindowLights } from '../desktop';
@@ -648,19 +648,18 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const startPage = desktop && !p.noProject && !isPluginView && !!p.activeSessionId && !p.turns.length && !p.queued?.length;
   // Each SSH host's own say on where agents run (`ConnectionView.localAgents`), which outranks the setting. Selected via
   // a cached key so periodic RTT pings do not re-render Shell.
-  const hostSayKey = useHostLocalAgentsKey();
-  const hostSay = useMemo(() => new Map<string, SshLocalMap>(JSON.parse(hostSayKey)), [hostSayKey]);
-  // The agents that run here in `folder` that can (`canRunHere`), as the engine routes new sessions there
-  const localFor = useCallback((folder?: string) => {
-    const alias = folder ? parseRemoteFolder(folder)?.alias : undefined;
-    return sshLocalAgents(p.agents, p.sshLocalAgents, alias ? hostSay.get(alias) : undefined);
-  }, [p.agents, p.sshLocalAgents, hostSay]);
-  const localOnSsh = useMemo(() => localFor(p.cwd), [localFor, p.cwd]);
-  const startAgents = useMemo(() => agentsForFolder(p.agents, p.cwd, p.hostAgents, localOnSsh), [p.agents, p.cwd, p.hostAgents, localOnSsh]);
+  const choicesKey = useHostAgentChoicesKey();
+  const hosts = useMemo(() => new Map<string, Pick<ConnectionView, 'localAgents' | 'launchableAgents'>>(JSON.parse(choicesKey)), [choicesKey]);
+  const hostFor = useCallback((folder?: string) => folder ? hosts.get(parseRemoteFolder(folder)?.alias ?? '') : undefined, [hosts]);
+  const localFor = useCallback((folder?: string) => sshLocalAgents(p.agents, p.sshLocalAgents, hostFor(folder)?.localAgents), [p.agents, p.sshLocalAgents, hostFor]);
+  // Before the connection list arrives, offer no unconfirmed host binary. A known older engine can still
+  // supply its registry via the session's remoteAuth instead.
+  const offersFor = useCallback((folder?: string) => { const host = hostFor(folder); return host ? host.launchableAgents : []; }, [hostFor]);
+  const startAgents = useMemo(() => agentsForFolder(p.agents, p.cwd, p.hostAgents, localFor(p.cwd), offersFor(p.cwd)), [p.agents, p.cwd, p.hostAgents, localFor, offersFor]);
   const currentAgent = launchable(p.agents).some(x => x.id === p.agent.id && x.available !== false) ? p.agent.id : undefined;
   const folderAgent = useCallback((dir?: string): AgentId | undefined => (
-    pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd))
-  ), [p.agents, p.agent.id, p.cwd, p.hostAgents, localFor]);
+    pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
+  ), [p.agents, p.agent.id, p.cwd, p.hostAgents, localFor, offersFor]);
   const remoteHost = p.remoteAuth && p.cwd ? parseRemoteFolder(p.cwd)?.alias : undefined;
   // A session running in an SSH host's engine whose agent can run on this machine (`canRunHere`): offer to run it here
   // instead, even when `sshLocalAgents` is already on for new sessions. Scan turns lazily on click instead of per chunk.
@@ -1186,9 +1185,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const lastTurnStarted = lastTurn?.role === 'agent' && lastTurn.startedAt !== undefined;
   const failureAction = useMemo(() => p.activeSessionId ? (action: FailureAction) => {
     if (action === 'login') on.login();
-    else if (action === 'new_session') on.newSession(p.agent.id);
+    else if (action === 'new_session') on.newSession(folderAgent());
     else (lastTurnStarted ? on.retryTurn : on.retry)();
-  } : undefined, [p.activeSessionId, p.agent.id, on.login, on.newSession, on.retryTurn, on.retry, lastTurnStarted]);
+  } : undefined, [p.activeSessionId, folderAgent, on.login, on.newSession, on.retryTurn, on.retry, lastTurnStarted]);
   const onPermission = useCallback((blockId: string, optionId: string) => {
     if (p.activeSessionId) on.permission(p.activeSessionId, blockId, optionId);
   }, [p.activeSessionId, on.permission]);

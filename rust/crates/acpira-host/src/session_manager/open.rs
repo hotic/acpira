@@ -213,8 +213,14 @@ impl SessionManager {
     })
   }
 
-  /// A viewer's session that hasn't said a word yet is replaced directly, never left as an empty entry
+  /// A viewer's session that hasn't said a word yet is replaced directly, never left as an empty entry (local or SSH host)
   pub(super) async fn drop_empty_current(&self, v: &Viewer) {
+    self.drop_empty_host_current(v, None);
+    self.drop_empty_local_current(v).await;
+  }
+
+  /// Drop a local empty session currently shown only by `v`
+  pub(super) async fn drop_empty_local_current(&self, v: &Viewer) {
     let Some(cur) = self.current(v) else { return };
     if cur.turn_count() > 0 || cur.is_running() || !self.viewers_on(&cur.id, Some(v)).is_empty() {
       return;
