@@ -295,7 +295,12 @@ impl SessionManager {
   pub(super) fn session_deps(&self) -> SessionDeps {
     let me = self.me.clone();
     let toast = self.deps.toast.clone();
-    let policy = ManagerPolicy { me: self.me.clone(), compaction: self.deps.compaction.clone(), plan_auto_approve: self.deps.plan_auto_approve.clone() };
+    let policy = ManagerPolicy {
+      me: self.me.clone(),
+      compaction: self.deps.compaction.clone(),
+      auto_title: self.deps.auto_title.clone(),
+      plan_auto_approve: self.deps.plan_auto_approve.clone(),
+    };
     SessionDeps {
       registry: self.registry(),
       log: self.deps.log.clone(),
@@ -347,12 +352,17 @@ impl SessionManager {
 struct ManagerPolicy {
   me: Weak<SessionManager>,
   compaction: Arc<dyn Fn() -> CompactionPolicy + Send + Sync>,
+  auto_title: Arc<dyn Fn() -> bool + Send + Sync>,
   plan_auto_approve: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 impl SessionPolicy for ManagerPolicy {
   fn compaction(&self) -> Option<CompactionPolicy> {
     Some((self.compaction)())
+  }
+
+  fn auto_title(&self) -> bool {
+    (self.auto_title)()
   }
 
   fn plan_auto_approve(&self, agent: &str) -> bool {
@@ -435,6 +445,7 @@ mod tests {
         accounts: None,
         local_accounts: None,
         compaction: Arc::new(|| CompactionPolicy { at_tokens: 0.0, auto: false }),
+        auto_title: Arc::new(|| false),
         plan_auto_approve: Arc::new(Vec::new),
         ssh_local_agents: Arc::new(Default::default),
         hidden: Arc::new(Default::default),

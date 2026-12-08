@@ -24,7 +24,7 @@ use crate::util::clip;
 const TITLE_EXCERPT_MAX: usize = 2400;
 const TITLE_EXCERPT_HEAD: usize = 1400;
 const TITLE_EXCERPT_TAIL: usize = 1000;
-const SUGGEST_TITLE_SYSTEM: &str = "You name coding conversations. From the conversation excerpt, write a short title that says what the conversation is about: at most 7 words, or about 14 characters in Chinese or Japanese, in the language of the conversation. Reply with the title only: no quotes, no trailing punctuation, no explanation. Do not answer or continue the conversation.";
+pub(crate) const SUGGEST_TITLE_SYSTEM: &str = "You name coding conversations. From the conversation excerpt, write a short title that says what the conversation is about: at most 7 words, or about 14 characters in Chinese or Japanese, in the language of the conversation. Reply with the title only: no quotes, no trailing punctuation, no explanation. Do not answer or continue the conversation.";
 
 /// Conversation excerpt for model-generated session renaming: user prompts and assistant replies only (no tool output or
 /// thinking), preserving the opening intent and the latest direction when the transcript is long

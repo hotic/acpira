@@ -995,6 +995,9 @@ impl AcpSession {
     if context_error {
       return;
     }
+    if !auto && !compacting && settled.stop == TurnStop::EndTurn {
+      self.maybe_auto_title();
+    }
     if settled.exhausted {
       tokio::spawn(self.clone().switch_after_exhaustion(turn.agent_idx, turn.started_at));
       return;
@@ -1022,6 +1025,61 @@ impl AcpSession {
       return;
     }
     self.after_prompt(auto, settled.stop);
+  }
+
+  /// Name an external-agent session once after its first finished turn using the built-in fast model, when `autoTitle`
+  /// is on and the CLI did not send a `session_info_update` title of its own. Follows `sent_by` so SSH host sessions
+  /// driven from a client carrying its model settings use that client's fast model.
+  fn maybe_auto_title(self: &Arc<Self>) {
+    if self.agent == crate::acp::agents::registry::SELF_AGENT_ID || !self.deps.policy.auto_title() {
+      return;
+    }
+    let Some(home) = self.deps.data_home.clone() else { return };
+    let (excerpt, prompt_title, client) = {
+      let mut c = self.core.lock();
+      if c.lineage.auto_title_tried {
+        return;
+      }
+      c.lineage.auto_title_tried = true;
+      if c.lineage.renamed || c.lineage.agent_title_muted || c.lineage.agent_titled {
+        return;
+      }
+      let user_turns = c.state.turns.iter().filter(|t| matches!(t, Turn::User(u) if u.auto != Some(true))).count();
+      if user_turns != 1 {
+        return;
+      }
+      let Some(excerpt) = crate::session_manager::records::title_excerpt(&c.state.turns) else { return };
+      (excerpt, c.state.title.clone(), self.settings_from())
+    };
+    let me = self.clone();
+    tokio::spawn(async move {
+      let generated = match acpira_agent::generate::generate_fast(&home, client.as_deref(), crate::session_manager::records::SUGGEST_TITLE_SYSTEM, &excerpt, Some(512)).await {
+        Ok(Some(g)) => g,
+        Ok(None) => return,
+        Err(e) => {
+          me.log(&format!("auto session title failed: {e}"));
+          return;
+        }
+      };
+      let Some(cleaned) = acpira_agent::title::clean(&generated.text) else { return };
+      let title = crate::util::clip(&cleaned, crate::limits::RENAME_MAX);
+      if title.is_empty() {
+        return;
+      }
+      let applied = {
+        let mut c = me.core.lock();
+        if c.lineage.renamed || c.lineage.agent_titled || c.state.title != prompt_title {
+          false
+        } else {
+          c.state.title = Some(title.clone());
+          me.touch(&mut c);
+          true
+        }
+      };
+      if applied {
+        me.plugin_title(title, "agent", None);
+      }
+    });
   }
 
   pub(crate) fn settle(&self, c: &mut Core, stop: TurnStop, error: Option<TurnError>) {

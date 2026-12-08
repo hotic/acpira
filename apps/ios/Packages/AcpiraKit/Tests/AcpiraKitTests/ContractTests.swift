@@ -137,7 +137,7 @@ struct ContractTests {
     guard case .initState(let state) = try decode(ContractSamples.pushes[0]) as HostMsg else { Issue.record("not init"); return }
     try checkStruct(state, try need(TS.interface(proto, "InitState")), leftOut: ["agentInstalls"])
     try checkStruct(state.settings, try need(TS.interface(Self.source("settings.ts"), "SettingsView")), leftOut: [
-      "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "fontSmoothing", "shareEditorSelection",
+      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "keybindings",
     ])
     let subagents = try Self.source("subagents.ts")

@@ -1113,6 +1113,8 @@ export const ko = {
   'settings.language.system': '시스템 설정 따르기',
   'settings.defaultAgent': '기본 에이전트',
   'settings.defaultAgent.desc': '새 세션에서 기본으로 선택됩니다',
+  'settings.autoTitle': '세션 제목 자동 생성',
+  'settings.autoTitle.desc': '외부 에이전트가 첫 턴에 제목을 보내지 않으면 빠른 모델로 자동 지정합니다',
   'settings.sessionScope': '세션 목록',
   'settings.sessionScope.desc': '이 작업 영역의 세션만 표시하거나 이 컴퓨터의 모든 세션을 표시합니다',
   'settings.sessionScope.workspace': '이 프로젝트',

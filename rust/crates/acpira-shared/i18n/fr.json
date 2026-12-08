@@ -1104,6 +1104,8 @@
   "settings.language.system": "Suivre le système",
   "settings.defaultAgent": "Agent par défaut",
   "settings.defaultAgent.desc": "Présélectionné aux nouvelles sessions",
+  "settings.autoTitle": "Générer automatiquement les titres",
+  "settings.autoTitle.desc": "Nomme les sessions d’agents externes avec le modèle rapide après le premier tour si la CLI n’envoie pas de titre",
   "settings.sessionScope": "Liste des sessions",
   "settings.sessionScope.desc": "Seulement les sessions de cet espace de travail, ou toutes celles de cette machine",
   "settings.sessionScope.workspace": "Ce projet",

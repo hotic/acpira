@@ -1119,6 +1119,8 @@ export const ja = {
   'settings.language.system': 'システムに合わせる',
   'settings.defaultAgent': '既定のエージェント',
   'settings.defaultAgent.desc': '新しいセッションで最初に選ばれます',
+  'settings.autoTitle': 'セッションタイトルを自動生成',
+  'settings.autoTitle.desc': '外部エージェントが初回ターンでタイトルを返さない場合、高速モデルで自動的に名前を付けます',
   'settings.sessionScope': 'セッション一覧',
   'settings.sessionScope.desc': 'このワークスペースのセッションだけか、このマシンのすべてのセッションを表示します',
   'settings.sessionScope.workspace': 'このプロジェクト',

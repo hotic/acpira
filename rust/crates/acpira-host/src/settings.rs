@@ -86,6 +86,7 @@ impl SettingsCenter {
       disabled_agents: list("disabledAgents"),
       session_scope: str_of("sessionScope"),
       session_list_position: str_of("sessionListPosition"),
+      auto_title: read("autoTitle").as_bool().unwrap_or(false),
       auto_compact: read("autoCompact").as_bool().unwrap_or(true),
       compact_at_tokens: read("compactAtTokens").as_i64().unwrap_or(300_000),
       hidden_options: serde_json::from_value(read("hiddenOptions")).unwrap_or_default(),

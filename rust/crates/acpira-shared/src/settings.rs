@@ -36,13 +36,14 @@ pub const DEFAULT_DESKTOP_LAYOUT: &str = "chat";
 pub const PANEL_SCOPES: [&str; 3] = ["project", "session", "global"];
 pub const DEFAULT_PANEL_SCOPE: &str = "project";
 
-pub const SETTING_KEYS: [&str; 32] = [
+pub const SETTING_KEYS: [&str; 33] = [
   "language",
   "defaultAgent",
   "agentOrder",
   "disabledAgents",
   "sessionScope",
   "sessionListPosition",
+  "autoTitle",
   "autoCompact",
   "compactAtTokens",
   "hiddenOptions",
@@ -81,6 +82,9 @@ pub struct SettingsView {
   pub disabled_agents: Vec<AgentId>,
   pub session_scope: String,
   pub session_list_position: String,
+  /// Auto-name external-agent sessions with the built-in fast model after their first turn when the CLI sends no title
+  #[serde(default)]
+  pub auto_title: bool,
   pub auto_compact: bool,
   pub compact_at_tokens: i64,
   pub hidden_options: HiddenMap,
@@ -282,7 +286,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
     "language" => Value::from(one_of(value, &LANGUAGE_TAGS, "auto")),
     "defaultAgent" => Value::from(value.as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("acpira")),
     "autoCompact" | "panelFiles" | "panelTerminal" | "panelBrowser" => Value::from(value.as_bool().unwrap_or(true)),
-    "fontSmoothing" => Value::from(value.as_bool().unwrap_or(false)),
+    "autoTitle" | "fontSmoothing" => Value::from(value.as_bool().unwrap_or(false)),
     "shareEditorSelection" => Value::from(value.as_bool().unwrap_or(true)),
     "steerQueued" => Value::from(value.as_bool().unwrap_or(false)),
     "notifySound" => Value::from(value.as_bool().unwrap_or(true)),

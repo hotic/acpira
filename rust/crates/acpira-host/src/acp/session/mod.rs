@@ -120,6 +120,10 @@ pub trait SessionPolicy: Send + Sync {
   fn compaction(&self) -> Option<CompactionPolicy> {
     None
   }
+  /// Auto-name external-agent sessions with the built-in fast model after their first turn when the CLI sends no title
+  fn auto_title(&self) -> bool {
+    false
+  }
   /// Whether `agent`'s plan mode answers tool permission requests itself (`acpira.planAutoApprove`)
   fn plan_auto_approve(&self, _agent: &str) -> bool {
     false
@@ -237,6 +241,10 @@ pub(crate) struct Lineage {
   pub agent_title_muted: bool,
   /// The user renamed the session (`SessionRecord::renamed`): the agent's titles stay ignored for good
   pub renamed: bool,
+  /// The agent itself updated the title via `session_info_update` during this session
+  pub agent_titled: bool,
+  /// Whether host-side fast-model title generation has already been evaluated for this session
+  pub auto_title_tried: bool,
 }
 
 impl Lineage {
@@ -538,6 +546,7 @@ impl AcpSession {
       )
       .then(|| record.usage.map(|u| u.used.0))
       .flatten();
+      let has_turns = !turns.is_empty();
       let state = NormalizeState {
         turns,
         controls,
@@ -614,6 +623,8 @@ impl AcpSession {
             forked_from: record.forked_from,
             import_pending: record.import_pending,
             imported_from: record.imported_from,
+            agent_titled: false,
+            auto_title_tried: has_turns,
           },
           rev: 0,
           switching: false,
@@ -697,10 +708,11 @@ impl AcpSession {
   }
 
   /// "Whoever sends decides": a message sent from another machine makes the next turn read that machine's built-in agent
-  /// settings, one sent from a window here this machine's own. Noted only: the turn that starts next takes it
-  /// (`adopt_sender`), so a send that queues or steers never changes the running turn, its staging or its children
+  /// settings (and fast model for automatic external-agent titles), one sent from a window here this machine's own. Noted
+  /// only: the turn that starts next takes it (`adopt_sender`), so a send that queues or steers never changes the running
+  /// turn, its staging or its children
   pub fn sent_by(&self, from: &SentFrom) {
-    if self.agent != crate::acp::agents::registry::SELF_AGENT_ID || *from == SentFrom::Unknown {
+    if *from == SentFrom::Unknown {
       return;
     }
     *self.next_from.lock() = from.clone();

@@ -1120,6 +1120,8 @@ export const es = {
   'settings.language.system': 'Seguir al sistema',
   'settings.defaultAgent': 'Agente predeterminado',
   'settings.defaultAgent.desc': 'Elegido por defecto en sesiones nuevas',
+  'settings.autoTitle': 'Generar títulos de sesión automáticamente',
+  'settings.autoTitle.desc': 'Nombra las sesiones de agentes externos con el modelo rápido tras el primer turno si la CLI no envía título',
   'settings.sessionScope': 'Lista de sesiones',
   'settings.sessionScope.desc': 'Solo las sesiones de esta área de trabajo, o todas las de este equipo',
   'settings.sessionScope.workspace': 'Este proyecto',

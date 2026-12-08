@@ -240,7 +240,7 @@ class ContractTest {
     check(SubagentGroup.serializer(), TS.interfaceFields(subagents, "SubagentGroup"))
     check(InitState.serializer(), TS.interfaceFields(protocol, "InitState"), setOf("agentInstalls"))
     check(SettingsView.serializer(), TS.interfaceFields(shared("settings.ts"), "SettingsView"), setOf(
-      "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "fontSmoothing", "shareEditorSelection",
+      "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "keybindings",
     ))
     for ((s, name) in listOf(

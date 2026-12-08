@@ -1122,6 +1122,8 @@ export const de = {
   'settings.language.system': 'Wie System',
   'settings.defaultAgent': 'Standard-Agent',
   'settings.defaultAgent.desc': 'Bei neuen Sitzungen vorausgewählt',
+  'settings.autoTitle': 'Sitzungstitel automatisch erzeugen',
+  'settings.autoTitle.desc': 'Benennt Sitzungen externer Agenten nach dem ersten Turn mit dem schnellen Modell, wenn die CLI keinen Titel sendet',
   'settings.sessionScope': 'Sitzungsliste',
   'settings.sessionScope.desc': 'Nur Sitzungen aus diesem Arbeitsbereich oder alle auf diesem Rechner',
   'settings.sessionScope.workspace': 'Dieses Projekt',

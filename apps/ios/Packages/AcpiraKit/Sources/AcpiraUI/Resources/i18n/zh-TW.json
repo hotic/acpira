@@ -1099,6 +1099,8 @@
   "settings.language.en": "English",
   "settings.defaultAgent": "預設智慧體",
   "settings.defaultAgent.desc": "新增工作階段時預設選取的智慧體",
+  "settings.autoTitle": "自動產生工作階段標題",
+  "settings.autoTitle.desc": "外部智慧體首輪未自帶標題時，使用快速模型自動命名",
   "settings.sessionScope": "工作階段列表",
   "settings.sessionScope.desc": "只顯示目前工作區的工作階段，或本機全部工作階段",
   "settings.sessionScope.workspace": "本專案",

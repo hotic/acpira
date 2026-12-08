@@ -337,6 +337,7 @@ impl AcpSession {
       if let Some(before) = title_before
         && let Some(title) = c.state.title.clone().filter(|t| before.as_ref() != Some(t))
       {
+        c.lineage.agent_titled = true;
         self.plugin_title(title, "agent", None);
       }
     }

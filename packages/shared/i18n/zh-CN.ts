@@ -1152,6 +1152,8 @@ export const zhCN = {
   'settings.language.ru': 'Русский',
   'settings.defaultAgent': '默认智能体',
   'settings.defaultAgent.desc': '新建会话时默认选中的智能体',
+  'settings.autoTitle': '自动生成会话标题',
+  'settings.autoTitle.desc': '外部智能体首轮未自带标题时，用快速模型自动命名',
   'settings.sessionScope': '会话列表',
   'settings.sessionScope.desc': '只显示当前工作区的会话，或本机全部会话',
   'settings.sessionScope.workspace': '本项目',

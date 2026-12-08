@@ -20,7 +20,7 @@ mod open;
 pub mod plugin_api;
 mod plugin_views;
 mod projects;
-mod records;
+pub(crate) mod records;
 pub mod storage;
 mod unread;
 pub mod upkeep;
@@ -147,6 +147,8 @@ pub struct ManagerDeps {
   pub accounts: Option<Arc<AccountManager>>,
   pub local_accounts: Option<Arc<LocalAccounts>>,
   pub compaction: Arc<dyn Fn() -> CompactionPolicy + Send + Sync>,
+  /// Auto-name external-agent sessions with the built-in fast model after their first turn when the CLI sends no title
+  pub auto_title: Arc<dyn Fn() -> bool + Send + Sync>,
   /// Agents whose plan mode answers tool permission requests itself (`acpira.planAutoApprove`)
   pub plan_auto_approve: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
   /// Explicit per-agent overrides for running an agent here in a folder on an SSH host (`acpira.sshLocalAgents`)

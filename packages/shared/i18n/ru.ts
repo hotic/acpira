@@ -1147,6 +1147,8 @@ export const ru = {
   'settings.language.system': 'Как в системе',
   'settings.defaultAgent': 'Агент по умолчанию',
   'settings.defaultAgent.desc': 'Выбран по умолчанию в новых сессиях',
+  'settings.autoTitle': 'Автоматически создавать заголовки сессий',
+  'settings.autoTitle.desc': 'Называет сессии внешних агентов быстрой моделью после первого хода, если CLI не прислал заголовок',
   'settings.sessionScope': 'Список сессий',
   'settings.sessionScope.desc': 'Только сессии этой рабочей области или все сессии на компьютере',
   'settings.sessionScope.workspace': 'Этот проект',

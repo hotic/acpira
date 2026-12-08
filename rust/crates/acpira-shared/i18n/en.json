@@ -1112,6 +1112,8 @@
   "settings.language.ru": "Русский",
   "settings.defaultAgent": "Default agent",
   "settings.defaultAgent.desc": "Preselected for new sessions",
+  "settings.autoTitle": "Auto-generate session titles",
+  "settings.autoTitle.desc": "Name external-agent sessions with the fast model after the first turn when the CLI sends no title",
   "settings.sessionScope": "Session list",
   "settings.sessionScope.desc": "Sessions from this workspace only, or from the whole machine",
   "settings.sessionScope.workspace": "This project",
