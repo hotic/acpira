@@ -4,7 +4,7 @@ import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
 import {
-  isUnread, pressing, recency, searchMatches, searchTerms, SessionListRows, sessionTime
+  isUnread, pressing, recency, searchMatches, searchTerms, SessionListRows, sessionTime, sessionTimeSample
 } from '../store/SessionLogic';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { StateMark } from '../components/StateMark';
@@ -648,7 +648,15 @@ export struct SessionList {
       }
       Blank()
       if (pressing(e.rest) !== undefined) {
-        StateMark({ state: pressing(e.rest)?.state ?? '', unread: pressing(e.rest)?.unread ?? false, motion: this.model.motion })
+        Row({ space: Metrics.s2 }) {
+          StateMark({ state: pressing(e.rest)?.state ?? '', unread: pressing(e.rest)?.unread ?? false, motion: this.model.motion })
+          Stack({ alignContent: Alignment.End }) {
+            Text(sessionTimeSample(currentLocale(), true))
+              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+            Text(sessionTimeSample(currentLocale(), false))
+              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+          }
+        }
       }
     }
     .id(`more:${e.cwd}`)

@@ -749,6 +749,14 @@ fun sessionTime(iso: String, now: Instant): String {
   }
 }
 
+/** Widest locale-formatted short time ("23:59" / "11:59 PM") and month/day ("12/28") for a uniform trailing time column */
+internal fun sessionTimeSamples(localeTag: String): Pair<String, String> {
+  val locale = Locale.forLanguageTag(localeTag)
+  val sample = java.time.LocalDateTime.of(2026, 12, 28, 23, 59)
+  return sample.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)) to
+    sample.format(DateTimeFormatter.ofPattern("M/d", locale))
+}
+
 /** [text] with a search's terms in the strong ink and weight (SessionRows.tsx Marked) */
 @Composable
 internal fun marked(text: String, terms: List<String>): AnnotatedString {

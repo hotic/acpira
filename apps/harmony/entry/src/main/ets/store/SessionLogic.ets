@@ -207,6 +207,14 @@ export function sessionTime(iso: string, now: number, locale: string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+/** Widest locale-formatted short time ("23:59" / "11:59 PM") or month/day ("12/28") for a uniform trailing time column */
+export function sessionTimeSample(locale: string, clock: boolean): string {
+  if (!clock) {
+    return '12/28';
+  }
+  return locale.startsWith('en') ? '11:59 PM' : '23:59';
+}
+
 // Folders
 
 /** A folder's last path part, the name the list shows for its project */

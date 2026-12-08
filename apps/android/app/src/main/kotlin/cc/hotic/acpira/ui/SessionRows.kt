@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +55,7 @@ import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
+import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.ConnectionState
 import cc.hotic.acpira.model.ConnectionView
@@ -131,13 +133,14 @@ internal fun SessionRow(
           marked(session.title, terms), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
+        // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both times and marks line up
+        session.state?.takeIf { it != SessionState.unknown }?.let {
+          Spacer(Modifier.width(Metrics.s2))
+          StateMark(it, session.unread == true)
+        }
         if (time != null) {
           Spacer(Modifier.width(Metrics.s2))
-          Text(time, color = Palette.fg3, fontSize = Type.text3, style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
-        }
-        // The state is its mark alone, as on the desktop; every row keeps the slot, so the times above line up
-        Box(Modifier.padding(start = Metrics.gap - Metrics.s2).size(Metrics.stateSlot), contentAlignment = Alignment.Center) {
-          session.state?.takeIf { it != SessionState.unknown }?.let { StateMark(it, session.unread == true) }
+          SessionTimeLabel(time)
         }
       }
       if (place != null) {
@@ -206,11 +209,13 @@ internal fun ProjectHeader(
         )
         Lucide("chevronRight", Palette.fg3, Modifier.rotate(turn), size = Metrics.chevron)
       }
-      // The alias keeps its room; the project's name truncates first, as on the desktop
-      if (host != null) HostTag(host, connection)
-      // Open, each row shows its own state; the slot stays either way, as in the rows
-      Box(Modifier.size(Metrics.stateSlot), contentAlignment = Alignment.Center) {
-        if (!open) pressing(sessions)?.let { (state, unread) -> StateMark(state, unread) }
+      // Folded, the project's most pressing state leads the host tag, keeping host aliases flush with the trailing edge
+      val mark = if (!open) pressing(sessions) else null
+      if (mark != null || host != null) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+          if (mark != null) StateMark(mark.first, mark.second)
+          if (host != null) HostTag(host, connection)
+        }
       }
     }
     ProjectMenu(model, cwd, first, menu, onDismiss = { menu = false }, onNewSection = onNewSection)
@@ -290,7 +295,7 @@ internal fun RemoteFolderGlyph(open: Boolean) {
   }
 }
 
-/** A host folder's header end (SessionListSections.tsx GroupHeader): the host's alias, then its connection as a dot */
+/** A host folder's header end on mobile: alias followed by its connection dot (phones have no footer HostsButton) */
 @Composable
 private fun HostTag(alias: String, view: ConnectionView?) {
   Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s1_5)) {
@@ -299,8 +304,8 @@ private fun HostTag(alias: String, view: ConnectionView?) {
     if (view != null) {
       val dot = when (view.state) {
         ConnectionState.connected -> Palette.ok
-        ConnectionState.error -> Palette.warn
-        ConnectionState.connecting -> Palette.fg3
+        ConnectionState.error -> Palette.danger
+        ConnectionState.connecting -> Palette.warn
         else -> Palette.fg3.copy(alpha = HOST_OFF_ALPHA)
       }
       Breathing(view.state == ConnectionState.connecting) { Box(Modifier.size(Metrics.hostDot).background(dot, CircleShape)) }
@@ -353,9 +358,25 @@ internal fun MoreRow(rest: List<SessionSummary>, nameOf: (String) -> String, tag
       }
     }
     Spacer(Modifier.weight(1f))
-    Box(Modifier.size(Metrics.stateSlot), contentAlignment = Alignment.Center) {
-      pressing(rest)?.let { (state, unread) -> StateMark(state, unread) }
+    pressing(rest)?.let { (state, unread) ->
+      // Aligns the hidden rows' mark with the session rows' state rail above it (SessionListSections.tsx MoreRow)
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+        StateMark(state, unread)
+        SessionTimeLabel(null)
+      }
     }
+  }
+}
+
+/** Right-aligned session timestamp reserving the locale's widest short time / month-day width (min-w-session-time) */
+@Composable
+private fun SessionTimeLabel(text: String?) {
+  val (clock, date) = remember(L10n.locale) { sessionTimeSamples(L10n.locale) }
+  val style = TextStyle(fontFeatureSettings = "tnum")
+  Box(contentAlignment = Alignment.CenterEnd) {
+    Text(clock, color = Color.Transparent, fontSize = Type.text3, style = style, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+    Text(date, color = Color.Transparent, fontSize = Type.text3, style = style, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+    if (text != null) Text(text, color = Palette.fg3, fontSize = Type.text3, style = style, maxLines = 1)
   }
 }
 

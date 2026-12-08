@@ -1,8 +1,8 @@
 import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
-import { t } from '../store/L10n';
-import { pressing, Pressing, projectName, remoteAlias, searchParts } from '../store/SessionLogic';
+import { currentLocale, t } from '../store/L10n';
+import { pressing, Pressing, projectName, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -73,23 +73,30 @@ export struct SessionRowItem {
               marked(this.session.title, this.terms, Type.text1, $r('app.color.fg_strong'), 1)
             }
             .layoutWeight(1)
-            if (this.time !== undefined) {
-              Text(this.time)
-                .fontSize(Type.text3)
-                .fontColor($r('app.color.fg3'))
-                .fontFeature('"tnum" on')
-                .maxLines(1)
-                .margin({ left: Metrics.s2 })
-            }
-            // The state is its mark alone; every row keeps the slot, so the times above line up
-            Stack() {
-              if (this.session.state !== undefined && this.session.state.length > 0) {
+            // State mark sits before the time, as on the desktop, so times stay flush with the trailing edge
+            if (this.session.state !== undefined && this.session.state.length > 0) {
+              Stack() {
                 StateMark({ state: this.session.state, unread: this.session.unread === true, motion: this.model.motion })
               }
+              .width(ListMetrics.stateSlot)
+              .height(ListMetrics.stateSlot)
+              .margin({ left: Metrics.s2 })
             }
-            .width(ListMetrics.stateSlot)
-            .height(ListMetrics.stateSlot)
-            .margin({ left: Metrics.gap - Metrics.s2 })
+            if (this.time !== undefined) {
+              // Reserves the locale's widest short time / month-day width so leading state marks sit on one vertical rail
+              Stack({ alignContent: Alignment.End }) {
+                Text(sessionTimeSample(currentLocale(), true))
+                  .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+                Text(sessionTimeSample(currentLocale(), false))
+                  .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+                Text(this.time)
+                  .fontSize(Type.text3)
+                  .fontColor($r('app.color.fg3'))
+                  .fontFeature('"tnum" on')
+                  .maxLines(1)
+              }
+              .margin({ left: Metrics.s2 })
+            }
           }
           .width('100%')
           if (this.place !== undefined) {
@@ -202,20 +209,24 @@ export struct ProjectHeader {
           .animation({ duration: this.model.motion ? ListMetrics.motionMs : 0 })
       }
       .layoutWeight(1)
-      if (remoteAlias(this.cwd) !== undefined) {
-        Text(remoteAlias(this.cwd) ?? '')
-          .fontSize(Type.text3)
-          .fontColor($r('app.color.fg3'))
-          .maxLines(1)
-          .constraintSize({ maxWidth: ListMetrics.hostAlias })
-      }
-      Stack() {
-        if (this.pressingNow() !== undefined) {
-          StateMark({ state: this.pressingNow()?.state ?? '', unread: this.pressingNow()?.unread ?? false, motion: this.model.motion })
+      if (this.pressingNow() !== undefined || remoteAlias(this.cwd) !== undefined) {
+        Row({ space: Metrics.s2 }) {
+          if (this.pressingNow() !== undefined) {
+            Stack() {
+              StateMark({ state: this.pressingNow()?.state ?? '', unread: this.pressingNow()?.unread ?? false, motion: this.model.motion })
+            }
+            .width(ListMetrics.stateSlot)
+            .height(ListMetrics.stateSlot)
+          }
+          if (remoteAlias(this.cwd) !== undefined) {
+            Text(remoteAlias(this.cwd) ?? '')
+              .fontSize(Type.text3)
+              .fontColor($r('app.color.fg3'))
+              .maxLines(1)
+              .constraintSize({ maxWidth: ListMetrics.hostAlias })
+          }
         }
       }
-      .width(ListMetrics.stateSlot)
-      .height(ListMetrics.stateSlot)
     }
     .id(`project:${this.cwd}`)
     .constraintSize({ minHeight: ListMetrics.sheetRow })
