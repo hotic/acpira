@@ -81,7 +81,7 @@ pub fn effective_relays(user: &Relays, plugins: &BTreeMap<String, PluginRelays>)
   let fallback = match user {
     Relays::Custom { fallback, .. } => *fallback,
     Relays::N0 => active.iter().all(|p| p.fallback),
-    Relays::Off => unreachable!(),
+    Relays::Off => return Relays::Off,
   };
 
   Relays::Custom { urls, token: None, tokens, fallback }

@@ -181,11 +181,11 @@ pub async fn admit_relay(ep: &Endpoint, url: &str, token: &str) {
 /// Changing to or from `Relays::Off` (no relay actor) or across `presets::N0` / `presets::Minimal` (n0 lookup) still
 /// needs a fresh endpoint
 pub fn can_hot_swap_relays(prev: &Relays, next: &Relays) -> bool {
-  match (prev, next) {
-    (Relays::N0 | Relays::Custom { fallback: true, .. }, Relays::N0 | Relays::Custom { fallback: true, .. }) => true,
-    (Relays::Custom { fallback: false, .. }, Relays::Custom { fallback: false, .. }) => true,
-    _ => false,
-  }
+  matches!(
+    (prev, next),
+    (Relays::N0 | Relays::Custom { fallback: true, .. }, Relays::N0 | Relays::Custom { fallback: true, .. })
+      | (Relays::Custom { fallback: false, .. }, Relays::Custom { fallback: false, .. })
+  )
 }
 
 /// Replaces the endpoint's live relay map from `prev` to `next` without closing direct connections. Inserts desired
@@ -196,7 +196,7 @@ pub async fn hot_swap_relays(ep: &Endpoint, prev: &Relays, next: &Relays) -> Res
   let desired: Vec<(RelayUrl, Arc<iroh::RelayConfig>)> = match next {
     Relays::Custom { .. } => own_relays(next)?,
     Relays::N0 => public.iter().map(|c| (c.url.clone(), c.clone())).collect(),
-    Relays::Off => unreachable!("checked by can_hot_swap_relays"),
+    Relays::Off => anyhow::bail!("relay change requires endpoint restart"),
   };
   for (url, cfg) in &desired {
     ep.insert_relay(url.clone(), cfg.clone()).await;
