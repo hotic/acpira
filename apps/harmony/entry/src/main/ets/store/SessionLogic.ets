@@ -49,22 +49,99 @@ export class SessionListRows {
   }
 }
 
+/** Fast ISO-8601 descending comparator: avoids slow Intl collation in localeCompare */
+export function compareUpdatedAtDesc(a: SessionSummary, b: SessionSummary): number {
+  return b.updatedAt < a.updatedAt ? -1 : (b.updatedAt > a.updatedAt ? 1 : 0);
+}
+
 /** The project's mark, ranked as the desktop's project rows rank it (SessionList.tsx STATE_RANK) */
 export class Pressing {
   state: string = '';
   unread: boolean = false;
 }
 
-export function pressing(sessions: SessionSummary[]): Pressing | undefined {
-  const rank: string[] = ['working', 'waiting', 'error', 'unread', 'background'];
-  const state = rank.find((st: string) => sessions.some((s: SessionSummary) => s.state === st));
-  if (state === undefined) {
-    return undefined;
+function stateRank(st: string | undefined): number {
+  if (st === 'working') {
+    return 0;
   }
-  const out = new Pressing();
-  out.state = state;
-  out.unread = state === 'background' && sessions.some((s: SessionSummary) => s.state === 'background' && s.unread === true);
-  return out;
+  if (st === 'waiting') {
+    return 1;
+  }
+  if (st === 'error') {
+    return 2;
+  }
+  if (st === 'unread') {
+    return 3;
+  }
+  if (st === 'background') {
+    return 4;
+  }
+  return 99;
+}
+
+/** Single-pass accumulator for Pressing without scanning or holding per-project session arrays */
+export class PressingBuilder {
+  private bestRank: number = 99;
+  private bestState: string = '';
+  private bgUnread: boolean = false;
+
+  add(s: SessionSummary): void {
+    const r = stateRank(s.state);
+    if (r === 99) {
+      return;
+    }
+    if (r === 4 && s.unread === true) {
+      this.bgUnread = true;
+    }
+    if (r < this.bestRank) {
+      this.bestRank = r;
+      this.bestState = s.state ?? '';
+    }
+  }
+
+  build(): Pressing | undefined {
+    if (this.bestState.length === 0) {
+      return undefined;
+    }
+    const out = new Pressing();
+    out.state = this.bestState;
+    out.unread = this.bestState === 'background' && this.bgUnread;
+    return out;
+  }
+}
+
+export function pressing(sessions: SessionSummary[]): Pressing | undefined {
+  const b = new PressingBuilder();
+  for (const s of sessions) {
+    b.add(s);
+  }
+  return b.build();
+}
+
+/** Lightweight summary of folded "N more" sessions so rows never carry huge arrays or join thousands of keys */
+export class MoreSummary {
+  count: number = 0;
+  agents: string[] = [];
+  mark: Pressing | undefined = undefined;
+  sig: string = '0';
+
+  static of(rest: SessionSummary[], maxMarks: number): MoreSummary {
+    const out = new MoreSummary();
+    out.count = rest.length;
+    if (rest.length === 0) {
+      return out;
+    }
+    const b = new PressingBuilder();
+    for (const s of rest) {
+      if (out.agents.length < maxMarks && !out.agents.includes(s.agent)) {
+        out.agents.push(s.agent);
+      }
+      b.add(s);
+    }
+    out.mark = b.build();
+    out.sig = `${out.count}:${out.agents.join(',')}:${out.mark?.state ?? ''}:${out.mark?.unread === true}`;
+    return out;
+  }
 }
 
 // The history search (packages/ui chat/sessionSearch.ts)
@@ -168,6 +245,66 @@ function startOfDay(ms: number): number {
   return d.getTime();
 }
 
+/** Precomputed day boundaries and per-pass formatted timestamp cache for list builds */
+export class TimeContext {
+  private now: number;
+  private today: number;
+  private yesterday: number;
+  private locale: string;
+  private formatted: Map<string, string> = new Map<string, string>();
+
+  constructor(now: number, locale: string) {
+    this.now = now;
+    this.today = startOfDay(now);
+    this.yesterday = this.today - DAY_MS;
+    this.locale = locale;
+  }
+
+  recency(iso: string): string {
+    const at = Date.parse(iso);
+    if (isNaN(at)) {
+      return 'older';
+    }
+    if (at >= this.today) {
+      return 'today';
+    }
+    if (at >= this.yesterday) {
+      return 'yesterday';
+    }
+    const days = (this.now - at) / DAY_MS;
+    return days < 7 ? 'week' : days < 30 ? 'month' : 'older';
+  }
+
+  sessionTime(iso: string): string {
+    const hit = this.formatted.get(iso);
+    if (hit !== undefined) {
+      return hit;
+    }
+    const at = Date.parse(iso);
+    if (isNaN(at)) {
+      this.formatted.set(iso, '');
+      return '';
+    }
+    const d = new Date(at);
+    let label: string;
+    if (at >= this.today) {
+      const h = d.getHours();
+      const m = `${d.getMinutes()}`.padStart(2, '0');
+      if (this.locale.startsWith('zh') || this.locale.startsWith('ja') || this.locale.startsWith('ko')) {
+        label = `${h}:${m}`;
+      } else if (this.locale.startsWith('en')) {
+        label = `${h % 12 === 0 ? 12 : h % 12}:${m} ${h < 12 ? 'AM' : 'PM'}`;
+      } else {
+        label = `${`${h}`.padStart(2, '0')}:${m}`;
+      }
+    } else {
+      label = `${d.getMonth() + 1}/${d.getDate()}`;
+    }
+    this.formatted.set(iso, label);
+    return label;
+  }
+}
+
 /** The day caption a session falls under: today, yesterday, week, month or older */
 export function recency(iso: string, now: number): string {
   const at = Date.parse(iso);
@@ -219,8 +356,18 @@ export function sessionTimeSample(locale: string, clock: boolean): string {
 
 /** A folder's last path part, the name the list shows for its project */
 export function projectName(cwd: string): string {
-  const parts = cwd.split(/[\/\\]/).filter((p: string) => p.length > 0);
-  return parts.length > 0 ? parts[parts.length - 1] : cwd;
+  let end = cwd.length;
+  while (end > 0 && (cwd.charAt(end - 1) === '/' || cwd.charAt(end - 1) === '\\')) {
+    end--;
+  }
+  if (end === 0) {
+    return cwd;
+  }
+  let start = end - 1;
+  while (start >= 0 && cwd.charAt(start) !== '/' && cwd.charAt(start) !== '\\') {
+    start--;
+  }
+  return cwd.substring(start + 1, end);
 }
 
 /** `ssh://<alias>/<path>`'s alias (apps/ios RemoteFolder.parse); undefined for a local folder */

@@ -2,6 +2,7 @@ package cc.hotic.acpira.store
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -317,7 +318,19 @@ class AppModel(
     }
   }
 
-  fun agent(id: String): AgentInfo = agents.firstOrNull { it.id == id } ?: AgentInfo(id, id)
+  private val agentById by derivedStateOf { agentList.associateBy { it.id } }
+  private val summaryById by derivedStateOf { summaries.associateBy { it.id } }
+
+  /** O(1) lookup of a session summary by id */
+  fun summary(id: String): SessionSummary? = summaryById[id]
+
+  /** Cached unread check across all summaries */
+  val hasUnread by derivedStateOf { summaries.any { it.unread == true || it.state == SessionState.unread } }
+
+  /** Summaries sorted once by recency (newest first), cached until [summaries] changes */
+  val sortedSummaries by derivedStateOf { summaries.sortedByDescending { it.updatedAt } }
+
+  fun agent(id: String): AgentInfo = agentById[id] ?: AgentInfo(id, id)
 
   /**
    * The agents a new session can start on, in the user's order (agentOrder.ts launchable): switched on and installed on
@@ -343,7 +356,15 @@ class AppModel(
    */
   fun startsChat(cwd: String?): Boolean = chatRoot != null && (cwd.isNullOrEmpty() || isChat(cwd))
 
-  fun placeName(cwd: String): String = if (isChat(cwd)) t("session.group.chats") else cwd.split('/', '\\').lastOrNull { it.isNotEmpty() } ?: cwd
+  fun placeName(cwd: String): String {
+    if (isChat(cwd)) return t("session.group.chats")
+    var end = cwd.length
+    while (end > 0 && (cwd[end - 1] == '/' || cwd[end - 1] == '\\')) end--
+    if (end == 0) return cwd
+    var start = end - 1
+    while (start >= 0 && cwd[start] != '/' && cwd[start] != '\\') start--
+    return cwd.substring(start + 1, end)
+  }
 
   // Navigation
 

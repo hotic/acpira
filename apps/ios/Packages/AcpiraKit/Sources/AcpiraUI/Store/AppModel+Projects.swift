@@ -10,19 +10,79 @@ import SwiftUI
 // and the user's sections
 
 extension AppModel {
-  // MARK: - Projects
+  // MARK: - Summary index & projects
+
+  /// O(1) lookup by session id, rebuilt only when `summaries` mutates
+  func summary(_ id: String) -> SessionSummary? {
+    let list = summaries
+    ensureSummaryIndex(list)
+    return summaryIndexCache.byId[id].flatMap { list[safe: $0] }
+  }
+
+  /// Whether any session is unread, cached alongside the id index
+  var hasUnread: Bool {
+    let list = summaries
+    ensureSummaryIndex(list)
+    return summaryIndexCache.unread
+  }
+
+  /// Summaries sorted with pinned first, then newest `updatedAt`, cached until `summaries` mutates
+  var sortedSummaries: [SessionSummary] {
+    let list = summaries
+    if sortedSummariesCache.gen != summaryCacheGen {
+      sortedSummariesCache = (
+        summaryCacheGen,
+        list.sorted { ($0.pinned == true ? 1 : 0, $0.updatedAt) > ($1.pinned == true ? 1 : 0, $1.updatedAt) }
+      )
+    }
+    return sortedSummariesCache.list
+  }
+
+  private func ensureSummaryIndex(_ list: [SessionSummary]) {
+    guard summaryIndexCache.gen != summaryCacheGen else { return }
+    var byId: [String: Int] = Dictionary(minimumCapacity: list.count)
+    var unread = false
+    for i in list.indices {
+      let s = list[i]
+      if byId[s.id] == nil { byId[s.id] = i }
+      if !unread && (s.unread == true || s.state == .unread) { unread = true }
+    }
+    summaryIndexCache = (summaryCacheGen, byId, unread)
+  }
 
   /// Every known project for the folder menus, the latest first: folders added by hand, the ones sessions work in, then
   /// the registered ones no session used yet
-  var projects: [String] {
-    var seen = Set(removedProjects)
-    let used = summaries.sorted { $0.updatedAt > $1.updatedAt }.map(\.cwd)
-    return (addedProjects + used + projectOrder).filter { !$0.isEmpty && !isChat($0) && seen.insert($0).inserted }
-  }
+  var projects: [String] { cachedProjects().all }
 
   /// A chat's folder: directly inside `chatRoot`, in either separator (sessionTree.ts isChatFolder)
   func isChat(_ cwd: String) -> Bool {
-    guard let root = chatRoot, !root.isEmpty, let cut = cwd.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return false }
+    guard let root = chatRoot, !root.isEmpty else { return false }
+    let r = root.utf8, c = cwd.utf8
+    if c.count > r.count + 1 {
+      var ri = r.startIndex
+      var ci = c.startIndex
+      var matched = true
+      while ri < r.endIndex {
+        if c[ci] != r[ri] { matched = false; break }
+        r.formIndex(after: &ri)
+        c.formIndex(after: &ci)
+      }
+      if matched {
+        let sep = c[ci]
+        if sep == 0x2F || sep == 0x5C {
+          c.formIndex(after: &ci)
+          while ci < c.endIndex {
+            let b = c[ci]
+            if b == 0x2F || b == 0x5C { return false }
+            c.formIndex(after: &ci)
+          }
+          return true
+        }
+      }
+    }
+    // Fall back to canonical grapheme comparison only when non-ASCII normalization could differ
+    guard r.contains(where: { $0 >= 0x80 }) else { return false }
+    guard let cut = cwd.lastIndex(where: { $0 == "/" || $0 == "\\" }) else { return false }
     return cut > cwd.startIndex && cwd.index(after: cut) < cwd.endIndex && cwd[..<cut] == root
   }
 
@@ -47,13 +107,55 @@ extension AppModel {
   /// session ran in, the latest first. Folders taken off the list stay off, and so does a host folder nobody added (a
   /// host's list brings every folder it ever ran a session in; sessionTree.ts offList); their sessions still show in a
   /// search
-  var listedProjects: [String] {
-    let registered = projectOrder + addedProjects
-    var seen = Set(removedProjects)
-    let used = summaries.sorted { $0.updatedAt > $1.updatedAt }.map(\.cwd)
-      .filter { !$0.hasPrefix(RemoteFolder.scheme) || registered.contains($0) }
-    // Chats gather in their own group, never as projects
-    return (registered + used).filter { !$0.isEmpty && !isChat($0) && seen.insert($0).inserted }
+  var listedProjects: [String] { cachedProjects().listed }
+
+  private func cachedProjects() -> (all: [String], listed: [String]) {
+    // Touch tracked properties so @Observable records dependencies even on cache hits
+    let list = summaries
+    let added = addedProjects
+    let order = projectOrder
+    let removed = removedProjects
+    _ = chatRoot
+    if projectsCache.gen == projectCacheGen {
+      return (projectsCache.all, projectsCache.listed)
+    }
+    // Single pass finds the latest updatedAt per unique non-chat cwd without copying or sorting all summaries
+    var latestByCwd: [String: (updatedAt: String, firstIndex: Int)] = [:]
+    for i in list.indices {
+      let cwd = list[i].cwd
+      guard !cwd.isEmpty else { continue }
+      let updatedAt = list[i].updatedAt
+      if let prev = latestByCwd[cwd] {
+        if updatedAt > prev.updatedAt { latestByCwd[cwd] = (updatedAt, i) }
+      } else if !isChat(cwd) {
+        latestByCwd[cwd] = (updatedAt, i)
+      }
+    }
+    let used = latestByCwd
+      .sorted { a, b in
+        if a.value.updatedAt != b.value.updatedAt { return a.value.updatedAt > b.value.updatedAt }
+        return a.value.firstIndex < b.value.firstIndex
+      }
+      .map(\.key)
+
+    let removedSet = Set(removed)
+    var seenAll = removedSet
+    var all: [String] = []
+    all.reserveCapacity(added.count + used.count + order.count)
+    for cwd in added where !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+    for cwd in used where seenAll.insert(cwd).inserted { all.append(cwd) }
+    for cwd in order where !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+
+    var seenListed = removedSet
+    var listed: [String] = []
+    listed.reserveCapacity(order.count + added.count + used.count)
+    for cwd in order where !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+    for cwd in added where !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+    // Registered remote folders already entered `seenListed` above, so unregistered remote folders are skipped here
+    for cwd in used where !cwd.hasPrefix(RemoteFolder.scheme) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+
+    projectsCache = (projectCacheGen, all, listed)
+    return (all, listed)
   }
 
   /// The project leads the by-project view: registered if it was not, then moved before the first one (the desktop

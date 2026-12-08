@@ -2,7 +2,7 @@ import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
-import { pressing, Pressing, projectName, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
+import { Pressing, projectName, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -15,17 +15,25 @@ import { openTextPrompt, PromptArgs } from './Dialogs';
 /** `text` with a search's terms in the strong ink and weight (SessionRows.tsx Marked) */
 @Builder
 function marked(text: string, terms: string[], size: number, color: ResourceColor, lines: number) {
-  Text() {
-    ForEach(searchParts(text, terms), (part: string, i: number) => {
-      Span(part)
-        .fontColor(i % 2 === 1 ? $r('app.color.fg_strong') : color)
-        .fontWeight(i % 2 === 1 ? FontWeight.Bold : FontWeight.Normal)
-    }, (part: string, i: number) => `${i}:${part}`)
+  if (terms.length === 0) {
+    Text(text)
+      .fontSize(size)
+      .fontColor(color)
+      .maxLines(lines)
+      .textOverflow({ overflow: TextOverflow.Ellipsis })
+  } else {
+    Text() {
+      ForEach(searchParts(text, terms), (part: string, i: number) => {
+        Span(part)
+          .fontColor(i % 2 === 1 ? $r('app.color.fg_strong') : color)
+          .fontWeight(i % 2 === 1 ? FontWeight.Bold : FontWeight.Normal)
+      }, (part: string, i: number) => `${i}:${part}`)
+    }
+    .fontSize(size)
+    .fontColor(color)
+    .maxLines(lines)
+    .textOverflow({ overflow: TextOverflow.Ellipsis })
   }
-  .fontSize(size)
-  .fontColor(color)
-  .maxLines(lines)
-  .textOverflow({ overflow: TextOverflow.Ellipsis })
 }
 
 /**
@@ -165,7 +173,8 @@ export struct ProjectHeader {
   @Param cwd: string = '';
   @Param open: boolean = false;
   @Param first: boolean = false;
-  @Param sessions: SessionSummary[] = [];
+  /** Precomputed most pressing state for a folded project; undefined when open or idle */
+  @Param mark: Pressing | undefined = undefined;
   @Event onNew: (cwd: string) => void = () => {};
 
   @Builder
@@ -177,15 +186,16 @@ export struct ProjectHeader {
     })
   }
 
-  pressingNow(): Pressing | undefined {
-    return this.open ? undefined : pressing(this.sessions);
+  @Computed
+  get host(): string | undefined {
+    return remoteAlias(this.cwd);
   }
 
   build() {
     Row({ space: Metrics.gap }) {
       Stack() {
         Lucide({ name: this.open ? 'folderOpen' : 'folder', tint: $r('app.color.fg3'), extent: Metrics.icon })
-        if (remoteAlias(this.cwd) !== undefined) {
+        if (this.host !== undefined) {
           Stack() {
             Lucide({ name: 'globe', tint: $r('app.color.fg3'), extent: Metrics.icon / 2 })
           }
@@ -209,17 +219,17 @@ export struct ProjectHeader {
           .animation({ duration: this.model.motion ? ListMetrics.motionMs : 0 })
       }
       .layoutWeight(1)
-      if (this.pressingNow() !== undefined || remoteAlias(this.cwd) !== undefined) {
+      if ((!this.open && this.mark !== undefined) || this.host !== undefined) {
         Row({ space: Metrics.s2 }) {
-          if (this.pressingNow() !== undefined) {
+          if (!this.open && this.mark !== undefined) {
             Stack() {
-              StateMark({ state: this.pressingNow()?.state ?? '', unread: this.pressingNow()?.unread ?? false, motion: this.model.motion })
+              StateMark({ state: this.mark.state, unread: this.mark.unread, motion: this.model.motion })
             }
             .width(ListMetrics.stateSlot)
             .height(ListMetrics.stateSlot)
           }
-          if (remoteAlias(this.cwd) !== undefined) {
-            Text(remoteAlias(this.cwd) ?? '')
+          if (this.host !== undefined) {
+            Text(this.host)
               .fontSize(Type.text3)
               .fontColor($r('app.color.fg3'))
               .maxLines(1)

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,10 +130,17 @@ internal fun SessionRow(
     }
     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(
-          marked(session.title, terms), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
-          maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
-        )
+        if (terms.isEmpty()) {
+          Text(
+            session.title, color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+          )
+        } else {
+          Text(
+            marked(session.title, terms), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+          )
+        }
         // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both times and marks line up
         session.state?.takeIf { it != SessionState.unknown }?.let {
           Spacer(Modifier.width(Metrics.s2))
@@ -147,10 +155,17 @@ internal fun SessionRow(
         Text(place, color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
       if (snippet != null) {
-        Text(
-          marked(snippet, terms), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 2,
-          overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("session.snippet:${session.id}"),
-        )
+        if (terms.isEmpty()) {
+          Text(
+            snippet, color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("session.snippet:${session.id}"),
+          )
+        } else {
+          Text(
+            marked(snippet, terms), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("session.snippet:${session.id}"),
+          )
+        }
       }
     }
   }
@@ -168,7 +183,7 @@ internal fun ProjectHeader(
   cwd: String,
   first: Boolean,
   open: Boolean,
-  sessions: List<SessionSummary>,
+  mark: ProjectMark?,
   modifier: Modifier,
   onToggle: () -> Unit,
   onNewSection: () -> Unit,
@@ -210,10 +225,10 @@ internal fun ProjectHeader(
         Lucide("chevronRight", Palette.fg3, Modifier.rotate(turn), size = Metrics.chevron)
       }
       // Folded, the project's most pressing state leads the host tag, keeping host aliases flush with the trailing edge
-      val mark = if (!open) pressing(sessions) else null
-      if (mark != null || host != null) {
+      val shownMark = if (!open) mark else null
+      if (shownMark != null || host != null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
-          if (mark != null) StateMark(mark.first, mark.second)
+          if (shownMark != null) StateMark(shownMark.state, shownMark.unread)
           if (host != null) HostTag(host, connection)
         }
       }
@@ -269,14 +284,53 @@ private fun ProjectMenu(model: AppModel, cwd: String, first: Boolean, expanded: 
   }
 }
 
-/**
- * The project's mark, ranked as the desktop's project rows rank it (SessionList.tsx STATE_RANK): running first, then
- * waiting, failed, unread, background work (lit when one of those sessions has a reply nobody has looked at)
- */
-private fun pressing(sessions: List<SessionSummary>): Pair<SessionState, Boolean>? {
-  val rank = listOf(SessionState.working, SessionState.waiting, SessionState.error, SessionState.unread, SessionState.background)
-  val state = rank.firstOrNull { st -> sessions.any { it.state == st } } ?: return null
-  return state to (state == SessionState.background && sessions.any { it.state == SessionState.background && it.unread == true })
+/** Most pressing session state for a folded project header or a "N more" row (SessionList.tsx STATE_RANK) */
+@Immutable
+internal data class ProjectMark(val state: SessionState, val unread: Boolean)
+
+/** Single-pass accumulator for [ProjectMark] without allocating per-project session arrays */
+internal class ProjectMarkBuilder {
+  private var bestRank = Int.MAX_VALUE
+  private var bestState: SessionState? = null
+  private var bgUnread = false
+
+  fun add(session: SessionSummary) {
+    val st = session.state ?: return
+    val rank = when (st) {
+      SessionState.working -> 0
+      SessionState.waiting -> 1
+      SessionState.error -> 2
+      SessionState.unread -> 3
+      SessionState.background -> {
+        if (session.unread == true) bgUnread = true
+        4
+      }
+      SessionState.unknown -> return
+    }
+    if (rank < bestRank) {
+      bestRank = rank
+      bestState = st
+    }
+  }
+
+  fun build(): ProjectMark? = bestState?.let { ProjectMark(it, it == SessionState.background && bgUnread) }
+}
+
+/** Lightweight immutable summary for [MoreRow] so scrolling never holds or rescans hundreds of hidden sessions */
+@Immutable
+internal data class MoreSummary(val count: Int, val agents: List<String>, val mark: ProjectMark?) {
+  companion object {
+    fun of(rest: List<SessionSummary>): MoreSummary {
+      if (rest.isEmpty()) return MoreSummary(0, emptyList(), null)
+      val agents = ArrayList<String>(MORE_MARKS)
+      val mark = ProjectMarkBuilder()
+      for (s in rest) {
+        if (agents.size < MORE_MARKS && s.agent !in agents) agents.add(s.agent)
+        mark.add(s)
+      }
+      return MoreSummary(rest.size, agents, mark.build())
+    }
+  }
 }
 
 /** RemoteFolderIcon.tsx: the folder with a small globe on its lower right corner, cut out of the folder under it */
@@ -329,9 +383,8 @@ private fun Breathing(on: Boolean, content: @Composable () -> Unit) {
  * the chevron turned over, and a tap folds them away
  */
 @Composable
-internal fun MoreRow(rest: List<SessionSummary>, nameOf: (String) -> String, tag: String, modifier: Modifier = Modifier, nested: Boolean = true, onClick: () -> Unit) {
-  val all = rest.isEmpty()
-  val agents = rest.map { it.agent }.distinct().take(MORE_MARKS)
+internal fun MoreRow(summary: MoreSummary, nameOf: (String) -> String, tag: String, modifier: Modifier = Modifier, nested: Boolean = true, onClick: () -> Unit) {
+  val all = summary.count == 0
   Row(
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.gap),
@@ -350,15 +403,15 @@ internal fun MoreRow(rest: List<SessionSummary>, nameOf: (String) -> String, tag
       }
     }
     Text(
-      if (all) t("session.showLess") else t("session.showMore", "n" to rest.size), color = Palette.fg3, fontSize = Type.text2, maxLines = 1,
+      if (all) t("session.showLess") else t("session.showMore", "n" to summary.count), color = Palette.fg3, fontSize = Type.text2, maxLines = 1,
     )
     if (!all) {
       Row(horizontalArrangement = Arrangement.spacedBy(Metrics.s1)) {
-        for (agent in agents) VendorMark(agent, nameOf(agent), Palette.fg2, size = Metrics.moreMark, fit = true)
+        for (agent in summary.agents) VendorMark(agent, nameOf(agent), Palette.fg2, size = Metrics.moreMark, fit = true)
       }
     }
     Spacer(Modifier.weight(1f))
-    pressing(rest)?.let { (state, unread) ->
+    summary.mark?.let { (state, unread) ->
       // Aligns the hidden rows' mark with the session rows' state rail above it (SessionListSections.tsx MoreRow)
       Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
         StateMark(state, unread)

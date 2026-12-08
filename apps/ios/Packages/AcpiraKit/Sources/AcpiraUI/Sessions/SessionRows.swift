@@ -295,6 +295,68 @@ struct SessionRow<Items: View>: View {
   }
 }
 
+/// The most urgent state mark across a collapsed project or hidden "N more" slice
+struct ProjectMark: Equatable {
+  let state: SessionState
+  let unread: Bool
+  let sending: Bool
+}
+
+/// Single-pass accumulator for `ProjectMark` (SessionList.tsx STATE_RANK: working > waiting > error > unread > background)
+struct ProjectMarkBuilder {
+  private var bestRank = Int.max
+  private var bestState: SessionState?
+  private var bgUnread = false
+  private var anySending = false
+
+  mutating func add(_ s: SessionSummary, sending: Set<String>) {
+    if !anySending && !sending.isEmpty && sending.contains(s.id) { anySending = true }
+    guard let st = s.state else { return }
+    let rank: Int
+    switch st {
+    case .working: rank = 0
+    case .waiting: rank = 1
+    case .error: rank = 2
+    case .unread: rank = 3
+    case .background:
+      rank = 4
+      if s.unread == true { bgUnread = true }
+    case .unknown: return
+    }
+    if rank < bestRank {
+      bestRank = rank
+      bestState = st
+    }
+  }
+
+  var mark: ProjectMark? {
+    bestState.map { ProjectMark(state: $0, unread: $0 == .background && bgUnread, sending: anySending) }
+  }
+}
+
+/// Pre-computed summary of hidden rows for `MoreRow` so SwiftUI never stores or diffs hundreds of `SessionSummary` structs
+struct MoreSummary: Equatable {
+  let count: Int
+  let agents: [AgentId]
+  let mark: ProjectMark?
+
+  init(_ rest: [SessionSummary], sending: Set<String>) {
+    count = rest.count
+    var seen = Set<AgentId>()
+    var found: [AgentId] = []
+    found.reserveCapacity(MoreRow.marks)
+    var builder = ProjectMarkBuilder()
+    for s in rest {
+      if found.count < MoreRow.marks && seen.insert(s.agent).inserted {
+        found.append(s.agent)
+      }
+      builder.add(s, sending: sending)
+    }
+    agents = found
+    mark = builder.mark
+  }
+}
+
 /// A project's header in the by-project view: the folder in the marks' column, the name and a chevron turning down
 /// while open; folded, the project's most pressing state sits in the rows' state column. A folder on an SSH host wears
 /// the globe and ends in its host's alias and connection dot, as on the desktop. A tap folds it open or shut; its menu
@@ -305,7 +367,8 @@ struct ProjectHeader: View {
   /// It leads the list already, so "move to top" is not offered
   let first: Bool
   let open: Bool
-  let sessions: [SessionSummary]
+  /// Pre-computed most pressing state when folded; nil while open
+  let mark: ProjectMark?
   /// The SSH host the folder lives on (`AppModel.host(of:)`); nil for a local folder
   var host: (folder: RemoteFolder, view: ConnectionView?)?
   /// The desktop's sections; "Move to section" shows once there is one (they are made on the desktop)
@@ -318,7 +381,6 @@ struct ProjectHeader: View {
   var onSection: (String?) -> Void = { _ in }
   var onNewSection: () -> Void = {}
   var onCopyPath: () -> Void = {}
-  @Environment(\.sendingSessions) private var sending
 
   var body: some View {
     Button(action: onToggle) {
@@ -350,11 +412,11 @@ struct ProjectHeader: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         // Folded, the project's most pressing state leads the host tag (or sits flush right for local projects), keeping
         // the host alias and connection dot flush with the trailing edge like session times
-        let mark = open ? nil : Self.pressing(sessions)
-        if mark != nil || host != nil {
+        let visibleMark = open ? nil : mark
+        if visibleMark != nil || host != nil {
           HStack(spacing: Metrics.s2) {
-            if let mark {
-              StateMark(state: mark.state, unread: mark.unread, sending: sessions.contains { sending.contains($0.id) })
+            if let visibleMark {
+              StateMark(state: visibleMark.state, unread: visibleMark.unread, sending: visibleMark.sending)
             }
             // The alias keeps its room (up to `hostAlias`); the project's name truncates first, as on the desktop
             if let host { HostTag(alias: host.folder.alias, view: host.view) }
@@ -394,20 +456,12 @@ struct ProjectHeader: View {
         .pickerStyle(.inline)
       }
       Section {
-        Button(t("session.section.newEllipsis"), systemImage: "plus", action: onNewSection)
-        if current != nil { Button(t("session.section.remove"), systemImage: "minus.circle") { onSection(nil) } }
+        Button(action: onNewSection) { MenuLabel(t("session.section.newEllipsis"), symbol: "plus") }
+        if current != nil { Button { onSection(nil) } label: { MenuLabel(t("session.section.remove"), symbol: "minus.circle") } }
       }
     } label: {
-      Label(t("session.section.moveTo"), systemImage: "square.stack")
+      MenuLabel(t("session.section.moveTo"), symbol: "square.stack")
     }
-  }
-
-  /// The project's mark, ranked as the desktop's project rows rank it (SessionList.tsx STATE_RANK): running first, then
-  /// waiting, failed, unread, background work (lit when one of those sessions has a reply nobody has looked at)
-  static func pressing(_ sessions: [SessionSummary]) -> (state: SessionState, unread: Bool)? {
-    let rank: [SessionState] = [.working, .waiting, .error, .unread, .background]
-    guard let state = rank.first(where: { state in sessions.contains { $0.state == state } }) else { return nil }
-    return (state, state == .background && sessions.contains { $0.state == .background && $0.unread == true })
   }
 }
 
@@ -500,21 +554,18 @@ private struct Breathing: ViewModifier {
 /// brings out the next page above it; with all of them out it reads "show less", the chevron turned over, and a tap
 /// folds them away
 struct MoreRow: View {
-  /// The sessions still hidden, in list order
-  let rest: [SessionSummary]
+  /// Pre-computed count, leading agents and urgent mark of the hidden sessions
+  let summary: MoreSummary
   var nameOf: (AgentId) -> String
   /// Under a project's rows, a step in; under the chats, at the top level's inset
   var nested = true
   var action: () -> Void
-  @Environment(\.sendingSessions) private var sending
 
   /// SessionList.tsx MORE_MARKS
   static let marks = 3
 
   var body: some View {
-    let all = rest.isEmpty
-    var seen = Set<AgentId>()
-    let agents = Array(rest.map(\.agent).filter { seen.insert($0).inserted }.prefix(Self.marks))
+    let all = summary.count == 0
     Button(action: action) {
       HStack(spacing: Metrics.gap) {
         // The chevron in the sessions' mark column
@@ -524,24 +575,24 @@ struct MoreRow: View {
           .frame(width: Metrics.rowMark)
           .frame(width: Metrics.lead, alignment: .leading)
         ZStack(alignment: .leading) {
-          Text(web: t("session.showMore", ["n": String(rest.count)]), paragraph: false).opacity(all ? 0 : 1)
+          Text(web: t("session.showMore", ["n": String(summary.count)]), paragraph: false).opacity(all ? 0 : 1)
           Text(web: t("session.showLess"), paragraph: false).opacity(all ? 1 : 0)
         }
         .textStyle(TypeScale.text2)
         .foregroundStyle(Palette.fg3)
         .lineLimit(1)
         HStack(spacing: Metrics.s1) {
-          ForEach(agents, id: \.self) { agent in
+          ForEach(summary.agents, id: \.self) { agent in
             VendorMark(brand: agent, name: nameOf(agent), size: Metrics.moreMark, fit: true)
           }
         }
         .foregroundStyle(Palette.fg2)
         .opacity(all ? 0 : 1)
         Spacer(minLength: 0)
-        if let mark = ProjectHeader.pressing(rest) {
+        if let mark = summary.mark {
           // Aligns the hidden rows' mark with the session rows' state rail above it (SessionListSections.tsx MoreRow)
           HStack(spacing: Metrics.s2) {
-            StateMark(state: mark.state, unread: mark.unread, sending: rest.contains { sending.contains($0.id) })
+            StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
             SessionTimeLabel(text: nil)
           }
         }
@@ -553,7 +604,7 @@ struct MoreRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: false))
-    .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(rest.count)])))
+    .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(summary.count)])))
   }
 }
 

@@ -74,7 +74,7 @@ struct ChatScreen: View {
 
   private func screen(_ session: SessionView) -> some View {
     let agent = model.agent(session.agent)
-    let summary = model.summaries.first { $0.id == id }
+    let summary = model.summary(id)
     let pinned = summary?.pinned == true
     // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them
     let draft = model.draft(for: id)

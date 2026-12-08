@@ -77,7 +77,18 @@ final class AppModel {
   /// Agents (or `hostControlsKey`s) whose empty `controls` answer was followed by a fresh probe on this wire, so it is
   /// asked once
   var probedControls: Set<String> = []
-  var summaries: [SessionSummary]
+  var summaries: [SessionSummary] {
+    didSet {
+      summaryCacheGen &+= 1
+      projectCacheGen &+= 1
+    }
+  }
+  /// Generation counters and caches for derived summary lookups and project lists, invalidated in `didSet`
+  @ObservationIgnored var summaryCacheGen: UInt64 = 0
+  @ObservationIgnored var projectCacheGen: UInt64 = 0
+  @ObservationIgnored var summaryIndexCache: (gen: UInt64, byId: [String: Int], unread: Bool) = (UInt64.max, [:], false)
+  @ObservationIgnored var sortedSummariesCache: (gen: UInt64, list: [SessionSummary]) = (UInt64.max, [])
+  @ObservationIgnored var projectsCache: (gen: UInt64, all: [String], listed: [String]) = (UInt64.max, [], [])
   /// The session list exactly as the engine last sent it, the base its next `sessionsPatch` applies to (`summaries`
   /// carries local pending feedback on top)
   @ObservationIgnored var engineSummaries: [SessionSummary] = []
@@ -111,17 +122,17 @@ final class AppModel {
   @ObservationIgnored private(set) var blank = false
   var toast: Toast?
   /// Folders added by hand, ahead of the ones sessions use
-  var addedProjects: [String] = []
+  var addedProjects: [String] = [] { didSet { projectCacheGen &+= 1 } }
   /// Project folders in the user's order (SessionCategories.projects: moved to the top, added by hand) and the ones taken
   /// off the list (`removedProjects`), shared with every project shell on the machine
-  var projectOrder: [String] = []
-  var removedProjects: [String] = []
+  var projectOrder: [String] = [] { didSet { projectCacheGen &+= 1 } }
+  var removedProjects: [String] = [] { didSet { projectCacheGen &+= 1 } }
   /// The desktop app's sections ("Work", "Personal"), each holding whole projects in its own order; the by-project
   /// view lists them as the desktop does. Made and filled on the desktop only
   var sections: [SessionSection] = []
   /// Where chats' folders live on the computer (InitState.chats): a session whose folder sits directly inside is a chat,
   /// in no project. Nil in the demo and from an engine older than chats
-  var chatRoot: String?
+  var chatRoot: String? { didSet { projectCacheGen &+= 1 } }
   /// The SSH hosts set up on the computer (HostMsg `connections`): each host folder's state and run mode. Empty until
   /// the engine answers, and for a gateway that keeps the list from devices; a host folder then shows its alias only
   var connections: [ConnectionView] = []

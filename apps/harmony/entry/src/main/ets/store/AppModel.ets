@@ -11,7 +11,7 @@ import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
-import { projectName } from './SessionLogic';
+import { compareUpdatedAtDesc, isUnread, projectName } from './SessionLogic';
 import {
   AgentBlock, Attachment, ComposerHostMsg, ConfigControl, QuestionAnswer, QueuedPrompt, SessionControls, SlashCommand,
   viewWithTurns
@@ -293,8 +293,47 @@ export class AppModel implements ListHost {
     }
   }
 
+  @Computed
+  get agentMap(): Map<string, AgentInfo> {
+    const out = new Map<string, AgentInfo>();
+    for (const a of this.agents) {
+      out.set(a.id, a);
+    }
+    return out;
+  }
+
+  @Computed
+  get summaryMap(): Map<string, SessionSummary> {
+    const out = new Map<string, SessionSummary>();
+    for (const s of this.summaries) {
+      out.set(s.id, s);
+    }
+    return out;
+  }
+
+  /** Cached unread check across all sessions */
+  @Computed
+  get hasUnread(): boolean {
+    for (const s of this.summaries) {
+      if (isUnread(s)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Summaries sorted once newest-first with fast string comparison, cached until `summaries` changes */
+  @Computed
+  get sortedSummaries(): SessionSummary[] {
+    return this.summaries.slice().sort(compareUpdatedAtDesc);
+  }
+
+  summary(id: string): SessionSummary | undefined {
+    return this.summaryMap.get(id);
+  }
+
   agentName(id: string): string {
-    return this.agents.find((a: AgentInfo) => a.id === id)?.name ?? id;
+    return this.agentMap.get(id)?.name ?? id;
   }
 
   /** The chat page opens on session `id` */
@@ -309,7 +348,7 @@ export class AppModel implements ListHost {
         this.post({ type: 'selectSession', id: id });
       }
     } else {
-      this.view = demoView(id, this.summaries.find((s: SessionSummary) => s.id === id)?.title ?? '');
+      this.view = demoView(id, this.summary(id)?.title ?? '');
     }
   }
 
@@ -761,7 +800,7 @@ export class AppModel implements ListHost {
     if (this.live) {
       return undefined;
     }
-    const s = this.summaries.find((x: SessionSummary) => x.id === id);
+    const s = this.summary(id);
     return s === undefined ? undefined : this.demoViewOf(s);
   }
 
