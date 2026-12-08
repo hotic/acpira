@@ -376,8 +376,9 @@ public struct RootView: View {
       LiveCenter.shared.follow(model, wire: nil, computerName: nil)
       followPairing()
     }
-    // A chat that left the screen is no longer watched from the engine's view (its turn ending gets the unread dot)
-    .onChange(of: model.path) { _, _ in model.syncWatching() }
+    // A chat that left the screen is no longer watched from the engine's view (its turn ending gets the unread dot).
+    // Observed in a leaf view so path pushes/pops never rebuild `RootView.body` or inject a fresh `.now`
+    .background { PathWatcher(model: model) }
     .onChange(of: phase) { _, now in
       // Away in the background, back once active; a passing inactive phase (the app switcher, a sheet) changes nothing
       if now == .background { model.setAway(true) } else if now == .active { model.setAway(false) }
@@ -446,6 +447,16 @@ public struct RootView: View {
     case .subagents(let session):
       SubagentTreePage(session: session)
     }
+  }
+}
+
+/// Observes `model.path` in isolation so navigation pushes and pops do not invalidate `RootView`
+private struct PathWatcher: View {
+  let model: AppModel
+
+  var body: some View {
+    Color.clear
+      .onChange(of: model.path) { _, _ in model.syncWatching() }
   }
 }
 

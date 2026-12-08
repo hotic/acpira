@@ -24,8 +24,6 @@ struct Dock: View {
   /// Hides the alert card for this many turns (the ✕ keeps the transcript row, drops the card)
   @State private var dismissedAlert: Int?
   @Environment(\.sessionActions) private var actions
-  /// The list hand-over: its stand-in takes the composer's place while the chat is pushed or popped (BarHandoff.swift)
-  @Environment(BarHandoff.self) private var handoff: BarHandoff?
 
   var body: some View {
     let question = openQuestion(session)
@@ -62,8 +60,8 @@ struct Dock: View {
                placeholder: placeholder,
                compacting: compacting,
                focusKey: editing?.turnIndex)
-      // Under the stand-in while the chat comes from the list or goes back to it
-      .opacity(handoff?.hidden == session.id ? 0 : 1)
+      // Under the stand-in while the chat comes from the list or goes back to it (leaf observer avoids Dock rebuilds)
+      .modifier(HandoffHidden(id: session.id))
       #if os(iOS)
       .background {
         BarHandoffProbe(session: session, placeholder: placeholder)

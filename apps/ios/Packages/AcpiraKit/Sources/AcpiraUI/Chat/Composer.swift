@@ -350,14 +350,16 @@ struct Composer: View {
     // transcript. Blurred as well as dimmed, so a caption never reads against the words or cards behind it (a dim alone
     // left the floating to-do card legible under the beans). Taps on it go to the screen's `gooLayer()`
     .background {
-      Rectangle()
-        .fill(.ultraThinMaterial)
-        .overlay(Palette.gooDim)
-        .frame(width: Metrics.gooScrim, height: Metrics.gooScrim)
-        .opacity(goo == nil ? 0 : 1)
-        .allowsHitTesting(false)
-        // It lifts only as the pieces get home, so the last drop never crosses the bare transcript
-        .animation(motion ? goo == nil ? Motion.gooDimOut : Motion.gooSpring : nil, value: goo)
+      if !bare {
+        Rectangle()
+          .fill(.ultraThinMaterial)
+          .overlay(Palette.gooDim)
+          .frame(width: Metrics.gooScrim, height: Metrics.gooScrim)
+          .opacity(goo == nil ? 0 : 1)
+          .allowsHitTesting(false)
+          // It lifts only as the pieces get home, so the last drop never crosses the bare transcript
+          .animation(motion ? goo == nil ? Motion.gooDimOut : Motion.gooSpring : nil, value: goo)
+      }
     }
     .onAppear {
       if typed == nil { typed = text }
@@ -653,13 +655,18 @@ struct PasteWatch: ViewModifier {
   @Binding var ready: Bool
   /// `-popup attach.paste`: offered whatever the pasteboard holds (screenshots)
   var forced = false
+  @Environment(\.composerBare) private var bare
 
   func body(content: Content) -> some View {
     #if canImport(UIKit)
-    content
-      .onAppear(perform: check)
-      .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in check() }
-      .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in check() }
+    if bare {
+      content
+    } else {
+      content
+        .onAppear(perform: check)
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in check() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in check() }
+    }
     #else
     content
     #endif
