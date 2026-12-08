@@ -99,8 +99,8 @@ struct LiquidAttach: View {
 /// it in a column: the model, the reasoning level, Fast, the working mode (Codex's collaboration mode) and the agent's
 /// modes, then the approval level, each with its value on its right, and the mark turns into × (the chip
 /// has become the beans, as `+` does). A tapped bean stretches into its panel of choices and swallows the others; a
-/// pick shrinks it back into the bean and leaves the beans out, so another setting can change next. Fast is one bean
-/// whatever the agent's wire shape and flips on a tap, no panel; Thinking flips in place. The built-in agent's
+/// pick shrinks it back into the bean and leaves the beans out. Binary Fast flips in place; models with Ultra Fast
+/// open their offered tiers. The built-in agent's
 /// sidekick is the last bean: a tap pulls the beans home and squeezes out the sidekick's own, its model, its level and
 /// its Fast, each working as the lead's do; the chip (‹) trades them back
 struct LiquidControls: View {
@@ -143,7 +143,8 @@ struct LiquidControls: View {
               .id(inside)
               .transition(.scale(scale: Metrics.gooSeed).combined(with: .opacity))
           } else {
-            ChipMark(cur: c.cur, fast: c.fast?.on == true, sidekick: sidekickLive ? sidekickTint(c) : nil)
+            ChipMark(cur: c.cur, fast: c.fast?.on == true || c.speed.map(ComposerControls.fastOn) == true,
+                     ultraFast: c.speed?.value == "ultrafast", sidekick: sidekickLive ? sidekickTint(c) : nil)
               .transition(.scale(scale: Metrics.gooSeed).combined(with: .opacity))
           }
         }
@@ -217,12 +218,12 @@ struct LiquidControls: View {
                       })))
     }
     if let fast = c.fast {
-      // Every agent's Fast reads the same: the bolt and its name, lit on a tap, the panel never opens
       out.append(GooBean(key: "fast", title: "Fast",
                          glyph: AnyView(FastGlyph(on: fast.on, size: Metrics.barIcon)),
                          caption: AnyView(GooCaption(text: "Fast")),
                          tap: { if !fast.disabled { Haptics.play(.pick); withAnimation(motion ? Motion.quick : nil) { fast.set(!fast.on) } } }))
     }
+    if let speed = c.speed { out.append(speedBean(speed, key: "speed")) }
     if let work = c.collaboration {
       let current = work.options.first { $0.id == work.value } ?? work.options.first
       out.append(GooBean(key: "work", title: work.name,
@@ -267,8 +268,27 @@ struct LiquidControls: View {
                          glyph: AnyView(SidekickMark(picked: picked).foregroundStyle(Palette.fg1)),
                          caption: AnyView(GooCaption(text: picked.name, note: t("composer.sidekick"))),
                          tap: { enter(Self.sidekickLevel) }))
-    } else if let sk = c.sidekick { out.append(sidekickBean(sk, picked: c.sidekickCur, fast: c.sidekickFast)) }
+    } else if let sk = c.sidekick { out.append(sidekickBean(sk, picked: c.sidekickCur)) }
     return out
+  }
+
+  /// Keep the control and option ids on each row: the sidekick and lead can offer different tiers.
+  private func speedBean(_ speed: ConfigControl, key: String) -> GooBean {
+    let tier = ComposerControls.SpeedTier(id: speed.value) ?? .standard
+    return GooBean(key: key, title: "Fast",
+                   glyph: AnyView(FastGlyph(on: tier != .standard, size: Metrics.barIcon, ultra: tier == .ultrafast)),
+                   caption: AnyView(GooCaption(text: tier == .ultrafast ? tier.rawValue : "Fast")),
+                   rows: speed.options.count, panel: AnyView(GooList(current: speed.value) {
+                     ForEach(speed.options) { option in
+                       GooRow(name: ComposerControls.SpeedTier(id: option.id)?.rawValue ?? option.name,
+                              checked: option.id == speed.value) { EmptyView() } action: {
+                         onSetConfig(speed.id, option.id)
+                         fold()
+                       }
+                       .accessibilityAddTraits(option.id == speed.value ? .isSelected : [])
+                       .id(option.id)
+                     }
+                   }))
   }
 
   /// Fusion uses the built-in sidekick's bean navigation, but every pick still writes the real pair's model id.
@@ -345,7 +365,7 @@ struct LiquidControls: View {
   /// The built-in agent's sidekick, last so the lead's settings stay together: its mark with the plus badge (a faint
   /// fading plus for none), its model's name and what a sidekick does beside it. A tap trades the beans for the
   /// sidekick's own (`sidekickBeans`)
-  private func sidekickBean(_ sk: ConfigControl, picked: ModelFamily?, fast: FastState?) -> GooBean {
+  private func sidekickBean(_ sk: ConfigControl, picked: ModelFamily?) -> GooBean {
     let pickedOpt = Self.picked(sk)
     // None yet, with models from two or more CLIs: the tap goes straight to the CLI list, not to a lone agent bean
     let toAgents = pickedOpt == nil && ComposerControls.sidekickClis(sk.options).count > 1
@@ -460,6 +480,7 @@ struct LiquidControls: View {
                          caption: AnyView(GooCaption(text: "Fast")),
                          tap: { if !fast.disabled { Haptics.play(.pick); withAnimation(motion ? Motion.quick : nil) { fast.set(!fast.on) } } }))
     }
+    if picked != nil, let speed = c.sidekickSpeed { out.append(speedBean(speed, key: "sidekick.speed")) }
     return out
   }
 

@@ -616,12 +616,23 @@ struct GooCheck: View {
 struct FastGlyph: View {
   var on: Bool
   var size: CGFloat = Metrics.chevron
+  var ultra = false
   var body: some View {
+    // Fit the desktop's two 24-unit bolts into the same chip slot (DoubleZap has a 33.5-unit view box).
+    let side = ultra ? size * 24 / 33.5 : size
     ZStack {
-      if on { IconShape(icon: .zap).fill(Palette.fast) }
-      Icon(.zap, size: size, strokeWidth: 2).foregroundStyle(on ? Palette.fast : .primary)
+      bolt(side).frame(maxWidth: .infinity, alignment: .leading)
+      if ultra { bolt(side).frame(maxWidth: .infinity, alignment: .trailing) }
     }
     .frame(width: size, height: size)
+  }
+
+  private func bolt(_ side: CGFloat) -> some View {
+    ZStack {
+      if on { IconShape(icon: .zap).fill(Palette.fast) }
+      Icon(.zap, size: side, strokeWidth: 2).foregroundStyle(on ? Palette.fast : .primary)
+    }
+    .frame(width: side, height: side)
   }
 }
 

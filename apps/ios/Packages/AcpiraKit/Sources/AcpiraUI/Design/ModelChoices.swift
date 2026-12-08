@@ -116,6 +116,8 @@ struct ModelChoices {
   let sidekickEffort: ConfigControl?
   let sidekickEffortScale: Effort?
   let sidekickFast: FastState?
+  let speed: ConfigControl?
+  let sidekickSpeed: ConfigControl?
   private let nativeFast: FastState?
   private let onSetConfig: (String, String) -> Void
 
@@ -130,7 +132,10 @@ struct ModelChoices {
     self.cur = cur
     self.curVar = curVar
     self.modelId = model?.id
-    self.effort = Self.effort(split: split, cur: cur, curVar: curVar, modelId: model?.id, onSetConfig: onSetConfig)
+    self.speed = split.modelConfig.first { ComposerControls.fastKind($0) == .tiers }
+    let nativeFast = split.modelConfig.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+    self.nativeFast = nativeFast
+    self.effort = Self.effort(split: split, cur: cur, curVar: curVar, modelId: model?.id, nativeFast: nativeFast, onSetConfig: onSetConfig)
     self.mode = controls.modes.first { $0.id == controls.modeId } ?? controls.modes.first
     // Beside a permission control the modes have no bean: the working ones are picked from the `/` list (Composer.tsx)
     self.modes = controls.modes.count > 1 && ComposerControls.workingModes(controls) == nil ? controls.modes : []
@@ -139,7 +144,8 @@ struct ModelChoices {
     self.agent = split.agent.first { $0.options.count > 1 }
     let sidekick = Self.sidekick(split, hidden: hidden)
     let skCur = sidekick.flatMap { ComposerControls.findSidekickFamily($0.select.options, value: $0.select.value) }
-    let nativeSkFast = split.sidekickFast.first.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
+    self.sidekickSpeed = split.sidekickFast.first { ComposerControls.fastKind($0) == .tiers }
+    let nativeSkFast = split.sidekickFast.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
     let skEffort = Self.sidekickEffort(select: sidekick?.select, cur: skCur?.family, curVar: skCur?.variant,
                                        nativeEffort: sidekick?.effort, nativeFast: nativeSkFast, onSetConfig: onSetConfig)
     self.sidekick = sidekick?.select
@@ -148,7 +154,6 @@ struct ModelChoices {
     self.sidekickEffort = sidekick?.effort
     self.sidekickEffortScale = skEffort
     self.sidekickFast = (skEffort?.fast ?? nativeSkFast).flatMap { $0.disabled && !$0.on ? nil : $0 }
-    self.nativeFast = split.modelConfig.first(where: ComposerControls.isFast).map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
     self.onSetConfig = onSetConfig
   }
 
@@ -203,9 +208,8 @@ struct ModelChoices {
     return FastState(on: v.fast, disabled: hit == nil) { _ in if let hit { onSetConfig(controlId, hit.id) } }
   }
 
-  private static func effort(split: ComposerControls.Split, cur: ModelFamily?, curVar: ModelVariant?, modelId: String?,
+  private static func effort(split: ComposerControls.Split, cur: ModelFamily?, curVar: ModelVariant?, modelId: String?, nativeFast: FastState?,
                              onSetConfig: @escaping (String, String) -> Void) -> Effort? {
-    let nativeFast = split.modelConfig.first(where: ComposerControls.isFast).map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
     let variantFast = cur.flatMap { f in curVar.flatMap { v in modelId.flatMap { id in Self.variantFast(family: f, variant: v, controlId: id, onSetConfig: onSetConfig) } } }
     var fusionFast: FastState?
     if let f = cur, f.fusion != nil, let v = curVar, let modelId {
@@ -307,6 +311,7 @@ struct ModelChoices {
 struct ChipMark: View {
   var cur: ModelFamily?
   var fast: Bool
+  var ultraFast = false
   /// The sidekick's colour while it works a round: a dot in it breathes on the mark's foot, as the desktop chip lights
   /// its sidekick half (the bar has no sidekick half at rest); nil while it does not
   var sidekick: Color?
@@ -327,13 +332,13 @@ struct ChipMark: View {
     }
     .overlay(alignment: .topTrailing) {
       if fast {
-        FastGlyph(on: true, size: Metrics.chevron).offset(x: Metrics.s1, y: -Metrics.s1)
+        FastGlyph(on: true, size: Metrics.chevron, ultra: ultraFast).offset(x: Metrics.s1, y: -Metrics.s1)
           .transition(.scale(scale: Metrics.gooSeed).combined(with: .opacity))
       }
     }
     // Its own curve: the new session page swaps agents inside the ring's no-animation transaction, and a pushed
     // answer comes with none, so the mark would otherwise blink from one model to the next
-    .transaction(value: MarkKey(model: cur?.key, fast: fast)) {
+    .transaction(value: MarkKey(model: cur?.key, fast: fast, ultraFast: ultraFast)) {
       $0.disablesAnimations = false
       $0.animation = motion ? Motion.quick : nil
     }
@@ -346,6 +351,7 @@ struct ChipMark: View {
   private struct MarkKey: Equatable {
     var model: String?
     var fast: Bool
+    var ultraFast: Bool
   }
 }
 

@@ -341,23 +341,46 @@ enum ComposerControls {
     return p.off ? nil : p.efforts.first { $0.id == p.value }?.name
   }
 
-  private static func fastOptionId(_ c: ConfigControl) -> String? {
-    guard c.type != "boolean", c.options.count == 2, c.options.contains(where: { $0.id == "standard" }) else { return nil }
-    return c.options.first { $0.id == "fast" || $0.id == "ultrafast" }?.id
-  }
+  enum SpeedTier: String {
+    case standard = "Off", fast = "Fast", ultrafast = "Ultra Fast"
 
-  static func isFast(_ c: ConfigControl) -> Bool {
-    if c.type == "boolean" {
-      return c.id.firstMatch(of: CatalogPatterns.fastId) != nil || c.name.wholeMatch(of: CatalogPatterns.fastName) != nil
+    init?(id: String?) {
+      switch id {
+      case "standard", "default", "off": self = .standard
+      case "fast", "priority": self = .fast
+      case "ultrafast": self = .ultrafast
+      default: return nil
+      }
     }
-    return fastOptionId(c) != nil
   }
 
-  static func fastOn(_ c: ConfigControl) -> Bool { c.value == (c.type == "boolean" ? "true" : (fastOptionId(c) ?? "fast")) }
-  static func fastValue(_ c: ConfigControl, on: Bool) -> String { c.type == "boolean" ? String(on) : on ? (fastOptionId(c) ?? "fast") : "standard" }
+  enum FastControlKind { case toggle, tiers }
+
+  static func fastKind(_ c: ConfigControl) -> FastControlKind? {
+    if c.type == "boolean" {
+      let fast = c.category == sidekickFastCategory || c.id.firstMatch(of: CatalogPatterns.fastId) != nil
+        || c.name.wholeMatch(of: CatalogPatterns.fastName) != nil
+      return fast ? .toggle : nil
+    }
+    let tiers = c.options.compactMap { SpeedTier(id: $0.id) }
+    guard tiers.count == c.options.count, tiers.contains(.standard), tiers.contains(where: { $0 != .standard }) else { return nil }
+    // Ultra Fast is a distinct selection even on models offering just Off and Ultra Fast.
+    return tiers.count == 2 && !tiers.contains(.ultrafast) ? .toggle : .tiers
+  }
+
+  static func isFast(_ c: ConfigControl) -> Bool { fastKind(c) != nil }
+
+  static func fastOn(_ c: ConfigControl) -> Bool {
+    c.type == "boolean" ? c.value == "true" : (SpeedTier(id: c.value) ?? .standard) != .standard
+  }
+
+  static func fastValue(_ c: ConfigControl, on: Bool) -> String {
+    if c.type == "boolean" { return String(on) }
+    return c.options.first { (SpeedTier(id: $0.id) != .standard) == on }?.id ?? (on ? "fast" : "standard")
+  }
 
   static func modelConfigChip(_ c: ConfigControl) -> String? {
-    if isFast(c) { return fastOn(c) ? "Fast" : nil }
+    if isFast(c) { return fastOn(c) ? (SpeedTier(id: c.value) ?? .fast).rawValue : nil }
     if c.type == "boolean" { return c.value == "true" ? c.name : nil }
     return c.options.first { $0.id == c.value }?.name
   }
@@ -380,7 +403,7 @@ enum ComposerControls {
     for c in reasoning { if let level = reasoningChip(c) { efforts.append(Tag(label: level, ultra: isUltra(level))) } }
     for c in modelConfig {
       guard let label = modelConfigChip(c) else { continue }
-      if isFast(c) { speeds.append(Tag(label: "Fast", fast: true)) }
+      if isFast(c) { speeds.append(Tag(label: label, fast: true)) }
       else { rest.append(Tag(label: label)) }
     }
     return efforts + speeds + rest

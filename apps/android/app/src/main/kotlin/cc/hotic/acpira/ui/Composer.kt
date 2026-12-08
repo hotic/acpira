@@ -80,6 +80,7 @@ import cc.hotic.acpira.logic.ComposerControls
 import cc.hotic.acpira.logic.ModelChoices
 import cc.hotic.acpira.logic.ModelVisibility
 import cc.hotic.acpira.model.Attachment
+import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.SessionOption
@@ -411,19 +412,42 @@ private fun ModelGlyph(goo: Goo, choices: ModelChoices, agentMark: String, agent
     val cur = choices.cur
     if (cur != null) VendorMark(cur.brand, cur.name, Palette.fg1, size = Metrics.barIcon, fit = true)
     else VendorMark(agentMark, agentName, Palette.fg1, size = Metrics.barIcon, fit = true)
-    if (choices.fast?.on == true) {
+    if (choices.fast?.on == true || choices.speed?.let(ComposerControls::fastOn) == true) {
       Box(Modifier.align(Alignment.TopEnd).layout { m, c ->
         val p = m.measure(c)
         layout(p.width, p.height) { p.place(Metrics.s1.roundToPx(), -Metrics.s1.roundToPx()) }
-      }) { FastGlyph(true, Metrics.chevron) }
+      }) { FastGlyph(true, Metrics.chevron, ultra = choices.speed?.value == "ultrafast") }
     }
   }
 }
 
 /** The Fast bolt, in --fast while Fast is on */
 @Composable
-internal fun FastGlyph(on: Boolean, size: Dp) {
-  Lucide("zap", if (on) Palette.fast else Palette.fg1, size = size)
+internal fun FastGlyph(on: Boolean, size: Dp, ultra: Boolean = false) {
+  val tint = if (on) Palette.fast else Palette.fg1
+  if (ultra) {
+    val side = size * (24f / 33.5f)
+    Box(Modifier.size(size)) {
+      Lucide("zap", tint, Modifier.align(Alignment.CenterStart), size = side)
+      Lucide("zap", tint, Modifier.align(Alignment.CenterEnd), size = side)
+    }
+  } else Lucide("zap", tint, size = size)
+}
+
+internal fun speedBean(speed: ConfigControl, key: String, onSetConfig: (String, String) -> Unit, fold: () -> Unit): Bean {
+  val tier = ComposerControls.speedTier(speed.value)
+  val caption = if (tier == ComposerControls.SpeedTier.UltraFast) tier.label else "Fast"
+  return Bean(key, "Fast", caption, glyph = { FastGlyph(ComposerControls.fastOn(speed), Metrics.barIcon, ultra = tier == ComposerControls.SpeedTier.UltraFast) },
+    rows = speed.options.size, panel = {
+      GooList(speed.options.indexOfFirst { it.id == speed.value }) {
+        for (option in speed.options) {
+          GooRow(ComposerControls.speedTier(option.id)?.label ?: option.name, option.id == speed.value) {
+            onSetConfig(speed.id, option.id)
+            fold()
+          }
+        }
+      }
+    })
 }
 
 /**
@@ -509,11 +533,11 @@ private fun modelBeans(c: ModelChoices, onSetMode: (String) -> Unit, onSetConfig
     )
   }
   c.fast?.let { fast ->
-    // Every agent's Fast reads the same: the bolt and its name, lit on a tap, no panel
     out += Bean("fast", "Fast", "Fast", glyph = { FastGlyph(fast.on, Metrics.barIcon) }, tap = {
       if (!fast.disabled) { haptics.play(Haptic.Pick); fast.set(!fast.on) }
     })
   }
+  c.speed?.let { out += speedBean(it, "speed", onSetConfig, fold) }
   c.collaboration?.let { work ->
     val current = work.options.firstOrNull { it.id == work.value } ?: work.options.firstOrNull()
     out += Bean(
