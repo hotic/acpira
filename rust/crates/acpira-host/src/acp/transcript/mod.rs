@@ -8,6 +8,7 @@ pub mod questions;
 pub mod restore_turns;
 pub mod retry_text;
 pub mod subagent_tree;
+pub(crate) mod title;
 
 /// Fields `u` reports replace the ones `into` holds; the rest stay.
 pub(crate) fn merge_usage(into: &mut acpira_shared::transcript::TurnUsage, u: acpira_shared::transcript::TurnUsage) {
