@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -261,7 +261,10 @@ describe('comments and private data', () => {
 
   it('no file carries a path of the machine it was written on', () => {
     // Examples use /Users/dev, example.com and 203.0.113.x; real endpoints come from the environment
-    const needles = [homedir(), dirname(ROOT)].filter(p => p.length >= 8 && p.split(/[\\/]/).length > 2);
+    // A checkout under a shared temp root (a release worktree in /tmp, seen as /private/tmp on macOS) leaves only the
+    // home folder as a machine path: the temp root itself is named on purpose in code and tests
+    const temp = new Set(['/tmp', '/private/tmp', tmpdir(), realpathSync(tmpdir())]);
+    const needles = [homedir(), dirname(ROOT)].filter(p => p.length >= 8 && p.split(/[\\/]/).length > 2 && !temp.has(p));
     let found = '';
     try {
       found = execFileSync('git', ['grep', '--untracked', '-nIF', ...needles.flatMap(n => ['-e', n])], { cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
