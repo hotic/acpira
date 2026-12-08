@@ -92,6 +92,7 @@ val LocalLinkPress = staticCompositionLocalOf<LinkPress?> { null }
 
 /** The tag of the link whose glyph lies under [at]: a markdown link's is its url, a file path's the path */
 private fun linkAt(text: AnnotatedString, layout: TextLayoutResult, at: Offset): String? {
+  if (layout.layoutInput.text.length != text.length) return null
   val caret = layout.getOffsetForPosition(at)
   for (k in intArrayOf(caret, caret - 1)) {
     if (k < 0 || k >= text.length || !layout.getBoundingBox(k).contains(at)) continue
@@ -312,6 +313,8 @@ private fun Modifier.streamFade(text: AnnotatedString, fade: StreamFade, layout:
     .drawWithContent {
       drawContent()
       val l = layout() ?: return@drawWithContent
+      // Skip until onTextLayout catches up with a newly streamed text so getBoundingBox never indexes past the old layout.
+      if (l.layoutInput.text.length != text.length) return@drawWithContent
       val t = now
       var distance = 0
       var k = text.length - 1

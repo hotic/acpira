@@ -5,11 +5,10 @@ import android.graphics.Typeface
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -17,9 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.Constraints
 import cc.hotic.acpira.design.KaTeXFace
 import cc.hotic.acpira.design.KaTeXFont
 import cc.hotic.acpira.design.MathTokens
@@ -847,21 +848,44 @@ fun MathBlock(tex: String, modifier: Modifier = Modifier) {
   val density = LocalDensity.current
   val base = with(density) { WebType.text1.fontSize.toPx() } * MathTokens.displayScale
   val drawing = remember(tex, base) {
-    MathLayout(base, KaTeXFont.get(assets)).layout(TeXParser.parse(tex), MathStyle.display).drawing()
+    val box = MathLayout(base, KaTeXFont.get(assets)).layout(TeXParser.parse(tex), MathStyle.display)
+    // Skip path flattening when the laid-out box cannot fit Compose's Constraints bounds; fall back to raw TeX below.
+    if (fitsMathConstraints(box.width, box.height + box.depth)) box.drawing() else null
+  }
+  if (drawing == null) {
+    Text(
+      tex,
+      color = Palette.fg1,
+      style = WebType.mono,
+      modifier = modifier.fillMaxWidth().padding(vertical = Metrics.s0_5),
+    )
+    return
   }
   val ink = Palette.fg1
-  val width = ceil(drawing.width)
-  val canvas = with(density) { Modifier.size(width.toDp(), ceil(drawing.height).toDp()) }
-    .clearAndSetSemantics {}
-    .drawBehind {
-      drawPath(drawing.glyphs, ink)
-      drawPath(drawing.rules, ink)
-    }
+  val width = ceil(drawing.width).toInt()
+  val height = ceil(drawing.height).toInt()
+  val canvas: @Composable () -> Unit = {
+    Layout(
+      Modifier.clearAndSetSemantics {}.drawBehind {
+        drawPath(drawing.glyphs, ink)
+        drawPath(drawing.rules, ink)
+      },
+    ) { _, _ -> layout(width, height) {} }
+  }
   BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = Metrics.s0_5), contentAlignment = Alignment.Center) {
     if (!constraints.hasBoundedWidth || width <= constraints.maxWidth) {
-      Spacer(canvas)
+      canvas()
     } else {
-      Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { Spacer(canvas) }
+      Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { canvas() }
     }
   }
+}
+
+/** Whether [width] × [height] (in px) can be packed into Compose's [Constraints]. */
+internal fun fitsMathConstraints(width: Float, height: Float): Boolean {
+  if (!width.isFinite() || !height.isFinite() || width < 0f || height < 0f) return false
+  val w = ceil(width).toLong()
+  val h = ceil(height).toLong()
+  if (w > Int.MAX_VALUE || h > Int.MAX_VALUE) return false
+  return runCatching { Constraints.fixed(w.toInt(), h.toInt()) }.isSuccess
 }

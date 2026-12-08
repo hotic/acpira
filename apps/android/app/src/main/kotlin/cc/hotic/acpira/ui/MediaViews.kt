@@ -334,10 +334,17 @@ fun ImageSlot(source: MediaSource?, name: String?) {
 @Composable
 fun ImageCard(width: Dp, modifier: Modifier = Modifier, fill: @Composable () -> Unit, content: @Composable () -> Unit) {
   val shape = RoundedCornerShape(Metrics.rMd)
-  Box(Modifier.fillMaxWidth()) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Cap to the column before widthIn packs into Constraints: an extreme aspect ratio overflows Compose's
+    // 262,142 px SizeNode limit before intersecting with the parent's maxWidth.
+    val bounded = if (constraints.hasBoundedWidth) {
+      if (width.value.isFinite() && width < maxWidth) width.coerceAtLeast(Metrics.s0) else maxWidth
+    } else {
+      if (width.value.isFinite()) width.coerceIn(Metrics.s0, Metrics.contentW) else Metrics.agentImage
+    }
     Box(
       Modifier
-        .widthIn(max = width)
+        .widthIn(max = bounded)
         .fillMaxWidth()
         .height(Metrics.agentImage)
         .clip(shape)
