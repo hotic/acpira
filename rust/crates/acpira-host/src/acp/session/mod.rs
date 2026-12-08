@@ -159,6 +159,10 @@ pub trait SessionPolicy: Send + Sync {
   fn other_folders(&self, _cwd: &str) -> Vec<String> {
     vec![]
   }
+  /// Records a Codex MCP startup failure toast key; returns false when this engine already toasted the same failure
+  fn note_mcp_failure_toast(&self, _key: &str) -> bool {
+    true
+  }
 }
 
 /// Every answer the inert default
@@ -301,6 +305,8 @@ pub(crate) struct Core {
   /// Whether a turn has opened on the current process (`open_turn`, `open_goal_continuation`): before one has,
   /// `codex-acp` flushes `thread/resume` notices that do not belong to the settled turn before it (`codex_notices`)
   pub proc_turn_seen: bool,
+  /// Codex MCP startup failure toast texts already shown by this session, so a resumed process never repeats one
+  pub codex_mcp_toasted: HashSet<String>,
   pub startup_banner: Option<String>,
   /// The `/goal …` command a goal control steered into the running turn over `_session/goal`: its echo is dropped like
   /// a sent prompt's (`goal::is_command_echo`); cleared when the turn settles
@@ -584,6 +590,7 @@ impl AcpSession {
           phase: Phase::default(),
           replaying: false,
           proc_turn_seen: false,
+          codex_mcp_toasted: HashSet::new(),
           startup_banner: None,
           goal_steered: None,
           goal_due: false,

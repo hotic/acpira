@@ -366,6 +366,8 @@ struct State {
   idle_since: HashMap<String, tokio::time::Instant>,
   // Released sessions whose old agent process is still closing: reopening one waits for it (`release`)
   closing: HashMap<String, tokio::sync::watch::Receiver<bool>>,
+  // Codex MCP startup failure toast texts already shown by this engine (deduped across sessions and resumes)
+  mcp_failure_toasts: HashSet<String>,
 }
 
 /// A file a page shows, by (session, path)
@@ -513,6 +515,7 @@ impl SessionManager {
           remote_nodes: HashMap::new(),
           idle_since: HashMap::new(),
           closing: HashMap::new(),
+          mcp_failure_toasts: HashSet::new(),
         }),
         deps,
         pool,

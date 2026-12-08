@@ -59,7 +59,7 @@ impl AcpSession {
     }
     if c.acp_session_id.as_deref().is_some_and(|a| a != session_id) {
       if !c.replaying
-        && let Some(dropped) = self.codex_drop(&c, &session_id, &kind, &u)
+        && let Some(dropped) = self.codex_drop(&mut c, &session_id, &kind, &u, false)
       {
         drop(c);
         self.log_codex_drop(dropped);
@@ -129,7 +129,7 @@ impl AcpSession {
     if c.replaying && kind == "notice" {
       return;
     }
-    if let Some(dropped) = self.codex_drop(&c, &session_id, &kind, &u) {
+    if let Some(dropped) = self.codex_drop(&mut c, &session_id, &kind, &u, true) {
       drop(c);
       self.log_codex_drop(dropped);
       return;
@@ -645,7 +645,13 @@ impl AcpSession {
     if matches!(kind, "tool_call" | "tool_call_update")
       && let Some(report) = codex_notices::mcp_startup_report(u)
     {
-      return Some(CodexDrop::Mcp(report));
+      let toast = if allow_toast && matches!(report, codex_notices::McpStartupReport::Failed { .. }) {
+        let text = report.toast_text();
+        c.codex_mcp_toasted.insert(text.clone()).then_some(text)
+      } else {
+        None
+      };
+      return Some(CodexDrop::Mcp { report, toast });
     }
     None
   }
@@ -653,13 +659,17 @@ impl AcpSession {
   fn log_codex_drop(&self, dropped: CodexDrop) {
     match dropped {
       CodexDrop::Notice(head) => self.log(&format!("codex notice ignored: {head}")),
-      CodexDrop::Mcp(report) => match &report {
+      CodexDrop::Mcp { report, toast } => match &report {
         codex_notices::McpStartupReport::Skipped { server, detail } => {
           self.log(&format!("codex MCP `{server}` skipped: {detail}"));
         }
         codex_notices::McpStartupReport::Failed { server, detail } => {
           self.log(&format!("codex MCP `{server}` startup failed: {detail}"));
-          self.notify(&report.toast_text());
+          if let Some(text) = toast
+            && self.deps.policy.note_mcp_failure_toast(&text)
+          {
+            self.notify(&text);
+          }
         }
       },
     }
@@ -668,7 +678,7 @@ impl AcpSession {
 
 enum CodexDrop {
   Notice(String),
-  Mcp(codex_notices::McpStartupReport),
+  Mcp { report: codex_notices::McpStartupReport, toast: Option<String> },
 }
 
 /// The newest text the host sent the agent: the last steer into the current agent turn, else the prompt that opened it
@@ -775,33 +785,45 @@ mod tests {
     assert!(s.core.lock().state.turns.is_empty());
     assert!(notices.lock().is_empty());
 
-    // Failed server: toasted and logged, still no orphan AgentTurn
-    s.on_update(json!({
-      "sessionId": "codex-thread-1",
-      "update": {
-        "sessionUpdate": "tool_call",
-        "toolCallId": "mcp_startup.blockbench.2222",
-        "kind": "other",
-        "title": "mcp__blockbench__startup",
-        "status": "failed",
-        "content": [{
-          "type": "content",
-          "content": { "type": "text", "text": "[codex-acp forwarded startup error] MCP server `blockbench` failed to start: missing binary" }
-        }]
-      }
-    }));
+    // Failed server: toasted once and logged, still no orphan AgentTurn
+    let fail = |id: &str, text: &str| {
+      json!({
+        "sessionId": "codex-thread-1",
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": id,
+          "kind": "other",
+          "title": "mcp__blockbench__startup",
+          "status": "failed",
+          "content": [{ "type": "content", "content": { "type": "text", "text": text } }]
+        }
+      })
+    };
+    s.on_update(fail("mcp_startup.blockbench.2222", "[codex-acp forwarded startup error] MCP server `blockbench` failed to start: missing binary"));
+    // Repeating the same failure (e.g. after resume) logs only without toasting again
+    s.on_update(fail("mcp_startup.blockbench.3333", "[codex-acp forwarded startup error] MCP server `blockbench` failed to start: missing binary"));
+    // A distinct error or server still toasts once
+    s.on_update(fail("mcp_startup.blockbench.4444", "[codex-acp forwarded startup error] MCP server `blockbench` failed to start: auth required"));
     assert!(s.core.lock().state.turns.is_empty());
-    assert_eq!(notices.lock().as_slice(), ["MCP server `blockbench` failed to start: missing binary"]);
+    assert_eq!(
+      notices.lock().as_slice(),
+      [
+        "MCP server `blockbench` failed to start: missing binary",
+        "MCP server `blockbench` failed to start: auth required",
+      ]
+    );
   }
 
-  fn antigravity_session() -> (Arc<AcpSession>, tempfile::TempDir) {
+  fn antigravity_session() -> (Arc<AcpSession>, Arc<parking_lot::Mutex<Vec<String>>>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
+    let notices = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let notify_sink = notices.clone();
     let deps = SessionDeps {
       registry: Arc::new(AgentRegistry::new(&json!({}))),
       log: Arc::new(|_| {}),
       on_change: Arc::new(|_, _| {}),
       blobs: TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None),
-      notify: None,
+      notify: Some(Arc::new(move |msg: &str| notify_sink.lock().push(msg.to_owned()))),
       accounts: None,
       policy: Arc::new(InertPolicy),
       pool: None,
@@ -819,12 +841,12 @@ mod tests {
       c.acp_session_id = Some("10000000-0000-4000-8000-000000000001".into());
       c.status = SessionStatus::Ready;
     }
-    (s, dir)
+    (s, notices, dir)
   }
 
   #[tokio::test]
   async fn antigravity_child_tool_calls_never_split_root_prose_or_open_root_late_reply() {
-    let (s, _dir) = antigravity_session();
+    let (s, _notices, _dir) = antigravity_session();
     let root = "10000000-0000-4000-8000-000000000001";
     let child = "20000000-0000-4000-8000-000000000002";
     {
@@ -910,7 +932,7 @@ mod tests {
     use acpira_shared::subagents::{RelayMode, SubagentHarness};
     use crate::acp::transcript::subagent_tree::{RelayOpen, RouteCtx};
 
-    let (s, _dir) = antigravity_session();
+    let (s, notices, _dir) = antigravity_session();
     let thread = "t-codex-1";
     let route = crate::acp::session::relay::route_key(thread);
     let node_id = {
@@ -976,6 +998,20 @@ mod tests {
     }));
     s.on_update(json!({
       "sessionId": route,
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "mcp_startup.planetscale.2222",
+        "kind": "other",
+        "title": "mcp__planetscale__startup",
+        "status": "failed",
+        "content": [{
+          "type": "content",
+          "content": { "type": "text", "text": "[codex-acp forwarded startup error] MCP server `planetscale` failed to start: The planetscale MCP server is not logged in." }
+        }]
+      }
+    }));
+    s.on_update(json!({
+      "sessionId": route,
       "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "文件快照核对。" } }
     }));
     // Error notices always stay even before `turn_seen` is set
@@ -1005,6 +1041,7 @@ mod tests {
     assert_eq!(texts, ["我会沿文件快照核对。"]);
     assert_eq!(notice_titles, ["Rate limit exceeded"]);
     assert_eq!(tool_count, 0);
+    assert!(notices.lock().is_empty(), "summoned codex child MCP startup failure must log only without toasting");
   }
 
   #[test]

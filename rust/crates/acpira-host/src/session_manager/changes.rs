@@ -396,6 +396,10 @@ impl SessionPolicy for ManagerPolicy {
   fn other_folders(&self, cwd: &str) -> Vec<String> {
     self.me.upgrade().map(|m| m.state.lock().categories.other_folders(cwd)).unwrap_or_default()
   }
+
+  fn note_mcp_failure_toast(&self, key: &str) -> bool {
+    self.me.upgrade().is_none_or(|m| m.state.lock().mcp_failure_toasts.insert(key.to_owned()))
+  }
 }
 
 #[cfg(test)]
@@ -577,5 +581,17 @@ mod tests {
     // `forget` clears `change_memo` entry without leaking
     mgr.forget("s2");
     assert!(!mgr.state.lock().change_memo.contains_key("s2"));
+  }
+
+  #[tokio::test]
+  async fn mcp_failure_toasts_dedup_across_sessions_in_one_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = test_manager(dir.path(), None);
+    let p1 = mgr.session_deps().policy;
+    let p2 = mgr.session_deps().policy;
+    let msg = "MCP server `planetscale` failed to start: not logged in";
+    assert!(p1.note_mcp_failure_toast(msg));
+    assert!(!p2.note_mcp_failure_toast(msg), "a second session in the same engine must not repeat the same MCP failure toast");
+    assert!(p2.note_mcp_failure_toast("MCP server `other` failed to start: missing binary"));
   }
 }
