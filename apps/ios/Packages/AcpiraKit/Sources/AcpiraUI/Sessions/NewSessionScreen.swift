@@ -133,6 +133,9 @@ struct NewSessionScreen: View {
     .environment(\.agentAccent, Palette.accent(for: draft.agent))
     .environment(\.hiddenModels, model.settings?.hiddenOptions[draft.agent] ?? [:])
     .environment(\.sessionActions, SessionActions(toast: { model.show($0, icon: $1) }))
+    // `@` summons the personas before the first prompt too; file search stays off: the engine searches the shown
+    // session's folder and there is no session yet
+    .environment(\.mentionPersonas, model.personas)
     // Staged photos open in a Lightbox, as in a chat (the draft has no blobs of its own: they are inline pixels)
     .modifier(MediaLayer(session: draft.id, loader: model.media))
   }
