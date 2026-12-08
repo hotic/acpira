@@ -34,6 +34,7 @@ import { playWhoosh } from '../effects/whoosh';
 import { useDocumentHidden } from '../chrome/motion';
 import { FILES_TAB, allLiveTabs, anyTab, isCommitReview, isFileView, panel, panelState, usePanel, viewKey, type LineRange, type PanelTab, type PanelView, type TabGroup } from './store';
 import { TerminalFrame } from './TerminalFrame';
+import { useTabDrag } from './tabDrag';
 
 // The desktop app's tool panel (picked in the LAB, lab/desk-panel.preview, 2026-10-23): right of the chat sheet on the
 // window canvas, closed until something asks for it (a file link or edit row, ⌥⌘B, its toggle, open_browser). Its tabs sit
@@ -282,37 +283,39 @@ export const tabTitle = (tab: PanelTab) => (tab.kind === 'terminal' ? `${tabLabe
 // close button's hover box is then as far from the tab's side as from its top and bottom. The width cap is a plain length:
 // a percentage in it (min(cap, 100%)) is dropped when the tab list sizes itself to its tabs, so a long title widened the
 // list to the whole name while the tab stopped at the cap, leaving a gap before "+". A narrow list still shrinks the tab
-const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors';
+// A tab held in a drag (`data-dragging`, panel/tabDrag.ts) lies over the tabs it passes, its title at full strength
+const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors data-dragging:z-10 data-dragging:text-fg-1';
 
 // Both desktop layouts shrink tab titles before scrolling. Keep the selected tab whole when
 // its container resizes, without scrollIntoView moving any of the shell's ancestor scrollports.
-export function PanelTabList({ children }: { children: ReactNode }) {
+// `onMove`: its tabs drag along it to reorder (panel/tabDrag.ts), `split` keeping the tabs before that index apart from the rest
+export function PanelTabList({ children, onMove, split }: { children: ReactNode; onMove?: (from: number, to: number) => void; split?: number }) {
   // Arrows move the focus only: a tab here can hold a terminal or a page, so Enter / Space opens it
   const { ref, onKeyDown } = useRoving<HTMLDivElement>();
+  const drag = useTabDrag(ref, onMove, split);
   const { font, density } = useAppearance();
   const locale = useLocale();
   const reveal = useCallback(() => {
     const list = ref.current;
     if (!list) return;
+    // Compare fractional boxes: at 110% page zoom WebKit reports scrollWidth 26 and clientWidth 25 for a whole "文件".
+    const text = document.createRange();
+    const textWidth = (label: HTMLElement) => {
+      text.selectNodeContents(label);
+      return text.getBoundingClientRect().width;
+    };
     const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    // The selected tab's floor (--panel-tab-on-min) never exceeds its own natural width: a short title ("Files") was
-    // padded out with blank room after its close button whenever it was selected. Natural width = where its last part
-    // ends, plus the title's truncated overflow and the trailing padding. Set before the squeeze check below, which
-    // otherwise measures the other tabs while the bare floor still squeezes them. Not rounded up: the list sizes to the
-    // tabs' natural widths (the floor's `100%` drops out of that), so a floor even a fraction over the selected tab's
-    // natural width takes it from the others, and WebKit then saw a whole "文件" next to "新标签页" as truncated
+    // Cap the selected tab's floor at its natural width, so a short title neither gains blank room nor squeezes its neighbours.
+    // Set it before measuring which labels actually need to hide below.
     const label = active?.querySelector<HTMLElement>('[data-tab-label]');
     const last = active?.lastElementChild;
     if (active && label && last) {
-      const style = getComputedStyle(active);
-      const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(style.paddingRight);
-      const fit = end - active.getBoundingClientRect().left + label.scrollWidth - label.clientWidth;
+      const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(getComputedStyle(active).paddingRight);
+      const fit = end - active.getBoundingClientRect().left - label.getBoundingClientRect().width + textWidth(label);
       const floor = `${fit}px`;
       if (active.style.getPropertyValue('--tab-fit') !== floor) active.style.setProperty('--tab-fit', floor);
     }
-    // A title squeezed narrower than two letters shows a sliver of a glyph, too narrow for its ellipsis: hide it and leave
-    // the icon. Hidden by opacity, so the measure stays the same. Only a truncated title counts: a whole two-character CJK
-    // title ("文件") is itself about 2em wide, and WebKit's rounding put it just under, hiding a label that fit.
+    // Hide only truly clipped titles with less than two letters' room. Opacity keeps their measured width unchanged.
     // Batch all layout/style reads before any opacity writes (all tab labels share the same font size).
     const titles = list.querySelectorAll<HTMLElement>('[data-tab-label]');
     if (titles.length) {
@@ -320,7 +323,8 @@ export function PanelTabList({ children }: { children: ReactNode }) {
       const opacities = new Array<string>(titles.length);
       for (let i = 0; i < titles.length; i++) {
         const title = titles[i]!;
-        const squeezed = title.scrollWidth > title.clientWidth && title.clientWidth < minWidth;
+        const width = title.getBoundingClientRect().width;
+        const squeezed = width < minWidth && textWidth(title) - width > 0.5;
         opacities[i] = squeezed ? '0' : '';
       }
       for (let i = 0; i < titles.length; i++) {
@@ -355,7 +359,7 @@ export function PanelTabList({ children }: { children: ReactNode }) {
       document.fonts?.removeEventListener('loadingdone', reveal);
     };
   }, [reveal]);
-  return <div ref={ref} role="tablist" aria-label={t('panel.label')} onKeyDown={onKeyDown} className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">{children}</div>;
+  return <div ref={ref} role="tablist" aria-label={t('panel.label')} onKeyDown={onKeyDown} {...drag} className={cn('flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]', onMove && 'select-none')}>{children}</div>;
 }
 
 // A tab "+" just made sits under the pointer, its icon where the close button would show: it keeps the icon until the
@@ -526,7 +530,12 @@ function ToolPanel(p: ToolPanelProps) {
           on the Files tree's leading edge (panel.css --tree-lead), so the tab and the filter under it line up; a narrow
           window's panel covers the title row, and --tabs-lead (panel.css) starts the tabs after the traffic lights */}
       <div data-drag-region data-panel-tabs className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-[calc(var(--start-x)+var(--ctl)+var(--gap)+var(--caps-w,0px))] pl-[var(--tabs-lead,var(--start-x))]">
-        <PanelTabList>
+        <PanelTabList onMove={(from, to) => {
+          const tab = s.tabs[from];
+          if (!tab) return;
+          panel.moveTab(tab.id, s.tabs[to]!.id);
+          panel.select(tab.id);
+        }}>
           {s.tabs.map((tab, index) => {
             const Icon = TAB_ICON[tab.kind];
             const face = tab.kind === 'files' ? filesTabFace(s.views[viewKey(tab.id, p.root, p.sessionId)]) : { label: tabLabel(tab), title: tabTitle(tab) };

@@ -188,7 +188,7 @@ function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = fa
     ? raw.filter((t): t is PanelTab => !!t && typeof t.id === 'string' && (
         (m.browser && t.kind === 'browser')
         || t.kind === 'new'
-        || (m.files && t.kind === 'files' && t.id !== FILES_TAB)
+        || (m.files && t.kind === 'files')
         || (m.terminal && t.kind === 'terminal' && typeof t.cwd === 'string')
         || (t.kind === 'plugin' && typeof t.plugin === 'string' && typeof t.piece === 'string')
         || t.kind === 'context'
@@ -201,9 +201,15 @@ function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = fa
         return rest;
       })
     : [];
-  if (m.files && !filesClosed) return [FILES, ...list];
+  // The first Files tab is saved only where it was dragged off the front (`savedTabs`); else it is implied there
+  if (m.files && !filesClosed && !list.some(t => t.id === FILES_TAB)) return [FILES, ...list];
   return list.length ? list : [m.files ? FILES : { id: nextId('new'), kind: 'new' }];
 }
+
+// The tabs as saved: the first Files tab only where a drag left it after another tab; at the front (or closed) it goes
+// unsaved, as before tabs could move, so a state saved either way restores the same
+const savedTabs = (tabs: PanelTab[]) => (tabs.findIndex(t => t.id === FILES_TAB) > 0 ? tabs : tabs.filter(t => t.id !== FILES_TAB));
+const hasFiles = (tabs: PanelTab[]) => tabs.some(t => t.id === FILES_TAB);
 
 function validSlot(raw: SavedSlot | undefined, m: PanelModules = ALL_MODULES, slotFolder?: string): PanelSlot {
   const tabs = validTabs(raw?.tabs, m, raw?.filesClosed === true, slotFolder);
@@ -324,11 +330,11 @@ function persist(s: PanelState) {
   const savedSlots: Record<string, SavedSlot> = {};
   for (const [k, v] of Object.entries(slots)) {
     if (!v) continue;
-    const rest = v.tabs.filter(t => t.id !== FILES_TAB);
-    const closed = files && rest.length === v.tabs.length;
+    const rest = savedTabs(v.tabs);
+    const closed = files && !hasFiles(v.tabs);
     if (rest.length || v.tab !== FILES_TAB || closed) savedSlots[k] = { tabs: rest, tab: v.tab, ...(closed ? { filesClosed: true } : {}) };
   }
-  const mainTabs = tabs.filter(t => t.id !== FILES_TAB);
+  const mainTabs = savedTabs(tabs);
   setWebviewState(KEY, {
     open,
     ...(files ? {} : { files: false }),
@@ -337,7 +343,7 @@ function persist(s: PanelState) {
     scope,
     tabs: mainTabs,
     tab,
-    ...(files && mainTabs.length === tabs.length ? { filesClosed: true } : {}),
+    ...(files && !hasFiles(tabs) ? { filesClosed: true } : {}),
     ...(Object.keys(savedSlots).length ? { slots: savedSlots } : {}),
     width,
     treeW,
@@ -420,6 +426,14 @@ function withOpened(s: PanelState, rootKey: string, view: PanelView | null | und
       : s.opened;
   }
   return { ...s.opened, [r]: [...list, entry] };
+}
+
+// `list` with the item at `from` moved to `to` (a tab dragged along its strip)
+export function moveAt<T>(list: readonly T[], from: number, to: number): T[] {
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  if (item !== undefined) next.splice(to, 0, item);
+  return next;
 }
 
 let ids = 0;
@@ -669,9 +683,24 @@ export const panel = {
     const next = now && sameView(now, view) ? rest[Math.min(Math.max(at, 0), rest.length - 1)] : now;
     update({ views: { ...s.views, [r]: next }, opened: { ...s.opened, [r]: rest } });
   },
+  // The files layout: the stage's file tabs `views` (as shown, the one open but never listed included) in the order a
+  // drag left them
+  moveView(key: string, views: readonly PanelView[], from: number, to: number) {
+    if (from === to) return;
+    const s = current();
+    update({ opened: { ...s.opened, [openedKeyOf(key)]: moveAt(views, from, to).map(v => (v === 'review' ? v : tabEntry(v))) } });
+  },
   setExpanded(root: string, fn: (open: string[]) => string[]) {
     const s = current();
     update({ expanded: { ...s.expanded, [root]: fn(s.expanded[root] ?? []) } });
+  },
+  // The tab `id` dragged to where the tab `to` stands, the tabs between stepping aside
+  moveTab(id: string, to: string) {
+    const s = current();
+    const from = s.tabs.findIndex(t => t.id === id);
+    const at = s.tabs.findIndex(t => t.id === to);
+    if (from < 0 || at < 0 || from === at) return;
+    update({ tabs: moveAt(s.tabs, from, at) });
   },
   // A new-tab page; its id, so the "+" that made it can keep the pointer from closing it
   newTab(): string {

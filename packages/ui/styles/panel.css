@@ -89,6 +89,10 @@
   /* The panel lies on the canvas: sticky rows and the line numbers paint that, not the sheet's colour */
   [data-tool-panel-wrap] { --panel-bg: var(--canvas, var(--bg-0)); background: var(--panel-bg); flex-shrink: 0; }
   [data-tool-panel-wrap] > [data-tool-panel] { contain: layout style paint; }
+  /* A tab held in a drag (panel/tabDrag.ts) passes over the tabs sliding out from under it: its tint lies on the strip's own
+     surface, so their titles never show through. Images, since the tab's bg-* utilities set only the colour under them */
+  [role="tablist"] > [data-dragging] { background-image: linear-gradient(var(--hover), var(--hover)), linear-gradient(var(--panel-bg, var(--bg-0)), var(--panel-bg, var(--bg-0))); }
+  [role="tablist"] > [data-dragging][aria-selected="true"] { background-image: linear-gradient(var(--active), var(--active)), linear-gradient(var(--panel-bg, var(--bg-0)), var(--panel-bg, var(--bg-0))); }
   /* Docked open it shrinks before the chat, whose basis beside it is --tool-main-min (Shell.tsx): without that the panel
      kept its default width and a window just under the files layout's tier left the chat a sliver. A ratio, since a
      factor under one on the chat would leave the overflow unshared once the panel stops at its narrowest (flex scales the
