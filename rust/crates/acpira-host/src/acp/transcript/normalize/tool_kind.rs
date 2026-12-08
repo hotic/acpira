@@ -648,7 +648,25 @@ fn droid_tool(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) 
     let target = stopped_command(u).or_else(|| str_arg(raw, "task_id").map(|id| Target { mono: true, ..plain(id) }));
     return Some(NamedTool { verb: "verb.kill", target, meta: None, steps: None });
   }
+  if name == Some("TaskOutput") {
+    return task_output(title, raw);
+  }
   None
+}
+
+/// Droid 1.28.0 `TaskOutput` reads a `Task` it started: the title names that task as `Wait for <type>: <description>`,
+/// `Check …` when `block` is false, and the bare `task` when the id names no subagent task. Its result update carries
+/// neither title nor input, so the row keeps what the call set
+fn task_output(title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
+  let title = title.map(str::trim).filter(|t| !t.is_empty());
+  if title.is_none() && raw.is_none() {
+    return None;
+  }
+  let checked = title.and_then(|t| t.strip_prefix("Check "));
+  let check = checked.is_some() || raw.and_then(|r| r.get("block")) == Some(&Value::Bool(false));
+  let rest = checked.or_else(|| title.and_then(|t| t.strip_prefix("Wait for ")));
+  let target = rest.map(str::trim).filter(|r| !r.is_empty() && *r != "task").map(plain);
+  Some(NamedTool { verb: if check { "verb.subagentStatus" } else { "verb.awaitSubagent" }, target, meta: None, steps: None })
 }
 
 /// The command a `TaskStop` result names (`{ message, task_id, task_type, command }`, as JSON text or blocks of it)

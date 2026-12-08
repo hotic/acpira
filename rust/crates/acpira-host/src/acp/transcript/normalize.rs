@@ -812,6 +812,33 @@ mod retitled_row_tests {
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("show_image, github: create_issue")));
   }
 
+  // Droid 1.28.0 `TaskOutput`: titled after the Task it reads, the child named in `_meta`; the result update has no title
+  #[test]
+  fn droid_task_output_reads_as_waiting_for_its_subagent() {
+    let mut s = NormalizeState::new(vec![]);
+    let call = |id: &str, title: &str, block: bool| {
+      json!({
+        "sessionUpdate": "tool_call", "toolCallId": id, "name": "TaskOutput", "title": title, "kind": "execute", "status": "pending",
+        "rawInput": { "task_id": "c0ffee", "block": block, "timeout": 30000 },
+        "_meta": { "subagent_session_info": { "session_id": "c0ffee", "message_start_index": 0 } },
+      })
+    };
+    apply_update(&mut s, &call("w", "Wait for Explorer: Classify rust host acp hunks", true));
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "w", "name": "TaskOutput", "status": "completed", "rawOutput": { "text": "report" } }));
+    let b = row(&mut s, "w");
+    assert_eq!((b.kind, b.verb_key.as_deref(), b.target.as_deref()), (ToolKind::Other, Some("verb.awaitSubagent"), Some("Explorer: Classify rust host acp hunks")));
+    assert_eq!(b.subagent_id, None, "the wait is not the delegation row");
+
+    apply_update(&mut s, &call("c", "Check Worker: Fix flaky test", false));
+    let b = row(&mut s, "c");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.subagentStatus"), Some("Worker: Fix flaky test")));
+
+    // An id naming no subagent task leaves droid's placeholder `task`, which only repeats the verb
+    apply_update(&mut s, &call("u", "Wait for task", true));
+    let b = row(&mut s, "u");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.awaitSubagent"), None));
+  }
+
   #[test]
   fn droid_tool_search_loads_clean_tool_names_without_special_tool_hijack() {
     let mut s = NormalizeState::new(vec![]);
