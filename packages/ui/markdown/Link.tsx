@@ -2,6 +2,7 @@ import { isValidElement, useContext, type ComponentProps, type KeyboardEvent, ty
 import type { ExtraProps } from 'streamdown';
 import { vscodeApi } from '../vscodeApi';
 import { cn } from '../ui/cn';
+import { InlineShortcutHint } from '../ui/ShortcutHint';
 import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
 import { FileMenu } from './ImageMenu';
 import { OpenSessionContext, OpenToolFileContext, decodeSessionHref, parseCodeSessionLink, parseFileLink, parseLinkTarget, parseWrappedLink, type FileLink } from './fileLinks';
@@ -53,18 +54,23 @@ export function Link({ href, children, node: _node, ...rest }: ComponentProps<'a
   return file && openFile ? <FileMenu path={file.path} line={file.line}>{anchor}</FileMenu> : anchor;
 }
 
-export function InlineFileCode({ children, className, node: _node, ...rest }: ComponentProps<'code'> & ExtraProps) {
+// Only a whole key chord gets the shortcut treatment, not paths or code that happen to contain a key glyph.
+const MAC_KEY_CHORD = /^[⌃⌥⇧⌘]{1,4}(?: *(?:\+ *)?(?:[a-z\d`.,;'/=[\]\\+\-↵⇥␣↑↓←→⌫⌦⎋]|F(?:[1-9]|1[0-2])))?$/i;
+
+export function InlineCode({ children, className, node: _node, ...rest }: ComponentProps<'code'> & ExtraProps) {
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
-  const text = openFile || openSession ? textOf(children) : '';
+  const text = textOf(children);
   // A session link in backticks (bare or a whole `[title](link)`) opens the session, showing the label when there is one
   const session = openSession ? parseCodeSessionLink(text) : undefined;
   if (session) return <CodeLink className={className} title={session.label ? undefined : session.id} label={session.label ?? children} open={() => openSession!(session.id)} rest={rest} />;
   // Some models wrap the whole `[label](file:///…)` link in backticks; show the label, open the target.
   const wrapped = openFile ? parseWrappedLink(text) : undefined;
   const file = wrapped?.file ?? (openFile ? parseFileLink(text) : undefined);
-  if (!openFile || !file) return <code className={className} {...rest}>{children}</code>;
-  return <CodeLink className={className} title={file.path} label={wrapped ? wrapped.label : children} open={() => openFile(file.path, file.line)} file={file} rest={rest} />;
+  if (openFile && file) return <CodeLink className={className} title={file.path} label={wrapped ? wrapped.label : children} open={() => openFile(file.path, file.line)} file={file} rest={rest} />;
+  return MAC_KEY_CHORD.test(text)
+    ? <code className={className} {...rest} data-inline-shortcut><InlineShortcutHint value={text} /></code>
+    : <code className={className} {...rest}>{children}</code>;
 }
 
 function CodeLink({ className, title, label, open, file, rest }: { className?: string; title?: string; label: ReactNode; open: () => void; file?: FileLink; rest: ComponentProps<'code'> }) {

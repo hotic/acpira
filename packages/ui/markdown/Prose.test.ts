@@ -25,6 +25,14 @@ describe('markdown prose', () => {
     expect(html).not.toContain('**');
   });
 
+  it.each([['settled', prose], ['streaming', streamingProse]] as const)('keeps shortcut text copyable in %s replies without restyling code', (_mode, render) => {
+    const html = render('直接 `⌘V` 粘贴；也可以按 `⌃⌥⇧⌘↵` 或 `⌘ + V`。`Ctrl+V` 和 `echo ⌘V`。');
+    const inlines = [...html.matchAll(/<code([^>]*)>([\s\S]*?)<\/code>/g)];
+    expect(inlines.map(([, , body]) => body!.replace(/<[^>]+>/g, ''))).toEqual(['⌘V', '⌃⌥⇧⌘↵', '⌘ + V', 'Ctrl+V', 'echo ⌘V']);
+    const shapes = inlines.map(([, , body]) => body!.match(/<svg\b[^>]*aria-hidden="true"/g)?.length ?? 0);
+    expect(shapes).toEqual([1, 5, 1, 0, 0]);
+  });
+
   it('shows a still-streaming reply at once when its thread mounts quietly', () => {
     // A session reopened while its turn is held open: the reply was already on screen and must not replay
     const block = { type: 'text', markdown: '计划草稿已经落盘', streaming: true } as never;
