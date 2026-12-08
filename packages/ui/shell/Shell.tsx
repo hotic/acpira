@@ -849,7 +849,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       <WidgetPromptContext.Provider value={widgetPrompt}>
                         <TurnActionsContext.Provider value={turnActions}>
                           <SidekickModelsContext.Provider value={sidekickModels}>
-                          <Thread key={p.activeSessionId} session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
+                          <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
                             onPermission={onPermission} searchBridge={searchBridge} />

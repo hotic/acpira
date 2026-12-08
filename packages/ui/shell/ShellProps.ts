@@ -90,7 +90,7 @@ export interface ShellProps {
   on: ShellHandlers;
   // Opens the settings page (a local view swap, not a host action — hence not part of ShellHandlers), at `page` when given
   onOpenSettings?: (page?: SettingsPage) => void;
-  // For replaying the entrance animation: remounts the conversation when it changes
+  // Replay the transcript without replacing its scrollport.
   replayKey?: number | string;
   // The session on screen is a kept copy shown at once on a switch, and the host's reply with what happened while the
   // reader was away has not landed yet: the thread shows that reply in place, without entrances or paced text

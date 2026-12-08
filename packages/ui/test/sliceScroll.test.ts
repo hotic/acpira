@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { captureSliceScroll, clearSelfScroll, markSelfScroll, overriddenBy, peekSelfScroll, pinTranscriptBottom, readerScrolling, restoreSliceScroll } from '../chat/sliceScroll';
+import { captureSliceScroll, clearSelfScroll, markSelfScroll, overriddenBy, peekSelfScroll, pinTranscriptBottom, readerScrolling, resetReaderScroll, restoreSliceScroll } from '../chat/sliceScroll';
 
 // Model the browser's rounded scrollHeight separately from its fractional layout and scroll offset.
 function transcript(step: number, bottom: boolean, initialHeight = 1000.25) {
@@ -133,6 +133,19 @@ describe('history slices and the reader\'s own scroll', () => {
     readerScrolling(view.scroller);
     view.fire('scroll');
     expect(readerScrolling(view.scroller)).toBe(false);
+  });
+
+  it('lets the new transcript land slices after switching while a wheel was in flight', () => {
+    const view = reader();
+    readerScrolling(view.scroller);
+    view.fire('wheel');
+    expect(readerScrolling(view.scroller)).toBe(true);
+    resetReaderScroll(view.scroller);
+    // The new transcript's pin or an event queued by the old one is not new input.
+    view.fire('scroll');
+    expect(readerScrolling(view.scroller)).toBe(false);
+    view.fire('wheel');
+    expect(readerScrolling(view.scroller)).toBe(true);
   });
 
   it('lets a slice land for a reader stopped at the top of what is mounted', () => {

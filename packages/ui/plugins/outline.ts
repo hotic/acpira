@@ -141,20 +141,25 @@ export function useSessionOutline(scroller: RefObject<HTMLElement | null>, sessi
       };
       publish();
     });
+    let scrollFrame = 0;
     const go = (turn: number) => {
       if (!live.current.starts.includes(turn)) return;
+      cancelAnimationFrame(scrollFrame);
       live.current.nav.release();
       live.current.nav.mount(turn);
       let tries = 0;
       const find = () => {
+        scrollFrame = 0;
         const target = el.querySelector<HTMLElement>(`[data-exchange-start="${turn}"]`);
         if (target) target.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-        else if (++tries < SCROLL_WAIT_FRAMES) requestAnimationFrame(find);
+        else if (++tries < SCROLL_WAIT_FRAMES) scrollFrame = requestAnimationFrame(find);
       };
       find();
     };
     setScrollToExchange(go);
     return () => {
+      // A queued jump must not find the same turn index in the next transcript in this scrollport.
+      cancelAnimationFrame(scrollFrame);
       unsubscribe();
       stop?.();
       setScrollToExchange(undefined, go);

@@ -112,7 +112,7 @@ describe('PlanBar dock visibility', () => {
   });
 
   it('renders the live plan over the thread without shrinking its scroll viewport', () => {
-    const thread = shellSource.indexOf('<Thread key=');
+    const thread = shellSource.indexOf('<Thread ');
     const dock = shellSource.indexOf('data-plan-dock');
     const connecting = shellSource.indexOf('<ConnectingNotice ', dock);
     const measured = shellSource.indexOf('<div ref={planDock}>', dock);
