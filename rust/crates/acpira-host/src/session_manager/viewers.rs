@@ -209,9 +209,7 @@ impl SessionManager {
       Some(InitialView::MostRecent { most_recent: true }) => self.most_recent_except(shell.as_ref(), None),
       _ => None,
     };
-    if let Some(id) = &id {
-      self.mark_read(id);
-    }
+    let read = id.as_deref().is_some_and(|id| self.mark_read(id));
     let mut st = self.state.lock();
     let v = Arc::new(Viewer {
       id: self.viewer_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -232,6 +230,10 @@ impl SessionManager {
       tokio::spawn(async move { m.seed_projects().await });
     }
     self.viewers_moved();
+    // An already loaded session skips selection on attach. Notify other viewers, including the SSH peer's list view.
+    if read {
+      self.emit_sessions();
+    }
     v
   }
 

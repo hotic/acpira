@@ -206,6 +206,16 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   assert_eq!(m.active_id().as_deref(), Some(id.as_str()), "leaving the phone must keep the desktop's view");
   m.m.detach(&phone);
 
+  // Reopening a still-live session after its last peer view detached attaches a new view on the host. The list
+  // subscription must hear that it was read, even though opening it does not start an agent or change its transcript.
+  m.handle(json!({ "type": "deselectSession", "id": id })).await;
+  m.handle(json!({ "type": "setSessionUnread", "id": id, "unread": true })).await;
+  let state = || m.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["state"].clone();
+  wait(&m, "an unread mark with no peer view", 5000, || state() == "unread").await;
+  m.handle(json!({ "type": "selectSession", "id": id })).await;
+  wait(&m, "the reopened host session", 5000, || m.active().is_some_and(|v| v["id"] == id.as_str())).await;
+  wait(&m, "the list clearing the reopened session's unread mark", 5000, || state().is_null()).await;
+
   // A deletion completes through the list view, so leaving the shown view cannot swallow its receipt. Undo still routes
   // to the host after the id has left its list (and the shown view was detached here).
   m.handle(json!({ "type": "deleteSession", "id": id, "requestId": "host-delete" })).await;
