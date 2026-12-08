@@ -19,6 +19,8 @@ struct UserMessageCard: View {
   var goal = false
   #if canImport(UIKit)
   @State private var selection = TextSelectionScope()
+  @State private var selectRequested = false
+  @Environment(\.deferSelectionSurface) private var deferSelection
   #endif
   @Environment(\.sessionActions) private var actions
   @Environment(\.promptCommands) private var commands
@@ -40,6 +42,10 @@ struct UserMessageCard: View {
         // Packed to the bubble's right edge and never wider than the column: long names truncate, pills wrap
         if !attachments.isEmpty { TurnAttachments(attachments: attachments) }
         if !shown.isEmpty {
+          #if canImport(UIKit)
+          let hasPromptMarks = hasMarks(shown)
+          let mountSelection = !deferSelection || selectRequested || hasPromptMarks
+          #endif
           // Keep native text drawing: a custom TextRenderer can leave multi-screen prompts blank in a live scroll view.
           // The font, line boxes and CJK wrapping still match the selection surface.
           Text(markedPrompt(shown, names: marks))
@@ -49,13 +55,14 @@ struct UserMessageCard: View {
             .foregroundStyle(Palette.fgStrong)
             .fixedSize(horizontal: false, vertical: true)
             #if canImport(UIKit)
-            .accessibilityHidden(true)
+            .accessibilityHidden(mountSelection)
             .overlay {
-              // Only a prompt that holds a pill needs the surface's text laid out for the painter; any other
-              // keeps it back until touched, as a reply's paragraphs do
-              TextSelectionSurface(text: selectionContent(shown, style: WebType.text1), actions: promptActions(edit: edit),
-                                   marks: hasMarks(shown) ? marks : nil)
-                .environment(\.textSelectionScope, selection)
+              if mountSelection {
+                // Only a prompt holding a pill or actively selecting mounts the native UITextView in hosted threads
+                TextSelectionSurface(text: selectionContent(shown, style: WebType.text1), actions: promptActions(edit: edit),
+                                     marks: hasPromptMarks ? marks : nil)
+                  .environment(\.textSelectionScope, selection)
+              }
             }
             #else
             .textSelection(.enabled)
@@ -67,26 +74,46 @@ struct UserMessageCard: View {
       }
       .modifier(PromptMenu(show: edit != nil || !shown.isEmpty, shape: shape) {
         if let edit {
-          Button(t("history.edit"), systemImage: "pencil") { actions.editPrompt(edit) }
+          Button { actions.editPrompt(edit) } label: { MenuLabel(t("history.edit"), symbol: "pencil") }
         }
         if !shown.isEmpty {
-          Button(t("common.copy"), systemImage: "doc.on.doc") {
+          Button {
             UIPasteboardBridge.copy(shown)
             actions.toast(t("code.copied"), .copy)
+          } label: {
+            MenuLabel(t("common.copy"), symbol: "doc.on.doc")
           }
         }
         if goal {
-          Button(t("goal.setFromPrompt"), systemImage: "flag") {
+          Button {
             actions.goal(.set, turn.text.trimmingCharacters(in: .whitespacesAndNewlines))
+          } label: {
+            MenuLabel(t("goal.setFromPrompt"), symbol: "flag")
           }
         }
         #if canImport(UIKit)
         if !shown.isEmpty {
-          Button(t("history.selectText"), systemImage: "text.cursor") { selection.select() }
+          Button {
+            if selection.target != nil {
+              selection.select()
+            } else {
+              selection.pendingSelect = true
+              selectRequested = true
+            }
+          } label: {
+            MenuLabel(t("history.selectText"), symbol: "text.cursor")
+          }
         }
         #endif
       })
       #if canImport(UIKit)
+      .onChange(of: index) { _, _ in
+        selectRequested = false
+        selection.pendingSelect = false
+      }
+      .onChange(of: selection.active) { was, now in
+        if was && !now { selectRequested = false }
+      }
       .environment(\.textSelectionScope, selection)
       #endif
       .padding(.leading, Metrics.bubbleInset)
@@ -510,59 +537,66 @@ struct TurnActions: View {
   private var shown: Bool { last || voiceOver || reveal?.index == index }
 
   var body: some View {
-    let content = hasTurnContent(turn)
     let shown = shown
-    HStack(spacing: Metrics.s0_5) {
-      if retry {
-        IconButton(.rotateCcw, size: .web, label: t("common.retry")) { sessionActions.retry() }
-          .accessibilityHint(Text(web: t("alert.retryHint")))
-      }
-      let reply = replyMarkdown(turn)
-      if !reply.isEmpty {
-        IconButton(copied ? .check : .copy, size: .web, label: copied ? t("code.copied") : t("turn.copy")) {
-          UIPasteboardBridge.copy(reply)
-          Haptics.play(.copy)
-          copied = true
-          sessionActions.toast(t("code.copied"), .copy)
-        }
-      }
-      // Where the picture can open: a chat with a Lightbox (a child's transcript shows no action row at all)
-      if media.lightbox != nil, !ShareContent(turn).isEmpty {
-        IconButton(.image, size: .web, label: t("turn.share")) { share() }
-      }
-      IconButton(.gitBranch, size: .web, label: t("turn.fork")) { sessionActions.fork(index) }
-      if content {
-        IconButton(.chartNoAxesColumn, size: .web, label: t("turn.stats"), open: stats) { stats.toggle() }
-          .popover(isPresented: $stats) {
-            TurnStats(turn: turn, model: modelLabel(turn.usage, settings: settings, controls: context.controls))
-              .presentationCompactAdaptation(.popover)
+    Group {
+      if shown {
+        let content = hasTurnContent(turn)
+        HStack(spacing: Metrics.s0_5) {
+          if retry {
+            IconButton(.rotateCcw, size: .web, label: t("common.retry")) { sessionActions.retry() }
+              .accessibilityHint(Text(web: t("alert.retryHint")))
           }
+          let reply = replyMarkdown(turn)
+          if !reply.isEmpty {
+            IconButton(copied ? .check : .copy, size: .web, label: copied ? t("code.copied") : t("turn.copy")) {
+              UIPasteboardBridge.copy(reply)
+              Haptics.play(.copy)
+              copied = true
+              sessionActions.toast(t("code.copied"), .copy)
+            }
+          }
+          // Where the picture can open: a chat with a Lightbox (a child's transcript shows no action row at all)
+          if media.lightbox != nil, !ShareContent(turn).isEmpty {
+            IconButton(.image, size: .web, label: t("turn.share")) { share() }
+          }
+          IconButton(.gitBranch, size: .web, label: t("turn.fork")) { sessionActions.fork(index) }
+          if content {
+            IconButton(.chartNoAxesColumn, size: .web, label: t("turn.stats"), open: stats) { stats.toggle() }
+              .popover(isPresented: $stats) {
+                TurnStats(turn: turn, model: modelLabel(turn.usage, settings: settings, controls: context.controls))
+                  .presentationCompactAdaptation(.popover)
+              }
+          }
+        }
+        .transition(.opacity)
+        .task(id: copied) {
+          // The check stands for a moment, then the copy glyph returns
+          guard copied else { return }
+          try? await Task.sleep(for: .milliseconds(1500))
+          copied = false
+        }
+        .task {
+          // `-popup stats`: the newest reply's card, once the thread has settled on screen (screenshots)
+          guard initialPopup == "stats", last, content else { return }
+          try? await Task.sleep(for: .seconds(1))
+          stats = true
+        }
+        .task {
+          // `-popup share`: the newest reply's screenshot in the Lightbox (screenshots)
+          guard initialPopup == "share", last else { return }
+          try? await Task.sleep(for: .seconds(1))
+          share()
+        }
+      } else {
+        // Reserve the exact row height without splitting turn blocks or mounting hidden buttons on older turns
+        Color.clear
       }
     }
     .frame(maxWidth: .infinity, minHeight: WebMetrics.ctlSm, maxHeight: WebMetrics.ctlSm, alignment: .trailing)
     .padding(.top, -Metrics.gap)
-    .opacity(shown ? 1 : 0)
     .allowsHitTesting(shown)
     .accessibilityHidden(!shown)
     .animation(.easeOut(duration: Motion.dur), value: shown)
-    .task(id: copied) {
-      // The check stands for a moment, then the copy glyph returns
-      guard copied else { return }
-      try? await Task.sleep(for: .milliseconds(1500))
-      copied = false
-    }
-    .task {
-      // `-popup stats`: the newest reply's card, once the thread has settled on screen (screenshots)
-      guard initialPopup == "stats", last, content else { return }
-      try? await Task.sleep(for: .seconds(1))
-      stats = true
-    }
-    .task {
-      // `-popup share`: the newest reply's screenshot in the Lightbox (screenshots)
-      guard initialPopup == "share", last else { return }
-      try? await Task.sleep(for: .seconds(1))
-      share()
-    }
   }
 
   /// The reply as a watermarked picture at the desktop reading width, opened framed in the chat's Lightbox

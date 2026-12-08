@@ -79,7 +79,7 @@ fun GooLayer(goo: Goo, motion: Boolean) {
   // Held beans go home into the chip while they trade for another level's
   val main by animateFloatAsState(if (open && !goo.held) 1f else 0f, spec(), label = "goo")
   if (main <= GONE && !open) return
-  val chip = goo.chips[goo.open ?: goo.last] ?: return
+  val chip = goo.chipRect(goo.open ?: goo.last) ?: return
   var origin by remember { mutableStateOf(Offset.Zero) }
   var height by remember { mutableStateOf(0f) }
   val beans = goo.beans
@@ -92,7 +92,7 @@ fun GooLayer(goo: Goo, motion: Boolean) {
       .then(
         if (open) Modifier.pointerInput(goo) {
           detectTapGestures { at ->
-            val opener = goo.open?.let { goo.chips[it] }
+            val opener = goo.open?.let { goo.chipRect(it) }
             if (opener != null && opener.contains(at + origin)) goo.back() else goo.close()
           }
         } else Modifier,

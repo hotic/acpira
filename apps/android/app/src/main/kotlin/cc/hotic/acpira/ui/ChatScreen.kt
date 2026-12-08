@@ -140,7 +140,7 @@ import cc.hotic.acpira.model.TextBlock
 @Composable
 fun ChatScreen(model: AppModel, id: String) {
   val view = model.views[id]
-  val summary = model.summaries.firstOrNull { it.id == id }
+  val summary = if (view == null) model.summary(id) else null
   val agent = view?.agent ?: summary?.agent ?: model.settings.defaultAgent
   // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them, and a
   // prompt edit can fill the composer
@@ -259,15 +259,18 @@ fun ChatScreen(model: AppModel, id: String) {
     if (following && total > 0) thread.scrollToItem(total - 1, Int.MAX_VALUE / 2)
   }
   // The last exchange can still grow after it is laid out (prose measured late, a card's actions arriving), and the dock
-  // under it can too: keep the thread's end in view while following
+  // under it can too: keep the thread's end in view while following (skip per-frame allocations during active scrolls)
   LaunchedEffect(thread) {
     snapshotFlow {
+      if (!following || thread.isScrollInProgress) return@snapshotFlow 0L
       val info = thread.layoutInfo
-      info.visibleItemsInfo.lastOrNull()?.let { listOf(it.index, it.size, info.afterContentPadding, info.viewportEndOffset) }
-    }.collect { last ->
+      val last = info.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0L
+      if (last.index != info.totalItemsCount - 1) return@snapshotFlow 0L
+      (last.index.toLong() shl 40) xor (last.size.toLong() shl 20) xor ((info.afterContentPadding.toLong() and 0x3FF) shl 10) xor (info.viewportEndOffset.toLong() and 0x3FF)
+    }.collect { sig ->
+      if (sig == 0L || !following || thread.isScrollInProgress) return@collect
       val count = thread.layoutInfo.totalItemsCount
-      if (last == null || !following || thread.isScrollInProgress || last[0] != count - 1) return@collect
-      thread.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+      if (count > 0) thread.scrollToItem(count - 1, Int.MAX_VALUE / 2)
     }
   }
   // A chunk of the earlier part went in front of what the thread shows: what the reader looks at stays where it is.
@@ -460,6 +463,10 @@ fun ChatScreen(model: AppModel, id: String) {
         following = true
       }
     }
+    val touchExplore = rememberTouchExploration()
+    val clockNow = remember(model) { { model.clockNow().toEpochMilli() } }
+    val summaryLookup = remember(model) { model::summary }
+    val onPermission = remember(id, model) { { block: String, option: String -> model.permission(id, block, option) } }
     CompositionLocalProvider(
       LocalChatHandlers provides handlers,
       LocalCanStopCommands provides (held.canStopCommands == true),
@@ -471,19 +478,18 @@ fun ChatScreen(model: AppModel, id: String) {
       LocalInspectSubagent provides inspect,
       LocalAllSubagents provides allNodes,
       LocalSidekickModels provides sidekickModels,
-      LocalAgentNames provides { a: String -> model.agent(a).name },
-      LocalSessionSummaries provides model.summaries,
+      LocalAgentNames provides remember(model) { { a: String -> model.agent(a).name } },
+      LocalSessionSummary provides summaryLookup,
+      LocalTouchExploration provides touchExplore,
       LocalDiffSource provides diffSource,
       LocalPromptMarks provides marks,
       LocalThreadTaps provides threadTaps,
       LocalTurnReveal provides turnReveal,
       LocalHoldScroll provides holdScroll,
     ) {
-    // Messages leave under the bar through a fade, once the thread has moved off its top
-    val scrolled by remember(thread) { derivedStateOf { thread.canScrollBackward } }
     LazyColumn(
       state = thread,
-      modifier = Modifier.fillMaxSize().gooRecede(goo, model.motion).topFade(scrolled, padding.calculateTopPadding())
+      modifier = Modifier.fillMaxSize().gooRecede(goo, model.motion).topFade({ thread.canScrollBackward }, padding.calculateTopPadding())
         .nestedScroll(reaching).then(grown).onGloballyPositioned { grown.settle() }
         .threadTaps(threadTaps).testTag("chat.thread"),
       // The list stays full width so a drag beside the reading column still scrolls it
@@ -547,22 +553,22 @@ fun ChatScreen(model: AppModel, id: String) {
                 else -> Metrics.msgGap - Metrics.gap
               }
               Box(Modifier.pullUp(pull)) {
-              AgentMessage(
-                turn = turn,
-                running = running && last,
-                key = "$id:$at",
-                now = { model.clockNow().toEpochMilli() },
-                onPermission = { block, option -> model.permission(id, block, option) },
-                index = at,
-                retry = index == retryAt,
-                settings = settings,
-                controls = held.controls,
-                actions = turnActions,
-                subagents = nodes[at].orEmpty(),
-                last = last,
-                cut = if (index == 0) start?.blocks ?: 0 else 0,
-                actionRow = !wokenNext,
-              )
+                AgentMessage(
+                  turn = turn,
+                  running = running && last,
+                  key = "$id:$at",
+                  now = clockNow,
+                  onPermission = onPermission,
+                  index = at,
+                  retry = index == retryAt,
+                  settings = settings,
+                  controls = held.controls,
+                  actions = turnActions,
+                  subagents = nodes[at].orEmpty(),
+                  last = last,
+                  cut = if (index == 0) start?.blocks ?: 0 else 0,
+                  actionRow = !wokenNext,
+                )
               }
             }
           }
@@ -570,7 +576,7 @@ fun ChatScreen(model: AppModel, id: String) {
       }
       // Prompts queued behind the running turn, as faint bubbles after it: each goes once the turn ends, or steers it
       if (queued.isNotEmpty()) {
-        item(key = "queue") {
+        item(key = "queue", contentType = "queue") {
           Column(verticalArrangement = Arrangement.spacedBy(Metrics.msgGap)) {
             val steer = held.canSteer == true && held.running
             for (q in queued) {

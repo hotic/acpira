@@ -136,6 +136,8 @@ final class TranscriptCollectionView: UICollectionView {
 
   private var lastLaidOutGeometry: TranscriptViewportGeometry?
   private var lastLaidOutWidth: CGFloat?
+  private var lastInsetSafeFrame = CGRect.zero
+  private var lastInsetBoundsSize = CGSize.zero
   private var lastReaderAnchor: ReaderAnchor?
   private var pendingReaderAnchor: ReaderAnchor?
   private var isRestoringBottomAnchor = false
@@ -155,6 +157,8 @@ final class TranscriptCollectionView: UICollectionView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window != nil {
+      lastInsetSafeFrame = .zero
+      lastInsetBoundsSize = .zero
       if needsInitialBottomPosition { maintainsBottomAnchor = true }
       if maintainsBottomAnchor { lastLaidOutGeometry = nil }
       setNeedsLayout()
@@ -277,7 +281,9 @@ final class TranscriptCollectionView: UICollectionView {
     }
     isPerformingLayout = true
     defer { isPerformingLayout = false }
-    if window != nil, !safeFrame.isEmpty {
+    let scrolling = isTracking || isDragging || isDecelerating
+    if window != nil, !safeFrame.isEmpty,
+       !scrolling || safeFrame != lastInsetSafeFrame || bounds.size != lastInsetBoundsSize {
       let frame = convert(bounds, to: nil)
       let scale = traitCollection.displayScale
       // Converting scrolling bounds leaves subpixel noise. Reassigning that as an inset invalidates self-sizing rows
@@ -286,15 +292,18 @@ final class TranscriptCollectionView: UICollectionView {
       let bottom = (max(0, frame.maxY - safeFrame.maxY) * scale).rounded() / scale
       let inset = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
       if abs(contentInset.top - top) > 0.5 || abs(contentInset.bottom - bottom) > 0.5 { contentInset = inset }
+      lastInsetSafeFrame = safeFrame
+      lastInsetBoundsSize = bounds.size
     }
     // Asking for visible cells after a bounds change can already reflow: a width change goes back to the reading place
     // saved at the end of the previous layout instead
-    if maintainsBottomAnchor || isTracking || isDragging || isDecelerating {
+    if maintainsBottomAnchor || scrolling {
       pendingReaderAnchor = nil
     } else if pendingReaderAnchor == nil, let width = lastLaidOutWidth, width != bounds.width {
       pendingReaderAnchor = lastReaderAnchor
     }
-    let visibleAnchor = lastLaidOutWidth == bounds.width && !needsInitialBottomPosition ? firstVisibleItem() : nil
+    // `keepOnScreen` bails out while scrolling, so skip enumerating visible cells and index paths during drags/flings
+    let visibleAnchor = !scrolling && lastLaidOutWidth == bounds.width && !needsInitialBottomPosition ? firstVisibleItem() : nil
     // UIKit animates self-sizing cell changes; streamed text then draws over the next row while frames ease into
     // place. Resize in the frame the content changes; following is the glide's job
     UIView.performWithoutAnimation { super.layoutSubviews() }

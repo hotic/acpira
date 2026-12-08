@@ -88,8 +88,8 @@ final class ReplyParses {
       }
     }
     let parsed = ParsedReply(blocks: blocks, units: units)
-    // Only the long replies of the threads in view come here; starting over beats tracking recency
-    if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+    // Long threads can hold dozens of settled turns; keep enough entries to avoid thrashing during history flings
+    if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
     cache[markdown] = parsed
     return parsed
   }
@@ -164,11 +164,19 @@ func replySlices(_ texts: [TextBlock], _ cut: ReplyCut) -> [ReplySlice] {
 }
 
 enum ReplyPieces {
-  /// About what one row holds, so a row stands near the collection's estimated row height: the collection lays rows
-  /// out by that estimate until the screen is full, and rows much taller than it laid out screens at a time
+  /// Streaming promotion budget (~300 bytes) so settled blocks freeze quickly during live output
   static let budget = 300
-  /// The turns cut at all: shorter text stays one row, as every turn was
-  static let minimum = 3000
+  /// Settled history row budget (~600 bytes, ~half a screen) balancing cell virtualization against UIHostingConfiguration overhead
+  static let settledBudget = 600
+  /// The turns cut at all: shorter text (< 1 screen) stays one row to avoid extra cell-dequeue overhead on short threads
+  static let minimum = 1600
+
+  private static func isHeavy(_ block: MDBlock) -> Bool {
+    switch block {
+    case .table, .code, .math: true
+    default: false
+    }
+  }
 
   /// Where a row of a cut reply starts, and whether it goes on with the list the row before it ended in
   struct Row: Equatable {
@@ -189,12 +197,14 @@ enum ReplyPieces {
     var weight = 0
     var index = 0
     for text in texts {
-      for unit in ReplyParses.shared(text.markdown).units {
-        if weight >= budget, index > rows[rows.count - 1].start {
+      let parsed = ReplyParses.shared(text.markdown)
+      for unit in parsed.units {
+        let heavy = unit.item == nil && isHeavy(parsed.blocks[unit.block])
+        if (weight >= settledBudget || (heavy && weight > 0)), index > rows[rows.count - 1].start {
           rows.append(Row(start: index, inList: (unit.item ?? 0) > 0))
           weight = 0
         }
-        weight += unit.weight
+        weight += heavy ? max(unit.weight, settledBudget) : unit.weight
         index += 1
       }
     }

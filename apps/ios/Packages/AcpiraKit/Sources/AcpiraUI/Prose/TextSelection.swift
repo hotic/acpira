@@ -53,7 +53,13 @@ struct TextSelectionSurface: UIViewRepresentable {
       view.onScreenshot = { selected in screenshot(selected) }
     }
     view.openLink = { [openURL] url in openURL(url) }
-    if selection?.target == nil { selection?.target = view }
+    if selection?.target == nil {
+      selection?.target = view
+      if selection?.pendingSelect == true {
+        selection?.pendingSelect = false
+        selection?.select()
+      }
+    }
     view.actions = actions
     if let quote {
       view.actions.insert(SelectionAction(title: t("quote.add"), image: "text.quote", run: quote.run), at: 0)
@@ -161,6 +167,8 @@ struct SelectionAction {
   /// The inline link under the last touch on this selection surface.
   var link: InlineLink?
   @ObservationIgnored weak var target: SelectionTextView?
+  /// Armed when a deferred selection surface is mounted on demand by "Select text"
+  @ObservationIgnored var pendingSelect = false
 
   func select(_ link: InlineLink? = nil) {
     // Let the message context menu dismiss before presenting the native handles and edit menu.

@@ -9,7 +9,13 @@ import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanRev
 import { ModelChoices } from '../logic/ModelChoices';
 import { MentionPersona, SlashCommands } from '../logic/SlashCommands';
 import { Lucide } from '../components/Glyphs';
-import { AgentMessage, UserBubble } from '../components/TurnViews';
+import {
+  AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
+} from '../components/TurnViews';
+import { LazyDataSource } from '../store/LazyDataSource';
+import { processLook } from '../store/Prefs';
+import { CodexSplit } from '../logic/Folding';
+import { Placement } from '../logic/Subagents';
 import { Composer } from '../components/Composer';
 import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble } from '../components/Dock';
 import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
@@ -17,7 +23,6 @@ import { GooLayer } from '../components/composer/GooLayer';
 import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { topFade } from '../components/Chrome';
-import { turnKey } from '../store/Thread';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
 // dock under it (Chat/Dock.swift: question, alert, the prompt being edited, the composer), the to-do card floating over
@@ -73,21 +78,31 @@ export struct ChatPage {
   /** The gesture under way began on a thread too short to scroll (only a pull down at its top asks), and has asked */
   private shortPull: boolean = false;
   private pulled: boolean = false;
+  private rowSource: LazyDataSource<ThreadRow> = new LazyDataSource<ThreadRow>();
 
   aboutToAppear(): void {
     this.model.thread.follow(this.model.view);
     this.shown = shownOf(this.model.view);
     this.windows = this.model.windows;
     this.fill = Metrics.earlierFill;
+    this.syncRows();
+  }
+
+  private syncRows(): ThreadRow[] {
+    const next = buildThreadRows(this.model.view, this.model.thread.subagents, processLook.hidden);
+    this.rowSource.replace(next, (r: ThreadRow) => r.key);
+    return next;
   }
 
   @Monitor('model.view')
   onView(): void {
     const view = this.model.view;
     this.model.thread.follow(view);
-    // A monitor runs before the rows update: the list still lays `held` out
+    // Capture the previously laid-out rows before updating the LazyForEach source
     const held = this.shown;
+    const prevRows = this.rowSource.all();
     this.shown = shownOf(view);
+    const nextRows = this.syncRows();
     const moved = view !== undefined && held.id === view.id && (held.ahead !== this.shown.ahead || held.cut !== this.shown.cut);
     // A whole view from the engine, not a patch or a part in front: a fresh window may be filled again
     const fresh = this.windows !== this.model.windows;
@@ -105,7 +120,7 @@ export struct ChatPage {
         this.scroller.scrollEdge(Edge.Bottom);
       }, 0);
     } else if (moved) {
-      this.holdPlace(held);
+      this.holdPlace(held, prevRows, nextRows);
     }
     if ((fresh || moved) && this.fill > 0 && this.shown.head > 0) {
       // Once the list has laid the new rows out (a list already on the page reports no layout of its own)
@@ -114,43 +129,50 @@ export struct ChatPage {
   }
 
   /**
-   * The view's window moved (earlier turns came in front, the first turn got its leading blocks, or the engine sent the
-   * session's tail again) while the reader is away from the end: the first turn in sight keeps its place. List indices
-   * shift with the turns in front and ForEach keeps no position, so the list jumps to the same turn's new index in the
-   * layout that brings the new rows. The row keeps its bottom edge, since a cut turn grows at its head
+   * The view's window moved while the reader is away from the end: keep the first visible content row anchored in
+   * place by matching its key (or turn index for a cut turn growing at its head) in the updated LazyForEach row list.
    */
-  private holdPlace(held: Shown): void {
-    const row = Math.max(this.first, held.head);
-    const turn = row - held.head;
-    // The same turn in the new view, by its index in the session
-    const next = turn + held.ahead - this.shown.ahead;
+  private holdPlace(held: Shown, prevRows: ThreadRow[], nextRows: ThreadRow[]): void {
+    const rowIdx = Math.max(this.first, held.head);
+    if (rowIdx >= prevRows.length) {
+      return;
+    }
+    const anchor = prevRows[rowIdx];
+    if (anchor.turnAt < 0) {
+      return;
+    }
+    let nextIdx = nextRows.findIndex((r: ThreadRow) => r.key === anchor.key);
+    if (nextIdx < 0) {
+      // Cut turn changed object identity when blocks landed at its head: anchor to that turn's row by turnAt
+      nextIdx = nextRows.findIndex((r: ThreadRow) => r.turnAt === anchor.turnAt);
+    }
+    if (nextIdx < 0) {
+      return;
+    }
     let rect: RectResult;
     try {
-      rect = this.scroller.getItemRect(row);
+      rect = this.scroller.getItemRect(rowIdx);
     } catch (e) {
       // No list on the page to hold a place in
       return;
     }
-    // A row out of sight has no rect: nothing to hold, the list keeps what it shows
-    if (turn >= held.turns || next < 0 || next >= this.shown.turns || rect.height <= 0 || this.threadH <= 0) {
+    if (rect.height <= 0 || this.threadH <= 0) {
       return;
     }
     // END puts the row's bottom on the content's end; a positive extra offset scrolls on towards the end from there
     const foot = this.threadH - this.footPad();
-    this.scroller.scrollToIndex(next + this.shown.head, false, ScrollAlign.END,
+    this.scroller.scrollToIndex(nextIdx, false, ScrollAlign.END,
       { extraOffset: LengthMetrics.vp(foot - (rect.y + rect.height)) });
   }
 
   /**
    * Asks for the part ahead of a windowed view when the reader's own scrolling leaves the thread's top within reach.
-   * A drag reports Scroll and its inertia Fling; a part landing, the jump that holds the place and any other layout
-   * report Idle and never ask, so after a landing the next part waits for the reader to scroll on
+   * Reuses the already-read yOffset from onDidScroll to avoid redundant native bridge calls per scroll frame.
    */
-  private readerScrolled(state: ScrollState): void {
+  private readerScrolled(state: ScrollState, offset: number | undefined): void {
     if ((state !== ScrollState.Scroll && state !== ScrollState.Fling) || this.model.view?.earlier === undefined) {
       return;
     }
-    const offset = this.scroller.currentOffset()?.yOffset;
     if (offset === undefined || offset > Metrics.earlierAhead) {
       return;
     }
@@ -187,15 +209,9 @@ export struct ChatPage {
     this.model.loadEarlier();
   }
 
-  /** The list index of the last turn's row: the spinner row ahead of the turns counts */
+  /** The list index of the last row in the LazyForEach source */
   private lastRow(): number {
-    const view = this.model.view;
-    return (view?.earlier !== undefined ? 1 : 0) + (view?.turns.length ?? 0) - 1;
-  }
-
-  /** A row's turn as the engine counts it, from the session's first turn: what its key, fold scope and actions carry */
-  private at(i: number): number {
-    return i + earlierTurns(this.model.view);
+    return Math.max(0, this.rowSource.totalCount() - 1);
   }
 
   /** The thread's bottom padding: the to-do card floats over its foot, so the end stops above it */
@@ -272,8 +288,8 @@ export struct ChatPage {
     return view !== undefined && (dockPlan(view.turns, view.running) !== undefined || view.goal !== undefined);
   }
 
-  private trackTop(): void {
-    const moved = this.scroller.currentOffset().yOffset > 0;
+  private trackTop(offset: number | undefined): void {
+    const moved = (offset ?? 0) > 0;
     if (moved !== this.scrolled) {
       this.scrolled = moved;
     }
@@ -405,31 +421,32 @@ export struct ChatPage {
 
   @Builder
   thread() {
-    // A chat opens at its end, as the other apps do
-    List({ scroller: this.scroller, space: Metrics.msgGap, initialIndex: Math.max(0, this.lastRow()) }) {
-      // More of the session lies ahead of the first turn held: the row it loads under, its spinner out while it is asked for
-      if (this.model.view?.earlier !== undefined) {
-        ListItem() {
-          LoadingProgress()
-            .color($r('app.color.fg3'))
-            .enableLoading(this.model.loadingEarlier)
-            .width(Metrics.icon)
-            .height(Metrics.icon)
-        }
-        .id('chat.earlier')
-        .height(Metrics.lead)
-      }
-      // The first turn held may be an agent turn with only its trailing blocks, with no prompt ahead of it
-      ForEach(this.model.view?.turns ?? [], (turn: Turn, i: number) => {
-        ListItem() {
-          if (turn.role === 'user') {
-            UserBubble({ text: turn.text ?? '', turn: turn, thread: this.model.thread })
-              .bindContextMenu(this.promptMenu(this.at(i), turn), ResponseType.LongPress)
-          } else {
+    // A chat opens at its end, as the other apps do; LazyForEach virtualizes turns and sliced long replies
+    List({ scroller: this.scroller, space: Metrics.msgGap, initialIndex: this.lastRow() }) {
+      LazyForEach(this.rowSource, (row: ThreadRow) => {
+        if (row.kind === 'earlier') {
+          ListItem() {
+            LoadingProgress()
+              .color($r('app.color.fg3'))
+              .enableLoading(this.model.loadingEarlier)
+              .width(Metrics.icon)
+              .height(Metrics.icon)
+          }
+          .id('chat.earlier')
+          .height(Metrics.lead)
+        } else if (row.kind === 'user' && row.turn !== undefined) {
+          ListItem() {
+            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+              .bindContextMenu(this.promptMenu(row.turnAt, row.turn), ResponseType.LongPress)
+          }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentWhole' && row.turn !== undefined) {
+          ListItem() {
             AgentMessage({
-              turn: turn,
+              turn: row.turn,
               onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId),
-              index: this.at(i),
+              index: row.turnAt,
               scope: this.model.view?.id ?? '',
               thread: this.model.thread,
               now: (): number => this.model.now(),
@@ -439,31 +456,78 @@ export struct ChatPage {
               onBuild: (planId: string, optionId: string, configId: string, value: string) =>
                 this.model.buildPlan(planId, optionId, configId, value)
             })
-              .bindContextMenu(this.replyMenu(this.at(i)), ResponseType.LongPress)
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
-        }
-        .constraintSize({ maxWidth: Metrics.contentW })
-        .width('100%')
-      }, (turn: Turn, i: number) => turnKey(turn, this.at(i)))
-      // Queued prompts are faint bubbles at the end of the thread, in send order
-      if ((this.model.view?.queued ?? []).length > 0) {
-        ListItem() {
-          Column({ space: Metrics.s2 }) {
-            ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
-              QueueBubble({
-                item: item, steer: this.model.steering(),
-                onSend: () => this.model.sendQueued(item.id),
-                onEdit: () => this.model.editQueued(item.id),
-                onRemove: () => this.model.removeQueued(item.id)
-              })
-            }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentHead' && row.turn !== undefined) {
+          ListItem() {
+            AgentHeadItem({
+              turn: row.turn,
+              index: row.turnAt,
+              scope: this.model.view?.id ?? '',
+              split: row.split ?? new CodexSplit(),
+              placement: row.placement ?? new Placement(),
+              hasTools: row.hasTools,
+              thread: this.model.thread,
+              now: (): number => this.model.now(),
+              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId)
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentReply' && row.turn !== undefined) {
+          ListItem() {
+            AgentReplyPieceItem({
+              turn: row.turn,
+              index: row.turnAt,
+              piece: row.piece,
+              markdown: row.markdown,
+              thread: this.model.thread
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
+          }
+          .margin({ top: row.pullInner ? -(Metrics.msgGap - Metrics.gap) : 0 })
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentTail' && row.turn !== undefined) {
+          ListItem() {
+            AgentTailItem({
+              turn: row.turn,
+              index: row.turnAt,
+              split: row.split ?? new CodexSplit(),
+              thread: this.model.thread,
+              actions: true,
+              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId),
+              onFork: (turnIndex: number) => this.model.fork(turnIndex),
+              onRetry: () => this.model.retry()
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
+          }
+          .margin({ top: row.pullInner ? -(Metrics.msgGap - Metrics.gap) : 0 })
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'queue') {
+          ListItem() {
+            Column({ space: Metrics.s2 }) {
+              ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
+                QueueBubble({
+                  item: item, steer: this.model.steering(),
+                  onSend: () => this.model.sendQueued(item.id),
+                  onEdit: () => this.model.editQueued(item.id),
+                  onRemove: () => this.model.removeQueued(item.id)
+                })
+              }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
+            }
+          }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
         }
-        .constraintSize({ maxWidth: Metrics.contentW })
-        .width('100%')
-      }
+      }, (row: ThreadRow) => row.key)
     }
     .id('chat.thread')
+    .cachedCount(6)
     .alignListItem(ListItemAlign.Center)
     .padding({
       left: Metrics.pad + Metrics.s1, right: Metrics.pad + Metrics.s1, top: Metrics.gap, bottom: this.footPad()
@@ -479,12 +543,13 @@ export struct ChatPage {
       this.pulled = false;
     })
     .onDidScroll((_: number, state: ScrollState) => {
-      this.trackTop();
-      this.readerScrolled(state);
+      const offset = this.scroller.currentOffset()?.yOffset;
+      this.trackTop(offset);
+      this.readerScrolled(state, offset);
     })
     // A chat opens at its end without a scroll of its own to report
     .onAppear(() => {
-      setTimeout(() => this.trackTop(), 0);
+      setTimeout(() => this.trackTop(this.scroller.currentOffset()?.yOffset), 0);
     })
     .onScrollIndex((start: number, end: number) => {
       this.first = start;

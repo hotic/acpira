@@ -131,7 +131,8 @@ fun Prose(
   onQuote: ((String) -> Unit)? = null,
 ) {
   val blocks = remember(markdown, streaming) {
-    Markdown.parse((if (streaming) Remend.repair(markdown) else markdown).trim('\n'))
+    if (streaming) Markdown.parse(Remend.repair(markdown).trim('\n'))
+    else Markdown.parseCached(markdown.trim('\n'))
   }
   if (blocks.isNotEmpty()) ProseBlocks(blocks, rememberProseStyle(tone, color), modifier, top = true, onQuote = onQuote)
 }
@@ -159,6 +160,11 @@ fun StreamProse(
   id: String? = null,
   onQuote: ((String) -> Unit)? = null,
 ) {
+  // Settled replies skip StreamPacer, StreamParse, EntranceLedger and both LaunchedEffects completely
+  if (!streaming) {
+    Prose(markdown, modifier, tone = tone, onQuote = onQuote)
+    return
+  }
   val motion = LocalMotion.current
   val entrance = LocalEntranceScope.current
   // A block entering a live turn paces from its first glyph; one composed again, or opened mid-turn, shows its text

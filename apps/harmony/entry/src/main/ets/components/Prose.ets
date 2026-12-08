@@ -1,5 +1,5 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
-import { MdBlock, MdInline, parseMarkdown, plainInline, repairStream } from '../logic/Markdown';
+import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, plainInline, repairStream } from '../logic/Markdown';
 import { codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
@@ -153,19 +153,38 @@ function imageRuns(inlines: MdInline[]): MdInline[][] {
   return out;
 }
 
-/** A block's identity in its stack: its place and kind, plus enough of its content that a changed block draws again */
-function blockKey(b: MdBlock, i: number): string {
-  let size = b.text.length + b.items.length * 7 + b.rows.length * 13 + b.blocks.length * 17 + b.checks.join('').length;
-  size += plainInline(b.inlines).length;
+/** Fast inline character count without allocating temporary strings */
+function inlineLength(inlines: MdInline[]): number {
+  let n = 0;
+  for (const i of inlines) {
+    if (i.kind === 'text' || i.kind === 'code' || i.kind === 'image') {
+      n += i.text.length;
+    } else if (i.kind === 'br') {
+      n += 1;
+    } else {
+      n += inlineLength(i.children);
+    }
+  }
+  return n;
+}
+
+/** A block's identity in its stack: lightweight single-pass signature without recursive string allocations */
+function blockSize(b: MdBlock): number {
+  let size = b.text.length + b.items.length * 7 + b.rows.length * 13 + b.blocks.length * 17 + b.checks.length;
+  size += inlineLength(b.inlines);
   for (const item of b.items) {
     for (const inner of item) {
-      size += blockKey(inner, 0).length + plainInline(inner.inlines).length + inner.text.length;
+      size += blockSize(inner);
     }
   }
   for (const inner of b.blocks) {
-    size += plainInline(inner.inlines).length + inner.text.length + inner.items.length;
+    size += blockSize(inner);
   }
-  return `${i}:${b.kind}:${b.level}:${size}`;
+  return size;
+}
+
+function blockKey(b: MdBlock, i: number): string {
+  return `${i}:${b.kind}:${b.level}:${blockSize(b)}`;
 }
 
 /** Inline content in one Text: code chips, strong / emphasis / strike, links in the accent that open on a tap */
@@ -328,6 +347,11 @@ export struct CodeSurface {
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private controller = new TextController();
 
+  @Computed
+  get runs(): CodeRun[] {
+    return codeRuns(this.text, codeLanguage(this.lang));
+  }
+
   build() {
     Column() {
       Row() {
@@ -360,7 +384,7 @@ export struct CodeSurface {
 
       Scroll() {
         Text(undefined, { controller: this.controller }) {
-          ForEach(codeRuns(this.text, codeLanguage(this.lang)), (r: CodeRun) => {
+          ForEach(this.runs, (r: CodeRun) => {
             Span(r.text).fontColor(synColor(r.role))
           }, (r: CodeRun, i: number) => `${i}:${r.role}:${r.text.length}`)
         }
@@ -433,25 +457,47 @@ export struct ProseTable {
     return c < row.length ? row[c] : [];
   }
 
+  private measuredBlock: MdBlock | undefined = undefined;
+  private measuredWidths: number[] = [];
+
+  @Computed
+  get rowIndices(): number[] {
+    const out: number[] = [0];
+    for (let r = 0; r < this.block.rows.length; r++) {
+      out.push(r + 1);
+    }
+    return out;
+  }
+
   /**
-   * A column's natural width: its widest cell on one line plus the cell padding. Columns get explicit widths (growing to
-   * fill the frame), since a percentage width inside the sideways scroll resolves against the viewport
+   * A column's natural width: its widest cell on one line plus the cell padding. Cached per table block so re-renders
+   * never re-measure every cell across the native text bridge.
    */
   columnWidth(c: number): number {
-    const ui = this.getUIContext();
-    let widest = 0;
-    for (let r = 0; r <= this.block.rows.length; r++) {
-      let px = 0;
-      for (const run of spanRuns(this.cell(r, c))) {
-        px += ui.getMeasureUtils().measureText({
-          textContent: run.text, fontSize: run.code ? WebType.mono : WebType.text2,
-          fontFamily: run.code ? 'monospace' : undefined,
-          fontWeight: r === 0 || run.strong ? FontWeight.Medium : FontWeight.Normal
-        });
+    if (this.measuredBlock !== this.block) {
+      this.measuredBlock = this.block;
+      const cols = this.block.header.length;
+      const widths: number[] = new Array<number>(cols);
+      const ui = this.getUIContext();
+      const measure = ui.getMeasureUtils();
+      for (let col = 0; col < cols; col++) {
+        let widest = 0;
+        for (let r = 0; r <= this.block.rows.length; r++) {
+          let px = 0;
+          for (const run of spanRuns(this.cell(r, col))) {
+            px += measure.measureText({
+              textContent: run.text, fontSize: run.code ? WebType.mono : WebType.text2,
+              fontFamily: run.code ? 'monospace' : undefined,
+              fontWeight: r === 0 || run.strong ? FontWeight.Medium : FontWeight.Normal
+            });
+          }
+          widest = Math.max(widest, ui.px2vp(px));
+        }
+        widths[col] = Math.ceil(widest) + Metrics.pad * 2 + Metrics.hairline;
       }
-      widest = Math.max(widest, ui.px2vp(px));
+      this.measuredWidths = widths;
     }
-    return Math.ceil(widest) + Metrics.pad * 2 + Metrics.hairline;
+    return c < this.measuredWidths.length ? this.measuredWidths[c] : 0;
   }
 
   build() {
@@ -459,7 +505,7 @@ export struct ProseTable {
       Row() {
         ForEach(this.block.header, (h: MdInline[], c: number) => {
           Column() {
-            ForEach([0].concat(this.block.rows.map((row: MdInline[][], r: number) => r + 1)), (r: number) => {
+            ForEach(this.rowIndices, (r: number) => {
               Column() {
                 InlineText({
                   inlines: this.cell(r, c), fontSize: WebType.text2, lineHeight: WebType.text2Line,
@@ -559,6 +605,8 @@ export struct ProseStack {
   @Param tone: string = 'reply';
   /** The space between blocks: a gap at the top level, 2 vp inside a list item */
   @Param space: number = Metrics.gap;
+  /** False on continuation ReplyPieces so a leading heading keeps its `:not(:first-child)` top gap */
+  @Param firstInReply: boolean = true;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   @Local shown: number = WebMetrics.prosePage;
 
@@ -643,7 +691,7 @@ export struct ProseStack {
             strongInk: this.tone === 'reply' ? $r('app.color.fg_strong') : strongInk(this.tone), onScreenshot: this.onScreenshot
           })
             // :not(:first-child) gets margin-top: var(--gap) on top of the block gap
-            .margin({ top: i === 0 ? 0 : Metrics.gap })
+            .margin({ top: (this.firstInReply && i === 0) ? 0 : Metrics.gap })
         } else if (b.kind === 'list') {
           this.list(b)
         } else if (b.kind === 'quote') {
@@ -700,14 +748,31 @@ export struct Prose {
   @Param tone: string = 'reply';
   @Param streaming: boolean = false;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
+  private stream: MarkdownStream = new MarkdownStream();
 
   @Computed
   get blocks(): MdBlock[] {
-    const text = this.streaming ? repairStream(this.markdown) : this.markdown;
-    return parseMarkdown(text.replace(/^\n+/, '').replace(/\n+$/, ''));
+    if (this.streaming) {
+      const repaired = repairStream(this.markdown).replace(/^\n+/, '').replace(/\n+$/, '');
+      return this.stream.parse(repaired);
+    }
+    return parseMarkdownCached(this.markdown.replace(/^\n+/, '').replace(/\n+$/, ''));
   }
 
   build() {
     ProseStack({ blocks: this.blocks, tone: this.tone, onScreenshot: this.onScreenshot })
+  }
+}
+
+/** Renders a pre-parsed slice of a settled reply (logic/ReplyPieces.ets) without re-parsing Markdown */
+@ComponentV2
+export struct ProsePiece {
+  @Param blocks: MdBlock[] = [];
+  @Param firstInReply: boolean = true;
+  @Param tone: string = 'reply';
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
+
+  build() {
+    ProseStack({ blocks: this.blocks, tone: this.tone, firstInReply: this.firstInReply, onScreenshot: this.onScreenshot })
   }
 }

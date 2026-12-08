@@ -139,7 +139,7 @@ fun SubagentInspector(model: AppModel, session: String, id: String) {
       cc.hotic.acpira.ui.LocalQuote provides null,
       cc.hotic.acpira.ui.LocalWidgetPrompt provides null,
       LocalAgentNames provides { a: String -> model.agent(a).name },
-      cc.hotic.acpira.ui.LocalSessionSummaries provides model.summaries,
+      cc.hotic.acpira.ui.LocalSessionSummary provides remember(model) { model::summary },
       // A diff's whole files come through the parent session, naming the child it was shown in
       cc.hotic.acpira.ui.LocalDiffSource provides diffSource,
     ) {

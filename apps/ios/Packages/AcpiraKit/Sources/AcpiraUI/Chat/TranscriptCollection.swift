@@ -282,7 +282,7 @@ struct TranscriptCollection: UIViewRepresentable {
           cell.backgroundConfiguration = .clear()
         }
       }
-      let user = make(true), agent = make(true), plainPiece = make(false), heavyPiece = make(true), other = make(true)
+      let user = make(false), agent = make(true), plainPiece = make(false), heavyPiece = make(true), other = make(true)
       dataSource = UICollectionViewDiffableDataSource(collectionView: view) { [weak self] view, indexPath, id in
         let registration: UICollectionView.CellRegistration<UICollectionViewCell, String>
         if id.hasPrefix("u") { registration = user }

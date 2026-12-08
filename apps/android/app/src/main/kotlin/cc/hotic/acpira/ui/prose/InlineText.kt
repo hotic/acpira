@@ -213,10 +213,19 @@ private class InlineBuilder(val style: TextStyle, val inks: InlineInks, val onLi
 internal fun proseTextStyle(style: TextStyle, weight: FontWeight = FontWeight.Normal): TextStyle =
   LocalTextStyle.current.merge(style).copy(fontWeight = weight, lineBreak = LineBreak.Simple)
 
-/** The code face's ascent and descent below the baseline at a size, in px, for the chip boxes */
+/** Single-entry cache for monospace ascent/descent so drawBehind never allocates a native Paint per chip per frame */
+private var cachedMonoPx = -1f
+private var cachedMonoAscent = 0f
+private var cachedMonoDescent = 0f
+
 private fun monoMetrics(px: Float): Pair<Float, Float> {
-  val fm = Paint().apply { typeface = Typeface.MONOSPACE; textSize = px }.fontMetrics
-  return -fm.ascent to fm.descent
+  if (px != cachedMonoPx) {
+    val fm = Paint().apply { typeface = Typeface.MONOSPACE; textSize = px }.fontMetrics
+    cachedMonoAscent = -fm.ascent
+    cachedMonoDescent = fm.descent
+    cachedMonoPx = px
+  }
+  return cachedMonoAscent to cachedMonoDescent
 }
 
 /**
@@ -242,26 +251,34 @@ fun InlineText(
   }
   val text = remember(inlines, style, inks, weight) { InlineBuilder(style, inks) { open(it) }.paragraph(inlines, weight) }
   val chips = remember(text) { text.getStringAnnotations(CHIP_TAG, 0, text.length) }
-  var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
   val press = LocalLinkPress.current
   val links = remember(text) { text.hasLinkAnnotations(0, text.length) }
+  val needsDrawLayout = chips.isNotEmpty() || fade != null
+  val needsLinkLayout = press != null && links
+  var drawLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+  val linkLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
   val fill = ProseInk.hover
   val textStyle = proseTextStyle(style, weight).copy(color = inks.ink)
   Text(
     text,
     style = textStyle,
     softWrap = softWrap,
-    onTextLayout = { layout = it },
+    onTextLayout = when {
+      needsDrawLayout && needsLinkLayout -> { res: TextLayoutResult -> drawLayout = res; linkLayout[0] = res }
+      needsDrawLayout -> { res: TextLayoutResult -> drawLayout = res }
+      needsLinkLayout -> { res: TextLayoutResult -> linkLayout[0] = res }
+      else -> NOOP_TEXT_LAYOUT
+    },
     modifier = modifier
       .then(if (softWrap) Modifier.fillMaxWidth() else Modifier)
-      .then(if (chips.isEmpty()) Modifier else Modifier.chips(chips, { layout }, fill))
-      .then(if (fade == null) Modifier else Modifier.streamFade(text, fade) { layout })
-      .then(if (press == null || !links) Modifier else Modifier.pointerInput(text, press) {
+      .then(if (chips.isEmpty()) Modifier else Modifier.chips(chips, { drawLayout }, fill))
+      .then(if (fade == null) Modifier else Modifier.streamFade(text, fade) { drawLayout })
+      .then(if (!needsLinkLayout) Modifier else Modifier.pointerInput(text, press) {
         // Seen on the way down, nothing consumed: the link keeps its own tap
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-          val tag = layout?.let { linkAt(text, it, down.position) }
-          press.onLink = tag != null
+          val tag = linkLayout[0]?.let { linkAt(text, it, down.position) }
+          press!!.onLink = tag != null
           press.url = tag?.takeIf(::isWebPage)
         }
       }),
@@ -337,5 +354,7 @@ private fun Modifier.streamFade(text: AnnotatedString, fade: StreamFade, layout:
       }
     }
 }
+
+private val NOOP_TEXT_LAYOUT: (TextLayoutResult) -> Unit = {}
 
 private fun nowSeconds() = System.nanoTime() / 1e9

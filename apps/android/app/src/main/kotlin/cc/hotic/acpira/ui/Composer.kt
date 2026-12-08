@@ -50,9 +50,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -106,8 +107,9 @@ class Staged(val draft: Draft, val name: String, val thumb: ImageBitmap? = null,
 class Goo {
   var open by mutableStateOf<String?>(null)
   var stage by mutableIntStateOf(0)
-  /** The chips' frames on the screen, so the beans rise out of the chip that opened them */
-  var chips by mutableStateOf<Map<String, Rect>>(emptyMap())
+  /** The chips' placed coordinates, read lazily when the picker opens so page transitions never recompose GooLayer */
+  internal val chipCoords = HashMap<String, LayoutCoordinates>()
+  fun chipRect(id: String): Rect? = chipCoords[id]?.takeIf { it.isAttached }?.boundsInRoot()
   var beans by mutableStateOf<List<Bean>>(emptyList())
   /** The chip opened last, which a closing picker goes home into */
   var last by mutableStateOf("model")
@@ -242,10 +244,16 @@ fun Composer(
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
-  val modelBeans = modelBeans(choices, onSetMode, onSetConfig, goo)
-  val attach = attachBeans(staged, onStaged, goo, onToast, paste = rememberPasteReady()) + summonBeans(assist.personas, goo, tokens::summon)
-  // The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with
+  // Defer building beans and polling ClipboardManager IPC until the corresponding picker actually opens
   val open = goo.open
+  val showModelChip = remember(choices) { hasModelBeans(choices) }
+  var attachMounted by remember { mutableStateOf(false) }
+  if (open == "attach") attachMounted = true
+  val modelBeans = if (open == "model") modelBeans(choices, onSetMode, onSetConfig, goo) else emptyList()
+  val attach = if (open == "attach") {
+    attachBeans(staged, onStaged, goo, onToast, paste = rememberPasteReady()) + summonBeans(assist.personas, goo, tokens::summon)
+  } else emptyList()
+  // The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with
   SideEffect {
     when (open) {
       "attach" -> goo.beans = attach
@@ -258,7 +266,7 @@ fun Composer(
   fun anim() = if (motion) spring<Dp>(dampingRatio = COMPOSER_DAMPING, stiffness = COMPOSER_STIFFNESS) else snap()
   // The pill rides in the chips' group, so the field at rest starts after it
   var pillWidth by remember { mutableStateOf(Metrics.s0) }
-  val lead = (if (modelBeans.isEmpty()) Metrics.barCtl else Metrics.barCtl * 2) + (if (pill != null) pillWidth else Metrics.s0)
+  val lead = (if (!showModelChip) Metrics.barCtl else Metrics.barCtl * 2) + (if (pill != null) pillWidth else Metrics.s0)
   val line = (Metrics.barCtl - FIELD_LINE) / 2
   val corner by animateDpAsState(if (expanded) Metrics.rComposer else Metrics.barCtl / 2, anim(), label = "corner")
   val padStart by animateDpAsState(if (expanded) Metrics.s3 + Metrics.s1 * 2 else lead + Metrics.s1, anim(), label = "start")
@@ -320,7 +328,7 @@ fun Composer(
           Chip("attach", goo, Modifier.testTag("composer.attach")) {
             AttachGlyph(goo, motion)
           }
-          if (modelBeans.isNotEmpty()) {
+          if (showModelChip) {
             Chip("model", goo, Modifier.testTag("composer.model")) {
               ModelGlyph(goo, choices, agentMark, agentName, sidekickLive, motion)
             }
@@ -356,7 +364,7 @@ fun Composer(
       }
     }
   }
-  AttachPickers(goo, onStaged, staged, onToast, context)
+  if (attachMounted) AttachPickers(goo, onStaged, staged, onToast, context)
   if (fullEditor) {
     ExpandedComposer(
       text, onText, staged, onStaged, assist, motion,
@@ -376,7 +384,7 @@ private fun Chip(id: String, goo: Goo, modifier: Modifier, glyph: @Composable ()
       .size(Metrics.barCtl)
       .clip(CircleShape)
       .clickable { goo.toggle(id) }
-      .onGloballyPositioned { goo.chips = goo.chips + (id to it.boundsInRoot()) },
+      .onPlaced { goo.chipCoords[id] = it },
     contentAlignment = Alignment.Center,
   ) { glyph() }
 }
@@ -479,6 +487,11 @@ private fun rememberChoices(controls: SessionControls, hidden: Map<String, List<
 
 /** The vendor of an option: its wire id is the real identity ("asgard/kimi-k3"), the name only a label */
 internal fun brandOf(context: Context, o: SessionOption): String? = IconStore.brandOf(context, o.id) ?: IconStore.brandOf(context, o.name)
+
+private fun hasModelBeans(c: ModelChoices): Boolean =
+  (c.hasModel && c.cur != null) || c.fusion != null || (c.hasEffort && c.effort != null) ||
+    c.fast != null || c.speed != null || c.collaboration != null || c.modes.isNotEmpty() ||
+    c.access != null || c.agent != null || c.sidekick != null
 
 /**
  * The model chip's beans (LiquidControls.swift): the model, a Fusion pair's lead, the reasoning level, Fast, the
