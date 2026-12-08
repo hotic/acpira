@@ -2236,6 +2236,7 @@
   "devices.relays.inUse": "使用中",
   "devices.relays.empty": "還沒有自訂中繼",
   "devices.relays.onPublic": "目前使用公共中繼",
+  "devices.relays.plugin": "外掛中繼",
   "devices.keepAwake": "有裝置連線時保持喚醒",
   "devices.keepAwakeDesc": "遠端檢視與操作工作階段時阻止電腦休眠",
   "devices.keepAwakeFailed": "系統未允許，電腦仍可能休眠",

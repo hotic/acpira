@@ -2328,6 +2328,7 @@ export const zhCN = {
   'devices.relays.inUse': '使用中',
   'devices.relays.empty': '还没有自定义中继',
   'devices.relays.onPublic': '当前使用公共中继',
+  'devices.relays.plugin': '插件中继',
   'devices.keepAwake': '有设备连接时保持唤醒',
   'devices.keepAwakeDesc': '远程查看和操作会话时阻止电脑休眠',
   'devices.keepAwakeFailed': '系统未允许，电脑仍可能休眠',

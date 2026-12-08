@@ -2248,6 +2248,7 @@ export const fr = {
   'devices.relays.inUse': 'En service',
   'devices.relays.empty': 'Aucun relais personnel pour l’instant',
   'devices.relays.onPublic': 'Un relais public est utilisé en ce moment',
+  'devices.relays.plugin': 'Relais des extensions',
   'devices.keepAwake': 'Rester éveillé tant qu’un appareil est connecté',
   'devices.keepAwakeDesc': 'Empêche la veille lors de l’accès distant',
   'devices.keepAwakeFailed': 'Refusé par le système ; l’ordinateur peut quand même se mettre en veille',

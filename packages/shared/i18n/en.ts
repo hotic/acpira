@@ -2321,6 +2321,7 @@ export const en = {
   'devices.relays.inUse': 'In use',
   'devices.relays.empty': 'No custom relays yet',
   'devices.relays.onPublic': 'Using a public relay right now',
+  'devices.relays.plugin': 'Plugin relays',
   'devices.keepAwake': 'Stay awake while a device is connected',
   'devices.keepAwakeDesc': 'Prevent sleep during remote sessions',
   'devices.keepAwakeFailed': 'The system did not allow it, so the computer may still sleep',

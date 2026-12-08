@@ -2249,6 +2249,7 @@ export const es = {
   'devices.relays.inUse': 'En uso',
   'devices.relays.empty': 'Aún no hay relés propios',
   'devices.relays.onPublic': 'Ahora se usa un relé público',
+  'devices.relays.plugin': 'Relés de complementos',
   'devices.keepAwake': 'Mantener activo con un dispositivo conectado',
   'devices.keepAwakeDesc': 'Evita el reposo durante el uso remoto',
   'devices.keepAwakeFailed': 'El sistema no lo permitió; el equipo aún puede suspenderse',

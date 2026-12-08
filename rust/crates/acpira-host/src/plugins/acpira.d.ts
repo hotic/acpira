@@ -162,6 +162,28 @@ declare module '@acpira/plugin' {
     composer?: PluginViewComposer;
   }
 
+  export interface PluginRelay {
+    url: string;
+    token?: string;
+    label?: string;
+  }
+
+  export interface PluginRelaySet {
+    relays: PluginRelay[];
+    // Fall back to n0 public relays when none of the own relays connect (default: true)
+    fallback?: boolean;
+  }
+
+  export interface PluginRelayStatus {
+    enabled: boolean;
+    running: boolean;
+    mode: 'n0' | 'custom' | 'off';
+    relay: string | null;
+    relayConnected: boolean;
+    pluginRelays: { plugin: string; pluginName?: string; url: string; label?: string; hasToken?: boolean }[];
+    devices: { id: string; name: string; kind: string; online: boolean; path?: string }[];
+  }
+
   export interface ComposerWrite {
     text?: string;
     replace?: boolean;
@@ -223,6 +245,11 @@ declare module '@acpira/plugin' {
     providers: { set(providers: unknown[]): Promise<unknown> };
     // Accounts this plugin lists beside the user's own, for agents Acpira keeps accounts for; each call replaces the last list
     accounts: { set(accounts: PluginAccount[]): Promise<{ accounts: number }> };
+    // Remote-access relays this plugin overlays in memory beside gateway.json; hot-swaps without restarting when preset matches
+    relays: {
+      set(relays: PluginRelay[] | PluginRelaySet): Promise<{ relays: number; applied: boolean }>;
+      status(): Promise<PluginRelayStatus>;
+    };
     request<T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
     plugins: {
       // A plugin of `optionalDependencies`: undefined when it is not in effect

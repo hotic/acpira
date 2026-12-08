@@ -113,8 +113,9 @@ impl Runtimes {
           if let Some(old) = self.workers.write().insert(want.id.clone(), worker) {
             stopped.push(old);
           }
-          // The previous version's accounts and surfaces go unless this one listed its own while starting
+          // The previous version's accounts, relays and surfaces go unless this one listed its own while starting
           self.drop_live_accounts(&want.id, Some(&want.hash));
+          self.drop_live_relays(&want.id, Some(&want.hash));
           self.drop_live_surfaces(&want.id, Some(&want.hash));
           self.plugin_settled.notify_waiters();
         }
@@ -131,6 +132,7 @@ impl Runtimes {
             stopped.push(old);
           }
           self.drop_live_accounts(&want.id, None);
+          self.drop_live_relays(&want.id, None);
           self.drop_live_surfaces(&want.id, None);
           self.plugin_settled.notify_waiters();
           self.schedule_restart(&want.id);
@@ -148,6 +150,10 @@ impl Runtimes {
       accounts.retain_plugin_accounts(&|p| wanted.iter().any(|w| w.id == p));
     }
     self.account_lists.lock().retain(|id, _| wanted.iter().any(|w| &w.id == id));
+    let gone_relays: Vec<String> = self.live_relays.lock().keys().filter(|id| !wanted.iter().any(|w| &w.id == *id)).cloned().collect();
+    for id in gone_relays {
+      self.drop_live_relays(&id, None);
+    }
     self.live_schedules.lock().retain(|id, _| wanted.iter().any(|w| &w.id == id));
     if self.surfaces.retain_plugins(&|p| wanted.iter().any(|w| w.id == p)) {
       self.push_rows();
@@ -191,6 +197,7 @@ impl Runtimes {
           && (!w.hooks.is_empty() || !w.want.tools.is_empty() || !w.want.def.events.is_empty()
             || !w.want.def.methods.is_empty() || c.agent.is_some() || c.mcp.is_some() || !c.providers.is_empty()
             || self.live_providers.read().contains_key(&a.id) || self.account_lists.lock().contains_key(&a.id)
+            || self.live_relays.lock().contains_key(&a.id)
             || self.surfaces.has_rows(&a.id) || self.surfaces.has_views(&a.id)
             || Arc::strong_count(w) > 1)
         {
@@ -381,6 +388,7 @@ impl Runtimes {
       me.errors.write().insert(id.clone(), "the runtime exited; starting it again".into());
       me.workers.write().remove(&id);
       me.drop_live_accounts(&id, None);
+      me.drop_live_relays(&id, None);
       me.drop_live_surfaces(&id, None);
       w.proc.stop().await;
       (me.log)(&format!("plugin {id}: the runtime exited"));

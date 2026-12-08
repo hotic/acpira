@@ -258,6 +258,12 @@ pub const ROWS_OPEN: &str = "rows.open";
 /// Engine-side handler for a running plugin requesting a self-reload from its source folder (`plugin/reload`)
 pub(crate) type ReloadSelfFn = Arc<dyn Fn(String, String) -> BoxFuture<Result<Value, String>> + Send + Sync>;
 
+/// Narrow gateway relay surface consumed by plugin runtimes (`relays/set`, `relays/status`)
+pub trait RelayHost: Send + Sync {
+  fn set_plugin_relays(&self, pr: acpira_shared::devices::PluginRelays) -> BoxFuture<bool>;
+  fn relay_status(&self) -> BoxFuture<Value>;
+}
+
 pub struct Runtimes {
   /// By id; dispatch follows `order` (then id order for any id not listed)
   workers: parking_lot::RwLock<BTreeMap<String, Arc<Worker>>>,
@@ -283,6 +289,10 @@ pub struct Runtimes {
   dropped_schedules: parking_lot::Mutex<Vec<String>>,
   /// Where `accounts/set` lands: the engine's account layer, once the composition root hands it over
   accounts: parking_lot::RwLock<Option<Arc<crate::accounts::account_manager::AccountManager>>>,
+  /// Where `relays/set` and `relays/status` reach the machine's remote access gateway
+  relay_host: parking_lot::RwLock<Option<Arc<dyn RelayHost>>>,
+  /// Live relays a process set with `relays/set`, by plugin, with the snapshot that set them; memory-only
+  live_relays: parking_lot::Mutex<BTreeMap<String, (String, acpira_shared::devices::PluginRelays)>>,
   /// Live native UI surfaces (`rows/set`, `view/set`, `view/delete`), memory-only per snapshot
   surfaces: Arc<crate::plugins::surfaces::PluginSurfaces>,
   /// The pages that hear what a process sends them (`ui/post`, `ui/composer`, `rows/set`, `ui/open`): every bridge of this engine
@@ -327,6 +337,8 @@ impl Runtimes {
       live_schedules: Default::default(),
       dropped_schedules: Default::default(),
       accounts: Default::default(),
+      relay_host: Default::default(),
+      live_relays: Default::default(),
       surfaces: Default::default(),
       providers_write: Default::default(),
       pages: Default::default(),
@@ -422,6 +434,97 @@ impl Runtimes {
 
   pub fn has_accounts(&self) -> bool {
     self.accounts.read().is_some()
+  }
+
+  /// The remote access gateway layer `relays/set` and `relays/status` reach
+  pub fn set_relay_host(&self, host: Arc<dyn RelayHost>) {
+    *self.relay_host.write() = Some(host);
+  }
+
+  pub fn has_relay_host(&self) -> bool {
+    self.relay_host.read().is_some()
+  }
+
+  /// Active plugin relay overlays in memory, passed into newly started gateways
+  pub fn live_relays(&self) -> Vec<acpira_shared::devices::PluginRelays> {
+    self.live_relays.lock().values().map(|(_, pr)| pr.clone()).collect()
+  }
+
+  /// Replace the remote-access relays `plugin`'s process of version `hash` lists (`relays/set`), memory-only
+  pub async fn set_live_relays(&self, plugin: &str, hash: &str, raw: &Value) -> Result<Value, String> {
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    let items = raw.get("relays").and_then(Value::as_array).ok_or_else(|| "`relays` must be an array".to_owned())?;
+    let fallback = raw.get("fallback").and_then(Value::as_bool).unwrap_or(true);
+    let mut relays = Vec::with_capacity(items.len());
+    for item in items {
+      let r: acpira_shared::devices::PluginRelay = serde_json::from_value(item.clone()).map_err(|e| format!("relay: {e}"))?;
+      relays.push(r);
+    }
+    let plugin_name = {
+      let wanted = self.wanted.lock();
+      let Some(want) = wanted.iter().find(|w| w.id == plugin) else {
+        return Err(format!("plugin {plugin} is not in effect"));
+      };
+      if want.hash != hash {
+        return Err(format!("plugin {plugin}: this version is being replaced"));
+      }
+      Some(want.name.clone())
+    };
+    let pr = acpira_gateway::relays::normalize_plugin_relays(acpira_shared::devices::PluginRelays {
+      plugin: plugin.to_owned(),
+      plugin_name,
+      relays,
+      fallback,
+    })
+    .map_err(|e| e.to_string())?;
+    let count = pr.relays.len();
+    {
+      // Re-check `wanted` under lock so a departing plugin cannot land stale relays after drop
+      let wanted = self.wanted.lock();
+      if !wanted.iter().any(|w| w.id == plugin && w.hash == hash) {
+        return Err(format!("plugin {plugin} is not in effect"));
+      }
+      let mut live = self.live_relays.lock();
+      if count == 0 {
+        live.remove(plugin);
+      } else {
+        live.insert(plugin.to_owned(), (hash.to_owned(), pr.clone()));
+      }
+    }
+    let host = self.relay_host.read().clone();
+    let applied = match host {
+      Some(h) => h.set_plugin_relays(pr).await,
+      None => false,
+    };
+    Ok(json!({ "relays": count, "applied": applied }))
+  }
+
+  /// Public-safe remote access relay status for a plugin runtime (`relays/status`)
+  pub async fn relay_status(&self) -> Result<Value, String> {
+    let host = self.relay_host.read().clone().ok_or_else(|| "this engine keeps no remote access gateway".to_owned())?;
+    Ok(host.relay_status().await)
+  }
+
+  /// Drop what `plugin` contributed to remote-access relays when its process exits or is superseded
+  pub(crate) fn drop_live_relays(&self, plugin: &str, unless_from: Option<&str>) {
+    if self.draining() {
+      return;
+    }
+    let removed = {
+      let mut live = self.live_relays.lock();
+      if live.get(plugin).is_none_or(|(h, _)| unless_from.is_some_and(|keep| h == keep)) {
+        return;
+      }
+      live.remove(plugin).is_some()
+    };
+    if removed && let Some(host) = self.relay_host.read().clone() {
+      let clear = acpira_shared::devices::PluginRelays { plugin: plugin.to_owned(), plugin_name: None, relays: vec![], fallback: true };
+      tokio::spawn(async move {
+        let _ = host.set_plugin_relays(clear).await;
+      });
+    }
   }
 
   /// Live native UI surfaces store (`rows/set`, `view/set`)

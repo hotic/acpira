@@ -105,6 +105,10 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - `env`: no loader variables, no relative or shared store (`AccountProvider::plugin_env_error`; a Droid key needs a home). A changed `env` reopens warm processes and its sessions (`credential_rotated`).
 - An unlisted one never runs on the CLI's unmanaged login (`AccountManager::unavailable`). Once its plugin is settled (or gone), `replacement` moves a session off a vanished plugin account to another of that plugin or a remaining saved/default one. Quota auto-switch from a plugin account stays within that plugin (a leased account never silently spends the user's own login); an exhausted saved login may overflow onto a plugin account of the same agent.
 
+## Relays
+
+- `relays/set` / `relays/status` (`acpira-gateway/src/relays.rs`, `RelayHost`): memory-only per snapshot (`Relays::Off` wins, tokens stripped from `GatewayStatus`); same-preset changes hot-swap in place, cross-preset restarts inherit `GatewayEngine::plugin_relays`.
+
 ## Hooks
 
 - For every agent: `acp/session/plugin_hooks.rs`. `tool.before` / `tool.after` see Acpira's own MCP tools only; an external CLI's tools never pass the engine (its requests go to `permission`).

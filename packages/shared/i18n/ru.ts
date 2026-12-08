@@ -2286,6 +2286,7 @@ export const ru = {
   'devices.relays.inUse': 'Используется',
   'devices.relays.empty': 'Своих ретрансляторов пока нет',
   'devices.relays.onPublic': 'Сейчас используется общедоступный ретранслятор',
+  'devices.relays.plugin': 'Ретрансляторы плагинов',
   'devices.keepAwake': 'Не засыпать, пока подключено устройство',
   'devices.keepAwakeDesc': 'Не уходить в сон при удалённой работе',
   'devices.keepAwakeFailed': 'Система не разрешила; компьютер всё равно может уснуть',

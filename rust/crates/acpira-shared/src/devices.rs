@@ -280,6 +280,44 @@ pub struct PairingStatus {
   pub qr: Vec<String>,
 }
 
+/// One relay node contributed by a plugin (`relays/set`), kept in memory alongside `gateway.json`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRelay {
+  pub url: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub token: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub label: Option<String>,
+}
+
+/// One plugin's live relay contribution (`relays/set`), memory-only
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRelays {
+  pub plugin: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub plugin_name: Option<String>,
+  #[serde(default)]
+  pub relays: Vec<PluginRelay>,
+  #[serde(default = "on", skip_serializing_if = "is_on")]
+  pub fallback: bool,
+}
+
+/// Public-safe view of a plugin-contributed relay node in `GatewayStatus` (tokens omitted)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginRelayView {
+  pub plugin: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub plugin_name: Option<String>,
+  pub url: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub label: Option<String>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub has_token: bool,
+}
+
 /// What the gateway reports on its control socket (`status`, `watch`)
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,6 +328,9 @@ pub struct GatewayStatus {
   pub name: String,
   pub version: String,
   pub relays: Relays,
+  /// Live relays contributed by plugins (`relays/set`), kept in memory only (tokens omitted)
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub plugin_relays: Vec<PluginRelayView>,
   /// Its home relay right now
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub relay: Option<String>,
@@ -331,6 +372,8 @@ pub enum GatewayRequest {
   Stop,
   /// The gateway starts over in the same engine, its endpoint bound again (a relay change)
   Restart,
+  /// Replace one plugin's live relay overlay (`relays/set`); hot-swaps when the endpoint preset matches
+  SetPluginRelays(PluginRelays),
   /// A session wants the user: the gateway pushes it to the paired phones that registered for notifications. Sent by
   /// the engine that runs the session, whatever its shell; the gateway decides whether the user is at the computer
   Notify(PushNote),

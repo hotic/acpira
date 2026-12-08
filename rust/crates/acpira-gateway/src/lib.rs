@@ -12,6 +12,7 @@ pub mod gateway;
 pub mod hosted;
 pub mod presence;
 pub mod push;
+pub mod relays;
 pub mod store;
 pub mod tunnel;
 pub mod wire_stats;

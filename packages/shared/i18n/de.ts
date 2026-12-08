@@ -2244,6 +2244,7 @@ export const de = {
   'devices.relays.inUse': 'In Verwendung',
   'devices.relays.empty': 'Noch keine eigenen Relays',
   'devices.relays.onPublic': 'Derzeit über ein öffentliches Relay',
+  'devices.relays.plugin': 'Plugin-Relays',
   'devices.keepAwake': 'Wach bleiben, solange ein Gerät verbunden ist',
   'devices.keepAwakeDesc': 'Ruhezustand bei Fernzugriff verhindern',
   'devices.keepAwakeFailed': 'Vom System nicht erlaubt; der Computer kann trotzdem schlafen',

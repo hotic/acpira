@@ -177,6 +177,43 @@ pub async fn admit_relay(ep: &Endpoint, url: &str, token: &str) {
   ep.insert_relay(url, Arc::new(config)).await;
 }
 
+/// Whether `prev` can transition to `next` by mutating the live endpoint's relay map instead of rebinding it.
+/// Changing to or from `Relays::Off` (no relay actor) or across `presets::N0` / `presets::Minimal` (n0 lookup) still
+/// needs a fresh endpoint
+pub fn can_hot_swap_relays(prev: &Relays, next: &Relays) -> bool {
+  match (prev, next) {
+    (Relays::N0 | Relays::Custom { fallback: true, .. }, Relays::N0 | Relays::Custom { fallback: true, .. }) => true,
+    (Relays::Custom { fallback: false, .. }, Relays::Custom { fallback: false, .. }) => true,
+    _ => false,
+  }
+}
+
+/// Replaces the endpoint's live relay map from `prev` to `next` without closing direct connections. Inserts desired
+/// relays before removing stale ones so the relay map never empties mid-swap
+pub async fn hot_swap_relays(ep: &Endpoint, prev: &Relays, next: &Relays) -> Result<()> {
+  anyhow::ensure!(can_hot_swap_relays(prev, next), "relay change requires endpoint restart");
+  let public: Vec<Arc<iroh::RelayConfig>> = RelayMode::Default.relay_map().relays();
+  let desired: Vec<(RelayUrl, Arc<iroh::RelayConfig>)> = match next {
+    Relays::Custom { .. } => own_relays(next)?,
+    Relays::N0 => public.iter().map(|c| (c.url.clone(), c.clone())).collect(),
+    Relays::Off => unreachable!("checked by can_hot_swap_relays"),
+  };
+  for (url, cfg) in &desired {
+    ep.insert_relay(url.clone(), cfg.clone()).await;
+  }
+  let mut stale: Vec<RelayUrl> = own_relays(prev).unwrap_or_default().into_iter().map(|(u, _)| u).collect();
+  stale.extend(public.into_iter().map(|c| c.url.clone()));
+  stale.extend(ep.home_relay_status().get().iter().map(|s| s.url().clone()));
+  stale.sort();
+  stale.dedup();
+  for url in stale {
+    if !desired.iter().any(|(d, _)| *d == url) {
+      ep.remove_relay(&url).await;
+    }
+  }
+  Ok(())
+}
+
 /// Whether the endpoint reached its home relay within `within` (with relays off: at once)
 pub async fn online(ep: &Endpoint, within: Duration) -> bool {
   tokio::time::timeout(within, ep.online()).await.is_ok()
@@ -643,6 +680,20 @@ mod tests {
 
     ep3.close().await;
     ep2.close().await;
+  }
+
+  #[test]
+  fn hot_swap_relays_matches_endpoint_presets() {
+    let custom = |fallback: bool| Relays::Custom { urls: vec!["https://relay.example.com".into()], token: None, tokens: Default::default(), fallback };
+    assert!(can_hot_swap_relays(&Relays::N0, &custom(true)));
+    assert!(can_hot_swap_relays(&custom(true), &Relays::N0));
+    assert!(can_hot_swap_relays(&custom(true), &custom(true)));
+    assert!(can_hot_swap_relays(&custom(false), &custom(false)));
+    assert!(!can_hot_swap_relays(&Relays::N0, &custom(false)));
+    assert!(!can_hot_swap_relays(&custom(true), &custom(false)));
+    assert!(!can_hot_swap_relays(&Relays::Off, &Relays::N0));
+    assert!(!can_hot_swap_relays(&Relays::Off, &custom(true)));
+    assert!(!can_hot_swap_relays(&custom(true), &Relays::Off));
   }
 
   #[tokio::test(flavor = "multi_thread")]

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use acpira_shared::devices::{GatewayRequest, GatewayStatus, LiveNote, PushNote, RemoteAccessOp, RemoteAccessView};
+use acpira_shared::devices::{GatewayRequest, GatewayStatus, LiveNote, PluginRelays, PushNote, RemoteAccessOp, RemoteAccessView};
 use acpira_shared::local_ipc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -371,8 +371,101 @@ impl RemoteAccess {
     let _ = queue.send(note);
   }
 
+  /// Pushes one plugin's in-memory relay overlay (`relays/set`) to the running gateway over its control socket.
+  /// Returns `true` if a running gateway received it (`false` when no gateway is running yet)
+  pub async fn set_plugin_relays(&self, pr: PluginRelays) -> Result<bool> {
+    if !local_ipc::may_serve(&self.socket()) {
+      return Ok(false);
+    }
+    match self.request(&GatewayRequest::SetPluginRelays(pr)).await {
+      Ok(_) => {
+        self.kick.notify_one();
+        Ok(true)
+      }
+      Err(_) if !self.service.installed() => Ok(false),
+      Err(e) => {
+        (self.log)(&format!("[remote] set_plugin_relays: {e:#}"));
+        Ok(false)
+      }
+    }
+  }
+
+  /// Public-safe relay status for plugin runtimes (`relays/status`, never carries tokens)
+  pub async fn relay_status(&self) -> Value {
+    let enabled = self.service.installed();
+    let live = if local_ipc::may_serve(&self.socket()) {
+      self.request(&GatewayRequest::Status).await.ok().and_then(|v| serde_json::from_value::<GatewayStatus>(v).ok())
+    } else {
+      None
+    };
+    let cfg = self.config();
+    let mode = match live.as_ref().map(|g| &g.relays) {
+      Some(acpira_shared::devices::Relays::N0) => "n0",
+      Some(acpira_shared::devices::Relays::Custom { .. }) => "custom",
+      Some(acpira_shared::devices::Relays::Off) => "off",
+      None => match cfg.get("relays").and_then(|r| r.get("mode")).and_then(Value::as_str) {
+        Some("custom") => "custom",
+        Some("off") => "off",
+        _ => "n0",
+      },
+    };
+    let Some(g) = live else {
+      return serde_json::json!({
+        "enabled": enabled,
+        "running": false,
+        "mode": mode,
+        "relay": Value::Null,
+        "relayConnected": false,
+        "pluginRelays": [],
+        "devices": [],
+      });
+    };
+    let devices: Vec<Value> = g
+      .devices
+      .into_iter()
+      .map(|d| {
+        serde_json::json!({
+          "id": d.device.id,
+          "name": d.device.name,
+          "kind": d.device.kind,
+          "online": d.online,
+          "path": d.path,
+        })
+      })
+      .collect();
+    serde_json::json!({
+      "enabled": enabled,
+      "running": true,
+      "mode": mode,
+      "relay": g.relay,
+      "relayConnected": g.relay_connected,
+      "pluginRelays": g.plugin_relays,
+      "devices": devices,
+    })
+  }
+
   async fn request(&self, req: &GatewayRequest) -> Result<Value> {
     request(&self.socket(), req).await
+  }
+}
+
+impl crate::plugins::runtime::RelayHost for RemoteAccess {
+  fn set_plugin_relays(&self, pr: PluginRelays) -> acpira_rpc::rpc::BoxFuture<bool> {
+    let me = self.me.clone();
+    Box::pin(async move {
+      let Some(ra) = me.upgrade() else { return false };
+      ra.set_plugin_relays(pr).await.unwrap_or(false)
+    })
+  }
+
+  fn relay_status(&self) -> acpira_rpc::rpc::BoxFuture<Value> {
+    let me = self.me.clone();
+    Box::pin(async move {
+      let Some(ra) = me.upgrade() else {
+        return serde_json::json!({ "enabled": false, "running": false, "mode": "n0", "relay": Value::Null, "relayConnected": false, "pluginRelays": [], "devices": [] });
+      };
+      ra.relay_status().await
+    })
   }
 }
 

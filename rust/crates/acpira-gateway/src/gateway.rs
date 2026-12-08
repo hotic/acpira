@@ -2,7 +2,7 @@
 //! anything from them, pairs new ones while a pairing window is open, bridges each device's envelope stream to the
 //! engine it runs in, serves its blob requests and tunnel streams (`tunnel.rs`), and reports who is online on which path.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use std::time::Duration;
 use acpira_net::endpoint::{self, ALPN_LINK, ALPN_PAIR, Options, Relays};
 use acpira_net::link::{self, BlobRequest, Control, Incoming, RelayToken, close};
 use acpira_net::pair::{self, PairReply, PairingWindow, Refusal};
-use acpira_shared::devices::{DeviceStatus, GatewayStatus, PairingStatus, PathKind};
+use acpira_shared::devices::{DeviceStatus, GatewayStatus, PairingStatus, PathKind, PluginRelays};
 use acpira_net::ticket::PairTicket;
 use acpira_net::tun::{self, Bypass};
 use acpira_net::{Endpoint, identity};
@@ -29,6 +29,8 @@ pub struct Opts {
   pub engine: Link,
   /// Overrides `gateway.json` (tests: relays off)
   pub relays: Option<Relays>,
+  /// In-memory plugin relay overlays already active when the gateway starts
+  pub plugin_relays: Vec<PluginRelays>,
   /// Tests: IPv4 on this address only, and its bound sockets go into tickets (loopback is never worth one otherwise)
   pub bind: Option<SocketAddr>,
   /// The engine's SSH hosts, for tunnel streams to a folder on one; none: local folders only
@@ -46,7 +48,16 @@ pub struct Gateway {
   ep: Endpoint,
   /// `gateway.json` `name` or the computer's own, read again on `reload`
   name: parking_lot::Mutex<String>,
-  relays: Relays,
+  /// User's relay setting from `gateway.json` (or test override), reported in `GatewayStatus::relays`
+  user_relays: Relays,
+  /// In-memory relay overlays contributed by plugins (`relays/set`), keyed by plugin id
+  plugin_relays: parking_lot::Mutex<BTreeMap<String, PluginRelays>>,
+  /// Effective relays active on `ep` (`user_relays` merged with `plugin_relays`)
+  effective_relays: parking_lot::Mutex<Relays>,
+  /// Endpoint bind options kept so live relay swaps can respawn `prefer_own_relays`
+  bound_base: Options,
+  /// Active `prefer_own_relays` task, swapped independently of `tasks` during live relay updates
+  prefer_task: tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
   test_bind: bool,
   /// The proxy TUN bypass detected at start (`acpira_net::tun`), what `bypass_moved` compares with
   bypass: Option<Bypass>,
@@ -99,7 +110,18 @@ impl Gateway {
   pub async fn start(o: Opts) -> Result<Arc<Gateway>> {
     let paths = Paths::new(&o.home);
     let cfg = Config::load(&paths.config);
-    let relays = o.relays.unwrap_or(cfg.relays.clone());
+    let user_relays = o.relays.unwrap_or(cfg.relays.clone());
+    let mut plugin_map = BTreeMap::new();
+    for pr in o.plugin_relays {
+      match crate::relays::normalize_plugin_relays(pr) {
+        Ok(n) if !n.relays.is_empty() => {
+          plugin_map.insert(n.plugin.clone(), n);
+        }
+        Ok(_) => {}
+        Err(e) => (o.log)(&format!("ignoring invalid plugin relays: {e:#}")),
+      }
+    }
+    let effective = crate::relays::effective_relays(&user_relays, &plugin_map);
     crate::store::private(&paths.dir);
     if o.home.join("apns").is_dir() {
       crate::store::private(&o.home.join("apns"));
@@ -109,7 +131,7 @@ impl Gateway {
     let bypass = if o.bind.is_none() { tun::detect().await } else { None };
     let saved_port = if o.bind.is_none() { crate::store::load_port(&paths.port) } else { None };
     let alpns = vec![ALPN_PAIR.to_vec(), ALPN_LINK.to_vec()];
-    let bound = Options { secret, relays: relays.clone(), alpns, bind: o.bind, port: saved_port, bypass: bypass.clone() };
+    let bound = Options { secret, relays: effective.clone(), alpns, bind: o.bind, port: saved_port, bypass: bypass.clone() };
     let ep = endpoint::bind(bound.clone()).await?;
     if o.bind.is_none()
       && let Some(port) = bound_v4_port(&ep, bypass.as_ref())
@@ -127,7 +149,11 @@ impl Gateway {
       paths,
       ep,
       name,
-      relays,
+      user_relays,
+      plugin_relays: parking_lot::Mutex::new(plugin_map),
+      effective_relays: parking_lot::Mutex::new(effective.clone()),
+      bound_base: bound.clone(),
+      prefer_task: Default::default(),
       test_bind: o.bind.is_some(),
       bypass,
       engine: o.engine,
@@ -158,13 +184,13 @@ impl Gateway {
     if !g.test_bind {
       tasks.push(tokio::spawn(check_lan(g.clone())));
     }
-    if g.relays != Relays::Off {
+    if effective != Relays::Off {
       let log = g.log.clone();
       tasks.push(endpoint::watch_relay(g.ep.clone(), Duration::from_secs(30), move |l| log(l)));
     }
-    if matches!(g.relays, Relays::Custom { .. }) {
+    if matches!(effective, Relays::Custom { .. }) {
       let log = g.log.clone();
-      tasks.push(endpoint::prefer_own_relays(g.ep.clone(), bound, move |l| log(l)));
+      *g.prefer_task.lock().await = Some(endpoint::prefer_own_relays(g.ep.clone(), bound, move |l| log(l)));
     }
     *g.tasks.lock() = tasks;
     Ok(g)
@@ -176,7 +202,52 @@ impl Gateway {
 
   /// Whether the home relay is connected (relays off: always)
   pub fn relay_up(&self) -> bool {
-    endpoint::relay_connected(&self.ep, self.relays != Relays::Off)
+    endpoint::relay_connected(&self.ep, *self.effective_relays.lock() != Relays::Off)
+  }
+
+  /// Replaces one plugin's in-memory relay overlay (`relays/set`). Hot-swaps the live relay map when the endpoint
+  /// preset matches; returns `true` when the caller should restart the gateway to change presets
+  pub async fn set_plugin_relays(self: &Arc<Self>, pr: PluginRelays) -> Result<bool> {
+    let pr = crate::relays::normalize_plugin_relays(pr)?;
+    let plugin = pr.plugin.clone();
+    let count = pr.relays.len();
+    let mut prefer = self.prefer_task.lock().await;
+    let next = {
+      let mut map = self.plugin_relays.lock();
+      if pr.relays.is_empty() {
+        map.remove(&plugin);
+      } else {
+        map.insert(plugin.clone(), pr);
+      }
+      crate::relays::effective_relays(&self.user_relays, &map)
+    };
+    let prev = self.effective_relays.lock().clone();
+    if prev == next {
+      self.refresh_addresses();
+      self.bump();
+      return Ok(false);
+    }
+    if !endpoint::can_hot_swap_relays(&prev, &next) {
+      *self.effective_relays.lock() = next;
+      self.bump();
+      return Ok(true);
+    }
+    if let Some(old) = prefer.take() {
+      old.abort();
+      let _ = old.await;
+    }
+    endpoint::hot_swap_relays(&self.ep, &prev, &next).await?;
+    *self.effective_relays.lock() = next.clone();
+    if matches!(next, Relays::Custom { .. }) {
+      let log = self.log.clone();
+      let bound = Options { relays: next, ..self.bound_base.clone() };
+      *prefer = Some(endpoint::prefer_own_relays(self.ep.clone(), bound, move |l| log(l)));
+    }
+    drop(prefer);
+    (self.log)(&format!("relays updated live by plugin {plugin} ({count} node(s))"));
+    self.refresh_addresses();
+    self.bump();
+    Ok(false)
   }
 
   /// Whether any paired device is connected now
@@ -255,13 +326,16 @@ impl Gateway {
       })
       .collect();
     let pairing = self.window.lock().as_ref().filter(|o| o.w.is_open()).map(|o| pairing_status(self.ticket(o.w.secret()).link(), o.w.code(), o.w.expires_in()));
+    let effective_on = *self.effective_relays.lock() != Relays::Off;
+    let plugin_relays = crate::relays::plugin_relay_views(&self.plugin_relays.lock());
     GatewayStatus {
       id: self.ep.id().to_string(),
       name: self.name(),
       version: VERSION.to_owned(),
-      relays: self.relays.clone(),
+      relays: self.user_relays.clone(),
+      plugin_relays,
       relay: relay.map(|u| u.to_string()),
-      relay_connected: endpoint::relay_connected(&self.ep, self.relays != Relays::Off),
+      relay_connected: endpoint::relay_connected(&self.ep, effective_on),
       devices,
       pairing,
       awake_error: self.awake_error.lock().clone(),
@@ -318,16 +392,18 @@ impl Gateway {
   /// This computer's own relays (`Relays::Custom`), their urls as iroh spells them, each with the token it asks for
   /// (empty: none). All of them, not only the home relay: a device away while the home relay moves dials the others too
   fn relay_tokens(&self) -> Vec<RelayToken> {
-    let Relays::Custom { urls, .. } = &self.relays else { return vec![] };
+    let effective = self.effective_relays.lock();
+    let Relays::Custom { urls, .. } = &*effective else { return vec![] };
     urls
       .iter()
-      .filter_map(|u| Some(RelayToken { url: u.parse::<acpira_net::RelayUrl>().ok()?.to_string(), token: self.relays.token_for(u).unwrap_or_default().to_owned() }))
+      .filter_map(|u| Some(RelayToken { url: u.parse::<acpira_net::RelayUrl>().ok()?.to_string(), token: effective.token_for(u).unwrap_or_default().to_owned() }))
       .collect()
   }
 
   /// Whether `url` is one of this computer's own relays
   fn own_relay(&self, url: &acpira_net::RelayUrl) -> bool {
-    let Relays::Custom { urls, .. } = &self.relays else { return false };
+    let effective = self.effective_relays.lock();
+    let Relays::Custom { urls, .. } = &*effective else { return false };
     urls.iter().any(|u| u.parse::<acpira_net::RelayUrl>().ok().as_ref() == Some(url))
   }
 
@@ -411,6 +487,10 @@ impl Gateway {
   }
 
   pub async fn stop(&self) {
+    let prefer = self.prefer_task.lock().await.take();
+    if let Some(t) = &prefer {
+      t.abort();
+    }
     let tasks: Vec<_> = self.tasks.lock().drain(..).collect();
     for t in &tasks {
       t.abort();
@@ -424,6 +504,9 @@ impl Gateway {
       l.conn.close(close::SHUTDOWN.into(), b"shutdown");
     }
     self.ep.close().await;
+    if let Some(t) = prefer {
+      let _ = t.await;
+    }
     // Wait for aborted tasks to drop their `Arc<Gateway>` / `Endpoint` clones so the OS releases the UDP socket
     for t in tasks {
       let _ = t.await;
@@ -691,7 +774,8 @@ async fn relay_watch(g: Arc<Gateway>) {
   // Looks since the home relay moved, while `MOVE_LOOKS` still has one to come
   let mut moved: Option<u32> = None;
   loop {
-    let now = (endpoint::relay_connected(&g.ep, g.relays != Relays::Off), endpoint::reachable_at(&g.ep).0);
+    let relays_on = *g.effective_relays.lock() != Relays::Off;
+    let now = (endpoint::relay_connected(&g.ep, relays_on), endpoint::reachable_at(&g.ep).0);
     if let Some(n) = moved.as_mut() {
       *n += 1;
       if MOVE_LOOKS.contains(n)
@@ -711,7 +795,7 @@ async fn relay_watch(g: Arc<Gateway>) {
         g.refresh_addresses();
         moved = Some(0);
       }
-      if g.relays != Relays::Off {
+      if relays_on {
         let at = now.1.as_ref().map(ToString::to_string).unwrap_or_else(|| "none".into());
         (g.log)(&format!("relay: {} (home {at})", if now.0 { "connected" } else { "not connected" }));
       }
@@ -871,6 +955,7 @@ mod tests {
       home: test_home.path().to_path_buf(),
       engine: crate::engine::none(),
       relays: Some(Relays::Off),
+      plugin_relays: vec![],
       bind: Some("127.0.0.1:0".parse().unwrap()),
       ssh: None,
       log: Arc::new(|_| {}),
@@ -896,6 +981,7 @@ mod tests {
       home: home.path().to_path_buf(),
       engine: crate::engine::none(),
       relays: Some(Relays::Off),
+      plugin_relays: vec![],
       bind: None,
       ssh: None,
       log: Arc::new(|_| {}),
@@ -912,6 +998,7 @@ mod tests {
       home: home.path().to_path_buf(),
       engine: crate::engine::none(),
       relays: Some(Relays::Off),
+      plugin_relays: vec![],
       bind: None,
       ssh: None,
       log: Arc::new(|_| {}),
@@ -927,6 +1014,7 @@ mod tests {
       home: home2.path().to_path_buf(),
       engine: crate::engine::none(),
       relays: Some(Relays::Off),
+      plugin_relays: vec![],
       bind: None,
       ssh: None,
       log: Arc::new(|_| {}),

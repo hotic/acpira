@@ -2250,6 +2250,7 @@ export const ja = {
   'devices.relays.inUse': '使用中',
   'devices.relays.empty': 'カスタムリレーはまだありません',
   'devices.relays.onPublic': '現在は公開リレーを使用中',
+  'devices.relays.plugin': 'プラグインリレー',
   'devices.keepAwake': 'デバイス接続中はスリープしない',
   'devices.keepAwakeDesc': 'リモート接続中のスリープ防止',
   'devices.keepAwakeFailed': 'システムに許可されませんでした。スリープする場合があります',

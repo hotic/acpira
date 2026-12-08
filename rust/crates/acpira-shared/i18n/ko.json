@@ -2225,6 +2225,7 @@
   "devices.relays.inUse": "사용 중",
   "devices.relays.empty": "사용자 지정 릴레이가 아직 없습니다",
   "devices.relays.onPublic": "지금은 공용 릴레이를 사용 중",
+  "devices.relays.plugin": "플러그인 릴레이",
   "devices.keepAwake": "기기가 연결된 동안 잠자기 방지",
   "devices.keepAwakeDesc": "원격으로 세션을 쓰는 동안 잠자기 방지",
   "devices.keepAwakeFailed": "시스템이 허용하지 않아 잠자기 상태가 될 수 있습니다",

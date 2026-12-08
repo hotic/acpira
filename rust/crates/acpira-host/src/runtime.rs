@@ -153,6 +153,8 @@ impl HostRuntime {
     );
     // Plugins list accounts of their own beside the saved ones (`accounts/set`)
     plugins.runtimes().set_accounts(accounts.clone());
+    // Plugins overlay remote-access relays in memory beside `gateway.json` (`relays/set`)
+    plugins.runtimes().set_relay_host(remote_access.clone());
     let policy = platform.clone();
     // One strategy for every agent; the setting is read at each switch, so an edit applies to the next exhausted turn
     accounts.set_switch_policy(Arc::new(move |_agent: &str| {
