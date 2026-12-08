@@ -22,12 +22,18 @@ import { t } from '../i18n';
 // three text roles (titles fg-1, secondary fg-3, actions fg-2); no chevrons, a clickable row lights up instead; every
 // control of the right column shares one width; whatever a row opens opens in a dialog, whose groups are filled blocks
 
-// The page title: larger and heavier than a card title, so the page reads as one level above its cards
-export function PageHeader({ title, action }: { title: ReactNode; action?: ReactNode }) {
+// The title owns its vertical alignment so changing the action or subtitle cannot shift its baseline.
+export function PageHeader({ title, badge, sub, action }: { title: ReactNode; badge?: ReactNode; sub?: ReactNode; action?: ReactNode }) {
   return (
-    <header className="flex min-h-ctl items-center gap-pad pb-1">
-      <h1 className="m-0 min-w-0 flex-1 text-(length:--text-page) leading-(--text-page-lh) font-semibold text-fg-1 [overflow-wrap:anywhere]">{title}</h1>
-      {action && <div className="flex shrink-0 items-center">{action}</div>}
+    <header className="flex flex-col gap-1 pb-1">
+      <div className="flex items-center gap-pad">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1 self-start">
+          <h1 className="m-0 grid min-h-ctl min-w-0 content-center self-start text-(length:--text-page) leading-(--text-page-lh) font-semibold text-fg-1 [overflow-wrap:anywhere]">{title}</h1>
+          {badge}
+        </div>
+        {action && <div className="flex shrink-0 items-center">{action}</div>}
+      </div>
+      {sub}
     </header>
   );
 }
