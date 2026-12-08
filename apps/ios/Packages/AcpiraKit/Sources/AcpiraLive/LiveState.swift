@@ -16,11 +16,39 @@ public struct LiveState: Codable, Hashable, Sendable {
   public var line: String?
   /// The to-do list's count ("To-do 3/7"), at the end of that line
   public var count: String?
-  /// When the turn started, in ms since 1970 (a plain number: ActivityKit decodes a `Date` from the reference date)
+  /// Completed to-dos, when the turn carries a to-do list
+  public var done: Int?
+  /// Total to-dos, when the turn carries a to-do list
+  public var total: Int?
+  /// When the turn started, in ms since the epoch (a plain number: ActivityKit decodes a `Date` from the reference date)
   public var since: Double?
 
-  public init(title: String, status: String? = nil, line: String? = nil, count: String? = nil, since: Double? = nil) {
-    self.title = title; self.status = status; self.line = line; self.count = count; self.since = since
+  public init(title: String, status: String? = nil, line: String? = nil, count: String? = nil,
+              done: Int? = nil, total: Int? = nil, since: Double? = nil) {
+    self.title = title; self.status = status; self.line = line; self.count = count
+    self.done = done; self.total = total; self.since = since
+  }
+
+  /// Waiting on user approval or input
+  public var isWaiting: Bool { status != nil }
+
+  /// To-do progress `(done, total)`: reads structured fields first, falling back to a `d/t` pair inside `count`
+  /// so older gateways still render the progress bar and ring
+  public var progress: (done: Int, total: Int)? {
+    if let done, let total, total > 0 {
+      return (min(max(done, 0), total), total)
+    }
+    guard let count else { return nil }
+    return Self.parseCount(count)
+  }
+
+  /// Extracts a `done/total` integer pair from a localized count string such as `"To-do 3/7"` or `"待办 3/7"`
+  private static func parseCount(_ text: String) -> (done: Int, total: Int)? {
+    guard let slash = text.firstIndex(of: "/") else { return nil }
+    let leftDigits = text[..<slash].reversed().prefix { $0.isASCII && $0.isNumber }.reversed()
+    let rightDigits = text[text.index(after: slash)...].prefix { $0.isASCII && $0.isNumber }
+    guard let done = Int(String(leftDigits)), let total = Int(String(rightDigits)), total > 0 else { return nil }
+    return (min(max(done, 0), total), total)
   }
 }
 

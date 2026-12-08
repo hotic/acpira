@@ -440,6 +440,12 @@ pub struct LiveState {
   /// The to-do list's count ("To-do 3/7"), at the end of that line
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub count: Option<String>,
+  /// Completed to-dos, when the turn carries a to-do list
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub done: Option<u32>,
+  /// Total to-dos, when the turn carries a to-do list
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub total: Option<u32>,
   /// When the turn started, in ms since the epoch: the card's clock counts up from it
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub since: Option<i64>,

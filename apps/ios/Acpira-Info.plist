@@ -29,6 +29,9 @@
 	     Pairing/LiveCenter.swift) -->
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<!-- Multi-step agent runs push frequent to-do updates -->
+	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
+	<true/>
 	<!-- One window (the generated manifest offers several): every window's root view would claim the shared push and
 	     pairing state (PushCenter's on-screen check, the paired wire), so a second iPad window is not offered -->
 	<key>UIApplicationSceneManifest</key>

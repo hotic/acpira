@@ -210,6 +210,8 @@ impl SessionManager {
       status,
       line: ask.map(|a| a.text.clone()).or_else(|| todo.and_then(|t| t.current.clone())),
       count: todo.map(|t| tp("mobile.live.todoCount", &[("done", &t.done.to_string()), ("total", &t.total.to_string())])),
+      done: todo.map(|t| t.done),
+      total: todo.map(|t| t.total),
       since: live.since,
     })
   }
