@@ -19,7 +19,9 @@ mod core;
 mod mac;
 #[cfg(any(target_os = "macos", windows, test))]
 mod motion;
-#[cfg(any(windows, test))]
+// macOS draws the frame and the ripple with layers and takes only the pointer from here.
+#[cfg(any(target_os = "macos", windows, test))]
+#[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code, reason = "macOS uses the pointer's bitmap only"))]
 mod paint;
 #[cfg(any(target_os = "macos", windows, test))]
 mod picture;

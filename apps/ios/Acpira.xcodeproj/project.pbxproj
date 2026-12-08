@@ -8,6 +8,8 @@
 
 /* Begin PBXBuildFile section */
 		AC0000000000000000000042 /* AcpiraKit in Frameworks */ = {isa = PBXBuildFile; productRef = AC0000000000000000000041 /* AcpiraKit */; };
+		AC0000000000000000000044 /* AcpiraLive in Frameworks */ = {isa = PBXBuildFile; productRef = AC0000000000000000000043 /* AcpiraLive */; };
+		AC000000000000000000005B /* AcpiraWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = AC0000000000000000000008 /* AcpiraWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -18,11 +20,31 @@
 			remoteGlobalIDString = AC0000000000000000000010;
 			remoteInfo = Acpira;
 		};
+		AC0000000000000000000058 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AC0000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AC0000000000000000000050;
+			remoteInfo = AcpiraWidgets;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		AC000000000000000000005C /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				AC000000000000000000005B /* AcpiraWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		AC0000000000000000000006 /* Acpira.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Acpira.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AC0000000000000000000007 /* AcpiraTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AcpiraTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		AC0000000000000000000008 /* AcpiraWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = AcpiraWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -34,6 +56,11 @@
 		AC0000000000000000000005 /* AcpiraTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = AcpiraTests;
+			sourceTree = "<group>";
+		};
+		AC0000000000000000000059 /* AcpiraWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AcpiraWidgets;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -50,6 +77,12 @@
 			files = (
 			);
 		};
+		AC0000000000000000000052 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				AC0000000000000000000044 /* AcpiraLive in Frameworks */,
+			);
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -58,6 +91,7 @@
 			children = (
 				AC0000000000000000000004 /* Acpira */,
 				AC0000000000000000000005 /* AcpiraTests */,
+				AC0000000000000000000059 /* AcpiraWidgets */,
 				AC0000000000000000000003 /* Products */,
 			);
 			indentWidth = 2;
@@ -70,6 +104,7 @@
 			children = (
 				AC0000000000000000000006 /* Acpira.app */,
 				AC0000000000000000000007 /* AcpiraTests.xctest */,
+				AC0000000000000000000008 /* AcpiraWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -84,8 +119,12 @@
 				AC0000000000000000000011 /* Sources */,
 				AC0000000000000000000012 /* Frameworks */,
 				AC0000000000000000000013 /* Resources */,
+				AC000000000000000000005C /* Embed Foundation Extensions */,
 			);
 			buildRules = (
+			);
+			dependencies = (
+				AC0000000000000000000057 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AC0000000000000000000004 /* Acpira */,
@@ -119,6 +158,27 @@
 			productReference = AC0000000000000000000007 /* AcpiraTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		AC0000000000000000000050 /* AcpiraWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AC0000000000000000000054 /* Build configuration list for PBXNativeTarget "AcpiraWidgets" */;
+			buildPhases = (
+				AC0000000000000000000051 /* Sources */,
+				AC0000000000000000000052 /* Frameworks */,
+				AC0000000000000000000053 /* Resources */,
+			);
+			buildRules = (
+			);
+			fileSystemSynchronizedGroups = (
+				AC0000000000000000000059 /* AcpiraWidgets */,
+			);
+			name = AcpiraWidgets;
+			packageProductDependencies = (
+				AC0000000000000000000043 /* AcpiraLive */,
+			);
+			productName = AcpiraWidgets;
+			productReference = AC0000000000000000000008 /* AcpiraWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -135,6 +195,9 @@
 					AC0000000000000000000020 = {
 						CreatedOnToolsVersion = 27.0;
 						TestTargetID = AC0000000000000000000010;
+					};
+					AC0000000000000000000050 = {
+						CreatedOnToolsVersion = 27.0;
 					};
 				};
 			};
@@ -157,6 +220,7 @@
 			targets = (
 				AC0000000000000000000010 /* Acpira */,
 				AC0000000000000000000020 /* AcpiraTests */,
+				AC0000000000000000000050 /* AcpiraWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -168,6 +232,11 @@
 			);
 		};
 		AC0000000000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+		};
+		AC0000000000000000000053 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			files = (
 			);
@@ -185,6 +254,11 @@
 			files = (
 			);
 		};
+		AC0000000000000000000051 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+			);
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -192,6 +266,11 @@
 			isa = PBXTargetDependency;
 			target = AC0000000000000000000010 /* Acpira */;
 			targetProxy = AC0000000000000000000028 /* PBXContainerItemProxy */;
+		};
+		AC0000000000000000000057 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AC0000000000000000000050 /* AcpiraWidgets */;
+			targetProxy = AC0000000000000000000058 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -203,7 +282,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Acpira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEVELOPMENT_TEAM = 2DUQS6323W;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -240,7 +319,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Acpira.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				DEVELOPMENT_TEAM = 2DUQS6323W;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -275,7 +354,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.hotic.acpira.tests;
@@ -295,7 +374,7 @@
 			buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 34;
+				CURRENT_PROJECT_VERSION = 35;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = cc.hotic.acpira.tests;
@@ -307,6 +386,54 @@
 				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Acpira.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Acpira";
+			};
+			name = Release;
+		};
+		AC0000000000000000000055 /* Debug configuration for PBXNativeTarget "AcpiraWidgets" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 35;
+				DEVELOPMENT_TEAM = 2DUQS6323W;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "AcpiraWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Acpira;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.hotic.acpira.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		AC0000000000000000000056 /* Release configuration for PBXNativeTarget "AcpiraWidgets" */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 35;
+				DEVELOPMENT_TEAM = 2DUQS6323W;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "AcpiraWidgets-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = Acpira;
+				LD_RUNPATH_SEARCH_PATHS = "@executable_path/Frameworks @executable_path/../../Frameworks";
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = cc.hotic.acpira.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
 			};
 			name = Release;
 		};
@@ -456,6 +583,14 @@
 			);
 			defaultConfigurationName = Release;
 		};
+		AC0000000000000000000054 /* Build configuration list for PBXNativeTarget "AcpiraWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AC0000000000000000000055 /* Debug configuration for PBXNativeTarget "AcpiraWidgets" */,
+				AC0000000000000000000056 /* Release configuration for PBXNativeTarget "AcpiraWidgets" */,
+			);
+			defaultConfigurationName = Release;
+		};
 		AC0000000000000000000030 /* Build configuration list for PBXProject "Acpira" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -477,6 +612,10 @@
 		AC0000000000000000000041 /* AcpiraKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AcpiraKit;
+		};
+		AC0000000000000000000043 /* AcpiraLive */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AcpiraLive;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

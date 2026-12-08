@@ -75,6 +75,17 @@ struct ListedSessions {
   rev: u64,
 }
 
+enum ListUpdate {
+  Applied(Option<ListAttention>),
+  Mismatch,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttentionTrack {
+  Skip,
+  Track,
+}
+
 impl ListedSessions {
   fn apply(&self, patch: ListPatch) -> Option<Vec<ListedSession>> {
     if self.rev != patch.base || self.entries.len() != patch.size {
@@ -90,18 +101,31 @@ impl ListedSessions {
     Some(entries)
   }
 
-  fn update(&mut self, m: &HostMessage) -> Option<ListAttention> {
+  fn apply_message(&mut self, m: &HostMessage, track: AttentionTrack) -> ListUpdate {
     let raw = m.raw.get();
     let (entries, rev) = match m.kind.as_str() {
-      "init" => (serde_json::from_str::<InitList>(raw).ok()?.state.sessions, 0),
-      "sessions" => (serde_json::from_str::<ListSnapshot>(raw).ok()?.sessions, 0),
+      "init" => match serde_json::from_str::<InitList>(raw).ok() {
+        Some(v) => (v.state.sessions, 0),
+        None => return ListUpdate::Mismatch,
+      },
+      "sessions" => match serde_json::from_str::<ListSnapshot>(raw).ok() {
+        Some(v) => (v.sessions, 0),
+        None => return ListUpdate::Mismatch,
+      },
       "sessionsPatch" => {
-        let patch = serde_json::from_str::<ListPatchPush>(raw).ok()?.patch;
+        let Some(patch) = serde_json::from_str::<ListPatchPush>(raw).ok().map(|p| p.patch) else {
+          return ListUpdate::Mismatch;
+        };
         let rev = patch.rev;
-        (self.apply(patch)?, rev)
+        let Some(entries) = self.apply(patch) else { return ListUpdate::Mismatch };
+        (entries, rev)
       }
-      _ => return None,
+      _ => return ListUpdate::Applied(None),
     };
+    if track == AttentionTrack::Skip {
+      *self = Self { entries, rev };
+      return ListUpdate::Applied(None);
+    }
     // A fresh session can finish before it enters the list; only disappearance proves removal.
     let ids: HashSet<&str> = entries.iter().map(|s| s.id.as_ref()).collect();
     let settled: HashSet<_> = entries
@@ -117,7 +141,15 @@ impl ListedSessions {
       .map(|s| s.id.clone())
       .collect();
     *self = Self { entries, rev };
-    Some(ListAttention { settled, cleared })
+    ListUpdate::Applied(Some(ListAttention { settled, cleared }))
+  }
+
+  #[cfg(test)]
+  fn update(&mut self, m: &HostMessage) -> Option<ListAttention> {
+    match self.apply_message(m, AttentionTrack::Track) {
+      ListUpdate::Applied(a) => a,
+      ListUpdate::Mismatch => None,
+    }
   }
 }
 
@@ -415,16 +447,24 @@ impl ShellView for ChatWindow {
       *self.shown.lock() = None;
     }
     let init = m.kind == "init";
-    let list_attention = if matches!(m.kind.as_str(), "init" | "sessions" | "sessionsPatch") { self.listed.lock().update(&m) } else { None };
     let app = crate::app::app();
-    if m.kind == "sessionsPatch" && list_attention.is_none() {
-      // A full list resets the shell and page together if the shell lost its patch base.
-      if let Ok(message) = serde_json::value::to_raw_value(&WebviewMsg::ResyncSessions) {
-        app.client().send(&self.view_id, message);
+    let list_attention = if matches!(m.kind.as_str(), "init" | "sessions" | "sessionsPatch") {
+      let track = if app.attention.lock().is_empty() { AttentionTrack::Skip } else { AttentionTrack::Track };
+      match self.listed.lock().apply_message(&m, track) {
+        ListUpdate::Applied(attention) => attention,
+        ListUpdate::Mismatch if m.kind == "sessionsPatch" => {
+          // A full list resets the shell and page together if the shell lost its patch base.
+          if let Ok(message) = serde_json::value::to_raw_value(&WebviewMsg::ResyncSessions) {
+            app.client().send(&self.view_id, message);
+          }
+          return;
+        }
+        ListUpdate::Mismatch => None,
       }
-      return;
-    }
-    self.transport.send(m.raw.get().to_owned());
+    } else {
+      None
+    };
+    self.transport.send(String::from(Box::<str>::from(m.raw)));
     if let Some(ListAttention { settled, cleared }) = list_attention {
       let _ = app.handle.run_on_main_thread(move || {
         let a = crate::app::app();

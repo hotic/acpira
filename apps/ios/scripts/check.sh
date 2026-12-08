@@ -26,9 +26,9 @@ else
   "$ios/scripts/build-net.sh" --if-stale
   export ACPIRA_NET_STAMP="$(cat "$ios/Packages/AcpiraKit/Artifacts/stamp" 2>/dev/null || echo none)"
 fi
-# With a second library product (AcpiraRemote) Xcode names the scheme holding every test target AcpiraKit-Package
-scheme=AcpiraKit
-[ "$ACPIRA_NET_STAMP" = none ] || scheme=AcpiraKit-Package
+# With more than one library product (AcpiraLive for the widget extension, AcpiraRemote) Xcode names the scheme
+# holding every test target AcpiraKit-Package
+scheme=AcpiraKit-Package
 # Builds without them keep their own derived data: a stale AcpiraRemote module left there by a build with them makes
 # the app's `canImport(AcpiraRemote)` true while its FFI module is gone
 dd=""

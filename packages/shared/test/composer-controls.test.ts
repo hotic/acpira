@@ -262,6 +262,34 @@ describe('shared composer controls', () => {
     expect(chipTags(cur, cur?.variants[0], [], [], 'Standard').map(tag => tag.label)).toEqual(['Medium']);
   });
 
+  it('orders effort before Fast and 1M even when Fast or 1M comes from the model name', () => {
+    // Factory Droid: embedded Fast Mode in the model name beside a native reasoning_effort control
+    const [droid] = groupModels([
+      { id: 'opus-5-5', name: 'Opus 5.5' },
+      { id: 'opus-5-5-fast', name: 'Opus 5.5 Fast Mode' },
+    ]);
+    const fastVar = droid?.variants.find(v => v.id === 'opus-5-5-fast');
+    const medium: ConfigControl = { id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', value: 'medium',
+      options: ['low', 'medium', 'high'].map(id => ({ id, name: id[0]!.toUpperCase() + id.slice(1) })) };
+    expect(chipTags(droid, fastVar, [medium], [], 'Standard')).toEqual([
+      { label: 'Medium', short: 'M', ultra: false },
+      { label: 'Fast', short: '', fast: true },
+    ]);
+
+    // Fusion with embedded Fast + native thought_level still reads effort before Fast
+    const [fusion] = groupModels([{ id: 'fusion-gpt-6-astra-medium-fast-sidekick-swe-2-medium', name: 'Fusion (GPT-6 Astra Medium Fast + SWE-2 Medium)' }]);
+    expect(chipTags(fusion, fusion?.variants[0], [medium], [], 'Standard').map(tag => tag.label)).toEqual(['Medium', 'Fast']);
+
+    // Embedded 1M + native reasoning + native non-Fast parameter + native Fast keeps effort → Fast → rest
+    const [longModel] = groupModels([{ id: 'opus-1m', name: 'Opus 5.5 1M' }]);
+    const ctxParam: ConfigControl = { id: 'context', name: 'Context', category: 'model_config', value: 'extended',
+      options: [{ id: 'extended', name: 'Extended' }] };
+    const nativeFast: ConfigControl = { id: 'fast', name: 'Fast mode', category: 'speed', type: 'boolean', value: 'true',
+      options: [{ id: 'false', name: 'Off' }, { id: 'true', name: 'On' }] };
+    expect(chipTags(longModel, longModel?.variants[0], [medium], [ctxParam, nativeFast], 'Standard').map(tag => tag.label))
+      .toEqual(['Medium', 'Fast', '1M', 'Extended']);
+  });
+
   it('files host sidekick options by CLI, and by channel inside one', () => {
     const cli = (id: string, name: string) => ({ id, name });
     const host = [

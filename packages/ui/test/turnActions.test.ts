@@ -181,15 +181,16 @@ describe('forkTargets', () => {
   ];
 
   it('puts the session agent first and keeps the plus menu order after it', () => {
-    expect(forkTargets(agents, 'devin').map(a => a.id)).toEqual(['devin', 'claude', 'codex']);
+    expect(forkTargets(agents, 'devin').map(a => a.id)).toEqual(['devin', 'claude']);
   });
 
-  it('keeps an unavailable agent in the list for the menu to grey out', () => {
-    expect(forkTargets(agents, 'claude').find(a => a.id === 'codex')?.available).toBe(false);
+  it('leaves out an agent whose CLI is missing, but keeps the session agent for the menu to grey out', () => {
+    expect(forkTargets(agents, 'claude').some(a => a.id === 'codex')).toBe(false);
+    expect(forkTargets(agents, 'codex')[0]).toMatchObject({ id: 'codex', available: false });
   });
 
   it('still offers a switched-off session agent first, but no other switched-off agent', () => {
-    expect(forkTargets(agents, 'kimi').map(a => a.id)).toEqual(['kimi', 'claude', 'codex', 'devin']);
+    expect(forkTargets(agents, 'kimi').map(a => a.id)).toEqual(['kimi', 'claude', 'devin']);
   });
 });
 

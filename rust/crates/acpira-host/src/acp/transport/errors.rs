@@ -188,8 +188,15 @@ fn error_kind(e: &anyhow::Error) -> Option<String> {
   rpc_of(e)?.data.as_ref()?.get("cognition.ai/errorKind")?.as_str().map(str::to_owned)
 }
 
+/// Hermes's gateway ACP adapter (`acp_adapter/gateway_server.py`) raises `GatewayRPCError("not_found")` /
+/// `GatewayClientError("not_found")` when a session is gone on resume, load or prompt; the Python ACP SDK wraps
+/// uncaught exceptions as `-32603 "Internal error"` with `data.details = "not_found"`.
+fn is_bare_not_found(e: &anyhow::Error) -> bool {
+  rpc_of(e).is_some_and(|r| r.code == -32603 && data_text(r).as_deref() == Some("not_found"))
+}
+
 pub fn is_session_gone(e: &anyhow::Error) -> bool {
-  error_kind(e).as_deref() == Some("session_not_found") || GONE.is_match(&error_text(e))
+  error_kind(e).as_deref() == Some("session_not_found") || is_bare_not_found(e) || GONE.is_match(&error_text(e))
 }
 
 pub fn is_session_locked(e: &anyhow::Error) -> bool {
@@ -328,6 +335,24 @@ mod tests {
     };
     assert!(is_quota_exhausted(&quota));
     assert!(!is_quota_exhausted(&TurnError { message: "Individual results may vary".into(), ..Default::default() }));
+  }
+
+  #[test]
+  fn hermes_bare_not_found_is_session_gone_without_matching_model_404s() {
+    let gone = rpc("Internal error", Some(json!({ "details": "not_found" })));
+    assert!(is_session_gone(&gone));
+    assert_eq!(classify_restore_error(&gone), Some(RestoreFailure::Gone));
+
+    // Provider/model 404s or transient restore failures must stay non-gone so they are not misread as missing sessions
+    for other in [
+      rpc("Internal error", Some(json!({ "details": "transient restore failure" }))),
+      rpc("Internal error", Some(json!({ "details": "Error code: 404 - model_not_found" }))),
+      rpc("Internal error", Some(json!({ "details": "model not_found" }))),
+      rpc("Internal error", Some(json!({ "details": "admitted_turn_failed" }))),
+    ] {
+      assert!(!is_session_gone(&other), "{other}");
+      assert_eq!(classify_restore_error(&other), Some(RestoreFailure::Failed), "{other}");
+    }
   }
 
   #[test]

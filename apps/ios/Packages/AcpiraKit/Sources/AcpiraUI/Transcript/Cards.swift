@@ -568,14 +568,11 @@ struct TurnActions: View {
   /// The reply as a watermarked picture at the desktop reading width, opened framed in the chat's Lightbox
   private func share() {
     #if canImport(UIKit)
-    guard !sharing, let lightbox = media.lightbox else { return }
+    guard !sharing, media.lightbox != nil else { return }
     let view = media.session.flatMap { model?.views[$0] }
     let meta = shareMeta(title: view?.title ?? "", agent: agent?.id ?? view?.agent ?? "", agentName: agent?.name ?? "",
                          usage: turn.usage, settings: settings, controls: context.controls)
     let card = ShareCard(meta: meta, content: ShareContent(turn))
-    // The window's own style: a hosted cell's environment can still hold the launch scheme (ios-ui.md)
-    let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-    let scheme: ColorScheme = window?.traitCollection.userInterfaceStyle == .light ? .light : .dark
     sharing = true
     Haptics.play(.copy)
     Task {
@@ -585,9 +582,7 @@ struct TurnActions: View {
         only.turns = [.agent(turn)]
         await media.loader.preload(only)
       }
-      guard let image = await ShareCapture.render(card, width: Metrics.contentW, scheme: scheme, scale: displayScale,
-                                                  media: media, accent: accent) else { return }
-      lightbox.open(LightboxItem(image: image, name: meta.title.isEmpty ? nil : meta.title, framed: true))
+      await ShareCapture.open(card, scale: displayScale, media: media, accent: accent)
     }
     #endif
   }

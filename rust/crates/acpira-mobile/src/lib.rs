@@ -87,7 +87,7 @@ impl From<RelayChoice> for Relays {
   fn from(r: RelayChoice) -> Self {
     match r {
       RelayChoice::N0 => Relays::N0,
-      RelayChoice::Custom { urls, token } => Relays::Custom { urls, token },
+      RelayChoice::Custom { urls, token } => Relays::Custom { urls, token, tokens: Default::default(), fallback: false },
       RelayChoice::Off => Relays::Off,
     }
   }
@@ -121,14 +121,31 @@ pub struct ComputerAddr {
   pub relay: Option<String>,
   /// `ip:port`, unparsable ones skipped
   pub addrs: Vec<String>,
+  /// The computer's own relays that ask for a token, as it gave them (`Paired`, `LinkEvent::Addresses`)
+  #[uniffi(default = [])]
+  pub relay_tokens: Vec<RelayToken>,
+}
+
+/// An own relay of a computer and the token it asks for (acpira-net `link::RelayToken`): given by the computer, kept
+/// with it by the app and passed back in `ComputerAddr`
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RelayToken {
+  pub url: String,
+  pub token: String,
+}
+
+fn tokens(from: Vec<acpira_net::link::RelayToken>) -> Vec<RelayToken> {
+  from.into_iter().map(|r| RelayToken { url: r.url, token: r.token }).collect()
 }
 
 impl ComputerAddr {
   fn endpoint_addr(&self) -> Option<EndpointAddr> {
     let id: EndpointId = self.id.trim().parse().ok()?;
     let ips = self.addrs.iter().filter_map(|a| a.trim().parse::<SocketAddr>().ok()).map(TransportAddr::Ip);
-    let relay = self.relay.as_deref().and_then(|r| r.parse::<RelayUrl>().ok()).map(TransportAddr::Relay);
-    Some(EndpointAddr::from_parts(id, ips.chain(relay)))
+    // The relay the computer was last at, and its other own relays: it may have moved to one of them meanwhile, and
+    // without n0's lookup nothing else says so
+    let relays = self.relay.iter().chain(self.relay_tokens.iter().map(|r| &r.url)).filter_map(|r| r.parse::<RelayUrl>().ok()).map(TransportAddr::Relay);
+    Some(EndpointAddr::from_parts(id, ips.chain(relays)))
   }
 }
 
@@ -148,6 +165,9 @@ pub struct Paired {
   pub name: String,
   pub relay: Option<String>,
   pub addrs: Vec<String>,
+  /// The computer's own relays that ask for a token; kept with the computer and passed back in `ComputerAddr`
+  #[uniffi(default = [])]
+  pub relay_tokens: Vec<RelayToken>,
 }
 
 /// The gateway's greeting on a new link
@@ -274,8 +294,20 @@ pub struct Node {
   ep: Endpoint,
   /// Relays are on: without them there is no home relay to be down
   relays_on: bool,
+  /// The `watch_relay` task handle, aborted on `close` or drop so it never pins `Endpoint` alive
+  watcher: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
   /// The last failed dial per computer id, dropped by the next one that opens a link
   dials: parking_lot::Mutex<HashMap<String, DialReport>>,
+  /// Computers' own relays this endpoint holds a token for (url to token), so a dial adds each only once
+  admitted: parking_lot::Mutex<HashMap<String, String>>,
+}
+
+impl Drop for Node {
+  fn drop(&mut self) {
+    if let Some(w) = self.watcher.get_mut().take() {
+      w.abort();
+    }
+  }
 }
 
 impl Node {
@@ -283,19 +315,39 @@ impl Node {
   pub async fn start_bound(secret: [u8; 32], relays: RelayChoice, bind: Option<SocketAddr>) -> Result<Arc<Node>, NodeFailure> {
     let relays: Relays = relays.into();
     let watched = relays != Relays::Off;
-    let o = Options { secret: SecretKey::from_bytes(&secret), relays, alpns: vec![], bind, bypass: None };
-    let ep = on_runtime(async move {
+    let o = Options { secret: SecretKey::from_bytes(&secret), relays, alpns: vec![], bind, port: None, bypass: None };
+    let (ep, watcher) = on_runtime(async move {
       let ep = endpoint::bind(o).await?;
       // A home relay that stays down after a network change gets iroh to look again (ends with the endpoint)
-      if watched {
-        endpoint::watch_relay(ep.clone(), RELAY_GRACE, |l| eprintln!("acpira-net: {l}"));
-      }
-      anyhow::Ok(ep)
+      let watcher = watched.then(|| endpoint::watch_relay(ep.clone(), RELAY_GRACE, |l| eprintln!("acpira-net: {l}")));
+      anyhow::Ok((ep, watcher))
     })
     .await
     .map_err(|message| NodeFailure::Other { message })?
     .map_err(|e| NodeFailure::Other { message: format!("{e:#}") })?;
-    Ok(Arc::new(Node { ep, relays_on: watched, dials: Default::default() }))
+    Ok(Arc::new(Node { ep, relays_on: watched, watcher: parking_lot::Mutex::new(watcher), dials: Default::default(), admitted: Default::default() }))
+  }
+
+  /// Before a dial: the computer's own relays take tokens only this endpoint's relay map can supply
+  /// (`endpoint::admit_relay`). Nothing to do with relays off
+  async fn admit(&self, relays: &[RelayToken]) {
+    if !self.relays_on {
+      return;
+    }
+    let new: Vec<RelayToken> = {
+      let mut held = self.admitted.lock();
+      relays.iter().filter(|r| !r.token.is_empty() && held.insert(r.url.clone(), r.token.clone()).as_ref() != Some(&r.token)).cloned().collect()
+    };
+    if new.is_empty() {
+      return;
+    }
+    let ep = self.ep.clone();
+    let _ = on_runtime(async move {
+      for r in new {
+        endpoint::admit_relay(&ep, &r.url, &r.token).await;
+      }
+    })
+    .await;
   }
 }
 
@@ -322,31 +374,35 @@ impl Node {
   /// Pair through a scanned QR code or a pasted link: the link names the computer and carries its one-time secret
   pub async fn pair_link(&self, link: String, name: String, kind: DeviceType, version: String, within_ms: u64) -> Result<Paired, PairFailure> {
     let ticket = PairTicket::decode(&link).map_err(|_| PairFailure::InvalidLink)?;
+    let given_tokens = tokens(ticket.relay_tokens.clone());
+    self.admit(&given_tokens).await;
     let ep = self.ep.clone();
     let t = ticket.clone();
     let reply = on_runtime(async move { pair::pair_with(&ep, &t, &name, kind.into(), &version, ms(within_ms)).await }).await.map_err(other_pair)?;
     // Every way the dial or the exchange fails is the computer not answering (gone, asleep, unreachable from here)
     let reply = reply.map_err(|_| PairFailure::Unreachable)?;
     let given = ticket.addrs.iter().map(ToString::to_string).collect();
-    paired(ticket.id.to_string(), reply, ticket.relay.map(|u| u.to_string()), given)
+    paired(ticket.id.to_string(), reply, ticket.relay.map(|u| u.to_string()), given_tokens, given)
   }
 
   /// Pair with a computer found on this network (Bonjour) and the 6-digit code its pairing card shows
   pub async fn pair_code(&self, computer: ComputerAddr, code: String, name: String, kind: DeviceType, version: String, within_ms: u64) -> Result<Paired, PairFailure> {
     let Some(addr) = computer.endpoint_addr() else { return Err(other_pair("not a computer id")) };
+    self.admit(&computer.relay_tokens).await;
     let ep = self.ep.clone();
     let reply = on_runtime(async move { pair::pair_with_code(&ep, addr, &code, &name, kind.into(), &version, ms(within_ms)).await }).await.map_err(other_pair)?;
     let reply = reply.map_err(|e| {
       // The broadcast's answer could not prove the code: someone else answering in the computer's name
       if e.chain().any(|c| c.is::<pair::CodeNotProven>()) { PairFailure::Impostor } else { PairFailure::Unreachable }
     })?;
-    paired(computer.id.trim().to_owned(), reply, computer.relay, computer.addrs)
+    paired(computer.id.trim().to_owned(), reply, computer.relay, computer.relay_tokens, computer.addrs)
   }
 
   /// Opens a link to a paired computer's engine. Within `within_ms` the computer must answer the dial and greet; the
   /// caller picks it as its probe (short on the LAN, longer through a relay)
   pub async fn connect(&self, computer: ComputerAddr, protocol_version: i64, within_ms: u64) -> Result<Arc<Link>, LinkFailure> {
     let Some(addr) = computer.endpoint_addr() else { return Err(LinkFailure::Other { message: "not a computer id".into() }) };
+    self.admit(&computer.relay_tokens).await;
     let ep = self.ep.clone();
     let id = computer.id.trim().to_owned();
     let started = Instant::now();
@@ -373,14 +429,22 @@ impl Node {
 
   /// Closes the endpoint and every link on it (they end as closed from this side)
   pub async fn close(&self) {
+    if let Some(w) = self.watcher.lock().take() {
+      w.abort();
+    }
     let ep = self.ep.clone();
-    let _ = on_runtime(async move { tokio::time::timeout(Duration::from_secs(3), ep.close()).await }).await;
+    let _ = on_runtime(async move {
+      // Spawn the close task so timing out detaches it instead of cancelling `Endpoint::close` mid-drain
+      let closing = tokio::spawn(async move { ep.close().await });
+      let _ = tokio::time::timeout(Duration::from_secs(3), closing).await;
+    })
+    .await;
   }
 }
 
-fn paired(id: String, reply: PairReply, ticket_relay: Option<String>, ticket_addrs: Vec<String>) -> Result<Paired, PairFailure> {
+fn paired(id: String, reply: PairReply, ticket_relay: Option<String>, ticket_tokens: Vec<RelayToken>, ticket_addrs: Vec<String>) -> Result<Paired, PairFailure> {
   match reply {
-    PairReply::Paired { name, relay, addrs } => {
+    PairReply::Paired { name, relay, relay_tokens, addrs } => {
       // The computer's own report first; the ticket's addresses stay as hints (they are all a loopback-only test has)
       let mut all = addrs;
       for a in ticket_addrs {
@@ -389,7 +453,9 @@ fn paired(id: String, reply: PairReply, ticket_relay: Option<String>, ticket_add
         }
       }
       all.truncate(12);
-      Ok(Paired { id, name, relay: relay.or(ticket_relay), addrs: all })
+      // The computer's own report first; a gateway that predates the tokens in its reply leaves the ticket's
+      let relay_tokens = if relay_tokens.is_empty() { ticket_tokens } else { tokens(relay_tokens) };
+      Ok(Paired { id, name, relay: relay.or(ticket_relay), addrs: all, relay_tokens })
     }
     PairReply::Refused { reason } => Err(match reason {
       Refusal::Closed => PairFailure::Closed,

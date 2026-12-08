@@ -18,6 +18,7 @@ mod leases;
 mod library;
 mod open;
 pub mod plugin_api;
+mod plugin_views;
 mod projects;
 mod records;
 pub mod storage;
@@ -127,6 +128,9 @@ pub struct Attention {
 
 pub type AttentionFn = Arc<dyn Fn(Attention) + Send + Sync>;
 
+/// A session's Live Activity changed (`changes.rs` `live_state`)
+pub type LiveFn = Arc<dyn Fn(acpira_shared::devices::LiveNote) + Send + Sync>;
+
 /// How long a finished turn must stay settled before it is announced: a queued follow-up starts well within it
 const ATTENTION_SETTLE: Duration = Duration::from_millis(1500);
 
@@ -165,6 +169,9 @@ pub struct ManagerDeps {
   /// Sessions that need the user or have settled (`watch_attention`); the runtime turns them into sound / system
   /// notifications per the settings, the shell decides whether the user is already looking. None: nobody listens
   pub attention: Option<AttentionFn>,
+  /// What the paired phones' Live Activities show, on every change of a running or waiting turn and once when it is
+  /// over. None: nobody listens
+  pub live: Option<LiveFn>,
   /// SSH hosts (`remote/connections.rs`) for sessions whose folder is on one; None: no remote folders
   pub remote: Option<Arc<crate::remote::connections::Connections>>,
   /// Local shell browser opener (`SidecarPlatform`), for `openBrowser` requests forwarded from SSH host engines
@@ -263,6 +270,28 @@ struct Trash {
   timer: tokio::task::AbortHandle,
 }
 
+/// Summary and live list-dot metadata for one session, used to skip redundant `emit_sessions` / `own_live` rebuilds.
+#[derive(PartialEq)]
+struct SessionListSig {
+  summary: SessionSummary,
+  marks: (Option<SummaryState>, bool),
+  live: Option<SessionLive>,
+  wake_at: Option<i64>,
+  completed_at: Option<i64>,
+}
+
+/// Last observed per-session metadata from `process_change`, so streaming chunks that leave summary, controls,
+/// list marks, and lease membership untouched skip expensive index/list/lease/pool work.
+struct SessionChangeMemo {
+  epoch: u64,
+  learned_controls_rev: Option<u64>,
+  pool_ensured: Option<Option<String>>,
+  last_running: bool,
+  list_sig: Option<SessionListSig>,
+  /// What the session's Live Activity was last told to show; none when no turn runs or waits
+  live_state: Option<acpira_shared::devices::LiveState>,
+}
+
 struct State {
   registry: Arc<AgentRegistry>,
   registry_watch: u64,
@@ -291,6 +320,12 @@ struct State {
   was_waiting: HashSet<String>,
   settle_seq: HashMap<String, u64>,
   prefs: SessionPrefs,
+  /// Pre-tidied `Arc<ModelShapes>` per agent, invalidated whenever `prefs.model_shapes` changes.
+  shapes_cache: HashMap<String, Arc<acpira_shared::model_shapes::ModelShapes>>,
+  /// Shared `Arc<ModelMemory>` per agent, invalidated whenever `prefs.model_memory` changes.
+  memory_cache: HashMap<String, Arc<acpira_shared::model_shapes::ModelMemory>>,
+  /// Per-session change-gating memo keyed by session id (`process_change`).
+  change_memo: HashMap<String, SessionChangeMemo>,
   // The session list's user categories as last read from (or written to) categories.json
   categories: SessionCategories,
   probe_timer: Option<tokio::task::AbortHandle>,
@@ -354,6 +389,8 @@ pub struct SessionManager {
   search: SessionSearch,
   // Every turn's usage across the saved records, for the usage page (`usage_index.rs`)
   usage: crate::usage_index::UsageIndex,
+  // Storage scans and mutating cleanups (`session_manager/storage.rs`)
+  storage: storage::StorageCoordinator,
   // The last export per (session, format): an unchanged transcript hands back the same file instead of writing another one.
   // Held across the write, so rapid repeated clicks run one after another and the later ones hit the cache
   exports: tokio::sync::Mutex<HashMap<(String, ExportFormat), (u64, std::path::PathBuf)>>,
@@ -451,6 +488,9 @@ impl SessionManager {
           was_waiting: HashSet::new(),
           settle_seq: HashMap::new(),
           prefs: SessionPrefs::default(),
+          shapes_cache: HashMap::new(),
+          memory_cache: HashMap::new(),
+          change_memo: HashMap::new(),
           categories: SessionCategories::default(),
           probe_timer: None,
           touched: HashSet::new(),
@@ -484,6 +524,7 @@ impl SessionManager {
         last_sessions: Default::default(),
         search: SessionSearch::default(),
         usage,
+        storage: Default::default(),
         exports: Default::default(),
         staged: Default::default(),
         staging: Default::default(),
@@ -572,6 +613,12 @@ impl SessionManager {
           }
         })
       }));
+      let views_me = mgr.me.clone();
+      rt.surfaces().set_view_listener(Arc::new(move |ev| {
+        if let Some(m) = views_me.upgrade() {
+          m.on_plugin_view_event(ev);
+        }
+      }));
     }
     let reg = mgr.registry();
     mgr.watch_registry(&reg);
@@ -649,6 +696,8 @@ impl SessionManager {
       // Unread marks are shared and outlive engines: a reply that came in before a restart still shows its dot
       st.unread = prefs.unread.iter().cloned().collect();
       st.prefs = prefs;
+      st.shapes_cache.clear();
+      st.memory_cache.clear();
       st.categories = categories;
     }
     if (self.deps.projects)() {

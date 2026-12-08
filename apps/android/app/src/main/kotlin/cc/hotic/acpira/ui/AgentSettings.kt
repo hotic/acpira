@@ -63,12 +63,15 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.ModelSettings
 import cc.hotic.acpira.logic.ModelVisibility
+import cc.hotic.acpira.model.AccountQuota
+import cc.hotic.acpira.model.AccountQuotaIssue
 import cc.hotic.acpira.model.AgentInfo
 import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.compactPresets
 import cc.hotic.acpira.store.pickDefaultAgent
 import cc.hotic.acpira.store.refreshControls
+import cc.hotic.acpira.store.refreshQuota
 import cc.hotic.acpira.store.setAccountSwitch
 import cc.hotic.acpira.store.setAgentEnabled
 import cc.hotic.acpira.store.setAutoCompact
@@ -92,10 +95,10 @@ val LocalHiddenModels = compositionLocalOf<Map<String, Map<String, List<String>>
 @Composable
 internal fun AgentsSections(model: AppModel) {
   val agents = model.agents
-  // Switched-off agents are not offered; a default that was switched off reads as the agent new sessions fall back to
+  // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions fall back to
   FormSection(t("mobile.settings.agents")) {
     PickRow(
-      t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true }.map { it.id },
+      t("settings.defaultAgent"), pickDefaultAgent(model.agents, model.settings.defaultAgent), agents.filter { it.disabled != true && it.available != false }.map { it.id },
       name = { id -> model.agent(id).name }, tag = "settings.defaultAgent", onPick = model::setDefaultAgent,
     )
   }
@@ -168,7 +171,9 @@ private fun ColumnScope.AgentList(model: AppModel, agents: List<AgentInfo>) {
         ) {
           VendorMark(a.id, a.name, Palette.fg2, size = Metrics.rowMark, fit = true)
           Text(a.name, color = Palette.fg1, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-          if (a.disabled == true) Text(t("mobile.settings.agentOff"), color = Palette.fg2, fontSize = Type.text1)
+          // Not installed on that computer reads before a stored off: the switch means nothing until it is there
+          val state = if (a.available == false) "mobile.agent.notInstalled" else if (a.disabled == true) "mobile.settings.agentOff" else null
+          if (state != null) Text(t(state), color = Palette.fg2, fontSize = Type.text1)
           Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
         }
       }
@@ -250,20 +255,23 @@ internal fun FormPage(model: AppModel, title: String, actions: @Composable () ->
   }
 }
 
-/** One agent: on or off for new sessions, Plan-mode approval, and the models its menus show */
+/** One agent: on or off for new sessions, its accounts' quotas, Plan-mode approval, and the models its menus show */
 @Composable
 fun AgentSettingsScreen(model: AppModel, id: String) {
   val agent = model.agent(id)
   val settings = model.settings
-  val enabled = model.agents.filter { it.disabled != true }
+  val enabled = model.launchable
+  // Not installed on that computer: it reads off whatever is stored, and the switch waits for the install
+  val missing = agent.available == false
   LaunchedEffect(id) { model.loadControls(id) }
   FormPage(model, agent.name) {
     FormCard {
       // The last agent on stays on: a new session needs one
       SwitchRow(
-        t("settings.agent.enable"), agent.disabled != true, tag = "agent.enable", enabled = enabled.map { it.id } != listOf(id),
+        t("settings.agent.enable"), agent.disabled != true && !missing, tag = "agent.enable", enabled = enabled.map { it.id } != listOf(id) && !missing,
       ) { model.setAgentEnabled(id, it) }
     }
+    if (hasAccountMenu(agent)) AccountQuotaSection(model, agent)
     FormSection(t("settings.agent.permissions"), footer = t("settings.planAutoApprove.desc", "agent" to agent.name)) {
       SwitchRow(t("settings.planAutoApprove"), id in settings.planAutoApprove, tag = "agent.planAutoApprove") { model.setPlanAutoApprove(id, it) }
     }
@@ -276,6 +284,81 @@ fun AgentSettingsScreen(model: AppModel, id: String) {
         Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
       }
     }
+  }
+}
+
+/**
+ * The logins of the connected computer with their quotas, read without opening a session of this agent (picking one stays
+ * in a session's account sheet). Form rows, not the sheet's list rows: the name is the row's label and its plan, source
+ * or issue the trailing value, with the quota bars between the same two edges. The quotas are fetched as the list comes
+ * into view, as on the desktop
+ */
+@Composable
+private fun AccountQuotaSection(model: AppModel, agent: AgentInfo) {
+  LaunchedEffect(agent.id) { model.refreshQuota(agent.id) }
+  val local = agent.localAccount
+  val footer = when {
+    local != null -> if (local.quota != null) t("quota.local.desc") else null
+    agent.credentialsLocked == true -> t("notice.locked.short")
+    else -> null
+  }
+  FormSection(t("settings.agent.accounts"), footer = footer) {
+    if (local != null) {
+      // Before a login is found the label is only the product name the page's title already shows
+      val known = local.label != agent.name || local.detail != null
+      AccountQuotaRow(
+        model,
+        if (known) local.label else t(if (local.status == "login_required") "composer.notLoggedIn" else "quota.officialAccount"),
+        value = if (known) local.detail else null,
+        quota = local.quota,
+        stale = local.status != "ready" && local.status != "loading",
+        status = if (local.quota == null) t("quota.status.${local.status}") else null,
+      )
+    } else {
+      val accounts = model.chat.accounts.filter { it.agent == agent.id }
+      if (accounts.isEmpty()) FormRow(t("settings.agent.accounts.none")) {}
+      accounts.forEachIndexed { i, a ->
+        if (i > 0) RowRule()
+        // A failed read names its issue in the value's place and dims any last-known bars
+        val issue = savedAccountIssue(agent, a)
+        AccountQuotaRow(
+          model,
+          a.label,
+          value = issue?.text ?: a.badge ?: a.detail,
+          warn = issue?.warn == true,
+          quota = a.quota,
+          stale = issue != null,
+          status = if (a.quota == null) a.quotaIssue?.takeIf { it != AccountQuotaIssue.unknown }?.let { t("quota.status.${it.name}") } else null,
+          tag = "agent.account:${a.id}",
+        )
+      }
+    }
+  }
+}
+
+/** One login as a form row: a label / value line as every row of the page has, then its quota bars (or why there are none) */
+@Composable
+private fun AccountQuotaRow(
+  model: AppModel,
+  title: String,
+  value: String?,
+  warn: Boolean = false,
+  quota: AccountQuota?,
+  stale: Boolean = false,
+  status: String?,
+  tag: String = "agent.account",
+) {
+  Column(
+    // The label line keeps a one-line row's distance from the card's edge; the thin bar under it needs a step more
+    Modifier.fillMaxWidth().padding(horizontal = Metrics.pad).padding(top = Metrics.s3 + Metrics.s0_5, bottom = Metrics.s3 + Metrics.s1).testTag(tag),
+    verticalArrangement = Arrangement.spacedBy(Metrics.s2),
+  ) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+      Text(title, color = Palette.fg1, fontSize = Type.text1, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f))
+      value?.let { Text(it, color = if (warn) Palette.warn else Palette.fg2, fontSize = Type.text1, maxLines = 1) }
+    }
+    if (quota != null) QuotaBars(quota, model::clockNow, stale = stale)
+    else status?.let { Text(it, color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line) }
   }
 }
 

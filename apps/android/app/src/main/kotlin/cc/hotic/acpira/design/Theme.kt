@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -42,8 +44,12 @@ object Fonts {
  * menus, switches, dialogs) wear the same neutral palette the iOS app shows
  */
 @Composable
-fun AcpiraTheme(dark: Boolean, content: @Composable () -> Unit) {
+fun AcpiraTheme(dark: Boolean, textScale: Float = 1f, content: @Composable () -> Unit) {
   val context = LocalContext.current
+  val baseDensity = LocalDensity.current
+  val density = remember(baseDensity, textScale) {
+    if (textScale == 1f) baseDensity else Density(baseDensity.density, baseDensity.fontScale * textScale)
+  }
   val inter = remember { Fonts.inter(context) }
   val s = Swatches
   fun pick(w: Swatch) = if (dark) w.dark else w.light
@@ -85,7 +91,7 @@ fun AcpiraTheme(dark: Boolean, content: @Composable () -> Unit) {
     labelLarge = base.labelLarge.copy(fontFamily = inter, fontSize = Type.text3),
     labelMedium = base.labelMedium.inter(), labelSmall = base.labelSmall.inter(),
   )
-  CompositionLocalProvider(LocalDark provides dark) {
+  CompositionLocalProvider(LocalDark provides dark, LocalDensity provides density) {
     MaterialTheme(colorScheme = scheme, typography = typography, content = content)
   }
 }

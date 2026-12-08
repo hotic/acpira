@@ -15,6 +15,8 @@ data class LaunchOptions(
   val theme: String? = null,
   /** A dictionary id (`zh-CN`); absent: the device language */
   val locale: String? = null,
+  /** `xsmall | small | default | large | xlarge`; absent: the stored choice */
+  val textSize: String? = null,
   /** `PORT:TOKEN` of the development engine `acpira --ws` (apps/ios/scripts/engine.sh), reached through adb reverse */
   val engine: String? = null,
   /** With an engine: that session's chat opens on launch */
@@ -59,6 +61,7 @@ data class LaunchOptions(
         fixture = s("fixture") ?: "showcase",
         theme = s("theme"),
         locale = s("locale"),
+        textSize = s("textSize"),
         engine = s("engine"),
         session = s("session"),
         start = s("start") != null,

@@ -637,6 +637,9 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// `chat`: a session in a fresh folder of its own under InitState.chats (project shells), `cwd` ignored
   case newSession(agent: AgentId? = nil, category: String? = nil, cwd: String? = nil, chat: Bool? = nil)
   case renameSession(id: String, title: String)
+  /// A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
+  /// echoing `requestId`. Only an engine whose helloOk.features has `suggestTitle` answers
+  case suggestSessionTitle(requestId: String, id: String)
   case deleteSession(id: String, requestId: String? = nil)
   case restoreSession(id: String)
   case pinSession(id: String, pinned: Bool)
@@ -754,7 +757,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   /// The `type` literals this build mirrors: the actions the app can send
   public static let types = [
     "ready", "loadEarlier", "resync", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode", "setConfig", "selectSession",
-    "deselectSession", "newSession", "renameSession", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions",
+    "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession", "archiveSession", "setSessionUnread", "markAllRead", "searchSessions",
     "forkSession", "selectAccount", "refreshQuota", "compact", "retry", "takeOverSession", "dequeue", "sendQueued",
     "steerQueued", "editQueued", "categoryOp", "moveSession", "sessionMarkdown", "addAccount", "removeAccount",
     "unlockCredentials", "login", "reconnect", "retryTurn", "editTurn", "observeSubagent", "unobserveSubagent",
@@ -782,6 +785,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case .deselectSession: "deselectSession"
     case .newSession: "newSession"
     case .renameSession: "renameSession"
+    case .suggestSessionTitle: "suggestSessionTitle"
     case .deleteSession: "deleteSession"
     case .restoreSession: "restoreSession"
     case .pinSession: "pinSession"
@@ -882,6 +886,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case "deselectSession": self = .deselectSession(id: try str(.id))
     case "newSession": self = .newSession(agent: try opt(.agent), category: try opt(.category), cwd: try opt(.cwd), chat: try c.decodeIfPresent(Bool.self, forKey: .chat))
     case "renameSession": self = .renameSession(id: try str(.id), title: try str(.title))
+    case "suggestSessionTitle": self = .suggestSessionTitle(requestId: try str(.requestId), id: try str(.id))
     case "deleteSession": self = .deleteSession(id: try str(.id), requestId: try opt(.requestId))
     case "restoreSession": self = .restoreSession(id: try str(.id))
     case "pinSession": self = .pinSession(id: try str(.id), pinned: try c.decode(Bool.self, forKey: .pinned))
@@ -1011,6 +1016,9 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case let .deleteSession(id, requestId):
       try c.encode(id, forKey: .id)
       try c.encodeIfPresent(requestId, forKey: .requestId)
+    case let .suggestSessionTitle(requestId, id):
+      try c.encode(requestId, forKey: .requestId)
+      try c.encode(id, forKey: .id)
     case let .newSession(agent, category, cwd, chat):
       try c.encodeIfPresent(agent, forKey: .agent)
       try c.encodeIfPresent(category, forKey: .category)
@@ -1230,10 +1238,12 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case editTurnResult(requestId: String, error: String? = nil)
   /// Only a completed deletion whose engine holds the undo may offer Restore.
   case deleteSessionResult(requestId: String, undo: Bool, error: String? = nil)
+  /// The answer to suggestSessionTitle with the same requestId: the title, or why none came
+  case suggestSessionTitleResult(requestId: String, title: String? = nil, error: String? = nil)
   /// The appearance axes changed
   case appearance(appearance: Appearance)
-  /// The SSH hosts, after `connections` was asked and on every change since
-  case connections(connections: [ConnectionView])
+  /// The SSH hosts and inbound SSH peers, after `connections` was asked and on every change since
+  case connections(connections: [ConnectionView], inbound: [InboundPeer]? = nil)
   /// The answer to localDir: the folder's normalized path, its parent (nil at a root) and the folders in it
   case localDir(seq: Int, path: String, parent: String? = nil, entries: [RemoteDirEntry], error: String? = nil)
   /// The model sources, answering `providers` and every providerAction; error: why that action failed
@@ -1250,7 +1260,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     "init", "agents", "sessions", "categories", "noSession", "session", "sessionPatch", "sessionsPatch", "accounts", "accountActions",
     "hidden", "settings", "controls", "sessionHits", "subagent", "files", "diffSource", "imageBlob", "stagedFile", "sessionMarkdown",
     "projectDir", "projectStatus", "projectFile", "sessionChanges", "terminalOutput", "terminalState", "editTurnResult",
-    "deleteSessionResult", "appearance", "connections", "localDir", "providers", "providerProbed", "usage", "sessionUnavailable",
+    "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir", "providers", "providerProbed", "usage", "sessionUnavailable",
     "sessionEarlier",
   ]
 
@@ -1287,6 +1297,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case .terminalState: "terminalState"
     case .editTurnResult: "editTurnResult"
     case .deleteSessionResult: "deleteSessionResult"
+    case .suggestSessionTitleResult: "suggestSessionTitleResult"
     case .appearance: "appearance"
     case .connections: "connections"
     case .localDir: "localDir"
@@ -1302,7 +1313,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case controls, shapes, commands, cwd, seq, hits
     case sessionId, subagentId, rev, running, turns, files, source, blob, size, markdown, error, entries, root, marks, text
     case hunks, id, data, title, cols, rows, replay, exit, requestId, undo, appearance, connections, path, parent, view, outcome
-    case reason, chunk, evicted
+    case reason, chunk, evicted, inbound
   }
 
   public init(from decoder: Decoder) throws {
@@ -1359,8 +1370,11 @@ public enum HostMsg: Codable, Hashable, Sendable {
                             exit: try c.decodeIfPresent(TerminalExit.self, forKey: .exit), error: try opt(.error))
     case "editTurnResult": self = .editTurnResult(requestId: try str(.requestId), error: try opt(.error))
     case "deleteSessionResult": self = .deleteSessionResult(requestId: try str(.requestId), undo: try c.decode(Bool.self, forKey: .undo), error: try opt(.error))
+    case "suggestSessionTitleResult": self = .suggestSessionTitleResult(requestId: try str(.requestId), title: try opt(.title), error: try opt(.error))
     case "appearance": self = .appearance(appearance: try c.decode(Appearance.self, forKey: .appearance))
-    case "connections": self = .connections(connections: try c.decode([ConnectionView].self, forKey: .connections))
+    case "connections":
+      self = .connections(connections: try c.decode([ConnectionView].self, forKey: .connections),
+                          inbound: try c.decodeIfPresent([InboundPeer].self, forKey: .inbound))
     case "localDir":
       self = .localDir(seq: try int(.seq), path: try str(.path), parent: try opt(.parent),
                        entries: try c.decode([RemoteDirEntry].self, forKey: .entries), error: try opt(.error))
@@ -1460,10 +1474,15 @@ public enum HostMsg: Codable, Hashable, Sendable {
       try c.encode(requestId, forKey: .requestId)
       try c.encode(undo, forKey: .undo)
       try c.encodeIfPresent(error, forKey: .error)
+    case let .suggestSessionTitleResult(requestId, title, error):
+      try c.encode(requestId, forKey: .requestId)
+      try c.encodeIfPresent(title, forKey: .title)
+      try c.encodeIfPresent(error, forKey: .error)
     case .appearance(let appearance):
       try c.encode(appearance, forKey: .appearance)
-    case .connections(let connections):
+    case let .connections(connections, inbound):
       try c.encode(connections, forKey: .connections)
+      try c.encodeIfPresent(inbound, forKey: .inbound)
     case let .localDir(seq, path, parent, entries, error):
       try c.encode(seq, forKey: .seq)
       try c.encode(path, forKey: .path)

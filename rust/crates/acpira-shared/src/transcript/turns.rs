@@ -126,12 +126,27 @@ pub struct TurnSettings {
   pub config: StrMap,
 }
 
+/// Speaker attribution on a user turn (shared / plugin-hosted session views); older engines ignore the unknown field
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnAuthor {
+  pub name: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub text: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub hue: Option<u16>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserTurn {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub id: Option<String>,
   pub text: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub author: Option<TurnAuthor>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub command: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]

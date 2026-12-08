@@ -120,10 +120,10 @@ class MediaLink(context: Context, wire: Wire, private val post: (WebviewMsg) -> 
   }
 }
 
-/** A staged or sent file that is a video, by its name (`.ts` is TypeScript in a chat about code, not MPEG-TS) */
+/** A staged or sent file that is a video, by its name (`.ts` and `.mts` are TypeScript in a chat about code, not MPEG-TS) */
 fun isVideoName(name: String): Boolean {
   val ext = name.substringAfterLast('.', "").lowercase()
-  if (ext.isEmpty() || ext == "ts") return false
+  if (ext.isEmpty() || ext == "ts" || ext == "mts") return false
   val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
   return mime?.startsWith("video/") == true || ext in VIDEO_EXTENSIONS
 }

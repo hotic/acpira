@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { translate, type MsgKey, type Params } from '@acpira/shared/i18n';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { PermissionBlock, QuestionBlock } from '@acpira/shared/transcript';
-import { breadcrumb, countsLabel, delegatedIds, placeNodes, descendantCount, elapsedMs, elapsedText, flattenTree, nodesByTurn, receiptOnly, resultText, rootRows, secondLine, stateLabel, subagentTitle, workflowProgress } from '../chat/subagents/subagentState';
+import { breadcrumb, countsLabel, delegatedIds, isIdle, placeNodes, descendantCount, elapsedMs, elapsedText, flattenTree, nodesByTurn, receiptOnly, resultText, resumeRound, rootRows, scopeSubagentsByTurn, secondLine, stateLabel, subagentTitle, workflowProgress } from '../chat/subagents/subagentState';
 
 const zh = (key: MsgKey, params?: Params) => translate('zh-CN', key, params);
 const en = (key: MsgKey, params?: Params) => translate('en', key, params);
@@ -129,28 +129,36 @@ describe('labels', () => {
   it('countsLabel only lists non-zero buckets in order', () => {
     const nodes = [
       node({ state: 'running' }),
+      node({ state: 'running', idle: true }),
       node({ state: 'running', permissions: [perm] }),
       node({ state: 'completed' }),
       node({ state: 'completed' }),
       node({ state: 'disconnected' }),
     ];
-    expect(countsLabel(nodes, zh)).toBe('2 运行中 · 1 待处理 · 2 已完成 · 1 结果未知');
+    expect(countsLabel(nodes, zh)).toBe('2 运行中 · 1 待命 · 1 待处理 · 2 已完成 · 1 结果未知');
     expect(countsLabel([node({ state: 'failed' })], zh)).toBe('1 失败');
     expect(countsLabel([], zh)).toBe('');
   });
 
-  it('stateLabel / title fallbacks', () => {
+  it('stateLabel / title fallbacks and standby semantics', () => {
     expect(stateLabel(node({ state: 'disconnected' }), zh)).toBe('结果未知');
+    expect(stateLabel(node({ state: 'running', idle: true }), zh)).toBe('待命');
+    expect(stateLabel(node({ state: 'running', idle: true }), en)).toBe('Standby');
+    expect(isIdle(node({ state: 'running', idle: true }))).toBe(true);
+    expect(isIdle(node({ state: 'running', idle: true, permissions: [perm] }))).toBe(false);
+    expect(isIdle(node({ state: 'completed', idle: true }))).toBe(false);
     expect(subagentTitle(node({}), zh)).toBe('子代理');
     expect(subagentTitle(node({ role: 'Explore' }), zh)).toBe('Explore');
     expect(subagentTitle(node({ title: 'T', role: 'R' }), zh)).toBe('T');
   });
 
-  it('secondLine: waiting beats running, running beats result', () => {
+  it('secondLine: waiting beats running, running beats result, standby prefers latest board note', () => {
     expect(secondLine(node({ permissions: [perm], activity: 'Reading x' }), zh)).toBe('等待批准');
     expect(secondLine(node({ question: ques }), zh)).toBe('等待你的回答');
     expect(secondLine(node({ activity: 'Reading x' }), zh)).toBe('Reading x');
     expect(secondLine(node({}), zh)).toBe('正在处理');
+    expect(secondLine(node({ idle: true, activity: '@coordinator [done] Wave 1' }), zh)).toBe('@coordinator [done] Wave 1');
+    expect(secondLine(node({ idle: true }), zh)).toBe('待命');
     expect(secondLine(node({ state: 'completed', result: '\n\n  done line  \nsecond' }), zh)).toBe('done line');
     expect(secondLine(node({ state: 'completed' }), zh)).toBe('已完成');
     const long = 'x'.repeat(200);
@@ -183,6 +191,47 @@ describe('placing nodes at their delegation', () => {
     const { byId, rest } = placeNodes([a, child, grand, loose], placed);
     expect(byId.get('pa')?.map(n => n.id)).toEqual(['pa', 'pa1', 'pa2']);
     expect(rest.map(n => n.id)).toEqual(['px']);
+  });
+});
+
+describe('scopeSubagentsByTurn', () => {
+  it('isolates unrelated turns while preserving descendant counts, breadcrumbs and resume rounds', () => {
+    const root1 = node({ id: 'r1', turnIndex: 1, state: 'completed', peer: { sessionId: 'agent-a' } });
+    const child1 = node({ id: 'c1', turnIndex: 3, parentId: 'r1', state: 'completed' });
+    const resumed = node({ id: 'r1-resumed', turnIndex: 5, state: 'completed', peer: { sidechainId: 'agent-a' } });
+    const other = node({ id: 'other', turnIndex: 7, state: 'running', activity: 'step 1' });
+    const all1 = [root1, child1, resumed, other];
+    const byTurn1 = nodesByTurn(all1);
+    const scoped1 = scopeSubagentsByTurn(all1, byTurn1);
+
+    // Every derived metric against the scoped slice matches the full session array.
+    for (const n of all1) {
+      const slice = scoped1.get(n.turnIndex)!;
+      expect(descendantCount(n.id, slice)).toBe(descendantCount(n.id, all1));
+      expect(resumeRound(n, slice)).toBe(resumeRound(n, all1));
+      expect(breadcrumb(n.id, slice)).toEqual(breadcrumb(n.id, all1));
+    }
+    expect(resumeRound(resumed, scoped1.get(5)!)).toBe(2);
+    expect(descendantCount('r1', scoped1.get(1)!)).toBe(1);
+
+    // Updating the unrelated turn-7 subagent preserves scoped references for turns 1, 3 and 5.
+    const other2 = { ...other, activity: 'step 2' };
+    const all2 = [root1, child1, resumed, other2];
+    const byTurn2 = nodesByTurn(all2, byTurn1);
+    const scoped2 = scopeSubagentsByTurn(all2, byTurn2, scoped1);
+    expect(scoped2.get(1)).toBe(scoped1.get(1));
+    expect(scoped2.get(3)).toBe(scoped1.get(3));
+    expect(scoped2.get(5)).toBe(scoped1.get(5));
+    expect(scoped2.get(7)).not.toBe(scoped1.get(7));
+
+    // Spawning a new descendant under r1 on turn 9 updates turn 1's scoped slice so its count stays live.
+    const grand1 = node({ id: 'g1', turnIndex: 9, parentId: 'c1', state: 'running' });
+    const all3 = [root1, child1, resumed, other2, grand1];
+    const byTurn3 = nodesByTurn(all3, byTurn2);
+    const scoped3 = scopeSubagentsByTurn(all3, byTurn3, scoped2);
+    expect(descendantCount('r1', scoped3.get(1)!)).toBe(2);
+    expect(scoped3.get(1)).not.toBe(scoped2.get(1));
+    expect(scoped3.get(7)).toBe(scoped2.get(7));
   });
 });
 

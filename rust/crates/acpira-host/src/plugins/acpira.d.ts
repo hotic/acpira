@@ -78,6 +78,97 @@ declare module '@acpira/plugin' {
     timeout?: number;
   }
 
+  // Native workspace rows in the session list (`ctx.rows.set`) and hosted views (`ctx.view.set`)
+  export type PluginRowState = 'working' | 'waiting' | 'done' | 'queued' | 'locked' | 'error';
+  export type PluginAvatarShape = 'rounded' | 'circle';
+  export type PluginRowLead =
+    | { kind?: 'avatar'; text: string; hue?: number; image?: string; shape?: PluginAvatarShape; ring?: PluginRowState }
+    | { kind?: 'icon'; icon: string }
+    | { kind?: 'path'; paths: string[] };
+  export type PluginRowSuffixTone = 'muted' | 'strong' | 'warn';
+
+  export interface PluginRow {
+    id: string;
+    lead?: PluginRowLead;
+    // Optional short actor / prefix label shown before `title`
+    name?: string;
+    title: string;
+    suffix?: string;
+    suffixTone?: PluginRowSuffixTone;
+    state?: PluginRowState;
+    dim?: boolean;
+    tooltip?: string;
+    // Opens `plugin:<plugin>:<view>` when clicked instead of calling `rows.open`
+    view?: string;
+    // Clicking a row without `view` calls runtime method `rows.open` (defaults true when `rows.open` is declared and not locked)
+    action?: boolean;
+    // One nested branch level under this row
+    children?: PluginRow[];
+  }
+
+  export interface PluginRowGroup {
+    folder: string;
+    rows: PluginRow[];
+    // Optional avatar leads shown on the collapsed project row (up to 4)
+    preview?: PluginRowLead[];
+  }
+
+  export interface TurnAuthor {
+    name: string;
+    text?: string;
+    hue?: number;
+    image?: string;
+  }
+
+  export interface PluginViewGateAction {
+    label: string;
+    busy?: boolean;
+  }
+
+  export interface PluginViewGate {
+    line: string;
+    action?: PluginViewGateAction;
+  }
+
+  export interface PluginViewComposer {
+    enabled: boolean;
+    placeholder?: string;
+    canStop?: boolean;
+    attachments?: boolean;
+  }
+
+  export interface PluginViewPatch {
+    keep: number;
+    turns?: Record<string, unknown>[];
+    keepBlocks?: number;
+    blocks?: Record<string, unknown>[];
+    activity?: string;
+    stop?: string;
+    endedAt?: number;
+    error?: string;
+  }
+
+  export interface PluginViewSet {
+    id: string;
+    title?: string;
+    subtitle?: string;
+    lead?: PluginRowLead;
+    cwd?: string;
+    agent?: string;
+    running?: boolean;
+    turns?: Record<string, unknown>[];
+    patch?: PluginViewPatch;
+    gate?: PluginViewGate;
+    composer?: PluginViewComposer;
+  }
+
+  export interface ComposerWrite {
+    text?: string;
+    replace?: boolean;
+    session?: string;
+    attachments?: Attachment[];
+  }
+
   // Another plugin's methods: `client.rate({ from: 'EUR' })` calls its `rate` method
   export type Client = Record<string, <T = any>(params?: unknown) => Promise<T>>;
 
@@ -114,7 +205,17 @@ declare module '@acpira/plugin' {
       ask(params: Record<string, unknown>): Promise<any>;
       // To this plugin's interface pieces on every page (`useMessage` there)
       post(message: unknown): Promise<unknown>;
-      composer(text: string, replace?: boolean, session?: string): Promise<unknown>;
+      composer(text: string, replace?: boolean, session?: string, attachments?: Attachment[]): Promise<unknown>;
+      composer(params: ComposerWrite): Promise<unknown>;
+      // Navigate the focused page to a session or hosted view (`plugin:<id>:<view>`)
+      open(session: string): Promise<{ pages: number }>;
+    };
+    // Native workspace rows in the session list; each call replaces this plugin's list
+    rows: { set(groups: PluginRowGroup[]): Promise<{ rows: number }> };
+    // Memory-only hosted views (`plugin:<plugin>:<id>`) rendered with Acpira's thread and gate or composer
+    view: {
+      set(view: PluginViewSet): Promise<{ session: string; rev: number }>;
+      delete(id: string): Promise<{ deleted: boolean }>;
     };
     // One call through the built-in agent's models: `{ prompt, system, model, maxTokens, images: [{ mimeType, data }] }`,
     // answered `{ text, model, usage }`

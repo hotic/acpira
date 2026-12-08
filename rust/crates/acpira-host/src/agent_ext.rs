@@ -188,6 +188,23 @@ pub fn agent_ext(id: &str) -> Option<&'static AgentExt> {
       steer: false,
       shared: Shared { global_rules: None, skill_links: Some(("~/.hermes/skills", ".hermes/skills")), own_skills: &["~/.hermes/skills", ".hermes/skills"], mcp: true },
     },
+    // omp 19.4.4 source (`discovery/builtin.ts`, `agents.ts`): native config under ~/.omp/agent and the nearest .omp/;
+    // .agents/ at the user and project levels gives skills, rules and AGENTS.md, so the shared prompt needs no link
+    "omp" => &AgentExt {
+      config: &["~/.omp/agent/config.yml", "~/.omp/agent/models.yml"],
+      mcp: &[("~/.omp/agent/mcp.json", Json), (".omp/mcp.json", Json), (".mcp.json", Json)],
+      skills: &["~/.omp/agent/skills", "~/.agents/skills", ".omp/skills", ".agents/skills", ".claude/skills"],
+      rules: &[
+        ("AGENTS.md", false),
+        ("CLAUDE.md", false),
+        (".omp/AGENTS.md", false),
+        (".agents/rules", true),
+        ("~/.omp/agent/AGENTS.md", false),
+        ("~/.agents/AGENTS.md", false),
+      ],
+      steer: false,
+      shared: Shared { global_rules: None, skill_links: None, own_skills: &["~/.omp/agent/skills", ".omp/skills"], mcp: true },
+    },
     _ => return None,
   })
 }

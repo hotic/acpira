@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentProps, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Plus, Shrink, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
 import type { ConfigControl, Draft, SessionControls, SessionOption, SlashCommand, Turn, Usage } from '@acpira/shared/transcript';
 import type { EditorSelection, FileHit } from '@acpira/shared/protocol';
@@ -104,6 +104,10 @@ export interface ComposerProps {
   shareSelection?: boolean;
   // Cross-harness subagents the user defined: they lead the @ list, the one place a summon starts
   personas?: MentionPersona[];
+  // Optional idle placeholder override (used by interactive plugin-hosted views)
+  placeholder?: string;
+  // Set false to disable file/image paste, drop, and @ file attachments (default: true)
+  allowAttachments?: boolean;
 }
 
 // Composer has three layers: attachment chips (when any), the input area, and a toolbar row below.
@@ -125,8 +129,17 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   );
 });
 
-const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProps & { onBeam: (active: boolean) => void }) {
+// Memoized wrapper keeps attachment chips out of keystroke re-renders while still following locale changes.
+const MemoDraftChips = memo(function MemoDraftChips(props: ComponentProps<typeof DraftChips>) {
   useLocale();
+  return <DraftChips {...props} />;
+});
+
+const buildModeLabel = (o: SessionOption) => (o.id === 'default' ? t('composer.modeShort.build') : modeLabel(o));
+const plainModeLabel = (o: SessionOption) => o.name;
+
+const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProps & { onBeam: (active: boolean) => void }) {
+  const locale = useLocale();
   const { composer } = useAppearance();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const focusInput = useCallback(() => textarea.current?.focus(), []);
@@ -148,13 +161,22 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   typedFallback.current = updateText;
   textNow.current = text;
   draftsNow.current = drafts;
-  const recall = useRef(new PromptRecall());
-  const setText = (value: string) => { recall.current.reset(); updateText(value); };
+  const [recall] = useState(() => new PromptRecall());
+  const setText = (value: string) => { recall.reset(); updateText(value); };
+  const removeDrafts = useCallback((gone: number[]) => setDrafts(d => d.filter((_, j) => !gone.includes(j))), [setDrafts]);
+  const updateDraft = useCallback((i: number, next: Draft) => setDrafts(d => d.map((x, j) => (j === i ? next : x))), [setDrafts]);
   // The editor's live selection: offered as a chip beside the mode, clicked away to leave it out of this prompt
   const live = useEditorSelection();
   const offered = p.main && p.shareSelection && !p.edit ? live : undefined;
   const [excluded, setExcluded] = useState<string>();
   const offeredOn = !!offered && selectionKey(offered) !== excluded;
+  const offeredRef = useRef({ offered, offeredOn });
+  offeredRef.current = { offered, offeredOn };
+  const toggleOffered = useCallback(() => {
+    const cur = offeredRef.current;
+    if (!cur.offered) return;
+    setExcluded(cur.offeredOn ? selectionKey(cur.offered) : undefined);
+  }, []);
   // Other tools' live selections, one chip per source beside the editor's; clicking one leaves its current content out
   const liveContexts = useLiveContexts();
   const contexts = p.main && p.shareSelection && !p.edit ? liveContexts : NO_CONTEXTS;
@@ -164,11 +186,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const contextOn = (c: LiveContext) => !excludedContexts.has(excludedKey(c));
   // Two or more live chips fold to their icons on anything narrower than a wide editor tab, so the model name keeps its room
   const liveNarrow = (offered ? 1 : 0) + Math.min(contexts.length, MAX_CONTEXT_CHIPS + 1) > 1 ? 'icon-xl' : 'icon';
-  const toggleContext = (c: LiveContext) => setExcludedContexts(cur => {
+  const toggleContext = useCallback((c: LiveContext) => setExcludedContexts(cur => {
     const next = new Set(cur);
-    if (!next.delete(excludedKey(c))) next.add(excludedKey(c));
+    if (!next.delete(`${c.source.id}\n${c.key}`)) next.add(`${c.source.id}\n${c.key}`);
     return next;
-  });
+  }), []);
   const flush = !p.edit && composer === 'flush';
   // The beam lights up while the composer is focused (focus-within semantics), not while it's working.
   // Overlays portal to the shell root, so opening a menu blurs the composer; "a menu is open" therefore also counts as focused
@@ -182,14 +204,14 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const beamActive = focused || openMenus > 0;
   useLayoutEffect(() => { onBeam(beamActive); }, [onBeam, beamActive]);
   const dim = p.running || p.disabled;
-  const { models, reasoning, modelConfig, collaboration, permission, agent, sidekick, sidekickEffort, sidekickFast, other } = composerControls(p.controls.options);
+  const parsedControls = useMemo(() => composerControls(p.controls.options), [p.controls.options]);
+  const { models, permission } = parsedControls;
   // Current provider settings supersede learned parameters, including when a model's last level was removed.
   const pickerShapes = useMemo(() => p.controls.modelParams ? { ...p.modelShapes, ...p.controls.modelParams } : p.modelShapes, [p.controls.modelParams, p.modelShapes]);
-  const canCompact = !!p.commands?.some(c => c.name === 'compact');
+  const canCompact = useMemo(() => !!p.commands?.some(c => c.name === 'compact'), [p.commands]);
   // Permission as a control of its own beside the modes (the built-in agent's approval): the permission chip is the one
   // solid chip, and a working mode is a pill picked from the / list
   const split = p.controls.modes.length > 0 && permission.length > 0;
-  const pill = split ? p.controls.modes.find((m, i) => i > 0 && m.id === p.controls.modeId) : undefined;
   // Files are read asynchronously after a paste / drop; sending is held until every read has landed, so a message never leaves without its attachments
   const [reading, setReading] = useState(0);
   const [sending, setSending] = useState(false);
@@ -251,6 +273,21 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     }
   };
 
+  // Stable callbacks for the memoized toolbar so typing never re-renders toolbar controls or plugin buttons.
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const sendBareRef = useRef(sendBare);
+  sendBareRef.current = sendBare;
+  const onRewrittenRef = useRef(onRewritten);
+  onRewrittenRef.current = onRewritten;
+  const getDraft = useCallback(() => textNow.current, []);
+  const getAttachments = useCallback(() => draftsNow.current, []);
+  const onSendCommand = useCallback((as: string) => { void sendRef.current(as); }, []);
+  const onSendBareCommand = useCallback((command: string) => { void sendBareRef.current(command); }, []);
+  const onDraftRewritten = useCallback((value: string, from: string) => { onRewrittenRef.current(value, from); }, []);
+  const onRewritingChange = useCallback((busy: boolean) => setRewrite(busy ? 'busy' : undefined), []);
+  const onSendButton = useCallback(() => { void sendRef.current(); }, []);
+
   // Drop zone: the whole field lights up while something attachable hovers over it. Enter / leave are counted rather than trusting relatedTarget,
   // which is null for drags coming from outside the window
   const dragDepth = useRef(0);
@@ -269,10 +306,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       setReading(n => n - 1);
     }
   };
-  const takes = (dt: DataTransfer | null) => !p.disabled && (hasPayload(dt) || carriesDrafts(dt));
+  const attachmentsOn = p.allowAttachments !== false;
+  const takes = (dt: DataTransfer | null) => attachmentsOn && !p.disabled && (hasPayload(dt) || carriesDrafts(dt));
   const onDragEnter = (e: DragEvent) => { if (!takes(e.dataTransfer)) return; e.preventDefault(); dragDepth.current++; setDragging(true); };
   // A workbench drag without any readable path is still accepted (no highlight), so its drop can report what arrived instead of vanishing
-  const pathless = (dt: DataTransfer | null) => (p.disabled ? undefined : pathlessWorkbenchDrag(dt));
+  const pathless = (dt: DataTransfer | null) => (!attachmentsOn || p.disabled ? undefined : pathlessWorkbenchDrag(dt));
   const onDragOver = (e: DragEvent) => {
     if (!takes(e.dataTransfer) && !pathless(e.dataTransfer)) return;
     e.preventDefault();
@@ -284,6 +322,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const onDrop = (e: DragEvent) => {
     dragDepth.current = 0;
     setDragging(false);
+    if (!attachmentsOn) return;
     // A session row or a Files tree entry: its drafts as they are, minus a link to this very session
     const page = p.disabled ? undefined : droppedDrafts(e.dataTransfer);
     if (page) {
@@ -307,8 +346,8 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const onPaste = (e: ClipboardEvent) => {
     if (p.disabled) return;
     const dt = e.clipboardData;
-    const files = hasPayload(dt) && dt.files.length > 0;
-    const sources = files ? [] : imageSources(dt);
+    const files = attachmentsOn && hasPayload(dt) && dt.files.length > 0;
+    const sources = !attachmentsOn || files ? [] : imageSources(dt);
     if (files) void addFrom(collectDrafts(dt, p.cwd));
     else if (sources.length) void addFrom(collectImageSources(sources));
     const pasted = pastedText(dt);
@@ -327,17 +366,19 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // Pasted text: lines copied from an editor come back as the range they were copied from (like Cursor's code references), large text
   // becomes an attachment, the rest is typed at the caret when `insert` is set or left to the textarea. True when the paste was taken
   const typeText = (pasted: string, insert: boolean): boolean => {
-    const copied = copiedSelection(pasted);
-    if (copied) {
-      const sel = selectionDraft(copied, p.cwd);
-      setDrafts(current => (current.some(d => sameRange(d, sel)) ? current : [...current, sel]));
-      return true;
+    if (attachmentsOn) {
+      const copied = copiedSelection(pasted);
+      if (copied) {
+        const sel = selectionDraft(copied, p.cwd);
+        setDrafts(current => (current.some(d => sameRange(d, sel)) ? current : [...current, sel]));
+        return true;
+      }
+      const name = t('attach.pastedText');
+      const { draft, tooBig } = collectPastedText(pasted, name);
+      if (tooBig) p.onNotice(t('attach.tooBigText', { name, kb: MAX_TEXT_BYTES >> 10 }));
+      if (draft) setDrafts(current => [...current, draft]);
+      if (draft || tooBig) return true;
     }
-    const name = t('attach.pastedText');
-    const { draft, tooBig } = collectPastedText(pasted, name);
-    if (tooBig) p.onNotice(t('attach.tooBigText', { name, kb: MAX_TEXT_BYTES >> 10 }));
-    if (draft) setDrafts(current => [...current, draft]);
-    if (draft || tooBig) return true;
     if (insert) typeInto(textarea.current, pasted);
     return insert;
   };
@@ -347,7 +388,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const [collapsed, setCollapsed] = useState(true);
   const [dismissed, setDismissed] = useState<number>();
   const span = collapsed ? mentionAt(text, caret) : undefined;
-  const mentionOpen = !!span && span.start !== dismissed && !p.disabled;
+  const mentionOpen = attachmentsOn && !!span && span.start !== dismissed && !p.disabled;
   const personas = p.personas;
   const search = useCallback(
     async (q: string) => [...(personas ? personaHits(personas, q) : []), ...(await p.onSearchFiles(q))],
@@ -384,10 +425,10 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const slashLive = slashSpan && slashSpan.start !== slashDismissed ? slashSpan : undefined;
   // What the shell does itself leads the list by name: the working modes of an agent whose permission is its own control
   // (so no mode chip), and Compact wherever the context ring offers it. The agent's own `/compact` then leaves the list
-  const hostActions: HostAction[] = p.main && !p.edit ? [
+  const hostActions: HostAction[] = useMemo(() => (p.main && !p.edit ? [
     ...(split && !p.controlsLocked ? p.controls.modes.slice(1).map(m => ({ id: m.id, label: modeName(m), description: modeHint(m), icon: modeIcon(m), run: () => p.onSetMode(m.id) })) : []),
     ...(canCompact && !p.running ? [{ id: 'compact', label: t('composer.action.compact'), description: t('composer.action.compactHint'), icon: Shrink, run: p.onCompact }] : []),
-  ] : [];
+  ] : []), [p.main, p.edit, split, p.controlsLocked, p.controls.modes, p.onSetMode, canCompact, p.running, p.onCompact, locale]);
   const hostCompact = hostActions.some(a => a.id === 'compact');
   const listed = useMemo(() => (hostCompact ? p.commands?.filter(c => c.name !== 'compact') : p.commands), [p.commands, hostCompact]);
   const slash = useSlashHits(listed, slashLive?.query, hostActions);
@@ -459,7 +500,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (p.main && !p.edit && !p.disabled && !sending && p.promptHistory &&
       (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey &&
       el.selectionStart === el.selectionEnd && (el.selectionStart === 0 || el.selectionStart === text.length)) {
-      const next = recall.current.move(p.promptHistory, text, e.key === 'ArrowUp' ? -1 : 1);
+      const next = recall.move(p.promptHistory, text, e.key === 'ArrowUp' ? -1 : 1);
       if (next !== undefined) {
         e.preventDefault();
         updateText(next);
@@ -474,10 +515,10 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     }
     if (e.key === 'Escape' && p.edit && !sending) { e.preventDefault(); p.edit.onCancel(); return; }
     const modSend = hitShortcut(e.nativeEvent, 'invertSteerSend');
-    const plainEnter = e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey;
-    if (modSend || plainEnter) {
+    const primarySend = hitShortcut(e.nativeEvent, 'sendMessage');
+    if (modSend || primarySend) {
       e.preventDefault();
-      if (canSend) void send(undefined, modSend || undefined);
+      if (canSend) void send(undefined, (modSend && !primarySend) || undefined);
     }
   };
   const syncCaret = (el: HTMLTextAreaElement) => {
@@ -508,11 +549,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     >
       {/* Kept attachments of an edited prompt lead the same wrapping row as freshly pasted ones; inline editors match
           UserMessage's py-gap top inset while keeping px-draft-chip / px-pad so opening or closing an edit never shifts pills or thumbnails */}
-      <DraftChips drafts={drafts} before={p.edit?.hasAttachments ? p.edit.attachments : undefined}
+      <MemoDraftChips drafts={drafts} before={p.edit?.hasAttachments ? p.edit.attachments : undefined}
         beforePill={p.edit?.hasAttachments ? p.edit.pillLead : undefined}
         className={p.edit ? 'pt-gap' : undefined}
-        onRemove={gone => setDrafts(d => d.filter((_, j) => !gone.includes(j)))}
-        onUpdate={(i, next) => setDrafts(d => d.map((x, j) => (j === i ? next : x)))} />
+        onRemove={removeDrafts}
+        onUpdate={updateDraft} />
       <PromptInput
         marks={marks}
         ref={textarea}
@@ -529,7 +570,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onSelect={e => syncCaret(e.currentTarget)}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
-        placeholder={p.disabled ? t('composer.notReady') : p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder')}
+        placeholder={p.disabled ? t('composer.notReady') : p.placeholder ?? (p.revisePlan ? t('composer.placeholder.revisePlan') : p.running ? t(p.steer ? 'composer.placeholder.steer' : 'composer.placeholder.queue') : t('composer.placeholder'))}
         className={cn(
           // The text starts on the --pad line in every composer; inline editors also match UserMessage's py-gap / gap-gap
           // vertical rhythm so clicking to edit never nudges the text up or down. Do not transition color: toggling
@@ -549,81 +590,209 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
           the same move Cursor makes in a narrow sidebar; the editor panel is wide enough for the names */}
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot
           controls; box-content keeps the floor off the padding (under border-box, min-h-ctl minus vertical padding left less than a chip) */}
-      <div className="group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pr-composer-end pt-1 pb-corner-b" data-squeezed={squeeze > 0 || undefined}>
-        <fieldset disabled={p.disabled || p.controlsLocked || sending} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
-          {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
-              the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
-          <div className="-ml-2 flex shrink-0 items-center gap-1">
-            {/* Working mode first (Codex collaboration_mode: Build / Plan), then the permission modes; both are solid chips that never truncate */}
-            {collaboration.map(c => (
-              <ModeMenu key={c.id} title={c.name} value={c.value} onOpenChange={onOpenChange} onSelect={v => p.onSetConfig(c.id, v)}
-                modes={c.options} labelOf={o => (o.id === 'default' ? t('composer.modeShort.build') : modeLabel(o))} />
-            ))}
-            {p.controls.modes.length > 0 && !split && (
-              <ModeMenu title={t('composer.mode')} modes={p.controls.modes} value={p.controls.modeId} onOpenChange={onOpenChange} onSelect={p.onSetMode} />
-            )}
-            {/* A permission level offered as a config option (custom category `_permission_mode`) is a chip of its own.
-                Beside it the modes have no chip: the first is the resting state, any other shows as a pill after the
-                chip, where its coming and going moves nothing */}
-            {permission.map(c => (
-              <ModeMenu key={c.id} title={c.name} value={c.value} onOpenChange={onOpenChange} onSelect={v => p.onSetConfig(c.id, v)} modes={c.options}
-                labelOf={accessLabel} iconOf={accessIcon} />
-            ))}
-            {/* Main-thread agent persona (e.g. Claude `.claude/agents`): same single-line ModeMenu as Codex's working mode beside permissions */}
-            {agent.map(c => (
-              <ModeMenu key={c.id} title={c.name} value={c.value} onOpenChange={onOpenChange} onSelect={v => p.onSetConfig(c.id, v)}
-                modes={visibleOptions(c.options, p.hidden?.[c.id], c.value)} labelOf={o => o.name} />
-            ))}
-            {pill && <ModePill mode={pill} onExit={() => p.onSetMode(p.controls.modes[0]!.id)} />}
-          </div>
-        </fieldset>
-        {/* The live chips share one slot, however many sources there are, and give way first: the slot starts at its content
-            width and its huge shrink factor takes the whole shortfall before the model side loses a pixel. Splitting the free
-            width evenly instead let a long label push the model chip over the send button */}
-        {(offered || contexts.length > 0) && !tight && <div className="flex min-w-0 max-w-fit flex-[0_1000_auto] items-center gap-1">
-          {offered && <SelectionChip selection={offered} cwd={p.cwd} on={offeredOn} narrow={liveNarrow} onToggle={() => setExcluded(offeredOn ? selectionKey(offered) : undefined)} />}
-          {contexts.length > MAX_CONTEXT_CHIPS
-            ? <ContextsMenu contexts={contexts} on={contextOn} narrow={liveNarrow} onToggle={toggleContext} onOpenChange={onOpenChange} />
-            : contexts.map(c => <ContextChip key={c.source.id} context={c} on={contextOn(c)} narrow={liveNarrow} onToggle={() => toggleContext(c)} />)}
-        </div>}
-        {!p.edit && !tight && p.toolbarStart}
-        {!p.edit && p.main && !tight && (
-          <CommandButtons commands={p.commands} sessionId={p.sessionId} draft={text} attachments={drafts} disabled={p.disabled || p.controlsLocked || sending}
-            onSend={as => { void send(as); }} onSendBare={command => { void sendBare(command); }} onDraft={onRewritten} onRewriting={busy => setRewrite(busy ? 'busy' : undefined)} onNotice={p.onNotice} onOpenChange={onOpenChange} />
-        )}
-        {/* Plugin chips (plugins/Pieces.tsx) after the built-in ones, on the main composer only */}
-        {!p.edit && p.main && !tight && <SlotPieces slot="composer.toolbar" className="flex shrink-0 items-center gap-1" />}
-        {/* flex-auto: the model side's base size is its content, so the live chips above shrink before it does */}
-        <fieldset disabled={p.disabled || p.controlsLocked || sending} className="m-0 flex min-w-0 flex-auto items-center gap-1 border-0 p-0">
-          <div className="min-w-0 flex-1" />
-          {[...other, ...(!models.length ? [...modelConfig, ...sidekick, ...sidekickEffort, ...sidekickFast] : [])].map(c => (
-            <OptionControl key={c.id} end control={c} hidden={p.hidden?.[c.id]} onSelect={v => p.onSetConfig(c.id, v)} onOpenChange={onOpenChange} />
-          ))}
-          {p.usage && !tight && <ContextRing sessionId={p.sessionId} usage={p.usage} turns={p.turns} compacting={p.compacting} canCompact={canCompact} disabled={p.disabled} compactAt={p.compactAt} running={p.running} onCompact={p.onCompact} onOpenReport={p.onOpenReport} onOpenChange={onOpenChange} />}
-          {models.map((c, i) => (
-            <ModelControl key={c.id} control={c} hidden={p.hidden?.[c.id]} reasoning={i === 0 ? reasoning : undefined}
-              modelConfig={i === 0 ? modelConfig : undefined} sidekick={i === 0 ? sidekick[0] : undefined} sidekickEffort={i === 0 ? sidekickEffort[0] : undefined} sidekickFast={i === 0 ? sidekickFast[0] : undefined}
-              sidekickLive={i === 0 && p.sidekickLive}
-              onConfigure={i === 0 && p.main && !p.edit ? p.onAddModel : undefined}
-              toggleRef={i === 0 && p.main && !p.edit ? modelToggle : undefined}
-              hiddenConfig={p.hidden} onSqueeze={i === 0 ? setSqueeze : undefined}
-              memory={i === 0 ? p.modelMemory : undefined} shapes={i === 0 ? pickerShapes : undefined} sidekickShapes={i === 0 ? p.sidekickShapes : undefined}
-              onSetConfig={p.onSetConfig} onSelect={v => p.onSetConfig(c.id, v)} onOpenChange={onOpenChange} />
-          ))}
-          {p.onAddModel && p.main && !p.edit && !p.controlsLocked && !models.length && (
-            <Chip caret={false} className="shrink-0" icon={<Plus strokeWidth={1.75} />} onClick={() => p.onAddModel!()}>{t('settings.providers.addModel')}</Chip>
-          )}
-          {!models.length && reasoning.map(c => (
-            <ReasoningControl key={c.id} control={c} onSelect={v => p.onSetConfig(c.id, v)} onOpenChange={onOpenChange} />
-          ))}
-        </fieldset>
-        {p.edit && !p.edit.dismissOnOutside && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.edit.onCancel}><X /></IconButton>}
-        <SendButton running={showStop} filled={canSend && rewrite !== 'busy'} theme={p.theme} onClick={showStop ? p.onStop : () => { void send(); }} />
-      </div>
+      <ComposerToolbar
+        squeeze={squeeze}
+        tight={tight}
+        controlsDisabled={!!(p.disabled || p.controlsLocked || sending)}
+        controlsLocked={!!p.controlsLocked}
+        disabled={!!p.disabled}
+        running={p.running}
+        showStop={showStop}
+        sendFilled={canSend && rewrite !== 'busy'}
+        theme={p.theme}
+        main={!!p.main}
+        edit={!!p.edit}
+        editCancel={p.edit && !p.edit.dismissOnOutside ? p.edit.onCancel : undefined}
+        controls={p.controls}
+        parsedControls={parsedControls}
+        split={split}
+        hidden={p.hidden}
+        pickerShapes={pickerShapes}
+        sidekickShapes={p.sidekickShapes}
+        modelMemory={p.modelMemory}
+        sidekickLive={!!p.sidekickLive}
+        canCompact={canCompact}
+        compacting={p.compacting}
+        usage={p.usage}
+        turns={p.turns}
+        compactAt={p.compactAt}
+        commands={p.commands}
+        sessionId={p.sessionId}
+        cwd={p.cwd}
+        toolbarStart={p.toolbarStart}
+        offered={offered}
+        offeredOn={offeredOn}
+        contexts={contexts}
+        excludedContexts={excludedContexts}
+        liveNarrow={liveNarrow}
+        modelToggle={modelToggle}
+        onSqueeze={setSqueeze}
+        onOpenChange={onOpenChange}
+        onSetMode={p.onSetMode}
+        onSetConfig={p.onSetConfig}
+        onCompact={p.onCompact}
+        onOpenReport={p.onOpenReport}
+        onAddModel={p.onAddModel}
+        onNotice={p.onNotice}
+        onStop={p.onStop}
+        onSendClick={onSendButton}
+        getDraft={getDraft}
+        getAttachments={getAttachments}
+        onSendCommand={onSendCommand}
+        onSendBareCommand={onSendBareCommand}
+        onDraftRewritten={onDraftRewritten}
+        onRewritingChange={onRewritingChange}
+        onToggleOffered={toggleOffered}
+        onToggleContext={toggleContext}
+      />
     </div>
   );
 
   return field;
+});
+
+type ParsedControls = ReturnType<typeof composerControls>;
+
+interface ComposerToolbarProps {
+  squeeze: SqueezeLevel;
+  tight: boolean;
+  controlsDisabled: boolean;
+  controlsLocked: boolean;
+  disabled: boolean;
+  running: boolean;
+  showStop: boolean;
+  sendFilled: boolean;
+  theme: 'dark' | 'light';
+  main: boolean;
+  edit: boolean;
+  editCancel?: () => void;
+  controls: SessionControls;
+  parsedControls: ParsedControls;
+  split: boolean;
+  hidden?: HiddenMap[string];
+  pickerShapes?: ModelShapes;
+  sidekickShapes?: ModelShapes;
+  modelMemory?: ModelMemory;
+  sidekickLive: boolean;
+  canCompact: boolean;
+  compacting?: boolean;
+  usage?: Usage;
+  turns?: Turn[];
+  compactAt?: number;
+  commands?: SlashCommand[];
+  sessionId?: string;
+  cwd: string;
+  toolbarStart?: ReactNode;
+  offered?: EditorSelection;
+  offeredOn: boolean;
+  contexts: LiveContext[];
+  excludedContexts: ReadonlySet<string>;
+  liveNarrow: LiveNarrow;
+  modelToggle: RefObject<(() => void) | undefined>;
+  onSqueeze: (level: SqueezeLevel) => void;
+  onOpenChange: (open: boolean) => void;
+  onSetMode: (id: string) => void;
+  onSetConfig: (configId: string, value: string, also?: Record<string, string>) => void;
+  onCompact: () => void;
+  onOpenReport?: () => void;
+  onAddModel?: (agentId?: string) => void;
+  onNotice: (text: string) => void;
+  onStop: () => void;
+  onSendClick: () => void;
+  getDraft: () => string;
+  getAttachments: () => readonly Draft[];
+  onSendCommand: (as: string) => void;
+  onSendBareCommand: (command: string) => void;
+  onDraftRewritten: (value: string, from: string) => void;
+  onRewritingChange: (busy: boolean) => void;
+  onToggleOffered: () => void;
+  onToggleContext: (c: LiveContext) => void;
+}
+
+// Isolated from draft text / caret state so typing never re-renders the toolbar controls or model measurement chips.
+const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
+  useLocale();
+  const { tight } = p;
+  const { models, reasoning, modelConfig, collaboration, permission, agent, sidekick, sidekickEffort, sidekickFast, other } = p.parsedControls;
+  const pill = p.split ? p.controls.modes.find((m, i) => i > 0 && m.id === p.controls.modeId) : undefined;
+  const contextOn = (c: LiveContext) => !p.excludedContexts.has(`${c.source.id}\n${c.key}`);
+  const flatOptions = useMemo(
+    () => (models.length ? other : [...other, ...modelConfig, ...sidekick, ...sidekickEffort, ...sidekickFast]),
+    [models.length, other, modelConfig, sidekick, sidekickEffort, sidekickFast],
+  );
+  return (
+    <div className="group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pr-composer-end pt-1 pb-corner-b" data-squeezed={p.squeeze > 0 || undefined}>
+      <fieldset disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
+        {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
+            the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
+        <div className="-ml-2 flex shrink-0 items-center gap-1">
+          {/* Working mode first (Codex collaboration_mode: Build / Plan), then the permission modes; both are solid chips that never truncate */}
+          {collaboration.map(c => (
+            <ModeMenu key={c.id} controlId={c.id} title={c.name} value={c.value} onOpenChange={p.onOpenChange} onSetConfig={p.onSetConfig}
+              modes={c.options} labelOf={buildModeLabel} />
+          ))}
+          {p.controls.modes.length > 0 && !p.split && (
+            <ModeMenu title={t('composer.mode')} modes={p.controls.modes} value={p.controls.modeId} onOpenChange={p.onOpenChange} onSelect={p.onSetMode} />
+          )}
+          {/* A permission level offered as a config option (custom category `_permission_mode`) is a chip of its own.
+              Beside it the modes have no chip: the first is the resting state, any other shows as a pill after the
+              chip, where its coming and going moves nothing */}
+          {permission.map(c => (
+            <ModeMenu key={c.id} controlId={c.id} title={c.name} value={c.value} onOpenChange={p.onOpenChange} onSetConfig={p.onSetConfig} modes={c.options}
+              labelOf={accessLabel} iconOf={accessIcon} />
+          ))}
+          {/* Main-thread agent persona (e.g. Claude `.claude/agents`): same single-line ModeMenu as Codex's working mode beside permissions */}
+          {agent.map(c => (
+            <ModeMenu key={c.id} controlId={c.id} title={c.name} value={c.value} onOpenChange={p.onOpenChange} onSetConfig={p.onSetConfig}
+              modes={c.options} hidden={p.hidden?.[c.id]} labelOf={plainModeLabel} />
+          ))}
+          {pill && <ModePill mode={pill} onExit={() => p.onSetMode(p.controls.modes[0]!.id)} />}
+        </div>
+      </fieldset>
+      {/* The live chips share one slot, however many sources there are, and give way first: the slot starts at its content
+          width and its huge shrink factor takes the whole shortfall before the model side loses a pixel. Splitting the free
+          width evenly instead let a long label push the model chip over the send button */}
+      {(p.offered || p.contexts.length > 0) && !p.tight && <div className="flex min-w-0 max-w-fit flex-[0_1000_auto] items-center gap-1">
+        {p.offered && <SelectionChip selection={p.offered} cwd={p.cwd} on={p.offeredOn} narrow={p.liveNarrow} onToggle={p.onToggleOffered} />}
+        {p.contexts.length > MAX_CONTEXT_CHIPS
+          ? <ContextsMenu contexts={p.contexts} on={contextOn} narrow={p.liveNarrow} onToggle={p.onToggleContext} onOpenChange={p.onOpenChange} />
+          : p.contexts.map(c => <ContextChip key={c.source.id} context={c} on={contextOn(c)} narrow={p.liveNarrow} onToggle={() => p.onToggleContext(c)} />)}
+      </div>}
+      {!p.edit && !tight && p.toolbarStart}
+      {!p.edit && p.main && !p.tight && (
+        <CommandButtons commands={p.commands} sessionId={p.sessionId} getDraft={p.getDraft} getAttachments={p.getAttachments} disabled={p.controlsDisabled}
+          onSend={p.onSendCommand} onSendBare={p.onSendBareCommand} onDraft={p.onDraftRewritten} onRewriting={p.onRewritingChange} onNotice={p.onNotice} onOpenChange={p.onOpenChange} />
+      )}
+      {/* Plugin chips (plugins/Pieces.tsx) after the built-in ones, on the main composer only */}
+      {!p.edit && p.main && !p.tight && <SlotPieces slot="composer.toolbar" className="flex shrink-0 items-center gap-1" />}
+      {/* flex-auto: the model side's base size is its content, so the live chips above shrink before it does */}
+      <fieldset disabled={p.controlsDisabled} className="m-0 flex min-w-0 flex-auto items-center gap-1 border-0 p-0">
+        <div className="min-w-0 flex-1" />
+        {flatOptions.map(c => (
+          <OptionControl key={c.id} end control={c} hidden={p.hidden?.[c.id]} onSetConfig={p.onSetConfig} onOpenChange={p.onOpenChange} />
+        ))}
+        {p.usage && !p.tight && <ContextRing sessionId={p.sessionId} usage={p.usage} turns={p.turns} compacting={p.compacting} canCompact={p.canCompact} disabled={p.disabled} compactAt={p.compactAt} running={p.running} onCompact={p.onCompact} onOpenReport={p.onOpenReport} onOpenChange={p.onOpenChange} />}
+        {models.map((c, i) => (
+          <ModelControl key={c.id} control={c} hidden={p.hidden?.[c.id]} reasoning={i === 0 ? reasoning : undefined}
+            modelConfig={i === 0 ? modelConfig : undefined} sidekick={i === 0 ? sidekick[0] : undefined} sidekickEffort={i === 0 ? sidekickEffort[0] : undefined} sidekickFast={i === 0 ? sidekickFast[0] : undefined}
+            sidekickLive={i === 0 && p.sidekickLive}
+            onConfigure={i === 0 && p.main && !p.edit ? p.onAddModel : undefined}
+            toggleRef={i === 0 && p.main && !p.edit ? p.modelToggle : undefined}
+            hiddenConfig={p.hidden} onSqueeze={i === 0 ? p.onSqueeze : undefined}
+            memory={i === 0 ? p.modelMemory : undefined} shapes={i === 0 ? p.pickerShapes : undefined} sidekickShapes={i === 0 ? p.sidekickShapes : undefined}
+            onSetConfig={p.onSetConfig} onOpenChange={p.onOpenChange} />
+        ))}
+        {p.onAddModel && p.main && !p.edit && !p.controlsLocked && !models.length && (
+          <Chip caret={false} className="shrink-0" icon={<Plus strokeWidth={1.75} />} onClick={() => p.onAddModel!()}>{t('settings.providers.addModel')}</Chip>
+        )}
+        {!models.length && reasoning.map(c => (
+          <ReasoningControl key={c.id} control={c} onSetConfig={p.onSetConfig} onOpenChange={p.onOpenChange} />
+        ))}
+      </fieldset>
+      {p.editCancel && <IconButton size="sm" className="rounded-sm" title={t('history.cancel')} aria-label={t('history.cancel')} onClick={p.editCancel}><X /></IconButton>}
+      <SendButton running={p.showStop} filled={p.sendFilled} theme={p.theme} onClick={p.showStop ? p.onStop : p.onSendClick} />
+    </div>
+  );
 });
 
 // Cycles the composer's primary working / permission mode forward by one step (Shift+Tab). Working mode (Codex Build / Plan)
@@ -654,17 +823,23 @@ export function cycleComposerMode(
 
 // One mode chip and its menu: single-line rows with a glyph each, the agent's own name and description ride along as a tooltip.
 // Chip and rows use the same short label (`modeLabel`); a permission control passes its own label and glyph
-function ModeMenu({ modes, value, title, onSelect, onOpenChange, labelOf = modeLabel, iconOf = modeIcon }: {
+const ModeMenu = memo(function ModeMenu({ modes, hidden, value, title, controlId, onSelect, onSetConfig, onOpenChange, labelOf = modeLabel, iconOf = modeIcon }: {
   modes: SessionOption[];
+  hidden?: string[];
   value?: string;
   title: string;
-  onSelect: (id: string) => void;
+  controlId?: string;
+  onSelect?: (id: string) => void;
+  onSetConfig?: (id: string, value: string) => void;
   onOpenChange: (open: boolean) => void;
   // Codex's collaboration `default` is its Build mode, not the permission default beside it
   labelOf?: (mode: SessionOption) => string;
   iconOf?: (mode: SessionOption) => ModeIcon;
 }) {
-  const mode = modes.find(m => m.id === value);
+  useLocale();
+  const shownModes = useMemo(() => (hidden ? visibleOptions(modes, hidden, value) : modes), [modes, hidden, value]);
+  const pick = (id: string) => (onSelect ? onSelect(id) : controlId !== undefined ? onSetConfig?.(controlId, id) : undefined);
+  const mode = shownModes.find(m => m.id === value);
   const ModeIcon = mode ? iconOf(mode) : undefined;
   return (
     <DropdownMenu.Root onOpenLifecycle={onOpenChange}>
@@ -675,10 +850,10 @@ function ModeMenu({ modes, value, title, onSelect, onOpenChange, labelOf = modeL
       </Chip>} />
       <DropdownMenu.Portal><DropdownMenu.Positioner side="top" width="sm"><DropdownMenu.Popup>
         <DropdownMenu.RadioGroup value={value} className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-          {modes.map(m => {
+          {shownModes.map(m => {
             const Icon = iconOf(m);
             const label = labelOf(m);
-            return <DropdownMenu.RadioItem key={m.id} value={m.id} title={[label === m.name ? undefined : m.name, m.description].filter(Boolean).join(t('common.metaSep')) || undefined} onClick={() => onSelect(m.id)}>
+            return <DropdownMenu.RadioItem key={m.id} value={m.id} title={[label === m.name ? undefined : m.name, m.description].filter(Boolean).join(t('common.metaSep')) || undefined} onClick={() => pick(m.id)}>
               <OptionContent icon={<Icon strokeWidth={1.75} />} checked={m.id === value} checkSlot={!!mode}>{label}</OptionContent>
             </DropdownMenu.RadioItem>;
           })}
@@ -686,7 +861,7 @@ function ModeMenu({ modes, value, title, onSelect, onOpenChange, labelOf = modeL
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
-}
+});
 
 // The working mode in force, after the permission chip: borderless like the sibling chips, with a unified hover fill so
 // it reads as a light removable token rather than a boxed badge. Its × goes back to the first mode; below the sm tier

@@ -33,6 +33,8 @@
   /* The foot button's phone: the presence dot in its notch, a scan line while a pairing window is open */
   .dv-phone .dv-phone-scan { animation: dv-scan 2.4s cubic-bezier(.45, 0, .55, 1) infinite; }
   .dv-phone .dv-phone-dot { fill: var(--ok); transform-box: fill-box; transform-origin: center; animation: dv-pop-in 360ms cubic-bezier(.3, 1.4, .5, 1) backwards; }
+  /* A host that needs the user (HostsCard.tsx): the mark turns amber and holds still */
+  .dv-phone .dv-phone-dot[data-mark="warn"] { fill: var(--warn); }
 
   /* A device glyph, its presence dot notched out of the stroke; the dot breathes now and then */
   .dv-glyph { position: relative; display: inline-flex; align-items: center; justify-content: center; }
@@ -43,6 +45,8 @@
   }
   .dv-glyph-dot { position: absolute; top: -1px; right: -2px; width: 6px; height: 6px; border-radius: 999px; background: var(--ok); }
   .dv-glyph-dot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--ok); opacity: 0; animation: dv-breathe 3.2s ease-out infinite; }
+  .dv-glyph-dot[data-mark="warn"] { background: var(--warn); }
+  .dv-glyph-dot[data-mark="warn"]::after { content: none; }
 
   /* A line replaced in place: every variant in one grid cell, so the box keeps the largest */
   .dv-swap { display: grid; min-width: 0; }

@@ -23,7 +23,7 @@ struct TerminalLook: Equatable {
   static let minimumContrast: CGFloat = 4.5
   static let scrollback = 5_000
   /// --code-font-size: the desktop's xterm takes the code size, the phone's own (Tokens.codeFont)
-  static let fontSize = Tokens.codeFont
+  static var fontSize: CGFloat { Tokens.codeFont }
 
   static func of(dark: Bool) -> TerminalLook {
     let pick = { (s: Swatch) in dark ? s.dark : s.light }

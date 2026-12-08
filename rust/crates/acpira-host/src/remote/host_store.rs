@@ -431,16 +431,30 @@ struct State {
   /// Hosts whose channel is up and was compared since
   up: HashSet<String>,
   sub: Option<u64>,
+  /// Copies sent as running `(alias, id)`: the host may take such a session over while no record is written here (a
+  /// turn waiting on a quiet command), so its ownership there is looked at until the work ends
+  watched: HashSet<(String, String)>,
+  /// The task looking at `watched` is running
+  watching: bool,
 }
 
 /// Retires a local copy in favor of the host's authoritative record; returns None when the manager is absent or dropped
 pub type RetireHook = Arc<dyn Fn(String, SessionRecord) -> Option<crate::acp::transport::rpc::BoxFuture<Result<()>>> + Send + Sync>;
+
+/// Whether this engine has work in flight on a session (`AcpSession::in_flight`)
+pub type BusyHook = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The host's record is its own now, or another machine's copy: this machine's is no longer the session
+fn owned_elsewhere(stamp: &CopyStamp) -> bool {
+  stamp.taken_over || stamp.copy_of.as_ref().is_some_and(|c| c.machine != this_machine().0)
+}
 
 pub struct HostMirror {
   connections: Arc<Connections>,
   store: Arc<TranscriptStore>,
   root: PathBuf,
   retire: parking_lot::RwLock<Option<RetireHook>>,
+  busy: parking_lot::RwLock<Option<BusyHook>>,
   retiring: parking_lot::Mutex<HashSet<String>>,
   sync_lock: tokio::sync::Mutex<()>,
   reconcile_lock: tokio::sync::Mutex<()>,
@@ -462,7 +476,7 @@ impl HostMirror {
   /// `new` gathering changes for `batch` (tests)
   pub fn with_batch(connections: Arc<Connections>, store: Arc<TranscriptStore>, root: &Path, log: LogFn, batch: Duration) -> Arc<HostMirror> {
     let gone_file = root.join("run").join("remote").join("gone.json");
-    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), retiring: Default::default(), sync_lock: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), on_gone: Default::default(), me: me.clone() })
+    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), busy: Default::default(), retiring: Default::default(), sync_lock: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), on_gone: Default::default(), me: me.clone() })
   }
 
   /// Follow the store's changes and the hosts' connections
@@ -510,6 +524,7 @@ impl HostMirror {
   pub fn stop(&self) {
     let mut st = self.state.lock();
     st.edits = None;
+    st.watched.clear();
     if let Some(sub) = st.sub.take() {
       self.connections.unsubscribe(sub);
     }
@@ -517,6 +532,76 @@ impl HostMirror {
 
   pub fn set_retire_hook(&self, hook: RetireHook) {
     *self.retire.write() = Some(hook);
+  }
+
+  pub fn set_busy_hook(&self, hook: BusyHook) {
+    *self.busy.write() = Some(hook);
+  }
+
+  fn is_busy(&self, id: &str) -> bool {
+    let hook = self.busy.read().clone();
+    hook.is_some_and(|f| f(id))
+  }
+
+  /// Look at the host's ownership of a copy sent as running until its work ends
+  fn watch(&self, alias: &str, id: &str) {
+    {
+      let mut st = self.state.lock();
+      st.watched.insert((alias.to_owned(), id.to_owned()));
+      if std::mem::replace(&mut st.watching, true) {
+        return;
+      }
+    }
+    let (weak, every) = (self.me.clone(), self.batch);
+    tokio::spawn(async move {
+      loop {
+        tokio::time::sleep(every).await;
+        let Some(m) = weak.upgrade() else { return };
+        if !m.check_watched().await {
+          return;
+        }
+      }
+    });
+  }
+
+  /// One look at the watched copies; false once none is left
+  async fn check_watched(&self) -> bool {
+    // The hook reads the session manager's state, which calls into this one's while holding its own
+    let watched: Vec<(String, String)> = self.state.lock().watched.iter().cloned().collect();
+    let mut running: HashMap<String, Vec<String>> = HashMap::new();
+    let mut ended = vec![];
+    for (alias, id) in watched {
+      if self.is_busy(&id) && !self.retiring.lock().contains(&id) {
+        running.entry(alias).or_default().push(id);
+      } else {
+        ended.push((alias, id));
+      }
+    }
+    if !ended.is_empty() {
+      {
+        let mut st = self.state.lock();
+        for (alias, id) in ended {
+          st.watched.remove(&(alias.clone(), id.clone()));
+          // Work that ended without another record write would leave the host's copy read-only: it goes once more
+          st.dirty.entry(alias).or_default().insert(id);
+        }
+      }
+      self.schedule();
+    }
+    for (alias, ids) in running {
+      let Some(client) = self.connections.client(&alias) else { continue };
+      let _sync = self.sync_lock.lock().await;
+      let Ok(reply) = client.call("storeStat", json!({ "ids": ids })).await else { continue };
+      let stamps: HashMap<String, CopyStamp> = serde_json::from_value(reply.value.get("records").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+      for id in ids.iter().filter(|id| stamps.get(*id).is_some_and(owned_elsewhere)) {
+        if let Err(e) = self.reconcile(&client, &alias, id).await {
+          (self.log)(&format!("host store: {alias}: {id} reconciliation deferred: {e:#}"));
+        }
+      }
+    }
+    let mut st = self.state.lock();
+    st.watching = !st.watched.is_empty();
+    st.watching
   }
 
   pub fn set_gone_hook(&self, hook: GoneHook) {
@@ -722,7 +807,7 @@ impl HostMirror {
     };
     let mut sent = 0;
     for (id, updated_at) in &mine {
-      if stamps.get(id).is_some_and(|s| s.taken_over || s.copy_of.as_ref().is_some_and(|c| c.machine != this_machine().0)) {
+      if stamps.get(id).is_some_and(owned_elsewhere) {
         if let Err(e) = self.reconcile(&client, alias, id).await {
           (self.log)(&format!("host store: {alias}: {id} reconciliation deferred: {e:#}"));
           self.requeue(alias, [id.clone()].into());
@@ -732,7 +817,12 @@ impl HostMirror {
       }
       let behind = match stamps.get(id) {
         None => true,
-        Some(there) => there.updated_at < *updated_at || self.store.blob_names(id).await.iter().any(|b| !there.blobs.contains(b)),
+        // Work that ended while the host was away (this engine restarted mid-turn) wrote no later record
+        Some(there) => {
+          there.updated_at < *updated_at
+            || there.copy_of.as_ref().is_some_and(|c| c.running) != self.is_busy(id)
+            || self.store.blob_names(id).await.iter().any(|b| !there.blobs.contains(b))
+        }
       };
       if !behind {
         continue;
@@ -809,7 +899,12 @@ impl HostMirror {
     obj.insert("cwd".into(), Value::String(folder.path));
     obj.remove("category");
     let (machine, name) = this_machine();
-    obj.insert("copyOf".into(), json!({ "machine": machine, "name": name }));
+    let mut owner = json!({ "machine": machine, "name": name });
+    if self.is_busy(id) {
+      owner["running"] = json!(true);
+      self.watch(alias, id);
+    }
+    obj.insert("copyOf".into(), owner);
     let raw = serde_json::to_vec(&record)?;
     let record_sha256: [u8; 32] = {
       use sha2::Digest;

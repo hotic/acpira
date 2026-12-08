@@ -15,6 +15,7 @@ export type MetalTheme = 'dark' | 'light';
 
 interface Mode {
   stops: readonly [number, number, number][];
+  lut: Float32Array;
   vignette: number;
   vigOpacity: number;
   opacity: number;
@@ -24,10 +25,39 @@ interface Mode {
 
 const hex = (h: string): [number, number, number] => [0, 2, 4].map(i => parseInt(h.slice(1 + i, 3 + i), 16) / 255) as [number, number, number];
 
+// Precompute the 5-stop Gaussian palette blend over v in [0, 1] so plasma() skips ~4,000 Math.exp() calls per frame
+const PALETTE_LUT_SIZE = 1024;
+function buildPaletteLut(stops: readonly [number, number, number][]): Float32Array {
+  // +2 entries: index PALETTE_LUT_SIZE holds v = 1 and PALETTE_LUT_SIZE + 1 duplicates it for branchless interpolation
+  const lut = new Float32Array((PALETTE_LUT_SIZE + 2) * 3);
+  for (let step = 0; step <= PALETTE_LUT_SIZE; step++) {
+    const v = step / PALETTE_LUT_SIZE;
+    let r = 0, g = 0, b = 0, sum = 0.0001;
+    for (let i = 0; i < 5; i++) {
+      const d = v - i * 0.25, w = Math.exp(-64 * d * d), c = stops[i]!;
+      r += c[0] * w; g += c[1] * w; b += c[2] * w; sum += w;
+    }
+    const o = step * 3;
+    lut[o] = r / sum;
+    lut[o + 1] = g / sum;
+    lut[o + 2] = b / sum;
+  }
+  const end = PALETTE_LUT_SIZE * 3;
+  lut[end + 3] = lut[end]!;
+  lut[end + 4] = lut[end + 1]!;
+  lut[end + 5] = lut[end + 2]!;
+  return lut;
+}
+
+function makeMode(colors: string[], vignette: number, vigOpacity: number, opacity: number, hairline: string): Mode {
+  const stops = colors.map(hex);
+  return { stops, lut: buildPaletteLut(stops), vignette, vigOpacity, opacity, hairline };
+}
+
 // Only the first five palette stops reach the Plasma field
 const SILVER: Record<MetalTheme, Mode> = {
-  dark: { stops: ['#000000', '#dedede', '#747270', '#e5e5e5', '#0d0d0d'].map(hex), vignette: 0.26, vigOpacity: 0.6, opacity: 0.88, hairline: 'rgba(255,255,255,0.1)' },
-  light: { stops: ['#f6f6f6', '#ffffff', '#ffffff', '#f7f7f7', '#c9c9c9'].map(hex), vignette: 0.2, vigOpacity: 0.26, opacity: 1, hairline: 'rgba(0,0,0,0.06)' },
+  dark: makeMode(['#000000', '#dedede', '#747270', '#e5e5e5', '#0d0d0d'], 0.26, 0.6, 0.88, 'rgba(255,255,255,0.1)'),
+  light: makeMode(['#f6f6f6', '#ffffff', '#ffffff', '#f7f7f7', '#c9c9c9'], 0.2, 0.26, 1, 'rgba(0,0,0,0.06)'),
 };
 
 // Shared preset numbers (identical in both silver modes)
@@ -89,29 +119,31 @@ function fbm(x: number, y: number): number {
 const rgb: [number, number, number] = [0, 0, 0];
 
 // Plasma at one uv (y up), accumulated into `rgb` with weight `k`
-function plasma(ux: number, uy: number, t: number, stops: Mode['stops'], k: number) {
+function plasma(ux: number, uy: number, t: number, lut: Float32Array, k: number) {
   const px = (ux - 0.5) * FIELD_SCALE + DIR_X * t, py = (uy - 0.5) * FIELD_SCALE + DIR_Y * t;
   let v = Math.sin(px * FREQ + t) + Math.sin(py * FREQ + t * 1.3) + Math.sin((px + py) * FREQ * 0.7 + t * 0.7)
     + Math.sin(Math.sqrt(px * px + py * py) * FREQ * 0.8 - t * 1.5);
   v += (fbm(px + t * 0.1, py) + fbm(px + 5, py + t * 0.12 + 5)) * WARP * DIST;
   v = Math.min(1, Math.max(0, v * 0.4 + 0.5));
   v = v * v * (3 - 2 * v);
-  let r = 0, g = 0, b = 0, sum = 0.0001;
-  for (let i = 0; i < 5; i++) {
-    const d = v - i * 0.25, w = Math.exp(-64 * d * d), c = stops[i]!;
-    r += c[0] * w; g += c[1] * w; b += c[2] * w; sum += w;
-  }
-  rgb[0] += (r / sum) * k; rgb[1] += (g / sum) * k; rgb[2] += (b / sum) * k;
+  const f = v * PALETTE_LUT_SIZE;
+  const idx = f | 0;
+  const frac = f - idx;
+  const o = idx * 3;
+  rgb[0] += (lut[o]! + (lut[o + 3]! - lut[o]!) * frac) * k;
+  rgb[1] += (lut[o + 1]! + (lut[o + 4]! - lut[o + 1]!) * frac) * k;
+  rgb[2] += (lut[o + 2]! + (lut[o + 5]! - lut[o + 2]!) * frac) * k;
 }
 
 // Shader output at one uv as stored in the GL canvas: colour premultiplied by the preset opacity once (the blend)
 function shade(ux: number, uy: number, t: number, mode: Mode, glRes: number, out: Uint8ClampedArray | number[], at: number) {
   rgb[0] = rgb[1] = rgb[2] = 0;
-  plasma(ux, uy, t, mode.stops, 0.4);
-  plasma(ux + BLUR, uy, t, mode.stops, 0.15);
-  plasma(ux - BLUR, uy, t, mode.stops, 0.15);
-  plasma(ux, uy + BLUR, t, mode.stops, 0.15);
-  plasma(ux, uy - BLUR, t, mode.stops, 0.15);
+  const lut = mode.lut;
+  plasma(ux, uy, t, lut, 0.4);
+  plasma(ux + BLUR, uy, t, lut, 0.15);
+  plasma(ux - BLUR, uy, t, lut, 0.15);
+  plasma(ux, uy + BLUR, t, lut, 0.15);
+  plasma(ux, uy - BLUR, t, lut, 0.15);
   const edge = Math.min(ux, 1 - ux, uy, 1 - uy);
   const range = (40 / glRes) * (1 + mode.vignette * 3);
   let vig = Math.min(1, (edge * edge) / (range * range));
@@ -177,6 +209,9 @@ function sdf(x: number, y: number, g: RingGeometry): number {
 
 const ringPx = (ring: Ring) => ring.scale;
 
+const RING_GEO_CACHE_MAX = 4;
+const ringGeoCache = new Map<string, { cells: Int32Array; uv: Float64Array }>();
+
 // Size the canvas and pick the band cells after a geometry or scale change
 function layout(ring: Ring) {
   const { geo } = ring;
@@ -188,6 +223,15 @@ function layout(ring: Ring) {
   ring.field.width = gw; ring.field.height = gh;
   ring.fieldCtx = ring.field.getContext('2d');
   ring.img = ring.fieldCtx?.createImageData(gw, gh) ?? null;
+  const key = `${geo.w}|${geo.h}|${geo.r}|${ring.scale}`;
+  const cached = ringGeoCache.get(key);
+  if (cached) {
+    ringGeoCache.delete(key);
+    ringGeoCache.set(key, cached);
+    ring.cells = cached.cells;
+    ring.uv = cached.uv;
+    return;
+  }
   const band = ringPx(ring) + BAND_PAD, cells: number[] = [], uv: number[] = [];
   for (let j = 0; j < gh; j++) {
     for (let i = 0; i < gw; i++) {
@@ -198,8 +242,14 @@ function layout(ring: Ring) {
       uv.push(uv2[0], uv2[1]);
     }
   }
-  ring.cells = Int32Array.from(cells);
-  ring.uv = Float64Array.from(uv);
+  const entry = { cells: Int32Array.from(cells), uv: Float64Array.from(uv) };
+  if (ringGeoCache.size >= RING_GEO_CACHE_MAX) {
+    const oldest = ringGeoCache.keys().next().value;
+    if (oldest !== undefined) ringGeoCache.delete(oldest);
+  }
+  ringGeoCache.set(key, entry);
+  ring.cells = entry.cells;
+  ring.uv = entry.uv;
 }
 
 function paint(ring: Ring, t: number) {

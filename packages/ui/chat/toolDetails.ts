@@ -3,12 +3,22 @@ import type { ImageRef, ToolCallBlock, ToolContent } from '@acpira/shared/transc
 import { parseFileLink } from '../markdown/fileLinks';
 
 const EDIT_SUCCESS_RECEIPTS = new Set(['Edit applied successfully.', 'Wrote file successfully.']);
+const EMPTY_CONTENTS: ToolContent[] = [];
+const EMPTY_FILES: string[] = [];
+// Blocks are replaced on mutation (`reuse`/`applySessionPatch`), so per-block derivations can cache by identity.
+const visibleContentsCache = new WeakMap<ToolCallBlock, ToolContent[]>();
+const toolFilesCache = new WeakMap<ToolCallBlock, string[]>();
 
 // A completed edit row and its diff already confirm success. Keep other output, especially failures, visible.
 export function visibleToolContents(block: ToolCallBlock): ToolContent[] {
-  const items = block.contents ?? (block.content ? [block.content] : []);
-  if (block.kind !== 'edit' || block.status !== 'completed') return items;
-  return items.filter(item => item.type !== 'text' || !EDIT_SUCCESS_RECEIPTS.has(item.text.trim()));
+  const cached = visibleContentsCache.get(block);
+  if (cached !== undefined) return cached;
+  const items = block.contents ?? (block.content ? [block.content] : EMPTY_CONTENTS);
+  const result = block.kind !== 'edit' || block.status !== 'completed'
+    ? items
+    : items.filter(item => item.type !== 'text' || !EDIT_SUCCESS_RECEIPTS.has(item.text.trim()));
+  visibleContentsCache.set(block, result);
+  return result;
 }
 
 // Which diff of its tool call `items[i]` is, the `nth` the host looks a diff source up by: receipts are the only items
@@ -42,17 +52,28 @@ function fileHit(text: string): string | undefined {
 const LINELESS = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?|pdf|zip|gz|tgz|wasm|mp[34]|mov|wav|woff2?|ttf|otf)$/i;
 
 export function toolFiles(block: ToolCallBlock): string[] {
-  if (block.kind !== 'read' && block.kind !== 'search') return [];
-  const files = (block.locations ?? []).map(l => {
-    if (block.kind === 'read' && LINELESS.test(l.path)) return l.path;
-    const range = block.kind === 'read' && block.readRange?.path === l.path ? block.readRange : undefined;
-    if (range) return `${l.path}:${range.start}${range.end !== undefined && range.end !== range.start ? `–${range.end}` : ''}`;
-    // Claude's Read reports `line: 1` for a whole-file read (images included): where the file starts, not what was read
-    return l.line == null || (block.kind === 'read' && l.line <= 1) ? l.path : `${l.path}:${l.line}`;
-  });
+  if (block.kind !== 'read' && block.kind !== 'search') return EMPTY_FILES;
+  const cached = toolFilesCache.get(block);
+  if (cached !== undefined) return cached;
+  const files: string[] = [];
+  if (block.locations) {
+    for (const l of block.locations) {
+      if (block.kind === 'read' && LINELESS.test(l.path)) {
+        files.push(l.path);
+        continue;
+      }
+      const range = block.kind === 'read' && block.readRange?.path === l.path ? block.readRange : undefined;
+      if (range) {
+        files.push(`${l.path}:${range.start}${range.end !== undefined && range.end !== range.start ? `–${range.end}` : ''}`);
+        continue;
+      }
+      // Claude's Read reports `line: 1` for a whole-file read (images included): where the file starts, not what was read
+      files.push(l.line == null || (block.kind === 'read' && l.line <= 1) ? l.path : `${l.path}:${l.line}`);
+    }
+  }
   if (block.kind === 'search' && block.content) {
     const lines = block.content.type === 'list' ? block.content.items
-      : block.content.type === 'text' ? block.content.text.split('\n') : [];
+      : block.content.type === 'text' ? block.content.text.split('\n') : EMPTY_FILES;
     for (const line of lines) {
       const hit = fileHit(line.trim());
       if (hit) files.push(hit);
@@ -63,7 +84,9 @@ export function toolFiles(block: ToolCallBlock): string[] {
     const hit = fileHit(block.target);
     if (hit) files.push(hit);
   }
-  return [...new Set(files)];
+  const result = files.length === 0 ? EMPTY_FILES : files.length === 1 ? files : [...new Set(files)];
+  toolFilesCache.set(block, result);
+  return result;
 }
 
 export function isLineCount(block: ToolCallBlock): boolean {

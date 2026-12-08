@@ -122,7 +122,7 @@ export function PromptActions({ session, turn, text }: { session?: string; turn:
   const pieces = usePluginPieces('prompt.actions');
   if (!session || !pieces.length) return null;
   return (
-    <div data-plugin-slot="prompt.actions" className="-my-msg last:mb-0 box-content flex h-ctl-sm items-center justify-end gap-0.5 py-1 opacity-0 transition-opacity duration-(--code-copy-duration) ease-out peer-hover/prompt:opacity-100 peer-focus-within/prompt:opacity-100 hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 motion-reduce:transition-none">
+    <div data-plugin-slot="prompt.actions" className="prompt-actions -my-msg last:mb-0 box-content flex h-ctl-sm items-center justify-end gap-0.5 py-1 transition-opacity duration-(--code-copy-duration) ease-out motion-reduce:transition-none">
       <PluginActions session={session} turn={turn} text={text} slot="prompt.actions" />
     </div>
   );

@@ -17,7 +17,7 @@ public final class RemoteConnection: PairedConnection, PairedBlobs {
 
   struct Hooks: Sendable {
     var path: @Sendable (PathKind) -> Void = { _ in }
-    var addresses: @Sendable (_ relay: String?, _ addrs: [String]) -> Void = { _, _ in }
+    var addresses: @Sendable (_ relay: String?, _ relayTokens: [RelayToken], _ addrs: [String]) -> Void = { _, _, _ in }
     var ended: @Sendable () -> Void = {}
   }
 
@@ -48,7 +48,7 @@ public final class RemoteConnection: PairedConnection, PairedBlobs {
             state.withLock { $0.heard = .now }
             switch event {
             case .envelope(let line): continuation.yield(line)
-            case .addresses(let relay, let addrs): hooks.addresses(relay, addrs)
+            case .addresses(let relay, let addrs, let relayTokens): hooks.addresses(relay, relayTokens, addrs)
             // The engine never saw it, so no answer comes; nothing the phone sends today is refused
             case .denied: break
             }
@@ -141,14 +141,27 @@ public final class RemoteConnection: PairedConnection, PairedBlobs {
   /// the deadline and was ended for nothing
   func alive(withinMs: UInt64) async -> Bool {
     let asked = ContinuousClock.now
-    if (try? await probe(withinMs: withinMs)) != nil { return true }
+    let rtt: Duration? = try? await probe(withinMs: withinMs)
+    if rtt != nil { return true }
     return state.withLock { !$0.ended && $0.failure == nil && $0.heard > asked }
+  }
+
+  public func probe(withinMs: UInt64) async -> Bool {
+    await alive(withinMs: withinMs)
   }
 
   public func registerPush(_ target: PushTarget?) async {
     let registration = target.map { PushRegistration(token: $0.token, topic: $0.topic, team: $0.team, sandbox: $0.sandbox) }
     // A failed write means the link is going; the next connection sends it again
     try? await link.setPush(target: registration)
+  }
+
+  public var liveUpdates: Bool { link.liveUpdates() }
+
+  public func registerLive(session: String, _ target: PushTarget?) async {
+    let registration = target.map { PushRegistration(token: $0.token, topic: $0.topic, team: $0.team, sandbox: $0.sandbox) }
+    // A failed write means the link is going; the next connection sends it again
+    try? await link.setLive(session: session, target: registration)
   }
 
   public func endReason() -> ConnectionError? {

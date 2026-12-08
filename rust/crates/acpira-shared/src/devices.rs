@@ -68,6 +68,7 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::DeselectSession { .. }
     | W::NewSession { .. }
     | W::RenameSession { .. }
+    | W::SuggestSessionTitle { .. }
     | W::PinSession { .. }
     | W::ArchiveSession { .. }
     | W::SetSessionUnread { .. }
@@ -120,6 +121,8 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::InstallInTerminal { .. } => false,
     // Changes the computer's files with no agent's permission flow in between
     W::ProjectEdit { .. } => false,
+    // Source control: reading a repository is a project read, changing one (the index, a commit, a push) is not
+    W::Scm { ask, .. } => ask.reads(),
     // Stages a path into the blob store: only one the session shows (the engine checks), never any path of the computer
     W::ImageBlob { shown, .. } => *shown,
     // Stages a file of the session's project for the device to download: no more than `projectFile` already reads (any
@@ -194,14 +197,48 @@ pub enum Relays {
   /// use only: a public release needs another default
   #[default]
   N0,
-  /// Own (or paid) relays and no n0 service at all; `token` is the relay's `shared_token`
+  /// Own (or paid) relays; iroh homes on whichever of them answers fastest. With `fallback` n0's relays take their
+  /// place while none of the own connects (and n0's lookup publishes the home relay). Without it no n0 service is
+  /// touched at all
   Custom {
     urls: Vec<String>,
+    /// The `shared_token` of every relay `tokens` does not name
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
+    /// Tokens by relay, keyed as `urls` spells it
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    tokens: std::collections::BTreeMap<String, String>,
+    #[serde(default = "on", skip_serializing_if = "is_on")]
+    fallback: bool,
   },
   /// LAN, Tailscale and punched holes only: a connection that needs a relay fails instead
   Off,
+}
+
+fn on() -> bool {
+  true
+}
+
+fn is_on(b: &bool) -> bool {
+  *b
+}
+
+impl Relays {
+  /// The token an own relay asks for: its entry in `tokens`, else the shared `token`
+  pub fn token_for(&self, url: &str) -> Option<&str> {
+    match self {
+      Relays::Custom { token, tokens, .. } => tokens.get(url).or(token.as_ref()).map(String::as_str).filter(|t| !t.is_empty()),
+      _ => None,
+    }
+  }
+
+  /// The same relays with no n0 service beside them
+  pub fn without_fallback(self) -> Self {
+    match self {
+      Relays::Custom { urls, token, tokens, .. } => Relays::Custom { urls, token, tokens, fallback: false },
+      other => other,
+    }
+  }
 }
 
 /// A device the gateway admits. `id` is its EndpointId: the TLS handshake proves it, nothing else is checked
@@ -297,6 +334,9 @@ pub enum GatewayRequest {
   /// A session wants the user: the gateway pushes it to the paired phones that registered for notifications. Sent by
   /// the engine that runs the session, whatever its shell; the gateway decides whether the user is at the computer
   Notify(PushNote),
+  /// A session's running turn changed what its Live Activity shows, or ended: the gateway updates the phones that
+  /// show one for it. Sent on every such change, whether or not a phone listens
+  Live(LiveNote),
 }
 
 /// Why a session wants the user (the engine's `AttentionKind`)
@@ -338,6 +378,40 @@ pub struct PushTarget {
   /// A development build: APNs' sandbox
   #[serde(default)]
   pub sandbox: bool,
+}
+
+/// What a session's Live Activity shows on a phone, already in the engine's language. The field names are the
+/// activity's content state as the phone decodes it (apps/ios `LiveAttributes.ContentState`): a rename breaks the
+/// phones in use
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveState {
+  /// The session's title
+  pub title: String,
+  /// Why the turn waits on the user ("Awaiting approval"), in place of the card's second line; none while it runs
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub status: Option<String>,
+  /// The third line: the to-do under way, or the waiting card's request
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub line: Option<String>,
+  /// The to-do list's count ("To-do 3/7"), at the end of that line
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub count: Option<String>,
+  /// When the turn started, in ms since the epoch: the card's clock counts up from it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub since: Option<i64>,
+}
+
+/// One change of a session's Live Activity (`GatewayRequest::Live`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveNote {
+  pub session_id: String,
+  /// What the card shows; with `ended`, what it showed last
+  pub state: LiveState,
+  /// The turn is over: the activity leaves the phone
+  #[serde(default)]
+  pub ended: bool,
 }
 
 /// The settings page's remote access (HostMsg `remoteAccess`)

@@ -266,7 +266,7 @@ fun PairHeroList(pairing: PairingModel, modifier: Modifier = Modifier) {
     }
     val named = "name" to current.name
     val icon = computerIcon(current.model)
-    val retry = { pairing.connectSelected() }
+    val retry = { pairing.forceReconnect() }
     // A failure that knows where its dial stopped offers the report under the retry
     val details = if (diagnosis != null) t("mobile.pair.details") else null
     val open = { detailsOpen = true }

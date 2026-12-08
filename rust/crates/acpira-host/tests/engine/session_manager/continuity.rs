@@ -116,6 +116,9 @@ async fn a_promotion_stopped_on_sign_in_lets_the_owners_copies_land() {
   assert_eq!(stalled["status"], "auth_required", "{:#?}", m.logs());
   assert_eq!(stalled["queued"][0]["text"], "keep me");
   assert!(m.m.live_session(&record.id).is_none());
+  // Its record says nothing happened; the list must not, with a prompt nobody ran
+  let listed = m.m.sessions().into_iter().find(|s| s.id == record.id).unwrap();
+  assert_eq!(listed.state, Some(acpira_shared::transcript::SummaryState::Error));
   record.updated_at = "2026-01-02T00:00:00.000Z".into();
   record.turns.extend(serde_json::from_value::<Vec<Turn>>(json!([
     { "role": "user", "text": "owner kept going" },
@@ -196,5 +199,77 @@ async fn a_synced_builtin_log_promotes_by_resuming_native_context() {
   let sent = requests[0].body["messages"].to_string();
   assert!(sent.contains("native-only secret context") && !sent.contains("acpira://history"), "{sent}");
   assert!(m.store.load("builtin-copy").await.unwrap().copy_of.is_none());
+  m.dispose().await;
+}
+
+// The owner said it still works on the session: an agent started here would work on the same folder beside the owner's,
+// so the copy is read-only and nothing short of a takeover promotes or claims it
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_whose_owner_still_works_on_it_is_read_only_until_taken_over() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let work = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  let mut record = copy("running-copy", work.path().to_str().unwrap());
+  record.copy_of.as_mut().unwrap().running = true;
+  m.store.flush(Arc::new(record.clone())).await.unwrap();
+  m.init().await;
+  m.handle(json!({ "type": "selectSession", "id": record.id })).await;
+  let shown = m.active().unwrap();
+  assert_eq!((&shown["status"], &shown["canTakeOver"]), (&json!("readonly"), &json!(true)), "{shown}");
+  assert!(shown["error"].as_str().unwrap_or_default().contains("Laptop"), "{shown}");
+
+  m.handle(json!({ "type": "send", "text": "do not start beside the owner" })).await;
+  m.handle(json!({ "type": "renameSession", "id": record.id, "title": "Claimed here" })).await;
+  assert!(m.m.live_session(&record.id).is_none(), "{:#?}", m.logs());
+  assert_eq!(m.toasts().iter().filter(|t| t.contains("Laptop")).count(), 2, "{:?}", m.toasts());
+  let kept = m.store.load(&record.id).await.unwrap();
+  assert!(kept.copy_of.is_some() && kept.title == "Copied title");
+
+  // The owner's work ended: the copy stands by as any other
+  record.updated_at = "2026-01-02T00:00:00.000Z".into();
+  record.copy_of.as_mut().unwrap().running = false;
+  assert!(m.store.put_copy(&record, None).await.unwrap().written());
+  until(|| m.active().is_some_and(|s| s["status"] == "ready"), 5000).await;
+  assert_ne!(m.active().unwrap()["canTakeOver"], true);
+
+  // At work again, and taken over: the session runs here from now on
+  record.updated_at = "2026-01-03T00:00:00.000Z".into();
+  record.copy_of.as_mut().unwrap().running = true;
+  assert!(m.store.put_copy(&record, None).await.unwrap().written());
+  until(|| m.active().is_some_and(|s| s["status"] == "readonly"), 5000).await;
+  m.handle(json!({ "type": "takeOverSession", "sessionId": record.id })).await;
+  let taken = m.active().unwrap();
+  assert_eq!(taken["status"], "ready", "{taken} / {:?}", m.toasts());
+  assert!(m.m.live_session(&record.id).is_some());
+  assert!(m.store.load(&record.id).await.unwrap().copy_of.is_none());
+  m.dispose().await;
+}
+
+// The host took the session over while a turn still ran here: the turn stops instead of working on beside the host's
+// agent, and what it wrote stays as a branch
+#[tokio::test(flavor = "multi_thread")]
+async fn a_host_takeover_stops_the_turn_still_running_here() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::with_agents(fake.setting(json!({ "env": { "FAKE_SLOW_STEP_MS": "150" } })), "fake"));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({ "type": "send", "text": "first" })).await;
+  let id = m.active_id().unwrap();
+  // What the host has, and now owns: the session before the turn below
+  let host = m.m.live_session(&id).unwrap().to_record();
+  let running = m.spawn_handle(json!({ "type": "send", "text": "slow" }));
+  until(|| m.active().is_some_and(|s| s["running"] == true), 5000).await;
+
+  m.m.retire_host_copy(&id, &host).await.unwrap_or_else(|e| panic!("{e:#}; log: {:#?}", m.logs()));
+  running.await.unwrap();
+  assert!(m.m.live_session(&id).is_none());
+  assert!(m.store.load(&id).await.is_none());
+  let branch = m.m.sessions().into_iter().find(|s| s.id != id).expect("the turn's work is kept as a branch");
+  let saved = m.store.load(&branch.id).await.unwrap();
+  assert_eq!(saved.forked_from.as_ref().map(|f| f.session_id.as_str()), Some(id.as_str()));
+  assert_eq!(saved.turns.len(), 4, "{:#?}", saved.turns);
+  assert!(matches!(&saved.turns[2], Turn::User(u) if u.text == "slow"));
   m.dispose().await;
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, FileHit, HostMsg, InitState, NativeSessionsState, SessionHit, WebviewMsg } from '@acpira/shared/protocol';
 import type { AccountInfo, AgentId, AgentInfo, ConfigControl, FullDiffSource, SessionCategories, SessionControls, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
@@ -19,7 +19,7 @@ import { setProviderMarks } from './chrome/marks';
 import { setProviderBrands } from '@acpira/shared/models';
 import { lookFromSettings, resolveTheme } from './look';
 import { useVsCodeTheme } from './useVsCodeTheme';
-import { settleProject } from './panel/api';
+import { settleProject, settleScm } from './panel/api';
 import { replyBytes, settleContext } from './context/api';
 import { deliverToBrowserTab, installBrowserTabs, setRecentPages } from './panel/browserTabs';
 import { panel, panelState } from './panel/store';
@@ -28,10 +28,10 @@ import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
 import { desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized } from './desktop';
 import { setActiveKeybindings } from './keybindings';
-import { connectionOp, deliverRemote, useConnections, watchConnections } from './remote/api';
+import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
 import { deliverRemoteAccess, watchRemoteAccess } from './remote/access';
 import type { QuickSettings } from './shell/DesktopFrame';
-import { SettingsShell, type SettingsHandlers } from './settings/SettingsShell';
+import type { SettingsHandlers } from './settings/SettingsShell';
 import type { UsageView } from '@acpira/shared/usage';
 import { contextDrafts, sameContext, sameRange, selectionDraft, setContextSelection, setEditorCopy, setEditorSelection } from './chat/editorContext';
 import { focusMainComposer, updateMainComposer, writeMainComposer } from './chat/useComposerDraft';
@@ -42,13 +42,19 @@ import { isWidgetFrame } from './chat/AgentWidget';
 import { receivePluginBackdrop, receivePluginTheme, setPluginsView, useSkin } from './plugins/skin';
 import { SkinBackdrop } from './plugins/SkinBackdrop';
 import { deliverPluginCalled, deliverPluginPost, setPluginSlots } from './pluginSlots';
+import { setPluginRows } from './plugins/pluginSurfaces';
 import type { SettingsPage } from './settings/Nav';
 import type { SharedState } from './settings/SharedPage';
 import type { StorageState } from './settings/StoragePage';
 import type { ProvidersState } from './settings/ProvidersSection';
 import { ProviderWrites } from './settings/providerWrites';
-import { SampleShell } from './welcome/SampleShell';
-import { Welcome, type WelcomeMode } from './welcome/Welcome';
+import type { WelcomeMode } from './welcome/Welcome';
+
+// Cold routes split out of the chat bundle so normal startups skip parsing settings, usage, and onboarding code.
+const loadSettingsShell = () => import('./settings/SettingsShell');
+const SettingsShell = lazy(() => loadSettingsShell().then(m => ({ default: m.SettingsShell })));
+const SampleShell = lazy(() => import('./welcome/SampleShell').then(m => ({ default: m.SampleShell })));
+const Welcome = lazy(() => import('./welcome/Welcome').then(m => ({ default: m.Welcome })));
 
 declare global {
   // `font`: the configured UI face, for fontPreload.ts (VS Code only says so; other hosts get the default).
@@ -109,6 +115,14 @@ const deleteSession = (id: string) => new Promise<boolean>(resolve => {
   const requestId = crypto.randomUUID();
   deleteWaits.set(requestId, resolve);
   post({ type: 'deleteSession', id, requestId });
+});
+
+// Model-generated title suggestion for an inline rename
+const suggestTitleWaits = new Map<string, { resolve: (title: string) => void; reject: (error: Error) => void }>();
+const suggestSessionTitle = (id: string) => new Promise<string>((resolve, reject) => {
+  const requestId = crypto.randomUUID();
+  suggestTitleWaits.set(requestId, { resolve, reject });
+  post({ type: 'suggestSessionTitle', requestId, id });
 });
 
 // Request/response pairs over postMessage (requestTable.ts): file search for @ mentions and the history list's
@@ -232,7 +246,7 @@ export function App() {
   // A whole view was asked for after a session patch did not fit; cleared when one lands
   const resyncAsked = useRef(false);
   // The view on screen and the last view of each recent session, kept in step with the host's record of them
-  const views = useRef(new SessionViews()).current;
+  const [views] = useState(() => new SessionViews());
   activeId.current = session?.id;
   // Where an editor range pinned by "Add to chat" is labeled relative to
   const cwdRef = useRef<string>('');
@@ -266,7 +280,7 @@ export function App() {
   const [controls, setControls] = useState<Partial<Record<AgentId, ConfigControl[]>>>({});
   // Each agent's remembered per-model parameters, answered with its controls (the persona page's effort list per model)
   const [modelShapes, setModelShapes] = useState<Partial<Record<AgentId, ModelShapes>>>({});
-  const controlsAsked = useRef(new Set<string>());
+  const [controlsAsked] = useState(() => new Set<string>());
   // The import popover's listing; `agent` ties it to the request it answers so a stale reply can't overwrite a newer request
   const [nativeSessions, setNativeSessions] = useState<NativeSessionsState>();
   const [page, setPage] = useState<SettingsPage>({ kind: 'general' });
@@ -345,13 +359,20 @@ export function App() {
           settle?.(!m.error && m.undo);
           break;
         }
+        case 'suggestSessionTitleResult': {
+          const wait = suggestTitleWaits.get(m.requestId);
+          suggestTitleWaits.delete(m.requestId);
+          if (m.error || !m.title) wait?.reject(new Error(m.error || 'Failed to generate title'));
+          else wait?.resolve(m.title);
+          break;
+        }
         // A sidecar that came back answers nothing it was asked before: pending controls requests go out again
         case 'init': {
           const s = m.state;
           observed.current = undefined;
           observationEpoch.current++;
           setSubagentTranscripts({});
-          controlsAsked.current.clear();
+          controlsAsked.clear();
           setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats });
           setAppearance(s.appearance);
           lastAgents.current = s.agents;
@@ -398,6 +419,7 @@ export function App() {
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
         case 'session': resyncAsked.current = false; setNoProject(false); setSession(views.whole(m.session)); views.evict(m.evicted); break;
+        case 'sessionUnavailable': setPending(cur => (cur === m.id ? undefined : cur)); break;
         case 'noSession': setNoProject(true); setSession(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
         case 'pickedFile': { const settle = filePick.current; filePick.current = undefined; settle?.(m.path); break; }
@@ -411,9 +433,20 @@ export function App() {
         case 'pluginBackdrop': receivePluginBackdrop(m); break;
         // Plugins' interface pieces and their frames' traffic (pluginSlots.ts); the tool panel closes tabs of pieces gone
         case 'pluginUi': setPluginSlots(m.slots); panel.syncPlugins(); break;
+        case 'pluginRows': setPluginRows(m.groups); break;
         case 'pluginCalled': deliverPluginCalled(m); break;
         case 'pluginPost': deliverPluginPost(m); break;
-        case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session); break;
+        case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session, m.attachments); break;
+        case 'pluginOpen': {
+          if (!document.hasFocus()) break;
+          const kept = views.select(m.session);
+          if (kept) { setNoProject(false); setSession(kept); }
+          setCatchingUp(views.catchingUp);
+          setPending(kept ? undefined : m.session);
+          post({ type: 'selectSession', id: m.session });
+          setView('chat');
+          break;
+        }
         case 'updateState': setUpdateState(m.state); break;
         case 'desktopMenu': setDesktopMenu(m.menus); break;
         case 'windowState': setWindowMaximized(m.maximized); break;
@@ -485,7 +518,7 @@ export function App() {
         }
         case 'providerProbed': setProviders(s => s && ({ ...s, probes: { ...s.probes, [m.id]: m.outcome } })); break;
         case 'controls':
-          controlsAsked.current.delete(m.agent);
+          controlsAsked.delete(m.agent);
           setControls(c => ({ ...c, [m.agent]: m.controls }));
           setModelShapes(s => ({ ...s, [m.agent]: m.shapes }));
           setRefreshing(r => { if (!r.has(m.agent)) return r; const next = new Set(r); next.delete(m.agent); return next; });
@@ -497,6 +530,7 @@ export function App() {
         case 'diffSource': diffRequests.settle(m.seq, m.source); break;
         case 'imageBlob': imageBlobRequests.settle(m.seq, m.blob); break;
         case 'projectDir': case 'projectStatus': case 'projectFile': case 'projectEdit': case 'sessionChanges': settleProject(m); break;
+        case 'scm': settleScm(m); break;
         case 'sessionContext': case 'sessionContextItem': case 'sessionContextRaw': settleContext(m); break;
         case 'terminalOutput': case 'terminalState': deliverTerminal(m); break;
         // SSH hosts: the pushed list, the ~/.ssh/config hosts and the remote folder picker's listings (remote/api.ts)
@@ -569,20 +603,20 @@ export function App() {
   // Each visit to the settings asks once more, so a list a newer session changed does not stay as first read
   // Requests in flight are not sent twice while another agent's reply re-runs the effect
   const personaAgents = useMemo(() => [...new Set(settings?.subagents.map(p => p.agent))].sort().join('\n'), [settings?.subagents]);
-  const askedThisVisit = useRef(new Set<string>());
+  const [askedThisVisit] = useState(() => new Set<string>());
   useEffect(() => {
     const visiting = view === 'settings';
-    if (!visiting) askedThisVisit.current.clear();
+    if (!visiting) askedThisVisit.clear();
     const wanted = personaAgents ? personaAgents.split('\n') : [];
     if (visiting && page.kind === 'agent') wanted.push(page.id);
     for (const agent of wanted) {
-      const current = controls[agent] !== undefined && (!visiting || askedThisVisit.current.has(agent));
-      if (current || controlsAsked.current.has(agent)) continue;
-      controlsAsked.current.add(agent);
-      askedThisVisit.current.add(agent);
+      const current = controls[agent] !== undefined && (!visiting || askedThisVisit.has(agent));
+      if (current || controlsAsked.has(agent)) continue;
+      controlsAsked.add(agent);
+      askedThisVisit.add(agent);
       post({ type: 'controls', agent });
     }
-  }, [view, page, controls, personaAgents]);
+  }, [view, page, controls, personaAgents, askedThisVisit, controlsAsked]);
 
 
   // "Run it on this computer" from a session in a folder on an SSH host: update `sshLocalAgents` (or that host's own
@@ -592,22 +626,31 @@ export function App() {
   sshLocal.current = settings?.sshLocalAgents;
   const agentsRef = useRef<AgentInfo[]>([]);
   agentsRef.current = agents;
-  const hosts = useConnections();
-  const hostsRef = useRef(hosts);
-  hostsRef.current = hosts;
   const hostSay = (cwd: string) => {
     const alias = parseRemoteFolder(cwd)?.alias;
-    return alias ? { alias, say: hostsRef.current?.find(c => c.alias === alias)?.localAgents } : undefined;
+    return alias ? { alias, say: getConnections()?.find(c => c.alias === alias)?.localAgents } : undefined;
   };
-  const runHerePending = useRef<{ agent: string; cwd: string }>(undefined);
-  useEffect(() => {
+  // "Use this machine's agent" on a host session carries the conversation on: a fork up to its last reply, which the
+  // engine starts on this machine once the agent runs here (`host_action`). A blank session only when nothing was said
+  type RunHere = { agent: string; cwd: string; from?: { sessionId: string; turnIndex: number } };
+  const startHere = (want: RunHere) => post(want.from
+    ? { type: 'forkSession', sessionId: want.from.sessionId, turnIndex: want.from.turnIndex }
+    : { type: 'newSession', agent: want.agent, cwd: want.cwd });
+  const runHerePending = useRef<RunHere>(undefined);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const tryRunHere = useCallback(() => {
     const want = runHerePending.current;
-    if (!want || !settings) return;
-    const info = agents.find(a => a.id === want.agent);
-    if (!info || !runsHereOnSsh(info, settings.sshLocalAgents, hostSay(want.cwd)?.say)) return;
+    const currentSettings = settingsRef.current;
+    if (!want || !currentSettings) return;
+    const info = agentsRef.current.find(a => a.id === want.agent);
+    if (!info || !runsHereOnSsh(info, currentSettings.sshLocalAgents, hostSay(want.cwd)?.say)) return;
     runHerePending.current = undefined;
-    post({ type: 'newSession', agent: want.agent, cwd: want.cwd });
-  }, [settings, agents, hosts]);
+    startHere(want);
+  }, []);
+  useEffect(() => { tryRunHere(); }, [settings, agents, tryRunHere]);
+  // Listen imperatively to connection updates so periodic SSH RTT pings never re-render the root App tree.
+  useEffect(() => subscribeConnections(tryRunHere), [tryRunHere]);
 
   // A new engine must get a fresh observe even if the inspector stays open on exactly the same node.
   const epoch = observationEpoch.current;
@@ -644,6 +687,7 @@ export function App() {
     },
     newSession: (agent, category, cwd, chat) => post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) }),
     renameSession: (id, title) => post({ type: 'renameSession', id, title }),
+    suggestSessionTitle,
     deleteSession,
     restoreSession: id => post({ type: 'restoreSession', id }),
     pinSession: (id, pinned) => post({ type: 'pinSession', id, pinned }),
@@ -660,15 +704,15 @@ export function App() {
     removeAccount: id => post({ type: 'removeAccount', sessionId: activeId.current, id }),
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', sessionId: activeId.current, agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', sessionId: activeId.current, agent }),
-    runHere: (agent, cwd) => {
+    runHere: (agent, cwd, from) => {
       const info = agentsRef.current.find(a => a.id === agent) ?? { id: agent };
       const host = hostSay(cwd);
-      // Already routed locally for new sessions: open a fresh local-run session in this folder right away
+      // Already routed locally for new sessions: start here in this folder right away
       if (runsHereOnSsh(info, sshLocal.current, host?.say)) {
-        post({ type: 'newSession', agent, cwd });
+        startHere({ agent, cwd, from });
         return;
       }
-      runHerePending.current = { agent, cwd };
+      runHerePending.current = { agent, cwd, from };
       // A host that keeps this agent on itself outranks the agent's own setting: its say is the one to change, and
       // the agent's setting stays as it is for every other host
       if (host?.say && Object.hasOwn(host.say, agent)) connectionOp({ op: 'setLocalAgent', alias: host.alias, agent, on: true });
@@ -772,17 +816,18 @@ export function App() {
 
   // An agent no session has run yet (just added, enabled or installed) has nothing cached: its open page probes it once per
   // settings visit, as the refresh button does (a cold CLI start, no prompt). A probe that also comes back empty is not retried
-  const probedThisVisit = useRef(new Set<string>());
+  const [probedThisVisit] = useState(() => new Set<string>());
   useEffect(() => {
-    if (view !== 'settings') { probedThisVisit.current.clear(); return; }
-    if (page.kind !== 'agent' || controls[page.id]?.length !== 0 || probedThisVisit.current.has(page.id)) return;
+    if (view !== 'settings') { probedThisVisit.clear(); return; }
+    if (page.kind !== 'agent' || controls[page.id]?.length !== 0 || probedThisVisit.has(page.id)) return;
     const info = agents.find(a => a.id === page.id);
     if (!info || info.disabled || info.available === false) return;
-    probedThisVisit.current.add(page.id);
+    probedThisVisit.add(page.id);
     settingsOn.refreshAgent(page.id);
-  }, [view, page, controls, agents, settingsOn]);
+  }, [view, page, controls, agents, settingsOn, probedThisVisit]);
 
   const openSettings = useCallback((target?: SettingsPage) => {
+    void loadSettingsShell();
     if (target) setPage(target);
     setView('settings');
   }, []);
@@ -814,6 +859,24 @@ export function App() {
       }
     : undefined, [quickTheme, quickLanguage, quickLayout, quickScope, quickFiles, quickTerminal, quickBrowser]);
 
+  const agent = session?.remoteAuth?.agent ?? agents.find(a => a.id === session?.agent) ?? agents[0];
+  const agentId = agent?.id;
+  const remoteAuth = session?.remoteAuth;
+  // Memoized before early returns so hidden <Shell> skips re-rendering while Settings state changes.
+  const shellAccountAction = useMemo(
+    () => (remoteAuth ? remoteAuth.action : agentId ? accountActions.find(action => action.agent === agentId) : undefined),
+    [remoteAuth, accountActions, agentId],
+  );
+  const shellAgentInstall = useMemo(
+    () => (remoteAuth ? remoteAuth.install : agentId ? agentInstalls.find(install => install.agent === agentId) : undefined),
+    [remoteAuth, agentInstalls, agentId],
+  );
+  const shellInstallingAgent = useMemo(() => {
+    if (remoteAuth || !agentId) return undefined;
+    const other = agentInstalls.find(i => i.status === 'running' && i.agent !== agentId);
+    return other ? (agents.find(a => a.id === other.agent)?.name ?? other.agent) : undefined;
+  }, [remoteAuth, agentInstalls, agents, agentId]);
+
   cwdRef.current = session?.cwd ?? init?.cwd ?? '';
   // The first-run flow / tour layer sits beside whatever shell is under it (the second child below, in every branch),
   // so it outlives the swap from the sample shell to the real one. Folder consent waits for init; the intro and tour
@@ -821,25 +884,25 @@ export function App() {
   const ready = !!init && !!settings;
   const layer = welcome && (
     <LocaleContext.Provider value={locale}>
-      <Welcome mode={welcome.mode} scope={sampleScope} home={firstRun?.home ?? ''}
-        agents={detected ?? (ready ? agents.filter(a => a.available && a.id !== 'acpira') : undefined)} error={firstRunError}
-        closing={welcome.mode === 'replay' ? welcome.ended : ready} appearance={appearance} theme={theme} look={look}
-        onCreate={() => { setFirstRunError(undefined); post({ type: 'createDataHome' }); }}
-        onEnd={() => { setWelcome(w => w && { ...w, ended: true }); if (tourPage || desktop) post({ type: 'tourDone' }); }}
-        onGone={() => setWelcome(undefined)} />
+      <Suspense fallback={null}>
+        <Welcome mode={welcome.mode} scope={sampleScope} home={firstRun?.home ?? ''}
+          agents={detected ?? (ready ? agents.filter(a => a.available && a.id !== 'acpira') : undefined)} error={firstRunError}
+          closing={welcome.mode === 'replay' ? welcome.ended : ready} appearance={appearance} theme={theme} look={look}
+          onCreate={() => { setFirstRunError(undefined); post({ type: 'createDataHome' }); }}
+          onEnd={() => { setWelcome(w => w && { ...w, ended: true }); if (tourPage || desktop) post({ type: 'tourDone' }); }}
+          onGone={() => setWelcome(undefined)} />
+      </Suspense>
     </LocaleContext.Provider>
   );
   // VS Code's tour tab only ever shows the sample; elsewhere it gives way once a replay ended or the engine is in
   if (welcome && (tourPage || (welcome.mode === 'replay' ? !welcome.ended : !ready))) {
     const host = init?.host ?? (window.__acpira?.host === 'sidebar' ? 'sidebar' : 'editor');
     return <>
-      <LocaleContext.Provider value={locale}><SampleShell appearance={appearance} theme={theme} settings={settings} host={host} desktop={desktop} locale={locale} /></LocaleContext.Provider>
+      <LocaleContext.Provider value={locale}><Suspense fallback={null}><SampleShell appearance={appearance} theme={theme} settings={settings} host={host} desktop={desktop} locale={locale} /></Suspense></LocaleContext.Provider>
       {layer}
     </>;
   }
-  if (!init || !settings) return <>{null}{layer}</>;
-  const agent = session?.remoteAuth?.agent ?? agents.find(a => a.id === session?.agent) ?? agents[0];
-  if (!agent) return <>{null}{layer}</>;
+  if (!init || !settings || !agent) return <>{null}{layer}</>;
   // A locale change re-renders in place: t() reads module state, and what memo or a cache would keep (rows, joined
   // names) reads the locale from LocaleContext. Remounting on key={locale} replayed every mount animation, closed open
   // menus and reset scroll positions, which read as the window blinking
@@ -849,35 +912,37 @@ export function App() {
     {backdrop}
     <LocaleContext.Provider value={locale}>
     {view === 'settings' && (
-      <SettingsShell
-        appearance={appearance}
-        theme={theme}
-        look={look}
-        host={init.host}
-        locale={locale}
-        settings={settings}
-        agents={agents}
-        accounts={accounts}
-        installs={agentInstalls}
-        accountActions={accountActions}
-        inventories={inventories}
-        shared={shared}
-        providers={providers}
-        storage={storage}
-        usage={usageView}
-        chats={init.chats}
-        projects={categories?.projects}
-        controls={controls}
-        modelShapes={modelShapes}
-        refreshing={refreshing}
-        env={{ home: init.home, cwd: session?.cwd ?? init.cwd }}
-        page={page}
-        onPage={setPage}
-        onBack={() => setView('chat')}
-        desktop={desktop}
-        on={settingsOn}
-        onTour={desktop || window.__acpira?.opensTour ? startTour : undefined}
-      />
+      <Suspense fallback={null}>
+        <SettingsShell
+          appearance={appearance}
+          theme={theme}
+          look={look}
+          host={init.host}
+          locale={locale}
+          settings={settings}
+          agents={agents}
+          accounts={accounts}
+          installs={agentInstalls}
+          accountActions={accountActions}
+          inventories={inventories}
+          shared={shared}
+          providers={providers}
+          storage={storage}
+          usage={usageView}
+          chats={init.chats}
+          projects={categories?.projects}
+          controls={controls}
+          modelShapes={modelShapes}
+          refreshing={refreshing}
+          env={{ home: init.home, cwd: session?.cwd ?? init.cwd }}
+          page={page}
+          onPage={setPage}
+          onBack={() => setView('chat')}
+          desktop={desktop}
+          on={settingsOn}
+          onTour={desktop || window.__acpira?.opensTour ? startTour : undefined}
+        />
+      </Suspense>
     )}
     <Shell
       viewHidden={view === 'settings'}
@@ -891,12 +956,9 @@ export function App() {
       agents={agents}
       accounts={session?.remoteAuth?.accounts ?? accounts}
       accountId={session?.accountId}
-      accountAction={session?.remoteAuth ? session.remoteAuth.action : accountActions.find(action => action.agent === agent.id)}
-      agentInstall={session?.remoteAuth ? session.remoteAuth.install : agentInstalls.find(install => install.agent === agent.id)}
-      installingAgent={session?.remoteAuth ? undefined : (() => {
-        const other = agentInstalls.find(i => i.status === 'running' && i.agent !== agent.id);
-        return other ? (agents.find(a => a.id === other.agent)?.name ?? other.agent) : undefined;
-      })()}
+      accountAction={shellAccountAction}
+      agentInstall={shellAgentInstall}
+      installingAgent={shellInstallingAgent}
       remoteAuth={!!session?.remoteAuth}
       hostAgents={session?.remoteAuth?.agents}
       hidden={hidden}
@@ -942,6 +1004,7 @@ export function App() {
       noProject={desktop && noProject}
       home={init.home}
       chats={init.chats}
+      pluginView={session?.pluginView}
     />
     </LocaleContext.Provider>
     {layer}

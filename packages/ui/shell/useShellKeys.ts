@@ -42,9 +42,10 @@ export interface ShellKeyState {
   turns: Turn[];
   subagents?: SubagentSummary[];
   hasQuestion: boolean;
-  overlayInspect: boolean;
+  dismissInspector: boolean;
   chatFindOpen: boolean;
   selectSession: (id: string) => void;
+  archiveSession?: (id: string, archived: boolean) => void;
   stop: () => void;
   permission: (sessionId: string, blockId: string, optionId: string) => void;
   openChatFind: () => void;
@@ -130,9 +131,19 @@ export function useShellKeys({ desktop, sample, enabled = true, pickFolder, open
         return;
       }
 
+      // ⌘⇧E (Ctrl+Shift+E elsewhere): archive / unarchive the active session
+      if (!inDialog && !inXterm && cur.archiveSession && cur.activeSessionId && hitShortcut(e, 'archiveSession')) {
+        const active = cur.sessions.find(s => s.id === cur.activeSessionId);
+        if (active) {
+          e.preventDefault();
+          cur.archiveSession(active.id, !active.archived);
+        }
+        return;
+      }
+
       // ⌘F / Ctrl+F: find in the active conversation (terminals keep their own find bar)
       if (!inDialog && !inXterm && hitShortcut(e, 'findInChat')) {
-        if (!cur.overlayInspect && cur.turns.length > 0) {
+        if (!cur.dismissInspector && cur.turns.length > 0) {
           e.preventDefault();
           cur.openChatFind();
         }
@@ -159,7 +170,7 @@ export function useShellKeys({ desktop, sample, enabled = true, pickFolder, open
       if (e.key === 'Escape' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat) {
         if (target?.matches('input, select, [contenteditable="true"]') || (target?.tagName === 'TEXTAREA' && !target.hasAttribute('data-main-composer'))) return;
         if (cur.chatFindOpen) { e.preventDefault(); setChatFind(undefined); focusMainComposer(); return; }
-        if (cur.overlayInspect) { e.preventDefault(); setInspect(undefined); return; }
+        if (cur.dismissInspector) { e.preventDefault(); setInspect(undefined); return; }
         if (cur.running && cur.activeSessionId && !cur.hasQuestion && mainComposerEmpty()) {
           const quick = pendingQuickPermission(cur.turns, cur.subagents);
           if (quick?.rejectId) {

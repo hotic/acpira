@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acpira_net::endpoint::{self, ALPN_LINK, ALPN_PAIR, Options, Relays};
-use acpira_net::link::{self, BlobRequest, Incoming, close};
+use acpira_net::link::{self, BlobRequest, Control, Incoming, RelayToken, close};
 use acpira_net::pair::{self, PairReply, PairingWindow, Refusal};
 use acpira_shared::devices::{DeviceStatus, GatewayStatus, PairingStatus, PathKind};
 use acpira_net::ticket::PairTicket;
@@ -59,8 +59,14 @@ pub struct Gateway {
   /// Windows Firewall turns away devices on this network (`firewall.rs`); read at start and with each pairing window
   lan_blocked: std::sync::atomic::AtomicBool,
   window: parking_lot::Mutex<Option<OpenWindow>>,
+  /// Every admitted connection per device id (including pre-hello probes), so `revoke` and `stop` close all of them
+  admitted: parking_lot::Mutex<HashMap<String, Vec<Connection>>>,
   live: parking_lot::Mutex<HashMap<String, Live>>,
   changed: tokio::sync::watch::Sender<u64>,
+  /// Latest `Control::Addresses` snapshot pushed to connected devices when reachable addresses or relay change
+  addrs_tx: tokio::sync::watch::Sender<Option<Control>>,
+  /// Background tasks tied to this gateway's endpoint, aborted on `stop`
+  tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
   /// The devices' notification registrations and the APNs sender
   push: Arc<crate::push::Push>,
   ssh: Option<Arc<dyn tunnel::SshDial>>,
@@ -68,6 +74,20 @@ pub struct Gateway {
 }
 
 pub const VERSION: &str = acpira_shared::version::VERSION;
+
+/// Coalesce bursty address or home-relay transitions (IPv6 privacy rotation, STUN probes) before pushing to devices
+const ADDR_DEBOUNCE: Duration = Duration::from_secs(2);
+
+/// The bound IPv4 UDP port worth remembering across restarts (preferring the physical interface under a proxy TUN)
+fn bound_v4_port(ep: &Endpoint, bypass: Option<&Bypass>) -> Option<u16> {
+  let sockets = ep.bound_sockets();
+  if let Some(by) = bypass
+    && let Some(s) = sockets.iter().find(|s| s.ip() == std::net::IpAddr::V4(by.v4))
+  {
+    return (s.port() != 0).then_some(s.port());
+  }
+  sockets.iter().find_map(|s| (s.is_ipv4() && s.port() != 0).then_some(s.port()))
+}
 
 /// The open pairing window and, while it lasts, its Bonjour advertisement (dropped with it)
 struct OpenWindow {
@@ -85,10 +105,17 @@ impl Gateway {
       crate::store::private(&o.home.join("apns"));
     }
     let secret = identity::load_or_create(&paths.identity)?;
-    // Tests bind loopback and never look for a proxy TUN
+    // Tests bind loopback and never look for a proxy TUN or touch persisted UDP ports
     let bypass = if o.bind.is_none() { tun::detect().await } else { None };
+    let saved_port = if o.bind.is_none() { crate::store::load_port(&paths.port) } else { None };
     let alpns = vec![ALPN_PAIR.to_vec(), ALPN_LINK.to_vec()];
-    let ep = endpoint::bind(Options { secret, relays: relays.clone(), alpns, bind: o.bind, bypass: bypass.clone() }).await?;
+    let bound = Options { secret, relays: relays.clone(), alpns, bind: o.bind, port: saved_port, bypass: bypass.clone() };
+    let ep = endpoint::bind(bound.clone()).await?;
+    if o.bind.is_none()
+      && let Some(port) = bound_v4_port(&ep, bypass.as_ref())
+    {
+      crate::store::save_port(&paths.port, port);
+    }
     if let Some(b) = &bypass
       && ep.bound_sockets().iter().any(|s| s.ip() == std::net::IpAddr::V4(b.v4))
     {
@@ -108,22 +135,38 @@ impl Gateway {
       awake_error: Default::default(),
       lan_blocked: Default::default(),
       window: Default::default(),
+      admitted: Default::default(),
       live: Default::default(),
       changed: tokio::sync::watch::channel(0).0,
+      addrs_tx: tokio::sync::watch::channel(None).0,
+      tasks: Default::default(),
       push: crate::push::Push::load(&o.home, o.log.clone()),
       ssh: o.ssh,
       log: o.log,
     });
+    g.refresh_addresses();
     (g.log)(&format!("gateway {} listening as {}", VERSION, g.ep.id()));
-    tokio::spawn(accept_loop(g.clone()));
-    tokio::spawn(relay_watch(g.clone()));
+    let mut tasks = vec![tokio::spawn(accept_loop(g.clone())), tokio::spawn(relay_watch(g.clone()))];
+    {
+      let weak = Arc::downgrade(&g);
+      tasks.push(endpoint::on_addr_change(&g.ep, ADDR_DEBOUNCE, move || {
+        if let Some(g) = weak.upgrade() {
+          g.refresh_addresses();
+        }
+      }));
+    }
     if !g.test_bind {
-      tokio::spawn(check_lan(g.clone()));
+      tasks.push(tokio::spawn(check_lan(g.clone())));
     }
     if g.relays != Relays::Off {
       let log = g.log.clone();
-      endpoint::watch_relay(g.ep.clone(), Duration::from_secs(30), move |l| log(l));
+      tasks.push(endpoint::watch_relay(g.ep.clone(), Duration::from_secs(30), move |l| log(l)));
     }
+    if matches!(g.relays, Relays::Custom { .. }) {
+      let log = g.log.clone();
+      tasks.push(endpoint::prefer_own_relays(g.ep.clone(), bound, move |l| log(l)));
+    }
+    *g.tasks.lock() = tasks;
     Ok(g)
   }
 
@@ -232,7 +275,10 @@ impl Gateway {
     if self.test_bind {
       addrs = self.ep.bound_sockets();
     }
-    PairTicket { id: self.ep.id(), name: self.name(), secret, relay, addrs }
+    // The token of the relay the first dial goes through, no more: every other one would only make the QR code denser,
+    // and the pairing reply brings the whole list
+    let relay_tokens = self.relay_tokens().into_iter().filter(|r| !r.token.is_empty() && relay.as_ref().is_some_and(|h| h.as_str() == r.url)).collect();
+    PairTicket { id: self.ep.id(), name: self.name(), secret, relay_tokens, relay, addrs }
   }
 
   /// Open a pairing window (a fresh secret and code: the previous ones stop working) and advertise it on the network
@@ -269,6 +315,58 @@ impl Gateway {
     endpoint::reachable_without(&self.ep, &virtual_ips())
   }
 
+  /// This computer's own relays (`Relays::Custom`), their urls as iroh spells them, each with the token it asks for
+  /// (empty: none). All of them, not only the home relay: a device away while the home relay moves dials the others too
+  fn relay_tokens(&self) -> Vec<RelayToken> {
+    let Relays::Custom { urls, .. } = &self.relays else { return vec![] };
+    urls
+      .iter()
+      .filter_map(|u| Some(RelayToken { url: u.parse::<acpira_net::RelayUrl>().ok()?.to_string(), token: self.relays.token_for(u).unwrap_or_default().to_owned() }))
+      .collect()
+  }
+
+  /// Whether `url` is one of this computer's own relays
+  fn own_relay(&self, url: &acpira_net::RelayUrl) -> bool {
+    let Relays::Custom { urls, .. } = &self.relays else { return false };
+    urls.iter().any(|u| u.parse::<acpira_net::RelayUrl>().ok().as_ref() == Some(url))
+  }
+
+  /// What a device keeps for its next dial, sent as its link opens and again whenever reachable addresses or the home
+  /// relay change while connected. Returns `None` only when nothing is known yet (e.g. a loopback-only test bind with
+  /// relays off)
+  pub fn addresses(&self) -> Option<Control> {
+    let (relay, addrs) = self.reachable();
+    let relay_tokens = self.relay_tokens();
+    if relay.is_none() && addrs.is_empty() && relay_tokens.is_empty() {
+      return None;
+    }
+    Some(Control::Addresses {
+      relay: relay.map(|u| u.to_string()),
+      relay_tokens,
+      addrs: addrs.iter().map(ToString::to_string).collect(),
+    })
+  }
+
+  /// Recomputes `addresses` and notifies live devices if the reachable set or home relay moved
+  fn refresh_addresses(&self) -> Option<Control> {
+    let next = self.addresses();
+    if next.is_some() && *self.addrs_tx.borrow() != next {
+      self.addrs_tx.send_replace(next.clone());
+    }
+    next
+  }
+
+  /// Closes every link whose selected path runs through a public relay, for its device to dial again through `home`
+  /// (a device takes this close as the path dying). Links on a direct path or on another own relay stay
+  fn leave_public_relays(&self, home: &acpira_net::RelayUrl) {
+    for l in self.live.lock().values() {
+      if endpoint::selected_relay(&l.conn).is_some_and(|at| !self.own_relay(&at)) {
+        (self.log)(&format!("a link still runs through a public relay: closing it to come back through {home}"));
+        l.conn.close(close::SHUTDOWN.into(), b"relay moved");
+      }
+    }
+  }
+
   /// LAN addresses for the advertisement: a phone on this network dials one of them
   fn lan_addrs(&self) -> Vec<SocketAddr> {
     let (_, addrs) = self.reachable();
@@ -284,6 +382,11 @@ impl Gateway {
   pub fn revoke(&self, id: &str) -> Result<bool> {
     let removed = self.devices.remove(id)?;
     self.push.forget(id);
+    if let Some(conns) = self.admitted.lock().remove(id) {
+      for c in conns {
+        c.close(close::REVOKED.into(), b"revoked");
+      }
+    }
     if let Some(l) = self.live.lock().remove(id) {
       l.conn.close(close::REVOKED.into(), b"revoked");
     }
@@ -296,6 +399,11 @@ impl Gateway {
     self.push.send(note, self.ep.id().to_string());
   }
 
+  /// A session's Live Activity changed or ended: update the phones that show one for it
+  pub fn live_note(&self, note: acpira_shared::devices::LiveNote) {
+    self.push.live(note);
+  }
+
   pub fn rename(&self, id: &str, name: &str) -> Result<bool> {
     let r = self.devices.rename(id, name)?;
     self.bump();
@@ -303,10 +411,23 @@ impl Gateway {
   }
 
   pub async fn stop(&self) {
+    let tasks: Vec<_> = self.tasks.lock().drain(..).collect();
+    for t in &tasks {
+      t.abort();
+    }
+    for (_, conns) in self.admitted.lock().drain() {
+      for c in conns {
+        c.close(close::SHUTDOWN.into(), b"shutdown");
+      }
+    }
     for (_, l) in self.live.lock().drain() {
       l.conn.close(close::SHUTDOWN.into(), b"shutdown");
     }
     self.ep.close().await;
+    // Wait for aborted tasks to drop their `Arc<Gateway>` / `Endpoint` clones so the OS releases the UDP socket
+    for t in tasks {
+      let _ = t.await;
+    }
   }
 
   /// Settle a pairing against the open window (`f` checks the secret or the code exchange) and admit the device
@@ -332,7 +453,12 @@ impl Gateway {
     (self.log)(&format!("paired {} ({})", req.name, conn_id.fmt_short()));
     self.bump();
     let (relay, addrs) = self.reachable();
-    PairReply::Paired { name: self.name(), relay: relay.map(|u| u.to_string()), addrs: addrs.iter().map(ToString::to_string).collect() }
+    PairReply::Paired {
+      name: self.name(),
+      relay_tokens: self.relay_tokens(),
+      relay: relay.map(|u| u.to_string()),
+      addrs: addrs.iter().map(ToString::to_string).collect(),
+    }
   }
 }
 
@@ -367,15 +493,39 @@ async fn accept_loop(g: Arc<Gateway>) {
   }
 }
 
+/// Removes a connection from `Gateway::admitted` whenever `serve_device` exits
+struct AdmittedGuard {
+  g: Arc<Gateway>,
+  id: String,
+  stable_id: usize,
+}
+
+impl Drop for AdmittedGuard {
+  fn drop(&mut self) {
+    let mut admitted = self.g.admitted.lock();
+    if let Some(conns) = admitted.get_mut(&self.id) {
+      conns.retain(|c| c.stable_id() != self.stable_id);
+      if conns.is_empty() {
+        admitted.remove(&self.id);
+      }
+    }
+  }
+}
+
 async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
   let id = device.id.clone();
-  // A reconnect replaces the device's previous connection
-  if let Some(old) = g.live.lock().insert(id.clone(), Live { conn: conn.clone(), path: None }) {
-    old.conn.close(close::SHUTDOWN.into(), b"replaced");
+  g.admitted.lock().entry(id.clone()).or_default().push(conn.clone());
+  let _admitted = AdmittedGuard { g: g.clone(), id: id.clone(), stable_id: conn.stable_id() };
+  // Close immediately if the gateway stopped or the device was revoked between admission and registration
+  if g.ep.is_closed() {
+    conn.close(close::SHUTDOWN.into(), b"shutdown");
+    return;
   }
-  g.devices.seen(&id);
-  g.bump();
-  (g.log)(&format!("{} connected", device.name));
+  if g.devices.get(&id).is_none() {
+    conn.close(close::REVOKED.into(), b"revoked");
+    return;
+  }
+  let became_live = Arc::new(std::sync::atomic::AtomicBool::new(false));
   let paths = {
     let g = g.clone();
     let (id, conn2, name) = (id.clone(), conn.clone(), device.name.clone());
@@ -385,12 +535,12 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
       // The log keeps every move between paths (direct and relay), with the round trip right after it
       if changed {
         (g.log)(&format!("{name}: path {}", wire_stats::path_label(endpoint::selected_path(&conn2))));
+        g.bump();
       }
-      g.bump();
     })
   };
   let sessions_dir = Arc::new(parking_lot::Mutex::new(None::<PathBuf>));
-  let who = Who { id: id.clone(), device: device.name.clone(), kind: device.kind, computer: g.name(), version: VERSION.to_owned() };
+  let who = Who { id: id.clone(), device: device.name.clone(), kind: device.kind, computer: g.name(), version: VERSION.to_owned(), live: g.push.has_key(), addresses: None, addrs_rx: None };
   let mut current: Option<tokio::task::JoinHandle<()>> = None;
   // The device's tunnel streams: dropped with this function, so a link that goes ends every one of them
   let mut tunnels = tokio::task::JoinSet::new();
@@ -406,14 +556,52 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
         if let Some(t) = current.take() {
           t.abort();
         }
-        let (g2, conn2, who, dir) = (g.clone(), conn.clone(), who.clone(), sessions_dir.clone());
+        // Subscribe before computing the snapshot so no address update is lost or duplicated between the two
+        let mut addrs_rx = g.addrs_tx.subscribe();
+        let refreshed = g.refresh_addresses();
+        let addresses = addrs_rx.borrow_and_update().clone().or(refreshed);
+        let (g2, conn2, who, dir) = (g.clone(), conn.clone(), Who { addresses, addrs_rx: Some(addrs_rx), ..who.clone() }, sessions_dir.clone());
         let (push, device_id) = (g.push.clone(), id.clone());
-        let on_push: bridge::OnPush = Arc::new(move |target| push.set(&device_id, target));
+        let on_push: bridge::OnPush = Arc::new(move |session, target| match session {
+          Some(session) => push.set_live(&device_id, &session, target),
+          None => push.set(&device_id, target),
+        });
+        let became_live2 = became_live.clone();
         current = Some(tokio::spawn(async move {
           let stats = Arc::new(wire_stats::WireStats::default());
           // Logs while the stream is up and once when this task ends or is aborted
           let _report = wire_stats::Report::start(&stats, &conn2, &g2.log, format!("{} ({})", who.device, conn2.remote_id().fmt_short()));
-          let ended = bridge::run(&g2.engine, &g2.log, &who, tx, rx, dir, on_push, stats).await;
+          // Defer replacing `g.live[id]` until `hello` so presence probes that only read `Welcome` never evict a live session
+          let on_hello = {
+            let (g, conn, id, name, became_live) = (g2.clone(), conn2.clone(), who.id.clone(), who.device.clone(), became_live2);
+            move || {
+              if conn.close_reason().is_some() {
+                return;
+              }
+              let old = {
+                let mut live = g.live.lock();
+                if conn.close_reason().is_some() || g.devices.get(&id).is_none() {
+                  return;
+                }
+                let prev_path = live.get(&id).filter(|l| l.conn.stable_id() == conn.stable_id()).and_then(|l| l.path);
+                let path = endpoint::selected_path(&conn).map(|(k, _)| k).or(prev_path);
+                live.insert(id.clone(), Live { conn: conn.clone(), path })
+              };
+              became_live.store(true, std::sync::atomic::Ordering::Relaxed);
+              let same_conn = old.as_ref().is_some_and(|o| o.conn.stable_id() == conn.stable_id());
+              if let Some(old) = old
+                && !same_conn
+              {
+                old.conn.close(close::SHUTDOWN.into(), b"replaced");
+              }
+              if !same_conn {
+                (g.log)(&format!("{name} connected"));
+              }
+              g.devices.seen(&id);
+              g.bump();
+            }
+          };
+          let ended = bridge::run(&g2.engine, &g2.log, &who, tx, rx, dir, on_push, on_hello, stats).await;
           (g2.log)(&format!("{}: {ended:?}", who.device));
           match ended {
             bridge::Ended::Behind => conn2.close(close::BEHIND.into(), b"behind"),
@@ -459,9 +647,11 @@ async fn serve_device(g: Arc<Gateway>, conn: Connection, device: Device) {
       live.remove(&id);
     }
   }
-  g.devices.seen(&id);
-  g.bump();
-  (g.log)(&format!("{} disconnected", device.name));
+  if became_live.load(std::sync::atomic::Ordering::Relaxed) {
+    g.devices.seen(&id);
+    g.bump();
+    (g.log)(&format!("{} disconnected", device.name));
+  }
 }
 
 /// A file of a session's blob directory: both names single plain path segments, so nothing outside it is reachable
@@ -488,13 +678,39 @@ async fn check_lan(g: Arc<Gateway>) {
   }
 }
 
+/// After the home relay came back to an own relay, the looks (2 s apart) at which links still on a public relay are
+/// closed. More than one: this endpoint stays on the relay it left for as long as a link uses it, and a device dialing
+/// again was seen to come in through it once more. Bounded, so a device that the public relay always serves faster is
+/// not closed forever
+const MOVE_LOOKS: [u32; 3] = [1, 5, 15];
+
 /// The home relay comes and goes (a network change, a relay restart): the status shows it, and the log keeps each
 /// change, so a pairing that found no way through can be told apart from one the LAN alone failed
 async fn relay_watch(g: Arc<Gateway>) {
   let mut last = None;
+  // Looks since the home relay moved, while `MOVE_LOOKS` still has one to come
+  let mut moved: Option<u32> = None;
   loop {
     let now = (endpoint::relay_connected(&g.ep, g.relays != Relays::Off), endpoint::reachable_at(&g.ep).0);
+    if let Some(n) = moved.as_mut() {
+      *n += 1;
+      if MOVE_LOOKS.contains(n)
+        && let (true, Some(home)) = &now
+        && g.own_relay(home)
+      {
+        g.leave_public_relays(home);
+      }
+      if *n >= MOVE_LOOKS[MOVE_LOOKS.len() - 1] {
+        moved = None;
+      }
+    }
     if last.as_ref() != Some(&now) {
+      // Own relays: a link keeps the relay it was dialed through, so one that came in over a public relay would stay
+      // there after an own relay is back. Its device hears the new address now and is made to dial again a look later
+      if now.0 && now.1.as_ref().is_some_and(|home| g.own_relay(home)) {
+        g.refresh_addresses();
+        moved = Some(0);
+      }
       if g.relays != Relays::Off {
         let at = now.1.as_ref().map(ToString::to_string).unwrap_or_else(|| "none".into());
         (g.log)(&format!("relay: {} (home {at})", if now.0 { "connected" } else { "not connected" }));
@@ -645,5 +861,83 @@ mod tests {
     assert_eq!(pretty_hostname("PRETTY_HOSTNAME=asgard\n").as_deref(), Some("asgard"));
     assert_eq!(pretty_hostname("PRETTY_HOSTNAME=\"\"\n"), None);
     assert_eq!(pretty_hostname("CHASSIS=laptop\n"), None);
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn gateway_persists_port_falls_back_when_busy_and_skips_test_binds() {
+    // Test binds (`bind: Some`) never read or write `devices/gateway.port`
+    let test_home = tempfile::tempdir().unwrap();
+    let g_test = Gateway::start(Opts {
+      home: test_home.path().to_path_buf(),
+      engine: crate::engine::none(),
+      relays: Some(Relays::Off),
+      bind: Some("127.0.0.1:0".parse().unwrap()),
+      ssh: None,
+      log: Arc::new(|_| {}),
+    })
+    .await
+    .unwrap();
+    assert!(!g_test.paths.port.exists());
+    // Non-Custom relays still emit `Control::Addresses` once any non-local address is present
+    assert_eq!(g_test.addresses(), None);
+    g_test.endpoint().add_external_addr("192.168.50.10:42424".parse().unwrap()).await;
+    // `add_external_addr` triggers an asynchronous actor refresh before `ep.addr()` reflects it
+    let expected = Some(Control::Addresses { relay: None, relay_tokens: vec![], addrs: vec!["192.168.50.10:42424".into()] });
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while g_test.addresses() != expected && tokio::time::Instant::now() < deadline {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(g_test.addresses(), expected);
+    g_test.stop().await;
+
+    // Production binds (`bind: None`) save and reuse the bound UDP port across restarts
+    let home = tempfile::tempdir().unwrap();
+    let g1 = Gateway::start(Opts {
+      home: home.path().to_path_buf(),
+      engine: crate::engine::none(),
+      relays: Some(Relays::Off),
+      bind: None,
+      ssh: None,
+      log: Arc::new(|_| {}),
+    })
+    .await
+    .unwrap();
+    let p1 = bound_v4_port(g1.endpoint(), g1.bypass.as_ref()).unwrap();
+    assert_eq!(crate::store::load_port(&g1.paths.port), Some(p1));
+    g1.stop().await;
+    // `iroh::Endpoint` releases the OS UDP socket only once its last clone drops
+    drop(g1);
+
+    let g2 = Gateway::start(Opts {
+      home: home.path().to_path_buf(),
+      engine: crate::engine::none(),
+      relays: Some(Relays::Off),
+      bind: None,
+      ssh: None,
+      log: Arc::new(|_| {}),
+    })
+    .await
+    .unwrap();
+    assert_eq!(bound_v4_port(g2.endpoint(), g2.bypass.as_ref()), Some(p1), "reuses saved UDP port across restart");
+
+    // Another gateway whose saved port collides with `g2` falls back to a free port and updates its port file
+    let home2 = tempfile::tempdir().unwrap();
+    crate::store::save_port(&Paths::new(home2.path()).port, p1);
+    let g3 = Gateway::start(Opts {
+      home: home2.path().to_path_buf(),
+      engine: crate::engine::none(),
+      relays: Some(Relays::Off),
+      bind: None,
+      ssh: None,
+      log: Arc::new(|_| {}),
+    })
+    .await
+    .unwrap();
+    let p3 = bound_v4_port(g3.endpoint(), g3.bypass.as_ref()).unwrap();
+    assert_ne!(p3, p1);
+    assert_eq!(crate::store::load_port(&g3.paths.port), Some(p3));
+
+    g3.stop().await;
+    g2.stop().await;
   }
 }

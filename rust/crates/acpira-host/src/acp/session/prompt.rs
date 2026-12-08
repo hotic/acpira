@@ -1,9 +1,10 @@
 //! The turn itself: prompt, settle and cancel. The follow-up queue, usage snapshots, update routing, compaction policy,
 //! the automatic account switch and plan execution are further `impl AcpSession` blocks in sibling modules
 
-mod droid;
+pub(super) mod droid;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -28,6 +29,12 @@ use crate::acp::vendors::{FailureLog, Vendor, claude_window, droid_usage, goal, 
 use crate::i18n::{t, tp};
 use crate::limits::TITLE_MAX;
 use crate::util::{js_num, now_ms, random_uuid};
+
+/// How long a running `session/prompt` gets to settle after `session/cancel` before the host closes the wedged process.
+/// Safely above slow graceful-cancel adapters (claude-agent-acp 0.83.0's 30 s floor); a second Stop after
+/// `CANCEL_FORCE_DEBOUNCE` closes immediately.
+const CANCEL_FORCE_WAIT: Duration = Duration::from_secs(30);
+const CANCEL_FORCE_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// An already staged payload: the queue flush hands its entry over, an edited turn also marks the user turn
 #[derive(Clone)]
@@ -318,7 +325,10 @@ impl AcpSession {
   /// The turn's `session/prompt`. On an agent that steers by prompt (`Vendor::steers_by_prompt`) each steer is a prompt
   /// of its own that answers the one before it at once and owns the rest of the turn (`steer_by_prompt`): the turn
   /// follows them to the last one's answer, which carries the usage every earlier answer reported
-  async fn send_prompt(&self, p: &AgentProcess, params: Value) -> Result<Value, RpcError> {
+  async fn send_prompt(&self, p: &Arc<AgentProcess>, params: Value) -> Result<Value, RpcError> {
+    if self.vendor.batches_prompts(&p.init) {
+      return self.send_droid_batch(p, params).await;
+    }
     if !self.vendor.steers_by_prompt(&p.init) {
       return p.request("session/prompt", params).await;
     }
@@ -624,6 +634,7 @@ impl AcpSession {
     c.lineage.agent_title_muted = c.lineage.history_context || c.lineage.forked_from.is_some() || accepted.forked || accepted.edited_staged || (c.unprompted && c.lineage.agent_title_muted);
     c.compaction.completion = Some(CompactionCompletion::new(accepted.compacting.then_some(self.agent.as_str())));
     c.turn_failure = None;
+    c.phase.cancelling = None;
     c.state.turns.push(Turn::User(std::mem::take(&mut accepted.user_turn)));
     let untitled = c.state.title.as_deref().is_none_or(|x| x.is_empty() || x == t("session.untitled"));
     if origin == Origin::User && plan_id.is_none() && untitled {
@@ -851,14 +862,14 @@ impl AcpSession {
     if !turn.live(&self.core.lock()) {
       return None;
     }
-    self.log(&format!("prompt failed: {e}"));
+    let code = e.code;
+    let err = anyhow::Error::new(e);
+    self.log(&format!("prompt failed: {}", error_text(&err)));
     self.refresh_context_usage().await;
     let mut c = self.core.lock();
     if !turn.live(&c) {
       return None;
     }
-    let code = e.code;
-    let err = anyhow::Error::new(e);
     let failure = c.turn_failure.clone();
     let turn_error = match &failure {
       Some(f) => TurnError { code: Some(code), ..failure_turn_error(f) },
@@ -875,7 +886,7 @@ impl AcpSession {
     } else if is_session_gone(&err) || !c.proc.as_ref().is_some_and(|p| p.alive()) {
       // Resending over this connection can only fail the same way: the error Notice's Retry reconnects
       c.status = SessionStatus::Error;
-      c.error = Some(err.to_string());
+      c.error = Some(error_text(&err));
     }
     Some(Settled { stop: TurnStop::Cancelled, exhausted })
   }
@@ -1059,6 +1070,7 @@ impl AcpSession {
       && c.proc.as_ref().is_some_and(|p| goal::continue_prompt(&p.init).is_some());
     self.cancel_turn_cards(c);
     c.phase.running = false;
+    c.phase.cancelling = None;
     // A steer's detached peer turn continues this one: it keeps running until the peer reports its thread idle
     if c.peer.detached && !failed {
       self.reopen_for_detached(c);
@@ -1078,58 +1090,126 @@ impl AcpSession {
   async fn cancel_turn(self: &Arc<Self>, requeue: bool) {
     // Claude Code's project tools still running on an SSH host stop with the turn
     self.stop_remote_calls();
-    let mut c = self.core.lock();
-    // Summoned children outlive the tool call that started them, not the user's stop: each gets its own cancel, whatever
-    // state the root turn is in
-    let summoned = c.tree.relay_running();
-    if !summoned.is_empty() {
-      self.relay_cancel(&mut c, &summoned);
-      self.touch(&mut c);
-    }
-    // Nothing they finished is delivered after a stop either
-    c.relays.void(None);
-    let Some(proc) = c.proc.clone() else { return };
-    if !c.phase.running {
-      return;
-    }
-    if let Some(f) = c.usage.finish_refresh.take() {
-      let _ = f.send(true);
-    }
-    c.perms.epoch += 1;
-    drop(c);
-    self.log("cancel");
-    let mut c = self.core.lock();
-    // Nothing is on the wire yet: just make sure the prompt being staged never goes out
-    if c.phase.staging {
-      c.phase.staging_aborted = true;
-      return;
-    }
-    self.cancel_all_permissions(&mut c);
-    self.cancel_all_questions(&mut c);
-    // A turn parked behind a background compaction has no request left on the wire; releasing the latch lets it settle
-    if let Some(comp) = c.compaction.completion.as_mut() {
-      comp.close();
-    }
-    // Before the cancel goes out, so no answer to a steer can stream in between
-    if requeue {
-      self.requeue_unanswered_steers(&mut c);
-    }
-    if let Some(sid) = c.acp_session_id.clone() {
-      proc.notify("session/cancel", json!({ "sessionId": sid }));
-    }
-    // After the cancel, so Codex takes its host command's end as the stop's and not as a failure to retry
-    self.stop_exec_commands();
-    // An autonomous cycle has no prompt response to settle it, nor has a late reply's turn: the stop does
-    if c.peer.autonomous || c.late.open {
-      // The stop is the user's: the watcher that followed the late reply retires, a replay it is reading is dropped,
-      // and what the CLI still streams of the reply is not followed
-      if c.late.open {
-        c.late.watch += 1;
-        c.late.stopped = true;
+    let Some(proc) = ({
+      let mut c = self.core.lock();
+      // Summoned children outlive the tool call that started them, not the user's stop: each gets its own cancel, whatever
+      // state the root turn is in
+      let summoned = c.tree.relay_running();
+      if !summoned.is_empty() {
+        self.relay_cancel(&mut c, &summoned);
+        self.touch(&mut c);
       }
-      self.end_detached(&mut c, TurnStop::Cancelled);
-      self.touch(&mut c);
+      // Nothing they finished is delivered after a stop either
+      c.relays.void(None);
+      let proc = c.proc.clone();
+      if proc.is_none() || !c.phase.running {
+        None
+      } else {
+        if let Some(f) = c.usage.finish_refresh.take() {
+          let _ = f.send(true);
+        }
+        c.perms.epoch += 1;
+        proc
+      }
+    }) else {
+      return;
+    };
+    self.log("cancel");
+    let force = {
+      let mut c = self.core.lock();
+      // Nothing is on the wire yet: just make sure the prompt being staged never goes out
+      if c.phase.staging {
+        c.phase.staging_aborted = true;
+        return;
+      }
+      self.cancel_all_permissions(&mut c);
+      self.cancel_all_questions(&mut c);
+      // A turn parked behind a background compaction has no request left on the wire; releasing the latch lets it settle
+      if let Some(comp) = c.compaction.completion.as_mut() {
+        comp.close();
+      }
+      // Before the cancel goes out, so no answer to a steer can stream in between
+      if requeue {
+        self.requeue_unanswered_steers(&mut c);
+      }
+      if let Some(sid) = c.acp_session_id.clone() {
+        // A Factory prompt written after this cancel could start a fresh turn on the peer.
+        if self.vendor.batches_prompts(&proc.init) {
+          c.peer.idle = true;
+          c.peer.droid_steers = None;
+        }
+        proc.notify("session/cancel", json!({ "sessionId": sid }));
+      }
+      // After the cancel, so Codex takes its host command's end as the stop's and not as a failure to retry
+      self.stop_exec_commands();
+      // An autonomous cycle has no prompt response to settle it, nor has a late reply's turn: the stop does
+      if c.peer.autonomous || c.late.open {
+        // The stop is the user's: the watcher that followed the late reply retires, a replay it is reading is dropped,
+        // and what the CLI still streams of the reply is not followed
+        if c.late.open {
+          c.late.watch += 1;
+          c.late.stopped = true;
+        }
+        self.end_detached(&mut c, TurnStop::Cancelled);
+        self.touch(&mut c);
+        return;
+      }
+      // Bound an unanswered `session/cancel`: if the agent's prompt handler wedged or died in a background task without
+      // answering `session/prompt`, drop the process and settle the turn instead of leaving Working stuck forever.
+      let started_at = c.state.turns.last().and_then(|t| match t {
+        Turn::Agent(a) if a.stop.is_none() => a.started_at,
+        _ => None,
+      });
+      let Some(started_at) = started_at else { return };
+      let gen_id = c.proc_gen;
+      let now = tokio::time::Instant::now();
+      match c.phase.cancelling {
+        Some((s, first)) if s == started_at && now.saturating_duration_since(first) >= CANCEL_FORCE_DEBOUNCE => Some((gen_id, started_at)),
+        Some((s, _)) if s == started_at => None,
+        _ => {
+          c.phase.cancelling = Some((started_at, now));
+          let me = self.clone();
+          tokio::spawn(async move {
+            tokio::time::sleep(CANCEL_FORCE_WAIT).await;
+            me.force_cancel_unanswered(gen_id, started_at).await;
+          });
+          None
+        }
+      }
+    };
+    if let Some((gen_id, started_at)) = force {
+      self.clone().force_cancel_unanswered(gen_id, started_at).await;
     }
+  }
+
+  /// Close an agent process that ignored `session/cancel` and left `session/prompt` unanswered, then settle the turn
+  /// into an error notice so Retry reconnects cleanly.
+  async fn force_cancel_unanswered(self: Arc<Self>, gen_id: u64, started_at: i64) {
+    let (closing, next_gen) = {
+      let mut c = self.core.lock();
+      if c.proc_gen != gen_id
+        || !c.phase.running
+        || c.phase.cancelling.map(|(s, _)| s) != Some(started_at)
+        || c.status == SessionStatus::Closed
+      {
+        return;
+      }
+      self.log("session/prompt did not settle after session/cancel; closing the agent process");
+      let closing = self.drop_process(&mut c);
+      (closing, c.proc_gen)
+    };
+    // Keep the turn claimed until the old CLI exits so an immediate Retry never collides with its native session lock.
+    if let Some(closing) = closing {
+      closing.await;
+    }
+    let mut c = self.core.lock();
+    if c.proc_gen != next_gen || !c.phase.running || c.status == SessionStatus::Closed {
+      return;
+    }
+    c.status = SessionStatus::Error;
+    c.error = Some(t("host.cancelTimeout"));
+    self.settle(&mut c, TurnStop::Cancelled, None);
+    self.touch(&mut c);
   }
 }
 
@@ -1211,4 +1291,93 @@ pub(crate) use crate::acp::transcript::merge_usage;
 pub(crate) fn summarize_prompt(text: &str, attachments: &[Attachment]) -> String {
   let first = text.trim().split('\n').next().unwrap_or("").trim();
   if first.is_empty() { crate::acp::session::attachments::describe_drafts(attachments) } else { first.to_owned() }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::acp::session::test_support::{attach_duplex, make_session};
+  use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+  fn ready_session() -> (tempfile::TempDir, Arc<AcpSession>, tokio::io::DuplexStream) {
+    let (dir, s) = make_session(json!({
+      "id": "s-prompt", "agent": "hermes", "acpSessionId": "sid-1", "cwd": "/tmp", "title": "t",
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+      "turns": [], "controls": { "modes": [], "options": [] }, "commands": []
+    }));
+    let (_proc, peer) = attach_duplex(&s, json!({ "protocolVersion": 1 }));
+    s.core.lock().status = SessionStatus::Ready;
+    (dir, s, peer)
+  }
+
+  #[tokio::test]
+  async fn hermes_not_found_on_prompt_marks_error_with_details() {
+    let (_dir, s, peer) = ready_session();
+    let server = tokio::spawn(async move {
+      let (r, mut w) = tokio::io::split(peer);
+      let mut lines = BufReader::new(r).lines();
+      while let Ok(Some(line)) = lines.next_line().await {
+        let req: Value = serde_json::from_str(&line).unwrap();
+        if req["method"].as_str() == Some("session/prompt") {
+          let resp = json!({
+            "jsonrpc": "2.0", "id": req["id"],
+            "error": { "code": -32603, "message": "Internal error", "data": { "details": "not_found" } }
+          });
+          w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+          w.flush().await.unwrap();
+          break;
+        }
+      }
+    });
+    s.prompt("hi".into(), vec![], false, None, None).await;
+    server.await.unwrap();
+    let c = s.core.lock();
+    assert!(!c.phase.running);
+    assert_eq!(c.status, SessionStatus::Error);
+    assert_eq!(c.error.as_deref(), Some("Internal error: not_found"));
+  }
+
+  async fn wait_until_prompt_open(s: &AcpSession) {
+    while {
+      let c = s.core.lock();
+      !c.phase.running || c.phase.staging || c.state.turns.len() < 2
+    } {
+      tokio::task::yield_now().await;
+    }
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn unanswered_cancel_closes_wedged_process_and_clears_running() {
+    let (_dir, s, _peer) = ready_session();
+    let task = tokio::spawn(s.prompt("hi".into(), vec![], false, None, None));
+    wait_until_prompt_open(&s).await;
+    s.cancel().await;
+    assert!(s.is_running(), "first cancel gives the agent a grace period");
+    tokio::time::advance(CANCEL_FORCE_WAIT + Duration::from_secs(1)).await;
+    task.await.unwrap();
+    while s.is_running() {
+      tokio::task::yield_now().await;
+    }
+    let c = s.core.lock();
+    assert!(!c.phase.running);
+    assert_eq!(c.status, SessionStatus::Error);
+    assert!(c.error.as_deref().is_some_and(|e| e.contains("stop")), "{:?}", c.error);
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn second_stop_after_debounce_forces_cancel_immediately() {
+    let (_dir, s, _peer) = ready_session();
+    let task = tokio::spawn(s.prompt("hi".into(), vec![], false, None, None));
+    wait_until_prompt_open(&s).await;
+    s.cancel().await;
+    // An accidental immediate double-click stays in grace
+    s.cancel().await;
+    assert!(s.is_running());
+    // A deliberate second Stop after the debounce forces teardown right away
+    tokio::time::advance(CANCEL_FORCE_DEBOUNCE).await;
+    s.cancel().await;
+    task.await.unwrap();
+    assert!(!s.is_running());
+    assert_eq!(s.status(), SessionStatus::Error);
+  }
 }

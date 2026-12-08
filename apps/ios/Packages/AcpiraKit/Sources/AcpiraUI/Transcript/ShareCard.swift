@@ -50,6 +50,7 @@ private func offeredOption(_ options: [SessionOption], _ id: String) -> SessionO
 struct ShareContent {
   var images: [ToolCallBlock]
   var reply: [TextBlock]
+  var selection: AttributedString? = nil
 
   init(_ turn: AgentTurn) {
     let split = splitCodexBlocks(turn.blocks)
@@ -63,7 +64,15 @@ struct ShareContent {
     if reply.isEmpty { reply = turn.blocks.compactMap { if case .text(let b) = $0 { b } else { nil } } }
   }
 
-  var isEmpty: Bool { images.isEmpty && !reply.contains { !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+  init(selection: AttributedString) {
+    images = []
+    reply = []
+    self.selection = selection
+  }
+
+  var isEmpty: Bool {
+    selection == nil && images.isEmpty && !reply.contains { !$0.markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+  }
 }
 
 private enum ShareTokens {
@@ -99,6 +108,11 @@ struct ShareCard: View {
         ForEach(content.images, id: \.id) { ImageResults(block: $0) }
         ForEach(Array(content.reply.enumerated()), id: \.offset) { _, block in
           Prose(markdown: block.markdown).environment(\.markdownImages, block.images)
+        }
+        if let selection = content.selection {
+          Text(selection)
+            .textStyle(WebType.text1)
+            .foregroundStyle(Palette.fg1)
         }
       }
       .environment(\.codeFill, ShareTokens.code)
@@ -153,6 +167,17 @@ struct ShareCard: View {
 
 #if canImport(UIKit)
 enum ShareCapture {
+  static func open(_ card: ShareCard, scale: CGFloat, media: MediaScope, accent: Color) async {
+    guard let lightbox = media.lightbox else { return }
+    // A hosted cell's environment can still hold the launch scheme (ios-ui.md).
+    let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    let scheme: ColorScheme = window?.traitCollection.userInterfaceStyle == .light ? .light : .dark
+    guard let image = await render(card, width: Metrics.contentW, scheme: scheme, scale: scale,
+                                   media: media, accent: accent) else { return }
+    let title = card.meta.title
+    lightbox.open(LightboxItem(image: image, name: title.isEmpty ? nil : title, framed: true))
+  }
+
   /// The card as a picture `width` points wide, at the screen's scale unless that passes the pixel budget. Its images
   /// must be at hand already: ImageRenderer runs no tasks
   static func render(_ card: ShareCard, width: CGFloat, scheme: ColorScheme, scale: CGFloat, media: MediaScope,

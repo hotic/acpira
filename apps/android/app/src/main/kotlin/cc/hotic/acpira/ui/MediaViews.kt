@@ -43,6 +43,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
@@ -100,6 +102,7 @@ class LightboxItem(val image: DecodedImage, val name: String?, val source: Media
 class LightboxPresenter {
   var item by mutableStateOf<LightboxItem?>(null)
     private set
+  internal var selectionScreenshot by mutableStateOf<Pair<ShareMeta, AnnotatedString>?>(null)
 
   fun open(item: LightboxItem) {
     this.item = item
@@ -134,6 +137,14 @@ fun MediaLayer(session: String, model: AppModel, content: @Composable () -> Unit
   val loader = model.media.loader
   val scope = remember(session, loader) { MediaScope(session, loader, lightbox, model) }
   CompositionLocalProvider(LocalMedia provides scope) { content() }
+  // The selection's row can be recycled as it clears. Keep the off-screen card with the preview's owner.
+  lightbox.selectionScreenshot?.let { (meta, selection) ->
+    val width = with(LocalDensity.current) { Metrics.contentW.roundToPx() }
+    ShareCapture(width, onDone = { picture ->
+      lightbox.selectionScreenshot = null
+      if (picture != null) lightbox.open(LightboxItem(picture, meta.title.ifBlank { null }, null, framed = true))
+    }) { ShareCard(meta, ShareContent(selection)) }
+  }
   LaunchedEffect(session) {
     if (model.options.popup != "lightbox" || LightboxProbe.claimed) return@LaunchedEffect
     LightboxProbe.claimed = true

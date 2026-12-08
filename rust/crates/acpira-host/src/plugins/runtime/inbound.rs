@@ -91,15 +91,64 @@ impl Inbound for PluginInbound {
         (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
         (Some(message), Some(rt)) => Ok(json!({ "pages": rt.to_pages(acpira_shared::protocol::HostMsg::PluginPost { plugin: self.id.clone(), message: message.clone() }) })),
       },
-      "ui/composer" => match (params.get("text").and_then(Value::as_str), self.runtimes.upgrade()) {
-        (None, _) => Err(RpcError::new(-32602, "`text` is needed")),
-        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
-        (Some(text), Some(rt)) => {
+      "ui/composer" => match self.runtimes.upgrade() {
+        None => Err(RpcError::new(-32000, "the engine is closing")),
+        Some(rt) => {
+          let attachments = match crate::plugins::surfaces::parse_composer_attachments(params.get("attachments")) {
+            Ok(a) => a,
+            Err(e) => return Box::pin(async move { Err(RpcError::new(-32602, e)) }),
+          };
+          let text = match params.get("text").and_then(Value::as_str) {
+            Some(t) => t.chars().take(COMPOSER_MAX_CHARS).collect(),
+            None if !attachments.is_empty() => String::new(),
+            None => return Box::pin(async { Err(RpcError::new(-32602, "`text` is needed")) }),
+          };
           let replace = params.get("replace").and_then(Value::as_bool).unwrap_or(false);
           let session = params.get("session").and_then(Value::as_str).map(str::to_owned);
-          let msg = acpira_shared::protocol::HostMsg::PluginComposer { plugin: self.id.clone(), text: text.chars().take(COMPOSER_MAX_CHARS).collect(), replace, session };
+          let msg = acpira_shared::protocol::HostMsg::PluginComposer { plugin: self.id.clone(), text, replace, session, attachments };
           Ok(json!({ "pages": rt.to_pages(msg) }))
         }
+      },
+      // Navigate the focused page to a session or plugin virtual view
+      "ui/open" => match (params.get("session").and_then(Value::as_str), self.runtimes.upgrade()) {
+        (None, _) => Err(RpcError::new(-32602, "`session` is needed")),
+        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
+        (Some(session), Some(rt)) => {
+          let valid = acpira_shared::session_links::is_session_id(session) || acpira_shared::plugins::is_plugin_view_id(session);
+          if !valid {
+            Err(RpcError::new(-32602, format!("invalid session id `{session}`")))
+          } else {
+            let msg = acpira_shared::protocol::HostMsg::PluginOpen { plugin: self.id.clone(), session: session.to_owned() };
+            Ok(json!({ "pages": rt.to_pages(msg) }))
+          }
+        }
+      },
+      // Workspace rows mounted in matching project groups of the session list (`plugins/surfaces.rs`)
+      "rows/set" => match (params.get("groups").and_then(Value::as_array), self.runtimes.upgrade()) {
+        (None, _) => Err(RpcError::new(-32602, "`groups` must be an array")),
+        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
+        (Some(groups), Some(rt)) => {
+          let has_open = self.want.def.methods.iter().any(|m| m == super::ROWS_OPEN);
+          rt.set_live_rows(&self.id, &self.want.hash, groups, has_open)
+            .map(|n| json!({ "rows": n }))
+            .map_err(|e| RpcError::new(-32602, e))
+        }
+      },
+      // Hosted virtual session view rendered by the native transcript and composer (`plugins/surfaces.rs`)
+      "view/set" => match self.runtimes.upgrade() {
+        None => Err(RpcError::new(-32000, "the engine is closing")),
+        Some(rt) => rt
+          .set_live_view(&self.id, &self.want.hash, &params)
+          .map(|(session, rev)| json!({ "session": session, "rev": rev }))
+          .map_err(|e| RpcError::new(-32602, e)),
+      },
+      "view/delete" => match (params.get("id").and_then(Value::as_str).and_then(crate::plugins::surfaces::valid_view_id), self.runtimes.upgrade()) {
+        (None, _) => Err(RpcError::new(-32602, "`id` must be a non-empty string without `:`")),
+        (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
+        (Some(id), Some(rt)) => rt
+          .delete_live_view(&self.id, &self.want.hash, &id)
+          .map(|deleted| json!({ "deleted": deleted }))
+          .map_err(|e| RpcError::new(-32602, e)),
       },
       // Another plugin's method: answered on its own task, since the callee may take its full time limit
       "plugin/call" => {

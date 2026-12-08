@@ -228,7 +228,11 @@ impl TranscriptStore {
     let mut full = full;
     let parts = loop {
       let skip = if full { HashMap::new() } else { cache.known() };
-      let (parts, texts) = collect_text_blobs(diff_texts::sink(known.clone(), self.dir.join(id)), || source.record_parts(&skip, full));
+      let (source_bg, known_bg, dir_bg) = (source.clone(), known.clone(), self.dir.join(id));
+      let (parts, texts) = tokio::task::spawn_blocking(move || {
+        collect_text_blobs(diff_texts::sink(known_bg, dir_bg), || source_bg.record_parts(&skip, full))
+      })
+      .await?;
       self.store_texts(id, &known, texts).await?;
       let (saving, key) = (db.clone(), id.to_owned());
       let (saved, parts, back) = tokio::task::spawn_blocking(move || {

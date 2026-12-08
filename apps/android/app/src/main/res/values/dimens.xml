@@ -1,0 +1,7 @@
+<resources>
+  <!-- The permission notification's own layout (layout/notice_ask.xml) -->
+  <dimen name="notice_line_gap">2dp</dimen>
+  <dimen name="notice_button_gap">8dp</dimen>
+  <dimen name="notice_button">36dp</dimen>
+  <dimen name="notice_button_text">14sp</dimen>
+</resources>

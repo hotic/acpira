@@ -245,6 +245,7 @@ impl HostRuntime {
     };
     let notify_p = platform.clone();
     let notify_ra = remote_access.clone();
+    let live_ra = remote_access.clone();
     let scope_p = platform.clone();
     let manager = SessionManager::new(
       registry,
@@ -297,6 +298,7 @@ impl HostRuntime {
           // The desktop app also keeps a quiet icon badge when both optional alerts are off; other shells ignore it.
           notify_p.attention(&a.session_id, &a.title, &said, sound, system);
         })),
+        live: Some(Arc::new(move |note| live_ra.live(note))),
       },
     );
     *mgr_slot.lock() = Some(Arc::downgrade(&manager));
@@ -399,6 +401,8 @@ impl HostRuntime {
         Box::pin(async move { m.retire_host_copy(&id, &host).await }) as crate::acp::transport::rpc::BoxFuture<Result<()>>
       })
     }));
+    let weak = Arc::downgrade(&runtime.manager);
+    runtime.host_mirror.set_busy_hook(Arc::new(move |id: &str| weak.upgrade().is_some_and(|m| m.live_session(id).is_some_and(|s| s.in_flight()))));
     runtime.host_mirror.start();
     runtime.model_mirror.start();
     let ra = runtime.remote_access.clone();

@@ -203,3 +203,52 @@ async fn built_in_logs_sync_and_taken_over_histories_preserve_diverged_local_wor
   mirror.stop();
   connections.dispose();
 }
+
+/// A session with work in flight says so on its copy, the host's guard against a second agent in the same folder; the
+/// host's answer to a takeover there is looked for while the work runs, since a turn waiting on a quiet command writes
+/// no record that would bring it back
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_sessions_copy_says_so_and_a_takeover_there_is_noticed_without_another_write() {
+  let lab = Lab::new();
+  let connections = lab.engine("running");
+  connections.op(ConnectionOp::Add { alias: "example-host".into() }).await.unwrap();
+  connections.ensure("example-host", Duration::from_secs(30)).await.unwrap();
+  let root = lab.path().join("running");
+  let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_: &str| {}), None);
+  let mirror = HostMirror::with_batch(connections.clone(), store.clone(), &root, Arc::new(|_: &str| {}), Duration::from_millis(50));
+  let busy: Arc<Mutex<HashSet<String>>> = Default::default();
+  let b = busy.clone();
+  mirror.set_busy_hook(Arc::new(move |id: &str| b.lock().unwrap().contains(id)));
+  let retired: Arc<Mutex<Vec<String>>> = Default::default();
+  let r = retired.clone();
+  mirror.set_retire_hook(Arc::new(move |id, _host| {
+    r.lock().unwrap().push(id);
+    Some(Box::pin(async { Ok(()) }))
+  }));
+  mirror.start();
+  let says_running = |id: &str| read(&host_sessions(&lab).join(format!("{id}.json"))).map(|c| c["copyOf"]["running"] == true);
+
+  // Work that ends without another record write still reaches the host
+  busy.lock().unwrap().insert("s-ends".into());
+  store.flush(record("s-ends", "ssh://example-host/work", "2026-10-01T00:00:00.000Z")).await.unwrap();
+  until("the copy marked running", || says_running("s-ends") == Some(true)).await;
+  busy.lock().unwrap().clear();
+  until("the copy no longer running", || says_running("s-ends") == Some(false)).await;
+  store.flush(record("s-idle", "ssh://example-host/work", "2026-10-01T00:00:00.000Z")).await.unwrap();
+  until("an idle session's copy", || says_running("s-idle") == Some(false)).await;
+
+  // Taken over on the host while the work runs here, and nothing is written here meanwhile
+  busy.lock().unwrap().insert("s-taken".into());
+  store.flush(record("s-taken", "ssh://example-host/work", "2026-10-01T00:00:00.000Z")).await.unwrap();
+  until("the copy marked running", || says_running("s-taken") == Some(true)).await;
+  let host = TranscriptStore::new(host_sessions(&lab), Arc::new(|_: &str| {}), None);
+  let mut owned = host.load("s-taken").await.unwrap();
+  owned.copy_of = None;
+  owned.updated_at = "2026-10-02T00:00:00.000Z".into();
+  host.flush(Arc::new(owned)).await.unwrap();
+  until("the takeover noticed here", || retired.lock().unwrap().iter().any(|id| id == "s-taken")).await;
+  assert!(!retired.lock().unwrap().iter().any(|id| id != "s-taken"));
+
+  mirror.stop();
+  connections.dispose();
+}

@@ -6,6 +6,7 @@ import {
   effectiveShortcut,
   formatShortcut,
   recordShortcutEvent,
+  shortcutsConflict,
   type KeybindingMap,
   type ShortcutDef,
   type ShortcutGroup,
@@ -31,12 +32,15 @@ export const SHORTCUT_LABEL: Record<ShortcutId, MsgKey> = {
   focusComposer: 'settings.shortcuts.focusComposer',
   cycleMode: 'settings.shortcuts.cycleMode',
   openModelPicker: 'settings.shortcuts.openModelPicker',
+  sendMessage: 'settings.shortcuts.sendMessage',
   invertSteerSend: 'settings.shortcuts.invertSteerSend',
+  submitQuestion: 'settings.shortcuts.submitQuestion',
   findInChat: 'settings.shortcuts.findInChat',
   findNext: 'terminal.findNext',
   findPrev: 'terminal.findPrevious',
   newSession: 'session.new',
   searchSessions: 'session.search',
+  archiveSession: 'settings.shortcuts.archiveSession',
   nextSession: 'settings.shortcuts.nextSession',
   prevSession: 'settings.shortcuts.prevSession',
   nextAttention: 'settings.shortcuts.nextAttention',
@@ -77,11 +81,11 @@ export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: Se
     } else {
       next[id] = nextAccel;
     }
-    // Unbind any visible sibling shortcut that previously owned the same non-empty chord
+    // Unbind any visible sibling shortcut in an overlapping scope that previously owned the same non-empty chord
     const finalChord = effectiveShortcut(id, next);
     if (finalChord) {
       for (const other of defs) {
-        if (other.id !== id && effectiveShortcut(other.id, next) === finalChord) {
+        if (shortcutsConflict(def, other) && effectiveShortcut(other.id, next) === finalChord) {
           next[other.id] = '';
         }
       }
@@ -91,11 +95,12 @@ export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: Se
 
   useEffect(() => {
     if (!recording) return;
+    const def = SHORTCUT_DEFS.find(d => d.id === recording);
     const onKey = (e: KeyboardEvent) => {
       if (imeKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      const recorded = recordShortcutEvent(e, macOS);
+      const recorded = recordShortcutEvent(e, macOS, { allowBareEnter: def?.allowBareEnter });
       if (recorded === undefined) return;
       if (recorded === 'cancel') {
         setRecording(undefined);

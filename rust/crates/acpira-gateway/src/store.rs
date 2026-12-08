@@ -15,6 +15,8 @@ pub struct Paths {
   pub identity: PathBuf,
   pub devices: PathBuf,
   pub config: PathBuf,
+  /// The last bound UDP port, reused across restarts so paired devices' cached addresses stay valid
+  pub port: PathBuf,
   /// The control channel: a socket beside the engines' sockets, or this user's pipe on Windows
   pub socket: PathBuf,
 }
@@ -26,9 +28,29 @@ impl Paths {
       identity: dir.join("identity.key"),
       devices: dir.join("devices.json"),
       config: dir.join("gateway.json"),
+      port: dir.join("gateway.port"),
       socket: acpira_shared::local_ipc::gateway_endpoint(home),
       dir,
     }
+  }
+}
+
+/// The UDP port the gateway last bound, or none if absent, unreadable or zero
+pub fn load_port(path: &Path) -> Option<u16> {
+  std::fs::read_to_string(path).ok()?.trim().parse::<u16>().ok().filter(|&p| p != 0)
+}
+
+/// Remember the bound UDP port across restarts (tmp + rename, skipped when unchanged)
+pub fn save_port(path: &Path, port: u16) {
+  if port == 0 || load_port(path) == Some(port) {
+    return;
+  }
+  if let Some(dir) = path.parent() {
+    let _ = std::fs::create_dir_all(dir);
+  }
+  let tmp = path.with_file_name(format!("{}.{}.tmp", path.file_name().and_then(|n| n.to_str()).unwrap_or("gateway.port"), std::process::id()));
+  if std::fs::write(&tmp, format!("{port}\n")).is_ok() {
+    let _ = std::fs::rename(&tmp, path);
   }
 }
 
@@ -139,8 +161,71 @@ fn yes() -> bool {
   true
 }
 
+/// Whether these relays can be bound: own ones need an address, each an http(s) URL. Checked before `gateway.json`
+/// takes them, so a typo is refused at the settings page instead of stopping the gateway at its next start.
+/// - No credentials inside the address: n0's lookup publishes the home relay's whole url, a token belongs in `tokens`.
+/// - A token no longer than a pairing ticket can carry (`ticket::put_str` cuts a string at 255 bytes)
+pub fn check_relays(relays: &Relays) -> Result<()> {
+  if let Relays::Custom { urls, .. } = relays {
+    anyhow::ensure!(!urls.is_empty(), "no relay address");
+    for u in urls {
+      let url = u.parse::<acpira_net::RelayUrl>().map_err(|e| anyhow::anyhow!("relay address {u}: {e}"))?;
+      anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.host_str().is_some(), "relay address {u}: not an http(s) address");
+      anyhow::ensure!(url.username().is_empty() && url.password().is_none() && url.query().is_none(), "relay address {u}: holds credentials");
+      anyhow::ensure!(url.as_str().len() <= 255, "relay address {u}: too long");
+      anyhow::ensure!(relays.token_for(u).is_none_or(|t| t.len() <= 255), "relay address {u}: its token is too long");
+    }
+  }
+  Ok(())
+}
+
 impl Config {
   pub fn load(path: &Path) -> Self {
     read_json(path).and_then(|v| serde_json::from_value(v).ok()).unwrap_or(Config { keep_awake: true, ..Default::default() })
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn own_relays_are_checked_before_they_are_saved() {
+    let own = |url: &str, token: &str| Relays::Custom { urls: vec![url.into()], token: None, tokens: [(url.to_owned(), token.to_owned())].into(), fallback: true };
+    assert!(check_relays(&own("https://relay.example.com", "s3cret")).is_ok());
+    assert!(check_relays(&own("http://203.0.113.5:3340", "")).is_ok());
+    assert!(check_relays(&Relays::Custom { urls: vec![], token: None, tokens: Default::default(), fallback: true }).is_err());
+    assert!(check_relays(&own("relay.example.com", "")).is_err());
+    assert!(check_relays(&own("wss://relay.example.com", "")).is_err());
+    // n0's lookup publishes the url: a token inside it would be public
+    assert!(check_relays(&own("https://user:s3cret@relay.example.com", "")).is_err());
+    assert!(check_relays(&own("https://relay.example.com/?token=s3cret", "")).is_err());
+    // A pairing ticket cuts a longer token
+    assert!(check_relays(&own("https://relay.example.com", &"k".repeat(256))).is_err());
+  }
+
+  #[test]
+  fn persists_and_validates_the_gateway_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("devices/gateway.port");
+    assert_eq!(load_port(&path), None);
+
+    save_port(&path, 0);
+    assert_eq!(load_port(&path), None);
+
+    save_port(&path, 41234);
+    assert_eq!(load_port(&path), Some(41234));
+
+    save_port(&path, 52345);
+    assert_eq!(load_port(&path), Some(52345));
+
+    // No leftover temp files beside the persisted port
+    let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(entries, [std::ffi::OsString::from("gateway.port")]);
+
+    std::fs::write(&path, "0\n").unwrap();
+    assert_eq!(load_port(&path), None);
+    std::fs::write(&path, "not-a-port\n").unwrap();
+    assert_eq!(load_port(&path), None);
   }
 }

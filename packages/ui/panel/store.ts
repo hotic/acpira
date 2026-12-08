@@ -32,14 +32,62 @@ export type PanelTab =
   // while the plugin's pieces have not arrived yet
   | { id: string; kind: 'plugin'; plugin: string; piece: string; title?: string }
   // The context report of the session the panel is on (context/ContextTab.tsx), opened from the composer ring's card
-  | { id: string; kind: 'context' };
+  | { id: string; kind: 'context' }
+  // Source control of the session's project (panel/Scm.tsx), one per panel, part of the Files module
+  | { id: string; kind: 'scm' };
+
+// A file viewed at a git commit (diff against its first parent)
+export interface CommitFileRef {
+  repo: string;
+  hash: string;
+  short: string;
+  // Relative to `repo`, as git names it
+  file: string;
+  from?: string;
+  subject?: string;
+}
+
+// All changed files of a git commit shown together as review cards
+export interface CommitReviewRef {
+  repo: string;
+  hash: string;
+  short: string;
+  subject: string;
+}
 
 // What a Files tab shows: a file (scrolled to `line`, with `selection` picked; `text` / `planId` for a plan outside the
-// project folder), the session's whole review, or nothing (the tree takes the tab)
-export type PanelView = { path: string; line?: number; selection?: LineRange; text?: string; planId?: string; media?: { kind: MediaKind; src: string } } | 'review';
+// project folder; `commit` for a historical commit diff), a commit's full review, the session's whole review, or nothing
+// (the tree takes the tab)
+export type PanelView =
+  | { path: string; line?: number; selection?: LineRange; text?: string; planId?: string; media?: { kind: MediaKind; src: string }; commit?: CommitFileRef }
+  | { commitReview: CommitReviewRef }
+  | 'review';
 
-// The same file (or the review), wherever it is scrolled to
-export const sameView = (a: PanelView, b: PanelView) => (a === 'review' ? b === 'review' : b !== 'review' && a.path === b.path);
+export const isFileView = (v: PanelView | null | undefined): v is Extract<PanelView, { path: string }> =>
+  !!v && v !== 'review' && 'path' in v;
+
+export const isCommitReview = (v: PanelView | null | undefined): v is Extract<PanelView, { commitReview: CommitReviewRef }> =>
+  !!v && v !== 'review' && 'commitReview' in v;
+
+// The same file (or commit diff, or review), wherever it is scrolled to
+export const sameView = (a: PanelView, b: PanelView) => {
+  if (a === 'review' || b === 'review') return a === b;
+  if ('commitReview' in a || 'commitReview' in b) {
+    return 'commitReview' in a && 'commitReview' in b
+      && a.commitReview.repo === b.commitReview.repo
+      && a.commitReview.hash === b.commitReview.hash;
+  }
+  return a.path === b.path && a.commit?.hash === b.commit?.hash && a.commit?.repo === b.commit?.repo;
+};
+
+export interface TabGroup {
+  tabs: readonly (PanelTab | PanelView)[];
+  index: number;
+  // Only the files layout puts individual views on the tab strip, ahead of the panel tabs.
+  stageKey?: string;
+}
+
+const isPanelTab = (item: PanelTab | PanelView): item is PanelTab => item !== 'review' && 'id' in item;
 
 export interface PanelSlot {
   tabs: PanelTab[];
@@ -72,6 +120,9 @@ interface Saved {
   explorerHidden?: boolean;
   explorerW?: number;
   chatW?: number;
+  explorerTab?: 'scm';
+  scmTree?: boolean;
+  codeZoom?: number;
 }
 
 export interface PanelState {
@@ -100,8 +151,14 @@ export interface PanelState {
   explorerHidden: boolean;
   explorerW?: number;
   chatW?: number;
+  // The files layout's explorer shows the project's tree or its source control; source control lists changes under
+  // their folders (`scmTree`) or one row a file
+  explorerTab: 'files' | 'scm';
+  scmTree: boolean;
   // Bumped by each View report: the dock widens the panel to read the report (not saved, a counter so every ask counts)
   widen?: number;
+  // The file viewer's code size, in pixels over the code font's own (Ctrl / ⌘ + wheel over the code; undefined: none)
+  codeZoom?: number;
 }
 
 const KEY = 'toolPanel';
@@ -135,6 +192,7 @@ function validTabs(raw: unknown, m: PanelModules = ALL_MODULES, filesClosed = fa
         || (m.terminal && t.kind === 'terminal' && typeof t.cwd === 'string')
         || (t.kind === 'plugin' && typeof t.plugin === 'string' && typeof t.piece === 'string')
         || t.kind === 'context'
+        || (m.files && t.kind === 'scm')
       )).map(t => {
         if (t.kind !== 'browser') return t;
         const folder = remoteFolderOf(typeof t.folder === 'string' ? t.folder : slotFolder);
@@ -156,7 +214,7 @@ function validSlot(raw: SavedSlot | undefined, m: PanelModules = ALL_MODULES, sl
 // Files module just switched on) or nothing else is left
 function normalizeSlot(slot: PanelSlot, m: PanelModules, ensureFiles = false): PanelSlot {
   const kept = slot.tabs.filter(t => {
-    if (t.kind === 'files') return m.files;
+    if (t.kind === 'files' || t.kind === 'scm') return m.files;
     if (t.kind === 'terminal') return m.terminal;
     if (t.kind === 'browser') return m.browser;
     if (t.kind === 'plugin' || t.kind === 'context') return true;
@@ -189,18 +247,33 @@ export const viewKey = (tab: string, root: string, sessionId?: string) => {
   return tab === FILES_TAB ? r : `${tab}\n${r}`;
 };
 
+// First-seen mount order per live tab id: React moves a keyed child whose position shifts via insertBefore /
+// appendChild, which detaches and reloads an iframe (wiping its browsing context, WebSockets and SandboxFrame window)
+const liveOrder = new Map<string, number>();
+let liveSeq = 0;
+
 // Every browser, terminal and plugin tab alive across all scopes, so switching projects or sessions hides background tabs
 // in place instead of unmounting their iframes or killing their shells
 const live = (t: PanelTab) => t.kind === 'browser' || t.kind === 'terminal' || t.kind === 'plugin';
 export function allLiveTabs(s: PanelState = current()): PanelTab[] {
   const byId = new Map<string, PanelTab>();
-  for (const t of s.tabs) if (live(t)) byId.set(t.id, t);
   for (const slot of Object.values(s.slots)) {
     if (!slot) continue;
     for (const t of slot.tabs) if (live(t) && !byId.has(t.id)) byId.set(t.id, t);
   }
-  return [...byId.values()];
+  // Active slot's copies overwrite metadata in place without moving already-seen entries to the front
+  for (const t of s.tabs) if (live(t)) byId.set(t.id, t);
+  for (const id of byId.keys()) if (!liveOrder.has(id)) liveOrder.set(id, ++liveSeq);
+  if (s === state) {
+    for (const id of liveOrder.keys()) if (!byId.has(id)) liveOrder.delete(id);
+  }
+  return [...byId.values()].sort((a, b) => liveOrder.get(a.id)! - liveOrder.get(b.id)!);
 }
+
+// How far the viewer's code shrinks and grows from the code font's own size, in pixels
+const CODE_ZOOM_MIN = -4;
+const CODE_ZOOM_MAX = 20;
+const clampCodeZoom = (px: number) => Math.max(CODE_ZOOM_MIN, Math.min(CODE_ZOOM_MAX, Math.round(px)));
 
 function restore(): PanelState {
   const saved = webviewState(KEY) as Saved | undefined;
@@ -236,6 +309,9 @@ function restore(): PanelState {
     explorerHidden: saved?.explorerHidden === true,
     ...(typeof saved?.explorerW === 'number' ? { explorerW: saved.explorerW } : {}),
     ...(typeof saved?.chatW === 'number' ? { chatW: saved.chatW } : {}),
+    explorerTab: saved?.explorerTab === 'scm' ? 'scm' : 'files',
+    scmTree: saved?.scmTree === true,
+    ...(typeof saved?.codeZoom === 'number' && saved.codeZoom ? { codeZoom: clampCodeZoom(saved.codeZoom) } : {}),
   };
 }
 
@@ -244,7 +320,7 @@ const listeners = new Set<() => void>();
 const current = () => (state ??= restore());
 
 function persist(s: PanelState) {
-  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW } = s;
+  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree, codeZoom } = s;
   const savedSlots: Record<string, SavedSlot> = {};
   for (const [k, v] of Object.entries(slots)) {
     if (!v) continue;
@@ -268,6 +344,9 @@ function persist(s: PanelState) {
     explorerHidden: explorerHidden || undefined,
     explorerW,
     chatW,
+    ...(explorerTab === 'scm' ? { explorerTab } : {}),
+    scmTree: scmTree || undefined,
+    codeZoom: codeZoom || undefined,
   } satisfies Saved);
 }
 
@@ -303,11 +382,13 @@ export function usePanelValue<T extends string | number | boolean | undefined>(p
 }
 
 function tabEntry(view: Exclude<PanelView, 'review'>): Exclude<PanelView, 'review'> {
+  if ('commitReview' in view) return { commitReview: view.commitReview };
   return {
     path: view.path,
     ...(view.text !== undefined ? { text: view.text } : {}),
     ...(view.planId !== undefined ? { planId: view.planId } : {}),
     ...(view.media ? { media: view.media } : {}),
+    ...(view.commit ? { commit: view.commit } : {}),
   };
 }
 
@@ -317,6 +398,16 @@ const withFiles = (s: PanelState, tab: string): Partial<PanelState> =>
 
 const openedKeyOf = (key: string) => (key.includes('\n') ? key.slice(key.indexOf('\n') + 1) : key);
 
+function withoutTabViews(s: PanelState, closed: Set<string>) {
+  const views = { ...s.views };
+  for (const key of Object.keys(views)) {
+    const split = key.indexOf('\n');
+    if (split >= 0 && closed.has(key.slice(0, split))) delete views[key];
+  }
+  if (closed.has(FILES_TAB) && s.root) views[scopedRoot(s.root)] = null;
+  return views;
+}
+
 // `view` among the project's open tabs: a file opened again keeps its tab, a new one goes last
 function withOpened(s: PanelState, rootKey: string, view: PanelView | null | undefined): Record<string, PanelView[] | undefined> {
   if (!view) return s.opened;
@@ -324,7 +415,7 @@ function withOpened(s: PanelState, rootKey: string, view: PanelView | null | und
   const list = s.opened[r] ?? [];
   const entry = view === 'review' ? view : tabEntry(view);
   if (list.some(v => sameView(v, view))) {
-    return view !== 'review' && (view.text !== undefined || view.media)
+    return isFileView(view) && (view.text !== undefined || view.media)
       ? { ...s.opened, [r]: list.map(v => (sameView(v, view) ? entry : v)) }
       : s.opened;
   }
@@ -442,12 +533,31 @@ export const panel = {
     state = { ...s, ...(s.sessionId === fromId ? { sessionId: toId } : {}), slots, views, opened };
   },
   // A file of `root` (relative path), from a file link, an edit row or a terminal: on the Files tab shown, else the first
-  openFile(root: string, path: string, line?: number, media?: Exclude<PanelView, 'review'>['media']) {
+  openFile(root: string, path: string, line?: number, media?: Extract<PanelView, { path: string }>['media']) {
     const s = current();
     const tab = s.tabs.find(t => t.id === s.tab)?.kind === 'files' ? s.tab : FILES_TAB;
     const key = viewKey(tab, root);
     const r = scopedRoot(root);
     const view: PanelView = { path, ...(line !== undefined ? { line } : {}), ...(media ? { media } : {}) };
+    update({ open: true, tab, ...withFiles(s, tab), ...(s.open ? {} : { treeOpen: false }), views: { ...s.views, [key]: view }, opened: withOpened(s, r, view) });
+  },
+  // A file at a git commit (diff against its first parent): opens as its own view/tab
+  openCommitFile(root: string, path: string, commit: CommitFileRef) {
+    const s = current();
+    const tab = s.tabs.find(t => t.id === s.tab)?.kind === 'files' ? s.tab : FILES_TAB;
+    const key = viewKey(tab, root);
+    const r = scopedRoot(root);
+    const view: PanelView = { path, commit };
+    update({ open: true, tab, ...withFiles(s, tab), ...(s.open ? {} : { treeOpen: false }), views: { ...s.views, [key]: view }, opened: withOpened(s, r, view) });
+  },
+  // All changed files of a git commit in a scrollable review view
+  openCommitReview(root: string, commitReview: CommitReviewRef) {
+    const s = current();
+    if (!s.files) return;
+    const tab = s.tabs.find(t => t.id === s.tab)?.kind === 'files' ? s.tab : FILES_TAB;
+    const key = viewKey(tab, root);
+    const r = scopedRoot(root);
+    const view: PanelView = { commitReview };
     update({ open: true, tab, ...withFiles(s, tab), ...(s.open ? {} : { treeOpen: false }), views: { ...s.views, [key]: view }, opened: withOpened(s, r, view) });
   },
   // A plan whose file is outside `root` (or only in memory): shown in the viewer with its markdown text
@@ -465,7 +575,7 @@ export const panel = {
     let changed = false;
     const views = { ...s.views };
     for (const [k, v] of Object.entries(views)) {
-      if (!v || v === 'review' || !v.planId || !(k === r || k.endsWith(`\n${r}`) || k === root || k.endsWith(`\n${root}`))) continue;
+      if (!isFileView(v) || !v.planId || !(k === r || k.endsWith(`\n${r}`) || k === root || k.endsWith(`\n${root}`))) continue;
       const plan = plans.find(p => p.id === v.planId);
       if (plan && v.text !== plan.markdown) {
         views[k] = { ...v, text: plan.markdown };
@@ -473,9 +583,9 @@ export const panel = {
       }
     }
     const list = s.opened[r];
-    const opened = list?.some(v => v !== 'review' && v.planId && plans.some(p => p.id === v.planId && p.markdown !== v.text))
+    const opened = list?.some(v => isFileView(v) && v.planId && plans.some(p => p.id === v.planId && p.markdown !== v.text))
       ? { ...s.opened, [r]: list.map(v => {
-          if (v === 'review' || !v.planId) return v;
+          if (!isFileView(v) || !v.planId) return v;
           const plan = plans.find(p => p.id === v.planId);
           return plan && plan.markdown !== v.text ? { ...v, text: plan.markdown } : v;
         }) }
@@ -536,7 +646,7 @@ export const panel = {
     const s = current();
     const now = s.views[key];
     const next = now && sameView(now, view)
-      ? (now !== 'review' && view !== 'review' && (view.text !== undefined || view.media)
+      ? (isFileView(now) && isFileView(view) && (view.text !== undefined || view.media)
         ? { ...now, ...(view.text !== undefined ? { text: view.text } : {}), ...(view.planId !== undefined ? { planId: view.planId } : {}), ...(view.media ? { media: view.media } : {}) } : now)
       : view;
     update({ tab, ...withFiles(s, tab), views: { ...s.views, [key]: next }, opened: withOpened(s, key, view) });
@@ -647,6 +757,17 @@ export const panel = {
     update({ open: true, tabs: [...s.tabs, tab], tab: tab.id, widen });
     return tab.id;
   },
+  // Source control: the tab already showing it takes the selection, else a new one (or the new-tab page `replace`)
+  openScm(replace?: string): string {
+    const s = current();
+    const same = s.tabs.find(t => t.kind === 'scm');
+    if (same) { update({ open: true, tab: same.id, tabs: replace ? s.tabs.filter(t => t.id !== replace) : s.tabs }); return same.id; }
+    const tab: PanelTab = { id: nextId('scm'), kind: 'scm' };
+    update({ open: true, tabs: replace ? s.tabs.map(t => (t.id === replace ? tab : t)) : [...s.tabs, tab], tab: tab.id });
+    return tab.id;
+  },
+  setExplorerTab(explorerTab: 'files' | 'scm') { update({ explorerTab }); },
+  setScmTree(scmTree: boolean) { update({ scmTree }); },
   // The plugins' pieces in effect changed: tabs of pieces gone close everywhere, the rest keep their piece's title
   syncPlugins() {
     const s = current();
@@ -723,11 +844,35 @@ export const panel = {
       tab: s.tab === tab ? (rawRest[Math.max(0, at - 1)]?.id ?? '') : s.tab,
     }, s);
     // A Files tab's views go with it; the first one's view is cleared, so the tree takes it when it comes back
-    const r = tab === FILES_TAB && s.root ? scopedRoot(s.root) : undefined;
-    const views = r
-      ? { ...s.views, [r]: null }
-      : Object.fromEntries(Object.entries(s.views).filter(([key]) => !key.startsWith(`${tab}\n`)));
-    update({ ...(rawRest.length ? {} : { open: false, treeOpen: false }), tabs: next.tabs, views, tab: next.tab });
+    update({ ...(rawRest.length ? {} : { open: false, treeOpen: false }), ...next, views: withoutTabViews(s, new Set([tab])) });
+  },
+  closeSiblings({ tabs, index, stageKey }: TabGroup, side: 'others' | 'right') {
+    const anchor = tabs[index];
+    if (anchor === undefined) return;
+    const keep = side === 'others' ? [anchor] : tabs.slice(0, index + 1);
+    if (keep.length === tabs.length) return;
+    const closing = side === 'others' ? tabs.filter((_, i) => i !== index) : tabs.slice(index + 1);
+    const closed = new Set(closing.filter(isPanelTab).map(t => t.id));
+    const s = current();
+    const remaining = s.tabs.filter(t => !closed.has(t.id));
+    const views = closed.size ? withoutTabViews(s, closed) : s.views;
+    if (stageKey === undefined) {
+      if (isPanelTab(anchor)) update({ tabs: remaining, views, tab: closed.has(s.tab) ? anchor.id : s.tab });
+      return;
+    }
+
+    const files = keep.filter((t): t is PanelView => !isPanelTab(t));
+    const now = s.views[stageKey];
+    const keptView = now && files.some(v => sameView(v, now)) ? now : undefined;
+    const activeKept = s.tab === FILES_TAB ? !!keptView : remaining.some(t => t.id === s.tab);
+    const tab = activeKept ? s.tab : isPanelTab(anchor) ? anchor.id : FILES_TAB;
+    // If the active page closed, bring the clicked file forward, even if a different file was last shown.
+    const pick = activeKept || isPanelTab(anchor) ? keptView : anchor;
+    const view = pick && now && sameView(pick, now) ? now : pick;
+    update({
+      tabs: tab === FILES_TAB && !remaining.some(t => t.id === FILES_TAB) ? [FILES, ...remaining] : remaining,
+      tab, views: { ...views, [stageKey]: view }, opened: { ...s.opened, [stageKey]: files },
+    });
   },
   // The × on a Files tab's viewer: the first Files tab gives its place back to the tree and steps aside (the panel closes
   // when it is the only tab); another Files tab closes
@@ -749,4 +894,8 @@ export const panel = {
   toggleExplorer(hidden = !current().explorerHidden) { update({ explorerHidden: hidden }); },
   setExplorerW(explorerW: number | undefined) { update({ explorerW }); },
   setChatW(chatW: number | undefined) { update({ chatW }); },
+  setCodeZoom(px: number) {
+    const codeZoom = clampCodeZoom(px) || undefined;
+    if (codeZoom !== current().codeZoom) update({ codeZoom });
+  },
 };

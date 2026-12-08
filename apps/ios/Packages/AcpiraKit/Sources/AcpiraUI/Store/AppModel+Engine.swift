@@ -69,6 +69,7 @@ extension AppModel {
     case .closed(let reason):
       EngineLink.log.notice("closed \(reason ?? "", privacy: .public)")
       ended = true
+      settleResyncWaits(false)
       holdClocks()
       // A paired computer's wire has its own screens for an ended connection; the development engine gets a toast,
       // unless the version notice already said why
@@ -96,6 +97,7 @@ extension AppModel {
       if let categories = state.categories { follow(categories) }
       present(message)
       synced = true
+      settleResyncWaits(true)
       // The hosts' state for the host folders; the engine pushes it again on every change
       post(.connections)
       if resumed {
@@ -108,6 +110,7 @@ extension AppModel {
       engineSummaries = list
       engineListRev = 0
       summaries = list.map { pendingSummary($0) }
+      settleResyncWaits(true)
     case .sessionsPatch(let patch):
       // A patch that does not fit the held list (one before it failed to decode) asks for the whole list, once
       guard let rev = engineListRev else { break }
@@ -121,7 +124,7 @@ extension AppModel {
       summaries = list.map { pendingSummary($0) }
     case .categories(let categories):
       follow(categories)
-    case .connections(let hosts):
+    case .connections(let hosts, _):
       connections = hosts
     case .accounts(let list):
       accounts = list
@@ -173,6 +176,13 @@ extension AppModel {
       fileSearch.receive(seq: seq, files: files)
     case let .editTurnResult(requestId, error):
       editAnswered(requestId, error: error)
+    case let .suggestSessionTitleResult(requestId, title, error):
+      // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one
+      if let title, !title.isEmpty, error == nil {
+        titleAnswered(requestId, .title(title))
+      } else {
+        titleAnswered(requestId, .failed(error ?? t("session.suggestTitle.failed")))
+      }
     case let .subagent(sessionId, subagentId, rev, running, turns):
       subagentFeed.receive(session: sessionId, id: subagentId, transcript: SubagentTranscript(rev: rev, running: running, turns: turns))
     default:
@@ -327,6 +337,7 @@ extension AppModel {
     settingsOpen = previous.settingsOpen
     shared = previous.shared
     drafts = previous.drafts
+    newDrafts = previous.newDrafts
     // What the wire before may not have delivered (a prompt sent as the network moved), and anything it had still
     // waiting for its own init; the engine runs each clientId once, so a resend that did arrive changes nothing
     replay = previous.replay + (previous.link?.client.unsent() ?? [])
@@ -477,6 +488,44 @@ extension AppModel {
       default: break
       }
     }
+  }
+
+  /// Asks the engine for a fresh session list and awaits the next `.initState` or `.sessions` push, settling early on
+  /// wire close, cancellation, or timeout `limit`.
+  @discardableResult
+  func resyncSessions(within limit: Duration = .seconds(3)) async -> Bool {
+    guard link != nil, live, !ended else { return false }
+    let id = UUID()
+    let timeout = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: limit)
+      self?.settleResyncWait(id, false)
+    }
+    defer { timeout.cancel() }
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { done in
+        if Task.isCancelled || ended {
+          done.resume(returning: false)
+          return
+        }
+        resyncWaits[id] = done
+        post(.resyncSessions)
+      }
+    } onCancel: {
+      Task { @MainActor [weak self] in
+        self?.settleResyncWait(id, false)
+      }
+    }
+  }
+
+  private func settleResyncWait(_ id: UUID, _ ok: Bool) {
+    resyncWaits.removeValue(forKey: id)?.resume(returning: ok)
+  }
+
+  private func settleResyncWaits(_ ok: Bool) {
+    guard !resyncWaits.isEmpty else { return }
+    let pending = resyncWaits
+    resyncWaits.removeAll()
+    for done in pending.values { done.resume(returning: ok) }
   }
 
   /// The engine forks and shows the fork on this view; its chat opens over the source. `turn` counts from the session's

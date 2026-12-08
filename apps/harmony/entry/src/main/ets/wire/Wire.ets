@@ -12,6 +12,46 @@ export interface AgentInfo {
   available?: boolean;
   /** Switched off in the settings: no new sessions start on it */
   disabled?: boolean;
+  /** It keeps stored logins (AccountInfo rows carry them) */
+  accounts?: boolean;
+  /** The keychain is locked: stored logins and their quotas cannot be read */
+  credentialsLocked?: boolean;
+  /** The CLI's own login, for an agent without stored ones */
+  localAccount?: LocalAccountInfo;
+}
+
+export interface QuotaWindow {
+  id: string;
+  /** 0 … 1 */
+  remaining: number;
+  resetsAt?: string;
+}
+
+export interface AccountQuota {
+  windows: QuotaWindow[];
+  onDemandBalanceUsd?: number;
+}
+
+export interface LocalAccountInfo {
+  label: string;
+  detail?: string;
+  /** ready | loading | login_required | … (`quota.status.*`) */
+  status: string;
+  quota?: AccountQuota;
+}
+
+/** A stored login of an agent (transcript.ts AccountInfo) */
+export interface AccountInfo {
+  id: string;
+  agent: string;
+  label: string;
+  detail?: string;
+  quota?: AccountQuota;
+  /** Why there are no fresh figures (rate_limited | expired | unavailable); absent while `quota` is fresh */
+  quotaIssue?: string;
+  /** The plugin that lists this account, and its tag shown in place of a plan */
+  plugin?: string;
+  badge?: string;
 }
 
 export interface SessionSummary {
@@ -24,6 +64,30 @@ export interface SessionSummary {
   archived?: boolean;
   state?: string;
   unread?: boolean;
+  /** Only beside `working` and `waiting`: the turn in flight (transcriptCore.ts `SessionLive`) */
+  live?: SessionLive;
+}
+
+export interface SessionLive {
+  /** When the turn began, epoch ms */
+  since?: number;
+  todo?: LiveTodo;
+  ask?: LiveAsk;
+}
+
+/** The to-do list as its head row reads it; `current` is the entry in progress, else the next pending one */
+export interface LiveTodo {
+  done: number;
+  total: number;
+  current?: string;
+}
+
+/** The waiting permission card and its allow-once / reject-once options */
+export interface LiveAsk {
+  blockId: string;
+  text: string;
+  allow?: string;
+  deny?: string;
 }
 
 export interface PermissionOption {
@@ -137,6 +201,7 @@ export interface SessionsPatch {
 
 export interface InitState {
   agents: AgentInfo[];
+  accounts?: AccountInfo[];
   sessions: SessionSummary[];
   active?: SessionView;
   home: string;
@@ -189,6 +254,7 @@ export interface HostMsg {
   state?: InitState;
   sessions?: SessionSummary[];
   agents?: AgentInfo[];
+  accounts?: AccountInfo[];
   session?: SessionView;
   text?: string;
   /** `sessionUnavailable`: the session picked and the engine's sentence for why it cannot be shown */
@@ -396,7 +462,7 @@ export interface SessionHit {
   summary?: SessionSummary;
 }
 
-/** The list's HostMsgs: `categories`, `settings`, `sessionHits`, `sessionMarkdown` */
+/** The list's HostMsgs: `categories`, `settings`, `sessionHits`, `sessionMarkdown`, `suggestSessionTitleResult` */
 export interface ListHostMsg {
   type: string;
   categories?: SessionCategories;
@@ -404,6 +470,8 @@ export interface ListHostMsg {
   seq?: number;
   hits?: SessionHit[];
   markdown?: string;
+  requestId?: string;
+  title?: string;
   error?: string;
 }
 

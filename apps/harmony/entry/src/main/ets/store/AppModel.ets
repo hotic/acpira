@@ -1,14 +1,15 @@
 import {
-  AgentInfo, applySessionEarlier, applySessionPatch, applySessionsPatch, earlierTurns, HostMsg, SessionEarlierMsg,
+  AccountInfo, AgentInfo, applySessionEarlier, applySessionPatch, applySessionsPatch, earlierTurns, HostMsg, SessionEarlierMsg,
   SessionPatchMsg, SessionsPatchMsg, SessionSummary, SessionView, Turn, UsageView
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, WebviewMsg } from '../wire/EngineClient';
-import { demoAgents, demoNow, demoSessions, demoView } from './Demo';
+import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { defaultSettings, InitState, ListHostMsg, SessionCategories, SettingsView } from '../wire/Wire';
 import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
+import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { projectName } from './SessionLogic';
 import {
@@ -57,6 +58,8 @@ export enum Connection {
 export class AppModel implements ListHost {
   @Trace connection: Connection = Connection.Demo;
   @Trace agents: AgentInfo[] = [];
+  /** Every stored login the engine lists, across agents (the `accounts` push) */
+  @Trace accounts: AccountInfo[] = [];
   @Trace summaries: SessionSummary[] = [];
   /** The chat on screen, as the engine last pushed it */
   @Trace view: SessionView | undefined = undefined;
@@ -99,6 +102,7 @@ export class AppModel implements ListHost {
   demo(): void {
     this.connection = Connection.Demo;
     this.agents = demoAgents();
+    this.accounts = demoAccounts();
     this.summaries = demoSessions();
     this.home = '/Users/demo';
     this.demoClock = demoNow();
@@ -205,6 +209,7 @@ export class AppModel implements ListHost {
       this.replay = this.replay.concat(previous?.unsent() ?? []);
     } else {
       this.agents = [];
+      this.accounts = [];
       this.summaries = [];
       this.view = undefined;
       this.openId = undefined;
@@ -447,6 +452,7 @@ export class AppModel implements ListHost {
         // A request the last wire carried is never answered on this one
         this.earlierSettled(undefined);
         this.agents = state.agents;
+        this.accounts = state.accounts ?? [];
         this.home = state.home;
         this.takeList(state.sessions);
         this.takeInit(state);
@@ -462,6 +468,9 @@ export class AppModel implements ListHost {
       }
       case 'agents':
         this.agents = message.agents ?? [];
+        break;
+      case 'accounts':
+        this.accounts = message.accounts ?? [];
         break;
       case 'sessions':
         this.takeList(message.sessions ?? []);
@@ -567,6 +576,11 @@ export class AppModel implements ListHost {
   /** Usage statistics across every session (Settings → Usage), undefined until loaded */
   @Trace usageView: UsageView | undefined = undefined;
 
+  /** The engine answers `suggestSessionTitle`: the rename prompt offers its wand (the demo always does) */
+  get suggestsTitles(): boolean {
+    return !this.live || this.engineFeatures.includes('suggestTitle');
+  }
+
   get supportsUsage(): boolean {
     return !this.live || this.engineFeatures.includes('usage');
   }
@@ -588,6 +602,7 @@ export class AppModel implements ListHost {
   /** The phone's own look: system | light | dark, auto | a dictionary id, motion on or off */
   @Trace theme: string = 'system';
   @Trace language: string = 'auto';
+  @Trace textSize: string = 'default';
   @Trace motion: boolean = true;
   /** `host:port` of the engine followed, empty for the demo */
   @Trace engineAddress: string = '';
@@ -607,10 +622,12 @@ export class AppModel implements ListHost {
     }
     this.theme = prefs.string(PrefKey.theme, 'system');
     this.language = prefs.string(PrefKey.locale, 'auto');
+    this.textSize = resolveTextSize(prefs.string(PrefKey.textSize, 'default'));
     this.motion = prefs.bool(PrefKey.motion, true);
     processLook.load();
     this.lists.restore();
     setLocale(this.language, systemLanguage);
+    setTextSize(this.textSize);
     this.applyTheme();
   }
 
@@ -629,6 +646,14 @@ export class AppModel implements ListHost {
     setLocale(id, this.systemLanguage);
     prefs.set(PrefKey.locale, id);
     this.language = id;
+  }
+
+  /** Updates the active type scale first, so the rebuilt pages read the new sizes */
+  pickTextSize(id: string): void {
+    const picked = resolveTextSize(id);
+    setTextSize(picked);
+    prefs.set(PrefKey.textSize, picked);
+    this.textSize = picked;
   }
 
   pickMotion(on: boolean): void {
@@ -832,7 +857,7 @@ export class AppModel implements ListHost {
 
   /** Switches an agent on or off for new sessions; the last one on stays on */
   setAgentEnabled(id: string, on: boolean): void {
-    const enabled = this.agents.filter((a: AgentInfo) => a.disabled !== true).map((a: AgentInfo) => a.id);
+    const enabled = this.startable().map((a: AgentInfo) => a.id);
     if (!on && enabled.length === 1 && enabled[0] === id) {
       return;
     }
@@ -899,6 +924,11 @@ export class AppModel implements ListHost {
     const open = this.agents.filter((a: AgentInfo) => a.disabled !== true);
     const pick = open.find((a: AgentInfo) => a.available !== false) ?? (own.disabled === true && open.length > 0 ? open[0] : undefined);
     return pick?.id ?? preferred;
+  }
+
+  /** An agent's accounts came into view: the engine reads their quotas again */
+  refreshQuota(agent: string): void {
+    this.post({ type: 'refreshQuota', agent: agent });
   }
 
   private takeInit(state: InitState): void {

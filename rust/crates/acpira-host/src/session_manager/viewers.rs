@@ -68,7 +68,7 @@ pub(super) async fn flush_loop(weak: Weak<SessionManager>) {
 
 impl SessionManager {
   pub fn sessions(&self) -> Vec<SessionSummary> {
-    let (index, live, unread, elsewhere, deleting, trash) = {
+    let (index, live, unread, elsewhere, deleting, trash, stalled) = {
       let st = self.state.lock();
       // Run by another engine: its entry as that engine announced it (one owner per session, so ids never collide)
       let elsewhere = (!st.elsewhere.is_empty()).then(|| st.elsewhere.values().flatten().map(|s| (s.id.clone(), s.clone())).collect::<HashMap<_, _>>());
@@ -79,6 +79,9 @@ impl SessionManager {
         elsewhere,
         st.deleting.clone(),
         (!st.trash.is_empty()).then(|| st.trash.keys().cloned().collect::<HashSet<_>>()),
+        // A copy whose promotion stopped (sign-in, a missing CLI) with prompts nobody ran: listed as failed, never as
+        // a session with nothing going on, which is all its record says
+        st.stalled_copies.iter().filter(|(_, (_, stall))| !stall.queue.is_empty()).map(|(id, _)| id.clone()).collect::<HashSet<_>>(),
       )
     };
     let mark = |mut s: SessionSummary, live_state: Option<SummaryState>| {
@@ -92,19 +95,26 @@ impl SessionManager {
       if s.state != Some(SummaryState::Background) {
         s.wake_at = None;
       }
+      // An entry another engine announced carries its own; a session that neither runs nor waits has none
+      if !matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)) {
+        s.live = None;
+      }
       s
     };
     let mut merged = Vec::with_capacity(index.len());
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
         (Some(l), _) => {
-          let (state, question) = l.list_marks();
+          let crate::acp::session::view::ListRow { marks: (state, question), wake_at, completed_at, live } = l.list_row_snapshot();
           // The index entry is written with the record; the live session knows a turn's end first
-          let s = SessionSummary { question: question.then_some(true), wake_at: l.wake_at(), completed_at: l.completed_at(), ..s };
+          let s = SessionSummary { question: question.then_some(true), wake_at, completed_at, live, ..s };
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),
-        (None, None) => mark(s, None),
+        (None, None) => {
+          let failed = stalled.contains(&s.id).then_some(SummaryState::Error);
+          mark(s, failed)
+        }
       };
       merged.push(session);
     }
@@ -135,6 +145,9 @@ impl SessionManager {
   /// The serialized view of a session
   pub fn view_of(&self, id: Option<&str>) -> Option<(RawJson, bool)> {
     let id = id?;
+    if let Some(v) = self.plugin_view(id) {
+      return Some(v.view_json());
+    }
     if let Some(HostMsg::Session { session, running, .. }) = self.host_msg(id) {
       return Some((session.raw().clone(), running));
     }
@@ -149,6 +162,9 @@ impl SessionManager {
   /// The session push for one viewer, as `emit_session` would send it
   pub fn session_msg(&self, id: Option<&str>) -> Option<HostMsg> {
     let id = id?;
+    if let Some(m) = self.plugin_view_msg(id) {
+      return Some(m);
+    }
     if let Some(m) = self.host_msg(id) {
       return Some(m);
     }
@@ -161,7 +177,7 @@ impl SessionManager {
   }
 
   pub(super) fn has_view(&self, id: &str) -> bool {
-    self.host_msg(id).is_some() || self.live(id).is_some() || self.mirror_of(id).is_some()
+    self.plugin_view(id).is_some() || self.host_msg(id).is_some() || self.live(id).is_some() || self.mirror_of(id).is_some()
   }
 
   /// The newest session in the scope of a viewer's window (`shell`; None: the engine-wide one), `except` aside
@@ -220,8 +236,10 @@ impl SessionManager {
   }
 
   pub fn detach(&self, v: &Viewer) {
+    let previous = v.active_id();
     *v.sink.lock() = None;
     self.state.lock().viewers.retain(|x| x.id != v.id);
+    self.maybe_close_plugin_view(previous.as_deref());
     self.prune_host_views();
     self.sync_node_subs();
     self.viewers_moved();
@@ -254,12 +272,16 @@ impl SessionManager {
         continue;
       }
       v.emit(view.get_or_insert_with(|| s.view_msg()).clone());
-      let obs = v.state.lock().observing.clone();
-      let Some((sid, sub)) = obs.filter(|(sid, _)| *sid == s.id) else { continue };
-      if let Some((turns, rev, running)) = s.subagent_transcript(&sub) {
+      let Some((sid, sub, last_rev)) = ({
+        let vs = v.state.lock();
+        vs.observing.as_ref().filter(|(sid, _)| *sid == s.id).map(|(sid, sub)| (sid.clone(), sub.clone(), vs.last_subagent_rev))
+      }) else {
+        continue;
+      };
+      if let Some((turns, rev, running)) = s.subagent_transcript_if_newer(&sub, last_rev) {
         let fresh = {
           let mut vs = v.state.lock();
-          let fresh = vs.last_subagent_rev != Some(rev);
+          let fresh = vs.observing.as_ref().is_some_and(|(osid, osub)| *osid == sid && *osub == sub) && vs.last_subagent_rev != Some(rev);
           if fresh {
             vs.last_subagent_rev = Some(rev);
           }
@@ -289,7 +311,8 @@ impl SessionManager {
 
   /// Owner: a watched subagent's transcript goes to the engines observing it when its rev moved since the last send
   pub(super) fn publish_node(&self, s: &AcpSession, node: &str) {
-    let Some((turns, rev, running)) = s.subagent_transcript(node) else { return };
+    let Some(last_rev) = self.state.lock().node_watch.get(&(s.id.clone(), node.to_owned())).copied() else { return };
+    let Some((turns, rev, running)) = s.subagent_transcript_if_newer(node, last_rev) else { return };
     {
       let mut st = self.state.lock();
       match st.node_watch.get_mut(&(s.id.clone(), node.to_owned())) {
@@ -431,17 +454,24 @@ impl SessionManager {
 
   /// Landing on a session also reads it; callers push the session list afterwards
   pub(super) fn set_active(&self, v: &Viewer, id: Option<String>) {
-    if let Some(id) = &id {
+    if let Some(id) = &id
+      && !acpira_shared::plugins::is_plugin_view_id(id)
+    {
       self.mark_read(id);
     }
-    {
+    let left = {
       let mut st = v.state.lock();
-      if st.active_id != id {
+      let left = if st.active_id != id {
         st.observing = None;
         st.last_subagent_rev = None;
-      }
+        st.active_id.take()
+      } else {
+        None
+      };
       st.active_id = id;
-    }
+      left
+    };
+    self.maybe_close_plugin_view(left.as_deref());
     self.sync_node_subs();
   }
 

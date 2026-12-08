@@ -203,9 +203,23 @@ export function plugin(options = {}) {
     ui: {
       toast: (text, level = 'info') => request('ui/toast', { text, level }),
       ask: params => request('ui/ask', params),
-      // To this plugin's frames on every page, and text into the composer on screen
+      // To this plugin's frames on every page, and text / attachments into the composer (parked when `session` is off-screen)
       post: message => request('ui/post', { message }),
-      composer: (text, replace = false, session) => request('ui/composer', { text, replace, ...(session ? { session } : {}) }),
+      composer: (text, replace = false, session, attachments) => request(
+        'ui/composer',
+        text && typeof text === 'object'
+          ? text
+          : { text, replace, ...(session ? { session } : {}), ...(attachments ? { attachments } : {}) },
+      ),
+      open: session => request('ui/open', { session }),
+    },
+    // Native workspace rows in the session list and memory-only hosted views (`plugin:<id>:<view>`)
+    rows: {
+      set: groups => request('rows/set', { groups }),
+    },
+    view: {
+      set: params => request('view/set', params),
+      delete: id => request('view/delete', { id }),
     },
     model: {
       generate: params => request('model/generate', typeof params === 'string' ? { prompt: params } : params),
@@ -346,6 +360,8 @@ function context(p, info, signal) {
     agents: p.agents,
     schedules: p.schedules,
     ui: p.ui,
+    rows: p.rows,
+    view: p.view,
     model: p.model,
     providers: p.providers,
     accounts: p.accounts,

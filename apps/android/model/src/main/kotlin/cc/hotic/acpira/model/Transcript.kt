@@ -681,10 +681,24 @@ data class SessionSummary(
   val model: Model? = null,
   /** Only beside `background`: when a pending scheduled wake-up resumes the session (epoch ms) */
   val wakeAt: Double? = null,
+  /** Only beside `working` and `waiting`: the turn in flight, for the notification outside the app */
+  val live: Live? = null,
 ) {
   /** The model a session last ran: the wire id is its identity, the name its label */
   @Serializable
   data class Model(val id: String, val name: String = "")
+
+  /** [since]: when the turn began (epoch ms) */
+  @Serializable
+  data class Live(val since: Double? = null, val todo: Todo? = null, val ask: Ask? = null)
+
+  /** The dock's to-do list as its head row reads it; [current] is the entry in progress, else the next pending one */
+  @Serializable
+  data class Todo(val done: Int = 0, val total: Int = 0, val current: String? = null)
+
+  /** The waiting permission card and its allow-once / reject-once options, for a one-tap `permission` answer */
+  @Serializable
+  data class Ask(val blockId: String, val text: String = "", val allow: String? = null, val deny: String? = null)
 }
 
 @Serializable
@@ -754,6 +768,8 @@ data class SubagentSummary(
   /** The agent's profile / subagent type; absent when not structured */
   val role: String? = null,
   val state: SubagentState = SubagentState.unknown,
+  /** Alive child parked waiting for work (e.g. an Antigravity swarm worker on its board) */
+  val idle: Boolean? = null,
   /** The latest activity label, kept engine-side */
   val activity: String? = null,
   val toolCount: Int = 0,

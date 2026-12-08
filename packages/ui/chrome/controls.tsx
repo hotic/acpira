@@ -101,7 +101,7 @@ const block = `flex flex-col overflow-hidden rounded-lg px-3 ${cardFill}`;
 // (a card's list under its head, a footer, a group after another); the card clips both at its border. A closed fold (Collapsible.Section, inert while
 // closed) does not count as a row before: the first row after it would otherwise draw a second line on the block's top
 // rule. Not data-closed: a Collapsible.Root holding a visible row carries that too
-export const rowRules = '[&>:not([inert])~*]:relative [&>:not([inert])~*]:after:pointer-events-none [&>:not([inert])~*]:after:absolute [&>:not([inert])~*]:after:top-0 [&>:not([inert])~*]:after:inset-x-(--rule-out) [&>:not([inert])~*]:after:h-px [&>:not([inert])~*]:after:bg-(--rule-color)';
+export const rowRules = 'acp-row-rules';
 export const topRule = 'relative before:pointer-events-none before:absolute before:top-0 before:inset-x-(--rule-out) before:h-px before:bg-(--rule-color)';
 
 // A text field on a settings card (inline forms)
@@ -599,7 +599,7 @@ export function Meta({ children, title }: { children: ReactNode; title?: string 
 // A Command list (the add-model and add-host pickers) drawn as a dialog block: the list is the block and its items are
 // setting rows, the highlight running from edge to edge. Its rules stay inside the list: one past its sides would make
 // the scrolling list scroll sideways
-export const blockList = `rounded-lg ${cardFill} [&>*+*]:relative [&>*+*]:after:pointer-events-none [&>*+*]:after:absolute [&>*+*]:after:top-0 [&>*+*]:after:inset-x-0 [&>*+*]:after:h-px [&>*+*]:after:bg-line`;
+export const blockList = `acp-block-list rounded-lg ${cardFill}`;
 export const blockItem = 'min-h-(--setting-row-detail) gap-gap rounded-none px-3 py-(--setting-row-pad)';
 export function PickContent({ lead, title, desc, checked }: { lead?: ReactNode; title: ReactNode; desc?: ReactNode; checked?: boolean }) {
   return <>

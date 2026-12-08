@@ -13,7 +13,10 @@ use acpira_shared::transcript::*;
 use crate::acp::agents::lock_holder;
 use crate::acp::agents::spawn::spawn_agent;
 use crate::acp::probe::model_sources::read_model_facts;
-use crate::acp::session::errors::{AccountAuthError, RestoreFailure, classify_restore_error, error_text, is_api_key_method, is_auth};
+use crate::acp::session::errors::{
+  AccountAuthError, RestoreFailure, classify_restore_error, error_text, is_api_key_method, is_auth, is_method_missing, is_session_gone,
+  is_session_locked,
+};
 use crate::acp::session::handlers::SessionHandlers;
 use crate::acp::session::queue::{PeerTurn, PromptQueue};
 use crate::acp::session::{AcpSession, Core, StartOutcome};
@@ -25,9 +28,17 @@ use crate::i18n::{t, tp};
 use crate::util::now_iso;
 
 pub(super) const CLOSE_GRACE: Duration = Duration::from_secs(3);
-// A fresh session has nothing to replay; slow agents (Claude starting its MCP servers) answer well inside this.
-// The user-facing text (`host.newSessionTimeout`) names the same number
-const NEW_SESSION_WAIT: Duration = Duration::from_secs(90);
+// Bound session/new, session/resume and session/load: a wedged CLI (reused warm process, stalled gateway/provider)
+// would otherwise hold the session in Starting forever. The user-facing text (`host.newSessionTimeout`) names the
+// same number.
+const SESSION_OPEN_WAIT: Duration = Duration::from_secs(90);
+
+/// Whether a failed session/resume or session/load is worth retrying without Acpira's MCP server: skip errors that
+/// already establish auth failure, a missing or locked session, or an unimplemented method.
+fn should_retry_restore_without_mcp(e: &RpcError) -> bool {
+  let err = anyhow::Error::new(e.clone());
+  !is_auth(&err) && !is_session_gone(&err) && !is_session_locked(&err) && !is_method_missing(&err) && e.code != -32002
+}
 
 impl AcpSession {
   /// The plugins' prompt folders for a built-in agent session (`acpira_agent::acp::LAYERS_META`), taken as it opens.
@@ -284,7 +295,7 @@ impl AcpSession {
         };
         if plan
           && let (Some(proc), Some(sid)) = (proc, sid)
-          && let Err(e) = proc.request("session/set_mode", json!({ "sessionId": sid, "modeId": "plan" })).await
+          && let Err(e) = me.request_control(&proc, "session/set_mode", json!({ "sessionId": sid, "modeId": "plan" })).await
         {
           me.log(&format!("Failed to restore plan mode: {e}"));
         }
@@ -518,15 +529,28 @@ impl AcpSession {
             let mut c = self.core.lock();
             c.replaying = !c.state.turns.is_empty();
           }
-          let mut result = proc.request_ordered(method, req.clone()).await;
+          let mut result = match self.request_open(&proc, method, req.clone()).await {
+            Ok(answer) => answer,
+            Err(e) => {
+              self.core.lock().replaying = false;
+              return Err(e);
+            }
+          };
           // An agent that cannot start Acpira's MCP server fails a restore that carries it, and the refusal noted by
           // session/new does not outlive the sidecar: retry once without it, as session/new does
           if let Err(e) = &result
             && acpira_shared::host_tools::has_server(&req)
-            && !is_auth(&anyhow::Error::new(e.clone()))
+            && should_retry_restore_without_mcp(e)
           {
-            self.log(&format!("{method} with the Acpira MCP server failed ({e}); retrying without it"));
-            result = proc.request_ordered(method, acpira_shared::host_tools::without_server(req.clone())).await;
+            let err = anyhow::Error::new(e.clone());
+            self.log(&format!("{method} with the Acpira MCP server failed ({}); retrying without it", error_text(&err)));
+            result = match self.request_open(&proc, method, acpira_shared::host_tools::without_server(req.clone())).await {
+              Ok(answer) => answer,
+              Err(e) => {
+                self.core.lock().replaying = false;
+                return Err(e);
+              }
+            };
             if result.is_ok()
               && let Some(h) = &self.deps.host_mcp
             {
@@ -622,12 +646,13 @@ impl AcpSession {
     self.core.lock().state.commands = vec![];
     // Ordered: pi-acp re-sends the startup banner as a chunk right after this response, which must meet the recorded banner
     let req = self.session_request(&proc, None).await;
-    let (r, handoff) = match self.request_new(&proc, req.clone()).await? {
+    let (r, handoff) = match self.request_open(&proc, "session/new", req.clone()).await? {
       // An agent that cannot start Acpira's MCP server must still get a session: retry once without it, and leave it out
       // of this agent's later requests for the life of the sidecar
-      Err(e) if acpira_shared::host_tools::has_server(&req) => {
-        self.log(&format!("session/new with the Acpira MCP server failed ({e}); retrying without it"));
-        let (r, h) = self.request_new(&proc, acpira_shared::host_tools::without_server(req)).await?.map_err(anyhow::Error::new)?;
+      Err(e) if acpira_shared::host_tools::has_server(&req) && !is_auth(&anyhow::Error::new(e.clone())) => {
+        let err = anyhow::Error::new(e.clone());
+        self.log(&format!("session/new with the Acpira MCP server failed ({}); retrying without it", error_text(&err)));
+        let (r, h) = self.request_open(&proc, "session/new", acpira_shared::host_tools::without_server(req)).await?.map_err(anyhow::Error::new)?;
         if let Some(h) = &self.deps.host_mcp {
           h.refuse(&self.agent);
         }
@@ -654,14 +679,15 @@ impl AcpSession {
     Ok(())
   }
 
-  /// session/new, bounded: an agent that never answers (a reused warm process seen wedged with the request unread)
-  /// would leave the session starting forever on every page showing it. The outer error is the timeout, which skips
-  /// the retry without Acpira's MCP server; the session fails, and its retry starts a fresh process
-  async fn request_new(&self, proc: &AgentProcess, req: Value) -> Result<Result<(Value, Handoff), RpcError>> {
-    match tokio::time::timeout(NEW_SESSION_WAIT, proc.request_ordered("session/new", req)).await {
+  /// session/new, session/resume and session/load, bounded: an agent that never answers (a reused warm process wedged
+  /// with the request unread, or a stalled provider/gateway during restore) would leave the session starting forever on
+  /// every page showing it. The outer error is the timeout, which skips the retry without Acpira's MCP server; the
+  /// session fails, and its retry starts a fresh process
+  async fn request_open(&self, proc: &AgentProcess, method: &str, req: Value) -> Result<Result<(Value, Handoff), RpcError>> {
+    match tokio::time::timeout(SESSION_OPEN_WAIT, proc.request_ordered(method, req)).await {
       Ok(answer) => Ok(answer),
       Err(_) => {
-        self.log(&format!("session/new: no answer within {} s", NEW_SESSION_WAIT.as_secs()));
+        self.log(&format!("{method}: no answer within {} s", SESSION_OPEN_WAIT.as_secs()));
         // agy answers session/new only after Google's endpoints answer (loadCodeAssist, fetchAvailableModels), retrying
         // each unreachable call, so a blocked network is what outlasts the wait: point at the proxy setting
         let key = if self.vendor == Vendor::Antigravity { "host.newSessionTimeout.antigravity" } else { "host.newSessionTimeout" };
@@ -1042,5 +1068,81 @@ impl AcpSession {
       while ends.join_next().await.is_some() {}
     });
     (procs, Some(all))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::acp::session::test_support::{attach_duplex, make_session};
+  use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+  fn hermes_record(acp_id: &str) -> Value {
+    json!({
+      "id": "s-hermes", "agent": "hermes", "acpSessionId": acp_id, "cwd": "/tmp", "title": "Hermes chat",
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+      "turns": [
+        { "role": "user", "text": "hello" },
+        { "role": "agent", "blocks": [{ "type": "text", "markdown": "hi" }], "stop": "end_turn" }
+      ],
+      "controls": { "modes": [], "options": [] }, "commands": []
+    })
+  }
+
+  fn caps_init() -> Value {
+    json!({
+      "protocolVersion": 1,
+      "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } }
+    })
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn resume_timeout_clears_replaying_and_exits_starting() {
+    let (_dir, s) = make_session(hermes_record("old-sid"));
+    s.core.lock().status = SessionStatus::Starting;
+    let (_proc, _peer) = attach_duplex(&s, caps_init());
+    let err = s.open_session().await.unwrap_err();
+    assert!(err.to_string().contains("90"), "{err}");
+    assert!(!s.core.lock().replaying);
+  }
+
+  #[tokio::test]
+  async fn hermes_not_found_on_resume_rebinds_without_retrying_load() {
+    let (_dir, s) = make_session(hermes_record("old-sid"));
+    s.core.lock().status = SessionStatus::Starting;
+    let (_proc, peer) = attach_duplex(&s, caps_init());
+    let server = tokio::spawn(async move {
+      let (r, mut w) = tokio::io::split(peer);
+      let mut lines = BufReader::new(r).lines();
+      let mut methods = vec![];
+      while let Ok(Some(line)) = lines.next_line().await {
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let method = req["method"].as_str().unwrap_or("").to_owned();
+        let id = req["id"].clone();
+        methods.push(method.clone());
+        let resp = match method.as_str() {
+          "session/resume" => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32603, "message": "Internal error", "data": { "details": "not_found" } }
+          }),
+          "session/new" => json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "fresh-sid" } }),
+          _ => continue,
+        };
+        w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        if method == "session/new" {
+          break;
+        }
+      }
+      methods
+    });
+    s.open_session().await.unwrap();
+    let methods = server.await.unwrap();
+    assert_eq!(methods, vec!["session/resume", "session/new"]);
+    let c = s.core.lock();
+    assert_eq!(c.status, SessionStatus::Ready);
+    assert_eq!(c.acp_session_id.as_deref(), Some("fresh-sid"));
+    assert!(c.lineage.history_pending);
+    assert!(!c.replaying);
   }
 }

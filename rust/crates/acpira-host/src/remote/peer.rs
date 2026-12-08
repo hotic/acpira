@@ -112,7 +112,11 @@ impl PeerLink {
       "protocolVersion": SIDECAR_PROTOCOL_VERSION,
       "requestId": "peer-hello",
       // `machine`: the host keeps the built-in agent settings this machine brings under it (`remote/host_models.rs`)
-      "client": { "name": "acpira-peer", "version": me.version, "capabilities": me.capabilities, "role": "peer", "machine": super::host_store::this_machine().0 },
+      // `machineName`: what the host's pages list this machine by
+      "client": {
+        "name": "acpira-peer", "version": me.version, "capabilities": me.capabilities, "role": "peer",
+        "machine": super::host_store::this_machine().0, "machineName": super::host_store::this_machine().1,
+      },
       // The host's own home: a peer has no workspace there, and its sessions follow their folders
       "env": { "cwd": client.hello().home, "hostLanguage": me.host_language, "projects": true },
       "settings": {},

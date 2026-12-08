@@ -19,14 +19,28 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
   if (!current || current.id !== p.id || current.rev !== p.base || current.turns.length < p.keep) return undefined;
   // Loading history moves the window without advancing rev. Patch indices are relative to that window.
   if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) return undefined;
-  const tail = p.turns.slice();
+  const tailLen = p.turns.length;
+  let patchedHead: AgentTurn | undefined;
   if (p.keepBlocks !== undefined) {
     const base = current.turns[p.keep];
-    const head = tail[0];
+    const head = p.turns[0];
     if (base?.role !== 'agent' || head?.role !== 'agent' || base.blocks.length < p.keepBlocks) return undefined;
-    tail[0] = { ...head, blocks: base.blocks.slice(0, p.keepBlocks).concat(p.blocks ?? []) };
+    const extra = p.blocks;
+    const extraLen = extra ? extra.length : 0;
+    const blocks = new Array<AgentBlock>(p.keepBlocks + extraLen);
+    for (let i = 0; i < p.keepBlocks; i++) blocks[i] = base.blocks[i]!;
+    for (let i = 0; i < extraLen; i++) blocks[p.keepBlocks + i] = extra![i]!;
+    patchedHead = { ...head, blocks };
   }
-  return { ...p.view, turns: current.turns.slice(0, p.keep).concat(tail) };
+  const turns = new Array<Turn>(p.keep + tailLen);
+  for (let i = 0; i < p.keep; i++) turns[i] = current.turns[i]!;
+  if (patchedHead !== undefined) {
+    turns[p.keep] = patchedHead;
+    for (let i = 1; i < tailLen; i++) turns[p.keep + i] = p.turns[i]!;
+  } else {
+    for (let i = 0; i < tailLen; i++) turns[p.keep + i] = p.turns[i]!;
+  }
+  return { ...p.view, turns };
 }
 
 // The list patch fields from protocol.ts, which already depends on this module.

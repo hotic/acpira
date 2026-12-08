@@ -9,12 +9,15 @@ use std::collections::HashMap;
 use serde_json::{Map, Value};
 
 use acpira_shared::num::Num;
+use acpira_shared::protocol::RawJson;
+use acpira_shared::session_patch::Reuse;
 use acpira_shared::subagents::{
   StateSource, SubagentControls, SubagentCore, SubagentHarness, SubagentPeer, SubagentRecord, SubagentState, SubagentSummary,
   SubagentUsage, SubagentVisibility,
 };
 use acpira_shared::transcript::{
   AgentBlock, AgentTurn, PermissionBlock, QuestionBlock, ToolCallBlock, ToolContent, ToolKind, ToolStatus, Turn, TurnStop, UserTurn,
+  encode_for_view,
 };
 
 use crate::acp::transcript::normalize::{
@@ -175,6 +178,10 @@ struct Node {
   state: NormalizeState,
   rev: i64,
   cached: Option<(i64, SubagentSummary)>,
+  /// Cached serialized transcript array (`HostMsg::Subagent.turns`) keyed by `(summed_rev, round_count)`
+  cached_transcript: Option<(i64, usize, RawJson)>,
+  /// Incremental turn/block JSON reuse for standalone subagent transcripts
+  transcript_reuse: Reuse,
   restored: bool,
   late_logged: bool,
   /// A `SendMessage` resume of a Claude native child (`resumed_task`): claude-agent-acp drops the run's own updates, so
@@ -193,6 +200,13 @@ struct Node {
   agy_note: Option<String>,
   /// Transcript `step_index` of the last settled idle turn for an alive non-swarm Antigravity child (connection-local)
   agy_settled_step: Option<u64>,
+}
+
+impl Node {
+  /// Alive Antigravity swarm worker currently parked on its board with no in-flight tool call
+  pub(super) fn is_idle(&self) -> bool {
+    self.status == SubagentState::Running && self.agy_waiting && live_activity(&self.state.turns).is_none()
+  }
 }
 
 /// A root `SendMessage` call: an AIR client gets its first report without input and later ones without the tool name
@@ -383,6 +397,8 @@ impl SubagentTree {
         state,
         rev: r.rev.unwrap_or(1),
         cached: None,
+        cached_transcript: None,
+        transcript_reuse: Reuse::default(),
         restored: true,
         late_logged: false,
         resumed,
@@ -556,6 +572,8 @@ impl SubagentTree {
       state,
       rev: 0,
       cached: None,
+      cached_transcript: None,
+      transcript_reuse: Reuse::default(),
       restored: false,
       late_logged: false,
       resumed: false,
@@ -661,6 +679,7 @@ impl SubagentTree {
       task: n.task.clone(),
       role: n.role.clone(),
       state: n.status,
+      idle: n.is_idle().then_some(true),
       state_source: n.state_source,
       controls: SubagentControls { cancel: n.cancel },
       cancel_requested: n.cancel_requested.then_some(true),
@@ -717,6 +736,12 @@ impl SubagentTree {
     self.nodes.iter().flat_map(|n| n.state.turns.iter())
   }
 
+  /// Cheap fingerprint of all subagent summaries (node count + summed monotonic revs) so `view_encoded` skips cloning
+  /// and serializing `subagents` on streaming ticks when no subagent node changed.
+  pub fn summary_stamp(&self) -> (usize, i64) {
+    (self.nodes.len(), self.nodes.iter().fold(0i64, |acc, n| acc.wrapping_add(n.rev)))
+  }
+
   /// Node `id`'s still-running command row of `tool_call_id` (only a node's own turns can still be running)
   pub fn running_command(&self, id: &str, tool_call_id: &str) -> Option<String> {
     find_running_command(self.nodes.iter().find(|n| n.id == id)?.state.turns.iter(), tool_call_id)
@@ -733,7 +758,7 @@ impl SubagentTree {
   /// rev sums the shown rounds' revs, which only grows while they stream
   pub fn transcript(&self, id: &str) -> Option<(Vec<Cow<'_, Turn>>, i64, bool)> {
     let n = self.nodes.iter().find(|n| n.id == id)?;
-    let running = n.status == SubagentState::Running;
+    let running = n.status == SubagentState::Running && !n.is_idle();
     let mut rounds: Vec<&Node> = if let Some(h) = n.harness.as_ref() {
       let mut rounds: Vec<&Node> = self
         .nodes
@@ -761,6 +786,78 @@ impl SubagentTree {
       turns.extend(r.state.turns.iter().map(Cow::Borrowed));
     }
     Some((turns, rounds.iter().map(|r| r.rev).sum(), running))
+  }
+
+  /// Compute the serialized transcript array for node `id` only when its summed `rev` differs from `known_rev`.
+  /// Reuses the cached `RawJson` across viewers/bus publishes for the same rev, and incrementally reuses unchanged
+  /// turns and blocks via `Reuse` when a standalone child streams.
+  pub fn transcript_encoded_if_newer(&mut self, id: &str, known_rev: Option<i64>) -> Option<(RawJson, i64, bool)> {
+    let idx = self.idx(id)?;
+    let running = self.nodes[idx].status == SubagentState::Running && !self.nodes[idx].is_idle();
+    let is_standalone = self.nodes[idx].harness.is_none() && resumed_agent(&self.nodes[idx]).is_none();
+    if is_standalone {
+      let n = &mut self.nodes[idx];
+      let rev = n.rev;
+      if known_rev == Some(rev) {
+        return None;
+      }
+      if let Some((cached_rev, 1, ref json)) = n.cached_transcript
+        && cached_rev == rev
+      {
+        return Some((json.clone(), rev, running));
+      }
+      let json = encode_for_view(|| {
+        let live = match n.state.turns.split_last_mut() {
+          Some((last, before)) => n.transcript_reuse.encode(before, Some(last)),
+          None => n.transcript_reuse.encode(&[], None),
+        };
+        let raw = live.to_array_raw();
+        n.transcript_reuse.keep_turns(live);
+        raw
+      });
+      n.cached_transcript = Some((rev, 1, json.clone()));
+      return Some((json, rev, running));
+    }
+    // Multi-round summoned or resumed thread: compute summed rev & round count cheaply before serializing
+    let (rev, round_count) = {
+      let n = &self.nodes[idx];
+      if let Some(h) = n.harness.as_ref() {
+        let mut rev = n.rev;
+        let mut count = 1usize;
+        for o in &self.nodes {
+          if o.harness.as_ref().is_some_and(|oh| oh.thread == h.thread && oh.round < h.round) {
+            rev += o.rev;
+            count += 1;
+          }
+        }
+        (rev, count)
+      } else if let Some(agent) = resumed_agent(n) {
+        let mut rev = n.rev;
+        let mut count = 1usize;
+        for o in self.nodes.iter().take_while(|o| o.id != n.id) {
+          if run_of(o, agent) {
+            rev += o.rev;
+            count += 1;
+          }
+        }
+        (rev, count)
+      } else {
+        (n.rev, 1)
+      }
+    };
+    if known_rev == Some(rev) {
+      return None;
+    }
+    if let Some((cached_rev, cached_count, ref json)) = self.nodes[idx].cached_transcript
+      && cached_rev == rev
+      && cached_count == round_count
+    {
+      return Some((json.clone(), rev, running));
+    }
+    let (turns, rev, running) = self.transcript(id)?;
+    let json = encode_for_view(|| RawJson::new(&turns));
+    self.nodes[idx].cached_transcript = Some((rev, round_count, json.clone()));
+    Some((json, rev, running))
   }
 
   pub fn cancel(&mut self, id: &str) -> Option<String> {
@@ -928,5 +1025,38 @@ mod tests {
     assert_eq!(resumed_task(":generation:2"), None);
     assert_eq!(resumed_task("k1:generation:x"), None);
     assert_eq!(resumed_task("k1"), None);
+  }
+
+  #[test]
+  fn transcript_encoded_if_newer_skips_unchanged_rev_and_matches_raw_json() {
+    let record: SubagentRecord = serde_json::from_value(serde_json::json!({
+      "id": "child", "turnIndex": 0, "visibility": "session", "state": "running", "stateSource": "agent", "announcedAt": 1, "rev": 2,
+      "turns": [{ "role": "agent", "blocks": [{ "type": "text", "markdown": "hello", "streaming": true }] }]
+    }))
+    .unwrap();
+    let mut tree = SubagentTree::new(Arc::new(|_: &str| {}), ToolCtx::default(), Some(vec![record]), None, false);
+    // Matching rev returns None without encoding
+    assert!(tree.transcript_encoded_if_newer("child", Some(2)).is_none());
+    // Cold encode matches RawJson::new(&turns) byte-for-byte
+    let (raw1, rev1, _) = tree.transcript_encoded_if_newer("child", None).unwrap();
+    let (turns1, _, _) = tree.transcript("child").unwrap();
+    assert_eq!(rev1, 2);
+    assert_eq!(raw1.get(), encode_for_view(|| RawJson::new(&turns1)).get());
+    // Second viewer at same rev shares the cached Arc<RawValue>
+    let (raw1b, _, _) = tree.transcript_encoded_if_newer("child", Some(1)).unwrap();
+    assert!(Arc::ptr_eq(&raw1.0, &raw1b.0));
+
+    // Append text and bump rev: incremental Reuse splice matches fresh encoding byte-for-byte
+    if let Some(Turn::Agent(a)) = tree.nodes[0].state.turns.last_mut()
+      && let Some(AgentBlock::Text(tb)) = a.blocks.last_mut()
+    {
+      tb.markdown.push_str(" world");
+    }
+    tree.nodes[0].rev += 1;
+    let (raw2, rev2, _) = tree.transcript_encoded_if_newer("child", Some(2)).unwrap();
+    let (turns2, _, _) = tree.transcript("child").unwrap();
+    assert_eq!(rev2, 3);
+    assert_eq!(raw2.get(), encode_for_view(|| RawJson::new(&turns2)).get());
+    assert!(tree.transcript_encoded_if_newer("child", Some(3)).is_none());
   }
 }

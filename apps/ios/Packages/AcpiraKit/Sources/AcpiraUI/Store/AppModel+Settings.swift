@@ -27,7 +27,7 @@ extension AppModel {
   /// Switches an agent on or off for new sessions; the last one on stays on (the desktop greys its switch out)
   func setAgentEnabled(_ id: AgentId, _ on: Bool) {
     guard let settings else { return }
-    if !on && agents.filter({ $0.disabled != true }).map(\.id) == [id] { return }
+    if !on && launchable(agents).map(\.id) == [id] { return }
     let next = on ? settings.disabledAgents.filter { $0 != id } : settings.disabledAgents.filter { $0 != id } + [id]
     setSetting(\.disabledAgents, "disabledAgents", next)
   }
@@ -88,7 +88,7 @@ extension AppModel {
   /// The agent a new session starts on until one is picked: the asked one, else the newest session's, else the first
   /// that can start; the built-in agent without a model source is passed over while another agent can start
   func newSessionAgent(asked: AgentId?, cwd: String) -> AgentId {
-    let startable = launchable(agents).filter { $0.available != false }
+    let startable = launchable(agents)
     let canAnswer = startable.contains { !lacksModel($0.id, cwd: cwd) }
     let passed = { (id: AgentId) in canAnswer && self.lacksModel(id, cwd: cwd) }
     if let asked, !passed(asked) { return asked }

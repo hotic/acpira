@@ -90,6 +90,7 @@ export struct SessionList {
   @Local viewMenu: boolean = false;
   /** The list has moved off its top: the fade under the bar shows */
   @Local scrolled: boolean = false;
+  @Local refreshing: boolean = false;
   private listScroller: ListScroller = new ListScroller();
   /** Per open project, how many sessions past its latest few are out */
   @Local moreShown: Map<string, number> = new Map<string, number>();
@@ -324,6 +325,30 @@ export struct SessionList {
     this.moreShown = next;
   }
 
+  /** Pull-to-refresh: probes or reconnects a paired computer, else resyncs the current session list */
+  private triggerRefresh(): void {
+    if (this.refreshing) {
+      return;
+    }
+    this.refreshing = true;
+    const done = (): void => {
+      this.refreshing = false;
+    };
+    const pairing = this.model.pairing;
+    if (this.model.paired && pairing !== undefined) {
+      pairing.refresh(() => {
+        this.model.postLive({ type: 'resyncSessions' });
+      }).then(done).catch(done);
+    } else {
+      if (this.model.connection === Connection.Closed) {
+        this.model.reconnect();
+      } else {
+        this.model.postLive({ type: 'resyncSessions' });
+      }
+      setTimeout(done, 300);
+    }
+  }
+
   // The page
 
   build() {
@@ -353,41 +378,46 @@ export struct SessionList {
           .height('100%')
           .width('100%')
         } else {
-          List({ scroller: this.listScroller }) {
-            ForEach(this.entries(), (e: ListEntry) => {
-              if (e.kind === 'row' && e.session !== undefined) {
-                ListItem() {
-                  SessionRowItem({
-                    model: this.model,
-                    session: e.session,
-                    place: e.place,
-                    time: e.time,
-                    snippet: e.snippet,
-                    terms: searchTerms(this.query),
-                    divider: e.divider,
-                    nested: e.nested,
-                    active: e.session.id === this.openId,
-                    onOpen: (id: string) => this.onOpen(id)
-                  })
+          Refresh({ refreshing: this.refreshing }) {
+            List({ scroller: this.listScroller }) {
+              ForEach(this.entries(), (e: ListEntry) => {
+                if (e.kind === 'row' && e.session !== undefined) {
+                  ListItem() {
+                    SessionRowItem({
+                      model: this.model,
+                      session: e.session,
+                      place: e.place,
+                      time: e.time,
+                      snippet: e.snippet,
+                      terms: searchTerms(this.query),
+                      divider: e.divider,
+                      nested: e.nested,
+                      active: e.session.id === this.openId,
+                      onOpen: (id: string) => this.onOpen(id)
+                    })
+                  }
+                  .swipeAction({ end: { builder: () => { this.deleteAction(e.session?.id ?? ''); } }, edgeEffect: SwipeEdgeEffect.Spring })
+                } else {
+                  ListItem() {
+                    this.entry(e)
+                  }
                 }
-                .swipeAction({ end: { builder: () => { this.deleteAction(e.session?.id ?? ''); } }, edgeEffect: SwipeEdgeEffect.Spring })
-              } else {
-                ListItem() {
-                  this.entry(e)
-                }
-              }
-            }, (e: ListEntry) => e.key)
-          }
-          .id('list.sessions')
-          .scrollBar(BarState.Off)
-          .edgeEffect(EdgeEffect.Spring)
-          .contentEndOffset(ListMetrics.footH + Metrics.msgGap)
-          .onDidScroll(() => {
-            const moved = this.listScroller.currentOffset().yOffset > 0;
-            if (moved !== this.scrolled) {
-              this.scrolled = moved;
+              }, (e: ListEntry) => e.key)
             }
-          })
+            .id('list.sessions')
+            .scrollBar(BarState.Off)
+            .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+            .contentEndOffset(ListMetrics.footH + Metrics.msgGap)
+            .onDidScroll(() => {
+              const moved = this.listScroller.currentOffset().yOffset > 0;
+              if (moved !== this.scrolled) {
+                this.scrolled = moved;
+              }
+            })
+            .height('100%')
+            .width('100%')
+          }
+          .onRefreshing(() => this.triggerRefresh())
           .height('100%')
           .width('100%')
           // Rows leave under the bar through a fade, not a cut

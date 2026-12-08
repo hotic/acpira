@@ -1,5 +1,6 @@
 import AcpiraDesign
 import AcpiraFixtures
+import AcpiraLive
 import AcpiraModels
 import AcpiraSync
 import SwiftUI
@@ -15,12 +16,13 @@ public struct LaunchOptions: Sendable {
   public var theme: ColorScheme?
   public var motion: Bool
   public var locale: String?
+  public var textSize: String?
   /// `-screen chat|list|new|settings|changes|file`: the screen on launch (`changes` / `file`: the review pages over the
   /// fixture's chat)
   public var screen: String
   /// `-render closed|open|all`: draw the fixture's full-length chat into tmp/acpira-render.png instead of the screens
   public var render: String?
-  /// `-popup attach|attach.N|attach.paste|model|model.N|model.N.model|focus…|demo|ring|ring.pick|account|toast|code|lightbox|context|quotes|
+  /// `-popup attach|attach.N|attach.paste|model|model.N|model.N.model|focus…|demo|ring|ring.pick|account|rename|toast|code|lightbox|context|quotes|
   /// fold:N|menu:X,Y`: open that picker, sheet, card or fold, or play the liquid transitions, on launch (screenshots and
   /// recordings, docs/dev/ios.md)
   public var popup: String?
@@ -65,7 +67,7 @@ public struct LaunchOptions: Sendable {
     }
     let theme: ColorScheme? = switch value("-theme") { case "light": .light; case "dark": .dark; default: nil }
     return LaunchOptions(fixture: value("-fixture") ?? "showcase", theme: theme, motion: value("-motion") != "none",
-                         locale: value("-locale"), screen: value("-screen") ?? "chat", render: value("-render"),
+                         locale: value("-locale"), textSize: value("-textSize"), screen: value("-screen") ?? "chat", render: value("-render"),
                          popup: value("-popup"), replay: arguments.contains("-replay"), open: value("-open"),
                          prompt: value("-prompt"), draft: value("-draft"), engine: value("-engine"),
                          session: value("-session"), start: value("-start"), terminal: value("-terminal"),
@@ -116,6 +118,7 @@ public struct RootView: View {
   @State private var handoff = BarHandoff()
   @AppStorage(Prefs.theme) private var theme = "system"
   @AppStorage(Prefs.locale) private var locale = "auto"
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
   @AppStorage(Prefs.motion) private var motion = true
   @AppStorage(Prefs.hiddenSteps) private var hiddenSteps = ""
   @AppStorage(Prefs.stepIcons) private var stepIcons = true
@@ -136,6 +139,7 @@ public struct RootView: View {
     self.options = options
     // `-locale` pins a screenshot's language; otherwise the stored choice, then the device's
     L10n.setLocale(options.locale ?? Prefs.resolve(UserDefaults.standard.string(forKey: Prefs.locale) ?? "auto"))
+    Tokens.setTextSize(TextSize.resolve(options.textSize ?? UserDefaults.standard.string(forKey: Prefs.textSize)))
     InterFont.register()
     #if os(iOS)
     LegacyBackIndicator.install()
@@ -216,6 +220,7 @@ public struct RootView: View {
       }
       push.showing = { [weak next] computer, session in next?.computer == computer && next?.path.last == .chat(session) }
       model = next
+      LiveCenter.shared.follow(next, wire: wire, computerName: computer.name)
       // The first wire asks for permission, unless the first-run flow asks (or asked) in its own step; every wire tells
       // its computer where notifications go
       Task {
@@ -324,8 +329,9 @@ public struct RootView: View {
     shell
     // Over the whole stack, so it stays put while the pages slide under it
     .overlay { BarHandoffLayer() }
-    // A language switch redraws every screen with the new table (the settings switch the table first)
-    .id(locale)
+    // A language or text size switch redraws every screen with the new table / type scale
+    .id("\(locale)|\(options.textSize ?? textSize)")
+    .applyTextSize(options.textSize ?? textSize)
     // The window's room, outside the `.id` so a language switch keeps it (LayoutRoom)
     .measuresRoom()
     .toastLayer(model)
@@ -344,7 +350,14 @@ public struct RootView: View {
     .environment(\.openURL, openURLMemo("\(ObjectIdentifier(model).hashValue)") { [model] in
       OpenURLAction { url in model.openLink(url) || WebPage.open(url) ? .handled : .systemAction }
     })
-    .onOpenURL { url in _ = model.openLink(url) }
+    .onOpenURL { url in
+      // A tapped Live Activity opens its session like an opened notification, following its computer first
+      if let live = LiveLink.parse(url) {
+        push.opening = PushOpen(computer: live.computer ?? "", session: live.session)
+      } else {
+        _ = model.openLink(url)
+      }
+    }
     .preferredColorScheme(scheme)
     .environment(\.motionEnabled, options.motion && motion)
     .environment(\.processPrefs, ProcessPrefs(hidden: ProcessPrefs.hidden(hiddenSteps), stepIcons: stepIcons,
@@ -358,16 +371,20 @@ public struct RootView: View {
     .environment(\.clockHeld, model.clockHeld)
     .environment(\.syncing, !model.current)
     .tint(Palette.fg1)
-    .onAppear(perform: followPairing)
+    .onAppear {
+      // A development engine's model is followed from here; a paired computer's from its wire (`followPairing`)
+      LiveCenter.shared.follow(model, wire: nil, computerName: nil)
+      followPairing()
+    }
     // A chat that left the screen is no longer watched from the engine's view (its turn ending gets the unread dot)
     .onChange(of: model.path) { _, _ in model.syncWatching() }
     .onChange(of: phase) { _, now in
       // Away in the background, back once active; a passing inactive phase (the app switcher, a sheet) changes nothing
       if now == .background { model.setAway(true) } else if now == .active { model.setAway(false) }
       if now != .inactive { pairing?.front = now == .active }
-      // Back from the background, where the service closed the wire: dial the followed computer again
-      if now == .active, let pairing, pairing.connection == nil, pairing.selected != nil, pairing.link.canAutoRedial {
-        pairing.connectSelected(resuming: true)
+      // Back from the background: let the service clear background state and probe or rebuild its endpoint before dialing
+      if now == .active, let pairing {
+        pairing.resumeFromForeground()
       }
       // Notifications may have been switched in the system's Settings meanwhile
       if now == .active { Task { await push.refresh() } }
@@ -414,9 +431,10 @@ public struct RootView: View {
     case .chat(let id):
       ChatScreen(id: id)
     case .new(let agent, let cwd):
-      let folder = cwd ?? model.projects.first ?? ""
-      let start = model.newSessionAgent(asked: agent, cwd: folder)
-      NewSessionScreen(agent: start, cwd: folder, controls: model.controls(for: start, cwd: folder))
+      let form = model.newDraft(agent: agent, cwd: cwd)
+      NewSessionScreen(form: form)
+        .id(ObjectIdentifier(form))
+        .onDisappear { model.parkNewDraft(form, for: route) }
     case .changes(let id):
       ChangesScreen(sessionId: id)
     case let .file(id, path, line):

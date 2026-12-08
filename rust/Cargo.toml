@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/acpira-shared", "crates/acpira-rpc", "crates/acpira-host-base", "crates/acpira-store", "crates/acpira-plugin-build", "crates/acpira-agent", "crates/acpira-computer", "crates/acpira-host", "crates/acpira-desktop", "crates/acpira-net", "crates/acpira-gateway", "crates/acpira-mobile", "crates/acpira-mobile-ohos"]
 
 [workspace.package]
-version = "2.1.13"
+version = "2.1.14"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -44,8 +44,9 @@ flate2 = "1.1"
 gif = "0.14"
 image = { version = "0.25", default-features = false, features = ["gif", "png"] }
 # Paired devices (acpira-net, docs/dev/host-architecture.md, Remote access gateway): QUIC with hole punching and relays. Only acpira-net and the
-# gateway / mobile builds link it; the engine binary stays without it. Minor versions move together with n0's public relays
-iroh = { version = "1.4", default-features = false, features = ["tls-ring", "portmapper"] }
+# gateway / mobile builds link it; the engine binary stays without it. Minor versions move together with n0's public relays.
+# `unstable-custom-transports` adds zero dependencies and only exposes `PathSelector` (`acpira-net/src/path_selector.rs`).
+iroh = { version = "1.4", default-features = false, features = ["tls-ring", "portmapper", "unstable-custom-transports"] }
 n0-future = "0.3"
 # The gateway's `pair` command prints the pairing QR code in a terminal (a headless Mac has no settings page)
 qrcode = { version = "0.14", default-features = false }

@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { cn } from '../ui/cn';
+import { QuietEntranceContext } from '../ui/Row';
 import { gifClip, holdClip, releaseClip, type GifClip } from './gifVideo';
+
+const webkit = typeof CSS !== 'undefined' && CSS.supports('-webkit-nbsp-mode', 'space');
 
 // An <img> that plays an animated GIF as a muted looping <video> once it comes into view: WebKit decodes every GIF
 // frame on the CPU at full size (a quarter of a core for one 1280 px GIF), the video goes through the hardware
@@ -15,6 +18,11 @@ export function AnimatedImage({ src, mimeType, alt, className, fit = 'contain' }
   fit?: 'contain' | 'cover';
 }) {
   const gif = mimeType === 'image/gif';
+  const quiet = useContext(QuietEntranceContext);
+  // A remounted screenshot can have its dimensions in WebKit's cache but no decoded pixels. Paint it with the restored
+  // text instead of showing an empty border on the first tile paint. Live images and animated GIFs keep their default.
+  const [restored] = useState(() => webkit && quiet.current);
+  const decoding = restored && (mimeType === 'image/png' || mimeType === 'image/jpeg') ? 'sync' : undefined;
   const image = useRef<HTMLImageElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const [clip, setClip] = useState<GifClip>();
@@ -91,7 +99,7 @@ export function AnimatedImage({ src, mimeType, alt, className, fit = 'contain' }
   return (
     <>
       {/* A screenshot shows the GIF itself in place of the empty stand-in and leaves the player out (shareCapture.ts) */}
-      <img ref={image} src={placeholder ?? src} data-share-src={placeholder ? src : undefined} alt={alt} className={className} />
+      <img ref={image} src={placeholder ?? src} decoding={decoding} data-share-src={placeholder ? src : undefined} alt={alt} className={className} />
       {clip && (
         <video
           ref={video}

@@ -38,7 +38,7 @@ async fn linked() -> (Arc<Gateway>, Arc<Node>, Arc<Link>, tempfile::TempDir) {
   .unwrap();
   let node = phone().await;
   node.pair_link(g.open_pairing().link, "p".into(), DeviceType::Phone, "1".into(), 10_000).await.unwrap();
-  let to = ComputerAddr { id: g.endpoint().id().to_string(), relay: None, addrs: g.endpoint().bound_sockets().iter().map(ToString::to_string).collect() };
+  let to = ComputerAddr { id: g.endpoint().id().to_string(), relay: None, addrs: g.endpoint().bound_sockets().iter().map(ToString::to_string).collect(), relay_tokens: vec![] };
   let l = node.connect(to, protocol_version(), 10_000).await.unwrap();
   (g, node, l, home)
 }
@@ -190,7 +190,7 @@ fn a_webview_reaches_a_dev_server_through_the_proxy_and_a_forward() {
 fn a_computer_that_predates_tunnels_is_told_apart() {
   let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
   rt.block_on(async {
-    let old = endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![ALPN_LINK.to_vec()], bind: Some(LOOPBACK.parse().unwrap()), bypass: None })
+    let old = endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![ALPN_LINK.to_vec()], bind: Some(LOOPBACK.parse().unwrap()), port: None, bypass: None })
       .await
       .unwrap();
     let streams = Arc::new(AtomicUsize::new(0));
@@ -215,7 +215,7 @@ fn a_computer_that_predates_tunnels_is_told_apart() {
       })
     };
     let node = phone().await;
-    let to = ComputerAddr { id: old.id().to_string(), relay: None, addrs: old.bound_sockets().iter().map(ToString::to_string).collect() };
+    let to = ComputerAddr { id: old.id().to_string(), relay: None, addrs: old.bound_sockets().iter().map(ToString::to_string).collect(), relay_tokens: vec![] };
     let l = node.connect(to, protocol_version(), 10_000).await.unwrap();
     match l.open_tunnel(here()).await {
       Err(LinkFailure::Incompatible { message }) => assert!(message.contains("update Acpira on the computer"), "{message}"),

@@ -205,8 +205,9 @@ class ContractTest {
       assertTrue(fields.toSet().containsAll(leftOut), "$name leaves out fields TypeScript does not have: ${(leftOut - fields.toSet()).sorted()}")
       if (!subset) assertEquals(fields.toSet() - leftOut, kotlin, "$name does not mirror ${(fields.toSet() - leftOut - kotlin).sorted()}")
     }
-    // modelMemory stays engine-side: the engine replays a model's own picks itself
-    check(SessionView.serializer(), TS.interfaceFields(transcript, "SessionView"), setOf("modelMemory", "sidekickShapes"))
+    // modelMemory stays engine-side: the engine replays a model's own picks itself; pluginView is a desktop-only
+    // plugin-hosted session surface the phone does not render
+    check(SessionView.serializer(), TS.interfaceFields(transcript, "SessionView"), setOf("modelMemory", "sidekickShapes", "pluginView"))
     check(ViewEarlier.serializer(), TS.interfaceFields(transcript, "ViewEarlier"))
     check(SessionEarlier.serializer(), TS.interfaceFields(shared("sessionWindow.ts"), "SessionEarlier"))
     // completedAt / question feed the page's plugin style hooks; the phone has none
@@ -222,7 +223,8 @@ class ContractTest {
     check(AsyncTaskInfo.serializer(), TS.interfaceFields(transcript, "AsyncTaskInfo"))
     check(TurnUsage.serializer(), TS.interfaceFields(transcript, "TurnUsage"))
     check(TurnError.serializer(), TS.interfaceFields(transcript, "TurnError"))
-    check(UserTurn.serializer(), TS.interfaceFields(transcript, "UserTurn"), setOf("role"))
+    // author attributes speakers in desktop plugin-hosted views; the phone does not render them
+    check(UserTurn.serializer(), TS.interfaceFields(transcript, "UserTurn"), setOf("role", "author"))
     // Plugin confirmation cards are desktop-only, as on iOS
     check(AgentTurn.serializer(), TS.interfaceFields(transcript, "AgentTurn"), setOf("role", "pluginCards"))
     check(SessionCategories.serializer(), TS.interfaceFields(transcript, "SessionCategories"), setOf("projectMeta"))
@@ -426,6 +428,7 @@ private object Samples {
     WebviewMsg.DeselectSession("s1"),
     WebviewMsg.NewSession("claude", "/w", chat = true, category = "c1"),
     WebviewMsg.RenameSession("s1", "Renamed"),
+    WebviewMsg.SuggestSessionTitle("t1", "s1"),
     WebviewMsg.DeleteSession("s1", "d1"),
     WebviewMsg.RestoreSession("s1"),
     WebviewMsg.PinSession("s1", true),
@@ -520,8 +523,8 @@ private object Samples {
     """{"type":"sessions","sessions":[{"id":"s1","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z"}]}""",
     """{"type":"categories","categories":{"categories":[],"collapsedProjects":[]}}""",
     """{"type":"noSession"}""",
-    """{"type":"session","session":$view}""",
-    """{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":$view,"keep":3,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"yz"}]}}""",
+    """{"type":"session","session":$view,"evicted":["s0"]}""",
+    """{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":$view,"keep":3,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"yz"}]},"evicted":["s0"]}""",
     """{"type":"sessionEarlier","chunk":{"id":"s1","from":{"turns":3,"blocks":1},"turns":[{"role":"user","text":"go"}],"blocks":[{"type":"text","markdown":"ab"}],"earlier":{"turns":2,"blocks":0}}}""",
     """{"type":"sessionsPatch","patch":{"base":3,"rev":4,"size":2,"runs":[{"id":"s3","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z"},[0,2]]}}""",
     """{"type":"accounts","accounts":[{"id":"acc-1","agent":"claude","label":"me@example.com","addedAt":"2026-10-27T19:33:28.658Z"}]}""",
@@ -544,6 +547,7 @@ private object Samples {
     """{"type":"terminalState","id":"T","title":"sh","cols":100,"rows":30,"replay":"","exit":{"code":5,"signal":"SIGHUP"},"error":"no shell"}""",
     """{"type":"editTurnResult","requestId":"e1","error":"stale"}""",
     """{"type":"deleteSessionResult","requestId":"d1","undo":false,"error":"busy"}""",
+    """{"type":"suggestSessionTitleResult","requestId":"t1","title":"Fix the build","error":"no model"}""",
     """{"type":"appearance","appearance":{"density":"airy","motion":"none"}}""",
     """{"type":"connections","connections":[{"alias":"example-host","disabled":false,"state":"error","error":{"message":"denied"}}]}""",
     """{"type":"localDir","seq":31,"path":"/Users/me/code","parent":"/Users/me","entries":[{"name":"acpira","dir":true,"git":true}],"error":"slow"}""",

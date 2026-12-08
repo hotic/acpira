@@ -90,11 +90,13 @@ export function useExchangeRecycle(
   options: ExchangeRecycleOptions,
 ): ExchangeRecycler {
   const [recycled, setRecycled] = useState<ReadonlyMap<number, number>>(() => new Map());
-  const boxes = useRef(new Map<number, StoredBox>());
-  const elements = useRef(new Map<number, HTMLElement>());
-  const outside = useRef(new Set<number>());
-  const everRecycled = useRef(new Set<number>());
-  const revealedPins = useRef(new Set<number>());
+  const [store] = useState(() => ({
+    boxes: new Map<number, StoredBox>(),
+    elements: new Map<number, HTMLElement>(),
+    outside: new Set<number>(),
+    everRecycled: new Set<number>(),
+    revealedPins: new Set<number>(),
+  }));
   const nearObserver = useRef<IntersectionObserver | null>(null);
   const farObserver = useRef<IntersectionObserver | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -116,30 +118,30 @@ export function useExchangeRecycle(
     timer.current = undefined;
     const { enabled, pause, pinned, metricKey } = live.current;
     const scroller = scrollerRef.current;
-    if (!enabled || pause || !scroller || !outside.current.size) return;
+    if (!enabled || pause || !scroller || !store.outside.size) return;
     if (readerScrolling(scroller)) {
       timer.current = setTimeout(sweep, RECYCLE_IDLE_MS);
       return;
     }
     const selected = selectionSpans(bodyRef.current, 'data-exchange-start');
     let changed = false;
-    for (const key of outside.current) {
-      if (boxes.current.has(key) || pinned.has(key) || revealedPins.current.has(key)) continue;
+    for (const key of store.outside) {
+      if (store.boxes.has(key) || pinned.has(key) || store.revealedPins.has(key)) continue;
       if (selected.has(String(key))) continue;
-      const el = elements.current.get(key);
+      const el = store.elements.get(key);
       if (!el || !el.isConnected || hasPinnedDom(el)) continue;
       const rect = el.getBoundingClientRect();
       if (rect.height <= 0 || rect.width <= 0) continue;
-      boxes.current.set(key, { height: rect.height, width: rect.width, metricKey });
-      everRecycled.current.add(key);
+      store.boxes.set(key, { height: rect.height, width: rect.width, metricKey });
+      store.everRecycled.add(key);
       changed = true;
     }
     if (changed) {
       const next = new Map<number, number>();
-      for (const [k, b] of boxes.current) next.set(k, b.height);
+      for (const [k, b] of store.boxes) next.set(k, b.height);
       commit(next);
     }
-  }, [scrollerRef, bodyRef, commit]);
+  }, [scrollerRef, bodyRef, commit, store]);
 
   const scheduleSweep = useCallback(() => {
     if (timer.current !== undefined) return;
@@ -151,29 +153,29 @@ export function useExchangeRecycle(
     let needsRewrap = false;
     const { metricKey, rewrap } = live.current;
     for (const key of keys) {
-      if (pin) revealedPins.current.add(key);
-      const box = boxes.current.get(key);
+      if (pin) store.revealedPins.add(key);
+      const box = store.boxes.get(key);
       if (!box) continue;
-      const el = elements.current.get(key);
+      const el = store.elements.get(key);
       const width = el?.getBoundingClientRect().width;
       if (box.metricKey !== metricKey || (width !== undefined && width > 0 && Math.abs(width - box.width) > 0.5)) {
         needsRewrap = true;
       }
-      boxes.current.delete(key);
+      store.boxes.delete(key);
       changed = true;
     }
     if (changed) {
       if (needsRewrap) rewrap();
       const next = new Map<number, number>();
-      for (const [k, b] of boxes.current) next.set(k, b.height);
+      for (const [k, b] of store.boxes) next.set(k, b.height);
       commit(next);
     }
-  }, [commit]);
+  }, [commit, store]);
 
   const revealAll = useCallback(() => {
-    if (!boxes.current.size) return;
-    unrecycle([...boxes.current.keys()]);
-  }, [unrecycle]);
+    if (!store.boxes.size) return;
+    unrecycle([...store.boxes.keys()]);
+  }, [unrecycle, store]);
 
   const reveal = useCallback((keys: Iterable<number>) => {
     unrecycle(keys, true);
@@ -183,25 +185,25 @@ export function useExchangeRecycle(
   useEffect(() => {
     clearTimeout(timer.current);
     timer.current = undefined;
-    boxes.current.clear();
-    outside.current.clear();
-    everRecycled.current.clear();
-    revealedPins.current.clear();
+    store.boxes.clear();
+    store.outside.clear();
+    store.everRecycled.clear();
+    store.revealedPins.clear();
     setRecycled(prev => (prev.size ? new Map() : prev));
-  }, [options.replayKey]);
+  }, [options.replayKey, store]);
 
   // Clear explicit jump pins once the next user scroll settles, or immediately unrecycle when paused/disabled.
   useEffect(() => {
     if (!options.enabled || options.pause) {
       clearTimeout(timer.current);
       timer.current = undefined;
-      revealedPins.current.clear();
+      store.revealedPins.clear();
       revealAll();
       return;
     }
     if (options.pinned.size) unrecycle(options.pinned);
     scheduleSweep();
-  }, [options.enabled, options.pause, options.pinned, revealAll, unrecycle, scheduleSweep]);
+  }, [options.enabled, options.pause, options.pinned, revealAll, unrecycle, scheduleSweep, store]);
 
   useEffect(() => {
     const scroller = scrollerRef.current;
@@ -213,9 +215,9 @@ export function useExchangeRecycle(
         const raw = (entry.target as HTMLElement).dataset.exchangeStart;
         if (raw === undefined) continue;
         const key = Number(raw);
-        outside.current.delete(key);
-        revealedPins.current.delete(key);
-        if (boxes.current.has(key)) entering.push(key);
+        store.outside.delete(key);
+        store.revealedPins.delete(key);
+        if (store.boxes.has(key)) entering.push(key);
       }
       if (entering.length) unrecycle(entering);
     }, { root: scroller, rootMargin: NEAR_MARGIN });
@@ -227,10 +229,10 @@ export function useExchangeRecycle(
         if (raw === undefined) continue;
         const key = Number(raw);
         if (entry.isIntersecting) {
-          outside.current.delete(key);
+          store.outside.delete(key);
         } else {
-          outside.current.add(key);
-          revealedPins.current.delete(key);
+          store.outside.add(key);
+          store.revealedPins.delete(key);
           left = true;
         }
       }
@@ -239,7 +241,7 @@ export function useExchangeRecycle(
 
     nearObserver.current = near;
     farObserver.current = far;
-    for (const el of elements.current.values()) {
+    for (const el of store.elements.values()) {
       near.observe(el);
       far.observe(el);
     }
@@ -251,26 +253,26 @@ export function useExchangeRecycle(
       nearObserver.current = null;
       farObserver.current = null;
     };
-  }, [scrollerRef, unrecycle, scheduleSweep]);
+  }, [scrollerRef, unrecycle, scheduleSweep, store]);
 
   const watch = useCallback((key: number, el: HTMLElement | null) => {
-    const prev = elements.current.get(key);
+    const prev = store.elements.get(key);
     if (prev && prev !== el) {
       nearObserver.current?.unobserve(prev);
       farObserver.current?.unobserve(prev);
-      elements.current.delete(key);
+      store.elements.delete(key);
     }
     if (!el) {
-      outside.current.delete(key);
-      boxes.current.delete(key);
+      store.outside.delete(key);
+      store.boxes.delete(key);
       return;
     }
-    elements.current.set(key, el);
+    store.elements.set(key, el);
     nearObserver.current?.observe(el);
     farObserver.current?.observe(el);
-  }, []);
+  }, [store]);
 
-  const wasRecycled = useCallback((key: number) => everRecycled.current.has(key), []);
+  const wasRecycled = useCallback((key: number) => store.everRecycled.has(key), [store]);
 
   return { recycled, wasRecycled, watch, reveal, revealAll };
 }

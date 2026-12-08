@@ -218,6 +218,10 @@ pub(super) async fn project(a: &Value) -> Result<Value, WireError> {
       let bases: Vec<(String, Option<String>)> = serde_json::from_value(mapped(a.get("bases").cloned().unwrap_or(Value::Null))).unwrap_or_default();
       json!({ "files": pf::session_changes(&root, bases).await })
     }
+    "scm" => match serde_json::from_value::<acpira_shared::protocol::ScmAsk>(a.get("ask").cloned().unwrap_or(Value::Null)) {
+      Ok(ask) => crate::scm::run(std::slice::from_ref(&root), ask, false).await.map_or_else(|e| json!({ "error": e }), |reply| json!({ "reply": reply })),
+      Err(e) => return Err(WireError::new("invalid", e.to_string())),
+    },
     "searchFiles" => {
       let query = a.get("query").and_then(Value::as_str).unwrap_or("");
       json!({ "files": FILES.search(&root.to_string_lossy(), query).await })

@@ -1,11 +1,16 @@
 package cc.hotic.acpira.sync
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.Serializable
 
 // The phone's side of paired remote access (apps/ios AcpiraSync/Pairing.swift): the computers it paired with, finding
 // one on this network, pairing with a link or a code, and a wire to a paired computer's engine. The pairing screens talk
 // to `PairingService` only; the iroh-backed implementation (the app's `net` source set over acpira-mobile) conforms.
+
+/** An own relay of a paired computer and the token it asks for */
+@Serializable
+data class PairedRelay(val url: String, val token: String)
 
 /** A computer this phone paired with, kept by the service across launches */
 @Serializable
@@ -18,6 +23,8 @@ data class PairedComputer(
   val model: String? = null,
   /** Where the computer was last reachable, handed to iroh on every connect */
   val relay: String? = null,
+  /** The computer's own relays that ask for a token: given by the computer, never typed here */
+  val relayTokens: List<PairedRelay> = emptyList(),
   val addrs: List<String> = emptyList(),
   /** Epoch milliseconds */
   val pairedAt: Long = System.currentTimeMillis(),
@@ -108,6 +115,8 @@ interface PairedConnection : EngineTransport {
   fun paths(): Flow<PathKind>
   /** Why the connection ended, once it has; null while open or when closed from this side */
   fun endReason(): ConnectionError? = null
+  /** Whether the wire still carries traffic within [withinMs]; default true for transports without a probe */
+  suspend fun probe(withinMs: Long): Boolean = true
 }
 
 /** A paired computer's state as a probe saw it */
@@ -144,6 +153,16 @@ interface PairingService {
   /** The app went to the background / came back (the service closes its node after a grace, rebuilds it on return) */
   fun enterBackground() {}
   fun enterForeground() {}
+  /** Suspending foreground return: completes any node rebuild or fast-probe handoff before callers redial */
+  suspend fun enterForegroundSuspend() { enterForeground() }
+  /** Fast foreground probe of live wires after returning from a service-held background trip */
+  suspend fun probeLiveForeground() {}
+  /** Tears down the current node immediately so the next dial starts on a fresh endpoint */
+  suspend fun resetNode() {}
+  /** Emits whenever the device transitions from offline to having a satisfied network route */
+  fun networkRestored(): Flow<Unit> = emptyFlow()
+  /** Releases system callbacks, coroutines and the underlying node */
+  fun close() {}
 }
 
 /** `acpira://pair/…`, as a scan, a paste or a link opened from outside hands it over */

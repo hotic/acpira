@@ -196,6 +196,46 @@ impl LiveTurns {
       storage: Storage::Live { header, turns: self, owned: OnceLock::new() },
     }))
   }
+
+  /// Splice all encoded turns into a single JSON array (`[t0,t1,...]`), reusing every cached turn and block encoding.
+  /// Produces byte-for-byte identical JSON to `RawJson::new(&turns)`.
+  pub fn to_array_raw(&self) -> RawJson {
+    let tail_len = self.tail.as_ref().map_or(0, |t| t.bytes);
+    let count = self.before.len() + usize::from(self.tail.is_some());
+    if count == 0 {
+      return RawJson(Arc::from(RawValue::from_string("[]".to_owned()).unwrap_or_else(|_| raw(&serde_json::Value::Array(Vec::new())))));
+    }
+    let commas = count.saturating_sub(1);
+    let mut out = String::with_capacity(2 + self.before_bytes + tail_len + commas);
+    out.push('[');
+    for (idx, turn) in self.before.iter().enumerate() {
+      if idx > 0 {
+        out.push(',');
+      }
+      out.push_str(turn.get());
+    }
+    if let Some(tail) = &self.tail {
+      if !self.before.is_empty() {
+        out.push(',');
+      }
+      if tail.insert > 0
+        && let Some((head_before, head_after)) = tail.head.get().split_at_checked(tail.insert)
+      {
+        out.push_str(head_before);
+        for (idx, block) in tail.blocks.iter().enumerate() {
+          if idx > 0 {
+            out.push(',');
+          }
+          out.push_str(block.get());
+        }
+        out.push_str(head_after);
+      } else {
+        out.push_str(tail.whole().get());
+      }
+    }
+    out.push(']');
+    RawJson(Arc::from(RawValue::from_string(out).unwrap_or_else(|_| raw(&serde_json::Value::Array(Vec::new())))))
+  }
 }
 
 /// A read-only view of either representation. Only a request for the live turn whole joins its blocks.
@@ -338,16 +378,63 @@ pub fn encode_turns(before: &[&Turn], last: Option<&mut Turn>) -> (Vec<Box<RawVa
   (encoded, Some(LastTurnParts { head, blocks }))
 }
 
+/// Mutation watermarks since the last kept encoding so `Reuse::encode_dirty` reuses untouched turns and live-turn
+/// blocks in O(1) without deep `PartialEq` or keeping a duplicate `Vec<Turn>` copy in RAM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DirtyTurns {
+  /// Earliest turn index that may have been replaced, rewritten, inserted, or removed (`usize::MAX` = none).
+  pub from_turn: usize,
+  /// Earliest block index in the live last agent turn that may have been mutated (`usize::MAX` = none).
+  pub live_blocks_from: usize,
+  /// Whether non-block header fields of the live last agent turn (`stop`, `error`, `activity`, ...) may have changed.
+  pub live_head: bool,
+}
+
+impl Default for DirtyTurns {
+  fn default() -> Self {
+    Self::ALL
+  }
+}
+
+impl DirtyTurns {
+  /// Nothing changed since the last encoded view.
+  pub const CLEAN: Self = Self { from_turn: usize::MAX, live_blocks_from: usize::MAX, live_head: false };
+  /// Conservative full re-encode (initial state, edit/fork/import/replay).
+  pub const ALL: Self = Self { from_turn: 0, live_blocks_from: 0, live_head: true };
+
+  pub fn mark_all(&mut self) {
+    *self = Self::ALL;
+  }
+
+  /// Mark turn `index` and any structural changes from `index` onward as dirty.
+  pub fn mark_turn(&mut self, index: usize) {
+    self.from_turn = self.from_turn.min(index);
+  }
+
+  /// Mark block `block_index` onward of the live last agent turn as dirty (leaving earlier turns and earlier blocks clean).
+  pub fn mark_live_block(&mut self, block_index: usize) {
+    self.live_blocks_from = self.live_blocks_from.min(block_index);
+  }
+
+  /// Mark header fields of the live last agent turn as dirty.
+  pub fn mark_live_head(&mut self) {
+    self.live_head = true;
+  }
+}
+
 /// What the last encoding of a session's turns was made of, so the next one encodes only what changed. Every turn, and
 /// every block of the live turn, is compared with its copy here and keeps its encoding while equal: a streamed chunk
 /// then costs a comparison of the transcript (a fraction of encoding it) plus the blocks that changed, where
-/// `encode_turns` alone encodes every turn again on every change
+/// `encode_turns` alone encodes every turn again on every change. Callers that track mutation watermarks can use
+/// `encode_dirty` to skip deep comparisons and avoid storing the duplicate `seen` copy altogether.
 #[derive(Default)]
 pub struct Reuse {
-  /// The turns as they were last encoded, in order; the live turn with its blocks
+  /// The turns as they were last encoded, in order; the live turn with its blocks (populated only by value-comparing `encode`)
   seen: Vec<Turn>,
   /// The view those encodings went into (`keep`); None until then, and nothing is reused without it
   parts: Option<ViewParts>,
+  /// Standalone turns kept by `keep_turns` (used for subagent transcripts that emit a raw JSON array without a ViewParts header)
+  kept_turns: Option<LiveTurns>,
 }
 
 // JSON map equality ignores insertion order, which is visible in the raw patch bytes.
@@ -369,11 +456,15 @@ impl Reuse {
       }
     }
     // Taken, so an encoding that is never kept leaves nothing a later one could wrongly reuse
-    let prev = self.parts.take();
-    let prev = prev.as_ref().and_then(|p| match &p.0.storage {
-      Storage::Live { turns, .. } => Some(turns),
-      Storage::Owned(_) => None,
-    });
+    let prev_parts = self.parts.take();
+    let prev_turns = self.kept_turns.take();
+    let prev = prev_parts
+      .as_ref()
+      .and_then(|p| match &p.0.storage {
+        Storage::Live { turns, .. } => Some(turns),
+        Storage::Owned(_) => None,
+      })
+      .or(prev_turns.as_ref());
     let n = before.len() + usize::from(last.is_some());
     let mut encoded = Vec::with_capacity(n);
     let mut before_bytes = 0;
@@ -455,9 +546,90 @@ impl Reuse {
     LiveTurns { before: encoded, tail: Some(tail), before_bytes }
   }
 
+  /// `encode_turns`, byte for byte, reusing untouched turns and live-turn blocks in O(1) using caller-maintained
+  /// mutation watermarks (`dirty`). Leaves `seen` empty to avoid holding a duplicate transcript in RAM.
+  pub fn encode_dirty(&mut self, before: &[Turn], last: Option<&mut Turn>, dirty: DirtyTurns) -> LiveTurns {
+    self.seen.clear();
+    let prev_parts = self.parts.take();
+    let prev_turns = self.kept_turns.take();
+    let prev = prev_parts
+      .as_ref()
+      .and_then(|p| match &p.0.storage {
+        Storage::Live { turns, .. } => Some(turns),
+        Storage::Owned(_) => None,
+      })
+      .or(prev_turns.as_ref());
+    let n = before.len() + usize::from(last.is_some());
+    let mut encoded = Vec::with_capacity(n);
+    let mut before_bytes = 0;
+    let tail_clean = !dirty.live_head && dirty.live_blocks_from == usize::MAX;
+    let mut encode_whole = |i: usize, t: &Turn| {
+      let same = prev.filter(|_| i < dirty.from_turn).and_then(|p| {
+        p.before.get(i).or_else(|| {
+          (i == p.before.len() && tail_clean && t.as_agent().is_some()).then(|| p.tail.as_ref().map(LiveTail::whole)).flatten()
+        })
+      });
+      let fragment: Arc<RawValue> = match same {
+        Some(same) => same.clone(),
+        None => Arc::from(raw(t)),
+      };
+      before_bytes += fragment.get().len();
+      encoded.push(fragment);
+    };
+    for (i, t) in before.iter().enumerate() {
+      encode_whole(i, t);
+    }
+    let i = before.len();
+    let Some(t) = last else {
+      return LiveTurns { before: encoded, tail: None, before_bytes };
+    };
+    let Turn::Agent(a) = t else {
+      encode_whole(i, t);
+      return LiveTurns { before: encoded, tail: None, before_bytes };
+    };
+    let live = prev.filter(|p| p.before.len() == i && i < dirty.from_turn).and_then(|p| p.tail.as_ref());
+    let mut blocks: Vec<Arc<RawValue>> = Vec::with_capacity(a.blocks.len());
+    let mut block_bytes = 0;
+    for (j, b) in a.blocks.iter().enumerate() {
+      let fragment = match live.filter(|_| j < dirty.live_blocks_from).and_then(|l| l.blocks.get(j)) {
+        Some(same) => same.clone(),
+        None => Arc::from(raw(b)),
+      };
+      block_bytes += fragment.get().len();
+      blocks.push(fragment);
+    }
+    let kept = std::mem::take(&mut a.blocks);
+    let head = match live.filter(|_| !dirty.live_head) {
+      Some(same) => same.head.clone(),
+      None => Arc::from(raw(&*t)),
+    };
+    if let Turn::Agent(a) = t {
+      a.blocks = kept;
+    }
+    let split_bytes = head.get().len() + block_bytes;
+    let bytes = split_bytes + blocks.len().saturating_sub(1);
+    let mark = "\"blocks\":[]";
+    let insert = head.get().split_once(mark).filter(|(_, after)| !after.contains(mark)).map(|(before, _)| before.len() + mark.len() - 1);
+    let tail = match insert {
+      Some(insert) => LiveTail { head, blocks, insert, bytes, split_bytes, whole: OnceLock::new() },
+      None => {
+        let full: Arc<RawValue> = raw(t).into();
+        LiveTail { head, blocks, bytes: full.get().len(), insert: 0, split_bytes, whole: OnceLock::from(full) }
+      }
+    };
+    LiveTurns { before: encoded, tail: Some(tail), before_bytes }
+  }
+
   /// The view the last `encode` went into: what the next one reuses
   pub fn keep(&mut self, parts: &ViewParts) {
+    self.kept_turns = None;
     self.parts = Some(parts.clone());
+  }
+
+  /// Standalone turns from the last `encode` / `encode_dirty`: what the next one reuses (for array-only encodings)
+  pub fn keep_turns(&mut self, turns: LiveTurns) {
+    self.parts = None;
+    self.kept_turns = Some(turns);
   }
 }
 
@@ -1047,5 +1219,75 @@ mod tests {
     // an unchanged transcript still patches (controls, usage …), with no turns at all
     let p = value(&session_patch(&prev, &parts(2, vec![user("u1")])).unwrap());
     assert_eq!((p["keep"].clone(), p["turns"].clone()), (json!(1), json!([])));
+  }
+
+  #[test]
+  fn encode_dirty_matches_fresh_encoding_byte_for_byte_across_mutations() {
+    let mut r = Reuse::default();
+    let mut turns = vec![user("u1"), agent(&["a", "b"])];
+    let check = |r: &mut Reuse, rev: i64, turns: &[Turn], dirty: DirtyTurns| -> ViewParts {
+      let fresh = parts(rev, turns.to_vec());
+      let mut owned = turns.to_vec();
+      let mut last = owned.pop();
+      let live = r.encode_dirty(&owned, last.as_mut(), dirty);
+      let array_raw = live.to_array_raw();
+      assert_eq!(array_raw.get(), serde_json::to_string(turns).unwrap());
+      let snap = live.view("s".into(), 1, rev, fresh.head.clone());
+      assert_eq!(last.as_ref(), turns.last());
+      assert_eq!(whole_view(&snap.0).get(), whole_view(&fresh).get());
+      assert_eq!(snap.0.size, fresh.size());
+      let split = PartsRef::from(&snap.0).last.map(|(h, blocks)| (h.get(), blocks.iter().map(RawValue::get).collect::<Vec<_>>()));
+      let expected = fresh.last.as_ref().map(|l| (l.head.get(), l.blocks.iter().map(|b| b.get()).collect::<Vec<_>>()));
+      assert_eq!(split, expected);
+      assert!(r.seen.is_empty());
+      r.keep(&snap);
+      snap
+    };
+
+    // Initial full encode
+    let v1 = check(&mut r, 1, &turns, DirtyTurns::ALL);
+    // Streamed text chunk on last block only -> earlier turn & block 0 reused by pointer
+    turns[1] = agent(&["a", "bc"]);
+    let mut d = DirtyTurns::CLEAN;
+    d.mark_live_block(1);
+    let v2 = check(&mut r, 2, &turns, d);
+    assert!(std::ptr::eq(PartsRef::from(&v1.0).turn(0), PartsRef::from(&v2.0).turn(0)));
+    assert!(Arc::ptr_eq(&PartsRef::from(&v1.0).tail.unwrap().blocks[0], &PartsRef::from(&v2.0).tail.unwrap().blocks[0]));
+    assert!(Arc::ptr_eq(&PartsRef::from(&v1.0).tail.unwrap().head, &PartsRef::from(&v2.0).tail.unwrap().head));
+
+    // Clean re-encode (head-only metadata change)
+    let v3 = check(&mut r, 3, &turns, DirtyTurns::CLEAN);
+    assert!(Arc::ptr_eq(&PartsRef::from(&v2.0).tail.unwrap().blocks[1], &PartsRef::from(&v3.0).tail.unwrap().blocks[1]));
+
+    // Live turn modified + new user turn appended before next encode: old tail must NOT be blindly reused
+    turns[1] = agent(&["a", "bcd"]);
+    turns.push(user("u2"));
+    let mut d = DirtyTurns::CLEAN;
+    d.mark_live_block(1);
+    d.mark_turn(2);
+    check(&mut r, 4, &turns, d);
+
+    // Untouched tail followed by new agent turn: previous user turn reused, new agent turn encoded
+    turns.push(agent(&["x"]));
+    let mut d = DirtyTurns::CLEAN;
+    d.mark_turn(3);
+    check(&mut r, 5, &turns, d);
+
+    // Historical turn rewritten in place + live turn grown
+    turns[1] = agent(&["rewritten"]);
+    turns[3] = agent(&["x", "y"]);
+    let mut d = DirtyTurns::CLEAN;
+    d.mark_turn(1);
+    d.mark_live_block(1);
+    check(&mut r, 6, &turns, d);
+
+    // Truncation / retry
+    turns.truncate(2);
+    let mut d = DirtyTurns::CLEAN;
+    d.mark_turn(2);
+    check(&mut r, 7, &turns, d);
+
+    // Empty transcript
+    check(&mut r, 8, &[], DirtyTurns::ALL);
   }
 }

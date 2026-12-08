@@ -68,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import cc.hotic.acpira.logic.computerApp
 import cc.hotic.acpira.logic.computerEntryLabel
 import cc.hotic.acpira.logic.computerIcon
+import cc.hotic.acpira.logic.computerNote
 import cc.hotic.acpira.logic.computerStepParts
 import cc.hotic.acpira.logic.computerSteps
 import cc.hotic.acpira.logic.computerStepsLabel
@@ -231,8 +232,13 @@ private fun RowScope.ToolLabel(
 private fun RowScope.ComputerTarget(block: ToolCallBlock) {
   val app = computerApp(block)
   val steps = block.verbKey == "verb.computerAct" && remember(block) { computerSteps(block) }.isNotEmpty()
-  if (!steps) {
+  val note = if (!steps && block.verbKey == "verb.computerAct") computerNote(block) else null
+  if (!steps && note == null) {
     if (app != null) RowTarget(app)
+    return
+  }
+  if (app == null && note != null) {
+    RowTarget(note)
     return
   }
   Row(Modifier.weight(1f, fill = false).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(Metrics.s1)) {
@@ -243,7 +249,8 @@ private fun RowScope.ComputerTarget(block: ToolCallBlock) {
         maxLines = 1, softWrap = false, modifier = Modifier.alignByBaseline(),
       )
     }
-    ComputerSteps(block, Modifier.weight(1f, fill = false).alignByBaseline())
+    if (steps) ComputerSteps(block, Modifier.weight(1f, fill = false).alignByBaseline())
+    else if (note != null) RowTarget(note)
   }
 }
 
@@ -777,7 +784,11 @@ fun ToolGroupView(kind: GroupKind, blocks: List<ToolCallBlock>) {
     indent = false, rail = RailMode.rows, bodyTop = Metrics.s0,
     label = {
       RowLabel(toolVerb(head), shimmer = current.status == ToolStatus.pending || current.status == ToolStatus.in_progress)
-      if (kind == GroupKind.computer) TargetWithAside(computerApp(current).orEmpty(), t("computer.steps", "n" to blocks.size))
+      if (kind == GroupKind.computer) {
+        val app = computerApp(current)
+        val count = t("computer.steps", "n" to blocks.size)
+        if (app != null) TargetWithAside(app, count) else Aside(count, Modifier.alignByBaseline())
+      }
       if (names.isNotEmpty()) RowTarget(namesLabel(names), mono = true)
     },
     trailing = stat?.let { s -> { DiffStatText(s.add, s.del) } },

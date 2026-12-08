@@ -157,10 +157,14 @@ struct ComputerTarget: View {
   let block: ToolCallBlock
 
   var body: some View {
+    let app = computerApp(block)
+    let hasSteps = block.verbKey == "verb.computerAct" && !computerSteps(block).isEmpty
+    let note = !hasSteps && block.verbKey == "verb.computerAct" ? computerNote(block) : nil
     HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
       // The app keeps its width, so the steps give way before it
-      if let app = computerApp(block) { RowTarget(app).layoutPriority(0) }
-      if block.verbKey == "verb.computerAct", !computerSteps(block).isEmpty { ComputerSteps(block: block) }
+      if let app { RowTarget(app).layoutPriority(0) }
+      if hasSteps { ComputerSteps(block: block) }
+      if let note { RowTarget(note).layoutPriority(app == nil ? 0 : -1) }
     }
   }
 }

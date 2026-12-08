@@ -2,6 +2,7 @@ import AcpiraSync
 import Foundation
 import Observation
 import SwiftUI
+import Synchronization
 
 // The phone's paired computers as the screens see them: the list, the one the session list follows, every computer's
 // state, and the add-computer sheet. Everything goes through `PairingService`; the app model is not wired to it yet, it
@@ -57,19 +58,63 @@ final class PairingModel {
   @ObservationIgnored var onConnection: ((PairedComputer, any PairedConnection) -> Void)?
   @ObservationIgnored var onDemo: (() -> Void)?
   @ObservationIgnored private var dialing: Task<Void, Never>?
+  @ObservationIgnored private var dialingId: UUID?
   @ObservationIgnored private var watching: Task<Void, Never>?
+  /// Pending debounced path update for the current wire
+  @ObservationIgnored private var pathPending: Task<Void, Never>?
+  /// Last path published to `link` / `presence` for the current wire
+  @ObservationIgnored private var publishedPath: PathKind?
   /// The next dial after a wire that ended on its own (`ended`)
   @ObservationIgnored private var redial: Task<Void, Never>?
+  @ObservationIgnored private var redialId: UUID?
+  /// In-flight foreground recovery coordinating `service.enterForeground()` with auto-redial
+  @ObservationIgnored private var resumingTask: Task<Void, Never>?
+  @ObservationIgnored private var resumingId: UUID?
+  /// Listens to `service.networkRestored()` to wake backed-off redials as soon as connectivity returns
+  @ObservationIgnored private var networkObserver: Task<Void, Never>?
   /// Wires in a row that failed or ended before they settled
   @ObservationIgnored private var failures = 0
   /// Dialing again after a wire that was up got lost, as opposed to a computer that never answered
   @ObservationIgnored private var reconnecting = false
   /// The app is in front (RootView's scene phase): a wire or a dial ending as suspended there is dialed again
-  @ObservationIgnored var front = true
+  @ObservationIgnored var front = true {
+    didSet {
+      guard !front, oldValue else { return }
+      // Never dial or hold stale pre-background dials / backoff timers in the background: clearing `.connecting`
+      // ensures returning to the foreground redials immediately on the fresh foreground endpoint.
+      resumingTask?.cancel()
+      resumingTask = nil
+      resumingId = nil
+      redial?.cancel()
+      redial = nil
+      redialId = nil
+      if let activeDial = dialing {
+        activeDial.cancel()
+        dialing = nil
+        dialingId = nil
+      }
+      if connection == nil, link == .connecting {
+        link = .idle
+      }
+    }
+  }
   /// When the current wire came up
   @ObservationIgnored private var wiredAt: ContinuousClock.Instant?
   /// Whether the followed computer survives a relaunch (the preview service starts from its scenario every time)
   @ObservationIgnored private let remembers: Bool
+  @ObservationIgnored private let timing: Timing
+
+  /// Configurable timing knobs (production defaults match the static constants; tests can shorten or zero them).
+  struct Timing: Sendable {
+    var quickRedials: [Duration] = PairingModel.quickRedials
+    var firstQuietRedial: Duration = PairingModel.firstQuietRedial
+    var firstQuietRedials: Int = PairingModel.firstQuietRedials
+    var slowRedial: Duration = PairingModel.slowRedial
+    var settled: Duration = PairingModel.settled
+    var pathDebounce: Duration = PairingModel.pathDebounce
+    var refreshProbeMs: UInt64 = PairingModel.refreshProbeMs
+    var refreshWaitCap: Duration = PairingModel.refreshWaitCap
+  }
 
   static let selectedKey = "acpira.pair.selected"
   /// The waits before dialing again after a wire was lost (a network switch, a relay gone quiet). The screens stay as
@@ -84,12 +129,28 @@ final class PairingModel {
   /// A wire up this long counts as a success, so the next loss starts the quick dials over; one that keeps dropping
   /// sooner (an engine that fails right away) runs out of them
   static let settled: Duration = .seconds(10)
+  /// Debounce window for subsequent path changes on the same wire so transient Direct <-> Relay blips do not flicker
+  static let pathDebounce: Duration = .milliseconds(1_500)
+  /// Fast probe timeout used during manual pull-to-refresh on an already-connected wire
+  static let refreshProbeMs: UInt64 = 2_000
+  /// Maximum time manual pull-to-refresh holds the spinner while waiting for a fresh dial or presence update
+  static let refreshWaitCap: Duration = .seconds(3)
 
-  init(service: any PairingService, camera: PairCamera = .auto, remembers: Bool = true) {
+  init(service: any PairingService, camera: PairCamera = .auto, remembers: Bool = true, timing: Timing = Timing()) {
     self.service = service
     self.camera = camera
     self.remembers = remembers
+    self.timing = timing
     selectedId = remembers ? UserDefaults.standard.string(forKey: Self.selectedKey) : nil
+  }
+
+  isolated deinit {
+    networkObserver?.cancel()
+  }
+
+  /// Whether a foreground recovery, dial, or redial timer is active (used by lifecycle soak tests)
+  var hasActiveTask: Bool {
+    resumingTask != nil || dialing != nil || redial != nil
   }
 
   /// The computer the session list follows: the chosen one, else the most recently paired
@@ -97,16 +158,34 @@ final class PairingModel {
 
   /// Reads the paired computers, probes them and dials the followed one
   func load() async {
+    startNetworkObserver()
     computers = await service.computers()
     loaded = true
     connectSelected()
     await refreshPresence()
   }
 
+  private func startNetworkObserver() {
+    guard networkObserver == nil else { return }
+    let stream = service.networkRestored()
+    networkObserver = Task { [weak self] in
+      for await _ in stream {
+        guard !Task.isCancelled, let self else { return }
+        self.handleNetworkRestored()
+      }
+    }
+  }
+
+  private func handleNetworkRestored() {
+    guard front, connection == nil, selected != nil, resumingTask == nil, link.canAutoRedial else { return }
+    connectSelected(resuming: reconnecting)
+  }
+
   /// Every computer's state, probed side by side; the followed one keeps its live wire's word. It is not probed while
   /// its own dial or wire is up: the gateway keeps one connection per device, so a probe landing after the dial
   /// replaced the app's wire
   func refreshPresence() async {
+    if let resumingTask { await resumingTask.value }
     let service = service
     let probing = computers.filter { !($0.id == selected?.id && wired) }
     let probed = await withTaskGroup(of: (String, Presence?).self) { group in
@@ -121,9 +200,147 @@ final class PairingModel {
 
   /// The followed computer is being dialed or its wire is up
   var wired: Bool {
-    switch link {
+    if resumingTask != nil { return true }
+    return switch link {
     case .connecting, .online: true
     case .idle, .failed: false
+    }
+  }
+
+  /// Coordinates returning to the foreground: awaits `service.enterForeground()` before inspecting `connection` and
+  /// dialing, eliminating the race between `willEnterForegroundNotification` and SwiftUI's `scenePhase == .active`.
+  func resumeFromForeground() {
+    guard front, selected != nil else { return }
+    guard resumingTask == nil else { return }
+    let id = UUID()
+    resumingId = id
+    resumingTask = Task {
+      defer {
+        if resumingId == id {
+          resumingTask = nil
+          resumingId = nil
+        }
+      }
+      await service.enterForeground()
+      guard !Task.isCancelled, front, selected != nil else { return }
+      if let wire = connection {
+        if wire.endReason() != nil {
+          // The wire was closed during foreground recovery (long-background node rebuild or failed fast probe).
+          reconnecting = true
+          connectSelected(resuming: true)
+        }
+      } else if link.canAutoRedial || redial != nil {
+        connectSelected(resuming: true)
+      }
+    }
+  }
+
+  /// User-initiated refresh (home pull-to-refresh or Retry): fast-probes a live wire and awaits `onAlive` while
+  /// triggering background presence refresh; if a newer healthy wire already replaced the probed wire mid-probe,
+  /// preserves it instead of smashing it; otherwise cancels backoff, resets the endpoint, and dials immediately while
+  /// capping the spinner wait.
+  func manualRefresh(onAlive: @escaping () async -> Void = {}) async {
+    guard let computer = selected else { return }
+    if let wire = connection, wire.endReason() == nil {
+      let alive = await wire.probe(withinMs: timing.refreshProbeMs)
+      guard selected?.id == computer.id else { return }
+      if connection as AnyObject === wire as AnyObject {
+        if alive && wire.endReason() == nil {
+          await onAlive()
+          Task { await self.refreshPresence() }
+          return
+        }
+        await forceFreshDial(preserveReconnecting: true)
+        return
+      }
+      if let newer = connection, newer.endReason() == nil {
+        await onAlive()
+        Task { await self.refreshPresence() }
+        return
+      }
+      await forceFreshDial(preserveReconnecting: true)
+      return
+    }
+    await forceFreshDial(preserveReconnecting: reconnecting)
+  }
+
+  private func forceFreshDial(preserveReconnecting: Bool) async {
+    resumingTask?.cancel()
+    resumingTask = nil
+    resumingId = nil
+    redial?.cancel()
+    redial = nil
+    redialId = nil
+    dialing?.cancel()
+    dialing = nil
+    dialingId = nil
+    watching?.cancel()
+    watching = nil
+    pathPending?.cancel()
+    pathPending = nil
+    publishedPath = nil
+    connection?.close()
+    connection = nil
+    wiredAt = nil
+    failures = 0
+    if !preserveReconnecting { reconnecting = false }
+    diagnosis = nil
+    guard let computer = selected else {
+      link = .idle
+      return
+    }
+    link = .connecting
+    await service.resetNode()
+    guard front, selected?.id == computer.id else {
+      if !front, connection == nil, link == .connecting { link = .idle }
+      return
+    }
+    dial(quiet: false)
+    if let activeDial = dialing {
+      await waitUpTo(timing.refreshWaitCap, for: activeDial)
+    }
+  }
+
+  /// Waits for `task` to finish or `limit` to elapse without cancelling `task`, so pull-to-refresh never hangs forever
+  /// while still letting a slow dial finish in the background.
+  private func waitUpTo(_ limit: Duration, for task: Task<Void, Never>) async {
+    struct Gate {
+      var continuation: CheckedContinuation<Void, Never>?
+      var finished = false
+    }
+    let gate = Mutex(Gate())
+    let finish: @Sendable () -> Void = {
+      let cont = gate.withLock { g -> CheckedContinuation<Void, Never>? in
+        guard !g.finished else { return nil }
+        g.finished = true
+        defer { g.continuation = nil }
+        return g.continuation
+      }
+      cont?.resume()
+    }
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let alreadyDone = gate.withLock { g -> Bool in
+          if g.finished { return true }
+          g.continuation = continuation
+          return false
+        }
+        if alreadyDone {
+          continuation.resume()
+          return
+        }
+        let timer = Task {
+          try? await Task.sleep(for: limit)
+          finish()
+        }
+        Task {
+          await task.value
+          timer.cancel()
+          finish()
+        }
+      }
+    } onCancel: {
+      finish()
     }
   }
 
@@ -150,8 +367,15 @@ final class PairingModel {
   private func dial(quiet: Bool) {
     redial?.cancel()
     redial = nil
+    redialId = nil
     dialing?.cancel()
+    dialing = nil
+    dialingId = nil
     watching?.cancel()
+    watching = nil
+    pathPending?.cancel()
+    pathPending = nil
+    publishedPath = nil
     connection?.close()
     connection = nil
     // The up time was the closed wire's: a switch to another computer (or a new pairing) whose first dial fails is a
@@ -163,12 +387,21 @@ final class PairingModel {
     }
     if !quiet { link = .connecting }
     let service = service
+    let dialId = UUID()
+    dialingId = dialId
     dialing = Task {
+      defer {
+        if dialingId == dialId {
+          dialing = nil
+          dialingId = nil
+        }
+      }
       do {
         let wire = try await service.connect(computer)
         let updated = await service.computers()
-        guard !Task.isCancelled, selected?.id == computer.id else {
+        guard !Task.isCancelled, selected?.id == computer.id, front else {
           wire.close()
+          if !front, selected?.id == computer.id, connection == nil, link == .connecting { link = .idle }
           return
         }
         computers = updated
@@ -178,6 +411,7 @@ final class PairingModel {
         onConnection?(computer, wire)
         watch(wire, of: computer)
       } catch {
+        guard !Task.isCancelled else { return }
         let stopped = await service.diagnosis(of: computer)
         guard !Task.isCancelled, selected?.id == computer.id else { return }
         diagnosis = stopped
@@ -186,13 +420,38 @@ final class PairingModel {
     }
   }
 
-  /// The wire's path as it changes; the stream ends with the connection
+  /// The wire's path as it changes; the stream ends with the connection. The first path publishes immediately;
+  /// subsequent changes wait for `timing.pathDebounce` so transient Direct <-> Relay blips do not flicker the badge.
   private func watch(_ wire: any PairedConnection, of computer: PairedComputer) {
+    pathPending?.cancel()
+    pathPending = nil
+    publishedPath = nil
     watching = Task {
       for await path in wire.paths() {
-        link = .online(path)
-        presence[computer.id] = .online(path)
+        guard !Task.isCancelled, selected?.id == computer.id,
+              let current = connection, current as AnyObject === wire as AnyObject else { break }
+        pathPending?.cancel()
+        pathPending = nil
+        if publishedPath == nil || timing.pathDebounce <= .zero {
+          publishedPath = path
+          link = .online(path)
+          presence[computer.id] = .online(path)
+        } else if path != publishedPath {
+          let delay = timing.pathDebounce
+          pathPending = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, selected?.id == computer.id,
+                  let current = connection, current as AnyObject === wire as AnyObject else { return }
+            publishedPath = path
+            link = .online(path)
+            presence[computer.id] = .online(path)
+            pathPending = nil
+          }
+        }
       }
+      pathPending?.cancel()
+      pathPending = nil
+      publishedPath = nil
       // Only the current wire: the app model may have reported its end already
       guard !Task.isCancelled, selected?.id == computer.id, let connection, connection as AnyObject === wire as AnyObject else { return }
       // The paths can end before the frames report why (a background close is not the computer going offline)
@@ -205,6 +464,10 @@ final class PairingModel {
   func connectionEnded(_ error: ConnectionError, of wire: any PairedConnection) {
     guard let id = selected?.id, let connection, connection as AnyObject === wire as AnyObject else { return }
     watching?.cancel()
+    watching = nil
+    pathPending?.cancel()
+    pathPending = nil
+    publishedPath = nil
     // A wire that opened and then failed in words of its own (the computer's engine ended) left no failed dial to
     // tell: the computer answered, its Acpira did not carry on
     if case .other(let said) = error { diagnosis = ConnectionDiagnosis(stop: .notReady, detail: said) }
@@ -216,20 +479,27 @@ final class PairingModel {
     if let up = wiredAt {
       // A wire that was up and is lost: the quick dials, counted afresh once it had settled
       reconnecting = true
-      if ContinuousClock.now - up >= Self.settled { failures = 0 }
+      if ContinuousClock.now - up >= timing.settled { failures = 0 }
     }
     wiredAt = nil
     // The app's own background close: coming back dials again (RootView), so nothing failed and the screens wait as for
     // a dial rather than offer Retry on every return. `reconnecting` stays as set above, for that dial
     // (`connectSelected(resuming:)`): the first one on a fresh node often outlasts its deadline on a slow relay
     if error == .suspended {
+      // While `resumeFromForeground()` is awaiting `service.enterForeground()`, the service's own long-background
+      // rebuild ends the previous wire with `.suspended`. Never penalize it with backoff: `resumeFromForeground()`
+      // dials immediately on the fresh node once `enterForeground()` returns.
+      if resumingTask != nil {
+        link = .idle
+        return
+      }
       // In front it was not the background's close: a dial that ran before the service heard of the return, or a wire
       // that return closed. Dialed again from here: a view watching the link misses one that went connecting and back
       // to idle between two renders, which left the screens syncing for good
-      if front, failures < Self.quickRedials.count {
+      if front, failures < timing.quickRedials.count {
         failures += 1
         link = .connecting
-        scheduleRedial(after: Self.quickRedials[failures - 1], quiet: false, id)
+        scheduleRedial(after: timing.quickRedials[failures - 1], quiet: false, id)
       } else {
         link = .idle
       }
@@ -251,13 +521,13 @@ final class PairingModel {
         return
       }
       failures += 1
-      if reconnecting, failures <= Self.quickRedials.count {
+      if reconnecting, failures <= timing.quickRedials.count {
         link = .connecting
-        scheduleRedial(after: Self.quickRedials[failures - 1], quiet: false, id)
+        scheduleRedial(after: timing.quickRedials[failures - 1], quiet: false, id)
         return
       }
       reconnecting = false
-      scheduleRedial(after: failures <= Self.firstQuietRedials ? Self.firstQuietRedial : Self.slowRedial, quiet: true, id)
+      scheduleRedial(after: failures <= timing.firstQuietRedials ? timing.firstQuietRedial : timing.slowRedial, quiet: true, id)
     } else {
       reconnecting = false
     }
@@ -271,7 +541,15 @@ final class PairingModel {
 
   private func scheduleRedial(after wait: Duration, quiet: Bool, _ id: String) {
     redial?.cancel()
+    let redialId = UUID()
+    self.redialId = redialId
     redial = Task {
+      defer {
+        if self.redialId == redialId {
+          self.redial = nil
+          self.redialId = nil
+        }
+      }
       try? await Task.sleep(for: wait)
       // Another computer followed, a Retry tap or a new wire meanwhile
       guard !Task.isCancelled, selected?.id == id, connection == nil else { return }

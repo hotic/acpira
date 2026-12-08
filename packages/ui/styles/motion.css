@@ -211,7 +211,7 @@
    high-refresh displays; the kill switches below stop all three on their resting frame */
 .waiting-pulse { will-change: transform; animation: acp-mark-beat 1.4s steps(36, end) infinite; }
 @keyframes acp-mark-beat { 0%, 100% { transform: scale(1); } 20% { transform: scale(1.5); } 40% { transform: scale(1.1); } 55% { transform: scale(1.35); } 75% { transform: scale(1); } }
-.error-blink { will-change: opacity; animation: acp-mark-flash 3s linear infinite; }
+.error-blink { will-change: opacity; animation: acp-mark-flash 3s steps(6, end) infinite; }
 @keyframes acp-mark-flash { 0%, 64%, 76%, 88%, 100% { opacity: 1; } 70%, 82% { opacity: 0.2; } }
 .bg-orbit { will-change: transform; animation: acp-orbit 3.6s steps(72, end) infinite; }
 @keyframes acp-orbit { to { transform: rotate(1turn); } }

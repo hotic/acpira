@@ -7,7 +7,7 @@ import { splitCodexBlocks } from '../logic/Folding';
 import { ModelCatalog, vendorBrand } from '../logic/ModelCatalog';
 import { t } from '../store/L10n';
 import { AgentMark, Lucide } from './Glyphs';
-import { Prose } from './Prose';
+import { InlineText, Prose, ProseSelection } from './Prose';
 
 // apps/ios Transcript/ShareCard.swift (SharePreview.tsx ShareCard and shareCapture.ts): a reply as a watermarked
 // picture. The card is drawn off screen by the component snapshot and shown whole over the chat, where the system's
@@ -90,6 +90,7 @@ class ShareTokens {
 export class SharePayload {
   meta: ShareMeta = new ShareMeta();
   blocks: Block[] = [];
+  selection: ProseSelection | undefined = undefined;
   /** The thread's width, vp */
   cardWidth: number = 0;
 }
@@ -108,6 +109,13 @@ export struct ShareCard {
         ForEach(this.payload.blocks, (b: Block) => {
           Prose({ markdown: b.markdown ?? '' })
         }, (b: Block, i: number) => `${i}`)
+        if (this.payload.selection !== undefined) {
+          InlineText({
+            excerpt: this.payload.selection, fontSize: this.payload.selection.fontSize,
+            lineHeight: this.payload.selection.lineHeight, weight: this.payload.selection.weight,
+            ink: this.payload.selection.ink, strongInk: this.payload.selection.strongInk
+          })
+        }
       }
       .alignItems(HorizontalAlign.Start)
       .padding(Metrics.pad)

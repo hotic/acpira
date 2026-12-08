@@ -463,3 +463,88 @@ async fn the_check_refuses_a_runtime_that_speaks_another_protocol() {
   let e = probe("rt", "h1", &a.dir, &silent, &root.path().join(".data"), Arc::new(|_: &str| {})).await.unwrap_err();
   assert!(e.contains("no answer") && t.elapsed() < INIT_TIMEOUT + Duration::from_secs(4), "{e}");
 }
+
+const SURFACES_PLUGIN: &str = r#"
+import { definePlugin } from '@acpira/plugin';
+export default definePlugin({
+  methods: {
+    publish: async (_p: unknown, ctx: any) => {
+      await ctx.rows.set([{
+        folder: '/Users/dev/app/',
+        rows: [{
+          id: 'r1',
+          lead: { kind: 'icon', icon: 'workflow' },
+          title: 'Pipeline',
+          children: [{ id: 'c1', lead: { kind: 'avatar', text: 'A', hue: 210, ring: 'working' }, name: 'Ada', title: 'Build', state: 'working', view: 's1' }],
+        }],
+      }]);
+      const v = await ctx.view.set({
+        id: 's1',
+        title: 'Build Stage',
+        subtitle: 'Ada',
+        lead: { kind: 'avatar', text: 'A', hue: 210, ring: 'working' },
+        cwd: '/Users/dev/app',
+        gate: { line: 'Read-only preview', action: { label: 'Claim' } },
+        turns: [{ role: 'user', author: { name: 'Ada', hue: 210 }, text: 'Starting' }],
+      });
+      await ctx.ui.composer({
+        text: 'Handoff: ',
+        replace: true,
+        session: 'sess-next',
+        attachments: [{ kind: 'text', name: 'handoff.md', text: '# Notes' }],
+      });
+      await ctx.ui.open(v.session);
+      return v;
+    },
+    drop_view: async (_p: unknown, ctx: any) => ctx.view.delete('s1'),
+  },
+});
+"#;
+
+#[tokio::test]
+async fn rows_views_open_and_composer_attachments_roundtrip_and_clear_on_stop() {
+  use acpira_shared::protocol::HostMsg;
+  let Some((root, rt)) = setup() else { return };
+  let pushed: Arc<parking_lot::Mutex<Vec<HostMsg>>> = Arc::new(parking_lot::Mutex::new(Vec::new()));
+  let pushed_sink = pushed.clone();
+  let _page_id = rt.subscribe_pages(Arc::new(move |m| pushed_sink.lock().push(m)));
+
+  let dir = root.path().join("team");
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("plugin.ts"), SURFACES_PLUGIN).unwrap();
+  let json = r#"{ "schema": 1, "id": "team", "version": "1.0.0", "description": "d",
+    "contributes": { "runtime": { "main": "plugin.ts", "methods": ["publish", "drop_view", "rows.open"] } } }"#;
+  let (m, mut f) = manifest::parse(json.as_bytes()).unwrap();
+  manifest::check(&m, "team", &dir, &|p| p == "node", &mut f);
+  assert!(f.ok(), "{f:?}");
+  rt.sync(&[Arc::new(Active { id: "team".into(), hash: "h1".into(), dir, manifest: m })]).await;
+
+  let res = rt.rpc("team", "publish", json!(null), "page").await.unwrap();
+  assert_eq!(res["session"], "plugin:team:s1");
+  assert_eq!(rt.plugin_rows().len(), 1);
+  assert_eq!(rt.plugin_rows()[0].folder, "/Users/dev/app");
+  let view = rt.surfaces().get_view("plugin:team:s1").expect("hosted view stored");
+  assert_eq!(view.cwd(), "/Users/dev/app");
+  assert_eq!(view.meta().and_then(|m| m.gate.as_ref()).map(|g| g.line.as_str()), Some("Read-only preview"));
+
+  let msgs = pushed.lock().clone();
+  assert!(msgs.iter().any(|m| matches!(m, HostMsg::PluginRows { groups } if groups.len() == 1)), "expected PluginRows push");
+  assert!(
+    msgs.iter().any(|m| matches!(m, HostMsg::PluginComposer { plugin, text, replace: true, session, attachments }
+      if plugin == "team" && text == "Handoff: " && session.as_deref() == Some("sess-next") && attachments.len() == 1)),
+    "expected PluginComposer push with attachment"
+  );
+  assert!(
+    msgs.iter().any(|m| matches!(m, HostMsg::PluginOpen { plugin, session } if plugin == "team" && session == "plugin:team:s1")),
+    "expected PluginOpen push"
+  );
+
+  let del = rt.rpc("team", "drop_view", json!(null), "page").await.unwrap();
+  assert_eq!(del["deleted"], true);
+  assert!(rt.surfaces().get_view("plugin:team:s1").is_none());
+
+  // Disabling the plugin drops its live rows and broadcasts an empty PluginRows list
+  rt.sync(&[]).await;
+  assert!(rt.plugin_rows().is_empty());
+  assert!(matches!(pushed.lock().last(), Some(HostMsg::PluginRows { groups }) if groups.is_empty()));
+}

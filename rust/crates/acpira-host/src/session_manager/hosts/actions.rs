@@ -368,6 +368,19 @@ impl SessionManager {
       }
       return Some(if sent { Ok(()) } else { Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &f.alias)]))) });
     }
+    // A fork is a new session of the machine it is asked on, wherever its source runs: started here whenever a new
+    // session of its agent in that folder would be (`runs_here_on_ssh`), on this machine's login. Only an agent that
+    // runs on the host alone is forked there
+    if let W::ForkSession { session_id, turn_index, agent } = m
+      && let Some(run) = self.host_of(session_id)
+    {
+      let listed = run.items.lock().iter().find(|s| &s.id == session_id).map(|s| s.agent.clone());
+      if let Some(target) = agent.clone().or(listed)
+        && self.runs_here_on_ssh(&target, &run.alias).await
+      {
+        return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone()).await);
+      }
+    }
     let explicit = session_id_of(m).or_else(|| list_target(m));
     let target = explicit.clone().or_else(|| v.active_id().filter(|_| is_forwarded(m)))?;
     let run = match self.host_of(&target) {
@@ -400,6 +413,14 @@ impl SessionManager {
       }
       Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &run.alias)])))
     })
+  }
+
+  /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the record only, and the
+  /// fork is this machine's own session in the host's folder
+  async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, turn_index: i64, agent: Option<String>) -> Result<()> {
+    let source = run.record(id).await?;
+    let running = matches!(self.host_msg(id), Some(HostMsg::Session { running: true, .. }));
+    self.fork_record(v, source, running, Some(run), turn_index, agent).await
   }
 
   /// A viewer lands on a session: a host's own is shown through the host's engine. False when it is not a host's

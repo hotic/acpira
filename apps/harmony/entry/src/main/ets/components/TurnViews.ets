@@ -1,3 +1,4 @@
+import { image } from '@kit.ImageKit';
 import { WebMetrics, Metrics } from '../design/Tokens';
 import { AgentBlock, Turn } from '../wire/Wire';
 import { asTurn, Attachment, Block, SubagentSummary, TurnX } from '../wire/Blocks';
@@ -11,7 +12,8 @@ import { processLook } from '../store/Prefs';
 import { ThreadContext } from '../store/Thread';
 import { Bubble } from './Bubble';
 import { PermissionCard, PlanDocumentCard, showsTurnActions, TurnActions } from './Cards';
-import { Prose } from './Prose';
+import { Prose, ProseSelection } from './Prose';
+import { captureShare, shareBlocks, shareMeta, SharePayload, SharePreview } from './ShareCard';
 import { CompactionRow, GoalMilestone, itemSig, NoticeRow, OutcomeRow, ProcessHistory, SteeredMessage } from './ProcessViews';
 import { folds, RowSpec, TapRow } from './Rows';
 import { ChildPermissions, DelegatedSubagents, SubagentGroup } from './SubagentViews';
@@ -101,6 +103,32 @@ export struct AgentMessage {
     (planId: string, optionId: string, configId: string, value: string) => {};
   @Event onFork: (turnIndex: number) => void = (turnIndex: number) => {};
   @Event onRetry: () => void = () => {};
+  @Local shot: image.PixelMap | undefined = undefined;
+  private sharing: boolean = false;
+
+  // The turn owns the preview so it survives a replaced streaming paragraph.
+  private share(selection?: ProseSelection): void {
+    if (this.sharing) {
+      return;
+    }
+    const payload = new SharePayload();
+    payload.meta = shareMeta(this.thread.title, this.thread.agent, this.thread.controls, this.turnX());
+    payload.selection = selection;
+    if (selection === undefined) {
+      payload.blocks = shareBlocks(this.turnX());
+    }
+    payload.cardWidth = Metrics.contentW;
+    this.sharing = true;
+    captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
+      this.sharing = false;
+      this.shot = picture;
+    });
+  }
+
+  @Builder
+  sharePreview() {
+    SharePreview({ picture: this.shot, onClose: () => { this.shot = undefined; } })
+  }
 
   turnX(): TurnX {
     return asTurn(this.turn);
@@ -185,7 +213,8 @@ export struct AgentMessage {
               delegations: this.placement.byId,
               all: this.subagents,
               models: this.sidekick,
-              onPermission: this.onPermission
+              onPermission: this.onPermission,
+              onScreenshot: (selection: ProseSelection) => this.share(selection)
             })
           }
           if (section.plan !== undefined) {
@@ -202,9 +231,8 @@ export struct AgentMessage {
       }, (section: PlanSection) => sectionSig(section))
       if (showsTurnActions(this.turnX(), this.running)) {
         TurnActions({
-          turn: this.turnX(), retry: this.thread.retry === this.index, actions: this.actions, title: this.thread.title,
-          agent: this.thread.agent, controls: this.thread.controls, shown: this.actionsShown(),
-          onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index)
+          turn: this.turnX(), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
         })
       }
     }
@@ -215,6 +243,11 @@ export struct AgentMessage {
       if (this.revealable()) {
         this.thread.toggleReveal(this.index);
       }
+    })
+    .bindContentCover(this.shot !== undefined, this.sharePreview(), {
+      modalTransition: ModalTransition.ALPHA,
+      backgroundColor: Color.Black,
+      onDisappear: () => { this.shot = undefined; }
     })
   }
 }
@@ -235,6 +268,7 @@ struct CodexMessage {
   @Param all: SubagentSummary[] = [];
   @Param models: SidekickModels = new SidekickModels();
   @Event onPermission: (blockId: string, optionId: string) => void = (blockId: string, optionId: string) => {};
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
 
   @Computed
   get split(): CodexSplit {
@@ -266,7 +300,7 @@ struct CodexMessage {
       }
       ForEach(this.split.reply, (b: Block) => {
         if ((b.markdown ?? '').trim().length > 0) {
-          Prose({ markdown: b.markdown ?? '', streaming: b.streaming === true })
+          Prose({ markdown: b.markdown ?? '', streaming: b.streaming === true, onScreenshot: this.onScreenshot })
         }
       }, (b: Block, i: number) => `${i}:${blockSig(b)}`)
       // A compaction run after the reply was written: a status row under it, outside the fold

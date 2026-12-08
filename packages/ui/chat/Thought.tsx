@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Brain } from 'lucide-react';
 import type { TextBlock, ThoughtBlock } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
@@ -41,6 +41,7 @@ export const Thought = memo(function Thought({ block }: { block: ThoughtBlock })
 function ThoughtBody({ block, className }: { block: ThoughtBlock; className?: string }) {
   const fade = useScrollFade<HTMLDivElement>();
   const ref = useRef<HTMLDivElement>(null);
+  const innerRef = useRef<HTMLDivElement>(null);
   const setRef = useCallback((element: HTMLDivElement | null) => {
     ref.current = element;
     return fade(element);
@@ -48,23 +49,50 @@ function ThoughtBody({ block, className }: { block: ThoughtBlock; className?: st
   // Prose memoizes on the block reference: rebuild it only when the thought itself changed
   const text = useMemo<TextBlock>(() => ({ type: 'text', markdown: block.text.trimEnd(), streaming: block.streaming }), [block.text, block.streaming]);
   // Past --thought-body-max the text grows inside its own scrollport: follow the tail while the text is still
-  // being drawn, and release once the reader scrolls up inside it (the command output rule)
+  // being drawn, and release once the reader scrolls up inside it (the command output rule).
+  // Observe the inner prose wrapper via ResizeObserver (post-layout, pre-paint) only while streaming/draining
+  // so streaming characters never force synchronous layout via MutationObserver and settled thoughts keep 0 observers.
   const pinned = useRef(true);
+  const selfScrolled = useRef(false);
+  const streamingRef = useRef(!!block.streaming);
+  streamingRef.current = !!block.streaming;
   const busy = useRef(!!block.streaming);
-  const onBusy = useCallback((value: boolean) => { busy.current = value; }, []);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    // Prose paces the text inside its own renders (and mounts nothing until the first characters), so follow
-    // the rendered DOM rather than this component's props
-    const observer = new MutationObserver(() => {
-      if (busy.current && pinned.current) el.scrollTop = el.scrollHeight;
-    });
-    observer.observe(el, { childList: true, characterData: true, subtree: true });
-    return () => observer.disconnect();
+  const [watching, setWatching] = useState(!!block.streaming);
+  if (block.streaming && !watching) setWatching(true);
+  const onBusy = useCallback((value: boolean) => {
+    busy.current = value;
+    if (value) setWatching(true);
+    else if (!streamingRef.current) setWatching(false);
   }, []);
-  return <div ref={setRef} onScroll={e => { const el = e.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+  useEffect(() => {
+    if (!watching) return;
+    const el = ref.current;
+    const inner = innerRef.current;
+    if (!el || !inner || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (!busy.current || !pinned.current) return;
+      const prevTop = el.scrollTop;
+      el.scrollTop = el.scrollHeight;
+      if (el.scrollTop !== prevTop) selfScrolled.current = true;
+    });
+    observer.observe(inner);
+    return () => {
+      selfScrolled.current = false;
+      observer.disconnect();
+    };
+  }, [watching]);
+  const onUserInput = () => { selfScrolled.current = false; };
+  return <div ref={setRef}
+    onWheel={onUserInput}
+    onPointerDown={onUserInput}
+    onTouchMove={onUserInput}
+    onKeyDown={onUserInput}
+    onScroll={e => {
+      if (selfScrolled.current) { selfScrolled.current = false; return; }
+      const el = e.currentTarget;
+      pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    }}
     className={cn('max-h-(--thought-body-max) overflow-y-auto scroll-fade scroll-thin', className)}>
-    <Prose block={text} tone="thought" onBusy={onBusy} />
+    <div ref={innerRef}><Prose block={text} tone="thought" onBusy={onBusy} /></div>
   </div>;
 }

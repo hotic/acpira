@@ -69,11 +69,8 @@ struct Composer: View {
   @State private var fullEditor = false
   /// The editor closed for a file page rather than back to the card
   @State private var leftEditor = false
-  /// The card shows a plain plate for its glass: from the moment a picker opens over it until the last drop is home
-  @State private var plate = false
-  /// The plate's fill, which outlives `plate`: glass coming back materialises over a few frames, so a plate cut the
-  /// moment the glass returned left the card empty in between and it flashed dark, then bright again
-  @State private var plateFill = false
+  /// Keeps the card's glass out of the picker until its closing drops reach the chip.
+  @State private var holdingPlate = false
   @Environment(FileSearch.self) private var files: FileSearch?
   @Environment(\.mentionPersonas) private var personas
   @Environment(\.compactAt) private var compactAt
@@ -240,6 +237,8 @@ struct Composer: View {
   /// container (`gooGlass()`), over a dim the bar spreads under itself
   var body: some View {
     let corner = expanded ? Metrics.rComposer : Metrics.barCtl / 2
+    // Focus or a draft can expand the card after the picker opened. Drop the glass in that same frame.
+    let plate = receded || holdingPlate
     let line = (Metrics.barCtl - TypeScale.field.lineHeight) / 2
     let room = chipTop - Metrics.s2
     return VStack(alignment: .leading, spacing: Metrics.s1_5) {
@@ -273,11 +272,8 @@ struct Composer: View {
           .animation(recedeCurve) { $0.opacity(goo != nil ? Metrics.gooRecede : 1).blur(radius: receded ? Metrics.s1 : 0) }
           // Strip tiles scrolled to the side end at the card's rounded edge
           .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
-          // Under the beans the glass gives way to a plain plate, dimmed with the page: beans over glass in the same
-          // container melt into it, over a plate they stay whole. The chips keep their own glass circles, so the beans
-          // still leave the chip. Glass cannot fade, so the plate stands in for it at once, outlined as a card, and the
-          // glass only comes back once the last drop is home: dropped while the plate faded in, the card was gone for
-          // a moment, and back as the beans left, the drops crossed sharp glass on their way home
+          // In the same glass container, overlapping beans melt into the card. A dimmed plate keeps their circles
+          // distinct until the last drop is home, then its fill fades over the returning glass.
           .background {
             let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
             ZStack {
@@ -286,9 +282,9 @@ struct Composer: View {
               // into on the way back
               shape.fill(Palette.cardBg)
                 .overlay(shape.strokeBorder(Palette.cardLine))
-                .opacity(plateFill ? 1 : 0)
+                .opacity(plate ? 1 : 0)
                 // In at once with the picker, out over the glass as it materialises
-                .animation(plateFill || !motion ? nil : Motion.plateOut, value: plateFill)
+                .animation(plate || !motion ? nil : Motion.plateOut, value: plate)
               shape.fill(Palette.gooDim)
                 .animation(recedeCurve) { $0.opacity(receded ? 1 : 0) }
             }
@@ -394,13 +390,12 @@ struct Composer: View {
     .onChange(of: focusKey) { _, key in if key != nil { focusField() } }
     // A photo preview ends typing; closing it must not request the keyboard again after the chat has reappeared.
     .onChange(of: media.lightbox?.item?.id) { _, item in if item != nil { focused = false } }
-    // The plate stands in for the card's glass as a picker opens over it, until its last drop is home
-    .onChange(of: goo) { _, now in if now != nil, expanded { plate = true; plateFill = true } }
-    .task(id: goo) {
-      guard goo == nil, plate, (try? await Task.sleep(for: .seconds(motion ? Motion.gooHome : 0))) != nil else { return }
-      // The glass first, the plate's fill fading out over it after
-      plate = false
-      plateFill = false
+    .task(id: receded) {
+      if !receded, holdingPlate, motion {
+        // Reopening over the card cancels the pending return to glass.
+        guard (try? await Task.sleep(for: .seconds(Motion.gooHome))) != nil else { return }
+      }
+      holdingPlate = receded
     }
     // The card follows focus that comes or goes some other way (the keyboard swiped away, a pick that sets `focused`)
     .onChange(of: focused) { _, now in

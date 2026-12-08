@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use acpira_shared::protocol::{FileHit, ProjectChange, ProjectEditOp, ProjectEntry};
+use acpira_shared::protocol::{FileHit, ProjectChange, ProjectEditOp, ProjectEntry, ScmAsk, ScmReply};
 use acpira_shared::remote::parse_remote_folder;
 use serde_json::{Value, json};
 
@@ -112,6 +112,21 @@ impl Workspace {
     match self {
       Workspace::Local(root) => project_files::head_text(root, rel).await,
       Workspace::Remote { client, path } => Self::call(client.as_ref(), path, "headText", json!({ "rel": rel })).await.ok().and_then(|v| Self::field(&v, "text")),
+    }
+  }
+
+  /// One ask of the source control tab (`scm::run`). `others`: the project's other folders on this machine, whose
+  /// repositories are listed with the folder's own; a host's folder stands alone
+  pub async fn scm(&self, others: &[PathBuf], ask: ScmAsk) -> Result<ScmReply, String> {
+    match self {
+      Workspace::Local(root) => {
+        let folders: Vec<PathBuf> = std::iter::once(root.clone()).chain(others.iter().cloned()).collect();
+        crate::scm::run(&folders, ask, true).await
+      }
+      Workspace::Remote { client, path } => {
+        let v = Self::call(client.as_ref(), path, "scm", json!({ "ask": ask })).await.map_err(|e| e.code())?;
+        Ok(Self::field(&v, "reply"))
+      }
     }
   }
 

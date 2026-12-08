@@ -36,6 +36,10 @@ struct Desk {
 
 impl Desk {
   async fn start(with_engine: bool) -> Desk {
+    Desk::start_on(with_engine, Relays::Off).await
+  }
+
+  async fn start_on(with_engine: bool, relays: Relays) -> Desk {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("agents.json"), "{}").unwrap();
     let engine = with_engine
@@ -50,7 +54,7 @@ impl Desk {
     let g = Gateway::start(Opts {
       home: home.path().to_path_buf(),
       engine: link,
-      relays: Some(Relays::Off),
+      relays: Some(relays),
       bind: Some(LOOPBACK.parse().unwrap()),
       ssh: None,
       log: Arc::new(|l: &str| eprintln!("gateway: {l}")),
@@ -62,7 +66,7 @@ impl Desk {
 
   /// Where the Bonjour record would say the computer is
   fn addr(&self) -> ComputerAddr {
-    ComputerAddr { id: self.g.endpoint().id().to_string(), relay: None, addrs: self.g.endpoint().bound_sockets().iter().map(ToString::to_string).collect() }
+    ComputerAddr { id: self.g.endpoint().id().to_string(), relay: None, addrs: self.g.endpoint().bound_sockets().iter().map(ToString::to_string).collect(), relay_tokens: vec![] }
   }
 
   async fn stop(self) {
@@ -137,7 +141,7 @@ fn pairs_by_link_reaches_the_engine_and_learns_it_was_revoked() {
     // The window took one pairing
     assert_eq!(node.pair_link(link, "again".into(), DeviceType::Phone, "1.0".into(), 10_000).await, Err(PairFailure::Closed));
 
-    let to = ComputerAddr { id: paired.id.clone(), relay: paired.relay.clone(), addrs: paired.addrs.clone() };
+    let to = ComputerAddr { id: paired.id.clone(), relay: paired.relay.clone(), addrs: paired.addrs.clone(), relay_tokens: vec![] };
     // A protocol this gateway does not speak is told apart before any envelope
     match node.connect(to.clone(), protocol_version() + 1, 10_000).await {
       Err(LinkFailure::Incompatible { message }) => assert!(message.contains("update Acpira on the computer"), "{message}"),
@@ -229,7 +233,7 @@ fn a_computer_nobody_answers_for_is_offline() {
     // Nowhere to dial at all, and an address where nothing listens
     for addrs in [vec![], vec!["127.0.0.1:9".to_owned()]] {
       let t = std::time::Instant::now();
-      match node.connect(ComputerAddr { id: stranger.clone(), relay: None, addrs }, protocol_version(), 1_500).await {
+      match node.connect(ComputerAddr { id: stranger.clone(), relay: None, addrs, relay_tokens: vec![] }, protocol_version(), 1_500).await {
         Err(e) => assert_eq!(e, LinkFailure::Offline),
         Ok(_) => panic!("connected to nobody"),
       }
@@ -238,10 +242,10 @@ fn a_computer_nobody_answers_for_is_offline() {
       assert!(t.elapsed() < Duration::from_secs(5), "the deadline holds: {:?}", t.elapsed());
     }
     assert_eq!(
-      node.pair_code(ComputerAddr { id: stranger, relay: None, addrs: vec!["127.0.0.1:9".into()] }, "123456".into(), "x".into(), DeviceType::Phone, "1".into(), 1_500).await,
+      node.pair_code(ComputerAddr { id: stranger, relay: None, addrs: vec!["127.0.0.1:9".into()], relay_tokens: vec![] }, "123456".into(), "x".into(), DeviceType::Phone, "1".into(), 1_500).await,
       Err(PairFailure::Unreachable)
     );
-    assert!(matches!(node.connect(ComputerAddr { id: "nope".into(), relay: None, addrs: vec![] }, 1, 1_000).await, Err(LinkFailure::Other { .. })));
+    assert!(matches!(node.connect(ComputerAddr { id: "nope".into(), relay: None, addrs: vec![], relay_tokens: vec![] }, 1, 1_000).await, Err(LinkFailure::Other { .. })));
     assert!(matches!(acpira_mobile::start_node(vec![1, 2, 3], RelayChoice::Off).await, Err(acpira_mobile::NodeFailure::BadKey)));
     node.close().await;
   });
@@ -262,6 +266,206 @@ fn a_closed_link_ends_cleanly() {
     let l = node.connect(desk.addr(), protocol_version(), 10_000).await.unwrap();
     node.close().await;
     assert_eq!(end_of(&l).await, Ok(None));
+    desk.stop().await;
+  });
+}
+
+#[test]
+fn non_custom_gateway_sends_addresses_on_open_and_pushes_updates() {
+  quiet_engine();
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    let desk = Desk::start(true).await;
+    desk.g.endpoint().add_external_addr("192.168.50.10:42424".parse().unwrap()).await;
+    // Wait until the endpoint actor publishes the external address before connecting
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while desk.g.addresses().is_none() && tokio::time::Instant::now() < deadline {
+      tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let node = phone().await;
+    node.pair_link(desk.g.open_pairing().link, "p".into(), DeviceType::Phone, "1".into(), 10_000).await.unwrap();
+    let l = node.connect(desk.addr(), protocol_version(), 10_000).await.unwrap();
+
+    // Initial Control::Addresses arrives immediately after Welcome even without Relays::Custom
+    match tokio::time::timeout(Duration::from_secs(5), l.recv()).await.unwrap().unwrap() {
+      Some(LinkEvent::Addresses { relay: None, addrs, relay_tokens }) => {
+        assert_eq!(addrs, ["192.168.50.10:42424"]);
+        assert!(relay_tokens.is_empty());
+      }
+      other => panic!("expected initial addresses event: {other:?}"),
+    }
+
+    // After hello, live address changes on the gateway are pushed after the debounce window
+    l.send(hello()).await.unwrap();
+    envelope(&l, "helloOk").await;
+    desk.g.endpoint().add_external_addr("192.168.50.11:42424".parse().unwrap()).await;
+    let pushed = tokio::time::timeout(Duration::from_secs(8), async {
+      loop {
+        if let Ok(Some(LinkEvent::Addresses { addrs, relay_tokens, .. })) = l.recv().await {
+          return (addrs, relay_tokens);
+        }
+      }
+    })
+    .await
+    .expect("live Control::Addresses push arrived");
+    assert!(pushed.0.contains(&"192.168.50.11:42424".to_owned()), "got {:?}", pushed.0);
+    assert!(pushed.1.is_empty());
+
+    l.close();
+    node.close().await;
+    desk.stop().await;
+  });
+}
+
+#[test]
+fn link_open_bounds_dial_and_greeting_under_one_deadline() {
+  quiet_engine();
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    // A peer that accepts the QUIC connection and stream, then stays silent instead of sending Welcome
+    let silent = acpira_net::endpoint::bind(acpira_net::endpoint::Options {
+      secret: acpira_net::SecretKey::generate(),
+      relays: Relays::Off,
+      alpns: vec![acpira_net::endpoint::ALPN_LINK.to_vec()],
+      bind: Some(LOOPBACK.parse().unwrap()),
+      port: None,
+      bypass: None,
+    })
+    .await
+    .unwrap();
+    let server = {
+      let silent = silent.clone();
+      tokio::spawn(async move {
+        if let Some(incoming) = silent.accept().await
+          && let Ok(conn) = incoming.await
+          && let Ok((_send, _recv)) = conn.accept_bi().await
+        {
+          // Hold the stream open without sending codec/Welcome until the client gives up
+          conn.closed().await;
+        }
+      })
+    };
+
+    let node = phone().await;
+    let to = ComputerAddr {
+      id: silent.id().to_string(),
+      relay: None,
+      addrs: silent.bound_sockets().iter().map(ToString::to_string).collect(),
+      relay_tokens: vec![],
+    };
+    let t = std::time::Instant::now();
+    match node.connect(to.clone(), protocol_version(), 1_500).await {
+      Err(LinkFailure::Offline) => {}
+      other => panic!("expected Offline, got {:?}", other.map(|_| ())),
+    }
+    let elapsed = t.elapsed();
+    let report = node.dial_report(to.id).unwrap();
+    assert_eq!(report.step, DialStep::Greeting, "elapsed={elapsed:?} report={report:?}");
+    assert!(elapsed < Duration::from_secs(5), "the deadline holds: elapsed={elapsed:?} report={report:?}");
+
+    server.abort();
+    node.close().await;
+    silent.close().await;
+  });
+}
+
+#[test]
+fn presence_probe_without_hello_does_not_evict_live_session() {
+  quiet_engine();
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    let desk = Desk::start(true).await;
+    let node = phone().await;
+    let paired = node.pair_link(desk.g.open_pairing().link, "iPhone".into(), DeviceType::Phone, "1.0".into(), 10_000).await.unwrap();
+    let to = ComputerAddr { id: paired.id, relay: paired.relay, addrs: paired.addrs, relay_tokens: vec![] };
+
+    // Session A connects: pre-hello it is admitted, not yet marked live
+    let a = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(!desk.g.status().devices[0].online, "device must not be live before hello");
+    a.send(hello()).await.unwrap();
+    envelope(&a, "helloOk").await;
+    assert!(desk.g.status().devices[0].online);
+    assert!(desk.g.status().devices[0].path.is_some(), "path is populated immediately on hello");
+
+    // Presence-style probe B connects, reads Welcome, pings, and closes without sending hello
+    let b = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(b.ping(3_000).await.unwrap() < 3_000);
+    b.close();
+    assert_eq!(end_of(&b).await, Ok(None));
+
+    // Session A must stay alive, answer pings, and still exchange envelopes with the engine
+    assert!(desk.g.status().devices[0].online);
+    assert!(a.ping(3_000).await.unwrap() < 3_000);
+    a.send(
+      [
+        json!({ "type": "attachView", "viewId": "V", "host": "sidebar", "initial": { "empty": true } }).to_string(),
+        json!({ "type": "webviewMessage", "viewId": "V", "message": { "type": "ready" } }).to_string(),
+      ]
+      .join("\n"),
+    )
+    .await
+    .unwrap();
+    let init = envelope(&a, "hostMessage").await;
+    assert_eq!(init["message"]["type"], "init");
+
+    // Session C connects: still pre-hello, so A remains alive until C sends hello
+    let c = node.connect(to.clone(), protocol_version(), 10_000).await.unwrap();
+    assert!(a.ping(3_000).await.unwrap() < 3_000);
+    c.send(hello()).await.unwrap();
+    envelope(&c, "helloOk").await;
+    assert_eq!(end_of(&a).await, Err(LinkFailure::Offline), "Session C hello must replace Session A");
+    assert!(c.ping(3_000).await.unwrap() < 3_000);
+    c.close();
+    assert_eq!(end_of(&c).await, Ok(None));
+
+    // A pre-hello connection is still tracked in `admitted` and dropped immediately on revoke
+    let d = node.connect(to, protocol_version(), 10_000).await.unwrap();
+    assert!(desk.g.revoke(&node.id()).unwrap());
+    assert_eq!(end_of(&d).await, Err(LinkFailure::Revoked));
+
+    node.close().await;
+    desk.stop().await;
+  });
+}
+
+/// A relay that asks for a token as the only path between the two: the link carries the token, the pairing hands it
+/// on, and a later dial with what the app kept gets in and is told again. Needs such a relay on this machine:
+/// `iroh-relay --dev` with `access.shared_token = ["<token>"]` in its config, then
+/// `ACPIRA_TEST_RELAY=http://127.0.0.1:3340/,<token> cargo test -p acpira-mobile --test gateway token_relay -- --ignored`
+#[test]
+#[ignore = "needs a local iroh-relay that asks for a token"]
+fn a_token_relay_carries_the_pairing_and_the_link() {
+  quiet_engine();
+  let set = std::env::var("ACPIRA_TEST_RELAY").expect("ACPIRA_TEST_RELAY=<url>,<token>");
+  let (url, token) = set.split_once(',').expect("<url>,<token>");
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    let desk = Desk::start_on(false, Relays::Custom { urls: vec![url.into()], token: None, tokens: [(url.to_owned(), token.to_owned())].into(), fallback: false }).await;
+    assert!(acpira_net::endpoint::online(desk.g.endpoint(), Duration::from_secs(10)).await, "the gateway reaches its relay");
+    // The link without its addresses: nothing but the relay joins the two
+    let mut ticket = acpira_net::ticket::PairTicket::decode(&desk.g.open_pairing().link).unwrap();
+    assert_eq!(ticket.relay_tokens.iter().map(|r| r.token.as_str()).collect::<Vec<_>>(), [token]);
+    ticket.addrs.clear();
+    // The device's own relays are another matter: an address nothing answers on, so its map lacks the computer's
+    let elsewhere = || RelayChoice::Custom { urls: vec!["http://127.0.0.1:9/".into()], token: None };
+    let on_relays = |key: Vec<u8>| async move { Node::start_bound(key.try_into().unwrap(), elsewhere(), Some(LOOPBACK.parse().unwrap())).await.unwrap() };
+
+    let key = generate_key();
+    let node = on_relays(key.clone()).await;
+    let paired = node.pair_link(ticket.link(), "phone".into(), DeviceType::Phone, "1.0".into(), 15_000).await.unwrap();
+    assert_eq!(paired.relay.as_deref().map(|r| r.trim_end_matches('/')), Some(url.trim_end_matches('/')));
+    assert_eq!(paired.relay_tokens.iter().map(|r| r.token.as_str()).collect::<Vec<_>>(), [token]);
+    node.close().await;
+
+    // A later launch: a fresh endpoint and only what the app kept
+    let node = on_relays(key).await;
+    let to = ComputerAddr { id: paired.id.clone(), relay: paired.relay.clone(), addrs: vec![], relay_tokens: paired.relay_tokens.clone() };
+    let l = node.connect(to, protocol_version(), 15_000).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), l.recv()).await.unwrap().unwrap() {
+      Some(LinkEvent::Addresses { relay, relay_tokens, .. }) => assert_eq!((relay, relay_tokens), (paired.relay.clone(), paired.relay_tokens.clone())),
+      other => panic!("{other:?}"),
+    }
+    l.close();
     desk.stop().await;
   });
 }

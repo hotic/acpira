@@ -1,4 +1,4 @@
-//! Latest published versions of built-in non-npm CLIs (Antigravity, Grok, Devin, Kimi, OpenCode, Droid, Hermes).
+//! Latest published versions of built-in non-npm CLIs (Antigravity, Grok, Devin, Kimi, OpenCode, Droid, Hermes, Oh My Pi).
 //!
 //! Mirrors `npm_latest`: a probe pass only reads the cache and starts a background HTTP lookup when it is stale, so
 //! neither engine startup nor session launch ever waits on the network. Requests honour `net_proxy`. When a lookup
@@ -29,6 +29,7 @@ pub enum ReleaseSource {
   OpenCode,
   Droid,
   Hermes,
+  Omp,
 }
 
 #[derive(Default)]
@@ -121,6 +122,12 @@ fn lookup(source: ReleaseSource, os: Os) -> Option<semver::Version> {
       let body = fetch(&agent, "https://api.github.com/repos/NousResearch/hermes-agent/releases/latest", true)?;
       parse_release(source, os, &body)
     }
+    ReleaseSource::Omp => {
+      // The build service omp.sh/install resolves its binary from (omp 19.4.4)
+      let target = omp_target(std::env::consts::OS, std::env::consts::ARCH, is_linux_musl())?;
+      let body = fetch(&agent, &format!("https://build.stencil.so/api/products/omp/latest/{target}?channel=stable"), true)?;
+      parse_release(source, os, &body)
+    }
   }
 }
 
@@ -157,6 +164,21 @@ fn antigravity_platform(os: &str, arch: &str, musl: bool) -> Option<&'static str
   }
 }
 
+/// Target slug used by omp's build service, as omp.sh/install spells it
+fn omp_target(os: &str, arch: &str, musl: bool) -> Option<&'static str> {
+  match (os, arch, musl) {
+    ("macos", "aarch64", _) => Some("macos-arm64"),
+    ("macos", "x86_64", _) => Some("macos-x86_64"),
+    ("windows", "aarch64", _) => Some("windows-arm64"),
+    ("windows", "x86_64", _) => Some("windows-x86_64"),
+    ("linux", "aarch64", true) => Some("linux-musl-arm64"),
+    ("linux", "x86_64", true) => Some("linux-musl-x86_64"),
+    ("linux", "aarch64", false) => Some("linux-arm64"),
+    ("linux", "x86_64", false) => Some("linux-x86_64"),
+    _ => None,
+  }
+}
+
 fn parse_semver(raw: &str) -> Option<semver::Version> {
   let trimmed = raw.trim();
   semver::Version::parse(trimmed.strip_prefix('v').unwrap_or(trimmed)).ok()
@@ -180,6 +202,10 @@ fn parse_release(source: ReleaseSource, os: Os, body: &str) -> Option<semver::Ve
     ReleaseSource::Hermes => {
       let json: Value = serde_json::from_str(body).ok()?;
       parse_semver(json.get("tag_name")?.as_str()?)
+    }
+    ReleaseSource::Omp => {
+      let json: Value = serde_json::from_str(body).ok()?;
+      parse_semver(json.pointer("/build/version")?.as_str()?)
     }
   }
 }
@@ -242,6 +268,12 @@ mod tests {
       "1.19.0"
     );
     assert_eq!(parse_release(ReleaseSource::Hermes, Os::Posix, r#"{"tag_name":"v0.23.4"}"#).unwrap().to_string(), "0.23.4");
+    assert_eq!(
+      parse_release(ReleaseSource::Omp, Os::Posix, r#"{"build":{"product":"omp","version":"19.4.4","channel":"stable"}}"#)
+        .unwrap()
+        .to_string(),
+      "19.4.4"
+    );
   }
 
   #[test]

@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { HostMsg } from '@acpira/shared/protocol';
 import type { SidecarMsg } from '@acpira/shared/sidecar';
@@ -137,7 +137,7 @@ describe('sidecar session contract', () => {
     const s = shell(at);
     const id = await started(s);
     let seq = 0;
-    const ask = async <T extends 'projectDir' | 'projectStatus' | 'projectFile' | 'projectEdit' | 'sessionChanges' | 'sessionContext' | 'sessionContextItem' | 'sessionContextRaw'>(type: T, extra: Record<string, unknown> = {}) => {
+    const ask = async <T extends 'projectDir' | 'projectStatus' | 'projectFile' | 'projectEdit' | 'scm' | 'sessionChanges' | 'sessionContext' | 'sessionContextItem' | 'sessionContextRaw'>(type: T, extra: Record<string, unknown> = {}) => {
       const mine = ++seq;
       s.view('V', { type, sessionId: id, seq: mine, ...extra } as never);
       return s.hostMsg('V', type, m => (m as { seq?: number }).seq === mine);
@@ -176,6 +176,17 @@ describe('sidecar session contract', () => {
     s.view('V', { type: 'categoryOp', op: 'editProject', cwd: at.cwd, primary: at.cwd, extra: [web] });
     await s.hostMsg('V', 'categories', m => !!m.categories.projectMeta?.[at.cwd]);
     expect((await ask('projectFile', { path: join(web, 'b.ts'), base: 'head' })).hunks).toEqual([{ at: 1, add: 1, del: ['a'] }]);
+    // Source control over the same folders: the session folder's repository and the other folder's, a path across the
+    // staging line and back, and a folder that is none of the project's refused
+    const { repos } = (await ask('scm', { ask: { op: 'repos' } })).reply;
+    expect(repos!.map(r => [r.name, r.dirty])).toEqual([[basename(at.cwd), true], ['web', true]]);
+    const repo = repos![0]!.dir;
+    expect((await ask('scm', { ask: { op: 'status', repo } })).reply.status).toMatchObject({
+      staged: [], changes: expect.arrayContaining([{ path: 'src/a.ts', mark: 'M' }, { path: 'new.md', mark: 'U' }, { path: 'src/c.ts', mark: 'U' }]),
+    });
+    expect((await ask('scm', { ask: { op: 'stage', repo, paths: ['src/a.ts'] } })).reply.status!.staged).toEqual([{ path: 'src/a.ts', mark: 'M' }]);
+    expect((await ask('scm', { ask: { op: 'unstage', repo } })).reply.status!.staged).toEqual([]);
+    expect((await ask('scm', { ask: { op: 'status', repo: at.home } })).error).toBe('outside');
     s.view('V', { type: 'send', sessionId: id, text: 'tool' });
     const asked = await s.hostMsg('V', 'session', m => blocks(m.session).some(b => b.type === 'permission'));
     const card = blocks(asked.session).find(b => b.type === 'permission');

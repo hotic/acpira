@@ -81,6 +81,14 @@ const MARKS: Record<string, string[]> = {
     'M 18.951 10.205L 18.951 19.832L 20.732 18.805C 21.681 18.257 22.268 17.239 22.268 16.143L 22.268 12.122L 18.951 10.205z',
     'M 17.034 17.112L 13.707 19.03C 13.189 19.333 12.602 19.49 11.995 19.49C 11.398 19.49 10.801 19.333 10.283 19.03L 1.722 14.089L 1.722 16.143C 1.722 17.239 2.309 18.257 3.258 18.805L 10.449 22.953C 11.398 23.501 12.572 23.501 13.521 22.953L 17.024 20.938L 17.034 17.112z',
   ],
+  // Oh My Pi's mark from its repository (assets/icon.svg, 120 x 90 viewBox), scaled into the 24 viewBox and centred;
+  // drawn solid, its orange plug included, the plug's prongs left as holes and the bar's decorative dots dropped
+  omp: [
+    'M2.4 4.6h19.2a0.4 0.4 0 010.4 0.4v1.6a0.4 0.4 0 01-0.4 0.4h-19.2a0.4 0.4 0 01-0.4 -0.4v-1.6a0.4 0.4 0 010.4 -0.4z',
+    'M5 7h2.4v12.4h-2.4z',
+    'M15 7h2.4v7h-2.4z',
+    'M14.8 14h2.8a0.6 0.6 0 010.6 0.6v2a0.6 0.6 0 01-0.6 0.6h-2.8a0.6 0.6 0 01-0.6 -0.6v-2a0.6 0.6 0 010.6 -0.6zM15.2 14.8h0.6v1.6h-0.6zM16.4 14.8h0.6v1.6h-0.6z',
+  ],
   // Model vendors with no agent of their own: shown only beside model names (modelBrand keys). Same source and
   // treatment; partly transparent layers (doubao) are drawn solid and yi's dot ellipse is written as two arcs
   minimax: [

@@ -98,7 +98,7 @@ async fn linked(hosts: Arc<FakeHosts>) -> (Arc<Gateway>, Endpoint, Connection, t
   .await
   .unwrap();
   let at = acpira_net::EndpointAddr::from_parts(g.endpoint().id(), g.endpoint().bound_sockets().into_iter().map(acpira_net::iroh::TransportAddr::Ip));
-  let phone = endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: Some("127.0.0.1:0".parse().unwrap()), bypass: None }).await.unwrap();
+  let phone = endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns: vec![], bind: Some("127.0.0.1:0".parse().unwrap()), port: None, bypass: None }).await.unwrap();
   let code = g.open_pairing().code;
   pair::pair_with_code(&phone, at.clone(), &code, "phone", DeviceKind::Phone, "1.0", Duration::from_secs(10)).await.unwrap();
   let conn = endpoint::dial(&phone, at, ALPN_LINK, Duration::from_secs(10)).await.unwrap();

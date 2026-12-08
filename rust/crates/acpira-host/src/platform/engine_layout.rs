@@ -27,12 +27,26 @@ pub fn source_of(dir: &Path) -> Option<PathBuf> {
   }
 }
 
-/// A local package (`X.Y.Z-dev.<stamp>`): never published, so nothing can be downloaded for it.
+/// Local packages use `-dev` with an optional build stamp and have no published downloads.
 pub fn is_local_package(version: &str) -> bool {
-  Version::parse(version).is_ok_and(|v| v.pre.as_str().starts_with("dev."))
+  Version::parse(version).is_ok_and(|v| v.pre.split('.').next() == Some("dev"))
 }
 
 /// Whether the current process was started inside an SSH login session.
 pub fn over_ssh() -> bool {
   ["SSH_CONNECTION", "SSH_CLIENT"].iter().any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn local_packages_accept_bare_and_stamped_dev_versions() {
+    assert!(is_local_package("2.2.0-dev"));
+    assert!(is_local_package("2.2.0-dev.20261206010101"));
+    assert!(!is_local_package("2.2.0"));
+    assert!(!is_local_package("2.2.0-preview.1"));
+    assert!(!is_local_package("2.2.0-device"));
+  }
 }

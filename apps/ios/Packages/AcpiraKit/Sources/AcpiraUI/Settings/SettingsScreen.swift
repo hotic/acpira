@@ -15,6 +15,8 @@ enum Prefs {
   static let theme = "acpira.theme"
   /// `auto` or one of L10n.locales
   static let locale = "acpira.locale"
+  /// `xsmall | small | default | large | xlarge`
+  static let textSize = "acpira.textSize"
   static let motion = "acpira.motion"
   /// The process group (`ProcessPrefs`): the step kinds left out (raw names, comma-separated), whether steps keep their
   /// icons, whether a finished turn's process stays open
@@ -40,6 +42,7 @@ enum Prefs {
 /// at the left edge, where the system's own pages centre it beside back
 struct SettingsSheet: View {
   @Environment(\.dismiss) private var dismiss
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
   /// `-settingsPage agents | agent:ID | models:ID | providers | developer` opens a page for screenshots
   @State private var path = SettingsRoute.launchPath(UserDefaults.standard.string(forKey: "settingsPage"))
   var body: some View {
@@ -50,7 +53,24 @@ struct SettingsSheet: View {
           ToolbarItem(placement: .primaryAction) { CloseButton { dismiss() } }
         }
     }
+    .applyTextSize(textSize)
   }
+}
+
+/// Applies the matching Dynamic Type step for non-default text sizes so system form controls scale alongside custom tokens
+private struct ApplyTextSize: ViewModifier {
+  var raw: String
+  @ViewBuilder func body(content: Content) -> some View {
+    if let step = TextSize.resolve(raw).dynamicTypeSize {
+      content.dynamicTypeSize(step)
+    } else {
+      content
+    }
+  }
+}
+
+extension View {
+  func applyTextSize(_ raw: String) -> some View { modifier(ApplyTextSize(raw: raw)) }
 }
 
 /// The settings as a system `Form` under an inline title: menu pickers, a toggle and read-only values in grouped
@@ -58,6 +78,7 @@ struct SettingsSheet: View {
 struct SettingsScreen: View {
   @AppStorage(Prefs.theme) private var theme = "system"
   @AppStorage(Prefs.locale) private var locale = "auto"
+  @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
   @AppStorage(Prefs.motion) private var motion = true
   @Environment(\.pairing) private var pairing
   @Environment(AppModel.self) private var model
@@ -79,6 +100,15 @@ struct SettingsScreen: View {
         })) {
           ForEach(["auto"] + L10n.locales, id: \.self) { id in
             Text(verbatim: languageName(id)).tag(id)
+          }
+        }
+        Picker(t("mobile.textSize"), selection: Binding(get: { TextSize.resolve(textSize).rawValue }, set: { id in
+          let picked = TextSize.resolve(id)
+          Tokens.setTextSize(picked)
+          textSize = picked.rawValue
+        })) {
+          ForEach(TextSize.allCases, id: \.rawValue) { size in
+            Text(web: t("mobile.textSize.\(size.rawValue)"), paragraph: false).tag(size.rawValue)
           }
         }
         // The app tints controls with the body ink; a switch keeps the system's own green (not the app's muted
@@ -118,7 +148,7 @@ struct SettingsScreen: View {
     // The sheet sits outside the root's `.id(locale)`, and its sections are views of their own whose inputs a language
     // pick leaves unchanged, so SwiftUI keeps their old text (and a menu picker its old value label); a new identity
     // rebuilds the whole form in the new table. The language row sits in the first section, so the reset scroll is moot
-    .id(locale)
+    .id("\(locale)|\(textSize)")
     .formPage()
     .pairSettingsHooks(pairing)
     .navigationDestination(for: SettingsRoute.self) { route in

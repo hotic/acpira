@@ -12,7 +12,9 @@ import type { DesktopMenuEntry, WindowControl } from '@acpira/shared/protocol';
 import { dropShellToast, pageCaption, postMenuCommand, postUpdate, postWindowControl, shortcutLabel, useDesktopMenu, useShellToasts, useUpdateState, useWindowMaximized, windowsOS } from '../desktop';
 import { vscodeApi } from '../vscodeApi';
 import type { SettingsPage } from '../chrome/settingsPage';
-import { DevicesButton, devicesShown } from '../remote/DevicesCard';
+import { DevicesButton, devicesShown, devicesSoon, FootName } from '../remote/DevicesCard';
+import { HostsButton } from '../remote/HostsCard';
+import { useHostsKnown } from '../remote/api';
 import { useRemoteAccess } from '../remote/access';
 
 // The desktop app's own frame around the shared Shell (desktop.css): the column's title row, its gear menu, and the
@@ -274,11 +276,17 @@ export function AppMenu({ onOpenSettings, onOpenExternal, quick, agentUpdate }: 
   // Shell caches this element (useMemo) and a language pick changes no prop once the optimistic setting is in, so the
   // labels would stay in the previous language: subscribe to the locale
   useLocale();
-  // With the devices row (remote/DevicesCard.tsx) the foot is one line across the column: the gear first, on the rows'
-  // icon column, then the devices row filling the rest (its card rising from it). Without it the gear stands alone at the
-  // left; either way its glyph takes the control icon size (--icon-ctl), matching the title bar buttons. The foot sits by the chat
+  // With the host button (remote/HostsCard.tsx) or the devices button (remote/DevicesCard.tsx) the foot is one line across
+  // the column: the gear first, on the rows' icon column, with this computer's name, and at the line's end the host
+  // button and the phone, their cards rising from the pair. Until remote access is on the phone is the mobile app's
+  // announcement, a row after the gear and the host button. Without them the gear stands alone at the left; either way
+  // its glyph takes the control icon size (--icon-ctl), matching the title bar buttons. The foot sits by the chat
   // sheet's bottom edge (--foot-bottom), on macOS in the window's corner, its fill as far off the bottom as off the left
-  const row = devicesShown(useRemoteAccess());
+  const access = useRemoteAccess();
+  const devices = devicesShown(access);
+  const soon = devicesSoon(access);
+  const links = useRef<HTMLSpanElement>(null);
+  const row = useHostsKnown() || devices;
   // Something new to install, an agent's adapter or Acpira itself: a breathing dot in the gear's top right corner, which the
   // round glyph leaves empty
   const appUpdate = appUpdatePending(useUpdateState());
@@ -331,7 +339,15 @@ export function AppMenu({ onOpenSettings, onOpenExternal, quick, agentUpdate }: 
           </>}
         </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
       </DropdownMenu.Root>
-      {row && <DevicesButton onOpenSettings={onOpenSettings} />}
+      {soon
+        ? <><HostsButton onOpenSettings={onOpenSettings} /><DevicesButton onOpenSettings={onOpenSettings} /></>
+        : <>
+          <FootName />
+          <span ref={links} className="ml-auto flex shrink-0 items-center pl-pad">
+            <HostsButton onOpenSettings={onOpenSettings} anchor={links} />
+            {devices && <DevicesButton onOpenSettings={onOpenSettings} anchor={links} />}
+          </span>
+        </>}
     </div>
   );
 }

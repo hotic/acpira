@@ -23,6 +23,27 @@ export class SpanRun {
   em: boolean = false;
   strike: boolean = false;
   url: string = '';
+
+  slice(start: number, end: number): SpanRun {
+    const run = new SpanRun();
+    run.text = this.text.slice(start, end);
+    run.code = this.code;
+    run.strong = this.strong;
+    run.em = this.em;
+    run.strike = this.strike;
+    run.url = this.url;
+    return run;
+  }
+}
+
+export class ProseSelection {
+  runs: SpanRun[] = [];
+  fontSize: number = WebType.text1;
+  lineHeight: number = WebType.text1Line;
+  weight: FontWeight = FontWeight.Normal;
+  ink: ResourceColor = $r('app.color.fg1');
+  strongInk: ResourceColor = $r('app.color.fg_strong');
+  mono: boolean = false;
 }
 
 function flatten(inlines: MdInline[], into: SpanRun[], strong: boolean, em: boolean, strike: boolean, url: string): void {
@@ -157,6 +178,8 @@ export struct InlineText {
   @Param ink: ResourceColor = $r('app.color.fg1');
   @Param strongInk: ResourceColor = $r('app.color.fg_strong');
   @Param oneLine: boolean = false;
+  @Param excerpt: ProseSelection | undefined = undefined;
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private controller: TextController = new TextController();
 
   /** The web address whose glyph lies under a point (vp, the text's own coordinates) */
@@ -190,9 +213,35 @@ export struct InlineText {
     return '';
   }
 
+  private screenshot(range: TextRange): void {
+    const runs = spanRuns(this.inlines);
+    const start = range.start ?? 0;
+    const end = range.end ?? runs.reduce((length: number, run: SpanRun) => length + run.text.length, 0);
+    const selected = new ProseSelection();
+    selected.fontSize = this.fontSize;
+    selected.lineHeight = this.lineHeight;
+    selected.weight = this.weight;
+    selected.ink = this.ink;
+    selected.strongInk = this.strongInk;
+    // Text reports offsets into the concatenated spans, including the inline-code padding.
+    let at = 0;
+    for (const run of runs) {
+      const left = Math.max(0, start - at);
+      const right = Math.min(run.text.length, end - at);
+      if (left < right) {
+        selected.runs.push(run.slice(left, right));
+      }
+      at += run.text.length;
+    }
+    if (selected.runs.some((run: SpanRun) => run.text.trim().length > 0)) {
+      this.controller.closeSelectionMenu();
+      this.onScreenshot?.(selected);
+    }
+  }
+
   build() {
     Text(undefined, { controller: this.controller }) {
-      ForEach(spanRuns(this.inlines), (s: SpanRun) => {
+      ForEach(this.excerpt?.runs ?? spanRuns(this.inlines), (s: SpanRun) => {
         if (s.code) {
           Span(s.text)
             .fontFamily('monospace')
@@ -223,7 +272,8 @@ export struct InlineText {
     .fontWeight(this.weight)
     .fontColor(this.ink)
     .maxLines(this.oneLine ? 1 : WebMetrics.allLines)
-    .copyOption(CopyOptions.LocalDevice)
+    .fontFamily(this.excerpt?.mono === true ? 'monospace' : undefined)
+    .copyOption(this.excerpt === undefined ? CopyOptions.LocalDevice : CopyOptions.None)
     .width(this.oneLine ? undefined : '100%')
     .onTouch((e: TouchEvent) => {
       if (e.type === TouchType.Down && e.touches.length > 0) {
@@ -234,15 +284,21 @@ export struct InlineText {
     // already reads it in the app
     .editMenuOptions({
       onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
+        const screenshot: TextMenuItem = { content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) };
+        const actions = this.onScreenshot === undefined ? items : [screenshot].concat(items);
         if (linkPress.url.length === 0) {
-          return items;
+          return actions;
         }
         const open: TextMenuItem = { content: t('browser.openSystem'), id: TextMenuItemId.of(LINK_OPEN) };
         const copy: TextMenuItem = { content: t('mobile.link.copy'), id: TextMenuItemId.of(LINK_COPY) };
-        return [open, copy].concat(items);
+        return [open, copy].concat(actions);
       },
       onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
         const url = linkPress.url;
+        if (item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) {
+          this.screenshot(range);
+          return true;
+        }
         if (item.id.equals(TextMenuItemId.of(LINK_OPEN))) {
           openOutside(this.getUIContext(), url);
         } else if (item.id.equals(TextMenuItemId.of(LINK_COPY))) {
@@ -259,6 +315,7 @@ export struct InlineText {
 
 const LINK_OPEN = 'acpira.link.open';
 const LINK_COPY = 'acpira.link.copy';
+const SELECTION_SCREENSHOT = 'acpira.selection.screenshot';
 
 /**
  * CodeSurface: one fence on the code background inside the conversation ring, its header naming the language with a
@@ -268,6 +325,8 @@ const LINK_COPY = 'acpira.link.copy';
 export struct CodeSurface {
   @Param text: string = '';
   @Param lang: string = '';
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
+  private controller = new TextController();
 
   build() {
     Column() {
@@ -300,7 +359,7 @@ export struct CodeSurface {
       .width('100%')
 
       Scroll() {
-        Text() {
+        Text(undefined, { controller: this.controller }) {
           ForEach(codeRuns(this.text, codeLanguage(this.lang)), (r: CodeRun) => {
             Span(r.text).fontColor(synColor(r.role))
           }, (r: CodeRun, i: number) => `${i}:${r.role}:${r.text.length}`)
@@ -310,6 +369,29 @@ export struct CodeSurface {
         .lineHeight(WebType.monoLine)
         .fontColor($r('app.color.fg1'))
         .copyOption(CopyOptions.LocalDevice)
+        .editMenuOptions({
+          onCreateMenu: (items: TextMenuItem[]): TextMenuItem[] => {
+            const screenshot: TextMenuItem = { content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) };
+            return this.onScreenshot === undefined ? items : [screenshot].concat(items);
+          },
+          onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
+            if (!item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) {
+              return false;
+            }
+            const run = new SpanRun();
+            run.text = this.text.slice(range.start ?? 0, range.end ?? this.text.length);
+            if (run.text.trim().length > 0) {
+              const selected = new ProseSelection();
+              selected.runs = [run];
+              selected.fontSize = WebType.mono;
+              selected.lineHeight = WebType.monoLine;
+              selected.mono = true;
+              this.controller.closeSelectionMenu();
+              this.onScreenshot?.(selected);
+            }
+            return true;
+          }
+        })
         .padding({ left: Metrics.pad, right: Metrics.pad, bottom: Metrics.pad - WebMetrics.s0_5 })
       }
       .scrollable(ScrollDirection.Horizontal)
@@ -336,6 +418,7 @@ export struct ProseTable {
   @Param block: MdBlock = new MdBlock();
   @Param ink: ResourceColor = $r('app.color.fg1');
   @Param strongInk: ResourceColor = $r('app.color.fg_strong');
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
 
   columnAlign(c: number): HorizontalAlign {
     const a = c < this.block.align.length ? this.block.align[c] : 'none';
@@ -381,7 +464,7 @@ export struct ProseTable {
                 InlineText({
                   inlines: this.cell(r, c), fontSize: WebType.text2, lineHeight: WebType.text2Line,
                   weight: r === 0 ? FontWeight.Medium : FontWeight.Normal, ink: r === 0 ? $r('app.color.fg2') : this.ink,
-                  strongInk: this.strongInk, oneLine: true
+                  strongInk: this.strongInk, oneLine: true, onScreenshot: this.onScreenshot
                 })
               }
               .alignItems(this.columnAlign(c))
@@ -476,19 +559,20 @@ export struct ProseStack {
   @Param tone: string = 'reply';
   /** The space between blocks: a gap at the top level, 2 vp inside a list item */
   @Param space: number = Metrics.gap;
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   @Local shown: number = WebMetrics.prosePage;
 
   @Builder
   paragraph(b: MdBlock) {
     if (!b.inlines.some((i: MdInline) => i.kind === 'image')) {
-      InlineText({ inlines: b.inlines, ink: bodyInk(this.tone), strongInk: strongInk(this.tone) })
+      InlineText({ inlines: b.inlines, ink: bodyInk(this.tone), strongInk: strongInk(this.tone), onScreenshot: this.onScreenshot })
     } else {
       Column({ space: Metrics.gap }) {
         ForEach(imageRuns(b.inlines), (run: MdInline[]) => {
           if (run.length === 1 && run[0].kind === 'image') {
             ProseImage({ url: run[0].url, alt: run[0].text })
           } else {
-            InlineText({ inlines: run, ink: bodyInk(this.tone), strongInk: strongInk(this.tone) })
+            InlineText({ inlines: run, ink: bodyInk(this.tone), strongInk: strongInk(this.tone), onScreenshot: this.onScreenshot })
           }
         }, (run: MdInline[], i: number) => `${i}:${plainInline(run).length}`)
       }
@@ -526,7 +610,7 @@ export struct ProseStack {
           .padding({ right: WebMetrics.markerSpace })
           .height(WebType.text1Line)
           .constraintSize({ minWidth: WebMetrics.listIndent })
-          ProseStack({ blocks: item, tone: this.tone, space: WebMetrics.s0_5 })
+          ProseStack({ blocks: item, tone: this.tone, space: WebMetrics.s0_5, onScreenshot: this.onScreenshot })
             .layoutWeight(1)
         }
         .alignItems(VerticalAlign.Top)
@@ -556,7 +640,7 @@ export struct ProseStack {
           InlineText({
             inlines: b.inlines, fontSize: headingSize(this.tone, b.level), lineHeight: WebType.text1Line,
             weight: FontWeight.Medium, ink: this.tone === 'reply' ? $r('app.color.fg_strong') : strongInk(this.tone),
-            strongInk: this.tone === 'reply' ? $r('app.color.fg_strong') : strongInk(this.tone)
+            strongInk: this.tone === 'reply' ? $r('app.color.fg_strong') : strongInk(this.tone), onScreenshot: this.onScreenshot
           })
             // :not(:first-child) gets margin-top: var(--gap) on top of the block gap
             .margin({ top: i === 0 ? 0 : Metrics.gap })
@@ -565,15 +649,15 @@ export struct ProseStack {
         } else if (b.kind === 'quote') {
           // The rail is the quote's own left edge, so it runs exactly the quote's height
           Column() {
-            ProseStack({ blocks: b.blocks, tone: 'quote' })
+            ProseStack({ blocks: b.blocks, tone: 'quote', onScreenshot: this.onScreenshot })
           }
           .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.gap, bottom: Metrics.gap })
           .border({ width: { left: WebMetrics.quoteRail }, color: { left: $r('app.color.line_strong') } })
           .width('100%')
         } else if (b.kind === 'code') {
-          CodeSurface({ text: b.text, lang: b.lang })
+          CodeSurface({ text: b.text, lang: b.lang, onScreenshot: this.onScreenshot })
         } else if (b.kind === 'table') {
-          ProseTable({ block: b, ink: bodyInk(this.tone), strongInk: strongInk(this.tone) })
+          ProseTable({ block: b, ink: bodyInk(this.tone), strongInk: strongInk(this.tone), onScreenshot: this.onScreenshot })
         } else if (b.kind === 'rule') {
           Divider()
             .strokeWidth(Metrics.hairline)
@@ -615,6 +699,7 @@ export struct Prose {
   @Param markdown: string = '';
   @Param tone: string = 'reply';
   @Param streaming: boolean = false;
+  @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
 
   @Computed
   get blocks(): MdBlock[] {
@@ -623,6 +708,6 @@ export struct Prose {
   }
 
   build() {
-    ProseStack({ blocks: this.blocks, tone: this.tone })
+    ProseStack({ blocks: this.blocks, tone: this.tone, onScreenshot: this.onScreenshot })
   }
 }

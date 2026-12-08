@@ -25,15 +25,18 @@ import { needsAttention } from './sessionNav';
 import { NAV_LEAD, NAV_ROW, NavDivider, NavEmpty, NavHint, NavSearch } from './NavRows';
 import { sessionLink } from '@acpira/shared/sessionLinks';
 import { holdSession, useHeldSession } from '../plugins/heldSession';
+import { normalizeFolderKey, usePluginRows } from '../plugins/pluginSurfaces';
+import { WorkspacePreview, WorkspaceRows, combinePluginState, pluginRowsSignature } from '../plugins/WorkspaceRows';
 import { buildSessionTree, categoryOf, draggable, dropAction, isChatFolder, offList, projectOf as projectOfMeta, projectSessions, type CategoryNode, type MoveTarget, type ProjectNode, type SessionTree } from './sessionTree';
 import { clearFilters, DEFAULT_VIEW, filterCount, groupSessions, passes, readView, sortSessions, VIEW_KEY, type FlatGroup, type ListView, type TimeBucket } from './sessionView';
 import { ViewMenu } from './ViewMenu';
 import { clockRoot } from '../chrome/styleClock';
-import { useConnections } from '../remote/api';
+import { useRemoteHostTargets } from '../remote/api';
 import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
 import { Fold, LEAD_ROWS, CHUNK_ROWS, RowChunk, FlipRows } from './SessionListMotion';
-import { aggregate, RowIndent, ROW_INDENT_CLASS, Item, RenameInput, RowActions } from './SessionRows';
+import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
+import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, pages, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
 import { ImportSessions } from './ImportSessions';
@@ -90,6 +93,7 @@ export interface SessionListProps {
   onImportNative?: (agent: AgentId, s: NativeSessionInfo) => void;
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
+  onSuggestTitle?: (id: string) => Promise<string | undefined>;
   onDelete: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   // The row menu's "archive" (beside delete) and "mark as unread"; absent where the host does not offer them
@@ -207,13 +211,12 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
   const projectMarks = useAppearance().projectMarks === 'on';
   // The SSH hosts the add menu offers folders on; undefined until the engine answered for them
-  const connections = useConnections();
-  const remoteHosts = onAddRemote ? connections : undefined;
+  const remoteHosts = useRemoteHostTargets(!!onAddRemote);
   const [query, setQuery] = useState('');
   // The view menu's choices (grouping, ordering, what rows show, filters), kept per window across reloads
   const [view, setViewState] = useState<ListView>(() => readView(webviewState(VIEW_KEY)));
@@ -314,7 +317,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const filterView = useMemo(() => ({ ...DEFAULT_VIEW, status, agents: selectedAgents }), [status, selectedAgents]);
   const at = new Date();
   const today = startOfDay(at);
-  const sinceAt = since === 'all' ? 0 : since === 'today' ? today : at.getTime();
+  // Quantize rolling week/month cutoffs to the minute so `shown`'s memo stays warm between rapid list pushes.
+  const sinceAt = since === 'all' ? 0 : since === 'today' ? today : Math.floor(at.getTime() / 60_000) * 60_000;
   // Rolling date filters can cross a cutoff on any render. Keep their pass separate from the stable sort.
   const sorted = useMemo(() => {
     const now = new Date();
@@ -337,10 +341,10 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     return groupSessions(unpinned, group, order, new Date(today));
   }, [group, shown, order, today]);
   // The channels the view menu offers: those the list's sessions ran on, in the agents' order (unknown ones last)
-  const channels = useMemo<AgentInfo[]>(() => {
+  const channels = useReused(useMemo<AgentInfo[]>(() => {
     const ids = new Set(sessions.map(s => s.agent));
     return [...agents.filter(a => ids.has(a.id)), ...[...ids].filter(id => !agents.some(a => a.id === id)).map(id => ({ id, name: id }) as AgentInfo)];
-  }, [sessions, agents]);
+  }, [sessions, agents]));
   // The desktop app always groups by project, its registered folders leading in their own order
   const grouped = desktop || (scope === 'all' && !!workspace);
   // View menu → Show → Pinned: grouped by project, pinned rows lead their own project instead of one section on top
@@ -348,6 +352,19 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // Desktop: a chat's folder is no project, so it never heads a group or becomes a destination
   const isChat = useCallback((cwd: string) => desktop && isChatFolder(chats, cwd), [desktop, chats]);
   const collapsedProjects = (filing ? categoryState?.collapsedProjects : undefined) ?? NO_PROJECTS;
+  const pluginRowGroups = usePluginRows();
+  const pluginRowsByProject = useMemo(() => {
+    const map = new Map<string, typeof pluginRowGroups>();
+    if (filters > 0) return map;
+    for (const g of pluginRowGroups) {
+      const key = projectOf(normalizeFolderKey(g.folder));
+      const list = map.get(key);
+      if (list) list.push(g);
+      else map.set(key, [g]);
+    }
+    return map;
+  }, [pluginRowGroups, projectOf, filters]);
+  const pluginRowsFor = (cwd: string) => pluginRowsByProject.get(normalizeFolderKey(cwd));
   const tree = useMemo(() => buildSessionTree({
     shown, categories, collapsedProjects, workspace, grouped, filtering, expand, registered, removed, pinInProject, isChat, projectOf,
   }), [shown, categories, collapsedProjects, workspace, grouped, filtering, expand, registered, removed, pinInProject, isChat, projectOf]);
@@ -591,6 +608,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     select: s => { onSelect(s.id); if (s.state === 'unread' || s.unread) patchSearch(s.id, { state: s.state === 'unread' ? undefined : s.state, unread: false }); },
     edit: s => setEditing(s.id),
     rename: (s, title) => { setEditing(undefined); if (title.trim() && title.trim() !== s.title) { onRename(s.id, title); patchSearch(s.id, { title }); } },
+    suggestTitle: onSuggestTitle ? s => onSuggestTitle(s.id) : undefined,
     delete: s => { setEditing(undefined); onDelete(s.id); patchSearch(s.id); },
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
@@ -643,6 +661,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         exportable={!!onExport}
         copyable={!!onCopy}
         archivable={!!onArchive}
+        suggestible={!!onSuggestTitle}
         markable={!!onUnread}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}
@@ -692,7 +711,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           onToggle={() => { if (!node.open) resetMore(catKey); onCategoryOp?.({ op: 'collapse', id: c.id, collapsed: node.open }); }}
           onRename={name => { setEditingCategory(undefined); if (name.trim() && name.trim() !== c.name) onCategoryOp?.({ op: 'rename', id: c.id, name }); }}
           onNewSession={newHere}
-          menu={<>
+          menu={() => <>
             <DropdownMenu.Item onClick={() => setEditingCategory(c.id)}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('session.category.rename')}</OptionContent></DropdownMenu.Item>
             {newHere && <DropdownMenu.Item onClick={newHere}><OptionContent icon={<SquarePen strokeWidth={1.5} />}>{t('session.category.newSession')}</OptionContent></DropdownMenu.Item>}
             {separator}
@@ -741,7 +760,18 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   const renderBody = (p: ProjectNode) => {
     // A filed session of this project being dragged needs somewhere to land even when nothing is loose
     const strip = !p.loose.length && !!heldSession && projectOf(heldSession.cwd) === p.cwd && !!categoryOf(heldSession, categories, projectOf);
+    const pluginGroups = pluginRowsFor(p.cwd);
+    const hasPluginRows = !!pluginGroups?.length;
     return <>
+      {hasPluginRows && (
+        <WorkspaceRows
+          groups={pluginGroups}
+          indent={tree.grouped ? 'project' : undefined}
+          activeId={activeId}
+          terms={terms}
+          onSelect={onSelect}
+        />
+      )}
       {/* Pinned first, outside the "more" cut (pinned rows never file). They share one keyed list with the loose rows:
           under separate parents a row pinned or unpinned in place was remounted, and the new element, painted unhovered
           under the pointer, flashed its time and turned its mark over again as the hover came back */}
@@ -757,7 +787,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         </div>
       )}
       {p.categories.map(renderCategory)}
-      {desktop && !p.count && !p.categories.length && <EmptyProjectRow onNew={onNewIn ? () => onNewIn(p.cwd) : undefined} />}
+      {desktop && !p.count && !p.categories.length && !hasPluginRows && <EmptyProjectRow onNew={onNewIn ? () => onNewIn(p.cwd) : undefined} />}
     </>;
   };
 
@@ -791,13 +821,22 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     </>;
   };
 
-  // `list`: the run the project sits in (a section's or the unsectioned ones), whose previous entry sets the spacing
+  const hasProjectMenu = filing || !!onRevealPath || !!onCopyPath;
   const renderProject = (p: ProjectNode, i: number, list: ProjectNode[]) => {
     const all = [...p.pinned, ...p.categories.flatMap(n => n.sessions), ...p.loose];
     // Preview the most-used agents across the folded project's sessions, including idle ones; off by default (Appearance `projectMarks`)
     const counts = new Map<AgentId, number>();
     if (!p.open && projectMarks) for (const s of all) counts.set(s.agent, (counts.get(s.agent) ?? 0) + 1);
     const marks = [...counts].sort((a, b) => b[1] - a[1]).slice(0, MORE_MARKS);
+    const pluginGroups = pluginRowsFor(p.cwd);
+    const collapsedPreview = !p.open && (marks.length > 0 || !!pluginGroups?.length) ? (
+      <>
+        {pluginGroups?.length ? <WorkspacePreview groups={pluginGroups} /> : null}
+        {marks.map(([id]) => (
+          <AgentMark key={id} id={id} name={nameOf(id)} className="size-3" />
+        ))}
+      </>
+    ) : undefined;
     // A session of another project dropped anywhere on the group (its categories keep their own zones) moves here: the
     // group is framed (`data-group`); a held project's insert line sits on its edge
     return (
@@ -815,16 +854,14 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           badge={p.current && !desktop ? t('session.project.current') : undefined}
           count={desktop ? undefined : p.count}
           open={p.open}
-          state={p.open ? undefined : aggregate(all)}
-          preview={marks.map(([id]) => (
-            <AgentMark key={id} id={id} name={nameOf(id)} className="size-3" />
-          ))}
+          state={p.open ? undefined : combinePluginState(aggregate(all), pluginGroups)}
+          preview={collapsedPreview}
           fresh={fresh === p.cwd}
           onToggle={filing ? () => { if (!p.open) resetMore(p.cwd); onCategoryOp?.({ op: 'collapseProject', cwd: p.cwd, collapsed: p.open }); } : undefined}
           onNewCategory={filing && !desktop ? () => createCategory(p.cwd) : undefined}
           onNewSession={desktop && onNewIn ? () => onNewIn(p.cwd) : undefined}
           newSessionLabel={t('session.project.newSession')}
-          menu={projectMenu(p.cwd)}
+          menu={hasProjectMenu ? () => projectMenu(p.cwd) : undefined}
           // Desktop: a project drags into another section, out of one, or to another place in its own
           dragging={held?.kind === 'project' && held.id === p.cwd}
           onDragStart={desktop && filing && !filtering ? begin({ kind: 'project', id: p.cwd }) : undefined}
@@ -836,7 +873,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     );
   };
 
-  const rest = flat ? flatGroups.length > 0 : unsectioned.some(p => p.pinned.length || p.loose.length || p.categories.length) || (desktop && unsectioned.length > 0);
+  const hasProjectPluginRows = !flat && tree.projects.some(p => !!pluginRowsFor(p.cwd)?.length);
+  const rest = flat ? flatGroups.length > 0 : unsectioned.some(p => p.pinned.length || p.loose.length || p.categories.length || !!pluginRowsFor(p.cwd)?.length) || (desktop && unsectioned.length > 0);
   const empty = searching ? t('session.searching') : q ? t('session.noMatch') : filters ? t('session.view.noMatch') : scope === 'workspace' && workspace ? t('session.noneWorkspace') : t('session.none');
 
   // The panel layout's search field (the nav layout's is a NavSearch row)
@@ -860,7 +898,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     />
   );
   // Desktop: in the rows' geometry (an empty lead slot, then the text where titles start), not centred in the column
-  const emptyRow = !shown.length && !visibleCategories && !(desktop && (rest || sectionNodes.length > 0)) && (desktop
+  const emptyRow = !shown.length && !visibleCategories && !hasProjectPluginRows && !(desktop && (rest || sectionNodes.length > 0)) && (desktop
     ? <NavEmpty>{empty}</NavEmpty>
     : <div className="mt-1 flex min-h-row items-center justify-center px-2 text-2 text-fg-3">{empty}</div>);
   // Grouped by date or channel: one quiet label per group (none when not grouped at all), its rows at the label's inset
@@ -895,7 +933,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     layoutOf(tree, folded, more, layoutActive), group, order, view.per,
     flatGroups.map(g => `${g.key}:${g.sessions.map(s => s.id).join()}`).join(';'),
     sectionNodes.map(n => `${n.section.id}${n.section.collapsed ?? ''}:${n.projects.map(p => p.cwd).join()}`).join(';'),
-  ].join('|'), [tree, folded, more, layoutActive, group, order, view.per, flatGroups, sectionNodes]);
+    pluginRowsSignature(pluginRowGroups),
+  ].join('|'), [tree, folded, more, layoutActive, group, order, view.per, flatGroups, sectionNodes, pluginRowGroups]);
 
   // Nav layout: the actions are rows of the column itself, and each section names itself in a quiet label. "New category"
   // has one home per scope: the section label when the list is the window's own project, the project rows when grouped.
@@ -936,7 +975,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 <DropdownMenu.Trigger render={<button type="button" data-land="agents" data-part="session-new" className={NAV_ROW}><span className={NAV_LEAD}><SquarePen className="size-icon" strokeWidth={1.5} /></span><span className="min-w-0 truncate">{t('session.new')}</span></button>} />
                 <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="start" width="md"><DropdownMenu.Popup>
                   <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-                    {fresh.map(a => <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined} onClick={() => onNew(a.id)}>
+                    {fresh.map(a => <DropdownMenu.Item key={a.id} onClick={() => onNew(a.id)}>
                       <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
                     </DropdownMenu.Item>)}
                   </div>
@@ -969,7 +1008,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 </div>
               )}
               {sectionNodes.map(({ section: x, projects: list }, i) => {
-                const sectionMenu = <>
+                const sectionMenu = () => <>
                   <DropdownMenu.Item onClick={() => setEditingSection(x.id)}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('common.rename')}</OptionContent></DropdownMenu.Item>
                   {i > 0 && <DropdownMenu.Item onClick={() => onCategoryOp?.({ op: 'reorderSection', id: x.id, before: sections[sections.indexOf(x) - 1]!.id })}><OptionContent icon={<ArrowUp strokeWidth={1.5} />}>{t('session.section.moveUp')}</OptionContent></DropdownMenu.Item>}
                   {i < sectionNodes.length - 1 && <DropdownMenu.Item onClick={() => onCategoryOp?.({ op: 'reorderSection', id: x.id, ...(sections[sections.indexOf(x) + 2] ? { before: sections[sections.indexOf(x) + 2]!.id } : {}) })}><OptionContent icon={<ArrowDown strokeWidth={1.5} />}>{t('session.section.moveDown')}</OptionContent></DropdownMenu.Item>}

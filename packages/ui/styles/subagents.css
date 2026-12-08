@@ -82,8 +82,9 @@
   /* Live ink is full strength; the settled ✓ takes the row's quiet colour, like every other Check */
   .subagent-mark { color: var(--fg-1); }
   .subagent-mark-bead { fill: currentColor; stroke: none; transform-box: fill-box; transform-origin: center; }
-  .subagent-mark-bead[data-ring="1"] { animation: subagent-mark-mid 1s linear infinite; animation-delay: var(--bar-delay); }
-  .subagent-mark-bead[data-ring="2"] { animation: subagent-mark-tip 1s linear infinite; animation-delay: var(--bar-delay); }
+  /* Keyframes above hold the 24 precomputed sine stops; steps(1, end) lands each stop at 24 fps without high-refresh SVG repaints */
+  .subagent-mark-bead[data-ring="1"] { animation: subagent-mark-mid 1s steps(1, end) infinite; animation-delay: var(--bar-delay); }
+  .subagent-mark-bead[data-ring="2"] { animation: subagent-mark-tip 1s steps(1, end) infinite; animation-delay: var(--bar-delay); }
   .subagent-mark-check {
     stroke-width: 1.5;
     stroke-dasharray: 1;
@@ -94,6 +95,10 @@
   }
   /* The row's slot is --subagent-mark wide; the ✓ shrinks back to --icon so it matches every other Check */
   .subagent-row .subagent-mark { --check-scale: var(--subagent-check-scale); }
+  /* Parked swarm worker: stop the wave and rest on the three centre dots in quiet ink */
+  .subagent-mark[data-phase="idle"] { color: var(--fg-3); }
+  .subagent-mark[data-phase="idle"] .subagent-mark-bead { animation: none; }
+  .subagent-mark[data-phase="idle"] .subagent-mark-bead[data-ring] { opacity: 0; }
   .subagent-mark[data-phase="done"] { color: inherit; }
   /* A summoned child (another CLI): the state mark keeps its slot, the CLI's logo sits on its corner on a page-coloured tile */
   .subagent-harness { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; }

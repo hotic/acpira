@@ -77,6 +77,7 @@ export struct PairConnect {
   @Event onComputers: () => void = () => {};
   /** The report behind the failure page's "Details" */
   @Local detailsOpen: boolean = false;
+  @Local refreshing: boolean = false;
 
   /** The failure it told is gone (a quiet redial got through, another computer followed): so is the report */
   @Monitor('pairing.diagnosis')
@@ -121,7 +122,7 @@ export struct PairConnect {
           if (this.pairing.link.error?.kind === 'Revoked') {
             this.pairing.addOpen = true;
           } else {
-            this.pairing.connectSelected();
+            this.pairing.forceReconnect();
           }
         },
         onSecondary: () => {
@@ -189,14 +190,29 @@ export struct PairConnect {
       }
       .height(Metrics.barCtl + Metrics.s2)
       .width('100%')
-      Column() {
-        if (this.pairing.loaded || !this.available) {
-          PairHeroPlacement() {
-            this.hero()
+      Refresh({ refreshing: this.refreshing }) {
+        Column() {
+          if (this.pairing.loaded || !this.available) {
+            PairHeroPlacement() {
+              this.hero()
+            }
           }
         }
+        .id('pair.hero')
+        .width('100%')
+        .height('100%')
       }
-      .id('pair.hero')
+      .pullToRefresh(this.available && this.pairing.selected !== undefined)
+      .onRefreshing(() => {
+        if (this.refreshing) {
+          return;
+        }
+        this.refreshing = true;
+        const done = (): void => {
+          this.refreshing = false;
+        };
+        this.pairing.refresh().then(done).catch(done);
+      })
       .layoutWeight(1)
       .width('100%')
     }
@@ -374,6 +390,7 @@ export struct ComputersPage {
   @Require @Param pairing: PairingModel;
   @Event onBack: () => void = () => {};
   @Event onOpen: (id: string) => void = () => {};
+  @Local refreshing: boolean = false;
 
   aboutToAppear(): void {
     this.pairing.refreshPresence();
@@ -399,45 +416,60 @@ export struct ComputersPage {
       .height(Metrics.barCtl + Metrics.s2)
       .width('100%')
 
-      Scroll() {
-        Column() {
+      Refresh({ refreshing: this.refreshing }) {
+        Scroll() {
           Column() {
-            ForEach(this.pairing.computers, (c: PairedComputer) => {
-              ComputerRow({ pairing: this.pairing, computer: c, onInfo: () => this.onOpen(c.id) })
-                .id(`computer:${c.id}`)
-                .onClick(() => {
-                  this.pairing.select(c.id);
-                  this.onBack();
-                })
-              Divider().color($r('app.color.line')).margin({ left: Metrics.pad + Metrics.rowMark + Metrics.gap })
-            }, (c: PairedComputer) => `${c.id}:${c.name}`)
-            Row({ space: Metrics.gap }) {
-              Lucide({ name: 'plus', tint: $r('app.color.fg2'), extent: Metrics.rowMark })
-              Text(t('mobile.pair.add')).fontSize(Type.text1).fontColor($r('app.color.fg1')).layoutWeight(1)
+            Column() {
+              ForEach(this.pairing.computers, (c: PairedComputer) => {
+                ComputerRow({ pairing: this.pairing, computer: c, onInfo: () => this.onOpen(c.id) })
+                  .id(`computer:${c.id}`)
+                  .onClick(() => {
+                    this.pairing.select(c.id);
+                    this.onBack();
+                  })
+                Divider().color($r('app.color.line')).margin({ left: Metrics.pad + Metrics.rowMark + Metrics.gap })
+              }, (c: PairedComputer) => `${c.id}:${c.name}`)
+              Row({ space: Metrics.gap }) {
+                Lucide({ name: 'plus', tint: $r('app.color.fg2'), extent: Metrics.rowMark })
+                Text(t('mobile.pair.add')).fontSize(Type.text1).fontColor($r('app.color.fg1')).layoutWeight(1)
+              }
+              .id('computers.add')
+              .padding({ left: Metrics.pad, right: Metrics.pad })
+              .height(PairMetrics.formRow)
+              .width('100%')
+              .onClick(() => {
+                this.pairing.addOpen = true;
+              })
             }
-            .id('computers.add')
-            .padding({ left: Metrics.pad, right: Metrics.pad })
-            .height(PairMetrics.formRow)
-            .width('100%')
-            .onClick(() => {
-              this.pairing.addOpen = true;
-            })
+            .borderRadius(Metrics.rLg)
+            .backgroundColor($r('app.color.form_row'))
+            Text(t('mobile.pair.computers.desc'))
+              .fontSize(Type.text4)
+              .fontColor($r('app.color.fg2'))
+              .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2 })
+              .width('100%')
           }
-          .borderRadius(Metrics.rLg)
-          .backgroundColor($r('app.color.form_row'))
-          Text(t('mobile.pair.computers.desc'))
-            .fontSize(Type.text4)
-            .fontColor($r('app.color.fg2'))
-            .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2 })
-            .width('100%')
+          .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.page })
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
         }
-        .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.page })
-        .constraintSize({ maxWidth: Metrics.contentW })
+        .scrollBar(BarState.Off)
+        .align(Alignment.Top)
         .width('100%')
+        .height('100%')
       }
-      .scrollBar(BarState.Off)
-      .align(Alignment.Top)
+      .onRefreshing(() => {
+        if (this.refreshing) {
+          return;
+        }
+        this.refreshing = true;
+        const done = (): void => {
+          this.refreshing = false;
+        };
+        this.pairing.refreshPresence().then(done).catch(done);
+      })
       .layoutWeight(1)
+      .width('100%')
     }
     .backgroundColor($r('app.color.form_page'))
     .width('100%')

@@ -364,18 +364,26 @@ enum ComposerControls {
 
   struct Tag: Hashable { var label: String; var ultra = false; var fast = false }
 
-  /// The model chip's badges in the order they give way: effort (or Ultra), Fast, 1M, then the rest
+  /// The model chip's badges in the order they give way: effort (or Ultra), Fast, 1M, then the rest — regardless of
+  /// whether a parameter comes from the model name (Droid's "Opus 5.5 Fast Mode") or a native control
   static func chipTags(_ cur: ModelFamily?, _ v: ModelVariant?, reasoning: [ConfigControl], modelConfig: [ConfigControl], standard: String) -> [Tag] {
-    var tags: [Tag] = []
+    var efforts: [Tag] = [], speeds: [Tag] = [], rest: [Tag] = []
+    let nativeLevel = reasoning.contains { reasoningChip($0) != nil }
     if let cur, let v, v.lead != nil || cur.efforts.count > 1 || !v.effort.isEmpty || v.fast || v.long {
-      let effort = !v.effort.isEmpty ? v.effort : (v.lead == nil && cur.efforts.count > 1 ? standard : "")
-      if !effort.isEmpty { tags.append(Tag(label: effort)) }
-      if v.fast { tags.append(Tag(label: "Fast", fast: true)) }
-      if v.long { tags.append(Tag(label: "1M")) }
+      let effort = !v.effort.isEmpty && !(v.lead != nil && nativeLevel)
+        ? v.effort
+        : (v.lead == nil && cur.efforts.count > 1 ? standard : "")
+      if !effort.isEmpty { efforts.append(Tag(label: effort)) }
+      if v.fast { speeds.append(Tag(label: "Fast", fast: true)) }
+      if v.long { rest.append(Tag(label: "1M")) }
     }
-    for c in reasoning { if let level = reasoningChip(c) { tags.append(Tag(label: level, ultra: isUltra(level))) } }
-    for c in modelConfig { if let label = modelConfigChip(c) { tags.append(isFast(c) ? Tag(label: "Fast", fast: true) : Tag(label: label)) } }
-    return tags
+    for c in reasoning { if let level = reasoningChip(c) { efforts.append(Tag(label: level, ultra: isUltra(level))) } }
+    for c in modelConfig {
+      guard let label = modelConfigChip(c) else { continue }
+      if isFast(c) { speeds.append(Tag(label: "Fast", fast: true)) }
+      else { rest.append(Tag(label: label)) }
+    }
+    return efforts + speeds + rest
   }
 
   /// The built-in agent's sidekick select (custom category), its level and its Fast, the model panel's second side

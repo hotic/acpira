@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { registerPanelTabOpener, registerPluginFrame, setPluginSlots } from '../pluginSlots';
+import { deliverPluginPost, registerPanelTabOpener, registerPluginFrame, setPluginSlots } from '../pluginSlots';
 
 it('opens only an active tab owned by the requesting frame, while a tool panel is available', () => {
   const page = new EventTarget();
@@ -36,6 +36,37 @@ it('opens only an active tab owned by the requesting frame, while a tool panel i
     expect(open).toHaveBeenCalledExactlyOnceWith(board);
   } finally {
     off();
+    unregister();
+    setPluginSlots([]);
+    vi.unstubAllGlobals();
+  }
+});
+
+it('rebinds a frame when its iframe recreates contentWindow after a DOM move', () => {
+  const page = new EventTarget();
+  vi.stubGlobal('window', page);
+  const oldWin = { postMessage: vi.fn() };
+  const newWin = { postMessage: vi.fn() };
+  const el = { contentWindow: oldWin as unknown as Window } as HTMLIFrameElement;
+  const board = { plugin: 'notes', id: 'board', slot: 'panel.tab' as const, title: 'Board', html: '<p>ok</p>' };
+  setPluginSlots([board]);
+  const unregister = registerPluginFrame(oldWin as unknown as Window, board.plugin, board.id, () => '--fg-1: #eee', { element: el });
+  try {
+    // Simulate re-inserting the iframe in the DOM: browsing context resets and contentWindow becomes a new object
+    Object.defineProperty(el, 'contentWindow', { value: newWin, configurable: true });
+    page.dispatchEvent(Object.assign(new Event('message'), {
+      source: newWin, origin: 'null', data: { acpira: 'ready' },
+    }));
+    expect(newWin.postMessage).toHaveBeenCalledWith(expect.objectContaining({ acpira: 'load', html: '<p>ok</p>' }), '*');
+    // Subsequent runtime posts reach the rebound window, and unregister drops it cleanly
+    newWin.postMessage.mockClear();
+    deliverPluginPost({ type: 'pluginPost', plugin: board.plugin, message: { ping: 1 } });
+    expect(newWin.postMessage).toHaveBeenCalledWith({ acpira: 'post', message: { ping: 1 } }, '*');
+    unregister();
+    newWin.postMessage.mockClear();
+    deliverPluginPost({ type: 'pluginPost', plugin: board.plugin, message: { ping: 2 } });
+    expect(newWin.postMessage).not.toHaveBeenCalled();
+  } finally {
     unregister();
     setPluginSlots([]);
     vi.unstubAllGlobals();

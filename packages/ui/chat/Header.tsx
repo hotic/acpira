@@ -1,6 +1,7 @@
 import { memo, useState, type ReactElement, type ReactNode } from 'react';
 import { Ellipsis, History, LockKeyhole, LogIn, PanelLeft, PanelRight, Plus, Settings2, UserRound } from 'lucide-react';
 import type { AccountInfo, AgentInfo, SessionCategories, SessionSummary } from '@acpira/shared/transcript';
+import type { PluginSessionView } from '@acpira/shared/plugins';
 import type { NativeSessionsState } from '@acpira/shared/protocol';
 import type { SessionScope } from '@acpira/shared/settings';
 import { launchable } from '@acpira/shared/agentOrder';
@@ -19,11 +20,14 @@ import { cn } from '../ui/cn';
 import { SessionMenu, Submenu } from './SessionMenu';
 import type { ShellHandlers } from './shellHandlers';
 import { SlotPieces } from '../plugins/Pieces';
+import { PluginLead } from '../plugins/WorkspaceRows';
 import { usePluginPieces } from '../pluginSlots';
 
 export interface HeaderProps {
   title: string;
+  // Pass a stable empty array when `sessionPanel !== 'hidden'` alongside `activeSession` so background session ticks skip Header.
   sessions: SessionSummary[];
+  activeSession?: SessionSummary;
   categories?: SessionCategories;
   agent: AgentInfo;
   agents: AgentInfo[];
@@ -37,7 +41,7 @@ export interface HeaderProps {
   sessionScope?: SessionScope;
   // The import popover's current listing, handed on to the session list
   nativeSessions?: NativeSessionsState;
-  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead'>;
+  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'suggestSessionTitle' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead'>;
   onToggleDrawer?: () => void;
   drawerOpen?: boolean;
   sessionPanel?: 'hidden' | 'left' | 'right';
@@ -60,13 +64,15 @@ export interface HeaderProps {
   // Desktop, a narrow window (the column a page over it): the title alone and centred, and the account and settings
   // move into "…"
   narrow?: boolean;
+  // Metadata of a plugin-hosted virtual view (`plugin:<plugin>:<id>`): adds lead / subtitle and hides local session controls
+  pluginView?: PluginSessionView;
 }
 
 // Header: a plain text title on the left (sharing the conversation flow's left edge), account / session history / new session icons on the right
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
@@ -146,6 +152,13 @@ export const Header = memo(function Header({ title, sessions, categories, agent,
     }
     return rows;
   };
+  const activeSummary = activeSession ?? (activeSessionId ? sessions.find(s => s.id === activeSessionId) : undefined);
+  const viewLead = pluginView && (pluginView.lead || pluginView.subtitle) ? (
+    <span className="flex shrink-0 items-center gap-gap self-center">
+      {pluginView.lead && <PluginLead lead={pluginView.lead} />}
+      {pluginView.subtitle && <span className="text-2 font-medium text-fg-strong">{pluginView.subtitle}</span>}
+    </span>
+  ) : null;
   return (
     // Desktop: the window's title bar on the sheet (no rule under it, it moves the window), the title followed by its project
     <div data-part="header" data-sheet-header={desktop || undefined} data-drag-region={desktop || undefined}
@@ -161,15 +174,20 @@ export const Header = memo(function Header({ title, sessions, categories, agent,
         // with the start page's project dropdown after it as in a wide window. The agent and the project of a session
         // stay off it (the composer and the list page name them): a second line under the title crowded the bar
         ? <span className="flex min-w-0 flex-1 items-baseline justify-center gap-gap">
+          {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick}
         </span>
         : desktop && cwd
         ? <span className="flex min-w-0 flex-1 items-baseline gap-gap">
+          {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick ?? <span key={cwd} className="swap-in shrink-0 text-2 text-fg-3" title={cwd}>{placeName ?? projectName(cwd)}</span>}
         </span>
-        : <span className="min-w-0 flex-1 truncate text-2 font-medium text-fg-strong">{title}</span>}
+        : <span className="flex min-w-0 flex-1 items-baseline gap-gap">
+          {viewLead}
+          <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
+        </span>}
       {/* The icon is 6px smaller than the button box; the negative margin makes the right edge of the last icon bite into the page-margin line.
           Desktop: the last button's box ends on the cards' trailing edge instead, as the tool panel's toggle does on the panel's (desktop.css --sheet-trail) */}
       <div className={cn('flex shrink-0 items-center gap-0.5', !desktop && '-mr-1.5')}>
@@ -181,7 +199,7 @@ export const Header = memo(function Header({ title, sessions, categories, agent,
           <DropdownMenu.Trigger render={<IconButton data-land="agents" data-part="header-new" title={t('session.new')} aria-label={t('session.new')}><Plus strokeWidth={1.5} /></IconButton>} />
           <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="md"><DropdownMenu.Popup>
             <div className="scroll-none flex max-h-pop flex-col overflow-y-auto">
-              {launchable(agents).map(a => <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined} onClick={() => on.newSession(a.id)}>
+              {launchable(agents).map(a => <DropdownMenu.Item key={a.id} onClick={() => on.newSession(a.id)}>
                 <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
               </DropdownMenu.Item>)}
             </div>
@@ -192,23 +210,23 @@ export const Header = memo(function Header({ title, sessions, categories, agent,
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}
               onNewInCategory={category => { on.newSession(agent.id, category); setHistoryOpen(false); }} />
           </Popover.Popup></Popover.Positioner></Popover.Portal>
         </Popover.Root>}
-        {((nativeAccounts && !narrowDesk) || (!nativeAccounts && pluginAccounts)) && accountButton}
-        {/* The active session's "…" menu: the row summary when the list knows it, a stub built from the header facts otherwise */}
-        {activeSessionId && (
+        {!pluginView && ((nativeAccounts && !narrowDesk) || (!nativeAccounts && pluginAccounts)) && accountButton}
+        {/* The active session's "…" menu: omitted for hosted plugin views, which have no local session record */}
+        {!pluginView && activeSessionId && (
           <SessionMenu
-            session={sessions.find(s => s.id === activeSessionId) ?? { id: activeSessionId, title, agent: agent.id, cwd: '', updatedAt: '' }}
+            session={activeSummary ?? { id: activeSessionId, title, agent: agent.id, cwd: '', updatedAt: '' }}
             align="end"
             lead={narrowDesk ? menuLead() : undefined}
             trigger={<IconButton data-part="header-more" title={t('session.more')} aria-label={t('session.more')}><Ellipsis strokeWidth={1.5} /></IconButton>}
             onOpenInEditor={on.openInEditor ? () => on.openInEditor!(activeSessionId) : undefined}
-            onPin={() => on.pinSession(activeSessionId, !(sessions.find(s => s.id === activeSessionId)?.pinned))}
+            onPin={() => on.pinSession(activeSessionId, !(activeSummary?.pinned))}
             onUnread={on.setSessionUnread ? unread => on.setSessionUnread!(activeSessionId, unread) : undefined}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}
             onExport={on.exportSession ? format => on.exportSession!(activeSessionId, format) : undefined}
@@ -216,7 +234,7 @@ export const Header = memo(function Header({ title, sessions, categories, agent,
             onDelete={() => on.deleteSession(activeSessionId)}
           />
         )}
-        {!narrowDesk && settingsButton}
+        {(!narrowDesk || !!pluginView) && settingsButton}
       </div>
     </div>
   );

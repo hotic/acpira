@@ -36,6 +36,8 @@ export interface ShellHandlers {
   // `cwd` (a project shell, the desktop app) starts it in that folder; `chat` in a fresh folder of its own (no project)
   newSession: (agent?: AgentInfo['id'], category?: string, cwd?: string, chat?: boolean) => void;
   renameSession: (id: string, title: string) => void;
+  // Ask the engine's fast/default model to suggest a short title from the session's conversation
+  suggestSessionTitle?: (id: string) => Promise<string | undefined>;
   // Resolves only when deletion commits; true means this engine can undo it. Errors are shown by the host.
   deleteSession: (id: string) => Promise<boolean> | void;
   restoreSession: (id: string) => void;
@@ -63,8 +65,9 @@ export interface ShellHandlers {
   // AgentInfo.credentialsLocked: unlock the credential store in a host terminal
   unlockCredentials?: (agent: AgentInfo['id']) => void;
   // Run the agent on this machine from now on, in folders on SSH hosts (`sshLocalAgents`) or, where the host of `cwd`
-  // keeps it on itself, on that host only (`ConnectionView.localAgents`), and start a session here in `cwd`
-  runHere?: (agent: AgentInfo['id'], cwd: string) => void;
+  // keeps it on itself, on that host only (`ConnectionView.localAgents`), and start a session here in `cwd`. `from`:
+  // the conversation to carry on here, up to that reply, as a fork of it started on this machine
+  runHere?: (agent: AgentInfo['id'], cwd: string, from?: { sessionId: string; turnIndex: number }) => void;
   installAgent?: (agent: AgentInfo['id'], installNode?: boolean) => void;
   cancelInstall?: (agent: AgentInfo['id']) => void;
   installInTerminal?: (agent: AgentInfo['id']) => void;

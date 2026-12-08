@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArrowDownWideNarrow, CalendarClock, Check, FileX, FolderOpen, ScrollText, Trash2 } from 'lucide-react';
+import { Archive, ArrowDownWideNarrow, CalendarClock, Check, FileX, FolderOpen, LoaderCircle, ScrollText, Trash2 } from 'lucide-react';
 import {
   STORAGE_RESIDUE_KINDS, STORAGE_SEGMENTS, formatBytes,
   type StorageAction, type StorageBlock, type StorageDetail, type StorageOutcome, type StorageResidue, type StorageResidueKind, type StorageSegmentKind, type StorageSession, type StorageView,
@@ -58,11 +58,78 @@ export interface StoragePageProps {
 }
 
 type Review = 'old' | 'slim' | 'residue';
+type ToastState = { key: number; text: string; undo?: string[]; icon?: 'trash' };
+
+// Join the freed/deleted summary with the first skip reason when a batch only partly succeeded
+function partialText(done: string, skipped: readonly { reason: string }[]): string {
+  return skipped.length > 0 ? `${done}${t('common.metaSep')}${skipped[0]!.reason}` : done;
+}
+
+export function outcomeToast(o: StorageOutcome): ToastState | undefined {
+  if (o.action === 'deleteSessions') {
+    if (o.done.length > 0) return { key: Date.now(), text: partialText(t('storage.deleted', { n: o.done.length }), o.skipped), undo: o.done };
+    if (o.skipped.length > 0) return { key: Date.now(), text: o.skipped[0]!.reason };
+    return undefined;
+  }
+  if (o.action === 'slimSessions') {
+    if (o.done.length > 0) return { key: Date.now(), text: partialText(t('storage.cleaned', { size: bytes(o.freed) }), o.skipped) };
+    if (o.skipped.length > 0) return { key: Date.now(), text: o.skipped[0]!.reason };
+    return undefined;
+  }
+  if (o.action === 'cleanResidue') {
+    if (o.done.length > 0) return { key: Date.now(), text: partialText(t('storage.cleaned', { size: bytes(o.freed) }), o.skipped), icon: 'trash' };
+    if (o.skipped.length > 0) return { key: Date.now(), text: o.skipped[0]!.reason, icon: 'trash' };
+    return { key: Date.now(), text: t('storage.cleaned', { size: bytes(o.freed) }), icon: 'trash' };
+  }
+  return undefined;
+}
+
+export function settlePending(
+  pending: ReadonlySet<StorageAction['kind']>,
+  outcome?: StorageOutcome,
+  hasNewError?: boolean,
+): ReadonlySet<StorageAction['kind']> {
+  if (outcome) {
+    if (!pending.has(outcome.action)) return pending;
+    const next = new Set(pending);
+    next.delete(outcome.action);
+    return next;
+  }
+  return hasNewError && pending.size > 0 ? new Set() : pending;
+}
 
 export function StoragePage({ state, agents, env, on, refresh = 0 }: StoragePageProps) {
   const [open, setOpen] = useState<Review>();
+  const [pending, setPending] = useState<ReadonlySet<StorageAction['kind']>>(() => new Set());
+  const [toast, setToast] = useState<ToastState>();
   const view = state?.view;
   const reveal = (path?: string) => on.storageAction?.({ kind: 'reveal', path });
+  // Keep in-flight state and toasts on the page rather than inside the dialog: an unrelated scan reply cannot clear
+  // `pending` early, and closing a dialog mid-cleanup never drops the result or undo toast
+  const seen = useRef(state?.outcome);
+  const seenState = useRef(state);
+  useEffect(() => {
+    const changed = state !== seenState.current;
+    seenState.current = state;
+    const o = state?.outcome;
+    if (o && o !== seen.current) {
+      seen.current = o;
+      setPending(p => settlePending(p, o, false));
+      if (o.action === 'restoreSessions') {
+        setToast(undefined);
+      } else {
+        const next = outcomeToast(o);
+        if (next) setToast(next);
+      }
+      return;
+    }
+    if (changed && state?.error) setPending(p => settlePending(p, undefined, true));
+  }, [state]);
+  const runAction = (action: StorageAction, detail?: StorageDetail[]) => {
+    if (!on.storageAction) return;
+    setPending(p => new Set(p).add(action.kind));
+    on.storageAction(action, detail);
+  };
   const error = state?.error && <Section><Note><span className="truncate text-danger" title={state.error}>{state.error}</span></Note></Section>;
   const close = () => setOpen(undefined);
   return <Measured on={on}>
@@ -70,8 +137,21 @@ export function StoragePage({ state, agents, env, on, refresh = 0 }: StoragePage
     <Overview view={view} refresh={refresh} onReveal={() => reveal()} />
     <Cleanup view={view} onOpen={setOpen} />
     {view && view.other.length > 0 && <OtherFiles view={view} onReveal={reveal} />}
-    {(open === 'old' || open === 'slim') && <SessionReview key={open} mode={open === 'slim' ? 'slim' : 'delete'} state={state} agents={agents} on={on} onClose={close} />}
-    {open === 'residue' && <ResidueReview state={state} env={env} on={on} onClose={close} />}
+    {(open === 'old' || open === 'slim') && (
+      <SessionReview key={open} mode={open === 'slim' ? 'slim' : 'delete'} state={state} agents={agents} on={on}
+        busy={pending.has(open === 'slim' ? 'slimSessions' : 'deleteSessions')} onRun={runAction} onClose={close} />
+    )}
+    {open === 'residue' && <ResidueReview state={state} env={env} on={on} busy={pending.has('cleanResidue')} onRun={runAction} onClose={close} />}
+    {toast && <ShellToast>
+      <Toast key={toast.key} text={toast.text} ttl={toast.undo ? UNDO_TTL : undefined}
+        icon={toast.icon === 'trash' ? <Trash2 className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} /> : undefined}
+        onClose={() => setToast(undefined)}
+        onUndo={toast.undo && (() => {
+          const detail: StorageDetail[] | undefined = open === 'old' ? ['sessions'] : open === 'slim' ? ['sessions', 'slim'] : undefined;
+          runAction({ kind: 'restoreSessions', ids: toast.undo! }, detail);
+          setToast(undefined);
+        })} />
+    </ShellToast>}
   </Measured>;
 }
 
@@ -120,7 +200,7 @@ function PickRow({ on, disabled, title, meta, size, onToggle, nested }: {
 }) {
   return (
     <button type="button" role="checkbox" aria-checked={on} disabled={disabled} onClick={onToggle}
-      className={cn(rowHover, 'flex min-h-(--setting-row-detail) w-full items-center gap-gap py-(--setting-row-pad) text-left text-2', nested && 'pl-indent')}>
+      className={cn(!disabled && rowHover, 'flex min-h-(--setting-row-detail) w-full items-center gap-gap py-(--setting-row-pad) text-left text-2', nested && 'pl-indent')}>
       <span className="flex size-lead shrink-0 items-center justify-center"><Tick on={on} disabled={disabled} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-y-(--stack-gap)">
         <span className={cn('truncate', disabled ? 'text-fg-3' : 'text-fg-1')}>{title}</span>
@@ -143,7 +223,7 @@ function ReviewList({ children, empty, loading }: { children: ReactNode; empty: 
 }
 
 // The review's footer: the tick that picks everything, what is picked, Cancel and the one action
-function ReviewFooter({ n, size, all, onAll, action, danger, disabled, onAction, onClose }: {
+function ReviewFooter({ n, size, all, onAll, action, danger, busy, onAction, onClose }: {
   n: number;
   size: number;
   all: boolean;
@@ -151,18 +231,21 @@ function ReviewFooter({ n, size, all, onAll, action, danger, disabled, onAction,
   action: string;
   // Deleting reads as destructive; slimming and cleaning leftovers are the dialog's plain purpose
   danger?: boolean;
-  disabled: boolean;
+  busy: boolean;
   onAction: () => void;
   onClose: () => void;
 }) {
   return <>
-    <button type="button" role="checkbox" aria-checked={all} onClick={onAll} title={t('storage.selectAll')} aria-label={t('storage.selectAll')}
+    <button type="button" role="checkbox" aria-checked={all} disabled={busy} onClick={onAll} title={t('storage.selectAll')} aria-label={t('storage.selectAll')}
       className="flex size-lead shrink-0 items-center justify-center">
-      <Tick on={all} />
+      <Tick on={all} disabled={busy} />
     </button>
     <FooterNote className="tabular-nums">{t('storage.selected', { n, size: bytes(size) })}</FooterNote>
     <Button onClick={onClose}>{t('settings.shared.cancel')}</Button>
-    <Button variant={danger ? 'secondary' : 'primary'} tone={danger ? 'danger' : undefined} disabled={disabled || n === 0} onClick={onAction}>{action}</Button>
+    <Button variant={danger ? 'secondary' : 'primary'} tone={danger ? 'danger' : undefined} disabled={busy || n === 0} aria-busy={busy || undefined} onClick={onAction}>
+      {busy && <LoaderCircle className="size-icon shrink-0 animate-spin live-spin" strokeWidth={1.75} aria-hidden />}
+      {action}
+    </Button>
   </>;
 }
 
@@ -221,15 +304,21 @@ const MODE = {
 // The sessions of one age range, largest or oldest first; in the slim review the size is what slimming frees and a
 // session with nothing to drop is left out
 // The mode is fixed for the page's life (the parent keys it), so the effects below leave it out of their deps
-function SessionReview({ mode, state, agents, on, onClose }: { mode: SessionMode; state?: StorageState; agents: AgentInfo[]; on: SettingsHandlers; onClose: () => void }) {
+function SessionReview({ mode, state, agents, on, busy, onRun, onClose }: {
+  mode: SessionMode;
+  state?: StorageState;
+  agents: AgentInfo[];
+  on: SettingsHandlers;
+  busy: boolean;
+  onRun: (action: StorageAction, detail?: StorageDetail[]) => void;
+  onClose: () => void;
+}) {
   const m = MODE[mode];
   const detail: StorageDetail[] = [...m.detail];
   useEffect(() => { on.storage?.(detail); }, [on]);
   const [age, setAge] = useState<Age>('30');
   const [sort, setSort] = useState<Sort>('size');
   const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
-  const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ key: number; text: string; undo?: string[] }>();
   // The slim review waits for the estimates: a list the delete review left behind carries none
   const all = mode === 'slim' && state?.view.sessions?.some(s => s.slim === undefined) ? undefined : state?.view.sessions;
   const size = (s: StorageSession) => (mode === 'slim' ? s.slim ?? 0 : s.bytes);
@@ -240,22 +329,15 @@ function SessionReview({ mode, state, agents, on, onClose }: { mode: SessionMode
   }, [all, age, sort]);
   const pickable = rows.filter(s => !blockOf(s, mode));
   const chosen = pickable.filter(s => picked.has(s.id));
-  // The outcome of this page's action: a toast (with undo after a delete), and the picks that went drop out
+  // Drop the picks that went once this action lands
   const seen = useRef(state?.outcome);
   useEffect(() => {
-    setBusy(false);
     const o = state?.outcome;
     if (!o || o === seen.current) return;
     seen.current = o;
     if (o.action === m.kind && o.done.length > 0) {
-      setToast(mode === 'delete'
-        ? { key: Date.now(), text: t('storage.deleted', { n: o.done.length }), undo: o.done }
-        : { key: Date.now(), text: t('storage.cleaned', { size: bytes(o.freed) }) });
-    } else if (o.action === m.kind && o.skipped.length > 0) {
-      setToast({ key: Date.now(), text: o.skipped[0]!.reason });
+      setPicked(p => new Set([...p].filter(id => !o.done.includes(id))));
     }
-    if (o.action === 'restoreSessions') setToast(undefined);
-    setPicked(p => new Set([...p].filter(id => !o.done.includes(id))));
   }, [state]);
   const toggle = (id: string) => setPicked(p => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const everything = pickable.length > 0 && chosen.length === pickable.length;
@@ -273,8 +355,8 @@ function SessionReview({ mode, state, agents, on, onClose }: { mode: SessionMode
     <SettingsDialog wide icon={mode === 'slim' ? <Archive /> : <ScrollText />} title={t(m.title)} onClose={onClose}
       footer={<ReviewFooter n={chosen.length} size={chosen.reduce((a, s) => a + size(s), 0)} all={everything}
         onAll={() => setPicked(everything ? new Set() : new Set(pickable.map(s => s.id)))}
-        action={t(m.action)} danger={mode === 'delete'} disabled={busy} onClose={onClose}
-        onAction={() => { setBusy(true); on.storageAction?.({ kind: m.kind, ids: chosen.map(s => s.id) }, detail); }} />}>
+        action={t(m.action)} danger={mode === 'delete'} busy={busy} onClose={onClose}
+        onAction={() => onRun({ kind: m.kind, ids: chosen.map(s => s.id) }, detail)} />}>
       <DialogBody className="overflow-hidden">
         {/* What the review does is a sentence, too long for the title bar */}
         <SectionDescription>{t(m.desc)}</SectionDescription>
@@ -289,15 +371,11 @@ function SessionReview({ mode, state, agents, on, onClose }: { mode: SessionMode
         <ReviewList loading={!all} empty={t(m.empty)}>
           {rows.map(s => {
             const blocked = !!blockOf(s, mode);
-            return <PickRow key={s.id} on={!blocked && picked.has(s.id)} disabled={blocked} onToggle={() => toggle(s.id)}
+            return <PickRow key={s.id} on={!blocked && picked.has(s.id)} disabled={busy || blocked} onToggle={() => toggle(s.id)}
               title={s.title || t('storage.untitled')} meta={meta(s)} size={bytes(size(s))} />;
           })}
         </ReviewList>
       </DialogBody>
-      {toast && <ShellToast>
-        <Toast key={toast.key} text={toast.text} ttl={toast.undo ? UNDO_TTL : undefined} onClose={() => setToast(undefined)}
-          onUndo={toast.undo && (() => { on.storageAction?.({ kind: 'restoreSessions', ids: toast.undo! }, detail); setToast(undefined); })} />
-      </ShellToast>}
     </SettingsDialog>
   );
 }
@@ -330,23 +408,19 @@ const KIND_DESC: Record<StorageResidueKind, MsgKey> = {
 };
 
 // The leftovers by kind; the kinds nothing can miss start ticked. Removal is for good, so the page says so up front
-function ResidueReview({ state, env, on, onClose }: { state?: StorageState; env: SettingsEnv; on: SettingsHandlers; onClose: () => void }) {
+function ResidueReview({ state, env, on, busy, onRun, onClose }: {
+  state?: StorageState;
+  env: SettingsEnv;
+  on: SettingsHandlers;
+  busy: boolean;
+  onRun: (action: StorageAction, detail?: StorageDetail[]) => void;
+  onClose: () => void;
+}) {
   useEffect(() => { on.storage?.(['residue']); }, [on]);
   const list = state?.view.residue;
   const [picked, setPicked] = useState<ReadonlySet<string>>();
-  const [busy, setBusy] = useState(false);
-  const [toast, setToast] = useState<{ key: number; text: string }>();
   // The first list in decides the starting ticks; later replies only drop what went
   useEffect(() => { if (list && !picked) setPicked(new Set(list.filter(r => r.preselected).map(r => r.id))); }, [list, picked]);
-  const seen = useRef(state?.outcome);
-  useEffect(() => {
-    setBusy(false);
-    const o = state?.outcome;
-    if (!o || o === seen.current || o.action !== 'cleanResidue') return;
-    seen.current = o;
-    const text = o.skipped.length > 0 ? o.skipped[0]!.reason : t('storage.cleaned', { size: bytes(o.freed) });
-    setToast({ key: Date.now(), text });
-  }, [state]);
   const ids = new Set(list?.map(r => r.id));
   const sel = new Set([...(picked ?? [])].filter(id => ids.has(id)));
   const chosen = (list ?? []).filter(r => sel.has(r.id));
@@ -360,27 +434,24 @@ function ResidueReview({ state, env, on, onClose }: { state?: StorageState; env:
     <SettingsDialog wide icon={<FileX />} title={t('storage.residue.title')} onClose={onClose}
       footer={<ReviewFooter n={chosen.length} size={chosen.reduce((a, r) => a + r.bytes, 0)} all={everything}
         onAll={() => set(everything ? [] : (list ?? []).map(r => r.id))}
-        action={t('storage.clean')} disabled={busy} onClose={onClose}
-        onAction={() => { setBusy(true); on.storageAction?.({ kind: 'cleanResidue', ids: chosen.map(r => r.id) }, ['residue']); }} />}>
+        action={t('storage.clean')} busy={busy} onClose={onClose}
+        onAction={() => onRun({ kind: 'cleanResidue', ids: chosen.map(r => r.id) }, ['residue'])} />}>
       <DialogBody className="overflow-hidden">
         <SectionDescription>{t('storage.residue.desc')}</SectionDescription>
         <ReviewList loading={!list} empty={t('storage.residue.none')}>
           {groups.map(([k, rs]) => (
             <div key={k} className={cn('flex flex-col', rowRules)}>
-              <PickRow on={kindAll(rs)} title={<>{t(KIND_LABEL[k])} <Count n={rs.length} /></>} meta={<span title={t(KIND_DESC[k])}>{t(KIND_DESC[k])}</span>}
+              <PickRow on={kindAll(rs)} disabled={busy} title={<>{t(KIND_LABEL[k])} <Count n={rs.length} /></>} meta={<span title={t(KIND_DESC[k])}>{t(KIND_DESC[k])}</span>}
                 size={bytes(rs.reduce((a, r) => a + r.bytes, 0))}
                 onToggle={() => set(kindAll(rs) ? [...sel].filter(id => !rs.some(r => r.id === id)) : [...sel, ...rs.map(r => r.id)])} />
               {rs.map(r => (
-                <PickRow key={r.id} nested on={sel.has(r.id)} onToggle={() => toggle(r.id)}
+                <PickRow key={r.id} nested on={sel.has(r.id)} disabled={busy} onToggle={() => toggle(r.id)}
                   title={<span title={r.path}>{inRoot(r.path, root, env)}</span>} meta={since(r.modifiedAt)} size={bytes(r.bytes)} />
               ))}
             </div>
           ))}
         </ReviewList>
       </DialogBody>
-      {toast && <ShellToast>
-        <Toast key={toast.key} text={toast.text} icon={<Trash2 className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />} onClose={() => setToast(undefined)} />
-      </ShellToast>}
     </SettingsDialog>
   );
 }

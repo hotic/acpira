@@ -125,4 +125,49 @@ describe('webview post queue', () => {
     expect(queue).toHaveLength(1);
     expect((queue[0] as Extract<HostMsg, { type: 'session' }>).evicted).toEqual(['old-3', 'old-1', 'old-2']);
   });
+
+  it('folds session patches across sessionsPatch without dropping the list patch chain, and supersedes list patches on full sessions', () => {
+    const listPatch = (base: number, rev: number): HostMsg => ({
+      type: 'sessionsPatch',
+      patch: { base, rev, size: 1, runs: [[0, 1]] },
+    });
+    const q: HostMsg[] = [patch(4, 1, [user('a')])];
+    enqueue(q, listPatch(0, 1));
+    enqueue(q, listPatch(1, 2));
+    enqueue(q, patch(5, 2, [user('b')]));
+    expect(types(q)).toEqual(['sessionPatch', 'sessionsPatch', 'sessionsPatch']);
+    expect((q[0] as Extract<HostMsg, { type: 'sessionPatch' }>).patch).toMatchObject({ base: 4, keep: 1, turns: [user('a'), user('b')] });
+    expect((q[1] as Extract<HostMsg, { type: 'sessionsPatch' }>).patch.rev).toBe(1);
+    expect((q[2] as Extract<HostMsg, { type: 'sessionsPatch' }>).patch.rev).toBe(2);
+
+    // A full list snapshot supersedes earlier queued sessionsPatch messages since the last barrier
+    enqueue(q, list(3));
+    expect(types(q)).toEqual(['sessionPatch', 'sessions']);
+    expect((q[1] as Extract<HostMsg, { type: 'sessions' }>).sessions).toHaveLength(3);
+  });
+
+  it('coalesces subagent snapshots by (sessionId, subagentId) and lets session patches fold across them', () => {
+    const sub = (subagentId: string, rev: number, running = true): HostMsg => ({
+      type: 'subagent',
+      sessionId: 's',
+      subagentId,
+      rev,
+      running,
+      turns: [user(`r${rev}`)],
+    });
+    const q: HostMsg[] = [patch(1, 0, [user('a')])];
+    enqueue(q, sub('n1', 1));
+    enqueue(q, sub('n2', 1));
+    enqueue(q, sub('n1', 2, false));
+    enqueue(q, patch(2, 1, [user('b')]));
+    expect(types(q)).toEqual(['sessionPatch', 'subagent', 'subagent']);
+    expect((q[0] as Extract<HostMsg, { type: 'sessionPatch' }>).patch).toMatchObject({ base: 1, keep: 0, turns: [user('a'), user('b')] });
+    expect(q[1]).toMatchObject({ type: 'subagent', subagentId: 'n1', rev: 2, running: false });
+    expect(q[2]).toMatchObject({ type: 'subagent', subagentId: 'n2', rev: 1, running: true });
+
+    // A barrier keeps earlier subagent snapshots intact
+    enqueue(q, { type: 'editTurnResult', requestId: 'r' });
+    enqueue(q, sub('n1', 3, false));
+    expect(types(q)).toEqual(['sessionPatch', 'subagent', 'subagent', 'editTurnResult', 'subagent']);
+  });
 });

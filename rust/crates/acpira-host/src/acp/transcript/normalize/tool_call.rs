@@ -17,7 +17,7 @@ use crate::util::{js_num, now_ms};
 use super::ToolCtx;
 use super::content::{
   append_exit_code, attach_read_image_uris, attach_saved_images, attach_shown_images, attach_shown_video, attach_shown_widget, formatted_output,
-  show_image_paths, tool_contents,
+  mcp_raw_output, show_image_paths, tool_contents,
 };
 use super::tool_kind::{
   ASK_TITLE, named_tool, NAMED_TOOL_VERBS, IMAGE_GEN, IMAGE_GEN_TITLE, IMAGE_GEN_VERB, READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, SHOW_VIDEO_VERB, SHOW_WIDGET_VERB,
@@ -95,9 +95,69 @@ pub fn tool_block(tc: &Value, ctx: Option<&mut ToolCtx>) -> ToolCallBlock {
   b
 }
 
+/// Truncate `text` in place to at most `max_utf16` UTF-16 code units, matching `slice16` verbatim without allocating.
+fn truncate16_in_place(text: &mut String, max_utf16: usize) {
+  // Every UTF-8 byte contributes at most 1 UTF-16 code unit, so a short string never exceeds the cap.
+  if text.len() <= max_utf16 {
+    return;
+  }
+  let mut units = 0;
+  let mut end = 0;
+  for (i, c) in text.char_indices() {
+    units += c.len_utf16();
+    if units > max_utf16 {
+      text.truncate(end);
+      return;
+    }
+    end = i + c.len_utf8();
+  }
+}
+
+/// Append `_meta.terminal_output` / `_meta.terminal_output_delta` text in place without cloning the existing buffer.
+fn append_terminal_output(b: &mut ToolCallBlock, term_out: &Value) {
+  let Some(data) = term_out.get("data").and_then(Value::as_str).filter(|d| !d.is_empty()) else { return };
+  match &mut b.content {
+    Some(ToolContent::Text { text }) => {
+      // Only check the short `host.terminalNotWired` placeholder when the existing text could match it.
+      if text.len() <= 512
+        && term_out
+          .get("terminal_id")
+          .and_then(Value::as_str)
+          .is_some_and(|id| tp("host.terminalNotWired", &[("id", id)]) == text.as_str())
+      {
+        text.clear();
+      }
+      // Once an ASCII buffer has reached the prefix cap, further appended bytes are always truncated away.
+      if text.len() >= TOOL_OUTPUT_MAX && text.is_ascii() {
+        return;
+      }
+      text.push_str(data);
+      truncate16_in_place(text, TOOL_OUTPUT_MAX);
+    }
+    _ => {
+      let mut text = data.to_owned();
+      truncate16_in_place(&mut text, TOOL_OUTPUT_MAX);
+      b.content = Some(ToolContent::Text { text });
+    }
+  }
+}
+
 /// Fields of tool_call and tool_call_update are all optional; overwrite only the ones provided
 pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx>) {
   let meta = u.get("_meta").and_then(Value::as_object);
+  // Fast-path pure terminal output delta chunks on an already-classified execute row: skips all title/verb/MCP regexes.
+  if b.kind == ToolKind::Execute
+    && b.verb_key.is_none()
+    && let Some(m) = meta
+    && !m.is_empty()
+    && m.keys().all(|k| matches!(k.as_str(), "terminal_output" | "terminal_output_delta"))
+    && u.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "sessionUpdate" | "toolCallId" | "_meta")))
+  {
+    if let Some(term_out) = m.get("terminal_output").filter(|v| !v.is_null()).or_else(|| m.get("terminal_output_delta")) {
+      append_terminal_output(b, term_out);
+    }
+    return;
+  }
   let raw = u.get("rawInput").and_then(Value::as_object);
   let raw_present = crate::json::truthy(u.get("rawInput"));
   let title = str_of(u, "title");
@@ -172,7 +232,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
     None => {}
   }
-  if b.verb_key.as_deref() == Some(SHOW_IMAGE_VERB) || is_show_image_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_IMAGE_VERB) || is_show_image_call(u, meta, title, raw) {
     set_verb(b, SHOW_IMAGE_VERB);
     // codex-acp reports every MCP call as `execute`; this one is no command
     b.kind = ToolKind::Other;
@@ -180,7 +240,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
       b.locations = Some(paths.into_iter().map(|path| Location { path, line: None }).collect());
     }
   }
-  if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) || is_show_video_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) || is_show_video_call(u, meta, title, raw) {
     set_verb(b, SHOW_VIDEO_VERB);
     b.kind = ToolKind::Other;
     if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
@@ -188,7 +248,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
   }
   // Acpira's show_widget: one HTML file, kept as the row's location until the call completes and the file is read
-  if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) || is_show_widget_call(u, title, raw) {
+  if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) || is_show_widget_call(u, meta, title, raw) {
     set_verb(b, SHOW_WIDGET_VERB);
     b.kind = ToolKind::Other;
     if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
@@ -196,12 +256,12 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     }
   }
   // Acpira's session tools read "Search sessions" / "Read session" with what they looked for, not "Call acpira"
-  if let Some(key) = b.verb_key.as_deref().filter(|k| matches!(*k, SEARCH_SESSIONS_VERB | READ_SESSION_VERB)).map(str::to_owned).or_else(|| session_tool_verb(u, title, raw).map(str::to_owned)) {
+  if let Some(key) = b.verb_key.as_deref().filter(|k| matches!(*k, SEARCH_SESSIONS_VERB | READ_SESSION_VERB)).map(str::to_owned).or_else(|| session_tool_verb(u, meta, title, raw).map(str::to_owned)) {
     set_verb(b, &key);
     b.kind = ToolKind::Other;
   }
   // Acpira's computer tools read as what they do to which app, not "Call acpira"
-  if let Some(key) = b.verb_key.as_deref().filter(|k| COMPUTER_VERBS.contains(k)).map(str::to_owned).or_else(|| computer_tool_verb(u, title, raw).map(str::to_owned)) {
+  if let Some(key) = b.verb_key.as_deref().filter(|k| COMPUTER_VERBS.contains(k)).map(str::to_owned).or_else(|| computer_tool_verb(u, meta, title, raw).map(str::to_owned)) {
     set_verb(b, &key);
     b.kind = ToolKind::Other;
   }
@@ -425,14 +485,8 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   }
   // pi-acp and the claude / codex adapters stream terminal output through _meta
   let term_out = meta.and_then(|m| m.get("terminal_output").filter(|v| !v.is_null()).or_else(|| m.get("terminal_output_delta")));
-  if let Some(data) = term_out.and_then(|o| o.get("data")).and_then(Value::as_str).filter(|d| !d.is_empty()) {
-    let prev = match &b.content {
-      Some(ToolContent::Text { text }) => text.clone(),
-      _ => String::new(),
-    };
-    let note = term_out.and_then(|o| o.get("terminal_id")).and_then(Value::as_str).map(|id| tp("host.terminalNotWired", &[("id", id)]));
-    let base = if note.as_deref() == Some(prev.as_str()) { String::new() } else { prev };
-    b.content = Some(ToolContent::Text { text: slice16(&(base + data), TOOL_OUTPUT_MAX) });
+  if let Some(term_out) = term_out {
+    append_terminal_output(b, term_out);
   }
   if let Some(code) =
     meta.and_then(|m| m.get("terminal_exit")).and_then(|e| e.get("exit_code")).and_then(Value::as_f64).filter(|c| *c != 0.0)
@@ -460,17 +514,33 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   if b.content.is_none()
     && let Some(out) = u.get("rawOutput").filter(|v| !v.is_null() && !job_link(v))
   {
-    let text = match formatted_output(out) {
-      Some((text, Some(code))) => append_exit_code(&text, &code),
-      Some((text, None)) => text,
-      None => match out {
-        Value::String(s) => s.clone(),
-        other => pretty(other),
-      },
-    };
-    if !text.trim().is_empty() {
-      b.content = Some(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+    if let Some(list) = mcp_raw_output(out, ctx.as_deref()) {
+      b.content = list.first().cloned();
+      b.contents = if list.len() > 1 { Some(list) } else { None };
+    } else {
+      let text = match formatted_output(out) {
+        Some((text, Some(code))) => append_exit_code(&text, &code),
+        Some((text, None)) => text,
+        None => match out {
+          Value::String(s) => s.clone(),
+          other => pretty(other),
+        },
+      };
+      if !text.trim().is_empty() {
+        b.content = Some(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+      }
     }
+  }
+  if b.content.is_none()
+    && b.verb_key.as_deref() == Some("verb.sendMessage")
+    && let Some(full) = raw
+      .and_then(|r| r.get("text").or_else(|| r.get("Message")))
+      .and_then(Value::as_str)
+      .map(str::trim)
+      .filter(|s| !s.is_empty() && (s.contains('\n') || b.target.as_deref() != Some(*s)))
+  {
+    // Preserve the full body of a multi-line or truncated `post_message` / `send_message` call so the row expands
+    b.content = Some(ToolContent::Text { text: slice16(full, TOOL_OUTPUT_MAX) });
   }
   if is_todo_tool(b) && b.status == ToolStatus::Completed {
     // Parse the full wire result before the preview's size limit
@@ -487,6 +557,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     && let Some(ToolContent::Text { text }) = &b.content
     && let Some(did) = computer_did(text)
     && let Some((app, _)) = b.target.as_deref().and_then(|t| t.split_once('\n'))
+    && !app.is_empty()
   {
     b.target = Some(format!("{app}\n{did}"));
   }
@@ -566,4 +637,39 @@ pub fn permission_tool_update(existing: Option<&ToolCallBlock>, tc: &Value) -> V
     u.insert("locations".into(), Value::Array(locs.clone()));
   }
   Value::Object(u)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use serde_json::json;
+
+  #[test]
+  fn terminal_output_delta_fast_path_appends_in_place_and_caps_utf16() {
+    let mut b = empty_tool("tc1".into());
+    b.kind = ToolKind::Execute;
+    b.content = Some(ToolContent::Text { text: tp("host.terminalNotWired", &[("id", "t1")]) });
+    merge_tool(
+      &mut b,
+      &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "terminal_id": "t1", "data": "hello " } } }),
+      None,
+    );
+    merge_tool(
+      &mut b,
+      &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "terminal_id": "t1", "data": "world" } } }),
+      None,
+    );
+    assert_eq!(b.content, Some(ToolContent::Text { text: "hello world".into() }));
+
+    // UTF-16 cap matches `slice16` exactly, including surrogate pairs (emoji = 2 UTF-16 code units)
+    let mut wide = "a".repeat(TOOL_OUTPUT_MAX - 1);
+    wide.push('😀');
+    b.content = Some(ToolContent::Text { text: "a".repeat(TOOL_OUTPUT_MAX - 1) });
+    merge_tool(
+      &mut b,
+      &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "😀tail" } } }),
+      None,
+    );
+    assert_eq!(b.content, Some(ToolContent::Text { text: slice16(&(wide + "tail"), TOOL_OUTPUT_MAX) }));
+  }
 }

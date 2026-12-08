@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { ListHostMsg, SessionCategories, SessionHit, SessionSection, SessionSummary, SessionView } from '../wire/Wire';
@@ -59,6 +60,11 @@ const SSH: string = 'ssh://';
 const SESSION_LINK: string = 'acpira://session/';
 /** How long an export waits for the engine's answer */
 const ASK_TIMEOUT_MS: number = 15000;
+const TITLE_TIMEOUT_MS: number = 60000;
+const DEMO_TITLE_MS: number = 1000;
+
+/** Hears what came of a title request (apps/ios SuggestedTitle): the model's title, or why there is none */
+export type TitleDone = (title: string | undefined, failure: string) => void;
 
 class Ask {
   seq: number = 0;
@@ -91,6 +97,8 @@ export class SessionLists {
   private searchQuery: string = '';
   private askSeq: number = 0;
   private asks: Ask[] = [];
+  /** Title requests waiting for `suggestSessionTitleResult`, by request id */
+  private titleWaits: Map<string, TitleDone> = new Map<string, TitleDone>();
 
   constructor(host: ListHost) {
     this.host = host;
@@ -188,6 +196,13 @@ export class SessionLists {
           this.asks.splice(at, 1);
           ask.done(message.markdown);
         }
+        break;
+      }
+      case 'suggestSessionTitleResult': {
+        // As App.tsx: an answer without a title is a refusal, with the engine's reason when it gave one
+        const title = message.title;
+        const ok = title !== undefined && title.length > 0 && message.error === undefined;
+        this.titleAnswered(message.requestId ?? '', ok ? title : undefined, message.error ?? t('session.suggestTitle.failed'));
         break;
       }
       default:
@@ -380,6 +395,31 @@ export class SessionLists {
     this.patch(id, (s: SessionSummary) => {
       s.title = trimmed;
     });
+  }
+
+  /**
+   * A title for the session from its conversation, written by the fast model on the computer (apps/ios
+   * AppModel.suggestTitle, App.tsx `suggestSessionTitle`). The demo has no model: after a model's pause, the
+   * fixture's own title
+   */
+  suggestTitle(id: string, done: TitleDone): void {
+    if (!this.host.live) {
+      setTimeout(() => done(this.titleOf(id), ''), DEMO_TITLE_MS);
+      return;
+    }
+    const request = util.generateRandomUUID();
+    this.titleWaits.set(request, done);
+    this.host.postLive({ type: 'suggestSessionTitle', requestId: request, id: id });
+    // A model call on the computer: one that never answers ends the wait
+    setTimeout(() => this.titleAnswered(request, undefined, t('session.suggestTitle.failed')), TITLE_TIMEOUT_MS);
+  }
+
+  private titleAnswered(request: string, title: string | undefined, failure: string): void {
+    const done = this.titleWaits.get(request);
+    this.titleWaits.delete(request);
+    if (done !== undefined) {
+      done(title, failure);
+    }
   }
 
   /** Deletes at once, as the desktop does; the toast's undo restores the session */

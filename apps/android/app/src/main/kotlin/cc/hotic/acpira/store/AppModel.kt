@@ -41,11 +41,13 @@ import cc.hotic.acpira.sync.EngineTransport
 import cc.hotic.acpira.sync.SessionFeed
 import cc.hotic.acpira.sync.VIEW_CACHE_ENTRIES
 import cc.hotic.acpira.sync.WebSocketTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
 
@@ -158,6 +160,12 @@ class AppModel(
   /** Usage across every session as the engine last sent it (Settings → Usage), null until asked */
   var usageView by mutableStateOf<UsageView?>(null)
     private set
+  /**
+   * The rename dialog's wand for a session, null where the engine does not answer `suggestSessionTitle` (the demo
+   * always does)
+   */
+  fun titleWand(id: String): (suspend () -> SuggestedTitle)? =
+    if (!live || "suggestTitle" in engineFeatures) ({ lists.suggestTitle(id) }) else null
   /** The engine lets this device read usage statistics (demo always supports it) */
   val supportsUsage: Boolean get() = !live || "usage" in engineFeatures
 
@@ -223,6 +231,8 @@ class AppModel(
    * the answer. One request a session at a time: the engine cuts each chunk for the window it sent last
    */
   private val earlierAsked = mutableStateMapOf<String, Job>()
+  /** Waiters for an explicit pull-to-refresh `ResyncSessions` to land */
+  private val resyncWaiters = ArrayList<CompletableDeferred<Boolean>>()
   private var demoSeq = 0
 
   val live: Boolean get() = client != null
@@ -233,6 +243,10 @@ class AppModel(
   var theme by mutableStateOf(options.theme ?: prefs.getString("theme", null) ?: "system")
     private set
   var language by mutableStateOf(options.locale ?: prefs.getString("locale", null) ?: "auto")
+    private set
+  var textSize by mutableStateOf(
+    cc.hotic.acpira.design.TextSize.fromKey(options.textSize ?: prefs.getString("textSize", null)).key,
+  )
     private set
   var motion by mutableStateOf(options.motion && prefs.getBoolean("motion", true))
     private set
@@ -247,6 +261,12 @@ class AppModel(
     L10n.setup(context, id.takeUnless { it == "auto" })
     language = id
     prefs.edit().putString("locale", id).apply()
+  }
+
+  fun pickTextSize(id: String) {
+    val picked = cc.hotic.acpira.design.TextSize.fromKey(id).key
+    textSize = picked
+    prefs.edit().putString("textSize", picked).apply()
   }
 
   fun pickMotion(on: Boolean) {
@@ -300,18 +320,15 @@ class AppModel(
   fun agent(id: String): AgentInfo = agents.firstOrNull { it.id == id } ?: AgentInfo(id, id)
 
   /**
-   * The agents a new session can offer, in the user's order (agentOrder.ts launchable): the switched-off ones left out,
-   * the ones not installed kept, so the agent ring shows them dimmed (apps/ios `launchable`)
+   * The agents a new session can start on, in the user's order (agentOrder.ts launchable): switched on and installed on
+   * that computer. One whose CLI is missing reads as off and comes back once it is found
    */
   val launchable: List<AgentInfo>
     get() {
       val order = settings.agentOrder
-      return agents.filter { it.disabled != true && it.id !in settings.disabledAgents }
+      return agents.filter { it.disabled != true && it.id !in settings.disabledAgents && it.available != false }
         .sortedBy { a -> order.indexOf(a.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
-
-  /** Agents a new session can start on right now: [launchable] and installed */
-  val startable: List<AgentInfo> get() = launchable.filter { it.available != false }
 
   /** A chat's folder: directly inside [chatRoot], in either separator (sessionTree.ts isChatFolder) */
   fun isChat(cwd: String): Boolean {
@@ -443,6 +460,32 @@ class AppModel(
     val c = client ?: return false
     c.post(message)
     return true
+  }
+
+  /**
+   * Asks the engine for a fresh session list (pull-to-refresh on the home screen) and waits briefly for the response
+   * so the spinner settles once fresh data arrives without ever hanging offline
+   */
+  suspend fun resyncSessions(withinMs: Long = RESYNC_WAIT_MS): Boolean {
+    if (!live) return false
+    val waiter = CompletableDeferred<Boolean>()
+    resyncWaiters += waiter
+    if (!post(WebviewMsg.ResyncSessions)) {
+      resyncWaiters.remove(waiter)
+      return false
+    }
+    return try {
+      withTimeoutOrNull(withinMs) { waiter.await() } ?: false
+    } finally {
+      resyncWaiters.remove(waiter)
+    }
+  }
+
+  private fun settleResync(ok: Boolean) {
+    if (resyncWaiters.isEmpty()) return
+    val pending = resyncWaiters.toList()
+    resyncWaiters.clear()
+    pending.forEach { it.complete(ok) }
   }
 
   fun send(sessionId: String, text: String, attachments: List<Draft> = emptyList()) {
@@ -827,6 +870,7 @@ class AppModel(
         Log.i(TAG, "closed ${event.reason}")
         connection = Connection.Closed(event.reason)
         holdClock()
+        settleResync(false)
         // A paired computer's wire has its own screens for an ended connection; the development engine gets a toast
         val ended = onClosed
         if (ended != null) ended(event.reason) else showToast(t("mobile.engine.disconnected"))
@@ -853,6 +897,7 @@ class AppModel(
         media.init(s)
         present(message)
         synced = true
+        settleResync(true)
         if (resumed) reopen()
         // The launch asks: a session to open, or one to start
         options.session?.let {
@@ -869,6 +914,7 @@ class AppModel(
         engineSummaries = message.sessions
         engineListRev = 0
         summaries = lists.shown(message.sessions)
+        settleResync(true)
       }
       is HostMsg.ListPatch -> engineListRev?.let { rev ->
         // A patch that does not fit the held list (one before it failed to decode) asks for the whole list, once
@@ -956,6 +1002,7 @@ class AppModel(
   }
 
   fun close() {
+    settleResync(false)
     client?.stop()
   }
 
@@ -1031,6 +1078,8 @@ class AppModel(
     private const val TOAST_MS = 3200L
     /** How long a loadEarlier waits for its answer before the reader may ask again */
     private const val EARLIER_WAIT_MS = 15_000L
+    /** Upper bound on waiting for a pull-to-refresh ResyncSessions answer */
+    private const val RESYNC_WAIT_MS = 2_000L
     private const val DEMO_STEP_MS = 700L
     private const val DEMO_WORD_MS = 60L
   }

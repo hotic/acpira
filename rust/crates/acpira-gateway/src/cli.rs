@@ -126,8 +126,17 @@ fn print_qr(text: &str) -> Result<()> {
 }
 
 async fn status_cmd(args: &[String]) -> Result<()> {
-  let st = control::request(&Paths::new(&home(args)).socket, &Request::Status).await?;
+  let mut st = control::request(&Paths::new(&home(args)).socket, &Request::Status).await?;
   if args.iter().any(|a| a == "--json") {
+    // A printed status ends up in bug reports: the relay tokens are named as set, not shown
+    if let Some(relays) = st.get_mut("relays").and_then(Value::as_object_mut) {
+      if relays.get("token").is_some_and(|t| !t.is_null()) {
+        relays.insert("token".into(), "(set)".into());
+      }
+      for t in relays.get_mut("tokens").and_then(Value::as_object_mut).into_iter().flat_map(|ts| ts.values_mut()) {
+        *t = "(set)".into();
+      }
+    }
     println!("{}", serde_json::to_string_pretty(&st)?);
     return Ok(());
   }
@@ -170,7 +179,11 @@ async fn try_cmd(args: &[String]) -> Result<()> {
   let dir = Paths::new(&home).dir;
   let me = identity::load_or_create(&dir.join("client.key"))?;
   let t0 = Instant::now();
-  let ep = endpoint::bind(Options { secret: me, relays: Relays::N0, alpns: vec![], bind: None, bypass: None }).await?;
+  let ep = endpoint::bind(Options { secret: me, relays: Relays::N0, alpns: vec![], bind: None, port: None, bypass: None }).await?;
+  // The computer's own relays ask for tokens only the link carries
+  for r in &ticket.relay_tokens {
+    endpoint::admit_relay(&ep, &r.url, &r.token).await;
+  }
   let known = dir.join("computers.json");
   let mut computers: Vec<Value> = acpira_host_base::json_file::read_json(&known).and_then(|v| v.as_array().cloned()).unwrap_or_default();
   let id = ticket.id.to_string();
@@ -201,7 +214,7 @@ async fn try_cmd(args: &[String]) -> Result<()> {
     let Some((kind, body)) = tokio::time::timeout(Duration::from_secs(20), rx.next()).await.map_err(|_| anyhow!("no answer"))?? else { bail!("closed: {:?}", conn.close_reason()) };
     let v: Value = serde_json::from_slice(&body)?;
     match (kind, v["type"].as_str().unwrap_or("")) {
-      (FrameKind::Control, _) => println!("control: {v}"),
+      (FrameKind::Control, _) => println!("control: {}", format_control_for_log(&v)),
       (_, "helloOk") => {
         println!("engine {} ready in {:.2} s", v["sidecar"]["version"].as_str().unwrap_or("?"), t1.elapsed().as_secs_f64());
         for e in [
@@ -238,4 +251,55 @@ async fn try_cmd(args: &[String]) -> Result<()> {
   conn.close(0u32.into(), b"done");
   ep.close().await;
   Ok(())
+}
+
+/// Formats a control frame for diagnostic CLI output without leaking relay or push tokens
+fn format_control_for_log(v: &Value) -> String {
+  match serde_json::from_value::<Control>(v.clone()) {
+    Ok(Control::Addresses { relay, relay_tokens, addrs }) => {
+      format!("addresses(relay={}, addrs={}, relayTokens={})", relay.as_deref().unwrap_or("none"), addrs.len(), relay_tokens.len())
+    }
+    Ok(Control::Welcome { name, version, protocol, features }) => {
+      format!("welcome(name={name:?}, version={version:?}, protocol={protocol}, features={features:?})")
+    }
+    Ok(Control::Ping { n }) => format!("ping(n={n})"),
+    Ok(Control::Pong { n }) => format!("pong(n={n})"),
+    Ok(Control::Denied { what }) => format!("denied(what={what:?})"),
+    Ok(Control::Push { target }) => format!("push(registered={})", target.is_some()),
+    Ok(Control::Live { session, target }) => format!("live(session={session:?}, registered={})", target.is_some()),
+    Err(_) => format!("control(type={:?})", v["type"].as_str().unwrap_or("unknown")),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use acpira_net::link::RelayToken;
+
+  #[test]
+  fn format_control_for_log_redacts_relay_tokens_and_secrets() {
+    let secret = "super-secret-relay-token-xyz";
+    let addrs = serde_json::to_value(Control::Addresses {
+      relay: Some("https://relay.example.com/".into()),
+      relay_tokens: vec![RelayToken { url: "https://relay.example.com/".into(), token: secret.into() }],
+      addrs: vec!["203.0.113.10:42424".into(), "203.0.113.11:42424".into()],
+    })
+    .unwrap();
+    let out = format_control_for_log(&addrs);
+    assert!(!out.contains(secret), "relay token must never appear in diagnostic output: {out}");
+    assert!(out.contains("relay=https://relay.example.com/"), "{out}");
+    assert!(out.contains("addrs=2"), "{out}");
+    assert!(out.contains("relayTokens=1"), "{out}");
+
+    // Push registrations and unknown control frames also omit secret payloads
+    let push = json!({ "type": "push", "target": { "token": secret, "topic": "cc.hotic.acpira", "team": "TEAM", "sandbox": false } });
+    let push_out = format_control_for_log(&push);
+    assert!(!push_out.contains(secret), "push token must never appear: {push_out}");
+    assert!(push_out.contains("registered=true"), "{push_out}");
+
+    let unknown = json!({ "type": "futureFrame", "relayTokens": [{ "url": "https://relay.example.com/", "token": secret }] });
+    let unknown_out = format_control_for_log(&unknown);
+    assert!(!unknown_out.contains(secret), "unknown frame must not dump raw payload: {unknown_out}");
+    assert!(unknown_out.contains("futureFrame"), "{unknown_out}");
+  }
 }

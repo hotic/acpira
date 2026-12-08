@@ -328,7 +328,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
   }
 }
 
-const SHORTCUT_DEFAULTS: [(&str, &str); 20] = [
+const SHORTCUT_DEFAULTS: [(&str, &str); 23] = [
   ("openSettings", "CmdOrCtrl+,"),
   ("openShortcuts", "CmdOrCtrl+/"),
   ("openFolder", "CmdOrCtrl+O"),
@@ -340,12 +340,15 @@ const SHORTCUT_DEFAULTS: [(&str, &str); 20] = [
   ("focusComposer", "Ctrl+L"),
   ("cycleMode", "Shift+Tab"),
   ("openModelPicker", "CmdOrCtrl+Shift+M"),
+  ("sendMessage", "Enter"),
   ("invertSteerSend", "CmdOrCtrl+Enter"),
+  ("submitQuestion", "CmdOrCtrl+Enter"),
   ("findInChat", "CmdOrCtrl+F"),
   ("findNext", "CmdOrCtrl+G"),
   ("findPrev", "CmdOrCtrl+Shift+G"),
   ("newSession", "CmdOrCtrl+N"),
   ("searchSessions", "CmdOrCtrl+K"),
+  ("archiveSession", "CmdOrCtrl+Shift+E"),
   ("nextSession", "Ctrl+Tab"),
   ("prevSession", "Ctrl+Shift+Tab"),
   ("nextAttention", "Alt+CmdOrCtrl+A"),
@@ -359,6 +362,10 @@ const PANEL_SHORTCUT_DEFAULTS: [(&str, &str); 4] = [
 ];
 
 pub fn normalize_accelerator(raw: &str) -> Option<String> {
+  normalize_accelerator_with(raw, false)
+}
+
+fn normalize_accelerator_with(raw: &str, allow_bare_enter: bool) -> Option<String> {
   let trimmed = raw.trim();
   if trimmed.is_empty() {
     return None;
@@ -410,7 +417,8 @@ pub fn normalize_accelerator(raw: &str) -> Option<String> {
   let is_fn = key.strip_prefix('F').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n));
   let has_primary = cmd_or_ctrl || ctrl || alt;
   let allowed_shift_only = shift && (key == "Tab" || key == "Enter" || is_fn);
-  if !has_primary && !allowed_shift_only && !is_fn {
+  let allowed_bare_enter = allow_bare_enter && !shift && key == "Enter";
+  if !has_primary && !allowed_shift_only && !allowed_bare_enter && !is_fn {
     return None;
   }
   let mut out = vec![];
@@ -441,7 +449,7 @@ pub fn sanitize_keybindings(value: &Value) -> Value {
     let trimmed = s.trim();
     if trimmed.is_empty() {
       out.insert(id.clone(), Value::String(String::new()));
-    } else if let Some(norm) = normalize_accelerator(trimmed)
+    } else if let Some(norm) = normalize_accelerator_with(trimmed, id == "sendMessage")
       && norm != default
     {
       out.insert(id.clone(), Value::String(norm));

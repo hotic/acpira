@@ -2,7 +2,7 @@ import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PermissionBlock, PlanDocumentBlock, SessionView, ToolCallBlock } from '@acpira/shared/transcript';
+import type { PermissionBlock, PlanDocumentBlock, QuestionBlock, SessionView, ToolCallBlock } from '@acpira/shared/transcript';
 import { Host } from '../lib/host';
 import { builtinAgent } from '../lib/sidecarBin';
 
@@ -16,6 +16,8 @@ import { builtinAgent } from '../lib/sidecarBin';
 //   --image      drops a red PNG → "view it" → an agent/tool image lands in the session blob store on disk
 //   --background asks for a backgrounded `sleep` → the tool row keeps running past end_turn, settles completed; a second
 //                long task is stopped through _session/async_task/stop and the sleep process is gone afterwards
+//   --cancel     stops a turn while its `sleep` runs → the turn ends cancelled, the session is ready again and the next
+//                prompt gets its own answer
 //   --failure    expects the first prompt to fail: asserts the structured AIR sessionFailure view instead of pong
 //   --model ID   switch the session's model control to ID first (a cheap model keeps the run's cost down)
 //   --env K=V    repeatable: extra env for the agent process (e.g. ANTHROPIC_BASE_URL=http://127.0.0.1:9)
@@ -29,6 +31,7 @@ const write = flags.includes('--write');
 const plan = flags.includes('--plan');
 const image = flags.includes('--image');
 const background = flags.includes('--background');
+const cancel = flags.includes('--cancel');
 const failure = flags.includes('--failure');
 const raw = flags.includes('--raw');
 const modelAt = flags.indexOf('--model');
@@ -206,9 +209,9 @@ try {
 
   if (plan) {
     // Claude's and the built-in agent's plan mode is a mode; Codex exposes planning as the collaboration_mode config option
-    // Droid's planning mode is `spec`
+    // Droid's planning mode is `spec`; omp names its own `plan` too
     const planMode = agentId === 'droid' ? 'spec' : 'plan';
-    if ((agentId === 'claude' || agentId === 'acpira' || agentId === 'droid') && v.controls.modes.some(x => x.id === planMode)) {
+    if (['claude', 'acpira', 'droid', 'omp'].includes(agentId) && v.controls.modes.some(x => x.id === planMode)) {
       await m.handle({ type: 'setMode', id: planMode });
       // The view follows the agent's answer, which can land after handle() returns
       await until(() => m.active()!.controls.modeId === planMode, 15_000, `mode → ${planMode}`);
@@ -220,26 +223,69 @@ try {
     }
     clickThrough = true;
     const send = m.handle({ type: 'send', text: 'Plan (do not implement) adding a file hello.txt that says hi, then request approval to implement.' });
-    await until(() => {
-      const a = lastAgent(m.active()!);
-      return !!a?.blocks.some(b => b.type === 'plan_document') && a.blocks.some(b => b.type === 'permission');
-    }, 180_000, 'plan document + pending permission');
-    let agent = lastAgent(m.active()!)!;
-    const doc = agent.blocks.find(b => b.type === 'plan_document') as PlanDocumentBlock;
-    const perm = (agent.blocks.find(b => b.type === 'permission' && !!(b as PermissionBlock).planId) ?? agent.blocks.find(b => b.type === 'permission')) as PermissionBlock;
-    console.log('plan:', JSON.stringify({ doc: { id: doc.id, title: doc.title, status: doc.status }, perm: { id: perm.id, planId: perm.planId, title: perm.title, options: perm.options.map(o => `${o.id}(${o.kind})`) } }));
-    check('plan_document linked to the pending permission', !!perm.planId && perm.planId === doc.id, `planId=${perm.planId} doc=${doc.id}`);
-    const reject = quickPair(perm).reject ?? perm.options.find(o => o.kind.startsWith('reject'));
-    if (!reject) throw new Error('no reject option to click');
-    console.log(`clicking ${reject.id}(${reject.kind})`);
-    void m.handle({ type: 'permission', sessionId: m.active()!.id, blockId: perm.id, optionId: reject.id });
+    if (agentId === 'omp') {
+      // omp 19.4.4 asks for plan approval as a form elicitation (one `value` select: Approve and execute / Refine plan)
+      // once the agent runs its `propose` tool; it never sends a plan_document
+      await until(() => !!lastAgent(m.active()!)?.blocks.some(b => b.type === 'question' && !(b as QuestionBlock).outcome), 240_000, 'plan approval question');
+      const q = lastAgent(m.active()!)!.blocks.find(b => b.type === 'question' && !(b as QuestionBlock).outcome) as QuestionBlock;
+      console.log('question:', JSON.stringify({ message: q.message?.slice(0, 80), questions: q.questions.map(x => ({ id: x.id, kind: x.kind, options: x.options.map(o => o.id) })) }));
+      const refine = q.questions[0]?.options.find(o => /refine/i.test(o.id));
+      check('plan approval offers approve and refine', q.questions.length === 1 && !!refine && q.questions[0]!.options.some(o => /approve/i.test(o.id)));
+      if (!refine) throw new Error('no refine option to pick');
+      void m.handle({ type: 'answer', sessionId: m.active()!.id, blockId: q.id, answers: { [q.questions[0]!.id]: refine.id } });
+      // Refine keeps plan mode on and the turn going: the agent revises the plan and proposes it again with a new card,
+      // which this run stops at instead of answering
+      let ended = false;
+      void send.then(() => { ended = true; });
+      await until(() => ended || !!lastAgent(m.active()!)?.blocks.some(b => b.type === 'question' && b.id !== q.id && !(b as QuestionBlock).outcome), 240_000, 'turn end or a new proposal');
+      if (!ended) {
+        console.log('agent proposed again after refine; stopping the turn');
+        await m.handle({ type: 'stop', sessionId: m.active()!.id });
+      }
+      await send;
+      check('question resolved', (lastAgent(m.active()!)!.blocks.find(b => b.type === 'question' && b.id === q.id) as QuestionBlock | undefined)?.outcome === 'answered');
+      check('hello.txt was not written', !existsSync(join(project, 'hello.txt')));
+      check('still in plan mode', m.active()!.controls.modeId === 'plan', m.active()!.controls.modeId);
+      dump(m.active()!);
+    } else {
+      await until(() => {
+        const a = lastAgent(m.active()!);
+        return !!a?.blocks.some(b => b.type === 'plan_document') && a.blocks.some(b => b.type === 'permission');
+      }, 180_000, 'plan document + pending permission');
+      let agent = lastAgent(m.active()!)!;
+      const doc = agent.blocks.find(b => b.type === 'plan_document') as PlanDocumentBlock;
+      const perm = (agent.blocks.find(b => b.type === 'permission' && !!(b as PermissionBlock).planId) ?? agent.blocks.find(b => b.type === 'permission')) as PermissionBlock;
+      console.log('plan:', JSON.stringify({ doc: { id: doc.id, title: doc.title, status: doc.status }, perm: { id: perm.id, planId: perm.planId, title: perm.title, options: perm.options.map(o => `${o.id}(${o.kind})`) } }));
+      check('plan_document linked to the pending permission', !!perm.planId && perm.planId === doc.id, `planId=${perm.planId} doc=${doc.id}`);
+      const reject = quickPair(perm).reject ?? perm.options.find(o => o.kind.startsWith('reject'));
+      if (!reject) throw new Error('no reject option to click');
+      console.log(`clicking ${reject.id}(${reject.kind})`);
+      void m.handle({ type: 'permission', sessionId: m.active()!.id, blockId: perm.id, optionId: reject.id });
+      await send;
+      agent = lastAgent(m.active()!)!;
+      check('permission card resolved', !agent.blocks.some(b => b.type === 'permission'));
+      const docAfter = agent.blocks.find((b): b is PlanDocumentBlock => b.type === 'plan_document' && b.id === doc.id);
+      check('plan status rejected', docAfter?.status === 'rejected', String(docAfter?.status));
+      check('hello.txt was not written', !existsSync(join(project, 'hello.txt')));
+      dump(m.active()!);
+    }
+  }
+
+  if (cancel) {
+    // The stop button mid-tool: the CLI must end the prompt as cancelled and take the next one as a fresh turn
+    const send = m.handle({ type: 'send', text: 'Run the shell command `sleep 30` and then reply with just: slept' });
+    await until(() => !!lastAgent(m.active()!)?.blocks.some(b => b.type === 'tool_call' && b.status === 'in_progress'), 120_000, 'running sleep');
+    await m.handle({ type: 'stop', sessionId: m.active()!.id });
     await send;
-    agent = lastAgent(m.active()!)!;
-    check('permission card resolved', !agent.blocks.some(b => b.type === 'permission'));
-    const docAfter = agent.blocks.find((b): b is PlanDocumentBlock => b.type === 'plan_document' && b.id === doc.id);
-    check('plan status rejected', docAfter?.status === 'rejected', String(docAfter?.status));
-    check('hello.txt was not written', !existsSync(join(project, 'hello.txt')));
-    dump(m.active()!);
+    await until(() => m.active()!.status === 'ready', 30_000, 'ready after stop');
+    v = m.active()!;
+    check('stopped turn ended cancelled', lastAgent(v)?.stop === 'cancelled', String(lastAgent(v)?.stop));
+    const before = v.turns.length;
+    await m.handle({ type: 'send', text: 'Reply with exactly the word after and nothing else.' });
+    v = m.active()!;
+    check('next prompt answered in its own turn', v.turns.length === before + 2 && /after/i.test(text(v)), `${v.turns.length - before} turns · ${text(v).slice(0, 40)}`);
+    check('next turn ended end_turn', lastAgent(v)?.stop === 'end_turn', String(lastAgent(v)?.stop));
+    dump(v);
   }
 
   if (background) {

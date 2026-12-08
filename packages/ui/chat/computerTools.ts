@@ -38,12 +38,19 @@ export function computerSteps(block: ToolCallBlock): ComputerStep[] {
   while (STEP.lastIndex < line.length) {
     const at = STEP.lastIndex;
     const m = STEP.exec(line);
-    if (!m || STEP.lastIndex === at) break;
+    if (!m || STEP.lastIndex === at) return [];
     let what: string | undefined;
     try { what = m[2] === undefined ? undefined : JSON.parse(m[2]) as string; } catch { what = m[2]; }
     steps.push({ verb: m[1]!, ...(what !== undefined ? { what } : {}) });
   }
   return steps;
+}
+
+// A free-form step description on the second line when the call does not use structured step tokens (e.g. Codex cua_repl)
+export function computerNote(block: ToolCallBlock): string | undefined {
+  const line = block.target?.split('\n')[1]?.trim();
+  if (!line || computerSteps(block).length > 0) return undefined;
+  return line;
 }
 
 const STEP_KEY: Record<string, MsgKey> = {
@@ -80,5 +87,7 @@ export function computerStepsLabel(block: ToolCallBlock): string | undefined {
 export function computerEntryLabel(block: ToolCallBlock): string | undefined {
   if (block.verbKey === 'verb.computerObserve') return t('computer.observeEntry');
   if (block.verbKey === 'verb.computerSee') return t('computer.seeEntry');
+  const note = computerNote(block);
+  if (note) return note;
   return computerSteps(block).length ? undefined : t('verb.computerAct');
 }

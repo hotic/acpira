@@ -108,8 +108,10 @@ import Testing
   @Test func theLastAgentOnStaysOn() {
     let m = model()
     let ids = m.agents.map(\.id)
+    // An agent not installed on that computer starts nothing, so it is not the one that stays
+    let last = m.agents.last { $0.available != false }?.id
     for id in ids { m.setAgentEnabled(id, false) }
-    #expect(m.agents.filter { $0.disabled != true }.map(\.id) == [ids.last])
+    #expect(launchable(m.agents).map(\.id) == [last])
   }
 
   @Test func hiddenModelsDropEmptyEntries() {

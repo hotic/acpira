@@ -96,7 +96,7 @@ extension Attachment {
   /// A staged or sent file that is a video, by its name
   static func isVideo(name: String) -> Bool {
     let ext = (name as NSString).pathExtension.lowercased()
-    // The system takes .ts for an MPEG transport stream; in a chat about code it is TypeScript
-    return ext != "ts" && UTType(filenameExtension: ext)?.conforms(to: .movie) == true
+    // The system takes .ts and .mts for MPEG transport streams; in a chat about code they are TypeScript
+    return ext != "ts" && ext != "mts" && UTType(filenameExtension: ext)?.conforms(to: .movie) == true
   }
 }

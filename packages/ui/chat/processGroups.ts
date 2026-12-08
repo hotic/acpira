@@ -56,7 +56,22 @@ export function hasProcessResult(block: ToolCallBlock): boolean {
   return isImageResultBlock(block) && toolImages(block).length > 0;
 }
 
-export function processParts(items: ProcessItem[]): FoldPart[] {
+function sameFoldPart(a: FoldPart, b: FoldPart): boolean {
+  if (a.type !== b.type || a.id !== b.id) return false;
+  if (a.type === 'steer' || a.type === 'result') return a.block === (b as typeof a).block;
+  if (a.type === 'subagents') {
+    const bs = b as typeof a;
+    if (a.ids.length !== bs.ids.length) return false;
+    for (let i = 0; i < a.ids.length; i++) if (a.ids[i] !== bs.ids[i]) return false;
+    return true;
+  }
+  const bi = b as typeof a;
+  if (a.items.length !== bi.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) if (a.items[i] !== bi.items[i]) return false;
+  return true;
+}
+
+export function processParts(items: ProcessItem[], prev?: FoldPart[]): FoldPart[] {
   const out: FoldPart[] = [];
   for (const item of items) {
     const last = out[out.length - 1];
@@ -72,7 +87,14 @@ export function processParts(items: ProcessItem[]): FoldPart[] {
       }
     }
   }
-  return out;
+  if (!prev) return out;
+  let allSame = prev.length === out.length;
+  for (let i = 0; i < out.length; i++) {
+    const old = prev[i];
+    if (old && sameFoldPart(old, out[i]!)) out[i] = old;
+    else allSame = false;
+  }
+  return allSame ? prev : out;
 }
 
 // The entrance name of an item, apart from the ids rows use inside (a thought's own EntranceOnce, a tool's `:tool`)
@@ -84,8 +106,43 @@ export function blockItemId(block: AgentBlock, at: number): string {
   return 'id' in block && typeof block.id === 'string' ? block.id : `at:${at}`;
 }
 
-export function groupProcess(blocks: AgentBlock[]): ProcessItem[] {
-  const out: ProcessItem[] = [];
+function sameProcessItem(a: ProcessItem, b: ProcessItem): boolean {
+  if (a.type !== b.type || a.id !== b.id) return false;
+  if (a.type === 'block') return a.block === (b as typeof a).block;
+  const bg = b as typeof a;
+  if (a.kind !== bg.kind || a.blocks.length !== bg.blocks.length) return false;
+  for (let i = 0; i < a.blocks.length; i++) if (a.blocks[i] !== bg.blocks[i]) return false;
+  return true;
+}
+
+export function groupProcess(blocks: AgentBlock[], prev?: ProcessItem[]): ProcessItem[] {
+  let pi = 0;
+  let bi = 0;
+  if (prev) {
+    while (pi < prev.length) {
+      const item = prev[pi]!;
+      if (item.type === 'block') {
+        if (bi >= blocks.length || blocks[bi] !== item.block) break;
+        bi++;
+      } else {
+        const len = item.blocks.length;
+        if (bi + len > blocks.length) break;
+        let ok = true;
+        for (let j = 0; j < len; j++) if (blocks[bi + j] !== item.blocks[j]) { ok = false; break; }
+        if (!ok) break;
+        bi += len;
+      }
+      pi++;
+    }
+    if (bi === blocks.length && pi === prev.length) return prev;
+    // Step back one item because the first changed or appended block may merge into it.
+    if (pi > 0) {
+      pi--;
+      const back = prev[pi]!;
+      bi -= back.type === 'group' ? back.blocks.length : 1;
+    }
+  }
+  const out: ProcessItem[] = pi > 0 ? prev!.slice(0, pi) : [];
   let run: ToolCallBlock[] = [];
   let runKind: GroupKind | undefined;
   let runAt = 0;
@@ -94,14 +151,21 @@ export function groupProcess(blocks: AgentBlock[]): ProcessItem[] {
     else if (run.length > 1) out.push({ type: 'group', id: run[0]!.id, kind: runKind!, blocks: run });
     run = [];
   };
-  blocks.forEach((block, at) => {
+  for (let at = bi; at < blocks.length; at++) {
+    const block = blocks[at]!;
     const kind = groupKind(block);
-    if (kind && kind === runKind && runKey(kind, block as ToolCallBlock) === runKey(kind, run[0]!)) { run.push(block as ToolCallBlock); return; }
+    if (kind && kind === runKind && runKey(kind, block as ToolCallBlock) === runKey(kind, run[0]!)) {
+      run.push(block as ToolCallBlock);
+      continue;
+    }
     flush();
     runKind = kind;
     if (kind) { run.push(block as ToolCallBlock); runAt = at; } else out.push({ type: 'block', id: blockItemId(block, at), block });
-  });
+  }
   flush();
+  if (prev && pi < prev.length && pi < out.length && sameProcessItem(prev[pi]!, out[pi]!)) {
+    out[pi] = prev[pi]!;
+  }
   return out;
 }
 
@@ -233,9 +297,13 @@ export function editEntries(blocks: ToolCallBlock[]): { key: string; blocks: Too
   const entries = new Map<string, ToolCallBlock[]>();
   for (const block of blocks) {
     const key = filePath(block) || block.id;
-    entries.set(key, [...(entries.get(key) ?? []), block]);
+    const list = entries.get(key);
+    if (list) list.push(block);
+    else entries.set(key, [block]);
   }
-  return [...entries].map(([key, list]) => ({ key, blocks: list }));
+  const out: { key: string; blocks: ToolCallBlock[] }[] = [];
+  for (const [key, list] of entries) out.push({ key, blocks: list });
+  return out;
 }
 
 // First to last changed line over the edits' diffs (added lines, or the removed ones for a pure deletion), e.g. L535–549
@@ -260,22 +328,35 @@ export function diffStatOf(blocks: ToolCallBlock[]): { add: number; del: number 
   return blocks.reduce((s, b) => ({ add: s.add + (b.diffStat?.add ?? 0), del: s.del + (b.diffStat?.del ?? 0) }), { add: 0, del: 0 });
 }
 
+const openItemRowsCache = new WeakMap<ProcessItem, number>();
+const closedItemRowsCache = new WeakMap<ProcessItem, number>();
+
 // The rows an item takes in an open process fold: its own row, the entries of an open group or search, the files a
 // lone read of several lists under its row. It sizes rows that are not mounted (`ProcessChunks`);
 // what it cannot know (an open output, a wrapped line, an image) is corrected when the rows mount
 export function itemRows(item: ProcessItem, open: boolean): number {
+  const cache = open ? openItemRowsCache : closedItemRowsCache;
+  const cached = cache.get(item);
+  if (cached !== undefined) return cached;
+  let rows: number;
   if (item.type === 'group') {
-    if (!open || item.kind === 'wait') return 1;
-    return 1 + (item.kind === 'read' ? item.blocks.reduce((n, block) => n + Math.max(1, toolFiles(block).length), 0)
+    if (!open || item.kind === 'wait') rows = 1;
+    else rows = 1 + (item.kind === 'read' ? item.blocks.reduce((n, block) => n + Math.max(1, toolFiles(block).length), 0)
       : item.kind === 'session' ? sessionEntries(item.blocks).entries.length
         : item.kind === 'computer' ? item.blocks.length
         : editEntries(item.blocks).length);
+  } else {
+    const block = item.block;
+    if (block.type !== 'tool_call' || (block.kind !== 'read' && block.kind !== 'search')) {
+      rows = 1;
+    } else {
+      // A search lists its hits only while open; a read of one file names it on its own row
+      const files = toolFiles(block).length;
+      rows = block.kind === 'search' ? (open ? 1 + files : 1) : files > 1 ? 1 + files : 1;
+    }
   }
-  const block = item.block;
-  if (block.type !== 'tool_call' || (block.kind !== 'read' && block.kind !== 'search')) return 1;
-  // A search lists its hits only while open; a read of one file names it on its own row
-  const files = toolFiles(block).length;
-  return block.kind === 'search' ? (open ? 1 + files : 1) : files > 1 ? 1 + files : 1;
+  cache.set(item, rows);
+  return rows;
 }
 
 // The tool calls of an item, for the context report to find a row that is not mounted (chat/reportLink.ts)
@@ -293,17 +374,50 @@ export const isText = (item: ProcessItem | undefined) => item?.type === 'block' 
 // `afterText`: the chunk before it ends in narrative text, which spaces what follows it (chat.css)
 export interface ItemChunk { id: string; items: ProcessItem[]; afterText: boolean }
 
+const chunkSizeCache = new WeakMap<ItemChunk[], number>();
+
+function sameChunk(a: ItemChunk, b: ItemChunk): boolean {
+  if (a.id !== b.id || a.afterText !== b.afterText || a.items.length !== b.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) if (a.items[i] !== b.items[i]) return false;
+  return true;
+}
+
 // Runs of items of about `size` rows each (groups counted open), cut from the start: a chunk keeps its items while the
 // process grows at its end. Narrative text stays with the item before it, so it never opens a chunk: its own spacing
 // rule tells the first of a list from the rest
-export function chunkItems(items: ProcessItem[], size: number): ItemChunk[] {
-  const out: ItemChunk[] = [];
+export function chunkItems(items: ProcessItem[], size: number, prev?: ItemChunk[]): ItemChunk[] {
+  let ci = 0;
+  let ii = 0;
+  if (prev && chunkSizeCache.get(prev) === size) {
+    while (ci < prev.length) {
+      const chunk = prev[ci]!;
+      const len = chunk.items.length;
+      if (ii + len > items.length) break;
+      let ok = true;
+      for (let j = 0; j < len; j++) if (items[ii + j] !== chunk.items[j]) { ok = false; break; }
+      if (!ok) break;
+      ii += len;
+      ci++;
+    }
+    if (ii === items.length && ci === prev.length) return prev;
+    // Step back one chunk because trailing items may still fit into it (or narrative text attaches to it).
+    if (ci > 0) {
+      ci--;
+      ii -= prev[ci]!.items.length;
+    }
+  }
+  const out: ItemChunk[] = ci > 0 ? prev!.slice(0, ci) : [];
   let rows = 0;
-  items.forEach((item, at) => {
-    const last = out[out.length - 1];
+  for (let at = ii; at < items.length; at++) {
+    const item = items[at]!;
+    const last = out.length > ci ? out[out.length - 1] : undefined;
     if (last && (rows < size || isText(item))) last.items.push(item);
     else { out.push({ id: item.id, items: [item], afterText: isText(items[at - 1]) }); rows = 0; }
     rows += itemRows(item, true);
-  });
+  }
+  if (prev && ci < prev.length && ci < out.length && sameChunk(prev[ci]!, out[ci]!)) {
+    out[ci] = prev[ci]!;
+  }
+  chunkSizeCache.set(out, size);
   return out;
 }

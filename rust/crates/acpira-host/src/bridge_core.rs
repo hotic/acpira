@@ -328,6 +328,54 @@ impl BridgeCore {
           core.post_now(HostMsg::ProjectStatus { seq, root, marks });
         });
       }
+      W::Scm { session_id, ask, seq } => {
+        let (core, root) = (self.clone(), manager.session_cwd(&session_id));
+        let data_root = manager.data_root();
+        // The project's other folders on this machine list their repositories beside the session folder's own
+        let others: Vec<std::path::PathBuf> = match &root {
+          Some(r) if !crate::workspace::is_remote(r) => manager.categories().other_folders(r).iter().filter(|f| !crate::workspace::is_remote(f)).map(|f| crate::workspace::folder_path(f)).collect(),
+          _ => vec![],
+        };
+        spawn_on(self.wire, async move {
+          let done = match core.workspace(root.clone()).await {
+            Ok(ws) => match ask {
+              acpira_shared::protocol::ScmAsk::CommitMessage { ref repo } => {
+                let repo_path = repo.clone();
+                let is_remote = root.as_deref().is_some_and(crate::workspace::is_remote);
+                match ws.scm(&others, ask).await {
+                  Ok(reply) => {
+                    let context = reply.message.unwrap_or_default();
+                    let places = if is_remote {
+                      acpira_agent::prompt::Places::on_host(std::path::Path::new(&repo_path), Default::default())
+                    } else {
+                      acpira_agent::prompt::Places::new(std::path::Path::new(&repo_path), acpira_agent::turn::user_home().as_deref())
+                    };
+                    let prompts = acpira_agent::prompt::Library::load(&places.with_data(Some(&data_root)));
+                    let system = prompts.text("scm/commit", acpira_agent::prompt::library::BASE);
+                    match acpira_agent::generate::generate(&data_root, None, &system, &context, vec![], Some(512)).await {
+                      Ok(generated) => match crate::scm::clean_commit_message(&generated.text) {
+                        Some(msg) => Ok(acpira_shared::protocol::ScmReply { message: Some(msg), ..Default::default() }),
+                        None => Err(t("scm.generateMessage.failed")),
+                      },
+                      Err(e) if e.contains("no model source") => Err(t("scm.generateMessage.noModel")),
+                      Err(e) => Err(e),
+                    }
+                  }
+                  Err(e) if e == "no changes" => Err(t("scm.clean")),
+                  Err(e) => Err(e),
+                }
+              }
+              other => ws.scm(&others, other).await,
+            },
+            Err(e) => Err(e.code()),
+          };
+          let (reply, error) = match done {
+            Ok(reply) => (reply, None),
+            Err(e) => (Default::default(), Some(e)),
+          };
+          core.post_now(HostMsg::Scm { seq, reply, error });
+        });
+      }
       W::ProjectFile { session_id, path, base, seq } => self.on_project_file(session_id, path, base, seq).await?,
       // The tool panel's terminal tabs (terminal.rs). Handled inline, so keys reach the shell in the order typed
       W::TerminalOpen { id, cwd, cols, rows } => {
@@ -351,12 +399,12 @@ impl BridgeCore {
           let weak = self.me.clone();
           *sub = Some(self.connections.subscribe(Arc::new(move |views| {
             if let Some(c) = weak.upgrade() {
-              c.post_now(HostMsg::Connections { connections: views.to_vec() });
+              c.post_now(HostMsg::Connections { connections: views.to_vec(), inbound: c.connections.inbound() });
             }
           })));
         }
         drop(sub);
-        self.post_now(HostMsg::Connections { connections: self.connections.views() });
+        self.post_now(HostMsg::Connections { connections: self.connections.views(), inbound: self.connections.inbound() });
       }
       W::ConnectionOp { op } => {
         let (core, connections) = (self.clone(), self.connections.clone());
@@ -364,7 +412,7 @@ impl BridgeCore {
           if let Err(e) = connections.op(op).await {
             core.platform.toast("error", &format!("{e:#}"));
             // The page may have shown the edit already: the list as it is puts it right
-            core.post_now(HostMsg::Connections { connections: connections.views() });
+            core.post_now(HostMsg::Connections { connections: connections.views(), inbound: connections.inbound() });
           }
         });
       }

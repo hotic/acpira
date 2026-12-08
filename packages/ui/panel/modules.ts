@@ -1,4 +1,4 @@
-import { Files, Globe, Puzzle, SquareTerminal, type LucideIcon } from 'lucide-react';
+import { Files, GitBranch, Globe, Puzzle, SquareTerminal, type LucideIcon } from 'lucide-react';
 import { t } from '../i18n';
 import { usePluginPieces } from '../pluginSlots';
 import { usePanelValue } from './store';
@@ -11,10 +11,11 @@ export type TabPick =
   | { kind: 'browser'; url?: string }
   | { kind: 'terminal' }
   | { kind: 'files' }
+  | { kind: 'scm' }
   | { kind: 'plugin'; plugin: string; piece: string; title: string };
 
 export interface PanelModule {
-  // `files`, `terminal`, `browser`, or `<plugin>/<piece>`
+  // `files`, `scm`, `terminal`, `browser`, or `<plugin>/<piece>`
   id: string;
   title: string;
   hint: string;
@@ -31,6 +32,8 @@ export function usePanelModules(): PanelModule[] {
   const pieces = usePluginPieces('panel.tab');
   return [
     ...(files ? [{ id: 'files', title: t('panel.files'), hint: t('panel.filesHint'), Icon: Files, pick: { kind: 'files' } as const, source: 'builtin' }] : []),
+    // Source control reads and changes the project's files: it comes and goes with the Files module
+    ...(files ? [{ id: 'scm', title: t('panel.scm'), hint: t('panel.scmHint'), Icon: GitBranch, pick: { kind: 'scm' } as const, source: 'builtin' }] : []),
     ...(terminal ? [{ id: 'terminal', title: t('panel.terminal'), hint: t('panel.terminalHint'), Icon: SquareTerminal, pick: { kind: 'terminal' } as const, source: 'builtin' }] : []),
     ...(browser ? [{ id: 'browser', title: t('panel.browser'), hint: t('panel.browserHint'), Icon: Globe, pick: { kind: 'browser' } as const, source: 'builtin' }] : []),
     ...pieces.map(p => {

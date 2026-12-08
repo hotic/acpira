@@ -19,6 +19,7 @@ export interface SubagentSummary {
   task?: string;              // the delegated task text (RFD `task`, Devin `task`, Claude/Kimi `prompt`)
   role?: string;              // Devin `profile`, Claude/Kimi `subagent_type`; absent when not structured
   state: SubagentState;
+  idle?: boolean;             // alive child parked waiting for work (Antigravity swarm worker on its board); not actively executing a turn
   stateSource: 'agent' | 'local';   // 'local' = Acpira synthesized it (disconnected on connection end / parent prompt returned first)
   controls: { cancel: boolean };    // default false; only true when the agent said so for this child
   cancelRequested?: boolean;

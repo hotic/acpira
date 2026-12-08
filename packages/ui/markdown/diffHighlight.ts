@@ -1,7 +1,10 @@
 import type { DiffLine, DiffSource } from '@acpira/shared/transcript';
 import type { CodeDiffRow } from './codeDiff';
+import { diffLineNumbers } from './diffLineNumbers';
 import type { CodeTheme, CodeToken, Language } from './codeLanguage';
-import type { HighlightRequest, HighlightResponse, HighlightResult } from './codeDiff.worker';
+import type { HighlightRequest, HighlightResponse } from './codeDiff.worker';
+
+export interface CodeHighlightDelta { lines: CodeToken[][]; fromLine: number }
 
 let worker: Promise<Worker> | undefined;
 let unavailable: Error | undefined;
@@ -10,7 +13,7 @@ let sequence = 0;
 // opened, its text and its removed hunks as one more) go at once, and the worker gives them turns with the rest instead
 // of queueing them behind
 const MAX_IN_FLIGHT = 2;
-interface Entry { first: boolean; part?: (lines: CodeToken[][]) => void; chunks?: CodeToken[][][]; resolve: (result: HighlightResult) => void; reject: (error: Error) => void }
+interface Entry { first: boolean; delta?: boolean; part?: (lines: CodeToken[][]) => void; chunks?: CodeToken[][][]; resolve: (result: unknown) => void; reject: (error: Error) => void }
 const pending = new Map<number, Entry>();
 const waiting: (Entry & { id: number; payload: Payload; signal?: AbortSignal })[] = [];
 
@@ -64,6 +67,7 @@ function start(): Promise<Worker> {
         entry.resolve(entry.chunks?.flat() ?? data.part);
       } else {
         if (data.error !== undefined) entry.reject(new Error(data.error));
+        else if (entry.delta) entry.resolve({ lines: data.result as CodeToken[][], fromLine: data.fromLine ?? 0 } satisfies CodeHighlightDelta);
         else entry.resolve(data.result);
       }
       pending.delete(data.id);
@@ -94,13 +98,13 @@ function cancel(id: number) {
   }, () => undefined);
 }
 
-function request(payload: Payload, signal?: AbortSignal, first = false, part?: Entry['part']): Promise<HighlightResult> {
+function request(payload: Payload, signal?: AbortSignal, first = false, part?: Entry['part'], delta = false): Promise<unknown> {
   if (unavailable) return Promise.reject(unavailable);
   if (signal?.aborted) return Promise.reject(new Error('Aborted'));
   const id = ++sequence;
   const abort = () => cancel(id);
-  return new Promise<HighlightResult>((resolve, reject) => {
-    const item = { id, payload, first, part, resolve, reject, signal };
+  return new Promise<unknown>((resolve, reject) => {
+    const item = { id, payload, first, delta, part, resolve, reject, signal };
     // `first` ones go ahead of the rest, in the order they came
     const ahead = first ? waiting.findIndex(w => !w.first) : -1;
     if (ahead >= 0) waiting.splice(ahead, 0, item);
@@ -122,8 +126,34 @@ export function promoteHighlight(signal: AbortSignal) {
   void worker?.then(pump, () => undefined);
 }
 
+function sliceLeadingLines(text: string, count: number): string {
+  if (count <= 0 || !text) return '';
+  let at = -1;
+  for (let i = 0; i < count; i++) {
+    at = text.indexOf('\n', at + 1);
+    if (at < 0) return text;
+  }
+  return text.slice(0, at > 0 && text[at - 1] === '\r' ? at - 1 : at);
+}
+
+// Trim unread lines past the last displayed old/new row before structured-cloning the source across the worker boundary.
+export function trimDiffSourceForWorker(lines: DiffLine[], source: DiffSource | undefined): DiffSource | undefined {
+  if (!source || source.omitted) return source;
+  const numbered = diffLineNumbers(lines);
+  let maxOld = 0;
+  let maxNew = 0;
+  for (const row of numbered) {
+    if (row.kind === 'del' && row.oldLine !== undefined && row.oldLine > maxOld) maxOld = row.oldLine;
+    else if ((row.kind === 'add' || row.kind === 'ctx') && row.newLine !== undefined && row.newLine > maxNew) maxNew = row.newLine;
+  }
+  const oldText = maxOld > 0 ? sliceLeadingLines(source.oldText, maxOld) : '';
+  const newText = maxNew > 0 ? sliceLeadingLines(source.newText, maxNew) : '';
+  if (oldText === source.oldText && newText === source.newText) return source;
+  return { ...source, oldText, newText };
+}
+
 export function requestDiffHighlight(lines: DiffLine[], source: DiffSource | undefined, path: string, theme: CodeTheme, signal?: AbortSignal): Promise<CodeDiffRow[]> {
-  return request({ kind: 'diff', lines, source, path, theme }, signal) as Promise<CodeDiffRow[]>;
+  return request({ kind: 'diff', lines, source: trimDiffSourceForWorker(lines, source), path, theme }, signal) as Promise<CodeDiffRow[]>;
 }
 
 // One token array per source line, coloured for `theme`. `signal` withdraws the request (and stops it in the worker);
@@ -132,6 +162,14 @@ export function requestDiffHighlight(lines: DiffLine[], source: DiffSource | und
 export function requestCodeHighlight(text: string, language: Language, theme: CodeTheme,
   opts: { signal?: AbortSignal; first?: boolean; onPart?: (lines: CodeToken[][]) => void } = {}): Promise<CodeToken[][]> {
   return request({ kind: 'code', text, language, theme, parts: !!opts.onPart }, opts.signal, opts.first, opts.onPart) as Promise<CodeToken[][]>;
+}
+
+// Streaming-fence variant: passes `fromLine` (complete lines already rendered) so the worker posts back only the new
+// tail lines when its prefix cache hits on the same grammar identity.
+export function requestCodeHighlightDelta(text: string, language: Language, theme: CodeTheme,
+  opts: { signal?: AbortSignal; first?: boolean; fromLine?: number } = {}): Promise<CodeHighlightDelta> {
+  const fromLine = opts.fromLine && opts.fromLine > 0 ? opts.fromLine : undefined;
+  return request({ kind: 'code', text, language, theme, ...(fromLine ? { fromLine } : {}) }, opts.signal, opts.first, undefined, true) as Promise<CodeHighlightDelta>;
 }
 
 // Many short sources in one request (a file's removed hunks), each tokenized from the grammar's first state

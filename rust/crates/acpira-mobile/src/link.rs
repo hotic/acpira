@@ -54,7 +54,13 @@ pub enum LinkEvent {
   /// One sidecar envelope (JSON, no newline)
   Envelope { line: String },
   /// Where the computer can be reached now, to keep for the next dial
-  Addresses { relay: Option<String>, addrs: Vec<String> },
+  Addresses {
+    relay: Option<String>,
+    addrs: Vec<String>,
+    /// The computer's own relays that ask for a token: the whole set, replacing what the app kept
+    #[uniffi(default = [])]
+    relay_tokens: Vec<crate::RelayToken>,
+  },
   /// The gateway did not pass a message on: only the computer itself may send `what`
   Denied { what: String },
 }
@@ -75,6 +81,8 @@ pub struct Link {
   tasks: Vec<JoinHandle<()>>,
   /// The gateway takes tunnel streams (`Welcome.features`)
   tunnels: bool,
+  /// The gateway updates Live Activities (`Welcome.features`)
+  live_updates: bool,
   /// Tunnel streams this link may hold open, shared by its tunnels
   tunnel_slots: Arc<Semaphore>,
 }
@@ -97,27 +105,26 @@ impl OpenFailure {
 
 /// Dials, opens the envelope stream and waits for the gateway's `Welcome`, all within `within`. Runs on the runtime
 pub(crate) async fn open(ep: Endpoint, addr: EndpointAddr, protocol_version: i64, within: Duration) -> Result<Link, OpenFailure> {
-  let dialed = tokio::time::timeout(within, endpoint::dial(&ep, addr, ALPN_LINK, within)).await;
+  let deadline = tokio::time::Instant::now() + within;
   // Nothing at the addresses, no route to the relay, or no answer in time: the computer is not there for this device
-  let conn = match dialed {
-    Ok(Ok(conn)) => conn,
-    Ok(Err(e)) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("{e:#}"))),
-    Err(_) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("no answer within {} s", within.as_secs()))),
+  let conn = match endpoint::dial(&ep, addr, ALPN_LINK, within).await {
+    Ok(conn) => conn,
+    Err(e) => return Err(OpenFailure::at(DialStep::Dial, LinkFailure::Offline, format!("{e:#}"))),
   };
-  let greeted = tokio::time::timeout(within, async {
+  let greeted = tokio::time::timeout_at(deadline, async {
     let (tx, mut rx) = link::open_envelopes(&conn).await.ok()?;
     loop {
       let (kind, body) = rx.next().await.ok()??;
       if kind == FrameKind::Control
         && let Ok(Control::Welcome { name, version, protocol, features }) = serde_json::from_slice(&body)
       {
-        let tunnels = features.iter().any(|f| f == acpira_net::tunnel::FEATURE);
-        return Some((tx, rx, Welcome { name, version, protocol_version: protocol }, tunnels));
+        let has = |feature: &str| features.iter().any(|f| f == feature);
+        return Some((tx, rx, Welcome { name, version, protocol_version: protocol }, has(acpira_net::tunnel::FEATURE), has(link::FEATURE_LIVE)));
       }
     }
   })
   .await;
-  let (tx, rx, welcome, tunnels) = match greeted {
+  let (tx, rx, welcome, tunnels, live_updates) = match greeted {
     Ok(Some(g)) => g,
     // The gateway closes a device it does not admit right after the handshake: read why
     Ok(None) => {
@@ -137,7 +144,7 @@ pub(crate) async fn open(ep: Endpoint, addr: EndpointAddr, protocol_version: i64
     let message = format!("the computer speaks protocol {}, this app {protocol_version}: {side}", welcome.protocol_version);
     return Err(OpenFailure { failure: LinkFailure::Incompatible { message: message.clone() }, step: DialStep::Greeting, detail: message, greeted: Some((welcome.version, welcome.protocol_version)) });
   }
-  Ok(Link::start(conn, tx, rx, welcome, tunnels))
+  Ok(Link::start(conn, tx, rx, welcome, tunnels, live_updates))
 }
 
 /// Why a link ended, from the connection's close: `None` when this side closed it
@@ -168,7 +175,7 @@ async fn ended(conn: &Connection) -> Option<LinkFailure> {
 
 impl Link {
   /// Starts the reader and the path watcher. Runs on the runtime (both spawn)
-  fn start(conn: Connection, tx: EnvelopeTx, rx: EnvelopeRx, welcome: Welcome, tunnels: bool) -> Link {
+  fn start(conn: Connection, tx: EnvelopeTx, rx: EnvelopeRx, welcome: Welcome, tunnels: bool, live_updates: bool) -> Link {
     let tx = Arc::new(Mutex::new(tx));
     let (events_tx, events) = mpsc::channel(READ_AHEAD);
     let (paths_tx, paths) = mpsc::unbounded_channel();
@@ -199,6 +206,7 @@ impl Link {
       closed_here,
       tasks: vec![reader],
       tunnels,
+      live_updates,
       tunnel_slots: Arc::new(Semaphore::new(acpira_net::tunnel::MAX_STREAMS)),
     }
   }
@@ -223,10 +231,28 @@ impl Drop for Link {
   }
 }
 
+/// Removes a pending ping entry on drop so timeouts, errors, and caller cancellation never leak `Link::pings`
+struct PingGuard {
+  pings: Arc<parking_lot::Mutex<HashMap<u64, oneshot::Sender<()>>>>,
+  n: u64,
+}
+
+impl Drop for PingGuard {
+  fn drop(&mut self) {
+    self.pings.lock().remove(&self.n);
+  }
+}
+
 #[uniffi::export]
 impl Link {
   pub fn welcome(&self) -> Welcome {
     self.welcome.clone()
+  }
+
+  /// Whether the computer can update a Live Activity this device starts (`set_live`): its gateway holds an APNs key.
+  /// Without one the device starts none, since nothing would change or end it once the app is suspended
+  pub fn live_updates(&self) -> bool {
+    self.live_updates
   }
 
   /// Sends envelopes: one JSON line, or several separated by newlines (each goes as its own frame)
@@ -298,15 +324,30 @@ impl Link {
     let n = self.ping_seq.fetch_add(1, Ordering::Relaxed);
     let (answered, answer) = oneshot::channel();
     self.pings.lock().insert(n, answered);
+    // Guard both the caller's future (immediate cleanup on cancel) and the spawned task (cleanup on completion/unwind)
+    let _outer_guard = PingGuard { pings: self.pings.clone(), n };
+    let inner_guard = PingGuard { pings: self.pings.clone(), n };
     let tx = self.tx.clone();
+    let conn = self.conn.clone();
     let rtt = on_runtime(async move {
+      let _guard = inner_guard;
+      let deadline = tokio::time::Instant::now() + ms(within_ms);
       let t = Instant::now();
-      tx.lock().await.send(FrameKind::Control, &link::control(&Control::Ping { n })).await.ok()?;
-      tokio::time::timeout(ms(within_ms), answer).await.ok()?.ok()?;
+      let mut guard = tokio::time::timeout_at(deadline, tx.lock()).await.ok()?;
+      match tokio::time::timeout_at(deadline, guard.send(FrameKind::Control, &link::control(&Control::Ping { n }))).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => return None,
+        Err(_) => {
+          // Cancelling FrameWriter::send mid-frame can desync the deflate codec; close while holding `tx` so nothing writes after it
+          conn.close(0u32.into(), b"ping write timeout");
+          return None;
+        }
+      }
+      drop(guard);
+      tokio::time::timeout_at(deadline, answer).await.ok()?.ok()?;
       Some(t.elapsed().as_millis() as u64)
     })
     .await;
-    self.pings.lock().remove(&n);
     match rtt {
       Ok(Some(rtt)) => Ok(rtt),
       _ => Err(match self.end.get() {
@@ -322,6 +363,18 @@ impl Link {
     let target = target.map(|t| PushTarget { token: t.token, topic: t.topic, team: t.team, sandbox: t.sandbox });
     let tx = self.tx.clone();
     let sent = on_runtime(async move { tx.lock().await.send(FrameKind::Control, &link::control(&Control::Push { target })).await }).await;
+    match sent {
+      Ok(Ok(())) => Ok(()),
+      _ => Err(self.failure_now("the write failed")),
+    }
+  }
+
+  /// The Live Activity this device shows for `session`: where its updates go (`target.token` is the activity's own
+  /// ActivityKit token), or `None` once the device ended it. The gateway forgets it when the turn ends
+  pub async fn set_live(&self, session: String, target: Option<PushRegistration>) -> Result<(), LinkFailure> {
+    let target = target.map(|t| PushTarget { token: t.token, topic: t.topic, team: t.team, sandbox: t.sandbox });
+    let tx = self.tx.clone();
+    let sent = on_runtime(async move { tx.lock().await.send(FrameKind::Control, &link::control(&Control::Live { session, target })).await }).await;
     match sent {
       Ok(Ok(())) => Ok(()),
       _ => Err(self.failure_now("the write failed")),
@@ -397,10 +450,10 @@ impl Reader {
             });
             continue;
           }
-          Ok(Control::Addresses { relay, addrs }) => LinkEvent::Addresses { relay, addrs },
+          Ok(Control::Addresses { relay, relay_tokens, addrs }) => LinkEvent::Addresses { relay, addrs, relay_tokens: crate::tokens(relay_tokens) },
           Ok(Control::Denied { what }) => LinkEvent::Denied { what },
           // A second welcome, a device's own message echoed, or one a newer gateway sends that this build does not know
-          Ok(Control::Welcome { .. } | Control::Push { .. }) | Err(_) => continue,
+          Ok(Control::Welcome { .. } | Control::Push { .. } | Control::Live { .. }) | Err(_) => continue,
         },
       };
       // The Link was dropped
@@ -415,5 +468,151 @@ impl Reader {
     }
     let _ = self.end.set(outcome);
     watcher.abort();
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use acpira_net::SecretKey;
+  use acpira_net::endpoint::{Options, Relays};
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn open_enforces_a_single_overall_deadline_across_dial_and_greeting() {
+    let silent = endpoint::bind(Options {
+      secret: SecretKey::generate(),
+      relays: Relays::Off,
+      alpns: vec![ALPN_LINK.to_vec()],
+      bind: Some("127.0.0.1:0".parse().unwrap()),
+      port: None,
+      bypass: None,
+    })
+    .await
+    .unwrap();
+    let server = {
+      let silent = silent.clone();
+      tokio::spawn(async move {
+        if let Some(incoming) = silent.accept().await
+          && let Ok(conn) = incoming.await
+          && let Ok((_send, _recv)) = conn.accept_bi().await
+        {
+          conn.closed().await;
+        }
+      })
+    };
+
+    let client = endpoint::bind(Options {
+      secret: SecretKey::generate(),
+      relays: Relays::Off,
+      alpns: vec![],
+      bind: Some("127.0.0.1:0".parse().unwrap()),
+      port: None,
+      bypass: None,
+    })
+    .await
+    .unwrap();
+    let addr = EndpointAddr::from_parts(silent.id(), silent.bound_sockets().into_iter().map(acpira_net::iroh::TransportAddr::Ip));
+
+    let t = Instant::now();
+    let err = match open(client.clone(), addr, 1, Duration::from_millis(600)).await {
+      Err(f) => f,
+      Ok(_) => panic!("silent peer must not greet"),
+    };
+    let elapsed = t.elapsed();
+    assert_eq!(err.step, DialStep::Greeting);
+    assert_eq!(err.failure, LinkFailure::Offline);
+    assert!(elapsed < Duration::from_millis(1_100), "single deadline held: {elapsed:?}");
+
+    server.abort();
+    client.close().await;
+    silent.close().await;
+  }
+
+  /// Opens a loopback `Link` on the library runtime against a peer that greets and then ignores pings
+  async fn open_silent_pong_link() -> (Link, JoinHandle<()>, Endpoint, Endpoint) {
+    on_runtime(async move {
+      let peer = endpoint::bind(Options {
+        secret: SecretKey::generate(),
+        relays: Relays::Off,
+        alpns: vec![ALPN_LINK.to_vec()],
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        port: None,
+        bypass: None,
+      })
+      .await
+      .unwrap();
+      let server = {
+        let peer = peer.clone();
+        tokio::spawn(async move {
+          if let Some(incoming) = peer.accept().await
+            && let Ok(conn) = incoming.await
+            && let Ok(link::Incoming::Envelopes(mut tx, mut rx)) = link::accept(&conn).await
+          {
+            let welcome = Control::Welcome { name: "test".into(), version: "0".into(), protocol: 1, features: vec![] };
+            let _ = tx.send(FrameKind::Control, &link::control(&welcome)).await;
+            while let Ok(Some(_)) = rx.next().await {}
+            conn.closed().await;
+          }
+        })
+      };
+      let client = endpoint::bind(Options {
+        secret: SecretKey::generate(),
+        relays: Relays::Off,
+        alpns: vec![],
+        bind: Some("127.0.0.1:0".parse().unwrap()),
+        port: None,
+        bypass: None,
+      })
+      .await
+      .unwrap();
+      let addr = EndpointAddr::from_parts(peer.id(), peer.bound_sockets().into_iter().map(acpira_net::iroh::TransportAddr::Ip));
+      let link = open(client.clone(), addr, 1, Duration::from_secs(5)).await.ok().unwrap();
+      (link, server, client, peer)
+    })
+    .await
+    .unwrap()
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn ping_enforces_deadline_while_tx_is_locked() {
+    let (link, server, client, peer) = open_silent_pong_link().await;
+    let held = link.tx.lock().await;
+    let t = Instant::now();
+    let res = link.ping(200).await;
+    let elapsed = t.elapsed();
+    assert_eq!(res, Err(LinkFailure::Offline));
+    assert!(elapsed < Duration::from_millis(700), "ping must fail within deadline while tx is held: {elapsed:?}");
+    assert!(link.pings.lock().is_empty(), "timed-out ping must remove its entry from pings");
+    drop(held);
+
+    link.close();
+    server.abort();
+    let _ = on_runtime(async move {
+      client.close().await;
+      peer.close().await;
+    })
+    .await;
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn dropping_pending_ping_cleans_up_pings_immediately() {
+    let (link, server, client, peer) = open_silent_pong_link().await;
+    {
+      let mut fut = Box::pin(link.ping(5_000));
+      tokio::select! {
+        res = &mut fut => panic!("ping without pong unexpectedly resolved: {res:?}"),
+        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+      }
+      assert_eq!(link.pings.lock().len(), 1, "pending ping must be registered before drop");
+    }
+    assert!(link.pings.lock().is_empty(), "dropping a pending ping future must immediately remove its pings entry");
+
+    link.close();
+    server.abort();
+    let _ = on_runtime(async move {
+      client.close().await;
+      peer.close().await;
+    })
+    .await;
   }
 }

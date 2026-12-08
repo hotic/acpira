@@ -21,6 +21,7 @@ pub(crate) mod droid_usage;
 pub mod goal;
 pub mod grok;
 pub mod hermes;
+pub mod omp;
 pub mod kimi_failure;
 pub mod logged_failure;
 pub mod pi_failure;
@@ -40,6 +41,7 @@ pub enum Vendor {
   Grok,
   Hermes,
   Kimi,
+  Omp,
   Pi,
   Other,
 }
@@ -81,6 +83,7 @@ impl Vendor {
       "grok" => Vendor::Grok,
       "hermes" => Vendor::Hermes,
       "kimi" => Vendor::Kimi,
+      "omp" => Vendor::Omp,
       "pi" => Vendor::Pi,
       _ => Vendor::Other,
     }
@@ -104,6 +107,11 @@ impl Vendor {
   /// reply ends with the reasoning and the reply again (`hermes::reasoning_recap`)
   pub fn hermes_output(self) -> bool {
     self == Vendor::Hermes
+  }
+
+  /// A bash row echoes its command and repeats its streamed output (`omp::tidy_tool`)
+  pub fn omp_output(self) -> bool {
+    self == Vendor::Omp
   }
 
   /// session/resume streams the history back like session/load (hermes-agent 0.22.5 `_session_response_fields`), so a
@@ -207,6 +215,13 @@ impl Vendor {
     self == Vendor::Antigravity && antigravity::steers_by_prompt(init)
   }
 
+  /// Droid's fallback when the steering extension is absent: concurrent prompts can settle together.
+  pub fn batches_prompts(self, init: &serde_json::Value) -> bool {
+    self == Vendor::Droid
+      && init.pointer("/agentCapabilities/_meta/factory/promptWhileRunning").and_then(serde_json::Value::as_bool) == Some(true)
+      && !steering::supported(init)
+  }
+
   /// A failed turn arrives as the reply's last text with `end_turn` (`antigravity::reply_error`)
   pub fn reply_error(self, text: &str) -> Option<(usize, antigravity::ReplyError)> {
     if self == Vendor::Antigravity { antigravity::reply_error(text) } else { None }
@@ -304,6 +319,16 @@ mod tests {
   use acpira_shared::transcript::SessionOption;
 
   use super::*;
+
+  #[test]
+  fn droid_steering_requires_its_capability_and_prefers_the_standard_extension() {
+    let mut init = serde_json::json!({ "agentInfo": { "name": "@factory/cli", "version": "1.27.0" } });
+    assert!(!Vendor::Droid.batches_prompts(&init));
+    init["agentCapabilities"]["_meta"]["factory"]["promptWhileRunning"] = true.into();
+    assert!(Vendor::Droid.batches_prompts(&init));
+    init["_meta"]["steering"]["supported"] = true.into();
+    assert!(!Vendor::Droid.batches_prompts(&init));
+  }
 
   fn agent_control(value: Option<&str>, ids: &[&str]) -> ConfigControl {
     ConfigControl {

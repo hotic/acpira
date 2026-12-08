@@ -1,8 +1,10 @@
 import type { HostMsg } from '@acpira/shared/protocol';
 import { applySessionPatch, mergeSessionPatches } from '@acpira/shared/sessionPatch';
 
-// Messages that only ever describe current state: a later one makes an earlier one of its kind redundant
-const STATE: ReadonlySet<HostMsg['type']> = new Set(['session', 'sessionPatch', 'sessions']);
+// Messages that only ever describe current state: a later one makes an earlier one of its kind redundant.
+// `sessionsPatch` stays in FIFO order relative to earlier list messages (preserving its base -> rev chain) until a full
+// `sessions` snapshot supersedes them, while never acting as a barrier to session view/patch or subagent folding.
+const STATE: ReadonlySet<HostMsg['type']> = new Set(['session', 'sessionPatch', 'sessions', 'sessionsPatch', 'subagent']);
 
 // Queue `m` behind what is already waiting. Session state is idempotent, so a newer whole view replaces the session pushes
 // still queued, a patch folds into the push queued before it, and the session list keeps only its latest copy. Any other
@@ -39,7 +41,21 @@ export function enqueue(queue: HostMsg[], m: HostMsg): void {
     }
     if (evicted !== m.evicted) m = evicted ? { ...m, evicted } : { type: 'session', session: m.session };
   } else if (m.type === 'sessions') {
-    for (let i = queue.length - 1; i >= start; i--) if (queue[i]!.type === 'sessions') queue.splice(i, 1);
+    for (let i = queue.length - 1; i >= start; i--) {
+      const t = queue[i]!.type;
+      if (t === 'sessions' || t === 'sessionsPatch') queue.splice(i, 1);
+    }
+  } else if (m.type === 'subagent') {
+    for (let i = queue.length - 1; i >= start; i--) {
+      const q = queue[i]!;
+      if (q.type === 'subagent' && q.sessionId === m.sessionId && q.subagentId === m.subagentId) {
+        if (m.rev >= q.rev) {
+          queue[i] = m;
+          return;
+        }
+        break;
+      }
+    }
   } else if (m.type === 'sessionPatch') {
     for (let i = queue.length - 1; i >= start; i--) {
       const q = queue[i]!;

@@ -143,6 +143,22 @@ fn kind_tag(k: StorageResidueKind) -> &'static str {
   }
 }
 
+/// The residue kind encoded in a leftover id (`"<kind>:<path>"`).
+pub fn residue_kind(id: &str) -> Option<StorageResidueKind> {
+  let (tag, _) = id.split_once(':')?;
+  match tag {
+    "agentLog" => Some(StorageResidueKind::AgentLog),
+    "engineLog" => Some(StorageResidueKind::EngineLog),
+    "blob" => Some(StorageResidueKind::Blob),
+    "unreadable" => Some(StorageResidueKind::Unreadable),
+    "backup" => Some(StorageResidueKind::Backup),
+    "legacy" => Some(StorageResidueKind::Legacy),
+    "pluginFiles" => Some(StorageResidueKind::PluginFiles),
+    "pluginData" => Some(StorageResidueKind::PluginData),
+    _ => None,
+  }
+}
+
 fn leftover(kind: StorageResidueKind, shown: &Path, d: Du, targets: Vec<PathBuf>, session: Option<String>) -> Residue {
   let path = shown.to_string_lossy().into_owned();
   let preselected = matches!(kind, StorageResidueKind::AgentLog | StorageResidueKind::EngineLog | StorageResidueKind::PluginFiles);
@@ -195,15 +211,33 @@ impl Tally {
   }
 }
 
-pub fn scan(input: &ScanInput) -> Scan {
-  let root = &input.root;
-  let now = input.now;
-  let mut t = Tally::default();
-  let mut usage: HashMap<String, SessionUsage> = HashMap::new();
-  let mut residue = vec![];
-  let listed: HashSet<&str> = input.sessions.iter().map(|s| s.id.as_str()).collect();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AgentLogScope {
+  All,
+  LeftoversOnly,
+}
 
-  // Sessions: records, their blob folders, unreadable records, unreferenced attachments
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DirScope {
+  All,
+  LeftoversOnly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionScanScope {
+  All,
+  UnreadableOnly,
+}
+
+fn scan_sessions(
+  input: &ScanInput,
+  scope: SessionScanScope,
+  listed: &HashSet<&str>,
+  t: &mut Tally,
+  usage: &mut HashMap<String, SessionUsage>,
+  residue: &mut Vec<Residue>,
+) {
+  let now = input.now;
   let sessions_dir = &input.sessions_dir;
   let mut has_record: HashSet<String> = HashSet::new();
   let mut unreadable: HashSet<String> = HashSet::new();
@@ -234,6 +268,9 @@ pub fn scan(input: &ScanInput) -> Scan {
       }
       residue.push(leftover(StorageResidueKind::Unreadable, path, d, targets, Some(id.to_owned())));
     }
+  }
+  if scope == SessionScanScope::UnreadableOnly {
+    return;
   }
   // A listed database body without a file (a stubless store) is a record by its rows alone
   for (id, bytes) in &input.body_sizes {
@@ -267,14 +304,8 @@ pub fn scan(input: &ScanInput) -> Scan {
       continue;
     }
     if has_record.contains(name) {
-      // A database body that cannot be read now names nothing we can see: its blobs all stay rather than turn into leftovers
-      let raw = match input.body.as_ref().and_then(|body| body(name)) {
-        Some(raw) => Some(raw),
-        None if input.body_sizes.contains_key(name.as_str()) => None,
-        None => Some(std::fs::read(sessions_dir.join(format!("{name}.json"))).unwrap_or_default()),
-      };
-      let unread = raw.is_none();
-      let text = String::from_utf8_lossy(raw.as_deref().unwrap_or_default());
+      // Defer reading the full record body until an old blob file actually needs reference checking
+      let mut body_text: Option<Option<String>> = None;
       let mut kept = 0;
       let (mut orphan, mut targets) = (Du::default(), vec![]);
       for (blob, file) in names(path) {
@@ -285,9 +316,22 @@ pub fn scan(input: &ScanInput) -> Scan {
         {
           d.bytes = 0;
         }
-        // Any mention keeps it: a blob is named by its content hash, so its name in the record is the reference
         // The pre-migration archive is no blob a record names: it stays for a store that cannot open the database
-        if unread || is_dir(&file) || !older(&d, now, FRESH) || blob == migration::MIGRATED_FILE || text.contains(blob.as_str()) {
+        if is_dir(&file) || !older(&d, now, FRESH) || blob == migration::MIGRATED_FILE {
+          kept += d.bytes;
+          continue;
+        }
+        // A database body that cannot be read now names nothing we can see: its blobs all stay rather than turn into leftovers
+        let text = body_text.get_or_insert_with(|| {
+          let raw = match input.body.as_ref().and_then(|body| body(name)) {
+            Some(raw) => Some(raw),
+            None if input.body_sizes.contains_key(name.as_str()) => None,
+            None => Some(std::fs::read(sessions_dir.join(format!("{name}.json"))).unwrap_or_default()),
+          };
+          raw.map(|bytes| String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        });
+        // Any mention keeps it: a blob is named by its content hash, so its name in the record is the reference
+        if text.as_deref().is_none_or(|t| t.contains(blob.as_str())) {
           kept += d.bytes;
         } else {
           orphan.add(d);
@@ -311,8 +355,17 @@ pub fn scan(input: &ScanInput) -> Scan {
       }
     }
   }
+}
 
-  // The built-in agent's logs: owned by the record that drives the agent session
+fn scan_agent_logs(
+  input: &ScanInput,
+  scope: AgentLogScope,
+  t: &mut Tally,
+  usage: &mut HashMap<String, SessionUsage>,
+  residue: &mut Vec<Residue>,
+) -> PathBuf {
+  let root = &input.root;
+  let now = input.now;
   let mut drives: HashMap<String, String> = HashMap::new();
   for s in &input.sessions {
     if s.agent == SELF_AGENT_ID
@@ -322,7 +375,7 @@ pub fn scan(input: &ScanInput) -> Scan {
     }
   }
   let mut trash_drives: HashSet<String> =
-    names(&sessions_dir.join("trash")).into_iter().filter(|(n, _)| n.ends_with(".json")).filter_map(|(_, p)| builtin_session_of(&p)).collect();
+    names(&input.sessions_dir.join("trash")).into_iter().filter(|(n, _)| n.ends_with(".json")).filter_map(|(_, p)| builtin_session_of(&p)).collect();
   trash_drives.extend(input.trashed.iter().filter(|s| s.agent == SELF_AGENT_ID).filter_map(|s| s.acp_session_id.clone()));
   let agent_root = input.agent_sessions_root.clone().unwrap_or_else(|| root.join("agent").join("sessions"));
   let mut logs: HashMap<String, (Du, Vec<PathBuf>)> = HashMap::new();
@@ -330,11 +383,16 @@ pub fn scan(input: &ScanInput) -> Scan {
     let id = if is_dir(&path) { Some(name.as_str()) } else { name.strip_suffix(".jsonl") };
     match id.filter(|id| is_session_id(id)) {
       Some(id) => {
+        // When verifying leftovers only, skip measuring logs still owned by live or trashed sessions
+        if scope == AgentLogScope::LeftoversOnly && (drives.contains_key(id) || trash_drives.contains(id)) {
+          continue;
+        }
         let e = logs.entry(id.to_owned()).or_default();
         e.0.add(du(&path));
         e.1.push(path);
       }
-      None => t.other("agent", &root.join("agent"), du(&path).bytes),
+      None if scope == AgentLogScope::All => t.other("agent", &root.join("agent"), du(&path).bytes),
+      None => {}
     }
   }
   let mut logs: Vec<_> = logs.into_iter().collect();
@@ -350,13 +408,16 @@ pub fn scan(input: &ScanInput) -> Scan {
       residue.push(leftover(StorageResidueKind::AgentLog, &shown, d, targets, None));
     }
   }
+  agent_root
+}
 
+fn scan_engine_logs(root: &Path, now: SystemTime, scope: DirScope, t: &mut Tally, residue: &mut Vec<Residue>) {
   // Engine logs: one per workspace and engine build, kept by rotation only
   let run = root.join("run");
   for (name, path) in names(&run) {
     let Some(key) = name.strip_prefix("engine-").and_then(|n| n.strip_suffix(".log")) else {
       // The rotated `.log.1` goes with its log; locks, sockets and leases stay
-      if !(name.starts_with("engine-") && name.ends_with(".log.1") && path.with_extension("").exists()) {
+      if scope == DirScope::All && !(name.starts_with("engine-") && name.ends_with(".log.1") && path.with_extension("").exists()) {
         t.other("run", &run, du(&path).bytes);
       }
       continue;
@@ -368,20 +429,26 @@ pub fn scan(input: &ScanInput) -> Scan {
       d.add(du(&rotated));
       targets.push(rotated);
     }
-    if !engine_running(&run.join(format!("engine-{key}.lock"))) && older(&d, now, FRESH) {
+    // Legacy Windows builds (<= 2.1.6) locked `acpira-engine-<key>.lock` alongside `engine-<key>.log`
+    let live = engine_running(&run.join(format!("engine-{key}.lock"))) || engine_running(&run.join(format!("acpira-engine-{key}.lock")));
+    if !live && older(&d, now, FRESH) {
       residue.push(leftover(StorageResidueKind::EngineLog, &path, d, targets, None));
-    } else {
+    } else if scope == DirScope::All {
       t.other("run", &run, d.bytes);
     }
   }
+}
 
+fn scan_backups(root: &Path, now: SystemTime, scope: DirScope, t: &mut Tally, residue: &mut Vec<Residue>) {
   // Shared tab backups: past the age and with nothing in the ledger pointing into them
   let backups = root.join("backups");
   let shared_backups = backups.join("shared");
   let restorable = ledger_backups(root);
-  for (_, path) in names(&backups) {
-    if path != shared_backups {
-      t.other("backups", &backups, du(&path).bytes);
+  if scope == DirScope::All {
+    for (_, path) in names(&backups) {
+      if path != shared_backups {
+        t.other("backups", &backups, du(&path).bytes);
+      }
     }
   }
   for (name, path) in names(&shared_backups) {
@@ -391,14 +458,15 @@ pub fn scan(input: &ScanInput) -> Scan {
     let pinned = restorable.iter().any(|b| b.starts_with(&path));
     if is_dir(&path) && !pinned && older(&d, now, BACKUP_AGE) {
       residue.push(leftover(StorageResidueKind::Backup, &path, d, vec![path.clone()], None));
-    } else {
+    } else if scope == DirScope::All {
       t.other("backups", &backups, d.bytes);
     }
   }
+}
 
-  // Extra top-level directory leftovers contributed by upper layers (e.g. plugins).
-  let mut extra_residue: HashMap<&str, u64> = HashMap::new();
-  for dir in &input.extra_dirs {
+fn scan_extra_dirs<'a>(extra_dirs: &'a [ExtraDirResidue], residue: &mut Vec<Residue>) -> HashMap<&'a str, u64> {
+  let mut extra_residue: HashMap<&'a str, u64> = HashMap::new();
+  for dir in extra_dirs {
     let entry = extra_residue.entry(dir.dir_name.as_str()).or_default();
     for (kind, shown, targets) in &dir.items {
       let mut d = Du::default();
@@ -409,10 +477,104 @@ pub fn scan(input: &ScanInput) -> Scan {
       residue.push(leftover(*kind, shown, d, targets.clone(), None));
     }
   }
+  extra_residue
+}
+
+fn sort_residue(residue: &mut [Residue]) {
+  residue.sort_by(|a, b| b.item.bytes.cmp(&a.item.bytes).then_with(|| a.item.id.cmp(&b.item.id)));
+}
+
+/// Scan only the requested leftover kinds, skipping unrelated directories and owned files.
+pub fn scan_residue(input: &ScanInput, kinds: &HashSet<StorageResidueKind>) -> Vec<Residue> {
+  if kinds.is_empty() {
+    return vec![];
+  }
+  let mut t = Tally::default();
+  let mut usage = HashMap::new();
+  let mut residue = vec![];
+  if kinds.contains(&StorageResidueKind::Blob) || kinds.contains(&StorageResidueKind::Unreadable) {
+    let listed: HashSet<&str> = input.sessions.iter().map(|s| s.id.as_str()).collect();
+    let scope = if kinds.contains(&StorageResidueKind::Blob) { SessionScanScope::All } else { SessionScanScope::UnreadableOnly };
+    scan_sessions(input, scope, &listed, &mut t, &mut usage, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::AgentLog) {
+    scan_agent_logs(input, AgentLogScope::LeftoversOnly, &mut t, &mut usage, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::EngineLog) {
+    scan_engine_logs(&input.root, input.now, DirScope::LeftoversOnly, &mut t, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::Backup) {
+    scan_backups(&input.root, input.now, DirScope::LeftoversOnly, &mut t, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::PluginFiles) || kinds.contains(&StorageResidueKind::PluginData) {
+    scan_extra_dirs(&input.extra_dirs, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::Legacy) {
+    for dir in legacy_sources(&input.root) {
+      let d = du(&dir);
+      residue.push(leftover(StorageResidueKind::Legacy, &dir, d, vec![dir.clone()], None));
+    }
+  }
+  residue.retain(|r| kinds.contains(&r.item.kind));
+  sort_residue(&mut residue);
+  residue
+}
+
+/// Measure disk usage (record + blobs + owned built-in agent log) only for the given session ids.
+pub fn session_sizes_for(input: &ScanInput, ids: &HashSet<&str>) -> HashMap<String, u64> {
+  if ids.is_empty() {
+    return HashMap::new();
+  }
+  let mut out = HashMap::new();
+  let mut seen: HashSet<(u64, u64)> = HashSet::new();
+  let agent_root = input.agent_sessions_root.clone().unwrap_or_else(|| input.root.join("agent").join("sessions"));
+  let mut ordered: Vec<&str> = ids.iter().copied().collect();
+  ordered.sort_unstable();
+  for id in ordered {
+    let record_file = input.sessions_dir.join(format!("{id}.json"));
+    let mut total = if !is_dir(&record_file) { du(&record_file).bytes } else { 0 };
+    total += input.body_sizes.get(id).copied().unwrap_or(0);
+    let blobs_dir = input.sessions_dir.join(id);
+    if is_dir(&blobs_dir) {
+      for (_, file) in names(&blobs_dir) {
+        let mut d = du(&file);
+        if let Some(key) = std::fs::symlink_metadata(&file).ok().as_ref().and_then(blob_pool::file_key)
+          && !seen.insert(key)
+        {
+          d.bytes = 0;
+        }
+        total += d.bytes;
+      }
+    }
+    if let Some(acp) = input.sessions.iter().find(|s| s.id == id && s.agent == SELF_AGENT_ID).and_then(|s| s.acp_session_id.as_deref()) {
+      total += du(&agent_root.join(format!("{acp}.jsonl"))).bytes;
+      total += du(&agent_root.join(acp)).bytes;
+    }
+    out.insert(id.to_owned(), total);
+  }
+  out
+}
+
+pub fn scan(input: &ScanInput) -> Scan {
+  let root = &input.root;
+  let now = input.now;
+  let mut t = Tally::default();
+  let mut usage: HashMap<String, SessionUsage> = HashMap::new();
+  let mut residue = vec![];
+  let listed: HashSet<&str> = input.sessions.iter().map(|s| s.id.as_str()).collect();
+
+  // Sessions: records, their blob folders, unreadable records, unreferenced attachments
+  scan_sessions(input, SessionScanScope::All, &listed, &mut t, &mut usage, &mut residue);
+  // The built-in agent's logs: owned by the record that drives the agent session
+  let agent_root = scan_agent_logs(input, AgentLogScope::All, &mut t, &mut usage, &mut residue);
+  scan_engine_logs(root, now, DirScope::All, &mut t, &mut residue);
+  scan_backups(root, now, DirScope::All, &mut t, &mut residue);
+  // Extra top-level directory leftovers contributed by upper layers (e.g. plugins).
+  let extra_residue = scan_extra_dirs(&input.extra_dirs, &mut residue);
 
   // Everything else at the top level; the agent folder beyond its sessions (the built-in agent's own settings)
   for (name, path) in names(root) {
-    if path == *sessions_dir {
+    if path == input.sessions_dir {
       continue;
     }
     match name.as_str() {
@@ -464,7 +626,7 @@ pub fn scan(input: &ScanInput) -> Scan {
     StorageSegment { kind, bytes, count }
   })
   .collect();
-  residue.sort_by(|a, b| b.item.bytes.cmp(&a.item.bytes).then_with(|| a.item.id.cmp(&b.item.id)));
+  sort_residue(&mut residue);
   let view = StorageView {
     root: acpira_host_base::paths::for_cli(root.to_path_buf()).to_string_lossy().into_owned(),
     total: segments.iter().map(|s| s.bytes).sum(),
@@ -563,22 +725,16 @@ pub fn clean_with(root: &Path, residue: &[&Residue], prepare: impl Fn(&Residue, 
   for r in residue {
     let mut error = None;
     for target in &r.targets {
-      let inside = match r.item.kind {
-        StorageResidueKind::Legacy => is_legacy_store(target, root),
+      let resolved = match r.item.kind {
+        StorageResidueKind::Legacy => is_legacy_store(target, root).then(|| target.clone()),
         _ => confined(base.as_deref(), target),
       };
-      if !inside {
+      let Some(remove_target) = resolved else {
         error = Some(format!("{} is outside {}", target.display(), root.display()));
         break;
-      }
-      prepare(r, target);
-      let res = match std::fs::symlink_metadata(target) {
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(target),
-        Ok(_) => std::fs::remove_file(target),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
       };
-      if let Err(e) = res {
+      prepare(r, &remove_target);
+      if let Err(e) = remove_path(&remove_target) {
         error = Some(format!("{}: {e}", target.display()));
         break;
       }
@@ -591,13 +747,74 @@ pub fn clean_with(root: &Path, residue: &[&Residue], prepare: impl Fn(&Residue, 
   (freed, failed)
 }
 
-/// `target` resolves (its parent, for the link itself) under the canonical root
-fn confined(base: Option<&Path>, target: &Path) -> bool {
-  let Some(base) = base else { return false };
-  let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else { return false };
-  let Ok(parent) = std::fs::canonicalize(parent) else { return false };
+fn remove_once(target: &Path) -> std::io::Result<()> {
+  match std::fs::symlink_metadata(target) {
+    Ok(m) if m.is_dir() => std::fs::remove_dir_all(target),
+    Ok(_) => std::fs::remove_file(target),
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+    Err(e) => Err(e),
+  }
+}
+
+/// Remove a file, symlink, or directory tree. On `PermissionDenied` (read-only files on Windows, read-only directories
+/// on Unix), relax permissions without following symlinks and retry once.
+fn remove_path(target: &Path) -> std::io::Result<()> {
+  match remove_once(target) {
+    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+      make_path_removable(target);
+      remove_once(target)
+    }
+    other => other,
+  }
+}
+
+/// Make a leftover removable without following symlinks or changing Unix regular-file modes (which may be hardlinked).
+fn make_path_removable(path: &Path) {
+  let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+  if meta.file_type().is_symlink() {
+    return;
+  }
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    if !meta.is_dir() {
+      return;
+    }
+    let mut perm = meta.permissions();
+    perm.set_mode(perm.mode() | 0o700);
+    let _ = std::fs::set_permissions(path, perm);
+    if let Ok(rd) = std::fs::read_dir(path) {
+      for entry in rd.flatten() {
+        if entry.file_type().is_ok_and(|ft| ft.is_dir() && !ft.is_symlink()) {
+          make_path_removable(&entry.path());
+        }
+      }
+    }
+  }
+  #[cfg(not(unix))]
+  {
+    let mut perm = meta.permissions();
+    #[allow(clippy::permissions_set_readonly_false, reason = "the leftover is about to be deleted")]
+    perm.set_readonly(false);
+    let _ = std::fs::set_permissions(path, perm);
+    if meta.is_dir()
+      && let Ok(rd) = std::fs::read_dir(path)
+    {
+      for entry in rd.flatten() {
+        make_path_removable(&entry.path());
+      }
+    }
+  }
+}
+
+/// `target` resolves (its parent, for the link itself) under the canonical root. Returning the resolved path also gives
+/// Windows extended-length (`\\?\`) paths so deep trees delete past MAX_PATH.
+fn confined(base: Option<&Path>, target: &Path) -> Option<PathBuf> {
+  let base = base?;
+  let (parent, name) = (target.parent()?, target.file_name()?);
+  let parent = std::fs::canonicalize(parent).ok()?;
   let resolved = parent.join(name);
-  resolved != base && resolved.starts_with(base)
+  (resolved != base && resolved.starts_with(base)).then_some(resolved)
 }
 
 #[cfg(test)]
@@ -790,5 +1007,137 @@ mod tests {
     let t = backup_time("2026-09-30T22-38-51-717Z").unwrap();
     assert_eq!(iso(Some(t)), "2026-09-30T22:38:51.717Z");
     assert!(backup_time("pre-shared-trial").is_none());
+  }
+
+  #[test]
+  fn scan_residue_targets_requested_kinds_and_skips_unrelated_bodies() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let s = root.join("sessions");
+    let a = record(root, "a", "grok", None, "see 1111111111111111.png");
+    let b = record(root, "b", SELF_AGENT_ID, Some("acp-b"), "");
+    put(&s.join("a/1111111111111111.png"), 100, true);
+    put(&s.join("a/2222222222222222.png"), 30, true);
+    // Fresh-only blob folder should not read the session body during a full scan either
+    put(&s.join("b/3333333333333333.png"), 20, false);
+    put(&s.join("bad.json"), 50, true);
+    let agent = root.join("agent").join("sessions");
+    put(&agent.join("acp-b.jsonl"), 40, true);
+    put(&agent.join("acp-old.jsonl"), 60, true);
+    put(&root.join("run/engine-k1.log"), 70, true);
+    put(&root.join("chats/2026-01-01-abc/big.bin"), 4096, true);
+
+    let body_reads = std::sync::Arc::new(AtomicUsize::new(0));
+    let make_input = || {
+      let reads = body_reads.clone();
+      ScanInput {
+        root: root.to_path_buf(),
+        sessions_dir: s.clone(),
+        agent_sessions_root: Some(agent.clone()),
+        sessions: vec![a.clone(), b.clone()],
+        body: Some(std::sync::Arc::new(move |id| {
+          reads.fetch_add(1, Ordering::Relaxed);
+          (id == "a").then(|| b"see 1111111111111111.png".to_vec())
+        })),
+        body_sizes: HashMap::from([("a".to_owned(), 64), ("b".to_owned(), 64)]),
+        trashed: vec![],
+        extra_dirs: vec![],
+        now: SystemTime::now(),
+      }
+    };
+
+    let full = scan(&make_input());
+    // Only session `a` has an old blob candidate; `b`'s fresh blob skips body loading
+    assert_eq!(body_reads.swap(0, Ordering::Relaxed), 1);
+    for r in &full.residue {
+      assert_eq!(residue_kind(&r.item.id), Some(r.item.kind), "id {}", r.item.id);
+    }
+
+    let targeted = scan_residue(&make_input(), &HashSet::from([StorageResidueKind::AgentLog, StorageResidueKind::EngineLog]));
+    assert_eq!(body_reads.load(Ordering::Relaxed), 0, "agent/engine residue check must not read session bodies");
+    let got_ids: Vec<&str> = targeted.iter().map(|r| r.item.id.as_str()).collect();
+    let want_ids: Vec<&str> = full
+      .residue
+      .iter()
+      .filter(|r| matches!(r.item.kind, StorageResidueKind::AgentLog | StorageResidueKind::EngineLog))
+      .map(|r| r.item.id.as_str())
+      .collect();
+    assert_eq!(got_ids, want_ids);
+
+    // Session usage estimator matches full scan for the requested sessions only
+    let sizes = session_sizes_for(&make_input(), &HashSet::from(["b"]));
+    assert_eq!(sizes.get("b").copied(), Some(full.usage["b"].total()));
+    assert!(!sizes.contains_key("a"));
+  }
+
+  #[test]
+  fn legacy_windows_engine_lock_keeps_engine_log_out_of_residue() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    put(&root.join("run/engine-k3.log"), 90, true);
+    put(&root.join("run/acpira-engine-k3.lock"), 0, true);
+    let held = fs::File::options().read(true).write(true).open(root.join("run/acpira-engine-k3.lock")).unwrap();
+    held.lock().unwrap();
+
+    let res = scan_residue(
+      &ScanInput {
+        root: root.to_path_buf(),
+        sessions_dir: root.join("sessions"),
+        agent_sessions_root: None,
+        sessions: vec![],
+        body: None,
+        body_sizes: HashMap::new(),
+        trashed: vec![],
+        extra_dirs: vec![],
+        now: SystemTime::now(),
+      },
+      &HashSet::from([StorageResidueKind::EngineLog]),
+    );
+    assert!(res.is_empty(), "held legacy engine lock should keep its log out of residue: {res:?}");
+    drop(held);
+  }
+
+  #[test]
+  fn clean_removes_read_only_leftover_tree() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let agent = root.join("agent").join("sessions");
+    let nested = agent.join("acp-ro").join("sub");
+    put(&nested.join("out.txt"), 32, true);
+    put(&agent.join("acp-ro.jsonl"), 16, true);
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      fs::set_permissions(&nested, fs::Permissions::from_mode(0o555)).unwrap();
+      fs::set_permissions(agent.join("acp-ro"), fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    #[cfg(not(unix))]
+    {
+      let mut p = fs::metadata(nested.join("out.txt")).unwrap().permissions();
+      p.set_readonly(true);
+      fs::set_permissions(nested.join("out.txt"), p).unwrap();
+    }
+
+    let found = scan_residue(
+      &ScanInput {
+        root: root.to_path_buf(),
+        sessions_dir: root.join("sessions"),
+        agent_sessions_root: Some(agent.clone()),
+        sessions: vec![],
+        body: None,
+        body_sizes: HashMap::new(),
+        trashed: vec![],
+        extra_dirs: vec![],
+        now: SystemTime::now(),
+      },
+      &HashSet::from([StorageResidueKind::AgentLog]),
+    );
+    assert_eq!(found.len(), 1);
+    let refs: Vec<&Residue> = found.iter().collect();
+    let (freed, failed) = clean(root, &refs);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(freed, 48);
+    assert!(!agent.join("acp-ro").exists() && !agent.join("acp-ro.jsonl").exists());
   }
 }

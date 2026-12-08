@@ -74,6 +74,14 @@ pub(super) enum PromoteOutcome {
   RunPrompt(Arc<AcpSession>, crate::acp::session::queue::QueuedEntry),
 }
 
+/// The notice of a copy whose owner said it still has work in flight on the session (`CopyOf::running`). Nothing here
+/// knows whether that machine is still there, so the copy stays read-only until the user takes the session over
+pub(super) fn copy_running_note(record: &crate::store::record::SessionRecord) -> Option<String> {
+  let owner = record.copy_of.as_ref().filter(|c| c.running && c.machine != crate::remote::host_store::this_machine().0)?;
+  let name = if owner.name.is_empty() { t("host.sessionCopyAnother") } else { owner.name.clone() };
+  Some(tp("host.sessionCopy", &[("machine", &name)]))
+}
+
 impl SessionManager {
   pub(super) async fn session_op<'a>(&'a self, id: &'a str) -> SessionOp<'a> {
     loop {
@@ -223,6 +231,11 @@ impl SessionManager {
     let v = v.clone();
     let id = id.to_owned();
     Box::pin(async move {
+      if acpira_shared::plugins::is_plugin_view_id(&id) {
+        let previous = v.active_id();
+        me.select_plugin_view(&v, &id, previous).await;
+        return;
+      }
       if !is_session_id(&id) {
         return;
       }
@@ -263,6 +276,15 @@ impl SessionManager {
 
   pub(super) fn prepare_copy_takeover(&self, record: &mut crate::store::record::SessionRecord) {
     record.copy_of = None;
+    // The binding names a saved account of the machine the copy came from, an id this store never held: kept, every
+    // start here stops on a credential that "went away" though this machine's own login works. Unbound, the session
+    // starts on the account a new one would (`replace_removed_account`). A plugin's account keeps its id on every
+    // machine and has its own replacement path
+    if let Some(accounts) = &self.deps.accounts
+      && record.account_id.as_deref().is_some_and(|id| crate::accounts::plugin_accounts::split_id(id).is_none() && accounts.get(id).is_none())
+    {
+      record.account_id = None;
+    }
     let native = record.agent == crate::acp::agents::registry::SELF_AGENT_ID
       && record.acp_session_id.as_deref().filter(|sid| is_session_id(sid)).is_some_and(|sid| {
         self.deps.lease_root.join("agent/sessions").join(format!("{sid}.jsonl")).is_file()
@@ -275,9 +297,10 @@ impl SessionManager {
   }
 
   /// Promote only on execution; an unavailable local CLI leaves the authoritative foreign record untouched. `sign_in`:
-  /// the action signs in (a login, an account pick), which needs the agent process even when the start stops there
-  pub(super) async fn promote_copy(self: &Arc<Self>, id: &str, sign_in: bool) -> Result<()> {
-    self.promote_copy_with(id, None, sign_in).await.map(|_| ())
+  /// the action signs in (a login, an account pick), which needs the agent process even when the start stops there.
+  /// `takeover`: the user asked for the session, so a copy whose owner still works on it is promoted too
+  pub(super) async fn promote_copy(self: &Arc<Self>, id: &str, sign_in: bool, takeover: bool) -> Result<()> {
+    self.promote_copy_with(id, None, sign_in, takeover).await.map(|_| ())
   }
 
   /// Promote every copy whose promotion stopped on this agent's sign-in, now that it has a login: their queued prompts go
@@ -286,7 +309,7 @@ impl SessionManager {
     for id in ids {
       let Some(me) = self.me.upgrade() else { return };
       tokio::spawn(async move {
-        if let Err(e) = me.promote_copy(&id, false).await {
+        if let Err(e) = me.promote_copy(&id, false, false).await {
           me.log(&format!("session {id}: promotion after sign-in failed: {e}"));
         }
       });
@@ -296,7 +319,7 @@ impl SessionManager {
   /// Promote a foreign standby copy on execution. When triggered by a user send (`initial`), stage and enqueue that
   /// prompt onto the new `Starting` session before `start()` so pages show the sent message at once while the agent
   /// boots, then commit ownership before popping it for direct execution.
-  pub(super) async fn promote_copy_with(self: &Arc<Self>, id: &str, initial: Option<PromotePrompt>, sign_in: bool) -> Result<PromoteOutcome> {
+  pub(super) async fn promote_copy_with(self: &Arc<Self>, id: &str, initial: Option<PromotePrompt>, sign_in: bool, takeover: bool) -> Result<PromoteOutcome> {
     // Fast path for an already-live session (including one still in `Starting` under `load_session` or a concurrent
     // promotion): never block sends or follow-ups behind `session_op` while the agent is booting.
     if self.live(id).is_some() && !self.state.lock().deleting.contains_key(id) {
@@ -324,6 +347,11 @@ impl SessionManager {
     let hold = LeaseHold { leases: &self.leases, id, pin };
     // Read once more after taking the lease: another local engine may have promoted it while this one waited.
     record = self.deps.store.load_detailed(id).await.map_err(|e| anyhow!(e.detail()))?;
+    // The owner still works on it: an agent started here would work on the same folder beside the owner's. Read under
+    // the lease, which keeps the owner's next copy out until this promotion is decided
+    if !takeover && let Some(note) = copy_running_note(&record) {
+      return Err(anyhow!(note));
+    }
     let mut settings = capture_turn_settings(&record.controls);
     if let Some(picks) = self.state.lock().copy_picks.get(id) {
       if picks.mode_id.is_some() { settings.mode_id = picks.mode_id.clone(); }
@@ -363,9 +391,9 @@ impl SessionManager {
       st.live.insert(id.to_owned(), s.clone());
     }
     self.emit_session(&s);
-    if queued_id.is_some() {
-      self.emit_sessions();
-    }
+    // With a prompt to send (this one, or one a stalled promotion kept) the list shows it working from here on: a
+    // promotion that stalls then reads as work that failed, which is how a peer's plugins hear of it (`attention_edges`)
+    self.emit_sessions();
     s.start().await;
     s.adopt_controls_held(settings).await;
     self.sync_leases();

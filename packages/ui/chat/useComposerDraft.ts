@@ -30,12 +30,29 @@ export function mainComposerEmpty(): boolean {
   return sink?.empty ? sink.empty() : true;
 }
 
-// Text for the main composer from a plugin's process (`ui/composer`): at the caret, or in place of the draft. With a
-// session, only while the main composer shows it; without, only in the focused window (the push reaches every page).
-// Dropped when no main composer takes it: it was meant for the field on screen
-export function writeMainComposer(text: string, replace: boolean, session?: string) {
-  if (session !== undefined ? sink?.key !== session : !document.hasFocus()) return;
-  sink?.write?.(text, replace);
+// Text / attachments for the main composer from a plugin's process (`ui/composer`): at the caret, or in place of the
+// draft. With a session: applied immediately when that session is on screen, or parked in DRAFTS when off-screen so
+// navigating to it restores the staged text and attachments. Without a session: only in the focused window.
+export function writeMainComposer(text: string, replace: boolean, session?: string, attachments?: Draft[]) {
+  const applyAttachments = attachments !== undefined && (replace || attachments.length > 0);
+  if (session !== undefined) {
+    if (sink?.key === session) {
+      if (text || replace) sink.write?.(text, replace);
+      if (applyAttachments) sink.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
+      return;
+    }
+    const prev = DRAFTS.get(session);
+    const nextText = replace ? text : `${prev?.text ?? ''}${text}`;
+    const nextDrafts = applyAttachments
+      ? (replace ? [...attachments!] : [...(prev?.drafts ?? []), ...attachments!])
+      : (prev?.drafts ?? []);
+    if (nextText || nextDrafts.length) DRAFTS.set(session, { text: nextText, drafts: nextDrafts });
+    else DRAFTS.delete(session);
+    return;
+  }
+  if (!document.hasFocus()) return;
+  if (text || replace) sink?.write?.(text, replace);
+  if (applyAttachments) sink?.update(cur => (replace ? [...attachments!] : [...cur, ...attachments!]));
 }
 
 // A draft command's text that came back after its composer went (the user switched sessions): parked as that

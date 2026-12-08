@@ -181,7 +181,12 @@ impl AcpSession {
     let Some(stand) = self.remote_stand() else { return req };
     let (req, skills) = self.with_stand(req, &stand).await;
     // Kept for the menu and the prompts that call one up
-    self.core.lock().host_skills = skills;
+    {
+      let mut c = self.core.lock();
+      c.host_skills = skills;
+      c.head_meta_rev += 1;
+      c.cached_view = None;
+    }
     req
   }
 

@@ -1,0 +1,135 @@
+/* Native plugin surfaces: workspace rows, rounded-square avatars with status rings, and hosted view headers / gates. */
+
+:root, .acp-shell {
+  --plugin-avatar: 16px;
+  --plugin-avatar-sm: 14px;
+  --plugin-avatar-r: 4.5px;
+  --plugin-avatar-r-sm: 4px;
+  --plugin-avatar-gap: 1px;
+  --plugin-avatar-ring: 1.5px;
+  --plugin-avatar-font: 9px;
+  --plugin-avatar-font-sm: 8px;
+  --plugin-avatar-overlap: -4px;
+  --plugin-avatar-cut: 1.5px;
+  --plugin-branch-pl: 6px;
+  --plugin-branch-stem: 4px;
+
+  --plugin-ring-working: #38bdf8;
+  --plugin-ring-waiting: #eab308;
+  --plugin-ring-done: #22c55e;
+  --plugin-ring-error: var(--danger);
+}
+
+[data-theme="light"] {
+  --plugin-ring-working: #0284c7;
+  --plugin-ring-waiting: #ca8a04;
+  --plugin-ring-done: #16a34a;
+  --plugin-ring-error: var(--danger);
+}
+
+@layer components {
+  .plugin-avatar {
+    position: relative;
+    display: inline-flex;
+    width: var(--plugin-avatar);
+    height: var(--plugin-avatar);
+    border-radius: var(--plugin-avatar-r);
+    overflow: hidden;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: var(--plugin-avatar-font);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.02em;
+    user-select: none;
+    background: oklch(0.46 0.11 var(--avatar-hue, 220));
+    color: oklch(0.95 0.02 var(--avatar-hue, 220));
+  }
+
+  [data-theme="light"] .plugin-avatar {
+    background: oklch(0.84 0.08 var(--avatar-hue, 220));
+    color: oklch(0.28 0.08 var(--avatar-hue, 220));
+  }
+
+  .plugin-avatar[data-size="sm"] {
+    width: var(--plugin-avatar-sm);
+    height: var(--plugin-avatar-sm);
+    border-radius: var(--plugin-avatar-r-sm);
+    font-size: var(--plugin-avatar-font-sm);
+  }
+
+  .plugin-avatar[data-shape="circle"] {
+    border-radius: var(--radius-full);
+  }
+
+  .plugin-avatar[data-dim] {
+    opacity: 0.45;
+  }
+
+  .plugin-avatar[data-ring="working"] {
+    box-shadow:
+      0 0 0 var(--plugin-avatar-gap) var(--bg-0),
+      0 0 0 calc(var(--plugin-avatar-gap) + var(--plugin-avatar-ring)) var(--plugin-ring-working);
+  }
+
+  .plugin-avatar[data-ring="waiting"] {
+    box-shadow:
+      0 0 0 var(--plugin-avatar-gap) var(--bg-0),
+      0 0 0 calc(var(--plugin-avatar-gap) + var(--plugin-avatar-ring)) var(--plugin-ring-waiting);
+  }
+
+  .plugin-avatar[data-ring="done"] {
+    box-shadow:
+      0 0 0 var(--plugin-avatar-gap) var(--bg-0),
+      0 0 0 calc(var(--plugin-avatar-gap) + var(--plugin-avatar-ring)) var(--plugin-ring-done);
+  }
+
+  .plugin-avatar[data-ring="error"] {
+    box-shadow:
+      0 0 0 var(--plugin-avatar-gap) var(--bg-0),
+      0 0 0 calc(var(--plugin-avatar-gap) + var(--plugin-avatar-ring)) var(--plugin-ring-error);
+  }
+
+  .plugin-avatar-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .plugin-preview-stack {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .plugin-preview-item {
+    display: inline-flex;
+    border-radius: var(--plugin-avatar-r-sm);
+    box-shadow: 0 0 0 var(--plugin-avatar-cut) var(--column-bg, var(--bg-1));
+  }
+
+  .plugin-preview-item[data-shape="circle"] {
+    border-radius: var(--radius-full);
+  }
+
+  .plugin-preview-item + .plugin-preview-item {
+    margin-left: var(--plugin-avatar-overlap);
+  }
+
+  /* Workspace row child branches hang under the parent row's lead slot on branchTree.css lines */
+  .plugin-row-tree {
+    --plugin-row-pad: calc(var(--spacing) * 2);
+  }
+
+  .plugin-row-tree[data-indented] {
+    --plugin-row-pad: calc(var(--spacing) * 6);
+  }
+
+  .plugin-row-tree > li > ul {
+    --pl: var(--plugin-branch-pl);
+    --stem-reach: var(--plugin-branch-stem);
+    margin-left: calc(var(--plugin-row-pad) + var(--lead) / 2 - var(--branch-line) / 2);
+    padding-left: var(--pl);
+  }
+}

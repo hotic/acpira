@@ -117,6 +117,8 @@ fn parse_version(output: &str, prefix: &str) -> Option<String> {
     let line = line.trim();
     let candidate = match line.split_at_checked(prefix.len()) {
       Some((name, rest)) if name.eq_ignore_ascii_case(prefix) && rest.starts_with(char::is_whitespace) => rest.split_whitespace().next()?,
+      // `omp/19.4.4` (omp 19.4.4)
+      Some((name, rest)) if name.eq_ignore_ascii_case(prefix) && let Some(rest) = rest.strip_prefix('/') => rest.split_whitespace().next()?,
       _ => line,
     };
     semver::Version::parse(candidate.strip_prefix('v').unwrap_or(candidate)).ok().map(|version| version.to_string())
@@ -137,6 +139,7 @@ mod tests {
       ("Hermes Agent", "Python: 3.14.9\nOpenAI SDK: 2.54.0", None),
       ("kimi", "Warning: update available to 2.2.0", None),
       ("astracode-cli", "astracode-cli 0.7.2-nolicense\n", Some("0.7.2-nolicense")),
+      ("omp", "omp/19.4.4\n", Some("19.4.4")),
     ] {
       assert_eq!(parse_version(output, label).as_deref(), expected);
     }

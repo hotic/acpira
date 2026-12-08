@@ -12,6 +12,13 @@ struct NetworkState: Equatable, Sendable {
   /// The routers they lead to: one Wi-Fi network for another keeps the interface (`en0`) and changes these
   var gateways: [String]
 
+  init(satisfied: Bool, local: Bool, interfaces: [String], gateways: [String]) {
+    self.satisfied = satisfied
+    self.local = local
+    self.interfaces = interfaces
+    self.gateways = gateways
+  }
+
   init(_ path: NWPath) {
     satisfied = path.status == .satisfied
     local = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)

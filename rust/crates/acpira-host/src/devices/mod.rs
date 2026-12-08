@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use acpira_shared::devices::{GatewayRequest, GatewayStatus, PushNote, RemoteAccessOp, RemoteAccessView};
+use acpira_shared::devices::{GatewayRequest, GatewayStatus, LiveNote, PushNote, RemoteAccessOp, RemoteAccessView};
 use acpira_shared::local_ipc;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
@@ -63,6 +63,8 @@ pub struct RemoteAccess {
   watch: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
   /// Wakes the watch from its retry wait after an op
   kick: tokio::sync::Notify,
+  /// Live Activity notes in the order they were made (`live`): one task sends them one after another
+  live_queue: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<LiveNote>>,
   me: Weak<RemoteAccess>,
 }
 
@@ -81,6 +83,7 @@ impl RemoteAccess {
       seq: AtomicU64::new(1),
       watch: Default::default(),
       kick: tokio::sync::Notify::new(),
+      live_queue: Default::default(),
       me: me.clone(),
     })
   }
@@ -196,6 +199,7 @@ impl RemoteAccess {
       O::Rename { id, name } => self.request(&GatewayRequest::Rename { id, name }).await.map(drop),
       O::AllowLan => self.request(&GatewayRequest::AllowLan).await.map(drop),
       O::SetRelays { relays } => {
+        acpira_gateway::store::check_relays(&relays)?;
         self.edit_config(|c| c["relays"] = serde_json::to_value(&relays).unwrap_or_default()).await?;
         // The endpoint is bound with its relays: a running gateway starts over in its engine (its devices reconnect
         // on their own)
@@ -342,6 +346,29 @@ impl RemoteAccess {
         (me.log)(&format!("[remote] notify: {e:#}"));
       }
     });
+  }
+
+  /// What a session's Live Activity shows now, or that its turn ended: the gateway updates the phones that show one.
+  /// Nothing to do while no gateway runs here; never waits on it, and keeps the notes in order (an update that
+  /// overtook the end would leave the activity on the phone)
+  pub fn live(&self, note: LiveNote) {
+    if !local_ipc::may_serve(&self.socket()) {
+      return;
+    }
+    let queue = self.live_queue.get_or_init(|| {
+      let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<LiveNote>();
+      let me = self.me.clone();
+      tokio::spawn(async move {
+        while let Some(note) = rx.recv().await {
+          let Some(me) = me.upgrade() else { return };
+          if let Err(e) = me.request(&GatewayRequest::Live(note)).await {
+            (me.log)(&format!("[remote] live: {e:#}"));
+          }
+        }
+      });
+      tx
+    });
+    let _ = queue.send(note);
   }
 
   async fn request(&self, req: &GatewayRequest) -> Result<Value> {

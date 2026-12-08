@@ -133,10 +133,10 @@ fn argv(pid: u32) -> Option<Vec<String>> {
   Some(raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
 }
 
-/// A process's argv exactly as it was started, from `KERN_PROCARGS2`: argc, the executable path, padding, then argc
-/// NUL-terminated arguments (the environment follows)
+/// A process's `KERN_PROCARGS2` block: argc, the executable path, padding, argc NUL-terminated arguments, then the
+/// environment it was started with
 #[cfg(target_os = "macos")]
-fn argv(pid: u32) -> Option<Vec<String>> {
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
   let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
   let mut max: libc::c_int = 0;
   let mut max_len = std::mem::size_of::<libc::c_int>();
@@ -151,23 +151,49 @@ fn argv(pid: u32) -> Option<Vec<String>> {
   if unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } != 0 {
     return None;
   }
-  parse_procargs2(buf.get(..size)?)
+  buf.truncate(size);
+  Some(buf)
 }
 
+/// A process's argv exactly as it was started (ps prints it escaped and joined)
+#[cfg(target_os = "macos")]
+fn argv(pid: u32) -> Option<Vec<String>> {
+  Some(procargs2_strings(&procargs2(pid)?)?.0)
+}
+
+/// The arguments and the environment strings of a `KERN_PROCARGS2` block
 #[cfg(any(target_os = "macos", test))]
-fn parse_procargs2(buf: &[u8]) -> Option<Vec<String>> {
-  let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+fn procargs2_strings(buf: &[u8]) -> Option<(Vec<String>, Vec<String>)> {
+  let argc = usize::try_from(i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?)).ok()?;
   let rest = buf.get(4..)?;
   // The executable path, then the NULs padding it
   let exe_end = rest.iter().position(|b| *b == 0)?;
   let args_at = exe_end + rest.get(exe_end..)?.iter().position(|b| *b != 0)?;
-  let args = rest.get(args_at..)?.split(|b| *b == 0).take(usize::try_from(argc).ok()?);
-  Some(args.map(|a| String::from_utf8_lossy(a).into_owned()).collect())
+  let mut strings = rest.get(args_at..)?.split(|b| *b == 0).map(|a| String::from_utf8_lossy(a).into_owned());
+  let args = strings.by_ref().take(argc).collect();
+  // The environment ends at the first empty string
+  Some((args, strings.take_while(|e| !e.is_empty()).collect()))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn argv(_pid: u32) -> Option<Vec<String>> {
   None
+}
+
+/// A variable of the environment another process of this user was started with (a peer's helper under its SSH login,
+/// `sidecar/server.rs`). None where the system does not tell
+pub(crate) fn env_var(pid: u32, name: &str) -> Option<String> {
+  #[cfg(target_os = "linux")]
+  let vars: Vec<String> =
+    std::fs::read(format!("/proc/{pid}/environ")).ok()?.split(|b| *b == 0).map(|e| String::from_utf8_lossy(e).into_owned()).collect();
+  #[cfg(target_os = "macos")]
+  let vars = procargs2_strings(&procargs2(pid)?)?.1;
+  #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+  let vars: Vec<String> = {
+    let _ = pid;
+    vec![]
+  };
+  vars.iter().find_map(|e| e.strip_prefix(name)?.strip_prefix('=').map(str::to_owned))
 }
 
 #[cfg(test)]
@@ -233,6 +259,23 @@ mod tests {
   fn reads_procargs2() {
     let mut buf = 3i32.to_ne_bytes().to_vec();
     buf.extend_from_slice(b"/bin/zsh\0\0\0\0zsh\0-c\0echo 'a b'\0HOME=/x\0");
-    assert_eq!(parse_procargs2(&buf), Some(vec!["zsh".into(), "-c".into(), "echo 'a b'".into()]));
+    let (args, env) = procargs2_strings(&buf).unwrap();
+    assert_eq!(args, ["zsh", "-c", "echo 'a b'"]);
+    assert_eq!(env, ["HOME=/x"]);
+  }
+
+  #[cfg(any(target_os = "linux", target_os = "macos"))]
+  #[test]
+  fn reads_another_process_environment() {
+    let mut child = std::process::Command::new("sleep").arg("30").env("ACPIRA_TEST_ENV", "a b=c").spawn().unwrap();
+    // The exec may still be on its way
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while env_var(child.id(), "ACPIRA_TEST_ENV").is_none() && std::time::Instant::now() < deadline {
+      std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(env_var(child.id(), "ACPIRA_TEST_ENV").as_deref(), Some("a b=c"));
+    assert_eq!(env_var(child.id(), "ACPIRA_TEST_EN"), None);
+    child.kill().unwrap();
+    child.wait().unwrap();
   }
 }

@@ -1,5 +1,5 @@
 import { memo, useState, type ReactNode } from 'react';
-import { Check, ChevronDown, ChevronsDown, ChevronsUp, ListTodo } from 'lucide-react';
+import { Check, ChevronDown, ListTodo } from 'lucide-react';
 import type { PlanBlock, PlanEntry, PlanStatus } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
 import { Card } from '../ui/Card';
@@ -17,7 +17,8 @@ const dockEntryClass = 'plan-dock-entry min-h-[calc(var(--text-2-lh)+var(--plan-
 // the same row avoids a disappearing summary and a shrinking first frame.
 // A session goal takes the head row (GoalHead: objective, time, controls, then the count and caret), so goal and to-dos
 // share one card; with a goal and no list the card is the goal line alone.
-export function PlanCard({ entries, live, goal }: { entries?: PlanEntry[]; live?: boolean; goal?: GoalHeadProps }) {
+export const PlanCard = memo(function PlanCard({ entries, live, goal }: { entries?: PlanEntry[]; live?: boolean; goal?: GoalHeadProps }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const fade = useScrollFade<HTMLDivElement>();
   const done = entries?.filter(e => e.status === 'completed').length ?? 0;
@@ -48,17 +49,13 @@ export function PlanCard({ entries, live, goal }: { entries?: PlanEntry[]; live?
         )}
       {entries && (
         <div ref={fade} className="scroll-fade scroll-thin scroll-stable max-h-plan overflow-y-auto [--scroll-fade-size:var(--gap)] [overflow-anchor:none]">
-          <Collapsible.Root open={foldable && !open && !current}><Collapsible.Panel className="plan-entry-fold">
-            <Row className={cn('items-start lead-top', dockEntryClass)} dense lead={<PlanDot status="completed" />}>
-              <span className="text-fg-2">{t('plan.completed', { n: entries.length })}</span>
-            </Row>
-          </Collapsible.Panel></Collapsible.Root>
-          <PlanEntries entries={entries} expanded={open || !foldable} current={current} entryClass={dockEntryClass} />
+          <PlanEntries entries={entries} expanded={open || !foldable} current={current ?? entries[0]} entryClass={dockEntryClass}
+            summary={!open && foldable && !current ? t('plan.completed', { n: entries.length }) : undefined} />
         </div>
       )}
     </Card>
   );
-}
+});
 
 // Historical plans are a single disclosure row. Expanded entries keep their
 // natural height and participate in the conversation's normal scroll flow.
@@ -91,42 +88,38 @@ function PlanCaret({ open }: { open: boolean }) {
   return <ChevronDown className={cn('size-icon shrink-0 self-center transition-transform', open && 'rotate-180')} strokeWidth={1.5} />;
 }
 
-// The entry list shared by the transcript block and the PlanBar: status dot in the lead slot, the title dimming once done, a faint priority glyph on the right for high / low
-export function PlanEntries({ entries, expanded, current, entryClass }: {
+// The entry list shared by the transcript block and the PlanBar: status dot in the lead slot, the title dimming once done
+export function PlanEntries({ entries, expanded, current, entryClass, summary }: {
   entries: PlanEntry[];
   expanded?: boolean;
   current?: PlanEntry;
   entryClass?: string;
+  summary?: string;
 }) {
   return (
     <ol className="flex flex-col">
       {entries.map((entry, index) => {
         const key = `${index}:${entry.title}`;
-        const row = <PlanEntryRow key={key} entry={entry} className={entryClass} />;
-        // History keeps its natural layout. Only the live dock folds individual rows.
-        return expanded === undefined ? row : (
-          <Collapsible.Root key={key} open={expanded || entry === current}><Collapsible.Panel className="plan-entry-fold">{row}</Collapsible.Panel></Collapsible.Root>
+        // The collapsed dock has one full-height row. On progress it changes places with the
+        // next entry in one layout; only a manual toggle animates the surrounding folds.
+        const pinned = entry === current;
+        const row = <PlanEntryRow key={key} entry={entry} className={entryClass} summary={pinned ? summary : undefined} />;
+        return expanded === undefined || pinned ? row : (
+          <Collapsible.Root key={key} open={expanded}><Collapsible.Panel className="plan-entry-fold">{row}</Collapsible.Panel></Collapsible.Root>
         );
       })}
     </ol>
   );
 }
 
-function PlanEntryRow({ entry, className }: { entry: PlanEntry; className?: string }) {
+function PlanEntryRow({ entry, className, summary }: { entry: PlanEntry; className?: string; summary?: string }) {
   return (
-    <Row className={cn('items-start lead-top', className)} dense lead={<PlanDot status={entry.status} />} trailing={priorityGlyph(entry.priority)}>
+    <Row className={cn('items-start lead-top', className)} dense lead={<PlanDot status={entry.status} />}>
       <span className={cn('min-w-0 break-words', entry.status === 'completed' ? 'text-fg-2' : 'text-fg-1', entry.status === 'in_progress' && 'text-fg-strong')}>
-        {entry.title}
+        {summary ?? entry.title}
       </span>
     </Row>
   );
-}
-
-// Medium is the default and gets no mark
-function priorityGlyph(priority: PlanEntry['priority']): ReactNode | undefined {
-  if (priority === 'high') return <ChevronsUp className="size-3" strokeWidth={1.75} aria-label={t('plan.priority.high')} />;
-  if (priority === 'low') return <ChevronsDown className="size-3" strokeWidth={1.75} aria-label={t('plan.priority.low')} />;
-  return undefined;
 }
 
 export function PlanDot({ status }: { status: PlanStatus }) {

@@ -21,6 +21,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The followed computer's wire */
 sealed interface PairLink {
@@ -28,6 +29,14 @@ sealed interface PairLink {
   data object Connecting : PairLink
   data class Online(val path: PathKind) : PairLink
   data class Failed(val error: ConnectionError) : PairLink
+
+  /** Whether returning to the foreground should automatically dial again */
+  val canAutoRedial: Boolean
+    get() = when (this) {
+      Connecting -> false
+      is Failed -> error !is ConnectionError.Revoked && error !is ConnectionError.Incompatible
+      Idle, is Online -> true
+    }
 }
 
 /**
@@ -36,7 +45,22 @@ sealed interface PairLink {
  * the followed computer's wire goes to the app through [onConnection], and its end comes back with [connectionEnded].
  * Compose state, read and written on the main thread
  */
-class PairingModel(val service: PairingService, context: Context, private val scope: CoroutineScope) {
+class PairingModel internal constructor(
+  val service: PairingService,
+  private val scope: CoroutineScope,
+  private val loadSelected: () -> String?,
+  private val saveSelected: (String?) -> Unit,
+  private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
+  private val pathDebounceMs: Long = PATH_DEBOUNCE_MS,
+  private val refreshWaitMs: Long = REFRESH_WAIT_MS,
+  private val log: (String) -> Unit = { msg -> runCatching { android.util.Log.i(TAG, msg) } },
+) {
+  constructor(service: PairingService, context: Context, scope: CoroutineScope) : this(
+    service = service,
+    scope = scope,
+    loadSelected = { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).getString(SELECTED, null) },
+    saveSelected = { id -> context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().putString(SELECTED, id).apply() },
+  )
   /** Paired computers, most recently paired first */
   var computers by mutableStateOf<List<PairedComputer>>(emptyList())
     private set
@@ -67,18 +91,25 @@ class PairingModel(val service: PairingService, context: Context, private val sc
   var onConnection: ((PairedComputer, PairedConnection) -> Unit)? = null
   private var dialing: Job? = null
   private var watching: Job? = null
+  /** Debounces subsequent path changes on a live wire so brief Direct<->Relay blips never flicker the badge */
+  private var pathDebounce: Job? = null
   /** The next dial after a wire that ended on its own */
   private var redial: Job? = null
+  /** Awaits the service's foreground return before deciding whether to redial */
+  private var resumeJob: Job? = null
+  /** Collects network restoration signals from the service to wake backed-off redials */
+  private var networkWatch: Job? = null
   /** Wires in a row that failed or ended before they settled */
   private var failures = 0
   /** Dialing again after a wire that was up got lost, as opposed to a computer that never answered */
   private var reconnecting = false
+  /** The app is in front (MainActivity): background drops stay idle until return instead of burning quick redials */
+  var front: Boolean = true
   /** When the current wire came up (monotonic ms) */
   private var wiredAt: Long? = null
-  private val prefs = context.getSharedPreferences("pairing", Context.MODE_PRIVATE)
 
   init {
-    selectedId = prefs.getString(SELECTED, null)
+    selectedId = loadSelected()
   }
 
   /** The computer the session list follows: the chosen one, else the most recently paired */
@@ -86,12 +117,45 @@ class PairingModel(val service: PairingService, context: Context, private val sc
 
   /** Reads the paired computers, dials the followed one and probes the rest */
   fun load() {
+    if (networkWatch == null) {
+      networkWatch = scope.launch {
+        service.networkRestored().collect {
+          if (front && loaded && connection == null && selected != null && resumeJob?.isActive != true && link.canAutoRedial) {
+            redial?.cancel()
+            redial = null
+            connectSelected(resuming = reconnecting)
+          }
+        }
+      }
+    }
     scope.launch {
       computers = service.computers()
       loaded = true
-      connectSelected()
-      refreshPresence()
+      if (front) {
+        connectSelected()
+        refreshPresence()
+      }
     }
+  }
+
+  /** Releases every background job, open wire, and the underlying pairing service */
+  fun close() {
+    front = false
+    networkWatch?.cancel()
+    networkWatch = null
+    resumeJob?.cancel()
+    resumeJob = null
+    redial?.cancel()
+    redial = null
+    dialing?.cancel()
+    dialing = null
+    watching?.cancel()
+    watching = null
+    pathDebounce?.cancel()
+    pathDebounce = null
+    connection?.close()
+    connection = null
+    service.close()
   }
 
   /**
@@ -115,14 +179,143 @@ class PairingModel(val service: PairingService, context: Context, private val sc
   fun select(id: String) {
     if (id == selected?.id || computers.none { it.id == id }) return
     selectedId = id
-    prefs.edit().putString(SELECTED, id).apply()
+    saveSelected(id)
     connectSelected()
   }
 
-  /** Dials the followed computer, dropping any wire to the previous one */
-  fun connectSelected() {
+  /** The app moved to the background: stop burning redials while away and start the service's grace */
+  fun enterBackground() {
+    front = false
+    resumeJob?.cancel()
+    resumeJob = null
+    redial?.cancel()
+    redial = null
+    // A waiting quick-redial timer with no active dial or wire must clear Connecting so returning redials immediately
+    if (connection == null && dialing?.isActive != true && link is PairLink.Connecting) {
+      link = PairLink.Idle
+    }
+    service.enterBackground()
+  }
+
+  /**
+   * The app returned to the foreground: waits for the service's foreground rebuild/probe handoff before deciding
+   * whether to dial so onStart() never races enterForeground()'s node teardown. When [probeOnly] is true (returning
+   * after an attention-service held background trip), fast-probes live wires without triggering a full node drop
+   */
+  fun resumeFromForeground(probeOnly: Boolean = false) {
+    front = true
+    resumeJob?.cancel()
+    resumeJob = scope.launch {
+      if (probeOnly) service.probeLiveForeground() else service.enterForegroundSuspend()
+      if (!front || !loaded) return@launch
+      val current = connection
+      val dead = current == null || current.endReason() != null
+      if (dead && selected != null && link.canAutoRedial) {
+        if (current != null) {
+          // The wire was already failed inside enterForegroundSuspend() before its callback reached connectionEnded():
+          // preserve `reconnecting` so a first dial miss stays Connecting instead of flashing Offline
+          wiredAt?.let { up ->
+            reconnecting = true
+            if (clock() - up >= SETTLED_MS) failures = 0
+          }
+          watching?.cancel()
+          watching = null
+          pathDebounce?.cancel()
+          pathDebounce = null
+          connection = null
+          wiredAt = null
+        }
+        connectSelected(resuming = true)
+      }
+    }
+  }
+
+  /**
+   * User-triggered pull-to-refresh:
+   * - Connected wire: fast probe ([REFRESH_PROBE_MS]). If alive, invokes [onAlive] and refreshes presence; if dead,
+   *   recycles the stale node and dials immediately.
+   * - Connecting / failed / idle: cancels any redial backoff, recycles the node and dials immediately.
+   * Bounded so the refresh spinner never hangs indefinitely when offline
+   */
+  suspend fun refresh(onAlive: () -> Unit = {}): Boolean {
+    val computer = selected ?: return false
+    val wire = connection
+    if (wire != null) {
+      val alive = try {
+        withTimeoutOrNull(REFRESH_PROBE_MS) { wire.probe(REFRESH_PROBE_MS) } ?: false
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        false
+      }
+      if (selected?.id != computer.id) return false
+      if (alive && connection === wire) {
+        onAlive()
+        scope.launch { refreshPresence() }
+        return true
+      }
+      // A newer healthy wire already took over while the probe was in flight: preserve it instead of resetting the node
+      val current = connection
+      if (current != null && current !== wire && current.endReason() == null) {
+        onAlive()
+        scope.launch { refreshPresence() }
+        return true
+      }
+      if (connection === wire) {
+        wiredAt?.let { up ->
+          reconnecting = true
+          if (clock() - up >= SETTLED_MS) failures = 0
+        }
+        watching?.cancel()
+        watching = null
+        pathDebounce?.cancel()
+        pathDebounce = null
+        connection = null
+        wiredAt = null
+        wire.close()
+      }
+    }
+    redial?.cancel()
+    redial = null
+    dialing?.cancel()
+    dialing = null
+    watching?.cancel()
+    watching = null
+    pathDebounce?.cancel()
+    pathDebounce = null
+    diagnosis = null
+    link = PairLink.Connecting
+    withTimeoutOrNull(REFRESH_RESET_MS) {
+      try {
+        service.resetNode()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+      }
+    }
+    if (selected?.id != computer.id) return false
+    if (!front) {
+      link = PairLink.Idle
+      return false
+    }
     failures = 0
-    reconnecting = false
+    dial(quiet = false)
+    withTimeoutOrNull(refreshWaitMs) { dialing?.join() }
+    return connection != null
+  }
+
+  /** Cancels any backoff, recycles the node and dials immediately (used by the offline page's Retry action) */
+  fun forceReconnect() {
+    scope.launch { refresh() }
+  }
+
+  /**
+   * Dials the followed computer, dropping any wire to the previous one. [resuming]: back from the background, where a
+   * wire was up, so a dial that fails now gets the quick dials of a lost wire rather than the offline page
+   */
+  fun connectSelected(resuming: Boolean = false) {
+    failures = 0
+    if (!resuming) reconnecting = false
     // Another computer's, or a tap on Retry: the dial about to run tells anew
     diagnosis = null
     dial(quiet = false)
@@ -134,14 +327,19 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     redial = null
     dialing?.cancel()
     watching?.cancel()
+    pathDebounce?.cancel()
+    pathDebounce = null
     connection?.close()
     connection = null
+    // The up time was the closed wire's: a switch to another computer whose first dial fails is a computer that did
+    // not answer, not a lost wire
+    wiredAt = null
     val computer = selected ?: run {
       link = PairLink.Idle
       return
     }
     if (!quiet) link = PairLink.Connecting
-    android.util.Log.i(TAG, "dialing ${computer.id.take(10)} (quiet $quiet)")
+    log("dialing ${computer.id.take(10)} (quiet $quiet)")
     dialing = scope.launch {
       try {
         val wire = service.connect(computer)
@@ -154,7 +352,7 @@ class PairingModel(val service: PairingService, context: Context, private val sc
         computers = updated
         diagnosis = null
         connection = wire
-        wiredAt = now()
+        wiredAt = clock()
         onConnection?.invoke(computer, wire)
         watch(wire, computer)
       } catch (e: CancellationException) {
@@ -168,13 +366,29 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     }
   }
 
-  /** The wire's path as it changes; the flow ends with the connection */
+  /** The wire's path as it changes (first immediate, subsequent changes debounced); the flow ends with the connection */
   private fun watch(wire: PairedConnection, computer: PairedComputer) {
     watching = scope.launch {
+      var published: PathKind? = null
       wire.paths().collect { path ->
-        link = PairLink.Online(path)
-        presence[computer.id] = Presence.Online(path)
+        pathDebounce?.cancel()
+        pathDebounce = null
+        if (published == null || pathDebounceMs <= 0L) {
+          published = path
+          link = PairLink.Online(path)
+          presence[computer.id] = Presence.Online(path)
+        } else if (path != published) {
+          pathDebounce = scope.launch {
+            delay(pathDebounceMs)
+            if (selected?.id != computer.id || connection !== wire) return@launch
+            published = path
+            link = PairLink.Online(path)
+            presence[computer.id] = Presence.Online(path)
+          }
+        }
       }
+      pathDebounce?.cancel()
+      pathDebounce = null
       // Only the current wire: the app model may have reported its end already
       if (selected?.id != computer.id || connection !== wire) return@launch
       // The paths can end before the frames report why (a background close is not the computer going offline)
@@ -190,6 +404,8 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     val id = selected?.id ?: return
     if (connection !== wire) return
     watching?.cancel()
+    pathDebounce?.cancel()
+    pathDebounce = null
     // A wire that opened and then failed in words of its own (the computer's engine ended) left no failed dial to
     // tell: the computer answered, its Acpira did not carry on
     if (error is ConnectionError.Other) diagnosis = ConnectionDiagnosis(ConnectionDiagnosis.Stop.notReady, error.message.orEmpty())
@@ -197,24 +413,38 @@ class PairingModel(val service: PairingService, context: Context, private val sc
   }
 
   private fun ended(error: ConnectionError, id: String) {
-    android.util.Log.i(TAG, "wire to $id ended: ${error.message} (failures $failures, reconnecting $reconnecting)")
+    log("wire to $id ended: ${error.message} (failures $failures, reconnecting $reconnecting, front $front)")
     connection = null
+    pathDebounce?.cancel()
+    pathDebounce = null
     wiredAt?.let { up ->
       // A wire that was up and is lost: the quick dials, counted afresh once it had settled
       reconnecting = true
-      if (now() - up >= SETTLED_MS) failures = 0
+      if (clock() - up >= SETTLED_MS) failures = 0
     }
     wiredAt = null
-    // The app's own background close: coming back dials again, so nothing failed
+    // The app's own background close: coming back dials again with `reconnecting` intact, so nothing failed. In front
+    // it was a foreground node rebuild or a dial racing return: redial here instead of hanging in Idle
     if (error == ConnectionError.Suspended) {
-      reconnecting = false
-      link = PairLink.Idle
+      if (front && failures < QUICK_REDIALS_MS.size) {
+        failures += 1
+        link = PairLink.Connecting
+        scheduleRedial(QUICK_REDIALS_MS[failures - 1], quiet = false, id)
+      } else {
+        link = PairLink.Idle
+      }
       return
     }
     // A lost wire is dialed again at once, then with growing waits, and the screens keep what they showed. A computer
     // that did not answer in the first place shows as offline at once and is dialed quietly. A removal or another
     // protocol version will not mend itself
     if (error.transient) {
+      // A wire lost in the background (sleep, Wi-Fi drop, socket killed before grace) is not redialed while away:
+      // burning quick redials in the background flipped the list to Offline before the user returned
+      if (!front) {
+        link = PairLink.Idle
+        return
+      }
       failures += 1
       if (reconnecting && failures <= QUICK_REDIALS_MS.size) {
         link = PairLink.Connecting
@@ -240,6 +470,11 @@ class PairingModel(val service: PairingService, context: Context, private val sc
       delay(waitMs)
       // Another computer followed, a Retry tap or a new wire meanwhile
       if (selected?.id != id || connection != null) return@launch
+      // Never dial from the background: clear Connecting so returning to the foreground redials immediately
+      if (!front) {
+        if (!quiet) link = PairLink.Idle
+        return@launch
+      }
       dial(quiet)
     }
   }
@@ -248,7 +483,7 @@ class PairingModel(val service: PairingService, context: Context, private val sc
   suspend fun paired(computer: PairedComputer) {
     computers = service.computers().let { list -> if (list.any { it.id == computer.id }) list else listOf(computer) + list }
     selectedId = computer.id
-    prefs.edit().putString(SELECTED, computer.id).apply()
+    saveSelected(computer.id)
     connectSelected()
   }
 
@@ -260,7 +495,7 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     presence.remove(id)
     if (wasSelected) {
       selectedId = computers.firstOrNull()?.id
-      prefs.edit().putString(SELECTED, selectedId).apply()
+      saveSelected(selectedId)
       connectSelected()
     }
   }
@@ -304,9 +539,8 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     }
   }
 
-  private fun now() = System.nanoTime() / 1_000_000
-
   companion object {
+    private const val PREFS_NAME = "pairing"
     private const val SELECTED = "selected"
     private const val TAG = "acpira-pair"
     /** The waits before dialing again after a wire was lost; the screens stay as they were meanwhile */
@@ -317,6 +551,14 @@ class PairingModel(val service: PairingService, context: Context, private val sc
     const val FIRST_QUIET_REDIALS = 2
     /** A wire up this long counts as a success, so the next loss starts the quick dials over */
     const val SETTLED_MS = 10_000L
+    /** Mild debounce on subsequent path changes so transient Direct<->Relay blips do not flicker the badge */
+    const val PATH_DEBOUNCE_MS = 1_500L
+    /** Fast liveness probe deadline used by pull-to-refresh on an open wire */
+    const val REFRESH_PROBE_MS = 2_000L
+    /** Upper bound on resetting a stale node during pull-to-refresh */
+    const val REFRESH_RESET_MS = 1_000L
+    /** Upper bound on holding the pull-to-refresh spinner while a redial settles */
+    const val REFRESH_WAIT_MS = 3_000L
   }
 }
 

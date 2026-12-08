@@ -18,7 +18,7 @@ import { type ThreadSearchBridge } from '../chat/ChatFind';
 import { TurnActionsContext } from '../chat/TurnActions';
 import { showsTurnActions } from '../chat/turnOutcome';
 import { ForkBoundary } from '../chat/ForkBoundary';
-import { nodesByTurn } from '../chat/subagents/subagentState';
+import { nodesByTurn, scopeSubagentsByTurn } from '../chat/subagents/subagentState';
 import { PromptActions } from '../plugins/MessageActions';
 import { useSessionOutline } from '../plugins/outline';
 import { useReportLink } from '../chat/reportLink';
@@ -164,19 +164,59 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
     byTurnRef.current = groups;
     return groups;
   }, [subagents]);
+  const scopedAllRef = useRef<Map<number, SubagentSummary[]> | undefined>(undefined);
+  const scopedAllByTurn = useMemo(() => {
+    const scoped = scopeSubagentsByTurn(subagents ?? [], byTurn, scopedAllRef.current);
+    scopedAllRef.current = scoped;
+    return scoped;
+  }, [subagents, byTurn]);
 
   const layoutRef = useRef<ExchangeLayout>(undefined);
   const layout = layoutExchanges(turns, layoutRef.current);
   useLayoutEffect(() => { layoutRef.current = layout; }, [layout]);
   const { slots: exchangeSlots, starts } = layout;
+  const slotsRef = useRef(exchangeSlots);
+  slotsRef.current = exchangeSlots;
   const window = useExchangeWindow(exchangeSlots.length, ref, follow, opening);
   const [finding, setFinding] = useState(false);
 
-  const withNodes = useMemo(() => {
-    const exchanges = new Set<number>();
-    for (const ti of byTurn.keys()) exchanges.add(exchangeAt(starts, ti));
-    return exchanges;
-  }, [starts, byTurn]);
+  // Per-exchange subagent slices reused by slot key so ticks on one turn's subagents never invalidate historical exchanges.
+  const exchangeSubagentsRef = useRef<Map<number, ExchangeSubagents> | undefined>(undefined);
+  const exchangeSubagents = useMemo(() => {
+    const next = new Map<number, ExchangeSubagents>();
+    if (!byTurn.size) {
+      exchangeSubagentsRef.current = next;
+      return next;
+    }
+    const prev = exchangeSubagentsRef.current;
+    for (const [ti, nodes] of byTurn) {
+      const k = exchangeAt(starts, ti);
+      if (k < 0) continue;
+      const slot = exchangeSlots[k];
+      if (!slot) continue;
+      let map = next.get(slot.key) as Map<number, { nodes: SubagentSummary[]; all: SubagentSummary[] }> | undefined;
+      if (!map) { map = new Map(); next.set(slot.key, map); }
+      map.set(ti, { nodes, all: scopedAllByTurn.get(ti) ?? nodes });
+    }
+    if (prev) {
+      for (const [slotKey, map] of next) {
+        const old = prev.get(slotKey);
+        if (old && old.size === map.size) {
+          let same = true;
+          for (const [ti, entry] of map) {
+            const prevEntry = old.get(ti);
+            if (!prevEntry || prevEntry.nodes !== entry.nodes || prevEntry.all !== entry.all) {
+              same = false;
+              break;
+            }
+          }
+          if (same) next.set(slotKey, old);
+        }
+      }
+    }
+    exchangeSubagentsRef.current = next;
+    return next;
+  }, [byTurn, scopedAllByTurn, starts, exchangeSlots]);
   // A submitted prompt may already be visible below the active /compact turn.
   const lastTurn = turns.length - 1;
   let activeTurn = running ? lastTurn : -1;
@@ -185,6 +225,8 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   const lastExchange = exchangeSlots.length - 1;
 
   // Keep the tail exchanges, the active exchange, and any exchange with running subagents mounted.
+  // Stabilize the Set reference by key equality so streaming chunks do not re-trigger the recycler effect.
+  const pinnedRef = useRef<Set<number> | undefined>(undefined);
   const pinnedExchanges = useMemo(() => {
     const pinned = new Set<number>();
     const tailFrom = Math.max(0, exchangeSlots.length - 4);
@@ -198,6 +240,13 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
         }
       }
     }
+    const prev = pinnedRef.current;
+    if (prev && prev.size === pinned.size) {
+      let same = true;
+      for (const key of pinned) if (!prev.has(key)) { same = false; break; }
+      if (same) return prev;
+    }
+    pinnedRef.current = pinned;
     return pinned;
   }, [exchangeSlots, activeExchange, subagents, byTurn, starts]);
   const metricKey = `${locale}|${fontSizes ?? ''}|${appearance.density}|${appearance.font}|${appearance.chatWidth}|${appearance.fold}`;
@@ -209,15 +258,18 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
     replayKey,
     rewrap: follow.rewrap,
   });
+  const { showFrom } = window;
+  const { reveal } = recycler;
   const revealExchange = useCallback((k: number) => {
-    window.showFrom(k);
+    showFrom(k);
     if (k < 0) return;
+    const slots = slotsRef.current;
     const keys: number[] = [];
-    for (let i = Math.max(0, k - 1); i <= Math.min(exchangeSlots.length - 1, k + 1); i++) {
-      keys.push(exchangeSlots[i]!.key);
+    for (let i = Math.max(0, k - 1); i <= Math.min(slots.length - 1, k + 1); i++) {
+      keys.push(slots[i]!.key);
     }
-    if (keys.length) recycler.reveal(keys);
-  }, [window, exchangeSlots, recycler]);
+    if (keys.length) reveal(keys);
+  }, [showFrom, reveal]);
   if (searchBridge) {
     searchBridge.current = {
       mountAll: () => { window.showFrom(0); recycler.revealAll(); },
@@ -238,14 +290,13 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   const renderedExchanges: ReactNode[] = [];
   for (let k = window.start; k < exchangeSlots.length; k++) {
     const slot = exchangeSlots[k]!;
-    const hasNodes = withNodes.has(k);
     const recycledHeight = recycler.recycled.get(slot.key);
     renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} exchangeRef={exchangeRef} watchExchange={recycler.watch}
       recycledHeight={recycledHeight} remounted={recycledHeight === undefined && recycler.wasRecycled(slot.key)}
       session={session} replayKey={replayKey}
       blobUrl={blobUrl} commands={commands} summons={summons} activeTurn={k === activeExchange ? activeTurn : -1}
       lastTurn={k === lastExchange ? lastTurn : -1} canFork={canFork} boundary={k === forkAfter ? boundary : undefined}
-      byTurn={hasNodes ? byTurn : undefined} subagents={hasNodes ? subagents : undefined} onInspect={onInspect}
+      subagents={exchangeSubagents.get(slot.key)} onInspect={onInspect}
       onPermission={onPermission} onFailureAction={k === lastExchange ? onFailureAction : undefined} />);
   }
   // The right padding gives the scrollbar gutter back, so the transcript's edges line up with the header and the dock.
@@ -253,10 +304,10 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   // execCommand('copy') after refocusing the last focused element whenever the body holds focus (pre/index.html, 1.143),
   // which moved the selection into the composer and copied nothing
   return (
-    <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable min-h-0 min-w-0 flex-1 overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
+    <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
       {/* The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
           plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css) */}
-      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
+      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
         {renderedExchanges}
       </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
     </div>
@@ -326,12 +377,14 @@ function layoutExchanges(turns: Turn[], before?: ExchangeLayout): ExchangeLayout
   return { turns, slots, starts };
 }
 
-interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey' | 'blobUrl' | 'commands' | 'summons' | 'onInspect' | 'onPermission' | 'onFailureAction' | 'subagents'> {
+type ExchangeSubagents = ReadonlyMap<number, { nodes: SubagentSummary[]; all: SubagentSummary[] }>;
+
+interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey' | 'blobUrl' | 'commands' | 'summons' | 'onInspect' | 'onPermission' | 'onFailureAction'> {
   slot: ExchangeSlot;
   activeTurn: number;
   lastTurn: number;
   canFork: boolean;
-  byTurn?: ReadonlyMap<number, SubagentSummary[]>;
+  subagents?: ExchangeSubagents;
   exchangeRef: ReturnType<typeof useExchangeSkip>;
   watchExchange: (key: number, el: HTMLElement | null) => void;
   recycledHeight?: number;
@@ -348,7 +401,7 @@ function QuietRemount({ active, children }: { active: boolean; children: ReactNo
 }
 
 const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
-  activeTurn, lastTurn, canFork, byTurn, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
+  activeTurn, lastTurn, canFork, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
   const recycled = recycledHeight !== undefined;
   const sectionEl = useRef<HTMLElement | null>(null);
   // Keep the recycler's ref stable across recycled toggles so React does not detach and drop its measured height.
@@ -390,13 +443,13 @@ const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, watch
     endsWithActions = hasActions(turn, switchedAway, running, compacting, canFork);
     if (recycled) continue;
     const last = ti === lastTurn;
-    const mine = byTurn?.get(ti);
+    const entry = subagents?.get(ti);
     // Key the fold memory by session, position and start time. A replacement reply gets a new React key.
     const memoryKey = replayKey !== undefined ? `${replayKey}:${ti}:${turn.startedAt ?? ''}` : undefined;
     const agentKey = previous?.role === 'user' && previous.id ? `a:${ti}:${previous.id}` : `a:${ti}:${turn.startedAt ?? ''}`;
     messages.push(<AgentMessage key={agentKey} turn={turn} index={index} compacting={compacting} running={running} onPermission={onPermission} memoryKey={memoryKey}
       turnIndex={ti} last={last} settings={previous?.role === 'user' ? previous.settings : undefined} actions={!switchedAway} joined={afterRows || afterActions ? 'rows' : switchedIn}
-      subagents={mine} allSubagents={mine ? subagents : undefined} onInspect={onInspect} onFailureAction={last ? onFailureAction : undefined} />);
+      subagents={entry?.nodes} allSubagents={entry?.all} onInspect={onInspect} onFailureAction={last ? onFailureAction : undefined} />);
   }
   // Paint containment keeps fold changes local. The clip extends to the row hit areas and card shadows,
   // and the top stays put for the sticky-prompt sentinel. The action row pulls the next exchange up.

@@ -1,18 +1,111 @@
-//! Observe the retries the Droid ACP adapter drops without changing the ownership of the live prompt.
+//! Factory Droid's concurrent prompts, retry stream and model switches.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use acpira_shared::transcript::{AgentBlock, SessionStatus, TurnError, TurnRetry, TurnStop};
-use serde_json::json;
+use acpira_shared::transcript::{AgentBlock, SessionStatus, SteerBlock, Turn, TurnError, TurnRetry, TurnStop};
+use serde_json::{Value, json};
+use tokio::sync::{mpsc, oneshot};
 
 use super::{AcpSession, AgentProcess, OpenTurn, Settled, agent_turn_mut};
 use crate::acp::session::Core;
-use crate::acp::transcript::normalize::{RetryReport, RetryText, report_retry};
+use crate::acp::session::queue::QueuedEntry;
+use crate::acp::transcript::normalize::{RetryReport, RetryText, push_steer, report_retry};
+use crate::acp::transport::rpc::RpcError;
 use crate::acp::vendors::droid_core::{self, Swap};
 use crate::acp::vendors::droid_retry::Cursor;
-use crate::i18n::t;
+use crate::i18n::{t, tp};
+
+pub(crate) struct SteerReply {
+  entry: QueuedEntry,
+  result: Result<Value, RpcError>,
+}
+
+impl AcpSession {
+  /// Write under the same lock as the steer block: a second steer, a stream chunk or a cancel
+  /// cannot overtake it. Droid does not echo live user messages or acknowledge admission over ACP.
+  pub(crate) fn send_droid_steer(&self, c: &mut Core, id: &str, proc: Arc<AgentProcess>) {
+    let (Some(tx), Some(sid)) = (c.peer.droid_steers.clone(), c.acp_session_id.as_deref()) else { return };
+    let Some(i) = c.queue.entries.iter().position(|q| q.id == id) else { return };
+    let entry = c.queue.entries.remove(i);
+    let params = self.prompt_params(Some(sid), entry.prepared.blocks.clone());
+    let attachments = (!entry.prepared.attachments.is_empty()).then(|| entry.prepared.attachments.clone());
+    push_steer(&mut c.state, SteerBlock { id: entry.id.clone(), text: entry.text.clone(), attachments });
+    crate::util::run_prefix(async move {
+      let result = proc.request("session/prompt", params).await;
+      let _ = tx.send(SteerReply { entry, result });
+    });
+    self.bump(c);
+  }
+
+  /// Each prompt owns a reply. The original may settle before or after a steer's reply, and a
+  /// steer that crossed the end of the turn may still be running. Usage is per native session.
+  pub(super) async fn send_droid_batch(&self, proc: &Arc<AgentProcess>, params: Value) -> Result<Value, RpcError> {
+    let (tx, mut replies) = mpsc::unbounded_channel();
+    let (done, mut original) = oneshot::channel();
+    let generation = {
+      let mut c = self.core.lock();
+      if c.proc.as_ref().is_none_or(|p| !Arc::ptr_eq(p, proc)) {
+        return Err(RpcError::connection_closed());
+      }
+      if c.peer.idle {
+        return Ok(json!({ "stopReason": "cancelled" }));
+      }
+      let proc = proc.clone();
+      crate::util::run_prefix(async move {
+        let _ = done.send(proc.request_ordered("session/prompt", params).await);
+      });
+      c.peer.droid_steers = Some(tx);
+      c.proc_gen
+    };
+    let mut steer_stop = None;
+    let original = loop {
+      tokio::select! {
+        biased;
+        result = &mut original => break result.unwrap_or_else(|_| Err(RpcError::connection_closed())),
+        Some(reply) = replies.recv() => self.droid_steer_replied(generation, reply, &mut steer_stop),
+      }
+    };
+    {
+      let mut c = self.core.lock();
+      if c.proc_gen == generation {
+        c.peer.droid_steers = None;
+      }
+    }
+    let result = original.map(|(answer, _handoff)| answer);
+    while let Some(reply) = replies.recv().await {
+      self.droid_steer_replied(generation, reply, &mut steer_stop);
+    }
+    match result {
+      Ok(r) if r["stopReason"] == "end_turn" => steer_stop.unwrap_or(Ok(r)),
+      other => other,
+    }
+  }
+
+  fn droid_steer_replied(&self, generation: u64, reply: SteerReply, stop: &mut Option<Result<Value, RpcError>>) {
+    match reply.result {
+      Ok(r) if r["stopReason"] == "end_turn" => {}
+      // A dispatch refusal (including a discarded prompt) has no terminal reason. A worker
+      // failure does, and a broken connection leaves delivery unknown: neither is safe to replay.
+      Err(e) if e.code != RpcError::connection_closed().code && e.data.as_ref().and_then(|d| d.get("reason")).is_none() => {
+        let mut c = self.core.lock();
+        if c.proc_gen != generation || c.status != SessionStatus::Ready { return; }
+        if let Some(Turn::Agent(turn)) = c.state.turns.last_mut() {
+          turn.blocks.retain(|b| !matches!(b, AgentBlock::Steer(s) if s.id == reply.entry.id));
+        }
+        let i = c.queue.entries.iter().position(|q| {
+          q.queued_rev > reply.entry.queued_rev && c.queue.sending_id.as_deref() != Some(&q.id)
+        }).unwrap_or(c.queue.entries.len());
+        c.queue.entries.insert(i, reply.entry);
+        self.touch(&mut c);
+        drop(c);
+        self.notify(&tp("queue.steerFailed", &[("error", &e.to_string())]));
+      }
+      other => { stop.get_or_insert(other); }
+    }
+  }
+}
 
 pub(super) fn cut_error() -> TurnError {
   TurnError { message: t("host.droidGeminiCut"), kind: Some("droid_gemini_truncated".into()), retryable: Some(false), ..Default::default() }

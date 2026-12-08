@@ -4,6 +4,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { RelayToken } from './Net';
 
 // What the phone keeps for paired remote access (apps/ios AcpiraRemote ComputerStore / IdentityStore, apps/android
 // remote/Stores.kt): the computers it paired with and the one the list follows, in the app's preferences, and its
@@ -24,6 +25,8 @@ export interface PairedComputer {
   version?: string;
   /** Where it was last reachable, handed to iroh on every connect */
   relay?: string;
+  /** The computer's own relays that ask for a token: given by the computer, never typed here */
+  relayTokens?: RelayToken[];
   addrs: string[];
   /** Epoch milliseconds */
   pairedAt: number;

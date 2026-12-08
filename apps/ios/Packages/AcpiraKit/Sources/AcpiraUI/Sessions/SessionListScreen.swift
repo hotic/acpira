@@ -31,7 +31,6 @@ struct SessionListScreen: View {
   /// `-search TEXT` (the launch arguments' defaults domain) starts with a search typed, for screenshots of its hits
   @State private var query = UserDefaults.standard.string(forKey: "search") ?? ""
   @State private var renaming: SessionSummary?
-  @State private var newTitle = ""
   /// Creating or renaming a custom project section
   @State private var sectionPrompt: SectionPrompt?
   @State private var sectionName = ""
@@ -79,6 +78,17 @@ struct SessionListScreen: View {
     picks?.count += 1
   }
 
+  /// Pull-to-refresh: fast-probes / recycles a paired wire and awaits a real session list resync, or directly resyncs a dev engine
+  private func refresh() async {
+    if let pairing {
+      await pairing.manualRefresh {
+        await model.resyncSessions()
+      }
+    } else if model.live {
+      await model.resyncSessions()
+    }
+  }
+
   @ViewBuilder private func list(covered: Bool) -> some View {
     let terms = searchTerms(query)
     let searching = !terms.isEmpty
@@ -119,6 +129,9 @@ struct SessionListScreen: View {
       .animation(Motion.ease, value: model.sections)
       .animation(Motion.ease, value: view)
     }
+    .refreshable {
+      await refresh()
+    }
     .scrollIndicators(.hidden)
     .environment(\.sendingSessions, model.sending)
     // A scroll puts a swiped row back, as in the system's lists
@@ -130,11 +143,7 @@ struct SessionListScreen: View {
     .modifier(SystemListBar(query: $query, hidden: covered, onNew: onNew))
     // Rows fade into the page as they scroll up under the bar's glass buttons
     .topFade()
-    .alert(t("common.rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-      TextField(text: $newTitle) { Text(web: t("session.titleAria")) }
-      Button(t("mobile.cancel"), role: .cancel) {}
-      Button(t("mobile.save")) { if let s = renaming { model.rename(s.id, to: newTitle) } }
-    }
+    .sheet(item: $renaming) { s in RenameSheet(id: s.id, title: s.title).environment(model) }
     .alert(sectionPrompt?.title ?? "", isPresented: Binding(get: { sectionPrompt != nil }, set: { if !$0 { sectionPrompt = nil } })) {
       TextField(text: $sectionName) { Text(web: t("session.section.untitled")) }
       Button(t("mobile.cancel"), role: .cancel) {}
@@ -355,7 +364,7 @@ struct SessionListScreen: View {
         pin: { model.togglePin(s.id) },
         unread: { model.setUnread(s.id, $0) },
         archive: { archived in withAnimation(Motion.ease) { model.setArchived(s.id, archived) } },
-        rename: { newTitle = s.title; renaming = s },
+        rename: { renaming = s },
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

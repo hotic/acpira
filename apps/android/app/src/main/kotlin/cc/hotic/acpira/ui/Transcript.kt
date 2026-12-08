@@ -39,6 +39,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import cc.hotic.acpira.ui.prose.LocalSelectionScreenshot
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
@@ -315,6 +316,21 @@ fun AgentMessage(
   val reveal = LocalTurnReveal.current
   val revealable = reveal != null && !last && !readOnly && actionRow && showsTurnActions(turn, running)
   val tap: (() -> Unit)? = remember(reveal, index, revealable) { if (revealable) ({ reveal?.toggle(index) }) else null }
+  val media = LocalMedia.current
+  val context = LocalContext.current
+  val haptics = LocalHapticFeedback.current
+  val screenshot: ((AnnotatedString) -> Unit)? = if (readOnly) null else media.lightbox?.let { lightbox ->
+    { selection ->
+      if (lightbox.selectionScreenshot == null) {
+        val view = media.session?.let { media.model?.views?.get(it) }
+        val agent = view?.agent.orEmpty()
+        val meta = shareMeta(context, view?.title.orEmpty(), agent, media.model?.agent(agent)?.name ?: agent,
+                             turn.usage, settings, controls)
+        haptics.play(Haptic.Copy)
+        lightbox.selectionScreenshot = meta to selection
+      }
+    }
+  }
   CompositionLocalProvider(
     LocalReplyTap provides tap,
     LocalRowHeight provides WebMetrics.chatRow,
@@ -345,7 +361,7 @@ fun AgentMessage(
             val part = remember(shown, section, i == 0, lastSection) { sectionTurn(shown, section, i == 0, lastSection) }
             CodexMessage(
               part, if (sections.size > 1 && i > 0) "$key/${section.key}" else key, lastSection && running, now, onPermission,
-              subagents = if (lastSection) placement.rest else emptyList(),
+              subagents = if (lastSection) placement.rest else emptyList(), onScreenshot = screenshot,
             )
           }
           section.plan?.let { plan ->
@@ -375,6 +391,7 @@ private fun CodexMessage(
   turn: AgentTurn, key: String, running: Boolean, now: () -> Long, onPermission: (blockId: String, optionId: String) -> Unit,
   /** The turn's children with no delegation row to sit at: they follow the process, before the reply */
   subagents: List<cc.hotic.acpira.model.SubagentSummary> = emptyList(),
+  onScreenshot: ((AnnotatedString) -> Unit)? = null,
 ) {
   val split = remember(turn) { splitCodexBlocks(turn.blocks.map(::observedBlock)) }
   val hasTools = remember(turn) { turn.blocks.any { it is ToolCallBlock } }
@@ -392,7 +409,9 @@ private fun CodexMessage(
   for (reply in split.reply) {
     // A selection in the reply quotes into the chat's composer (ui/Quotes.kt)
     if (reply.markdown.isNotBlank()) {
-      CompositionLocalProvider(LocalMarkdownImages provides reply.images) { StreamProse(reply, Modifier.testTag("reply"), onQuote = LocalQuote.current) }
+      CompositionLocalProvider(LocalMarkdownImages provides reply.images, LocalSelectionScreenshot provides onScreenshot) {
+        StreamProse(reply, Modifier.testTag("reply"), onQuote = LocalQuote.current)
+      }
     }
   }
   // A compaction run after the reply was written: a status row under it, outside the fold

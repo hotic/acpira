@@ -53,7 +53,8 @@
   content: ''; position: absolute; inset-block: 0; left: 0; width: 2px;
   background: var(--line-strong); border-radius: var(--r-sm);
 }
-.acp-prose blockquote > * + * { margin-top: var(--gap); }
+/* :where(:not(:first-child)) preserves exact (0,1,1) specificity without a universal `* + *` sibling invalidator */
+.acp-prose blockquote > :where(:not(:first-child)) { margin-top: var(--gap); }
 .acp-prose hr { height: 1px; margin: var(--gap) 0; border: 0; background: var(--conversation-line); }
 .acp-prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .acp-prose a:hover { filter: brightness(1.1); }
@@ -89,4 +90,5 @@
    half the reply's gap, so they still read as one item. Placed after the block resets above so blockquote / katex-display
    do not zero it out, while keeping lower specificity than nested lists (`li > :is(ul, ol)`). */
 .acp-prose li > hr { margin-block: calc(var(--gap) / 2); }
-.acp-prose li > * + *, .acp-prose li > * + .katex-display { margin-top: calc(var(--gap) / 2); }
+/* :where(:not(:first-child)) matches `* + *` specificity exactly so nested `li > :is(ul, ol)` still wins */
+.acp-prose li > :where(:not(:first-child)), .acp-prose li > .katex-display:where(:not(:first-child)) { margin-top: calc(var(--gap) / 2); }

@@ -79,6 +79,10 @@ pub struct SubagentCore {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub role: Option<String>,
   pub state: SubagentState,
+  /// Alive child currently parked waiting for work (e.g. an Antigravity swarm worker asleep on its board), not actively
+  /// executing a turn
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub idle: Option<bool>,
   pub state_source: StateSource,
   #[serde(default)]
   pub controls: SubagentControls,

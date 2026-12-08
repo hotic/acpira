@@ -1,6 +1,6 @@
 import type { ContextContent, ContextRaw, ContextReport } from './context';
 import type { RemoteAccessOp, RemoteAccessView } from './devices';
-import type { ConnectionOp, ConnectionView, RemoteDirEntry, SshHost } from './remote';
+import type { ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost } from './remote';
 import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
@@ -9,7 +9,7 @@ import type { HiddenMap, SettingKey, SettingsView } from './settings';
 import type { Locale } from './i18n';
 import type { AgentInventory } from './inventory';
 import type { SharedAction, SharedView } from './sharedConfig';
-import type { PluginAction, PluginCardOp, PluginSkin, PluginSlot, PluginsView } from './plugins';
+import type { PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView } from './plugins';
 import type { StorageAction, StorageDetail, StorageOutcome, StorageView } from './storage';
 import type { UsageView } from './usage';
 import type { ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView } from './providers';
@@ -157,6 +157,80 @@ export type ProjectEdit =
   | { op: 'rename'; path: string; to: string }
   | { op: 'delete'; path: string };
 
+// Source control of a session's project, the tool panel's tab (rust/crates/acpira-host/src/scm.rs). A repository is named
+// by `dir`, its top folder on the machine the project is on; a change's path is relative to it with `/` separators
+export interface ScmRepo {
+  dir: string;
+  name: string;
+  // A linked work tree of `parent`
+  worktree?: boolean;
+  // The repository it is listed under: the one it is a work tree of, or the one whose folder holds it
+  parent?: string;
+  // Absent on a detached HEAD, which `head` names by its short hash
+  branch?: string;
+  head?: string;
+  // The branch it tracks; `ahead` / `behind` count against it
+  upstream?: string;
+  ahead: number;
+  behind: number;
+  dirty?: boolean;
+}
+// R renamed (`from`), C in conflict, the rest as GitMark
+export type ScmMark = 'M' | 'A' | 'D' | 'R' | 'U' | 'C';
+export interface ScmChange {
+  path: string;
+  mark: ScmMark;
+  from?: string;
+}
+// What the index holds against the last commit, and what the work tree holds against the index (untracked files among
+// them); `cut` when the lists stop short of everything
+export interface ScmStatus {
+  repo: ScmRepo;
+  staged: ScmChange[];
+  changes: ScmChange[];
+  cut?: boolean;
+}
+export interface ScmCommit {
+  hash: string;
+  short: string;
+  parents: string[];
+  author: string;
+  // Seconds since the epoch
+  time: number;
+  refs?: string[];
+  subject: string;
+}
+export interface ScmBranch {
+  name: string;
+  remote?: boolean;
+  current?: boolean;
+}
+export interface ScmFile {
+  text?: string;
+  hunks?: ProjectHunk[];
+  error?: ProjectError | string;
+}
+// No `paths` means every path. A change answers with the repository's status after it. `pull` is fast-forward only,
+// `push` sets the upstream on a branch that has none, `discard` sends untracked files to the trash (for good on an SSH host)
+export type ScmAsk =
+  | { op: 'repos' }
+  | { op: 'status' | 'branches' | 'pull' | 'push' | 'fetch' | 'commitMessage'; repo: string }
+  | { op: 'log'; repo: string; limit?: number }
+  | { op: 'commitFiles'; repo: string; hash: string }
+  | { op: 'commitFile'; repo: string; hash: string; path: string; from?: string }
+  | { op: 'stage' | 'unstage' | 'discard'; repo: string; paths?: string[] }
+  | { op: 'commit'; repo: string; message: string; all?: boolean; amend?: boolean }
+  | { op: 'checkout'; repo: string; branch: string; create?: boolean };
+export interface ScmReply {
+  repos?: ScmRepo[];
+  status?: ScmStatus;
+  commits?: ScmCommit[];
+  branches?: ScmBranch[];
+  message?: string;
+  files?: ScmChange[];
+  file?: ScmFile;
+}
+
 // A session whose saved conversation contains every term of a history search, with the text around the first match
 export interface SessionHit {
   id: string;
@@ -295,6 +369,8 @@ export type HostMsg =
   | { type: 'editTurnResult'; requestId: string; error?: string }
   // Completion belongs to this delete request; only the engine holding its undo may offer Restore.
   | { type: 'deleteSessionResult'; requestId: string; undo: boolean; error?: string }
+  // Model-generated title suggestion for an inline rename
+  | { type: 'suggestSessionTitleResult'; requestId: string; title?: string; error?: string }
   | { type: 'init'; state: InitState }
   | { type: 'appearance'; appearance: Appearance }
   | { type: 'agents'; agents: AgentInfo[] }
@@ -342,9 +418,13 @@ export type HostMsg =
   | { type: 'pluginUi'; slots: PluginSlot[] }
   // A message a plugin's process sends its frames (ui/post), for that plugin's frames only
   | { type: 'pluginPost'; plugin: string; message: unknown }
-  // Text a plugin's process puts into the composer on screen (ui/composer): at the cursor, or in place of the draft
-  // With `session` only a page showing that session takes it; without, only the focused page
-  | { type: 'pluginComposer'; plugin: string; text: string; replace: boolean; session?: string }
+  // Text (and optional attachments) a plugin's process puts into the composer (ui/composer): at the cursor, or in place of
+  // the draft. With `session` a page showing it applies at once and other pages park it; without, only the focused page
+  | { type: 'pluginComposer'; plugin: string; text: string; replace: boolean; session?: string; attachments?: Draft[] }
+  // Native rows plugins mount inside matching project groups of the session list (`rows/set`), memory-only
+  | { type: 'pluginRows'; groups: PluginRowGroup[] }
+  // Bring a session or virtual plugin view forward on the focused page (`ui/open`)
+  | { type: 'pluginOpen'; plugin: string; session: string }
   // The answer to the pluginCall with the same id: the method's result, or why there is none
   | { type: 'pluginCalled'; id: string; result?: unknown; error?: string }
   // shapes: the agent's remembered per-model parameters (modelShapes.ts), so a model picked in settings shows its own efforts
@@ -377,15 +457,17 @@ export type HostMsg =
   | { type: 'projectStatus'; seq: number; root?: string; marks: Record<string, GitMark> }
   | { type: 'projectFile'; seq: number; text?: string; hunks?: ProjectHunk[]; error?: ProjectError | string }
   | { type: 'projectEdit'; seq: number; error?: ProjectError | string }
+  | { type: 'scm'; seq: number; reply: ScmReply; error?: ProjectError | string }
   | { type: 'sessionChanges'; seq: number; files: ProjectChange[] }
   // Replies to the context reads (context.ts), each echoing its request's seq: absent when the session's agent reports no
   // split (or no longer holds the conversation it was asked about)
   | { type: 'sessionContext'; seq: number; report?: ContextReport }
   | { type: 'sessionContextItem'; seq: number; content?: ContextContent }
   | { type: 'sessionContextRaw'; seq: number; raw?: ContextRaw; error?: string }
-  // SSH hosts (helloOk.features has 'remote'): the list on every change, the add dialog's ~/.ssh/config hosts, and a folder
-  // listing of a host for the remote folder picker, echoing its request's seq
-  | { type: 'connections'; connections: ConnectionView[] }
+  // SSH hosts (helloOk.features has 'remote'): the list on every change with the computers reaching this one over SSH
+  // (`inbound`, absent when none), the add dialog's ~/.ssh/config hosts, and a folder listing of a host for the remote
+  // folder picker, echoing its request's seq
+  | { type: 'connections'; connections: ConnectionView[]; inbound?: InboundPeer[] }
   | { type: 'sshHosts'; hosts: SshHost[]; error?: string }
   | { type: 'remoteDir'; seq: number; alias: string; path: string; entries: RemoteDirEntry[]; error?: string }
   // A folder of the engine's own computer for a paired device's add-project picker, echoing its request's seq: the
@@ -498,6 +580,8 @@ export type WebviewMsg =
   | { type: 'projectStatus'; sessionId: string; seq: number }
   | { type: 'projectFile'; sessionId: string; path: string; base?: ProjectBase; seq: number }
   | { type: 'projectEdit'; sessionId: string; edit: ProjectEdit; seq: number }
+  // Source control of the session's project (ScmAsk), answered with scm
+  | { type: 'scm'; sessionId: string; ask: ScmAsk; seq: number }
   | { type: 'sessionChanges'; sessionId: string; seq: number }
   // A session's context split (context.ts): the category sums for the composer ring's card, the whole tree (`detail`) for
   // the report tab; one leaf's content in the report `rev` describes; the last request as sent. Each answered with
@@ -534,6 +618,7 @@ export type WebviewMsg =
   // `chat` (project shells): the engine makes the session a fresh folder under InitState.chats, `cwd` ignored
   | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean }
   | { type: 'renameSession'; id: string; title: string }
+  | { type: 'suggestSessionTitle'; requestId: string; id: string }
   | { type: 'deleteSession'; id: string; requestId?: string }
   | { type: 'restoreSession'; id: string }
   | { type: 'pinSession'; id: string; pinned: boolean }

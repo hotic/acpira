@@ -3,9 +3,9 @@ import type { SubagentSummary } from '@acpira/shared/subagents';
 import { t } from '../../i18n';
 import { elapsedText } from './subagentState';
 
-// Host timestamps survive remounts; only a running child needs a local tick, same cadence as useToolSeconds
+// Host timestamps survive remounts; only an actively running child needs a local tick, same cadence as useToolSeconds
 export function useElapsed(node: SubagentSummary): string {
-  const live = node.state === 'running' && node.endedAt === undefined;
+  const live = node.state === 'running' && !node.idle && node.endedAt === undefined;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     if (!live) return;

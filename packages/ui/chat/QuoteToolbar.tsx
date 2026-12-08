@@ -1,7 +1,7 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ImageIcon, MessageSquarePlus } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { usePluginPieces } from '../pluginSlots';
 import { runPluginAction } from '../plugins/MessageActions';
 import { cn } from '../ui/cn';
@@ -54,7 +54,8 @@ function pickIn(root: HTMLElement | null): Picked | undefined {
 // away leaves the quote without one. `root` is the transcript content; selections elsewhere (composer, cards) are ignored.
 // Plugins add their own buttons after Acpira's (selection.actions, docs/dev/plugins.md Interface): a frame never sees the
 // page's selection, so the bar hands the selected text to the plugin's runtime method
-export function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void }) {
+export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLElement | null>; session?: string; onShare?: (range: Range) => void }) {
+  useLocale();
   const [picked, setPicked] = useState<Picked>();
   const pickedRef = useRef(picked);
   pickedRef.current = picked;
@@ -101,10 +102,12 @@ export function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLE
   const layer = useRef<HTMLDivElement>(null);
   const range = picked?.range;
   useLayoutEffect(() => {
+    // Check `range` before `offsetParent` so initial mount / idle renders never force a synchronous layout.
+    if (!range) return;
     const el = layer.current;
     const region = el?.offsetParent;
     const thread = root.current?.closest<HTMLElement>('[data-thread]');
-    if (!el || !region || !thread || !range) return;
+    if (!el || !region || !thread) return;
     const start = range.startContainer;
     const prompt = (start instanceof Element ? start : start.parentElement)?.closest('[data-exchange]')?.querySelector<HTMLElement>('[data-sticky-prompt]');
     // A quote taken from the prompt itself has nothing above it to give way to
@@ -135,9 +138,10 @@ export function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLE
   // the rows around it (or flipping below the range) until the whole range is gone, which is all the positioner's own
   // anchor-hidden check sees. The thread itself is still handled by the clip layer and data-anchor-hidden
   useLayoutEffect(() => {
+    if (!range || added) return;
     const el = layer.current;
     const thread = root.current?.closest<HTMLElement>('[data-thread]');
-    if (!el || !thread || !range || added) return;
+    if (!el || !thread) return;
     const ports: Element[] = [];
     const common = range.commonAncestorContainer;
     for (let node: Element | null = common instanceof Element ? common : common.parentElement; node && node !== thread; node = node.parentElement) {
@@ -281,4 +285,4 @@ export function QuoteToolbar({ root, session, onShare }: { root: RefObject<HTMLE
       </ShellLayerContext.Provider>
     </>
   );
-}
+});

@@ -6,8 +6,10 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/geist';
 import 'katex/dist/katex.min.css';
 import './styles/index.css';
-import { App, bootReady } from './App';
-import { BrowserPanel } from './browser/BrowserPanel';
+import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
+import { loadLocale } from '@acpira/shared/i18n/load';
+import { setLocale } from './i18n';
+import { loadPluginRuntime } from './pluginSlots';
 import { fixSpacedPinyinCommits } from './ui/ime';
 import { fixStaleSelection } from './ui/selection';
 import { watchWindowFocus } from './chrome/motion';
@@ -17,7 +19,18 @@ registerCssProperties();
 fixSpacedPinyinCommits();
 fixStaleSelection();
 watchWindowFocus();
+// Anchor pluginSlots.ts in main.js so `new URL('plugin-ui.js', import.meta.url)` resolves beside main.js, not under assets/.
+if (typeof loadPluginRuntime !== 'function') throw new Error('plugin runtime loader missing');
 
-// The browser panel runs the same bundle in its own webview (apps/vscode/src/bridge.ts BrowserPanel)
-// After the boot language's dictionary (App.tsx bootReady), read from the package in a few ms
-void bootReady.then(() => createRoot(document.getElementById('root')!).render(window.__acpira?.host === 'browser' ? <BrowserPanel /> : <App />));
+// Before any engine (the first run, VS Code's tour tab) load the shell's language dictionary before first render.
+const bootTag = (window.__acpira?.firstRun ?? window.__acpira?.tourPage)?.locale;
+const bootLocale: Locale | undefined = bootTag === undefined ? undefined : isLocale(bootTag) ? bootTag : resolveLocale(undefined, bootTag);
+if (bootLocale) setLocale(bootLocale);
+const bootReady: Promise<void> = bootLocale ? loadLocale(bootLocale) : Promise.resolve();
+
+// Split the browser panel and chat app into separate chunks so browser tabs never parse the chat bundle (and vice versa).
+const loadRoot = window.__acpira?.host === 'browser'
+  ? () => import('./browser/BrowserPanel').then(m => <m.BrowserPanel />)
+  : () => import('./App').then(m => <m.App />);
+
+void Promise.all([bootReady, loadRoot()]).then(([, tree]) => createRoot(document.getElementById('root')!).render(tree));

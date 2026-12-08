@@ -111,11 +111,28 @@ impl SessionManager {
         Err(error) => return Err(anyhow!(self.record_load_message(source_id, &error))),
       },
     };
+    let running = live.as_ref().is_some_and(|l| l.is_running());
+    self.fork_record(v, source, running, None, turn_index, agent).await
+  }
+
+  /// `fork_session` from the source's record. `host`: the source is a session of that SSH host's engine forked onto this
+  /// machine (`fork_host_session`), so nothing of where it ran comes along: the fork starts on the account a new
+  /// session here would, is filed where this machine filed its source, and copies blobs fetched from the host
+  pub(super) async fn fork_record(
+    self: &Arc<Self>,
+    v: &Arc<Viewer>,
+    source: SessionRecord,
+    running: bool,
+    host: Option<&Arc<super::hosts::HostRun>>,
+    turn_index: i64,
+    agent: Option<String>,
+  ) -> Result<()> {
+    let source_id = source.id.as_str();
     let idx = usize::try_from(turn_index)
       .ok()
       .filter(|i| matches!(source.turns.get(*i), Some(Turn::Agent(_))))
       .ok_or_else(|| anyhow!(t("host.forkStale")))?;
-    if live.as_ref().is_some_and(|l| l.is_running()) && idx == source.turns.len() - 1 {
+    if running && idx == source.turns.len() - 1 {
       return Err(anyhow!(t("host.forkRunning")));
     }
     // Another agent only when it is one this engine can launch; naming the source's own agent is a plain fork
@@ -159,7 +176,13 @@ impl SessionManager {
     // controls come from its own start (seeded below like a new session's), not the source's model list
     let (agent_id, account_id, controls) = match &target {
       Some(id) => (id.clone(), self.default_account(id), SessionControls::default()),
+      None if host.is_some() => (source.agent.clone(), self.default_account(&source.agent), source.controls.clone()),
       None => (source.agent.clone(), source.account_id.clone(), source.controls.clone()),
+    };
+    // A fork stays in its source's category; a host's session is filed in this machine's own list (`host_filed`)
+    let category = match host {
+      Some(_) => self.categories().host_filed.get(source_id).cloned(),
+      None => source.category.clone(),
     };
     let mut record = SessionRecord {
       id: random_uuid(),
@@ -176,8 +199,7 @@ impl SessionManager {
       commands: vec![],
       pinned: None,
       archived: None,
-      // A fork stays in its source's category
-      category: source.category.clone(),
+      category,
       renamed: false,
       history_pending: true,
       history_context: true,
@@ -190,7 +212,7 @@ impl SessionManager {
       client_ids: Vec::new(),
       // The fork keeps the plugin menus as they were picked
       plugin_menus: source.plugin_menus.clone(),
-      settings_from: source.settings_from.clone(),
+      settings_from: source.settings_from.clone().filter(|_| host.is_none()),
     };
     // Every blob the copied turns point at (prompt / steer attachments and the images the agent produced, subagent
     // transcripts included) is re-saved under the fork's own blob dir; content-hash names keep the same file name
@@ -207,6 +229,9 @@ impl SessionManager {
       let mut whole = true;
       for name in [src.old_blob.clone(), src.new_blob.clone()].into_iter().flatten() {
         if !copied_texts.contains_key(&name) {
+          if let Some(run) = host {
+            self.ensure_host_blob(run, &source.id, &name).await;
+          }
           let ok = self.deps.store.copy_blob(&source.id, &fork_id, &name).await;
           copied_texts.insert(name.clone(), ok.map_err(|e| self.log(&format!("fork: diff text {name} not copied ({e})"))).is_ok());
         }
@@ -227,6 +252,9 @@ impl SessionManager {
       let Some(name) = blob.clone() else { continue };
       if !copied.contains_key(&name) {
         let ext = std::path::Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        if let Some(run) = host {
+          self.ensure_host_blob(run, &source.id, &name).await;
+        }
         let result = match self.deps.store.read_blob(&source.id, &name).await {
           Ok(bytes) => self.deps.store.save_blob(&fork_id, &ext, &bytes).await.map(|(n, _)| n),
           Err(e) => Err(e),

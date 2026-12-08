@@ -108,11 +108,14 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
     const css = () => tokensOf(el);
     const syncLive = () => {
       syncMotion();
+      const target = el.contentWindow;
+      if (!target) return;
       const { run, state } = live.current;
-      if (run !== undefined) win.postMessage({ acpira: 'backdrop', run }, '*');
-      if (state) win.postMessage({ acpira: 'state', state }, '*');
+      if (run !== undefined) target.postMessage({ acpira: 'backdrop', run }, '*');
+      if (state) target.postMessage({ acpira: 'state', state }, '*');
     };
     const off = registerPluginFrame(win, plugin, piece, css, {
+      element: el,
       ...(html !== undefined ? { html: () => html } : {}),
       options: live.current.options,
       snapshot,
@@ -132,7 +135,7 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
     visible?.observe(el);
     let last = css();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const restyle = () => { timer = undefined; const next = css(); if (next !== last) { last = next; win.postMessage({ acpira: 'theme', css: next }, '*'); } };
+    const restyle = () => { timer = undefined; const next = css(); if (next !== last) { last = next; el.contentWindow?.postMessage({ acpira: 'theme', css: next }, '*'); } };
     // A drag writes the shell's style attribute every frame (its width): that only settles the look once it stops
     const watch = new MutationObserver(records => {
       if (records.every(r => r.type === 'attributes' && r.attributeName === 'style')) { clearTimeout(timer); timer = setTimeout(restyle, 150); } else restyle();

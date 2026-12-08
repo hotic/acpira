@@ -187,6 +187,9 @@ pub struct ClientInfo {
   /// it brought (`remote/host_models.rs`). Older peers send none
   #[serde(default)]
   pub machine: Option<String>,
+  /// A peer's host name, which this machine's pages list it by (HostMsg `connections`). Older peers send none
+  #[serde(default)]
+  pub machine_name: Option<String>,
 }
 
 impl ClientInfo {

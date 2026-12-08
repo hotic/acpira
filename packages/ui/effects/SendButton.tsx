@@ -1,7 +1,8 @@
+import { memo } from 'react';
 import { ArrowUp, Square } from 'lucide-react';
 import { useAppearance } from '../appearance';
 import { cn } from '../ui/cn';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { MetalRing } from './MetalRing';
 
 export interface SendButtonProps {
@@ -15,7 +16,8 @@ export interface SendButtonProps {
 // Send / stop in one, a --send-size flat button, one tier below the toolbar chips' neighbors. Dim when empty, lit when there's text or a run in progress.
 // Three modes: accent lights up with the accent color; icon is inverted-neutral; metal adds a silver ring around the same solid surface
 // (effects/MetalRing). The ring's wrapper owns the inverted fill and icon color; the button stays on screen whatever the ring does.
-export function SendButton({ running, filled, theme = 'dark', onClick }: SendButtonProps) {
+export const SendButton = memo(function SendButton({ running, filled, theme = 'dark', onClick }: SendButtonProps) {
+  useLocale();
   const { send, motion } = useAppearance();
   const on = filled || running;
   const metal = send === 'metal' && on;
@@ -42,4 +44,4 @@ export function SendButton({ running, filled, theme = 'dark', onClick }: SendBut
       {button}
     </MetalRing>
   );
-}
+});

@@ -1,4 +1,5 @@
 import { useImperativeHandle, useLayoutEffect, useRef, useState, type AnimationEvent, type CSSProperties, type HTMLAttributes, type ReactNode, type Ref } from 'react';
+import { flushSync } from 'react-dom';
 import { cn } from './cn';
 import { cssTimeVar } from './cssTime';
 import { railStep } from './railStep';
@@ -12,6 +13,8 @@ type Segment = Anchor & { terminal: boolean; step?: number };
 // stroke): the scan is hundreds of hit tests per icon, and a long process opened by hand mounts hundreds of rows that
 // share a handful of icons. Emptied past ICON_CACHE_MAX, so no catalog of icon markup can grow without bound
 const iconCache = new Map<string, Anchor>();
+// Per-element cache skipping svg.innerHTML + getComputedStyle(svg) on repeat measures; invalidated on SVG DOM mutations
+const svgAnchorCache = new WeakMap<SVGSVGElement, Anchor>();
 const ICON_CACHE_MAX = 256;
 const GEOMETRY_STEP = 0.125;
 const COORDINATE_PRECISION = 100;
@@ -26,38 +29,42 @@ function iconAnchor(svg: SVGSVGElement): Anchor | null {
   try {
     const box = svg.viewBox.baseVal;
     if (!box.width || !box.height) return fallback;
-    const style = getComputedStyle(svg);
-    const signature = `${svg.innerHTML}|${svg.getAttribute('viewBox')}|${style.strokeWidth}|${style.strokeLinecap}|${style.strokeLinejoin}|${style.stroke === 'none'}|${style.fill === 'none'}`;
-    let cached = iconCache.get(signature);
+    let cached = svgAnchorCache.get(svg);
     if (!cached) {
-      const x = box.x + box.width / 2;
-      const svgMatrix = svg.getCTM();
-      const shapes = [...svg.querySelectorAll('*')]
-        .filter((shape): shape is SVGGeometryElement => shape instanceof SVGGeometryElement)
-        .map(shape => {
-          const shapeStyle = getComputedStyle(shape);
-          return {
-            shape,
-            matrix: svgMatrix && shape.getCTM()?.inverse().multiply(svgMatrix),
-            fill: shapeStyle.fill !== 'none',
-            stroke: shapeStyle.stroke !== 'none',
-          };
-        });
-      let top: number | undefined;
-      let bottom: number | undefined;
-      // Painted centerline intersections attach to open outlines such as Brain
-      // and Pencil; the SVG bounding box alone leaves visible gaps on these icons.
-      for (let y = box.y; y <= box.y + box.height; y += GEOMETRY_STEP) {
-        if (!shapes.some(({ shape, matrix, fill, stroke }) => {
-          const point = matrix ? new DOMPoint(x, y).matrixTransform(matrix) : new DOMPoint(x, y);
-          return (stroke && shape.isPointInStroke(point)) || (fill && shape.isPointInFill(point));
-        })) continue;
-        top ??= y;
-        bottom = y;
+      const style = getComputedStyle(svg);
+      const signature = `${svg.innerHTML}|${svg.getAttribute('viewBox')}|${style.strokeWidth}|${style.strokeLinecap}|${style.strokeLinejoin}|${style.stroke === 'none'}|${style.fill === 'none'}`;
+      cached = iconCache.get(signature);
+      if (!cached) {
+        const x = box.x + box.width / 2;
+        const svgMatrix = svg.getCTM();
+        const shapes = [...svg.querySelectorAll('*')]
+          .filter((shape): shape is SVGGeometryElement => shape instanceof SVGGeometryElement)
+          .map(shape => {
+            const shapeStyle = getComputedStyle(shape);
+            return {
+              shape,
+              matrix: svgMatrix && shape.getCTM()?.inverse().multiply(svgMatrix),
+              fill: shapeStyle.fill !== 'none',
+              stroke: shapeStyle.stroke !== 'none',
+            };
+          });
+        let top: number | undefined;
+        let bottom: number | undefined;
+        // Painted centerline intersections attach to open outlines such as Brain
+        // and Pencil; the SVG bounding box alone leaves visible gaps on these icons.
+        for (let y = box.y; y <= box.y + box.height; y += GEOMETRY_STEP) {
+          if (!shapes.some(({ shape, matrix, fill, stroke }) => {
+            const point = matrix ? new DOMPoint(x, y).matrixTransform(matrix) : new DOMPoint(x, y);
+            return (stroke && shape.isPointInStroke(point)) || (fill && shape.isPointInFill(point));
+          })) continue;
+          top ??= y;
+          bottom = y;
+        }
+        cached = { x, top: top ?? box.y, bottom: bottom ?? box.y + box.height };
+        if (iconCache.size >= ICON_CACHE_MAX) iconCache.clear();
+        iconCache.set(signature, cached);
       }
-      cached = { x, top: top ?? box.y, bottom: bottom ?? box.y + box.height };
-      if (iconCache.size >= ICON_CACHE_MAX) iconCache.clear();
-      iconCache.set(signature, cached);
+      svgAnchorCache.set(svg, cached);
     }
     const matrix = svg.getScreenCTM();
     if (!matrix) return fallback;
@@ -112,6 +119,195 @@ const stepAfter = (step: number | undefined) => step === undefined ? undefined :
 const DEFAULT_GROW_MS = 220;
 const DEFAULT_CLOSE_MS = 320;
 
+interface RailHandle {
+  read: () => Segment[] | null;
+  // Returns a state-commit thunk only when segment structure changed (batched into one flushSync pre-paint);
+  // imperative geometry updates return void and skip React reconciliation completely.
+  apply: (next: Segment[] | null) => (() => void) | void;
+}
+
+// Shared module-level ResizeObserver, window.resize listener, and rAF scheduler so all mounted rails
+// measure post-layout (pre-paint) and batch their DOM geometry reads (Phase 1) before writing any
+// inline styles or structural segment commits (Phase 2/3), avoiding O(N) dirty-DOM forced layouts.
+const roTargets = new Map<Element, Set<RailHandle>>();
+let sharedRO: ResizeObserver | null | undefined;
+const scheduledRails = new Set<RailHandle>();
+let scheduledFrame: number | undefined;
+const resizeHandles = new Set<RailHandle>();
+
+// Per-.acp-shell token cache avoiding getComputedStyle() per rail for --dur-close, --rail-grow-duration, and --rail-end-inset.
+interface ShellRailTokens {
+  durClose?: number;
+  growDuration?: number;
+  defaultEndInset?: number;
+  thoughtEndInset?: number;
+}
+const shellTokenCache = new WeakMap<Element, ShellRailTokens>();
+const observedTokenShells = new WeakSet<Element>();
+
+function shellTokensFor(root: HTMLElement): ShellRailTokens {
+  const scope = root.closest('.acp-shell') ?? (typeof document !== 'undefined' ? document.documentElement : root);
+  let entry = shellTokenCache.get(scope);
+  if (!entry) {
+    entry = {};
+    shellTokenCache.set(scope, entry);
+    if (!observedTokenShells.has(scope) && typeof MutationObserver !== 'undefined') {
+      observedTokenShells.add(scope);
+      const mo = new MutationObserver(() => { shellTokenCache.delete(scope); });
+      mo.observe(scope, { attributes: true, attributeFilter: ['data-density', 'data-motion', 'data-theme', 'data-skin', 'class', 'style'] });
+    }
+  }
+  return entry;
+}
+
+function readDurClose(root: HTMLElement): number {
+  const inline = root.style.getPropertyValue('--dur-close').trim();
+  if (inline) return cssTimeVar(root, '--dur-close', DEFAULT_CLOSE_MS) || DEFAULT_CLOSE_MS;
+  const tokens = shellTokensFor(root);
+  return (tokens.durClose ??= cssTimeVar(root, '--dur-close', DEFAULT_CLOSE_MS) || DEFAULT_CLOSE_MS);
+}
+
+function readGrowDuration(root: HTMLElement): number {
+  const inline = root.style.getPropertyValue('--rail-grow-duration').trim();
+  if (inline) return cssTimeVar(root, '--rail-grow-duration', DEFAULT_GROW_MS) || DEFAULT_GROW_MS;
+  const tokens = shellTokensFor(root);
+  return (tokens.growDuration ??= cssTimeVar(root, '--rail-grow-duration', DEFAULT_GROW_MS) || DEFAULT_GROW_MS);
+}
+
+function readEndInset(root: HTMLElement): number {
+  const inline = root.style.getPropertyValue('--rail-end-inset').trim();
+  if (inline) return Number.parseFloat(inline) || 0;
+  const tokens = shellTokensFor(root);
+  if (root.classList.contains('thought-row')) {
+    return (tokens.thoughtEndInset ??= Number.parseFloat(getComputedStyle(root).getPropertyValue('--rail-end-inset')) || 0);
+  }
+  return (tokens.defaultEndInset ??= Number.parseFloat(getComputedStyle(root).getPropertyValue('--rail-end-inset')) || 0);
+}
+
+let observingRO = false;
+
+function flushRails(handles: Iterable<RailHandle>, syncCommit: boolean) {
+  const list = [...handles];
+  if (!list.length) return;
+  const results = list.map(handle => [handle, handle.read()] as const);
+  const commits: (() => void)[] = [];
+  for (const [handle, next] of results) {
+    const commit = handle.apply(next);
+    if (commit) commits.push(commit);
+  }
+  if (!commits.length) return;
+  if (syncCommit) {
+    flushSync(() => { for (const commit of commits) commit(); });
+  } else {
+    for (const commit of commits) commit();
+  }
+}
+
+function getSharedRO(): ResizeObserver | null {
+  if (sharedRO !== undefined) return sharedRO;
+  if (typeof ResizeObserver === 'undefined') return (sharedRO = null);
+  sharedRO = new ResizeObserver(entries => {
+    const dirty = new Set<RailHandle>();
+    for (const entry of entries) {
+      const set = roTargets.get(entry.target);
+      if (!set) continue;
+      for (const handle of set) {
+        scheduledRails.delete(handle);
+        dirty.add(handle);
+      }
+    }
+    flushRails(dirty, !observingRO);
+  });
+  return sharedRO;
+}
+
+function observeResize(el: Element, handle: RailHandle) {
+  const ro = getSharedRO();
+  if (!ro) return;
+  let set = roTargets.get(el);
+  if (!set) {
+    set = new Set();
+    roTargets.set(el, set);
+    const prev = observingRO;
+    observingRO = true;
+    try { ro.observe(el); } finally { observingRO = prev; }
+  }
+  set.add(handle);
+}
+
+// Schedule a guaranteed post-layout, pre-paint ResizeObserver pass for `el` on the current frame without
+// reading dirty layout during React commit. Falls back synchronously when ResizeObserver is unavailable.
+function reobserveResize(el: Element, handle: RailHandle) {
+  const ro = getSharedRO();
+  if (!ro) {
+    handle.apply(handle.read())?.();
+    return;
+  }
+  let set = roTargets.get(el);
+  if (!set) {
+    set = new Set();
+    roTargets.set(el, set);
+    set.add(handle);
+    const prev = observingRO;
+    observingRO = true;
+    try { ro.observe(el); } finally { observingRO = prev; }
+    return;
+  }
+  set.add(handle);
+  const prev = observingRO;
+  observingRO = true;
+  try {
+    ro.unobserve(el);
+    ro.observe(el);
+  } finally {
+    observingRO = prev;
+  }
+}
+
+function unobserveResize(el: Element, handle: RailHandle) {
+  const set = roTargets.get(el);
+  if (!set) return;
+  set.delete(handle);
+  if (!set.size) {
+    roTargets.delete(el);
+    sharedRO?.unobserve(el);
+  }
+}
+
+function scheduleRail(handle: RailHandle) {
+  if (typeof requestAnimationFrame !== 'function') {
+    const commit = handle.apply(handle.read());
+    commit?.();
+    return;
+  }
+  scheduledRails.add(handle);
+  if (scheduledFrame !== undefined) return;
+  scheduledFrame = requestAnimationFrame(() => {
+    scheduledFrame = undefined;
+    const batch = [...scheduledRails];
+    scheduledRails.clear();
+    flushRails(batch, true);
+  });
+}
+
+function unscheduleRail(handle: RailHandle) {
+  scheduledRails.delete(handle);
+}
+
+function onWindowResize() {
+  for (const handle of resizeHandles) scheduleRail(handle);
+}
+
+function addWindowResize(handle: RailHandle) {
+  if (!resizeHandles.size && typeof window !== 'undefined') window.addEventListener('resize', onWindowResize);
+  resizeHandles.add(handle);
+}
+
+function removeWindowResize(handle: RailHandle) {
+  resizeHandles.delete(handle);
+  if (!resizeHandles.size && typeof window !== 'undefined') window.removeEventListener('resize', onWindowResize);
+}
+
 // Motion-off and reduced-motion settings snap the rail instead of easing it.
 function motionDisabled(root: HTMLElement): boolean {
   return typeof requestAnimationFrame !== 'function' || !!root.closest('[data-motion="none"]')
@@ -127,11 +323,10 @@ function motionDisabled(root: HTMLElement): boolean {
 export function ConnectedRail({ ref: forwardedRef, children, enabled = true, className, selector = '.row-lead:not(.row-lead-empty)', endAtLastRow = false, ...rest }: ConnectedRailProps) {
   const ref = useRef<HTMLDivElement>(null);
   useImperativeHandle(forwardedRef, () => ref.current!, []);
-  const observerRef = useRef<ResizeObserver | null>(null);
-  const observedLeads = useRef(new Set<Element>());
+  const observedLeads = useRef<Set<Element> | null>(null);
   const [segments, setSegments] = useState<Segment[]>([]);
   const segmentsRef = useRef<Segment[]>([]);
-  const measureRef = useRef<() => void>(() => {});
+  const handleRef = useRef<RailHandle | null>(null);
   const spans = useRef<(HTMLSpanElement | null)[]>([]);
   const lengths = useRef<number[]>([]);
   const targetsRef = useRef<number[]>([]);
@@ -158,7 +353,7 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     const root = ref.current;
     if (!retracting) return;
     if (!root || motionDisabled(root)) { setRetracting(false); return; }
-    const timer = setTimeout(() => setRetracting(false), cssTimeVar(root, '--dur-close', DEFAULT_CLOSE_MS) || DEFAULT_CLOSE_MS);
+    const timer = setTimeout(() => setRetracting(false), readDurClose(root));
     return () => clearTimeout(timer);
   }, [retracting]);
   const drawn = enabled || retracting;
@@ -213,14 +408,15 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     if (growFrame.current !== undefined) return;
     // Both ends read performance.now(): the rAF timestamp is the frame's start, which on a busy main thread
     // lies before the call that scheduled it. The loop reads live targetsRef so streaming updates never restart it.
+    // Read cached --rail-grow-duration once on loop start rather than calling getComputedStyle every frame.
+    const duration = readGrowDuration(root);
+    const tau = duration / 4;
     lastTick.current = performance.now();
     const tick = () => {
       growFrame.current = undefined;
       const host = ref.current;
       if (!host) return;
       settled.current.fill(true, 0, targetsRef.current.length);
-      const duration = cssTimeVar(host, '--rail-grow-duration', DEFAULT_GROW_MS) || DEFAULT_GROW_MS;
-      const tau = duration / 4;
       const now = performance.now();
       const elapsed = now - lastTick.current;
       lastTick.current = now;
@@ -241,120 +437,200 @@ export function ConnectedRail({ ref: forwardedRef, children, enabled = true, cla
     if (drawn) syncGeometry.current(segmentsRef.current);
   }, [segments, drawn, retracting]);
 
-  useLayoutEffect(() => {
-    const measure = () => {
-      const root = ref.current;
-      if (!root) return;
-      // A disabled or inert rail reads no geometry: every read forces a layout, and a closed row's rail mounts disabled
-      const hidden = !!root.closest('[inert]');
-      const origin = drawn && !hidden ? root.getBoundingClientRect() : undefined;
-      const leads = origin && origin.width && origin.height
-        ? [...root.querySelectorAll(selector)].filter(lead => lead.closest('.connected-rail') === root && (retracting || !lead.closest('[inert]')))
-        : [];
-      const currentLeads = new Set(leads);
-      for (const lead of observedLeads.current) {
-        if (!currentLeads.has(lead)) observerRef.current?.unobserve(lead);
-      }
-      for (const lead of currentLeads) {
-        if (!observedLeads.current.has(lead)) observerRef.current?.observe(lead);
-      }
-      observedLeads.current = currentLeads;
-      if (!origin || !leads.length) {
-        // Under a closing ancestor or a hidden view (zero box) the rail stays as drawn
-        if (drawn && (hidden || !origin?.width || !origin?.height)) return;
-        segmentsRef.current = [];
-        lengths.current.length = 0;
-        targetsRef.current.length = 0;
-        settled.current.length = 0;
-        if (growFrame.current !== undefined) { cancelAnimationFrame(growFrame.current); growFrame.current = undefined; }
-        setSegments(previous => previous.length ? [] : previous);
-        return;
-      }
-      const anchored = leads.flatMap(lead => { const icon = leadAnchor(lead); return icon ? [{ lead, icon }] : []; });
-      const icons = anchored.map(({ icon }) => icon);
-      const scaleX = root.offsetWidth ? origin.width / root.offsetWidth : 1;
-      const scaleY = root.offsetHeight ? origin.height / root.offsetHeight : 1;
-      const round = (value: number) => Math.round(value * COORDINATE_PRECISION) / COORDINATE_PRECISION;
-      const endInset = Number.parseFloat(getComputedStyle(root).getPropertyValue('--rail-end-inset')) || 0;
-      const lastRow = endAtLastRow ? leads.at(-1)?.parentElement?.getBoundingClientRect() : undefined;
-      const next = icons.map((icon, index) => ({
-        x: round((icon.x - origin.left) / scaleX - root.clientLeft),
-        top: round((icon.bottom - origin.top) / scaleY - root.clientTop),
-        bottom: round(Math.min(index < icons.length - 1
-          ? (icons[index + 1]!.top - origin.top) / scaleY - root.clientTop
-          : (lastRow ? (lastRow.bottom - origin.top) / scaleY - root.clientTop : root.clientHeight) - endInset,
-        // A retracting rail never reaches past its shrinking root (the rows below are being clipped away)
-        retracting ? root.clientHeight - endInset : Infinity)),
-        terminal: index === icons.length - 1,
-        step: index < icons.length - 1 ? entranceStep(anchored[index + 1]!.lead) : stepAfter(entranceStep(anchored[index]!.lead)),
-      })).filter(segment => segment.bottom > segment.top);
-      const previous = segmentsRef.current;
-      // Only a segment created now draws in; one that already showed keeps its step (or none) and updates its geometry in place
-      const merged = next.map((segment, index) => index < previous.length ? { ...segment, step: previous[index]!.step } : segment);
-      const sameStructure = previous.length === merged.length
-        && previous.every((segment, index) => segment.terminal === merged[index]!.terminal);
-      segmentsRef.current = merged;
-      if (sameStructure && merged.every((_, index) => spans.current[index])) {
-        syncGeometry.current(merged);
-        return;
-      }
-      setSegments(merged);
-    };
-    measureRef.current = measure;
-    measure();
-  });
+  // Body-only rails (Disclosure rail="body": `:scope > button > .row-lead` / `:scope > div > .action-row > .row-lead`)
+  // only own their head row's icon; streaming prose mutations in the body never add or remove leads.
+  const headOnly = selector.startsWith(':scope > ');
+  const liveProps = useRef({ drawn, retracting, selector, endAtLastRow, headOnly });
+  liveProps.current = { drawn, retracting, selector, endAtLastRow, headOnly };
 
+  const getHandle = () => {
+    if (handleRef.current) return handleRef.current;
+    const handle: RailHandle = {
+      read: () => {
+        const root = ref.current;
+        if (!root) return null;
+        const { drawn: isDrawn, retracting: isRetracting, selector: sel, endAtLastRow: endLast } = liveProps.current;
+        // A disabled or inert rail reads no geometry: every read forces a layout, and a closed row's rail mounts disabled
+        const hidden = !!root.closest('[inert]');
+        const origin = isDrawn && !hidden ? root.getBoundingClientRect() : undefined;
+        const leads = origin && origin.width && origin.height
+          ? [...root.querySelectorAll(sel)].filter(lead => lead.closest('.connected-rail') === root && (isRetracting || !lead.closest('[inert]')))
+          : [];
+        const prevLeads = observedLeads.current;
+        const currentLeads = leads.length ? new Set<Element>(leads) : null;
+        if (prevLeads) {
+          for (const lead of prevLeads) {
+            if (!currentLeads?.has(lead)) unobserveResize(lead, handle);
+          }
+        }
+        if (currentLeads) {
+          for (const lead of currentLeads) {
+            if (!prevLeads?.has(lead)) observeResize(lead, handle);
+          }
+        }
+        observedLeads.current = currentLeads;
+        if (!origin || !leads.length) {
+          // Under a closing ancestor or a hidden view (zero box) the rail stays as drawn
+          if (isDrawn && (hidden || !origin?.width || !origin?.height)) return null;
+          return [];
+        }
+        const anchored = leads.flatMap(lead => { const icon = leadAnchor(lead); return icon ? [{ lead, icon }] : []; });
+        const icons = anchored.map(({ icon }) => icon);
+        const scaleX = root.offsetWidth ? origin.width / root.offsetWidth : 1;
+        const scaleY = root.offsetHeight ? origin.height / root.offsetHeight : 1;
+        const round = (value: number) => Math.round(value * COORDINATE_PRECISION) / COORDINATE_PRECISION;
+        const endInset = readEndInset(root);
+        const lastRow = endLast ? leads.at(-1)?.parentElement?.getBoundingClientRect() : undefined;
+        return icons.map((icon, index) => ({
+          x: round((icon.x - origin.left) / scaleX - root.clientLeft),
+          top: round((icon.bottom - origin.top) / scaleY - root.clientTop),
+          bottom: round(Math.min(index < icons.length - 1
+            ? (icons[index + 1]!.top - origin.top) / scaleY - root.clientTop
+            : (lastRow ? (lastRow.bottom - origin.top) / scaleY - root.clientTop : root.clientHeight) - endInset,
+          // A retracting rail never reaches past its shrinking root (the rows below are being clipped away)
+          isRetracting ? root.clientHeight - endInset : Infinity)),
+          terminal: index === icons.length - 1,
+          step: index < icons.length - 1 ? entranceStep(anchored[index + 1]!.lead) : stepAfter(entranceStep(anchored[index]!.lead)),
+        })).filter(segment => segment.bottom > segment.top);
+      },
+      apply: next => {
+        if (next === null) return;
+        if (!next.length) {
+          segmentsRef.current = [];
+          lengths.current.length = 0;
+          targetsRef.current.length = 0;
+          settled.current.length = 0;
+          if (growFrame.current !== undefined) { cancelAnimationFrame(growFrame.current); growFrame.current = undefined; }
+          return () => setSegments(previous => previous.length ? [] : previous);
+        }
+        const previous = segmentsRef.current;
+        // Only a segment created now draws in; one that already showed keeps its step (or none) and updates its geometry in place
+        const merged = next.map((segment, index) => index < previous.length ? { ...segment, step: previous[index]!.step } : segment);
+        const sameStructure = previous.length === merged.length
+          && previous.every((segment, index) => segment.terminal === merged[index]!.terminal);
+        segmentsRef.current = merged;
+        if (sameStructure && merged.every((_, index) => spans.current[index])) {
+          syncGeometry.current(merged);
+          return;
+        }
+        return () => setSegments(merged);
+      },
+    };
+    handleRef.current = handle;
+    return handle;
+  };
+
+  // Schedule a post-layout, pre-paint ResizeObserver pass when opening, retracting, or changing selector/mode
+  // (clearing immediately on disable without reading layout). Never forces synchronous layout on dirty commit DOM.
+  const armedInCommit = useRef(false);
   useLayoutEffect(() => {
     const root = ref.current;
+    if (!drawn) {
+      if (!segmentsRef.current.length) return;
+      const handle = getHandle();
+      unscheduleRail(handle);
+      handle.apply([])?.();
+      return;
+    }
     if (!root) return;
-    let frame: number | undefined;
-    const cancelScheduled = () => {
-      if (frame !== undefined) { cancelAnimationFrame(frame); frame = undefined; }
-    };
-    const schedule = () => {
-      if (typeof requestAnimationFrame !== 'function') { measureRef.current(); return; }
-      if (frame !== undefined) return;
-      frame = requestAnimationFrame(() => { frame = undefined; measureRef.current(); });
-    };
-    // ResizeObserver already fires once per frame after layout and before paint; measuring synchronously here
-    // keeps segments attached to animating folds on the exact frame they move instead of trailing by a frame.
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
-      cancelScheduled();
-      measureRef.current();
-    });
-    observerRef.current = observer;
-    observer?.observe(root);
-    for (const lead of observedLeads.current) observer?.observe(lead);
+    armedInCommit.current = true;
+    reobserveResize(root, getHandle());
+  }, [drawn, retracting, selector, endAtLastRow]);
+
+  // On ordinary re-renders of an already-drawn rail, skip work whenever owned leads are unchanged:
+  // ResizeObserver already delivers height changes post-layout/pre-paint on the exact same frame.
+  useLayoutEffect(() => {
+    const wasArmed = armedInCommit.current;
+    armedInCommit.current = false;
+    if (!drawn || wasArmed) return;
+    const root = ref.current;
+    if (!root) return;
+    const handle = getHandle();
+    if (!getSharedRO()) {
+      handle.apply(handle.read())?.();
+      return;
+    }
+    if (headOnly) return;
+    const prevLeads = observedLeads.current;
+    const leads = [...root.querySelectorAll(selector)].filter(lead => lead.closest('.connected-rail') === root && (retracting || !lead.closest('[inert]')));
+    if ((prevLeads?.size ?? 0) === leads.length && (!prevLeads || leads.every(lead => prevLeads.has(lead)))) return;
+    reobserveResize(root, handle);
+  });
+
+  // Attach observers and window resize listener ONLY while the rail is actually drawn (enabled or retracting).
+  // Closed Disclosure rows (~95% of mounted rails) keep zero observers or listeners.
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (!root || !drawn) return;
+    const handle = getHandle();
+    const schedule = () => scheduleRail(handle);
+    observeResize(root, handle);
+    if (observedLeads.current) {
+      for (const lead of observedLeads.current) observeResize(lead, handle);
+    }
     // Icon replacements and collapse toggles can keep the same outer dimensions.
     // Ignore ordinary text mutations and the measured rail's own style updates.
+    const HEAD_OPTS: MutationObserverInit = {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ['inert', 'class', 'style', 'd', 'points', 'viewBox', 'stroke-width'],
+    };
+    let observedHead: Element | null = null;
+    const watchHead = (mo: MutationObserver) => {
+      const head = root.firstElementChild;
+      if (!head || head === observedHead || head.classList.contains('rail-segment')) return;
+      observedHead = head;
+      mo.observe(head, HEAD_OPTS);
+    };
     const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(records => {
-      if (records.some(record => {
+      if (headOnly && records.some(r => r.type === 'childList' && r.target === root)) watchHead(mutations!);
+      let dirty = false;
+      for (const record of records) {
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
-        if (!target || target.closest('.rail-segment')) return false;
-        if (target.closest('.row-lead') || record.attributeName === 'inert' || target === root) return true;
-        return record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
-          node instanceof Element && (node.matches('.row-lead') || node.querySelector('.row-lead')));
-      })) schedule();
+        if (!target || target.closest('.rail-segment')) continue;
+        // Invalidate per-SVG icon anchor cache when an icon or its lead swaps paths, strokes, or classes in place.
+        const svg = target instanceof SVGSVGElement ? target : target.closest('svg');
+        if (svg instanceof SVGSVGElement) svgAnchorCache.delete(svg);
+        const lead = target.closest('.row-lead');
+        if (lead) {
+          for (const s of lead.querySelectorAll('svg')) svgAnchorCache.delete(s);
+        }
+        if (lead || record.attributeName === 'inert' || target === root) {
+          dirty = true;
+        } else if (record.type === 'childList' && [...record.addedNodes, ...record.removedNodes].some(node =>
+          node instanceof Element && (node.matches('.row-lead') || node.querySelector('.row-lead')))) {
+          dirty = true;
+        }
+      }
+      if (dirty) schedule();
     });
-    mutations?.observe(root, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ['inert', 'class', 'style', 'd', 'points', 'viewBox', 'stroke-width'] });
-    // Kept-mounted descendants can retain their size while an ancestor opens.
-    // Observe that inert boundary too so their rails refresh without a resize.
-    for (let parent = root.parentElement; parent; parent = parent.parentElement) {
-      mutations?.observe(parent, { attributes: true, attributeFilter: ['inert'] });
+    if (mutations) {
+      if (headOnly) {
+        // Only watch root's direct attributes/children and the head row's subtree, never streaming body prose.
+        mutations.observe(root, { childList: true, attributes: true, attributeFilter: ['inert', 'class', 'style'] });
+        watchHead(mutations);
+      } else {
+        mutations.observe(root, HEAD_OPTS);
+      }
+      // Kept-mounted descendants can retain their size while an ancestor opens.
+      // Observe that inert boundary too so their rails refresh without a resize.
+      for (let parent = root.parentElement; parent; parent = parent.parentElement) {
+        mutations.observe(parent, { attributes: true, attributeFilter: ['inert'] });
+      }
     }
-    window.addEventListener('resize', schedule);
+    addWindowResize(handle);
     return () => {
-      cancelScheduled();
+      unscheduleRail(handle);
       if (growFrame.current !== undefined) { cancelAnimationFrame(growFrame.current); growFrame.current = undefined; }
       if (settleFrame.current !== undefined) { cancelAnimationFrame(settleFrame.current); settleFrame.current = undefined; }
-      observer?.disconnect();
-      observerRef.current = null;
-      observedLeads.current.clear();
+      unobserveResize(root, handle);
+      if (observedLeads.current) {
+        for (const lead of observedLeads.current) unobserveResize(lead, handle);
+        observedLeads.current = null;
+      }
       mutations?.disconnect();
-      window.removeEventListener('resize', schedule);
+      removeWindowResize(handle);
     };
-  }, []);
+  }, [drawn, headOnly, selector]);
 
   return <div {...rest} ref={ref} className={cn('connected-rail', className)} data-retracting={retracting || undefined}>
     {children}

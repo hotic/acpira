@@ -121,7 +121,9 @@ export function groupSessions(list: SessionSummary[], group: 'time' | 'agent', o
   if (group === 'time') for (const k of ['today', 'yesterday', 'week', 'month', 'older']) groups.set(k, []);
   for (const s of list) {
     const key = group === 'time' ? bucket(s) : s.agent;
-    groups.set(key, [...groups.get(key) ?? [], s]);
+    let items = groups.get(key);
+    if (!items) { items = []; groups.set(key, items); }
+    items.push(s);
   }
   return [...groups].filter(([, sessions]) => sessions.length > 0).map(([key, sessions]) => ({ key, sessions }));
 }

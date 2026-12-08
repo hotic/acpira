@@ -99,7 +99,10 @@ impl SessionManager {
 
   /// An edit sends the turn again: like a send, the next turn reads the settings of the machine `from` (`turn_sent_by`)
   pub async fn edit_turn_from(self: &Arc<Self>, edit: EditTurnRequest, from: &SentFrom) -> Result<()> {
-    self.promote_copy(&edit.session_id, false).await?;
+    if acpira_shared::plugins::is_plugin_view_id(&edit.session_id) {
+      return Err(anyhow!(t("history.unavailable")));
+    }
+    self.promote_copy(&edit.session_id, false, false).await?;
     if let Some(result) = self.edit_on_host(&edit).await {
       return result;
     }
@@ -225,6 +228,11 @@ impl SessionManager {
   pub(super) async fn dispatch(self: &Arc<Self>, v: &Arc<Viewer>, m: WebviewMsg) -> Result<()> {
     use WebviewMsg as W;
     let target_id = session_id_of(&m).or_else(|| v.active_id());
+    if let Some(tid) = target_id.as_deref()
+      && let Some(result) = self.dispatch_plugin_view(tid, &m)
+    {
+      return result;
+    }
     // Picker changes on standby stay process-free and survive later disk updates.
     if let Some(id) = target_id.as_deref().filter(|id| self.state.lock().copies.contains(*id)) {
       let pick = match &m {
@@ -268,6 +276,7 @@ impl SessionManager {
             wire: v.wire(),
           }),
           false,
+          false,
         )
         .await?
       {
@@ -288,8 +297,9 @@ impl SessionManager {
     } else if is_execution(&m) && !matches!(m, W::SetMode { .. } | W::SetConfig { .. } | W::Stop { .. })
       && let Some(id) = target_id.as_deref()
     {
-      // Signing in needs the agent process, so those keep a promotion that stops on sign-in
-      self.promote_copy(id, matches!(m, W::Login { .. } | W::SelectAccount { .. })).await?;
+      // Signing in needs the agent process, so those keep a promotion that stops on sign-in. A takeover is the one
+      // action that promotes a copy its owner still works on
+      self.promote_copy(id, matches!(m, W::Login { .. } | W::SelectAccount { .. }), matches!(m, W::TakeOverSession { .. })).await?;
     }
     // Shown here read-only while another engine owns it and pushes its view: the action runs there
     if let Some(tid) = &target_id
@@ -414,6 +424,17 @@ impl SessionManager {
       }
       W::NewSession { agent, category, cwd, .. } => self.new_session_for(v, agent, None, category, cwd).await?,
       W::RenameSession { id, title } => self.rename_session(&id, &title).await?,
+      W::SuggestSessionTitle { request_id, id } => {
+        let m = self.clone();
+        let v = v.clone();
+        tokio::spawn(async move {
+          let msg = match m.suggest_session_title(&id).await {
+            Ok(title) => HostMsg::SuggestSessionTitleResult { request_id, title: Some(title), error: None },
+            Err(e) => HostMsg::SuggestSessionTitleResult { request_id, title: None, error: Some(error_text(&e)) },
+          };
+          v.emit(msg);
+        });
+      }
       W::DeleteSession { id, request_id } => {
         let undo = self.delete_record(&id).await?;
         if let Some(request_id) = request_id {

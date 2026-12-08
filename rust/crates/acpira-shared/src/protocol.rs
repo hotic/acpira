@@ -8,9 +8,9 @@ use crate::appearance::Appearance;
 use crate::i18n::Locale;
 use crate::inventory::AgentInventory;
 use crate::model_shapes::ModelShapes;
-use crate::plugins::{PluginAction, PluginCardOp, PluginSkin, PluginSlot, PluginsView};
+use crate::plugins::{PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot, PluginsView};
 use crate::providers::{ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView};
-use crate::remote::{ConnectionOp, ConnectionView, RemoteDirEntry, SshHost};
+use crate::remote::{ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost};
 use crate::settings::{HiddenMap, SettingsView};
 use crate::shared_config::{SharedAction, SharedView};
 use crate::storage::{StorageAction, StorageDetail, StorageOutcome, StorageView};
@@ -144,6 +144,179 @@ pub enum ProjectEditOp {
   Delete { path: String },
 }
 
+/// A repository of a session's project as the tool panel's source control tab lists it (`scm`): the project folders'
+/// own, the ones nested in them and their work trees. `dir` is its top folder on the machine the project is on and names
+/// it in every later ask
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScmRepo {
+  pub dir: String,
+  pub name: String,
+  /// A linked work tree of `parent`
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub worktree: bool,
+  /// The repository it is listed under: the one it is a work tree of, or the one whose folder holds it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub parent: Option<String>,
+  /// Absent on a detached HEAD, which `head` names by its short hash
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branch: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub head: Option<String>,
+  /// The branch it tracks; `ahead` / `behind` count against it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub upstream: Option<String>,
+  #[serde(default)]
+  pub ahead: u32,
+  #[serde(default)]
+  pub behind: u32,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub dirty: bool,
+}
+
+/// One changed path of a repository, relative to its top folder: `M` modified, `A` added, `D` deleted, `R` renamed
+/// (`from`), `U` untracked, `C` in conflict
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmChange {
+  pub path: String,
+  pub mark: String,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub from: Option<String>,
+}
+
+/// A repository's work: what the index holds against the last commit, and what the work tree holds against the index
+/// (untracked files among them). `cut` when the lists stop short of everything
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmStatus {
+  pub repo: ScmRepo,
+  pub staged: Vec<ScmChange>,
+  pub changes: Vec<ScmChange>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub cut: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmCommit {
+  pub hash: String,
+  pub short: String,
+  pub parents: Vec<String>,
+  pub author: String,
+  /// Seconds since the epoch
+  pub time: i64,
+  /// Branch and tag names on it, `HEAD` first when it is there
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub refs: Vec<String>,
+  pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmBranch {
+  pub name: String,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub remote: bool,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub current: bool,
+}
+
+/// What the source control tab asks of a session's project (`scm`). `repo` is a listed repository's `dir`; `paths` are
+/// relative to it, and none means every path. A change answers with the repository's status after it
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum ScmAsk {
+  Repos,
+  Status { repo: String },
+  Log {
+    repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<u32>,
+  },
+  Branches { repo: String },
+  Stage { repo: String, #[serde(default)] paths: Vec<String> },
+  Unstage { repo: String, #[serde(default)] paths: Vec<String> },
+  /// Tracked files go back to what the index holds; untracked ones go to the trash (for good on an SSH host)
+  Discard { repo: String, #[serde(default)] paths: Vec<String> },
+  /// `all` stages everything first; `amend` rewrites the last commit, keeping its message when `message` is empty
+  Commit {
+    repo: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    all: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    amend: bool,
+  },
+  /// Fast-forward only: a branch that has diverged is left for a terminal or an agent
+  Pull { repo: String },
+  /// Sets the upstream on a branch that has none
+  Push { repo: String },
+  Fetch { repo: String },
+  /// Switches to a branch (a remote one by its local name, tracking it), or makes one from HEAD with `create`
+  Checkout {
+    repo: String,
+    branch: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    create: bool,
+  },
+  /// Draft a commit message from the staged changes (or the whole work tree when nothing is staged) using the fast model
+  CommitMessage { repo: String },
+  /// Files changed in a commit (against its first parent, or empty tree for a root commit)
+  CommitFiles { repo: String, hash: String },
+  /// One file's text at a commit with its diff hunks against its first parent
+  CommitFile {
+    repo: String,
+    hash: String,
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<String>,
+  },
+}
+
+impl ScmAsk {
+  /// Whether it only reads: a paired device may ask these (`devices.rs`)
+  pub fn reads(&self) -> bool {
+    matches!(
+      self,
+      ScmAsk::Repos
+        | ScmAsk::Status { .. }
+        | ScmAsk::Log { .. }
+        | ScmAsk::Branches { .. }
+        | ScmAsk::CommitFiles { .. }
+        | ScmAsk::CommitFile { .. }
+    )
+  }
+}
+
+/// One file read at a commit: its text at that commit with diff hunks against its first parent (empty text + delete
+/// hunk for a removed file), or a read error code (`binary`, `tooLarge`, `missing`)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmFile {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub text: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub hunks: Vec<ProjectHunk>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error: Option<String>,
+}
+
+/// The answer to an `scm` ask: the field its op names, and `status` after a change
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScmReply {
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub repos: Option<Vec<ScmRepo>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub status: Option<ScmStatus>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub commits: Option<Vec<ScmCommit>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub branches: Option<Vec<ScmBranch>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub message: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub files: Option<Vec<ScmChange>>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub file: Option<ScmFile>,
+}
+
 /// A session whose conversation contains every term of a history search, with the text around the first match
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionHit {
@@ -266,6 +439,13 @@ pub enum HostMsg {
     request_id: String,
     /// Only the engine holding this deletion's undo may offer Restore.
     undo: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
+  SuggestSessionTitleResult {
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
@@ -403,14 +583,26 @@ pub enum HostMsg {
     plugin: String,
     message: Value,
   },
-  /// Text a plugin's process puts into the composer of the session on screen (`ui/composer`): at the cursor, or in
-  /// place of the draft. With `session` only a page showing that session takes it; without, only the focused page
+  /// Text (and optional attachments) a plugin's process puts into the composer of a session (`ui/composer`): at the
+  /// cursor, or in place of the draft. With `session` a page showing it applies at once and other pages park it;
+  /// without, only the focused page takes it
   PluginComposer {
     plugin: String,
     text: String,
     replace: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     session: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<Draft>,
+  },
+  /// Native rows plugins mount inside matching project groups of the session list (`rows/set`), memory-only
+  PluginRows {
+    groups: Vec<PluginRowGroup>,
+  },
+  /// Bring a session or virtual plugin view forward on the focused page (`ui/open`)
+  PluginOpen {
+    plugin: String,
+    session: String,
   },
   /// The answer to `PluginCall` with the same id: the method's result, or why there is none
   PluginCalled {
@@ -530,6 +722,13 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
+  /// Reply to scm: what was asked, or `error` (`noProject`, `outside`, or git's own message) when it failed
+  Scm {
+    seq: i64,
+    reply: ScmReply,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
   /// Reply to sessionChanges: the files the session's edits left changed, in the order it first edited them
   SessionChanges {
     seq: i64,
@@ -554,9 +753,11 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
-  /// SSH hosts (helloOk.features has `remote`): the list on every change
+  /// SSH hosts (helloOk.features has `remote`): the list on every change, and the computers reaching this one
   Connections {
     connections: Vec<ConnectionView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inbound: Vec<InboundPeer>,
   },
   /// Remote access: the gateway, its paired devices and the open pairing window (WebviewMsg `remoteAccess`)
   RemoteAccess {
@@ -628,6 +829,7 @@ impl HostMsg {
     match self {
       HostMsg::Subagent { session_id, subagent_id, .. } => format!("subagent:{session_id}:{subagent_id}"),
       HostMsg::DeleteSessionResult { request_id, .. } => format!("deleteSessionResult:{request_id}"),
+      HostMsg::SuggestSessionTitleResult { request_id, .. } => format!("suggestSessionTitleResult:{request_id}"),
       HostMsg::SessionUnavailable { id, .. } => format!("sessionUnavailable:{id}"),
       other => other.type_name().to_owned(),
     }
@@ -637,6 +839,7 @@ impl HostMsg {
     match self {
       HostMsg::EditTurnResult { .. } => "editTurnResult",
       HostMsg::DeleteSessionResult { .. } => "deleteSessionResult",
+      HostMsg::SuggestSessionTitleResult { .. } => "suggestSessionTitleResult",
       HostMsg::Init { .. } => "init",
       HostMsg::Appearance { .. } => "appearance",
       HostMsg::Agents { .. } => "agents",
@@ -665,6 +868,8 @@ impl HostMsg {
       HostMsg::PluginUi { .. } => "pluginUi",
       HostMsg::PluginPost { .. } => "pluginPost",
       HostMsg::PluginComposer { .. } => "pluginComposer",
+      HostMsg::PluginRows { .. } => "pluginRows",
+      HostMsg::PluginOpen { .. } => "pluginOpen",
       HostMsg::ProviderMarks { .. } => "providerMarks",
       HostMsg::Providers { .. } => "providers",
       HostMsg::ProviderProbed { .. } => "providerProbed",
@@ -680,6 +885,7 @@ impl HostMsg {
       HostMsg::ProjectStatus { .. } => "projectStatus",
       HostMsg::ProjectFile { .. } => "projectFile",
       HostMsg::ProjectEdit { .. } => "projectEdit",
+      HostMsg::Scm { .. } => "scm",
       HostMsg::SessionChanges { .. } => "sessionChanges",
       HostMsg::SessionContext { .. } => "sessionContext",
       HostMsg::SessionContextItem { .. } => "sessionContextItem",
@@ -912,6 +1118,13 @@ pub enum WebviewMsg {
     #[serde(deserialize_with = "crate::num::lenient_i64")]
     seq: i64,
   },
+  /// Source control of the session's project (`ScmAsk`), answered with `scm`
+  Scm {
+    session_id: String,
+    ask: ScmAsk,
+    #[serde(deserialize_with = "crate::num::lenient_i64")]
+    seq: i64,
+  },
   /// The files the session's edits left changed, answered with `sessionChanges`
   SessionChanges {
     session_id: String,
@@ -1053,6 +1266,10 @@ pub enum WebviewMsg {
   RenameSession {
     id: String,
     title: String,
+  },
+  SuggestSessionTitle {
+    request_id: String,
+    id: String,
   },
   DeleteSession {
     id: String,

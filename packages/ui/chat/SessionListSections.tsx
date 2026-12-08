@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type ReactElement, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight, Ellipsis, Folder, FolderOpen, ListFilter, Plus, SquarePen } from 'lucide-react';
 import type { AgentInfo, SessionSummary } from '@acpira/shared/transcript';
 import { cn } from '../ui/cn';
@@ -18,7 +18,8 @@ import { draggable } from './sessionTree';
 import { CONNECTION_STATE_NAME, useFolderHost } from '../remote/api';
 import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { still } from './SessionListMotion';
-import { Mark, StateMark, aggregate, RowIndent, ROW_INDENT_CLASS, REVEAL, CONCEAL, STACK, RenameInput } from './SessionRows';
+import { aggregate, REVEAL, CONCEAL, STACK, RenameInput } from './SessionRows';
+import { Mark, StateMark, RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 
 export const MORE_MARKS = 3;
 // Each click on the "more" row shows this many more, as Codex does; once all are out it reads "show less"
@@ -56,6 +57,33 @@ export function storedFolds(): Section[] {
 // filter is on) or one of them has its popup open
 // `rename`: a section being renamed shows this input in place of its label.
 // Draggable sections use a div[role="button"] trigger because WebKit swallows drags started on a native <button>
+export type MenuContent = ReactNode | (() => ReactNode);
+const resolveMenu = (menu: MenuContent) => (typeof menu === 'function' ? menu() : menu);
+
+// Defers evaluating menu JSX until the dropdown opens, and keeps items mounted through the closing transition.
+function LazyDropdownMenu({ menu, side, align, width, trigger, onOpenChange }: {
+  menu: MenuContent;
+  side: 'inline-end' | 'bottom';
+  align: 'start' | 'end';
+  width: 'sm' | 'md';
+  trigger: ReactElement;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [mounted, setMounted] = useState(false);
+  return (
+    <DropdownMenu.Root
+      onOpenLifecycle={onOpenChange}
+      onOpenChange={open => { if (open) setMounted(true); }}
+      onOpenChangeComplete={open => { if (!open) setMounted(false); }}
+    >
+      <DropdownMenu.Trigger render={trigger} />
+      <DropdownMenu.Portal><DropdownMenu.Positioner side={side} align={align} width={width}><DropdownMenu.Popup finalFocus={false}>
+        {mounted ? resolveMenu(menu) : null}
+      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
 export function SectionLabel({ children, actions, open, quiet, keep, first, rename, onToggle, section, onDragStart, onDragEnd, menu }: {
   children: ReactNode;
   actions?: ReactNode;
@@ -68,7 +96,7 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
   section?: string;
   onDragStart?: (e: DragEvent) => void;
   onDragEnd?: () => void;
-  menu?: ReactNode;
+  menu?: MenuContent;
 }) {
   const [contextOpen, setContextOpen] = useState(false);
   const triggerClass = 'inline-flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-sm px-[calc((var(--spacing-lead)-var(--spacing-icon))/2)] transition-colors hover:text-fg-1 focus-visible:text-fg-1';
@@ -117,14 +145,15 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
 
 // A section label's "…": rename, move up / down, delete (its projects go back under Projects). Opens to the right of the
 // column, over the chat, like every menu of the desktop column
-export function SectionActions({ menu }: { menu: ReactNode }) {
+export function SectionActions({ menu }: { menu: MenuContent }) {
   return (
-    <DropdownMenu.Root>
-      <DropdownMenu.Trigger render={<button type="button" title={t('session.section.more')} aria-label={t('session.section.more')} className={SECTION_ACT}><Ellipsis className="size-icon" strokeWidth={1.5} /></button>} />
-      <DropdownMenu.Portal><DropdownMenu.Positioner side="inline-end" align="start" width="sm"><DropdownMenu.Popup finalFocus={false}>
-        {menu}
-      </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-    </DropdownMenu.Root>
+    <LazyDropdownMenu
+      menu={menu}
+      side="inline-end"
+      align="start"
+      width="sm"
+      trigger={<button type="button" title={t('session.section.more')} aria-label={t('session.section.more')} className={SECTION_ACT}><Ellipsis className="size-icon" strokeWidth={1.5} /></button>}
+    />
   );
 }
 
@@ -211,7 +240,7 @@ export function GroupHeader({ project, sub, indent, name, title, folder, badge, 
   onNewSession?: () => void;
   newSessionLabel?: string;
   onNewCategory?: () => void;
-  menu?: ReactNode;
+  menu?: MenuContent;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
@@ -317,10 +346,14 @@ export function GroupHeader({ project, sub, indent, name, title, folder, badge, 
               )}
               {menu && (
                 // Narrow: three short entries, and at the column's width a wider menu could not end at the button (collision shifted it)
-                <DropdownMenu.Root onOpenLifecycle={setMenuOpen}>
-                  <DropdownMenu.Trigger render={<button type="button" title={t('session.more')} aria-label={t('session.more')} className={act}><Ellipsis className="size-3" strokeWidth={1.5} /></button>} />
-                  <DropdownMenu.Portal><DropdownMenu.Positioner side={desktop ? 'inline-end' : 'bottom'} align={desktop ? 'start' : 'end'} width={desktop ? 'md' : 'sm'}><DropdownMenu.Popup finalFocus={false}>{menu}</DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
-                </DropdownMenu.Root>
+                <LazyDropdownMenu
+                  menu={menu}
+                  side={desktop ? 'inline-end' : 'bottom'}
+                  align={desktop ? 'start' : 'end'}
+                  width={desktop ? 'md' : 'sm'}
+                  onOpenChange={setMenuOpen}
+                  trigger={<button type="button" title={t('session.more')} aria-label={t('session.more')} className={act}><Ellipsis className="size-3" strokeWidth={1.5} /></button>}
+                />
               )}
             </span>
           )}

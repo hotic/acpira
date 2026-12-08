@@ -25,6 +25,12 @@ describe('registerCssProperties', () => {
       inherits: false,
       initialValue: 'transparent',
     });
+    expect(byName.get('--shell-w')).toEqual({
+      name: '--shell-w',
+      syntax: '<length>',
+      inherits: false,
+      initialValue: '0px',
+    });
     expect(byName.get('--bb-o16')).toEqual({
       name: '--bb-o16',
       syntax: '<number>',

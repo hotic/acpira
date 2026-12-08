@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronDown } from 'lucide-react';
 import type { ToolCallBlock } from '@acpira/shared/transcript';
 import { useScrollFade } from '../ui/useScrollFade';
@@ -118,6 +119,119 @@ export function OutputPane({ text, follow, label, copyLabel, className, prose = 
   );
 }
 
+interface PromptEntry {
+  wrap: HTMLElement;
+  live: HTMLElement;
+  probe: HTMLElement;
+  command: string;
+  width: number;
+  cut: number;
+  expanded: boolean;
+  setCut: (next: number) => void;
+}
+
+interface PromptStyleMetrics { line: number; limit: number; fontSize: number }
+
+// Ultra-conservative pure-JS single-line fast-path: guarantees `$ ` + `command` fits strictly on line 1 without
+// wrapping (making word-wrap expansion impossible). Rejects all ASCII control chars (`\n`, `\r`, `\t`, etc.) and uses
+// a conservative 1.5em width factor for non-ASCII glyphs (covering wide CJK and BMP emoji/symbols). Longer commands
+// that still fit within `limit` lines fall through to the clean-layout `live.offsetHeight` check with zero probe work.
+export function fitsSingleLineFast(command: string, width: number, fontSize: number, limit: number): boolean {
+  if (!(width > 0) || !(fontSize > 0) || !(limit >= 1)) return false;
+  if (command.length === 0) return true;
+  if (command.length > 300 || /[\x00-\x1f]/.test(command)) return false;
+  const charFactor = /[^\x20-\x7e]/.test(command) ? 1.5 : 0.72;
+  const maxChars = Math.floor((width * 0.9) / (fontSize * charFactor)) - 2;
+  return command.length <= maxChars;
+}
+
+// One shared ResizeObserver across all mounted CommandPrompt instances. Batches every newly mounted or resized command
+// in two phases post-layout (Phase 1: cached typography + width fast-path + live offsetHeight reads on clean layout;
+// Phase 2: probe binary search only for overflowing commands; Phase 3: single flushSync before paint so truncated
+// commands never flash unclipped).
+const promptEntries = new WeakMap<Element, PromptEntry>();
+let promptResizeObserver: ResizeObserver | undefined;
+let observingPrompt = false;
+
+function readPromptMetrics(el: HTMLElement): PromptStyleMetrics {
+  const style = getComputedStyle(el);
+  return {
+    line: Number.parseFloat(style.lineHeight),
+    limit: Number.parseInt(style.getPropertyValue('--command-prompt-lines'), 10),
+    fontSize: Number.parseFloat(style.fontSize),
+  };
+}
+
+function flushPromptResizeBatch(entries: readonly ResizeObserverEntry[]) {
+  const metricsByShell = new Map<Element | null, PromptStyleMetrics>();
+  const needsProbe: { item: PromptEntry; metrics: PromptStyleMetrics; wholeCheckedOverflow: boolean }[] = [];
+  const updates: { item: PromptEntry; next: number }[] = [];
+
+  // Phase 1: pure reads across all dirty entries before any probe DOM mutation.
+  for (const entry of entries) {
+    const item = promptEntries.get(entry.target);
+    if (!item) continue;
+    const width = entry.contentRect.width;
+    if (!(width > 0) || width === item.width) continue;
+    item.width = width;
+    const shell = item.live.closest('.acp-shell');
+    let metrics = metricsByShell.get(shell);
+    if (!metrics) {
+      metrics = readPromptMetrics(item.live);
+      metricsByShell.set(shell, metrics);
+    }
+    const { line, limit, fontSize } = metrics;
+    if (!(line > 0) || !Number.isFinite(limit)) {
+      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length });
+      continue;
+    }
+    if (fitsSingleLineFast(item.command, width, fontSize, limit)) {
+      if (item.cut !== item.command.length) updates.push({ item, next: item.command.length });
+      continue;
+    }
+    const unclipped = item.cut >= item.command.length;
+    if (!item.live.style.height && (unclipped || item.expanded)) {
+      if (Math.round(item.live.offsetHeight / line) <= limit) {
+        if (!unclipped) updates.push({ item, next: item.command.length });
+        continue;
+      }
+      needsProbe.push({ item, metrics, wholeCheckedOverflow: unclipped });
+      continue;
+    }
+    needsProbe.push({ item, metrics, wholeCheckedOverflow: false });
+  }
+
+  // Phase 2: isolate probe binary-search mutations to genuinely overflowing / previously clipped commands.
+  for (const { item, metrics, wholeCheckedOverflow } of needsProbe) {
+    const next = fitCommandWithMetrics(item.probe, item.command, metrics.line, metrics.limit, metrics.fontSize, wholeCheckedOverflow, item.width);
+    if (next !== item.cut) updates.push({ item, next });
+  }
+
+  // Phase 3: apply changed cuts synchronously before paint (guarding against synchronous mock RO during observe()).
+  if (!updates.length) return;
+  const commit = () => {
+    for (const { item, next } of updates) {
+      item.cut = next;
+      item.setCut(next);
+    }
+  };
+  if (observingPrompt) commit();
+  else flushSync(commit);
+}
+
+function observePromptResize(el: Element, entry: PromptEntry): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  promptEntries.set(el, entry);
+  promptResizeObserver ??= new ResizeObserver(flushPromptResizeBatch);
+  observingPrompt = true;
+  try { promptResizeObserver.observe(el); }
+  finally { observingPrompt = false; }
+  return () => {
+    if (promptEntries.get(el) === entry) promptEntries.delete(el);
+    promptResizeObserver?.unobserve(el);
+  };
+}
+
 // The full command, cut to --command-prompt-lines until expanded. Wrapped and heredoc lines hang under the command, not the `$`.
 // One chevron follows the text in both states (down while cut, up once open); the cut point is measured so text and chevron
 // share the last visible line. Height animates between the two states (off under motion=none / reduced motion).
@@ -128,21 +242,27 @@ function CommandPrompt({ command }: { command: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const probe = useRef<HTMLDivElement>(null);
   const from = useRef<number | null>(null);
+  const entryRef = useRef<PromptEntry | undefined>(undefined);
+  if (entryRef.current) {
+    entryRef.current.cut = cut;
+    entryRef.current.expanded = expanded;
+  }
   useLayoutEffect(() => {
-    const wrap = ref.current?.parentElement;
+    const live = ref.current;
+    const wrap = live?.parentElement;
     const el = probe.current;
-    if (!wrap || !el) return;
-    let width = -1;
-    const measure = () => {
-      if (!wrap.clientWidth || wrap.clientWidth === width) return;
-      width = wrap.clientWidth;
-      setCut(fitCommand(el, command));
+    if (!live || !wrap || !el) return;
+    if (typeof ResizeObserver === 'undefined') {
+      if (wrap.clientWidth) setCut(fitCommand(el, command, live, cut >= command.length, expanded));
+      return;
+    }
+    const entry: PromptEntry = { wrap, live, probe: el, command, width: -1, cut, expanded, setCut };
+    entryRef.current = entry;
+    const unobserve = observePromptResize(wrap, entry);
+    return () => {
+      if (entryRef.current === entry) entryRef.current = undefined;
+      unobserve();
     };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(wrap);
-    return () => observer.disconnect();
   }, [command]);
   // Runs after the text swapped: grow or shrink from the height it had before the toggle
   useLayoutEffect(() => {
@@ -181,13 +301,26 @@ function CommandPrompt({ command }: { command: string }) {
   );
 }
 
-// Longest prefix of `command` that, followed by an ellipsis and the chevron, stays within --command-prompt-lines on the
-// probe (an invisible copy of the text box at the same width). Returns the full length when the whole command fits.
-function fitCommand(probe: HTMLElement, command: string): number {
-  const style = getComputedStyle(probe);
-  const line = Number.parseFloat(style.lineHeight);
-  const limit = Number.parseInt(style.getPropertyValue('--command-prompt-lines'), 10);
-  if (!(line > 0) || !Number.isFinite(limit)) return command.length;
+// Exact upper bound on the clipped prefix length: any prefix extending past the `limit`-th newline puts the trailing
+// ellipsis + toggle chevron onto line `limit + 1`, so it can never fit within `limit` lines.
+export function commandNewlineBound(command: string, limit: number): number {
+  if (limit <= 0) return 0;
+  let seen = 0;
+  for (let at = command.indexOf('\n'); at >= 0; at = command.indexOf('\n', at + 1)) {
+    if (++seen === limit) return at;
+  }
+  return command.length;
+}
+
+function fitCommandWithMetrics(
+  probe: HTMLElement,
+  command: string,
+  line: number,
+  limit: number,
+  fontSize: number,
+  wholeCheckedOverflow: boolean,
+  knownWidth?: number,
+): number {
   const text = document.createTextNode('');
   const tail = document.createElement('span');
   tail.className = 'command-prompt-toggle ml-gap-half inline-flex align-middle';
@@ -197,12 +330,24 @@ function fitCommand(probe: HTMLElement, command: string): number {
     text.data = command.slice(0, length) + suffix;
     return Math.round(probe.offsetHeight / line) <= limit;
   };
-  tail.hidden = true;
-  const whole = fits(command.length, '');
-  tail.hidden = false;
-  if (whole) return probe.replaceChildren(), command.length;
+  if (!wholeCheckedOverflow) {
+    tail.hidden = true;
+    const whole = fits(command.length, '');
+    tail.hidden = false;
+    if (whole) return probe.replaceChildren(), command.length;
+  }
   let low = 0;
-  let high = command.length;
+  let high = commandNewlineBound(command, limit);
+  // For huge single-line commands without newlines, probe a conservative width-derived bound once to avoid laying out
+  // multi-KB prefixes on the first binary-search iterations (exact: narrows `high` if it overflows, or raises `low`).
+  const width = knownWidth ?? probe.clientWidth;
+  if (fontSize > 0 && width > 0) {
+    const guess = Math.ceil((width / Math.max(fontSize * 0.35, 3)) * limit) + 32;
+    if (guess > 0 && guess < high) {
+      if (fits(guess, '…')) low = guess;
+      else high = guess - 1;
+    }
+  }
   while (low < high) {
     const mid = Math.ceil((low + high) / 2);
     if (fits(mid, '…')) low = mid;
@@ -210,6 +355,23 @@ function fitCommand(probe: HTMLElement, command: string): number {
   }
   probe.replaceChildren();
   return low;
+}
+
+// Longest prefix of `command` that, followed by an ellipsis and the chevron, stays within --command-prompt-lines on the
+// probe (an invisible copy of the text box at the same width). Returns the full length when the whole command fits.
+export function fitCommand(probe: HTMLElement, command: string, live?: HTMLElement, unclipped = false, expanded = false): number {
+  const { line, limit, fontSize } = readPromptMetrics(live ?? probe);
+  if (!(line > 0) || !Number.isFinite(limit)) return command.length;
+  // Fast-path: when the visible element currently shows the full command at natural height, check its already-laid-out
+  // height before mutating `probe`. If unclipped (no chevron), that check is exact in both directions; if expanded
+  // (with chevron), fitting with the chevron guarantees fitting without it.
+  let wholeCheckedOverflow = false;
+  if (live && !live.style.height && (unclipped || expanded)) {
+    const liveFits = Math.round(live.offsetHeight / line) <= limit;
+    if (liveFits) return command.length;
+    if (unclipped) wholeCheckedOverflow = true;
+  }
+  return fitCommandWithMetrics(probe, command, line, limit, fontSize, wholeCheckedOverflow);
 }
 
 function outputOf(b: ToolCallBlock): string {

@@ -720,7 +720,7 @@ impl Inner {
       }
       "hostMessage" => {
         let (Some(view_id), Some(raw)) = (m.view_id, m.message) else { return };
-        let msg = HostMessage::from_raw(raw);
+        let msg = HostMessage::from_engine_raw(raw);
         let view = {
           let mut s = self.st.lock();
           let Some(a) = s.views.iter_mut().find(|a| a.view.view_id() == view_id) else { return };

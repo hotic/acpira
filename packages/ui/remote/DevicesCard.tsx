@@ -11,10 +11,11 @@ import { t } from '../i18n';
 import { deviceOrder, PATH_NAME, remoteAccessOp, unavailableKey, useRemoteAccess } from './access';
 import { MarkSvg } from '../chrome/marks';
 import { DeviceGlyph, PairingCore, usePairing } from './Pairing';
+import { FOOT_SQUARE } from './HostsCard';
 import { seenLine } from './seen';
 
-// The desktop app's devices card (desktop.css, devices.css): a phone button beside the gear at the session column's foot
-// opens a card rising from it. With no device yet it opens on pairing (remote/Pairing.tsx); otherwise on the device list,
+// The desktop app's devices card (desktop.css, devices.css): a phone button at the end of the session column's foot,
+// beside the host button (HostsCard.tsx), opens a card rising from the two. With no device yet it opens on pairing (remote/Pairing.tsx); otherwise on the device list,
 // whose "Add device" turns the card to pairing. A device that pairs holds the success moment, then its glyph flies into
 // its new row as the card becomes the list. Remote access off or not running is started as the card opens, the pairing
 // view waiting for its code meanwhile; only a start that failed, or a build without the gateway, shows one quiet note.
@@ -48,9 +49,8 @@ function PhoneGlyph({ online, pairing }: { online: boolean; pairing: boolean }) 
   </svg>;
 }
 
-// The foot row fills the column after the gear (chat/DesktopFrame.tsx AppMenu) at the session rows' height: the phone and
-// this computer's name right after the gear, the online count on the rows' right text edge, where their times end. A
-// short left pad keeps the phone close to the gear, so gear, phone and name read as one group
+// The mobile app's announcement fills the column after the foot's buttons (chat/DesktopFrame.tsx AppMenu) at the session
+// rows' height: the phone and the app's name, its badge on the rows' right text edge, where their times end
 const FOOT_ROW = 'flex min-h-row min-w-0 flex-1 items-center gap-gap rounded-md pr-2 pl-1 text-left text-2 text-fg-1 transition-colors hover:bg-hover focus-visible:bg-hover data-[popup-open]:bg-hover';
 
 /** Whether the foot shows the devices row: once the engine answered for remote access. Until remote access is on, the row
@@ -58,8 +58,21 @@ const FOOT_ROW = 'flex min-h-row min-w-0 flex-1 items-center gap-gap rounded-md 
  *  it (chat/DesktopFrame.tsx) */
 export const devicesShown = (view: RemoteAccessView | undefined): view is RemoteAccessView => !!view;
 
-/** The foot's devices row (this computer's name and how many devices are online) and its card */
-export function DevicesButton({ onOpenSettings }: { onOpenSettings?: (page?: SettingsPage) => void }) {
+/** This computer's name as its paired devices see it, after the gear in the foot's line: the gear and the name are this
+ *  computer, the buttons at the line's end what it is linked with. Nothing until remote access runs */
+export function FootName() {
+  const view = useRemoteAccess();
+  const name = view && !soon(view) ? view.gateway?.name : undefined;
+  return name ? <span className="min-w-0 truncate pl-1.5 text-2 text-fg-2" title={name}>{name}</span> : null;
+}
+
+/** Whether the foot's phone is the mobile app's announcement (a row of its own) rather than the square button */
+export const devicesSoon = (view: RemoteAccessView | undefined) => !!view && soon(view);
+
+/** The foot's phone button with its card. How many devices are online is the phone's presence notch and the button's
+ *  tooltip, as the host button beside it says its own state. `anchor`: what the card rises from (the foot's buttons
+ *  as a group, so both cards stand in one place) */
+export function DevicesButton({ onOpenSettings, anchor }: { onOpenSettings?: (page?: SettingsPage) => void; anchor?: RefObject<HTMLElement | null> }) {
   const view = useRemoteAccess();
   const [open, setOpen] = useState(false);
   if (!devicesShown(view)) return null;
@@ -68,18 +81,10 @@ export function DevicesButton({ onOpenSettings }: { onOpenSettings?: (page?: Set
   const online = devices.filter(d => d.online).length;
   const pairing = !!view.gateway?.pairing;
   const title = pairing ? t('devices.buttonPairing') : online ? t('devices.buttonOnline', { n: online }) : t('devices.title');
-  const name = view.gateway?.name ?? t('devices.title');
-  // Nothing paired yet: the name alone, since "no device online" would read as a fault
-  const state = online ? t('devices.online', { n: online }) : devices.length ? t('devices.noneOnline') : undefined;
   return <Popover.Root open={open} onOpenChange={setOpen}>
-    <Popover.Trigger render={<button type="button" title={title} aria-label={title} className={FOOT_ROW}>
-      <span className="-mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-2"><PhoneGlyph online={online > 0} pairing={pairing} /></span>
-      <span className="min-w-0 truncate">{name}</span>
-      {state && <span className="ml-auto shrink-0 text-3 text-fg-3">{state}</span>}
-    </button>} />
+    <Popover.Trigger render={<button type="button" title={title} aria-label={title} className={FOOT_SQUARE}><PhoneGlyph online={online > 0} pairing={pairing} /></button>} />
     <Popover.Portal>
-      {/* No collision padding: the foot sits closer to the window's edge than the shell's pad, as the gear's menu */}
-      <Popover.Positioner side="top" align="start" collisionPadding={0} className="w-(--dv-card-w)">
+      <Popover.Positioner side="top" align="end" anchor={anchor} className="w-(--dv-card-w)">
         <Popover.Popup aria-label={t('devices.title')} className="dv-card relative overflow-visible rounded-none border-0 bg-transparent p-0 shadow-none">
           <Card view={view} open={open} onClose={() => setOpen(false)} onOpenSettings={onOpenSettings} />
         </Popover.Popup>

@@ -1,35 +1,13 @@
 import { Component, createRef, useEffect, useRef, useState, type ReactNode } from 'react';
-import { cn } from '../ui/cn';
-import { Collapsible } from '../ui/Collapsible';
+import { Fold as RowFold, MOVE_EASE, still } from '../ui/Fold';
 
-// Rows move and step in through WAAPI, which the stylesheet's kill switches (motion=none, reduced motion) do not reach
-export const still = (el: Element) => !!el.closest('[data-motion="none"]') || matchMedia('(prefers-reduced-motion: reduce)').matches;
-const MOVE_EASE = 'cubic-bezier(.2,.7,.2,1)';
+export { still };
 // The rows that move: sessions, project headers, section labels, the desktop's "more" row
 const MOVING_ROWS = '[data-session], [data-project-row], [data-section-row], [data-more]';
 
-// A fold whose rows step in one after another as it opens, while the panel grows on Collapsible's curve. It wraps the
-// panel rather than sitting in it, so it stays mounted while a lazy panel releases its rows
-function FoldRows({ open, children }: { open: boolean; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const was = useRef(open);
-  useEffect(() => {
-    const el = ref.current;
-    if (open && !was.current && el && !still(el)) {
-      el.querySelectorAll<HTMLElement>(MOVING_ROWS).forEach((row, i) => {
-        if (row.getAnimations().some(a => a.id === 'flip')) return;
-        row.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }],
-          { duration: 220, delay: Math.min(i, 10) * 18, easing: MOVE_EASE, fill: 'backwards' });
-      });
-    }
-    was.current = open;
-  }, [open]);
-  return <div ref={ref} className="flex flex-col" data-fold data-open={open || undefined}>{children}</div>;
-}
-
-// A fold of the list: the panel on Collapsible's curve (released once closed, LazyPanelContext) with its rows stepping in
+// A fold of the list: its moving rows step in as the panel opens (ui/Fold.tsx)
 export function Fold({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
-  return <FoldRows open={open}><Collapsible.Section open={open}><div className={cn('flex flex-col', className)}>{children}</div></Collapsible.Section></FoldRows>;
+  return <RowFold open={open} rows={MOVING_ROWS} className={className}>{children}</RowFold>;
 }
 
 // A long run of rows (a project listing all of its sessions, a flat view) mounts by chunk: the first LEAD_ROWS are plain
@@ -73,47 +51,177 @@ export function RowChunk({ count, first, keep, children }: { count: number; firs
 // document first, so cancelling, measuring and animating row by row cost a restyle per row: with ~500 rows listed that
 // froze the column for most of a second on every new or deleted session (lab/session-list-perf). Only rows on screen
 // before or after the commit animate; the others land where they belong out of sight
-type FlipFirst = { tops: Map<string, number>; open: Set<Element> };
+type FlipFirst = { tops: Map<string, number>; known: Set<string>; open: Set<Element> };
 // Each row carries its own unique key: a project's full path, never its display name, which a local folder and one on an
 // SSH host (or two local folders) can share; with a shared key one row slid from the other's place
 const flipKey = (el: HTMLElement) => el.dataset.session
   ?? (el.dataset.projectRow !== undefined ? `p:${el.dataset.projectRow}`
     : el.dataset.sectionRow !== undefined ? `s:${el.dataset.sectionRow}`
     : `m:${el.dataset.more}`);
+
+// Off-screen `[data-session]` rows use `content-visibility: auto` on Chromium: calling `getBoundingClientRect()` on all
+// mounted rows forces Blink to style and lay out every skipped row twice per list edit. Binary search over the monotonic
+// vertical column restricts layout reads strictly to the visible viewport band (plus a slide-in margin).
+const isHiddenRect = (r: DOMRect) => r.width === 0 && r.height === 0 && r.top === 0 && r.bottom === 0;
+const EDGE_SCAN_PX = 160;
+
+// Rows inside a closed/closing fold (`grid-rows-[0fr]` + `overflow-hidden`) keep full unclipped DOMRects extending
+// past the following project header, breaking vertical monotonicity; in componentDidUpdate, newly opening folds also
+// start at 0fr and are animated by Fold.tsx rather than FlipRows.
+function inSkippedFold(el: HTMLElement, openFolds?: Set<Element>): boolean {
+  for (let fold = el.closest('[data-fold]'); fold; fold = fold.parentElement?.closest('[data-fold]') ?? null) {
+    if (!fold.hasAttribute('data-open')) return true;
+    if (openFolds && !openFolds.has(fold)) return true;
+  }
+  return false;
+}
+
+function viewportBand(box: HTMLElement): { above: number; below: number } {
+  const clip = box.closest('[role="listbox"]')?.getBoundingClientRect();
+  return {
+    above: Math.max(0, clip?.top ?? 0),
+    below: Math.min(innerHeight, clip?.bottom ?? innerHeight),
+  };
+}
+
+// First monotonic row index in `rows` whose bottom edge reaches or passes `targetY`.
+function lowerBoundRow(rows: NodeListOf<HTMLElement>, targetY: number, skip: (el: HTMLElement) => boolean): number {
+  let lo = 0;
+  let hi = rows.length;
+  const measure = (i: number): DOMRect | undefined => {
+    const el = rows[i]!;
+    if (skip(el)) return undefined;
+    const r = el.getBoundingClientRect();
+    return isHiddenRect(r) ? undefined : r;
+  };
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    let r = measure(mid);
+    if (!r) {
+      let probe = mid + 1;
+      while (probe < hi && !(r = measure(probe))) probe++;
+      if (probe < hi && r) {
+        if (r.bottom < targetY) lo = probe + 1;
+        else hi = mid;
+        continue;
+      }
+      probe = mid - 1;
+      while (probe >= lo && !(r = measure(probe))) probe--;
+      if (probe >= lo && r) {
+        if (r.bottom < targetY) lo = mid + 1;
+        else hi = probe;
+        continue;
+      }
+      return hi;
+    }
+    if (r.bottom < targetY) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 export class FlipRows extends Component<{ on: boolean; layout: string; children: ReactNode }> {
   box = createRef<HTMLDivElement>();
+  // Track flip animations we started per element so we cancel only those without `box.getAnimations({ subtree: true })`
+  // and exclude mid-flight translated rows from binary-search monotonicity pivots.
+  active = new Map<HTMLElement, Animation>();
+  private track(el: HTMLElement, anim: Animation | undefined) {
+    if (!anim) return;
+    this.active.set(el, anim);
+    const drop = () => { if (this.active.get(el) === anim) this.active.delete(el); };
+    anim.addEventListener?.('finish', drop, { once: true });
+    anim.addEventListener?.('cancel', drop, { once: true });
+  }
+  componentWillUnmount() {
+    for (const a of this.active.values()) a.cancel();
+    this.active.clear();
+  }
   getSnapshotBeforeUpdate(prev: Readonly<{ on: boolean; layout: string }>): FlipFirst | null {
     const box = this.box.current;
     if (!prev.on || !this.props.on || prev.layout === this.props.layout || !box || still(box)) return null;
+    const { above, below } = viewportBand(box);
+    if (below <= above) return null;
+    const rows = box.querySelectorAll<HTMLElement>(MOVING_ROWS);
+    if (!rows.length) return null;
+    // Record all existing row keys via pure dataset reads (no layout) so an off-screen row moving into view never fades like a new row.
+    const known = new Set<string>();
+    for (let i = 0; i < rows.length; i++) known.add(flipKey(rows[i]!));
+    const margin = Math.max(300, below - above);
+    const bandTop = above - margin;
+    const bandBottom = below + margin;
     const tops: FlipFirst['tops'] = new Map();
-    for (const el of box.querySelectorAll<HTMLElement>(MOVING_ROWS)) tops.set(flipKey(el), el.getBoundingClientRect().top);
-    return { tops, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
+    const skip = (el: HTMLElement) => this.active.has(el) || inSkippedFold(el);
+    const start = lowerBoundRow(rows, bandTop, skip);
+    for (let i = start; i < rows.length; i++) {
+      const el = rows[i]!;
+      if (skip(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (isHiddenRect(r)) continue;
+      if (r.top > bandBottom) break;
+      tops.set(flipKey(el), r.top);
+    }
+    // Always snapshot any rows currently mid-slide so a restarting animation resumes from its on-screen position.
+    for (const el of this.active.keys()) {
+      if (!box.contains(el) || inSkippedFold(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (!isHiddenRect(r)) tops.set(flipKey(el), r.top);
+    }
+    return { tops, known, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
   }
   componentDidUpdate(_prev: unknown, _state: unknown, first: FlipFirst | null) {
     const box = this.box.current;
     if (!first || !box) return;
-    // One lookup for the whole list: el.getAnimations() per row restyles again after every cancel
-    for (const a of box.getAnimations({ subtree: true })) if (a.id === 'flip') a.cancel();
-    // The visible band: the list's scroller (the listbox around this box) within the window
-    const clip = box.closest('[role="listbox"]')?.getBoundingClientRect();
-    const [above, below] = [Math.max(0, clip?.top ?? 0), Math.min(innerHeight, clip?.bottom ?? innerHeight)];
+    if (this.active.size) {
+      for (const a of this.active.values()) a.cancel();
+      this.active.clear();
+    }
+    const { above, below } = viewportBand(box);
+    if (below <= above) return;
+    const rows = box.querySelectorAll<HTMLElement>(MOVING_ROWS);
+    if (!rows.length) return;
     const seen = (top: number, height: number) => top + height > above && top < below;
+    const skip = (el: HTMLElement) => inSkippedFold(el, first.open);
     const slides: [HTMLElement, number][] = [];
     const entries: HTMLElement[] = [];
-    for (const el of box.querySelectorAll<HTMLElement>(MOVING_ROWS)) {
-      const { top, height } = el.getBoundingClientRect();
+    const start = lowerBoundRow(rows, above, skip);
+    // Catch rows that were visible before commit and slid above the viewport, stopping on geometry rather than the first new row.
+    for (let i = start - 1; i >= 0; i--) {
+      const el = rows[i]!;
+      if (skip(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (isHiddenRect(r)) continue;
       const was = first.tops.get(flipKey(el));
-      if (was !== undefined) {
-        if (Math.abs(was - top) > 0.5 && (seen(top, height) || seen(was, height))) slides.push([el, was - top]);
+      if (was !== undefined && seen(was, r.height)) {
+        if (Math.abs(was - r.top) > 0.5) slides.push([el, was - r.top]);
         continue;
       }
-      // The rows of a fold opening in this commit are FoldRows'
-      const fold = el.closest('[data-fold]');
-      if (fold && !first.open.has(fold)) continue;
-      if (seen(top, height)) entries.push(el);
+      if (r.bottom < above - EDGE_SCAN_PX) break;
     }
-    for (const [el, dy] of slides) el.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { id: 'flip', duration: 260, easing: MOVE_EASE });
-    for (const el of entries) el.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], { id: 'flip', duration: 220, easing: MOVE_EASE });
+    // Measure visible rows plus any rows pushed past the bottom edge that were previously visible.
+    for (let i = start; i < rows.length; i++) {
+      const el = rows[i]!;
+      if (skip(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (isHiddenRect(r)) continue;
+      const key = flipKey(el);
+      const was = first.tops.get(key);
+      if (r.top >= below) {
+        if (was !== undefined && seen(was, r.height)) {
+          if (Math.abs(was - r.top) > 0.5) slides.push([el, was - r.top]);
+          continue;
+        }
+        if (r.top >= below + EDGE_SCAN_PX) break;
+        continue;
+      }
+      if (was !== undefined) {
+        if (Math.abs(was - r.top) > 0.5 && (seen(r.top, r.height) || seen(was, r.height))) slides.push([el, was - r.top]);
+        continue;
+      }
+      if (first.known.has(key)) continue;
+      if (seen(r.top, r.height)) entries.push(el);
+    }
+    for (const [el, dy] of slides) this.track(el, el.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { id: 'flip', duration: 260, easing: MOVE_EASE }));
+    for (const el of entries) this.track(el, el.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], { id: 'flip', duration: 220, easing: MOVE_EASE }));
   }
   render() { return <div ref={this.box} className="contents">{this.props.children}</div>; }
 }

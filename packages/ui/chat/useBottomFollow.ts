@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
-import { pinTranscriptBottom } from './sliceScroll';
+import { clearSelfScroll, markSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
 import { anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, SCROLL_INTENT_MS, scrollerUsable, type ReadingAnchor } from './promptStuck';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
@@ -63,12 +63,17 @@ export function useFollowing(): boolean {
 // so a stream chunk arriving mid-toggle cannot re-arm content-growth pinning while the fold is still opening
 const FOLD_SETTLE_MS = 400;
 const DRAG_SLOP_PX = 8;
+// Throttle reading-anchor DOM walks during active scrolling; flushed eagerly on window pointerdown or settle
+const READ_THROTTLE_MS = 64;
 
 export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: unknown): FollowState {
   const pinned = useRef(true);
   const untouched = useRef(true);
   const holding = useRef(-Infinity);
   const holdingDown = useRef(false);
+  const usableRef = useRef(false);
+  const roObservingRef = useRef(false);
+  const markSelfPinned = useRef<((top: number) => void) | undefined>(undefined);
   const [follow] = useState(() => new FollowState());
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -98,11 +103,49 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     let reading: ReadingAnchor | undefined;
     // The offset the last such move left, to tell its scroll event from the reader's
     let heldTop: number | undefined;
+    let readTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastReadAt = -Infinity;
+    let readPending = false;
+    const clearRead = () => {
+      readPending = false;
+      if (readTimer !== undefined) { clearTimeout(readTimer); readTimer = undefined; }
+    };
     const read = (usable?: boolean) => {
+      clearRead();
       const body = content.current;
       reading = body && !pinned.current && (usable ?? scrollerUsable(el)) ? readingAnchor(body, el) : undefined;
+      if (reading) lastReadAt = performance.now();
+    };
+    const scheduleRead = () => {
+      if (pinned.current) { clearRead(); reading = undefined; return; }
+      const now = performance.now();
+      const elapsed = now - lastReadAt;
+      if (elapsed >= READ_THROTTLE_MS) {
+        read(true);
+        return;
+      }
+      readPending = true;
+      if (readTimer !== undefined) return;
+      readTimer = setTimeout(() => {
+        readTimer = undefined;
+        if (readPending && !pinned.current) read();
+      }, READ_THROTTLE_MS - elapsed);
+    };
+    const flushRead = () => {
+      if (readPending && !pinned.current) read();
+    };
+    // Skip the expensive readingAnchor() tree walk during scrolled-up streaming when the existing anchor stayed put.
+    const refreshReadAfterGrowth = (usable?: boolean) => {
+      if (pinned.current || !(usable ?? scrollerUsable(el))) { clearRead(); reading = undefined; return; }
+      if (!readPending && reading) {
+        const at = readingOffset(reading, el);
+        if (at !== undefined && Math.abs(at - reading.at) < 0.5) return;
+      }
+      read(true);
     };
     const hold = () => {
+      // Never re-read after a re-wrap has already laid out: drop any pending read timer so the pre-rewrap anchor stays intact.
+      clearRead();
       const at = reading && readingOffset(reading, el);
       if (at === undefined) return read(true);
       const shift = at - reading!.at;
@@ -110,26 +153,40 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       el.scrollTop += shift;
       heldTop = el.scrollTop;
     };
+    let lastTop = 0;
+    markSelfPinned.current = (top: number) => {
+      lastTop = top;
+      markSelfScroll(el, top);
+    };
     const pin = (usable?: boolean) => {
       const body = content.current;
-      if (!body || !pinned.current || !(usable ?? scrollerUsable(el)) || !pinTranscriptBottom(el, body)) return false;
+      if (!body || !pinned.current || !(usable ?? scrollerUsable(el))) return false;
+      if (!pinTranscriptBottom(el, body)) return false;
+      const afterTop = el.scrollTop;
+      lastTop = afterTop;
+      // Arm unconditionally whenever pinTranscriptBottom wrote scrollTop or marginTop: clearing marginTop
+      // can briefly clamp scrollTop and queue an async scroll event even when afterTop returns to prevTop.
+      markSelfScroll(el, afterTop);
       syncAnchor();
       return true;
     };
     let lastH = -1;
     // Only re-pin when the scroller's height changes; a width-only resize (or WebKit's scrollbar gutter settling)
     // must not snap the view while a fold opens under the pointer.
-    const syncBox = () => {
-      const h = el.clientHeight;
+    const syncBox = (entries?: ResizeObserverEntry[]) => {
+      const rect = entries?.[entries.length - 1]?.contentRect;
+      const h = rect ? rect.height : el.clientHeight;
+      const w = rect ? rect.width : el.clientWidth;
+      usableRef.current = h >= 1 && w >= 1;
       if (h <= 0 || h === lastH) return;
       const had = lastH > 0;
       lastH = h;
-      if (had) pin();
+      if (had) pin(usableRef.current);
     };
     syncBox();
     pin();
     // A hidden sidebar collapses the scroller to no box and fires a scroll that looks like "left the bottom".
-    let lastTop = el.scrollTop;
+    lastTop = el.scrollTop;
     // The reader's own scrolling: a pointer held on the scroller (its scrollbar, a selection drag), or a wheel, touch or
     // key within SCROLL_INTENT_MS; any other upward scroll is a clamp and is pinned back (see followsBottom)
     let pointerDown = false;
@@ -159,10 +216,20 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     };
     const metrics = { clientHeight: 0, scrollHeight: 0, scrollTop: 0 };
     const onScroll = () => {
+      const user = intent();
+      // Skip all async scroll events emitted by our own pin() / restoreSliceScroll() while untouched at the tail:
+      // stays active across double writes (margin clear + re-pin) for 2 rAFs and clears immediately on user input.
+      if (pinned.current && !user && untouched.current && !anchor) {
+        const selfTop = peekSelfScroll(el);
+        if (selfTop !== undefined) {
+          lastTop = selfTop;
+          return;
+        }
+      }
+      clearSelfScroll(el);
       metrics.clientHeight = el.clientHeight;
       if (metrics.clientHeight < 1 || el.clientWidth < 1) return;
       const was = pinned.current;
-      const user = intent();
       // A re-wrap that shortens the transcript (a pane closing or narrowing beside it) clamps the offset of a reader
       // parked near the tail, and WebKit delivers that clamp's scroll before the observer reports the new width: taken
       // as the reader reaching the bottom, it pinned the tail and the hold below never ran. It belongs to the re-wrap
@@ -183,7 +250,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       if (!adjusted) syncAnchor();
       if (lastTop !== heldTop) {
         heldTop = undefined;
-        read(true);
+        scheduleRead();
       }
     };
     // Whether the browser has clamped the offset since the reader's last input: content above a held tail shrank (a
@@ -192,6 +259,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     let clamping = false;
     let seenTop = el.scrollTop;
     const touched = () => {
+      clearSelfScroll(el);
       pendingWheelUp = false;
       untouched.current = false;
       intentAt = holding.current = performance.now();
@@ -236,6 +304,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     // A history slice can prepend before the wheel's scroll event arrives, making the corrected offset look like a
     // downward scroll. Release on upward wheel intent itself, but only when the thread takes the vertical gesture.
     const moved = (event: WheelEvent | TouchEvent) => {
+      clearSelfScroll(el);
       intentAt = performance.now();
       anchor = undefined;
       pendingWheelUp = false;
@@ -270,7 +339,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       }
       if (untouched.current) {
         pin();
-        if (!rewrap) read();
+        if (!rewrap) refreshReadAfterGrowth();
         return;
       }
       if (!scrollerUsable(el)) return;
@@ -297,13 +366,18 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       if (el.scrollTop < seenTop - 0.5) clamping = true;
       if (atBottom && clamping) pin();
       seenTop = el.scrollTop;
-      if (!rewrap || pinned.current) read();
+      if (!rewrap || pinned.current) refreshReadAfterGrowth(true);
     };
+    const touchStart = () => { clearSelfScroll(el); };
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('pointerdown', pressed, { passive: true });
     el.addEventListener('keydown', typed);
     el.addEventListener('wheel', moved, { passive: true });
+    el.addEventListener('touchstart', touchStart, { passive: true });
     el.addEventListener('touchmove', moved, { passive: true });
+    // Flush any throttled reading-anchor before a splitter drag, panel toggle, or shortcut changes the thread width
+    window.addEventListener('pointerdown', flushRead, { capture: true, passive: true });
+    window.addEventListener('keydown', flushRead, { capture: true, passive: true });
     // The release or a selection drag leaving the scroller can land outside it
     window.addEventListener('pointermove', dragged, { passive: true });
     window.addEventListener('pointerup', released, { passive: true });
@@ -311,15 +385,25 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     const box = new ResizeObserver(syncBox);
     box.observe(el);
     const body = new ResizeObserver(grew);
-    if (content.current) body.observe(content.current, { box: 'border-box' });
+    if (content.current) {
+      body.observe(content.current, { box: 'border-box' });
+      roObservingRef.current = true;
+    }
     return () => {
+      roObservingRef.current = false;
+      markSelfPinned.current = undefined;
+      clearSelfScroll(el);
+      clearRead();
       box.disconnect();
       body.disconnect();
       el.removeEventListener('scroll', onScroll);
       el.removeEventListener('pointerdown', pressed);
       el.removeEventListener('keydown', typed);
       el.removeEventListener('wheel', moved);
+      el.removeEventListener('touchstart', touchStart);
       el.removeEventListener('touchmove', moved);
+      window.removeEventListener('pointerdown', flushRead, { capture: true });
+      window.removeEventListener('keydown', flushRead, { capture: true });
       window.removeEventListener('pointermove', dragged);
       window.removeEventListener('pointerup', released);
       window.removeEventListener('pointercancel', cancelled);
@@ -341,14 +425,23 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     holding.current = -Infinity;
     holdingDown.current = false;
     follow.set(true);
-    if (content.current) pinTranscriptBottom(el, content.current);
+    if (content.current && pinTranscriptBottom(el, content.current)) {
+      markSelfPinned.current?.(el.scrollTop);
+    }
   }, [prompt]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !pinned.current || holdingDown.current || performance.now() - holding.current < FOLD_SETTLE_MS) return;
-    if (!scrollerUsable(el)) return;
-    if (content.current) pinTranscriptBottom(el, content.current);
+    const wasUntouched = untouched.current;
     untouched.current = true;
+    // When ResizeObserver already observes content's border-box and the thread is untouched & pinned, let
+    // ResizeObserver(grew) pin right after the frame's single layout pass (before paint) rather than forcing
+    // a synchronous full-transcript layout inside every streaming commit.
+    if (roObservingRef.current && wasUntouched && usableRef.current) return;
+    if (!scrollerUsable(el)) return;
+    if (content.current && pinTranscriptBottom(el, content.current)) {
+      markSelfPinned.current?.(el.scrollTop);
+    }
   }, changes);
   return follow;
 }

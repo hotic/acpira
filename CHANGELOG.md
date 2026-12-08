@@ -11,6 +11,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.1.14] - 2026-12-06
+
+### Added
+
+- A source control tab in the tool panel lists the project folders' repositories, nested ones and their work trees. It stages, unstages, discards to the trash, commits, amends, pulls, pushes and switches branches, on SSH folders too (a paired phone may only read). A commit in the graph opens its files as diff tabs or review cards, and the message box drafts a commit message with the built-in agent's fast model. On the files layout the explorer switches between the tree and source control.
+- Oh My Pi (`omp acp`) as a built-in agent: install, updates from omp's release feed, Windows lookup, read-only `plan` for consult rounds, shared config and sign-in labels, on the phones too. Each shell output shows once.
+- Droid 1.27.0 and later take steering: a message sent mid-turn joins the running turn, and a refused steer goes back to its place in the queue.
+- Renaming a session offers a wand that suggests a title with the built-in agent's fast model, on the desktop and on iOS, Android and HarmonyOS. A missing model source or an empty session says why.
+- Sessions on an SSH host can be forked to this machine ("Use this machine's agent") up to the last reply, and their attention rings this machine's chime, notifications and paired phones once.
+- The session column foot gets a host button listing the hosts this machine reaches, the machines reaching it over SSH, and failures.
+- Remote Access takes own relays, each with its own token, with the public relays as a fallback unless turned off. The lowest-latency relay is picked with direct LAN paths first, and the gateway keeps its UDP port across restarts so phones' saved addresses stay valid. Relays are checked before they are saved, and tokens reach phones in the pairing reply, never typed on the phone or printed in logs.
+- The turn in flight on the phone: iOS shows it as a Live Activity on the lock screen and in the Dynamic Island (the gateway needs an APNs key), Android as a Live Update whose notice answers a waiting permission with Allow / Reject.
+- Plugins: `rows/set` adds rows to matching project groups of the session list, `view/set` / `view/delete` host memory-only plugin sessions whose composer can be gated or routed to the plugin, `ui/composer` takes attachments and `ui/open` navigates.
+- Shortcuts for send, answer submit (from anywhere in the question card) and archive (Cmd+Shift+E). Session rows get an archive toggle on hover.
+- Code viewers size their text with Ctrl/⌘ + wheel, kept for every viewer. Panel tabs get a right-click menu to close the others or those to the right.
+- Codex: codex-acp 2.x MCP calls are recognised as Acpira's tools, and Codex's computer use reads as computer acts.
+- Antigravity: an idle swarm worker waiting on its board reads as standby with its timer stopped, and board reads and swarm status rows are filled from disk.
+- iOS, Android and HarmonyOS: a text size setting in five steps, each agent's account quotas on its settings page, SVG files drawn and PDFs read in the file page, and pulling the session list probes the link and resyncs.
+
+### Changed
+
+- Streaming costs less end to end. The engine re-encodes only what a chunk changed, the desktop app and VS Code route and batch messages without scanning whole views, and the chat keeps settled turns stable, renders plain Markdown statically, highlights only the diff rows on screen, loads the browser panel, settings and onboarding as separate chunks, and keeps typing, rows and effects off forced layout.
+- Only agents that are switched on and installed are offered where a session starts. A missing CLI comes back by itself once it is found. The phones follow the same rule.
+- The plan dock drops the priority glyphs, and its collapsed form keeps one row that swaps with the next entry.
+- Effort comes before Fast in model chips on every client, Droid's included. Ergo models carry the AWS mark.
+- Computer use hands the front back to the app being worked in when a step brought its target forward.
+
+### Fixed
+
+- A model, mode or option switch that never answers fails after a wait instead of parking prompts, resume and load wait a bounded time, and a turn that ignores cancel has its process closed (a second Stop closes at once). Hermes's bare `not_found` reads as a session gone.
+- A session copy promoted from another machine starts on this machine's account, a stalled copy is listed as failed, and taking a copy over stops the owner's running turn so two agents never write one folder.
+- Remote Access: a phone's presence probe no longer evicts its live session, and phones redial at once when the network returns, keep a newer healthy link and probe the link on return instead of racing a teardown.
+- Droid: Acpira's own tools are recognised under Droid's MCP naming, and `ask_agent` from Droid is tracked as a relay call.
+- Storage cleanups run one at a time, and a scan started earlier can no longer overwrite a newer result.
+- Plugin frames stay bound when the page moves them.
+- Desktop app (WebKit): a reply no longer paints blank on a session switch, scroll edge fades show, a restored screenshot paints at once, and the thread no longer dims while a picked session loads.
+- Linux (preview): the AppImage bundles GStreamer so audio playback no longer aborts WebKitGTK, and a window whose web process ended reloads.
+- A folder opened under the file tree's sticky stack stays under the pointer.
+- Phones: `.mts` files read as TypeScript, text selection and share previews stay stable, an unsent first prompt survives leaving the page, and iOS inline links are hit where they are drawn.
+
 ## [2.1.13] - 2026-12-03
 
 ### Added

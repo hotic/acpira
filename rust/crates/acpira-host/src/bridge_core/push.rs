@@ -145,7 +145,7 @@ impl MsgBatch {
         let idle = self.running.replace(*running) != Some(false) && !*running;
         switched || idle
       }
-      HostMsg::DeleteSessionResult { .. } => true,
+      HostMsg::DeleteSessionResult { .. } | HostMsg::SuggestSessionTitleResult { .. } => true,
       _ => false,
     };
     let key = m.batch_key();

@@ -5,6 +5,24 @@
 
 use acpira_mobile as m;
 
+/// An own relay of a computer and the token it asks for (acpira-mobile `RelayToken`)
+#[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayToken {
+  pub url: String,
+  pub token: String,
+}
+
+impl From<m::RelayToken> for RelayToken {
+  fn from(r: m::RelayToken) -> Self {
+    RelayToken { url: r.url, token: r.token }
+  }
+}
+
+fn relay_tokens(from: Vec<m::RelayToken>) -> Vec<RelayToken> {
+  from.into_iter().map(Into::into).collect()
+}
+
 /// Who to dial (acpira-mobile `ComputerAddr`): a computer's EndpointId and where it was last seen
 #[cfg_attr(target_env = "ohos", napi_derive_ohos::napi(object))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +30,8 @@ pub struct Computer {
   pub id: String,
   pub relay: Option<String>,
   pub addrs: Vec<String>,
+  /// The computer's own relays that ask for a token, as a pairing or an `addresses` event gave them
+  pub relay_tokens: Option<Vec<RelayToken>>,
 }
 
 /// A computer with its name: what a pairing link names (`LinkTicket`) and what a pairing answers (`Paired`)
@@ -22,6 +42,8 @@ pub struct NamedComputer {
   pub name: String,
   pub relay: Option<String>,
   pub addrs: Vec<String>,
+  /// The computer's own relays that ask for a token (a pairing's answer only), kept with the computer
+  pub relay_tokens: Vec<RelayToken>,
 }
 
 /// The gateway's greeting on a new link
@@ -43,6 +65,8 @@ pub struct LinkEvent {
   pub relay: Option<String>,
   pub addrs: Option<Vec<String>>,
   pub what: Option<String>,
+  /// With `addresses`: the computer's own relays that ask for a token, the whole set
+  pub relay_tokens: Option<Vec<RelayToken>>,
 }
 
 /// The last failed dial to a computer (acpira-mobile `DialReport`): `step` is `dial` (the computer never answered) or
@@ -97,19 +121,20 @@ pub fn path_name(p: m::LinkPath) -> String {
 
 impl From<Computer> for m::ComputerAddr {
   fn from(c: Computer) -> Self {
-    m::ComputerAddr { id: c.id, relay: c.relay, addrs: c.addrs }
+    let relay_tokens = c.relay_tokens.unwrap_or_default().into_iter().map(|r| m::RelayToken { url: r.url, token: r.token }).collect();
+    m::ComputerAddr { id: c.id, relay: c.relay, addrs: c.addrs, relay_tokens }
   }
 }
 
 impl From<m::LinkTicket> for NamedComputer {
   fn from(t: m::LinkTicket) -> Self {
-    NamedComputer { id: t.id, name: t.name, relay: t.relay, addrs: t.addrs }
+    NamedComputer { id: t.id, name: t.name, relay: t.relay, addrs: t.addrs, relay_tokens: vec![] }
   }
 }
 
 impl From<m::Paired> for NamedComputer {
   fn from(p: m::Paired) -> Self {
-    NamedComputer { id: p.id, name: p.name, relay: p.relay, addrs: p.addrs }
+    NamedComputer { id: p.id, name: p.name, relay: p.relay, addrs: p.addrs, relay_tokens: relay_tokens(p.relay_tokens) }
   }
 }
 
@@ -121,10 +146,10 @@ impl From<m::Welcome> for Greeting {
 
 impl From<m::LinkEvent> for LinkEvent {
   fn from(e: m::LinkEvent) -> Self {
-    let none = LinkEvent { kind: String::new(), line: None, relay: None, addrs: None, what: None };
+    let none = LinkEvent { kind: String::new(), line: None, relay: None, addrs: None, what: None, relay_tokens: None };
     match e {
       m::LinkEvent::Envelope { line } => LinkEvent { kind: "envelope".into(), line: Some(line), ..none },
-      m::LinkEvent::Addresses { relay, addrs } => LinkEvent { kind: "addresses".into(), relay, addrs: Some(addrs), ..none },
+      m::LinkEvent::Addresses { relay, addrs, relay_tokens: given } => LinkEvent { kind: "addresses".into(), relay, addrs: Some(addrs), relay_tokens: Some(relay_tokens(given)), ..none },
       m::LinkEvent::Denied { what } => LinkEvent { kind: "denied".into(), what: Some(what), ..none },
     }
   }
@@ -316,7 +341,7 @@ mod tests {
 
   #[test]
   fn events_carry_their_fields() {
-    let e = LinkEvent::from(m::LinkEvent::Addresses { relay: None, addrs: vec!["10.0.2.2:1".into()] });
+    let e = LinkEvent::from(m::LinkEvent::Addresses { relay: None, addrs: vec!["10.0.2.2:1".into()], relay_tokens: vec![] });
     assert_eq!(e.kind, "addresses");
     assert_eq!(e.addrs, Some(vec!["10.0.2.2:1".to_owned()]));
     assert_eq!(LinkEvent::from(m::LinkEvent::Envelope { line: "{}".into() }).line.as_deref(), Some("{}"));

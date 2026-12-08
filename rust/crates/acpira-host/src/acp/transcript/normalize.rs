@@ -737,10 +737,19 @@ mod retitled_row_tests {
     apply_update(&mut s, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "m", "title": "Run post_message", "status": "completed" }));
     let b = row(&mut s, "m");
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.sendMessage"), Some("@core Ready for sheet.rs")));
+    assert_eq!(b.content, Some(ToolContent::Text { text: "@core Ready for `sheet.rs`\nmore".into() }));
 
     apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "w", "title": "Run swarm_wait", "kind": "other", "rawInput": { "mentions_only": true, "since": 15 } }));
     let b = row(&mut s, "w");
-    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.awaitSubagent"), None));
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.awaitSubagent"), Some("#15")));
+
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "rb", "title": "Run read_board", "kind": "other", "rawInput": { "since": 15 } }));
+    let b = row(&mut s, "rb");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.readBoard"), Some("#15+")));
+
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "sk", "title": "Run swarm", "kind": "other", "rawInput": { "action": "kill", "name": "core" } }));
+    let b = row(&mut s, "sk");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.stopSubagent"), Some("core")));
 
     apply_update(&mut s, &json!({ "sessionUpdate": "tool_call", "toolCallId": "t", "title": "Run manage_task", "kind": "other", "rawInput": { "Action": "kill", "TaskId": "02aac3d6/task-166" } }));
     let b = row(&mut s, "t");

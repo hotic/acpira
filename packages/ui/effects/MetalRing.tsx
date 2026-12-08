@@ -155,18 +155,26 @@ function glowStyle(geo: RingGeometry, pad: number, theme: MetalTheme): CSSProper
   };
 }
 
-interface GlowAssets {
-  key: string;
+interface GlowBaseSprites {
   pad: number;
   dpr: number;
   haloBase: HTMLCanvasElement;
-  haloTinted: HTMLCanvasElement;
-  haloTint: string;
   catchBase: HTMLCanvasElement;
-  catchTinted: HTMLCanvasElement;
-  catchTint: string;
   ringMask: HTMLCanvasElement;
 }
+
+interface GlowAssets extends GlowBaseSprites {
+  key: string;
+  haloTinted: HTMLCanvasElement;
+  haloTint: string;
+  catchTinted: HTMLCanvasElement;
+  catchTint: string;
+}
+
+// Small LRU of immutable pre-blurred base sprites & masks: SendButton unmounts MetalRing when empty and remounts
+// on the first keystroke, so reusing the base canvases avoids re-running 6 offscreen shadowBlur passes synchronously.
+const GLOW_CACHE_MAX = 4;
+const glowBaseCache = new Map<string, GlowBaseSprites>();
 
 function makeCanvas(w: number, h: number): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -177,11 +185,8 @@ function makeCanvas(w: number, h: number): HTMLCanvasElement {
 
 function disposeGlowAssets(a: GlowAssets | null) {
   if (!a) return;
-  a.haloBase.width = a.haloBase.height = 0;
   a.haloTinted.width = a.haloTinted.height = 0;
-  a.catchBase.width = a.catchBase.height = 0;
   a.catchTinted.width = a.catchTinted.height = 0;
-  a.ringMask.width = a.ringMask.height = 0;
 }
 
 // Pre-render one white blurred stroke stack in device pixels via off-canvas shadow casting so each live frame only
@@ -263,18 +268,30 @@ function ensureGlowAssets(ref: { current: GlowAssets | null }, geo: RingGeometry
   }
   disposeGlowAssets(ref.current);
   ref.current = null;
-  const { haloHalf, streakHalf, haloReach, catchReach, pad } = glowMetrics(geo, scale);
-  const haloBase = buildSprite(haloHalf, HALO, haloReach, scale, dpr);
-  const catchBase = buildSprite(streakHalf, CATCH, catchReach, scale, dpr, FADE_R);
-  const ringMask = buildRingMask(geo, pad, dpr);
-  if (!haloBase || !catchBase || !ringMask) return null;
-  if (target.width !== ringMask.width) target.width = ringMask.width;
-  if (target.height !== ringMask.height) target.height = ringMask.height;
+  let base = glowBaseCache.get(key);
+  if (base) {
+    glowBaseCache.delete(key);
+    glowBaseCache.set(key, base);
+  } else {
+    const { haloHalf, streakHalf, haloReach, catchReach, pad } = glowMetrics(geo, scale);
+    const haloBase = buildSprite(haloHalf, HALO, haloReach, scale, dpr);
+    const catchBase = buildSprite(streakHalf, CATCH, catchReach, scale, dpr, FADE_R);
+    const ringMask = buildRingMask(geo, pad, dpr);
+    if (!haloBase || !catchBase || !ringMask) return null;
+    base = { pad, dpr, haloBase, catchBase, ringMask };
+    if (glowBaseCache.size >= GLOW_CACHE_MAX) {
+      const oldestKey = glowBaseCache.keys().next().value;
+      // Drop from cache without zeroing canvas dims: a still-mounted sibling ring may still reference it.
+      if (oldestKey !== undefined) glowBaseCache.delete(oldestKey);
+    }
+    glowBaseCache.set(key, base);
+  }
+  if (target.width !== base.ringMask.width) target.width = base.ringMask.width;
+  if (target.height !== base.ringMask.height) target.height = base.ringMask.height;
   const created: GlowAssets = {
-    key, pad, dpr,
-    haloBase, haloTinted: makeCanvas(haloBase.width, haloBase.height), haloTint: '',
-    catchBase, catchTinted: makeCanvas(catchBase.width, catchBase.height), catchTint: '',
-    ringMask,
+    key, ...base,
+    haloTinted: makeCanvas(base.haloBase.width, base.haloBase.height), haloTint: '',
+    catchTinted: makeCanvas(base.catchBase.width, base.catchBase.height), catchTint: '',
   };
   ref.current = created;
   return created;
@@ -399,15 +416,18 @@ function stepGlow(ring: Ring, st: GlowState, a: GlowAssets, target: HTMLCanvasEl
   const p = edgePoint(s, geo, inset, 0), x = p.x, y = p.y;
   const q = edgePoint(s, geo, inset, S * scale), qx = q.x, qy = q.y;
 
-  // Tint: the ring's colour under the halo; dark holds each colour 2 s and normalises it to full brightness
+  // Tint: the ring's colour under the halo; dark holds each colour 2 s and normalises it to full brightness.
+  // Only evaluate sample() when starting a new tint tween so dark mode skips 50 snoise calls/frame during tintHold.
   const light = theme === 'light';
-  const px = sample(ring, x, y, st.sampleT), seen: RGB = [px[0]!, px[1]!, px[2]!];
   if (!st.tint) {
-    st.tintFrom = [...seen]; st.tintTo = [...seen]; st.tint = tween(0, 1, 400, now, false); st.tintHold = light ? 0 : now + 2000;
+    const px = sample(ring, x, y, st.sampleT);
+    st.tintFrom = [px[0]!, px[1]!, px[2]!]; st.tintTo = [px[0]!, px[1]!, px[2]!];
+    st.tint = tween(0, 1, 400, now, false); st.tintHold = light ? 0 : now + 2000;
   } else if (st.tint.done && (light || now >= st.tintHold)) {
+    const px = sample(ring, x, y, st.sampleT);
     const k = st.tint.val;
     st.tintFrom = light ? st.tintFrom.map((v, i) => v + (st.tintTo[i]! - v) * k) as RGB : [...st.tintTo];
-    st.tintTo = seen; st.tint = tween(0, 1, 400, now, false);
+    st.tintTo = [px[0]!, px[1]!, px[2]!]; st.tint = tween(0, 1, 400, now, false);
     if (!light) st.tintHold = now + 2000;
   }
   const k = run(st.tint, now);

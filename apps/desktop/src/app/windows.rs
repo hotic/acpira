@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use acpira_desktop::client::ShellView;
 use acpira_desktop::window_state::{Bounds, Placement, WindowEntry, placeable};
@@ -16,10 +16,6 @@ use super::platform::open_outside;
 use super::{App, ChatWindowOpen, allowed_navigation, app, first_url, log, log_arc};
 use crate::browser::BrowserPanelWindow;
 use crate::chat_window::{ChatWindow, page_url};
-
-// Content-process recovery times its repeats on macOS and Windows
-#[cfg(any(target_os = "macos", windows))]
-use std::time::Instant;
 
 impl App {
   pub fn windows(&self) -> Vec<Arc<ChatWindow>> {
@@ -249,10 +245,27 @@ impl App {
   /// triggers a clean reload outside the COM callback, capped per window so a deterministic crash cannot loop forever
   #[cfg(windows)]
   pub fn page_process_failed(&self, label: &str, info: crate::win::ProcessFailed) {
+    log(&format!("page {label}: webview2 process failed ({})", info.summary()));
+    if info.reloadable {
+      self.schedule_crash_reload(label);
+    }
+  }
+
+  /// Linux: WebKitGTK reported that a window's WebKitWebProcess ended (`web-process-terminated`), leaving the window
+  /// blank and unresponsive unless reloaded. Log the reason and trigger a bounded reload outside the GTK signal.
+  #[cfg(target_os = "linux")]
+  pub fn page_process_terminated(&self, label: &str, reason: &str, reloadable: bool) {
+    log(&format!("page {label}: webkit web process terminated ({reason})"));
+    if reloadable {
+      self.schedule_crash_reload(label);
+    }
+  }
+
+  #[cfg(any(windows, target_os = "linux"))]
+  fn schedule_crash_reload(&self, label: &str) {
     const CRASH_WINDOW: Duration = Duration::from_secs(60);
     const MAX_AUTO_RELOADS: usize = 3;
-    log(&format!("page {label}: webview2 process failed ({})", info.summary()));
-    if !info.reloadable || self.quitting.load(Ordering::SeqCst) {
+    if self.quitting.load(Ordering::SeqCst) {
       return;
     }
     if self.window_by_label(label).is_none() && self.browser_by_label(label).is_none() {
@@ -281,7 +294,7 @@ impl App {
     log(&format!("page {label}: reloading after render process exit ({count}/{MAX_AUTO_RELOADS})"));
     let label = label.to_owned();
     let handle = self.handle.clone();
-    // Queue from a worker thread so the reload never re-enters WebView2's ProcessFailed COM callback
+    // Queue from a worker thread so the reload never re-enters WebView2's COM callback or WebKitGTK's signal emission
     tauri::async_runtime::spawn(async move {
       tokio::time::sleep(delay).await;
       let _ = handle.run_on_main_thread(move || {
@@ -296,7 +309,7 @@ impl App {
 
   pub fn window_closed(&self, label: &str) {
     self.page_ended.lock().remove(label);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     self.page_crashes.lock().remove(label);
     if let Some(b) = self.browser_by_label(label) {
       b.relay.dispose();

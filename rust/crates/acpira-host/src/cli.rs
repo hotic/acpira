@@ -433,7 +433,7 @@ async fn take_lock(lock_path: &std::path::Path) -> Result<std::fs::File, i32> {
 }
 
 /// One shell's connection: the envelope protocol, a line each way, until either side ends it
-async fn serve_connection(engine: Arc<Engine>, stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static) {
+async fn serve_connection(engine: Arc<Engine>, stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static, from: Option<u32>) {
   let (read, mut write) = tokio::io::split(stream);
   let (line_tx, line_rx) = mpsc::unbounded_channel::<String>();
   let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
@@ -455,7 +455,7 @@ async fn serve_connection(engine: Arc<Engine>, stream: impl tokio::io::AsyncRead
     }
   });
   let end = out_tx.clone();
-  let code = engine.serve(out_tx, line_rx).await;
+  let code = engine.serve_from(out_tx, line_rx, from).await;
   // The writer sends what was queued (shutdownOk last) and closes the connection. A running turn's view may still hold a
   // sender (a handed-over engine finishing it), so it stops at an end marker rather than waiting for every sender, and
   // is ended outright if the shell does not read: the shell must see the close to reconnect
@@ -548,7 +548,8 @@ async fn serve(args: &[String], home: PathBuf, exe: Option<String>) -> i32 {
     loop {
       match listener.accept().await {
         Ok((stream, _)) => {
-          tokio::spawn(serve_connection(accept_engine.clone(), stream));
+          let from = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(|pid| u32::try_from(pid).ok());
+          tokio::spawn(serve_connection(accept_engine.clone(), stream, from));
         }
         Err(e) => {
           stderr(&format!("serve: accept: {e}"));
@@ -691,7 +692,7 @@ async fn serve(args: &[String], home: PathBuf, exe: Option<String>) -> i32 {
           continue;
         }
       };
-      tokio::spawn(serve_connection(accept_engine.clone(), std::mem::replace(&mut server, next)));
+      tokio::spawn(serve_connection(accept_engine.clone(), std::mem::replace(&mut server, next), None));
     }
   });
   let gateway = host.clone();

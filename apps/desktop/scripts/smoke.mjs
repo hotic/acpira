@@ -453,7 +453,7 @@ async function main() {
     say('pasted image thumbnails and staged recording playback load from session blobs');
     await page.press('the new tab button', `document.querySelector('[data-panel-tabs] button[aria-label="New tab"]')`);
     const tiles = await page.waitFor('the new tab\'s tiles', `(() => { const t = [...document.querySelectorAll('[data-new-tab] .grid button')].map(b => b.textContent.trim()); return t.length && t.join(','); })()`);
-    if (tiles !== 'Files,Terminal,Browser') fail(`the new tab's tiles read ${tiles}`);
+    if (tiles !== 'Files,Source Control,Terminal,Browser') fail(`the new tab's tiles read ${tiles}`);
     await page.press('the browser tile', `[...document.querySelectorAll('[data-new-tab] button')].find(b => b.textContent.trim() === 'Browser')`);
     await page.waitFor('the browser page in its tab', `(() => { const f = document.querySelector('iframe[src*="host=browser"]'); return !!f?.contentDocument?.querySelector('input'); })()`);
     const site = createServer((_q, r) => { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<title>Smoke site</title><h1>smoke site</h1>'); });
@@ -546,7 +546,7 @@ document.addEventListener('securitypolicyviolation', () => { seen.blocked = true
     await page.eval(`window.__acpiraApi.postMessage({ type: 'pluginAction', action: { op: 'enable', id: 'smoke-board' } })`);
     await page.press('the new tab button', `document.querySelector('[data-panel-tabs] button[aria-label="New tab"]')`);
     const withBoard = await page.waitFor('the plugin\'s tile', `(() => { const t = [...document.querySelectorAll('[data-new-tab] .grid button')].map(b => b.textContent.trim()); return t.includes('Board') && t.join(','); })()`);
-    if (withBoard !== 'Files,Terminal,Browser,Board') fail(`the new tab's tiles read ${withBoard} with the plugin on`);
+    if (withBoard !== 'Files,Source Control,Terminal,Browser,Board') fail(`the new tab's tiles read ${withBoard} with the plugin on`);
     await page.press('the plugin\'s tile', `[...document.querySelectorAll('[data-new-tab] button')].find(b => b.textContent.trim() === 'Board')`);
     await page.waitFor('the plugin\'s tab', `[...document.querySelectorAll('[data-panel-tabs] [role="tab"]')].some(t => t.textContent.trim() === 'Board') && !!document.querySelector('iframe[src$="/plugin-frame.html"][sandbox="allow-scripts"]')`);
     await waitUntil('the frame\'s report', () => existsSync(report), 15_000);

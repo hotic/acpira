@@ -153,6 +153,8 @@ fun changeStarts(lines: List<DiffLine>): List<Int> =
 /** Files the page can show rendered as well as as source (FileViewer.tsx isMarkdown) */
 fun isMarkdownPath(path: String): Boolean = fileName(path).substringAfterLast('.', "").lowercase() in setOf("md", "markdown", "mdx")
 
+fun isSvgPath(path: String): Boolean = fileName(path).endsWith(".svg", ignoreCase = true)
+
 private val frontMatter = Regex("""^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)""")
 
 /**

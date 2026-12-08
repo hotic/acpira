@@ -10,6 +10,8 @@ import { ChatPage } from './ChatPage';
 import { WelcomeFlow } from './Welcome';
 import { SessionMenu } from '../components/SessionMenu';
 import { MenuCard } from '../components/Menu';
+import { PromptArgs, TextPrompt } from '../components/Dialogs';
+import { TitleDone } from '../store/SessionLists';
 import { ToastLayer } from '../components/Chrome';
 import { ChatBarActions } from '../components/ChatBar';
 import { Metrics } from '../design/Tokens';
@@ -56,6 +58,18 @@ export struct Scene {
     return this.model.summaries[1]?.id ?? '';
   }
 
+  /** The rename prompt as the session menu raises it, wand included */
+  renameArgs(): PromptArgs {
+    const lists = this.model.lists;
+    const id = this.firstId();
+    const args = new PromptArgs();
+    args.title = t('common.rename');
+    args.initial = lists.titleOf(id);
+    args.placeholder = t('session.titleAria');
+    args.onSuggest = (done: TitleDone) => lists.suggestTitle(id, done);
+    return args;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Top }) {
       if (this.scene === 'list' || this.scene === 'project' || this.scene === 'closed') {
@@ -73,12 +87,25 @@ export struct Scene {
         .height('100%')
         .padding({ top: Metrics.msgGap * 4, left: Metrics.pad * 3 })
         .backgroundColor($r('app.color.goo_dim'))
+      } else if (this.scene === 'rename') {
+        SessionList({ model: this.model })
+        Column() {
+          TextPrompt({ args: this.renameArgs() })
+        }
+        .width('100%')
+        .height('100%')
+        .justifyContent(FlexAlign.Center)
+        .padding({ left: Metrics.page, right: Metrics.page })
+        .backgroundColor($r('app.color.goo_dim'))
       } else if (this.scene === 'settings') {
         SettingsPage({ model: this.model })
       } else if (this.scene === 'usage') {
         UsagePage({ model: this.model })
       } else if (this.scene === 'agent') {
-        AgentSettingsPage({ model: this.model, agentId: 'claude' })
+        // Devin's stored logins and Grok's own one cover both shapes of the accounts group
+        AgentSettingsPage({ model: this.model, agentId: 'devin' })
+      } else if (this.scene === 'agent.own') {
+        AgentSettingsPage({ model: this.model, agentId: 'grok' })
       } else if (this.scene === 'new') {
         NewSession({ model: this.model, ringOnLaunch: true })
       } else if (this.scene === 'chat') {
@@ -91,7 +118,7 @@ export struct Scene {
     .width(PHONE)
     .height('100%')
     .clip(true)
-    .backgroundColor(this.scene === 'settings' || this.scene === 'agent' || this.scene === 'usage' ? $r('app.color.form_page') : $r('app.color.bg0'))
+    .backgroundColor(this.scene === 'settings' || this.scene.startsWith('agent') || this.scene === 'usage' ? $r('app.color.form_page') : $r('app.color.bg0'))
   }
 }
 
@@ -104,7 +131,7 @@ struct PreviewShell {
 
   build() {
     Row() {
-      ForEach(['list', 'project', 'search', 'menu', 'copy', 'closed'], (scene: string) => {
+      ForEach(['list', 'project', 'search', 'menu', 'copy', 'rename', 'closed'], (scene: string) => {
         Scene({ scene: scene })
       }, (scene: string) => scene)
     }

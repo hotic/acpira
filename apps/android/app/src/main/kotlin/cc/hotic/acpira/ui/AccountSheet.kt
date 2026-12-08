@@ -191,9 +191,9 @@ private fun Footnote(text: String) {
   Text(text, color = Palette.fg3, fontSize = Type.text4, lineHeight = Type.text4Line, modifier = Modifier.padding(horizontal = Metrics.pad))
 }
 
-private data class SavedAccountIssue(val text: String, val warn: Boolean)
+internal data class SavedAccountIssue(val text: String, val warn: Boolean)
 
-private fun savedAccountIssue(agent: AgentInfo, account: AccountInfo): SavedAccountIssue? {
+internal fun savedAccountIssue(agent: AgentInfo, account: AccountInfo): SavedAccountIssue? {
   if (agent.credentialsLocked == true && account.plugin == null) {
     return SavedAccountIssue(t("quota.short.locked"), warn = true)
   }

@@ -7,7 +7,9 @@ import {
   normalizeAccelerator,
   recordShortcutEvent,
   sanitizeKeybindings,
+  shortcutsConflict,
   type KeyEventLike,
+  type ShortcutId,
 } from '../keybindings';
 import { isSharedSetting, sanitizeSetting } from '../settings';
 
@@ -77,7 +79,25 @@ describe('keybindings', () => {
     expect(formatShortcut('CmdOrCtrl+Shift+M', true)).toBe('⇧⌘M');
     expect(formatShortcut('CmdOrCtrl+Shift+M', false)).toBe('Ctrl+Shift+M');
     for (const def of SHORTCUT_DEFS) {
-      expect(normalizeAccelerator(def.defaultKey), def.id).toBeTruthy();
+      expect(normalizeAccelerator(def.defaultKey, { allowBareEnter: def.allowBareEnter }), def.id).toBeTruthy();
     }
+  });
+
+  it('allows bare Enter only for sendMessage and scopes composer vs question conflicts', () => {
+    expect(normalizeAccelerator('Enter', { allowBareEnter: true })).toBe('Enter');
+    expect(recordShortcutEvent(key({ key: 'Enter', code: 'Enter' }), true, { allowBareEnter: true })).toBe('Enter');
+    expect(recordShortcutEvent(key({ key: 'Enter', code: 'Enter' }), true)).toBeUndefined();
+    expect(sanitizeKeybindings({ sendMessage: 'CmdOrCtrl+Enter', submitQuestion: 'Enter' })).toEqual({
+      sendMessage: 'CmdOrCtrl+Enter',
+    });
+    expect(matchesShortcut(key({ key: 'Enter', code: 'Enter' }), 'sendMessage', {}, true)).toBe(true);
+    expect(matchesShortcut(key({ key: 'Enter', code: 'Enter', shiftKey: true }), 'sendMessage', {}, true)).toBe(false);
+    expect(matchesShortcut(key({ key: 'Enter', code: 'Enter', metaKey: true }), 'submitQuestion', {}, true)).toBe(true);
+    expect(matchesShortcut(key({ key: 'e', code: 'KeyE', metaKey: true, shiftKey: true }), 'archiveSession', {}, true)).toBe(true);
+    // Scoped shortcuts on distinct surfaces may share a chord, while same-scope or global shortcuts conflict
+    const def = (id: ShortcutId) => SHORTCUT_DEFS.find(d => d.id === id)!;
+    expect(shortcutsConflict(def('sendMessage'), def('submitQuestion'))).toBe(false);
+    expect(shortcutsConflict(def('sendMessage'), def('invertSteerSend'))).toBe(true);
+    expect(shortcutsConflict(def('sendMessage'), def('archiveSession'))).toBe(true);
   });
 });

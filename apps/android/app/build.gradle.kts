@@ -120,5 +120,6 @@ dependencies {
   implementation(libs.termlib)
   testImplementation(libs.junit)
   testImplementation(libs.kotlin.test)
+  testImplementation(libs.coroutines.test)
   debugImplementation(libs.compose.ui.tooling)
 }

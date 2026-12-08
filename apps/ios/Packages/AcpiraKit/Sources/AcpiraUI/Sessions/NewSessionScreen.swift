@@ -12,14 +12,9 @@ import UIKit
 
 struct NewSessionScreen: View {
   @Environment(AppModel.self) private var model
-  @State private var draft: SessionView
-  @State private var text = ""
-  @State private var staged: [Attachment] = []
+  let form: NewSessionDraft
+  private var draft: SessionView { form.session }
   @State private var homeInset: CGFloat = 0
-  /// Each agent keeps its own picks; later probe replies must not replace a draft that has been edited.
-  @State private var picks: [AgentId: SessionControls] = [:]
-  /// An agent was picked on the ring: the draft keeps it from then on
-  @State private var agentPicked = false
   /// The agent ring is out: the page dims under it and a tap anywhere folds it
   @State private var ring = false
   /// The hero's bottom and the composer's top on the page, so a composer grown into the hero hides it
@@ -34,11 +29,8 @@ struct NewSessionScreen: View {
   /// `-draft TEXT`: the composer pre-filled, as in a chat
   @Environment(\.initialDraft) private var initialDraft
 
-  init(agent: AgentId, cwd: String, controls: SessionControls) {
-    _draft = State(initialValue: SessionView(id: "draft", agent: agent, title: t("session.new"), cwd: cwd, controls: controls))
-  }
-
   var body: some View {
+    @Bindable var composer = form.composer
     let agent = model.agent(draft.agent)
     // A long prompt (or the keyboard) brings the composer up to the hero: it fades rather than show through the glass
     let covered = composerTop < heroBottom + Metrics.s3
@@ -62,9 +54,9 @@ struct NewSessionScreen: View {
           }
           NewSessionHero(agent: agent, cwd: draft.cwd, agents: model.agents,
                          recent: model.projects, sections: model.sections, chat: model.startsChat(draft.cwd), onAgent: pickAgent,
-                         onProject: { draft.cwd = $0 }, onAdd: { model.addProject($0); draft.cwd = $0 },
+                         onProject: { form.session.cwd = $0 }, onAdd: { model.addProject($0); form.session.cwd = $0 },
                          // An empty folder is a chat (AppModel.startsChat); offered where the engine keeps chats
-                         onChat: model.chatRoot == nil ? nil : { draft.cwd = "" }, ring: $ring, aside: picking)
+                         onChat: model.chatRoot == nil ? nil : { form.session.cwd = "" }, ring: $ring, aside: picking)
             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.page)).maxY } action: { heroBottom = $0 }
             .opacity(covered || picking ? 0 : 1)
             .allowsHitTesting(!covered && !picking)
@@ -83,8 +75,8 @@ struct NewSessionScreen: View {
       .overlay(alignment: .bottom) {
         // The composer rests where the list's system bottom bar does
         DockSeat(homeInset: homeInset) {
-          Composer(session: draft, text: $text, staged: $staged, onSend: start,
-                   onSetMode: { draft.controls.modeId = $0; picks[draft.agent] = draft.controls }, onSetConfig: setConfig,
+          Composer(session: draft, text: $composer.text, staged: $composer.staged, onSend: start,
+                   onSetMode: { form.session.controls.modeId = $0; form.picks[draft.agent] = draft.controls }, onSetConfig: setConfig,
                    placeholder: t("mobile.new.placeholder"))
             .opacity(handoff?.hidden == draft.id ? 0 : 1)
             #if os(iOS)
@@ -103,7 +95,7 @@ struct NewSessionScreen: View {
       // Two fingers can open a picker and the agent ring in the same frame: the picker wins
       if now { ring = false }
     }
-    .onAppear { if let initialDraft, text.isEmpty { text = initialDraft } }
+    .onAppear { if let initialDraft, composer.text.isEmpty { composer.text = initialDraft } }
     .ignoresSafeArea(.container, edges: .bottom)
     .modifier(HomeInset(inset: $homeInset))
     // The agent's models as the engine knows them (its probe or its newest session), so the model chip is there
@@ -118,18 +110,18 @@ struct NewSessionScreen: View {
     }
     // The agent's slash commands as its newest session advertised them, so `/` opens the menu before the first prompt
     // has started the CLI (the session's own list replaces them once it runs)
-    .onChange(of: model.commands(for: draft.agent, cwd: draft.cwd), initial: true) { _, commands in draft.commands = commands }
-    .onChange(of: model.knownControls(draft.agent, cwd: draft.cwd)) { _, _ in followKnown() }
+    .onChange(of: model.commands(for: draft.agent, cwd: draft.cwd), initial: true) { _, commands in form.session.commands = commands }
+    .onChange(of: model.knownControls(draft.agent, cwd: draft.cwd), initial: true) { _, _ in followKnown() }
     // The built-in agent's answer shows no model source: until a pick the draft moves to an agent that can answer
-    .onChange(of: model.lacksModel(draft.agent, cwd: draft.cwd)) { _, lacks in
-      guard lacks, !agentPicked else { return }
+    .onChange(of: model.lacksModel(draft.agent, cwd: draft.cwd), initial: true) { _, lacks in
+      guard lacks, !form.agentPicked else { return }
       let next = model.newSessionAgent(asked: nil, cwd: draft.cwd)
       if next != draft.agent { follow(next) }
     }
     // Another folder may mean another machine (an SSH host's engine runs the agent with its own models): picks made
     // from one machine's list do not carry over to the other's
     .onChange(of: draft.cwd) { old, new in
-      if hostControlsKey(draft.agent, old) != nil || hostControlsKey(draft.agent, new) != nil { picks = [:] }
+      if hostControlsKey(draft.agent, old) != nil || hostControlsKey(draft.agent, new) != nil { form.picks = [:] }
       followKnown()
     }
     // The composer's liquid pickers, drawn over the whole screen so every piece takes taps
@@ -172,30 +164,30 @@ struct NewSessionScreen: View {
   /// The engine's answer for the agent and folder came or changed: it fills the draft unless something was picked
   private func followKnown() {
     model.probeUnknownControls(draft.agent, cwd: draft.cwd)
-    guard picks[draft.agent] == nil else { return }
+    guard form.picks[draft.agent] == nil else { return }
     let known = model.controls(for: draft.agent, cwd: draft.cwd)
-    if known != draft.controls { draft.controls = known }
+    if known != draft.controls { form.session.controls = known }
   }
 
   /// Another agent picked on the ring
   private func pickAgent(_ id: AgentId) {
-    agentPicked = true
+    form.agentPicked = true
     follow(id)
   }
 
   /// Another agent: its own controls (models and modes differ per CLI)
   private func follow(_ id: AgentId) {
-    draft.agent = id
-    draft.controls = picks[id] ?? model.controls(for: id, cwd: draft.cwd)
+    form.session.agent = id
+    form.session.controls = form.picks[id] ?? model.controls(for: id, cwd: draft.cwd)
   }
 
   private func setConfig(_ control: String, _ value: String) {
     guard draft.controls.options.contains(where: { $0.id == control }) else { return }
     // No session answers set_config_option here, so a model pick brings that model's own parameters from the
     // remembered shapes (TurnEdit.swift): a model without Fast loses the previous model's Fast, as on the desktop
-    draft.controls = editTurnConfig(draft.controls, live: draft.controls, id: control, value: value,
-                                    shapes: model.shapes(for: draft.agent, cwd: draft.cwd))
-    picks[draft.agent] = draft.controls
+    form.session.controls = editTurnConfig(draft.controls, live: draft.controls, id: control, value: value,
+                                          shapes: model.shapes(for: draft.agent, cwd: draft.cwd))
+    form.picks[draft.agent] = draft.controls
   }
 
   /// The first prompt creates the session; its chat takes this screen's place in the stack
@@ -380,10 +372,10 @@ struct AgentRing: View {
     .task(id: open) {
       if open {
         veil = true
-        // Recordings: `-popup ring.pick` picks the first installed agent on the ring once it has settled
+        // Recordings: `-popup ring.pick` picks the first agent on the ring once it has settled
         guard initialPopup == "ring.pick" else { return }
         try? await Task.sleep(for: .seconds(2))
-        if let i = others.firstIndex(where: { $0.available != false }) { pick(others[i], from: spot(i, of: others.count)) }
+        if let first = others.first { pick(first, from: spot(0, of: others.count)) }
       } else if veil, picking == nil {
         // A plain close; after a pick the name comes back as the mark lands (`pick`)
         if motion { try? await Task.sleep(for: .seconds(Motion.ringHeroHold)) }
@@ -472,8 +464,6 @@ private enum RingGeometry {
   static let glyphFrom: CGFloat = 0.5, glyphSpan: CGFloat = 0.4
   /// Taps land once a bubble has arrived
   static let arrived: CGFloat = 0.9
-  /// A missing agent's mark, faded as a disabled row's
-  static let missingInk: Double = 0.35
 
   static func unit(_ x: CGFloat) -> CGFloat { min(1, max(0, x)) }
   /// The bubble swells out of the drop from `gooSeed` of its size
@@ -500,12 +490,11 @@ private struct RingBubble: View, Animatable {
 
   var body: some View {
     if t > RingGeometry.gone || flying {
-      let missing = agent.available == false
       let side = flying ? Metrics.ringBubble : RingGeometry.side(t)
       Button(action: onTap) {
         VendorMark(brand: agent.id, name: agent.name, size: Metrics.ringMark)
           .foregroundStyle(Palette.fg1)
-          .opacity(flying ? 0 : RingGeometry.glyph(t) * (missing ? RingGeometry.missingInk : 1))
+          .opacity(flying ? 0 : RingGeometry.glyph(t))
           // The progress already moves it frame by frame: the pick's own transaction faded the picked mark out on
           // the flight's spring, a dim second copy under the flown one
           .transaction { $0.animation = nil }
@@ -515,7 +504,6 @@ private struct RingBubble: View, Animatable {
       .glassSurface(GlassStyle.control.interactive(), in: Circle())
       // Comes and goes inside the drop, where the system's own morph would only lag the spring
       .glassMorph(.identity)
-      .disabled(missing)
       .allowsHitTesting(live && t > RingGeometry.arrived)
       .accessibilityLabel(agent.name)
       .offset(RingGeometry.at(spot, t))
@@ -542,7 +530,7 @@ private struct RingCaption: View, Animatable {
         Text(web: agent.name, paragraph: false)
           // The hero's name style, so a name reads the same on the ring and in the centre
           .textStyle(TypeScale.field, weight: .semibold)
-          .foregroundStyle(agent.available == false ? Palette.fg3 : Palette.fgStrong)
+          .foregroundStyle(Palette.fgStrong)
           .fixedSize()
           .offset(y: Metrics.s6 - Metrics.s0_5)
       }

@@ -181,22 +181,18 @@ fun AgentRing(
           .clip(CircleShape)
           .background(Palette.bg1)
           .border(Metrics.hairline, Palette.conversationLine, CircleShape)
-          // An agent that is not installed stays on the ring, dimmed, and takes no pick
-          .clickable(enabled = open && landing == null && a.available != false) { pick(i) }
+          .clickable(enabled = open && landing == null) { pick(i) }
           .testTag("ring:${a.id}"),
         contentAlignment = Alignment.Center,
       ) {
         // A picked bubble flies as an empty drop: its mark leaves at once for the flown copy over the centre
         if (!flying) {
-          VendorMark(
-            a.id, a.name, Palette.fg1, size = Metrics.ringMark, fit = true,
-            modifier = if (a.available == false) Modifier.alpha(MISSING_INK) else Modifier,
-          )
+          VendorMark(a.id, a.name, Palette.fg1, size = Metrics.ringMark, fit = true)
         }
       }
       // Its name under it, in the hero name's style: in after the bubble, out first
       Text(
-        a.name, color = if (a.available == false) Palette.fg3 else Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine, fontWeight = FontWeight.SemiBold,
+        a.name, color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine, fontWeight = FontWeight.SemiBold,
         maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.requiredWidthIn(max = slot).graphicsLayer {
           val p = out[i].value
@@ -258,8 +254,6 @@ class RingRoom {
 
 /** The ring is drawn no smaller than this share, however short the room */
 private const val FIT_MIN = 0.3f
-/** A missing agent's mark, faded as a disabled row's (RingGeometry.missingInk) */
-private const val MISSING_INK = 0.35f
 /** A bubble leaves the drop at this share of its size (Metrics.gooSeed) */
 private const val SEED = 0.35f
 /** Each bubble's lag behind the one before, spread over at most the max (Motion.ringStagger) */

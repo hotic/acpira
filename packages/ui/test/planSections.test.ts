@@ -125,4 +125,12 @@ describe('chronological plan sections', () => {
       { startedAt: undefined, endedAt: undefined },
     ]);
   });
+
+  it('reuses unchanged earlier sections when the trailing stretch grows', () => {
+    const first = splitPlanSections([write, plan, thought]);
+    const second = splitPlanSections([write, plan, thought, reply], undefined, first);
+    expect(second).toEqual(splitPlanSections([write, plan, thought, reply]));
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+  });
 });

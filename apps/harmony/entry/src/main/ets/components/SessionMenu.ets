@@ -1,6 +1,6 @@
 import { SessionSummary } from '../wire/Wire';
 import { AppModel } from '../store/AppModel';
-import { ExportFormat, SessionCopy } from '../store/SessionLists';
+import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
 import { folderLabel, folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { t } from '../store/L10n';
 import { MenuBack, MenuCard, MenuGap, MenuRow } from './Menu';
@@ -78,6 +78,9 @@ export struct SessionMenu {
     args.initial = lists.titleOf(id);
     args.placeholder = t('session.titleAria');
     args.onSave = (text: string) => lists.rename(id, text);
+    if (this.model.suggestsTitles) {
+      args.onSuggest = (done: TitleDone) => lists.suggestTitle(id, done);
+    }
     this.pick(() => openTextPrompt(ui, args));
   }
 

@@ -22,8 +22,16 @@ impl SessionPolicy for MirrorPolicy {
     self.0.model_shapes(agent)
   }
 
+  fn model_shapes_arc(&self, agent: &str) -> Option<Arc<acpira_shared::model_shapes::ModelShapes>> {
+    self.0.model_shapes_arc(agent)
+  }
+
   fn model_memory(&self, agent: &str) -> Option<acpira_shared::model_shapes::ModelMemory> {
     self.0.model_memory(agent)
+  }
+
+  fn model_memory_arc(&self, agent: &str) -> Option<Arc<acpira_shared::model_shapes::ModelMemory>> {
+    self.0.model_memory_arc(agent)
   }
 
   fn claim(&self, _session: &str) -> Option<Result<u64, String>> {
@@ -336,7 +344,8 @@ impl SessionManager {
   /// A standby view of a foreign copy, with the failure and queued prompts of a promotion that stalled on it
   pub(super) fn standby_copy(&self, record: SessionRecord, epoch: u64) -> Arc<AcpSession> {
     let stall = self.state.lock().stalled_copies.get(&record.id).map(|(_, s)| s.clone());
-    let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch);
+    let running = super::open::copy_running_note(&record);
+    let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch, running);
     if let Some(stall) = stall {
       copy.show_stall(&stall);
     }

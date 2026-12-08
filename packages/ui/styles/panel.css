@@ -13,9 +13,9 @@
   --tree-share: 38%;
   /* What the viewer keeps for code when the tree is dragged wider */
   --viewer-min: 280px;
-  /* One tree level; the disclosure chevron's slot */
+  /* One tree level; the disclosure chevron's slot (its glyph and the breath before the row's own) */
   --tree-indent: 8px;
-  --tree-chevron: 16px;
+  --tree-chevron: 18px;
   /* The viewer: a changed line's bar, the line numbers' column, the overview ruler at the right edge */
   --code-bar: 3px;
   --code-gutter: 6ch;
@@ -134,11 +134,16 @@
   [data-stage][data-edge] { margin-left: var(--sheet-inset); }
   [data-stage][data-moving] { transition: margin var(--sidebar-duration) var(--sidebar-ease); }
   [data-stage][data-moving] [data-stage-tabs] { transition: padding var(--sidebar-duration) var(--sidebar-ease); }
+  /* The last tab closed: the empty list still takes the row's gap, so "+" steps back over it and its fill's inset, and its
+     fill stands where the first tab's would */
+  [data-stage-tabs] > [role="tablist"]:empty + [data-part="tab-new"] { margin-inline-start: calc(-1 * (var(--spacing) + var(--icon-fill-inset))); }
 
   /* Every tree row: a tint (hover, selected) over a base. Plain file rows use background-color directly; sticky open
      folders composite the tint over the opaque canvas base so rows scrolling under them stay hidden, while only --tint
      eases so opening or closing a folder under the pointer never blinks its hover (the LAB, 2026-10-23) */
   [data-tree] .tree-row { background-color: var(--tint); transition: --tint 120ms ease-out, color 120ms ease-out; }
+  /* Folders carry a wash of their stroke, so a folder and a file differ by mass as well as by outline */
+  [data-tree] .tree-row > .row-lead :is(.lucide-folder, .lucide-folder-open) { fill: color-mix(in srgb, currentColor 22%, transparent); }
   [data-tree] .tree-row:hover, [data-tree] .tree-row[data-menu-open] { --tint: var(--hover); }
   [data-tree] .tree-row[aria-selected="true"] { --tint: var(--active); }
   /* Open folders stick under their ancestors while their own rows scroll by; the rule under one shows once it is stuck */
@@ -172,6 +177,14 @@
   [data-viewer] [data-code][data-scrolled-x] .code-num { position: sticky; left: 0; z-index: 1; background: linear-gradient(var(--row-bg), var(--row-bg)), var(--panel-bg); }
   [data-viewer] [data-code][data-scrolled-x] .code-sign { position: sticky; left: var(--code-gutter); z-index: 1; background: linear-gradient(var(--row-bg), var(--row-bg)), var(--panel-bg); }
   [data-viewer] .code-row.is-selected .code-num, [data-viewer] .code-row:hover .code-num { color: var(--fg-1); }
+  /* Ctrl / ⌘ + wheel sizes the code (--code-zoom, pixels over the code font's own): a pixel of type takes two of line,
+     close to the rest size's proportion, so rows stay whole pixels high. The line height is read a level up: a property
+     cannot build on its own inherited value */
+  [data-viewer] { --code-line-rest: var(--code-output-line-height); }
+  [data-viewer] [data-code] {
+    --text-mono: calc(var(--code-font-size) + var(--code-zoom, 0) * 1px);
+    --code-output-line-height: calc(var(--code-line-rest) + var(--code-zoom, 0) * 2px);
+  }
   /* A long file is laid out a block at a time: blocks out of sight keep their last size and skip layout and paint */
   [data-viewer] [data-code] { contain: strict; }
   [data-viewer] .code-block { content-visibility: auto; contain-intrinsic-size: auto calc(var(--code-block-lines) * var(--code-output-line-height)); }

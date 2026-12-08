@@ -26,9 +26,14 @@
     --row: var(--row-dense);
     --branch-line: 1.5px;
     --branch-elbow: calc(var(--lead) / 2 - 2px);
+    --ctx-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
   }
+  /* A row's list sits in a fold (ui/Fold.tsx) that clips it, while its first elbow starts inside the row above: the
+     clip starts that much higher. It takes no pointer there, so the row keeps its whole height */
+  .ctx-tree [data-fold] > div > div { margin-top: calc(-1 * var(--ctx-reach)); padding-top: var(--ctx-reach); pointer-events: none; }
+  .ctx-tree [data-fold] > div > div > * { pointer-events: auto; }
   .ctx-tree ul {
-    --stem-reach: max(0px, calc((var(--row) - var(--icon)) / 2 - var(--branch-line)));
+    --stem-reach: var(--ctx-reach);
     --stem-fade: min(var(--rail-fade), calc((var(--row) / 2 + var(--stem-reach)) * .4));
     margin-left: calc(var(--ctx-inset) + var(--lead) / 2 - var(--branch-line) / 2);
   }

@@ -208,6 +208,27 @@ private let commands: [SlashCommand] = decode(#"""
     #expect(m.drafts[id] != nil)
   }
 
+  @Test func unsentFirstAttachmentFollowsItsEntryAcrossReconnect() {
+    let before = model()
+    let route = Route.new(agent: nil, cwd: "/project")
+    let draft = before.newDraft(agent: nil, cwd: "/project")
+    draft.composer.staged = [.quote(text: "first prompt", comment: nil)]
+    draft.session.cwd = "/picked"
+    before.parkNewDraft(draft, for: route)
+
+    let after = model()
+    after.resume(from: before)
+    let other = after.newDraft(agent: nil, cwd: "/other")
+    #expect(other.composer.isEmpty)
+    let restored = after.newDraft(agent: nil, cwd: "/project")
+    #expect(restored.session.cwd == "/picked")
+    #expect(restored.composer.staged == [.quote(text: "first prompt", comment: nil)])
+
+    restored.composer.staged = []
+    after.parkNewDraft(restored, for: route)
+    #expect(after.newDraft(agent: nil, cwd: "/project").session.cwd == "/project")
+  }
+
   @Test func demoDefaults() {
     let m = model()
     #expect(m.compactAt == 300_000)

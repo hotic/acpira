@@ -20,7 +20,10 @@ describe('agent order', () => {
   it('flags disabled agents without dropping them', () => {
     const arranged = arrangeAgents(list, { order: [], disabled: ['devin'] });
     expect(arranged.find(a => a.id === 'devin')?.disabled).toBe(true);
-    expect(ids(launchable(arranged))).toEqual(['grok', 'kimi', 'pi']);
+    // Kimi's CLI is missing: on in the settings, but nothing a new session can start on
+    expect(ids(launchable(arranged))).toEqual(['grok', 'pi']);
+    // Not probed yet counts as installed
+    expect(ids(launchable([{ id: 'kimi', name: 'Kimi' }]))).toEqual(['kimi']);
     expect(list.find(a => a.id === 'devin')?.disabled).toBeUndefined();
   });
 

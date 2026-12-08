@@ -39,6 +39,55 @@ import UIKit
     #expect(abs(before.height - after.height) < 0.5)
   }
 
+  @Test func wrappedFileLinkHitsBothLinesAndLeavesTrailingSpaceUntappable() async throws {
+    let path = "docs/change.plan.md"
+    let style = WebType.text1
+    let paragraph = InlineText(inlines: [.link(url: path, [.text("CHANGE PLAN")])],
+                               style: style, ink: .white, strongInk: .white, accent: .blue)
+      .environment(\.deferSelectionSurface, true)
+      .frame(width: 95, alignment: .leading)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    let host = UIHostingController(rootView: paragraph)
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    await Task.yield()
+
+    func destination(x: CGFloat, line: Int) throws -> FileLink? {
+      let point = CGPoint(x: x, y: (CGFloat(line) + 0.5) * style.lineHeight)
+      let hits = try #require(host.view.hitTest(point, with: nil) as? TranscriptLinkView)
+      return FileLinks.decode(hits.region(at: host.view.convert(point, to: hits))?.link.url)
+    }
+    #expect(try destination(x: 10, line: 0) == FileLink(path: path))
+    #expect(try destination(x: 10, line: 1) == FileLink(path: path))
+    #expect(try destination(x: 90, line: 1) == nil)
+  }
+
+  @Test func selectingAdjacentLinksWithTheSameDestinationKeepsThePressedOccurrence() throws {
+    let builder = InlineBuilder(style: WebType.text1, ink: .white, strongInk: .white, accent: .blue)
+    let inlines: [MDInline] = [.text("前 "), .strong([.link(url: "docs/plan.md", [.text("计划")]),
+                                                     .link(url: "docs/plan.md", [.text("计划")])]), .text(" 后")]
+    let view = SelectionTextView()
+    let host = UIViewController()
+    host.view.addSubview(view)
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    view.frame = host.view.bounds
+    view.isEditable = false
+    view.attributedText = builder.selectionParagraph(inlines, weight: .regular)
+    let link = InlineLink(url: try #require(FileLinks.url(FileLink(path: "docs/plan.md"))), label: "计划",
+                          index: IndexPath(indexes: [1, 1]))
+    #expect(view.beginSelection(link: link))
+    #expect(selectionText(view.attributedText, range: view.selectedRange) == "计划")
+    let before = NSRange(location: 0, length: view.selectedRange.location)
+    #expect(selectionText(view.attributedText, range: before) == "前 计划")
+  }
+
   @Test func previewStartsAtTouchedLineWithoutChangingTheCopySource() throws {
     let source = "开头的内容\n中间的内容\n末尾的内容"
     let view = SelectionTextView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))

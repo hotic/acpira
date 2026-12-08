@@ -89,6 +89,12 @@ fun SettingsScreen(model: AppModel) {
           tag = "settings.language", onPick = model::pickLanguage,
         )
         RowRule()
+        PickRow(
+          t("mobile.textSize"), model.textSize, cc.hotic.acpira.design.TextSize.keys,
+          name = { t("mobile.textSize.$it") },
+          tag = "settings.textSize", onPick = model::pickTextSize,
+        )
+        RowRule()
         FormRow(t("settings.motion"), Modifier.clickable { model.pickMotion(!model.motion) }.testTag("settings.motion")) {
           Switch(checked = model.motion, onCheckedChange = model::pickMotion, colors = SwitchDefaults.colors())
         }

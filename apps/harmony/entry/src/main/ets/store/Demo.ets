@@ -1,4 +1,4 @@
-import { AgentInfo, SessionSummary, SessionView } from '../wire/Wire';
+import { AccountInfo, AgentInfo, SessionSummary, SessionView } from '../wire/Wire';
 import { readRaw } from './Assets';
 
 // The synthetic sessions the iOS and Android demos show (apps/ios AcpiraFixtures/synthetic, synced by scripts/build.sh):
@@ -11,6 +11,10 @@ function read<T>(name: string): T | undefined {
 
 export function demoAgents(): AgentInfo[] {
   return read<AgentInfo[]>('agents') ?? [];
+}
+
+export function demoAccounts(): AccountInfo[] {
+  return read<AccountInfo[]>('accounts') ?? [];
 }
 
 export function demoSessions(): SessionSummary[] {

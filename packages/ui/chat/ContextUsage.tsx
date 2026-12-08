@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ChartBarStacked, Shrink } from 'lucide-react';
 import type { ContextCategory, ContextReport } from '@acpira/shared/context';
 import type { Turn, Usage } from '@acpira/shared/transcript';
@@ -16,10 +16,11 @@ import { compactingNow, liveUsage, overCompactBudget, usageFill } from './usageB
 // button — has no relatedTarget (the card is already gone), and opening on it would reopen the card the user just dismissed
 const EMPTY_TURNS: Turn[] = [];
 
-export function ContextRing({ sessionId, usage, turns = EMPTY_TURNS, compacting: compactingProp, canCompact, compactAt, running, disabled, onCompact, onOpenReport, onOpenChange }: {
+export const ContextRing = memo(function ContextRing({ sessionId, usage, turns = EMPTY_TURNS, compacting: compactingProp, canCompact, compactAt, running, disabled, onCompact, onOpenReport, onOpenChange }: {
   sessionId?: string; usage: Usage; turns?: Turn[]; compacting?: boolean; canCompact: boolean; compactAt?: number; running?: boolean; disabled?: boolean;
   onCompact: () => void; onOpenReport?: () => void; onOpenChange: (open: boolean) => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const shown = useMemo(() => liveUsage(usage, turns, running), [usage, turns, running]);
   const stale = shown.compactedFrom !== undefined;
@@ -65,7 +66,7 @@ export function ContextRing({ sessionId, usage, turns = EMPTY_TURNS, compacting:
       </Popover.Popup></Popover.Positioner></Popover.Portal>
     </Popover.Root>
   );
-}
+});
 
 // Asked again once the figure has been still this long: a usage update arrives per model call, and the agent answers
 // from the call it just made
@@ -126,6 +127,17 @@ type BudgetTone = keyof typeof BUDGET_TONE;
 // A chip the turn disables keeps its place, so the head never reflows
 const CHIP_DISABLED = 'disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-2';
 
+// Cache Intl.NumberFormat per locale so UsagePanel renders do not reconstruct a formatter every pass.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function formatNumber(locale: string): (n: number) => string {
+  let formatter = numberFormats.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale);
+    numberFormats.set(locale, formatter);
+  }
+  return formatter.format;
+}
+
 // The agent-reported context and its model-window bar. With a split (`split`: the built-in agent's own, or the engine's
 // estimate for any other agent, context.ts) the bar is cut by category and the categories are listed under it
 function UsagePanel({ usage, split, pct, fill, compactAt, canCompact, overAt, pending, compactDisabled, onCompact, onReport }: {
@@ -134,7 +146,7 @@ function UsagePanel({ usage, split, pct, fill, compactAt, canCompact, overAt, pe
 }) {
   const [over, setOver] = useState<ContextCategory>();
   const locale = useLocale();
-  const fmt = new Intl.NumberFormat(locale).format;
+  const fmt = formatNumber(locale);
   const stale = usage.compactedFrom !== undefined;
   const mark = [t('usage.used', { n: fmt(usage.used) }), t('usage.limit', { n: fmt(usage.size) }), overAt && t('usage.budget', { n: fmt(overAt) })].filter(Boolean).join(t('common.metaSep'));
   const limited = !!compactAt && compactAt >= usage.size;

@@ -6,10 +6,20 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use acpira_shared::model_shapes::session_model;
+use acpira_shared::session_patch::DirtyTurns;
 use acpira_shared::subagents::SubagentRecord;
 use acpira_shared::transcript::{
   AgentBlock, AgentId, SessionControls, SessionGoal, SessionSummary, SlashCommand, ToolContent, Turn, Usage, completed_at,
 };
+
+/// 16-byte blake3 prefix used by the row store (`db/body.rs`) to detect changed rows without rehashing unchanged parts.
+pub type RowHash = [u8; 16];
+
+pub(crate) fn row_hash(raw: &[u8]) -> RowHash {
+  let mut out = [0; 16];
+  out.copy_from_slice(&blake3::hash(raw).as_bytes()[..16]);
+  out
+}
 
 fn is_false(v: &bool) -> bool {
   !*v
@@ -44,6 +54,10 @@ pub struct CopyOf {
   /// Its name, for the note a copy shows
   #[serde(default)]
   pub name: String,
+  /// It had work in flight on the session when it sent this copy: the host keeps the copy read-only until a later
+  /// copy says otherwise or the user takes the session over
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub running: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -145,16 +159,20 @@ impl SessionRecord {
       wake_at: None,
       completed_at: completed_at(self.turns.iter()),
       model: session_model(&self.controls),
+      live: None,
     }
   }
 }
 
 /// One turn in the pieces the row store keeps: a user turn whole, an agent turn as its head (`blocks` emptied) and each
-/// block on its own, so a streaming reply rewrites only the blocks that changed
+/// block on its own, so a streaming reply rewrites only the blocks that changed. Precomputed row hashes let `db/body.rs`
+/// skip unchanged rows in O(1) without rehashing megabytes of JSON on every periodic save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnPart {
   pub head: Vec<u8>,
-  pub blocks: Vec<Vec<u8>>,
+  pub head_hash: RowHash,
+  pub blocks: Vec<Arc<[u8]>>,
+  pub block_hashes: Vec<RowHash>,
 }
 
 /// One subagent: its record without turns, and the turns unless the caller already holds them (`stamp` unchanged)
@@ -184,84 +202,291 @@ pub fn turn_parts(turns: &mut [Turn]) -> Vec<TurnPart> {
 impl TurnPart {
   pub fn encode(turn: &mut Turn) -> TurnPart {
     let blocks = match turn {
-      Turn::User(_) => return TurnPart { head: serde_json::to_vec(turn).unwrap_or_default(), blocks: vec![] },
+      Turn::User(_) => {
+        let head = serde_json::to_vec(turn).unwrap_or_default();
+        let head_hash = row_hash(&head);
+        return TurnPart { head, head_hash, blocks: vec![], block_hashes: vec![] };
+      }
       Turn::Agent(agent) => std::mem::take(&mut agent.blocks),
     };
     let head = serde_json::to_vec(turn).unwrap_or_default();
-    let parts = blocks.iter().map(|b| serde_json::to_vec(b).unwrap_or_default()).collect();
+    let head_hash = row_hash(&head);
+    let mut parts = Vec::with_capacity(blocks.len());
+    let mut hashes = Vec::with_capacity(blocks.len());
+    for b in &blocks {
+      let raw = serde_json::to_vec(b).unwrap_or_default();
+      hashes.push(row_hash(&raw));
+      parts.push(Arc::from(raw));
+    }
     if let Turn::Agent(agent) = turn {
       agent.blocks = blocks;
     }
-    TurnPart { head, blocks: parts }
+    TurnPart { head, head_hash, blocks: parts, block_hashes: hashes }
   }
+}
+
+fn has_diff_source(block: &AgentBlock) -> bool {
+  match block {
+    AgentBlock::ToolCall(t) => {
+      t.content.iter().chain(t.contents.iter().flatten()).any(|c| matches!(c, ToolContent::Diff { source: Some(_), .. }))
+    }
+    _ => false,
+  }
+}
+
+fn needs_refresh(block: &AgentBlock) -> bool {
+  has_diff_source(block) || matches!(block, AgentBlock::Question(q) if q.answers.is_some())
+}
+
+fn collect_refresh_blocks(turn: &Turn, include_questions: bool) -> Vec<usize> {
+  turn
+    .as_agent()
+    .into_iter()
+    .flat_map(|a| a.blocks.iter().enumerate())
+    .filter_map(|(i, block)| {
+      let refresh = if include_questions { needs_refresh(block) } else { has_diff_source(block) };
+      refresh.then_some(i)
+    })
+    .collect()
 }
 
 #[derive(Clone)]
 struct CachedTurn {
-  seen: Arc<Turn>,
+  /// Populated by value-comparing `encode`; `None` when populated by dirty-watermark `encode_dirty`.
+  seen: Option<Arc<Turn>>,
   part: Arc<TurnPart>,
   // Diff sources consult this save's blob sink; JSON object equality ignores answer key order.
   refresh_blocks: Vec<usize>,
 }
 
 impl CachedTurn {
-  fn new(turn: &mut Turn) -> Self {
-    let refresh_blocks = turn
-      .as_agent()
-      .into_iter()
-      .flat_map(|a| a.blocks.iter().enumerate())
-      .filter_map(|(i, block)| {
-        let refresh = match block {
-          AgentBlock::ToolCall(t) => {
-            t.content.iter().chain(t.contents.iter().flatten()).any(|c| matches!(c, ToolContent::Diff { source: Some(_), .. }))
-          }
-          AgentBlock::Question(q) => q.answers.is_some(),
-          _ => false,
-        };
-        refresh.then_some(i)
-      })
-      .collect();
-    Self { seen: Arc::new(turn.clone()), part: Arc::new(TurnPart::encode(turn)), refresh_blocks }
+  fn new(turn: &mut Turn, keep_seen: bool) -> Self {
+    let refresh_blocks = collect_refresh_blocks(turn, keep_seen);
+    let seen = keep_seen.then(|| Arc::new(turn.clone()));
+    Self { seen, part: Arc::new(TurnPart::encode(turn)), refresh_blocks }
+  }
+
+  fn from_part(turn: &Turn, part: Arc<TurnPart>, keep_seen: bool) -> Self {
+    let refresh_blocks = collect_refresh_blocks(turn, keep_seen);
+    let seen = keep_seen.then(|| Arc::new(turn.clone()));
+    Self { seen, part, refresh_blocks }
   }
 
   fn refresh(&mut self, turn: &Turn) {
     if let Some(agent) = turn.as_agent() {
       for &i in &self.refresh_blocks {
         let bytes = serde_json::to_vec(&agent.blocks[i]).unwrap_or_default();
-        if bytes != self.part.blocks[i] {
-          Arc::make_mut(&mut self.part).blocks[i] = bytes;
+        if bytes.as_slice() != &*self.part.blocks[i] {
+          let hash = row_hash(&bytes);
+          let part = Arc::make_mut(&mut self.part);
+          part.blocks[i] = Arc::from(bytes);
+          part.block_hashes[i] = hash;
         }
       }
     }
   }
 }
 
-/// Previous settled turns and their row bytes. Historical tool and permission updates can rewrite any index.
+/// Cached live last agent turn: reuses completed blocks (`Arc<[u8]>` + precomputed `RowHash`) across 2 s streaming saves.
+#[derive(Clone)]
+struct CachedLiveTurn {
+  index: usize,
+  /// Agent turn with `blocks` emptied, populated only by value-comparing `encode`.
+  seen_head: Option<Turn>,
+  head: Vec<u8>,
+  head_hash: RowHash,
+  /// Populated only by value-comparing `encode`.
+  seen_blocks: Vec<AgentBlock>,
+  blocks: Vec<Arc<[u8]>>,
+  block_hashes: Vec<RowHash>,
+}
+
+impl CachedLiveTurn {
+  fn to_part(&self) -> Arc<TurnPart> {
+    Arc::new(TurnPart {
+      head: self.head.clone(),
+      head_hash: self.head_hash,
+      blocks: self.blocks.clone(),
+      block_hashes: self.block_hashes.clone(),
+    })
+  }
+}
+
+/// Previous settled turns and live-turn blocks with their row bytes and hashes. Historical tool and permission updates
+/// can rewrite any index.
 #[derive(Default, Clone)]
 pub struct TurnPartCache {
   rows: Vec<Option<CachedTurn>>,
+  live: Option<CachedLiveTurn>,
 }
 
 impl TurnPartCache {
-  /// Pin one consistent save under the session lock. The writer borrows these bytes after the lock is released.
+  /// Pin one consistent save under the session lock (value-comparing mode). Also caches completed blocks of the live
+  /// last agent turn so streaming saves avoid re-serializing and rehashing settled blocks in a long turn.
   pub fn encode(&mut self, turns: &mut [Turn]) -> Vec<Arc<TurnPart>> {
     let settled = turns.len().saturating_sub(1);
     self.rows.resize_with(settled, || None);
-    turns
-      .iter_mut()
-      .enumerate()
-      .map(|(i, turn)| {
-        let Some(slot) = self.rows.get_mut(i) else { return Arc::new(TurnPart::encode(turn)) };
+    let mut out = Vec::with_capacity(turns.len());
+    for (i, turn) in turns.iter_mut().enumerate() {
+      if let Some(slot) = self.rows.get_mut(i) {
         let row = match slot {
-          Some(row) if *row.seen == *turn => {
+          Some(row) if row.seen.as_deref() == Some(&*turn) => {
             row.refresh(turn);
             row
           }
-          _ => slot.insert(CachedTurn::new(turn)),
+          _ => slot.insert(CachedTurn::new(turn, true)),
         };
-        row.part.clone()
-      })
-      .collect()
+        out.push(row.part.clone());
+        continue;
+      }
+      out.push(self.encode_live_compare(i, turn));
+    }
+    if turns.is_empty() {
+      self.live = None;
+    }
+    out
+  }
+
+  /// Dirty-watermark variant of `encode`: skips deep structural `PartialEq` on untouched turns and blocks and avoids
+  /// holding duplicate `Turn` copies in RAM. Still refreshes diff-source blocks so the blob sink observes them.
+  pub fn encode_dirty(&mut self, turns: &mut [Turn], dirty: DirtyTurns) -> Vec<Arc<TurnPart>> {
+    let settled = turns.len().saturating_sub(1);
+    self.rows.resize_with(settled, || None);
+    let tail_clean = !dirty.live_head && dirty.live_blocks_from == usize::MAX;
+    let prev_live = self.live.take();
+    let mut promote_live = None;
+    let mut reused_live = None;
+    if let Some(live) = prev_live {
+      if live.index < settled {
+        promote_live = Some(live);
+      } else if live.index == settled {
+        reused_live = Some(live);
+      }
+    }
+    let mut out = Vec::with_capacity(turns.len());
+    for (i, turn) in turns.iter_mut().enumerate() {
+      if let Some(slot) = self.rows.get_mut(i) {
+        let row = if i < dirty.from_turn {
+          if let Some(row) = slot.as_mut() {
+            row.refresh(turn);
+            row
+          } else if tail_clean
+            && turn.as_agent().is_some()
+            && let Some(live) = promote_live.take_if(|l| l.index == i)
+          {
+            let mut cached = CachedTurn::from_part(turn, live.to_part(), false);
+            cached.refresh(turn);
+            slot.insert(cached)
+          } else {
+            slot.insert(CachedTurn::new(turn, false))
+          }
+        } else {
+          slot.insert(CachedTurn::new(turn, false))
+        };
+        out.push(row.part.clone());
+        continue;
+      }
+      out.push(self.encode_live_dirty(i, turn, dirty, reused_live.take()));
+    }
+    if turns.is_empty() {
+      self.live = None;
+    }
+    out
+  }
+
+  fn encode_live_compare(&mut self, index: usize, turn: &mut Turn) -> Arc<TurnPart> {
+    let Turn::Agent(agent) = turn else {
+      self.live = None;
+      return Arc::new(TurnPart::encode(turn));
+    };
+    let prev = self.live.take().filter(|l| l.index == index && l.seen_head.is_some());
+    let (mut seen_blocks, mut blocks, mut block_hashes) = match prev {
+      Some(ref l) => (l.seen_blocks.clone(), l.blocks.clone(), l.block_hashes.clone()),
+      None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let n = agent.blocks.len();
+    seen_blocks.truncate(n);
+    blocks.truncate(n);
+    block_hashes.truncate(n);
+    for (j, b) in agent.blocks.iter().enumerate() {
+      let same = seen_blocks.get(j) == Some(b) && !needs_refresh(b);
+      if !same {
+        let raw = serde_json::to_vec(b).unwrap_or_default();
+        let hash = row_hash(&raw);
+        let arc: Arc<[u8]> = Arc::from(raw);
+        if j < blocks.len() {
+          seen_blocks[j] = b.clone();
+          blocks[j] = arc;
+          block_hashes[j] = hash;
+        } else {
+          seen_blocks.push(b.clone());
+          blocks.push(arc);
+          block_hashes.push(hash);
+        }
+      }
+    }
+    let kept = std::mem::take(&mut agent.blocks);
+    let (seen_head, head, head_hash) = match prev {
+      Some(l) if l.seen_head.as_ref() == Some(&*turn) => (l.seen_head, l.head, l.head_hash),
+      _ => {
+        let head = serde_json::to_vec(&*turn).unwrap_or_default();
+        let head_hash = row_hash(&head);
+        (Some(turn.clone()), head, head_hash)
+      }
+    };
+    if let Turn::Agent(agent) = turn {
+      agent.blocks = kept;
+    }
+    let live = CachedLiveTurn { index, seen_head, head, head_hash, seen_blocks, blocks, block_hashes };
+    let part = live.to_part();
+    self.live = Some(live);
+    part
+  }
+
+  fn encode_live_dirty(&mut self, index: usize, turn: &mut Turn, dirty: DirtyTurns, prev: Option<CachedLiveTurn>) -> Arc<TurnPart> {
+    let Turn::Agent(agent) = turn else {
+      self.live = None;
+      return Arc::new(TurnPart::encode(turn));
+    };
+    let prev = prev.filter(|l| l.index == index && index < dirty.from_turn);
+    let (mut blocks, mut block_hashes) = match prev {
+      Some(ref l) => (l.blocks.clone(), l.block_hashes.clone()),
+      None => (Vec::new(), Vec::new()),
+    };
+    let n = agent.blocks.len();
+    blocks.truncate(n);
+    block_hashes.truncate(n);
+    for (j, b) in agent.blocks.iter().enumerate() {
+      let reuse = prev.is_some() && j < dirty.live_blocks_from && j < blocks.len() && !has_diff_source(b);
+      if !reuse {
+        let raw = serde_json::to_vec(b).unwrap_or_default();
+        let hash = row_hash(&raw);
+        let arc: Arc<[u8]> = Arc::from(raw);
+        if j < blocks.len() {
+          blocks[j] = arc;
+          block_hashes[j] = hash;
+        } else {
+          blocks.push(arc);
+          block_hashes.push(hash);
+        }
+      }
+    }
+    let kept = std::mem::take(&mut agent.blocks);
+    let (head, head_hash) = match prev.filter(|_| !dirty.live_head) {
+      Some(l) => (l.head, l.head_hash),
+      None => {
+        let head = serde_json::to_vec(&*turn).unwrap_or_default();
+        let head_hash = row_hash(&head);
+        (head, head_hash)
+      }
+    };
+    if let Turn::Agent(agent) = turn {
+      agent.blocks = kept;
+    }
+    let live = CachedLiveTurn { index, seen_head: None, head, head_hash, seen_blocks: Vec::new(), blocks, block_hashes };
+    let part = live.to_part();
+    self.live = Some(live);
+    part
   }
 }
 
@@ -349,5 +574,42 @@ mod cache_tests {
       assert!(Arc::ptr_eq(&previous[1], &actual[1]));
     }
     assert_eq!(*cache.encode(&mut turns)[0], baseline[0]);
+  }
+
+  #[test]
+  fn live_turn_blocks_and_dirty_encode_match_fresh_turn_parts() {
+    let mut turns: Vec<Turn> = serde_json::from_value(json!([
+      { "role": "user", "text": "hi" },
+      { "role": "agent", "blocks": [
+        { "type": "text", "markdown": "first" },
+        { "type": "text", "markdown": "second" }
+      ] }
+    ]))
+    .unwrap();
+    let mut cache = TurnPartCache::default();
+    let first = cache.encode_dirty(&mut turns, DirtyTurns::ALL);
+    assert_eq!(first.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), turn_parts(&mut turns));
+
+    // Grow only block 1 of the live turn: block 0 Arc<[u8]> is reused by pointer
+    if let Turn::Agent(a) = &mut turns[1]
+      && let AgentBlock::Text(t) = &mut a.blocks[1]
+    {
+      t.markdown.push_str(" more");
+    }
+    let mut dirty = DirtyTurns::CLEAN;
+    dirty.mark_live_block(1);
+    let second = cache.encode_dirty(&mut turns, dirty);
+    assert_eq!(second.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), turn_parts(&mut turns));
+    assert!(Arc::ptr_eq(&first[0], &second[0]));
+    assert!(Arc::ptr_eq(&first[1].blocks[0], &second[1].blocks[0]));
+
+    // Next turn arrives: live turn 1 promotes into settled cache without re-encoding
+    turns.push(serde_json::from_value(json!({ "role": "user", "text": "next" })).unwrap());
+    let mut dirty = DirtyTurns::CLEAN;
+    dirty.mark_turn(2);
+    let third = cache.encode_dirty(&mut turns, dirty);
+    assert_eq!(third.iter().map(|p| (**p).clone()).collect::<Vec<_>>(), turn_parts(&mut turns));
+    assert!(Arc::ptr_eq(&second[1].blocks[0], &third[1].blocks[0]));
+    assert!(Arc::ptr_eq(&second[1].blocks[1], &third[1].blocks[1]));
   }
 }

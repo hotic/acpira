@@ -34,6 +34,12 @@ pub struct Who {
   /// The computer, as the device shows it
   pub computer: String,
   pub version: String,
+  /// An APNs key is here: `link::FEATURE_LIVE` goes into the welcome
+  pub live: bool,
+  /// Where the device finds this computer next time (`Gateway::addresses`), sent right after the welcome
+  pub addresses: Option<Control>,
+  /// Live updates to `addresses` while the link stays open, pushed as `Control::Addresses` frames
+  pub addrs_rx: Option<tokio::sync::watch::Receiver<Option<Control>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -46,11 +52,13 @@ pub enum Ended {
   NoHello,
 }
 
-/// Where a device's notifications go, or none to stop them (`Control::Push`, read before and after its hello)
-pub type OnPush = Arc<dyn Fn(Option<PushTarget>) + Send + Sync>;
+/// Where a device's notifications go, or none to stop them (`Control::Push`, read before and after its hello); with a
+/// session, where the updates of the Live Activity it shows for that session go (`Control::Live`)
+pub type OnPush = Arc<dyn Fn(Option<String>, Option<PushTarget>) + Send + Sync>;
 
-/// Runs until either side ends. `sessions_dir` receives the engine's (from `helloOk`) for the blob streams; `stats`
-/// counts what passes each way (`wire_stats`)
+/// Runs until either side ends. `on_hello` fires once the device sends its `hello` envelope (before connecting it to
+/// the engine); `sessions_dir` receives the engine's (from `helloOk`) for the blob streams; `stats` counts what passes
+/// each way (`wire_stats`)
 #[expect(clippy::too_many_arguments, reason = "one stream's wiring, called from one place")]
 pub async fn run(
   engine: &Link,
@@ -60,15 +68,21 @@ pub async fn run(
   mut rx: EnvelopeRx,
   sessions_dir: Arc<parking_lot::Mutex<Option<PathBuf>>>,
   on_push: OnPush,
+  on_hello: impl FnOnce() + Send,
   stats: Arc<WireStats>,
 ) -> Ended {
   let welcome = Control::Welcome {
     name: who.computer.clone(),
     version: who.version.clone(),
     protocol: SIDECAR_PROTOCOL_VERSION,
-    features: vec![acpira_net::tunnel::FEATURE.to_owned()],
+    features: std::iter::once(acpira_net::tunnel::FEATURE).chain(who.live.then_some(link::FEATURE_LIVE)).map(str::to_owned).collect(),
   };
   if tx.send(FrameKind::Control, &link::control(&welcome)).await.is_err() {
+    return Ended::Device;
+  }
+  if let Some(a) = &who.addresses
+    && tx.send(FrameKind::Control, &link::control(a)).await.is_err()
+  {
     return Ended::Device;
   }
   // The device's hello, answering its pings meanwhile
@@ -80,7 +94,8 @@ pub async fn run(
             return Ended::Device;
           }
         }
-        Ok(Control::Push { target }) => on_push(target),
+        Ok(Control::Push { target }) => on_push(None, target),
+        Ok(Control::Live { session, target }) => on_push(Some(session), target),
         _ => {}
       },
       Ok(Some((FrameKind::Envelope, body))) => match serde_json::from_slice::<Value>(&body) {
@@ -90,6 +105,7 @@ pub async fn run(
       _ => return Ended::Device,
     }
   };
+  on_hello();
   // What the gateway itself tells the device is in the device's language
   let locale = acpira_shared::i18n::resolve_locale(None, hello["env"]["hostLanguage"].as_str().unwrap_or("en"));
   let hello = peer_hello(&hello, who);
@@ -140,6 +156,18 @@ pub async fn run(
   };
   let push = Arc::new(push);
 
+  // Push updated reachable addresses / home relay to the device whenever the gateway sees them move
+  if let Some(mut addrs_rx) = who.addrs_rx.clone() {
+    let push = push.clone();
+    tasks.spawn(async move {
+      while addrs_rx.changed().await.is_ok() {
+        if let Some(a) = addrs_rx.borrow_and_update().clone() {
+          push(FrameKind::Control, link::control(&a));
+        }
+      }
+    });
+  }
+
   // From the engine
   let (engine_end_tx, engine_end) = oneshot::channel::<String>();
   let engine_reader = {
@@ -169,7 +197,8 @@ pub async fn run(
       match next_frame(&mut rx, &stats).await {
         Ok(Some((FrameKind::Control, body))) => match serde_json::from_slice(&body) {
           Ok(Control::Ping { n }) => push(FrameKind::Control, link::control(&Control::Pong { n })),
-          Ok(Control::Push { target }) => on_push(target),
+          Ok(Control::Push { target }) => on_push(None, target),
+        Ok(Control::Live { session, target }) => on_push(Some(session), target),
           _ => {}
         },
         Ok(Some((FrameKind::Envelope, body))) => from_device(&body, &*push, &to_engine, log, &terminal_prefix),

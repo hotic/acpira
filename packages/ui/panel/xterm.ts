@@ -31,60 +31,143 @@ export interface ViewHooks {
 const ACK_EVERY = 5_000;
 
 const ANSI = { black: 'brightBlack', red: 'brightRed', green: 'brightGreen', yellow: 'brightYellow', blue: 'brightBlue', magenta: 'brightMagenta', cyan: 'brightCyan', white: 'brightWhite' } as const;
+const ANSI_ENTRIES = Object.entries(ANSI) as [keyof typeof ANSI, (typeof ANSI)[keyof typeof ANSI]][];
+const PROBE_TOKENS = [
+  'fg', 'bg', 'cursor', 'selection', 'selection-inactive', 'scrollbar', 'scrollbar-hover', 'scrollbar-active',
+  ...ANSI_ENTRIES.flatMap(([name]) => [name, `bright-${name}`]),
+  'match', 'match-active',
+] as const;
+const SHELL_STYLE_ATTRS = ['data-theme', 'data-theme-fixed', 'data-skin', 'data-layout', 'data-density', 'data-font', 'data-backdrop', 'data-glass', 'style'] as const;
 
 let paint: CanvasRenderingContext2D | null | undefined;
+const hexCache = new Map<string, string>();
+const colorsCache = new Map<string, { theme: ITheme; decorations: NonNullable<ISearchOptions['decorations']> }>();
 
 // A CSS colour as #rrggbb, what the search addon's decorations take
 function hex(css: string): string {
+  const cached = hexCache.get(css);
+  if (cached !== undefined) return cached;
   paint ??= Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
   if (!paint) return '#808080';
   paint.clearRect(0, 0, 1, 1);
   paint.fillStyle = '#000';
   paint.fillStyle = css;
   paint.fillRect(0, 0, 1, 1);
-  return `#${[...paint.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v.toString(16).padStart(2, '0')).join('')}`;
+  const out = `#${[...paint.getImageData(0, 0, 1, 1).data.slice(0, 3)].map(v => v.toString(16).padStart(2, '0')).join('')}`;
+  if (hexCache.size >= 256) hexCache.clear();
+  hexCache.set(css, out);
+  return out;
 }
 
 interface Look { theme: ITheme; fontFamily: string; fontSize: number; decorations: NonNullable<ISearchOptions['decorations']> }
 
+// Snapshot of shell attributes and non-layout inline vars that can affect terminal colours or font metrics.
+// Excludes `--shell-w` so window resize frames never trigger a restyle pass.
+function shellStyleSignature(shell: Element, host: HTMLElement): string {
+  let sig = '';
+  for (const attr of SHELL_STYLE_ATTRS) {
+    if (attr === 'style') continue;
+    sig += `${shell.getAttribute(attr) ?? ''}|`;
+  }
+  const style = (shell as HTMLElement).style;
+  for (let i = 0; i < style.length; i++) {
+    const name = style[i]!;
+    if (name === '--shell-w') continue;
+    sig += `${name}:${style.getPropertyValue(name)};`;
+  }
+  sig += `|${host.closest('[data-stage]') ? '1' : '0'}`;
+  return sig;
+}
+
+function sameRecord<T extends object>(a: T | undefined, b: T | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const ka = Object.keys(a) as (keyof T)[];
+  const kb = Object.keys(b) as (keyof T)[];
+  if (ka.length !== kb.length) return false;
+  for (const k of ka) if (a[k] !== b[k]) return false;
+  return true;
+}
+
 // The --term-* tokens (styles/terminal.css) resolved where the terminal sits: xterm takes colours, not variables
 function readLook(host: HTMLElement): Look {
-  const probe = document.createElement('span');
-  probe.hidden = true;
-  host.appendChild(probe);
-  const color = (name: string) => {
-    probe.style.color = `var(--term-${name})`;
-    return getComputedStyle(probe).color;
-  };
-  const theme: ITheme = {
-    foreground: color('fg'),
-    background: color('bg'),
-    cursor: color('cursor'),
-    cursorAccent: color('bg'),
-    selectionBackground: color('selection'),
-    selectionInactiveBackground: color('selection-inactive'),
-    scrollbarSliderBackground: color('scrollbar'),
-    scrollbarSliderHoverBackground: color('scrollbar-hover'),
-    scrollbarSliderActiveBackground: color('scrollbar-active'),
-  };
-  for (const [name, bright] of Object.entries(ANSI) as [keyof typeof ANSI, (typeof ANSI)[keyof typeof ANSI]][]) {
-    // As #rrggbb: the tokens are colour mixes, which compute to oklab()
-    theme[name] = hex(color(name));
-    theme[bright] = hex(color(`bright-${name}`));
-  }
-  const decorations = {
-    matchBackground: hex(color('match')),
-    matchOverviewRuler: hex(color('match')),
-    activeMatchBackground: hex(color('match-active')),
-    activeMatchColorOverviewRuler: hex(color('match-active')),
-  };
-  probe.remove();
   const style = getComputedStyle(host);
+  const fontFamily = style.getPropertyValue('--font-mono').trim() || 'monospace';
+  const fontSize = Number.parseFloat(style.getPropertyValue('--code-font-size')) || 12;
+  const shell = host.closest('.acp-shell');
+  // Every --term-* token in styles/terminal.css derives from [data-theme="light"] plus these semantic vars.
+  const colorKey = [
+    shell?.getAttribute('data-theme') ?? '',
+    shell?.getAttribute('data-theme-fixed') ?? '',
+    shell?.getAttribute('data-skin') ?? '',
+    shell?.getAttribute('data-layout') ?? '',
+    shell?.getAttribute('data-backdrop') ?? '',
+    shell?.getAttribute('data-glass') ?? '',
+    style.getPropertyValue('--term-bg').trim(),
+    style.getPropertyValue('--fg-1').trim(),
+    style.getPropertyValue('--fg-2').trim(),
+    style.getPropertyValue('--fg-3').trim(),
+    style.getPropertyValue('--bg-0').trim(),
+    style.getPropertyValue('--panel-bg').trim(),
+    style.getPropertyValue('--focus').trim(),
+    style.getPropertyValue('--warn').trim(),
+  ].join('|');
+  let resolved = colorsCache.get(colorKey);
+  if (!resolved) {
+    // Batch all 26 unique --term-* probes in one hidden wrapper via a DocumentFragment so the browser resolves
+    // every computed colour in a single style recalculation instead of 29 interleaved probe writes/reads.
+    const wrap = document.createElement('span');
+    wrap.hidden = true;
+    const frag = document.createDocumentFragment();
+    const probes: HTMLSpanElement[] = [];
+    for (const name of PROBE_TOKENS) {
+      const span = document.createElement('span');
+      span.style.color = `var(--term-${name})`;
+      frag.appendChild(span);
+      probes.push(span);
+    }
+    wrap.appendChild(frag);
+    host.appendChild(wrap);
+    const values = new Map<string, string>();
+    for (let i = 0; i < PROBE_TOKENS.length; i++) {
+      values.set(PROBE_TOKENS[i]!, getComputedStyle(probes[i]!).color);
+    }
+    wrap.remove();
+    const color = (name: string) => values.get(name) ?? '';
+    const bg = color('bg');
+    const theme: ITheme = {
+      foreground: color('fg'),
+      background: bg,
+      cursor: color('cursor'),
+      cursorAccent: bg,
+      selectionBackground: color('selection'),
+      selectionInactiveBackground: color('selection-inactive'),
+      scrollbarSliderBackground: color('scrollbar'),
+      scrollbarSliderHoverBackground: color('scrollbar-hover'),
+      scrollbarSliderActiveBackground: color('scrollbar-active'),
+    };
+    for (const [name, bright] of ANSI_ENTRIES) {
+      // As #rrggbb: the tokens are colour mixes, which compute to oklab()
+      theme[name] = hex(color(name));
+      theme[bright] = hex(color(`bright-${name}`));
+    }
+    const match = hex(color('match'));
+    const activeMatch = hex(color('match-active'));
+    const decorations = {
+      matchBackground: match,
+      matchOverviewRuler: match,
+      activeMatchBackground: activeMatch,
+      activeMatchColorOverviewRuler: activeMatch,
+    };
+    resolved = { theme, decorations };
+    if (colorsCache.size >= 32) colorsCache.clear();
+    colorsCache.set(colorKey, resolved);
+  }
   return {
-    theme,
-    fontFamily: style.getPropertyValue('--font-mono').trim() || 'monospace',
-    fontSize: Number.parseFloat(style.getPropertyValue('--code-font-size')) || 12,
-    decorations,
+    theme: resolved.theme,
+    fontFamily,
+    fontSize,
+    decorations: resolved.decorations,
   };
 }
 
@@ -140,6 +223,7 @@ export class XtermView {
   private unacked = 0;
   private theme?: ITheme;
   private decorations?: Look['decorations'];
+  private styleSignature?: string;
   // The find bar is open (see `find`)
   private finding = false;
   private laid!: () => void;
@@ -240,15 +324,19 @@ export class XtermView {
     this.resizes?.disconnect();
     this.resizes = new ResizeObserver(() => this.schedule());
     this.resizes.observe(host);
-    // The theme, the code font size, the surface: the shell's attributes and inline variables
+    // The theme, the code font size, the surface: only the shell's appearance attributes and inline variables
     this.shellChanges?.disconnect();
     const shell = host.closest('.acp-shell');
+    this.styleSignature = shell ? shellStyleSignature(shell, host) : undefined;
     if (shell) {
       this.shellChanges = new MutationObserver(() => {
+        const next = shellStyleSignature(shell, host);
+        if (next === this.styleSignature) return;
+        this.styleSignature = next;
         cancelAnimationFrame(this.styleFrame);
         this.styleFrame = requestAnimationFrame(() => this.restyle());
       });
-      this.shellChanges.observe(shell, { attributes: true });
+      this.shellChanges.observe(shell, { attributes: true, attributeFilter: [...SHELL_STYLE_ATTRS] });
     }
     this.syncVisibility(host);
   }
@@ -271,9 +359,10 @@ export class XtermView {
 
   detach(host: HTMLElement) {
     if (this.host !== host) return;
+    cancelAnimationFrame(this.styleFrame);
     this.resizes?.disconnect();
     this.shellChanges?.disconnect();
-    this.resizes = this.shellChanges = this.host = undefined;
+    this.resizes = this.shellChanges = this.host = this.styleSignature = undefined;
     this.releaseLater();
   }
 
@@ -321,12 +410,19 @@ export class XtermView {
   restyle() {
     if (!this.host) return;
     const look = readLook(this.host);
-    this.theme = look.theme;
-    this.decorations = look.decorations;
-    this.applyTheme();
-    if (this.term.options.fontFamily !== look.fontFamily) this.term.options.fontFamily = look.fontFamily;
-    if (this.term.options.fontSize !== look.fontSize) this.term.options.fontSize = look.fontSize;
-    if (this.term.element && this.host.clientWidth > 0) this.fitter.fit();
+    const themeChanged = !sameRecord(this.theme, look.theme) || !sameRecord(this.decorations, look.decorations);
+    const fontChanged = this.term.options.fontFamily !== look.fontFamily || this.term.options.fontSize !== look.fontSize;
+    if (!themeChanged && !fontChanged) return;
+    if (themeChanged) {
+      this.theme = look.theme;
+      this.decorations = look.decorations;
+      this.applyTheme();
+    }
+    if (fontChanged) {
+      if (this.term.options.fontFamily !== look.fontFamily) this.term.options.fontFamily = look.fontFamily;
+      if (this.term.options.fontSize !== look.fontSize) this.term.options.fontSize = look.fontSize;
+      if (this.term.element && this.host.clientWidth > 0) this.fitter.fit();
+    }
   }
 
   // The search addon marks the current match by selecting it, and a selection paints over decorations; with the find

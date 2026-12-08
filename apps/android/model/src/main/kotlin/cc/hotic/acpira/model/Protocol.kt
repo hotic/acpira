@@ -441,8 +441,9 @@ sealed interface HostMsg {
   data object NoSession : HostMsg
   /** The session this view picked cannot be shown (record gone or unreadable); [reason] is the engine's sentence */
   data class SessionUnavailable(val id: String, val reason: String) : HostMsg
-  data class Session(val session: SessionView) : HostMsg
-  data class Patch(val patch: SessionPatch) : HostMsg
+  /** evicted: views the engine no longer counts as sent (its SentViews budget), whose kept copies the page drops */
+  data class Session(val session: SessionView, val evicted: List<String>? = null) : HostMsg
+  data class Patch(val patch: SessionPatch, val evicted: List<String>? = null) : HostMsg
   /** sessionEarlier: the answer to loadEarlier, only to pages that said `window` in ready */
   data class Earlier(val chunk: SessionEarlier) : HostMsg
   /** sessionsPatch: the session list as runs over the list sent last; only to pages that said `listPatches` in ready */
@@ -503,6 +504,8 @@ sealed interface HostMsg {
   data class EditTurnResult(val requestId: String, val error: String?) : HostMsg
   /** Only a completed deletion whose engine holds the undo may offer Restore */
   data class DeleteSessionResult(val requestId: String, val undo: Boolean, val error: String?) : HostMsg
+  /** The answer to suggestSessionTitle with the same requestId: the title, or why none came */
+  data class SuggestSessionTitleResult(val requestId: String, val title: String?, val error: String?) : HostMsg
   /** The appearance axes changed (axis → value, every value a string) */
   data class Appearance(val appearance: Map<String, String>) : HostMsg
   /** The SSH hosts, after `connections` was asked and on every change since */
@@ -523,7 +526,7 @@ sealed interface HostMsg {
       "init", "agents", "sessions", "categories", "noSession", "session", "sessionPatch", "sessionEarlier", "sessionsPatch",
       "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "subagent", "files", "diffSource",
       "imageBlob", "stagedFile", "sessionMarkdown", "projectDir", "projectStatus", "projectFile", "sessionChanges",
-      "terminalOutput", "terminalState", "editTurnResult", "deleteSessionResult", "appearance", "connections", "localDir",
+      "terminalOutput", "terminalState", "editTurnResult", "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir",
       "providers", "providerProbed", "usage", "sessionUnavailable",
     )
 
@@ -547,8 +550,8 @@ sealed interface HostMsg {
         "categories" -> Categories(field("categories", SessionCategories.serializer()))
         "noSession" -> NoSession
         "sessionUnavailable" -> SessionUnavailable(obj.string("id") ?: "", obj.string("reason") ?: "")
-        "session" -> Session(field("session", SessionView.serializer()))
-        "sessionPatch" -> Patch(field("patch", SessionPatch.serializer()))
+        "session" -> Session(field("session", SessionView.serializer()), optional("evicted", ListSerializer(String.serializer())))
+        "sessionPatch" -> Patch(field("patch", SessionPatch.serializer()), optional("evicted", ListSerializer(String.serializer())))
         "sessionEarlier" -> Earlier(field("chunk", SessionEarlier.serializer()))
         "sessionsPatch" -> ListPatch(field("patch", SessionsPatch.serializer()))
         "accounts" -> Accounts(field("accounts", ListSerializer(AccountInfo.serializer())))
@@ -583,6 +586,7 @@ sealed interface HostMsg {
         )
         "editTurnResult" -> EditTurnResult(obj.string("requestId") ?: "", obj.string("error"))
         "deleteSessionResult" -> DeleteSessionResult(obj.string("requestId") ?: "", obj.bool("undo") ?: false, obj.string("error"))
+        "suggestSessionTitleResult" -> SuggestSessionTitleResult(obj.string("requestId") ?: "", obj.string("title"), obj.string("error"))
         "appearance" -> Appearance(field("appearance", MapSerializer(String.serializer(), String.serializer())))
         "connections" -> Connections(field("connections", ListSerializer(ConnectionView.serializer())))
         "localDir" -> LocalDir(seq, obj.string("path") ?: "", obj.string("parent"), list("entries", DirEntry.serializer()), obj.string("error"))
@@ -669,6 +673,11 @@ sealed interface WebviewMsg {
   /** category: file it under that category from the start; `chat`: a session in a fresh folder of its own, `cwd` ignored */
   data class NewSession(val agent: AgentId? = null, val cwd: String? = null, val chat: Boolean? = null, val category: String? = null) : WebviewMsg
   data class RenameSession(val id: String, val title: String) : WebviewMsg
+  /**
+   * A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
+   * echoing requestId. Only an engine whose helloOk.features has `suggestTitle` answers
+   */
+  data class SuggestSessionTitle(val requestId: String, val id: String) : WebviewMsg
   /** requestId: answered with deleteSessionResult echoing it */
   data class DeleteSession(val id: String, val requestId: String? = null) : WebviewMsg
   /** Undo a deletion (deleteSessionResult said `undo`) */
@@ -805,6 +814,7 @@ sealed interface WebviewMsg {
       is DeselectSession -> "deselectSession"
       is NewSession -> "newSession"
       is RenameSession -> "renameSession"
+      is SuggestSessionTitle -> "suggestSessionTitle"
       is DeleteSession -> "deleteSession"
       is RestoreSession -> "restoreSession"
       is PinSession -> "pinSession"
@@ -916,6 +926,7 @@ sealed interface WebviewMsg {
       is DeselectSession -> put("id", m.id)
       is NewSession -> { opt("agent", m.agent); opt("category", m.category); opt("cwd", m.cwd); m.chat?.let { put("chat", it) } }
       is RenameSession -> { put("id", m.id); put("title", m.title) }
+      is SuggestSessionTitle -> { put("requestId", m.requestId); put("id", m.id) }
       is DeleteSession -> { put("id", m.id); opt("requestId", m.requestId) }
       is RestoreSession -> put("id", m.id)
       is PinSession -> { put("id", m.id); put("pinned", m.pinned) }
@@ -983,7 +994,7 @@ sealed interface WebviewMsg {
     /** The `type` literals this build sends */
     val types = listOf(
       "ready", "resync", "loadEarlier", "resyncSessions", "send", "stop", "permission", "answer", "buildPlan", "setMode",
-      "setConfig", "selectSession", "deselectSession", "newSession", "renameSession", "deleteSession", "restoreSession", "pinSession",
+      "setConfig", "selectSession", "deselectSession", "newSession", "renameSession", "suggestSessionTitle", "deleteSession", "restoreSession", "pinSession",
       "archiveSession", "setSessionUnread", "markAllRead", "searchSessions", "forkSession", "selectAccount", "refreshQuota",
       "compact", "retry", "takeOverSession", "dequeue", "sendQueued", "steerQueued", "editQueued", "categoryOp",
       "moveSession", "sessionMarkdown", "addAccount", "removeAccount", "unlockCredentials", "login", "reconnect",

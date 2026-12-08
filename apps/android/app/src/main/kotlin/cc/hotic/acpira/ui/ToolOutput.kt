@@ -239,7 +239,7 @@ internal fun TerminalOutput(block: ToolCallBlock, command: String?) {
  * command's streamed output is laid out only down to the cut; one line more keeps the card past the cut so its fade
  * still shows. The code sheet shows every line
  */
-private val PREVIEW_LINES = ceil(WebMetrics.codeOutputMax.value / WebType.mono.lineHeight.value).toInt() + 1
+private val PREVIEW_LINES = ceil(WebMetrics.codeOutputMax.value / (WebType.mono.lineHeight.value * cc.hotic.acpira.design.TextSize.XSmall.scale)).toInt() + 1
 
 /** npm banners muted, a leading ✓ in the success colour; the first [limit] lines only when given */
 private fun terminalLines(text: String, limit: Int?, ok: Color, faint: Color): AnnotatedString {

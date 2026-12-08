@@ -89,7 +89,18 @@ class Plugin:
             "toast": lambda text, level="info": r("ui/toast", {"text": text, "level": level}),
             "ask": lambda **params: r("ui/ask", params),
             "post": lambda message: r("ui/post", {"message": message}),
-            "composer": lambda text, replace=False, session=None: r("ui/composer", {"text": text, "replace": replace, **({"session": session} if session else {})}),
+            "composer": lambda text="", replace=False, session=None, attachments=None: r("ui/composer", {
+                "text": text,
+                "replace": replace,
+                **({"session": session} if session else {}),
+                **({"attachments": attachments} if attachments is not None else {}),
+            }),
+            "open": lambda session: r("ui/open", {"session": session}),
+        })
+        self.rows = _Calls({"set": lambda groups: r("rows/set", {"groups": groups})})
+        self.view = _Calls({
+            "set": lambda view=None, **params: r("view/set", {**(view if isinstance(view, dict) else {}), **params}),
+            "delete": lambda id: r("view/delete", {"id": id}),
         })
         self.model = _Calls({"generate": lambda prompt, **rest: r("model/generate", {"prompt": prompt, **rest})})
         self.providers = _Calls({"set": lambda providers: r("providers/set", {"providers": providers})})

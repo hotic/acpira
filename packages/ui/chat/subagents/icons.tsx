@@ -11,7 +11,7 @@ export function stateIcon(node: SubagentSummary) {
   if (node.permissions?.length) return <Hand className={cn(cls, 'text-warn')} strokeWidth={1.5} />;
   if (node.question) return <MessageCircleQuestion className={cn(cls, 'text-warn')} strokeWidth={1.5} />;
   switch (node.state) {
-    case 'running': return <SubagentMark done={false} />;
+    case 'running': return <SubagentMark done={false} idle={!!node.idle} />;
     case 'completed': return <SubagentMark done />;
     case 'failed': return <TriangleAlert className={cn(cls, 'text-danger')} strokeWidth={1.5} />;
     case 'cancelled': return <X className={cls} strokeWidth={1.5} />;
@@ -35,16 +35,19 @@ const BEAD_R = 1;
 const EASE_OUT = 'cubic-bezier(.3, .7, .2, 1)';
 const GATHER_MS = 340;
 
-type Phase = 'running' | 'finishing' | 'done';
+type Phase = 'running' | 'idle' | 'finishing' | 'done';
 
-// Three dotted bars bob while the child works. When a live child completes, each bar pulls its beads into its centre,
-// the three centres land on the ✓'s vertices, and the stroke draws through them. A node first seen completed
-// (history, restore) is a plain ✓.
-function SubagentMark({ done }: { done: boolean }) {
-  const [phase, setPhase] = useState<Phase>(done ? 'done' : 'running');
+// Three dotted bars bob while the child works, settle into three quiet dots while parked on a swarm board, and pull
+// into the ✓'s vertices when the child finishes. A node first seen completed (history, restore) is a plain ✓.
+function SubagentMark({ done, idle = false }: { done: boolean; idle?: boolean }) {
+  const [phase, setPhase] = useState<Phase>(done ? 'done' : idle ? 'idle' : 'running');
   const svg = useRef<SVGSVGElement>(null);
-  if (!done && phase !== 'running') setPhase('running');
-  else if (done && phase === 'running') setPhase('finishing');
+  if (!done) {
+    const want: Phase = idle ? 'idle' : 'running';
+    if (phase !== want) setPhase(want);
+  } else if (phase === 'running' || phase === 'idle') {
+    setPhase('finishing');
+  }
 
   useLayoutEffect(() => {
     if (phase !== 'finishing') return;

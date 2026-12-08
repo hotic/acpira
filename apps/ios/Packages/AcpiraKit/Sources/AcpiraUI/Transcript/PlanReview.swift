@@ -107,7 +107,7 @@ struct PlanExecutor {
   var value: String?
   var family: ModelFamily?
   var variant: ModelVariant?
-  /// The chip's faint parameters: the variant's effort, Fast and 1M, then the session's reasoning level
+  /// The chip's faint parameters: effort first, then Fast and 1M
   var meta: String?
 
   init(controls: SessionControls, selected: String?) {

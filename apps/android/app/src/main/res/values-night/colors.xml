@@ -1,3 +1,7 @@
 <resources>
   <color name="page">#111111</color>
+  <color name="notice_button">#24FFFFFF</color>
+  <color name="notice_button_text">#F5F5F5</color>
+  <color name="notice_primary">#F5F5F5</color>
+  <color name="notice_primary_text">#17181B</color>
 </resources>

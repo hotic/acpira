@@ -26,7 +26,7 @@ use acpira_shared::sidecar::SessionListScope;
 use acpira_shared::model_shapes::ModelShapes;
 use acpira_shared::transcript::{ConfigControl, SessionSummary, SlashCommand};
 
-use super::{SessionManager, Viewer, remote_view};
+use super::{SessionManager, Viewer, YIELD_SETTLE, remote_view};
 use crate::store::record::SessionRecord;
 use crate::remote::peer::{PeerHello, PeerLink};
 
@@ -49,7 +49,9 @@ const OPEN_WAIT: Duration = Duration::from_secs(30);
 /// What this engine serves for the host's engine (the requests its views cause come back here).
 /// Terminal commands run on the host through `ssh -t`; a fresh SSH login still has its own security session and
 /// cannot unlock a background engine's macOS keychain. `openBrowser` forwards to this engine's shell with `folder` /
-/// `cwd` rewritten to `ssh://<alias>/...` so the preview proxy tunnels the host's loopback ports.
+/// `cwd` rewritten to `ssh://<alias>/...` so the preview proxy tunnels the host's loopback ports. `notify` stays out:
+/// a host session's attention is told here from its list entry, under this machine's settings (`events.rs`
+/// `announce_host_attention`), and a host that also sent it would tell twice.
 const PEER_CAPS: &[&str] = &["toast", "runInTerminal", "openBrowser"];
 const PEER_CAPS_NO_BROWSER: &[&str] = &["toast", "runInTerminal"];
 /// Blob fetches from one host at a time: a session full of pictures must not queue the view stream behind them all
@@ -70,7 +72,7 @@ pub(super) struct Hosts {
   sub: parking_lot::Mutex<Option<u64>>,
 }
 
-struct HostRun {
+pub(super) struct HostRun {
   alias: String,
   /// Envelopes to the host's engine while it is connected
   out: parking_lot::Mutex<Option<mpsc::UnboundedSender<Value>>>,
@@ -535,7 +537,8 @@ impl SessionManager {
     }
   }
 
-  /// Retire a source-side record after its host took ownership. A running turn is never cut off by reconciliation.
+  /// Retire a source-side record after its host took ownership. The host's agent works on the session from then on, so
+  /// work still in flight here stops as it does for a takeover between engines; what it wrote stays as a branch.
   pub async fn retire_host_copy(self: &Arc<Self>, id: &str, host: &SessionRecord) -> Result<()> {
     let op = self.session_op(id).await;
     if !self.yielding.lock().insert(id.to_owned()) {
@@ -553,8 +556,16 @@ impl SessionManager {
     };
     let hold = super::leases::LeaseHold { leases: &self.leases, id, pin };
     let live = self.live(id);
-    if live.as_ref().is_some_and(|s| s.in_flight()) {
-      return Err(anyhow!("the local turn has not settled"));
+    if let Some(s) = live.as_ref().filter(|s| s.in_flight()) {
+      self.log(&format!("session {id}: its host took it over, stopping the work in flight here"));
+      s.cancel_for_handover().await;
+      let t0 = tokio::time::Instant::now();
+      while s.is_running() && t0.elapsed() < YIELD_SETTLE {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+      }
+      if s.is_running() {
+        return Err(anyhow!("the local turn has not settled"));
+      }
     }
     let local = match &live {
       Some(s) => Some(s.to_record()),
@@ -817,6 +828,38 @@ mod tests {
     let ended: Vec<String> = turns_ended(&before, &items).into_iter().map(|s| s.id).collect();
     // Moved on and newly set count; unchanged and first seen do not
     assert_eq!(ended, ["a", "b"]);
+  }
+
+  #[test]
+  fn a_host_list_tells_what_wants_attention() {
+    use super::events::attention_edges;
+    let summary = |id: &str, state: Option<&str>, done: Option<i64>, question: bool| -> SessionSummary {
+      serde_json::from_value(json!({ "id": id, "agent": "droid", "title": "", "cwd": "/w", "updatedAt": "", "completedAt": done,
+        "state": state, "question": question.then_some(true) })).unwrap()
+    };
+    let before = [
+      summary("finished", Some("working"), None, false),
+      summary("stopped", Some("working"), None, false),
+      // A copy whose promotion stalls there: working while it starts, then listed as failed
+      summary("stalled", Some("working"), Some(1), false),
+      summary("asks", Some("working"), None, false),
+      summary("still-asks", Some("waiting"), None, true),
+      // An old failed session the host merely opened: no work stopped
+      summary("opened", None, Some(1), false),
+      summary("idle", None, Some(1), false),
+    ];
+    let items = [
+      summary("finished", Some("unread"), Some(2), false),
+      summary("stopped", None, None, false),
+      summary("stalled", Some("error"), Some(1), false),
+      summary("asks", Some("waiting"), None, true),
+      summary("still-asks", Some("waiting"), None, true),
+      summary("opened", Some("error"), Some(1), false),
+      summary("idle", None, Some(1), false),
+      summary("new", Some("error"), None, false),
+    ];
+    let edges: Vec<(String, &str, Option<&str>)> = attention_edges(&before, &items).into_iter().map(|(s, kind, reason)| (s.id, kind, reason)).collect();
+    assert_eq!(edges, [("finished".to_owned(), "done", None), ("stalled".to_owned(), "error", None), ("asks".to_owned(), "waiting", Some("question"))]);
   }
 
   #[test]

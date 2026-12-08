@@ -19,6 +19,15 @@ pub const STREAM_TCP: u8 = b'T';
 /// A blob larger than this is refused: transcripts hold screenshots and pasted images, not files
 pub const MAX_BLOB: u64 = 64 << 20;
 
+/// An own relay of the computer and the token it asks for (empty: none). A device learns every one (the pairing
+/// reply, `Control::Addresses`), not only the home relay: the computer homes on whichever answers fastest, and the
+/// device dials them all. The pairing ticket names the home relay's alone
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayToken {
+  pub url: String,
+  pub token: String,
+}
+
 /// The link's own messages, next to the envelopes on the same stream
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -40,6 +49,9 @@ pub enum Control {
   Addresses {
     #[serde(default)]
     relay: Option<String>,
+    /// The computer's own relays that ask for a token: the whole set, replacing what the device held
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relay_tokens: Vec<RelayToken>,
     #[serde(default)]
     addrs: Vec<String>,
   },
@@ -49,7 +61,16 @@ pub enum Control {
   /// Device to gateway: where this device's notifications go, or none to stop them. A gateway that predates it reads
   /// an unknown control frame and ignores it
   Push { target: Option<acpira_shared::devices::PushTarget> },
+  /// Device to gateway: the device shows a Live Activity for `session`, and `target` is where that activity's updates
+  /// go (its own ActivityKit token, not the device's); none when the device ended it. Kept in memory only: an
+  /// activity does not outlive its turn
+  Live { session: String, target: Option<acpira_shared::devices::PushTarget> },
 }
+
+/// What `Control::Welcome` lists in `features` when the gateway can update a Live Activity the device starts
+/// (`Control::Live`): it holds an APNs key. Without it the device starts none, since nothing would ever change or end
+/// one once the app is suspended
+pub const FEATURE_LIVE: &str = "live";
 
 /// Why the gateway closed a link: the QUIC application close code, which the device reads to say what happened
 pub mod close {

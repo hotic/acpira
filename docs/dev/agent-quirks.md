@@ -53,6 +53,7 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 
 ## Factory Droid
 
+- Steering (1.27.0 initialize and adapter source): `agentCapabilities._meta.factory.promptWhileRunning` opts into concurrent `session/prompt`. Live user input has no echo or separate admission acknowledgement. Admitted prompts may settle together, and a prompt crossing the batch boundary may outlive the original. The host drains all submitted replies before flushing follow-ups. A terminal RPC error carries `data.reason`; replaying it as an unsent steer can repeat work.
 - Droid 1.14.0 (adapter source and native session files): `session/prompt` returns only a stop reason; `usage_update` is last-call context occupancy, not turn output. A native `<id>.settings.json` keeps cumulative root `tokenUsage` apart from `inclusiveTokenUsage` (with children); `outputTokens` includes thinking. A resumed session can keep its original project's path; `FACTORY_HOME_OVERRIDE` relocates the whole store. `vendors/droid_usage.rs`.
 - Managed Gemini (1.14.0): thinking-only streams without a finish reason are retried as network or host-duration errors; the daemon's `llm_retry` never reaches ACP. Only the account's shared CLI log tells failed attempts apart (by native session, span and assistant message); elapsed time or thought chunks do not.
 - Static API keys (`fk-…`, 1.14.0 binary): `FACTORY_API_KEY` overrides any stored login. `/api/cli/whoami` has no email (unverified whether the server adds one). A key account still gets a private `FACTORY_HOME_OVERRIDE`, or droid writes the key org's `computer.json`, policy cache and `api-key-identity/seed.json` into the regular home. `accounts/droid.rs`.
@@ -70,3 +71,11 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - **Failed turns**: pi-acp 0.0.33 settles every prompt `end_turn` and drops rejected RPCs, so provider failures are empty turns. pi 0.86.0 still writes an assistant entry with `stopReason: error` and `errorMessage`; `vendors/pi_failure.rs` reads it.
 - Pi 0.86.0 skips a project's `.agents/skills` unless trusted in its `trust.json` and never asks over ACP (`shared_config/pi_trust.rs`). Trust keys use Node realpath spelling, so Rust's `\\?\` prefix is stripped on Windows.
 - Probes point `PI_CODING_AGENT_DIR` at a copy of `~/.pi/agent` to keep sessions out of the real store.
+
+## Oh My Pi (omp)
+
+- omp 19.4.4 has its own ACP server; the npm package's launcher needs bun, so the install line is `omp.sh/install` (a standalone binary). It shares nothing with `pi` / `pi-acp`: its store is `~/.omp`, its models `~/.omp/agent/models.yml` (Pi's `models.json` schema).
+- A bash row's every update repeats the whole `content`: a `$ <command>` echo, the output streamed so far, the same output trimmed. `vendors/omp.rs`.
+- `default` never asks before writes or edits, only before bash.
+- Plan approval is a form `elicitation/create` from its `propose` tool, not a permission request; refusing or refining keeps plan mode on and the agent proposes again in the same turn. That is why a consult round in `plan` can loop (`docs/acp-agents-compat.md`).
+- The `terminal` auth method (`--acp-terminal-auth`) is offered only to a client advertising `auth.terminal`.

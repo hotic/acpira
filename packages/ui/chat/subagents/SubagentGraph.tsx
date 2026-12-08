@@ -7,7 +7,7 @@ import { Dialog } from '../../ui/Dialog';
 import { Row } from '../../ui/Row';
 import { stateIcon } from './icons';
 import { useElapsed } from './useElapsed';
-import { isWaiting, secondLine, stateLabel, subagentTitle } from './subagentState';
+import { isIdle, isWaiting, secondLine, stateLabel, subagentTitle } from './subagentState';
 
 interface SubagentGraphProps {
   nodes: SubagentSummary[];
@@ -66,8 +66,14 @@ function graphRoots(nodes: SubagentSummary[]): Branch[] {
 function GraphBranch({ branch, onSelect, selectedId, showModel }: { branch: Branch; onSelect: (id: string) => void; selectedId?: string; showModel: boolean }) {
   const { node, children } = branch;
   const elapsed = useElapsed(node);
+  const idle = isIdle(node);
   const status = node.state === 'running' || isWaiting(node) ? secondLine(node, t) : node.state === 'completed' ? undefined : stateLabel(node, t);
-  const meta = [node.role !== undefined && node.role !== subagentTitle(node, t) ? node.role : undefined, elapsed, showModel ? node.model : undefined, status].filter(Boolean);
+  const meta = [
+    node.role !== undefined && node.role !== subagentTitle(node, t) ? node.role : undefined,
+    idle ? stateLabel(node, t) : elapsed,
+    showModel ? node.model : undefined,
+    status && status !== (idle ? stateLabel(node, t) : undefined) ? status : undefined,
+  ].filter(Boolean);
   return <li>
     <Row as="button" interactive className="subagent-graph-node w-full min-w-0" data-node-id={node.id}
       aria-current={node.id === selectedId ? 'true' : undefined}

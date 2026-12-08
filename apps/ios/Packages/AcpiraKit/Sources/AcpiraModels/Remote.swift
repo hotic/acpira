@@ -67,3 +67,14 @@ public struct ConnectionView: Codable, Hashable, Sendable {
     self.alias = alias; self.disabled = disabled; self.state = state; self.error = error
   }
 }
+
+/// A computer whose engine reaches this one over SSH right now (`HostMsg` `connections.inbound`)
+public struct InboundPeer: Codable, Hashable, Sendable {
+  public var machine: String
+  public var name: String?
+  public var address: String?
+
+  public init(machine: String, name: String? = nil, address: String? = nil) {
+    self.machine = machine; self.name = name; self.address = address
+  }
+}

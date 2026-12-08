@@ -172,6 +172,20 @@ pub struct ConnectionView {
   pub local_agents: BTreeMap<String, bool>,
 }
 
+/// A computer whose engine reaches this one over SSH right now, as a peer (HostMsg `connections`)
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboundPeer {
+  /// Its machine id, as its hello named it
+  pub machine: String,
+  /// Its host name; an older peer sends none
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub name: Option<String>,
+  /// The address its SSH login comes from, when the helper it came through says
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub address: Option<String>,
+}
+
 /// A host ~/.ssh/config names, for the add dialog
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

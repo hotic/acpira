@@ -22,7 +22,7 @@ import { ShownWidget } from './AgentWidget';
 import { ShownVideos } from './AgentVideo';
 import { TerminalOutput, ToolOutput } from './Terminal';
 import { clampTarget, isSkillTool, isWorkflowRun, toolTarget } from './folding';
-import { computerApp, computerStepParts, computerSteps, isComputerTool } from './computerTools';
+import { computerApp, computerNote, computerStepParts, computerSteps, isComputerTool } from './computerTools';
 import { ToolLabel } from './ToolLabel';
 import { AsyncTaskStopContext, CommandStopContext, OpenToolFileContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext, WorkflowProgressContext } from '../markdown/fileLinks';
 import { isSessionTool, splitSessionTarget } from '@acpira/shared/sessionLinks';
@@ -400,11 +400,15 @@ function SessionToolTarget({ block }: { block: ToolCallBlock }) {
 
 // A computer row: the app, then for an act what its steps did, which truncates first
 function ComputerTarget({ block }: { block: ToolCallBlock }) {
+  const app = computerApp(block);
   const steps = block.verbKey === 'verb.computerAct' && computerSteps(block).length > 0;
+  const note = !steps && block.verbKey === 'verb.computerAct' ? computerNote(block) : undefined;
+  if (!app && note) return <RowTarget>{note}</RowTarget>;
   return (
     <span className="flex min-w-0 items-baseline gap-1">
-      <RowTarget className="shrink-0">{computerApp(block)}</RowTarget>
+      {app && <RowTarget className="shrink-0">{app}</RowTarget>}
       {steps && <RowTarget className="text-fg-2"><ComputerSteps block={block} /></RowTarget>}
+      {note && <RowTarget className="text-fg-2">{note}</RowTarget>}
     </span>
   );
 }

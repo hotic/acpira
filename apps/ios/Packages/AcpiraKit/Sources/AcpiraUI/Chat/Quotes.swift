@@ -237,25 +237,27 @@ private struct QuoteMenu: ViewModifier {
         .environment(\.textSelectionScope, selection)
         .contextMenu {
           if !selection.active {
+            let pressed = selection.link
             // A press on a web link leads with the link: a tap already reads it in the app, so the menu offers
             // the way out and the address itself
-            if let link = selection.link {
+            if let link = pressed?.url, link.isWebPage {
               Section(link.absoluteString) {
                 Button(t("browser.openSystem"), systemImage: "safari") { WebPage.openOutside(link) }
                 Button(t("mobile.link.copy"), systemImage: "link") { UIPasteboardBridge.copy(link.absoluteString) }
               }
             }
-            Button(t("quote.add"), systemImage: "text.quote") { quote.run(QuoteText.of(block)) }
-            Button(t("common.copy"), systemImage: "doc.on.doc") { UIPasteboardBridge.copy(QuoteText.of(block)) }
+            let text = pressed?.label ?? QuoteText.of(block)
+            Button(t("quote.add"), systemImage: "text.quote") { quote.run(text) }
+            Button(t("common.copy"), systemImage: "doc.on.doc") { UIPasteboardBridge.copy(text) }
             // Diagrams, formulas and image-only blocks have no native text surface.
-            if offersSelection {
-              Button(t("history.selectText"), systemImage: "text.cursor") { selection.select() }
+            if pressed != nil || offersSelection {
+              Button(t("history.selectText"), systemImage: "text.cursor") { selection.select(pressed) }
             }
           }
         } preview: {
-          if offersSelection {
-            // Only the preview is shortened. Copy and quote still use the complete original block.
-            Text(web: selection.previewText ?? QuoteText.of(block))
+          if selection.link != nil || offersSelection {
+            // An inline link previews its label; ordinary prose can preview a touched-line excerpt.
+            Text(web: selection.link?.label ?? selection.previewText ?? QuoteText.of(block))
               .textStyle(WebType.text1)
               .foregroundStyle(Palette.fg1)
               .lineLimit(Metrics.messagePreviewLines)

@@ -4,7 +4,7 @@ import {
   commandDuration, diffStatOf, editEntries, editSpan, fileName, groupNames, isImageResult, namesLabel, splitHit,
   toolFiles, toolIcon, toolVerb, tp, visibleToolContents
 } from '../logic/Folding';
-import { computerApp, computerEntryLabel, computerIcon, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
+import { computerApp, computerEntryLabel, computerIcon, computerNote, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
 import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
@@ -56,8 +56,10 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
     s.targetMono = true;
   } else if (isComputerTool(b)) {
     // A computer row: the app, then for an act what its steps did, which truncates first
-    s.target = computerApp(b);
-    s.detail = b.verbKey === 'verb.computerAct' ? computerStepsLabel(b) : '';
+    const app = computerApp(b);
+    const note = b.verbKey === 'verb.computerAct' ? computerNote(b) : '';
+    s.target = app.length > 0 ? app : note;
+    s.detail = b.verbKey === 'verb.computerAct' ? (app.length > 0 ? (computerStepsLabel(b) || note) : '') : '';
   } else if (!(b.kind === 'read' && files.length > 0) && (b.target ?? '').length > 0) {
     s.target = b.target ?? '';
     s.targetMono = b.targetMono === true;
@@ -122,7 +124,7 @@ export function blockSig(b: Block): string {
 
 // Plans
 
-/** The entry list: a status dot in the lead slot, the title dimming once done, a faint priority glyph for high / low */
+/** The entry list: a status dot in the lead slot, the title dimming once done */
 @ComponentV2
 export struct PlanEntries {
   @Param entries: PlanEntry[] = [];
@@ -142,18 +144,8 @@ export struct PlanEntries {
   build() {
     Column() {
       ForEach(this.entries, (e: PlanEntry) => {
-        Row() {
-          AcpRow({ spec: this.spec(e) })
-            .layoutWeight(1)
-          if (e.priority === 'high' || e.priority === 'low') {
-            Lucide({
-              name: e.priority === 'high' ? 'chevronsUp' : 'chevronsDown', tint: $r('app.color.fg3'), extent: WebMetrics.chevron,
-              weight: WebMetrics.strokeChevron
-            })
-              .margin({ left: Metrics.gap })
-          }
-        }
-        .width('100%')
+        AcpRow({ spec: this.spec(e) })
+          .width('100%')
       }, (e: PlanEntry, i: number) => `${i}:${e.status}:${e.title}`)
     }
     .width('100%')

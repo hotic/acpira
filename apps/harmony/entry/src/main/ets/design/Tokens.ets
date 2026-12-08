@@ -49,17 +49,49 @@ export class Metrics {
   static readonly earlierSettleMs: number = 200;
 }
 
+/** The app's own text size step (apps/ios AcpiraDesign TextSize, apps/android design/Tokens.kt TextSize) */
+export const TEXT_SIZES: string[] = ['xsmall', 'small', 'default', 'large', 'xlarge'];
+
+let activeTextScale: number = 1;
+
+export function resolveTextSize(id: string): string {
+  return TEXT_SIZES.includes(id) ? id : 'default';
+}
+
+export function textSizeScale(id: string): number {
+  switch (id) {
+    case 'xsmall':
+      return 0.82;
+    case 'small':
+      return 0.90;
+    case 'large':
+      return 1.12;
+    case 'xlarge':
+      return 1.25;
+    default:
+      return 1;
+  }
+}
+
+export function setTextSize(id: string): void {
+  activeTextScale = textSizeScale(resolveTextSize(id));
+}
+
+export function scaledFont(base: number): number {
+  return activeTextScale === 1 ? base : Math.round(base * activeTextScale * 2) / 2;
+}
+
 export class Type {
-  static readonly text1: number = 17;
-  static readonly text2: number = 16;
-  static readonly text3: number = 15;
-  static readonly text4: number = 13;
-  static readonly body: number = 17;
-  static readonly bodyLine: number = 26;
-  static readonly barTitle: number = 22;
-  static readonly usageFigure: number = 24;
-  static readonly mono: number = 14;
-  static readonly monoLine: number = 21;
+  static get text1(): number { return scaledFont(17); }
+  static get text2(): number { return scaledFont(16); }
+  static get text3(): number { return scaledFont(15); }
+  static get text4(): number { return scaledFont(13); }
+  static get body(): number { return scaledFont(17); }
+  static get bodyLine(): number { return scaledFont(26); }
+  static get barTitle(): number { return scaledFont(22); }
+  static get usageFigure(): number { return scaledFont(24); }
+  static get mono(): number { return scaledFont(14); }
+  static get monoLine(): number { return scaledFont(21); }
 }
 
 // Session list, settings, prefs (list agent): the list's rows and marks, menus, forms, the agent ring and the first run
@@ -135,6 +167,15 @@ export class FormMetrics {
   static readonly dot: number = 7;
 }
 
+/** The quota bars (apps/ios Tokens.swift quotaTrack / quotaWide) */
+export class QuotaMetrics {
+  static readonly track: number = 3;
+  /** From this width two windows share a line */
+  static readonly wide: number = 480;
+  /** The metadata line over a tube: text4's line */
+  static readonly line: number = 18;
+}
+
 export class RingMetrics {
   static readonly heroTile: number = 64;
   static readonly heroBare: number = 38;
@@ -197,8 +238,8 @@ export class Cmp {
   /** The model chip's × and ‹ in place of the mark */
   static readonly gooBack: number = 26;
   /** The field: TypeScale.field (17 on 24), its card cap and the lines from which the whole-screen editor is offered */
-  static readonly field: number = 17;
-  static readonly fieldLine: number = 24;
+  static get field(): number { return scaledFont(17); }
+  static get fieldLine(): number { return scaledFont(24); }
   static readonly maxLines: number = 8;
   static readonly expandLines: number = 3;
   static readonly ctlSm: number = 36;
@@ -374,27 +415,27 @@ export class PairType {
 /** The webview's type steps at the phone's ui 17 / code 15, with their CSS line boxes */
 export class WebType {
   /** --text-1: prose, the prompt bubble */
-  static readonly text1: number = 17;
-  static readonly text1Line: number = 26;
+  static get text1(): number { return scaledFont(17); }
+  static get text1Line(): number { return scaledFont(26); }
   /** --text-2: rows */
-  static readonly text2: number = 17;
-  static readonly text2Line: number = 22;
+  static get text2(): number { return scaledFont(17); }
+  static get text2Line(): number { return scaledFont(22); }
   /** --text-3: captions, trailing meta */
-  static readonly text3: number = 16;
-  static readonly text3Line: number = 20;
+  static get text3(): number { return scaledFont(16); }
+  static get text3Line(): number { return scaledFont(20); }
   /** --text-4 */
-  static readonly text4: number = 15;
-  static readonly text4Line: number = 19;
+  static get text4(): number { return scaledFont(15); }
+  static get text4Line(): number { return scaledFont(19); }
   /** --text-mono, and code output lines at --code-output-line-height */
-  static readonly mono: number = 15;
-  static readonly monoLine: number = 21;
-  static readonly codeOutputLine: number = 22;
+  static get mono(): number { return scaledFont(15); }
+  static get monoLine(): number { return scaledFont(21); }
+  static get codeOutputLine(): number { return scaledFont(22); }
   /** prose.css heading scale over --text-1 (h1, h2, h3); deeper headings stay at body size */
-  static readonly h1: number = 23;
-  static readonly h2: number = 21;
-  static readonly h3: number = 20;
+  static get h1(): number { return scaledFont(23); }
+  static get h2(): number { return scaledFont(21); }
+  static get h3(): number { return scaledFont(20); }
   /** A plan entry's / question option's key letter */
-  static readonly optionKey: number = 11;
+  static get optionKey(): number { return scaledFont(11); }
 }
 
 /** The webview's measures under density airy, plus the phone's fold, card and prose spacing */

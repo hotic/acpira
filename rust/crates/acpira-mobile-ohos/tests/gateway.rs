@@ -66,7 +66,7 @@ fn pairs_and_talks_to_the_engine_through_the_binding() {
     })
     .await
     .unwrap();
-    let at = Computer { id: g.endpoint().id().to_string(), relay: None, addrs: g.endpoint().bound_sockets().iter().map(ToString::to_string).collect() };
+    let at = Computer { id: g.endpoint().id().to_string(), relay: None, addrs: g.endpoint().bound_sockets().iter().map(ToString::to_string).collect(), relay_tokens: None };
 
     assert_eq!(call::start_node("abc", off()).await.err().as_deref(), Some("BadKey"));
     let key = bridge::key_hex(&acpira_mobile::generate_key());
@@ -97,7 +97,7 @@ fn pairs_and_talks_to_the_engine_through_the_binding() {
     let report = call::dial_report(&node, at.id.clone()).unwrap();
     assert_eq!((report.step.as_str(), report.protocol), ("greeting", Some(protocol_version())));
 
-    let l = call::connect(node.clone(), Computer { id: paired.id, relay: paired.relay, addrs: paired.addrs }, protocol_version(), 10_000).await.unwrap();
+    let l = call::connect(node.clone(), Computer { id: paired.id, relay: paired.relay, addrs: paired.addrs, relay_tokens: None }, protocol_version(), 10_000).await.unwrap();
     assert_eq!(bridge::Greeting::from(l.welcome()).protocol_version, protocol_version());
     assert_eq!(call::dial_report(&node, at.id.clone()), None);
     // Two envelopes in one write, as EngineClient may queue them

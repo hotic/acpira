@@ -119,6 +119,18 @@ class SessionViews {
     return show(next)
   }
 
+  /**
+   * Drop kept views the engine evicted from its sent views: it can no longer patch them, so holding them only costs
+   * memory (packages/ui/sessionViews.ts `evict`). The view on screen stays
+   */
+  fun evict(ids: List<String>?) {
+    for (id in ids.orEmpty()) {
+      if (id == current?.id) continue
+      drop(id)
+      if (id == leaving) leaving = null
+    }
+  }
+
   fun patch(p: SessionPatch): SessionPush {
     // A late patch of the session the reader just left keeps its kept copy current without flipping the screen back
     if (leaving != null && p.id == leaving && current?.id != p.id) {
@@ -189,10 +201,12 @@ class SessionFeed {
     is HostMsg.Init -> Outcome.Show(views.reset(message.state.active))
     is HostMsg.Session -> {
       resyncAsked = false
-      Outcome.Show(views.whole(message.session))
+      val shown = views.whole(message.session)
+      views.evict(message.evicted)
+      Outcome.Show(shown)
     }
     HostMsg.NoSession -> Outcome.Show(null)
-    is HostMsg.Patch -> when (val push = views.patch(message.patch)) {
+    is HostMsg.Patch -> when (val push = views.patch(message.patch).also { views.evict(message.evicted) }) {
       is SessionPush.Show -> Outcome.Show(push.view)
       SessionPush.Stale -> Outcome.Unchanged
       SessionPush.Unknown -> if (resyncAsked) Outcome.Unchanged else {

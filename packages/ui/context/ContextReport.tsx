@@ -6,6 +6,8 @@ import type { ContextNode, ContextReport } from '@acpira/shared/context';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
 import { ChipTag } from '../ui/Button';
+import { LazyPanelContext } from '../ui/Collapsible';
+import { Fold } from '../ui/Fold';
 import { Row } from '../ui/Row';
 import { cn } from '../ui/cn';
 import { useRoving } from '../ui/roving';
@@ -23,6 +25,11 @@ import { fitLabel, lay, MORE_SUFFIX, type Box, type Item, type Measure } from '.
 
 const ZOOM_MS = 340;
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+// What steps in as a fold of the tree opens (ui/Fold.tsx): the nodes' rows. A leaf's parts arrive after it opened, so
+// they only grow with the panel
+const TREE_ROWS = '[data-row]';
+// A fold's list, built only while the fold holds it (open, or still closing): a closed branch builds no rows
+const Held = ({ children }: { children: () => ReactNode }) => <>{children()}</>;
 
 // A leaf's icon by what it is; a call's by its ACP tool kind
 const KIND_ICON: Partial<Record<ContextNode['kind'], LucideIcon>> = {
@@ -202,15 +209,25 @@ export function ContextReportView({ report: r, sessionId, compactAt, paths, onOp
     const id = scrollTo.current;
     scrollTo.current = undefined;
     if (!id || id === ROOT_ID) return;
-    const row = treeBox.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
+    const tree = treeBox.current;
+    const row = tree?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`);
     const scroller = row?.closest<HTMLElement>('[data-report-scroll]');
-    if (!row || !scroller) return;
-    const top = (sticky.current?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top) + 8;
-    const bottom = scroller.getBoundingClientRect().bottom - 8;
-    const rr = row.getBoundingClientRect();
-    // Room for a few of a group's rows, or a leaf's content
-    const need = index.get(id)?.children ? 160 : 360;
-    if (rr.top < top || rr.top + need > bottom) scroller.scrollBy({ top: rr.top - top - 4, behavior: reduced() ? 'auto' : 'smooth' });
+    if (!tree || !row || !scroller) return;
+    const reveal = () => {
+      const top = (sticky.current?.getBoundingClientRect().bottom ?? scroller.getBoundingClientRect().top) + 8;
+      const bottom = scroller.getBoundingClientRect().bottom - 8;
+      const rr = row.getBoundingClientRect();
+      // Room for a few of a group's rows, or a leaf's content
+      const need = index.get(id)?.children ? 160 : 360;
+      if (rr.top < top || rr.top + need > bottom) scroller.scrollBy({ top: rr.top - top - 4, behavior: reduced() ? 'auto' : 'smooth' });
+    };
+    reveal();
+    // A fold still growing caps how far the scroller can go: a row near the end is brought up again once the folds have
+    // their height
+    let live = true;
+    const folds = (tree.getAnimations?.({ subtree: true }) ?? []).filter(a => (a as CSSTransition).transitionProperty === 'grid-template-rows');
+    if (folds.length) void Promise.allSettled(folds.map(a => a.finished)).then(() => { if (live) reveal(); });
+    return () => { live = false; };
   }, [focusNow, leafNow, open]);
 
   const layoutOf = (id: string) => (size.w > 0 && size.h > 0 ? lay(index.get(id) ?? root, { x: 0, y: 0, w: size.w, h: size.h }) : []);
@@ -295,8 +312,7 @@ export function ContextReportView({ report: r, sessionId, compactAt, paths, onOp
       if (n.id === focusNow && !leafNow) { fold(n.id); return; }
       zoom(n.id);
     };
-    const kids = n.children ? [...n.children] : [];
-    if (order === 'size') kids.sort((a, b) => b.tokens - a.tokens);
+    const kids = () => (order === 'size' ? [...n.children!].sort((a, b) => b.tokens - a.tokens) : n.children!);
     return (
       <li key={n.id}>
         <Row as="button" dense data-row={n.id} onClick={toggle} aria-expanded={opens ? isOpen : undefined}
@@ -312,12 +328,16 @@ export function ContextReportView({ report: r, sessionId, compactAt, paths, onOp
           {n.target && <span className={cn('min-w-0 truncate text-fg-3', n.monoTarget && 'font-mono text-mono')}>{n.target}</span>}
           {n.children && <span className="shrink-0 text-3 text-fg-3">{leafCount(n)}</span>}
         </Row>
-        {isOpen && opens && (
-          <ul data-focus={n.id === focusNow || undefined}>
-            {n.children
-              ? kids.map(branch)
-              : <Parts node={n} sessionId={sessionId} rev={r.rev} file={n.file} onOpenFile={onOpenFile} />}
-          </ul>
+        {opens && (
+          <Fold open={isOpen} rows={TREE_ROWS}>
+            <Held>{() => (
+              <ul data-focus={n.id === focusNow || undefined}>
+                {n.children
+                  ? kids().map(branch)
+                  : <Parts node={n} sessionId={sessionId} rev={r.rev} file={n.file} onOpenFile={onOpenFile} />}
+              </ul>
+            )}</Held>
+          </Fold>
         )}
       </li>
     );
@@ -372,7 +392,7 @@ export function ContextReportView({ report: r, sessionId, compactAt, paths, onOp
           <Segmented name={t('context.order')} value={order} onChange={setOrder}
             options={[{ id: 'order', label: t('context.byOrder') }, { id: 'size', label: t('context.bySize') }]} />
         </div>
-        <ul className="branch-tree ctx-tree">{root.children!.map(branch)}</ul>
+        <LazyPanelContext.Provider value><ul className="branch-tree ctx-tree">{root.children!.map(branch)}</ul></LazyPanelContext.Provider>
       </section>
     </div>
   );

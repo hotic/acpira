@@ -34,8 +34,8 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
   const desktop = useDesktop();
   // `auto` follows the host's language: the editor's in an IDE, the system's in the desktop app (app.getLocale)
   const languages = LANGUAGES.map(l => ({ value: l, label: t(desktop && l === 'auto' ? 'settings.language.system' : `settings.language.${l}` as const) }));
-  // Switched-off agents are not offered; a default that was switched off reads as the agent new sessions actually fall back to
-  const agentOptions = launchable(agents).map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} name={a.name} />, disabled: a.available === false }));
+  // Switched-off and missing agents are not offered; a default that is either reads as the agent new sessions actually fall back to
+  const agentOptions = launchable(agents).map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} name={a.name} /> }));
   const scopes = SESSION_SCOPES.map(s => ({ value: s, label: t(`settings.sessionScope.${s}` as const) }));
   const switchStrategies = ACCOUNT_SWITCH_STRATEGIES.map(s => ({ value: s, label: t(`settings.accountSwitch.${s}` as const) }));
   const agentPriorities = AGENT_PRIORITIES.map(p => ({ value: p, label: t(`settings.agentPriority.${p}` as const) }));

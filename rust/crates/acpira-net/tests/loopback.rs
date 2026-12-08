@@ -30,7 +30,7 @@ impl TestDesk {
     match r {
       Ok(()) => {
         self.trusted.lock().push(device);
-        PairReply::Paired { name: "mini".into(), relay: None, addrs: vec![] }
+        PairReply::Paired { name: "mini".into(), relay: None, relay_tokens: vec![], addrs: vec![] }
       }
       Err(reason) => PairReply::Refused { reason },
     }
@@ -73,7 +73,7 @@ fn serve_pairing(computer: acpira_net::Endpoint, window: Window, trusted: Truste
 }
 
 async fn ep(alpns: Vec<Vec<u8>>) -> acpira_net::Endpoint {
-  endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns, bind: Some("127.0.0.1:0".parse().unwrap()), bypass: None }).await.unwrap()
+  endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns, bind: Some("127.0.0.1:0".parse().unwrap()), port: None, bypass: None }).await.unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -142,7 +142,7 @@ async fn a_device_pairs_once_then_talks_over_the_link() {
   assert!(relay.is_none());
   assert!(addrs.is_empty(), "loopback is never worth a ticket: {addrs:?}");
   let bound: Vec<_> = computer.bound_sockets();
-  let ticket = PairTicket { id: computer.id(), name: "mini".into(), secret: window.lock().secret(), relay: None, addrs: bound.clone() };
+  let ticket = PairTicket { id: computer.id(), name: "mini".into(), secret: window.lock().secret(), relay: None, relay_tokens: vec![], addrs: bound.clone() };
   let ticket = PairTicket::decode(&ticket.link()).unwrap();
 
   // An unpaired device is turned away on the link

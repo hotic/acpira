@@ -297,7 +297,7 @@ const BRAND: [RegExp, string][] = [
   [/\bcommand(?![a-z])|\bcohere\b|\baya(?![a-z])/, 'cohere'],
   [/\bjamba(?![a-z])|\bai21\b/, 'ai21'],
   [/\bphi(?![a-z])|\bmai-ds(?![a-z])/, 'microsoft'],
-  [/\bnova(?![a-z])|\bamazon\b/, 'aws'],
+  [/\bnova(?![a-z])|\bergo(?![a-z])|\bamazon\b/, 'aws'],
   [/\bernie(?![a-z])|\bwenxin\b/, 'wenxin'],
   // Doubao's ids name the Seed models too ("doubao-seed-1.6"); bare Seed / UI-TARS ids are ByteDance's
   [/\bdoubao(?![a-z])/, 'doubao'],

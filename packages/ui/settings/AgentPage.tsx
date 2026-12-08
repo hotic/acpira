@@ -100,6 +100,7 @@ export function agentTabs(agent: AgentInfo, inventory: AgentInventory | undefine
 export function AgentDialog(p: AgentSettingsProps & {
   // A composer shortcut lands directly on models / sources rather than the overview.
   initialTab?: AgentTab;
+  // On and installed: one whose CLI is missing reads off, and its switch waits for the install
   enabled: boolean;
   // The last agent on cannot be switched off
   last: boolean;
@@ -120,7 +121,7 @@ export function AgentDialog(p: AgentSettingsProps & {
   const [detect, setDetect] = useState(0);
   return (
     <SettingsDialog wide tall icon={<AgentMark id={agent.id} name={agent.name} />} title={agent.name} sub={sub} onClose={p.onClose}
-      control={<Switch checked={p.enabled} disabled={p.last && p.enabled} onChange={p.onEnabled} label={t('settings.agent.enabled', { agent: agent.name })} />}
+      control={<Switch checked={p.enabled} disabled={(p.last && p.enabled) || agent.available === false} onChange={p.onEnabled} label={t('settings.agent.enabled', { agent: agent.name })} />}
       footer={<>
         {/* A footer button like Done, not bare text: the dialog's one other action, on the left */}
         <Button disabled={p.busy} onClick={() => { setDetect(n => n + 1); p.on.refreshAgent(agent.id); }} className="shrink-0 disabled:pointer-events-none disabled:opacity-60 [&_svg]:size-icon">

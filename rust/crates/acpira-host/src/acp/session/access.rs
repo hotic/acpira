@@ -190,7 +190,7 @@ impl AcpSession {
       (proc, c.acp_session_id.clone(), wire, host, c.access.wire.clone())
     };
     if current.as_deref() != Some(wire.as_str()) {
-      proc.request("session/set_mode", json!({ "sessionId": sid, "modeId": wire })).await?;
+      self.request_control(&proc, "session/set_mode", json!({ "sessionId": sid, "modeId": wire })).await?;
     }
     let mut c = self.core.lock();
     c.access.wire = Some(wire);

@@ -8,7 +8,8 @@ use anyhow::{Result, anyhow};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use super::super::record::{RecordParts, SessionRecord, TurnPart};
+use super::super::record::{RecordParts, SessionRecord, TurnPart, row_hash};
+pub use super::super::record::RowHash;
 
 const ROOT: i64 = -1;
 const HEADER: i64 = -1;
@@ -18,12 +19,8 @@ const ZSTD_LEVEL: i32 = 3;
 /// Limit allocations based solely on the frame header. Larger rows still decode as a stream.
 const ZSTD_BULK_LIMIT: u64 = 16 * 1024 * 1024;
 
-pub type RowHash = [u8; 16];
-
 fn hash_of(raw: &[u8]) -> RowHash {
-  let mut out = [0; 16];
-  out.copy_from_slice(&blake3::hash(raw).as_bytes()[..16]);
-  out
+  row_hash(raw)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -124,12 +121,12 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   {
     let mut upsert = None;
     let mut compression = None;
-    let mut put = |key: ItemKey, raw: &[u8]| -> Result<()> {
+    let mut put = |key: ItemKey, raw: &[u8], precomputed: Option<RowHash>| -> Result<()> {
       if raw.is_empty() {
         return Err(anyhow!("session {id}: a record piece did not serialize ({key:?})"));
       }
       stats.rows += 1;
-      let hash = hash_of(raw);
+      let hash = precomputed.unwrap_or_else(|| hash_of(raw));
       if cache.rows.get(&key) == Some(&hash) {
         return Ok(());
       }
@@ -158,10 +155,10 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
       written.push((key, hash));
       Ok(())
     };
-    put(ItemKey { subagent: ROOT, turn: HEADER, block: HEADER }, &parts.head)?;
+    put(ItemKey { subagent: ROOT, turn: HEADER, block: HEADER }, &parts.head, None)?;
     put_turns(ROOT, parts.turns.iter().map(AsRef::as_ref), &mut put)?;
     for (index, subagent) in parts.subagents.iter().enumerate() {
-      put(ItemKey { subagent: index as i64, turn: HEADER, block: HEADER }, &subagent.head)?;
+      put(ItemKey { subagent: index as i64, turn: HEADER, block: HEADER }, &subagent.head, None)?;
       if let Some(turns) = &subagent.turns {
         put_turns(index as i64, turns.iter(), &mut put)?;
       }
@@ -189,12 +186,16 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
   Ok(Saved::Done(stats))
 }
 
-fn put_turns<'a>(subagent: i64, turns: impl Iterator<Item = &'a TurnPart>, put: &mut impl FnMut(ItemKey, &[u8]) -> Result<()>) -> Result<()> {
+fn put_turns<'a>(
+  subagent: i64,
+  turns: impl Iterator<Item = &'a TurnPart>,
+  put: &mut impl FnMut(ItemKey, &[u8], Option<RowHash>) -> Result<()>,
+) -> Result<()> {
   for (turn, part) in turns.enumerate() {
     let turn = turn as i64;
-    put(ItemKey { subagent, turn, block: HEADER }, &part.head)?;
-    for (block, raw) in part.blocks.iter().enumerate() {
-      put(ItemKey { subagent, turn, block: block as i64 }, raw)?;
+    put(ItemKey { subagent, turn, block: HEADER }, &part.head, Some(part.head_hash))?;
+    for (block, (raw, &hash)) in part.blocks.iter().zip(&part.block_hashes).enumerate() {
+      put(ItemKey { subagent, turn, block: block as i64 }, raw, Some(hash))?;
     }
   }
   Ok(())

@@ -8,8 +8,12 @@ export type DeviceKind = 'phone' | 'tablet' | 'computer';
 export type PathKind = 'lan' | 'tailscale' | 'direct' | 'relay';
 
 /** Where traffic goes when no direct path works. `n0`: n0's public relays (development and hobby use only); `custom`:
- * own relays, `token` their shared token; `off`: LAN, Tailscale and punched holes only */
-export type Relays = { mode: 'n0' } | { mode: 'custom'; urls: string[]; token?: string } | { mode: 'off' };
+ * own relays, each with the token in `tokens` under its address (else the shared `token`), n0's standing in while they
+ * are down unless `fallback` is false; `off`: LAN, Tailscale and punched holes only */
+export type Relays =
+  | { mode: 'n0' }
+  | { mode: 'custom'; urls: string[]; token?: string; tokens?: Record<string, string>; fallback?: boolean }
+  | { mode: 'off' };
 
 export interface DeviceInfo {
   /** Its EndpointId (the key the TLS handshake proves) */

@@ -10,21 +10,26 @@ import SwiftUI
 
 /// The webview's type steps (`--text-*`, `--text-mono`) at the app's ui / code size
 public enum WebType {
+  private static let baseUi: CGFloat = Tokens.baseUiFont + 1
+  private static let baseCode: CGFloat = Tokens.baseCodeFont + 2
+  private static func step(_ size: CGFloat, _ lineHeight: CGFloat, mono: Bool = false) -> TextStyle {
+    TextStyle(size: Tokens.scaled(size), lineHeight: Tokens.scaled(lineHeight), mono: mono)
+  }
   /// --ui-font-size / --code-font-size
-  public static let ui: CGFloat = Tokens.uiFont + 1
-  public static let code: CGFloat = Tokens.codeFont + 2
+  public static var ui: CGFloat { Tokens.scaled(baseUi) }
+  public static var code: CGFloat { Tokens.scaled(baseCode) }
   /// --text-1 (airy: ui / ui + 9): prose, the user card
-  public static var text1: TextStyle { TextStyle(size: ui, lineHeight: ui + 9) }
+  public static var text1: TextStyle { step(baseUi, baseUi + 9) }
   /// --text-2 (ui / ui + 5): rows
-  public static var text2: TextStyle { TextStyle(size: ui, lineHeight: ui + 5) }
+  public static var text2: TextStyle { step(baseUi, baseUi + 5) }
   /// --text-3 (ui − 1 / ui + 3): captions, trailing meta
-  public static var text3: TextStyle { TextStyle(size: ui - 1, lineHeight: ui + 3) }
+  public static var text3: TextStyle { step(baseUi - 1, baseUi + 3) }
   /// --text-4 (ui − 2 / ui + 2)
-  public static var text4: TextStyle { TextStyle(size: ui - 2, lineHeight: ui + 2) }
+  public static var text4: TextStyle { step(baseUi - 2, baseUi + 2) }
   /// --text-mono (code / code + 6)
-  public static var mono: TextStyle { TextStyle(size: code, lineHeight: code + 6, mono: true) }
+  public static var mono: TextStyle { step(baseCode, baseCode + 6, mono: true) }
   /// Code output lines: --text-mono at --code-output-line-height
-  public static var codeOutput: TextStyle { TextStyle(size: code, lineHeight: WebMetrics.codeOutputLine, mono: true) }
+  public static var codeOutput: TextStyle { step(baseCode, WebMetrics.codeOutputLine, mono: true) }
 }
 
 /// The webview's measures under density airy (`[data-density="airy"]` over the base tokens), font-independent

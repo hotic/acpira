@@ -15,7 +15,7 @@ let dialect: [SwiftSetting] = [
   .enableUpcomingFeature("InferIsolatedConformances"),
 ]
 
-let modules = ["AcpiraModels", "AcpiraSync", "AcpiraDesign", "AcpiraMarkdown", "AcpiraFixtures", "AcpiraUI"]
+let modules = ["AcpiraModels", "AcpiraSync", "AcpiraDesign", "AcpiraLive", "AcpiraMarkdown", "AcpiraFixtures", "AcpiraUI"]
 
 // Paired remote access: acpira-mobile's XCFramework and its UniFFI bindings (apps/ios/scripts/build-net.sh), git-ignored
 // build output under Artifacts/. AcpiraNet wraps them and AcpiraRemote implements AcpiraSync's PairingService on top;
@@ -51,6 +51,8 @@ let package = Package(
     // With the networking artifacts built it carries the real pairing service too, so the app target links nothing
     // else and picks it up with `canImport(AcpiraRemote)`
     .library(name: "AcpiraKit", targets: modules + (net ? ["AcpiraNet", "AcpiraRemote"] : [])),
+    // What the widget extension links: the Live Activity alone, without the screens and their resources
+    .library(name: "AcpiraLive", targets: ["AcpiraLive"]),
   ] + (net ? [.library(name: "AcpiraRemote", targets: ["AcpiraRemote"])] : []),
   dependencies: [
     // The terminal page's emulator and view (MIT), pinned: its 2.0 API is still moving between releases. No traits:
@@ -65,6 +67,9 @@ let package = Package(
     // Tokens and motion parameters from the webview CSS plus the phone's own sizes, the Lucide and vendor marks
     // Inter ships as a bundled resource (OFL), registered at launch
     .target(name: "AcpiraDesign", resources: [.copy("Fonts")], swiftSettings: dialect),
+    // The running turn's Live Activity: what it shows (the engine's `LiveState`) and its lock screen and Dynamic
+    // Island views. The app starts and updates it; the widget extension (AcpiraWidgets) draws it
+    .target(name: "AcpiraLive", dependencies: ["AcpiraDesign"], swiftSettings: dialect),
     // Markdown → block AST → native views, safe against half-streamed syntax
     .target(name: "AcpiraMarkdown", swiftSettings: dialect),
     // Synthetic session views shared with the web reference page (lab/ios-reference), for previews, screenshots and tests
@@ -76,7 +81,7 @@ let package = Package(
     .target(
       name: "AcpiraUI",
       dependencies: [
-        "AcpiraModels", "AcpiraSync", "AcpiraDesign", "AcpiraMarkdown", "AcpiraFixtures",
+        "AcpiraModels", "AcpiraSync", "AcpiraDesign", "AcpiraLive", "AcpiraMarkdown", "AcpiraFixtures",
         .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.iOS])),
       ],
       resources: [.copy("Resources/i18n"), .copy("Resources/shiki"), .copy("Resources/web")],
