@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Users } from 'lucide-react';
 import type { AgentId, AgentInfo, ConfigControl } from '@acpira/shared/transcript';
 import type { SettingsView } from '@acpira/shared/settings';
-import { effortLabel, isReasoningControl } from '@acpira/shared/composerControls';
-import { shapeFor, type ModelShapes } from '@acpira/shared/modelShapes';
+import { effortLabel } from '@acpira/shared/composerControls';
+import type { ModelShapes } from '@acpira/shared/modelShapes';
 import {
   DUTIES, DUTY_BRIEFS, dutyDefaults, GROUP_MAX, GROUP_MEMBERS_MAX, PERSONA_MAX, sanitizeGroups, sanitizePersonas,
   type RelayMode, type SubagentDuty, type SubagentGroup, type SubagentPersona,
@@ -12,8 +12,9 @@ import { AgentMark } from '../chat/AgentMark';
 import { Button } from '../ui/Button';
 import { StableText } from '../ui/StableText';
 import { t } from '../i18n';
-import { DangerAction, DialogBody, Field, FormField, FormGrid, FormRows, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch, TextBox, type Option } from '../chrome/controls';
+import { DangerAction, DialogBody, Field, FormField, FormGrid, FormRows, ItemRow, Note, Section, SectionAction, Select, SettingsDialog, Switch, TextBox } from '../chrome/controls';
 import type { SettingsPage } from './Nav';
+import { modelControlOf, PersonaModel } from './PersonaModel';
 import type { SettingsHandlers } from './SettingsShell';
 import { orderById, SortableRows } from './SortableRows';
 
@@ -143,7 +144,7 @@ export function SubagentsPage({ page, onPage, onReplace, settings, agents, contr
         />
       )}
     </Section>
-    {current && <PersonaDialog persona={current} agents={agents} controls={controls[current.agent]} shapes={shapes?.[current.agent]} onClose={close}
+    {current && <PersonaDialog key={current.id} persona={current} agents={agents} controls={controls[current.agent]} shapes={shapes?.[current.agent]} onClose={close}
       onChange={patch => update(current.id, patch)} onDelete={() => { toList(); save(ordered.filter(p => p.id !== current.id)); }} />}
     {group.current && (() => {
       const g = group.current;
@@ -253,17 +254,7 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
   onChange: (patch: Partial<SubagentPersona>) => void;
   onDelete: () => void;
 }) {
-  const DEFAULT = '';
-  const modelControl = modelControlOf(controls);
-  const effortControl = effortFor(controls, shapes, p.model);
-  // Effort levels read as the composer chip names them (XHigh, not the CLI's Xhigh)
-  const choices = (c: ConfigControl | undefined, value: string | undefined, effort = false): Option<string>[] => {
-    const name = (o: { id: string; name: string }) => (effort ? effortLabel(o) : o.name);
-    const own = (c?.options ?? []).map(o => ({ value: o.id, label: name(o) }));
-    // A stored value the latest session no longer lists still shows as itself
-    const kept = value && !own.some(o => o.value === value) ? [{ value, label: name({ id: value, name: value }) }] : [];
-    return [{ value: DEFAULT, label: t('subagents.page.cliDefault') }, ...kept, ...own];
-  };
+
   const readOnly = READ_ONLY[p.agent];
   const readOnlyText = readOnly ? t('subagents.page.readOnlyMode', { mode: readOnly })
     : readOnly === null ? t('subagents.page.readOnlyNone') : t('subagents.page.readOnlyUnknown');
@@ -284,23 +275,12 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
           <FormField label={t('subagents.page.agent')}>
             <Select label={t('subagents.page.agent')} value={p.agent} className="w-full"
               options={agents.map(a => ({ value: a.id, label: a.name, icon: <AgentMark id={a.id} name={a.name} />, disabled: a.available === false }))}
-              onChange={agent => onChange({ agent, model: undefined, effort: undefined })} />
+              onChange={agent => onChange({ agent, model: undefined, effort: undefined, speed: undefined })} />
           </FormField>
-          {/* The model list is the CLI's latest session's; until it is in, only the default (and a stored value) show.
-              A long name (Devin's Fusion pairs) truncates, its list row keeps the full name as a tooltip */}
           <FormField label={t('subagents.page.model')} hint={controls === undefined ? t('settings.loading') : undefined}>
-            <Select label={t('subagents.page.model')} value={p.model ?? DEFAULT} className="w-full"
-              options={choices(modelControl, p.model).map(o => ({ ...o, hint: o.label }))}
-              onChange={v => onChange({ model: v || undefined, effort: effortAfter(effortFor(controls, shapes, v || undefined), p.effort) })} />
+            <PersonaModel key={p.agent} persona={p} controls={controls} shapes={shapes} onChange={onChange} />
           </FormField>
-          {/* The levels are the picked model's own; a model no session has run yet has none to list */}
-          {(effortControl || p.effort || (effortControl === undefined && p.model)) && (
-            <FormField label={t('subagents.page.effort')} hint={effortControl === undefined && p.model ? t('subagents.page.effortUnknown') : undefined}>
-              <Select label={t('subagents.page.effort')} value={p.effort ?? DEFAULT} options={choices(effortControl ?? undefined, p.effort, true)} className="w-full"
-                onChange={v => onChange({ effort: v || undefined })} />
-            </FormField>
-          )}
-          <FormField label={t('subagents.page.duty')}>
+          <FormField label={t('subagents.page.duty')} className="col-span-full">
             <Select<SubagentDuty> label={t('subagents.page.duty')} value={p.duty ?? 'general'} className="w-full"
               options={DUTIES.map(d => ({ value: d, label: t(`subagents.page.duty${DUTY_KEY[d]}`), description: t(`subagents.page.duty${DUTY_KEY[d]}Desc`) }))}
               onChange={duty => onChange(pickDuty(p, duty))} />
@@ -337,38 +317,14 @@ function PersonaDialog({ persona: p, agents, controls, shapes, onClose, onChange
   );
 }
 
-function modelControlOf(controls: ConfigControl[] | undefined): ConfigControl | undefined {
-  return controls?.find(c => c.category === 'model' || c.id === 'model');
-}
-
-// The effort select as the composer and the engine's relay recognise it, so the level picked here is the one applied
-const isEffort = isReasoningControl;
-
-// The effort select a persona's model comes with: the shape remembered from a session on it (an unseen id borrows a
-// family sibling's, as Devin's variants share parameters), else the latest controls when they are that model's own.
-// No model (the CLI's default) reads the latest controls. null: the model has no levels; undefined: not known yet
-function effortFor(controls: ConfigControl[] | undefined, shapes: ModelShapes | undefined, model: string | undefined): ConfigControl | null | undefined {
-  const modelControl = modelControlOf(controls);
-  if (!model || model === modelControl?.value) return controls?.find(isEffort) ?? (controls ? null : undefined);
-  const shape = modelControl ? shapeFor(shapes, modelControl, model) : shapes?.[model];
-  return shape ? shape.find(isEffort) ?? null : undefined;
-}
-
-// A model switch keeps the stored effort only while the new model offers it (or its levels are not known yet)
-function effortAfter(next: ConfigControl | null | undefined, effort: string | undefined): string | undefined {
-  if (next === undefined) return effort;
-  return next?.options.some(o => o.id === effort) ? effort : undefined;
-}
-
-// The row's second line: the CLI, its model, then its reasoning effort, duty and mode, in words. The model reads as the
-// CLI names it (Codex `gpt-6-astra` → "6 Astra"), as in the dialog's select; the stored value shows only until the
-// CLI's latest session lists it
+// Match the dialog's model name; keep the stored id visible until the CLI lists it.
 function metaOf(p: SubagentPersona, agents: AgentInfo[], controls: ConfigControl[] | undefined): string {
   const cli = agents.find(a => a.id === p.agent)?.name ?? p.agent;
   const model = p.model && (modelControlOf(controls)?.options.find(o => o.id === p.model)?.name ?? p.model);
   return [
     cli, model,
     p.effort && effortLabel({ id: p.effort, name: p.effort }),
+    p.speed === 'fast' ? 'Fast' : p.speed === 'ultrafast' && 'Ultra Fast',
     p.duty && p.duty !== 'general' && t(`subagents.page.duty${DUTY_KEY[p.duty]}`),
     t(`subagents.page.${p.mode}`),
   ].filter(Boolean).join(t('common.metaSep'));

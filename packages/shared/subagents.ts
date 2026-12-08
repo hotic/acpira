@@ -1,5 +1,6 @@
 // First-class subagent nodes shared by host and webview: one summary per delegated child, whatever the wire dialect
 
+import type { SpeedTier } from './composerControls';
 import type { AgentId, PermissionBlock, QuestionBlock, ToolCallBlock, Turn } from './transcriptCore';
 
 export type SubagentState = 'running' | 'completed' | 'failed' | 'cancelled' | 'disconnected';
@@ -97,7 +98,7 @@ export interface SubagentPersona {
   agent: AgentId;       // the CLI it runs in
   model?: string;       // a value of that agent's model select; absent = the CLI's default
   effort?: string;      // a value of its reasoning-effort select; absent = the default
-  fast?: boolean;       // its Fast switch (only the built-in agent's sidekick sets it); absent = left as the CLI has it
+  speed?: SpeedTier;    // a tier for its native Fast control; absent = standard
   mode: RelayMode;      // consult = the CLI's own read-only mode where it has one
   when: string;         // tells the model when to summon it
   brief?: string;       // appended to every task
@@ -133,9 +134,11 @@ export function sanitizePersonas(value: unknown): SubagentPersona[] {
     let id = base;
     for (let n = 2; id === SIDEKICK_ID || out.some(p => p.id === id); n++) id = `${base}-${n}`;
     const opt = (v: unknown, max: number) => str(v, max) || undefined;
+    const tier = o.speed ?? o.fast;
+    const speed = tier === true || tier === 'fast' ? 'fast' : tier === false || tier === 'standard' ? 'standard' : tier === 'ultrafast' ? tier : undefined;
     out.push({
       id, name, agent,
-      model: opt(o.model, 200), effort: opt(o.effort, 200),
+      model: opt(o.model, 200), effort: opt(o.effort, 200), ...(speed ? { speed } : {}),
       mode: o.mode === 'work' || o.mode === 'bypass' || o.mode === 'inherit' ? o.mode : 'consult',
       when: str(o.when, TEXT_MAX),
       brief: opt(o.brief, TEXT_MAX),

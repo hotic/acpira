@@ -263,9 +263,9 @@ pub struct SubagentPersona {
   /// A value of that agent's reasoning-effort select; absent = the default
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub effort: Option<String>,
-  /// Its speed tier (`standard` / `fast` / `ultrafast`; only the built-in agent's sidekick sets it); absent = left
-  /// as the CLI has it. Accepts legacy booleans (`true` → `"fast"`, `false` → `"standard"`) on deserialize
-  #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_fast")]
+  /// A persona defaults to `standard`; a sidekick without a tier leaves the CLI alone. On the wire, use `speed`:
+  /// older phone clients know `fast` as a boolean.
+  #[serde(rename = "speed", alias = "fast", default, skip_serializing_if = "Option::is_none", deserialize_with = "de_opt_fast")]
   pub fast: Option<String>,
   #[serde(default)]
   pub mode: RelayMode,
@@ -288,14 +288,16 @@ fn enabled_default() -> bool {
   true
 }
 
-fn de_opt_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-  let Some(v) = Option::<serde_json::Value>::deserialize(d)? else { return Ok(None) };
+fn parse_speed(v: &serde_json::Value) -> Option<String> {
   match v {
-    serde_json::Value::Bool(true) => Ok(Some("fast".into())),
-    serde_json::Value::Bool(false) => Ok(Some("standard".into())),
-    serde_json::Value::String(s) if !s.is_empty() => Ok(Some(s)),
-    _ => Ok(None),
+    serde_json::Value::Bool(on) => Some(if *on { "fast" } else { "standard" }.into()),
+    serde_json::Value::String(s) if matches!(s.as_str(), "standard" | "fast" | "ultrafast") => Some(s.clone()),
+    _ => None,
   }
+}
+
+fn de_opt_fast<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+  Ok(parse_speed(&serde_json::Value::deserialize(d)?))
 }
 
 pub const PERSONA_MAX: usize = 32;
@@ -357,7 +359,7 @@ pub fn sanitize_personas(v: &serde_json::Value) -> Vec<SubagentPersona> {
       agent,
       model: opt("model", ID_MAX),
       effort: opt("effort", ID_MAX),
-      fast: None,
+      fast: o.get("speed").filter(|v| !v.is_null()).or_else(|| o.get("fast")).and_then(parse_speed),
       mode: RelayMode::parse(o.get("mode").and_then(serde_json::Value::as_str)),
       when: text("when", TEXT_MAX),
       brief: opt("brief", TEXT_MAX),

@@ -46,6 +46,38 @@ async fn a_summoned_round_runs_in_its_own_process_and_its_thread_continues_the_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_personas_saved_model_effort_and_fast_reach_the_child_in_order() {
+  let fake = fake_or_skip!();
+  let logs = tempfile::tempdir().unwrap();
+  let log = logs.path().join("config.jsonl");
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_CONFIG_LOG": log, "FAKE_BOOL": "1", "FAKE_BOOL_MODEL": "m2" } }));
+  let roster = Arc::new(Roster::new(h.dir.path()));
+  let persona = json!({ "name": "Fast Solver", "agent": "fake", "mode": "work", "model": "m2", "effort": "low", "speed": "fast" });
+  roster.save(&json!([persona])).await.unwrap();
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("fast-solver", "relay: first")).await);
+  assert!(ok, "{text}");
+  let thread = thread_of(&text);
+  expect_match(&nodes(&s)[0], json!({ "model": "Model 2", "harness": { "effort": "Low" } }));
+  let picks = || std::fs::read_to_string(&log).unwrap().lines().map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+  assert_eq!(picks(), vec![
+    json!({ "configId": "model", "value": "m2", "type": null }),
+    json!({ "configId": "effort", "value": "low", "type": null }),
+    json!({ "configId": "fast", "value": true, "type": "boolean" }),
+  ]);
+
+  // A persona with no saved tier runs with Fast off, even on a thread that last ran with it on.
+  let mut slower = persona;
+  slower["speed"] = Value::Null;
+  roster.save(&json!([slower])).await.unwrap();
+  let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "relay: second") }).await);
+  assert!(ok && text.contains("round 2"), "{text}");
+  assert_eq!(picks().last(), Some(&json!({ "configId": "fast", "value": false, "type": "boolean" })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_call_past_its_deadline_answers_still_working_and_a_wait_call_collects_the_reply() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));

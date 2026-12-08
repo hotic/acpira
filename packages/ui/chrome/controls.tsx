@@ -431,6 +431,16 @@ export function Note({ children, shimmer }: { children: ReactNode; shimmer?: boo
 // description: a caption under the label in the list only (the field shows the label alone)
 export interface Option<V extends string> { value: V; label: string; icon?: ReactNode; hint?: string; disabled?: boolean; description?: string }
 
+// The boxed trigger for a form select, including selectors with a specialized popup.
+export function SelectTrigger({ icon, className, children, ...props }: ComponentProps<'button'> & { icon?: ReactNode }) {
+  return <button type="button" {...props}
+    className={cn('flex h-ctl w-(--ctl-w) max-w-full min-w-0 items-center gap-2 rounded-md border border-line bg-hover px-3 text-left text-2 text-fg-1 transition-colors hover:border-line-strong hover:bg-active data-[popup-open]:border-line-strong data-[popup-open]:bg-hover', className)}>
+    {icon && <span className="flex shrink-0 items-center [&_svg]:size-icon">{icon}</span>}
+    {children}
+    <ChevronsUpDown className="size-icon shrink-0 text-fg-3" strokeWidth={1.75} aria-hidden />
+  </button>;
+}
+
 // Dropdown select: a bordered field that opens the shared Menu; radio semantics, the current value gets the check.
 // Every control of the right column shares one width (--ctl-w), so a column of selects, number fields and text boxes
 // lines up; a label longer than that truncates, its list row keeps it whole. A className width (w-full in a form
@@ -446,14 +456,11 @@ export function Select<V extends string>({ options, value, onChange, label, clas
   const [tone, setTone] = useState<CSSProperties>();
   const [open, setOpen] = useState(false);
   const onOpen = (next: boolean) => { setOpen(next); if (next) setTone(fieldTone(trigger.current)); };
-  const field = <button ref={trigger} type="button" aria-label={label}
-    className={cn('flex h-ctl w-(--ctl-w) max-w-full min-w-0 items-center gap-2 rounded-md border border-line bg-hover px-3 text-left text-2 text-fg-1 transition-colors hover:border-line-strong hover:bg-active data-[popup-open]:border-line-strong data-[popup-open]:bg-hover', className)}>
-    {cur?.icon && <span className="flex shrink-0 items-center [&_svg]:size-icon">{cur.icon}</span>}
+  const field = <SelectTrigger ref={trigger} aria-label={label} className={className} icon={cur?.icon}>
     {/* Every label laid out in one cell, only the current one visible: a pick never moves the caret */}
     <StableText className="min-w-0 flex-1" itemClassName="truncate" current={value}
       items={[...options.map(o => ({ key: o.value, text: o.label })), ...(cur ? [] : [{ key: value, text: value }])]} />
-    <ChevronsUpDown className="size-icon shrink-0 text-fg-3" strokeWidth={1.75} aria-hidden />
-  </button>;
+  </SelectTrigger>;
   const content = (o: Option<V>) => <OptionContent icon={o.icon ?? (iconColumn ? <span aria-hidden /> : undefined)} description={o.description}
     descriptionClassName="text-fg-3/70" checked={o.value === value} checkSlot={!!cur}>{o.label}</OptionContent>;
   const rowClass = twoLine ? 'min-h-0 py-1.5' : undefined;
@@ -491,11 +498,9 @@ export function MultiSelect<V extends string>({ options, on, onChange, summary, 
   const trigger = useRef<HTMLButtonElement>(null);
   const [tone, setTone] = useState<CSSProperties>();
   const [open, setOpen] = useState(false);
-  const field = <button ref={trigger} type="button" aria-label={label}
-    className={cn('flex h-ctl w-(--ctl-w) max-w-full min-w-0 items-center gap-2 rounded-md border border-line bg-hover px-3 text-left text-2 text-fg-1 transition-colors hover:border-line-strong hover:bg-active data-[popup-open]:border-line-strong data-[popup-open]:bg-hover', className)}>
+  const field = <SelectTrigger ref={trigger} aria-label={label} className={className}>
     <span className="min-w-0 flex-1 truncate">{summary}</span>
-    <ChevronsUpDown className="size-icon shrink-0 text-fg-3" strokeWidth={1.75} aria-hidden />
-  </button>;
+  </SelectTrigger>;
   return <DropdownMenu.Root open={open} onOpenChange={next => { setOpen(next); if (next) setTone(fieldTone(trigger.current)); }}>
     <DropdownMenu.Trigger render={field} />
     <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="anchor" className="w-max max-w-pop-xl min-w-(--anchor-width)"><DropdownMenu.Popup style={tone}>

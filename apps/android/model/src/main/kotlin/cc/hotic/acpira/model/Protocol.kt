@@ -62,8 +62,8 @@ data class SubagentPersona(
   val model: String? = null,
   /** A value of its reasoning-effort select; absent: the default */
   val effort: String? = null,
-  /** Its Fast switch (only the built-in agent's sidekick sets it); absent: left as the CLI has it */
-  val fast: Boolean? = null,
+  /** The native speed override, if the persona has one */
+  val speed: String? = null,
   val mode: RelayMode = RelayMode.consult,
   /** Tells the model when to summon it (`when` on the wire) */
   @SerialName("when") val summonWhen: String = "",
