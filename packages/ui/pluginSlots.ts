@@ -66,6 +66,7 @@ interface Frame {
   state?: () => unknown;
   drawn?: () => void;
   ready?: () => void;
+  loaded?: () => void;
 }
 const frames = new Map<Window, Frame>();
 const frameWindow = (f: Frame): Window | null => (f.element ? f.element.contentWindow : f.win);
@@ -154,6 +155,8 @@ function onMessage(e: MessageEvent) {
     else send();
   } else if (m.acpira === 'scrollTo' && typeof m.turn === 'number' && !f.html) {
     scrollToExchange?.(m.turn);
+  } else if (m.acpira === 'loaded') {
+    f.loaded?.();
   } else if (m.acpira === 'drawn') {
     f.drawn?.();
   } else if (m.acpira === 'key' && !f.html) {
@@ -269,7 +272,7 @@ export function loadPluginRuntime(): Promise<string> {
 
 // A frame of `plugin`'s piece; `css` gives the page's theme tokens as declarations for the frame's root; `own` for a
 // document the page holds rather than a piece in effect
-export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'element' | 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready'>): () => void {
+export function registerPluginFrame(win: Window, plugin: string, piece: string, css: () => string, own?: Pick<Frame, 'element' | 'html' | 'options' | 'state' | 'drawn' | 'snapshot' | 'inline' | 'ready' | 'loaded'>): () => void {
   if (listenTarget !== window) {
     listenTarget?.removeEventListener('message', onMessage);
     listenTarget = window;

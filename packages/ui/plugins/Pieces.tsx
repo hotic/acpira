@@ -74,17 +74,18 @@ export function PieceFrame({ piece, state, className, hidden, offscreen }: { pie
 }
 
 // Every piece of one slot, in a row or column the caller places; nothing at all when there is none
-export const SlotPieces = memo(function SlotPieces({ slot, className, pieceClassName, state }: {
+export const SlotPieces = memo(function SlotPieces({ slot, className, pieceClassName, state, offscreen }: {
   slot: Exclude<PluginUiSlot, 'message.actions' | 'prompt.actions' | 'selection.actions' | 'panel.tab' | 'session.panel'>;
   className?: string;
   pieceClassName?: string;
   state?: FrameState;
+  offscreen?: boolean;
 }) {
   const pieces = usePluginPieces(slot);
   if (!backdropsShown || !pieces.length) return null;
   return (
     <div data-plugin-slot={slot} className={className}>
-      {pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} state={state} className={pieceClassName} />)}
+      {pieces.map(p => <PieceFrame key={versionKey(p)} piece={p} state={state} offscreen={offscreen} className={pieceClassName} />)}
     </div>
   );
 });

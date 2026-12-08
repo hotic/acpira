@@ -72,3 +72,24 @@ it('rebinds a frame when its iframe recreates contentWindow after a DOM move', (
     vi.unstubAllGlobals();
   }
 });
+
+it('notifies loaded only for a registered frame on opaque null origin', () => {
+  const page = new EventTarget();
+  vi.stubGlobal('window', page);
+  const frame = { postMessage: vi.fn() };
+  const loaded = vi.fn();
+  const unregister = registerPluginFrame(frame as unknown as Window, 'notes', 'chip', () => '', { loaded });
+  try {
+    page.dispatchEvent(Object.assign(new Event('message'), {
+      source: frame, origin: 'https://example.com', data: { acpira: 'loaded' },
+    }));
+    expect(loaded).not.toHaveBeenCalled();
+    page.dispatchEvent(Object.assign(new Event('message'), {
+      source: frame, origin: 'null', data: { acpira: 'loaded' },
+    }));
+    expect(loaded).toHaveBeenCalledTimes(1);
+  } finally {
+    unregister();
+    vi.unstubAllGlobals();
+  }
+});

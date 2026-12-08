@@ -75,7 +75,9 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:">
+<style>html,body{margin:0;background:transparent}</style>
 </head>
 <body>
 <script>
@@ -83,23 +85,22 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
   var waits = {}, hearers = [], watchers = [], readers = [], draggers = [], next = 0;
   // A motion update can precede load. document.open replaces the root but keeps this closure.
   var paused = false, blurred = false;
+  var PAUSE_CSS = ':root[data-acpira-paused],:root[data-acpira-paused] *,:root[data-acpira-paused]::before,:root[data-acpira-paused]::after,:root[data-acpira-paused] *::before,:root[data-acpira-paused] *::after{animation-play-state:paused!important}';
   function applyMotion() {
     document.documentElement.toggleAttribute('data-acpira-paused', paused);
     document.documentElement.toggleAttribute('data-window-blurred', blurred);
+  }
+  function themeCss(css) {
+    return ':root{' + (css || '') + '}html,body{margin:0;background:transparent;color:var(--fg-1);font-family:var(--font);font-size:var(--ui-font-size)}';
+  }
+  function styleSafe(css) {
+    return (css || '').replace(/<\/(style)/gi, '<\\/$1');
   }
   // The page's tokens on the root, first in the head so the piece's own styles win
   function style(css) {
     var el = document.getElementById('acpira-theme');
     if (!el) { el = document.createElement('style'); el.id = 'acpira-theme'; document.head.insertBefore(el, document.head.firstChild); }
-    el.textContent = ':root{' + (css || '') + '}html,body{margin:0;background:transparent;color:var(--fg-1);font-family:var(--font);font-size:var(--ui-font-size)}';
-  }
-  // The native-look kit (a-btn, a-chip, a-row, ...), after the tokens and before the piece's own styles
-  function kit(css) {
-    var theme = document.getElementById('acpira-theme');
-    var el = document.createElement('style');
-    el.id = 'acpira-kit';
-    el.textContent = (css || '') + ':root[data-acpira-paused],:root[data-acpira-paused] *,:root[data-acpira-paused]::before,:root[data-acpira-paused]::after,:root[data-acpira-paused] *::before,:root[data-acpira-paused] *::after{animation-play-state:paused!important}';
-    document.head.insertBefore(el, theme ? theme.nextSibling : document.head.firstChild);
+    el.textContent = themeCss(css);
   }
   function tell(list, value) {
     list.slice().forEach(function (fn) { try { fn(value); } catch (err) { console.error(err); } });
@@ -120,17 +121,19 @@ pub const PLUGIN_FRAME_HTML: &str = r#"<!doctype html>
       if (m.state) window.acpira.state = m.state;
       if (m.session) window.acpira.session = m.session;
       document.open();
-      // A piece built from components (`entry`, or a document that asks for it) gets Acpira's React runtime first,
-      // after the piece's doctype: anything before it puts the document in quirks mode
+      // Theme tokens, the native-look kit, and (for component pieces) Acpira's React runtime go ahead of the piece's
+      // own markup and scripts, after its doctype, so the first paint already has matching color-scheme and transparency
       var html = m.html || '', lead = (/^\s*<!doctype[^>]*>/i.exec(html) || [''])[0];
-      document.write(m.lib ? lead + '<script>' + m.lib + '<\/script>' + html.slice(lead.length) : html);
+      var head = '<style id="acpira-theme">' + styleSafe(themeCss(m.css)) + '</style>'
+        + '<style id="acpira-kit">' + styleSafe((m.kit || '') + PAUSE_CSS) + '</style>'
+        + (m.lib ? '<script>' + m.lib + '<\/script>' : '');
+      document.write(lead + head + html.slice(lead.length));
       document.close();
-      style(m.css);
-      kit(m.kit);
       applyMotion();
       // document.open drops the window's listeners; the acpira object stays
       window.addEventListener('message', onMessage);
       window.addEventListener('keydown', forwardKey);
+      parent.postMessage({ acpira: 'loaded' }, '*');
     } else if (m.acpira === 'motion') {
       paused = !!m.paused;
       blurred = !!m.blurred;
@@ -645,5 +648,15 @@ mod tests {
     assert!(!is_app_url("https://acpira-app.localhost/", app_origin(true)));
     assert!(!is_app_url("acpira-app://elsewhere/", app_origin(false)));
     assert!(!is_app_url("http://localhost/", app_origin(true)));
+  }
+
+  #[test]
+  fn plugin_frame_keeps_transparent_backdrop_and_signals_loaded() {
+    assert!(PLUGIN_FRAME_HTML.contains(r#"<meta name="color-scheme" content="light dark">"#));
+    assert!(PLUGIN_FRAME_HTML.contains("<style>html,body{margin:0;background:transparent}</style>"));
+    let theme_head = PLUGIN_FRAME_HTML.find(r#"<style id="acpira-theme">"#).expect("theme style in document.write");
+    let write_call = PLUGIN_FRAME_HTML.find("document.write(lead + head + html.slice(lead.length));").expect("document.write");
+    let loaded_msg = PLUGIN_FRAME_HTML.find("parent.postMessage({ acpira: 'loaded' }, '*');").expect("loaded signal");
+    assert!(theme_head < write_call && write_call < loaded_msg);
   }
 }

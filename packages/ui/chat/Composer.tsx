@@ -113,9 +113,8 @@ export interface ComposerProps {
 // Composer has three layers: attachment chips (when any), the input area, and a toolbar row below.
 // One layout for all ACP agents: mode on the left; context, model with reasoning, and send on the right.
 // Attachments come from pasting / dropping (images, OS files, Explorer items) or from an @ mention that searches the workspace
-// The frame and its beam stay mounted when the shown session changes; only the field remounts (`resetKey`). Remounting
-// the frame restyled the whole document in WebKit with the beam library that came before effects/Beam (per-instance
-// <style> and @property rules); keeping it mounted stays the cheaper path
+// Keep the composer frame, beam, and toolbar mounted when the shown session changes so `composer.toolbar` plugin
+// iframes survive session switches without reloading or flashing; only session-scoped draft/input state resets (`resetKey`).
 export const Composer = memo(function Composer(p: ComposerProps) {
   const { composer } = useAppearance();
   const flush = !p.edit && composer === 'flush';
@@ -123,7 +122,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   return (
     <div className={cn(p.edit ? 'min-w-0' : flush ? 'pt-0' : 'px-dock pb-dock')}>
       <WorkingBeam active={beamActive} theme={p.theme} field={p.resetKey}>
-        <ComposerField key={p.resetKey} {...p} onBeam={setBeamActive} />
+        <ComposerField {...p} onBeam={setBeamActive} />
       </WorkingBeam>
     </div>
   );
@@ -180,7 +179,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // Other tools' live selections, one chip per source beside the editor's; clicking one leaves its current content out
   const liveContexts = useLiveContexts();
   const contexts = p.main && p.shareSelection && !p.edit ? liveContexts : NO_CONTEXTS;
-  const [excludedContexts, setExcludedContexts] = useState<ReadonlySet<string>>(() => new Set());
+  const [excludedContexts, setExcludedContexts] = useState<ReadonlySet<string>>(NO_EXCLUDED_CONTEXTS);
   // Keyed by source as well: two sources offering the same content are still switched apart
   const excludedKey = (c: LiveContext) => `${c.source.id}\n${c.key}`;
   const contextOn = (c: LiveContext) => !excludedContexts.has(excludedKey(c));
@@ -200,7 +199,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const [squeeze, setSqueeze] = useState<SqueezeLevel>(0);
   const tight = squeeze === 2;
   const [openMenus, setOpenMenus] = useState(0);
-  const onOpenChange = useCallback((open: boolean) => setOpenMenus(n => n + (open ? 1 : -1)), []);
+  const onOpenChange = useCallback((open: boolean) => setOpenMenus(n => Math.max(0, n + (open ? 1 : -1))), []);
   const beamActive = focused || openMenus > 0;
   useLayoutEffect(() => { onBeam(beamActive); }, [onBeam, beamActive]);
   const dim = p.running || p.disabled;
@@ -220,14 +219,24 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // A follow-up uses the same send path as Enter; pending attachment reads / sends keep it from becoming a stop action.
   const showStop = (p.stoppable ?? p.running) && !hasContent && reading === 0 && !sending;
   const sendingRef = useRef(false);
+  const resetGen = useRef(0);
+  const [lastReset, setLastReset] = useState(p.resetKey);
+  const draftKeyRef = useRef(p.draftKey);
+  draftKeyRef.current = p.draftKey;
+  const sessionIdRef = useRef(p.sessionId);
+  sessionIdRef.current = p.sessionId;
   // A plugin's draft command at work on the draft, then its text wiping in (motion.css composer-field[data-rewriting])
   const [rewrite, setRewrite] = useState<'busy' | 'done'>();
   const rewritten = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(rewritten.current), []);
-  // `from`: the draft the command was given. A field gone since (another session opened) gets the text as that session's
-  // parked draft; a draft that changed meanwhile is the user's and stays
-  const onRewritten = (value: string, from: string) => {
-    if (!textarea.current) { if (p.draftKey) parkDraftText(p.draftKey, value); return; }
+  // `from`: the draft the command was given. A session switched away from gets the text as that session's parked draft;
+  // a draft that changed meanwhile is the user's and stays
+  const onRewritten = (value: string, from: string, forSession?: string) => {
+    const target = forSession ?? draftKeyRef.current;
+    if (!textarea.current || (forSession !== undefined && forSession !== draftKeyRef.current)) {
+      if (target) parkDraftText(target, value);
+      return;
+    }
     if (textNow.current.trim() !== from) return;
     writeInput(value, true);
     setRewrite('done');
@@ -237,6 +246,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // A command button that takes no draft: its command alone, leaving the draft and its attachments where they are
   const sendBare = async (command: string) => {
     if (sendingRef.current || p.disabled || sending) return;
+    const gen = resetGen.current;
     sendingRef.current = true;
     setSending(true);
     try {
@@ -244,13 +254,16 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     } catch (e) {
       p.onNotice(e instanceof Error ? e.message : String(e));
     } finally {
-      sendingRef.current = false;
-      setSending(false);
+      if (resetGen.current === gen) {
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   };
   // `as`: what a command button sends in the draft's place, with the draft's attachments; `invertSteer`: ⌘Enter / Ctrl+Enter flips steer ↔ queue mid-turn
   const send = async (as?: string, invertSteer?: boolean) => {
     if (sendingRef.current || rewrite === 'busy' || (as === undefined ? !canSend : p.disabled || sending || reading > 0)) return;
+    const gen = resetGen.current;
     sendingRef.current = true;
     setSending(true);
     try {
@@ -261,15 +274,19 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       await p.onSend(as ?? text, [...drafts, ...offeredDrafts], invertSteer);
       if (offeredOn) markSelectionSent(offered);
       for (const c of included) markContextSent(c);
-      setText('');
-      setDrafts([]);
-      setDismissed(undefined);
-      setSlashDismissed(undefined);
+      if (resetGen.current === gen) {
+        setText('');
+        setDrafts([]);
+        setDismissed(undefined);
+        setSlashDismissed(undefined);
+      }
     } catch (e) {
       p.onNotice(e instanceof Error ? e.message : String(e));
     } finally {
-      sendingRef.current = false;
-      setSending(false);
+      if (resetGen.current === gen) {
+        sendingRef.current = false;
+        setSending(false);
+      }
     }
   };
 
@@ -284,8 +301,11 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const getAttachments = useCallback(() => draftsNow.current, []);
   const onSendCommand = useCallback((as: string) => { void sendRef.current(as); }, []);
   const onSendBareCommand = useCallback((command: string) => { void sendBareRef.current(command); }, []);
-  const onDraftRewritten = useCallback((value: string, from: string) => { onRewrittenRef.current(value, from); }, []);
-  const onRewritingChange = useCallback((busy: boolean) => setRewrite(busy ? 'busy' : undefined), []);
+  const onDraftRewritten = useCallback((value: string, from: string, forSession?: string) => { onRewrittenRef.current(value, from, forSession); }, []);
+  const onRewritingChange = useCallback((busy: boolean, forSession?: string) => {
+    if (forSession !== undefined && forSession !== sessionIdRef.current) return;
+    setRewrite(busy ? 'busy' : undefined);
+  }, []);
   const onSendButton = useCallback(() => { void sendRef.current(); }, []);
 
   // Drop zone: the whole field lights up while something attachable hovers over it. Enter / leave are counted rather than trusting relatedTarget,
@@ -295,15 +315,17 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const fieldRef = useRef<HTMLDivElement>(null);
   // Takes the read already started: a DataTransfer's files and data are only readable during its event
   const addFrom = async (collecting: Promise<Collected>) => {
+    const gen = resetGen.current;
     setReading(n => n + 1);
     try {
       const { drafts: more, refused } = await collecting;
+      if (resetGen.current !== gen) return;
       if (more.length) setDrafts(d => [...d, ...more.filter(m => m.kind !== 'file' || !!m.data || !d.some(x => x.kind === 'file' && x.uri === m.uri))]);
       if (refused.length) p.onNotice(refused.join(t('common.listSep')));
     } catch (e) {
-      p.onNotice(t('composer.attachFailed', { error: e instanceof Error ? e.message : String(e) }));
+      if (resetGen.current === gen) p.onNotice(t('composer.attachFailed', { error: e instanceof Error ? e.message : String(e) }));
     } finally {
-      setReading(n => n - 1);
+      if (resetGen.current === gen) setReading(n => n - 1);
     }
   };
   const attachmentsOn = p.allowAttachments !== false;
@@ -421,6 +443,28 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // — the command goes out through the ordinary send path and the agent runs it; the list is discovery, never a whitelist, so with
   // no match the slash stays plain text. The two lists stay mutually exclusive: the token under the caret starts with @ or /, never both
   const [slashDismissed, setSlashDismissed] = useState<number>();
+  // Reset session-scoped composer state in place instead of remounting ComposerField so `composer.toolbar` plugin frames stay live
+  if (p.resetKey !== lastReset) {
+    resetGen.current += 1;
+    setLastReset(p.resetKey);
+    recall.reset();
+    setExcluded(undefined);
+    setExcludedContexts(NO_EXCLUDED_CONTEXTS);
+    setFocused(false);
+    setSqueeze(0);
+    setOpenMenus(0);
+    setReading(0);
+    sendingRef.current = false;
+    setSending(false);
+    clearTimeout(rewritten.current);
+    setRewrite(undefined);
+    dragDepth.current = 0;
+    setDragging(false);
+    setCaret(0);
+    setCollapsed(true);
+    setDismissed(undefined);
+    setSlashDismissed(undefined);
+  }
   const slashSpan = collapsed && !p.disabled ? commandAt(text, caret) : undefined;
   const slashLive = slashSpan && slashSpan.start !== slashDismissed ? slashSpan : undefined;
   // What the shell does itself leads the list by name: the working modes of an agent whose permission is its own control
@@ -555,6 +599,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onRemove={removeDrafts}
         onUpdate={updateDraft} />
       <PromptInput
+        key={p.resetKey}
         marks={marks}
         ref={textarea}
         data-main-composer={p.main && !p.edit ? '' : undefined}
@@ -591,6 +636,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot
           controls; box-content keeps the floor off the padding (under border-box, min-h-ctl minus vertical padding left less than a chip) */}
       <ComposerToolbar
+        resetKey={p.resetKey}
         squeeze={squeeze}
         tight={tight}
         controlsDisabled={!!(p.disabled || p.controlsLocked || sending)}
@@ -654,6 +700,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
 type ParsedControls = ReturnType<typeof composerControls>;
 
 interface ComposerToolbarProps {
+  resetKey?: string;
   squeeze: SqueezeLevel;
   tight: boolean;
   controlsDisabled: boolean;
@@ -703,8 +750,8 @@ interface ComposerToolbarProps {
   getAttachments: () => readonly Draft[];
   onSendCommand: (as: string) => void;
   onSendBareCommand: (command: string) => void;
-  onDraftRewritten: (value: string, from: string) => void;
-  onRewritingChange: (busy: boolean) => void;
+  onDraftRewritten: (value: string, from: string, forSession?: string) => void;
+  onRewritingChange: (busy: boolean, forSession?: string) => void;
   onToggleOffered: () => void;
   onToggleContext: (c: LiveContext) => void;
 }
@@ -720,9 +767,10 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
     () => (models.length ? other : [...other, ...modelConfig, ...sidekick, ...sidekickEffort, ...sidekickFast]),
     [models.length, other, modelConfig, sidekick, sidekickEffort, sidekickFast],
   );
+  const slotKey = p.resetKey ?? '';
   return (
     <div className="group/bar @container box-content flex min-h-ctl min-w-0 items-center gap-1 pl-pad pr-composer-end pt-1 pb-corner-b" data-squeezed={p.squeeze > 0 || undefined}>
-      <fieldset disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
+      <fieldset key={`left:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 shrink-0 items-center gap-1 border-0 p-0">
         {/* -ml-2 cancels the leading quiet chip's px-1.5 plus the ~2px optical margin inside 24x24 icon viewBoxes so
             the visible glyph aligns flush under the --pad text / caret line while its hover box sits in an 8px corner */}
         <div className="-ml-2 flex shrink-0 items-center gap-1">
@@ -760,13 +808,16 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
       </div>}
       {!p.edit && !tight && p.toolbarStart}
       {!p.edit && p.main && !p.tight && (
-        <CommandButtons commands={p.commands} sessionId={p.sessionId} getDraft={p.getDraft} getAttachments={p.getAttachments} disabled={p.controlsDisabled}
+        <CommandButtons key={slotKey} commands={p.commands} sessionId={p.sessionId} getDraft={p.getDraft} getAttachments={p.getAttachments} disabled={p.controlsDisabled}
           onSend={p.onSendCommand} onSendBare={p.onSendBareCommand} onDraft={p.onDraftRewritten} onRewriting={p.onRewritingChange} onNotice={p.onNotice} onOpenChange={p.onOpenChange} />
       )}
-      {/* Plugin chips (plugins/Pieces.tsx) after the built-in ones, on the main composer only */}
-      {!p.edit && p.main && !p.tight && <SlotPieces slot="composer.toolbar" className="flex shrink-0 items-center gap-1" />}
+      {/* Plugin chips (plugins/Pieces.tsx) after the built-in ones, on the main composer only.
+          Kept mounted across session switches and toolbar squeezes so sandboxed iframes never reload or flash */}
+      {!p.edit && p.main && (
+        <SlotPieces slot="composer.toolbar" className={cn('flex shrink-0 items-center gap-1', p.tight && 'hidden')} offscreen={p.tight} />
+      )}
       {/* flex-auto: the model side's base size is its content, so the live chips above shrink before it does */}
-      <fieldset disabled={p.controlsDisabled} className="m-0 flex min-w-0 flex-auto items-center gap-1 border-0 p-0">
+      <fieldset key={`right:${slotKey}`} disabled={p.controlsDisabled} className="m-0 flex min-w-0 flex-auto items-center gap-1 border-0 p-0">
         <div className="min-w-0 flex-1" />
         {flatOptions.map(c => (
           <OptionControl key={c.id} end control={c} hidden={p.hidden?.[c.id]} onSetConfig={p.onSetConfig} onOpenChange={p.onOpenChange} />
@@ -884,6 +935,7 @@ function ModePill({ mode, onExit }: { mode: SessionOption; onExit: () => void })
 }
 
 const NO_CONTEXTS: LiveContext[] = [];
+const NO_EXCLUDED_CONTEXTS: ReadonlySet<string> = new Set();
 type LiveNarrow = 'icon' | 'icon-xl';
 // Beyond this many sources the toolbar shows one count chip whose menu toggles each
 const MAX_CONTEXT_CHIPS = 2;

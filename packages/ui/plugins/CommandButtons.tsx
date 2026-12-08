@@ -57,9 +57,9 @@ export const CommandButtons = memo(function CommandButtons({ commands, sessionId
   onSend: (text: string) => void;
   onSendBare: (text: string) => void;
   // `from`: the draft the command was given, so a result for a draft edited since is dropped
-  onDraft: (text: string, from: string) => void;
+  onDraft: (text: string, from: string, forSession?: string) => void;
   // A draft command is working on the draft: the field shows it (composer-field[data-rewriting])
-  onRewriting: (busy: boolean) => void;
+  onRewriting: (busy: boolean, forSession?: string) => void;
   onNotice: (text: string) => void;
   // A menu chip's menu opened or closed, as the mode chip reports it
   onOpenChange?: (open: boolean) => void;
@@ -72,13 +72,13 @@ export const CommandButtons = memo(function CommandButtons({ commands, sessionId
     if (!c.takesDraft && !c.draft) { onSendBare(`/${c.name}`); return; }
     if (!c.draft) { onSend(args ? `/${c.name} ${args}` : `/${c.name}`); return; }
     if (!sessionId) return;
-    onRewriting(true);
+    onRewriting(true, sessionId);
     try {
       const text = await callPluginCommand(sessionId, c.name, args, getAttachments ? getAttachments() : attachments);
-      onRewriting(false);
-      if (text !== undefined) onDraft(text, args);
+      onRewriting(false, sessionId);
+      if (text !== undefined) onDraft(text, args, sessionId);
     } catch (e) {
-      onRewriting(false);
+      onRewriting(false, sessionId);
       onNotice(t('plugin.actionFailed', { name: c.button!, error: e instanceof Error ? e.message : String(e) }));
     }
   };
