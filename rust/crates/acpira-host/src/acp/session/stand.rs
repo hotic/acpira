@@ -877,4 +877,113 @@ mod tests {
     let AgentBlock::ToolCall(b1) = &blocks[1] else { panic!("expected tool block 1") };
     assert_eq!((b1.kind, b1.mcp_server.as_deref(), b1.target.as_deref()), (ToolKind::Edit, None, Some("main.rs")));
   }
+
+  #[test]
+  fn antigravity_call_mcp_tool_permission_and_rows_bypass_local_block() {
+    use crate::acp::agents::registry::AgentRegistry;
+    use crate::acp::session::{InertPolicy, SessionDeps};
+    use crate::acp::transcript::normalize::READ_SESSION_VERB;
+    use crate::store::transcript_store::TranscriptStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let deps = SessionDeps {
+      registry: Arc::new(AgentRegistry::new(&json!({}))),
+      log: Arc::new(|_| {}),
+      on_change: Arc::new(|_, _| {}),
+      blobs: TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None),
+      notify: None,
+      accounts: None,
+      policy: Arc::new(InertPolicy),
+      pool: None,
+      shared_mcp: None,
+      plugin_hooks: None,
+      plugin_prompts: None,
+      data_home: None,
+      plugin_runtime: None,
+      host_mcp: None,
+      remote: None,
+    };
+    let s = AcpSession::fresh("antigravity", "ssh://example-host/home/u/proj", deps, None);
+    let sid = "10000000-0000-4000-8000-000000000002";
+    s.core.lock().acp_session_id = Some(sid.into());
+
+    // Remote read-only tool wrapped in agy 1.5.26's call_mcp_tool (kind: "execute", title: "MCP Tool ")
+    let mut ls_req = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-ls",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "LS", "Arguments": { "path": "." } },
+      }
+    });
+    s.nativize_permission(&mut ls_req);
+    assert_eq!(ls_req["toolCall"]["kind"], "read");
+    assert_eq!(ls_req["toolCall"]["title"], "List .");
+    assert_eq!(s.remote_perm(Some(sid), "call-ls", &ls_req["toolCall"]), RemotePerm::ReadOnly);
+
+    // Remote Bash wrapped in call_mcp_tool: nativized and allowed through normal permission policy (not BlockedLocalTool)
+    let mut bash_req = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-bash",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "Bash", "Arguments": { "command": "git status" } },
+      }
+    });
+    s.nativize_permission(&mut bash_req);
+    assert_eq!(bash_req["toolCall"]["title"], "git status");
+    assert_eq!(s.remote_perm(Some(sid), "call-bash", &bash_req["toolCall"]), RemotePerm::None);
+
+    // Non-remote Acpira tool (read_session) and third-party MCP tool wrapped in call_mcp_tool must not be blocked
+    let mut read_sess = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-rs",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "read_session", "Arguments": { "session": "s1", "from": 1, "to": 3 } },
+      }
+    });
+    s.nativize_permission(&mut read_sess);
+    assert_eq!(s.remote_perm(Some(sid), "call-rs", &read_sess["toolCall"]), RemotePerm::None);
+
+    let mut third_party = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-3p",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "playwright", "ToolName": "click", "Arguments": { "selector": "button" } },
+      }
+    });
+    s.nativize_permission(&mut third_party);
+    assert_eq!(s.remote_perm(Some(sid), "call-3p", &third_party["toolCall"]), RemotePerm::None);
+
+    // Native local shell command is still blocked
+    let native_cmd = json!({ "toolCallId": "call-native", "name": "run_command", "kind": "execute", "rawInput": { "CommandLine": "ls" } });
+    assert_eq!(s.remote_perm(Some(sid), "call-native", &native_cmd), RemotePerm::BlockedLocalTool);
+
+    // Non-remote call_mcp_tool updates normalize cleanly instead of showing a generic "MCP Tool" execute row
+    let mut st = NormalizeState::new(vec![]);
+    let mut rs_u = read_sess["toolCall"].clone();
+    rs_u["sessionUpdate"] = json!("tool_call");
+    apply_update(&mut st, &rs_u);
+    let mut tp_u = third_party["toolCall"].clone();
+    tp_u["sessionUpdate"] = json!("tool_call");
+    apply_update(&mut st, &tp_u);
+    let blocks = match st.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      other => panic!("expected agent turn, got {other:?}"),
+    };
+    let AgentBlock::ToolCall(b0) = &blocks[0] else { panic!("expected tool block 0") };
+    assert_eq!((b0.kind, b0.verb_key.as_deref(), b0.target.as_deref()), (ToolKind::Other, Some(READ_SESSION_VERB), Some("acpira://session/s1 1-3")));
+    let AgentBlock::ToolCall(b1) = &blocks[1] else { panic!("expected tool block 1") };
+    assert_eq!((b1.kind, b1.mcp_server.as_deref(), b1.target.as_deref()), (ToolKind::Other, Some("playwright"), Some("click")));
+  }
 }

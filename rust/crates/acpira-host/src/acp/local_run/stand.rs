@@ -365,13 +365,21 @@ fn native_names(tc: &Value) -> Vec<&str> {
     .collect()
 }
 
+/// Whether a tool call is Antigravity's `call_mcp_tool` wrapper (`agy` 1.5.26+): `agy` reports it as `kind: "execute"`
+/// without an `mcp_` prefix, so the stand-in gate must recognize it as an MCP call rather than a local shell command
+fn is_call_mcp_tool(names: &[&str], tc: &Value) -> bool {
+  names.contains(&"call_mcp_tool") || super::tools::call_mcp_target(tc).is_some()
+}
+
 /// A request the engine cannot tell safe in a stand-in whose CLI no gate stops: a tool of kind `other` that is no MCP
 /// server's (a CLI may file its shell there, as DSH does). `blocked_native` lets it by, so it must not ride the
 /// engine's own full access past the user
 pub fn unjudged(stand: &Stand, tc: &Value) -> bool {
+  let names = native_names(tc);
   stand.profile.gates.is_empty()
     && tc.get("kind").and_then(Value::as_str) == Some("other")
-    && !native_names(tc).first().is_some_and(|n| n.starts_with("mcp_"))
+    && !names.first().is_some_and(|n| n.starts_with("mcp_"))
+    && !is_call_mcp_tool(&names, tc)
 }
 
 /// A location's path as the platform reads it: on Windows `agy` sends a file URL's path (`/C:/Users/me/x`), which is
@@ -512,7 +520,7 @@ enum NativeCheck {
 
 fn classify_native(stand: &Stand, tc: &Value, home: &Path, data_root: &Path) -> NativeCheck {
   let names = native_names(tc);
-  if names.first().is_some_and(|n| n.starts_with("mcp_")) {
+  if names.first().is_some_and(|n| n.starts_with("mcp_")) || is_call_mcp_tool(&names, tc) {
     return NativeCheck::Pass;
   }
   let native = &stand.profile.native;
@@ -906,6 +914,19 @@ mod tests {
     assert!(!blocked_native(&agy, &json!({ "toolCallId": "interaction_1", "title": "Pick one", "kind": "other" }), home, data));
     assert!(!blocked_native(&agy, &json!({ "title": "Ready to code?", "kind": "switch_mode" }), home, data));
     assert!(!blocked_native(&agy, &json!({ "title": "Run mcp_playwright_click", "kind": "execute" }), home, data));
+    // agy 1.5.26+ lazy MCP wrapper (`call_mcp_tool`, reported as kind `execute` with no `mcp_` prefix)
+    assert!(!blocked_native(
+      &agy,
+      &json!({ "name": "call_mcp_tool", "title": "MCP Tool ", "kind": "execute", "rawInput": { "ServerName": "acpira", "ToolName": "read_session", "Arguments": { "session": "s1" } } }),
+      home,
+      data
+    ));
+    assert!(!blocked_native(
+      &agy,
+      &json!({ "title": "MCP Tool ", "kind": "execute", "rawInput": { "ServerName": "playwright", "ToolName": "click", "Arguments": {} } }),
+      home,
+      data
+    ));
 
     // A CLI the profile knows nothing of: refused by kind
     let mine = Stand::new(Arc::new(generic("mine", "Mine")), "example-host", "/home/u/proj", data);

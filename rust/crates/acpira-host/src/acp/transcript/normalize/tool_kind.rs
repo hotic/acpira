@@ -179,14 +179,38 @@ fn factory_mcp(meta: Option<&Map<String, Value>>) -> Option<(&str, &str)> {
   Some((server, tool))
 }
 
+/// Strips `agy`'s duplicate-registration `_<8 hex>` suffix from a server name (`acpira_0db272fb` -> `acpira`).
+fn strip_agy_server_alias(server: &str) -> &str {
+  if let Some((base, suffix)) = server.rsplit_once('_')
+    && !base.is_empty()
+    && suffix.len() == 8
+    && suffix.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+  {
+    return base;
+  }
+  server
+}
+
+/// Antigravity (`agy` 1.5.26+) invokes lazy-loaded MCP tools through `call_mcp_tool` with
+/// `rawInput { ServerName, ToolName, Arguments }` and reports `kind: "execute"`, `title: "MCP Tool ..."`.
+fn agy_call_mcp<'a>(u: &Value, title: Option<&str>, raw: Option<&'a Map<String, Value>>) -> Option<(&'a str, &'a str)> {
+  let raw = raw?;
+  let server = raw.get("ServerName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let tool = raw.get("ToolName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let named = str_of(u, "name") == Some("call_mcp_tool");
+  let titled = title.is_some_and(|t| t.trim_start().starts_with("MCP Tool"));
+  let wrapped = raw.get("Arguments").is_some_and(Value::is_object);
+  (named || titled || wrapped).then_some((strip_agy_server_alias(server), tool))
+}
+
 /// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool` (when `server` is absent or
-/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, and Droid's `_meta.factory`
+/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, and `agy`'s `call_mcp_tool`
 fn acpira_tool_candidates<'a>(
   u: &'a Value,
   meta: Option<&'a Map<String, Value>>,
   title: Option<&'a str>,
   raw: Option<&'a Map<String, Value>>,
-) -> [Option<&'a str>; 5] {
+) -> [Option<&'a str>; 6] {
   let factory = factory_mcp(meta)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
@@ -202,7 +226,10 @@ fn acpira_tool_candidates<'a>(
     let (server, tool) = t.trim().split_once(": ")?;
     server.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER).then(|| tool.trim())
   });
-  [title, str_of(u, "name"), raw_tool, colon_tool, factory]
+  let agy_mcp = agy_call_mcp(u, title, raw)
+    .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+    .map(|(_, tool)| tool);
+  [title, str_of(u, "name"), raw_tool, colon_tool, factory, agy_mcp]
 }
 
 pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -373,10 +400,11 @@ pub(super) fn session_tool_target(key: &str, args: Option<&Map<String, Value>>) 
   (!joined.is_empty()).then(|| Target { text: joined.join(" "), mono: false, from_title: false })
 }
 
-/// The tool's own arguments: codex-acp nests them under `arguments`, the others send them as rawInput itself
+/// The tool's own arguments: codex-acp nests them under `arguments`, `agy`'s `call_mcp_tool` under `Arguments`, and the
+/// others send them as rawInput itself
 pub(super) fn show_image_args(raw: Option<&Map<String, Value>>) -> Option<&Map<String, Value>> {
   let raw = raw?;
-  raw.get("arguments").and_then(Value::as_object).or(Some(raw))
+  raw.get("arguments").or_else(|| raw.get("Arguments")).and_then(Value::as_object).or(Some(raw))
 }
 
 /// claude-agent-acp's `mcp__<server>__<tool>` and codex-acp's `mcp.<server>.<tool>`
@@ -440,6 +468,8 @@ pub(super) fn mcp_identity(u: &Value, meta: Option<&Map<String, Value>>, title: 
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
   } else if let Some(c) = str_of(u, "name").filter(|n| title.is_some_and(|t| t.trim().strip_prefix("Run ") == Some(*n))).and_then(|n| AGY_MCP.captures(n)) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
+  } else if let Some((server, tool)) = agy_call_mcp(u, title, raw) {
+    McpCall { server: server.to_owned(), tool: tool.to_owned(), title: None }
   } else if let Some((server, tool)) = codex_mcp(meta, title, raw) {
     McpCall { server, tool, title: None }
   } else {

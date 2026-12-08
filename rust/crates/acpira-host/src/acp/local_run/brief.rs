@@ -65,6 +65,15 @@ pub fn with_stand(mut req: Value, stand: &Stand, note: &str) -> Value {
         None => note.to_owned(),
       };
       sp["append"] = json!(next);
+      // agy 1.5.26+ defaults MCP servers to lazy `call_mcp_tool` loading; keep Acpira's host tools eager in a stand-in
+      // so the model calls `mcp_acpira_*` directly without a schema-read round trip (`acp/mcp/mcp.go` `entryForceAllToolsEager`)
+      if let Some(servers) = req.get_mut("mcpServers").and_then(Value::as_array_mut) {
+        for entry in servers.iter_mut() {
+          if acpira_shared::host_tools::is_host_entry(entry) {
+            entry["_meta"]["forceAllToolsEager"] = json!(true);
+          }
+        }
+      }
     }
     Brief::StandFile(_) => {}
   }
@@ -119,12 +128,21 @@ mod tests {
     assert!(stand_file(&s, text).is_none());
 
     let agy = stand("antigravity");
-    let agy_req = json!({ "cwd": "/home/u/proj", "_meta": { "acpira/remote": { "alias": "example-host" } } });
+    let agy_req = json!({
+      "cwd": "/home/u/proj",
+      "mcpServers": [
+        { "name": "other", "command": "other", "args": [], "env": [] },
+        { "name": "acpira", "command": "/bin/acpira", "args": ["mcp"], "env": [] }
+      ],
+      "_meta": { "acpira/remote": { "alias": "example-host" } }
+    });
     let agy_note = note(&agy, Some(&places), &[("/home/u/proj/GEMINI.md".into(), "Use cargo.".into())]);
     let agy_out = with_stand(agy_req, &agy, &agy_note);
     assert_eq!(agy_out["cwd"], json!(agy.local));
     assert!(agy_out["_meta"].get("acpira/remote").is_none());
     assert!(agy_out["_meta"].get("claudeCode").is_none());
+    assert!(agy_out["mcpServers"][0].get("_meta").is_none());
+    assert_eq!(agy_out["mcpServers"][1]["_meta"]["forceAllToolsEager"], json!(true));
     let agy_text = agy_out["_meta"]["antigravity"]["systemPrompt"]["append"].as_str().unwrap();
     assert!(agy_text.contains("mcp_acpira_Read"));
     assert!(agy_text.contains("source_local_path"));
