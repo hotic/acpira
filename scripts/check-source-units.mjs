@@ -45,9 +45,16 @@ const sourceExtension = file => extname(file).toLowerCase();
 const generated = /^(?:apps\/android\/net\/|apps\/ios\/Packages\/AcpiraKit\/Artifacts\/|apps\/harmony\/entry\/src\/main\/ets\/generated\/)|\/Resources\/web\//;
 
 function worktreeFiles() {
-  return [...new Set(execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-    cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-  }).split('\0').filter(Boolean))].map(file => join(ROOT, file));
+  let listed;
+  try {
+    listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+      cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    // A tree copied without .git (git archive, a synced mirror) has no index to ask: walk it, minus build output
+    return [...walk(ROOT)];
+  }
+  return [...new Set(listed.split('\0').filter(Boolean))].map(file => join(ROOT, file));
 }
 
 function* walk(path) {
