@@ -5,10 +5,12 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case appWindow
   case archive
   case archiveRestore
+  case arrowBigUp
   case arrowDown
   case arrowDownToLine
   case arrowDownWideNarrow
   case arrowLeft
+  case arrowLeftRight
   case arrowRight
   case arrowRightToLine
   case arrowUp
@@ -53,9 +55,11 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case code
   case codeXml
   case columns3
+  case command
   case compass
   case copy
   case copySlash
+  case cornerDownLeft
   case crosshair
   case crown
   case diamond
@@ -145,6 +149,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case mousePointerClick
   case moveRight
   case network
+  case option
   case package
   case paintbrush
   case palette
@@ -182,6 +187,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case shrink
   case slidersHorizontal
   case smartphone
+  case space
   case sparkle
   case sparkles
   case square
@@ -224,10 +230,12 @@ extension LucideIcon {
     case .appWindow: [.rect(x: 2, y: 4, width: 20, height: 16, rx: 2), .path("M10 4v4"), .path("M2 8h20"), .path("M6 4v4")]
     case .archive: [.rect(x: 2, y: 3, width: 20, height: 5, rx: 1), .path("M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"), .path("M10 12h4")]
     case .archiveRestore: [.rect(x: 2, y: 3, width: 20, height: 5, rx: 1), .path("M4 8v11a2 2 0 0 0 2 2h2"), .path("M20 8v11a2 2 0 0 1-2 2h-2"), .path("m9 15 3-3 3 3"), .path("M12 12v9")]
+    case .arrowBigUp: [.path("M9 19a1 1 0 0 0 1 1h4a1 1 0 0 0 1-1v-6a1 1 0 0 1 1-1h3.293a.707.707 0 0 0 .5-1.207l-7.086-7.086a1 1 0 0 0-1.414 0l-7.086 7.086a.707.707 0 0 0 .5 1.207H8a1 1 0 0 1 1 1z")]
     case .arrowDown: [.path("M12 5v14"), .path("m19 12-7 7-7-7")]
     case .arrowDownToLine: [.path("M12 17V3"), .path("m6 11 6 6 6-6"), .path("M19 21H5")]
     case .arrowDownWideNarrow: [.path("m3 16 4 4 4-4"), .path("M7 20V4"), .path("M11 4h10"), .path("M11 8h7"), .path("M11 12h4")]
     case .arrowLeft: [.path("m12 19-7-7 7-7"), .path("M19 12H5")]
+    case .arrowLeftRight: [.path("M8 3 4 7l4 4"), .path("M4 7h16"), .path("m16 21 4-4-4-4"), .path("M20 17H4")]
     case .arrowRight: [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
     case .arrowRightToLine: [.path("M17 12H3"), .path("m11 18 6-6-6-6"), .path("M21 5v14")]
     case .arrowUp: [.path("m5 12 7-7 7 7"), .path("M12 19V5")]
@@ -272,9 +280,11 @@ extension LucideIcon {
     case .code: [.path("m16 18 6-6-6-6"), .path("m8 6-6 6 6 6")]
     case .codeXml: [.path("m18 16 4-4-4-4"), .path("m6 8-4 4 4 4"), .path("m14.5 4-5 16")]
     case .columns3: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2), .path("M9 3v18"), .path("M15 3v18")]
+    case .command: [.path("M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3")]
     case .compass: [.circle(cx: 12, cy: 12, r: 10), .path("m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z")]
     case .copy: [.rect(x: 8, y: 8, width: 14, height: 14, rx: 2), .path("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")]
     case .copySlash: [.line(x1: 12, y1: 18, x2: 18, y2: 12), .rect(x: 8, y: 8, width: 14, height: 14, rx: 2), .path("M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2")]
+    case .cornerDownLeft: [.path("M20 4v7a4 4 0 0 1-4 4H4"), .path("m9 10-5 5 5 5")]
     case .crosshair: [.circle(cx: 12, cy: 12, r: 10), .line(x1: 22, y1: 12, x2: 18, y2: 12), .line(x1: 6, y1: 12, x2: 2, y2: 12), .line(x1: 12, y1: 6, x2: 12, y2: 2), .line(x1: 12, y1: 22, x2: 12, y2: 18)]
     case .crown: [.path("M11.562 3.266a.5.5 0 0 1 .876 0L15.39 8.87a1 1 0 0 0 1.516.294L21.183 5.5a.5.5 0 0 1 .798.519l-2.834 10.246a1 1 0 0 1-.956.734H5.81a1 1 0 0 1-.957-.734L2.02 6.02a.5.5 0 0 1 .798-.519l4.276 3.664a1 1 0 0 0 1.516-.294z"), .path("M5 21h14")]
     case .diamond: [.path("M2.7 10.3a2.41 2.41 0 0 0 0 3.41l7.59 7.59a2.41 2.41 0 0 0 3.41 0l7.59-7.59a2.41 2.41 0 0 0 0-3.41l-7.59-7.59a2.41 2.41 0 0 0-3.41 0Z")]
@@ -364,6 +374,7 @@ extension LucideIcon {
     case .mousePointerClick: [.path("M14 4.1 12 6"), .path("m5.1 8-2.9-.8"), .path("m6 12-1.9 2"), .path("M7.2 2.2 8 5.1"), .path("M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z")]
     case .moveRight: [.path("M18 8L22 12L18 16"), .path("M2 12H22")]
     case .network: [.rect(x: 16, y: 16, width: 6, height: 6, rx: 1), .rect(x: 2, y: 16, width: 6, height: 6, rx: 1), .rect(x: 9, y: 2, width: 6, height: 6, rx: 1), .path("M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"), .path("M12 12V8")]
+    case .option: [.path("M14 3h7"), .path("M3 3h5.28a1 1 0 0 1 .948.684l5.544 16.632a1 1 0 0 0 .949.684H21")]
     case .package: [.path("M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"), .path("M12 22V12"), .polyline([3.29, 7, 12, 12, 20.71, 7]), .path("m7.5 4.27 9 5.15")]
     case .paintbrush: [.path("m14.622 17.897-10.68-2.913"), .path("M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z"), .path("M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15")]
     case .palette: [.path("M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z"), .circle(cx: 13.5, cy: 6.5, r: 0.5), .circle(cx: 17.5, cy: 10.5, r: 0.5), .circle(cx: 6.5, cy: 12.5, r: 0.5), .circle(cx: 8.5, cy: 7.5, r: 0.5)]
@@ -401,6 +412,7 @@ extension LucideIcon {
     case .shrink: [.path("m15 15 6 6m-6-6v4.8m0-4.8h4.8"), .path("M9 19.8V15m0 0H4.2M9 15l-6 6"), .path("M15 4.2V9m0 0h4.8M15 9l6-6"), .path("M9 4.2V9m0 0H4.2M9 9 3 3")]
     case .slidersHorizontal: [.path("M10 5H3"), .path("M12 19H3"), .path("M14 3v4"), .path("M16 17v4"), .path("M21 12h-9"), .path("M21 19h-5"), .path("M21 5h-7"), .path("M8 10v4"), .path("M8 12H3")]
     case .smartphone: [.rect(x: 5, y: 2, width: 14, height: 20, rx: 2), .path("M12 18h.01")]
+    case .space: [.path("M22 17v1c0 .5-.5 1-1 1H3c-.5 0-1-.5-1-1v-1")]
     case .sparkle: [.path("M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z")]
     case .sparkles: [.path("M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"), .path("M20 2v4"), .path("M22 4h-4"), .circle(cx: 4, cy: 20, r: 2)]
     case .square: [.rect(x: 3, y: 3, width: 18, height: 18, rx: 2)]
