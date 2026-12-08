@@ -728,6 +728,7 @@ export const zhCN = {
 
   // The card above the composer for a turn that stopped short
   'alert.error.title': '请求失败',
+  'alert.quotaExhausted.title': '额度已用完',
   'alert.contextLength.title': '上下文过长',
   'alert.contextLength.text': '请先压缩上下文再重新发送；消息本身过长时，请先缩短消息。',
   'alert.contextLength.unsupported': '请缩短消息或新建会话。当前代理未提供 /compact。',
@@ -801,8 +802,8 @@ export const zhCN = {
   'host.exited': '{agent} 进程退出（{code}）',
   'host.droidGeminiThinkingOnly': 'Gemini 只返回了思考内容，没有回复或工具调用。Droid 正在重试。',
   'host.droidGeminiCut': 'Gemini 连续两次只返回思考内容，没有回复。已停止 Droid 对同一请求的重试。可降低思考强度、拆分任务或切换模型后继续。',
-  'host.droidStandardExhausted': 'Factory 的 Standard 额度已用完，{model} 暂时用不了。Droid 想自己把会话换到 {core}（Droid Core），已停止这一轮并保留 {model}。等额度重置，或手动换个模型继续。',
-  'host.droidStandardExhaustedUntil': 'Factory 的 Standard 额度已用完，{model} 要到 {at} 恢复后才能用。Droid 想自己把会话换到 {core}（Droid Core），已停止这一轮并保留 {model}。等到那时，或手动换个模型继续。',
+  'host.droidStandardExhausted': 'Factory Standard 额度已用完，{model} 暂不可用。已阻止自动切至 {core}，可切换其他模型继续。',
+  'host.droidStandardExhaustedUntil': 'Factory Standard 额度已用完，{model} 将于 {at} 恢复。已阻止自动切至 {core}，可切换其他模型继续。',
   'host.emptyResponse': 'CLI 已结束请求，但没有返回回复或错误详情（ACP: end_turn）。可重试或查看 CLI 日志。',
   'host.agentMcpSkipped': '{agent} 启动不了 MCP 服务器 {name}（{reason}），这一轮因此中止。本会话之后会跳过它，正在重建连接：点重试即可继续。修好服务器后新建会话可恢复使用。',
   'host.agentMcpFailed': '{agent} 启动不了 MCP 服务器 {name}（{reason}），只要它还在配置里，每一轮都会中止。它来自 {agent} 自己的 MCP 配置（~/.gemini/config/mcp_config.json）：在那里修好或移除，再新建会话。',

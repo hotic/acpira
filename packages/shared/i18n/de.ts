@@ -713,6 +713,7 @@ export const de = {
   'fold.cancelled': '{verb} abgebrochen',
 
   'alert.error.title': 'Anfrage fehlgeschlagen',
+  'alert.quotaExhausted.title': 'Nutzungslimit erreicht',
   'alert.contextLength.title': 'Kontext zu lang',
   'alert.contextLength.text': 'Vor dem erneuten Senden den Kontext komprimieren. Ist die Nachricht selbst zu groß, sie zuerst kürzen.',
   'alert.contextLength.unsupported': 'Nachricht kürzen oder ein neues Gespräch beginnen. Dieser Agent bietet kein /compact an.',
@@ -784,8 +785,8 @@ export const de = {
   'host.exited': 'Der {agent}-Prozess wurde beendet ({code})',
   'host.droidGeminiThinkingOnly': 'Gemini lieferte nur Überlegungen, ohne Antwort oder Werkzeugaufruf. Droid versucht es erneut.',
   'host.droidGeminiCut': 'Gemini hat dieselbe Anfrage zweimal nur mit Überlegungen und ohne Antwort beendet. Weitere Versuche wurden gestoppt. Zum Fortfahren die Denktiefe verringern, die Aufgabe aufteilen oder das Modell wechseln.',
-  'host.droidStandardExhausted': 'Das Factory-Standard-Kontingent ist aufgebraucht, daher läuft {model} erst nach dem Zurücksetzen wieder. Droid wollte diese Sitzung eigenmächtig auf {core} (Droid Core) umstellen: Der Durchlauf wurde gestoppt und {model} beibehalten. Warten Sie auf das Zurücksetzen oder wählen Sie selbst ein anderes Modell.',
-  'host.droidStandardExhaustedUntil': 'Das Factory-Standard-Kontingent ist aufgebraucht, daher läuft {model} erst nach dem Zurücksetzen um {at} wieder. Droid wollte diese Sitzung eigenmächtig auf {core} (Droid Core) umstellen: Der Durchlauf wurde gestoppt und {model} beibehalten. Warten Sie bis dahin oder wählen Sie selbst ein anderes Modell.',
+  'host.droidStandardExhausted': 'Das Factory-Standard-Kontingent ist erschöpft ({model} nicht verfügbar). Automatischer Wechsel zu {core} blockiert; wählen Sie ein anderes Modell, um fortzufahren.',
+  'host.droidStandardExhaustedUntil': 'Das Factory-Standard-Kontingent ist erschöpft ({model} bis {at} nicht verfügbar). Automatischer Wechsel zu {core} blockiert; wählen Sie ein anderes Modell, um fortzufahren.',
   'host.emptyResponse': 'Das CLI hat die Anfrage ohne Antwort und ohne Fehlerdetails beendet (ACP: end_turn). Erneut versuchen oder die CLI-Logs prüfen.',
   'host.agentMcpSkipped': '{agent} konnte den MCP-Server {name} nicht starten ({reason}) und hat den Durchlauf gestoppt. Er bleibt ab jetzt aus dieser Sitzung heraus, und die Verbindung wird ohne ihn neu aufgebaut: Wiederholen, um fortzufahren. Server reparieren und eine neue Sitzung starten, um ihn wieder zu nutzen.',
   'host.agentMcpFailed': '{agent} konnte den MCP-Server {name} nicht starten ({reason}) und stoppt jeden Durchlauf, solange er konfiguriert ist. Er stammt aus der eigenen MCP-Konfiguration von {agent} (~/.gemini/config/mcp_config.json): dort reparieren oder entfernen, dann eine neue Sitzung starten.',

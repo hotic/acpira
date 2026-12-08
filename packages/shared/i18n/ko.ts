@@ -711,6 +711,7 @@ export const ko = {
   'fold.cancelled': '{verb} 취소됨',
 
   'alert.error.title': '요청 실패',
+  'alert.quotaExhausted.title': '사용량 한도 초과',
   'alert.contextLength.title': '컨텍스트가 너무 깁니다',
   'alert.contextLength.text': '다시 보내기 전에 컨텍스트를 압축하세요. 메시지 자체가 너무 크면 먼저 줄이세요.',
   'alert.contextLength.unsupported': '메시지를 줄이거나 새 대화를 시작하세요. 이 에이전트는 /compact를 제공하지 않습니다.',
@@ -781,8 +782,8 @@ export const ko = {
   'host.exited': '{agent} 프로세스가 종료되었습니다 ({code})',
   'host.droidGeminiThinkingOnly': 'Gemini가 답변이나 도구 호출 없이 추론만 반환했습니다. Droid가 재시도하고 있습니다.',
   'host.droidGeminiCut': 'Gemini가 같은 요청에 두 번 연속 답변 없이 추론만 반환하여 Droid의 재시도를 중단했습니다. 추론 강도를 낮추거나 작업을 나누거나 모델을 바꾼 뒤 계속하세요.',
-  'host.droidStandardExhausted': 'Factory Standard 사용량을 모두 써서 초기화될 때까지 {model}을(를) 쓸 수 없습니다. Droid가 이 세션을 임의로 {core}(Droid Core)로 바꾸려 해서 이번 턴을 중지하고 {model}을(를) 유지했습니다. 초기화를 기다리거나 직접 다른 모델을 골라 계속하세요.',
-  'host.droidStandardExhaustedUntil': 'Factory Standard 사용량을 모두 써서 {at}에 초기화될 때까지 {model}을(를) 쓸 수 없습니다. Droid가 이 세션을 임의로 {core}(Droid Core)로 바꾸려 해서 이번 턴을 중지하고 {model}을(를) 유지했습니다. 그때까지 기다리거나 직접 다른 모델을 골라 계속하세요.',
+  'host.droidStandardExhausted': 'Factory Standard 사용량이 소진되어 {model}을(를) 사용할 수 없습니다. {core}(으)로의 자동 전환을 차단했습니다. 다른 모델을 선택해 계속하세요.',
+  'host.droidStandardExhaustedUntil': 'Factory Standard 사용량이 소진되어 {model}은(는) {at}까지 사용할 수 없습니다. {core}(으)로의 자동 전환을 차단했습니다. 다른 모델을 선택해 계속하세요.',
   'host.emptyResponse': 'CLI가 응답이나 오류 정보 없이 요청을 끝냈습니다 (ACP: end_turn). 다시 시도하거나 CLI 로그를 확인하세요.',
   'host.agentMcpSkipped': '{agent}이(가) MCP 서버 {name}을(를) 시작하지 못해({reason}) 턴을 중지했습니다. 이제부터 이 세션에서는 제외되며, 그 서버 없이 연결을 다시 만드는 중입니다. 다시 시도하면 계속됩니다. 다시 사용하려면 서버를 고친 뒤 새 세션을 시작하세요.',
   'host.agentMcpFailed': '{agent}이(가) MCP 서버 {name}을(를) 시작하지 못해({reason}), 설정에 남아 있는 동안 모든 턴이 중지됩니다. 이 서버는 {agent} 자체 MCP 설정(~/.gemini/config/mcp_config.json)에서 왔습니다. 그곳에서 고치거나 제거한 뒤 새 세션을 시작하세요.',

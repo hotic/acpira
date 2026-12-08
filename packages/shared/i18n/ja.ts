@@ -716,6 +716,7 @@ export const ja = {
   'fold.cancelled': '{verb}をキャンセル',
 
   'alert.error.title': 'リクエストに失敗しました',
+  'alert.quotaExhausted.title': '利用上限に達しました',
   'alert.contextLength.title': 'コンテキストが長すぎます',
   'alert.contextLength.text': '再送信する前にコンテキストを圧縮してください。メッセージ自体が大きすぎる場合は、先に短くしてください。',
   'alert.contextLength.unsupported': 'メッセージを短くするか、新しい会話を始めてください。このエージェントは /compact を提供していません。',
@@ -786,8 +787,8 @@ export const ja = {
   'host.exited': '{agent} のプロセスが終了しました（{code}）',
   'host.droidGeminiThinkingOnly': 'Gemini が推論だけを返し、応答やツール呼び出しがありませんでした。Droid が再試行しています。',
   'host.droidGeminiCut': '同じリクエストで Gemini が 2 回続けて推論だけを返したため、Droid の再試行を停止しました。推論の強度を下げるか、タスクを分割するか、モデルを切り替えてから続けてください。',
-  'host.droidStandardExhausted': 'Factory の Standard 使用量を使い切ったため、リセットまで {model} は使えません。Droid がこのセッションを勝手に {core}（Droid Core）へ切り替えようとしたので、このターンを停止し {model} のままにしました。リセットを待つか、自分で別のモデルを選んで続けてください。',
-  'host.droidStandardExhaustedUntil': 'Factory の Standard 使用量を使い切ったため、{at} のリセットまで {model} は使えません。Droid がこのセッションを勝手に {core}（Droid Core）へ切り替えようとしたので、このターンを停止し {model} のままにしました。それまで待つか、自分で別のモデルを選んで続けてください。',
+  'host.droidStandardExhausted': 'Factory Standard の使用量を使い切ったため、{model} は現在利用できません。{core} への自動切り替えをブロックしました。別のモデルを選んで続けてください。',
+  'host.droidStandardExhaustedUntil': 'Factory Standard の使用量を使い切ったため、{model} は {at} まで利用できません。{core} への自動切り替えをブロックしました。別のモデルを選んで続けてください。',
   'host.emptyResponse': 'CLI は返信もエラーの詳細もないままリクエストを終了しました（ACP: end_turn）。再試行するか、CLI のログを確認してください。',
   'host.agentMcpSkipped': '{agent} が MCP サーバー {name} を起動できず（{reason}）、ターンを停止しました。今後このセッションでは除外し、接続をそれなしで作り直しています。再試行で続行できます。再び使うにはサーバーを修正して新しいセッションを始めてください。',
   'host.agentMcpFailed': '{agent} が MCP サーバー {name} を起動できず（{reason}）、設定されている限りすべてのターンが停止します。これは {agent} 自身の MCP 設定（~/.gemini/config/mcp_config.json）に由来します。そこで修正または削除してから、新しいセッションを始めてください。',
