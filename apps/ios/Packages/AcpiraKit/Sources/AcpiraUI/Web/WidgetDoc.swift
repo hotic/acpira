@@ -42,7 +42,8 @@ enum WidgetDoc {
   static let promptGap = Duration.seconds(1)
 
   /// Runs first: exposes `window.acpira.sendPrompt(text)` (gated on user activation and a per-view token no page script
-  /// can read), reports the content height to the app, and keeps links from navigating
+  /// can read), fits desktop-wide or crushed grids to narrow phone widths, reports the content height to the app, and
+  /// keeps links from navigating
   static func bootstrap(token: String = "") -> String {
     let secret = jsonString(token)
     return """
@@ -56,24 +57,179 @@ enum WidgetDoc {
           post({ token: TOKEN, prompt: text });
         },
       });
-      var last = 0;
-      function report() {
-        var h = Math.ceil(document.documentElement.getBoundingClientRect().height);
-        if (h !== last) { last = h; post({ token: TOKEN, height: h }); }
+      var MIN_SCALE = 0.48;
+      var fitPref = true, fitW = 0, lastH = 0, lastVw = 0, lastWide = null, lastScaled = null, lastExpand = null;
+      var raf = 0, pendingReprobe = false;
+      function clearColor(c) {
+        return !c || c === 'transparent' || /^rgba\\([^,]+,[^,]+,[^,]+,\\s*0(?:\\.0+)?\\s*\\)$/.test(c) || /\\/\\s*0(?:\\.0+)?%?\\s*\\)$/.test(c);
       }
+      function trimBody() {
+        var b = document.body;
+        if (!b || typeof getComputedStyle !== 'function') return;
+        var cs = getComputedStyle(b);
+        if (!clearColor(cs.backgroundColor) || cs.backgroundImage !== 'none' || cs.boxShadow !== 'none') return;
+        if (parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderRightWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0 || parseFloat(cs.borderLeftWidth) > 0) return;
+        var sides = ['Top', 'Right', 'Bottom', 'Left'];
+        for (var i = 0; i < sides.length; i++) {
+          var s = sides[i], k = s.toLowerCase();
+          if (parseFloat(cs['padding' + s]) > 4) b.style.setProperty('padding-' + k, '0px', 'important');
+          if (parseFloat(cs['margin' + s]) > 4) b.style.setProperty('margin-' + k, '0px', 'important');
+        }
+      }
+      function clearFit() {
+        var b = document.body, de = document.documentElement;
+        if (b && b.style) {
+          b.style.removeProperty('width');
+          b.style.removeProperty('height');
+          b.style.removeProperty('min-height');
+          b.style.removeProperty('transform');
+          b.style.removeProperty('transform-origin');
+        }
+        if (de && de.style) {
+          de.style.removeProperty('height');
+          de.style.removeProperty('overflow-x');
+        }
+        fitW = 0;
+      }
+      function applyFit(targetW, vw) {
+        var b = document.body, de = document.documentElement;
+        if (!b || !b.style || !de || !de.style) return;
+        var s = vw / targetW;
+        b.style.setProperty('width', targetW + 'px', 'important');
+        b.style.setProperty('height', 'auto', 'important');
+        b.style.setProperty('min-height', '0', 'important');
+        b.style.setProperty('transform-origin', '0 0', 'important');
+        b.style.setProperty('transform', 'scale(' + s + ')', 'important');
+        de.style.setProperty('overflow-x', 'hidden', 'important');
+        fitW = targetW;
+      }
+      function inspectWidth(vw) {
+        var b = document.body, de = document.documentElement;
+        if (!b || !de || vw <= 0 || typeof getComputedStyle !== 'function') return { need: 0, scroll: false };
+        var need = 0, scroll = false;
+        var sw = Math.max(de.scrollWidth || 0, b.scrollWidth || 0);
+        if (sw > vw + 8) need = sw;
+        var all = b.getElementsByTagName('*');
+        var limit = Math.min(all.length, 2000);
+        for (var i = 0; i < limit; i++) {
+          var el = all[i];
+          var cs = getComputedStyle(el);
+          if (!scroll && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 24 && (cs.overflowX === 'auto' || cs.overflowX === 'scroll')) {
+            scroll = true;
+          }
+          if (el.children.length < 2) continue;
+          if (cs.display !== 'grid' && cs.display !== 'inline-grid') continue;
+          var gap = parseFloat(cs.columnGap) || 0;
+          var kids = el.children, kLimit = Math.min(kids.length, 400);
+          var rowW = 0, rowTop = null, prevRight = -1e9, hit = false, maxRowW = 0;
+          for (var j = 0; j < kLimit; j++) {
+            var r = kids[j].getBoundingClientRect();
+            if (r.width <= 0 || r.height <= 0) continue;
+            if (rowTop === null || Math.abs(r.top - rowTop) >= 6) {
+              if (hit && rowW > maxRowW) maxRowW = rowW;
+              rowTop = r.top; rowW = r.width; prevRight = r.right; hit = false;
+            } else {
+              if (prevRight > r.left + 2) hit = true;
+              rowW += gap + r.width;
+              if (r.right > prevRight) prevRight = r.right;
+            }
+          }
+          if (hit && rowW > maxRowW) maxRowW = rowW;
+          if (maxRowW > 0) {
+            var gr = el.getBoundingClientRect();
+            var pad = gr.right > vw ? Math.max(0, gr.left) * 2 : Math.max(0, gr.left) + Math.max(0, vw - gr.right);
+            var est = Math.ceil(maxRowW + pad + 4);
+            if (est > need) need = est;
+          }
+        }
+        return { need: need > vw + 8 ? need : 0, scroll: scroll };
+      }
+      function reportHeight() {
+        var de = document.documentElement, b = document.body;
+        if (!de) return;
+        var h;
+        if (fitW > 0 && b) {
+          h = Math.ceil(b.getBoundingClientRect().height);
+          if (de.style && h > 0) de.style.setProperty('height', h + 'px', 'important');
+        } else {
+          h = Math.ceil(de.getBoundingClientRect().height);
+        }
+        if (h > 0 && h !== lastH) { lastH = h; post({ token: TOKEN, height: h }); }
+      }
+      function measure(reprobe) {
+        var de = document.documentElement, b = document.body;
+        if (!de || !b) { reportHeight(); return; }
+        var vw = de.clientWidth || 0;
+        if (vw <= 0) return;
+        lastVw = vw;
+        if (reprobe) {
+          clearFit();
+          trimBody();
+          var info = inspectWidth(vw);
+          var isWide = info.need > 0;
+          if (isWide && fitPref) {
+            var maxW = Math.round(vw / MIN_SCALE);
+            var targetW = Math.min(info.need, Math.max(vw + 1, maxW));
+            applyFit(targetW, vw);
+          }
+          var isScaled = fitW > 0;
+          var isExpand = isWide || info.scroll;
+          if (isWide !== lastWide || isScaled !== lastScaled || isExpand !== lastExpand) {
+            lastWide = isWide; lastScaled = isScaled; lastExpand = isExpand;
+            post({ token: TOKEN, wide: isWide, scaled: isScaled, expandable: isExpand });
+          }
+        }
+        reportHeight();
+      }
+      function schedule(reprobe) {
+        pendingReprobe = pendingReprobe || !!reprobe;
+        if (typeof requestAnimationFrame !== 'function') {
+          var r = pendingReprobe; pendingReprobe = false; measure(r); return;
+        }
+        if (raf) return;
+        raf = requestAnimationFrame(function () {
+          raf = 0;
+          var r = pendingReprobe; pendingReprobe = false;
+          measure(r);
+        });
+      }
+      Object.defineProperty(window, '__acpiraSetFit', {
+        value: function (on) { fitPref = !!on; schedule(true); },
+        configurable: false, enumerable: false, writable: false,
+      });
       addEventListener('click', function (e) {
         var a = e.target && e.target.closest && e.target.closest('a[href]');
         if (a && !/^#/.test(a.getAttribute('href') || '')) e.preventDefault();
       }, true);
       document.addEventListener('DOMContentLoaded', function () {
-        var ro = new ResizeObserver(report);
-        ro.observe(document.documentElement);
-        if (document.body) ro.observe(document.body);
-        report();
+        if (typeof ResizeObserver === 'function') {
+          var ro = new ResizeObserver(function () {
+            var vw = (document.documentElement && document.documentElement.clientWidth) || 0;
+            schedule(vw > 0 && vw !== lastVw);
+          });
+          ro.observe(document.documentElement);
+          if (document.body) ro.observe(document.body);
+        }
+        if (typeof MutationObserver === 'function') {
+          new MutationObserver(function (records) {
+            for (var i = 0; i < records.length; i++) {
+              var r = records[i];
+              if (r.target && r.target.nodeName === 'STYLE') { schedule(true); return; }
+              for (var j = 0; j < r.addedNodes.length; j++) { if (r.addedNodes[j].nodeType === 1) { schedule(true); return; } }
+              for (var k = 0; k < r.removedNodes.length; k++) { if (r.removedNodes[k].nodeType === 1) { schedule(true); return; } }
+            }
+          }).observe(document, { childList: true, subtree: true });
+        }
+        measure(true);
       });
-      addEventListener('load', report);
+      addEventListener('load', function () { schedule(true); });
     })();
     """
+  }
+
+  /// Toggles desktop-width fit scaling inside the widget without reloading it
+  static func fit(enabled: Bool) -> String {
+    "window.__acpiraSetFit && window.__acpiraSetFit(\(enabled ? "true" : "false"));"
   }
 
   private static func jsonString(_ value: String) -> String {
@@ -108,7 +264,7 @@ enum WidgetDoc {
     let base = """
     :root { \(rootVars) color-scheme: \(dark ? "dark" : "light"); }
     html, body { margin: 0; background: transparent; -webkit-tap-highlight-color: transparent; }
-    body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: anywhere; -webkit-text-size-adjust: 100%; }
+    body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: break-word; -webkit-text-size-adjust: 100%; }
     :where(button, [role="button"], label, summary, a) { touch-action: manipulation; }
     :where(button, [role="button"], summary):not(:disabled):active { opacity: 0.85; }
     """

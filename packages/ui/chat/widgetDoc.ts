@@ -271,7 +271,7 @@ export function buildWidgetDoc(source: string, { nonce, tailwind, theme }: Widge
   const vars = Object.entries(theme.vars).map(([k, v]) => `--${k}: ${v};`).join(' ');
   const base = `:root { ${vars} color-scheme: ${theme.dark ? 'dark' : 'light'}; }
 html, body { margin: 0; background: transparent; }
-body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: anywhere; }`;
+body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: break-word; }`;
   return `<!doctype html><html class="${theme.dark ? 'dark' : ''}"><head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">

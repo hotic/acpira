@@ -29,8 +29,17 @@ extension EnvironmentValues {
   @Entry var widgetCanSend = false
 }
 
+/// Layout feedback reported by the widget's bootstrap: whether it needed desktop-width scaling, whether scaling is
+/// currently applied, and whether opening it full screen would give it more room (wide or horizontally scrollable)
+struct WidgetFitState: Equatable {
+  var wide = false
+  var scaled = false
+  var expandable = false
+}
+
 /// The widget of a completed show_widget row: its HTML read through `load` (the session's blob store)
 struct WidgetBlock: View {
+  var title: String? = nil
   /// The blob's HTML; the caller knows where blobs come from (a development engine's HTTP, a paired computer's wire)
   let load: () async throws -> String
   @Environment(\.colorScheme) private var scheme
@@ -41,15 +50,31 @@ struct WidgetBlock: View {
   @State private var failed = false
   /// The page's own height; the room held until it reports one, so the row does not open from nothing
   @State private var height: CGFloat = Metrics.widgetPlaceholder
+  @State private var fit = WidgetFitState()
+  @State private var fitEnabled = true
+  @State private var expanded = false
+
+  private var showControls: Bool { fit.expandable || height > Metrics.widgetMax }
 
   var body: some View {
     Group {
       #if canImport(UIKit)
       if let page {
-        // Capped like the desktop's frame: a taller page scrolls inside itself
-        WidgetWebView(html: page, dark: scheme == .dark, height: $height, scrolls: height > Metrics.widgetMax,
-                      onPrompt: canSend ? { Haptics.play(.send); actions.send($0, []) } : nil)
-          .frame(height: min(height, Metrics.widgetMax))
+        VStack(alignment: .trailing, spacing: Metrics.s1) {
+          if showControls {
+            WidgetControls(fit: fit, fitEnabled: $fitEnabled, onExpand: { expanded = true })
+          }
+          // Capped like the desktop's frame: a taller page scrolls inside itself
+          WidgetWebView(html: page, dark: scheme == .dark, height: $height, scrolls: height > Metrics.widgetMax,
+                        fit: fitEnabled, fitState: $fit,
+                        onPrompt: canSend ? { Haptics.play(.send); actions.send($0, []) } : nil)
+            .frame(height: min(height, Metrics.widgetMax))
+        }
+        .modifier(WidgetExpandCover(open: $expanded) {
+          WidgetFullscreenSheet(title: title, html: page, dark: scheme == .dark, initialFit: fitEnabled,
+                                onPrompt: canSend ? { Haptics.play(.send); actions.send($0, []); expanded = false } : nil,
+                                onClose: { expanded = false })
+        })
       } else if failed {
         Text(web: t("widget.failed"), paragraph: false).textStyle(TypeScale.text2).foregroundStyle(Palette.fg3)
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -77,6 +102,122 @@ struct WidgetBlock: View {
 }
 
 #if canImport(UIKit)
+/// Quiet inline controls shown only when a widget had to be scaled, scrolls wide, or exceeds the inline height cap
+private struct WidgetControls: View {
+  let fit: WidgetFitState
+  @Binding var fitEnabled: Bool
+  let onExpand: () -> Void
+
+  var body: some View {
+    HStack(spacing: Metrics.s1) {
+      if fit.wide {
+        Button {
+          fitEnabled.toggle()
+        } label: {
+          Text(fit.scaled ? t("widget.actualSize") : t("widget.fit"))
+            .textStyle(TypeScale.text3)
+            .foregroundStyle(Palette.fg2)
+            .padding(.horizontal, Metrics.s2)
+            .padding(.vertical, Metrics.s1)
+            .background(Palette.chip, in: RoundedRectangle(cornerRadius: Metrics.rSm))
+        }
+        .buttonStyle(.plain)
+      }
+      Button(action: onExpand) {
+        Icon(.maximize2, size: Metrics.chevron)
+          .foregroundStyle(Palette.fg2)
+          .padding(.horizontal, Metrics.s1_5)
+          .padding(.vertical, Metrics.s1)
+          .background(Palette.chip, in: RoundedRectangle(cornerRadius: Metrics.rSm))
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(t("widget.expand"))
+    }
+  }
+}
+
+/// Raises the fullscreen widget viewer: fullScreenCover on iOS, sheet when `swift test` builds for macOS
+private struct WidgetExpandCover<ContentView: View>: ViewModifier {
+  @Binding var open: Bool
+  @ViewBuilder var viewer: () -> ContentView
+
+  func body(content: Content) -> some View {
+    #if os(iOS)
+    content.fullScreenCover(isPresented: $open, content: viewer)
+    #else
+    content.sheet(isPresented: $open, content: viewer)
+    #endif
+  }
+}
+
+/// Full-screen widget viewer: scrollable, pinch-zoomable, landscape-friendly, with the same 1:1 / Fit toggle
+private struct WidgetFullscreenSheet: View {
+  var title: String?
+  let html: String
+  let dark: Bool
+  @State private var fitEnabled: Bool
+  @State private var fit = WidgetFitState()
+  @State private var height: CGFloat = Metrics.widgetPlaceholder
+  var onPrompt: ((String) -> Void)?
+  let onClose: () -> Void
+
+  init(title: String?, html: String, dark: Bool, initialFit: Bool, onPrompt: ((String) -> Void)?, onClose: @escaping () -> Void) {
+    self.title = title
+    self.html = html
+    self.dark = dark
+    _fitEnabled = State(initialValue: initialFit)
+    self.onPrompt = onPrompt
+    self.onClose = onClose
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: Metrics.s2) {
+        if let title, !title.isEmpty {
+          Text(title)
+            .textStyle(TypeScale.text2)
+            .foregroundStyle(Palette.fg1)
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
+        Spacer(minLength: Metrics.s2)
+        if fit.wide {
+          Button {
+            fitEnabled.toggle()
+          } label: {
+            Text(fit.scaled ? t("widget.actualSize") : t("widget.fit"))
+              .textStyle(TypeScale.text3)
+              .foregroundStyle(Palette.fg1)
+              .padding(.horizontal, Metrics.s2_5)
+              .padding(.vertical, Metrics.s1_5)
+              .background(Palette.chip, in: RoundedRectangle(cornerRadius: Metrics.rSm))
+          }
+          .buttonStyle(.plain)
+        }
+        Button(action: onClose) {
+          Icon(.minimize2, size: Metrics.iconCtl)
+            .foregroundStyle(Palette.fg1)
+            .frame(width: Metrics.ctlSm, height: Metrics.ctlSm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(t("common.close"))
+      }
+      .padding(.horizontal, Metrics.pad)
+      .frame(minHeight: Metrics.barCtl)
+
+      Divider().overlay(Palette.line)
+
+      WidgetWebView(html: html, dark: dark, height: $height, scrolls: true, fit: fitEnabled, zoomable: true,
+                    fitState: $fit, onPrompt: onPrompt)
+        .padding(.horizontal, Metrics.s2)
+        .padding(.top, Metrics.s2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .background(Palette.bg0.ignoresSafeArea())
+  }
+}
+
 /// The web view: Tailwind and the bootstrap as user scripts, the height through a message handler, every navigation but
 /// the first load refused
 struct WidgetWebView: UIViewRepresentable {
@@ -84,9 +225,12 @@ struct WidgetWebView: UIViewRepresentable {
   var dark: Bool
   @Binding var height: CGFloat
   var scrolls = false
+  var fit = true
+  var zoomable = false
+  var fitState: Binding<WidgetFitState>? = nil
   var onPrompt: ((String) -> Void)?
 
-  func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+  func makeCoordinator() -> Coordinator { Coordinator(height: $height, fitState: fitState) }
 
   func makeUIView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
@@ -105,25 +249,32 @@ struct WidgetWebView: UIViewRepresentable {
     web.isOpaque = false
     web.backgroundColor = .clear
     web.scrollView.backgroundColor = .clear
-    // The transcript scrolls; the widget is as tall as its page
-    web.scrollView.isScrollEnabled = false
+    // Inline in the transcript the widget is as tall as its page; fullscreen owns scrolling and pinch zoom
+    web.scrollView.isScrollEnabled = scrolls || zoomable
+    web.scrollView.bouncesZoom = zoomable
     web.scrollView.contentInsetAdjustmentBehavior = .never
     #if DEBUG
     web.isInspectable = true
     #endif
     context.coordinator.loaded = html
     context.coordinator.dark = dark
+    context.coordinator.fit = fit
     context.coordinator.onPrompt = onPrompt
     web.loadHTMLString(html, baseURL: nil)
     return web
   }
 
   func updateUIView(_ web: WKWebView, context: Context) {
-    web.scrollView.isScrollEnabled = scrolls
+    web.scrollView.isScrollEnabled = scrolls || zoomable
     context.coordinator.onPrompt = onPrompt
+    context.coordinator.fitState = fitState
     if context.coordinator.dark != dark {
       context.coordinator.dark = dark
       web.evaluateJavaScript(WidgetDoc.theme(dark: dark))
+    }
+    if context.coordinator.fit != fit {
+      context.coordinator.fit = fit
+      web.evaluateJavaScript(WidgetDoc.fit(enabled: fit))
     }
     guard context.coordinator.loaded != html else { return }
     context.coordinator.loaded = html
@@ -138,15 +289,21 @@ struct WidgetWebView: UIViewRepresentable {
   final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let token = UUID().uuidString
     var height: Binding<CGFloat>
+    var fitState: Binding<WidgetFitState>?
     var onPrompt: ((String) -> Void)?
     var loaded: String?
     /// The theme the page should show; applied again once it loads, in case the switch came first
     var dark = false
+    /// Whether desktop-width fit scaling is allowed; applied again on load if toggled before load finished
+    var fit = true
     /// The document's own load went through; anything after it is the page trying to leave
     var started = false
     private var gate = WidgetPromptGate()
 
-    init(height: Binding<CGFloat>) { self.height = height }
+    init(height: Binding<CGFloat>, fitState: Binding<WidgetFitState>? = nil) {
+      self.height = height
+      self.fitState = fitState
+    }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
       receive(message.body)
@@ -160,12 +317,22 @@ struct WidgetWebView: UIViewRepresentable {
         onPrompt(text)
         return
       }
-      guard let h = body["height"] as? Double, h > 0 else { return }
-      height.wrappedValue = CGFloat(h)
+      if let wide = body["wide"] as? Bool {
+        let next = WidgetFitState(
+          wide: wide,
+          scaled: (body["scaled"] as? Bool) ?? false,
+          expandable: (body["expandable"] as? Bool) ?? wide
+        )
+        if fitState?.wrappedValue != next { fitState?.wrappedValue = next }
+      }
+      if let h = body["height"] as? Double, h > 0 {
+        height.wrappedValue = CGFloat(h)
+      }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
       webView.evaluateJavaScript(WidgetDoc.theme(dark: dark))
+      if !fit { webView.evaluateJavaScript(WidgetDoc.fit(enabled: false)) }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {

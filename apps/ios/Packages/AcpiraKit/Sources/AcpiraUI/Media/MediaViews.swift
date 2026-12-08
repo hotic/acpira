@@ -306,7 +306,7 @@ struct ImageResults: View {
         // One kept as a path (a session on an SSH host) is staged by the engine first
         if let widget = toolWidget(block), let session = media.session {
           let loader = media.loader
-          WidgetBlock {
+          WidgetBlock(title: block.target) {
             guard let blob = await loader.blobName(session: session, blob: widget.blob, uri: widget.uri) else { throw MediaLoader.Failure.notStaged }
             return try await loader.text(session: session, blob: blob)
           }.id(widget.uriOrBlob)
