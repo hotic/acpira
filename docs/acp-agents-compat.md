@@ -49,7 +49,7 @@ Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): gro
 | Droid | `droid` 1.6.0 (bundled with the Factory desktop app 1.6.0) | built in (`droid exec --output-format acp`) | same |
 | Hermes Agent | `hermes-agent` 0.22.5 (git install, Python 3.14) | built in (`hermes acp`) | same |
 | Oh My Pi | `omp` 19.4.4 (`omp.sh/install` standalone binary) | built in (`omp acp`) | same |
-| FX | `fx` 0.0.18 (`fx.sh/setup.sh` standalone binary) | built in (`fx acp`) | same |
+| FX | `fx` 0.0.18 (standalone binary from the [install script](https://fx.sh/setup.sh)) | built in (`fx acp`) | same |
 
 Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 0.1.6-alpha.2, `svkozak/pi-acp` @ 0.0.33 (`src/acp/agent.ts`, `translate/bash.ts`, `session-store.ts`).
 
@@ -277,7 +277,7 @@ Open:
 
 ## FX (fx 0.0.18)
 
-fx runs as `fx acp` from the standalone binary `fx.sh/setup.sh` drops in `~/.local/bin` (macOS and Linux, x86_64 and aarch64; no Windows build). Verified on macOS arm64 and Linux x86_64, including the musl engine on Alpine, through raw ACP and the sidecar with real turns on a custom OpenAI-compatible connection.
+fx runs as `fx acp` from the standalone binary its [install script](https://fx.sh/setup.sh) drops in `~/.local/bin` (macOS and Linux, x86_64 and aarch64; no Windows build). Verified on macOS arm64 and Linux x86_64, including the musl engine on Alpine, through raw ACP and the sidecar with real turns on a custom OpenAI-compatible connection.
 
 | Fact | fx | Grade |
 |---|---|---|
