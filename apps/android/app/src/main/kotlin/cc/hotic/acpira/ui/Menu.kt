@@ -17,6 +17,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
@@ -42,6 +46,10 @@ fun AppMenu(
   offset: DpOffset = DpOffset(Metrics.s0, Metrics.s1),
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  // Defer mounting Material's DropdownMenu until opened once, so scrolled list rows and prose blocks carry zero popup slots at rest
+  var mounted by remember { mutableStateOf(expanded) }
+  if (expanded) mounted = true
+  if (!mounted) return
   DropdownMenu(
     expanded = expanded,
     onDismissRequest = onDismiss,

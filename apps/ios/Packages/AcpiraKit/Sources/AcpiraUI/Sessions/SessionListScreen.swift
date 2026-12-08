@@ -500,7 +500,7 @@ struct ListViewMenu: View {
   /// One option of a pick: checked while chosen; tapping the chosen one keeps it
   private func choice<Value: Hashable>(_ value: Value, of pick: Binding<Value>, _ title: String, _ icon: String) -> some View {
     Toggle(isOn: Binding(get: { pick.wrappedValue == value }, set: { if $0 { pick.wrappedValue = value } })) {
-      Label(title, systemImage: icon)
+      MenuLabel(title, symbol: icon)
     }
   }
 
@@ -521,14 +521,14 @@ struct ListViewMenu: View {
         }
         if !archived, let onNewSection {
           Section {
-            Button(t("session.section.newEllipsis"), systemImage: "plus", action: onNewSection)
+            Button(action: onNewSection) { MenuLabel(t("session.section.newEllipsis"), symbol: "plus") }
           }
         }
       }
       Section {
-        Toggle(isOn: $archived) { Label(t("session.view.status.archived"), systemImage: "archivebox") }
+        Toggle(isOn: $archived) { MenuLabel(t("session.view.status.archived"), symbol: "archivebox") }
         if unread {
-          Button(t("session.view.markAllRead"), systemImage: "envelope.open", action: onMarkAllRead)
+          Button(action: onMarkAllRead) { MenuLabel(t("session.view.markAllRead"), symbol: "envelope.open") }
         }
       }
     } label: {

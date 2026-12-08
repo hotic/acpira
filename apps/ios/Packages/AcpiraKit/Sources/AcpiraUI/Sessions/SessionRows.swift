@@ -151,12 +151,12 @@ struct SectionCaptionHeader: View {
     .accessibilityAddTraits(.isHeader)
     .contextMenu {
       Section {
-        Button(t("common.rename"), systemImage: "pencil", action: onRename)
-        if canMoveUp { Button(t("session.section.moveUp"), systemImage: "arrow.up", action: onMoveUp) }
-        if canMoveDown { Button(t("session.section.moveDown"), systemImage: "arrow.down", action: onMoveDown) }
+        Button(action: onRename) { MenuLabel(t("common.rename"), symbol: "pencil") }
+        if canMoveUp { Button(action: onMoveUp) { MenuLabel(t("session.section.moveUp"), symbol: "arrow.up") } }
+        if canMoveDown { Button(action: onMoveDown) { MenuLabel(t("session.section.moveDown"), symbol: "arrow.down") } }
       }
       Section {
-        Button(t("session.section.delete"), systemImage: "trash", role: .destructive, action: onDelete)
+        Button(role: .destructive, action: onDelete) { MenuLabel(t("session.section.delete"), symbol: "trash") }
       }
     }
   }
@@ -369,13 +369,13 @@ struct ProjectHeader: View {
     .buttonStyle(ListRowStyle(active: false))
     .accessibilityAddTraits(.isHeader)
     .contextMenu {
-      Section { Button(t("session.project.newSession"), systemImage: "square.and.pencil", action: onNew) }
+      Section { Button(action: onNew) { MenuLabel(t("session.project.newSession"), symbol: "square.and.pencil") } }
       Section {
-        if !first { Button(t("mobile.project.moveTop"), systemImage: "arrow.up.to.line", action: onMoveTop) }
+        if !first { Button(action: onMoveTop) { MenuLabel(t("mobile.project.moveTop"), symbol: "arrow.up.to.line") } }
         sectionMenu
-        Button(t("session.project.copyPath"), systemImage: "doc.on.doc", action: onCopyPath)
+        Button(action: onCopyPath) { MenuLabel(t("session.project.copyPath"), symbol: "doc.on.doc") }
       }
-      Section { Button(t("session.project.remove"), systemImage: "minus.circle", action: onRemove) }
+      Section { Button(action: onRemove) { MenuLabel(t("session.project.remove"), symbol: "minus.circle") } }
     }
   }
 
