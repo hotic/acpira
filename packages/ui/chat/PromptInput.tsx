@@ -64,7 +64,8 @@ export function PromptInput({ ref, marks, className, value, onScroll, ...props }
     if (!hasMarks || !scrolled.current) return;
     syncScroll();
   }, [hasMarks, value, syncScroll]);
-  return <div className="relative min-w-0">
+  // Keep Inter's default @ in both layers so deleting a name never swaps glyphs.
+  return <div className="relative min-w-0 *:[font-variant-ligatures:no-contextual]">
     {marks?.length ? <div ref={mirror} aria-hidden="true" className={cn(className,
       'pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:break-word]',
     )}>
