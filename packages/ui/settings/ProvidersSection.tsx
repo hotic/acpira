@@ -13,10 +13,8 @@ import { t } from '../i18n';
 import { ModelMark } from '../chat/ModelMark';
 import { blockItem, blockList, DangerAction, DialogBody, Dot, Field, FooterNote, FormField, FormGrid, FormRows, Group, inputBox, ItemRow, Note, PickContent, SearchRow, Section, SectionAction, Select, SettingsDialog, Switch } from '../chrome/controls';
 import { modelDesc, ModelRow } from './ProviderModel';
-import { dropSlot, SortableRows } from './SortableRows';
+import { SortableRows } from './SortableRows';
 import type { SettingsHandlers } from './SettingsShell';
-
-export { dropSlot };
 
 // The page's last providers view (error when the action that produced it failed) and the answers to its probes by id
 export interface ProvidersState {

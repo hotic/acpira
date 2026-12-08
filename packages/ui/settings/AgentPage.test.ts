@@ -10,7 +10,8 @@ import { setLocale, t } from '../i18n';
 import { AgentSettings, BinaryPathDialog, type AgentSettingsProps, type AgentTab } from './AgentPage';
 import { NodeInstallDialog } from '../chrome/NodeInstallDialog';
 import { editTokens, fmtTokens, ModelEditor, parseTokens } from './ProviderModel';
-import { dropSlot, type ProvidersState } from './ProvidersSection';
+import { dropSlot } from '../ui/dropSlot';
+import type { ProvidersState } from './ProvidersSection';
 import type { SettingsHandlers } from './SettingsShell';
 
 // A dialog portals into the shell's layer once mounted, so the server renders none of it; here every part renders its

@@ -1,7 +1,7 @@
 import { useEffect, useRef, type MouseEvent, type PointerEvent, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { motionOff } from '../effects/magic';
-import { dropSlot } from '../settings/SortableRows';
+import { dropSlot } from '../ui/dropSlot';
 import { MOVE_EASE } from '../ui/Fold';
 
 // Dragging a tab along its strip, as browser and editor tabs drag: past a few pixels the held tab follows the pointer
