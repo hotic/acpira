@@ -26,6 +26,9 @@ const REMEASURE_BATCH = 4;
 
 function createSkipper(rewrap: () => void, setStale: (stale: boolean) => void): Skipper {
   if (typeof ResizeObserver !== 'function' || typeof requestAnimationFrame !== 'function') return NONE;
+  // WebKit paints visible content-visibility: auto regions blank for a frame when data-seen activates or a prepended
+  // history slice shifts them past the viewport before scrollTop catches up; DOM recycling bounds long transcripts there.
+  if (typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-nbsp-mode', 'space')) return NONE;
   // The width each marked exchange was measured at
   const widths = new WeakMap<Element, number>();
   const observed = new Set<HTMLElement>();
