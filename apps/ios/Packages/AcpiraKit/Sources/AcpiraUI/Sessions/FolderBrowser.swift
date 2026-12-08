@@ -13,14 +13,20 @@ struct AddProjectPicker: ViewModifier {
   @Binding var isPresented: Bool
   var onAdd: (String) -> Void
 
+  // Both ways hang on the one content, each open only where it applies. A branch around the content gave the page a
+  // new identity whenever `browsesFolders` flipped, and it flips twice on every new wire (off until its hello lands):
+  // the whole chat under it was torn down and built again, twice, on each return from the background
   func body(content: Content) -> some View {
-    if model.browsesFolders {
-      content.sheet(isPresented: $isPresented) {
+    let browses = model.browsesFolders
+    content
+      .sheet(isPresented: shown(browses)) {
         FolderBrowserSheet(onAdd: onAdd).environment(model)
       }
-    } else {
-      content.modifier(AddProjectAlert(isPresented: $isPresented, onAdd: onAdd))
-    }
+      .modifier(AddProjectAlert(isPresented: shown(!browses), onAdd: onAdd))
+  }
+
+  private func shown(_ applies: Bool) -> Binding<Bool> {
+    Binding(get: { applies && isPresented }, set: { if applies { isPresented = $0 } })
   }
 }
 

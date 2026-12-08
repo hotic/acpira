@@ -31,9 +31,20 @@ final class EngineLink {
   /// The chat's images: blobs over the paired link (the computer's HTTP route is loopback only, out of the phone's
   /// reach) or the development engine's HTTP route, files on the computer staged first: `imageBlob` with `shown` for
   /// files the session shows, `stageFile` when a paired device opens a file row or attachment not in `shows_file`
-  lazy var media = MediaLoader(fetch: blobFetch, stage: stager, download: pairedBlobs.map { wire in
-    { @Sendable session, name, to, progress in try await wire.download(session: session, name: name, to: to, progress: progress) }
-  })
+  lazy var media = MediaLoader(fetch: blobFetch, stage: stager, download: blobDownload)
+
+  /// The loader of the wire before, in place of a new one (`AppModel.resume`). A new loader started with nothing kept,
+  /// so every image fetched again over the link, and as another object it reconfigured every row on screen
+  func inherit(_ loader: MediaLoader) {
+    loader.rebind(fetch: blobFetch, stage: stager, download: blobDownload)
+    media = loader
+  }
+
+  private var blobDownload: MediaLoader.Download? {
+    pairedBlobs.map { wire in
+      { @Sendable session, name, to, progress in try await wire.download(session: session, name: name, to: to, progress: progress) }
+    }
+  }
 
   private var stager: MediaLoader.Stage {
     { [weak self] session, path, shown in await self?.stage(session, path, shown: shown) }

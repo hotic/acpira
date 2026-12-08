@@ -148,7 +148,8 @@ struct TranscriptCollection: UIViewRepresentable {
   }
 
   /// Snapshot of environment values thread rows actually observe. When unchanged across streamed chunks, visible
-  /// rows whose own `ThreadItem` did not change skip reconfiguration completely.
+  /// rows whose own `ThreadItem` did not change skip reconfiguration completely. `syncing` and `clockHeld` are not in
+  /// it: they reach the rows through `ThreadWire`.
   private struct ThreadEnvFingerprint: Equatable {
     var colorScheme: ColorScheme
     var motionEnabled: Bool
@@ -159,7 +160,6 @@ struct TranscriptCollection: UIViewRepresentable {
     var allSubagents: [SubagentSummary]
     var sidekickModels: SidekickModels
     var chatAgent: AgentInfo?
-    var syncing: Bool
     var liveStage: String?
     var canStopCommands: Bool
     var promptCommands: [String]
@@ -167,7 +167,6 @@ struct TranscriptCollection: UIViewRepresentable {
     var compactAt: Int?
     var hiddenModels: [String: [String]]
     var clockOffset: TimeInterval
-    var clockHeld: Date?
     var dynamicTypeSize: DynamicTypeSize
     var textSize: TextSize
     var legibilityWeight: LegibilityWeight?
@@ -191,7 +190,6 @@ struct TranscriptCollection: UIViewRepresentable {
       allSubagents = env.allSubagents
       sidekickModels = env.sidekickModels
       chatAgent = env.chatAgent
-      syncing = env.syncing
       liveStage = env.liveStage
       canStopCommands = env.canStopCommands
       promptCommands = env.promptCommands
@@ -199,7 +197,6 @@ struct TranscriptCollection: UIViewRepresentable {
       compactAt = env.compactAt
       hiddenModels = env.hiddenModels
       clockOffset = env.clockOffset
-      clockHeld = env.clockHeld
       dynamicTypeSize = env.dynamicTypeSize
       textSize = Tokens.textSize
       legibilityWeight = env.legibilityWeight
@@ -243,6 +240,7 @@ struct TranscriptCollection: UIViewRepresentable {
     /// The environment the rows read. Hosted cells do not inherit the SwiftUI environment across the representable,
     /// so it is copied in whole and handed to every cell a pass configures
     private var environment = EnvironmentValues()
+    private let wire = ThreadWire()
 
     init(control: TranscriptControl) { self.control = control }
 
@@ -265,17 +263,18 @@ struct TranscriptCollection: UIViewRepresentable {
             return
           }
           let environment = self.environment
+          let wire = self.wire
           let targets = self.hitTarget(for: id)
           let active = self.interactiveRowID == id
           // Plain prose slices carry no per-row state and reuse their SwiftUI view graph in place during fast flings;
           // stateful rows (folds, streaming pacers, tables, code, images) reset identity when reused for another row.
           cell.contentConfiguration = UIHostingConfiguration {
             if resetIdentity {
-              HostedRow(item: item, environment: environment, hitTargets: targets, selectionActive: active,
+              HostedRow(item: item, environment: environment, wire: wire, hitTargets: targets, selectionActive: active,
                         onSelectionEnd: { [weak self] in self?.deactivateSelection(id) })
                 .id(id)
             } else {
-              HostedRow(item: item, environment: environment, hitTargets: targets, selectionActive: active,
+              HostedRow(item: item, environment: environment, wire: wire, hitTargets: targets, selectionActive: active,
                         onSelectionEnd: { [weak self] in self?.deactivateSelection(id) })
             }
           }
@@ -322,6 +321,8 @@ struct TranscriptCollection: UIViewRepresentable {
                 in view: TranscriptCollectionView) {
       guard let dataSource else { return }
       environment = values
+      if wire.syncing != values.syncing { wire.syncing = values.syncing }
+      if wire.clockHeld != values.clockHeld { wire.clockHeld = values.clockHeld }
       let fingerprint = ThreadEnvFingerprint(values)
       let envChanged = fingerprint != lastEnvFingerprint
       lastEnvFingerprint = fingerprint
@@ -741,6 +742,24 @@ struct TranscriptViewportGeometry: Equatable {
   }
 }
 
+/// Whether the screens follow the engine live (`\.syncing`, `\.clockHeld`), for a thread's rows. Both flip on every
+/// return from the background and on every lost wire, and only a running head and a ticking time read them: in the
+/// copied environment a flip reconfigured every row on screen, a full layout of each. Observed here, a flip redraws
+/// the rows that read it
+@Observable final class ThreadWire {
+  var syncing = false
+  var clockHeld: Date?
+}
+
+/// Sets the two values over the row's copied environment, so their readers stay plain `@Environment` readers
+private struct FollowsWire: ViewModifier {
+  let wire: ThreadWire
+
+  func body(content: Content) -> some View {
+    content.environment(\.syncing, wire.syncing).environment(\.clockHeld, wire.clockHeld)
+  }
+}
+
 /// A row under the thread's copied environment, except the colour scheme, which it takes from its own cell. A copy
 /// is only as new as the pass that configured the cell, and a pass reconfigures the rows on screen alone: a row laid
 /// out ahead of the viewport before the app's theme had replaced the system's at launch kept the system's scheme,
@@ -748,6 +767,7 @@ struct TranscriptViewportGeometry: Equatable {
 private struct HostedRow: View {
   let item: ThreadItem
   let environment: EnvironmentValues
+  let wire: ThreadWire
   let hitTargets: RowHitTargets
   let selectionActive: Bool
   let onSelectionEnd: () -> Void
@@ -756,6 +776,7 @@ private struct HostedRow: View {
 
   var body: some View {
     let base = ThreadItemView(item: item)
+      .modifier(FollowsWire(wire: wire))
       .environment(\.colorScheme, scheme)
       .environment(\.deferSelectionSurface, true)
       .environment(\.selectionSurfaceActive, selectionActive)

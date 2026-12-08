@@ -310,6 +310,11 @@ extension AppModel {
   /// attached to the old wire
   func resume(from previous: AppModel) {
     agents = previous.agents
+    // The same computer's engine, most likely the same one: what it offers stays offered until this wire's hello says
+    // otherwise, instead of every feature going away and coming back within the handshake
+    engineFeatures = previous.engineFeatures
+    // The loader the rows hold stays theirs, with the images it keeps; its fetches go over this wire from here on
+    if let was = previous.link { link?.inherit(was.media) }
     accounts = previous.accounts
     settings = previous.settings
     agentControls = previous.agentControls
@@ -320,10 +325,9 @@ extension AppModel {
     // Least recently shown first: what the wire before still carried itself, then its own feed's order
     var seen = Set<String>()
     carried = (previous.carried + (previous.link?.feed.views.kept ?? [])).filter { views[$0] != nil && seen.insert($0).inserted }
-    // The replay below sends them again, so they keep reading as sent, and this wire's loader keeps their photos too
+    // The replay below sends them again, so they keep reading as sent (their photos are in the loader taken over)
     outgoing = previous.outgoing
     pendingSummaries = previous.pendingSummaries
-    for (id, sent) in outgoing { sent.forEach { media.adopt($0.attachments, session: id) } }
     path = Array(previous.path.prefix { if case .terminal = $0 { false } else { true } })
     addedProjects = previous.addedProjects
     projectOrder = previous.projectOrder
