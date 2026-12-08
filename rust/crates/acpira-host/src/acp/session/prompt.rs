@@ -183,10 +183,49 @@ impl AcpSession {
         compact_first
       }
     };
-    let mut staging = self.stage_turn(&text, &drafts, staged, origin).await;
-    // The workspace hooks: `beforePrompt` may block the prompt or add context behind it, the snapshot is taken before
-    // anything reaches the agent, and a first prompt carries the context files in front
-    let context = match self.hooks_before_turn(origin, &text, &staging.prepared.attachments).await {
+    // A stop ends the staging at once instead of after whatever it waits on (an attachment read, a hook, an SSH host
+    // that stopped answering), so everything awaited in here must be safe to drop midway. The waiter is registered
+    // before the flag is read: a stop that landed during `rebuild_before_prompt` woke nobody
+    let stop = self.core.lock().phase.staging_stop.clone();
+    let stopped = stop.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
+    let aborted = self.core.lock().phase.staging_aborted;
+    let staged_turn = if aborted {
+      None
+    } else {
+      tokio::select! {
+        biased;
+        () = &mut stopped => None,
+        s = async {
+          let staging = self.stage_turn(&text, &drafts, staged, origin).await;
+          // The workspace hooks: `beforePrompt` may block the prompt or add context behind it, the snapshot is taken
+          // before anything reaches the agent, and a first prompt carries the context files in front
+          let context = self.hooks_before_turn(origin, &text, &staging.prepared.attachments).await;
+          // Read before the turn clock or wire starts, while cancellation can still drop the staged prompt. A pre-send
+          // compaction can change the counters, so a baseline taken before it would not belong to this turn.
+          let goes = matches!(&context, Ok(c) if !c.plugins.dropped && c.plugins.redirect.is_none());
+          let droid_baseline = if goes && self.vendor == Vendor::Droid && !compact_first && !auto && !is_compact_command(&text) {
+            let source = {
+              let c = self.core.lock();
+              c.proc.as_ref().and_then(|p| p.droid_sessions.clone()).zip(c.acp_session_id.clone())
+            };
+            match source {
+              Some((dir, id)) => droid_usage::Baseline::capture(dir, id).await,
+              None => None,
+            }
+          } else {
+            None
+          };
+          (staging, context, droid_baseline)
+        } => Some(s),
+      }
+    };
+    let Some((mut staging, context, droid_baseline)) = staged_turn else {
+      self.drop_staged();
+      return;
+    };
+    let context = match context {
       Ok(context) => context,
       Err(reason) => {
         self.hooks_prompt_blocked(&text, &reason);
@@ -209,20 +248,6 @@ impl AcpSession {
     }
     staging.prepared.blocks.splice(0..0, context.lead);
     staging.prepared.blocks.extend(context.tail);
-    // Read before the turn clock or wire starts, while cancellation can still drop the staged prompt. A pre-send
-    // compaction can change the counters, so a baseline taken before it would not belong to this turn.
-    let droid_baseline = if self.vendor == Vendor::Droid && !compact_first && !auto && !is_compact_command(&text) {
-      let source = {
-        let c = self.core.lock();
-        c.proc.as_ref().and_then(|p| p.droid_sessions.clone()).zip(c.acp_session_id.clone())
-      };
-      match source {
-        Some((dir, id)) => droid_usage::Baseline::capture(dir, id).await,
-        None => None,
-      }
-    } else {
-      None
-    };
     let Some(mut accepted) = self.accept(&text, origin, plan_id.as_deref(), staging) else { return };
     if compact_first && !self.compact_before(&accepted.user_turn).await {
       return;
@@ -517,6 +542,18 @@ impl AcpSession {
     Staging { prepared, edited_staged, queued_id, fork_history, fork_error }
   }
 
+  /// The prompt being staged is not going out (a stop, or the session closed meanwhile): its claim is undone and the
+  /// queue moves on
+  fn drop_staged(self: &Arc<Self>) {
+    self.log("prompt dropped: cancelled or closed while staging");
+    let mut c = self.core.lock();
+    c.phase.staging = false;
+    c.phase.running = false;
+    self.touch(&mut c);
+    drop(c);
+    self.flush_queue();
+  }
+
   /// Staging is over: the user turn as it will be recorded, or None when a cancel or close came first
   fn accept(self: &Arc<Self>, text: &str, origin: Origin, plan_id: Option<&str>, staging: Staging) -> Option<Accepted> {
     let Staging { mut prepared, edited_staged, queued_id, fork_history, fork_error } = staging;
@@ -525,12 +562,7 @@ impl AcpSession {
     c.phase.staging = false;
     if c.phase.staging_aborted || c.status != SessionStatus::Ready {
       drop(c);
-      self.log("prompt dropped: cancelled or closed while staging");
-      let mut c = self.core.lock();
-      c.phase.running = false;
-      self.touch(&mut c);
-      drop(c);
-      self.flush_queue();
+      self.drop_staged();
       return None;
     }
     for p in &prepared.problems {
@@ -1117,9 +1149,10 @@ impl AcpSession {
     self.log("cancel");
     let force = {
       let mut c = self.core.lock();
-      // Nothing is on the wire yet: just make sure the prompt being staged never goes out
+      // Nothing is on the wire yet: the prompt being staged never goes out, and stops waiting for its staging now
       if c.phase.staging {
         c.phase.staging_aborted = true;
+        c.phase.staging_stop.notify_waiters();
         return;
       }
       self.cancel_all_permissions(&mut c);

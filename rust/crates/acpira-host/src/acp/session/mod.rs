@@ -207,6 +207,8 @@ pub(crate) struct Phase {
   pub running: bool,
   pub staging: bool,
   pub staging_aborted: bool,
+  /// Wakes the prompt being staged when a stop lands, so staging held up by a read or an SSH host ends with the stop
+  pub staging_stop: Arc<tokio::sync::Notify>,
   pub editing: bool,
   /// An edit sent while a turn ran stopped that turn and waits for it to settle: the queue holds until the edit takes the
   /// session (or gives up), else a queued prompt would take the freed turn first
