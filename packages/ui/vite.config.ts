@@ -1,8 +1,17 @@
 import { build, defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { execFileSync } from 'node:child_process';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const sourceUnits: Plugin = {
+  name: 'acpira:source-units',
+  apply: 'build',
+  buildStart() {
+    execFileSync(process.execPath, [fileURLToPath(new URL('../../scripts/check-source-units.mjs', import.meta.url))], { stdio: 'inherit' });
+  },
+};
 
 // Webview build: root is this directory (packages/ui), the output the repository's dist/webview, which every shell serves.
 // Only index.html is built: main.js and main.css under fixed names for the bridges, plus the chunks the page imports on
@@ -49,7 +58,7 @@ const pluginUiRuntime: Plugin = {
 export default defineConfig({
   root,
   base: './',
-  plugins: [katexWoff2Only, react(), tailwindcss(), pluginUiRuntime],
+  plugins: [sourceUnits, katexWoff2Only, react(), tailwindcss(), pluginUiRuntime],
   build: {
     outDir,
     emptyOutDir: true,

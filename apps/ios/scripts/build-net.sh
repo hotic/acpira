@@ -22,7 +22,8 @@ targets=(aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin)
 stale() {
   [ -f "$out/stamp" ] && [ -d "$out/AcpiraNetFFI.xcframework" ] && [ -f "$out/AcpiraNet/acpira_mobile.swift" ] || return 0
   [ -n "$(find "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" "$rust/crates/acpira-shared" "$rust/patches" \
-    "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" -newer "$out/stamp" -type f \
+    "$rust/Cargo.toml" "$rust/Cargo.lock" "$rust/build_source_units.rs" "$rust/check_source_units.rs" \
+    "$repo/scripts/check-source-units.mjs" "$repo/pnpm-lock.yaml" "$0" -newer "$out/stamp" -type f \
     -not -path '*/i18n/*' -not -path '*/target/*' -print -quit)" ]
 }
 
@@ -49,6 +50,7 @@ done
 # one of them moves
 ws="$work/ws"
 mkdir -p "$ws/crates"
+cp "$rust/build_source_units.rs" "$rust/check_source_units.rs" "$ws/"
 for c in acpira-shared acpira-net acpira-mobile; do
   rsync -a --delete --exclude target "$rust/crates/$c/" "$ws/crates/$c/"
 done

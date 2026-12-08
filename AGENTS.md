@@ -12,6 +12,7 @@ A chat shell for VS Code / Cursor, IntelliJ, desktop and mobile that drives offi
 
 ## Commands & traps
 
+- Builds cap each source definition at 1000 lines. Native builds also need Node.js and `pnpm install`; `pnpm check:source-units` scans the worktree.
 - Scripts live in `package.json` (`pnpm build`, `pnpm typecheck`, `pnpm check`, `pnpm test`, `pnpm harness`, `pnpm probe`, `pnpm package`, `pnpm install:local`).
 - Golden normalize/diff fixtures (`test/fixtures/engine-*.json`): update after an intended change with `ACPIRA_UPDATE_FIXTURES=1 cargo test golden` in `rust/`.
 - After tests that spawn `test/fake-agent.ts`, verify no orphans remain (`ps -eo pid,ppid,command | awk '$2==1 && /fake-agent/'`).

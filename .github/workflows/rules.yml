@@ -1,6 +1,6 @@
 name: Repository rules
 
-# Enforces architecture boundaries, doc hygiene, file size caps, mirrored contracts and TypeScript types on every push
+# Enforces architecture boundaries, doc hygiene, source-unit and file size caps, mirrored contracts and TypeScript types on every push
 # and pull request without building the Rust sidecar.
 on:
   push:

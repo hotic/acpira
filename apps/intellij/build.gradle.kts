@@ -13,6 +13,8 @@ plugins {
     id("org.jetbrains.intellij.platform")
 }
 
+apply(from = "../../scripts/check-gradle-source-units.gradle.kts")
+
 group = "com.github.hotic.acpira"
 // One version for both shells: the plugin carries the extension's package.json version (the release workflow tags that)
 val packageJson = providers.fileContents(layout.projectDirectory.file("../../package.json")).asText

@@ -3,6 +3,9 @@
 
 #![allow(clippy::expect_used, clippy::panic, reason = "a build script fails the build by panicking")]
 
+#[path = "../../check_source_units.rs"]
+mod check_source_units;
+
 use std::path::Path;
 use std::{env, fs};
 
@@ -10,6 +13,7 @@ use std::{env, fs};
 const TAGS: [&str; 9] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "de", "fr", "ru"];
 
 fn main() {
+  check_source_units::check();
   let out = env::var("OUT_DIR").expect("OUT_DIR");
   for tag in TAGS {
     let src = format!("i18n/{tag}.json");

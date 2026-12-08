@@ -16,7 +16,7 @@
 ## Rules
 
 - Every AcpiraKit module also builds for macOS (`swift test` builds them all): UIKit-only code goes behind `#if canImport(UIKit)`.
-- SwiftTerm is pinned `exact:` (its 2.0 API moves between releases), linked into `AcpiraUI` on iOS only. Its build plugin needs `-skipPackagePluginValidation` (scripts pass it) and Xcode "Trust & Enable".
+- SwiftTerm is pinned `exact:` (its 2.0 API moves between releases), linked into `AcpiraUI` on iOS only. SwiftTerm and `SourceUnitGate` are SwiftPM build plugins: Xcode needs "Trust & Enable" (scripts pass `-skipPackagePluginValidation`). The source gate also covers the app and widgets through their package dependencies, so Xcode's user-script sandbox stays enabled.
 - The package uses the app target's concurrency dialect (`dialect`, `Package.swift`).
 - Views use no raw numbers (`AcpiraDesign`); rows share `Row`.
 - One look, no style switch: try variants on a branch, not behind a flag.

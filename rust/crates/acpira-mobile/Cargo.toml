@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "../../build_source_units.rs"
 
 [lib]
 # staticlib: the XCFramework apps/ios/scripts/build-net.sh builds; lib: the tests below

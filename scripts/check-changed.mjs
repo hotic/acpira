@@ -14,6 +14,7 @@ const RULE_TESTS = [
   'test/docs-rules.test.ts',
   'test/architecture-layers.test.ts',
   'test/file-size.test.ts',
+  'test/source-units.test.ts',
 ];
 
 const argv = process.argv.slice(2);

@@ -262,6 +262,8 @@ See the [roadmap](docs/roadmap.md) for the planned directions.
 
 ## Development
 
+Install Node.js 22 or newer and run `pnpm install` before building, including when working only on a native target. Builds reject any source definition longer than 1,000 lines; `pnpm check:source-units` runs the same check across the checkout without compiling.
+
 ```sh
 pnpm install
 pnpm build          # VS Code shell (esbuild) + webview (Vite)
