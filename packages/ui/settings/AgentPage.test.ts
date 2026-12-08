@@ -143,6 +143,29 @@ describe('agent installation settings', () => {
   });
 });
 
+describe('agent configuration files', () => {
+  it('omits the entire section when Droid has no settings file', () => {
+    const markup = renderAgent({ id: 'droid', name: 'Droid', available: true }, {
+      config: [{ path: '/preview/.factory/settings.json', scope: 'user', exists: false }],
+    });
+    expect(markup).not.toContain(t('settings.agent.configFiles'));
+    expect(markup).not.toContain('settings.json');
+  });
+
+  it('lists detected files without the missing candidates', () => {
+    const markup = renderAgent({ id: 'claude', name: 'Claude Code', available: true }, {
+      config: [
+        { path: '/preview/.claude/settings.json', scope: 'user', exists: true, size: 340 },
+        { path: '/preview/project/.claude/settings.local.json', scope: 'project', exists: false },
+      ],
+    });
+    expect(markup).toContain(t('settings.agent.configFiles'));
+    expect(markup).toContain('>settings.json<');
+    expect(markup).toContain('>340 B<');
+    expect(markup).not.toContain('settings.local.json');
+  });
+});
+
 describe('in-app agent install', () => {
   const agent: AgentInfo = { id: 'codex', name: 'Codex', available: false, install: { command: 'npm install -g example-agent' } };
   const withTerminal: SettingsHandlers = { ...handlers, cancelInstall: vi.fn(), installInTerminal: vi.fn() };

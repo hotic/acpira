@@ -162,7 +162,7 @@ export function AgentSettings({ agent, accounts, install, installingAgent, accou
       {agent.install && agent.available !== false && <InstallSection agent={agent} install={install} installingAgent={installingAgent} env={env} on={on} />}
       {PLAN_AUTO_APPROVE_AGENTS.includes(agent.id) && <PermissionsSection agent={agent} settings={settings} on={on} />}
       <SshHostSection agent={agent} settings={settings} on={on} />
-      <ConfigSection agent={agent} files={inventory?.config} env={env} on={on} />
+      <ConfigSection files={inventory?.config} env={env} on={on} />
     </>;
     case 'models': return <ModelsSection agent={agent} controls={modelControlsOf(controls)} probing={busy} settings={settings} on={on} />;
     case 'accounts': return <AccountsTab agent={agent} accounts={accounts} action={accountAction} on={on} />;
@@ -994,17 +994,15 @@ function McpTab(p: SourcesProps) {
       desc={m.enabled ? m.target : `${t('settings.mcp.disabled')}${t('common.metaSep')}${m.target}`} onOpen={() => p.on.openPath(m.source)} />} />;
 }
 
-// The CLI's own configuration files: read-only, a row opens the file in the editor
-function ConfigSection({ agent, files, env, on }: { agent: AgentInfo; files?: InventoryFile[]; env: SettingsEnv; on: SettingsHandlers }) {
-  const sorted = useMemo(() => [...(files ?? [])].sort((a, b) => Number(b.exists) - Number(a.exists)), [files]);
+// Only list config files found on disk; each row opens the file in the editor
+function ConfigSection({ files, env, on }: { files?: InventoryFile[]; env: SettingsEnv; on: SettingsHandlers }) {
+  const existing = files?.filter(f => f.exists);
+  if (!existing?.length) return null;
   return (
-    <Section title={t('settings.agent.configFiles')} count={files ? files.filter(f => f.exists).length : undefined}>
-      {!files && <Note shimmer>{t('settings.loading')}</Note>}
-      {files && sorted.length === 0 && <Note>{t('settings.config.none')}</Note>}
-      {sorted.map(f => (
-        <ItemRow key={f.path} title={baseName(f.path)} desc={shortPath(dirName(f.path), env)} reserveOpen
-          trailing={<Meta>{f.exists ? fmtSize(f.size ?? 0) : t('settings.file.missing')}</Meta>}
-          onOpen={f.exists ? () => on.openPath(f.path) : undefined} />
+    <Section title={t('settings.agent.configFiles')} count={existing.length}>
+      {existing.map(f => (
+        <ItemRow key={f.path} title={baseName(f.path)} desc={shortPath(dirName(f.path), env)}
+          trailing={<Meta>{fmtSize(f.size ?? 0)}</Meta>} onOpen={() => on.openPath(f.path)} />
       ))}
     </Section>
   );
