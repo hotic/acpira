@@ -8,9 +8,10 @@ import UIKit
 // One floating bar between the session list and a page with a composer (a chat, the new session). The list's search
 // field and new session sit on the system bottom bar, the composer is the page's own glass bar, and each went out and
 // came in with its page: two pieces sliding past each other. Across the push or pop between the two, a stand-in drawn over the whole stack takes
-// both places instead and turns one into the other in step with the pages, the finger's drag included: the composer's
-// bar draws back from its trailing end and leaves send behind as the new-session circle, while the composer's face
-// gives way to the search field's. Both real bars stay hidden under it until the transition has ended.
+// both places instead and turns one into the other: the composer's bar draws back from its trailing end and leaves
+// send behind as the new-session circle, while the composer's face gives way to the search field's. Under a finger's
+// drag it turns in step with the pages; a tapped push or pop turns on a clock of its own, as the system's bar items
+// do. Both real bars stay hidden under it until the transition has ended.
 
 /// The hand-over between a page's composer and the list's bottom bar (`BarHandoffLayer` draws it, `BarHandoffProbe`
 /// drives it)
@@ -61,6 +62,10 @@ final class BarHandoff {
   /// The share of the move in which the bar's trailing end reaches the search field's
   static let trailLead: CGFloat = 0.75
 
+  /// The stretch of the move over which one face gives way to the other
+  static let faceFrom: CGFloat = 0.1
+  static let faceTo: CGFloat = 0.9
+
   /// 0 below `from`, 1 above `to`, smooth between
   static func step(_ from: CGFloat, _ to: CGFloat, _ x: CGFloat) -> CGFloat {
     let t = min(1, max(0, (x - from) / (to - from)))
@@ -100,7 +105,7 @@ struct BarHandoffLayer: View {
       // Both ends are the same glass (`GlassStyle.bar`), so only the shape and what lies on it change. One face fades
       // as the other comes, over the same stretch: run one after the other, the glass stood empty for a few frames
       // mid-move and read as a flicker
-      let out = BarHandoff.step(0.25, 0.75, p)
+      let out = BarHandoff.step(BarHandoff.faceFrom, BarHandoff.faceTo, p)
       let into = out
       ZStack(alignment: .topLeading) {
         GlassGroup(spacing: Metrics.gooMerge) {
@@ -303,6 +308,13 @@ final class HandoffRun: NSObject {
   private var last: CFTimeInterval = 0
   /// The easing's time constant: a drag's progress is followed within a frame or two
   private static let follow: CFTimeInterval = 0.06
+  /// How far a transition no finger drives has run on its own clock, 0 to 1; nil while the pages are followed (a drag,
+  /// or a transition turned back). The pages of a tapped push or pop cover half their way in the first few frames:
+  /// followed, the bar stood still behind them and then changed faces within some 60 ms, a flash next to the system
+  /// bar items' own morph
+  private var clock: CGFloat?
+  /// The length of that clock: the faces then change over about as long as the system's bar items do
+  private static let duration: CFTimeInterval = 0.42
 
   init(handoff: BarHandoff, probe: BarHandoffController, nav: UINavigationController, toList: Bool) {
     self.handoff = handoff
@@ -329,6 +341,7 @@ final class HandoffRun: NSObject {
     handoff.placeholder = placeholder
     shown = toList ? 0 : 1
     target = shown
+    clock = coordinator.isInteractive ? nil : 0
     handoff.progress = shown
     handoff.hidden = session.id
     let driver = probe.driver
@@ -356,16 +369,26 @@ final class HandoffRun: NSObject {
       placing = false
       if handoff.search == .zero { fallbackListBar(handoff) }
     }
-    if holdUntil == nil, !landing, let driver = probe?.driver {
-      let moved = CGFloat(driver.layer.presentation()?.opacity ?? Float(driver.alpha))
-      target = toList ? moved : 1 - moved
-    }
     let now = link.targetTimestamp
     // A frame's step is capped at a 60 Hz frame's, so the bar eases on after a stall instead of leaping its length
-    let k = last == 0 ? 0 : 1 - exp(-min(now - last, 1.0 / 60) / Self.follow)
+    let dt = last == 0 ? 0 : min(now - last, 1.0 / 60)
     last = now
-    shown += (target - shown) * k
-    if abs(target - shown) < Self.settled { shown = target }
+    if let ran = clock {
+      let u = min(1, ran + dt / Self.duration)
+      clock = u
+      // Eased out only: the pages are already under way when the first frame comes, and a slow start left the bar
+      // standing behind them
+      let eased = 1 - (1 - u) * (1 - u)
+      target = toList ? 1 : 0
+      shown = toList ? eased : 1 - eased
+    } else {
+      if holdUntil == nil, !landing, let driver = probe?.driver {
+        let moved = CGFloat(driver.layer.presentation()?.opacity ?? Float(driver.alpha))
+        target = toList ? moved : 1 - moved
+      }
+      shown += (target - shown) * (1 - exp(-dt / Self.follow))
+      if abs(target - shown) < Self.settled { shown = target }
+    }
     handoff.progress = shown
     guard shown == target else { return }
     if landing { return cancel() }
@@ -379,6 +402,8 @@ final class HandoffRun: NSObject {
   /// stand-in holds until the system bar has come in under it, then gives way to it
   private func finish(cancelled: Bool) {
     guard !done else { return }
+    // Turned back: the bar eases to where the pages ended instead of running its clock out
+    if cancelled { clock = nil }
     if toList != cancelled {
       target = 1
       holdUntil = CACurrentMediaTime() + Self.hold
