@@ -1,0 +1,170 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { imageMimeOf, stagedFileBlob } from '@acpira/shared/attachments';
+import { parseRemoteFolder } from '@acpira/shared/remote';
+import type { PermissionBlock, PlanDocumentBlock } from '@acpira/shared/transcript';
+import { t } from '../i18n';
+import { resolveSessionPath, type ToolFileActions } from '../markdown/fileLinks';
+import { mediaKind, relPath } from '../panel/files';
+import { panel } from '../panel/store';
+import { registerPanelTabOpener } from '../pluginSlots';
+import type { ShellProps } from './ShellProps';
+
+function projectPath(root: string, path: string): string | undefined {
+  if (path === '~' || /^~[\\/]/.test(path)) return undefined;
+  if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(parseRemoteFolder(root)?.path ?? root, path);
+  const rel = path.replace(/\\/g, '/').replace(/^\.\//, '');
+  return rel.startsWith('../') ? undefined : rel;
+}
+
+export const loadToolPanel = () => import('../panel/ToolPanel');
+export const loadFileViewer = () => import('../panel/FileViewer');
+export const loadFilesLayout = () => import('./FilesLayout');
+
+type FileProps = Pick<ShellProps,
+  'on' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'cwd' | 'home' | 'theme' | 'controls' | 'hidden' | 'sample' | 'noProject'>;
+
+interface FileSurface {
+  desktop: boolean;
+  // The folder the session on screen runs in, as its list row has it
+  sessionCwd?: string;
+  anyPanelModule: boolean;
+  files: boolean;
+  filesOn: boolean;
+  viewActive: boolean;
+  closeDrawer: () => void;
+  blobUrl?: (blob: string) => string;
+  copied: (write: Promise<unknown>, text: string) => void;
+  plans: PlanDocumentBlock[];
+  permissions: PermissionBlock[];
+}
+
+// File links share their resolution with the desktop panels and the plan cards, including staged media.
+export function useShellFiles(p: FileProps, {
+  desktop, sessionCwd, anyPanelModule, files, filesOn, viewActive, closeDrawer, blobUrl, copied, plans, permissions,
+}: FileSurface) {
+  const { on } = p;
+  const plansRef = useRef(plans);
+  plansRef.current = plans;
+  // Desktop: a file of the session's project (or a plan document) opens in the tool panel (panel/ToolPanel.tsx) when the
+  // built-in Files module is enabled, anything else in the editor
+  const panelEnabled = desktop && anyPanelModule && !p.sample;
+  const panelRoot = panelEnabled && !p.noProject ? p.cwd : undefined;
+  // Eagerly preload the desktop panel chunk so opening or switching layouts never flashes while IDE hosts skip parsing it.
+  useEffect(() => {
+    if (!panelEnabled) return;
+    if (panelRoot && files) void loadFilesLayout();
+    else void loadToolPanel();
+  }, [panelEnabled, panelRoot, files]);
+  useLayoutEffect(() => {
+    const sessionId = p.activeSessionId;
+    if (!panelRoot || !sessionId || !viewActive) return;
+    return registerPanelTabOpener(piece => {
+      // A never-opened dock has not mounted its tabs or bound them to the current session yet.
+      panel.setContext(sessionId, panelRoot);
+      panel.openPlugin(piece.plugin, piece.id, piece.title || piece.plugin);
+      closeDrawer();
+    });
+  }, [panelRoot, p.activeSessionId, viewActive, closeDrawer]);
+  const filePanelRoot = filesOn ? panelRoot : undefined;
+  useEffect(() => {
+    if (filePanelRoot && plans.length) panel.syncPlans(filePanelRoot, plans);
+  }, [filePanelRoot, plans]);
+  const openPlanInEditor = useMemo(() => p.activeSessionId && on.openPlan
+    ? (id: string) => on.openPlan!(p.activeSessionId!, id) : undefined, [p.activeSessionId, on.openPlan]);
+  const planDoc = useMemo(() => ({
+    controls: p.controls, hidden: p.hidden?.[p.agent.id], running: p.running, ready: p.status === 'ready', theme: p.theme, permissions,
+    build: p.activeSessionId && on.buildPlan ? (id: string, model?: { configId: string; value: string }, optionId?: string) => on.buildPlan!(p.activeSessionId!, id, model, optionId) : undefined,
+    open: p.activeSessionId && (filePanelRoot || on.openPlan)
+      ? (plan: PlanDocumentBlock) => {
+          if (filePanelRoot) void loadToolPanel().then(m => m.openPlanInPanel(filePanelRoot, plan));
+          else on.openPlan?.(p.activeSessionId!, plan.id);
+        }
+      : undefined,
+  }), [p.controls, p.hidden, p.agent.id, p.running, p.status, p.theme, permissions, p.activeSessionId, on.buildPlan, on.openPlan, filePanelRoot]);
+
+  const [filePreview, setFilePreview] = useState<{ src: string; name?: string; mimeType?: string; path: string } | null>(null);
+  useEffect(() => { setFilePreview(null); }, [p.activeSessionId]);
+  const openInEditor = useMemo(() => p.activeSessionId && on.openFile
+    ? (path: string, line?: number) => on.openFile!(p.activeSessionId!, path, line) : undefined, [p.activeSessionId, on.openFile]);
+  const previewImage = useMemo(() => {
+    const sid = p.activeSessionId;
+    if (!sid || !blobUrl) return undefined;
+    return (path: string, blob?: string, mimeType?: string) => {
+      const name = path.split(/[\\/]/).pop() || t('common.image');
+      const mime = mimeType ?? imageMimeOf(path);
+      const staged = blob ?? stagedFileBlob(path, sid);
+      if (staged) {
+        setFilePreview({ src: blobUrl(staged), name, mimeType: mime, path });
+        return;
+      }
+      if (!on.imageBlob) {
+        on.openFile?.(sid, path);
+        return;
+      }
+      void on.imageBlob(sid, path).then(staged => {
+        if (staged) setFilePreview({ src: blobUrl(staged), name, mimeType: mime, path });
+        else on.openFile?.(sid, path);
+      });
+    };
+  }, [p.activeSessionId, blobUrl, on.imageBlob, on.openFile]);
+  const openToolFile = useMemo(() => {
+    const sid = p.activeSessionId;
+    if (!sid || (!on.openFile && !filePanelRoot && !previewImage)) return undefined;
+    return (path: string, line?: number) => {
+      if (line === undefined && previewImage && imageMimeOf(path)) {
+        previewImage(path);
+        return;
+      }
+      const resolved = resolveSessionPath(path, undefined, p.home);
+      const staged = stagedFileBlob(resolved, sid);
+      const kind = staged && mediaKind(staged);
+      if (filePanelRoot && staged && kind && blobUrl) {
+        panel.openFile(filePanelRoot, resolved, line, { kind, src: blobUrl(staged) });
+        return;
+      }
+      const rel = filePanelRoot ? projectPath(filePanelRoot, resolved) : undefined;
+      if (filePanelRoot && rel !== undefined) {
+        if (/\.plan\.md$/i.test(rel)) {
+          void loadFileViewer().then(m => { m.preferMarkdownPreview(); panel.openFile(filePanelRoot, rel, line); });
+        } else {
+          panel.openFile(filePanelRoot, rel, line);
+        }
+        return;
+      }
+      const plan = filePanelRoot ? plansRef.current.find(b => b.path === path || b.path === resolved) : undefined;
+      if (filePanelRoot && plan) { void loadToolPanel().then(m => m.openPlanInPanel(filePanelRoot, plan, line)); return; }
+      if (filePanelRoot) {
+        if (/\.plan\.md$/i.test(resolved)) {
+          void loadFileViewer().then(m => { m.preferMarkdownPreview(); panel.openFile(filePanelRoot, resolved, line); });
+        } else {
+          panel.openFile(filePanelRoot, resolved, line);
+        }
+        return;
+      }
+      on.openFile?.(sid, path, line);
+    };
+  }, [p.activeSessionId, on.openFile, filePanelRoot, previewImage, p.home, blobUrl]);
+  const activeCwdRef = useRef(sessionCwd);
+  activeCwdRef.current = sessionCwd;
+  const onHost = !!sessionCwd && !!parseRemoteFolder(sessionCwd);
+  const homeRef = useRef(p.home);
+  homeRef.current = p.home;
+  const toolFileActions = useMemo<ToolFileActions | undefined>(() => {
+    const sid = p.activeSessionId;
+    if (!sid) return undefined;
+    return {
+      openInEditor,
+      revealInOS: on.openFile ? (path: string) => on.openFile!(sid, path, undefined, true) : undefined,
+      download: onHost && on.downloadFile ? (path: string) => on.downloadFile!(sid, path) : undefined,
+      copyPath: (path: string) => {
+        const raw = activeCwdRef.current ? parseRemoteFolder(activeCwdRef.current)?.path ?? activeCwdRef.current : undefined;
+        copied(navigator.clipboard.writeText(resolveSessionPath(path, raw, homeRef.current)), t('session.project.copied'));
+      },
+      previewImage,
+    };
+  }, [p.activeSessionId, openInEditor, on.openFile, on.downloadFile, onHost, copied, previewImage]);
+  return {
+    panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
+    openInEditor, openToolFile, toolFileActions,
+  };
+}

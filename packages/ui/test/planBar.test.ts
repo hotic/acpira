@@ -12,6 +12,7 @@ const open = plan(entry('A', 'completed'), entry('B', 'pending'));
 const todoRow = (entries: PlanEntry[], status: ToolCallBlock['status'] = 'completed'): ToolCallBlock =>
   ({ type: 'tool_call', id: 'todo', kind: 'other', verb: 'Update todos', verbKey: 'verb.todo', status, todoEntries: entries });
 const shellSource = readFileSync(join(import.meta.dirname, '../shell/Shell.tsx'), 'utf8');
+const shellLayoutSource = readFileSync(join(import.meta.dirname, '../shell/useShellLayout.ts'), 'utf8');
 const planBarSource = readFileSync(join(import.meta.dirname, '../chat/PlanBar.tsx'), 'utf8');
 
 describe('PlanBar dock visibility', () => {
@@ -127,11 +128,11 @@ describe('PlanBar dock visibility', () => {
     // Dock height reaches the transcript as a direct padding write on the content element. An
     // inherited custom property on the shared ancestor would restyle the whole transcript on
     // every resize frame, so no ancestor channel may exist.
-    expect(shellSource).toContain('content.style.paddingBottom');
+    expect(shellLayoutSource).toContain('content.style.paddingBottom');
     // The clearance keeps the message gap on top of the dock height, so the last message sits one
     // message gap from the first dock surface with or without the plan
-    expect(shellSource).toContain('calc(var(--msg-gap) + var(--thread-tail-room) + ${dockHeight}px)');
-    expect(shellSource).not.toContain('threadArea');
+    expect(shellLayoutSource).toContain('calc(var(--msg-gap) + var(--thread-tail-room) + ${dockHeight}px)');
+    expect(shellSource + shellLayoutSource).not.toContain('threadArea');
     expect(planBarSource).toContain('pointer-events-none px-dock pb-(--dock-gap)');
     expect(planBarSource).toContain('pointer-events-auto');
   });
