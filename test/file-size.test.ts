@@ -20,16 +20,9 @@ const ALLOWED: Record<string, string> = {
   // the Rust / TS / Swift / Kotlin mirrors easy to diff
   'rust/crates/acpira-shared/src/protocol.rs': 'contract enums',
   'apps/ios/Packages/AcpiraKit/Sources/AcpiraModels/Protocol.swift': 'contract enums',
-  // One turn lifecycle (Staging, Accepted, OpenTurn, Settled); splitting it widens every phase struct's fields
-  'rust/crates/acpira-host/src/acp/session/prompt.rs': 'single lifecycle',
-  // What is left is the shell's wiring and its provider tree; the thread and the self-contained hooks already moved out
-  'packages/ui/shell/Shell.tsx': 'composition root',
-  // Bundled by esbuild, run by plain node and typechecked by tsc; its prompt branches fall through with shared state.
+  // Bundled by esbuild and run by plain node; the wire driver and the ordinary prompt scenarios share session state.
   // Escaped so test/globalSetup.ts, which greps suites for the fixture's name, does not build the sidecar for this one
-  'test/fake\u002dagent.ts': 'test fixture',
-  // One @ObservedV2 class whose methods all read its state; ArkTS has no extensions, so it cannot span files the way
-  // the iOS AppModel+X.swift files and the Android extension functions do
-  'apps/harmony/entry/src/main/ets/store/AppModel.ets': 'single observed class',
+  'test/fake\u002dagent.ts': 'test fixture wire driver',
 };
 
 // Rust is counted without its top-level inline test modules (`#[cfg(test)]` over `mod x {`, up to its closing brace)

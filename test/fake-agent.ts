@@ -4,6 +4,11 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, st
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import * as acp from '@agentclientprotocol/sdk';
+import {
+  agyFailure, agyFailureChunk, backgroundPrompt, droidChildren, droidGone, droidTimes, lateCommand, lateMs, lateStage, lateSteps, lateTurns,
+} from './fakeBackgroundPrompts';
+import { failurePrompt } from './fakeFailurePrompts';
+import { cancelled, cancelWaiters, lateTerminal, subagentPrompt } from './fakeSubagentPrompts';
 
 // Claude's read-only credential probe is separate from ACP: session/new can succeed while signed out.
 if (process.argv.slice(-4).join(' ') === '--cli auth status --json') {
@@ -203,45 +208,6 @@ let airCaps: string[] = [];
 // Optional native store for account-switch tests: context belongs to the session,
 // survives process replacement, and is never reconstructed from the UI transcript.
 const sessionDir = process.env.FAKE_SESSION_DIR;
-// FAKE_LATE_REPLY=<ms> → agy acp 1.5.9's background command: a "late-command" prompt leaves its `run_command` row
-// in_progress and ends the turn. The command exits <ms> later and the model's reply to that is stored <ms> after it, with
-// nothing sent for either: session/list moves the session's updatedAt each time, and session/load on the live process
-// replays the conversation as it stands (the row closed with its receipt, then the reply). A "late-steps" prompt has the
-// model write that reply in steps, the time moving at each: a thought and a call still running, then (two <ms> later,
-// so a client polling sees the step between) the call closed and the words. FAKE_LATE_LIVE is agy acp 1.5.12: the same
-// exit and reply also stream as they happen, with no prompt running (the replay still answers a load). "late-big" is a
-// "late-command" whose turn also leaves the context over budget ("big"'s usage and /compact advertised)
-const lateMs = Number(process.env.FAKE_LATE_REPLY) || 0;
-// "droid-task" is droid 1.14.0's Task: the call names its child session in `_meta.subagent_session_info` on the update
-// after its announce, the turn ends at once while the Task runs on, and the child streams only after a `session/load` of
-// its id, which answers first and replays the child's task after. The call then completes with the child's report and
-// the parent writes one more reply with no prompt running. "droid-task-gone" refuses that load: the call still completes.
-// "droid-task-background" is a Task the model sent to the background: its call answers `in_progress` with the
-// "Running in background" receipt, and once the child is done droid closes it `completed` with no content
-const droidChildren = new Map<string, { task: string; loaded: () => void }>();
-const droidGone = new Set<string>();
-let droidTasks = 0;
-// When each session with a droid Task last streamed: its `session/list` time
-const droidTimes = new Map<string, number>();
-const lateLive = !!process.env.FAKE_LATE_LIVE;
-// FAKE_AGY_FAILURE=<line>: agy's failure chunk (`\n⚠ <line>\n`) ends a streamed late reply, and an antigravity
-// `/compact` sends it in place of compacting (agy 1.5.13 on an expired sign-in)
-const agyFailure = process.env.FAKE_AGY_FAILURE;
-const agyFailureChunk = (): acp.SessionUpdate => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n⚠ ${agyFailure}\n` } });
-// When each session's late-command turn ended
-const lateTurns = new Map<string, number>();
-const lateSteps = new Set<string>();
-// Where such a session stands: its command running (0), exited (1), exited and answered (2); with steps, 2 is the reply
-// begun and 3 the reply whole
-const lateStage = (sid: string): number => {
-  const ms = Date.now() - (lateTurns.get(sid) ?? Date.now());
-  return lateSteps.has(sid) && ms >= lateMs * 4 ? 3 : ms >= lateMs * 2 ? 2 : ms >= lateMs ? 1 : 0;
-};
-const lateCommand = (done: boolean): acp.SessionUpdate => ({
-  sessionUpdate: 'tool_call', toolCallId: 'late-1', title: 'sleep 1; echo late-done', kind: 'execute', status: done ? 'completed' : 'in_progress',
-  rawInput: { CommandLine: 'sleep 1; echo late-done', WaitMsBeforeAsync: 500 },
-  ...(done ? { content: [{ type: 'content', content: { type: 'text', text: 'Command exited with code 0.\n\nCommand output:\nlate-done\r\n' } }] } : {}),
-});
 type SavedSession = { prompts: acp.ContentBlock[][]; mode: string; config: Record<string, string>; cwd?: string };
 function readSession(id: string): SavedSession | undefined {
   const file = sessionDir && join(sessionDir, `${id}.json`);
@@ -1346,1097 +1312,403 @@ const app = acp.agent({ name: 'fake-agent' })
       else return { stopReason: 'end_turn' };
     }
 
-    // AIR sessionFailure / asyncTasks fixtures (must run before the generic "fail" script below — these
-    // prompts contain that substring). The extension payloads only go to clients that advertised the
-    // capability, the same gate the real adapters run through clientSupportsAirCapability
-    const air = (cap: 'sessionFailure' | 'asyncTasks' | 'nativeSubagentSessions') => airCaps.includes(cap);
-    const sendExt = (sessionId: string, update: Record<string, unknown>) =>
-      client.notify(acp.methods.client.session.update, { sessionId, update } as unknown as acp.SessionNotification);
-    const sendFailure = (failure: Record<string, unknown>) =>
-      sendExt(sid, { sessionUpdate: 'session_info_update', _meta: { jetbrains: { air: { version: 1, sessionFailure: failure } } } });
-    const failureMeta = (failure: Record<string, unknown>) => ({ _meta: { jetbrains: { air: { version: 1, sessionFailure: failure } } } });
+    return await failurePrompt(text, sid, send, client, airCaps)
+      ?? await backgroundPrompt(text, sid, send, client, airCaps, tokens => usedTokens += tokens)
+      ?? ordinaryPrompt(text, params, client, send, sid);
+  });
 
-    if (text === 'failure-retry') {
-      // codex's retry dance: a warning revision lands first, the turn-ending error bumps the same id
-      if (air('sessionFailure'))
-        await sendFailure({ id: 'turn-1:error', revision: 1, category: 'service', severity: 'warning', title: 'stream disconnected; retrying', actions: [] });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial work' } });
-      return { stopReason: 'end_turn',
-        ...(air('sessionFailure') ? failureMeta({ id: 'turn-1:error', revision: 2, category: 'limit', severity: 'error', title: 'Rate limit exceeded', details: 'Try again in a minute', actions: ['retry'] }) : {}) };
-    }
+// Every other script, down to the plain reply any other text gets.
+async function ordinaryPrompt(text: string, params: acp.PromptRequest, client: acp.AgentContext,
+  send: (update: acp.SessionUpdate) => Promise<void>, sid: string): Promise<acp.PromptResponse> {
+  if (text === 'notice-warning') {
+    await send({ sessionUpdate: 'notice', severity: 'warning', title: 'Heads up: Long threads and multiple compactions can reduce accuracy.' } as never);
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still going' } });
+    return { stopReason: 'end_turn' };
+  }
 
-    if (text === 'failure-dup') {
-      // Same id at the same or a lower revision is a retransmit — ignored; a different id is a different
-      // failure even when the text happens to match. Advisory-shaped (category unknown): retry warnings share one row
-      if (air('sessionFailure')) {
-        await sendFailure({ id: 'dup', revision: 2, category: 'unknown', severity: 'warning', title: 'upstream hiccup', actions: [] });
-        await sendFailure({ id: 'dup', revision: 2, category: 'unknown', severity: 'warning', title: 'rewritten', actions: [] });
-        await sendFailure({ id: 'dup', revision: 1, category: 'unknown', severity: 'warning', title: 'stale', actions: [] });
-        await sendFailure({ id: 'dup-2', revision: 1, category: 'unknown', severity: 'warning', title: 'upstream hiccup', actions: [] });
-      }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } });
-      return { stopReason: 'end_turn' };
+  if (text === 'cancel-empty-once' && !failed.has(text)) {
+    failed.set(text, 1);
+    return { stopReason: 'cancelled' };
+  }
+  if (text === 'context-too-long' && compactions === 0) {
+    throw new acp.RequestError(-32013, 'The prompt to the model was too long. Try reducing the size of your context (including any rules, skills, etc.).', { 'cognition.ai/errorKind': 'internal', 'cognition.ai/retryable': true });
+  }
+  // Typed upstream failure, once per distinct prompt text, before anything is streamed — the retry of the same prompt then runs the normal script.
+  // Retry's hidden continue (the en host prompt) stands for the prompt that failed last in this session and shares its failure count
+  const failKey = text.startsWith(RETRY_CONTINUE_PREFIX) ? lastFailed.get(sid) ?? text : text;
+  if (failKey.includes('fail') && (failed.get(failKey) ?? 0) < (failKey.includes('fail-twice') ? 2 : 1)) {
+    failed.set(failKey, (failed.get(failKey) ?? 0) + 1);
+    lastFailed.set(sid, failKey);
+    // A quota failure can arrive after useful output and completed workspace actions.
+    if (failKey.includes('fail-after-output')) {
+      await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checked the existing implementation.' } });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Completed part of the requested work.' } });
+      const toolCallId = `before-quota-${failed.get(failKey)}`;
+      await send({ sessionUpdate: 'tool_call', toolCallId, title: 'Write completed.txt', kind: 'edit', status: 'in_progress' });
+      await send({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
     }
+    throw new acp.RequestError(-32603, 'Upstream error', { 'cognition.ai/errorKind': 'upstream_error', 'cognition.ai/retryable': true, detail: 'quota exhausted' });
+  }
 
-    if (text === 'failure-login') {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working…' } });
-      return { stopReason: 'end_turn',
-        ...(air('sessionFailure') ? failureMeta({ id: 'auth-1', revision: 1, category: 'access', severity: 'error', title: 'Sign-in expired', actions: ['login'] }) : {}) };
-    }
-
-    if (text === 'failure-login-reject') {
-      // claude-agent-acp's sign-out: the session-scoped failure rides a session_info_update, then the
-      // prompt itself is rejected with a plain internalError ("Preserve legacy codes"), never -32000
-      if (air('sessionFailure'))
-        await sendFailure({ id: `${sid}:session-error:1`, revision: 1, category: 'access', severity: 'error', title: 'Sign in to continue using Claude.',
-          details: 'Failed to authenticate: OAuth session expired and could not be refreshed', actions: ['login'] });
-      throw acp.RequestError.internalError();
-    }
-
-    if (text === 'failure-idle') {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } });
-      // A session-scoped failure lands after the turn settled — it synthesizes its own transcript row
-      if (air('sessionFailure')) setTimeout(() => {
-        void sendFailure({ id: 'sess-1', revision: 1, category: 'connection', severity: 'error', title: 'Connection lost', details: 'upstream went away', actions: ['new_session'] });
-      }, 40);
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'droid-task' || text === 'droid-task-gone' || text === 'droid-task-background') {
-      const background = text === 'droid-task-background';
-      const child = `${sid}:droid-child:${++droidTasks}`;
-      const call = `task-${droidTasks}`;
-      const task = 'List the files inside i18n.';
-      let loaded = () => {};
-      const streamed = new Promise<void>(resolve => { loaded = resolve; });
-      if (text !== 'droid-task-gone') droidChildren.set(child, { task, loaded });
-      else droidGone.add(child);
-      const toChild = (update: Record<string, unknown>) =>
-        client.notify(acp.methods.client.session.update, { sessionId: child, update } as unknown as acp.SessionNotification);
-      droidTimes.set(sid, Date.now());
-      await send({ sessionUpdate: 'tool_call', toolCallId: call, title: 'Explorer: List i18n files', kind: 'other', status: 'pending',
-        rawInput: { subagent_type: 'explorer', description: 'List i18n files', prompt: task } });
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: call,
-        _meta: { subagent_session_info: { session_id: child, message_start_index: 0 } } } as acp.SessionUpdate);
-      await send(background
-        ? { sessionUpdate: 'tool_call_update', toolCallId: call, status: 'in_progress', rawOutput: { text: 'Running in background' },
-          content: [{ type: 'content', content: { type: 'text', text: 'Running in background' } }] } as acp.SessionUpdate
-        : { sessionUpdate: 'tool_call_update', toolCallId: call, status: 'in_progress' });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Handed to a subagent.' } });
-      void (async () => {
-        if (text !== 'droid-task-gone') {
-          await streamed;
-          // Long enough for a client to see the Task outlive the turn
-          await new Promise(r => setTimeout(r, 600));
-          await toChild({ sessionUpdate: 'tool_call', toolCallId: `${child}-1`, title: 'List i18n', kind: 'read', status: 'pending', rawInput: { directory_path: 'i18n' } });
-          await toChild({ sessionUpdate: 'tool_call_update', toolCallId: `${child}-1`, status: 'completed',
-            content: [{ type: 'content', content: { type: 'text', text: 'en.ts\nzh-CN.ts' } }] });
-          await toChild({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child report: 2 files' } });
-        }
-        await new Promise(r => setTimeout(r, 150));
-        await send(background
-          ? { sessionUpdate: 'tool_call_update', toolCallId: call, status: 'completed', content: [] }
-          : { sessionUpdate: 'tool_call_update', toolCallId: call, status: 'completed', rawOutput: { text: 'i18n holds 2 files' },
-            content: [{ type: 'content', content: { type: 'text', text: 'i18n holds 2 files' } }] } as acp.SessionUpdate);
-        droidTimes.set(sid, Date.now());
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '2' } });
-        droidTimes.set(sid, Date.now());
-      })();
-      return { stopReason: 'end_turn' };
-    }
-
-    if (lateMs && (text === 'late-command' || text === 'late-steps' || text === 'late-big')) {
-      if (text === 'late-steps') lateSteps.add(sid);
-      await send(lateCommand(false));
-      if (text === 'late-big') {
-        usedTokens += 400_000;
-        await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
-        await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
-      }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started ' } });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'it.' } });
-      lateTurns.set(sid, Date.now());
-      // FAKE_LATE_LIVE: each stage streams when it is reached, a stop or not (the client has to drop what it no longer follows)
-      if (lateLive) {
-        const steps = text === 'late-steps';
-        setTimeout(() => void send({ ...lateCommand(true), sessionUpdate: 'tool_call_update' } as acp.SessionUpdate), lateMs);
-        setTimeout(() => void (async () => {
-          await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'The command exited.' } });
-          if (steps) await send({ sessionUpdate: 'tool_call', toolCallId: 'late-2', title: 'Read out.txt', kind: 'read', status: 'in_progress' });
-          else await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Late reply: late-done' } });
-          if (!steps && agyFailure) await send(agyFailureChunk());
-        })(), lateMs * 2);
-        if (steps) {
-          setTimeout(() => void (async () => {
-            await send({ sessionUpdate: 'tool_call_update', toolCallId: 'late-2', status: 'completed' });
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Late reply: late-done' } });
-          })(), lateMs * 4);
-        }
-      }
-      return { stopReason: 'end_turn' };
-    }
-    if (text === 'async-shell') {
-      // codex's backgrounded shell: the tool row is marked backgrounded, then the task announcement names it
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'shell', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 45 && echo done' } });
-      if (air('asyncTasks')) {
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'bg-1',
-          _meta: { jetbrains: { air: { asyncTasks: { backgrounded: true } } } } });
-        await sendExt(sid, { sessionUpdate: 'async_task_spawned', asyncTaskId: 'task-1', name: 'sleep 45', taskType: 'shell', showInTranscript: false, canStop: true, toolCallId: 'bg-1' });
-        // The task keeps reporting after the prompt returned and ends on its own a tick later
-        setTimeout(() => {
-          void sendExt(sid, { sessionUpdate: 'async_task_progress', asyncTaskId: 'task-1', summary: 'still sleeping', outputFilePath: '/tmp/fake-task.log' });
-          void sendExt(sid, { sessionUpdate: 'async_task_state_update', asyncTaskId: 'task-1', state: 'completed', summary: 'done', outputFilePath: '/tmp/fake-task.log' });
-        }, 80);
-      }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'started in background' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'task-stopped') {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting in background' } });
-      const name = 'grep -E "^[08:(0[0-9]|1[0-9])" log';
-      setTimeout(() => {
-        void send((process.env.FAKE_NOTICES
-          ? { sessionUpdate: 'notice', severity: 'info', title: 'Task stopped by user', description: `${name}.` }
-          : { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `**Task stopped by user:** ${name}.` } }) as never);
-      }, 80);
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'notice-warning') {
-      await send({ sessionUpdate: 'notice', severity: 'warning', title: 'Heads up: Long threads and multiple compactions can reduce accuracy.' } as never);
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'still going' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'autonomous' || text === 'autonomous-hang') {
-      // claude-agent-acp 0.84.0's autonomous cycle: the turn ends while a background Bash runs, its task notification wakes the
-      // model with no prompt on the wire, and the followup streams as plain updates until its result's usage_update, stamped
-      // `_claude/origin`. =autonomous-hang never sends that result (the cycle only ends by a stop). FAKE_AUTONOMOUS_WRITE=<path>:
-      // the cycle writes "bad\n" there through an edit row; FAKE_AUTONOMOUS_TWICE: a second background task's cycle follows
-      // the first one's result; FAKE_AUTONOMOUS_DELAY: ms between the turn's end and the cycle (default 80);
-      // FAKE_AUTONOMOUS_NO_ORIGIN: the result carries only its cost, as a scheduled wakeup's cycle's did.
-      // FAKE_AUTONOMOUS_TOOLS=<n> (the phone's scroll checks): the turn runs n tool rows first, then cycles of n / 2 rows
-      // and a screen of prose follow every FAKE_AUTONOMOUS_GAP ms (default 3000), FAKE_AUTONOMOUS_CYCLES times (default 20)
-      const tools = Number(process.env.FAKE_AUTONOMOUS_TOOLS ?? 0);
-      const row = async (id: string) => {
-        await send({ sessionUpdate: 'tool_call', toolCallId: id, title: `Read ${id}.ts`, kind: 'read', status: 'completed', locations: [{ path: `/tmp/${id}.ts` }] });
-        await new Promise(r => setTimeout(r, 60));
-      };
-      if (tools) {
-        for (let i = 0; i < tools; i++) await row(`t${i}`);
-        void (async () => {
-          for (let c = 0; c < Number(process.env.FAKE_AUTONOMOUS_CYCLES ?? 20); c++) {
-            await new Promise(r => setTimeout(r, Number(process.env.FAKE_AUTONOMOUS_GAP ?? 3000)));
-            for (let i = 0; i < tools / 2; i++) await row(`c${c}-${i}`);
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `\n\nCycle ${c + 1} done: the take was recorded and the next line is queued for the driver.`.repeat(16) } });
-            await send({ sessionUpdate: 'usage_update', used: 20 + c, size: 1000, _meta: { '_claude/origin': { kind: 'task-notification' } } } as never);
-          }
-        })();
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recording runs in the background. '.repeat(12) } });
+  // the first compaction drops usage to 20%; afterwards "nothing left to compact" leaves usage unchanged — simulating a compaction that can't shrink
+  if (text.trim() === '/compact') {
+    const id = `cp${++compactions}`;
+    if (backgroundStyle === 'antigravity') {
+      if (agyFailure) {
+        await send(agyFailureChunk());
         return { stopReason: 'end_turn' };
       }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting in background' } });
-      setTimeout(() => {
-        void (async () => {
-          await send({ sessionUpdate: 'usage_update', used: 10, size: 1000 });
-          if (process.env.FAKE_AUTONOMOUS_CHILD) {
-            await send({ sessionUpdate: 'tool_call', toolCallId: 'background-child-tool', title: 'Read child.ts', kind: 'read', status: 'in_progress',
-              _meta: { claudeCode: { parentToolUseId: 'background-agent-call' } } });
-            return;
-          }
-          const written = process.env.FAKE_AUTONOMOUS_WRITE;
-          if (written) {
-            writeFileSync(written, 'bad\n');
-            await send({ sessionUpdate: 'tool_call', toolCallId: 'autonomous-write', title: 'write', kind: 'edit', status: 'completed', locations: [{ path: written }] });
-          }
-          await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' followup' } });
-          await new Promise(r => setTimeout(r, 300));
-          if (process.env.FAKE_AUTONOMOUS_AFTER_STOP) {
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' queued tail after cancel' } });
-          }
-          if (text === 'autonomous-hang') return;
-          if (process.env.FAKE_AUTONOMOUS_NO_ORIGIN) {
-            await send({ sessionUpdate: 'usage_update', used: 20, size: 1000, cost: { amount: 0.01, currency: 'USD' } } as never);
-            return;
-          }
-          await send({ sessionUpdate: 'usage_update', used: 20, size: 1000, _meta: { '_claude/origin': { kind: 'task-notification' } } } as never);
-          if (process.env.FAKE_AUTONOMOUS_TWICE) {
-            await new Promise(r => setTimeout(r, 200));
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' second' } });
-            await new Promise(r => setTimeout(r, 300));
-            await send({ sessionUpdate: 'usage_update', used: 30, size: 1000, _meta: { '_claude/origin': { kind: 'task-notification' } } } as never);
-          }
-        })();
-      }, Number(process.env.FAKE_AUTONOMOUS_DELAY ?? 80));
+      await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
+      usedTokens = Math.round(usedTokens * 0.2);
       return { stopReason: 'end_turn' };
     }
-
-    if (text === 'workflow' || text === 'workflow-stop') {
-      // A Claude dynamic workflow (claude-agent-acp 0.83.0, Claude Code 2.1.284): the Workflow tool returns at once, the run is one
-      // AIR async task, and the per-agent progress only rides the raw SDK `task_progress` frames relayed as `_claude/sdkMessage`
-      // (sent whatever the client asked for; the real adapter needs `_meta.claudeCode.emitRawSDKMessages`). Every frame lists
-      // every agent; a queued agent has no agentId yet. =workflow-stop ends the run with the adapter's best-effort `stopped`
-      // while beta still runs
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'wf-1', title: 'Workflow', kind: 'other', status: 'pending', rawInput: { script: 'export const meta = {}' } });
-      if (air('asyncTasks'))
-        await sendExt(sid, { sessionUpdate: 'async_task_spawned', asyncTaskId: 'wf-task', name: 'smoke', taskType: 'workflow', showInTranscript: false, canStop: true, toolCallId: 'wf-1' });
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'wf-1', status: 'completed',
-        content: [{ type: 'content', content: { type: 'text', text: 'Workflow launched in background. Task ID: wf-task' } }] });
-      const agent = (index: number, label: string, state: string, extra: Record<string, unknown> = {}) => ({
-        type: 'workflow_agent', index, label, phaseIndex: 1, phaseTitle: 'Reply', model: 'claude-opus-5-5', promptPreview: `Reply ${label}`,
-        ...(state === 'queued' ? { state: 'start', queuedAt: 1 } : { state, agentId: `ag-${index}`, queuedAt: 1, startedAt: 2 }), ...extra,
-      });
-      const frame = (agents: Record<string, unknown>[]) => client.notify('_claude/sdkMessage', { sessionId: sid, message: {
-        type: 'system', subtype: 'task_progress', task_id: 'wf-task', tool_use_id: 'wf-1', summary: 'smoke',
-        workflow_progress: [{ type: 'workflow_phase', index: 1, title: 'Reply' }, ...agents, { type: 'workflow_log', text: 'noise' }],
-      } } as never);
-      await frame([agent(1, 'alpha', 'start'), agent(2, 'beta', 'queued')]);
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'workflow launched' } });
-      // The run outlives the prompt: progress, then the end of the run a tick later
-      setTimeout(() => {
-        void (async () => {
-          await frame([agent(1, 'alpha', 'done', { resultPreview: 'alpha', toolCalls: 0 }), agent(2, 'beta', 'progress', { toolCalls: 1 })]);
-          await new Promise(r => setTimeout(r, 60));
-          if (text === 'workflow-stop') {
-            await sendExt(sid, { sessionUpdate: 'async_task_state_update', asyncTaskId: 'wf-task', state: 'stopped' });
-            return;
-          }
-          await frame([agent(1, 'alpha', 'done', { resultPreview: 'alpha', toolCalls: 0 }), agent(2, 'beta', 'done', { resultPreview: 'beta', toolCalls: 1 })]);
-          // The adapter's best-effort `stopped` and its correction, in the same millisecond
-          await sendExt(sid, { sessionUpdate: 'async_task_state_update', asyncTaskId: 'wf-task', state: 'stopped' });
-          await sendExt(sid, { sessionUpdate: 'async_task_state_update', asyncTaskId: 'wf-task', state: 'completed' });
-        })();
-      }, 80);
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'async-stop' || text === 'async-stop-nostop') {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'shell', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 120' } });
-      if (air('asyncTasks'))
-        await sendExt(sid, { sessionUpdate: 'async_task_spawned', asyncTaskId: 'task-1', name: 'sleep 120', taskType: 'shell', showInTranscript: false, canStop: text === 'async-stop', toolCallId: 'bg-1' });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'started' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'async-orphan') {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'bg-1', title: 'shell', kind: 'execute', status: 'in_progress', rawInput: { command: 'make' } });
-      if (air('asyncTasks')) {
-        // No toolCallId at spawn: a synthesized row carries the card; the follow-up names the real row and the card migrates
-        await sendExt(sid, { sessionUpdate: 'async_task_spawned', asyncTaskId: 'task-9', name: 'orphan build', taskType: 'process', showInTranscript: true, canStop: false });
-        await sendExt(sid, { sessionUpdate: 'async_task_state_update', asyncTaskId: 'task-9', state: 'running', toolCallId: 'bg-1' });
-      }
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'async-child') {
-      // The task rides the child's stream: it lands inside the child's transcript, never the root's
-      await sendExt(sid, { sessionUpdate: 'subagent_update', subagentSessionId: 'c1', name: 'Worker', task: 'background job', capabilities: {} });
-      await sendExt('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'shell', kind: 'execute', status: 'in_progress', rawInput: { command: 'sleep 30' } });
-      if (air('asyncTasks'))
-        await sendExt('c1', { sessionUpdate: 'async_task_spawned', asyncTaskId: 'task-c1', name: 'sleep 30', taskType: 'shell', showInTranscript: false, canStop: true, toolCallId: 'c1-t1' });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'delegated' } });
-      // The child is still running with its task when the parent ends — the live task keeps the row and
-      // the node unsettled; both finish a tick later
-      setTimeout(() => {
-        void sendExt('c1', { sessionUpdate: 'async_task_state_update', asyncTaskId: 'task-c1', state: 'completed' });
-        void sendExt(sid, { sessionUpdate: 'subagent_state_update', subagentSessionId: 'c1', state: 'completed' });
-      }, 80);
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'cancel-empty-once' && !failed.has(text)) {
-      failed.set(text, 1);
-      return { stopReason: 'cancelled' };
-    }
-    if (text === 'context-too-long' && compactions === 0) {
-      throw new acp.RequestError(-32013, 'The prompt to the model was too long. Try reducing the size of your context (including any rules, skills, etc.).', { 'cognition.ai/errorKind': 'internal', 'cognition.ai/retryable': true });
-    }
-    // Typed upstream failure, once per distinct prompt text, before anything is streamed — the retry of the same prompt then runs the normal script.
-    // Retry's hidden continue (the en host prompt) stands for the prompt that failed last in this session and shares its failure count
-    const failKey = text.startsWith(RETRY_CONTINUE_PREFIX) ? lastFailed.get(sid) ?? text : text;
-    if (failKey.includes('fail') && (failed.get(failKey) ?? 0) < (failKey.includes('fail-twice') ? 2 : 1)) {
-      failed.set(failKey, (failed.get(failKey) ?? 0) + 1);
-      lastFailed.set(sid, failKey);
-      // A quota failure can arrive after useful output and completed workspace actions.
-      if (failKey.includes('fail-after-output')) {
-        await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checked the existing implementation.' } });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Completed part of the requested work.' } });
-        const toolCallId = `before-quota-${failed.get(failKey)}`;
-        await send({ sessionUpdate: 'tool_call', toolCallId, title: 'Write completed.txt', kind: 'edit', status: 'in_progress' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed' });
-      }
-      throw new acp.RequestError(-32603, 'Upstream error', { 'cognition.ai/errorKind': 'upstream_error', 'cognition.ai/retryable': true, detail: 'quota exhausted' });
-    }
-
-    // the first compaction drops usage to 20%; afterwards "nothing left to compact" leaves usage unchanged — simulating a compaction that can't shrink
-    if (text.trim() === '/compact') {
-      const id = `cp${++compactions}`;
-      if (backgroundStyle === 'antigravity') {
-        if (agyFailure) {
-          await send(agyFailureChunk());
-          return { stopReason: 'end_turn' };
-        }
-        await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
-        usedTokens = Math.round(usedTokens * 0.2);
-        return { stopReason: 'end_turn' };
-      }
-      if (backgroundStyle) {
-        background = async status => {
-          if (backgroundStyle === 'structured') {
-            await send({ sessionUpdate: 'compaction_update', compactionId: id, status: status === 'start' ? 'in_progress' : status });
-          } else {
-            // Kimi reports the result only as prose ("- Tokens after: N") and pushes no usage_update until the next turn
-            const value = status === 'start'
-              ? backgroundStyle === 'devin' ? 'Compacting context…' : 'Context compaction started — it runs in the background and the compacted context applies once it finishes.'
-              : status === 'completed' ? backgroundStyle === 'devin' ? 'Context compacted' : `Compaction completed.\n- Messages compacted: 3\n- Tokens after: ${Math.round(usedTokens * 0.2)}`
-                : backgroundStyle === 'devin' ? 'Compaction canceled.' : 'Compaction cancelled.';
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } });
-          }
-          if (status === 'completed') {
-            usedTokens = Math.round(usedTokens * 0.2);
-            if (backgroundStyle !== 'kimi' && !silentCompactionUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
-          }
-        };
-        // Structured agents must announce the work before returning; Devin's
-        // first status can arrive after the acknowledgement itself.
-        if (backgroundStyle !== 'devin') await background('start');
-        return { stopReason: 'end_turn' };
-      }
-      await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'in_progress' });
-      if (compactions === 1) usedTokens = Math.round(usedTokens * 0.2);
-      await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' });
-      if (!grokUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
-      return { stopReason: 'end_turn' };
-    }
-
-    // OpenCode's write: the permission request embeds a low-fidelity copy of the call (kind 'other', the parent dir as
-    // title, file + dir locations, rawInput.filepath) while the real in_progress update arrives with kind 'edit' and
-    // rawInput.filePath + content — the order of the two varies (tool-downgrade-late sends the update first)
-    if (text === 'tool-downgrade' || text === 'tool-downgrade-late') {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'w1', title: 'write', kind: 'edit', status: 'pending', locations: [], rawInput: {} });
-      const askPermission = () => client.request(acp.methods.client.session.requestPermission, {
-        sessionId: sid,
-        toolCall: { toolCallId: 'w1', kind: 'other', status: 'pending', title: '/tmp/proj',
-          locations: [{ path: '/tmp/proj/a.txt' }, { path: '/tmp/proj' }],
-          rawInput: { filepath: '/tmp/proj/a.txt', parentDir: '/tmp/proj' } },
-        options: [
-          { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
-          { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
-          { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-        ],
-      });
-      const progress = () => send({ sessionUpdate: 'tool_call_update', toolCallId: 'w1', kind: 'edit', status: 'in_progress',
-        locations: [{ path: '/tmp/proj/a.txt' }], rawInput: { filePath: '/tmp/proj/a.txt', content: 'alpha\n' } });
-      const perm = text === 'tool-downgrade-late'
-        ? await progress().then(() => askPermission())
-        : await askPermission().then(async r => { await progress(); return r; });
-      const ok = perm.outcome.outcome === 'selected' && (perm.outcome.optionId === 'once' || perm.outcome.optionId === 'always');
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'w1', status: ok ? 'completed' : 'failed',
-        title: 'tmp/proj/a.txt',
-        rawOutput: { output: 'Wrote file successfully.', metadata: { exists: false, filepath: '/tmp/proj/a.txt' } },
-        content: [{ type: 'content', content: { type: 'text', text: 'Wrote file successfully.' } }] });
-      return { stopReason: 'end_turn' };
-    }
-
-    // First-class subagent dialects. sendExt parks a lifecycle announcement on a parent stream; sendTo addresses any
-    // session id. Child-session updates go through the same session/update notification — only the sessionId differs.
-    if (text.startsWith('subagents-')) {
-      const sendTo = (sessionId: string, update: Record<string, unknown>) =>
-        client.notify(acp.methods.client.session.update, { sessionId, update } as unknown as acp.SessionNotification);
-      const sendExt = (update: Record<string, unknown>) => sendTo(sid, update);
-      const announce = (subagentSessionId: string, extra: Record<string, unknown> = {}) =>
-        sendExt({ sessionUpdate: 'subagent_update', subagentSessionId, ...extra });
-      const waitCancelled = (id: string) => new Promise<'cancelled'>(resolve => {
-        cancelWaiters.set(id, [...(cancelWaiters.get(id) ?? []), () => resolve('cancelled')]);
-      });
-
-      if (text === 'subagents-native') {
-        await announce('c1', { name: 'Map ownership', task: 'Inspect src/shared', capabilities: { cancel: true } });
-        await announce('c2', { name: 'List store', task: 'Inspect src/host/store', capabilities: {} });
-        await sendTo('c1', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'c1 thinking' } });
-        await sendTo('c2', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'c2 working' } });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'read_file', kind: 'read', status: 'in_progress', locations: [{ path: '/repo/a.ts' }] });
-        // A child permission is its own session/request_permission — the sessionId is the child's
-        const perm = client.request(acp.methods.client.session.requestPermission, {
-          sessionId: 'c1',
-          toolCall: { toolCallId: 'c1-t1', title: 'Read /repo/a.ts' },
-          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-        });
-        const answer = await Promise.race([perm, waitCancelled('c1')]);
-        // A host-side cancel lands two ways: session/cancel and a 'cancelled' answer to the pending card
-        const permCancelled = typeof answer === 'object' && answer.outcome.outcome === 'cancelled';
-        if (answer === 'cancelled' || cancelled.has('c1') || permCancelled) {
-          await announce('c1', { state: 'cancelled' });
+    if (backgroundStyle) {
+      background = async status => {
+        if (backgroundStyle === 'structured') {
+          await send({ sessionUpdate: 'compaction_update', compactionId: id, status: status === 'start' ? 'in_progress' : status });
         } else {
-          await sendTo('c1', { sessionUpdate: 'tool_call_update', toolCallId: 'c1-t1', status: 'completed',
-            content: [{ type: 'content', content: { type: 'text', text: 'a.ts contents' } }] });
-          await sendTo('c1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'c1 done' } });
-          await announce('c1', { state: 'completed' });
+          // Kimi reports the result only as prose ("- Tokens after: N") and pushes no usage_update until the next turn
+          const value = status === 'start'
+            ? backgroundStyle === 'devin' ? 'Compacting context…' : 'Context compaction started — it runs in the background and the compacted context applies once it finishes.'
+            : status === 'completed' ? backgroundStyle === 'devin' ? 'Context compacted' : `Compaction completed.\n- Messages compacted: 3\n- Tokens after: ${Math.round(usedTokens * 0.2)}`
+              : backgroundStyle === 'devin' ? 'Compaction canceled.' : 'Compaction cancelled.';
+          await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } });
         }
-        await sendTo('c2', { sessionUpdate: 'tool_call', toolCallId: 'c2-t1', title: 'list_dir', kind: 'search', status: 'in_progress', locations: [{ path: '/repo/src/host' }] });
-        await sendTo('c2', { sessionUpdate: 'tool_call_update', toolCallId: 'c2-t1', status: 'completed' });
-        await announce('c2', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root summary' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-nested') {
-        await announce('c1', { name: 'Outer', task: 'outer task' });
-        await sendTo('c1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'outer starting' } });
-        // A grandchild announces on its parent's stream, not the root's
-        await sendTo('c1', { sessionUpdate: 'subagent_update', subagentSessionId: 'c1a', name: 'Inner', task: 'inner task' });
-        await sendTo('c1a', { sessionUpdate: 'tool_call', toolCallId: 'c1a-t1', title: 'read_file', kind: 'read', status: 'in_progress' });
-        await sendTo('c1a', { sessionUpdate: 'tool_call_update', toolCallId: 'c1a-t1', status: 'completed' });
-        await sendTo('c1', { sessionUpdate: 'subagent_update', subagentSessionId: 'c1a', state: 'completed' });
-        await sendTo('c1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'outer done' } });
-        await announce('c1', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-orphan') {
-        await announce('c1', { name: 'Orphan', task: 'never reports back' });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'find', kind: 'search', status: 'in_progress' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root finished without the child' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-late-terminal') {
-        await announce('c1', { name: 'Slow child', task: 'finishes after the turn' });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'find', kind: 'search', status: 'in_progress' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root finished without the child' } });
-        // The child's terminal update lands on the next prompt's stream; 'running' after it must be ignored
-        lateTerminal.set(sid, ['completed', 'running']);
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-lost') {
-        await announce('c1', { name: 'Lost child', task: 'the agent reports the disconnect' });
-        await announce('c1', { state: 'disconnected' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-early') {
-        await sendTo('c9', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'early thought' } });
-        await sendTo('c9', { sessionUpdate: 'tool_call', toolCallId: 'c9-t1', title: 'read_file', kind: 'read', status: 'in_progress' });
-        await announce('c9', { name: 'Late announcer', task: 'announced late' });
-        await sendTo('c9', { sessionUpdate: 'tool_call_update', toolCallId: 'c9-t1', status: 'completed' });
-        await announce('c9', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-early-flood') {
-        for (let i = 0; i < 70; i++) await sendTo('c8', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `m${i} ` } });
-        await announce('c8', { name: 'Flooded' });
-        await announce('c8', { state: 'completed' });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude' || text === 'subagents-claude-async') {
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Explore shared', task: 'map src/shared', capabilities: {} });
-        // The async_launched receipt lands on the root stream with no prior tool_call
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_k1', status: 'in_progress',
-          _meta: { claudeCode: { toolName: 'Agent', toolResponse: { isAsync: true, status: 'async_launched', agentId: 'k1', description: 'Explore shared', resolvedModel: 'x' } } } });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'in_progress' });
-        await sendTo('k1', { sessionUpdate: 'tool_call_update', toolCallId: 'k1-t1', status: 'completed' });
-        await sendTo('k1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'k1 findings' } });
-        if (text === 'subagents-claude') await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude-outlive') {
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Judge', task: 'grade it', capabilities: {} });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'in_progress' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        // The prompt returns first (the next prompt's hand-off, a launch in an autonomous cycle); the child streams on
-        // and the adapter reports its end
-        setTimeout(() => {
-          void (async () => {
-            await sendTo('k1', { sessionUpdate: 'tool_call_update', toolCallId: 'k1-t1', status: 'completed' });
-            await sendTo('k1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'k1 verdict' } });
-            await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-          })();
-        }, 80);
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude-resume' || text === 'subagents-claude-resume-wire') {
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Build LAB', task: 'build it', capabilities: {} });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'completed',
-          _meta: { claudeCode: { parentToolUseId: 'call_k1' } } });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        // The call streams in with an empty input; the update carries `to`
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'sm-1', title: 'SendMessage', kind: 'other', status: 'pending', rawInput: {},
-          _meta: { claudeCode: { toolName: 'SendMessage' } } });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'sm-1', status: 'completed', rawInput: { to: 'k1', message: 'do more' },
-          _meta: { claudeCode: { toolName: 'SendMessage' } } });
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1:generation:2', name: 'Build LAB', task: 'build it', prompt: 'do more', capabilities: {} });
-        if (text === 'subagents-claude-resume-wire') {
-          await sendTo('k1:generation:2', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'wire reply' } });
+        if (status === 'completed') {
+          usedTokens = Math.round(usedTokens * 0.2);
+          if (backgroundStyle !== 'kimi' && !silentCompactionUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
         }
-        await new Promise(r => setTimeout(r, 1500));
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1:generation:2', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
+      };
+      // Structured agents must announce the work before returning; Devin's
+      // first status can arrive after the acknowledgement itself.
+      if (backgroundStyle !== 'devin') await background('start');
+      return { stopReason: 'end_turn' };
+    }
+    await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'in_progress' });
+    if (compactions === 1) usedTokens = Math.round(usedTokens * 0.2);
+    await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' });
+    if (!grokUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
+    return { stopReason: 'end_turn' };
+  }
+
+  // OpenCode's write: the permission request embeds a low-fidelity copy of the call (kind 'other', the parent dir as
+  // title, file + dir locations, rawInput.filepath) while the real in_progress update arrives with kind 'edit' and
+  // rawInput.filePath + content — the order of the two varies (tool-downgrade-late sends the update first)
+  if (text === 'tool-downgrade' || text === 'tool-downgrade-late') {
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'w1', title: 'write', kind: 'edit', status: 'pending', locations: [], rawInput: {} });
+    const askPermission = () => client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: { toolCallId: 'w1', kind: 'other', status: 'pending', title: '/tmp/proj',
+        locations: [{ path: '/tmp/proj/a.txt' }, { path: '/tmp/proj' }],
+        rawInput: { filepath: '/tmp/proj/a.txt', parentDir: '/tmp/proj' } },
+      options: [
+        { optionId: 'once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'always', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    const progress = () => send({ sessionUpdate: 'tool_call_update', toolCallId: 'w1', kind: 'edit', status: 'in_progress',
+      locations: [{ path: '/tmp/proj/a.txt' }], rawInput: { filePath: '/tmp/proj/a.txt', content: 'alpha\n' } });
+    const perm = text === 'tool-downgrade-late'
+      ? await progress().then(() => askPermission())
+      : await askPermission().then(async r => { await progress(); return r; });
+    const ok = perm.outcome.outcome === 'selected' && (perm.outcome.optionId === 'once' || perm.outcome.optionId === 'always');
+    await send({ sessionUpdate: 'tool_call_update', toolCallId: 'w1', status: ok ? 'completed' : 'failed',
+      title: 'tmp/proj/a.txt',
+      rawOutput: { output: 'Wrote file successfully.', metadata: { exists: false, filepath: '/tmp/proj/a.txt' } },
+      content: [{ type: 'content', content: { type: 'text', text: 'Wrote file successfully.' } }] });
+    return { stopReason: 'end_turn' };
+  }
+
+  if (text.startsWith('subagents-')) return subagentPrompt(text, sid, send, client);
+
+  // any non-text block → echo what arrived (type plus the fields that matter), mirroring Grok's habit of echoing every prompt block as a user_message_chunk first
+  if (params.prompt.some(p => p.type !== 'text')) {
+    for (const p of params.prompt) await send({ sessionUpdate: 'user_message_chunk', content: p });
+    const echo = params.prompt.map(p =>
+      p.type === 'image' ? `image:${p.mimeType}`
+        : p.type === 'resource' ? `resource:${p.resource.uri}:${'text' in p.resource ? p.resource.text : '<blob>'}`
+          : p.type === 'resource_link' ? `resource_link:${p.uri}:${p.name}`
+            : p.type).join(' · ');
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: echo } });
+    return { stopReason: 'end_turn' };
+  }
+
+  await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
+
+  if (text.includes('refuse')) return { stopReason: 'refusal' };
+
+  await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking ' } });
+  await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hard' } });
+
+  if (text.includes('truncate')) {
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'once upon a' } });
+    return { stopReason: 'max_tokens' };
+  }
+
+  if (text.includes('big')) {
+    usedTokens += 400_000;
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lots of context' } });
+    await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
+    if (!grokUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
+    // Deliberately different from the live window: this is aggregate spend.
+    return { stopReason: 'end_turn', _meta: { usage: { totalTokens: 9_999_999, inputTokens: 9_000_000, modelCalls: 20 } } };
+  }
+
+  // A 700-block turn streamed as fast as the wire takes it (350 tool calls, each with a completion, interleaved with prose):
+  // the load profile of scripts/probe/ipc-perf.ts, where every push carries the whole growing SessionView across the sidecar IPC
+  if (text.includes('flood')) {
+    for (let i = 0; i < 350; i++) {
+      if (cancelled.has(sid)) return { stopReason: 'cancelled' };
+      const id = `flood-${i}`;
+      await send({ sessionUpdate: 'tool_call', toolCallId: id, title: `read_file src/module${i}.ts`, kind: 'read', status: 'in_progress', locations: [{ path: `/repo/src/module${i}.ts` }] });
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: `export const value${i} = ${i};\n`.repeat(20) } }] });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Looked at module ${i}. ` } });
+      await new Promise(r => setTimeout(r, 5));
+    }
+    return { stopReason: 'end_turn' };
+  }
+
+  if (text === 'delayed-usage') {
+    await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
+    setTimeout(() => { usedTokens = 350_000; void send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 }); }, 150);
+    return { stopReason: 'end_turn' };
+  }
+
+  if (text === 'quiet-context') {
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
+    await new Promise(resolve => setTimeout(resolve, 1_300));
+    usedTokens = 42_000;
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    return { stopReason: 'end_turn' };
+  }
+
+  // Devin's prompt accounting: standard unstable usage plus the request id under _meta
+  if (text === 'usage-devin') {
+    await send({ sessionUpdate: 'usage_update', used: 5000, size: 100_000 });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'devin reply' } });
+    return { stopReason: 'end_turn',
+      usage: { totalTokens: 120, inputTokens: 100, outputTokens: 20, cachedReadTokens: 64 },
+      _meta: { 'cognition.ai/userMessageId': 'req-devin-1' } };
+  }
+
+  // Grok's prompt accounting: everything lives under _meta, per prompt (not cumulative)
+  if (text === 'usage-grok') {
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'grok reply' } });
+    return { stopReason: 'end_turn', _meta: {
+      sessionId: sid, requestId: 'req-grok-1', promptId: 'p1', modelId: 'grok-4.6',
+      totalTokens: 38_167, inputTokens: 38_140, outputTokens: 20, cachedReadTokens: 37_888, reasoningTokens: 19,
+      usage: { inputTokens: 38_140, outputTokens: 20, totalTokens: 38_167, cachedReadTokens: 37_888, cacheCreationTokens: 0, reasoningTokens: 19, modelCalls: 2, apiDurationMs: 1_200, costUsdTicks: 42, modelUsage: {}, numTurns: 1 },
+    } };
+  }
+
+  if (text.startsWith('droid thinking')) {
+    while (!cancelled.has(sid)) {
+      await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
+      const recover = process.env.FAKE_DROID_RECOVER;
+      if (recover && existsSync(recover)) {
+        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered' } });
         return { stopReason: 'end_turn' };
       }
+      await new Promise(r => setTimeout(r, slowStepMs));
+    }
+    if (text.endsWith(' ignore cancel')) await new Promise(r => setTimeout(r, 60_000));
+    return { stopReason: 'cancelled' };
+  }
 
-      // claude-agent-acp 0.84.0 to an AIR client: the SendMessage call first names the tool with no input, then the
-      // input and the result come without the tool name (its ChangedMetaFilter strips unchanged meta keys).
-      // =air announces the resumed run in between; =unannounced is a session resumed in a new adapter process, which
-      // drops the run of a child it did not launch and announces nothing of it; =reannounced is that process announcing the
-      // run after its result under the child's plain id, which the finished first run already holds
-      if (text === 'subagents-claude-resume-air' || text === 'subagents-claude-resume-unannounced' || text === 'subagents-claude-resume-reannounced') {
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Build LAB', task: 'build it', capabilities: {} });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'sm-1', title: 'SendMessage', kind: 'other', status: 'pending',
-          _meta: { claudeCode: { toolName: 'SendMessage' } } });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'sm-1', rawInput: { to: 'k1', summary: 'Round 2', message: 'do more' } });
-        if (text === 'subagents-claude-resume-air') {
-          await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1:generation:2', name: 'Build LAB', task: 'build it', prompt: 'do more', capabilities: {} });
-        }
-        const result = JSON.stringify({ success: true, message: 'Resuming agent k1', resumedAgentId: 'k1' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'sm-1', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: result } }] });
-        if (text === 'subagents-claude-resume-air') {
-          await new Promise(r => setTimeout(r, 1500));
-          await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1:generation:2', state: 'completed' });
-        }
-        if (text === 'subagents-claude-resume-reannounced') {
-          await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Build LAB', task: 'do more', capabilities: {} });
-          await new Promise(r => setTimeout(r, 1500));
-          await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        }
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
+  if (text.includes('slow tool')) {
+    steerable.add(sid);
+    try {
+      await send({ sessionUpdate: 'tool_call', toolCallId: 'slow-tool', title: 'sleep 60', kind: 'execute', status: 'pending', rawInput: { command: 'sleep 60' } });
+      while (!cancelled.has(sid)) await new Promise(r => setTimeout(r, slowStepMs));
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'slow-tool', status: 'failed' });
+      return { stopReason: 'cancelled' };
+    } finally {
+      steerable.delete(sid);
+      steered.delete(sid);
+      finishFxSteers(sid, cancelled.has(sid));
+    }
+  }
 
-      if (text === 'subagents-claude-nolink') {
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Explore shared', task: 'map src/shared', capabilities: {} });
-        // The child's own stream names the parent's Task call even though no toolResponse receipt ever arrives
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'in_progress',
-          _meta: { claudeCode: { parentToolUseId: 'call_k1' } } });
-        await sendTo('k1', { sessionUpdate: 'tool_call_update', toolCallId: 'k1-t1', status: 'completed' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'call_k1', status: 'in_progress' });
-        await sendTo('k1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'k1 findings' } });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude-hidden') {
-        // claude-agent-acp 0.93.0 keeps native Agent calls off the parent stream: a parallel launch is two bare announces
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'delegating' } });
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Explore shared', task: 'map src/shared', capabilities: {} });
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k2', name: 'Explore host', task: 'map src/host', capabilities: {} });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'completed',
-          _meta: { claudeCode: { parentToolUseId: 'call_k1' } } });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'root-t1', title: 'ls', kind: 'execute', status: 'completed' });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k2', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-devin') {
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'run_subagent:0#a1', title: 'Ran explore subagent Count files in src/shared', kind: 'other', status: 'in_progress',
-          rawInput: { title: 'Count files in src/shared', task: 'Count the files under src/shared', profile: 'subagent_explore', is_background: true },
-          _meta: { 'cognition.ai/inferenceToolName': 'run_subagent' } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'in_progress',
-          _meta: { 'cognition.ai/subagent_started': { agentId: 'd1', title: 'Count files in src/shared', task: 'Count the files under src/shared', profile: 'Explore', depth: 1, isBackground: true, model: 'SWE-2 High' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'run_subagent:0#a1', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: 'Background subagent started.' } }],
-          _meta: { 'cognition.ai/inferenceToolName': 'run_subagent' } });
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'read_subagent:0#b1', title: 'Checked on subagent Count files in src/shared', kind: 'other', status: 'in_progress',
-          rawInput: { agent_id: 'd1', block: true, timeout: 120 }, _meta: { 'cognition.ai/inferenceToolName': 'read_subagent' } });
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'find:0#c1', title: 'Find files matching `*`', kind: 'search', status: 'in_progress',
-          locations: [{ path: '/repo/src/shared' }], rawInput: { query: '*', path: '/repo/src/shared' },
-          _meta: { 'cognition.ai/inferenceToolName': 'find_file_by_name', 'cognition.ai/subagent_context': { parentAgentId: 'd1' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'find:0#c1', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: 'a.ts\nb.ts' } }],
-          _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'd1' } } });
-        // A child's usage belongs to the child, never the root's context ring
-        await sendTo(sid, { sessionUpdate: 'usage_update', used: 4200, size: 100_000,
-          _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'd1' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'read_subagent:0#b1', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: 'subagent finished' } }],
-          _meta: { 'cognition.ai/inferenceToolName': 'read_subagent' } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed',
-          _meta: { 'cognition.ai/subagent_completed': { agentId: 'd1', success: true, summary: '2 files in src/shared', depth: 1 } } });
-        await sendTo(sid, { sessionUpdate: 'usage_update', used: 5000, size: 100_000 });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'src/shared has 2 files' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      // Devin Fusion: of the sidekick only its tool calls arrive, on the root stream under `sk::` ids, while the lead
-      // thinks, speaks and calls its own tools in between
-      if (text === 'subagents-fusion') {
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'toolu_lead_1', title: 'Read PLAN.md', kind: 'read', status: 'completed' });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'sk::exec:0', title: 'ls src', kind: 'execute', status: 'in_progress' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working alongside. ' } });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'sk::exec:0', status: 'completed' });
-        await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'It lists the files.' } });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'sk::read:1', title: 'Read a.ts', kind: 'read', status: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Reviewed the first pass.' } });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'sk::exec:2', title: 'pnpm test', kind: 'execute', status: 'completed' });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-receipt') {
-        await send({ sessionUpdate: 'tool_call', toolCallId: '0:tool_01', title: 'Agent', kind: 'other', status: 'pending' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: '0:tool_01', title: 'Launching explore agent: List src files', status: 'in_progress',
-          rawInput: { prompt: 'Read-only task: list every file under src/shared.', description: 'List src files', subagent_type: 'explore' } });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: '0:tool_01', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: 'agent_id: agent-0\nactual_subagent_type: explore\nstatus: completed\n\nfound 20 files' } }],
-          rawOutput: 'agent_id: agent-0\nactual_subagent_type: explore\nstatus: completed\n\nfound 20 files' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the explore agent found 20 files' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-native-collision') {
-        await announce('c1', { name: 'Child', task: 'child task' });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'shared-id', title: 'child read', kind: 'read', status: 'in_progress' });
-        // Each side's call carries its own diff, so a diff-source lookup can tell whose call it found
-        await sendTo('c1', { sessionUpdate: 'tool_call_update', toolCallId: 'shared-id', status: 'completed',
-          content: [{ type: 'diff', path: '/repo/child.ts', oldText: 'child old\n', newText: 'child new\n' }] });
-        // ACP only requires tool ids unique within a session — the root's own call can reuse the same id
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'shared-id', title: 'root write', kind: 'edit', status: 'in_progress' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'shared-id', status: 'completed',
-          content: [{ type: 'diff', path: '/repo/root.ts', oldText: 'root old\n', newText: 'root new\n' }] });
-        await announce('c1', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-devin-deep') {
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'run_subagent:0#a1', title: 'Ran explore subagent Outer', kind: 'other', status: 'in_progress',
-          rawInput: { title: 'Outer', task: 'outer task', profile: 'subagent_explore', is_background: true },
-          _meta: { 'cognition.ai/inferenceToolName': 'run_subagent' } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'in_progress',
-          _meta: { 'cognition.ai/subagent_started': { agentId: 'd1', title: 'Outer', task: 'outer task', profile: 'Explore', depth: 1, isBackground: true } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'run_subagent:0#a1', status: 'completed',
-          content: [{ type: 'content', content: { type: 'text', text: 'Background subagent started.' } }],
-          _meta: { 'cognition.ai/inferenceToolName': 'run_subagent' } });
-        // d2's own content races ahead of its announcement
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'deep:1', title: 'deep read', kind: 'read', status: 'in_progress',
-          _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'd2' } } });
-        // d1 spawning d2: the announcement itself carries the parent link — it is lifecycle, not d1 content
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd2', status: 'in_progress',
-          _meta: { 'cognition.ai/subagent_started': { agentId: 'd2', title: 'Inner', task: 'inner task', depth: 2 },
-            'cognition.ai/subagent_context': { parentAgentId: 'd1' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'deep:1', status: 'completed',
-          _meta: { 'cognition.ai/subagent_context': { parentAgentId: 'd2' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd2', status: 'completed',
-          _meta: { 'cognition.ai/subagent_completed': { agentId: 'd2', success: true, summary: 'inner done' },
-            'cognition.ai/subagent_context': { parentAgentId: 'd1' } } });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'd1', status: 'completed',
-          _meta: { 'cognition.ai/subagent_completed': { agentId: 'd1', success: true, summary: 'outer done' } } });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-late-drop') {
-        await announce('c1', { name: 'Fast', task: 'done quickly' });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'read', kind: 'read', status: 'completed' });
-        await announce('c1', { state: 'completed' });
-        // The adapter kept flushing the child's stream after its terminal word — all content is dropped
-        await sendTo('c1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'late text' } });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-late', title: 'late tool', kind: 'read', status: 'in_progress' });
-        await sendTo('c1', { sessionUpdate: 'usage_update', used: 42, size: 100 });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude-rootfirst') {
-        // The launch receipt lands before the spawn announcement: the link resolves through pendingLaunches
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_k1', status: 'in_progress',
-          _meta: { claudeCode: { toolName: 'Agent', toolResponse: { isAsync: true, status: 'async_launched', agentId: 'k1', description: 'Explore shared', resolvedModel: 'x' } } } });
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Explore shared', task: 'map src/shared', capabilities: {} });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'completed' });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-claude-upgrade') {
-        // Claude's legacy marker makes a nested node on the root call first…
-        await sendTo(sid, { sessionUpdate: 'tool_call', toolCallId: 'call_x', title: 'Agent', kind: 'other', status: 'in_progress',
-          rawInput: { prompt: 'map src/shared', description: 'Explore shared' },
-          _meta: { claudeCode: { subagent: true } } });
-        // …then the same delegation also arrives as a native session — the nested node upgrades in place
-        await sendExt({ sessionUpdate: 'subagent_spawned', subagentSessionId: 'k1', name: 'Explore shared', task: 'map src/shared', capabilities: {} });
-        await sendTo('k1', { sessionUpdate: 'tool_call', toolCallId: 'k1-t1', title: 'Glob', kind: 'search', status: 'completed' });
-        await sendTo(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'call_x', status: 'in_progress',
-          _meta: { claudeCode: { toolName: 'Agent', toolResponse: { isAsync: true, status: 'async_launched', agentId: 'k1', resolvedModel: 'x' } } } });
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'k1', state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-self') {
-        // An announcement naming the announcing session itself must be rejected, not adopted
-        await sendExt({ sessionUpdate: 'subagent_update', subagentSessionId: sid, name: 'Self', task: 'impersonate' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-native-termperm') {
-        await announce('c1', { name: 'C1', task: 'asks then ends', capabilities: { cancel: true } });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'read', kind: 'read', status: 'in_progress' });
-        const perm = client.request(acp.methods.client.session.requestPermission, {
-          sessionId: 'c1',
-          toolCall: { toolCallId: 'c1-t1', title: 'Read /repo/a.ts' },
+  if (text.includes('slow')) {
+    if (steerMode === 'agy' && text.includes('perm')) {
+      agyCard.add(sid);
+      try {
+        await send({ sessionUpdate: 'tool_call', toolCallId: 'agy-perm', title: 'make', kind: 'execute', status: 'pending', rawInput: { command: 'make' } });
+        if (text.includes('bounce')) await new Promise(r => setTimeout(r, 600));
+        await client.request(acp.methods.client.session.requestPermission, {
+          sessionId: sid, toolCall: { toolCallId: 'agy-perm', title: 'make' },
           options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
         });
-        // The child ends while its card is still up: the host answers the card cancelled (RFD)
-        await sendExt({ sessionUpdate: 'subagent_state_update', subagentSessionId: 'c1', state: 'completed' });
-        const r = await perm;
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `perm ${r.outcome.outcome}` } });
-        return { stopReason: 'end_turn' };
+      } finally {
+        agyCard.delete(sid);
       }
-
-      if (text === 'subagents-native-cascade') {
-        await announce('c1', { name: 'Outer', task: 'outer task', capabilities: { cancel: true } });
-        await sendTo('c1', { sessionUpdate: 'subagent_update', subagentSessionId: 'c1a', name: 'Inner', task: 'inner task' });
-        await sendTo('c1a', { sessionUpdate: 'tool_call', toolCallId: 'c1a-t1', title: 'read', kind: 'read', status: 'in_progress' });
-        const perm = client.request(acp.methods.client.session.requestPermission, {
-          sessionId: 'c1a',
-          toolCall: { toolCallId: 'c1a-t1', title: 'Read /repo/b.ts' },
-          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-        });
-        // Cancelling the parent answers the grandchild's pending card before session/cancel lands here
-        await waitCancelled('c1');
-        await announce('c1', { state: 'cancelled' });
-        await sendTo('c1', { sessionUpdate: 'subagent_update', subagentSessionId: 'c1a', state: 'cancelled' });
-        const r = await perm;
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `inner perm ${r.outcome.outcome}` } });
-        return { stopReason: 'cancelled' };
-      }
-
-      if (text === 'subagents-native-question') {
-        await announce('c1', { name: 'Asker', task: 'asks the user' });
-        await sendTo('c1', { sessionUpdate: 'tool_call', toolCallId: 'c1-t1', title: 'ask_user_question', kind: 'other', status: 'in_progress',
-          rawInput: { questions: [{ header: 'Name', question: 'Which name?', options: [{ label: 'a' }, { label: 'b' }] }] } });
-        const r = await client.request(acp.methods.client.elicitation.create, {
-          sessionId: 'c1', mode: 'form', toolCallId: 'c1-t1', message: 'Which name?',
-          requestedSchema: { type: 'object', required: ['q0'], properties: {
-            q0: { type: 'string', title: 'Name', description: 'Which name?', oneOf: [{ const: 'a', title: 'a' }, { const: 'b', title: 'b' }] },
-          } },
-        });
-        await sendTo('c1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(r) } });
-        await announce('c1', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      if (text === 'subagents-generation') {
-        // codex reopens a child as <thread>:generation:N after a restart — a new peer id, not a rename;
-        // the old generation reports its own terminal state
-        await announce('thr:generation:1', { name: 'Worker', task: 'first attempt', capabilities: {} });
-        await sendTo('thr:generation:1', { sessionUpdate: 'tool_call', toolCallId: 'g1-t1', title: 'read', kind: 'read', status: 'in_progress' });
-        await announce('thr:generation:1', { state: 'failed' });
-        await announce('thr:generation:2', { name: 'Worker', task: 'retry after restart', capabilities: {} });
-        await sendTo('thr:generation:2', { sessionUpdate: 'tool_call', toolCallId: 'g2-t1', title: 'read', kind: 'read', status: 'completed' });
-        await announce('thr:generation:2', { state: 'completed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } });
-        return { stopReason: 'end_turn' };
-      }
-
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `unknown subagent script ${text}` } });
-      return { stopReason: 'end_turn' };
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'agy-perm', status: 'completed' });
     }
-
-    // any non-text block → echo what arrived (type plus the fields that matter), mirroring Grok's habit of echoing every prompt block as a user_message_chunk first
-    if (params.prompt.some(p => p.type !== 'text')) {
-      for (const p of params.prompt) await send({ sessionUpdate: 'user_message_chunk', content: p });
-      const echo = params.prompt.map(p =>
-        p.type === 'image' ? `image:${p.mimeType}`
-          : p.type === 'resource' ? `resource:${p.resource.uri}:${'text' in p.resource ? p.resource.text : '<blob>'}`
-            : p.type === 'resource_link' ? `resource_link:${p.uri}:${p.name}`
-              : p.type).join(' · ');
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: echo } });
-      return { stopReason: 'end_turn' };
-    }
-
-    await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text } });
-
-    if (text.includes('refuse')) return { stopReason: 'refusal' };
-
-    await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking ' } });
-    await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hard' } });
-
-    if (text.includes('truncate')) {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'once upon a' } });
-      return { stopReason: 'max_tokens' };
-    }
-
-    if (text.includes('big')) {
-      usedTokens += 400_000;
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'lots of context' } });
-      await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
-      if (!grokUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
-      // Deliberately different from the live window: this is aggregate spend.
-      return { stopReason: 'end_turn', _meta: { usage: { totalTokens: 9_999_999, inputTokens: 9_000_000, modelCalls: 20 } } };
-    }
-
-    // A 700-block turn streamed as fast as the wire takes it (350 tool calls, each with a completion, interleaved with prose):
-    // the load profile of scripts/probe/ipc-perf.ts, where every push carries the whole growing SessionView across the sidecar IPC
-    if (text.includes('flood')) {
-      for (let i = 0; i < 350; i++) {
-        if (cancelled.has(sid)) return { stopReason: 'cancelled' };
-        const id = `flood-${i}`;
-        await send({ sessionUpdate: 'tool_call', toolCallId: id, title: `read_file src/module${i}.ts`, kind: 'read', status: 'in_progress', locations: [{ path: `/repo/src/module${i}.ts` }] });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: `export const value${i} = ${i};\n`.repeat(20) } }] });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `Looked at module ${i}. ` } });
-        await new Promise(r => setTimeout(r, 5));
-      }
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'delayed-usage') {
-      await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
-      setTimeout(() => { usedTokens = 350_000; void send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 }); }, 150);
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text === 'quiet-context') {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Working' } });
-      await new Promise(resolve => setTimeout(resolve, 1_300));
-      usedTokens = 42_000;
-      await new Promise(resolve => setTimeout(resolve, 1_500));
-      return { stopReason: 'end_turn' };
-    }
-
-    // Devin's prompt accounting: standard unstable usage plus the request id under _meta
-    if (text === 'usage-devin') {
-      await send({ sessionUpdate: 'usage_update', used: 5000, size: 100_000 });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'devin reply' } });
-      return { stopReason: 'end_turn',
-        usage: { totalTokens: 120, inputTokens: 100, outputTokens: 20, cachedReadTokens: 64 },
-        _meta: { 'cognition.ai/userMessageId': 'req-devin-1' } };
-    }
-
-    // Grok's prompt accounting: everything lives under _meta, per prompt (not cumulative)
-    if (text === 'usage-grok') {
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'grok reply' } });
-      return { stopReason: 'end_turn', _meta: {
-        sessionId: sid, requestId: 'req-grok-1', promptId: 'p1', modelId: 'grok-4.6',
-        totalTokens: 38_167, inputTokens: 38_140, outputTokens: 20, cachedReadTokens: 37_888, reasoningTokens: 19,
-        usage: { inputTokens: 38_140, outputTokens: 20, totalTokens: 38_167, cachedReadTokens: 37_888, cacheCreationTokens: 0, reasoningTokens: 19, modelCalls: 2, apiDurationMs: 1_200, costUsdTicks: 42, modelUsage: {}, numTurns: 1 },
-      } };
-    }
-
-    if (text.startsWith('droid thinking')) {
-      while (!cancelled.has(sid)) {
-        await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
-        const recover = process.env.FAKE_DROID_RECOVER;
-        if (recover && existsSync(recover)) {
-          await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'recovered' } });
+    steerable.add(sid);
+    if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'active'));
+    const late = lateSteer;
+    try {
+      for (let i = 0; i < 50; i++) {
+        if (cancelled.has(sid)) {
+          if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
+          return { stopReason: 'cancelled' };
+        }
+        if (late.has(sid)) break;
+        const handed = steerMode === 'agy' ? agyHandOver(sid, i, { inputTokens: 100, outputTokens: 10 }) : undefined;
+        if (handed) return handed;
+        if (steerMode === 'codex-gap' && i === 10) {
+          await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
+          steerable.delete(sid);
+          await new Promise(r => setTimeout(r, 600));
           return { stopReason: 'end_turn' };
         }
+        if (grokUsage) usedTokens += 1000;
+        // "slow compacting": the agent's own compaction runs from chunk 3 to 15 unless a steer aborts it
+        if (text.includes('compacting') && i === 3) {
+          const id = `auto-${sid}`;
+          compactingMidTurn.set(sid, id);
+          await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'in_progress' });
+        }
+        if (i === 15 && compactingMidTurn.has(sid)) {
+          const id = compactingMidTurn.get(sid)!;
+          compactingMidTurn.delete(sid);
+          await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' });
+        }
+        // A steered message is answered inside this turn, before the loop carries on
+        const next = steered.get(sid)?.shift();
+        if (next !== undefined) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${next} ` } });
+        const fx = fxSteers.get(sid)?.find(s => !s.taken && s.text !== 'late');
+        if (fx) {
+          fx.taken = true;
+          await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: fx.text }, _meta: { fx: { steering: { requestId: fx.requestId } } } });
+          await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${fx.text} ` } });
+        }
+        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${i} ` } });
         await new Promise(r => setTimeout(r, slowStepMs));
       }
-      if (text.endsWith(' ignore cancel')) await new Promise(r => setTimeout(r, 60_000));
-      return { stopReason: 'cancelled' };
-    }
-
-    if (text.includes('slow tool')) {
-      steerable.add(sid);
-      try {
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'slow-tool', title: 'sleep 60', kind: 'execute', status: 'pending', rawInput: { command: 'sleep 60' } });
-        while (!cancelled.has(sid)) await new Promise(r => setTimeout(r, slowStepMs));
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'slow-tool', status: 'failed' });
-        return { stopReason: 'cancelled' };
-      } finally {
-        steerable.delete(sid);
-        steered.delete(sid);
-        finishFxSteers(sid, cancelled.has(sid));
+      if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
+      return { stopReason: 'end_turn' };
+    } finally {
+      steerable.delete(sid);
+      steered.delete(sid);
+      compactingMidTurn.delete(sid);
+      finishFxSteers(sid, cancelled.has(sid));
+      for (const reply of droidReplies.get(sid) ?? []) setTimeout(reply, 60);
+      droidReplies.delete(sid);
+      // codex-late: the steer is looked at only once this turn's response is on the wire
+      const pending = late.get(sid);
+      if (pending) {
+        late.delete(sid);
+        setTimeout(pending.done, 30);
       }
     }
+  }
 
-    if (text.includes('slow')) {
-      if (steerMode === 'agy' && text.includes('perm')) {
-        agyCard.add(sid);
-        try {
-          await send({ sessionUpdate: 'tool_call', toolCallId: 'agy-perm', title: 'make', kind: 'execute', status: 'pending', rawInput: { command: 'make' } });
-          if (text.includes('bounce')) await new Promise(r => setTimeout(r, 600));
-          await client.request(acp.methods.client.session.requestPermission, {
-            sessionId: sid, toolCall: { toolCallId: 'agy-perm', title: 'make' },
-            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'deny', name: 'Deny', kind: 'reject_once' }],
-          });
-        } finally {
-          agyCard.delete(sid);
-        }
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'agy-perm', status: 'completed' });
-      }
-      steerable.add(sid);
-      if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'active'));
-      const late = lateSteer;
-      try {
-        for (let i = 0; i < 50; i++) {
-          if (cancelled.has(sid)) {
-            if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
-            return { stopReason: 'cancelled' };
-          }
-          if (late.has(sid)) break;
-          const handed = steerMode === 'agy' ? agyHandOver(sid, i, { inputTokens: 100, outputTokens: 10 }) : undefined;
-          if (handed) return handed;
-          if (steerMode === 'codex-gap' && i === 10) {
-            await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
-            steerable.delete(sid);
-            await new Promise(r => setTimeout(r, 600));
-            return { stopReason: 'end_turn' };
-          }
-          if (grokUsage) usedTokens += 1000;
-          // "slow compacting": the agent's own compaction runs from chunk 3 to 15 unless a steer aborts it
-          if (text.includes('compacting') && i === 3) {
-            const id = `auto-${sid}`;
-            compactingMidTurn.set(sid, id);
-            await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'in_progress' });
-          }
-          if (i === 15 && compactingMidTurn.has(sid)) {
-            const id = compactingMidTurn.get(sid)!;
-            compactingMidTurn.delete(sid);
-            await send({ sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' });
-          }
-          // A steered message is answered inside this turn, before the loop carries on
-          const next = steered.get(sid)?.shift();
-          if (next !== undefined) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${next} ` } });
-          const fx = fxSteers.get(sid)?.find(s => !s.taken && s.text !== 'late');
-          if (fx) {
-            fx.taken = true;
-            await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: fx.text }, _meta: { fx: { steering: { requestId: fx.requestId } } } });
-            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${fx.text} ` } });
-          }
-          await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${i} ` } });
-          await new Promise(r => setTimeout(r, slowStepMs));
-        }
-        if (codexLike) await client.notify(acp.methods.client.session.update, threadStatus(sid, 'idle'));
-        return { stopReason: 'end_turn' };
-      } finally {
-        steerable.delete(sid);
-        steered.delete(sid);
-        compactingMidTurn.delete(sid);
-        finishFxSteers(sid, cancelled.has(sid));
-        for (const reply of droidReplies.get(sid) ?? []) setTimeout(reply, 60);
-        droidReplies.delete(sid);
-        // codex-late: the steer is looked at only once this turn's response is on the wire
-        const pending = late.get(sid);
-        if (pending) {
-          late.delete(sid);
-          setTimeout(pending.done, 30);
-        }
-      }
-    }
-
-    // "perm-meta" → the claude / codex adapters' `_meta.permission` (version 1): card title + reason + defaultToNo,
-    // and a per-option `_meta.permission.description`; the reply echoes which optionId was picked
-    if (text === 'perm-choices') {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'pa1', title: 'Deploy', kind: 'execute', status: 'pending', rawInput: { command: 'deploy' } });
-      const perm = await client.request(acp.methods.client.session.requestPermission, {
-        sessionId: sid,
-        toolCall: { toolCallId: 'pa1', title: 'Deploy' },
-        options: [
-          { optionId: 'staging', name: 'Deploy to staging', kind: 'allow_once' },
-          { optionId: 'production', name: 'Deploy to production', kind: 'allow_once' },
-          { optionId: 'no', name: 'Do not deploy', kind: 'reject_once' },
-        ],
-      });
-      const picked = perm.outcome.outcome === 'selected' ? perm.outcome.optionId : perm.outcome.outcome;
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'pa1', status: picked === 'no' ? 'failed' : 'completed' });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `picked ${picked}` } });
-      return { stopReason: 'end_turn' };
-    }
-    if (text === 'perm-meta') {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'pm1', title: 'Bash', kind: 'execute', status: 'pending', rawInput: { command: 'rm -rf build' } });
-      const perm = await client.request(acp.methods.client.session.requestPermission, {
-        sessionId: sid,
-        toolCall: { toolCallId: 'pm1', title: 'Bash' },
-        options: [
-          { optionId: 'yes-proceed', name: 'Yes, proceed', kind: 'allow_once' },
-          { optionId: 'yes-session', name: 'Yes, and do not ask again for this command in this session', kind: 'allow_always',
-            _meta: { permission: { description: 'Remembered for this session' } } },
-          { optionId: 'no-diff', name: 'No, tell it what to do differently', kind: 'reject_once' },
-        ],
-        _meta: { permission: { version: 1, title: 'Run command?', description: 'Reason: cleans the tree', defaultToNo: true } },
-      });
-      const picked = perm.outcome.outcome === 'selected' ? perm.outcome.optionId : perm.outcome.outcome;
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'pm1', status: picked === 'no-diff' ? 'failed' : 'completed' });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `picked ${picked}` } });
-      return { stopReason: 'end_turn' };
-    }
-
-    // "image" → an image chunk between two text runs (it splits the text block) plus a tool whose content list ends
-    // with an image item — the shape claude-agent-acp emits for a base64 tool result
-    if (text === 'image') {
-      const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64').toString('base64');
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'here is ' } });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'image', data: PNG, mimeType: 'image/png' } });
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the red dot' } });
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'im1', title: 'view_image', kind: 'other', status: 'completed',
-        content: [
-          { type: 'content', content: { type: 'text', text: 'Revised prompt: red dot' } },
-          { type: 'content', content: { type: 'image', data: PNG, mimeType: 'image/png', uri: '/repo/red.png' } },
-        ] });
-      return { stopReason: 'end_turn' };
-    }
-
-    // A turn long enough to leave the app during: a to-do list under way, then a permission card with a plain yes and
-    // no (what a phone shows of a turn in flight, `SessionSummary.live`)
-    if (text === 'live turn') {
-      const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-      const todo = (status: ('pending' | 'in_progress' | 'completed')[]) => send({ sessionUpdate: 'plan', entries: ['Read the sidebar code', 'Fix the scroll jump', 'Add a regression test'].map((content, i) => ({ content, priority: 'medium' as const, status: status[i]! })) });
-      await send({ sessionUpdate: 'session_info_update', title: 'Fix the sidebar scroll jump' });
-      await todo(['completed', 'in_progress', 'pending']);
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working on it' } });
-      await sleep(20_000);
-      await todo(['completed', 'completed', 'in_progress']);
-      await sleep(10_000);
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'live1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'git push origin main' } });
-      const perm = await client.request(acp.methods.client.session.requestPermission, {
-        sessionId: sid,
-        toolCall: { toolCallId: 'live1', title: 'Run `git push origin main`' },
-        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
-      });
-      const allowed = perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'allow';
-      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'live1', status: allowed ? 'completed' : 'failed' });
-      await sleep(10_000);
-      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' pushed' : ' not pushed' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    if (text.includes('tool')) {
-      await send({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'pnpm test' } });
-      const perm = await client.request(acp.methods.client.session.requestPermission, {
-        sessionId: sid,
-        toolCall: { toolCallId: 'tc1', title: 'Run `pnpm test`' },
-        options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
-      });
-      if (perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'allow') {
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'in_progress' });
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '12 passed' } }] });
-        await send({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'edit', kind: 'edit', status: 'completed', locations: [{ path: '/repo/a.ts' }], content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'a\nb\nc\n', newText: 'a\nB\nc\nd\n' }] });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tests passed' } });
-      } else {
-        await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'failed' });
-        await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'skipped' } });
-      }
-      await send({ sessionUpdate: 'usage_update', used: 1234, size: 100000, cost: { amount: 0.01, currency: 'USD' } });
-      return { stopReason: 'end_turn' };
-    }
-
-    await send({ sessionUpdate: 'plan', entries: [{ content: 'step 1', priority: 'high', status: 'completed' }, { content: 'step 2', priority: 'medium', status: 'in_progress' }] });
-    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } });
-    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } });
-    await send({ sessionUpdate: 'session_info_update', title: 'Fake title' });
-    await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
-    if (backgroundStyle === 'kimi' || silentCompactionUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
+  // "perm-meta" → the claude / codex adapters' `_meta.permission` (version 1): card title + reason + defaultToNo,
+  // and a per-option `_meta.permission.description`; the reply echoes which optionId was picked
+  if (text === 'perm-choices') {
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'pa1', title: 'Deploy', kind: 'execute', status: 'pending', rawInput: { command: 'deploy' } });
+    const perm = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: { toolCallId: 'pa1', title: 'Deploy' },
+      options: [
+        { optionId: 'staging', name: 'Deploy to staging', kind: 'allow_once' },
+        { optionId: 'production', name: 'Deploy to production', kind: 'allow_once' },
+        { optionId: 'no', name: 'Do not deploy', kind: 'reject_once' },
+      ],
+    });
+    const picked = perm.outcome.outcome === 'selected' ? perm.outcome.optionId : perm.outcome.outcome;
+    await send({ sessionUpdate: 'tool_call_update', toolCallId: 'pa1', status: picked === 'no' ? 'failed' : 'completed' });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `picked ${picked}` } });
     return { stopReason: 'end_turn' };
-  });
+  }
+  if (text === 'perm-meta') {
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'pm1', title: 'Bash', kind: 'execute', status: 'pending', rawInput: { command: 'rm -rf build' } });
+    const perm = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: { toolCallId: 'pm1', title: 'Bash' },
+      options: [
+        { optionId: 'yes-proceed', name: 'Yes, proceed', kind: 'allow_once' },
+        { optionId: 'yes-session', name: 'Yes, and do not ask again for this command in this session', kind: 'allow_always',
+          _meta: { permission: { description: 'Remembered for this session' } } },
+        { optionId: 'no-diff', name: 'No, tell it what to do differently', kind: 'reject_once' },
+      ],
+      _meta: { permission: { version: 1, title: 'Run command?', description: 'Reason: cleans the tree', defaultToNo: true } },
+    });
+    const picked = perm.outcome.outcome === 'selected' ? perm.outcome.optionId : perm.outcome.outcome;
+    await send({ sessionUpdate: 'tool_call_update', toolCallId: 'pm1', status: picked === 'no-diff' ? 'failed' : 'completed' });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `picked ${picked}` } });
+    return { stopReason: 'end_turn' };
+  }
+
+  // "image" → an image chunk between two text runs (it splits the text block) plus a tool whose content list ends
+  // with an image item — the shape claude-agent-acp emits for a base64 tool result
+  if (text === 'image') {
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64').toString('base64');
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'here is ' } });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'image', data: PNG, mimeType: 'image/png' } });
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'the red dot' } });
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'im1', title: 'view_image', kind: 'other', status: 'completed',
+      content: [
+        { type: 'content', content: { type: 'text', text: 'Revised prompt: red dot' } },
+        { type: 'content', content: { type: 'image', data: PNG, mimeType: 'image/png', uri: '/repo/red.png' } },
+      ] });
+    return { stopReason: 'end_turn' };
+  }
+
+  // A turn long enough to leave the app during: a to-do list under way, then a permission card with a plain yes and
+  // no (what a phone shows of a turn in flight, `SessionSummary.live`)
+  if (text === 'live turn') {
+    const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+    const todo = (status: ('pending' | 'in_progress' | 'completed')[]) => send({ sessionUpdate: 'plan', entries: ['Read the sidebar code', 'Fix the scroll jump', 'Add a regression test'].map((content, i) => ({ content, priority: 'medium' as const, status: status[i]! })) });
+    await send({ sessionUpdate: 'session_info_update', title: 'Fix the sidebar scroll jump' });
+    await todo(['completed', 'in_progress', 'pending']);
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working on it' } });
+    await sleep(20_000);
+    await todo(['completed', 'completed', 'in_progress']);
+    await sleep(10_000);
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'live1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'git push origin main' } });
+    const perm = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: { toolCallId: 'live1', title: 'Run `git push origin main`' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+    });
+    const allowed = perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'allow';
+    await send({ sessionUpdate: 'tool_call_update', toolCallId: 'live1', status: allowed ? 'completed' : 'failed' });
+    await sleep(10_000);
+    await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: allowed ? ' pushed' : ' not pushed' } });
+    return { stopReason: 'end_turn' };
+  }
+
+  if (text.includes('tool')) {
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'run_command', kind: 'execute', status: 'pending', rawInput: { command: 'pnpm test' } });
+    const perm = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: { toolCallId: 'tc1', title: 'Run `pnpm test`' },
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+    });
+    if (perm.outcome.outcome === 'selected' && perm.outcome.optionId === 'allow') {
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'in_progress' });
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'completed', content: [{ type: 'content', content: { type: 'text', text: '12 passed' } }] });
+      await send({ sessionUpdate: 'tool_call', toolCallId: 'tc2', title: 'edit', kind: 'edit', status: 'completed', locations: [{ path: '/repo/a.ts' }], content: [{ type: 'diff', path: '/repo/a.ts', oldText: 'a\nb\nc\n', newText: 'a\nB\nc\nd\n' }] });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tests passed' } });
+    } else {
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'tc1', status: 'failed' });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'skipped' } });
+    }
+    await send({ sessionUpdate: 'usage_update', used: 1234, size: 100000, cost: { amount: 0.01, currency: 'USD' } });
+    return { stopReason: 'end_turn' };
+  }
+
+  await send({ sessionUpdate: 'plan', entries: [{ content: 'step 1', priority: 'high', status: 'completed' }, { content: 'step 2', priority: 'medium', status: 'in_progress' }] });
+  await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello ' } });
+  await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } });
+  await send({ sessionUpdate: 'session_info_update', title: 'Fake title' });
+  await send({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact it' }] });
+  if (backgroundStyle === 'kimi' || silentCompactionUsage) await send({ sessionUpdate: 'usage_update', used: usedTokens, size: 1_000_000 });
+  return { stopReason: 'end_turn' };
+}
 
 // The ask_user_question scripts, one per CLI dialect; the reply text reports the raw answer so the test can check the wire shape
 async function ask(text: string, sid: string, send: (u: acp.SessionUpdate) => Promise<void>, client: acp.AgentContext): Promise<acp.PromptResponse> {
@@ -2488,14 +1760,9 @@ async function ask(text: string, sid: string, send: (u: acp.SessionUpdate) => Pr
 let authed = false;
 // The api key the last authenticate handed over (FAKE_EXHAUSTED_KEYS)
 let apiKey: string | undefined;
-const cancelled = new Set<string>();
 // mcp-call-loop: the MCP call a session repeats on every automatic prompt
 const loopCalls = new Map<string, string>();
 const relayRounds = new Map<string, number>();
-// Subagent scripts block on a child permission; a session/cancel for that child's id unblocks them
-const cancelWaiters = new Map<string, (() => void)[]>();
-// subagents-late-terminal arms a per-session queue of child states reported on later prompts
-const lateTerminal = new Map<string, string[]>();
 // Prompts that have already failed once, so a retry of the same text goes through
 const failed = new Map<string, number>();
 // The prompt text that failed last, per session: what Retry's hidden continue picks up
