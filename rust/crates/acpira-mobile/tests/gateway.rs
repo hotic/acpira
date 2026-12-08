@@ -57,6 +57,7 @@ impl Desk {
       relays: Some(relays),
       bind: Some(LOOPBACK.parse().unwrap()),
       ssh: None,
+      plugin_relays: vec![],
       log: Arc::new(|l: &str| eprintln!("gateway: {l}")),
     })
     .await

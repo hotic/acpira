@@ -32,6 +32,7 @@ async fn linked() -> (Arc<Gateway>, Arc<Node>, Arc<Link>, tempfile::TempDir) {
     relays: Some(Relays::Off),
     bind: Some(LOOPBACK.parse().unwrap()),
     ssh: None,
+    plugin_relays: vec![],
     log: Arc::new(|l: &str| eprintln!("gateway: {l}")),
   })
   .await

@@ -62,6 +62,7 @@ fn pairs_and_talks_to_the_engine_through_the_binding() {
       relays: Some(GatewayRelays::Off),
       bind: Some("127.0.0.1:0".parse().unwrap()),
       ssh: None,
+      plugin_relays: vec![],
       log: Arc::new(|l: &str| eprintln!("gateway: {l}")),
     })
     .await
