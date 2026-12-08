@@ -253,7 +253,7 @@ export const zhCN = {
   'desktop.forward': '前进',
   'desktop.appMenu': '设置与帮助',
   'desktop.help': '帮助与反馈',
-  'settings.nav.usage': '用量',
+  'settings.nav.usage': '统计',
   'usagePage.period': '时间段',
   'usagePage.period.days': '{n} 天',
   'usagePage.period.all': '全部',

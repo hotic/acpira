@@ -250,7 +250,7 @@ export const ja = {
   'desktop.forward': '進む',
   'desktop.appMenu': '設定とヘルプ',
   'desktop.help': 'ヘルプとフィードバック',
-  'settings.nav.usage': '使用量',
+  'settings.nav.usage': '統計',
   'usagePage.period': '期間',
   'usagePage.period.days': '{n} 日',
   'usagePage.period.all': 'すべて',

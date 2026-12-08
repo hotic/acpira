@@ -16,6 +16,7 @@ import { DevicesButton, devicesShown, devicesSoon, FootName } from '../remote/De
 import { HostsButton } from '../remote/HostsCard';
 import { useHostsKnown } from '../remote/api';
 import { useRemoteAccess } from '../remote/access';
+import { UsageGlyph } from '../usage/UsageGlyph';
 
 // The desktop app's own frame around the shared Shell (desktop.css): the column's title row, its gear menu, and the
 // sheet's state when no project is open
@@ -311,6 +312,9 @@ export function AppMenu({ onOpenSettings, onOpenExternal, quick, agentUpdate }: 
             <OptionContent icon={<Settings2 strokeWidth={1.5} />}>{t('session.settings')}</OptionContent>
             {/* The dot takes the shortcut's place: one mark at the row's end */}
             {updatePage ? <UpdateDot /> : <span className="shrink-0 text-3 text-fg-3">{shortcutLabel(',')}</span>}
+          </DropdownMenu.Item>
+          <DropdownMenu.Item onClick={() => onOpenSettings({ kind: 'usage' })}>
+            <OptionContent icon={<UsageGlyph />}>{t('settings.nav.usage')}</OptionContent>
           </DropdownMenu.Item>
           <DropdownMenu.Item onClick={() => onOpenSettings({ kind: 'appearance' })}>
             <OptionContent icon={<Palette strokeWidth={1.5} />}>{t('settings.nav.appearance')}</OptionContent>

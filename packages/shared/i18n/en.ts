@@ -249,7 +249,7 @@ export const en = {
   'desktop.forward': 'Forward',
   'desktop.appMenu': 'Settings and help',
   'desktop.help': 'Help and feedback',
-  'settings.nav.usage': 'Usage',
+  'settings.nav.usage': 'Statistics',
   'usagePage.period': 'Period',
   'usagePage.period.days': '{n} days',
   'usagePage.period.all': 'All',

@@ -249,7 +249,7 @@ export const ru = {
   'desktop.forward': 'Вперёд',
   'desktop.appMenu': 'Настройки и справка',
   'desktop.help': 'Справка и отзывы',
-  'settings.nav.usage': 'Использование',
+  'settings.nav.usage': 'Статистика',
   'usagePage.period': 'Период',
   'usagePage.period.days': '{n} дн.',
   'usagePage.period.all': 'Всё',

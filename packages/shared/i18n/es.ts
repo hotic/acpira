@@ -246,7 +246,7 @@ export const es = {
   'desktop.forward': 'Adelante',
   'desktop.appMenu': 'Configuración y ayuda',
   'desktop.help': 'Ayuda y comentarios',
-  'settings.nav.usage': 'Uso',
+  'settings.nav.usage': 'Estadísticas',
   'usagePage.period': 'Periodo',
   'usagePage.period.days': '{n} días',
   'usagePage.period.all': 'Todo',

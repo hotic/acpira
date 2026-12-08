@@ -251,7 +251,7 @@ export const zhTW = {
   'desktop.forward': '下一頁',
   'desktop.appMenu': '設定與說明',
   'desktop.help': '說明與意見回饋',
-  'settings.nav.usage': '用量',
+  'settings.nav.usage': '統計',
   'usagePage.period': '時間範圍',
   'usagePage.period.days': '{n} 天',
   'usagePage.period.all': '全部',
