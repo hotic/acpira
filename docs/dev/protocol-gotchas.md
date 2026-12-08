@@ -49,11 +49,11 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 ## Queue
 
 - Prompts sent during a turn queue host-side (memory, send order). Send-now cancels and lets completion flush; never send a concurrent prompt from the cancel response.
-- **Steering**: peers advertising `_meta.steering.supported` take `_session/steering` (`vendors/steering.rs`) with `idleBehavior: promptRequired`, answered via `request_ordered` so an `injected` block lands before later updates. agy takes a mid-turn `session/prompt` as the steer: the turn follows each steer's own prompt to its answer (`send_prompt`, `agent-quirks-antigravity.md`). A steer that cannot land stays queued, never cancels the turn.
+- **Steering**: `_session/steering` (advertised `_meta.steering.supported`) uses `idleBehavior: promptRequired` and ordered replies. agy and Droid / fx instead take concurrent `session/prompt`: agy hands the turn to the newest; Droid / fx settle the batch together (`batches_prompts`). fx marks `_meta.fx.steer`, takes text only (≤64 KiB), and requeues `dropped` / turn-ended -32600. A steer that cannot land waits; it never cancels the turn.
 - No steer during a compaction (it aborted the agent's own) or while agy waits on a card (it refuses the prompt); steers park until that ends.
-- A steer during a Claude autonomous cycle goes out as a plain `session/prompt` that takes the session over (no cancel): the adapter has no turn to steer into. Gated on `claude_autonomous::prompt_joins_cycle`; older adapters keep it queued — their prompt never settles.
-- codex-acp answers an idle steer `startedNewTurn`, so the race reads off `_meta.codex.threadStatus`: after `idle` no steer goes out; a `startedNewTurn` that slips through marks the session `detached` until the next `idle`.
-- **Stop and steers**: claude-agent-acp ≥ 0.86.0 drops unanswered steers on cancel, so cancel requeues them first (gated on `Vendor::requeues_steers_on_cancel` + agentInfo version). A handover cancel leaves them — the queue does not travel.
+- Claude autonomous cycles take a plain `session/prompt` (no cancel) only with `claude_autonomous::prompt_joins_cycle`; older adapters keep it queued.
+- codex-acp can answer an idle steer `startedNewTurn`: `_meta.codex.threadStatus` `idle` blocks steering; a late start marks the session detached until the next idle.
+- **Stop**: claude-agent-acp ≥ 0.86.0 drops unanswered steers on cancel, so cancel requeues them first (version-gated). A handover cancel leaves them.
 - UI siblings of a session use role-prefixed React keys (`plan:` / `queue:` / `composer:…`, `shell/Shell.tsx`): a session-only key orphans and duplicates queue rows.
 
 ## Workspace hooks

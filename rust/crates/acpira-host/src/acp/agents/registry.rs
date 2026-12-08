@@ -92,6 +92,18 @@ pub struct AgentDef {
   pub local_run: Option<crate::acp::local_run::LocalRun>,
 }
 
+impl AgentDef {
+  /// FX's ACP launcher used to be configured under arbitrary ids. Keep the id for storage and settings.
+  pub fn protocol_id(&self) -> &str {
+    if self.is_fx_launcher() { "fx" } else { &self.id }
+  }
+
+  pub(super) fn is_fx_launcher(&self) -> bool {
+    self.release == Some(super::cli_latest::ReleaseSource::Fx)
+      || (self.args.first().is_some_and(|arg| arg == "acp") && same_launcher("fx", self.command.trim()))
+  }
+}
+
 /// One permission level of a CLI whose modes mix levels and working modes: the CLI mode it runs on, and whether the host
 /// approves every request there because the CLI has no mode of its own for it
 #[derive(Debug, Clone, PartialEq)]
@@ -335,6 +347,7 @@ pub fn builtin_agents() -> Vec<AgentDef> {
       ),
       // `--output-format acp` as Factory's docs give it; the ACP Registry's `acp-daemon` variant lingers after its parent
       // exits (droid 1.6.0). The Factory desktop app bundles its own copy
+      access: access(&[("ask", "normal", false), ("auto-edit", "auto-low", false), ("auto", "auto-medium", false), ("full", "auto-high", false)]),
       ..base(
         "droid",
         "Droid",
@@ -370,6 +383,20 @@ pub fn builtin_agents() -> Vec<AgentDef> {
       version_prefix: Some("omp"),
       install: install("curl -fsSL https://omp.sh/install | sh", "irm https://omp.sh/install.ps1 | iex", "https://github.com/can1357/oh-my-pi"),
       ..base("omp", "Oh My Pi", "omp", &["acp"], &["~/.local/bin/omp", "/opt/homebrew/bin/omp", "/usr/local/bin/omp", "~/.bun/bin/omp"])
+    },
+    AgentDef {
+      // fx 0.0.18: `fx acp` refuses `initialize` until a provider is signed in (`fx login`, or AI_GATEWAY_API_KEY) and
+      // offers no ACP auth method. setup.sh builds for macOS and Linux only; an installed fx updates itself with `fx upgrade`
+      login: login("fx", &["login"]),
+      release: Some(super::cli_latest::ReleaseSource::Fx),
+      version_prefix: Some("fx"),
+      install: Some(InstallDef {
+        posix: Some(s("curl -fsSL https://fx.sh/setup.sh | bash")),
+        update_posix: Some(s("fx upgrade")),
+        docs: Some(s("https://fx.sh/docs/using-fx/acp")),
+        ..Default::default()
+      }),
+      ..base("fx", "FX", "fx", &["acp"], &["~/.local/bin/fx", "/opt/homebrew/bin/fx", "/usr/local/bin/fx"])
     },
   ]
 }
@@ -578,7 +605,7 @@ impl AgentRegistry {
       let name = c.name.unwrap_or_else(|| id.clone());
       // A custom entry under a built-in id runs that CLI: its way to an SSH host stays unless the entry says otherwise
       let local_run = crate::acp::local_run::from_setting(id, &name, c.local_run.as_ref(), defs.get(id).and_then(|b| b.local_run.clone()));
-      let def = AgentDef {
+      let mut def = AgentDef {
         id: id.clone(),
         name,
         command: c.command,
@@ -603,6 +630,10 @@ impl AgentRegistry {
         mark: c.mark.as_ref().and_then(|m| mark_paths(m).ok()),
         local_run,
       };
+      if def.is_fx_launcher() {
+        def.version_prefix = Some("fx");
+        def.login.get_or_insert_with(|| LoginDef { command: def.command.clone(), args: vec!["login".into()] });
+      }
       if !defs.contains_key(id) {
         order.push(id.clone());
       }
@@ -747,6 +778,10 @@ impl AgentRegistry {
     self.defs.get(id).ok_or_else(|| anyhow!(tp("host.unknownAgent", &[("id", id)])))
   }
 
+  pub fn protocol_id<'a>(&'a self, id: &'a str) -> &'a str {
+    self.defs.get(id).map_or(id, AgentDef::protocol_id)
+  }
+
   pub fn try_get(&self, id: &str) -> Option<&AgentDef> {
     self.defs.get(id)
   }
@@ -777,16 +812,22 @@ impl AgentRegistry {
     // CLIs installed through rc files (an npm prefix, nvm, mise …) are only on the login shell's PATH: every lookup
     // waits for its first run (bounded), so the engine's startup does not have to
     super::login_path::ready_within_first_wait().await;
-    let candidates = def.candidates.clone();
     let cached = self.resolved.lock().get(id).cloned();
-    let found = match cached {
-      Some(c) if resolve_executable(&c, self.os, &ProcessEnv).await.is_some() => Some(c),
-      _ => resolve_command(&def.command, &candidates, self.os, &ProcessEnv).await,
-    };
+    // A cached hit avoids rebuilding the login PATH and fallback list on every session start.
+    let paths = std::iter::once_with(|| search_paths(&def.command, &def.candidates, self.os, &ProcessEnv)).flatten();
+    let mut found = None;
+    for path in cached.into_iter().chain(paths) {
+      if let Some(hit) = resolve_executable(&path, self.os, &ProcessEnv).await
+        && (!def.is_fx_launcher() || super::version::installed_version(&hit, def).await.is_some())
+      {
+        found = Some(hit);
+        break;
+      }
+    }
     let mut missing = vec![];
     if found.is_none() {
       missing.push(def.command.clone());
-      let dirs = search_dirs(&def.command, &candidates, self.os, &ProcessEnv);
+      let dirs = search_dirs(&def.command, &def.candidates, self.os, &ProcessEnv);
       self.searched.lock().insert(id.to_owned(), dirs);
     }
     for req in &def.requires {

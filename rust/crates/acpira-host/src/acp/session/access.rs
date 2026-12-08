@@ -1,9 +1,10 @@
 //! Permission levels split off a mode list that mixes them with working modes (Claude Code's default / acceptEdits /
-//! auto / bypassPermissions beside plan, Antigravity's default / accept-edits / auto beside plan). The session shows the
-//! built-in agent's shape instead: an `approval` select (category `_permission_mode`) holding the levels, and modes
-//! reduced to the resting mode plus the working ones. The CLI's own mode (`AccessState::wire`) is the resting mode's level
-//! or the working mode picked; a level the CLI has no mode for (Antigravity's full access) runs on another level's mode
-//! with the host approving every request (`perms.auto_approve`)
+//! auto / bypassPermissions beside plan, Antigravity's default / accept-edits / auto beside plan, Droid's normal /
+//! auto-low / auto-medium / auto-high beside spec). The session shows the built-in agent's shape instead: an `approval`
+//! select (category `_permission_mode`) holding the levels, and modes reduced to the resting mode plus the working ones.
+//! The CLI's own mode (`AccessState::wire`) is the resting mode's level or the working mode picked; a level the CLI has
+//! no mode for (Antigravity's full access) runs on another level's mode with the host approving every request
+//! (`perms.auto_approve`)
 
 use std::sync::Arc;
 
@@ -19,10 +20,15 @@ use crate::i18n::t_or;
 /// The select's id: the built-in agent's, so a sidekick round copies the level and a pick syncs the sidekick's access
 pub const APPROVAL: &str = acpira_agent::acp::APPROVAL;
 const CATEGORY: &str = "_permission_mode";
-/// The resting mode: the CLI's `default`, standing for whichever level is picked
+/// Fallback resting mode id when a split agent declares no levels
 pub const REST: &str = "default";
 /// The levels' ids that grant full access (marked `full_access`, so plugins and the composer treat them as such)
 const FULL: &str = "full";
+
+/// The resting mode of a split agent: its first level's wire mode (`default` for Claude / Antigravity, `normal` for Droid)
+pub(crate) fn rest_of(levels: &[AccessLevel]) -> &str {
+  levels.first().map(|l| l.wire.as_str()).unwrap_or(REST)
+}
 
 /// The session's level and the mode its CLI is in
 #[derive(Debug, Clone, Default)]
@@ -47,7 +53,8 @@ fn level_of_wire<'a>(levels: &'a [AccessLevel], wire: &str) -> Option<&'a Access
 
 /// Whether the mode list is the CLI's own (levels not split off yet): it lists a level's mode other than the resting one
 fn is_wire_list(levels: &[AccessLevel], modes: &[SessionOption]) -> bool {
-  modes.iter().any(|m| m.id != REST && levels.iter().any(|l| l.wire == m.id))
+  let rest = rest_of(levels);
+  modes.iter().any(|m| m.id != rest && levels.iter().any(|l| l.wire == m.id))
 }
 
 /// The CLI reported mode `wire`: a level's mode picks that level (a host level riding on it stays), anything else is a
@@ -59,7 +66,7 @@ fn adopt_wire(levels: &[AccessLevel], st: &mut AccessState, wire: &str) -> Strin
   if !keep {
     st.level = Some(l.id.clone());
   }
-  REST.to_owned()
+  rest_of(levels).to_owned()
 }
 
 /// Fresh controls from a start / rebuild response: split the CLI's mode list into the levels and the working modes, and
@@ -68,6 +75,7 @@ pub(crate) fn split(levels: &[AccessLevel], controls: &mut SessionControls, st: 
   if !is_wire_list(levels, &controls.modes) {
     return;
   }
+  let rest = rest_of(levels);
   st.offered = levels
     .iter()
     .filter_map(|l| {
@@ -80,7 +88,12 @@ pub(crate) fn split(levels: &[AccessLevel], controls: &mut SessionControls, st: 
       native.map(|m| SessionOption { id: l.id.clone(), name: m.name.clone(), description: m.description.clone(), kind, ..Default::default() })
     })
     .collect();
-  controls.modes.retain(|m| m.id == REST || !levels.iter().any(|l| l.wire == m.id));
+  controls.modes.retain(|m| m.id == rest || !levels.iter().any(|l| l.wire == m.id));
+  // Keep the resting mode at index 0 so every UI reads `modes[1..]` as the working modes
+  if let Some(pos) = controls.modes.iter().position(|m| m.id == rest) && pos > 0 {
+    let m = controls.modes.remove(pos);
+    controls.modes.insert(0, m);
+  }
   if let Some(wire) = controls.mode_id.clone() {
     controls.mode_id = Some(adopt_wire(levels, st, &wire));
   }
@@ -102,25 +115,27 @@ pub(crate) fn place(controls: &mut SessionControls, st: &AccessState) {
 
 /// The CLI mode for showing mode `shown` at the picked level, and whether the host approves every request there
 pub(crate) fn wire_for(levels: &[AccessLevel], st: &AccessState, shown: &str) -> (String, bool) {
-  if shown != REST {
+  let rest = rest_of(levels);
+  if shown != rest {
     return (shown.to_owned(), false);
   }
   match st.level.as_deref().and_then(|id| level(levels, id)) {
     Some(l) => (l.wire.clone(), l.host),
-    None => (REST.to_owned(), false),
+    None => (rest.to_owned(), false),
   }
 }
 
 /// A mode id a client sent: the resting or a working mode as is; a level's own mode (a pick remembered before the split,
-/// Claude's `bypassPermissions`) picks that level and shows the resting mode
+/// Claude's `bypassPermissions` or Droid's `auto-high`) picks that level and shows the resting mode
 pub(crate) fn shown_mode(levels: &[AccessLevel], st: &mut AccessState, id: &str) -> String {
-  if id == REST {
-    return REST.to_owned();
+  let rest = rest_of(levels);
+  if id == rest {
+    return rest.to_owned();
   }
   match level_of_wire(levels, id) {
     Some(l) => {
       st.level = Some(l.id.clone());
-      REST.to_owned()
+      rest.to_owned()
     }
     None => id.to_owned(),
   }
@@ -128,7 +143,7 @@ pub(crate) fn shown_mode(levels: &[AccessLevel], st: &mut AccessState, id: &str)
 
 /// Whether `id` is a level's own mode other than the resting one (a pick remembered before the split)
 pub(crate) fn is_level_mode(levels: &[AccessLevel], id: &str) -> bool {
-  id != REST && level_of_wire(levels, id).is_some()
+  id != rest_of(levels) && level_of_wire(levels, id).is_some()
 }
 
 /// Whether `id` is one of the levels on offer
@@ -172,7 +187,7 @@ impl AcpSession {
   /// Whether the host approves every request: a host level picked and the resting mode shown
   pub(crate) fn access_host_full(&self, c: &Core) -> bool {
     let Some(levels) = self.access_levels() else { return false };
-    let shown = c.state.controls.mode_id.as_deref().unwrap_or(REST);
+    let shown = c.state.controls.mode_id.as_deref().unwrap_or_else(|| rest_of(&levels));
     !c.access.offered.is_empty() && wire_for(&levels, &c.access, shown).1
   }
 
@@ -213,7 +228,7 @@ impl AcpSession {
         return Ok(true);
       }
       c.access.level = Some(value.to_owned());
-      c.state.controls.mode_id.clone().unwrap_or_else(|| REST.to_owned())
+      c.state.controls.mode_id.clone().unwrap_or_else(|| rest_of(&levels).to_owned())
     };
     // In a working mode (plan) the level waits for the resting mode; the select shows it at once
     self.apply_access(&levels, shown).await?;
@@ -231,6 +246,10 @@ mod tests {
 
   fn agy() -> Vec<AccessLevel> {
     crate::acp::agents::registry::antigravity().access.unwrap_or_default()
+  }
+
+  fn droid() -> Vec<AccessLevel> {
+    crate::acp::agents::registry::builtin_agents().into_iter().find(|d| d.id == "droid").and_then(|d| d.access).unwrap_or_default()
   }
 
   fn modes(ids: &[&str], current: &str) -> SessionControls {
@@ -308,5 +327,31 @@ mod tests {
     let mut st = AccessState::default();
     split(&claude(), &mut c, &mut st);
     assert_eq!(approval(&c).0, ["ask", "auto-edit", "full"]);
+  }
+
+  #[test]
+  fn droid_levels_split_off_with_normal_as_rest_and_spec_as_working_mode() {
+    let levels = droid();
+    let mut c = modes(&["normal", "spec", "auto-low", "auto-medium", "auto-high"], "auto-high");
+    let mut st = AccessState::default();
+    split(&levels, &mut c, &mut st);
+    assert_eq!(c.modes.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["normal", "spec"]);
+    assert_eq!(c.mode_id.as_deref(), Some("normal"));
+    assert_eq!(approval(&c), (vec!["ask".into(), "auto-edit".into(), "auto".into(), "full".into()], Some("full".into())));
+    // Split controls stay as they are
+    let before = c.clone();
+    split(&levels, &mut c, &mut st);
+    assert_eq!(c, before);
+    // Entering spec keeps the picked level, returning to normal restores its wire mode
+    assert_eq!(adopt_wire(&levels, &mut st, "spec"), "spec");
+    assert_eq!(st.level.as_deref(), Some("full"));
+    assert_eq!(wire_for(&levels, &st, "spec"), ("spec".into(), false));
+    assert_eq!(wire_for(&levels, &st, "normal"), ("auto-high".into(), false));
+    // A pre-split remembered level mode picks that level and shows normal
+    assert!(is_level_mode(&levels, "auto-low"));
+    assert!(!is_level_mode(&levels, "normal"));
+    assert!(!is_level_mode(&levels, "spec"));
+    assert_eq!(shown_mode(&levels, &mut st, "auto-low"), "normal");
+    assert_eq!(st.level.as_deref(), Some("auto-edit"));
   }
 }

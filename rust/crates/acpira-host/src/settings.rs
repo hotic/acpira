@@ -164,7 +164,7 @@ impl SettingsCenter {
     scan_inventory(
       ScanInput {
         agent: agent.to_owned(),
-        ext: agent_ext(agent),
+        ext: agent_ext(registry.protocol_id(agent)),
         binary,
         custom_binary,
         cli_version,

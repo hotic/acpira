@@ -510,8 +510,9 @@ impl AcpSession {
         cwd: Some(record.cwd.clone()),
         ..Default::default()
       };
-      let vendor = Vendor::of(&record.agent);
+      let vendor = Vendor::of(deps.registry.protocol_id(&record.agent));
       let mut controls = record.controls;
+      vendor.tidy_modes(&mut controls.modes);
       vendor.tidy_controls(&mut controls.options);
       // A reopened session whose effort shows Ultra asks for ultracode from its first request
       let ultracode = crate::acp::session::ultracode::UltracodeState {

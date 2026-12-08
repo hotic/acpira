@@ -347,6 +347,7 @@ impl AcpSession {
       // So is a host skill's `/name` in a stand-in session (`local_run::skills`)
       let steerable = steerable
         && entry.is_none_or(|e| !crate::acp::local_run::skills::leads_with(&e.text, &c.host_skills, |n| c.state.commands.iter().any(|x| x.name == n)));
+      let steerable = steerable && entry.is_none_or(|e| self.vendor.steer_takes(&e.prepared.blocks));
       match entry {
         None => return Ok(()),
         Some(_) if !steerable && !send_now => return Ok(()),

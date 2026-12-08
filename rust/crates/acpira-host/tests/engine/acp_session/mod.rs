@@ -21,6 +21,7 @@ mod controls;
 mod retry;
 mod queue;
 mod steer;
+mod fx_steer;
 mod goal;
 mod compaction;
 mod lifecycle;

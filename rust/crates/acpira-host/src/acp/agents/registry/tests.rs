@@ -96,6 +96,24 @@ fn a_path_to_a_built_in_launcher_still_overlays_it() {
 }
 
 #[test]
+fn a_custom_fx_acp_launcher_keeps_its_identity_and_uses_fx_protocol() {
+  let registry = AgentRegistry::new(&json!({
+    "legacy": { "name": "My FX", "command": "/opt/bin/fx", "args": ["acp"], "env": { "FX_HOME": "/tmp/profile" } },
+    "personal": { "command": "fx", "args": ["acp"], "login": "my-login fx" },
+    "viewer": { "command": "fx", "args": ["data.json"] },
+    "other": { "name": "FX", "command": "another-cli", "args": ["acp"] }
+  }));
+  let legacy = registry.get("legacy").unwrap();
+  assert_eq!((&*legacy.id, &*legacy.name, legacy.command.as_str()), ("legacy", "My FX", "/opt/bin/fx"));
+  assert_eq!(legacy.env.as_ref().unwrap()["FX_HOME"], "/tmp/profile");
+  assert_eq!(legacy.login, super::login("/opt/bin/fx", &["login"]));
+  assert_eq!(registry.get("personal").unwrap().login, super::login("my-login", &["fx"]));
+  for (id, protocol) in [("legacy", "fx"), ("personal", "fx"), ("viewer", "viewer"), ("other", "other")] {
+    assert_eq!(registry.protocol_id(id), protocol);
+  }
+}
+
+#[test]
 fn a_custom_agent_carries_its_vendor_and_a_valid_mark_only() {
   let r = AgentRegistry::with_os(
     &json!({ "a": { "command": "a", "vendor": " Alibaba ", "mark": ["M3 3h18v18H3z"] }, "b": { "command": "b", "mark": ["url(x)"] } }),

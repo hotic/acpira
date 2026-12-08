@@ -79,3 +79,12 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - `default` never asks before writes or edits, only before bash.
 - Plan approval is a form `elicitation/create` from its `propose` tool, not a permission request; refusing or refining keeps plan mode on and the agent proposes again in the same turn. That is why a consult round in `plan` can loop (`docs/acp-agents-compat.md`).
 - The `terminal` auth method (`--acp-terminal-auth`) is offered only to a client advertising `auth.terminal`.
+
+## FX (fx)
+
+- fx 0.0.18, `fx acp`. Signed out, `initialize` itself fails -32600 naming `fx login`, with no `authMethods`: `is_auth` reads the text.
+- `ask` is ask-before-acting, not another CLI's read-only `ask` (`Vendor::mode_writes`); `full-access` is bypass. Modes carry `_meta.fx.permissionMode` and no kind, so `tidy_modes` classes them. `provider` and `model` also share `category: model`; `tidy_controls` drops the provider's.
+- A mode pick is saved to `~/.fx/settings.json` (`permission_mode`) and starts every later session in any project. `auto` asks for neither shell nor writes; `ask` offers allow once / allow this tool for the session / reject.
+- Tool rows carry native kinds and rawInput. `edit_file` has old / new strings but no result diff; shell completion has a top-level `command_result`. Prompt usage is per turn; no `usage_update` was seen.
+- Steering: advertise `_meta.fx.steering`, then send a text-only prompt (≤64 KiB) with `_meta.fx.steer: true`. A live user chunk echoes the request id when the model takes it; replay has no request id. The RPC settles with the turn as `absorbed` or `dropped`; a turn that ended first answers -32600. The main session requeues undelivered input; a summoned round reports the refusal to its caller. A marked prompt that reaches an idle FX starts a separate native turn with its own usage.
+- A client stdio MCP server starts on the first prompt, not `session/new`. Cancel, resume and list import passed on macOS; Linux glibc handshakes the same. The remaining open items are in `docs/acp-agents-compat.md`.

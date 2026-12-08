@@ -11,13 +11,12 @@ use super::{BYPASS_MODES, MODE_KEYS, MODEL_KEYS, READ_ONLY_MODES};
 use crate::acp::session::Core;
 use crate::acp::transport::process::AgentProcess;
 
-/// The config option whose category or id is one of `keys`
+/// The config option whose id is one of `keys`, else the first whose category is: fx 0.0.18 files its `provider` select
+/// under the `model` category ahead of `model` itself
 fn find_option<'a>(options: Option<&'a Value>, keys: &[&str]) -> Option<&'a Value> {
-  options?.as_array()?.iter().find(|o| {
-    let id = o.get("id").and_then(Value::as_str).unwrap_or("");
-    let cat = o.get("category").and_then(Value::as_str).unwrap_or("");
-    keys.iter().any(|k| *k == id || *k == cat)
-  })
+  let list = options?.as_array()?;
+  let by = |field: &str| list.iter().find(|o| o.get(field).and_then(Value::as_str).is_some_and(|v| keys.contains(&v)));
+  by("id").or_else(|| by("category"))
 }
 
 /// A select's `(value, name)` pairs; grouped selects nest their values one level down
@@ -101,8 +100,8 @@ pub(super) fn current_mode(opened: &Value) -> Option<String> {
     .or_else(|| find_option(opened.get("configOptions"), &MODE_KEYS).and_then(|o| o.get("currentValue")).and_then(Value::as_str).map(str::to_owned))
 }
 
-fn is_read_only(mode: &str) -> bool {
-  READ_ONLY_MODES.contains(&mode)
+fn is_read_only(agent: &str, mode: &str) -> bool {
+  super::is_read_only_mode(agent, mode)
 }
 
 /// The session's full-access mode ids: a known id, or one whose `_meta.kind` is `full_access` (in the `modes` list or
@@ -115,8 +114,8 @@ pub(super) fn stuck_in_bypass(opened: &Value, mode: RelayMode) -> bool {
 /// A sidekick round that may only read, in a CLI without a read-only mode. The sidekick takes the root's access as it
 /// is (`host-agents.md`), so where another persona's consult goes on with a note, this round is not sent: it would hold
 /// more than the root does
-pub(super) fn sidekick_unbound(opened: &Value, persona: &SubagentPersona, mode: RelayMode) -> Option<anyhow::Error> {
-  let unbound = persona.id == acpira_shared::subagents::SIDEKICK_ID && mode == RelayMode::Consult && !mode_ids(opened).iter().any(|m| is_read_only(m));
+pub(super) fn sidekick_unbound(opened: &Value, persona: &SubagentPersona, protocol: &str, mode: RelayMode) -> Option<anyhow::Error> {
+  let unbound = persona.id == acpira_shared::subagents::SIDEKICK_ID && mode == RelayMode::Consult && !mode_ids(opened).iter().any(|m| is_read_only(protocol, m));
   unbound.then(|| {
     anyhow::anyhow!(
       "This session is in a read-only mode, and the sidekick's CLI ({}) has no read-only mode to follow it in, so the round was not sent. Do this step yourself, or ask the user to leave the read-only mode.",
@@ -188,15 +187,16 @@ pub(super) fn round_mode(persona: RelayMode, asked: Option<&str>, caller: impl F
 }
 
 /// The caller's current access, for an inherit persona: a summoned caller's own round mode; the root's mode by id (a
-/// read-only one, a full-access one by id or `_meta.kind`, yolo included) — anything else, or no mode at all, is work
-pub(super) fn caller_access(c: &Core, caller: Option<&str>) -> RelayMode {
+/// read-only one of `agent`, the root's CLI, a full-access one by id or `_meta.kind`, yolo included) — anything else, or
+/// no mode at all, is work
+pub(super) fn caller_access(c: &Core, agent: &str, caller: Option<&str>) -> RelayMode {
   if let Some(th) = caller {
     return c.tree.relay_latest(th).map(|r| r.harness.mode).filter(|m| *m != RelayMode::Inherit).unwrap_or(RelayMode::Consult);
   }
   let controls = &c.state.controls;
   if c.perms.auto_approve || crate::acp::session::controls::in_full_access(controls) || crate::acp::session::AcpSession::access_native_full(c) {
     RelayMode::Bypass
-  } else if controls.mode_id.as_deref().is_some_and(is_read_only) {
+  } else if controls.mode_id.as_deref().is_some_and(|m| is_read_only(agent, m)) {
     RelayMode::Consult
   } else {
     RelayMode::Work
@@ -298,12 +298,12 @@ pub(super) async fn relay_mode(proc: &AgentProcess, sid: &str, opened: &mut Valu
   let ids = mode_ids(opened);
   let bypass = bypass_modes(opened);
   let current = current_mode(opened);
-  let ordinary = |m: &str| !is_read_only(m) && !bypass.iter().any(|b| b == m);
+  let ordinary = |m: &str| !is_read_only(agent, m) && !bypass.iter().any(|b| b == m);
   // The mode to leave a read-only or full-access one for
   let back = || start.filter(|s| ordinary(s)).map(str::to_owned).or_else(|| ids.iter().find(|m| ordinary(m)).cloned());
   let in_bypass = current.as_deref().is_some_and(|c| bypass.iter().any(|b| b == c));
   let want = match mode {
-    RelayMode::Consult => match READ_ONLY_MODES.iter().find(|r| ids.iter().any(|m| m == *r)) {
+    RelayMode::Consult => match READ_ONLY_MODES.iter().find(|r| is_read_only(agent, r) && ids.iter().any(|m| m == *r)) {
       Some(m) => (*m).to_owned(),
       None => {
         notes.push(format!("{agent} has no read-only mode; it follows its own permission settings, so nothing stops a write"));

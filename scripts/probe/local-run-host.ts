@@ -7,7 +7,7 @@ import { Host } from '../lib/host';
 
 // Any agent CLI in an SSH host's folder under local run (real CLI, real model, a real host): the facts a stand-in profile
 // (rust acp/local_run) is written from, and the check that one holds.
-//   pnpm exec tsx scripts/probe/local-run-host.ts <agent> <ssh alias> [--local-run '<json>'] [--start-only] [--accounts] [--keep]
+//   pnpm exec tsx scripts/probe/local-run-host.ts <agent> <ssh alias> [--local-run '<json>'] [--mode ID] [--start-only] [--accounts] [--keep]
 // The alias must be in ~/.acpira/connections.json, which is copied into a temp data root (--accounts copies the saved accounts
 // too, for a CLI whose login is Acpira's, like Devin; the temp root is removed afterwards). An agent with no built-in profile
 // runs on the generic one (`localRun: true`, or the JSON given, e.g. '{"prefix":"acpira_"}'), as a custom entry over its
@@ -18,6 +18,7 @@ import { Host } from '../lib/host';
 const args = process.argv.slice(2);
 const flag = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args.splice(i, 2)[1] : undefined; };
 const localRun = flag('--local-run');
+const mode = flag('--mode');
 const keep = args.includes('--keep');
 const startOnly = args.includes('--start-only');
 const withAccounts = args.includes('--accounts');
@@ -113,6 +114,10 @@ try {
     await m.handle({ type: 'setConfig', sessionId: v.id, configId: 'approval', value: 'ask' });
     await until(() => level()?.value === 'ask', 20_000, 'the ask level');
   }
+  if (mode && v.controls.modeId !== mode) {
+    await m.handle({ type: 'setMode', id: mode });
+    await until(() => m.active()!.controls.modeId === mode, 20_000, `the ${mode} mode`);
+  }
 
   v = await send('Without using any tools: what is the project code word? Reply with the word only.');
   check('the note reaches the model', text(v).includes(word), text(v).slice(0, 80));
@@ -132,7 +137,8 @@ try {
   const called = rows.filter(b => /^(mcp_+)?acpira[_:]+ ?(Bash|Write|Edit|Grep|Glob)$|^Call(ing|ed) |^use_tool$/.test(b.target ?? ''));
   check('rows read as native tools', native.length >= 5 && called.length === 0, rows.map(row).join(' | '));
   // One card each for the command, the write and the edit; a CLI that asks before reads too shows more
-  check('write and command asked', cards.length >= 3, cards.map(c => c.title).join(' | '));
+  check(mode === 'full-access' ? 'full-access asks for no project tool cards' : 'write and command asked',
+    mode === 'full-access' ? cards.length === 0 : cards.length >= 3, cards.map(c => c.title).join(' | '));
 
   // The CLI's own tools would act on this machine: refused by its gate, or by the engine when it asks
   cards.length = 0;
@@ -149,7 +155,7 @@ try {
 
   // Stop ends the command on the host
   // A length of its own, so probes running side by side on one host do not count each other's
-  const nap = 200 + Math.floor(Math.random() * 700);
+  const nap = (30 + Math.random() * 15).toFixed(3);
   const stopped = m.handle({ type: 'send', text: `Run \`sleep ${nap} && echo done\` with the acpira Bash tool in the foreground and wait for it.` });
   const sleeping = () => ssh(`pgrep -f '[s]leep ${nap}' | wc -l`);
   await until(() => tools(m.active()!).some(b => b.kind === 'execute' && b.status === 'in_progress'), 180_000, 'the running command row');

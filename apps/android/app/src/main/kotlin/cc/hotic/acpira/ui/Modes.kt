@@ -29,16 +29,31 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.SessionOption
 
+/**
+ * modeIcons.ts `asksFirst`: an `ask` the engine classes as the agent's standard approval level (FX: ask before acting),
+ * not the read-only question mode other agents give that id
+ */
+private fun asksFirst(mode: SessionOption) = mode.kind == "standard" && mode.id == "ask"
+
 /** modeIcons.ts `modeIcon`: a mode's glyph from its kind, id and name */
 fun modeIcon(mode: SessionOption): String {
   if (mode.kind == "full_access") return "shieldOff"
   if (mode.kind == "auto_review") return "sparkles"
+  if (asksFirst(mode)) return "shieldEllipsis"
   if (mode.id == "auto_edit" || mode.id == "acceptEdits") return "code"
+  // modeIcons.ts `BY_ID`: ids the keywords misread (Droid's normal / auto-low / auto-high; Hermes's accept_edits / dont_ask)
+  val byId = mapOf(
+    "normal" to "infinity", "auto-low" to "code", "auto-high" to "shieldOff", "accept_edits" to "folderPen", "dont_ask" to "code",
+  )
+  byId[mode.id]?.let { return it }
   val key = "${mode.id} ${mode.name}".lowercase()
   val rules = listOf(
+    "\\braw\\b" to "unplug",
     "bypass|yolo|auto[\\s-]?accept|full[\\s-]?access|unsafe" to "shieldOff",
     "debug" to "bug",
-    "plan" to "listTodo",
+    "plan|\\bspec\\b" to "listTodo",
+    "read[\\s-]?only" to "eye",
+    "workspace" to "folderPen",
     "\\bask\\b|chat|question" to "messageCircleQuestionMark",
     "smart|\\bauto\\b" to "sparkles",
     "code|edit|build" to "code",
@@ -55,13 +70,15 @@ fun modeIcon(mode: SessionOption): String {
 fun modeLabel(mode: SessionOption): String {
   if (mode.kind == "full_access") return t("composer.modeShort.full")
   if (mode.kind == "auto_review") return t("composer.modeShort.auto")
-  // Every known agent's `default` asks before acting (modeIcons.ts)
-  if (mode.id == "default") return t("composer.access.ask")
+  // Every known agent's `default` / Droid's `normal` asks before acting (modeIcons.ts)
+  if (mode.id == "default" || mode.id == "normal" || asksFirst(mode)) return t("composer.access.ask")
   val short = mapOf(
     "agent" to "agent", "build" to "build", "plan" to "plan", "raw" to "raw", "team" to "team",
-    "acceptEdits" to "autoEdit", "auto_edit" to "autoEdit", "auto" to "auto", "smart" to "smart", "bypassPermissions" to "full",
-    "bypass" to "full", "yolo" to "full", "agent-full-access" to "full", "read-only" to "readOnly",
-    "workspace-write" to "workspace", "ask" to "ask", "code" to "code", "accept-edits" to "code",
+    "acceptEdits" to "autoEdit", "accept_edits" to "workspace", "dont_ask" to "autoEdit", "auto_edit" to "autoEdit",
+    "auto" to "auto", "smart" to "smart", "bypassPermissions" to "full",
+    "bypass" to "full", "yolo" to "full", "agent-full-access" to "full",
+    "spec" to "plan", "auto-low" to "autoEdit", "auto-medium" to "auto", "auto-high" to "full",
+    "read-only" to "readOnly", "workspace-write" to "workspace", "ask" to "ask", "code" to "code", "accept-edits" to "code",
   )
   return short[mode.id]?.let { t("composer.modeShort.$it") } ?: mode.name
 }
@@ -71,13 +88,13 @@ fun modeLabel(mode: SessionOption): String {
  * the bean labels' padding to one length; unknown modes keep the label
  */
 fun modeName(mode: SessionOption): String {
-  val names = mapOf("plan" to "composer.modeName.plan", "team" to "composer.modeName.team", "raw" to "composer.modeName.raw")
+  val names = mapOf("plan" to "composer.modeName.plan", "spec" to "composer.modeName.plan", "team" to "composer.modeName.team", "raw" to "composer.modeName.raw")
   return names[mode.id]?.let { t(it) } ?: modeLabel(mode)
 }
 
 /** modeIcons.ts `modeHint`: one line on what the mode does, else the agent's own description */
 fun modeHint(mode: SessionOption): String? {
-  val hints = mapOf("plan" to "composer.modeHint.plan", "team" to "composer.modeHint.team", "raw" to "composer.modeHint.raw")
+  val hints = mapOf("plan" to "composer.modeHint.plan", "spec" to "composer.modeHint.plan", "team" to "composer.modeHint.team", "raw" to "composer.modeHint.raw")
   return hints[mode.id]?.let { t(it) } ?: mode.description
 }
 

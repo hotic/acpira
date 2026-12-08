@@ -393,7 +393,7 @@ impl AcpSession {
       // A non-split agent whose `_permission_mode` select is on a `full_access` option (outside read-only modes such as
       // plan): `decide_permission` intentionally ignores that select on the CLI's own requests (so protected-file asks
       // stay up), whereas `ask_remote` is the engine's own card for a stand-in CLI that did not ask at all
-      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::READ_ONLY_MODES.contains(&m));
+      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::is_read_only_mode(self.deps.registry.protocol_id(&self.agent), m));
       let select_full = c.access.offered.is_empty()
         && !in_read_only
         && c.state.controls.options.iter().any(|o| {

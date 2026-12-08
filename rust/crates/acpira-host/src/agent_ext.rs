@@ -205,6 +205,26 @@ pub fn agent_ext(id: &str) -> Option<&'static AgentExt> {
       steer: false,
       shared: Shared { global_rules: None, skill_links: None, own_skills: &["~/.omp/agent/skills", ".omp/skills"], mcp: true },
     },
+    // fx 0.0.18 docs (fx.sh/docs/configure-fx): settings and MCP servers under ~/.fx (project `.mcp.json` servers only
+    // once approved); skills also from the .agents / .claude / .codex folders at both levels; AGENTS.md from the project
+    // up to (not into) the home folder plus the personal ~/.fx/AGENTS.md, so the shared prompt is linked there
+    "fx" => &AgentExt {
+      config: &["~/.fx/settings.json", ".fx.json"],
+      mcp: &[("~/.fx/mcp.json", Json), (".mcp.json", Json)],
+      skills: &[
+        "~/.fx/skills",
+        "~/.agents/skills",
+        "~/.claude/skills",
+        "~/.codex/skills",
+        ".fx/skills",
+        ".agents/skills",
+        ".claude/skills",
+        ".codex/skills",
+      ],
+      rules: &[("AGENTS.md", false), ("~/.fx/AGENTS.md", false)],
+      steer: false,
+      shared: Shared { global_rules: Some(("~/.fx/AGENTS.md", Link)), skill_links: None, own_skills: &["~/.fx/skills", ".fx/skills"], mcp: true },
+    },
     _ => return None,
   })
 }

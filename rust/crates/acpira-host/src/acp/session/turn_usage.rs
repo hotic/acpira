@@ -68,9 +68,9 @@ pub fn turn_usage_of(r: &Value) -> Option<TurnUsage> {
     fill(&mut out.input, u.get("inputTokens"));
     fill(&mut out.output, u.get("outputTokens"));
     fill(&mut out.total, u.get("totalTokens"));
-    fill(&mut out.reasoning, u.get("thoughtTokens"));
-    fill(&mut out.cached_read, u.get("cachedReadTokens"));
-    fill(&mut out.cached_write, u.get("cachedWriteTokens"));
+    fill(&mut out.reasoning, u.get("thoughtTokens").or_else(|| u.get("reasoningTokens")));
+    fill(&mut out.cached_read, u.get("cachedReadTokens").or_else(|| u.get("cacheReadTokens")));
+    fill(&mut out.cached_write, u.get("cachedWriteTokens").or_else(|| u.get("cacheWriteTokens")));
   }
   if let Some(meta) = r.get("_meta").filter(|m| m.is_object()) {
     fill(&mut out.input, meta.get("inputTokens"));

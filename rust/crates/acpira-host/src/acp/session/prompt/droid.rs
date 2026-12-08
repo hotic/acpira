@@ -1,4 +1,4 @@
-//! Factory Droid's concurrent prompts, retry stream and model switches.
+//! Factory Droid's concurrent prompts (fx's steers ride the same batch), retry stream and model switches.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -10,10 +10,12 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{AcpSession, AgentProcess, OpenTurn, Settled, agent_turn_mut};
 use crate::acp::session::Core;
+use crate::acp::session::turn_usage::add_wire_usage;
 use crate::acp::session::queue::QueuedEntry;
 use crate::acp::transcript::normalize::{RetryReport, RetryText, push_steer, report_retry};
 use crate::acp::transport::rpc::RpcError;
 use crate::acp::vendors::droid_core::{self, Swap};
+use crate::acp::vendors::Vendor;
 use crate::acp::vendors::droid_retry::Cursor;
 use crate::i18n::{t, tp};
 
@@ -29,7 +31,10 @@ impl AcpSession {
     let (Some(tx), Some(sid)) = (c.peer.droid_steers.clone(), c.acp_session_id.as_deref()) else { return };
     let Some(i) = c.queue.entries.iter().position(|q| q.id == id) else { return };
     let entry = c.queue.entries.remove(i);
-    let params = self.prompt_params(Some(sid), entry.prepared.blocks.clone());
+    let mut params = self.prompt_params(Some(sid), entry.prepared.blocks.clone());
+    if self.vendor == Vendor::Fx {
+      params["_meta"]["fx"]["steer"] = true.into();
+    }
     let attachments = (!entry.prepared.attachments.is_empty()).then(|| entry.prepared.attachments.clone());
     push_steer(&mut c.state, SteerBlock { id: entry.id.clone(), text: entry.text.clone(), attachments });
     crate::util::run_prefix(async move {
@@ -60,11 +65,12 @@ impl AcpSession {
       c.proc_gen
     };
     let mut steer_stop = None;
+    let mut fx_usage = Value::Null;
     let original = loop {
       tokio::select! {
         biased;
         result = &mut original => break result.unwrap_or_else(|_| Err(RpcError::connection_closed())),
-        Some(reply) = replies.recv() => self.droid_steer_replied(generation, reply, &mut steer_stop),
+        Some(reply) = replies.recv() => self.droid_steer_replied(generation, reply, &mut steer_stop, &mut fx_usage),
       }
     };
     {
@@ -75,35 +81,57 @@ impl AcpSession {
     }
     let result = original.map(|(answer, _handoff)| answer);
     while let Some(reply) = replies.recv().await {
-      self.droid_steer_replied(generation, reply, &mut steer_stop);
+      self.droid_steer_replied(generation, reply, &mut steer_stop, &mut fx_usage);
     }
-    match result {
+    if self.vendor == Vendor::Fx && let Ok(original) = &result {
+      add_wire_usage(&mut fx_usage, original);
+    }
+    let mut settled = match result {
       Ok(r) if r["stopReason"] == "end_turn" => steer_stop.unwrap_or(Ok(r)),
       other => other,
+    };
+    if let Ok(answer) = &mut settled && let Some(total) = fx_usage.get_mut("usage") {
+      answer["usage"] = total.take();
     }
+    settled
   }
 
-  fn droid_steer_replied(&self, generation: u64, reply: SteerReply, stop: &mut Option<Result<Value, RpcError>>) {
+  fn droid_steer_replied(&self, generation: u64, reply: SteerReply, stop: &mut Option<Result<Value, RpcError>>, fx_usage: &mut Value) {
+    // An idle FX starts a fresh turn for a marked prompt. Only an unmarked reply owns another model tally.
+    if self.vendor == Vendor::Fx && let Ok(r) = &reply.result && r.pointer("/_meta/fx/steering").is_none() {
+      add_wire_usage(fx_usage, r);
+    }
     match reply.result {
       Ok(r) if r["stopReason"] == "end_turn" => {}
-      // A dispatch refusal (including a discarded prompt) has no terminal reason. A worker
+      // fx: the stop ended the turn before the model took the message, so it is still the user's next one
+      Ok(r) if r.pointer("/_meta/fx/steering").and_then(Value::as_str) == Some("dropped") => {
+        self.requeue_steer(generation, reply.entry);
+        stop.get_or_insert(Ok(r));
+      }
+      // A dispatch refusal (including a discarded prompt, or fx's turn ending first) has no terminal reason. A worker
       // failure does, and a broken connection leaves delivery unknown: neither is safe to replay.
       Err(e) if e.code != RpcError::connection_closed().code && e.data.as_ref().and_then(|d| d.get("reason")).is_none() => {
-        let mut c = self.core.lock();
-        if c.proc_gen != generation || c.status != SessionStatus::Ready { return; }
-        if let Some(Turn::Agent(turn)) = c.state.turns.last_mut() {
-          turn.blocks.retain(|b| !matches!(b, AgentBlock::Steer(s) if s.id == reply.entry.id));
+        if self.requeue_steer(generation, reply.entry) {
+          self.notify(&tp("queue.steerFailed", &[("error", &e.to_string())]));
         }
-        let i = c.queue.entries.iter().position(|q| {
-          q.queued_rev > reply.entry.queued_rev && c.queue.sending_id.as_deref() != Some(&q.id)
-        }).unwrap_or(c.queue.entries.len());
-        c.queue.entries.insert(i, reply.entry);
-        self.touch(&mut c);
-        drop(c);
-        self.notify(&tp("queue.steerFailed", &[("error", &e.to_string())]));
       }
       other => { stop.get_or_insert(other); }
     }
+  }
+
+  /// A steer the peer never took leaves the turn and goes back to its place in the queue
+  fn requeue_steer(&self, generation: u64, entry: QueuedEntry) -> bool {
+    let mut c = self.core.lock();
+    if c.proc_gen != generation || c.status != SessionStatus::Ready { return false; }
+    if let Some(Turn::Agent(turn)) = c.state.turns.last_mut() {
+      turn.blocks.retain(|b| !matches!(b, AgentBlock::Steer(s) if s.id == entry.id));
+    }
+    let i = c.queue.entries.iter().position(|q| {
+      q.queued_rev > entry.queued_rev && c.queue.sending_id.as_deref() != Some(&q.id)
+    }).unwrap_or(c.queue.entries.len());
+    c.queue.entries.insert(i, entry);
+    self.touch(&mut c);
+    true
   }
 }
 

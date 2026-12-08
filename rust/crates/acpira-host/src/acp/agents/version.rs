@@ -64,7 +64,10 @@ pub(crate) async fn installed_version(binary: &str, def: &AgentDef) -> Option<St
 }
 
 async fn run_version(binary: &str, def: &AgentDef, prefix: &str) -> Option<String> {
-  let mut cmd = launch::command(binary, &["--version".into()]);
+  // The coding agent and the JSON viewer both print a bare semver. Only the coding agent lists an ACP command.
+  let fx = def.is_fx_launcher();
+  let flag = if fx { "--help" } else { "--version" };
+  let mut cmd = launch::command(binary, &[flag.into()]);
   cmd.current_dir(crate::store::data_dir::home_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
   cmd.envs(def.env.iter().flatten());
   #[cfg(unix)]
@@ -88,8 +91,11 @@ async fn run_version(binary: &str, def: &AgentDef, prefix: &str) -> Option<Strin
     if !status.success() {
       return None;
     }
-    parse_version(&String::from_utf8_lossy(&stdout), prefix)
-      .or_else(|| parse_version(&String::from_utf8_lossy(&stderr), prefix))
+    let parse = |bytes: &[u8]| {
+      let output = String::from_utf8_lossy(bytes);
+      if fx { parse_fx_help(&output) } else { parse_version(&output, prefix) }
+    };
+    parse(&stdout).or_else(|| parse(&stderr))
   })
   .await
   .ok()?
@@ -112,6 +118,18 @@ async fn read_output(pipe: impl AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
   Ok(bytes)
 }
 
+fn parse_fx_help(help: &str) -> Option<String> {
+  if !help.lines().any(|line| line.split_whitespace().next() == Some("acp")) {
+    return None;
+  }
+  help.lines().find_map(|line| {
+    let mut words = line.split_whitespace();
+    if !matches!(words.next(), Some("𝒇x" | "fx")) { return None; }
+    let version = words.next()?;
+    semver::Version::parse(version.trim_start_matches('v')).ok().map(|v| v.to_string())
+  })
+}
+
 fn parse_version(output: &str, prefix: &str) -> Option<String> {
   output.lines().find_map(|line| {
     let line = line.trim();
@@ -127,7 +145,13 @@ fn parse_version(output: &str, prefix: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-  use super::parse_version;
+  use super::{parse_fx_help, parse_version};
+
+  #[test]
+  fn fx_identity_requires_an_acp_command() {
+    assert_eq!(parse_fx_help("fx 40.0.2\n  Terminal JSON viewer\n  fx data.json"), None);
+    assert_eq!(parse_fx_help("𝒇x v0.0.18\nCommands:\n  acp     Start an ACP server over stdio").as_deref(), Some("0.0.18"));
+  }
 
   #[test]
   fn cli_version_formats_ignore_build_banners_and_unrelated_component_versions() {
@@ -139,6 +163,7 @@ mod tests {
       ("Hermes Agent", "Python: 3.14.9\nOpenAI SDK: 2.54.0", None),
       ("kimi", "Warning: update available to 2.2.0", None),
       ("omp", "omp/19.4.4\n", Some("19.4.4")),
+      ("fx", "0.0.18\n", Some("0.0.18")),
     ] {
       assert_eq!(parse_version(output, label).as_deref(), expected);
     }

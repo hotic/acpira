@@ -3,6 +3,16 @@ import { t } from '../store/L10n';
 
 // apps/ios Chat/Modes.swift (modeIcons.ts): a mode's glyph, labels and hint, and the approval level's glyph and label
 
+/** modeIcons.ts `asksFirst`: an `ask` classed as the agent's standard approval level (FX), not a read-only question mode */
+function asksFirst(mode: SessionOption): boolean {
+  return mode.kind === 'standard' && mode.id === 'ask';
+}
+
+// modeIcons.ts `BY_ID`: ids the keywords misread (Droid's normal / auto-low / auto-high; Hermes's accept_edits / dont_ask)
+const MODE_BY_ID: Map<string, string> = new Map<string, string>([
+  ['normal', 'infinity'], ['auto-low', 'code'], ['auto-high', 'shieldOff'], ['accept_edits', 'folderPen'], ['dont_ask', 'code']
+]);
+
 /** modeIcons.ts `modeIcon`: a mode's glyph from its kind, id and name; first match wins */
 export function modeIcon(mode: SessionOption): string {
   if (mode.kind === 'full_access') {
@@ -11,18 +21,34 @@ export function modeIcon(mode: SessionOption): string {
   if (mode.kind === 'auto_review') {
     return 'sparkles';
   }
+  if (asksFirst(mode)) {
+    return 'shieldEllipsis';
+  }
   if (mode.id === 'auto_edit' || mode.id === 'acceptEdits') {
     return 'code';
   }
+  const byId = MODE_BY_ID.get(mode.id);
+  if (byId !== undefined) {
+    return byId;
+  }
   const key = `${mode.id} ${mode.name}`.toLowerCase();
+  if (/\braw\b/.test(key)) {
+    return 'unplug';
+  }
   if (/bypass|yolo|auto[\s-]?accept|full[\s-]?access|unsafe/.test(key)) {
     return 'shieldOff';
   }
   if (/debug/.test(key)) {
     return 'bug';
   }
-  if (/plan/.test(key)) {
+  if (/plan|\bspec\b/.test(key)) {
     return 'listTodo';
+  }
+  if (/read[\s-]?only/.test(key)) {
+    return 'eye';
+  }
+  if (/workspace/.test(key)) {
+    return 'folderPen';
   }
   if (/\bask\b|chat|question/.test(key)) {
     return 'messageCircleQuestionMark';
@@ -44,8 +70,10 @@ export function modeIcon(mode: SessionOption): string {
 
 const MODE_SHORT: Map<string, string> = new Map<string, string>([
   ['agent', 'agent'], ['build', 'build'], ['plan', 'plan'], ['raw', 'raw'], ['team', 'team'],
-  ['acceptEdits', 'autoEdit'], ['auto_edit', 'autoEdit'], ['auto', 'auto'], ['smart', 'smart'],
+  ['acceptEdits', 'autoEdit'], ['accept_edits', 'workspace'], ['dont_ask', 'autoEdit'], ['auto_edit', 'autoEdit'],
+  ['auto', 'auto'], ['smart', 'smart'],
   ['bypassPermissions', 'full'], ['bypass', 'full'], ['yolo', 'full'], ['agent-full-access', 'full'],
+  ['spec', 'plan'], ['auto-low', 'autoEdit'], ['auto-medium', 'auto'], ['auto-high', 'full'],
   ['read-only', 'readOnly'], ['workspace-write', 'workspace'], ['ask', 'ask'], ['code', 'code'], ['accept-edits', 'code']
 ]);
 
@@ -60,8 +88,9 @@ export function modeLabel(mode: SessionOption): string {
   if (mode.kind === 'auto_review') {
     return t('composer.modeShort.auto');
   }
-  // Every known agent's `default` asks before acting (modeIcons.ts)
-  if (mode.id === 'default') {
+  // Every known agent's `default` / Droid's `normal` asks before acting, and so does an `ask` the engine classes as the
+  // agent's standard approval level (FX), which is not the read-only question mode other agents give that id (modeIcons.ts)
+  if (mode.id === 'default' || mode.id === 'normal' || asksFirst(mode)) {
     return t('composer.access.ask');
   }
   const short = MODE_SHORT.get(mode.id);
@@ -78,7 +107,10 @@ export function workLabel(mode: SessionOption): string {
  * without the bean labels' padding to one length; unknown modes keep the label
  */
 export function modeName(mode: SessionOption): string {
-  if (mode.id === 'plan' || mode.id === 'team' || mode.id === 'raw') {
+  if (mode.id === 'plan' || mode.id === 'spec') {
+    return t('composer.modeName.plan');
+  }
+  if (mode.id === 'team' || mode.id === 'raw') {
     return t(`composer.modeName.${mode.id}`);
   }
   return modeLabel(mode);
@@ -86,7 +118,10 @@ export function modeName(mode: SessionOption): string {
 
 /** modeIcons.ts `modeHint`: one line on what the mode does, else the agent's own description */
 export function modeHint(mode: SessionOption): string | undefined {
-  if (mode.id === 'plan' || mode.id === 'team' || mode.id === 'raw') {
+  if (mode.id === 'plan' || mode.id === 'spec') {
+    return t('composer.modeHint.plan');
+  }
+  if (mode.id === 'team' || mode.id === 'raw') {
     return t(`composer.modeHint.${mode.id}`);
   }
   return mode.description;

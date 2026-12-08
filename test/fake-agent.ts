@@ -107,6 +107,8 @@ if (process.argv.slice(-4).join(' ') === '--cli auth status --json') {
 // waits on a permission card (allow), refusing every prompt meanwhile with agy's error; "slow perm bounce" refuses for 600 ms
 // before the card even reaches the client, the way a steer can cross a card on the wire.
 // =droid advertises Factory's promptWhileRunning. Concurrent prompts can answer on either side of the original reply.
+// =fx advertises _meta.fx.steering. A marked text-only prompt joins "slow" and settles with it: absorbed once its
+// user_message_chunk is replayed, dropped when cancel wins, or -32600 when the turn ended first ("late" is never taken).
 // A "slow tool" turn opens a tool call and holds every steer unanswered until it is cancelled, which drops them: a foreground
 // Bash on claude-agent-acp 0.86.0+, whose cancel drops the steered messages Claude Code has not picked up yet
 // FAKE_AGENT_VERSION → the version `initialize` reports in agentInfo (default 0.0.0)
@@ -150,6 +152,13 @@ const steered = new Map<string, string[]>();
 const compactingMidTurn = new Map<string, string>();
 const steerMode = process.env.FAKE_STEERING ?? '';
 const droidReplies = new Map<string, Array<() => void>>();
+type FxSteer = { requestId: string | number | null; text: string; taken: boolean; done: (outcome: 'absorbed' | 'dropped' | 'late') => void };
+const fxFinished = new Map<string, () => void>();
+const fxSteers = new Map<string, FxSteer[]>();
+const finishFxSteers = (sid: string, cancelledTurn: boolean) => {
+  for (const steer of fxSteers.get(sid) ?? []) steer.done(steer.taken ? 'absorbed' : cancelledTurn ? 'dropped' : 'late');
+  fxSteers.delete(sid);
+};
 const goalMode = process.env.FAKE_GOAL ?? '';
 // The goal snapshot per session, published at the dialect's key
 const goals = new Map<string, { objective: string; status: string; tokensUsed: number; timeUsedSeconds: number } | null>();
@@ -339,6 +348,7 @@ const app = acp.agent({ name: 'fake-agent' })
       agentInfo: { name: 'fake', version: process.env.FAKE_AGENT_VERSION ?? '0.0.0' },
       agentCapabilities: {
         ...(steerMode === 'droid' ? { _meta: { factory: { promptWhileRunning: true } } } : {}),
+        ...(steerMode === 'fx' ? { _meta: { fx: { steering: true } } } : {}),
         loadSession: !process.env.FAKE_NO_RESTORE,
         sessionCapabilities: process.env.FAKE_LOAD_ONLY || process.env.FAKE_NO_RESTORE ? {} : { resume: {}, ...(process.env.FAKE_CLOSE_LOG ? { close: {} } : {}), ...(sessionDir || lateMs ? { list: {} } : {}), ...(process.env.FAKE_EXTRA_DIRS ? { additionalDirectories: {} } : {}) },
         promptCapabilities: process.env.FAKE_PROMPT_CAPS === 'strict' ? { embeddedContext: false, image: false } : { embeddedContext: true },
@@ -347,7 +357,7 @@ const app = acp.agent({ name: 'fake-agent' })
       },
       // Only a fake with an extension to advertise answers with `_meta` at all
       ...(process.env.FAKE_STEERING || Object.keys(goalCap()).length
-        ? { _meta: { ...(steerMode && !['agy', 'droid'].includes(steerMode) ? { steering: { supported: true } } : {}), ...goalCap() } } : {}),
+        ? { _meta: { ...(steerMode && !['agy', 'droid', 'fx'].includes(steerMode) ? { steering: { supported: true } } : {}), ...goalCap() } } : {}),
       authMethods: [
         { id: 'fake.login', name: 'Fake login', description: 'run fake login' },
         // Terminal methods are only offered to clients that can run them (claude-agent-acp gates its logins the same way)
@@ -440,7 +450,12 @@ const app = acp.agent({ name: 'fake-agent' })
       ...(lateBanner ? { _meta: { piAcp: { startupInfo: lateBanner } } } : {}),
       // when cwd contains no-modes, mimic Grok: omit modes, forcing the client to use the registry's synthesized modes
       ...(params.cwd.includes('no-modes') ? {} : { modes: process.env.FAKE_MIRROR_MODES ? mirrorModes()
-        // FAKE_MIXED_MODES=claude|agy → that CLI's one list of permission levels and plan
+        // FAKE_MIXED_MODES=claude|agy|droid → that CLI's one list of permission levels and working mode; fx|fx-full → fx 0.0.18's three
+        // permission levels, started in `auto` or (its saved `permission_mode`) in `full-access`
+        : process.env.FAKE_MIXED_MODES?.startsWith('fx')
+          ? { currentModeId: process.env.FAKE_MIXED_MODES === 'fx-full' ? 'full-access' : 'auto', availableModes: ['auto', 'ask', 'full-access'].map(id => ({ id, name: id })) }
+        : process.env.FAKE_MIXED_MODES === 'droid'
+          ? { currentModeId: 'normal', availableModes: ['normal', 'spec', 'auto-low', 'auto-medium', 'auto-high'].map(id => ({ id, name: id })) }
         : process.env.FAKE_MIXED_MODES
           ? { currentModeId: 'default', availableModes: (process.env.FAKE_MIXED_MODES === 'agy' ? ['default', 'accept-edits', 'auto', 'plan']
             : ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']).map(id => ({ id, name: id })) }
@@ -697,7 +712,7 @@ const app = acp.agent({ name: 'fake-agent' })
       background = undefined;
     }
   })
-  .onRequest(acp.methods.agent.session.prompt, async ({ params, client }) => {
+  .onRequest(acp.methods.agent.session.prompt, async ({ params, client, requestId }) => {
     const sid = params.sessionId;
     prompted.add(sid);
     const full = params.prompt.map(p => (p.type === 'text' ? p.text : '')).join('');
@@ -718,6 +733,31 @@ const app = acp.agent({ name: 'fake-agent' })
         if (!cancelled.has(sid)) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `finished:${text} ` } });
       }
       return { stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn' };
+    }
+    if (steerMode === 'fx' && text.includes('fx finished')) {
+      const received = new Promise<void>(resolve => fxFinished.set(sid, resolve));
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first reply' } });
+      await received;
+      fxFinished.delete(sid);
+      return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 7, cacheReadTokens: 80, totalTokens: 107 } };
+    }
+    if (steerMode === 'fx' && fxFinished.has(sid)) {
+      fxFinished.get(sid)!();
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'second reply' } });
+      return { stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 5, cacheReadTokens: 90, totalTokens: 125 } };
+    }
+    if (steerMode === 'fx' && steerable.has(sid)) {
+      const meta = params._meta as { fx?: { steer?: boolean } } | undefined;
+      if (meta?.fx?.steer !== true) throw acp.RequestError.invalidRequest(undefined, 'a prompt while a turn runs must be a steer');
+      if (params.prompt.some(p => p.type !== 'text') || Buffer.byteLength(full) > 64 * 1024) {
+        throw acp.RequestError.invalidRequest(undefined, 'fx steering takes text blocks only, up to 64 KiB');
+      }
+      const outcome = new Promise<'absorbed' | 'dropped' | 'late'>(resolve => {
+        fxSteers.set(sid, [...fxSteers.get(sid) ?? [], { requestId, text, taken: false, done: resolve }]);
+      });
+      const result = await outcome;
+      if (result === 'late') throw acp.RequestError.invalidRequest(undefined, 'the turn ended before taking the steer');
+      return { stopReason: cancelled.has(sid) ? 'cancelled' : 'end_turn', _meta: { fx: { steering: result } } };
     }
     cancelled.delete(sid);
     // FAKE_STEERING=agy: a prompt while "slow" runs is a steer that carries the turn on, unless a card holds the turn
@@ -2213,6 +2253,7 @@ const app = acp.agent({ name: 'fake-agent' })
       } finally {
         steerable.delete(sid);
         steered.delete(sid);
+        finishFxSteers(sid, cancelled.has(sid));
       }
     }
 
@@ -2264,6 +2305,12 @@ const app = acp.agent({ name: 'fake-agent' })
           // A steered message is answered inside this turn, before the loop carries on
           const next = steered.get(sid)?.shift();
           if (next !== undefined) await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${next} ` } });
+          const fx = fxSteers.get(sid)?.find(s => !s.taken && s.text !== 'late');
+          if (fx) {
+            fx.taken = true;
+            await send({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: fx.text }, _meta: { fx: { steering: { requestId: fx.requestId } } } });
+            await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `steered:${fx.text} ` } });
+          }
           await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `${i} ` } });
           await new Promise(r => setTimeout(r, slowStepMs));
         }
@@ -2273,6 +2320,7 @@ const app = acp.agent({ name: 'fake-agent' })
         steerable.delete(sid);
         steered.delete(sid);
         compactingMidTurn.delete(sid);
+        finishFxSteers(sid, cancelled.has(sid));
         for (const reply of droidReplies.get(sid) ?? []) setTimeout(reply, 60);
         droidReplies.delete(sid);
         // codex-late: the steer is looked at only once this turn's response is on the wire

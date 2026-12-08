@@ -413,7 +413,7 @@ impl SessionManager {
         Some(l) => l.agent_controls().options,
         None => self.deps.store.load_controls(&s.id).await.map(|c| c.options).unwrap_or_default(),
       };
-      crate::acp::vendors::Vendor::of(agent).tidy_controls(&mut options);
+      crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent)).tidy_controls(&mut options);
       if !options.is_empty() {
         return options;
       }
@@ -481,7 +481,7 @@ impl SessionManager {
       return Some(cached.clone());
     }
     let mut shapes = st.prefs.model_shapes.as_ref().and_then(|s| s.get(agent).cloned())?;
-    let vendor = crate::acp::vendors::Vendor::of(agent);
+    let vendor = crate::acp::vendors::Vendor::of(st.registry.protocol_id(agent));
     for opts in shapes.values_mut() {
       vendor.tidy_controls(opts);
     }
@@ -537,6 +537,9 @@ impl SessionManager {
     if let Some(options) = probed {
       out.options = options;
     }
+    let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
+    vendor.tidy_modes(&mut out.modes);
+    vendor.tidy_controls(&mut out.options);
     out
   }
 

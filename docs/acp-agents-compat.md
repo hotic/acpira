@@ -49,6 +49,7 @@ Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): gro
 | Droid | `droid` 1.6.0 (bundled with the Factory desktop app 1.6.0) | built in (`droid exec --output-format acp`) | same |
 | Hermes Agent | `hermes-agent` 0.22.5 (git install, Python 3.14) | built in (`hermes acp`) | same |
 | Oh My Pi | `omp` 19.4.4 (`omp.sh/install` standalone binary) | built in (`omp acp`) | same |
+| FX | `fx` 0.0.18 (`fx.sh/setup.sh` standalone binary) | built in (`fx acp`) | same |
 
 Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 0.1.6-alpha.2, `svkozak/pi-acp` @ 0.0.33 (`src/acp/agent.ts`, `translate/bash.ts`, `session-store.ts`).
 
@@ -273,6 +274,38 @@ Open:
 
 - omp in a consult round: `plan` is its read-only mode, but a review question there still ends in `propose`, whose approval goes back to the caller as a question; with nobody approving, a small model (DeepSeek V4.1 Flash) kept proposing for minutes.
 - Windows: omp's `%LOCALAPPDATA%\omp` comes from its install script; omp has not run on Windows.
+
+## FX (fx 0.0.18)
+
+fx runs as `fx acp` from the standalone binary `fx.sh/setup.sh` drops in `~/.local/bin` (macOS and Linux, x86_64 and aarch64; no Windows build). Verified on macOS arm64 and Linux x86_64, including the musl engine on Alpine, through raw ACP and the sidecar with real turns on a custom OpenAI-compatible connection.
+
+| Fact | fx | Grade |
+|---|---|---|
+| discovery | the coding agent and the JSON viewer both print a bare version; only the coding agent lists an `acp` command in `--help` | verified |
+| `agentInfo` | `fx` 0.0.18 | verified |
+| `loadSession` / `sessionCapabilities` | true / `list resume close systemPrompt` | verified |
+| `promptCapabilities` | image + embeddedContext | verified |
+| client MCP servers | `http` only, no `sse`; a stdio server starts on the first prompt, not at `session/new` | verified |
+| client MCP limits | a stdio `command` must be absolute, HTTP must be HTTPS or loopback | source |
+| `authMethods` | none | verified |
+| signed out | `initialize` itself fails -32600 naming `fx login`; `is_auth` reads that text, so the notice offers the terminal login. `AI_GATEWAY_API_KEY` in the environment is enough for the handshake | verified |
+| modes | `auto` / `ask` / `full-access`, with `_meta.fx.permissionMode` (`auto` / `ask` / `yolo`) and no `_meta.kind`; the engine classes them `auto_review` / `standard` / `full_access` | verified |
+| mode behaviour | `auto` asks for neither shell nor writes; `ask` raises a card per change with allow once / allow this tool for the session / reject; `full-access` asks nothing | verified |
+| controls | `provider` and `model`, both `category: model` with provider first (the engine drops the provider's category); a `mode` select mirroring the modes; `effort` where the connection offers it | verified |
+| mode persistence | a pick is written to `~/.fx/settings.json` (`permission_mode`) and starts later sessions in any project; `FX_PERMISSION_MODE` overrides it for one process | verified |
+| tool calls | `shell` is `execute` with a command and a `command_result`; `write_file` / `edit_file` are `edit` with path and content / old-new strings; edit results carry text but no diff. Reads, glob and grep map to `read` / `search` | verified |
+| usage | the prompt response carries per-turn input / output / cache-read tokens; no `usage_update` or context snapshot was seen | verified |
+| cancel / restore | stop settles `cancelled` and the next prompt works; `session/resume` keeps the native id without duplicate turns, and `session/list` import replays and marks the record imported | verified |
+| `available_commands_update` | empty after `session/new` on this build, although the docs list `compact` | verified / source |
+| steering | `agentCapabilities._meta.fx.steering`; a text-only `session/prompt` with `_meta.fx.steer: true` (≤64 KiB) joins the running turn. A live user chunk echoes the request id on delivery. A summoned FX can acknowledge guidance through `ask_agent` then, before the final reply. The RPC returns `absorbed`, `dropped`, or -32600 if the turn ended first. The main session queues undelivered text; a summoned session reports it to the caller | verified |
+| sessions per process | one session and one running prompt per connection; an idle marked steer can run as an ordinary new turn | source / verified |
+| skills / rules | `.fx/skills` and the `skills` of `.agents`, `.claude`, `.codex`, in the project and the home; `AGENTS.md` from the cwd up to the home (exclusive) and `~/.fx/AGENTS.md`, not `~/.agents/AGENTS.md`, so the shared prompt is linked | source |
+| own MCP config | `~/.fx/mcp.json`, a project `.mcp.json` once approved | source |
+| update feed | `releases.fx.sh/latest.txt` (`v0.0.18`); `fx upgrade` updates in place, and fx upgrades itself unless `FX_AUTO_UPGRADE=0` | verified (feed) / source |
+
+Open:
+
+- Vercel's own gateway / login flow remains unverified.
 
 ## Open items (not yet verified)
 

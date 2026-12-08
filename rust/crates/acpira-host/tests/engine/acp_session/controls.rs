@@ -454,3 +454,36 @@ async fn antigravity_adopt_keeps_remembered_full_access_over_stale_pre_split_mod
   s2.adopt_controls(serde_json::from_value(json!({ "modeId": "auto", "config": {} })).unwrap()).await;
   assert_eq!(mode_view(&s2), (vec!["default".into(), "plan".into()], json!("default"), json!("auto")));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn droid_levels_split_off_with_spec_as_a_working_mode() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let log = dir.path().join("modes.log");
+  let h = Harness::for_agent(&fake, "droid", json!({ "env": { "FAKE_MIXED_MODES": "droid", "FAKE_MODE_LOG": log.to_string_lossy() } }));
+  let s = started(&h, "/tmp").await;
+  assert_eq!(mode_view(&s), (vec!["normal".into(), "spec".into()], json!("normal"), json!("ask")));
+
+  s.set_config("approval".into(), "full".into()).await.unwrap();
+  assert_eq!(wire_modes(&log), ["auto-high"]);
+  assert_eq!(mode_view(&s).2, json!("full"));
+  prompt(&s, "perm-meta").await;
+  let blocks = agent_blocks(&view(&s));
+  assert!(!blocks.iter().any(|b| b["type"] == "permission"));
+
+  // Spec runs as itself and keeps the approval level; returning to normal applies the picked level
+  s.set_mode("spec".into()).await.unwrap();
+  s.set_config("approval".into(), "auto-edit".into()).await.unwrap();
+  assert_eq!(wire_modes(&log), ["auto-high", "spec"]);
+  assert_eq!(mode_view(&s), (vec!["normal".into(), "spec".into()], json!("spec"), json!("auto-edit")));
+  s.set_mode("normal".into()).await.unwrap();
+  assert_eq!(wire_modes(&log), ["auto-high", "spec", "auto-low"]);
+  assert_eq!(mode_view(&s).1, json!("normal"));
+
+  // A mode update from Droid moves the approval select; pre-split prefs still migrate cleanly
+  prompt(&s, "mode:auto-medium").await;
+  assert_eq!(mode_view(&s), (vec!["normal".into(), "spec".into()], json!("normal"), json!("auto")));
+  let s2 = started(&h, "/tmp").await;
+  s2.adopt_controls(serde_json::from_value(json!({ "modeId": "auto-high", "config": {} })).unwrap()).await;
+  assert_eq!(mode_view(&s2), (vec!["normal".into(), "spec".into()], json!("normal"), json!("full")));
+}

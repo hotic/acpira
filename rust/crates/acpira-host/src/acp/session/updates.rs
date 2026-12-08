@@ -614,13 +614,15 @@ impl AcpSession {
     if let Some(thread) = session_id.strip_prefix("relay:")
       && let Some(r) = c.tree.relay_latest(thread)
     {
-      return Vendor::of(&r.harness.agent);
+      return Vendor::of(self.deps.registry.protocol_id(&r.harness.agent));
     }
     self.vendor
   }
 
-  /// Whether a Codex startup / config notice or MCP startup pseudo tool call should be dropped from the transcript
-  fn codex_drop(&self, c: &Core, session_id: &str, kind: &str, u: &Value) -> Option<CodexDrop> {
+  /// Whether a Codex startup / config notice or MCP startup pseudo tool call should be dropped from the transcript.
+  /// Child streams (`allow_toast == false`: summoned `relay:` and native Codex children) log MCP startup failures
+  /// without toasting, and root streams deduplicate identical failure toasts per session and engine.
+  fn codex_drop(&self, c: &mut Core, session_id: &str, kind: &str, u: &Value, allow_toast: bool) -> Option<CodexDrop> {
     if self.update_vendor(c, session_id) != Vendor::Codex {
       return None;
     }
