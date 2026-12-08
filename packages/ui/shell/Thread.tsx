@@ -8,7 +8,7 @@ import { cn } from '../ui/cn';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { QuietEntranceContext } from '../ui/Row';
 import { FollowContext, useBottomFollow } from '../chat/useBottomFollow';
-import { captureSliceScroll, landSlice, readerScrolling, type SliceScroll } from '../chat/sliceScroll';
+import { captureSliceScroll, landSlice, readerScrolling, resetReaderScroll, type SliceScroll } from '../chat/sliceScroll';
 import { SkipContext, useExchangeSkip } from '../chat/exchangeSkip';
 import { RecyclePauseContext, useExchangeRecycle } from '../chat/exchangeRecycle';
 import { AgentMessage } from '../chat/Turns';
@@ -122,16 +122,37 @@ function useExchangeWindow(
   return { start: effectiveStart, quiet, showFrom };
 }
 
+export const Thread = memo(function Thread(props: ThreadProps) {
+  // Replacing the scrollport detaches its WebKit tile backing on every switch. Key only the transcript so it gets
+  // fresh follow, windowing and recycle state without replacing the scroll layer.
+  // The right padding gives the scrollbar gutter back, aligning the transcript with the header and dock.
+  // Focusable so a press takes focus from the composer: VS Code refocuses the last focused element before ⌘C
+  // when the body has focus (pre/index.html, 1.143), which moved the selection into the composer and copied nothing.
+  return (
+    <div data-thread tabIndex={-1} className="thread-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
+      <Fragment key={props.session}>
+        <ThreadContent key={props.replayKey} {...props} />
+      </Fragment>
+    </div>
+  );
+});
+
 // Conversation flow: stick-to-bottom following happens on transcript changes (new content / streaming growth) and on async growth
 // (images, diagrams) until the user touches the thread; user actions like expand / collapse never touch the scroll position —
 // the toggle under the mouse stays put while the content below it moves. Scrolling away from the bottom releases the follow; scrolling back to the bottom restores it
-
-export const Thread = memo(function Thread({ session, fontSizes, turns, running, wide, replayKey, catchingUp, blobUrl, contentRef, commands, summons, subagents, forkedFrom, agents, agentId, onInspect, onPermission, onFailureAction, searchBridge }: ThreadProps) {
+function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, catchingUp, blobUrl, contentRef, commands, summons, subagents, forkedFrom, agents, agentId, onInspect, onPermission, onFailureAction, searchBridge }: ThreadProps) {
   const locale = useLocale();
   const appearance = useAppearance();
   const ref = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const bodyRef = useMergedRefs(contentRef, body);
+  // The parent DOM node exists by this ref callback; a ref on the parent itself would attach after the first bottom pin.
+  const attachScroller = useCallback((el: HTMLDivElement | null) => {
+    ref.current = (el?.parentElement ?? null) as HTMLDivElement | null;
+  }, []);
+  const bodyRef = useMergedRefs(contentRef, body, attachScroller);
+  useLayoutEffect(() => {
+    if (ref.current) resetReaderScroll(ref.current);
+  }, []);
   const lastPrompt = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.role === 'user') return turns[i];
     return undefined;
@@ -142,7 +163,7 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
   // Fade the lower edge while the reader is scrolled away from the bottom (thread-fade): text leaving the view above a
   // borderless dock row (the connecting notice) dissolves instead of being cut off flat. Driven by the follow state rather
   // than useScrollFade, whose content observer would flash the fade for a frame on every streamed chunk before the re-pin
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const sync = () => el.toggleAttribute('data-more-below', !follow.value);
@@ -255,7 +276,6 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
     pause: finding,
     pinned: pinnedExchanges,
     metricKey,
-    replayKey,
     rewrap: follow.rewrap,
   });
   const { showFrom } = window;
@@ -299,20 +319,14 @@ export const Thread = memo(function Thread({ session, fontSizes, turns, running,
       subagents={exchangeSubagents.get(slot.key)} onInspect={onInspect}
       onPermission={onPermission} onFailureAction={k === lastExchange ? onFailureAction : undefined} />);
   }
-  // The right padding gives the scrollbar gutter back, so the transcript's edges line up with the header and the dock.
-  // Focusable (tabIndex -1) so a press in the transcript takes focus off the composer: VS Code's webview runs ⌘C as
-  // execCommand('copy') after refocusing the last focused element whenever the body holds focus (pre/index.html, 1.143),
-  // which moved the selection into the composer and copied nothing
+  // The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
+  // plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css)
   return (
-    <div ref={ref} data-thread tabIndex={-1} className="thread-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
-      {/* The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
-          plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css) */}
-      <div key={replayKey} ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
-        {renderedExchanges}
-      </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
-    </div>
+    <div ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
+      {renderedExchanges}
+    </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
   );
-});
+}
 
 interface ExchangeTurn {
   ti: number;

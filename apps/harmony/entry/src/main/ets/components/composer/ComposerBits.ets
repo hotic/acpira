@@ -41,9 +41,18 @@ export struct FilledGlyph {
 export struct FastGlyph {
   @Param on: boolean = false;
   @Param extent: number = Cmp.chevron;
+  @Param ultra: boolean = false;
 
   build() {
-    if (this.on) {
+    if (this.ultra) {
+      Stack({ alignContent: Alignment.Start }) {
+        FilledGlyph({ name: 'zap', tint: $r('app.color.fast'), extent: this.extent * 24 / 33.5 })
+        FilledGlyph({ name: 'zap', tint: $r('app.color.fast'), extent: this.extent * 24 / 33.5 })
+          .translate({ x: this.extent * 9.5 / 33.5 })
+      }
+      .width(this.extent)
+      .height(this.extent)
+    } else if (this.on) {
       FilledGlyph({ name: 'zap', tint: $r('app.color.fast'), extent: this.extent })
     } else {
       Lucide({ name: 'zap', tint: $r('app.color.fg1'), extent: this.extent })

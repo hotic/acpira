@@ -4,7 +4,7 @@
 //! The host refuses that swap: the turn stops with the exhaustion as its error and the picked model is set back.
 
 use acpira_shared::transcript::{AccountQuota, SessionControls, TurnError};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 use serde_json::Value;
 
 use crate::i18n::tp;
@@ -85,6 +85,17 @@ pub(crate) fn reset_at(quota: &AccountQuota) -> Option<i64> {
   quota.windows.iter().filter(|w| w.remaining.0 <= 0.0).filter_map(|w| w.resets_at.as_deref().and_then(ms_of_iso)).max()
 }
 
+/// Omit redundant date components relative to `now`: today keeps only HH:MM, the same year drops the year
+fn format_reset(at: DateTime<Local>, now: DateTime<Local>) -> String {
+  if at.date_naive() == now.date_naive() {
+    at.format("%H:%M").to_string()
+  } else if at.year() == now.year() {
+    at.format("%m-%d %H:%M").to_string()
+  } else {
+    at.format("%Y-%m-%d %H:%M").to_string()
+  }
+}
+
 /// The turn's error: which model ran out and, when the account's quota tells, when it comes back. The kind is the one
 /// the account switch reads as quota exhaustion, so a configured fallback account carries the task on the same model
 pub(crate) fn turn_error(swap: &Swap, reset: Option<i64>) -> TurnError {
@@ -92,7 +103,7 @@ pub(crate) fn turn_error(swap: &Swap, reset: Option<i64>) -> TurnError {
   let core = swap.to.1.as_str();
   let message = match reset.and_then(DateTime::from_timestamp_millis) {
     Some(at) => {
-      let at = at.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string();
+      let at = format_reset(at.with_timezone(&Local), Local::now());
       tp("host.droidStandardExhaustedUntil", &[("model", model), ("core", core), ("at", &at)])
     }
     None => tp("host.droidStandardExhausted", &[("model", model), ("core", core)]),
@@ -163,5 +174,15 @@ mod tests {
     assert!(crate::acp::session::errors::is_quota_exhausted(&e));
     let at = ms_of_iso("2026-11-23T00:00:00.000Z");
     assert_ne!(turn_error(&swap, at).message, e.message);
+  }
+
+  #[test]
+  fn format_reset_omits_redundant_date_parts() {
+    use chrono::TimeZone;
+    let local = |y, m, d, hh, mm| Local.with_ymd_and_hms(y, m, d, hh, mm, 0).single().unwrap();
+    let now = local(2026, 12, 7, 22, 42);
+    assert_eq!(format_reset(local(2026, 12, 7, 23, 30), now), "23:30");
+    assert_eq!(format_reset(local(2026, 12, 8, 1, 43), now), "12-08 01:43");
+    assert_eq!(format_reset(local(2027, 1, 1, 0, 0), now), "2027-01-01 00:00");
   }
 }

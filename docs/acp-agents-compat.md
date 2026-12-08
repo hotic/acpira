@@ -10,7 +10,7 @@ Re-run the raw probes with `pnpm probe <agent> [--wait MS] [prompt]`; a temp `DS
 
 ## Codex / Claude (official ACP adapters)
 
-Both are npm-packaged adapters bundling the vendor runtime; the host reads versions off `package.json` files (`acp/adapterInfo.ts`), never by running the CLI. Verified 2026-09-23 against `@agentclientprotocol/codex-acp` 1.13.0 (bundled `@openai/codex` 0.155.1) and `@agentclientprotocol/claude-agent-acp` 0.81.0 (bundled `@anthropic-ai/claude-agent-sdk` 0.3.280), both via `PATH=/tmp/acp-adapters/node_modules/.bin`.
+Both are npm-packaged adapters bundling the vendor runtime; the host reads versions off `package.json` files (`acp/agents/adapter_info.rs`), never by running the CLI. Verified 2026-09-23 against `@agentclientprotocol/codex-acp` 1.13.0 (bundled `@openai/codex` 0.155.1) and `@agentclientprotocol/claude-agent-acp` 0.81.0 (bundled `@anthropic-ai/claude-agent-sdk` 0.3.280).
 
 | Fact | Codex (`codex-acp`) | Claude (`claude-agent-acp`) | Grade |
 |---|---|---|---|
@@ -30,14 +30,12 @@ Both are npm-packaged adapters bundling the vendor runtime; the host reads versi
 | boolean configOption | `fast-mode` (`model_config`) arrives as `type: 'boolean'` once the client advertises `session.configOptions.boolean` (otherwise a degraded off/on select); `set_config_option` carries a real boolean — the synthetic Off/On pair is host-side only | capability checked the same way; no boolean option advertised today | verified |
 | `_meta.permission` (v1) | request carries `{ version: 1, title, description? }` ("Run command?" / "Make edits?" / …), per-option `_meta.permission.description`; the card's quick buttons are the first `allow_once` / `reject_once` by kind — labels are display text only | same shape; ExitPlanMode's "Ready to code?" also sets `defaultToNo`, which makes the reject button the emphasized one | verified |
 | terminal output | always streams `_meta.terminal_output_delta` + `terminal_exit`; the completion `rawOutput { formatted_output, exit_code }` renders as its plain text (not JSON) once the client advertises `clientCapabilities._meta.terminal_output_delta` | `terminal` content + `_meta.terminal_info` / `terminal_output(_delta)` / `terminal_exit` on the same advertised flag | verified |
-| image output | `view_image` answers a `content` item holding a `resource_link` to the local PNG (`rawInput.path`, kind `read`); the host reads the file into the blob store via `saveImageFile` | base64 tool-result images arrive as `content` items carrying `{ type: 'image' }` → saved to the session blob dir under the content-hash name and rendered inline | verified |
+| image output | `view_image` answers a `content` item holding a `resource_link` to the local PNG (`rawInput.path`, kind `read`); the host reads the file into the blob store via `save_image_file` | base64 tool-result images arrive as `content` items carrying `{ type: 'image' }` → saved to the session blob dir under the content-hash name and rendered inline | verified |
 | `_meta.kind` on modes / mode options | `standard` / `auto_review` / `full_access`; `full_access` is shown with the warning glyph and, since 2026-10-12, the toolbar's short Full access label (`modeLabel`; the agent's name stays in the tooltip) | same set plus `plan` | verified |
 | plan review | `kind: 'switch_mode'` + `rawInput.plan` (toolCallId `plan-review:*`, "Implement this plan?", `implement_plan` allow_once / `revise_plan` reject_once) → `plan_document` linked to the permission card; reject resolves the card and marks the plan `rejected` | ExitPlanMode: `exit-plan-default` (allow_once), `exit-plan-*-auto` (allow_always), `reject` (reject_once), the option id returned verbatim | verified |
 | process teardown | killing the adapter takes the app-server and MCP children down; no orphans at idle | same for the native `claude` child | verified |
 
-Implemented consequences: the initialize request advertises `auth: { terminal: true }` unless the def opts out (`AgentDef.auth.terminal`, `acpira.agents.<id>.terminalAuth` — Devin opts out because its ACP process ignores a locally written login), `session.configOptions.boolean` and `_meta.terminal_output_delta`; `AuthMethodInfo.terminal` carries `args`/`env`; `SessionManager.login` runs terminal methods in a host terminal as `<binary> <agent args> <method args>` with `{ ...def.env, ...method.env }` and never sends them to `authenticate`; `session/list` pages through empty pages and retries a symlinked cwd with its realpath; boolean options become synthetic Off/On controls and `configOptionSetValue` sends the real boolean on every `set_config_option` path; `_meta.permission` v1 drives card title / description / `defaultToNo` emphasis and per-option details; `_meta` terminal output streams into the tool row and `{ formatted_output, exit_code }` receipts render as plain text; image payloads land in the session blob store under their content-hash names, and a `resource_link` to a local image file (Codex's `view_image` preview) is read through `saveImageFile` into the same store; `_meta.kind` marks `full_access` modes for the warning glyph; the settings page shows adapter / bundled-engine versions and the last launch stage (`ready` / `auth_required` / `handshake_failed` / `spawn_failed`).
-
-Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): grok, kimi, codex, opencode, dsh, pi — identical responses; devin additionally offered `devin-terminal-login` and is now opted out on purpose (`AgentDef.auth.terminal = false` — with `ACP_BACKEND=windsurf` the ACP process ignores the local login a terminal method would write); claude gains the two terminal methods above. No capability shrank anywhere.
+Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): grok, kimi, codex, opencode, dsh, pi — identical responses; devin additionally offered `devin-terminal-login` and is now opted out on purpose (`AgentDef.terminal_auth` false — with `ACP_BACKEND=windsurf` the ACP process ignores the local login a terminal method would write); claude gains the two terminal methods above. No capability shrank anywhere.
 
 ## Versions used
 
@@ -52,6 +50,7 @@ Regression check (2026-09-23, initialize only, vs. without `auth.terminal`): gro
 | Hermes Agent | `hermes-agent` 0.22.5 (git install, Python 3.14) | built in (`hermes acp`) | same |
 | AstraCode | `astracode-cli` 0.7.2-nolicense (`astracode --version`) | built in (`astracode acp`). Exec-server env is `ASTRACODE_EXEC_SERVER_URL`, so SSH local run is the generic stand-in. Not probed end to end | same |
 | Oh My Pi | `omp` 19.4.4 (`omp.sh/install` standalone binary) | built in (`omp acp`) | same |
+| FX | `fx` 0.0.18 (standalone binary from the [install script](https://fx.sh/setup.sh)) | built in (`fx acp`) | same |
 
 Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 0.1.6-alpha.2, `svkozak/pi-acp` @ 0.0.33 (`src/acp/agent.ts`, `translate/bash.ts`, `session-store.ts`).
 
@@ -68,7 +67,7 @@ Source checkouts consulted: `deepseek-ai/deepseek-harness` `packages/acp/acp` @ 
 | `authMethods` | one: `opencode-login` — "Run `opencode auth login` in the terminal" | **none** | one: `pi_terminal_login` (`type: terminal`, re-launch with `--terminal-login`) | verified |
 | `authenticate` semantics | returns `{}` for the known id; real login is the terminal command | no-op (credentials live in the DSH config / Web UI) | no-op; terminal login out of band | source |
 
-Consequences implemented: text attachments become marked-up `text` blocks when `embeddedContext` is false (`attachments.ts` `PromptCaps`); images are gated on the advertised flag except for agents declaring `AgentDef.prompt.imagesRegardless` (Grok); `session/close` is sent before the process is killed when `close` is advertised.
+Consequences implemented: text attachments become marked-up `text` blocks when `embeddedContext` is false (`acp/session/attachments.rs` `PromptCaps`); images are gated on the advertised flag except for agents declaring `AgentDef.images_regardless` (Grok); `session/close` is sent before the process is killed when `close` is advertised.
 
 ## session/new
 
@@ -99,10 +98,10 @@ Consequences implemented: text attachments become marked-up `text` blocks when `
 | `session/resume` | restores the native context, **no replay** | restores, no replay; requires the same `cwd` and reconnects the MCP declarations of the request | not offered | OpenCode verified · DSH source |
 | `session/load` | replays the whole history: `user_message_chunk`, `agent_thought_chunk` (whole thought in one chunk), `agent_message_chunk`, each with `messageId`; no `stop`, no `usage_update`; response carries `configOptions` | not offered | replays through the adapter's synthetic `tool_call`s for historic tools | OpenCode verified · Pi source |
 | `session/list` | newest first: `{ sessionId, cwd, title, updatedAt }`, filtered by `cwd` | `{ sessionId, cwd }` only — no title, no time | `{ sessionId, cwd, title, updatedAt }`, page size 50, numeric cursor, filtered by `cwd` (defaults to the last session's cwd) | verified · verified · source |
-| `-32602` on resume | not observed | `unknown session: <id>` (gone) · `session is already active: <id>` (locked) · `session is not resumable: <id>` (read-only) · `session cwd does not match: <cwd>` / MCP config errors (retryable failure) — classified in `sessionErrors.ts` `classifyRestoreError` | — | source |
+| `-32602` on resume | not observed | `unknown session: <id>` (gone) · `session is already active: <id>` (locked) · `session is not resumable: <id>` (read-only) · `session cwd does not match: <cwd>` / MCP config errors (retryable failure) — classified in `acp/transport/errors.rs` `classify_restore_error` | — | source |
 | `session/close` | `{}`; the session stays listable | `{}`; the session stays listable and resumable | not offered | verified |
 | `session/delete` | not offered | not offered | **removes the pi session file** — deliberately unused | source |
-| graceful exit | — | up to 5 s of its own teardown after `session/close` (`KILL_GRACE_MS` raised to 5 s) | — | source |
+| graceful exit | — | up to 5 s of its own teardown after `session/close` (`KILL_GRACE` in `acp/transport/process.rs`) | — | source |
 
 ## Host-path runs
 
@@ -148,7 +147,7 @@ Shared skills and prompts (the Shared tab's wiring, `agent_ext.rs` `AgentExt.sha
 - Grok 1.0.18's embedded docs: skills are scanned from `.agents/skills` at each tier (user and project) and deduplicated by name, and gitignore does not apply to skill roots; its global rules file is `~/.grok/AGENTS.md` (source).
 - Kimi 0.41.0 reads `~/.agents/skills` and `.agents/skills` (source).
 - Claude Code reads no `.agents/skills` at either level, so it gets per-skill symlinks; from 2.1.277 it reads a directory's `AGENTS.md` only when that directory has no `CLAUDE.md`, hence the `@AGENTS.md` import offered for a project `CLAUDE.md` (source).
-- DSH reads `$DSH_HOME/AGENTS.md` (default `~/.dsh/AGENTS.md`) as its global instruction file (`dsh-agent-instructions`, source); an earlier note here said it had none. Pi's is `~/.pi/agent/AGENTS.md` (source).
+- DSH reads `$DSH_HOME/AGENTS.md` (default `~/.dsh/AGENTS.md`) as its global instruction file (`dsh-agent-instructions`, source). Pi's is `~/.pi/agent/AGENTS.md` (source).
 - No agent reads `~/.agents/AGENTS.md` natively; each global instruction file is linked (Claude: imported) to it.
 
 Project `.agents/skills`, verified 2026-10-01: a temp git project with a marker skill `zz-acpira-probe` in `.agents/skills`, then `pnpm probe <agent> --wait 6000` without a prompt, checking `available_commands_update` (or Pi's `startupInfo`) for the marker.
@@ -242,7 +241,7 @@ Open:
 
 ## Oh My Pi (omp 19.4.4)
 
-omp runs as `omp acp` (its own server, not `pi-acp`) from the standalone binary `omp.sh/install` drops in `~/.local/bin`; its npm package's launcher needs bun. The same version handshakes identically on Linux x86_64 (`pcrun`, found through the registry's lookup).
+omp runs as `omp acp` (its own server, not `pi-acp`) from the standalone binary `omp.sh/install` drops in `~/.local/bin`; its npm package's launcher needs bun. The same version handshakes identically on Linux x86_64 (found through the registry's lookup).
 
 Probed but not built in, for lack of a usable personal sign-in:
 
@@ -277,6 +276,38 @@ Open:
 - omp in a consult round: `plan` is its read-only mode, but a review question there still ends in `propose`, whose approval goes back to the caller as a question; with nobody approving, a small model (DeepSeek V4.1 Flash) kept proposing for minutes.
 - Windows: omp's `%LOCALAPPDATA%\omp` comes from its install script; omp has not run on Windows.
 
+## FX (fx 0.0.18)
+
+fx runs as `fx acp` from the standalone binary its [install script](https://fx.sh/setup.sh) drops in `~/.local/bin` (macOS and Linux, x86_64 and aarch64; no Windows build). Verified on macOS arm64 and Linux x86_64, including the musl engine on Alpine, through raw ACP and the sidecar with real turns on a custom OpenAI-compatible connection.
+
+| Fact | fx | Grade |
+|---|---|---|
+| discovery | the coding agent and the JSON viewer both print a bare version; only the coding agent lists an `acp` command in `--help` | verified |
+| `agentInfo` | `fx` 0.0.18 | verified |
+| `loadSession` / `sessionCapabilities` | true / `list resume close systemPrompt` | verified |
+| `promptCapabilities` | image + embeddedContext | verified |
+| client MCP servers | `http` only, no `sse`; a stdio server starts on the first prompt, not at `session/new` | verified |
+| client MCP limits | a stdio `command` must be absolute, HTTP must be HTTPS or loopback | source |
+| `authMethods` | none | verified |
+| signed out | `initialize` itself fails -32600 naming `fx login`; `is_auth` reads that text, so the notice offers the terminal login. `AI_GATEWAY_API_KEY` in the environment is enough for the handshake | verified |
+| modes | `auto` / `ask` / `full-access`, with `_meta.fx.permissionMode` (`auto` / `ask` / `yolo`) and no `_meta.kind`; the engine classes them `auto_review` / `standard` / `full_access` | verified |
+| mode behaviour | `auto` asks for neither shell nor writes; `ask` raises a card per change with allow once / allow this tool for the session / reject; `full-access` asks nothing | verified |
+| controls | `provider` and `model`, both `category: model` with provider first (the engine drops the provider's category); a `mode` select mirroring the modes; `effort` where the connection offers it | verified |
+| mode persistence | a pick is written to `~/.fx/settings.json` (`permission_mode`) and starts later sessions in any project; `FX_PERMISSION_MODE` overrides it for one process | verified |
+| tool calls | `shell` is `execute` with a command and a `command_result`; `write_file` / `edit_file` are `edit` with path and content / old-new strings; edit results carry text but no diff. Reads, glob and grep map to `read` / `search` | verified |
+| usage | the prompt response carries per-turn input / output / cache-read tokens; no `usage_update` or context snapshot was seen | verified |
+| cancel / restore | stop settles `cancelled` and the next prompt works; `session/resume` keeps the native id without duplicate turns, and `session/list` import replays and marks the record imported | verified |
+| `available_commands_update` | empty after `session/new` on this build, although the docs list `compact` | verified / source |
+| steering | `agentCapabilities._meta.fx.steering`; a text-only `session/prompt` with `_meta.fx.steer: true` (≤64 KiB) joins the running turn. A live user chunk echoes the request id on delivery. A summoned FX can acknowledge guidance through `ask_agent` then, before the final reply. The RPC returns `absorbed`, `dropped`, or -32600 if the turn ended first. The main session queues undelivered text; a summoned session reports it to the caller | verified |
+| sessions per process | one session and one running prompt per connection; an idle marked steer can run as an ordinary new turn | source / verified |
+| skills / rules | `.fx/skills` and the `skills` of `.agents`, `.claude`, `.codex`, in the project and the home; `AGENTS.md` from the cwd up to the home (exclusive) and `~/.fx/AGENTS.md`, not `~/.agents/AGENTS.md`, so the shared prompt is linked | source |
+| own MCP config | `~/.fx/mcp.json`, a project `.mcp.json` once approved | source |
+| update feed | `releases.fx.sh/latest.txt` (`v0.0.18`); `fx upgrade` updates in place, and fx upgrades itself unless `FX_AUTO_UPGRADE=0` | verified (feed) / source |
+
+Open:
+
+- Vercel's own gateway / login flow remains unverified.
+
 ## Open items (not yet verified)
 
 - Antigravity (`agy acp`): a permission card, an `ask_question` card, `terminal-login` through the Notice, `session/list` import, and Linux / Windows.
@@ -288,17 +319,16 @@ Open:
 - OpenCode's `question.asked` → `elicitation/create` bridge (the plan found no such path in the source): a structured question could hang a turn without a card.
 - Pi `steer` / `follow_up` (in-flight instructions) and `session/fork` / `clone` / `get_tree` — none used yet; the host queue stands in.
 - DSH image acceptance per model route after a model switch (the flag is computed once at initialize).
-- Windows `.cmd` launch of `pi-acp` / `dsh` (npm shims) — `launch.ts` `spawnSpec` implements cross-spawn's escaping but has not run on a Windows machine.
-- Codex `session/list` empty pages — root-caused: the app-server stores the canonicalized thread cwd and the adapter string-compares it per page, so a symlinked project path filters every page to `[]` (each still carrying `nextCursor`). The host now pages through empty pages and retries once with `realpath(cwd)`; `scripts/probe/restore-host.ts codex` exercises exactly this on a `/var/folders` temp dir.
+- Windows `.cmd` launch of `pi-acp` / `dsh` (npm shims) — `platform/command.rs` `spawn_spec` implements cross-spawn's escaping but has not run on a Windows machine.
 - Codex `/$<name>` commands — the adapter publishes skill names like `$dig`; `/$dig` reaches Codex as plain text and how the app-server resolves it is unverified.
 - Codex `collaboration_mode` (default/plan) renders as a generic select; plan-mode proposals do reach the host as linked `plan_document` + permission cards (verified via `--plan`), but there is no dedicated plan-mode UI.
 - Codex read-only approval scope — `read-only` mode applies `workspaceWrite` with `$TMPDIR` / `/tmp` kept writable, so in-workspace and tmp writes pass without a card; only writes outside writable roots (or commands / network) raise `session/request_permission`.
-- Codex image output — `view_image` carries the file as a `resource_link` (rendered via `saveImageFile`, verified); whether any Codex tool emits inline `{ type: 'image' }` payloads (image generation) is unverified.
-- `steering` (`_session/steering`, advertised as `InitializeResponse._meta.steering.supported`): the host steers every peer that advertises it (`vendors/steering.rs`, behind the `acpira.steerQueued` setting), today Claude, Codex and the built-in agent (`acpira agent`, 2026-10-14 from its source and tests only: it answers `injected`, honours `idleBehavior: promptRequired` like claude-agent-acp and never starts a turn of its own; `docs/dev/builtin-agent.md`). Verified 2026-09-29 with `scripts/probe/steering.ts` (raw wire) and `scripts/probe/steering-host.ts` (through the sidecar), claude-agent-acp 0.83.0 on Sonnet and codex-acp 1.13.0 on GPT-6 Astra: a mid-turn steer answers `injected` at once, the running `session/prompt` settles once (`end_turn`) and the reply after the steer follows it. Claude does not kill a running tool: a steer sent during `sleep 10` waited for it, then the next generation took the instruction (source, claude-agent-acp 0.78.0 / 0.83.0 `steer`: pushed into the SDK input at priority `now`, `later` while a permission / elicitation waits; the echo is dropped). Idle, claude-agent-acp honours `_meta.steering.idleBehavior: 'promptRequired'` (`{ outcome: 'promptRequired', reason: 'noRunningTurn' }`, nothing started); codex-acp ignores it and answers `startedNewTurn`, running a turn no host `session/prompt` owns. Codex brackets every turn, that one included, with root `session_info_update` `_meta.codex.threadStatus` `{ type: 'active' }` … `{ type: 'idle' }`, the idle one ahead of the prompt response; the host reads that bracket to avoid and absorb the race (`docs/dev/protocol-gotchas.md`, follow-up queue). Antigravity (`agy acp` 1.5.12) does not advertise it either but takes a mid-turn `session/prompt` as a steer, which the host uses (Antigravity table below). Not advertised over ACP (source): Devin 3000.11.3 (its method table has no steering; a second prompt answers "A turn is already running"), Kimi 0.41.0 (steering exists in its TUI only), pi-acp 0.0.33 (pi's RPC has `steer`, the adapter only sends `prompt` / `abort`).
+- Codex image output — `view_image` carries the file as a `resource_link` (rendered via `save_image_file`, verified); whether any Codex tool emits inline `{ type: 'image' }` payloads (image generation) is unverified.
+- `steering` (`_session/steering`, advertised as `InitializeResponse._meta.steering.supported`): the host steers every peer that advertises it (`vendors/steering.rs`, behind the `acpira.steerQueued` setting), today Claude, Codex and the built-in agent (`acpira agent`, 2026-10-14 from its source and tests only: it answers `injected`, honours `idleBehavior: promptRequired` like claude-agent-acp and never starts a turn of its own; `docs/dev/builtin-agent.md`). Verified 2026-09-29 with `scripts/probe/steering.ts` (raw wire) and `scripts/probe/steering-host.ts` (through the sidecar), claude-agent-acp 0.83.0 on Sonnet and codex-acp 1.13.0 on GPT-6 Astra: a mid-turn steer answers `injected` at once, the running `session/prompt` settles once (`end_turn`) and the reply after the steer follows it. Claude does not kill a running tool: a steer sent during `sleep 10` waited for it, then the next generation took the instruction (source, claude-agent-acp 0.78.0 / 0.83.0 `steer`: pushed into the SDK input at priority `now`, `later` while a permission / elicitation waits; the echo is dropped). Idle, claude-agent-acp honours `_meta.steering.idleBehavior: 'promptRequired'` (`{ outcome: 'promptRequired', reason: 'noRunningTurn' }`, nothing started); codex-acp ignores it and answers `startedNewTurn`, running a turn no host `session/prompt` owns. Codex brackets every turn, that one included, with root `session_info_update` `_meta.codex.threadStatus` `{ type: 'active' }` … `{ type: 'idle' }`, the idle one ahead of the prompt response; the host reads that bracket to avoid and absorb the race (`docs/dev/protocol-gotchas.md`, follow-up queue). Antigravity (`agy acp` 1.5.12) does not advertise it either but takes a mid-turn `session/prompt` as a steer, which the host uses (Antigravity table above). Not advertised over ACP (source): Devin 3000.11.3 (its method table has no steering; a second prompt answers "A turn is already running"), Kimi 0.41.0 (steering exists in its TUI only), pi-acp 0.0.33 (pi's RPC has `steer`, the adapter only sends `prompt` / `abort`).
 
 ## JetBrains AIR extensions (2026-09-23)
 
-The host advertises `_meta.jetbrains.air = { version: 1, capabilities: ['nativeSubagentSessions', 'sessionFailure', 'asyncTasks'] }` at `initialize` (`nativeSubagentSessions` only when `AgentDef.subagents !== false`). Evidence files live in `/tmp/acp-adapters/evidence/b3-*`.
+The host advertises `_meta.jetbrains.air = { version: 1, capabilities: ['nativeSubagentSessions', 'sessionFailure', 'asyncTasks'] }` at `initialize` (`nativeSubagentSessions` unless `AgentDef.subagents` is false).
 
 | extension | Claude (claude-agent-acp 0.81.0) | Codex (codex-acp 1.13.0) | status |
 |---|---|---|---|

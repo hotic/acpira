@@ -485,6 +485,12 @@ mod tests {
     assert!(c.overrides.is_empty());
     let (p, m) = target("custom", "my-model");
     assert_eq!(compose(&pl, &lib, Some((&p, &m))).variant, "base");
+    let (p, m) = target("openai", "gpt-5.6-sol");
+    assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), "base");
+    let (p, m) = target("custom", "gw/gpt-6.2-sol");
+    let c = compose(&pl, &lib, Some((&p, &m)));
+    assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt", "1"));
+    assert!(c.text.contains("## Execution\n- Bias toward action"));
     let (p, mut m) = target("custom", "gw/Claude-Opus-5-5");
     assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), "claude");
     m.family = Some("deepseek".into());

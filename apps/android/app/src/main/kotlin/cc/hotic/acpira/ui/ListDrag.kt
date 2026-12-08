@@ -42,6 +42,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -94,8 +95,10 @@ class ListDrag {
   var preview by mutableStateOf<(@Composable () -> Unit)?>(null)
     private set
 
-  /** A row taking drops: its bounds in the root, and the target it names for the held item at a height in it */
-  internal class Zone(var bounds: Rect, var resolve: (ListDragItem, Float, Float) -> ListDropTarget?)
+  /** A row taking drops: its placed coordinates, and the target it names for the held item at a height in it */
+  internal class Zone(var coords: LayoutCoordinates?, var resolve: (ListDragItem, Float, Float) -> ListDropTarget?) {
+    fun bounds(): Rect? = coords?.takeIf { it.isAttached }?.boundsInRoot()
+  }
   internal val zones = HashMap<Any, Zone>()
 
   /** The held row kept composed in the lazy list while it scrolls out of view, or its gesture would end with it */
@@ -116,8 +119,15 @@ class ListDrag {
   internal fun move(root: Offset) {
     finger = root
     val item = held ?: return
-    val zone = zones.values.firstOrNull { it.bounds.contains(root) }
-    over = zone?.resolve?.invoke(item, root.y - zone.bounds.top, zone.bounds.height)
+    var hit: ListDropTarget? = null
+    for (zone in zones.values) {
+      val b = zone.bounds() ?: continue
+      if (b.contains(root)) {
+        hit = zone.resolve(item, root.y - b.top, b.height)
+        break
+      }
+    }
+    over = hit
   }
 
   /** The finger lifted: the drop runs when it names a target, and the drag ends either way */
@@ -139,13 +149,13 @@ class ListDrag {
  * [key] names the zone among the list's
  */
 fun Modifier.dropZone(drag: ListDrag, key: Any, resolve: (ListDragItem, Float, Float) -> ListDropTarget?): Modifier = composed {
-  val zone = remember(drag, key) { ListDrag.Zone(Rect.Zero, resolve) }
+  val zone = remember(drag, key) { ListDrag.Zone(null, resolve) }
   zone.resolve = resolve
   DisposableEffect(drag, key) {
     drag.zones[key] = zone
     onDispose { if (drag.zones[key] === zone) drag.zones.remove(key) }
   }
-  onGloballyPositioned { zone.bounds = it.boundsInRoot() }
+  onPlaced { zone.coords = it }
 }
 
 /**
@@ -160,15 +170,26 @@ fun Modifier.listDrag(
   onDrop: (ListDragItem, ListDropTarget) -> Unit,
   preview: @Composable () -> Unit,
 ): Modifier = composed {
-  var coords by remember { mutableStateOf<LayoutCoordinates?>(null) }
   val haptics = LocalHapticFeedback.current
   val press by rememberUpdatedState(onLongPress)
+  if (item == null) {
+    return@composed pointerInput(Unit) {
+      detectDragGesturesAfterLongPress(
+        onDragStart = {
+          haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+          press()
+        },
+        onDrag = { _, _ -> },
+      )
+    }
+  }
+  val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
   val lift by rememberUpdatedState(onLift)
   val drop by rememberUpdatedState(onDrop)
   val card by rememberUpdatedState(preview)
   // The lazy list's item this row is (null outside one): pinned while it is held
   val pinnable = LocalPinnableContainer.current
-  onGloballyPositioned { coords = it }.pointerInput(drag, item) {
+  onPlaced { coords[0] = it }.pointerInput(drag, item) {
     var travelled = Offset.Zero
     detectDragGesturesAfterLongPress(
       onDragStart = {
@@ -179,18 +200,17 @@ fun Modifier.listDrag(
       onDrag = { change, amount ->
         change.consume()
         travelled += amount
-        val dragged = item ?: return@detectDragGesturesAfterLongPress
         if (drag.held == null && travelled.getDistance() > viewConfiguration.touchSlop) {
           lift()
-          drag.lift(dragged, pinnable?.pin()) { card() }
+          drag.lift(item, pinnable?.pin()) { card() }
         }
-        val at = coords ?: return@detectDragGesturesAfterLongPress
+        val at = coords[0]?.takeIf { it.isAttached } ?: return@detectDragGesturesAfterLongPress
         if (drag.held != null) drag.move(at.localToRoot(change.position))
       },
       onDragEnd = {
-        drag.end { item, target ->
+        drag.end { heldItem, target ->
           haptics.play(Haptic.Drop)
-          drop(item, target)
+          drop(heldItem, target)
         }
       },
       onDragCancel = { drag.end(null) },
@@ -204,7 +224,7 @@ fun Modifier.listDrag(
  * over the list, so the band starts where the rows show
  */
 fun Modifier.listDragAutoScroll(drag: ListDrag, state: LazyListState, insetTop: Dp, insetBottom: Dp): Modifier = composed {
-  var bounds by remember { mutableStateOf(Rect.Zero) }
+  val coords = remember { arrayOfNulls<LayoutCoordinates>(1) }
   val density = LocalDensity.current
   val holding = drag.held != null
   LaunchedEffect(holding) {
@@ -221,6 +241,7 @@ fun Modifier.listDragAutoScroll(drag: ListDrag, state: LazyListState, insetTop: 
       // The rows moved last frame: what lies under the finger now
       drag.refresh()
       val y = drag.finger.takeIf { it != Offset.Unspecified }?.y ?: continue
+      val bounds = coords[0]?.takeIf { it.isAttached }?.boundsInRoot() ?: continue
       val upper = bounds.top + top
       val lower = bounds.bottom - bottom
       // How deep into the band the finger is, 0 at its inner line and 1 at the edge (or past it)
@@ -232,7 +253,7 @@ fun Modifier.listDragAutoScroll(drag: ListDrag, state: LazyListState, insetTop: 
       if (depth != 0f) state.scrollBy(depth * kotlin.math.abs(depth) * max * dt)
     }
   }
-  onGloballyPositioned { bounds = it.boundsInRoot() }
+  onPlaced { coords[0] = it }
 }
 
 private const val NANOS_PER_SECOND = 1_000_000_000f

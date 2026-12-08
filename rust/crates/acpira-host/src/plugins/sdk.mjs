@@ -231,6 +231,11 @@ export function plugin(options = {}) {
     accounts: {
       set: accounts => request('accounts/set', { accounts }),
     },
+    // Remote-access relays this plugin overlays in memory beside gateway.json; each call replaces this plugin's list
+    relays: {
+      set: params => request('relays/set', Array.isArray(params) ? { relays: params } : (params ?? { relays: [] })),
+      status: () => request('relays/status', {}),
+    },
     // Another plugin's method
     call: (plugin, method, params) => request('plugin/call', { plugin, method, params }),
     // Freeze, check and switch to this plugin's local source folder when it changed
@@ -365,6 +370,7 @@ function context(p, info, signal) {
     model: p.model,
     providers: p.providers,
     accounts: p.accounts,
+    relays: p.relays,
     request: p.request,
     plugins: {
       // A plugin of `optionalDependencies` (or `dependencies`): undefined when it is not in effect

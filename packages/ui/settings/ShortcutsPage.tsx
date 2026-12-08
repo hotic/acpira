@@ -16,6 +16,7 @@ import type { SettingsView } from '@acpira/shared/settings';
 import { macOS, useDesktop } from '../desktop';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
+import { ShortcutHint } from '../ui/ShortcutHint';
 import { imeKey } from '../ui/ime';
 import { ItemRow, Note, SearchBox, Section } from '../chrome/controls';
 import type { SettingsHandlers } from './SettingsShell';
@@ -162,11 +163,8 @@ export function ShortcutsPage({ settings, on }: { settings: SettingsView; on: Se
                 </IconButton>
               )}
               {formatted ? (
-                <span
-                  className="inline-flex h-ctl-sm items-center rounded-md border border-line bg-chip px-2 text-3 text-fg-2 tabular-nums"
-                  style={macOS ? { fontFamily: '-apple-system, BlinkMacSystemFont, var(--font)', letterSpacing: '0.04em' } : undefined}
-                >
-                  {formatted}
+                <span className="inline-flex h-ctl-sm items-center rounded-md border border-line bg-chip px-2 text-3 text-fg-2 tabular-nums">
+                  <ShortcutHint value={formatted} />
                 </span>
               ) : (
                 <span className="inline-flex h-ctl-sm items-center text-3 text-fg-3">{t('settings.shortcuts.unset')}</span>

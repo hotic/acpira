@@ -187,6 +187,12 @@
   --fade-top: 0px;
   --fade-bottom: calc(var(--gap) * 2);
   &[data-more-above] { --fade-top: calc(var(--gap) * 2); }
+  .acp-shell:not([data-backdrop]) &::after {
+    /* The sticky strip and scrollport can snap to different pixels at fractional zoom. Paint solid on both
+       sides of the clip without extending the scroll range or covering the scrollbar gutter. */
+    background: linear-gradient(to top, var(--edge-surface) var(--spacing), transparent);
+    box-shadow: 0 var(--spacing) var(--edge-surface);
+  }
   /* Sticky stops at the content edge. Cover the list's bottom padding too, or rows reappear below the fade. */
   &.pb-gap::after { translate: 0 var(--gap); }
   [data-backdrop] & {
@@ -244,9 +250,10 @@
      still paints. This WebKit-only property leaves Chromium's off-screen optimization intact. */
   @supports (-webkit-nbsp-mode: space) {
     [data-session] { content-visibility: visible; }
-    /* Nested auto regions can paint a blank reply for one frame when a session opens.
-       Let the process chunks skip off-screen rows inside these exchanges. */
-    [data-exchange][data-seen]:has([data-chunk]) { content-visibility: visible; }
+    /* WebKit can paint a visible exchange or process chunk blank for a frame when content-visibility: auto activates
+       or a history slice shifts it before scrollTop catches up; exchange and chunk recycling bound long threads. */
+    [data-exchange][data-seen],
+    .process-content[data-chunk][data-seen] { content-visibility: visible; }
   }
 
   /* Transcript and to-do dock rows put the icon's box on the text edge, so row icons and the prose or composer text around

@@ -24,6 +24,9 @@ class WidgetDocTest {
     assertTrue(doc.contains("sendPrompt: function (text)"))
     assertTrue(doc.contains("document.currentScript.remove()"))
     assertTrue(doc.contains("""var TOKEN = "tok-1""""))
+    assertTrue(doc.contains("overflow-wrap: break-word;"))
+    assertTrue(doc.contains("__acpiraSetFit"))
+    assertTrue(WidgetDoc.fit(enabled = false).contains("false"))
     assertTrue(doc.contains("""<\/script>"""))
     assertTrue(doc.endsWith("""<p class="text-muted-foreground">hi</p>"""))
   }

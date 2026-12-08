@@ -27,6 +27,8 @@ pub(crate) struct PendingPermission {
   pub node_id: Option<String>,
   /// A plugin's `permission` hook asked for a card: no later switch to yolo answers it
   pub insist: bool,
+  /// The remote tool and owner covered by the card's explicit session-allow option.
+  pub remote_grant: Option<(Option<String>, String)>,
 }
 
 pub(crate) enum QuestionReply {
@@ -58,6 +60,8 @@ pub(crate) struct PermissionGate {
   /// yolo mode: requests are answered with their best allow option instead of a card, unless that choice is ambiguous
   /// (`auto_allow`)
   pub auto_approve: bool,
+  /// Grants never cross the boundary between the root and a summoned thread.
+  pub remote_allowed: HashSet<(Option<String>, String)>,
 }
 
 /// Open question cards (elicitation forms, Grok interviews)

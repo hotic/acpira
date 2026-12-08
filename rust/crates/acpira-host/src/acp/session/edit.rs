@@ -163,9 +163,10 @@ impl AcpSession {
       } else {
         false
       };
-      let asked = settings.mode_id.clone().or_else(|| controls.mode_id.clone()).unwrap_or_else(|| access::REST.to_owned());
+      let rest = access::rest_of(levels);
+      let asked = settings.mode_id.clone().or_else(|| controls.mode_id.clone()).unwrap_or_else(|| rest.to_owned());
       level_mode = Some(if has_approval && access::is_level_mode(levels, &asked) {
-        access::REST.to_owned()
+        rest.to_owned()
       } else {
         access::shown_mode(levels, access, &asked)
       });

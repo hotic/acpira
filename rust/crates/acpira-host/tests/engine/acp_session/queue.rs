@@ -113,7 +113,7 @@ async fn send_now_cancels_the_active_turn_sends_the_selected_payload_once_and_ke
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn send_now_during_attachment_staging_waits_for_the_cancelled_staging() {
+async fn send_now_during_attachment_staging_drops_the_staging_and_goes_out() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
@@ -122,17 +122,12 @@ async fn send_now_during_attachment_staging_waits_for_the_cancelled_staging() {
   until(|| view(&s)["running"] == true, 5000).await;
   prompt(&s, "priority").await;
   let qid = view(&s)["queued"][0]["id"].as_str().unwrap().to_owned();
-  let send = tokio::spawn({
-    let s = s.0.clone();
-    async move { s.send_queued(&qid).await }
-  });
-  until(|| view(&s)["queued"][0]["sending"] == true, 5000).await;
-  assert_eq!(view(&s)["turns"], json!([]));
-  expect_match(&view(&s)["queued"][0], json!({ "text": "priority", "sending": true }));
+  s.send_queued(&qid).await.ok();
+  // The attachment read is still blocked: the entry does not wait for it
+  let sent = settles(|| !s.is_running() && view(&s)["queued"].is_null() && turn_count(&s) == 2, 5000).await;
   gate.release();
   running.await.unwrap();
-  send.await.unwrap().ok();
-  until(|| !s.is_running() && view(&s)["queued"].is_null(), 5000).await;
+  assert!(sent, "send-now waited for the staging read");
   let users: Vec<Value> = view(&s)["turns"].as_array().unwrap().iter().filter(|t| t["role"] == "user").map(|t| t["text"].clone()).collect();
   assert_eq!(users, [json!("priority")]);
 }

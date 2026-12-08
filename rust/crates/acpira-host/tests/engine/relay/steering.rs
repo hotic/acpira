@@ -2,6 +2,12 @@
 
 use super::*;
 
+async fn worker(dir: &std::path::Path, agent: &str) -> Arc<Roster> {
+  let roster = Arc::new(Roster::new(dir));
+  roster.save(&json!([{ "name": "Worker", "agent": agent, "mode": "work", "when": "edits" }])).await.unwrap();
+  roster
+}
+
 async fn steer_round(agent: &str, mode: &str, expected: &str) {
   let fake = fake_or_skip!();
   // The caller has no steering capability. Only the child's handshake and dialect count.
@@ -9,8 +15,7 @@ async fn steer_round(agent: &str, mode: &str, expected: &str) {
   let mut settings = fake.setting_as("fake", json!({}));
   settings[agent] = fake.setting_as(agent, json!({ "env": { "FAKE_STEERING": mode, "FAKE_AGENT_VERSION": "1.5.12" } }))[agent].clone();
   h.deps.registry = Arc::new(acpira_host::acp::agents::registry::AgentRegistry::new(&settings));
-  let roster = Arc::new(Roster::new(h.dir.path()));
-  roster.save(&json!([{ "name": "Worker", "agent": agent, "mode": "work", "when": "edits" }])).await.unwrap();
+  let roster = worker(h.dir.path(), agent).await;
   let s = Disposing(h.session("/tmp"));
   s.start().await;
   let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow")).await);
@@ -49,6 +54,57 @@ async fn a_prompt_steer_keeps_the_summoned_round_until_its_own_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn fx_acknowledges_delivery_on_its_echo_before_the_summoned_round_ends() {
+  steer_round("fx", "fx", "steered:also check the door").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fx_drains_a_steer_that_started_after_the_native_turn_and_counts_both_replies() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "fx", json!({ "env": { "FAKE_STEERING": "fx" } }));
+  let roster = worker(h.dir.path(), "fx").await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "fx finished")).await);
+  let thread = thread_of(&sent);
+  let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "follow up") }).await);
+  assert!(ok && reply.contains("second reply"), "{reply}");
+  let nodes = nodes(&s);
+  assert_eq!(nodes.len(), 1);
+  let raw = s.subagent_transcript(nodes[0]["id"].as_str().unwrap()).unwrap().0;
+  let turns: Value = serde_json::from_str(raw.0.get()).unwrap();
+  let turn = turns.as_array().unwrap().last().unwrap();
+  expect_match(&turn["usage"], json!({ "input": 220, "output": 12, "cachedRead": 170 }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fx_returns_oversized_and_dropped_guidance_without_delivering_either() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let log = dir.path().join("prompts.jsonl");
+  let h = Harness::for_agent(&fake, "fx", json!({ "env": { "FAKE_STEERING": "fx", "FAKE_PROMPT_LOG": log } }));
+  let roster = worker(h.dir.path(), "fx").await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow tool")).await);
+  let thread = thread_of(&sent);
+  let steer = |text: &str| AskArgs { thread: Some(thread.clone()), ..send_off("", text) };
+  let (ok, why) = last_text(&run(&s, &roster, 0, steer(&"界".repeat(22_000))).await);
+  assert!(!ok && why.contains("64 KiB"), "{why}");
+  assert!(!std::fs::read_to_string(&log).unwrap().contains('界'));
+  let cancel = async {
+    until(|| std::fs::read_to_string(&log).unwrap_or_default().contains("untaken guidance"), 5000).await;
+    s.cancel_subagent(nodes(&s)[0]["id"].as_str().unwrap()).await;
+  };
+  let (result, ()) = tokio::join!(run(&s, &roster, 0, steer("untaken guidance")), cancel);
+  let (ok, why) = last_text(&result);
+  assert!(!ok && why.contains("before taking"), "{why}");
+  let node = &nodes(&s)[0];
+  let turns = s.subagent_transcript(node["id"].as_str().unwrap()).unwrap().0;
+  assert!(!turns.0.get().contains("untaken guidance"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_late_codex_steer_keeps_its_round_until_the_detached_reply() {
   steer_round("codex", "codex-late", "detached:also check the door").await;
 }
@@ -56,21 +112,25 @@ async fn a_late_codex_steer_keeps_its_round_until_the_detached_reply() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_steer_is_never_acknowledged_or_replayed() {
   let fake = fake_or_skip!();
-  for (mode, reason) in [("idle", "no longer taking guidance"), ("fail", "refused by fixture")] {
-    let h = Harness::new(&fake, json!({ "env": { "FAKE_STEERING": mode } }));
-    let roster = roster(h.dir.path()).await;
+  for (agent, mode, guidance, reason) in [
+    ("fake", "idle", "check again", "no longer taking guidance"),
+    ("fake", "fail", "check again", "refused by fixture"),
+    ("fx", "fx", "late", "the turn ended before taking the steer"),
+  ] {
+    let h = Harness::for_agent(&fake, agent, json!({ "env": { "FAKE_STEERING": mode } }));
+    let roster = worker(h.dir.path(), agent).await;
     let s = Disposing(h.session("/tmp"));
     s.start().await;
-    let (_, sent) = last_text(&run(&s, &roster, 0, send_off("fake-worker", "slow")).await);
+    let (_, sent) = last_text(&run(&s, &roster, 0, send_off("worker", "slow")).await);
     let thread = thread_of(&sent);
-    let (ok, refusal) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", "check again") }).await);
+    let (ok, refusal) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..send_off("", guidance) }).await);
     assert!(!ok && refusal.contains(reason), "{refusal}");
     let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
-    assert!(ok && reply.contains("49") && !reply.contains("check again"), "{reply}");
+    assert!(ok && reply.contains("49") && !reply.contains(guidance), "{reply}");
     let list = nodes(&s);
     assert_eq!(list.len(), 1);
     let turns = s.subagent_transcript(list[0]["id"].as_str().unwrap()).unwrap().0;
-    assert!(!turns.0.get().contains("check again"));
+    assert!(!turns.0.get().contains(guidance));
   }
 }
 

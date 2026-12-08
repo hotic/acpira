@@ -435,14 +435,22 @@ mod tests {
 
   #[test]
   fn a_live_update_carries_the_content_state_and_the_end_dismisses() {
-    let state = LiveState { title: "Fix the build".into(), status: None, line: Some("Add a test".into()), count: Some("To-do 1/3".into()), since: Some(1_700_000_000_000) };
+    let state = LiveState {
+      title: "Fix the build".into(),
+      status: None,
+      line: Some("Add a test".into()),
+      count: Some("To-do 1/3".into()),
+      done: Some(1),
+      total: Some(3),
+      since: Some(1_700_000_000_000),
+    };
     let p = live_payload(&LiveNote { session_id: "s1".into(), state: state.clone(), ended: false }, 1_700_000_100);
     assert_eq!(
       p,
       json!({ "aps": {
         "timestamp": 1_700_000_100u64,
         "event": "update",
-        "content-state": { "title": "Fix the build", "line": "Add a test", "count": "To-do 1/3", "since": 1_700_000_000_000i64 },
+        "content-state": { "title": "Fix the build", "line": "Add a test", "count": "To-do 1/3", "done": 1, "total": 3, "since": 1_700_000_000_000i64 },
       } })
     );
     let p = live_payload(&LiveNote { session_id: "s1".into(), state, ended: true }, 1_700_000_100);

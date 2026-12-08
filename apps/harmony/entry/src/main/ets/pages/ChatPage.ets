@@ -9,7 +9,13 @@ import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanRev
 import { ModelChoices } from '../logic/ModelChoices';
 import { MentionPersona, SlashCommands } from '../logic/SlashCommands';
 import { Lucide } from '../components/Glyphs';
-import { AgentMessage, UserBubble } from '../components/TurnViews';
+import {
+  AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
+} from '../components/TurnViews';
+import { LazyDataSource } from '../store/LazyDataSource';
+import { processLook } from '../store/Prefs';
+import { CodexSplit } from '../logic/Folding';
+import { Placement } from '../logic/Subagents';
 import { Composer } from '../components/Composer';
 import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble } from '../components/Dock';
 import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
@@ -17,7 +23,6 @@ import { GooLayer } from '../components/composer/GooLayer';
 import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { topFade } from '../components/Chrome';
-import { turnKey } from '../store/Thread';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
 // dock under it (Chat/Dock.swift: question, alert, the prompt being edited, the composer), the to-do card floating over
@@ -73,21 +78,31 @@ export struct ChatPage {
   /** The gesture under way began on a thread too short to scroll (only a pull down at its top asks), and has asked */
   private shortPull: boolean = false;
   private pulled: boolean = false;
+  private rowSource: LazyDataSource<ThreadRow> = new LazyDataSource<ThreadRow>();
 
   aboutToAppear(): void {
     this.model.thread.follow(this.model.view);
     this.shown = shownOf(this.model.view);
     this.windows = this.model.windows;
     this.fill = Metrics.earlierFill;
+    this.syncRows();
+  }
+
+  private syncRows(): ThreadRow[] {
+    const next = buildThreadRows(this.model.view, this.model.thread.subagents, processLook.hidden);
+    this.rowSource.replace(next, (r: ThreadRow) => r.key);
+    return next;
   }
 
   @Monitor('model.view')
   onView(): void {
     const view = this.model.view;
     this.model.thread.follow(view);
-    // A monitor runs before the rows update: the list still lays `held` out
+    // Capture the previously laid-out rows before updating the LazyForEach source
     const held = this.shown;
+    const prevRows = this.rowSource.all();
     this.shown = shownOf(view);
+    const nextRows = this.syncRows();
     const moved = view !== undefined && held.id === view.id && (held.ahead !== this.shown.ahead || held.cut !== this.shown.cut);
     // A whole view from the engine, not a patch or a part in front: a fresh window may be filled again
     const fresh = this.windows !== this.model.windows;
@@ -105,7 +120,7 @@ export struct ChatPage {
         this.scroller.scrollEdge(Edge.Bottom);
       }, 0);
     } else if (moved) {
-      this.holdPlace(held);
+      this.holdPlace(held, prevRows, nextRows);
     }
     if ((fresh || moved) && this.fill > 0 && this.shown.head > 0) {
       // Once the list has laid the new rows out (a list already on the page reports no layout of its own)
@@ -114,43 +129,50 @@ export struct ChatPage {
   }
 
   /**
-   * The view's window moved (earlier turns came in front, the first turn got its leading blocks, or the engine sent the
-   * session's tail again) while the reader is away from the end: the first turn in sight keeps its place. List indices
-   * shift with the turns in front and ForEach keeps no position, so the list jumps to the same turn's new index in the
-   * layout that brings the new rows. The row keeps its bottom edge, since a cut turn grows at its head
+   * The view's window moved while the reader is away from the end: keep the first visible content row anchored in
+   * place by matching its key (or turn index for a cut turn growing at its head) in the updated LazyForEach row list.
    */
-  private holdPlace(held: Shown): void {
-    const row = Math.max(this.first, held.head);
-    const turn = row - held.head;
-    // The same turn in the new view, by its index in the session
-    const next = turn + held.ahead - this.shown.ahead;
+  private holdPlace(held: Shown, prevRows: ThreadRow[], nextRows: ThreadRow[]): void {
+    const rowIdx = Math.max(this.first, held.head);
+    if (rowIdx >= prevRows.length) {
+      return;
+    }
+    const anchor = prevRows[rowIdx];
+    if (anchor.turnAt < 0) {
+      return;
+    }
+    let nextIdx = nextRows.findIndex((r: ThreadRow) => r.key === anchor.key);
+    if (nextIdx < 0) {
+      // Cut turn changed object identity when blocks landed at its head: anchor to that turn's row by turnAt
+      nextIdx = nextRows.findIndex((r: ThreadRow) => r.turnAt === anchor.turnAt);
+    }
+    if (nextIdx < 0) {
+      return;
+    }
     let rect: RectResult;
     try {
-      rect = this.scroller.getItemRect(row);
+      rect = this.scroller.getItemRect(rowIdx);
     } catch (e) {
       // No list on the page to hold a place in
       return;
     }
-    // A row out of sight has no rect: nothing to hold, the list keeps what it shows
-    if (turn >= held.turns || next < 0 || next >= this.shown.turns || rect.height <= 0 || this.threadH <= 0) {
+    if (rect.height <= 0 || this.threadH <= 0) {
       return;
     }
     // END puts the row's bottom on the content's end; a positive extra offset scrolls on towards the end from there
     const foot = this.threadH - this.footPad();
-    this.scroller.scrollToIndex(next + this.shown.head, false, ScrollAlign.END,
+    this.scroller.scrollToIndex(nextIdx, false, ScrollAlign.END,
       { extraOffset: LengthMetrics.vp(foot - (rect.y + rect.height)) });
   }
 
   /**
    * Asks for the part ahead of a windowed view when the reader's own scrolling leaves the thread's top within reach.
-   * A drag reports Scroll and its inertia Fling; a part landing, the jump that holds the place and any other layout
-   * report Idle and never ask, so after a landing the next part waits for the reader to scroll on
+   * Reuses the already-read yOffset from onDidScroll to avoid redundant native bridge calls per scroll frame.
    */
-  private readerScrolled(state: ScrollState): void {
+  private readerScrolled(state: ScrollState, offset: number | undefined): void {
     if ((state !== ScrollState.Scroll && state !== ScrollState.Fling) || this.model.view?.earlier === undefined) {
       return;
     }
-    const offset = this.scroller.currentOffset()?.yOffset;
     if (offset === undefined || offset > Metrics.earlierAhead) {
       return;
     }
@@ -187,15 +209,9 @@ export struct ChatPage {
     this.model.loadEarlier();
   }
 
-  /** The list index of the last turn's row: the spinner row ahead of the turns counts */
+  /** The list index of the last row in the LazyForEach source */
   private lastRow(): number {
-    const view = this.model.view;
-    return (view?.earlier !== undefined ? 1 : 0) + (view?.turns.length ?? 0) - 1;
-  }
-
-  /** A row's turn as the engine counts it, from the session's first turn: what its key, fold scope and actions carry */
-  private at(i: number): number {
-    return i + earlierTurns(this.model.view);
+    return Math.max(0, this.rowSource.totalCount() - 1);
   }
 
   /** The thread's bottom padding: the to-do card floats over its foot, so the end stops above it */
@@ -209,21 +225,21 @@ export struct ChatPage {
     if (view === undefined) {
       return undefined;
     }
-    return this.model.draftFor(view.id).edit?.controls ?? view.controls;
+    return this.model.composer.draftFor(view.id).edit?.controls ?? view.controls;
   }
 
   /** The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with */
   private beans(): Bean[] {
-    const goo = this.model.goo;
+    const goo = this.model.composer.goo;
     if (goo.last === 'attach') {
-      return attachBeans(goo, false, this.model.personas, (p: MentionPersona) => this.summon(p));
+      return attachBeans(goo, false, this.model.composer.personas, (p: MentionPersona) => this.summon(p));
     }
     const model = this.model;
-    const choices = new ModelChoices(this.controls(), model.hiddenFor(model.view?.agent ?? ''),
-      (id: string, value: string) => model.setConfig(id, value));
+    const choices = new ModelChoices(this.controls(), model.composer.hiddenFor(model.view?.agent ?? ''),
+      (id: string, value: string) => model.composer.setConfig(id, value));
     return modelBeans(choices, goo, {
-      setMode: (mode: string) => model.setMode(mode),
-      setConfig: (id: string, value: string) => model.setConfig(id, value)
+      setMode: (mode: string) => model.composer.setMode(mode),
+      setConfig: (id: string, value: string) => model.composer.setConfig(id, value)
     });
   }
 
@@ -233,7 +249,7 @@ export struct ChatPage {
     if (view === undefined) {
       return;
     }
-    const draft = this.model.draftFor(view.id);
+    const draft = this.model.composer.draftFor(view.id);
     draft.text = SlashCommands.summon(draft.text, persona.name, draft.text.length, 0).text;
     draft.focusKey++;
   }
@@ -241,7 +257,7 @@ export struct ChatPage {
   /** While a plan waits, a send revises it */
   private placeholder(): string {
     const view = this.model.view;
-    if (view === undefined || this.model.draftFor(view.id).edit !== undefined) {
+    if (view === undefined || this.model.composer.draftFor(view.id).edit !== undefined) {
       return '';
     }
     const review = pendingPlanReview(view.turns);
@@ -272,15 +288,15 @@ export struct ChatPage {
     return view !== undefined && (dockPlan(view.turns, view.running) !== undefined || view.goal !== undefined);
   }
 
-  private trackTop(): void {
-    const moved = this.scroller.currentOffset().yOffset > 0;
+  private trackTop(offset: number | undefined): void {
+    const moved = (offset ?? 0) > 0;
     if (moved !== this.scrolled) {
       this.scrolled = moved;
     }
   }
 
   private receded(): boolean {
-    return this.model.goo.open !== undefined;
+    return this.model.composer.goo.open !== undefined;
   }
 
   build() {
@@ -339,7 +355,7 @@ export struct ChatPage {
             entries: dockPlan(this.model.view.turns, this.model.view.running), running: this.model.view.running,
             goal: this.model.view.goal,
             goalActions: this.model.view.goal !== undefined ? goalHeadActions(this.model.view.goal, this.model.view.goalActions) : [],
-            onGoal: (action: string) => this.model.goal(action)
+            onGoal: (action: string) => this.model.chat.goal(action)
           })
             .padding({ left: Metrics.pad, right: Metrics.pad, bottom: Cmp.dockGap })
             // A definite width under the cap: the card's own 100% resolves against this, not the whole Stack
@@ -356,22 +372,22 @@ export struct ChatPage {
 
         Row() {
           Composer({
-            draft: this.model.draftFor(this.model.view.id),
+            draft: this.model.composer.draftFor(this.model.view.id),
             placeholder: this.placeholder(),
             running: this.model.view.running,
             controls: this.controls(),
-            hidden: this.model.hiddenFor(this.model.view.agent),
+            hidden: this.model.composer.hiddenFor(this.model.view.agent),
             usage: this.model.view.usage,
-            compactAt: this.model.compactAt,
+            compactAt: this.model.composer.compactAt,
             commands: this.model.view.commands ?? [],
-            personas: this.model.personas,
-            files: this.model.files,
-            goo: this.model.goo,
+            personas: this.model.composer.personas,
+            files: this.model.composer.files,
+            goo: this.model.composer.goo,
             popup: this.popup,
-            onSend: (text: string, staged: Attachment[]) => this.model.composerSend(text, staged),
-            onStop: () => this.model.stop(),
-            onCompact: () => this.model.compact(),
-            onSetMode: (mode: string) => this.model.setMode(mode)
+            onSend: (text: string, staged: Attachment[]) => this.model.composer.send(text, staged),
+            onStop: () => this.model.chat.stop(),
+            onCompact: () => this.model.chat.compact(),
+            onSetMode: (mode: string) => this.model.composer.setMode(mode)
           })
         }
         .justifyContent(FlexAlign.Center)
@@ -390,13 +406,13 @@ export struct ChatPage {
         .animation({ curve: Curve.Friction, duration: Cmp.quickMs * 2 })
         .hitTestBehavior(HitTestMode.None)
         .zIndex(1)
-      GooLayer({ goo: this.model.goo, beans: this.beans() })
+      GooLayer({ goo: this.model.composer.goo, beans: this.beans() })
         .position({ x: 0, y: 0 })
         .width('100%')
         .height('100%')
         .zIndex(3)
         // The component's own wrapper node covers the page too: closed, it must let touches through like its Stack
-        .hitTestBehavior(this.model.goo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
+        .hitTestBehavior(this.model.composer.goo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
     }
     .backgroundColor($r('app.color.bg0'))
     .height('100%')
@@ -405,65 +421,113 @@ export struct ChatPage {
 
   @Builder
   thread() {
-    // A chat opens at its end, as the other apps do
-    List({ scroller: this.scroller, space: Metrics.msgGap, initialIndex: Math.max(0, this.lastRow()) }) {
-      // More of the session lies ahead of the first turn held: the row it loads under, its spinner out while it is asked for
-      if (this.model.view?.earlier !== undefined) {
-        ListItem() {
-          LoadingProgress()
-            .color($r('app.color.fg3'))
-            .enableLoading(this.model.loadingEarlier)
-            .width(Metrics.icon)
-            .height(Metrics.icon)
-        }
-        .id('chat.earlier')
-        .height(Metrics.lead)
-      }
-      // The first turn held may be an agent turn with only its trailing blocks, with no prompt ahead of it
-      ForEach(this.model.view?.turns ?? [], (turn: Turn, i: number) => {
-        ListItem() {
-          if (turn.role === 'user') {
-            UserBubble({ text: turn.text ?? '', turn: turn, thread: this.model.thread })
-              .bindContextMenu(this.promptMenu(this.at(i), turn), ResponseType.LongPress)
-          } else {
+    // A chat opens at its end, as the other apps do; LazyForEach virtualizes turns and sliced long replies
+    List({ scroller: this.scroller, space: Metrics.msgGap, initialIndex: this.lastRow() }) {
+      LazyForEach(this.rowSource, (row: ThreadRow) => {
+        if (row.kind === 'earlier') {
+          ListItem() {
+            LoadingProgress()
+              .color($r('app.color.fg3'))
+              .enableLoading(this.model.loadingEarlier)
+              .width(Metrics.icon)
+              .height(Metrics.icon)
+          }
+          .id('chat.earlier')
+          .height(Metrics.lead)
+        } else if (row.kind === 'user' && row.turn !== undefined) {
+          ListItem() {
+            UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+              .bindContextMenu(this.promptMenu(row.turnAt, row.turn), ResponseType.LongPress)
+          }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentWhole' && row.turn !== undefined) {
+          ListItem() {
             AgentMessage({
-              turn: turn,
-              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId),
-              index: this.at(i),
+              turn: row.turn,
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId),
+              index: row.turnAt,
               scope: this.model.view?.id ?? '',
               thread: this.model.thread,
               now: (): number => this.model.now(),
               actions: true,
-              onFork: (turnIndex: number) => this.model.fork(turnIndex),
-              onRetry: () => this.model.retry(),
+              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onRetry: () => this.model.chat.retry(),
               onBuild: (planId: string, optionId: string, configId: string, value: string) =>
-                this.model.buildPlan(planId, optionId, configId, value)
+                this.model.chat.buildPlan(planId, optionId, configId, value)
             })
-              .bindContextMenu(this.replyMenu(this.at(i)), ResponseType.LongPress)
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
-        }
-        .constraintSize({ maxWidth: Metrics.contentW })
-        .width('100%')
-      }, (turn: Turn, i: number) => turnKey(turn, this.at(i)))
-      // Queued prompts are faint bubbles at the end of the thread, in send order
-      if ((this.model.view?.queued ?? []).length > 0) {
-        ListItem() {
-          Column({ space: Metrics.s2 }) {
-            ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
-              QueueBubble({
-                item: item, steer: this.model.steering(),
-                onSend: () => this.model.sendQueued(item.id),
-                onEdit: () => this.model.editQueued(item.id),
-                onRemove: () => this.model.removeQueued(item.id)
-              })
-            }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentHead' && row.turn !== undefined) {
+          ListItem() {
+            AgentHeadItem({
+              turn: row.turn,
+              index: row.turnAt,
+              scope: this.model.view?.id ?? '',
+              split: row.split ?? new CodexSplit(),
+              placement: row.placement ?? new Placement(),
+              hasTools: row.hasTools,
+              thread: this.model.thread,
+              now: (): number => this.model.now(),
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId)
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentReply' && row.turn !== undefined) {
+          ListItem() {
+            AgentReplyPieceItem({
+              turn: row.turn,
+              index: row.turnAt,
+              piece: row.piece,
+              markdown: row.markdown,
+              thread: this.model.thread
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
+          }
+          .margin({ top: row.pullInner ? -(Metrics.msgGap - Metrics.gap) : 0 })
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'agentTail' && row.turn !== undefined) {
+          ListItem() {
+            AgentTailItem({
+              turn: row.turn,
+              index: row.turnAt,
+              split: row.split ?? new CodexSplit(),
+              thread: this.model.thread,
+              actions: true,
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId),
+              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onRetry: () => this.model.chat.retry()
+            })
+              .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
+          }
+          .margin({ top: row.pullInner ? -(Metrics.msgGap - Metrics.gap) : 0 })
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
+        } else if (row.kind === 'queue') {
+          ListItem() {
+            Column({ space: Metrics.s2 }) {
+              ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
+                QueueBubble({
+                  item: item, steer: this.model.composer.steering(),
+                  onSend: () => this.model.composer.sendQueued(item.id),
+                  onEdit: () => this.model.composer.editQueued(item.id),
+                  onRemove: () => this.model.composer.removeQueued(item.id)
+                })
+              }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
+            }
+          }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
         }
-        .constraintSize({ maxWidth: Metrics.contentW })
-        .width('100%')
-      }
+      }, (row: ThreadRow) => row.key)
     }
     .id('chat.thread')
+    .cachedCount(6)
     .alignListItem(ListItemAlign.Center)
     .padding({
       left: Metrics.pad + Metrics.s1, right: Metrics.pad + Metrics.s1, top: Metrics.gap, bottom: this.footPad()
@@ -479,12 +543,13 @@ export struct ChatPage {
       this.pulled = false;
     })
     .onDidScroll((_: number, state: ScrollState) => {
-      this.trackTop();
-      this.readerScrolled(state);
+      const offset = this.scroller.currentOffset()?.yOffset;
+      this.trackTop(offset);
+      this.readerScrolled(state, offset);
     })
     // A chat opens at its end without a scroll of its own to report
     .onAppear(() => {
-      setTimeout(() => this.trackTop(), 0);
+      setTimeout(() => this.trackTop(this.scroller.currentOffset()?.yOffset), 0);
     })
     .onScrollIndex((start: number, end: number) => {
       this.first = start;
@@ -507,7 +572,7 @@ export struct ChatPage {
         QuestionCard({
           block: this.question() as AgentBlock,
           onAnswer: (answers: Record<string, QuestionAnswer>, skipped: boolean) =>
-            this.model.answer(this.question()?.id ?? '', answers, skipped)
+            this.model.chat.answer(this.question()?.id ?? '', answers, skipped)
         })
           .id(`question:${this.question()?.id ?? ''}`)
       }
@@ -520,16 +585,16 @@ export struct ChatPage {
             const turn = this.alertTurn();
             this.dismissedAlert = turn !== undefined ? this.alertKey(turn) : '';
           },
-          onRetry: () => this.model.retry(),
-          onContinue: () => this.model.carryOn(),
-          onCompact: () => this.model.compact(),
+          onRetry: () => this.model.chat.retry(),
+          onContinue: () => this.model.chat.carryOn(),
+          onCompact: () => this.model.chat.compact(),
           onNewSession: () => this.model.continueNew()
         })
       }
-      if (this.model.view !== undefined && this.model.draftFor(this.model.view.id).edit !== undefined) {
+      if (this.model.view !== undefined && this.model.composer.draftFor(this.model.view.id).edit !== undefined) {
         EditingBar({
-          original: this.model.draftFor(this.model.view.id).edit?.original.text ?? '',
-          onCancel: () => this.model.cancelEdit()
+          original: this.model.composer.draftFor(this.model.view.id).edit?.original.text ?? '',
+          onCancel: () => this.model.composer.cancelEdit()
         })
       }
     }
@@ -548,10 +613,10 @@ export struct ChatPage {
     Menu() {
       if (this.model.view !== undefined && canEditPrompts(this.model.view) && turn.auto !== true) {
         MenuItem({ content: t('history.edit') })
-          .onClick(() => this.model.beginEdit(index))
+          .onClick(() => this.model.composer.beginEdit(index))
       }
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.fork(index))
+        .onClick(() => this.model.chat.fork(index))
     }
   }
 
@@ -560,7 +625,7 @@ export struct ChatPage {
   replyMenu(index: number) {
     Menu() {
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.fork(index))
+        .onClick(() => this.model.chat.fork(index))
     }
   }
 }

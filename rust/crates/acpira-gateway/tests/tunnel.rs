@@ -91,6 +91,7 @@ async fn linked(hosts: Arc<FakeHosts>) -> (Arc<Gateway>, Endpoint, Connection, t
     home: home.path().to_path_buf(),
     engine: acpira_gateway::engine::none(),
     relays: Some(Relays::Off),
+    plugin_relays: vec![],
     bind: Some("127.0.0.1:0".parse().unwrap()),
     ssh: Some(hosts),
     log: Arc::new(|l: &str| eprintln!("gateway: {l}")),

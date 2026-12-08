@@ -29,7 +29,7 @@ export function BeanGlyphView(g: BeanGlyph, extent: number) {
   } else if (g.kind === 'sidekick') {
     SidekickMark({ brand: g.name, name: g.label, extent: extent })
   } else if (g.kind === 'fast') {
-    FastGlyph({ on: g.on, extent: extent })
+    FastGlyph({ on: g.on, extent: extent, ultra: g.ultra === true })
   } else {
     Lucide({ name: g.name, tint: ink(g.tint), extent: extent })
   }

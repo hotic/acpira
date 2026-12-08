@@ -30,10 +30,11 @@ static AUTH_RE: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"
 static AUTH_WHY: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)required|login|unauthor"));
 /// A provider that rejected the credentials, as a CLI reports it under another code than ACP's `-32000` (Grok 1.0.62
 /// answers a 401 with `-32603` and `Unauthorized (401) … Invalid or expired credentials` in `data`; Codex relays the
-/// provider's `401 Unauthorized`). Narrower than `AUTH_RE` + `AUTH_WHY`: an RPC error is often a model's or tool's text
+/// provider's `401 Unauthorized`; fx 0.0.18 with no provider refuses `initialize` with `-32600` and `Run fx login to
+/// sign in`). Narrower than `AUTH_RE` + `AUTH_WHY`: an RPC error is often a model's or tool's text
 static CREDENTIALS_REJECTED: LazyLock<Regex> = LazyLock::new(|| {
   acpira_shared::re::compile(
-    r"(?i)\bunauthori[sz]ed\b|\bnot (?:logged|signed) in\b|\b(?:login|sign[- ]?in|authentication) required\b|\b(?:invalid|expired|missing)\b[^.\n]{0,24}\b(?:credentials?|api[ _-]?key|access token)\b",
+    r"(?i)\bunauthori[sz]ed\b|\bnot (?:logged|signed) in\b|\b(?:login|sign[- ]?in|authentication) required\b|\brun \S+ login to sign in\b|\b(?:invalid|expired|missing)\b[^.\n]{0,24}\b(?:credentials?|api[ _-]?key|access token)\b",
   )
 });
 static API_KEY_METHOD: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)api[._-]?key"));
@@ -321,6 +322,9 @@ mod tests {
     assert!(is_auth(&rpc("stream error: unexpected status 401 Unauthorized", None)));
     assert!(is_auth(&rpc("Invalid API key provided", None)));
     assert!(is_auth(&anyhow::Error::new(RpcError { code: -32000, message: "Authentication required".into(), data: None })));
+    // fx 0.0.18 signed out: `initialize` itself is refused
+    let fx = "fx needs access to Vercel AI Gateway. Run fx login to sign in, fx login vercel --api-key to use an API key, or set AI_GATEWAY_API_KEY.";
+    assert!(is_auth(&anyhow::Error::new(RpcError { code: -32600, message: fx.into(), data: None })));
     // Model, tool and request failures that merely mention auth stay plain errors
     assert!(!is_auth(&rpc("Internal error", Some(json!({ "details": "429 Too Many Requests" })))));
     assert!(!is_auth(&rpc("Invalid JSON: unexpected token in authorization header parser", None)));

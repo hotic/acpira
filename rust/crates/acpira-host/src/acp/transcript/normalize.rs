@@ -797,6 +797,157 @@ mod retitled_row_tests {
     apply_update(&mut s, &call("a", "AskUserQuestion", "Asking for your input", ask));
     let b = row(&mut s, "a");
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.ask"), Some("Which one?")));
+
+    // Claude `ToolSearch` strips `acpira` MCP prefixes while keeping third-party server names readable
+    apply_update(
+      &mut s,
+      &call(
+        "q-mcp",
+        "ToolSearch",
+        "ToolSearch",
+        json!({ "query": "select:mcp__acpira__show_image,mcp__github__create_issue" }),
+      ),
+    );
+    let b = row(&mut s, "q-mcp");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("show_image, github: create_issue")));
+  }
+
+  // Droid 1.28.0 `TaskOutput`: titled after the Task it reads, the child named in `_meta`; the result update has no title
+  #[test]
+  fn droid_task_output_reads_as_waiting_for_its_subagent() {
+    let mut s = NormalizeState::new(vec![]);
+    let call = |id: &str, title: &str, block: bool| {
+      json!({
+        "sessionUpdate": "tool_call", "toolCallId": id, "name": "TaskOutput", "title": title, "kind": "execute", "status": "pending",
+        "rawInput": { "task_id": "c0ffee", "block": block, "timeout": 30000 },
+        "_meta": { "subagent_session_info": { "session_id": "c0ffee", "message_start_index": 0 } },
+      })
+    };
+    apply_update(&mut s, &call("w", "Wait for Explorer: Classify rust host acp hunks", true));
+    apply_update(&mut s, &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "w", "name": "TaskOutput", "status": "completed", "rawOutput": { "text": "report" } }));
+    let b = row(&mut s, "w");
+    assert_eq!((b.kind, b.verb_key.as_deref(), b.target.as_deref()), (ToolKind::Other, Some("verb.awaitSubagent"), Some("Explorer: Classify rust host acp hunks")));
+    assert_eq!(b.subagent_id, None, "the wait is not the delegation row");
+
+    apply_update(&mut s, &call("c", "Check Worker: Fix flaky test", false));
+    let b = row(&mut s, "c");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.subagentStatus"), Some("Worker: Fix flaky test")));
+
+    // An id naming no subagent task leaves droid's placeholder `task`, which only repeats the verb
+    apply_update(&mut s, &call("u", "Wait for task", true));
+    let b = row(&mut s, "u");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.awaitSubagent"), None));
+  }
+
+  #[test]
+  fn droid_tool_search_loads_clean_tool_names_without_special_tool_hijack() {
+    let mut s = NormalizeState::new(vec![]);
+    // Droid 1.28.0 `ToolSearch`: top-level `name`, kind `search`, `select:tools.mcp.acpira.*` query
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts-1",
+        "name": "ToolSearch",
+        "kind": "search",
+        "title": "Search tools: tools.mcp.acpira.Bash, tools.mcp.acpira.Write, tools.mcp.acpira.Read",
+        "status": "in_progress",
+        "rawInput": { "query": "select:tools.mcp.acpira.Bash,tools.mcp.acpira.Write,tools.mcp.acpira.Read" },
+      }),
+    );
+    // Input-less completion update keeps the cleaned target and `verb.loadTools`
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "ts-1",
+        "name": "ToolSearch",
+        "status": "completed",
+      }),
+    );
+    let b = row(&mut s, "ts-1");
+    assert_eq!(
+      (b.kind, b.verb_key.as_deref(), b.target.as_deref(), b.target_mono),
+      (ToolKind::Other, Some("verb.loadTools"), Some("Bash, Write, Read"), Some(false))
+    );
+
+    // A `ToolSearch` ending with `tools.mcp.acpira.search_sessions` must stay `verb.loadTools`, not `verb.searchSessions`
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts-2",
+        "name": "ToolSearch",
+        "kind": "search",
+        "title": "Search tools: tools.mcp.acpira.Read, tools.mcp.github.create_issue, tools.mcp.acpira.search_sessions",
+        "status": "completed",
+        "rawInput": { "query": "SELECT:tools.mcp.acpira.Read,tools.mcp.github.create_issue,tools.mcp.acpira.search_sessions" },
+      }),
+    );
+    let b = row(&mut s, "ts-2");
+    assert_eq!(
+      (b.kind, b.verb_key.as_deref(), b.target.as_deref()),
+      (ToolKind::Other, Some("verb.loadTools"), Some("Read, github: create_issue, search_sessions"))
+    );
+
+    // Title-only fallback and keyword search
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts-3",
+        "kind": "search",
+        "title": "Search tools: acpira___Bash, linear___list_issues",
+        "status": "completed",
+      }),
+    );
+    let b = row(&mut s, "ts-3");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("Bash, linear: list_issues")));
+
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "ts-4",
+        "name": "ToolSearch",
+        "kind": "search",
+        "title": "Search tools: slack messages",
+        "status": "completed",
+        "rawInput": { "query": "slack messages" },
+      }),
+    );
+    let b = row(&mut s, "ts-4");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("slack messages")));
+
+    // Top-level `TaskStop` without `_meta.claudeCode`
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "stop-1",
+        "name": "TaskStop",
+        "kind": "other",
+        "status": "completed",
+        "rawInput": { "task_id": "job-7" },
+      }),
+    );
+    let b = row(&mut s, "stop-1");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.kill"), Some("job-7")));
+
+    // Non-ToolSearch row whose title merely ends with an Acpira MCP tool name is not hijacked
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "cmd-1",
+        "kind": "execute",
+        "title": "echo mcp__acpira__show_image",
+        "status": "completed",
+        "rawInput": { "command": "echo mcp__acpira__show_image" },
+      }),
+    );
+    let b = row(&mut s, "cmd-1");
+    assert_eq!((b.kind, b.verb_key.as_deref(), b.target.as_deref()), (ToolKind::Execute, None, Some("echo mcp__acpira__show_image")));
   }
 }
 

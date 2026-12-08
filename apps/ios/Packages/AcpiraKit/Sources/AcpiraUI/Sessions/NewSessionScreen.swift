@@ -23,9 +23,6 @@ struct NewSessionScreen: View {
   /// A composer picker is out: its beans and panels rise into the hero's place, so the hero steps aside meanwhile
   @State private var picking = false
   @Environment(\.motionEnabled) private var motion
-  /// The list hand-over: its stand-in takes the composer's place while the page comes from the list or goes back to it
-  /// (BarHandoff.swift)
-  @Environment(BarHandoff.self) private var handoff: BarHandoff?
   /// `-draft TEXT`: the composer pre-filled, as in a chat
   @Environment(\.initialDraft) private var initialDraft
 
@@ -78,7 +75,7 @@ struct NewSessionScreen: View {
           Composer(session: draft, text: $composer.text, staged: $composer.staged, onSend: start,
                    onSetMode: { form.session.controls.modeId = $0; form.picks[draft.agent] = draft.controls }, onSetConfig: setConfig,
                    placeholder: t("mobile.new.placeholder"))
-            .opacity(handoff?.hidden == draft.id ? 0 : 1)
+            .modifier(HandoffHidden(id: draft.id))
             #if os(iOS)
             .background { BarHandoffProbe(session: draft, placeholder: t("mobile.new.placeholder")) }
             #endif
@@ -133,6 +130,9 @@ struct NewSessionScreen: View {
     .environment(\.agentAccent, Palette.accent(for: draft.agent))
     .environment(\.hiddenModels, model.settings?.hiddenOptions[draft.agent] ?? [:])
     .environment(\.sessionActions, SessionActions(toast: { model.show($0, icon: $1) }))
+    // `@` summons the personas before the first prompt too; file search stays off: the engine searches the shown
+    // session's folder and there is no session yet
+    .environment(\.mentionPersonas, model.personas)
     // Staged photos open in a Lightbox, as in a chat (the draft has no blobs of its own: they are inline pixels)
     .modifier(MediaLayer(session: draft.id, loader: model.media))
   }

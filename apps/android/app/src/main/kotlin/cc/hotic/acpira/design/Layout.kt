@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -58,12 +60,20 @@ private const val FOOT_FADE_FULL_AT = 0.5f
  * content has moved off its top, so nothing is dimmed at rest. Drawn over the content it sits on, so it takes no
  * touches and recedes with the page
  */
-fun Modifier.topFade(shown: Boolean, top: Dp = 0.dp): Modifier = composed {
-  val ink by animateFloatAsState(if (shown) 1f else 0f, if (LocalMotion.current) tween(TOP_FADE_MS) else snap(), label = "topFade")
+fun Modifier.topFade(shown: Boolean, top: Dp = 0.dp): Modifier = topFade({ shown }, top)
+
+/**
+ * [topFade] reading [shown] inside its own [derivedStateOf] and draw scope, so toggling off the top of a scrolling
+ * list never recomposes the host screen or the list itself
+ */
+fun Modifier.topFade(shown: () -> Boolean, top: Dp = 0.dp): Modifier = composed {
+  val visible by remember(shown) { derivedStateOf(shown) }
+  val ink = animateFloatAsState(if (visible) 1f else 0f, if (LocalMotion.current) tween(TOP_FADE_MS) else snap(), label = "topFade")
   val page = Palette.bg0
   drawWithContent {
     drawContent()
-    if (ink > 0f) {
+    val alpha = ink.value
+    if (alpha > 0f) {
       val from = top.toPx()
       val tail = Metrics.topFadeTail.toPx()
       drawRect(
@@ -71,7 +81,7 @@ fun Modifier.topFade(shown: Boolean, top: Dp = 0.dp): Modifier = composed {
           0f to page, TOP_FADE_HALF_AT to page.copy(alpha = TOP_FADE_HALF), 1f to page.copy(alpha = 0f),
           startY = from, endY = from + tail,
         ),
-        topLeft = Offset(0f, from), size = Size(size.width, tail), alpha = ink,
+        topLeft = Offset(0f, from), size = Size(size.width, tail), alpha = alpha,
       )
     }
   }

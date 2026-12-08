@@ -258,6 +258,14 @@ impl Connection {
     self.send_request(method, params, false).await.map(|(v, _)| v)
   }
 
+  /// Some peers correlate an intermediate notification with the outgoing request id. The caller can
+  /// register that id before polling the future, so even an immediate notification finds its owner.
+  pub fn identified_request(&self, method: &'static str, params: Value) -> (i64, impl Future<Output = Result<Value, RpcError>> + use<>) {
+    let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+    let conn = self.clone();
+    (id, async move { conn.send_request_with(id, method, params, false).await.map(|(value, _)| value) })
+  }
+
   /// A request whose response the caller applies before the reader handles anything after it: keep the Handoff until the
   /// state change is done (no awaits in between), then drop it
   pub async fn request_ordered(&self, method: &str, params: Value) -> Result<(Value, Handoff), RpcError> {

@@ -4,8 +4,10 @@ import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
 import {
-  isUnread, pressing, recency, searchMatches, searchTerms, SessionListRows, sessionTime
+  compareUpdatedAtDesc, MoreSummary, Pressing, PressingBuilder, searchMatches, searchTerms, SessionListRows,
+  sessionTimeSample, TimeContext
 } from '../store/SessionLogic';
+import { LazyDataSource } from '../store/LazyDataSource';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { StateMark } from '../components/StateMark';
 import { MenuCaption, MenuCard, MenuGap, menuOptions, MenuRow } from '../components/Menu';
@@ -41,8 +43,9 @@ class ListEntry {
   first: boolean = false;
   canMoveUp: boolean = false;
   canMoveDown: boolean = false;
-  sessions: SessionSummary[] = [];
-  rest: SessionSummary[] = [];
+  mark: Pressing | undefined = undefined;
+  moreSummary: MoreSummary | undefined = undefined;
+  terms: string[] = [];
 }
 
 /** A row's identity for ForEach: everything it draws, so a changed summary renders again */
@@ -95,12 +98,23 @@ export struct SessionList {
   /** Per open project, how many sessions past its latest few are out */
   @Local moreShown: Map<string, number> = new Map<string, number>();
   private searchTimer: number = -1;
+  private entrySource: LazyDataSource<ListEntry> = new LazyDataSource<ListEntry>();
 
   aboutToAppear(): void {
     if (this.initialQuery.length > 0) {
       this.query = this.initialQuery;
       this.model.lists.search(this.initialQuery);
     }
+    this.syncEntries();
+  }
+
+  @Monitor('entryList')
+  onEntryListChanged(): void {
+    this.syncEntries();
+  }
+
+  private syncEntries(): void {
+    this.entrySource.replace(this.entryList, (e: ListEntry) => e.key);
   }
 
   /** The conversation search goes out once typing pauses */
@@ -116,48 +130,40 @@ export struct SessionList {
 
   /** Listed folders alone keep the filter too: from another view its menu is the way back to them */
   showsFilter(): boolean {
-    return searchTerms(this.query).length === 0 &&
-      !(this.model.summaries.length === 0 && this.model.lists.listedProjects().length === 0 && this.model.lists.sections.length === 0);
+    if (this.query.trim().length > 0) {
+      return false;
+    }
+    return this.model.summaries.length > 0 || this.model.lists.sections.length > 0 || this.model.lists.listedProjects().length > 0;
   }
 
-  // The entries
+  // The entries (cached via @Computed so scroll-only state flips like `scrolled` never rebuild the list)
 
-  entries(): ListEntry[] {
+  @Computed
+  get entryList(): ListEntry[] {
     const model = this.model;
     const lists = model.lists;
-    const now = model.now();
     const locale = currentLocale();
+    const time = new TimeContext(model.now(), locale);
     const terms = searchTerms(this.query);
     const searching = terms.length > 0;
+    const sorted = model.sortedSummaries;
     // Content hits count for the query they answered only
-    const snippets = lists.hits !== undefined && lists.hitsQuery === terms.join(' ') ? lists.hits : undefined;
-    const listed = model.summaries.filter((s: SessionSummary) => (s.archived === true) === this.archivedOnly);
-    const known = new Set<string>(model.summaries.map((s: SessionSummary) => s.id));
-    const extra = snippets === undefined ? [] :
-      lists.hitSummaries.filter((s: SessionSummary) => !known.has(s.id) && (s.archived === true) === this.archivedOnly);
-    const pool = listed.concat(extra);
-    const shown = !searching ? pool : pool.filter((s: SessionSummary) => snippets?.has(s.id) === true ||
-      searchMatches([s.title, model.agentName(s.agent), model.placeName(s.cwd)], terms));
-    // Pinned first, then the latest
-    const ordered = shown.slice().sort((a: SessionSummary, b: SessionSummary) => {
-      const pin = (b.pinned === true ? 1 : 0) - (a.pinned === true ? 1 : 0);
-      return pin !== 0 ? pin : b.updatedAt.localeCompare(a.updatedAt);
-    });
+    const snippets = searching && lists.hits !== undefined && lists.hitsQuery === terms.join(' ') ? lists.hits : undefined;
     const byProject = lists.view === 'project' && !searching && !this.archivedOnly;
     const pinsInProject = byProject && lists.pinPlace === 'project';
-    const listedProjects = lists.listedProjects();
     const out: ListEntry[] = [];
 
-    const row = (s: SessionSummary, key: string, place: string | undefined, time: string | undefined, divider: boolean,
+    const row = (s: SessionSummary, key: string, place: string | undefined, formattedTime: string | undefined, divider: boolean,
       nested: boolean): void => {
       const e = new ListEntry();
       e.kind = 'row';
-      e.key = `${key}:${rowKey(s)}:${divider}:${time ?? ''}`;
+      e.key = `${key}:${rowKey(s)}:${divider}:${formattedTime ?? ''}:${this.sidebar && s.id === this.openId}`;
       e.session = s;
       e.place = place;
-      e.time = time;
+      e.time = formattedTime;
       e.divider = divider;
       e.nested = nested;
+      e.terms = terms;
       e.snippet = snippets?.get(s.id);
       if (e.snippet !== undefined) {
         e.key += `:${e.snippet}`;
@@ -173,90 +179,115 @@ export struct SessionList {
       return e;
     };
 
-    // By project, the chats' group still stands (its "new chat" row) when nothing else does
-    if (ordered.length === 0 && !(byProject && (listedProjects.length > 0 || lists.sections.length > 0 || model.chatRoot !== undefined))) {
-      simple('empty', `empty:${this.emptyNote(searching, snippets !== undefined)}`, this.emptyNote(searching, snippets !== undefined));
-    }
-
-    // The runs: one for a search or ungrouped, else pinned then the grouping's captions
-    if (searching || lists.view === 'none') {
-      ordered.forEach((s: SessionSummary, i: number) => {
-        const next = i + 1 < ordered.length ? ordered[i + 1] : undefined;
-        const pinEnd = s.pinned === true && next !== undefined && next.pinned !== true;
-        row(s, 'all', model.placeName(s.cwd), sessionTime(s.updatedAt, now, locale), i < ordered.length - 1 && !pinEnd, false);
-        if (pinEnd) {
-          simple('pinRule', 'pinEnd:all', '');
-        }
-      });
-    } else {
-      const top = pinsInProject ? [] : ordered.filter((s: SessionSummary) => s.pinned === true);
-      if (top.length > 0) {
-        simple('caption', 'caption:pinned', t('session.group.pinned'));
-        top.forEach((s: SessionSummary) => row(s, 'pinned', model.placeName(s.cwd), sessionTime(s.updatedAt, now, locale), false, false));
-      }
-      if (!byProject) {
-        const rest = ordered.filter((s: SessionSummary) => s.pinned !== true);
-        if (lists.view === 'agent') {
-          const agents: string[] = [];
-          rest.forEach((s: SessionSummary) => {
-            if (!agents.includes(s.agent)) {
-              agents.push(s.agent);
-            }
-          });
-          agents.forEach((a: string) => {
-            simple('caption', `caption:agent.${a}`, model.agentName(a));
-            rest.filter((s: SessionSummary) => s.agent === a)
-              .forEach((s: SessionSummary) => row(s, `agent.${a}`, model.placeName(s.cwd), sessionTime(s.updatedAt, now, locale), false, false));
-          });
-        } else {
-          for (const key of ['today', 'yesterday', 'week', 'month', 'older']) {
-            const bucket = rest.filter((s: SessionSummary) => recency(s.updatedAt, now) === key);
-            if (bucket.length > 0) {
-              simple('caption', `caption:${key}`, t(`session.when.${key}`));
-              // A day caption already says when
-              bucket.forEach((s: SessionSummary) => row(s, key, model.placeName(s.cwd), undefined, false, false));
-            }
-          }
-        }
-      }
-    }
-
     if (byProject) {
+      const listedProjects = lists.listedProjects();
+      const openSet = new Set<string>(lists.openProjects());
+      const topPins: SessionSummary[] = [];
+      const openPins = new Map<string, SessionSummary[]>();
+      const openSessions = new Map<string, SessionSummary[]>();
+      const foldedMarks = new Map<string, PressingBuilder>();
+      const chatEnabled = model.chatRoot !== undefined;
+      const chatPins: SessionSummary[] = [];
+      const chatSessions: SessionSummary[] = [];
+      let hasAny = false;
+
+      // Single pass over already-sorted summaries: folded projects allocate no arrays and run no sorts
+      for (const s of sorted) {
+        if (s.archived === true) {
+          continue;
+        }
+        hasAny = true;
+        const pinned = s.pinned === true;
+        if (pinned && !pinsInProject) {
+          topPins.push(s);
+        }
+        const cwd = s.cwd;
+        if (chatEnabled && model.isChat(cwd)) {
+          if (pinned) {
+            if (pinsInProject) {
+              chatPins.push(s);
+            }
+          } else {
+            chatSessions.push(s);
+          }
+          continue;
+        }
+        if (openSet.has(cwd)) {
+          if (pinned) {
+            if (pinsInProject) {
+              let list = openPins.get(cwd);
+              if (list === undefined) {
+                list = [];
+                openPins.set(cwd, list);
+              }
+              list.push(s);
+            }
+          } else {
+            let list = openSessions.get(cwd);
+            if (list === undefined) {
+              list = [];
+              openSessions.set(cwd, list);
+            }
+            list.push(s);
+          }
+        } else {
+          let builder = foldedMarks.get(cwd);
+          if (builder === undefined) {
+            builder = new PressingBuilder();
+            foldedMarks.set(cwd, builder);
+          }
+          builder.add(s);
+        }
+      }
+
+      if (!hasAny && listedProjects.length === 0 && lists.sections.length === 0 && !chatEnabled) {
+        const note = this.emptyNote(false, false);
+        simple('empty', `empty:${note}`, note);
+      }
+
+      if (topPins.length > 0) {
+        simple('caption', 'caption:pinned', t('session.group.pinned'));
+        topPins.forEach((s: SessionSummary) => row(s, 'pinned', model.placeName(s.cwd), time.sessionTime(s.updatedAt), false, false));
+      }
+
+      const firstProject = listedProjects.length > 0 ? listedProjects[0] : '';
       const project = (cwd: string): void => {
-        const all = listed.filter((s: SessionSummary) => s.cwd === cwd);
-        const pins = pinsInProject ? all.filter((s: SessionSummary) => s.pinned === true).sort(latest) : [];
-        const sessions = all.filter((s: SessionSummary) => s.pinned !== true).sort(latest);
-        const open = lists.openProjects().includes(cwd);
-        const cut = sessions.length <= ListMetrics.perProject + 1 ? sessions.length : ListMetrics.perProject;
-        const page = SessionListRows.of(sessions, cut, this.moreShown.get(cwd) ?? 0, this.openId);
+        const open = openSet.has(cwd);
         const head = new ListEntry();
         head.kind = 'project';
         head.cwd = cwd;
         head.open = open;
-        head.first = listedProjects.length > 0 && listedProjects[0] === cwd;
-        head.sessions = all;
-        head.key = `project:${cwd}:${open}:${head.first}:${open ? '' : JSON.stringify(pressing(all) ?? '')}`;
+        head.first = firstProject === cwd;
+        head.mark = open ? undefined : foldedMarks.get(cwd)?.build();
+        head.key = `project:${cwd}:${open}:${head.first}:${head.mark?.state ?? ''}:${head.mark?.unread === true}`;
         out.push(head);
         if (!open) {
           return;
         }
+        const pins = openPins.get(cwd) ?? [];
+        const sessions = openSessions.get(cwd) ?? [];
+        const cut = sessions.length <= ListMetrics.perProject + 1 ? sessions.length : ListMetrics.perProject;
+        const page = SessionListRows.of(sessions, cut, this.moreShown.get(cwd) ?? 0, this.sidebar ? this.openId : undefined);
         // Inside its project a row is one line; no caption says when, so every row keeps its time
-        pins.forEach((s: SessionSummary) => row(s, `p:${cwd}`, undefined, sessionTime(s.updatedAt, now, locale), false, true));
+        pins.forEach((s: SessionSummary) => row(s, `p:${cwd}`, undefined, time.sessionTime(s.updatedAt), false, true));
         if (pins.length > 0 && (page.rows.length > 0 || page.canFold)) {
           simple('pinRule', `pinEnd:${cwd}`, '');
         }
-        page.rows.forEach((s: SessionSummary) => row(s, `p:${cwd}`, undefined, sessionTime(s.updatedAt, now, locale), false, true));
+        page.rows.forEach((s: SessionSummary) => row(s, `p:${cwd}`, undefined, time.sessionTime(s.updatedAt), false, true));
         if (page.canFold) {
-          const more = simple('more', `more:${cwd}:${page.rest.map((s: SessionSummary) => rowKey(s)).join('|')}`, '');
+          const summary = MoreSummary.of(page.rest, ListMetrics.moreMarks);
+          const more = simple('more', `more:${cwd}:${summary.sig}`, '');
           more.cwd = cwd;
-          more.rest = page.rest;
+          more.moreSummary = summary;
           more.nested = true;
         }
       };
-      const runs = lists.sections.map((s: SessionSection) => s.projects.filter((c: string) => listedProjects.includes(c)));
+
       if (lists.sections.length === 0) {
         listedProjects.forEach((c: string) => project(c));
       } else {
+        const listedSet = new Set<string>(listedProjects);
+        const runs = lists.sections.map((s: SessionSection) => s.projects.filter((c: string) => listedSet.has(c)));
         const filed = new Set<string>();
         lists.sections.forEach((section: SessionSection, i: number) => {
           runs[i].forEach((c: string) => filed.add(c));
@@ -281,27 +312,135 @@ export struct SessionList {
           rest.forEach((c: string) => project(c));
         }
       }
-      // The chats under the projects, as the desktop list puts them
-      if (model.chatRoot !== undefined) {
-        const all = listed.filter((s: SessionSummary) => model.isChat(s.cwd));
-        const pins = pinsInProject ? all.filter((s: SessionSummary) => s.pinned === true).sort(latest) : [];
-        const sessions = all.filter((s: SessionSummary) => s.pinned !== true).sort(latest);
-        const cut = sessions.length <= ListMetrics.perProject + 1 ? sessions.length : ListMetrics.perProject;
-        const page = SessionListRows.of(sessions, cut, this.moreShown.get(CHATS_KEY) ?? 0, this.openId);
+
+      if (chatEnabled) {
+        const cut = chatSessions.length <= ListMetrics.perProject + 1 ? chatSessions.length : ListMetrics.perProject;
+        const page = SessionListRows.of(chatSessions, cut, this.moreShown.get(CHATS_KEY) ?? 0, this.sidebar ? this.openId : undefined);
         simple('caption', 'caption:chats', t('session.group.chats'));
-        pins.forEach((s: SessionSummary) => row(s, 'c', undefined, sessionTime(s.updatedAt, now, locale), false, false));
-        if (pins.length > 0 && page.rows.length > 0) {
+        chatPins.forEach((s: SessionSummary) => row(s, 'c', undefined, time.sessionTime(s.updatedAt), false, false));
+        if (chatPins.length > 0 && page.rows.length > 0) {
           simple('pinRule', 'pinEnd:chats', '');
         }
-        page.rows.forEach((s: SessionSummary) => row(s, 'c', undefined, sessionTime(s.updatedAt, now, locale), false, false));
+        page.rows.forEach((s: SessionSummary) => row(s, 'c', undefined, time.sessionTime(s.updatedAt), false, false));
         if (page.canFold) {
-          const more = simple('more', `more:chats:${page.rest.map((s: SessionSummary) => rowKey(s)).join('|')}`, '');
+          const summary = MoreSummary.of(page.rest, ListMetrics.moreMarks);
+          const more = simple('more', `more:chats:${summary.sig}`, '');
           more.cwd = CHATS_KEY;
-          more.rest = page.rest;
+          more.moreSummary = summary;
         }
-        if (all.length === 0) {
+        if (chatPins.length === 0 && chatSessions.length === 0) {
           simple('newChat', 'newChat', t('session.chat.new'));
         }
+      }
+      return out;
+    }
+
+    // Non-project views (time, agent, ungrouped, archived, search): reuse pre-sorted `sorted`
+    const pinnedOut: SessionSummary[] = [];
+    const restOut: SessionSummary[] = [];
+    const consider = (s: SessionSummary): void => {
+      if ((s.archived === true) !== this.archivedOnly) {
+        return;
+      }
+      if (searching && snippets?.has(s.id) !== true &&
+        !searchMatches([s.title, model.agentName(s.agent), model.placeName(s.cwd)], terms)) {
+        return;
+      }
+      if (s.pinned === true) {
+        pinnedOut.push(s);
+      } else {
+        restOut.push(s);
+      }
+    };
+    for (const s of sorted) {
+      consider(s);
+    }
+    if (snippets !== undefined && lists.hitSummaries.length > 0) {
+      const known = model.summaryMap;
+      let added = false;
+      for (const s of lists.hitSummaries) {
+        if (!known.has(s.id)) {
+          consider(s);
+          added = true;
+        }
+      }
+      if (added) {
+        pinnedOut.sort(compareUpdatedAtDesc);
+        restOut.sort(compareUpdatedAtDesc);
+      }
+    }
+
+    if (pinnedOut.length === 0 && restOut.length === 0) {
+      const note = this.emptyNote(searching, snippets !== undefined);
+      simple('empty', `empty:${note}`, note);
+      return out;
+    }
+
+    if (searching || lists.view === 'none') {
+      const ordered = pinnedOut.length === 0 ? restOut : (restOut.length === 0 ? pinnedOut : pinnedOut.concat(restOut));
+      ordered.forEach((s: SessionSummary, i: number) => {
+        const next = i + 1 < ordered.length ? ordered[i + 1] : undefined;
+        const pinEnd = s.pinned === true && next !== undefined && next.pinned !== true;
+        row(s, 'all', model.placeName(s.cwd), time.sessionTime(s.updatedAt), i < ordered.length - 1 && !pinEnd, false);
+        if (pinEnd) {
+          simple('pinRule', 'pinEnd:all', '');
+        }
+      });
+    } else {
+      if (pinnedOut.length > 0) {
+        simple('caption', 'caption:pinned', t('session.group.pinned'));
+        pinnedOut.forEach((s: SessionSummary) => row(s, 'pinned', model.placeName(s.cwd), time.sessionTime(s.updatedAt), false, false));
+      }
+      if (lists.view === 'agent') {
+        const byAgent = new Map<string, SessionSummary[]>();
+        const agents: string[] = [];
+        for (const s of restOut) {
+          let list = byAgent.get(s.agent);
+          if (list === undefined) {
+            list = [];
+            byAgent.set(s.agent, list);
+            agents.push(s.agent);
+          }
+          list.push(s);
+        }
+        for (const a of agents) {
+          simple('caption', `caption:agent.${a}`, model.agentName(a));
+          const list = byAgent.get(a) ?? [];
+          list.forEach((s: SessionSummary) => row(s, `agent.${a}`, model.placeName(s.cwd), time.sessionTime(s.updatedAt), false, false));
+        }
+      } else {
+        const today: SessionSummary[] = [];
+        const yesterday: SessionSummary[] = [];
+        const week: SessionSummary[] = [];
+        const month: SessionSummary[] = [];
+        const older: SessionSummary[] = [];
+        for (const s of restOut) {
+          const bucket = time.recency(s.updatedAt);
+          if (bucket === 'today') {
+            today.push(s);
+          } else if (bucket === 'yesterday') {
+            yesterday.push(s);
+          } else if (bucket === 'week') {
+            week.push(s);
+          } else if (bucket === 'month') {
+            month.push(s);
+          } else {
+            older.push(s);
+          }
+        }
+        const emitDated = (key: string, items: SessionSummary[]): void => {
+          if (items.length === 0) {
+            return;
+          }
+          simple('caption', `caption:${key}`, t(`session.when.${key}`));
+          // A day caption already says when
+          items.forEach((s: SessionSummary) => row(s, key, model.placeName(s.cwd), undefined, false, false));
+        };
+        emitDated('today', today);
+        emitDated('yesterday', yesterday);
+        emitDated('week', week);
+        emitDated('month', month);
+        emitDated('older', older);
       }
     }
     return out;
@@ -315,9 +454,9 @@ export struct SessionList {
     return connectionNote(this.model) ?? t('session.none');
   }
 
-  more(cwd: string, rest: SessionSummary[]): void {
+  more(cwd: string, count: number): void {
     const next = new Map<string, number>(this.moreShown);
-    if (rest.length === 0) {
+    if (count === 0) {
       next.delete(cwd);
     } else {
       next.set(cwd, (next.get(cwd) ?? 0) + ListMetrics.morePage);
@@ -380,7 +519,7 @@ export struct SessionList {
         } else {
           Refresh({ refreshing: this.refreshing }) {
             List({ scroller: this.listScroller }) {
-              ForEach(this.entries(), (e: ListEntry) => {
+              LazyForEach(this.entrySource, (e: ListEntry) => {
                 if (e.kind === 'row' && e.session !== undefined) {
                   ListItem() {
                     SessionRowItem({
@@ -389,10 +528,10 @@ export struct SessionList {
                       place: e.place,
                       time: e.time,
                       snippet: e.snippet,
-                      terms: searchTerms(this.query),
+                      terms: e.terms,
                       divider: e.divider,
                       nested: e.nested,
-                      active: e.session.id === this.openId,
+                      active: this.sidebar && e.session.id === this.openId,
                       onOpen: (id: string) => this.onOpen(id)
                     })
                   }
@@ -405,6 +544,7 @@ export struct SessionList {
               }, (e: ListEntry) => e.key)
             }
             .id('list.sessions')
+            .cachedCount(8)
             .scrollBar(BarState.Off)
             .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
             .contentEndOffset(ListMetrics.footH + Metrics.msgGap)
@@ -527,7 +667,7 @@ export struct SessionList {
         text: t('session.view.status.archived'), checked: this.archivedOnly, icon: 'archive', tag: 'view.archived',
         onTap: () => { this.archivedOnly = !this.archivedOnly; this.viewMenu = false; }
       })
-      if (this.model.summaries.some((s: SessionSummary) => isUnread(s))) {
+      if (this.model.hasUnread) {
         MenuRow({
           text: t('session.view.markAllRead'), checked: false, icon: 'mailCheck', tag: 'view.markAllRead',
           onTap: () => { this.model.lists.markAllRead(); this.viewMenu = false; }
@@ -592,7 +732,7 @@ export struct SessionList {
         .padding({ left: Metrics.pad, right: Metrics.pad })
     } else if (e.kind === 'project') {
       ProjectHeader({
-        model: this.model, cwd: e.cwd, open: e.open, first: e.first, sessions: e.sessions,
+        model: this.model, cwd: e.cwd, open: e.open, first: e.first, mark: e.mark,
         onNew: (cwd: string) => this.onNew(cwd)
       })
     } else if (e.kind === 'more') {
@@ -631,31 +771,40 @@ export struct SessionList {
     Row({ space: Metrics.gap }) {
       Stack() {
         Lucide({ name: 'chevronDown', tint: $r('app.color.fg3'), extent: ListMetrics.chevron })
-          .rotate({ angle: e.rest.length === 0 ? 180 : 0 })
+          .rotate({ angle: (e.moreSummary?.count ?? 0) === 0 ? 180 : 0 })
       }
       .width(Metrics.rowMark)
       .margin({ right: Metrics.lead - Metrics.rowMark })
-      Text(e.rest.length === 0 ? t('session.showLess') : t('session.showMore', new Map<string, string>([['n', `${e.rest.length}`]])))
+      Text((e.moreSummary?.count ?? 0) === 0 ? t('session.showLess') :
+        t('session.showMore', new Map<string, string>([['n', `${e.moreSummary?.count ?? 0}`]])))
         .fontSize(Type.text2)
         .fontColor($r('app.color.fg3'))
         .maxLines(1)
-      if (e.rest.length > 0) {
+      if ((e.moreSummary?.count ?? 0) > 0) {
         Row({ space: Metrics.s1 }) {
-          ForEach(moreAgents(e.rest), (a: string) => {
+          ForEach(e.moreSummary?.agents ?? [], (a: string) => {
             AgentMark({ agent: a, name: this.model.agentName(a), tint: $r('app.color.fg2'), extent: ListMetrics.moreMark })
           }, (a: string) => a)
         }
       }
       Blank()
-      if (pressing(e.rest) !== undefined) {
-        StateMark({ state: pressing(e.rest)?.state ?? '', unread: pressing(e.rest)?.unread ?? false, motion: this.model.motion })
+      if (e.moreSummary?.mark !== undefined) {
+        Row({ space: Metrics.s2 }) {
+          StateMark({ state: e.moreSummary.mark.state, unread: e.moreSummary.mark.unread, motion: this.model.motion })
+          Stack({ alignContent: Alignment.End }) {
+            Text(sessionTimeSample(currentLocale(), true))
+              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+            Text(sessionTimeSample(currentLocale(), false))
+              .fontSize(Type.text3).fontFeature('"tnum" on').maxLines(1).visibility(Visibility.Hidden)
+          }
+        }
       }
     }
     .id(`more:${e.cwd}`)
     .constraintSize({ minHeight: ListMetrics.sheetRow })
     .padding({ left: Metrics.pad + (e.nested ? ListMetrics.nest : 0), right: Metrics.pad })
     .width('100%')
-    .onClick(() => this.more(e.cwd, e.rest))
+    .onClick(() => this.more(e.cwd, e.moreSummary?.count ?? 0))
   }
 
   /** The bared room behind a swiped row: the system's red Delete */
@@ -768,18 +917,4 @@ function footFade(): LinearGradientOptions {
     direction: GradientDirection.Bottom,
     colors: [[$r('app.color.bg0_clear'), 0], [$r('app.color.bg0_half'), 0.2], [$r('app.color.bg0'), 0.5], [$r('app.color.bg0'), 1]]
   };
-}
-
-function latest(a: SessionSummary, b: SessionSummary): number {
-  return b.updatedAt.localeCompare(a.updatedAt);
-}
-
-function moreAgents(rest: SessionSummary[]): string[] {
-  const out: string[] = [];
-  rest.forEach((s: SessionSummary) => {
-    if (!out.includes(s.agent) && out.length < ListMetrics.moreMarks) {
-      out.push(s.agent);
-    }
-  });
-  return out;
 }

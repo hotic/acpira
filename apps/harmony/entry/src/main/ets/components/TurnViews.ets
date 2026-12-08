@@ -12,7 +12,10 @@ import { processLook } from '../store/Prefs';
 import { ThreadContext } from '../store/Thread';
 import { Bubble } from './Bubble';
 import { PermissionCard, PlanDocumentCard, showsTurnActions, TurnActions } from './Cards';
-import { Prose, ProseSelection } from './Prose';
+import { Prose, ProsePiece, ProseSelection } from './Prose';
+import { ReplyPiece, REPLY_SPLIT_MINIMUM, splitSettledReply } from '../logic/ReplyPieces';
+import { earlierTurns, SessionView } from '../wire/Wire';
+import { turnKey } from '../store/Thread';
 import { captureShare, shareBlocks, shareMeta, SharePayload, SharePreview } from './ShareCard';
 import { CompactionRow, GoalMilestone, itemSig, NoticeRow, OutcomeRow, ProcessHistory, SteeredMessage } from './ProcessViews';
 import { folds, RowSpec, TapRow } from './Rows';
@@ -148,13 +151,19 @@ export struct AgentMessage {
     return (this.turn.blocks ?? []) as Block[];
   }
 
-  turnNodes(): SubagentSummary[] {
+  @Computed
+  get turnNodes(): SubagentSummary[] {
     return this.subagents.filter((n: SubagentSummary) => n.turnIndex === this.index);
   }
 
   @Computed
+  get delegated(): Set<string> {
+    return delegatedIds(this.blocks(), this.turnNodes);
+  }
+
+  @Computed
   get placement(): Placement {
-    return placeNodes(this.turnNodes(), delegatedIds(this.blocks(), this.turnNodes()));
+    return placeNodes(this.turnNodes, this.delegated);
   }
 
   /** The sidekick's model names for its relays, from the view's controls */
@@ -165,7 +174,7 @@ export struct AgentMessage {
 
   @Computed
   get sections(): PlanSection[] {
-    return splitPlanSections(this.blocks(), delegatedIds(this.blocks(), this.turnNodes()));
+    return splitPlanSections(this.blocks(), this.delegated);
   }
 
   scopeKey(): string {
@@ -469,5 +478,369 @@ struct CodexFold {
       .alignItems(HorizontalAlign.Start)
       .width('100%')
     }
+  }
+}
+
+/** One LazyForEach row of a chat thread; long settled replies slice into head + pieces + tail */
+export class ThreadRow {
+  kind: string = '';
+  key: string = '';
+  turnAt: number = -1;
+  pullInner: boolean = false;
+  turn: Turn | undefined = undefined;
+  split: CodexSplit | undefined = undefined;
+  placement: Placement | undefined = undefined;
+  piece: ReplyPiece | undefined = undefined;
+  markdown: string = '';
+  hasTools: boolean = false;
+}
+
+/** Flattens a SessionView into LazyForEach rows, slicing long settled replies into ReplyPieces */
+export function buildThreadRows(view: SessionView | undefined, allSubagents: SubagentSummary[], hidden: string[]): ThreadRow[] {
+  const out: ThreadRow[] = [];
+  if (view === undefined) {
+    return out;
+  }
+  const ahead = earlierTurns(view);
+  const cutBlocks = view.earlier?.blocks ?? 0;
+  if (view.earlier !== undefined) {
+    const lead = new ThreadRow();
+    lead.kind = 'earlier';
+    lead.key = 'earlier';
+    out.push(lead);
+  }
+  const turns = view.turns;
+  const subagentsByTurn = new Map<number, SubagentSummary[]>();
+  for (const node of allSubagents) {
+    const idx = node.turnIndex;
+    if (idx === undefined) {
+      continue;
+    }
+    let list = subagentsByTurn.get(idx);
+    if (list === undefined) {
+      list = [];
+      subagentsByTurn.set(idx, list);
+    }
+    list.push(node);
+  }
+
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    const at = ahead + i;
+    const baseKey = turnKey(turn, at);
+    if (turn.role === 'user') {
+      const row = new ThreadRow();
+      row.kind = 'user';
+      row.key = baseKey;
+      row.turnAt = at;
+      row.turn = turn;
+      out.push(row);
+      continue;
+    }
+    const isLast = i === turns.length - 1;
+    const isLive = view.running && isLast;
+    const isCut = i === 0 && cutBlocks > 0;
+    if (!isLive && !isCut) {
+      const sliced = sliceSettledHarmonyTurn(turn, at, baseKey, subagentsByTurn.get(at) ?? [], hidden);
+      if (sliced !== undefined) {
+        for (const r of sliced) {
+          out.push(r);
+        }
+        continue;
+      }
+    }
+    const row = new ThreadRow();
+    row.kind = 'agentWhole';
+    row.key = baseKey;
+    row.turnAt = at;
+    row.turn = turn;
+    out.push(row);
+  }
+
+  if ((view.queued ?? []).length > 0) {
+    const q = new ThreadRow();
+    q.kind = 'queue';
+    q.key = `queue:${(view.queued ?? []).map((item) => `${item.id}:${item.sending === true}`).join(',')}`;
+    q.turnAt = -2;
+    out.push(q);
+  }
+  return out;
+}
+
+function sliceSettledHarmonyTurn(
+  turn: Turn,
+  at: number,
+  baseKey: string,
+  turnNodes: SubagentSummary[],
+  hidden: string[],
+): ThreadRow[] | undefined {
+  const tx = asTurn(turn);
+  const blocks = (turn.blocks ?? []) as Block[];
+  const delegated = delegatedIds(blocks, turnNodes);
+  const sections = splitPlanSections(blocks, delegated);
+  if (sections.length !== 1 || sections[0].plan !== undefined) {
+    return undefined;
+  }
+  const split = splitCodexBlocks(blocks.map(observed));
+  if (split.reply.length === 0) {
+    return undefined;
+  }
+  let hasMulti = false;
+  const perBlock: Array<[string, ReplyPiece[]]> = [];
+  for (const b of split.reply) {
+    const md = b.markdown ?? '';
+    if (md.trim().length === 0) {
+      continue;
+    }
+    const pieces = md.length >= REPLY_SPLIT_MINIMUM ? splitSettledReply(md) : [];
+    if (pieces.length >= 2) {
+      hasMulti = true;
+    }
+    perBlock.push([md, pieces]);
+  }
+  if (!hasMulti) {
+    return undefined;
+  }
+  const placement = placeNodes(turnNodes, delegated);
+  const hasTools = blocks.some((b: Block) => b.type === 'tool_call');
+  const process = visibleSteps(split.process, hidden);
+  const hasFold = hasTools || process.length > 0;
+  const hasHead = split.goalsLead.length > 0 || hasFold || split.notices.length > 0 || placement.rest.length > 0;
+  const hasTail = split.compactions.length > 0 || split.goals.length > 0 ||
+    split.permissions.some((b: Block) => b.planId === undefined) || turnOutcome(tx) !== undefined ||
+    showsTurnActions(tx, false);
+
+  const rows: ThreadRow[] = [];
+  let first = true;
+  if (hasHead) {
+    const r = new ThreadRow();
+    r.kind = 'agentHead';
+    r.key = `${baseKey}:h`;
+    r.turnAt = at;
+    r.pullInner = false;
+    r.turn = turn;
+    r.split = split;
+    r.placement = placement;
+    r.hasTools = hasTools;
+    rows.push(r);
+    first = false;
+  }
+  perBlock.forEach((entry: [string, ReplyPiece[]], bIdx: number) => {
+    const md = entry[0];
+    const pieces = entry[1];
+    if (pieces.length === 0) {
+      const r = new ThreadRow();
+      r.kind = 'agentReply';
+      r.key = `${baseKey}:b${bIdx}`;
+      r.turnAt = at;
+      r.pullInner = !first;
+      r.turn = turn;
+      r.markdown = md;
+      rows.push(r);
+      first = false;
+    } else {
+      pieces.forEach((p: ReplyPiece, pIdx: number) => {
+        const r = new ThreadRow();
+        r.kind = 'agentReply';
+        r.key = `${baseKey}:b${bIdx}p${pIdx}`;
+        r.turnAt = at;
+        r.pullInner = !first;
+        r.turn = turn;
+        r.piece = p;
+        rows.push(r);
+        first = false;
+      });
+    }
+  });
+  if (hasTail) {
+    const r = new ThreadRow();
+    r.kind = 'agentTail';
+    r.key = `${baseKey}:t`;
+    r.turnAt = at;
+    r.pullInner = !first;
+    r.turn = turn;
+    r.split = split;
+    rows.push(r);
+  }
+  return rows;
+}
+
+@ComponentV2
+export struct AgentHeadItem {
+  @Param turn: Turn = { role: 'agent' };
+  @Param index: number = 0;
+  @Param scope: string = '';
+  @Param split: CodexSplit = new CodexSplit();
+  @Param placement: Placement = new Placement();
+  @Param hasTools: boolean = false;
+  @Param thread: ThreadContext = new ThreadContext();
+  @Param now: () => number = () => Date.now();
+  @Event onPermission: (blockId: string, optionId: string) => void = () => {};
+
+  @Computed
+  get sidekick(): SidekickModels {
+    return sidekickModels(this.thread.controls, this.thread.agent);
+  }
+
+  build() {
+    Column({ space: Metrics.gap }) {
+      ForEach(this.split.goalsLead, (b: Block) => {
+        GoalMilestone({ block: b })
+      }, (b: Block) => blockSig(b))
+      CodexFold({
+        turn: asTurn(this.turn), blocks: visibleSteps(this.split.process, processLook.hidden), running: false,
+        hasTools: this.hasTools, scopeKey: `${this.scope}:${this.index}`, replyBelow: true, now: this.now,
+        delegations: this.placement.byId, all: this.thread.subagents, models: this.sidekick, onPermission: this.onPermission
+      })
+      ForEach(this.split.notices, (b: Block) => {
+        NoticeRow({ block: b, scope: `${this.scope}:${this.index}`, now: this.now })
+      }, (b: Block) => blockSig(b))
+      if (this.placement.rest.length > 0) {
+        SubagentGroup({ nodes: this.placement.rest, all: this.thread.subagents, now: this.now, models: this.sidekick })
+        ChildPermissions({ nodes: this.placement.rest, all: this.thread.subagents, onPermission: this.onPermission })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .onClick(() => {
+      if (this.index !== this.thread.newest && showsTurnActions(asTurn(this.turn), false)) {
+        this.thread.toggleReveal(this.index);
+      }
+    })
+  }
+}
+
+@ComponentV2
+export struct AgentReplyPieceItem {
+  @Param turn: Turn = { role: 'agent' };
+  @Param index: number = 0;
+  @Param piece: ReplyPiece | undefined = undefined;
+  @Param markdown: string = '';
+  @Param thread: ThreadContext = new ThreadContext();
+  @Local shot: image.PixelMap | undefined = undefined;
+  private sharing: boolean = false;
+
+  private share(selection?: ProseSelection): void {
+    if (this.sharing) {
+      return;
+    }
+    const payload = new SharePayload();
+    const tx = asTurn(this.turn);
+    payload.meta = shareMeta(this.thread.title, this.thread.agent, this.thread.controls, tx);
+    payload.selection = selection;
+    if (selection === undefined) {
+      payload.blocks = shareBlocks(tx);
+    }
+    payload.cardWidth = Metrics.contentW;
+    this.sharing = true;
+    captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
+      this.sharing = false;
+      this.shot = picture;
+    });
+  }
+
+  @Builder
+  sharePreview() {
+    SharePreview({ picture: this.shot, onClose: () => { this.shot = undefined; } })
+  }
+
+  build() {
+    Column() {
+      if (this.piece !== undefined) {
+        ProsePiece({
+          blocks: this.piece.blocks, firstInReply: this.piece.first,
+          onScreenshot: (selection: ProseSelection) => this.share(selection)
+        })
+      } else {
+        Prose({ markdown: this.markdown, streaming: false, onScreenshot: (selection: ProseSelection) => this.share(selection) })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .onClick(() => {
+      if (this.index !== this.thread.newest && showsTurnActions(asTurn(this.turn), false)) {
+        this.thread.toggleReveal(this.index);
+      }
+    })
+    .bindContentCover(this.shot !== undefined, this.sharePreview(), {
+      modalTransition: ModalTransition.ALPHA,
+      backgroundColor: Color.Black,
+      onDisappear: () => { this.shot = undefined; }
+    })
+  }
+}
+
+@ComponentV2
+export struct AgentTailItem {
+  @Param turn: Turn = { role: 'agent' };
+  @Param index: number = 0;
+  @Param split: CodexSplit = new CodexSplit();
+  @Param thread: ThreadContext = new ThreadContext();
+  @Param actions: boolean = true;
+  @Event onPermission: (blockId: string, optionId: string) => void = () => {};
+  @Event onFork: (turnIndex: number) => void = () => {};
+  @Event onRetry: () => void = () => {};
+  @Local shot: image.PixelMap | undefined = undefined;
+  private sharing: boolean = false;
+
+  private share(): void {
+    if (this.sharing) {
+      return;
+    }
+    const payload = new SharePayload();
+    const tx = asTurn(this.turn);
+    payload.meta = shareMeta(this.thread.title, this.thread.agent, this.thread.controls, tx);
+    payload.blocks = shareBlocks(tx);
+    payload.cardWidth = Metrics.contentW;
+    this.sharing = true;
+    captureShare(this.getUIContext(), payload).then((picture: image.PixelMap | undefined) => {
+      this.sharing = false;
+      this.shot = picture;
+    });
+  }
+
+  @Builder
+  sharePreview() {
+    SharePreview({ picture: this.shot, onClose: () => { this.shot = undefined; } })
+  }
+
+  actionsShown(): boolean {
+    return !this.actions || this.index === this.thread.newest || this.thread.touchGuide ||
+      this.thread.revealed === this.index;
+  }
+
+  build() {
+    Column({ space: Metrics.gap }) {
+      ForEach(this.split.compactions, (b: Block) => {
+        CompactionRow({ block: b })
+      }, (b: Block) => blockSig(b))
+      ForEach(this.split.goals, (b: Block) => {
+        GoalMilestone({ block: b })
+      }, (b: Block) => blockSig(b))
+      ForEach(this.split.permissions.filter((b: Block) => b.planId === undefined), (b: Block) => {
+        PermissionCard({ block: b, onPick: (optionId: string) => this.onPermission(b.id ?? '', optionId) })
+      }, (b: Block) => blockSig(b))
+      if (turnOutcome(asTurn(this.turn)) !== undefined) {
+        OutcomeRow({ turn: asTurn(this.turn), outcome: turnOutcome(asTurn(this.turn)) ?? '' })
+      }
+      if (showsTurnActions(asTurn(this.turn), false)) {
+        TurnActions({
+          turn: asTurn(this.turn), retry: this.thread.retry === this.index, actions: this.actions, shown: this.actionsShown(),
+          onRetry: () => this.onRetry(), onFork: () => this.onFork(this.index), onShare: () => this.share()
+        })
+      }
+    }
+    .alignItems(HorizontalAlign.Start)
+    .width('100%')
+    .onClick(() => {
+      if (this.actions && this.index !== this.thread.newest && showsTurnActions(asTurn(this.turn), false)) {
+        this.thread.toggleReveal(this.index);
+      }
+    })
+    .bindContentCover(this.shot !== undefined, this.sharePreview(), {
+      modalTransition: ModalTransition.ALPHA,
+      backgroundColor: Color.Black,
+      onDisappear: () => { this.shot = undefined; }
+    })
   }
 }

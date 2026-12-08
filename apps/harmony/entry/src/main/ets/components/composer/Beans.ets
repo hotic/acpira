@@ -1,6 +1,6 @@
-import { SessionOption } from '../../wire/Wire';
+import { ConfigControl, SessionOption } from '../../wire/Wire';
 import {
-  ComposerControls, EffortLevel, FamilyChannelGroup, SidekickCli, ModelFamily, ModelVariant, optionBrand, Toggle,
+  ComposerControls, EffortLevel, FamilyChannelGroup, SidekickCli, ModelFamily, ModelVariant, optionBrand, SpeedTier, Toggle,
   vendorBrand
 } from '../../logic/ModelCatalog';
 import { accessIcon, accessLabel, modeIcon, modeLabel, workLabel } from '../../logic/Modes';
@@ -24,6 +24,7 @@ export interface BeanGlyph {
   /** Ink: fg1, fg3 or warn */
   tint: string;
   on: boolean;
+  ultra?: boolean;
 }
 
 /** One choice in a bean's panel: its glyph, its name and the check, or a switch that flips in place */
@@ -71,8 +72,8 @@ function sidekickGlyph(picked: SessionOption | undefined): BeanGlyph {
   };
 }
 
-function fastGlyph(on: boolean): BeanGlyph {
-  return { kind: 'fast', name: 'zap', label: '', tint: 'fg1', on: on };
+function fastGlyph(on: boolean, ultra: boolean = false): BeanGlyph {
+  return { kind: 'fast', name: 'zap', label: '', tint: 'fg1', on: on, ultra: ultra };
 }
 
 function choice(id: string, name: string, checked: boolean, glyph: BeanGlyph | undefined, action: () => void): GooChoice {
@@ -89,6 +90,17 @@ function bean(key: string, title: string, caption: string, glyph: BeanGlyph, row
 export interface ModelActions {
   setMode: (mode: string) => void;
   setConfig: (id: string, value: string) => void;
+}
+
+function speedBean(speed: ConfigControl, key: string, act: ModelActions, fold: () => void): Bean {
+  const tier = ComposerControls.speedTier(speed.value);
+  const rows = speed.options.map((o: SessionOption) =>
+    choice(o.id, ComposerControls.speedTier(o.id) ?? o.name, o.id === speed.value, undefined, () => {
+      act.setConfig(speed.id, o.id);
+      fold();
+    }));
+  return bean(key, 'Fast', tier === SpeedTier.UltraFast ? tier : 'Fast', fastGlyph(ComposerControls.fastOn(speed), tier === SpeedTier.UltraFast),
+    rows, rows.findIndex((r: GooChoice) => r.checked));
 }
 
 /**
@@ -143,7 +155,6 @@ export function modelBeans(c: ModelChoices, goo: Goo, act: ModelActions): Bean[]
   }
   const fast = c.fast;
   if (fast !== undefined) {
-    // Every agent's Fast reads the same: the bolt and its name, lit on a tap, no panel
     const b = bean('fast', 'Fast', 'Fast', fastGlyph(fast.on), [], -1);
     b.tap = () => {
       if (!fast.disabled) {
@@ -151,6 +162,9 @@ export function modelBeans(c: ModelChoices, goo: Goo, act: ModelActions): Bean[]
       }
     };
     out.push(b);
+  }
+  if (c.speed !== undefined) {
+    out.push(speedBean(c.speed, 'speed', act, fold));
   }
   const work = c.collaboration;
   if (work !== undefined) {
@@ -374,6 +388,9 @@ function sidekickBeans(c: ModelChoices, goo: Goo, act: ModelActions): Bean[] {
       }
     };
     out.push(b);
+  }
+  if (picked !== undefined && c.sidekickSpeed !== undefined) {
+    out.push(speedBean(c.sidekickSpeed, 'sidekick.speed', act, fold));
   }
   return out;
 }

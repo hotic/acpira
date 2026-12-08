@@ -110,6 +110,15 @@ async fn client(g: Arc<Gateway>, s: ServerStream, on: mpsc::UnboundedSender<Life
         g.live_note(note);
         json!({ "ok": true })
       }
+      Request::SetPluginRelays(pr) => {
+        let restart = g.set_plugin_relays(pr).await?;
+        if restart {
+          write(&mut w, &json!({ "ok": true, "restarted": true })).await?;
+          let _ = on.send(Lifecycle::Restart);
+          return Ok(());
+        }
+        json!({ "ok": true, "restarted": false })
+      }
       Request::Stop | Request::Restart => {
         write(&mut w, &json!({ "ok": true })).await?;
         let _ = on.send(if req == Request::Stop { Lifecycle::Stop } else { Lifecycle::Restart });

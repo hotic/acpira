@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { cn } from '../ui/cn';
+import { dropSlot } from '../ui/dropSlot';
 import { rowRules } from '../chrome/controls';
 
 // Past this many pixels a press on a row becomes a drag; below it the press stays a click
@@ -51,22 +52,6 @@ function scrollParentOf(el: HTMLElement | null): HTMLElement | null {
     if (/(auto|scroll)/.test(getComputedStyle(cur).overflowY) && cur.scrollHeight > cur.clientHeight + 1) return cur;
   }
   return null;
-}
-
-// Given the non-dragged rows' layout heights in order, the dragged row's height, and the dragged row's centre
-// relative to the list top, return the insertion slot [0..otherHeights.length].
-// Slot k puts the dragged row at y_k = sum_{j < k} otherHeights[j], centred at y_k + dragHeight / 2; the midpoint
-// to slot k + 1 is y_k + (otherHeights[k] + dragHeight) / 2, independent of the current slot so swaps never oscillate
-export function dropSlot(otherHeights: readonly number[], dragHeight: number, dragCenter: number): number {
-  let slot = 0;
-  let y = 0;
-  for (const h of otherHeights) {
-    if (dragCenter > y + (h + dragHeight) / 2) {
-      y += h;
-      slot++;
-    } else break;
-  }
-  return slot;
 }
 
 export interface SortableRowState {

@@ -35,7 +35,20 @@ sealed interface MdBlock {
 }
 
 object Markdown {
+  private const val CACHE_LIMIT = 256
+  private val cache = object : LinkedHashMap<String, List<MdBlock>>(CACHE_LIMIT, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?) = size > CACHE_LIMIT
+  }
+
   fun parse(source: String): List<MdBlock> = BlockParser(lines(source)).blocks()
+
+  /** LRU-cached parse for settled replies so recycled LazyColumn rows never re-parse the same Markdown */
+  fun parseCached(source: String): List<MdBlock> {
+    synchronized(cache) { cache[source]?.let { return it } }
+    val parsed = parse(source)
+    synchronized(cache) { cache[source] = parsed }
+    return parsed
+  }
 
   fun lines(source: String): List<String> = source.replace("\r\n", "\n").split('\n')
 

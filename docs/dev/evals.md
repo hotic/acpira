@@ -4,9 +4,8 @@ Scripts under `scripts/eval/` measuring orchestration choices against real CLIs 
 
 ## Reading results
 
-- Quality first: a difference counts only beyond the flip rate of rerunning the same cell. Time second, as a clear margin only: one evaluation's median wall time varies about 10%, so a time-only win needs a second evaluation.
+- Quality first: a difference counts only beyond the flip rate of rerunning the same cell. Time second, as a clear margin only: one evaluation's median wall time varies between reruns, so a time-only win needs a second evaluation.
 - A saturated set (every cell finds the same bugs, every config passes) shows only what an option costs, not what it buys.
-- `OUTAGE` gateway errors (`meter.ts`) go to `infra.ndjson` for a rerun instead of counting as failure.
 
 ## Harness homes and quota
 
@@ -18,7 +17,7 @@ Scripts under `scripts/eval/` measuring orchestration choices against real CLIs 
 
 `scripts/eval/review/`: does the handoff pack help a summoned reviewer find real defects, and does a three-family group find more than one reviewer?
 
-- A third of the targets is held out in the git-ignored `output/review-bench/holdout/`, out of the evolve loop's reach.
+- A third of the targets is held out, out of the evolve loop's reach.
 - A target's work tree is the introducing commit's parent as a fresh repository with that change uncommitted, so no later history gives the fix away. After a file move the target must be renamed or `bench.ts materialize` refuses it.
 - Every variant gets the same request (where the change is, the original requirement), never the author's account.
 - The judge is fixed, from a family no reviewer belongs to, and the evolve loop never changes it; a match citing a file outside the defect's files does not count. Findings matching no known bug are counted, not graded.
@@ -38,7 +37,7 @@ Scripts under `scripts/eval/` measuring orchestration choices against real CLIs 
 - The host's sidekick (`*-sk-luna`, the built-in agent on GPT-6 Luna) under a Claude Code lead: everything solo passed still passed, about as much cheaper as the built-in agent's own split, most on the long tasks, at about twice the wall time. The lead's cache outlived every wait (Claude Code's subscription tier).
 - Under a Codex lead it cost more than Codex alone and timed out on the long tasks: each answer of a wait that ran out ("do not poll") was followed by another call, so the lead re-read its context once a minute while the sidekick worked (`agent-quirks-codex.md`). A Codex lead's saving needs a wait longer than Codex's tool timeout.
 - Devin's own pair on the same models passed what it ran, but a long task took a third of a Pro plan's week and the rest of its day, so it cannot be run at the bench's size.
-- The bench starts a lead with the host's sidekick as a returning user has it, remembered from an earlier session (`lastSettings`): picked once the session runs, a lead with no persona on the roster hears of it only through `tools/list_changed`, which Codex ignores. A fresh home knows no CLI's models either, so the sidekick's CLI is probed once the view's draft in it has started: a session start retires the probe, and an empty session is dropped when the next opens (`run.ts`, `driveSidecar`).
+- The bench starts a lead with the host's sidekick as a returning user has it, remembered from an earlier session: picked once the session runs, a lead with no persona on the roster hears of it only through `tools/list_changed`, which Codex ignores. A fresh home knows no CLI's models either, so the sidekick's CLI is probed once the view's draft in it has started: a session start retires the probe, and an empty session is dropped when the next opens (`run.ts`, `driveSidecar`).
 - A sidekick saves only the lead's own steps: each re-reads the lead's whole context at the lead's price, while the sidekick's tokens are cheap whatever it does. Guidance that kept the lead working (parallel pieces or a second look only) cost more than the lead alone. Fusion's split (`acpira-agent/src/prompt/builtin/sidekick/lead.md`, `brief.md`) on GPT-6 Astra with GPT-6 Luna passed what Astra alone passed except `semver-port`, cheaper in step with the task's share of implementation (most on `steering` and `agent-gaps`, about even on the smallest tasks, where briefing and review cost what doing would), at two to four times the wall time.
 - What raised the lead's cost, each answered in the guidance: review in several rounds, probe scripts the lead wrote itself, taking over a fix while the sidekick's thread was busy, a separate call to wait.
 - A brief carries the lead's reading of the task: `semver-port`'s JavaScript numbers as floats, a misreading Astra alone made now and then, went into every sidekick brief as a requirement.
@@ -48,9 +47,9 @@ Scripts under `scripts/eval/` measuring orchestration choices against real CLIs 
 
 `run.ts --config … --task ledger-build,ledger-solo`: a lead splits four work items of a small TypeScript API across workers in worktrees and merges them on `main`; hidden tests grade five groups (one per item, one for all together). `ledger-solo` is the same work for one agent.
 
-- The task folders are local only (git-ignored): their repo and prompts are third-party material, whose origin and licence `tasks/ledger-build/NOTICE` records. `hidden/` is checked against `solution/` (every group passes) and the untouched repo (none does).
-- `grade.mjs` grades `main`: the work tree while it is on `main`, else `main` as committed. Work left on a branch scores nothing.
-- A configuration's `trigger` goes first on its own line and `mode` picks the session mode; no persona or trigger ships by default, so every orchestrated cell runs on a roster the bench wrote.
+- The task folders are local only (git-ignored): their repo and prompts are third-party material, whose origin and licence the task folder's NOTICE file records. `hidden/` is checked against `solution/` (every group passes) and the untouched repo (none does).
+- The task's grader grades `main`: the work tree while it is on `main`, else `main` as committed. Work left on a branch scores nothing.
+- No persona or trigger ships by default, so every orchestrated cell runs on a roster the bench wrote.
 - The tasks set a git identity: a run's HOME has none, and workers stop to ask their lead whose name to commit under.
 - Outcome: every cell passed every group, so the set is saturated and shows cost and time only. The built-in agent alone matched Codex on the same model. A Claude Code lead with built-in workers on a cheaper model cost less than Claude Code alone at about its time, and well under its own subagents.
 - Team mode took about twice the built-in agent's own time and three times its cost: `main` already passed everything once the four branches were merged, and the follow-up, review and fix rounds the mode asks for changed no group.
@@ -74,7 +73,7 @@ Scripts under `scripts/eval/` measuring orchestration choices against real CLIs 
 - A writer gets nothing a user lacks: runs use a temp folder, copied binaries and an environment naming nothing of this repository, since a writer that reaches the source tree reads the bench's checks and reference builds instead of the plugin guide. Process lists still show paths, so the engine (host of the built-in agent's shell) and `opencode run` run under a per-run `sandbox-exec` profile (`extend/jail.ts`), denied the repository, the owner's own Acpira, OpenCode and agent data, the gateway key and every other run's folder. The sandbox matches resolved paths and fails open, so each bench run checks it first.
 - Each run has its own TMPDIR, and the sandbox denies `/tmp` and the user temp folder: writers drop probes there (OpenCode's scratch is `/tmp/opencode` when TMPDIR is unset, `mktemp` ignores TMPDIR), and every earlier bench run lives there. xcrun's cache stays allowed, or each `/usr/bin/git` call costs a second. OpenCode's writer is also denied the bench's own programs (engine, fake agent, terminal driver); the engine's sandbox reads the engine and the fake agent only, since the built-in agent's shell runs inside it.
 - Each run ends by killing whatever is left under its HOME, such as OpenCode's background service, which `opencode plugin list` starts on one machine-wide port, so a leftover would serve the next run's writer.
-- OpenCode is pinned 2.x (`@opencode/cli`, `extend/opencode.ts`; its cache dir name does not reveal a bench). The 1.x `opencode` a user may have on PATH loads neither 2.x plugins nor the reverse, so a model writing for the wrong one fails silently; a run's PATH puts the pinned one first.
+- OpenCode is pinned 2.x (`extend/opencode.ts`). The 1.x `opencode` a user may have on PATH loads neither 2.x plugins nor the reverse, so a model writing for the wrong one fails silently; a run's PATH puts the pinned one first.
 
 OpenCode 2.2.5 as the bench found it:
 
@@ -84,5 +83,5 @@ OpenCode 2.2.5 as the bench found it:
 - Its `opencode` skill points the model at its docs (the counterpart of `plugin_guide`).
 - A configured model sends no reasoning level unless a variant carries one (`provider/model#variant` in `run -m`); the gateway's default for DeepSeek V4.1 Flash is none, so both writers get an explicit level.
 - The `claude-agent` provider runs Claude Code with only OpenCode's tools (over MCP) and its own `claude_code` prompt; it connects with `auth login claude-agent --method claude-login`, finds Claude through `OPENCODE_CLAUDE_PATH` or PATH, and refuses a release that does not report its version (the one `claude-agent-acp` bundles). Subscription runs therefore point both sides at the same `claude` (`CLAUDE_CODE_EXECUTABLE` for the adapter) and pass on `CLAUDE_SECURESTORAGE_CONFIG_DIR`, which picks the keychain login.
-- Claude Code keeps temp files and sockets under `/tmp/claude-<uid>`, shared with every Claude session on the machine, so the sandbox keeps it denied and each run gets a short `/tmp` folder of its own as `CLAUDE_CODE_TMPDIR` (socket paths stop near 104 bytes).
+- Claude Code keeps temp files and sockets under `/tmp/claude-<uid>`, shared with every Claude session on the machine, so the sandbox keeps it denied and each run gets a short `/tmp` folder of its own (socket paths stop near 104 bytes).
 - The terminal interface hit-tests a click on the pointer's last motion, so a driver must move before it presses (`extend/tui_driver.py`).

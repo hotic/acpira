@@ -41,7 +41,7 @@ export interface SessionMenuItemsProps {
   projects?: MoveProject[];
   onMoveTo?: (cwd: string) => void;
   onExport?: (format: ExportFormat) => void;
-  // "Copy": the session's link, its transcript as Markdown, its working directory (only when the summary knows one)
+  // "Copy": the session's link, its transcript as Markdown or plain text, or its working directory (when known)
   onCopy?: (what: SessionCopyKind) => void;
   onDelete: () => void;
   // "Move to category": the categories of the session's own project, the pick (null = take it out) and "new category…".
@@ -51,7 +51,7 @@ export interface SessionMenuItemsProps {
   onNewCategory?: () => void;
 }
 
-export type SessionCopyKind = 'link' | 'markdown' | 'cwd';
+export type SessionCopyKind = 'link' | 'markdown' | 'text' | 'cwd';
 
 export interface SessionMenuProps extends SessionMenuItemsProps {
   // The button that opens the menu (an IconButton); aria-label belongs on it
@@ -164,11 +164,12 @@ function sessionMenuItems({ session, onOpenInEditor, onRename, onPin, onUnread, 
     top.push(<DropdownMenu.Item key="move" onClick={onMove}><OptionContent icon={<FolderInput strokeWidth={1.5} />}>{t('session.move')}</OptionContent></DropdownMenu.Item>);
   }
   const middle: ReactElement[] = [];
-  // Copy leads the middle group; link and folder are written inside the click, the Markdown is fetched (Shell copySession)
+  // Copy leads the middle group; link and folder are written inside the click, transcript formats are fetched
   if (onCopy) {
     middle.push(<Submenu key="copy" side={subSide} icon={<Copy strokeWidth={1.5} />} label={t('session.copy')}>{[
       <DropdownMenu.Item key="link" onClick={() => onCopy('link')}><OptionContent icon={<Link strokeWidth={1.5} />}>{t('session.copy.link')}</OptionContent></DropdownMenu.Item>,
       <DropdownMenu.Item key="markdown" onClick={() => onCopy('markdown')}><OptionContent icon={<FileText strokeWidth={1.5} />}>{t('session.copy.markdown')}</OptionContent></DropdownMenu.Item>,
+      <DropdownMenu.Item key="text" title={t('session.export.textHint')} onClick={() => onCopy('text')}><OptionContent icon={<LetterText strokeWidth={1.5} />}>{t('session.export.text')}</OptionContent></DropdownMenu.Item>,
       ...session.cwd ? [<DropdownMenu.Item key="cwd" title={session.cwd} onClick={() => onCopy('cwd')}><OptionContent icon={<Folder strokeWidth={1.5} />}>{t('session.copy.cwd')}</OptionContent></DropdownMenu.Item>] : [],
     ]}</Submenu>);
   }

@@ -65,7 +65,7 @@ struct SessionListScreen: View {
     PairListGate(pairing: pairing) { list(covered: covered) }
       .modifier(ListTopBar(filter: filter ? ListViewMenu(view: $view, pinPlace: $pinPlace,
                                                          archived: $archivedOnly,
-                                                         unread: model.summaries.contains { $0.unread == true || $0.state == .unread },
+                                                         unread: model.hasUnread,
                                                          onMarkAllRead: model.markAllRead,
                                                          onNewSection: { sectionName = ""; sectionPrompt = .create(project: nil) }) : nil,
                            onSettings: { model.settingsOpen = true }))
@@ -94,23 +94,37 @@ struct SessionListScreen: View {
     let searching = !terms.isEmpty
     // Content hits count for the query they answered only
     let snippets = model.hits?.query == terms.joined(separator: " ") ? model.hits?.snippets : nil
-    let known = Set(model.summaries.map(\.id))
-    let extra = snippets == nil ? [] : model.hits?.summaries.filter { !known.contains($0.id) && ($0.archived == true) == archivedOnly } ?? []
-    let pool = listed + extra
+    let extra: [SessionSummary] = if snippets != nil, let hitSummaries = model.hits?.summaries, !hitSummaries.isEmpty {
+      hitSummaries.filter { model.summary($0.id) == nil && ($0.archived == true) == archivedOnly }
+    } else {
+      []
+    }
+    // `sortedSummaries` is already ordered pinned-first, newest-first; filtering preserves that order without re-sorting
+    let base = model.sortedSummaries.filter { ($0.archived == true) == archivedOnly }
+    let pool = extra.isEmpty ? base : base + extra
     let shown = searching ? filtered(pool, terms: terms, snippets: snippets) : pool
-    // Pinned first, then the latest
-    let ordered = shown.sorted { ($0.pinned == true ? 1 : 0, $0.updatedAt) > ($1.pinned == true ? 1 : 0, $1.updatedAt) }
+    let ordered = extra.isEmpty
+      ? shown
+      : shown.sorted { ($0.pinned == true ? 1 : 0, $0.updatedAt) > ($1.pinned == true ? 1 : 0, $1.updatedAt) }
     // The archived sessions read as one flat list, newest first
     let byProject = view == .project && !searching && !archivedOnly
     let pinsInProject = byProject && pinPlace == .project
     let groups = groups(ordered, searching: searching, byProject: byProject, pinsInProject: pinsInProject)
-    // The folders the rows' menus move a session to, sorted once per render rather than in every row
+    let listedProjects = model.listedProjects
+    let sending = model.sending
+    let buckets = byProject ? makeProjectBuckets(ordered, pinsInProject: pinsInProject, sending: sending) : nil
+    // The folders the rows' menus move a session to, cached on AppModel
     let projects = model.projects
     let onNew = { show(.new(agent: nil, cwd: projects.first ?? "")) }
+    let animatedIds: [String] = if byProject, let buckets {
+      visibleProjectRowIds(groups: groups, listedProjects: listedProjects, buckets: buckets)
+    } else {
+      ordered.map(\.id)
+    }
     ScrollView(.vertical) {
       LazyVStack(alignment: .leading, spacing: 0) {
         // By project, the chats' group still stands (its "new chat" row) when nothing else does
-        if ordered.isEmpty && !(byProject && (!model.listedProjects.isEmpty || !model.sections.isEmpty || model.chatRoot != nil)) {
+        if ordered.isEmpty && !(byProject && (!listedProjects.isEmpty || !model.sections.isEmpty || model.chatRoot != nil)) {
           // Waiting on the conversation search, the empty list says so rather than "no match"
           // The whole list is empty, not one project's ("session.noneWorkspace" is the IDE's workspace-scoped list)
           Text(web: searching ? t(snippets == nil ? "session.searching" : "session.noMatch") : t("session.none"))
@@ -118,14 +132,14 @@ struct SessionListScreen: View {
             .frame(maxWidth: .infinity, minHeight: Metrics.sheetRow)
         }
         ForEach(groups) { group($0, terms: terms, snippets: snippets, projects: projects) }
-        if byProject {
-          projectGroups(pinsInProject: pinsInProject, projects: projects)
-          chatGroup(pinsInProject: pinsInProject, projects: projects)
+        if byProject, let buckets {
+          projectGroups(listed: listedProjects, buckets: buckets, sending: sending, projects: projects)
+          chatGroup(buckets: buckets, sending: sending, projects: projects)
         }
       }
       .padding(.bottom, Metrics.msgGap)
-      .animation(Motion.ease, value: ordered.map(\.id))
-      .animation(Motion.ease, value: model.listedProjects)
+      .animation(Motion.ease, value: animatedIds)
+      .animation(Motion.ease, value: listedProjects)
       .animation(Motion.ease, value: model.sections)
       .animation(Motion.ease, value: view)
     }
@@ -133,7 +147,7 @@ struct SessionListScreen: View {
       await refresh()
     }
     .scrollIndicators(.hidden)
-    .environment(\.sendingSessions, model.sending)
+    .environment(\.sendingSessions, sending)
     // A scroll puts a swiped row back, as in the system's lists
     .onScrollPhaseChange { _, phase in
       if phase == .interacting && swiped != nil { swiped = nil }
@@ -187,14 +201,81 @@ struct SessionListScreen: View {
     }
   }
 
+  /// Single-pass bucketing for the by-project view: open projects keep their sorted slices, folded projects keep only
+  /// their urgent state mark, and chats gather into their own slice
+  private struct ProjectBuckets {
+    var pinsByCwd: [String: [SessionSummary]] = [:]
+    var sessionsByCwd: [String: [SessionSummary]] = [:]
+    var closedMarks: [String: ProjectMark] = [:]
+    var chatPins: [SessionSummary] = []
+    var chatSessions: [SessionSummary] = []
+    var hasChats = false
+  }
+
+  private func makeProjectBuckets(_ ordered: [SessionSummary], pinsInProject: Bool, sending: Set<String>) -> ProjectBuckets {
+    var out = ProjectBuckets()
+    let openProjects = model.openProjects
+    let trackChats = model.chatRoot != nil
+    var closedBuilders: [String: ProjectMarkBuilder] = [:]
+    for s in ordered {
+      let cwd = s.cwd
+      if trackChats && model.isChat(cwd) {
+        out.hasChats = true
+        if s.pinned == true {
+          if pinsInProject { out.chatPins.append(s) }
+        } else {
+          out.chatSessions.append(s)
+        }
+        continue
+      }
+      if openProjects.contains(cwd) {
+        if s.pinned == true {
+          if pinsInProject { out.pinsByCwd[cwd, default: []].append(s) }
+        } else {
+          out.sessionsByCwd[cwd, default: []].append(s)
+        }
+      } else {
+        closedBuilders[cwd, default: ProjectMarkBuilder()].add(s, sending: sending)
+      }
+    }
+    for (cwd, builder) in closedBuilders {
+      if let mark = builder.mark { out.closedMarks[cwd] = mark }
+    }
+    return out
+  }
+
+  /// Only the rendered rows' ids drive list animations in by-project mode, avoiding allocating/diffing thousands of hidden ids
+  private func visibleProjectRowIds(groups: [SessionGroup], listedProjects: [String], buckets: ProjectBuckets) -> [String] {
+    var ids: [String] = []
+    for g in groups { ids.append(contentsOf: g.sessions.lazy.map(\.id)) }
+    let active = activeId
+    for cwd in listedProjects where model.openProjects.contains(cwd) {
+      if let pins = buckets.pinsByCwd[cwd] { ids.append(contentsOf: pins.lazy.map(\.id)) }
+      let sessions = buckets.sessionsByCwd[cwd] ?? []
+      let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
+      let page = SessionListRows(sessions, cut: cut, extra: moreShown[cwd] ?? 0, activeId: active)
+      ids.append(contentsOf: page.rows.lazy.map(\.id))
+    }
+    if model.chatRoot != nil {
+      ids.append(contentsOf: buckets.chatPins.lazy.map(\.id))
+      let cut = buckets.chatSessions.count <= Self.perProject + 1 ? buckets.chatSessions.count : Self.perProject
+      let page = SessionListRows(buckets.chatSessions, cut: cut, extra: moreShown[Self.chatsKey] ?? 0, activeId: active)
+      ids.append(contentsOf: page.rows.lazy.map(\.id))
+    }
+    return ids
+  }
+
   /// The by-project view's projects: the user's sections first, each under its name with its projects in its own order,
   /// then the projects in none under "Projects" (the desktop list's layout); without sections, the projects alone
   @ViewBuilder
-  private func projectGroups(pinsInProject: Bool, projects: [String]) -> some View {
-    let listed = model.listedProjects
-    let runs = model.sections.map { SectionRun(section: $0, projects: $0.projects.filter(listed.contains)) }
+  private func projectGroups(listed: [String], buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
+    let firstProject = listed.first
+    let listedSet = model.sections.isEmpty ? Set<String>() : Set(listed)
+    let runs = model.sections.map { SectionRun(section: $0, projects: $0.projects.filter(listedSet.contains)) }
     if runs.isEmpty {
-      ForEach(listed, id: \.self) { projectGroup($0, section: nil, run: listed, pinsInProject: pinsInProject, projects: projects) }
+      ForEach(listed, id: \.self) {
+        projectGroup($0, firstProject: firstProject, section: nil, run: listed, buckets: buckets, sending: sending, projects: projects)
+      }
     } else {
       let filed = Set(runs.flatMap(\.projects))
       let rest = listed.filter { !filed.contains($0) }
@@ -222,14 +303,17 @@ struct SessionListScreen: View {
               .modifier(captionZone(section: run.section.id))
           } else {
             ForEach(run.projects, id: \.self) {
-              projectGroup($0, section: run.section.id, run: run.projects, pinsInProject: pinsInProject, projects: projects)
+              projectGroup($0, firstProject: firstProject, section: run.section.id, run: run.projects,
+                           buckets: buckets, sending: sending, projects: projects)
             }
           }
         }
       }
       if !rest.isEmpty {
         Caption(text: t("session.group.projects")).modifier(captionZone(section: nil))
-        ForEach(rest, id: \.self) { projectGroup($0, section: nil, run: rest, pinsInProject: pinsInProject, projects: projects) }
+        ForEach(rest, id: \.self) {
+          projectGroup($0, firstProject: firstProject, section: nil, run: rest, buckets: buckets, sending: sending, projects: projects)
+        }
       }
     }
   }
@@ -239,19 +323,19 @@ struct SessionListScreen: View {
   /// it in `section` (nil: those in none), where a dragged project lands. The header drags; every row of the group takes
   /// a dragged session into the project and a dragged project after it
   @ViewBuilder
-  private func projectGroup(_ cwd: String, section: String?, run: [String], pinsInProject: Bool, projects: [String]) -> some View {
-    let all = listed.filter { $0.cwd == cwd }
-    let pins = pinsInProject ? all.filter { $0.pinned == true }.sorted { $0.updatedAt > $1.updatedAt } : []
-    let sessions = all.filter { $0.pinned != true }.sorted { $0.updatedAt > $1.updatedAt }
+  private func projectGroup(_ cwd: String, firstProject: String?, section: String?, run: [String],
+                            buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
     let open = model.openProjects.contains(cwd)
+    let pins = open ? (buckets.pinsByCwd[cwd] ?? []) : []
+    let sessions = open ? (buckets.sessionsByCwd[cwd] ?? []) : []
     // The latest few (all of them when only one more would hide), plus the desktop's live / attention exceptions.
     let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
-    let extra = moreShown[cwd] ?? 0
-    let page = SessionListRows(sessions, cut: cut, extra: extra, activeId: activeId)
-    let rows = open ? page.rows : []
-    let rest = page.rest
+    let extra = open ? (moreShown[cwd] ?? 0) : 0
+    let page = open ? SessionListRows(sessions, cut: cut, extra: extra, activeId: activeId) : nil
+    let rows = page?.rows ?? []
+    let rest = page?.rest ?? []
     // The "N more" row stays once paging began, reading "show less" with everything out.
-    let paged = open && page.canFold
+    let paged = page?.canFold == true
     // A project landing after this one draws its line under the group's last row, not between the header and its rows
     let insert = insertEdge(cwd, section: section, run: run)
     let lastRow = open ? paged ? nil : (rows.last ?? pins.last)?.id : nil
@@ -262,7 +346,7 @@ struct SessionListScreen: View {
     // A group rather than a stack: the lazy list then builds a project's rows as they scroll in, not all of them on
     // any change (a project of hundreds hitched on every tap)
     Group {
-      ProjectHeader(cwd: cwd, first: model.listedProjects.first == cwd, open: open, sessions: all,
+      ProjectHeader(cwd: cwd, first: firstProject == cwd, open: open, mark: open ? nil : buckets.closedMarks[cwd],
                     host: model.host(of: cwd), sections: model.sections,
                     onToggle: { if !closeSwipe() { withAnimation(Motion.ease) { model.toggleOpen(cwd) } } },
                     onMoveTop: { withAnimation(Motion.ease) { model.moveProjectToTop(cwd) } },
@@ -294,7 +378,7 @@ struct SessionListScreen: View {
           .dropMarks(hot: false, insert: s.id == lastRow ? tail : nil)
       }
       if paged {
-        MoreRow(rest: rest, nameOf: { model.agent($0).name }) {
+        MoreRow(summary: MoreSummary(rest, sending: sending), nameOf: { model.agent($0).name }) {
           if closeSwipe() { return }
           withAnimation(Motion.ease) { moreShown[cwd] = rest.isEmpty ? nil : extra + Self.morePage }
         }
@@ -308,12 +392,10 @@ struct SessionListScreen: View {
   /// then the rows at the top level's inset (one line, the caption already says where), the latest few until "N more";
   /// with none yet, a row starting one. Shown where the engine keeps chats
   @ViewBuilder
-  private func chatGroup(pinsInProject: Bool, projects: [String]) -> some View {
+  private func chatGroup(buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
     if model.chatRoot != nil {
-      let all = listed.filter { model.isChat($0.cwd) }
-      let pins = pinsInProject ? all.filter { $0.pinned == true }.sorted { $0.updatedAt > $1.updatedAt } : []
-      // Pinned to the top, a chat already sits in the pinned run
-      let sessions = all.filter { $0.pinned != true }.sorted { $0.updatedAt > $1.updatedAt }
+      let pins = buckets.chatPins
+      let sessions = buckets.chatSessions
       let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
       let extra = moreShown[Self.chatsKey] ?? 0
       let page = SessionListRows(sessions, cut: cut, extra: extra, activeId: activeId)
@@ -329,12 +411,12 @@ struct SessionListScreen: View {
           row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, projects: projects)
         }
         if page.canFold {
-          MoreRow(rest: rest, nameOf: { model.agent($0).name }, nested: false) {
+          MoreRow(summary: MoreSummary(rest, sending: sending), nameOf: { model.agent($0).name }, nested: false) {
             if closeSwipe() { return }
             withAnimation(Motion.ease) { moreShown[Self.chatsKey] = rest.isEmpty ? nil : extra + Self.morePage }
           }
         }
-        if all.isEmpty {
+        if !buckets.hasChats {
           NewChatRow { if !closeSwipe() { show(.new(agent: nil, cwd: "")) } }
         }
       }
@@ -342,8 +424,9 @@ struct SessionListScreen: View {
   }
 
   /// The selected chat stays outside paging even when it is older and idle (the regular-width sidebar).
+  /// Guarded by `inSidebar` so phone push/pop never observes `model.path` and rebuilds the entire list.
   private var activeId: String? {
-    guard case .chat(let id) = model.path.first else { return nil }
+    guard inSidebar, case .chat(let id) = model.path.first else { return nil }
     return id
   }
 
@@ -388,7 +471,7 @@ struct SessionListScreen: View {
   private func dropTarget(_ item: ListDragItem, over cwd: String, section: String?, run: [String], upper: Bool) -> ListDropTarget? {
     switch item {
     case .session(let id):
-      guard let s = model.summaries.first(where: { $0.id == id }), s.cwd != cwd else { return nil }
+      guard let s = model.summary(id), s.cwd != cwd else { return nil }
       return .project(cwd)
     case .project(let moving):
       guard moving != cwd else { return nil }
@@ -427,9 +510,6 @@ struct SessionListScreen: View {
     }
   }
 
-  /// The sessions the list draws from: archived ones only while the view menu asks for them
-  private var listed: [SessionSummary] { model.summaries.filter { ($0.archived == true) == archivedOnly } }
-
   /// Puts a swiped row back; true when one stood open, so the tap that did it does nothing else
   private func closeSwipe() -> Bool {
     guard swiped != nil else { return false }
@@ -457,8 +537,10 @@ struct SessionListScreen: View {
       }
     }
     // Each session's bucket is worked out once, not once per bucket
+    let calendar = Calendar.current
+    let yesterday = calendar.date(byAdding: .day, value: -1, to: now)
     var buckets: [String: [SessionSummary]] = [:]
-    for s in rest { buckets[recency(s.updatedAt), default: []].append(s) }
+    for s in rest { buckets[recency(s.updatedAt, calendar: calendar, yesterday: yesterday), default: []].append(s) }
     for key in ["today", "yesterday", "week", "month", "older"] {
       if let members = buckets[key] {
         out.append(SessionGroup(id: key, caption: t("session.when.\(key)"), sessions: members, dated: true))
@@ -467,11 +549,10 @@ struct SessionListScreen: View {
     return out
   }
 
-  private func recency(_ iso: String) -> String {
+  private func recency(_ iso: String, calendar: Calendar, yesterday: Date?) -> String {
     guard let date = SessionDate.parse(iso) else { return "older" }
-    let calendar = Calendar.current
     if calendar.isDate(date, inSameDayAs: now) { return "today" }
-    if let y = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: y) { return "yesterday" }
+    if let yesterday, calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
     let days = now.timeIntervalSince(date) / 86_400
     return days < 7 ? "week" : days < 30 ? "month" : "older"
   }
@@ -500,7 +581,7 @@ struct ListViewMenu: View {
   /// One option of a pick: checked while chosen; tapping the chosen one keeps it
   private func choice<Value: Hashable>(_ value: Value, of pick: Binding<Value>, _ title: String, _ icon: String) -> some View {
     Toggle(isOn: Binding(get: { pick.wrappedValue == value }, set: { if $0 { pick.wrappedValue = value } })) {
-      Label(title, systemImage: icon)
+      MenuLabel(title, symbol: icon)
     }
   }
 
@@ -521,14 +602,14 @@ struct ListViewMenu: View {
         }
         if !archived, let onNewSection {
           Section {
-            Button(t("session.section.newEllipsis"), systemImage: "plus", action: onNewSection)
+            Button(action: onNewSection) { MenuLabel(t("session.section.newEllipsis"), symbol: "plus") }
           }
         }
       }
       Section {
-        Toggle(isOn: $archived) { Label(t("session.view.status.archived"), systemImage: "archivebox") }
+        Toggle(isOn: $archived) { MenuLabel(t("session.view.status.archived"), symbol: "archivebox") }
         if unread {
-          Button(t("session.view.markAllRead"), systemImage: "envelope.open", action: onMarkAllRead)
+          Button(action: onMarkAllRead) { MenuLabel(t("session.view.markAllRead"), symbol: "envelope.open") }
         }
       }
     } label: {
@@ -571,18 +652,33 @@ enum SessionDate {
   static func parse(_ iso: String) -> Date? { fractional.date(from: iso) ?? plain.date(from: iso) }
 }
 
+/// Cached per-locale `Date.FormatStyle` pair so `sessionTime` does not allocate a `Locale` and style on every row
+private enum SessionTimeStyles {
+  @MainActor private static var cache: [String: (clock: Date.FormatStyle, day: Date.FormatStyle)] = [:]
+
+  @MainActor static func styles(for localeId: String) -> (clock: Date.FormatStyle, day: Date.FormatStyle) {
+    if let hit = cache[localeId] { return hit }
+    let locale = Locale(identifier: localeId)
+    let pair = (
+      clock: Date.FormatStyle(locale: locale).hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits),
+      day: Date.FormatStyle(locale: locale).month(.defaultDigits).day(.defaultDigits)
+    )
+    cache[localeId] = pair
+    return pair
+  }
+}
+
 /// Today: the time of day; earlier: month/day — both in the UI locale
+@MainActor
 func sessionTime(_ iso: String, now: Date = Date()) -> String {
   guard let date = SessionDate.parse(iso) else { return "" }
-  let locale = Locale(identifier: L10n.locale)
-  if Calendar.current.isDate(date, inSameDayAs: now) {
-    return date.formatted(Date.FormatStyle(locale: locale).hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits))
-  }
-  return date.formatted(Date.FormatStyle(locale: locale).month(.defaultDigits).day(.defaultDigits))
+  let styles = SessionTimeStyles.styles(for: L10n.locale)
+  return date.formatted(Calendar.current.isDate(date, inSameDayAs: now) ? styles.clock : styles.day)
 }
 
 /// `text` with a search's terms in the strong ink and weight (SessionRows.tsx Marked)
 func marked(_ text: String, terms: [String], size: CGFloat) -> AttributedString {
+  if terms.isEmpty { return CJKWidth.attributed(text, size: size, paragraph: false) }
   var out = AttributedString()
   for (i, part) in SessionSearch.parts(text, terms: terms).enumerated() where !part.isEmpty {
     var run = CJKWidth.attributed(part, size: size, paragraph: false)

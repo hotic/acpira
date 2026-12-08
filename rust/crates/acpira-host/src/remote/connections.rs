@@ -101,6 +101,7 @@ struct Live {
   identity_file: Option<String>,
   rtt_ms: Option<u32>,
   remote_version: Option<String>,
+  launchable_agents: Vec<String>,
   client: Option<Arc<RemoteClient>>,
   // Foreground requests still establishing the channel (including a terminal opening).
   opening: Arc<()>,
@@ -227,6 +228,7 @@ impl Connections {
         disabled: e.saved.disabled,
         models_off: e.saved.models_off,
         local_agents: e.saved.local_agents.clone(),
+        launchable_agents: e.live.launchable_agents.clone(),
         state: e.live.state,
         step: e.live.step,
         detail: e.live.detail.clone(),
@@ -238,6 +240,19 @@ impl Connections {
         projects: projects.iter().filter(|p| parse_remote_folder(p).is_some_and(|f| f.alias == e.saved.alias)).cloned().collect(),
       })
       .collect()
+  }
+
+  /// The peer's list view supplies the picker even when the session on screen runs locally.
+  pub(crate) fn set_launchable_agents(&self, alias: &str, agents: Vec<String>) {
+    {
+      let mut hosts = self.hosts.lock();
+      let Some(e) = hosts.iter_mut().find(|e| e.saved.alias == alias) else { return };
+      if e.live.launchable_agents == agents {
+        return;
+      }
+      e.live.launchable_agents = agents;
+    }
+    self.emit();
   }
 
   /// The computers reaching this engine over SSH, one entry per machine (a reconnect overlaps its old wire for a
@@ -939,6 +954,7 @@ fn stop_live(live: &mut Live, error: Option<ConnectionError>) {
   live.detail = None;
   live.error = error;
   live.rtt_ms = None;
+  live.launchable_agents.clear();
 }
 
 fn read_file(file: &Path) -> Result<FileShape> {

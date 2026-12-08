@@ -10,6 +10,47 @@ import UIKit
 
 // MARK: - Marks as menu images
 
+/// Pre-resolved SF Symbol cache for menus: SwiftUI's `Label(_, systemImage:)` inside `Menu` and `.contextMenu` resolves
+/// through `PlatformItemListNamedImageRepresentable` -> `CUICatalog.findAsset` on every row and navigation transition.
+/// Handing menus a cached `UIImage(systemName:)` keeps identical template symbol rendering while skipping catalog lookups.
+@MainActor enum MenuSymbols {
+  #if canImport(UIKit)
+  private static var cache: [String: UIImage] = [:]
+  #endif
+
+  static func image(_ name: String) -> Image {
+    #if canImport(UIKit)
+    if let hit = cache[name] { return Image(uiImage: hit) }
+    if let ui = UIImage(systemName: name) {
+      cache[name] = ui
+      return Image(uiImage: ui)
+    }
+    return Image(systemName: name)
+    #else
+    Image(systemName: name)
+    #endif
+  }
+}
+
+/// Menu label backed by `MenuSymbols` so `Menu` / `.contextMenu` items bypass repeated `CUICatalog` asset lookups
+struct MenuLabel: View {
+  let title: String
+  let symbol: String
+
+  init(_ title: String, symbol: String) {
+    self.title = title
+    self.symbol = symbol
+  }
+
+  var body: some View {
+    #if canImport(UIKit)
+    Label { Text(verbatim: title) } icon: { MenuSymbols.image(symbol) }
+    #else
+    Label(title, systemImage: symbol)
+    #endif
+  }
+}
+
 // MARK: - Session "…"
 
 /// The session's "…" menu: the account and the session's changes, pin, unread and rename, copy / move / export in
@@ -25,89 +66,60 @@ struct NativeSessionMenu: View {
   var archived = false
   var actions = HeaderActions()
 
-  var body: some View {
-    if actions.account != nil || actions.changes != nil {
-      Section {
-        if let account = actions.account { Button(action: account) { Label(t("common.account"), systemImage: "person.crop.circle") } }
-        if let changes = actions.changes { Button(action: changes) { Label(t("panel.changes"), systemImage: "plusminus") } }
-      }
-    }
-    Section {
-      Button(action: actions.pin) { Label(pinned ? t("common.unpin") : t("common.pin"), systemImage: pinned ? "pin.slash" : "pin") }
-      if let mark = actions.unread {
-        Button { mark(!unread) } label: {
-          Label(t(unread ? "session.markRead" : "session.markUnread"), systemImage: unread ? "envelope.open" : "envelope.badge")
-        }
-      }
-      Button(action: actions.rename) { Label(t("common.rename"), systemImage: "pencil") }
-      Menu {
-        Button { actions.copy(.link) } label: { Label(t("session.copy.link"), systemImage: "link") }
-        Button { actions.copy(.markdown) } label: { Label(t("session.copy.markdown"), systemImage: "doc.text") }
-        if !actions.cwd.isEmpty {
-          Button { actions.copy(.cwd) } label: { Label(t("session.copy.cwd"), systemImage: "folder") }
-        }
-      } label: {
-        Label(t("session.copy"), systemImage: "doc.on.doc")
-      }
-      if let move = actions.move, actions.addFolder != nil || actions.projects.contains(where: { $0 != actions.cwd }) {
-        Menu {
-          // The new session's folder menu: this computer's folders, each SSH host's, then a folder typed in. The
-          // session's own folder is the ticked one, so picking it moves nothing
-          NativeProjectMenu(cwd: actions.cwd, recent: actions.projects, sections: actions.sections, chat: actions.chat,
-                            onSelect: { if $0 != actions.cwd { move($0) } }, onAdd: actions.addFolder)
-        } label: {
-          // SF Symbols has no folder.badge.arrow.forward: an unknown name draws no icon at all
-          Label(t("session.moveToProject"), systemImage: "arrow.forward.folder")
-        }
-      }
-      Menu {
-        Button { actions.export(.markdown) } label: { Label(t("session.export.markdown"), systemImage: "doc.text") }
-        if actions.exportJSON {
-          Button { actions.export(.json) } label: { Label(t("session.export.json"), systemImage: "curlybraces") }
-        }
-        // Only what was said, prompts and replies without tools or thinking (session.export.textHint)
-        Button { actions.export(.text) } label: { Label(t("session.export.text"), systemImage: "text.alignleft") }
-      } label: {
-        Label(t("session.export"), systemImage: "square.and.arrow.up")
-      }
-    }
-    if actions.subagents != nil || actions.terminal != nil || actions.settings != nil {
-      chatSection
-    }
-    // Archive keeps the session, delete is the one with no way back; a list row leaves delete to its swipe
-    if actions.archive != nil || actions.delete != nil {
-      Section {
-        if let archive = actions.archive {
-          Button { archive(!archived) } label: {
-            Label(t(archived ? "session.unarchive" : "session.archive"), systemImage: archived ? "arrow.up.bin" : "archivebox")
-          }
-        }
-        if let delete = actions.delete {
-          Button(role: .destructive, action: delete) {
-            Label(t(actions.archive != nil ? "session.deleteForever" : "common.delete"), systemImage: "trash")
-          }
-        }
-      }
-    }
-  }
+  var body: some View { SessionMenuItems(entries: entries) }
 
-  /// The chat's own pages: the subagent graph, the project's terminal, settings
-  private var chatSection: some View {
-    Section {
-      // The composer's subagent entry on the desktop: the session's relation tree, its tallies as the subtitle
-      if let subagents = actions.subagents {
-        Button(action: subagents) {
-          Label {
-            Text(web: t("subagents.graph"))
-            Text(web: actions.subagentCounts)
-          } icon: {
-            Image(systemName: "point.3.connected.trianglepath.dotted")
-          }
-        }
-      }
-      if let terminal = actions.terminal { Button(action: terminal) { Label(t("panel.terminal"), systemImage: "apple.terminal") } }
-      if let settings = actions.settings { Button(action: settings) { Label(t("session.settings"), systemImage: "gearshape") } }
+  /// Also used by the toolbar's deferred native menu, so a list row and an open chat offer the same actions.
+  var entries: [SessionMenuEntry] {
+    var entries: [SessionMenuEntry] = []
+    var session: [SessionMenuEntry] = []
+    if let account = actions.account { session.append(.action(t("common.account"), "person.crop.circle", perform: account)) }
+    if let changes = actions.changes { session.append(.action(t("panel.changes"), "plusminus", perform: changes)) }
+    if !session.isEmpty { entries.append(.section(session)) }
+
+    var edit: [SessionMenuEntry] = [.action(t(pinned ? "common.unpin" : "common.pin"), pinned ? "pin.slash" : "pin", perform: actions.pin)]
+    if let mark = actions.unread {
+      edit.append(.action(t(unread ? "session.markRead" : "session.markUnread"), unread ? "envelope.open" : "envelope.badge") { mark(!unread) })
     }
+    edit.append(.action(t("common.rename"), "pencil", perform: actions.rename))
+    edit.append(.menu(t("session.copy"), "doc.on.doc") {
+      var copy: [SessionMenuEntry] = [
+        .action(t("session.copy.link"), "link") { actions.copy(.link) },
+        .action(t("session.copy.markdown"), "doc.text") { actions.copy(.markdown) },
+      ]
+      if !actions.cwd.isEmpty { copy.append(.action(t("session.copy.cwd"), "folder") { actions.copy(.cwd) }) }
+      return copy
+    })
+    if let move = actions.move, actions.addFolder != nil || actions.projects.contains(where: { $0 != actions.cwd }) {
+      edit.append(.menu(t("session.moveToProject"), "arrow.forward.folder") {
+        NativeProjectMenu(cwd: actions.cwd, recent: actions.projects, sections: actions.sections, chat: actions.chat,
+                          onSelect: { if $0 != actions.cwd { move($0) } }, onAdd: actions.addFolder).entries
+      })
+    }
+    edit.append(.menu(t("session.export"), "square.and.arrow.up") {
+      var export: [SessionMenuEntry] = [.action(t("session.export.markdown"), "doc.text") { actions.export(.markdown) }]
+      if actions.exportJSON { export.append(.action(t("session.export.json"), "curlybraces") { actions.export(.json) }) }
+      export.append(.action(t("session.export.text"), "text.alignleft") { actions.export(.text) })
+      return export
+    })
+    entries.append(.section(edit))
+
+    var pages: [SessionMenuEntry] = []
+    if let subagents = actions.subagents {
+      pages.append(.action(t("subagents.graph"), "point.3.connected.trianglepath.dotted", subtitle: actions.subagentCounts, perform: subagents))
+    }
+    if let terminal = actions.terminal { pages.append(.action(t("panel.terminal"), "apple.terminal", perform: terminal)) }
+    if let settings = actions.settings { pages.append(.action(t("session.settings"), "gearshape", perform: settings)) }
+    if !pages.isEmpty { entries.append(.section(pages)) }
+
+    var removal: [SessionMenuEntry] = []
+    if let archive = actions.archive {
+      removal.append(.action(t(archived ? "session.unarchive" : "session.archive"), archived ? "arrow.up.bin" : "archivebox") { archive(!archived) })
+    }
+    if let delete = actions.delete {
+      removal.append(.action(t(actions.archive != nil ? "session.deleteForever" : "common.delete"), "trash", destructive: true, perform: delete))
+    }
+    if !removal.isEmpty { entries.append(.section(removal)) }
+    return entries
   }
 }
 
@@ -139,10 +151,18 @@ struct NativeProjectMenu: View {
       return items.isEmpty ? nil : (s, items)
     }
     let rest = folders.filter { !filed.contains($0) }
-    let local = rest.filter { RemoteFolder.parse($0) == nil }
-    let remote = rest.filter { RemoteFolder.parse($0) != nil }
+    var local: [String] = []
+    var remote: [String] = []
     var seenHosts = Set<String>()
-    let hosts = remote.compactMap { RemoteFolder.parse($0)?.alias }.filter { seenHosts.insert($0).inserted }
+    var hosts: [String] = []
+    for folder in rest {
+      if let parsed = RemoteFolder.parse(folder) {
+        remote.append(folder)
+        if seenHosts.insert(parsed.alias).inserted { hosts.append(parsed.alias) }
+      } else {
+        local.append(folder)
+      }
+    }
     return (runs, local, remote, hosts)
   }
 
@@ -152,65 +172,45 @@ struct NativeProjectMenu: View {
     return (g.local, g.remote, g.hosts)
   }
 
-  var body: some View {
+  var body: some View { SessionMenuItems(entries: entries) }
+
+  var entries: [SessionMenuEntry] {
     let (runs, local, remote, hosts) = Self.grouped(cwd: cwd, recent: recent, chat: chat, sections: sections)
+    var entries: [SessionMenuEntry] = []
     if let onChat {
-      Section {
-        // Checked while the draft is a chat; picking it again keeps it
-        Toggle(isOn: Binding(get: { chat }, set: { if $0 { onChat() } })) {
-          Label(t("session.group.chats"), systemImage: "bubble.left.and.bubble.right")
-        }
-      }
+      entries.append(.section([.choice(t("session.group.chats"), "bubble.left.and.bubble.right", selected: chat, perform: onChat)]))
     }
     if !runs.isEmpty {
-      Section {
-        ForEach(runs, id: \.section.id) { run in
-          Menu {
-            projects(run.projects, showHost: true)
-          } label: {
-            Label(run.section.name.isEmpty ? t("session.section.untitled") : run.section.name, systemImage: "square.stack")
-          }
+      entries.append(.section(runs.map { run in
+        .menu(run.section.name.isEmpty ? t("session.section.untitled") : run.section.name, "square.stack") {
+          [.folders(run.projects, picker: self, showHost: true)]
         }
-      }
+      }))
     }
-    if runs.isEmpty || !local.isEmpty || !remote.isEmpty {
-      Section {
-        if runs.isEmpty || !local.isEmpty {
-          Menu {
-            projects(local)
-          } label: {
-            Label(t("mobile.projects.local"), systemImage: "desktopcomputer")
-          }
-          .disabled(local.isEmpty)
-        }
-        if runs.isEmpty || !remote.isEmpty {
-          Menu {
-            ForEach(hosts, id: \.self) { host in
-              Menu {
-                projects(remote.filter { RemoteFolder.parse($0)?.alias == host })
-              } label: {
-                Label { Text(verbatim: host) } icon: { Image(systemName: "server.rack") }
-              }
-            }
-          } label: {
-            Label(t("mobile.projects.remote"), systemImage: "globe")
-          }
-          .disabled(remote.isEmpty)
-        }
-      }
+    var machines: [SessionMenuEntry] = []
+    if runs.isEmpty || !local.isEmpty {
+      machines.append(.menu(t("mobile.projects.local"), "desktopcomputer", disabled: local.isEmpty) { [.folders(local, picker: self)] })
     }
-    if let onAdd { Button(action: onAdd) { Label(t("mobile.projects.add"), systemImage: "folder.badge.plus") } }
+    if runs.isEmpty || !remote.isEmpty {
+      machines.append(.menu(t("mobile.projects.remote"), "globe", disabled: remote.isEmpty) {
+        hosts.map { host in
+          .menu(host, "server.rack") { [.folders(remote.filter { RemoteFolder.parse($0)?.alias == host }, picker: self)] }
+        }
+      })
+    }
+    if !machines.isEmpty { entries.append(.section(machines)) }
+    if let onAdd { entries.append(.action(t("mobile.projects.add"), "folder.badge.plus", perform: onAdd)) }
+    return entries
   }
 
-  private func projects(_ folders: [String], showHost: Bool = false) -> some View {
+  func projects(_ paths: [String], showHost: Bool) -> some View {
     Picker(selection: Binding(get: { cwd }, set: { onSelect($0) })) {
-      ForEach(folders, id: \.self) { folder in
-        let remote = RemoteFolder.parse(folder)
+      ForEach(paths, id: \.self) { folder in
+        let item = Self.folderLabel(folder, showHost: showHost)
         Button {} label: {
-          Text(verbatim: folderName(remote?.path ?? folder))
-          // Menu labels become native actions; keep their subtitle short before UIKit lays it out.
-          Text(verbatim: Self.subtitle(folder, showHost: showHost))
-          Image(systemName: remote == nil ? "folder" : "globe")
+          Text(verbatim: item.title)
+          Text(verbatim: item.subtitle)
+          MenuSymbols.image(item.symbol)
         }
         .tag(folder)
       }
@@ -218,6 +218,11 @@ struct NativeProjectMenu: View {
       EmptyView()
     }
     .pickerStyle(.inline)
+  }
+
+  static func folderLabel(_ folder: String, showHost: Bool) -> (title: String, subtitle: String, symbol: String) {
+    let remote = RemoteFolder.parse(folder)
+    return (folderName(remote?.path ?? folder), subtitle(folder, showHost: showHost), remote == nil ? "folder" : "globe")
   }
 
   /// The title names the project and its menu names the machine (unless inside a custom section, where `showHost` adds

@@ -668,6 +668,9 @@ public enum Motion {
   public static let breatheLow: Double = 0.3
   public static let durOpen: Double = 0.220
   public static let durClose: Double = 0.320
+  /// The transcript process panel grows and fades on the desktop Collapsible curves.
+  public static let processOpen = Animation.timingCurve(0, 0, 0.2, 1, duration: durOpen)
+  public static let processClose = Animation.timingCurve(0.4, 0, 0.2, 1, duration: durClose)
   public static let enter: Double = 0.300
   public static let enterStagger: Double = 0.040
   public static let enterY: CGFloat = 4

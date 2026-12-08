@@ -41,6 +41,15 @@ export interface PairingStatus {
   qr: string[];
 }
 
+/** Public-safe view of a relay node contributed by a plugin (`relays/set`, token omitted) */
+export interface PluginRelayView {
+  plugin: string;
+  pluginName?: string;
+  url: string;
+  label?: string;
+  hasToken?: boolean;
+}
+
 /** The gateway's own report, while it answers */
 export interface GatewayStatus {
   id: string;
@@ -48,6 +57,8 @@ export interface GatewayStatus {
   name: string;
   version: string;
   relays: Relays;
+  /** Live relays contributed by plugins (`relays/set`), kept in memory only */
+  pluginRelays?: PluginRelayView[];
   /** Its home relay right now */
   relay?: string;
   relayConnected: boolean;

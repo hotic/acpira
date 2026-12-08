@@ -422,6 +422,9 @@ pub fn builtin(agent: &str) -> Option<LocalRun> {
     // Asks before every write and command of its own, which the engine refuses (`stand::blocked_native`), and offers no
     // gate a project folder or a start could carry
     "devin" => Some(LocalRun::Stand(Arc::new(StandProfile { own_cards: true, ..generic("devin", "Devin") }))),
+    // fx 0.0.18 saves its picked mode for later starts and only asks about its own tools in `ask`; real `ask` and
+    // engine `full-access` turns passed with the CLI kept in `ask`, including native write / command refusal and Stop
+    "fx" => Some(LocalRun::Stand(Arc::new(generic("fx", "FX")))),
     _ => None,
   }
 }
@@ -486,6 +489,7 @@ mod tests {
     assert!(builtin("astracode").and_then(|l| l.stand().cloned()).is_some_and(|p| {
       p.gates.is_empty() && p.agent == "astracode" && p.instructions == ["AGENTS.md"]
     }));
+    assert!(builtin("fx").and_then(|l| l.stand().cloned()).is_some_and(|p| p.gates.is_empty() && !p.own_cards && p.agent == "fx"));
     // No way to stop their native tools yet: not even an entry that turns local run on gets them here
     for id in ["pi", "hermes", "kimi"] {
       assert_eq!(builtin(id), None, "{id}");

@@ -210,6 +210,8 @@ impl SessionManager {
       status,
       line: ask.map(|a| a.text.clone()).or_else(|| todo.and_then(|t| t.current.clone())),
       count: todo.map(|t| tp("mobile.live.todoCount", &[("done", &t.done.to_string()), ("total", &t.total.to_string())])),
+      done: todo.map(|t| t.done),
+      total: todo.map(|t| t.total),
       since: live.since,
     })
   }
@@ -295,7 +297,12 @@ impl SessionManager {
   pub(super) fn session_deps(&self) -> SessionDeps {
     let me = self.me.clone();
     let toast = self.deps.toast.clone();
-    let policy = ManagerPolicy { me: self.me.clone(), compaction: self.deps.compaction.clone(), plan_auto_approve: self.deps.plan_auto_approve.clone() };
+    let policy = ManagerPolicy {
+      me: self.me.clone(),
+      compaction: self.deps.compaction.clone(),
+      auto_title: self.deps.auto_title.clone(),
+      plan_auto_approve: self.deps.plan_auto_approve.clone(),
+    };
     SessionDeps {
       registry: self.registry(),
       log: self.deps.log.clone(),
@@ -347,12 +354,17 @@ impl SessionManager {
 struct ManagerPolicy {
   me: Weak<SessionManager>,
   compaction: Arc<dyn Fn() -> CompactionPolicy + Send + Sync>,
+  auto_title: Arc<dyn Fn() -> bool + Send + Sync>,
   plan_auto_approve: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 impl SessionPolicy for ManagerPolicy {
   fn compaction(&self) -> Option<CompactionPolicy> {
     Some((self.compaction)())
+  }
+
+  fn auto_title(&self) -> bool {
+    (self.auto_title)()
   }
 
   fn plan_auto_approve(&self, agent: &str) -> bool {
@@ -396,6 +408,10 @@ impl SessionPolicy for ManagerPolicy {
   fn other_folders(&self, cwd: &str) -> Vec<String> {
     self.me.upgrade().map(|m| m.state.lock().categories.other_folders(cwd)).unwrap_or_default()
   }
+
+  fn note_mcp_failure_toast(&self, key: &str) -> bool {
+    self.me.upgrade().is_none_or(|m| m.state.lock().mcp_failure_toasts.insert(key.to_owned()))
+  }
 }
 
 #[cfg(test)]
@@ -431,6 +447,7 @@ mod tests {
         accounts: None,
         local_accounts: None,
         compaction: Arc::new(|| CompactionPolicy { at_tokens: 0.0, auto: false }),
+        auto_title: Arc::new(|| false),
         plan_auto_approve: Arc::new(Vec::new),
         ssh_local_agents: Arc::new(Default::default),
         hidden: Arc::new(Default::default),
@@ -577,5 +594,17 @@ mod tests {
     // `forget` clears `change_memo` entry without leaking
     mgr.forget("s2");
     assert!(!mgr.state.lock().change_memo.contains_key("s2"));
+  }
+
+  #[tokio::test]
+  async fn mcp_failure_toasts_dedup_across_sessions_in_one_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = test_manager(dir.path(), None);
+    let p1 = mgr.session_deps().policy;
+    let p2 = mgr.session_deps().policy;
+    let msg = "MCP server `planetscale` failed to start: not logged in";
+    assert!(p1.note_mcp_failure_toast(msg));
+    assert!(!p2.note_mcp_failure_toast(msg), "a second session in the same engine must not repeat the same MCP failure toast");
+    assert!(p2.note_mcp_failure_toast("MCP server `other` failed to start: missing binary"));
   }
 }

@@ -26,7 +26,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 ## Manifest
 
 - Fields: `plugins/manifest.rs` (parser and static check in `manifest/validate.rs`). A `package.json` is read only for dependencies.
-- `id` = folder name, at most 24 chars so `mcp__acpira__<id>_<tool>` fits 64-char tool names; no `_`, so `<id>_<name>` is unique.
+- `id` = folder name, capped (`NAME_MAX`) so `mcp__acpira__<id>_<tool>` fits 64-char tool names; no `_`, so `<id>_<name>` is unique.
 - An unknown `schema` skips the plugin; unknown keys elsewhere are reported and ignored.
 
 ## Contributions
@@ -39,7 +39,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - `style`: every plugin's sheet layers after the skin; detail rules (rows by state) belong here.
 - `prompts`: read at session start only (mid-session changes break prompt cache). Skills reach external agents as a `<plugin-skills>` block, never linked into CLI folders.
 - `providers`: literal keys refused (use vault or `keyEnv`); fast-model pick reads only user providers.
-- `agent`: `agents.json` wins clashes; built-in ids reserved. Missing CLIs pass check. `mark` is path data only (`registry.rs` `mark_paths`).
+- `agent`: `agents.json` wins clashes; built-in ids reserved. Missing CLIs pass check. `mark` is path data only (`acpira-shared/src/providers.rs` `mark_paths`).
 - `agent.builtin` (`acpira-agent/src/profile.rs`): agent and static check load profiles identically; tool allowlist is fixed per session for prompt cache. `runtime.scope: "agent"` scopes hooks only, not events.
 
 ## Commands
@@ -47,7 +47,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - After the agent's own (agent wins clashes), expanded before `prompt`.
 - `button` is a native composer chip (`plugins/CommandButtons.tsx`), working in every host. No-draft buttons (`CommandDef::takes_draft`) send `/name` alone and preserve typed text.
 - `menu` picks persist per session (`PluginState::menus`), so menus never wait on a runtime; hooks read `menus`, stored before `menu` hears a pick.
-- `draft` + `menu` splits the chip. Draft buttons (with draft attachments) and page method calls get `CLICK_TIMEOUT` (`runtime.rs`); typed `/name` keeps the hook timeout.
+- `draft` + `menu` splits the chip.
 - Stale `draft` results are dropped if text changed, or parked if the composer unmounted. Steering a queued plugin `/name` sends immediately (`queue.rs`).
 
 ## Script tools
@@ -67,7 +67,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - `plugins/build.rs` compiles TypeScript with oxc after the freeze and before the card: transforms only, types stripped not checked, no plugin code runs.
 - No bundler for the runtime: one `.mjs` per module, Node's own resolution; resolution never leaves the plugin folder.
-- An interface piece becomes one self-contained HTML document; React and `@acpira/plugin-ui` are sent in by the page (`dist/webview/plugin-ui.js`), so plugin code still never runs in the page.
+- An interface piece becomes one self-contained HTML document; React and `@acpira/plugin-ui` are sent in by the page (the webview build's `plugin-ui` bundle), so plugin code still never runs in the page.
 
 ## Dependencies
 
@@ -84,7 +84,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Events
 
-- Live only, from the engine owning the session; an SSH host's list entry raises a bare `turn.ended` and `session.attention` here (`hosts/events.rs`). `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides.
+- Live only, from the engine owning the session; an SSH host's list entry raises a bare `turn.ended` and `session.attention` here (`session_manager/hosts/events.rs`). `text.delta` / `thought.delta` only by exact name, never through `*`. `permission.asked` fires before any gate, yolo or card decides.
 
 ## Session API
 
@@ -96,7 +96,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 ## Workspace rows and hosted views
 
 - `plugins/surfaces.rs`, `session_manager/plugin_views.rs`, `packages/ui/plugins/WorkspaceRows.tsx`, `PluginViewGate.tsx`: memory-only, scoped to the publishing plugin's active snapshot, cleared on crash / upgrade / disable / safe mode (same lifecycle as `accounts/set`, keeping the worker alive in `retire_unused` while non-empty).
-- `rows/set` (`HostMsg::PluginRows`): replaces a plugin's workspace row groups (local or `ssh://alias/path`, normalized to match `SessionList` project keys; unregistered desktop projects stay hidden). Capped per plugin / group / depth 1 (`.branch-tree` children); leads accept whitelisted `ROW_ICONS` (`test/pluginRowIcons.test.ts`), validated `mark_paths` SVG paths, or avatars (`https://` or raster `data:image/*;base64` up to 64 KB matching webview CSP). Clicking opens `plugin:<plugin>:<view>` or calls `rows.open` `{ id, folder }`.
+- `rows/set` (`HostMsg::PluginRows`): replaces a plugin's workspace row groups (local or `ssh://alias/path`, normalized to match `SessionList` project keys; unregistered desktop projects stay hidden). Caps and lead validation: `plugins/surfaces.rs`; the `ROW_ICONS` whitelist is pinned by `test/pluginRowIcons.test.ts`, and avatar sources stay within the webview CSP (never SVG or other schemes). Clicking opens `plugin:<plugin>:<view>` or calls `rows.open` `{ id, folder }`.
 - `view/set` / `view/delete`: virtual sessions `plugin:<plugin>:<id>` (`is_session_id` refuses `:`, so they never touch `sessions.db` or disk). Strips `AgentTurn.plugin_cards` and builds `ViewParts` so `BridgeCore`/`SentViews` streams `HostMsg::SessionPatch` deltas identically to real sessions. Supports read-only `gate` (`view.action`) or interactive `composer.enabled` (`Send` -> `view.send`, `Stop` -> `view.stop`; all other session mutations ignored), plus refcounted `view.open` / `view.close` lifecycle calls.
 
 ## Accounts
@@ -104,6 +104,10 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - `accounts/set` (`accounts/plugin_accounts.rs`): memory only, replaced whole, gone with its process; agents with an account layer only. Ids `plugin:<plugin>:<id>` never meet saved uuids.
 - `env`: no loader variables, no relative or shared store (`AccountProvider::plugin_env_error`; a Droid key needs a home). A changed `env` reopens warm processes and its sessions (`credential_rotated`).
 - An unlisted one never runs on the CLI's unmanaged login (`AccountManager::unavailable`). Once its plugin is settled (or gone), `replacement` moves a session off a vanished plugin account to another of that plugin or a remaining saved/default one. Quota auto-switch from a plugin account stays within that plugin (a leased account never silently spends the user's own login); an exhausted saved login may overflow onto a plugin account of the same agent.
+
+## Relays
+
+- `relays/set` / `relays/status` (`acpira-gateway/src/relays.rs`, `RelayHost`): memory-only per snapshot (`Relays::Off` wins, tokens stripped from `GatewayStatus`); same-preset changes hot-swap in place, cross-preset restarts inherit `GatewayEngine::plugin_relays`.
 
 ## Hooks
 
@@ -126,7 +130,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 - Page-held documents (backdrop, thumbnails) may be unconfirmed, so they cannot call methods or hear `ui/post`. Thumbnails render 2D.
 - The sandbox isolates page state from a piece, not the host from the plugin.
 - Frame and page isolate drags and keys. `drop` overlays catch held rows (`plugins/SessionDrop.tsx` + `heldSession.ts`, avoiding `dataTransfer.types` in WKWebView). Forwarded keys replay only `FRAME_SHORTCUTS` (`pluginSlots.ts`), never send/steer/mode keys.
-- `composer.above` is pointer-events-none and joins dock clearance. `BUTTON_SLOTS` are native buttons.
+- `composer.above` is pointer-events-none and joins dock clearance.
 - Theme `css` / `style` target `STYLE_HOOKS` only (`test/pluginStyleHooks.test.ts`).
 
 ## Activation

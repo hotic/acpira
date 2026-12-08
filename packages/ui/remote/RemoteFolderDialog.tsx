@@ -11,8 +11,8 @@ import { browseRemote, connectionOp, useConnections, type RemoteListing } from '
 import { ConnectStatus } from './ConnectStatus';
 
 // A folder on an SSH host to add as a project: breadcrumbs over a list of fixed height (it never resizes the dialog while
-// a folder loads, fails or fills), starting in the host's home. A click on a folder goes into it; the footer adds the
-// folder the list shows, and its path box takes a typed path (Enter goes there). Opened from a host's settings page
+// a folder loads, fails or fills), starting in the host's home. A click on a folder goes into it; Enter browses a typed
+// path and Add confirms the path in the box. Opened from a host's settings page
 // (only while connected), from the session column's add menu and from the project dialog, which adds the folder to a
 // project instead (`addLabel` names that on the footer's button).
 // Nothing is listed until the host is connected: a host that is off is connected on opening, and until it is up the list's
@@ -21,6 +21,7 @@ export function RemoteFolderDialog({ alias, addLabel, onAdd, onClose }: { alias:
   const [home, setHome] = useState<string>();
   // The folder shown; undefined until the first listing named the home
   const [path, setPath] = useState<string>();
+  const [draft, setDraft] = useState<string>();
   const [listing, setListing] = useState<RemoteListing>();
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
@@ -31,30 +32,52 @@ export function RemoteFolderDialog({ alias, addLabel, onAdd, onClose }: { alias:
   useEffect(() => { if (off) connectionOp({ op: 'connect', alias }); }, [off, alias]);
   const pathRef = useRef(path);
   pathRef.current = path;
-  const go = useCallback((to?: string) => {
+  const go = useCallback(async (to?: string, refresh = false) => {
     const mine = ++seq.current;
     setLoading(true);
-    void browseRemote(alias, to).then(r => {
-      if (mine !== seq.current) return;
-      setLoading(false);
-      setListing(r);
-      if (r.error) return;
-      setPath(r.path);
-      if (to === undefined) setHome(r.path);
-    });
+    const r = await browseRemote(alias, to);
+    if (mine !== seq.current) return;
+    setLoading(false);
+    setListing(r);
+    if (r.error) return;
+    setPath(r.path);
+    if (!refresh) setDraft(undefined);
+    if (to === undefined) setHome(r.path);
+    return r.path;
   }, [alias]);
-  // Listed once connected, and again where it was after a dropped connection comes back
-  useEffect(() => { if (ready) go(pathRef.current); }, [ready, go]);
+  // Refresh the browsed folder on (re)connect without discarding an unsubmitted path.
+  useEffect(() => {
+    if (ready) void go(pathRef.current, true);
+    // A reply after dismissal or disconnect must never add a project.
+    return () => { ++seq.current; };
+  }, [ready, go]);
   // Folders only, hidden ones after the rest
   const dirs = (listing?.entries ?? []).filter(e => e.dir).sort((a, b) => Number(a.name.startsWith('.')) - Number(b.name.startsWith('.')));
   const error = listing?.error && (listing.error === 'timeout' ? t('connections.noAnswer') : listing.error);
-  const folder = path !== undefined ? formatRemoteFolder(alias, path) : undefined;
+  const shown = path === undefined ? '' : shortRemote(path, home);
+  const target = draft === undefined ? path : resolveTypedPath(draft, path, home);
+  const add = async () => {
+    if (!target) return;
+    const confirmed = target === path && !error ? path : await go(target);
+    if (confirmed === undefined) return;
+    const folder = formatRemoteFolder(alias, confirmed);
+    if (folder) onAdd(folder);
+  };
   const join = (name: string) => `${path === '/' ? '' : path}/${name}`;
   return (
     <SettingsDialog title={t('connections.folderTitle', { host: alias })} onClose={onClose}
       footer={<>
-        <PathBox path={path} home={home} label={t('connections.folderOn', { host: alias })} onGo={go} />
-        <Button variant="primary" disabled={!ready || loading || !!error || !folder} onClick={() => { if (folder) onAdd(folder); }}>{addLabel ?? t('connections.addAsProject')}</Button>
+        <input aria-label={t('connections.folderOn', { host: alias })} title={path} value={draft ?? shown}
+          disabled={!ready || path === undefined} spellCheck={false} autoComplete="off"
+          onChange={e => {
+            // Editing supersedes a pending browse or add, even if its reply arrives last.
+            ++seq.current;
+            setLoading(false);
+            setDraft(e.target.value);
+          }}
+          onKeyDown={e => { if (e.key === 'Enter' && !imeKey(e.nativeEvent) && target) { e.preventDefault(); void go(target); } }}
+          className="h-ctl min-w-0 flex-1 rounded-md border border-line bg-hover px-3 font-mono text-mono text-fg-1 outline-none transition-colors hover:border-line-strong focus:bg-active disabled:text-fg-3" />
+        <Button variant="primary" disabled={!ready || loading || !target || (!!error && draft === undefined)} onClick={add}>{addLabel ?? t('connections.addAsProject')}</Button>
       </>}>
       <div className="flex min-h-0 flex-col p-1">
         <Crumbs path={path} home={home} onGo={go} />
@@ -110,29 +133,14 @@ function Crumbs({ path, home, onGo }: { path?: string; home?: string; onGo: (to:
   );
 }
 
-// The folder shown, as text to edit: Enter goes to what was typed (~ for the host's home, a name without a leading slash
-// under the folder shown). A path that cannot be read leaves the text as typed beside the error; the next listing resets it
-function PathBox({ path, home, label, onGo }: { path?: string; home?: string; label: string; onGo: (to: string) => void }) {
-  const shown = path !== undefined ? shortRemote(path, home) : '';
-  const [text, setText] = useState(shown);
-  useEffect(() => setText(shown), [shown]);
-  const submit = () => {
-    const typed = text.trim();
-    if (!typed || path === undefined) return;
-    const to = typed === '~' || typed.startsWith('~/') ? `${home ?? ''}${typed.slice(1)}` || '/'
-      : typed.startsWith('/') ? typed : `${path === '/' ? '' : path}/${typed}`;
-    onGo(resolveDots(to));
-  };
-  return <input aria-label={label} title={path} value={text} disabled={path === undefined} spellCheck={false} autoComplete="off"
-    onChange={e => setText(e.target.value)}
-    onKeyDown={e => { if (e.key === 'Enter' && !imeKey(e.nativeEvent)) { e.preventDefault(); submit(); } }}
-    className="h-ctl min-w-0 flex-1 rounded-md border border-line bg-hover px-3 font-mono text-mono text-fg-1 outline-none transition-colors hover:border-line-strong focus:bg-active disabled:text-fg-3" />;
-}
-
-// An absolute path with its . and .. resolved (the engine takes neither), never above the root
-function resolveDots(path: string): string {
+// Expand ~ and resolve relative paths against the folder shown. The engine requires an absolute path without . or ..
+function resolveTypedPath(text: string, path?: string, home?: string): string | undefined {
+  const typed = text.trim();
+  if (!typed || path === undefined) return undefined;
+  const to = typed === '~' || typed.startsWith('~/') ? `${home ?? ''}${typed.slice(1)}` || '/'
+    : typed.startsWith('/') ? typed : `${path === '/' ? '' : path}/${typed}`;
   const parts: string[] = [];
-  for (const seg of path.split('/')) {
+  for (const seg of to.split('/')) {
     if (seg === '..') parts.pop();
     else if (seg && seg !== '.') parts.push(seg);
   }

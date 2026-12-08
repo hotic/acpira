@@ -416,21 +416,35 @@ object ComposerControls {
 
   fun reasoningVisible(c: ConfigControl): Boolean = presentReasoning(c).let { it.efforts.size > 1 || it.offId != null }
 
-  private fun fastOptionId(c: ConfigControl): String? {
-    if (c.type == "boolean" || c.options.size != 2 || c.options.none { it.id == "standard" }) return null
-    return c.options.firstOrNull { it.id == "fast" || it.id == "ultrafast" }?.id
+  enum class SpeedTier(val label: String) { Standard("Off"), Fast("Fast"), UltraFast("Ultra Fast") }
+  enum class FastControlKind { Toggle, Tiers }
+
+  fun speedTier(id: String?): SpeedTier? = when (id) {
+    "standard", "default", "off" -> SpeedTier.Standard
+    "fast", "priority" -> SpeedTier.Fast
+    "ultrafast" -> SpeedTier.UltraFast
+    else -> null
   }
 
-  fun isFast(c: ConfigControl): Boolean {
+  fun fastKind(c: ConfigControl): FastControlKind? {
     if (c.type == "boolean") {
-      return Regex("(^|[\\s_-])fast($|[\\s_-])", RegexOption.IGNORE_CASE).containsMatchIn(c.id) ||
+      val fast = c.category == sidekickFastCategory || Regex("(^|[\\s_-])fast($|[\\s_-])", RegexOption.IGNORE_CASE).containsMatchIn(c.id) ||
         c.name.matches(Regex("fast( mode)?", RegexOption.IGNORE_CASE))
+      return if (fast) FastControlKind.Toggle else null
     }
-    return fastOptionId(c) != null
+    val tiers = c.options.mapNotNull { speedTier(it.id) }
+    if (tiers.size != c.options.size || SpeedTier.Standard !in tiers || tiers.none { it != SpeedTier.Standard }) return null
+    return if (tiers.size == 2 && SpeedTier.UltraFast !in tiers) FastControlKind.Toggle else FastControlKind.Tiers
   }
 
-  fun fastOn(c: ConfigControl) = c.value == (if (c.type == "boolean") "true" else fastOptionId(c) ?: "fast")
-  fun fastValue(c: ConfigControl, on: Boolean) = if (c.type == "boolean") on.toString() else if (on) fastOptionId(c) ?: "fast" else "standard"
+  fun isFast(c: ConfigControl) = fastKind(c) != null
+
+  fun fastOn(c: ConfigControl) = if (c.type == "boolean") c.value == "true" else (speedTier(c.value) ?: SpeedTier.Standard) != SpeedTier.Standard
+
+  fun fastValue(c: ConfigControl, on: Boolean): String {
+    if (c.type == "boolean") return on.toString()
+    return c.options.firstOrNull { (speedTier(it.id) != SpeedTier.Standard) == on }?.id ?: if (on) "fast" else "standard"
+  }
 
   /** The toolbar's split; the controls that fit nowhere have no place on the phone */
   data class Split(
@@ -504,6 +518,8 @@ class ModelChoices(
   val sidekickEffort: ConfigControl?
   val sidekickEffortScale: Effort?
   val sidekickFast: Toggle?
+  val speed: ConfigControl?
+  val sidekickSpeed: ConfigControl?
   private val nativeFast: Toggle?
 
   init {
@@ -513,7 +529,8 @@ class ModelChoices(
     cur = families.firstOrNull { f -> f.variants.any { it.id == model?.value } }
     curVar = cur?.variants?.firstOrNull { it.id == model?.value }
     modelId = model?.id
-    nativeFast = split.modelConfig.firstOrNull { ComposerControls.isFast(it) }?.let { nativeToggle(it) }
+    speed = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
+    nativeFast = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) }
     effort = effortOf(split, standard)
     mode = controls.modes.firstOrNull { it.id == controls.modeId } ?: controls.modes.firstOrNull()
     // Beside a permission control the modes have no bean: the working ones are picked from the `/` list (Composer.tsx)
@@ -526,7 +543,8 @@ class ModelChoices(
     sidekickCur = skPicked?.family
     sidekickCurVar = skPicked?.variant
     sidekickEffort = split.sidekickEffort.firstOrNull()
-    val nativeSkFast = split.sidekickFast.firstOrNull()?.let { nativeToggle(it) }
+    sidekickSpeed = split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
+    val nativeSkFast = split.sidekickFast.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) }
     sidekickEffortScale = sidekickEffortOf(sidekick, sidekickCur, sidekickCurVar, sidekickEffort, nativeSkFast, standard)
     sidekickFast = (sidekickEffortScale?.fast ?: nativeSkFast)?.takeUnless { it.disabled && !it.on }
   }

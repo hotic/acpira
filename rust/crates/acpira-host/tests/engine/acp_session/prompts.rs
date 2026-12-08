@@ -177,20 +177,22 @@ async fn a_failing_blob_store_does_not_lose_the_prompt() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
-async fn cancel_while_staging_drops_the_prompt_and_a_send_meanwhile_goes_out_afterwards() {
+async fn cancel_while_staging_drops_the_prompt_at_once_and_a_send_meanwhile_goes_out() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
   let gate = StagingGate::new();
   let first = tokio::spawn(s.prompt("echo blocks".into(), gate.draft(), false, None, None));
   until(|| view(&s)["running"] == true, 5000).await;
-  s.cancel().await;
   prompt(&s, "hi").await;
   let queued: Vec<Value> = view(&s)["queued"].as_array().cloned().unwrap_or_default();
   assert_eq!(queued.iter().map(|q| q["text"].clone()).collect::<Vec<_>>(), [json!("hi")]);
+  s.cancel().await;
+  // The attachment read is still blocked: the stop does not wait for it, and the queue moves on
+  let sent = settles(|| !s.is_running() && turn_count(&s) == 2, 5000).await;
   gate.release();
   first.await.unwrap();
-  until(|| !s.is_running() && turn_count(&s) == 2, 5000).await;
+  assert!(sent, "the stop waited for the staging read");
   let vw = view(&s);
   expect_match(&vw["turns"][0], json!({ "role": "user", "text": "hi" }));
   expect_absent(&vw, "queued");

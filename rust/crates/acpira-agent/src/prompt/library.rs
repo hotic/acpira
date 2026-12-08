@@ -24,6 +24,7 @@ const BUILTIN: &[(&str, &str)] = &[
   ("system", include_str!("builtin/system.md")),
   ("system@claude", include_str!("builtin/system@claude.md")),
   ("system@deepseek", include_str!("builtin/system@deepseek.md")),
+  ("system@gpt", include_str!("builtin/system@gpt.md")),
   ("mode/agent", include_str!("builtin/mode/agent.md")),
   ("mode/plan", include_str!("builtin/mode/plan.md")),
   ("mode/team", include_str!("builtin/mode/team.md")),

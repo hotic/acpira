@@ -548,3 +548,64 @@ async fn rows_views_open_and_composer_attachments_roundtrip_and_clear_on_stop() 
   assert!(rt.plugin_rows().is_empty());
   assert!(matches!(pushed.lock().last(), Some(HostMsg::PluginRows { groups }) if groups.is_empty()));
 }
+
+const RELAYS_PLUGIN: &str = r#"
+import { definePlugin } from '@acpira/plugin';
+export default definePlugin({
+  methods: {
+    set_relays: async (p: any, ctx: any) => ctx.relays.set(p),
+    status: async (_p: unknown, ctx: any) => ctx.relays.status(),
+  },
+});
+"#;
+
+#[tokio::test]
+async fn plugin_relays_roundtrip_validate_and_clear_on_stop() {
+  struct StubRelayHost;
+  impl RelayHost for StubRelayHost {
+    fn set_plugin_relays(&self, _pr: acpira_shared::devices::PluginRelays) -> acpira_rpc::rpc::BoxFuture<bool> {
+      Box::pin(async { false })
+    }
+    fn relay_status(&self) -> acpira_rpc::rpc::BoxFuture<Value> {
+      Box::pin(async { json!({ "enabled": false, "running": false, "mode": "n0", "relay": null, "relayConnected": false, "pluginRelays": [], "devices": [] }) })
+    }
+  }
+
+  let Some((root, rt)) = setup() else { return };
+  rt.set_relay_host(Arc::new(StubRelayHost));
+
+  let dir = root.path().join("relay-plugin");
+  std::fs::create_dir_all(&dir).unwrap();
+  std::fs::write(dir.join("plugin.ts"), RELAYS_PLUGIN).unwrap();
+  let json = r#"{ "schema": 1, "id": "relay-plugin", "name": "Relay Plugin", "version": "1.0.0", "description": "d",
+    "contributes": { "runtime": { "main": "plugin.ts", "methods": ["set_relays", "status"] } } }"#;
+  let (m, mut f) = manifest::parse(json.as_bytes()).unwrap();
+  manifest::check(&m, "relay-plugin", &dir, &|p| p == "node", &mut f);
+  assert!(f.ok(), "{f:?}");
+  rt.sync(&[Arc::new(Active { id: "relay-plugin".into(), hash: "h1".into(), dir, manifest: m })]).await;
+
+  let res = rt
+    .rpc("relay-plugin", "set_relays", json!({ "relays": [{ "url": "https://relay.example.com", "token": "sk-test", "label": "CN" }], "fallback": true }), "page")
+    .await
+    .unwrap();
+  assert_eq!(res["relays"], 1);
+  let live = rt.live_relays();
+  assert_eq!(live.len(), 1);
+  assert_eq!(live[0].plugin, "relay-plugin");
+  assert_eq!(live[0].plugin_name.as_deref(), Some("Relay Plugin"));
+  assert_eq!(live[0].relays[0].url, "https://relay.example.com");
+  assert_eq!(live[0].relays[0].token.as_deref(), Some("sk-test"));
+
+  let st = rt.rpc("relay-plugin", "status", json!(null), "page").await.unwrap();
+  assert_eq!(st["running"], false);
+  assert_eq!(st["mode"], "n0");
+
+  // Invalid relay URL is rejected without dropping existing relays
+  let err = rt.rpc("relay-plugin", "set_relays", json!({ "relays": [{ "url": "wss://bad.example.com" }] }), "page").await.unwrap_err();
+  assert!(err.contains("http(s)"), "{err}");
+  assert_eq!(rt.live_relays().len(), 1);
+
+  // Disabling the plugin drops its in-memory relays
+  rt.sync(&[]).await;
+  assert!(rt.live_relays().is_empty());
+}

@@ -47,7 +47,6 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -93,10 +92,12 @@ import cc.hotic.acpira.store.SessionListView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /** One captioned run of the list (置顶, 今天 …); dated runs leave the time off their rows, the caption says it */
 private data class SessionGroup(val id: String, val caption: String?, val sessions: List<SessionSummary>, val dated: Boolean = false)
@@ -152,10 +153,12 @@ fun SessionListScreen(model: AppModel) {
     }
   }
   // Listed folders alone keep the filter too: from another view its menu is the way back to them
-  val filter = !covered && terms.isEmpty() && !(model.summaries.isEmpty() && lists.listedProjects.isEmpty() && lists.sections.isEmpty())
+  val filter = !covered && terms.isEmpty() && (!model.summaries.isEmpty() || lists.listedProjects.isNotEmpty() || lists.sections.isNotEmpty())
   // Standing in a wide window's sidebar (ui/Root.kt Split), and how to put it away there
   val inSidebar = model.listInSidebar
   val hide = LocalSidebarHide.current
+  // Only observe model.path in the split sidebar; on phones pushing/popping a chat never recomposes the list
+  val activeId = if (inSidebar) (model.path.firstOrNull() as? Screen.Chat)?.id else null
 
   // The conversation search goes out once typing pauses (SessionList.tsx SEARCH_DEBOUNCE)
   LaunchedEffect(query) {
@@ -163,13 +166,15 @@ fun SessionListScreen(model: AppModel) {
     if (query.isNotEmpty()) delay(SEARCH_DEBOUNCE_MS)
     lists.search(query)
   }
-  // Keep the latest scroll offset in SessionLists so returning from a chat lands back where the reader was
+  // Persist the scroll offset once scrolling settles (and on leave), avoiding per-frame allocations during flings
   LaunchedEffect(listState, lists, covered) {
     if (covered) return@LaunchedEffect
-    snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-      .collect { (index, offset) ->
-        lists.scrollIndex = index
-        lists.scrollOffset = offset
+    snapshotFlow { listState.isScrollInProgress }
+      .collect { scrolling ->
+        if (!scrolling) {
+          lists.scrollIndex = listState.firstVisibleItemIndex
+          lists.scrollOffset = listState.firstVisibleItemScrollOffset
+        }
       }
   }
   DisposableEffect(listState, lists, covered) {
@@ -188,7 +193,7 @@ fun SessionListScreen(model: AppModel) {
       view = lists.view, onView = lists::pickView,
       pinPlace = lists.pinPlace, onPinPlace = lists::pickPinPlace,
       archived = archivedOnly, onArchived = { lists.archivedOnly = it },
-      unread = model.summaries.any { it.unread == true || it.state == SessionState.unread },
+      unread = model.hasUnread,
       onMarkAllRead = lists::markAllRead,
       onNewSection = { sectionPrompt = SectionPrompt.Create() },
     )
@@ -263,13 +268,31 @@ fun SessionListScreen(model: AppModel) {
       }
       return@Scaffold
     }
+    val localeTag = L10n.locale
+    val sorted = model.sortedSummaries
+    val viewMode = lists.view
+    val pinPlace = lists.pinPlace
+    val hits = lists.hits
+    val sections = lists.sections
+    val moreShown = lists.moreShown
+    val chatRoot = model.chatRoot
+    val byProject = viewMode == SessionListView.project && terms.isEmpty() && !archivedOnly
+    val listedProjects = if (byProject) lists.listedProjects else emptyList()
+    val openProjects = if (byProject) lists.openProjects else emptySet()
+    val plan = remember(
+      sorted, archivedOnly, terms, hits, viewMode, pinPlace, listedProjects, sections, openProjects, moreShown, activeId, chatRoot, localeTag,
+    ) {
+      buildListPlan(
+        model = model, sorted = sorted, archivedOnly = archivedOnly, terms = terms, hits = hits,
+        viewMode = viewMode, pinPlace = pinPlace, listedProjects = listedProjects, openProjects = openProjects,
+        moreShown = moreShown, activeId = activeId, time = ListTimeContext(model.now(), localeTag),
+      )
+    }
     val scene = ListScene(
-      model = model, drag = drag, terms = terms, archivedOnly = archivedOnly, swiped = swiped, moreShown = lists.moreShown,
+      model = model, plan = plan, drag = drag, terms = terms, activeId = activeId, swiped = swiped, moreShown = moreShown,
       onSwiped = { swiped = it }, onMore = lists::setMore,
       onRename = { renaming = it }, onAddFolder = { movingTo = it }, onSectionPrompt = { sectionPrompt = it },
     )
-    // Rows leave under the bar through a fade, once the list has moved off its top
-    val scrolled by remember(listState) { derivedStateOf { listState.canScrollBackward } }
     val pullState = rememberPullToRefreshState()
     // A phone held sideways reads the list in the centred column, its bounds still full width so a drag anywhere scrolls
     PullToRefreshBox(
@@ -291,17 +314,17 @@ fun SessionListScreen(model: AppModel) {
       BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(
           state = listState,
-          modifier = Modifier.fillMaxSize().topFade(scrolled, padding.calculateTopPadding()).testTag("list.sessions")
+          modifier = Modifier.fillMaxSize().topFade({ listState.canScrollBackward }, padding.calculateTopPadding()).testTag("list.sessions")
             // A drag held near the top or bottom scrolls the list under it
-            .listDragAutoScroll(drag, listState, padding.calculateTopPadding(), padding.calculateBottomPadding()),
+            .then(if (byProject) Modifier.listDragAutoScroll(drag, listState, padding.calculateTopPadding(), padding.calculateBottomPadding()) else Modifier),
           contentPadding = readablePadding(maxWidth, top = padding.calculateTopPadding(), bottom = padding.calculateBottomPadding() + Metrics.msgGap),
         ) { scene.content(this) }
-        ListDragLayer(drag)
+        if (byProject) ListDragLayer(drag)
       }
     }
   }
   renaming?.let { id ->
-    val title = model.summaries.firstOrNull { it.id == id }?.title.orEmpty()
+    val title = model.summary(id)?.title.orEmpty()
     RenameDialog(title, onDismiss = { renaming = null }, onSuggest = model.titleWand(id)) { lists.rename(id, it) }
   }
   sectionPrompt?.let { prompt ->
@@ -326,15 +349,183 @@ fun SessionListScreen(model: AppModel) {
   AddProject(model, movingTo != null, onClose = { movingTo = null }, onAdded = { folder -> movingTo?.let { lists.move(it, folder) } })
 }
 
+/** Precomputed per-project slice for the by-project view: folded projects hold only [mark], zero session lists */
+private class ProjectBucket(
+  val open: Boolean,
+  val mark: ProjectMark?,
+  val pins: List<SessionSummary>,
+  val rows: List<SessionSummary>,
+  val more: MoreSummary?,
+  val empty: Boolean = false,
+)
+
+/** Cached, single-pass grouping snapshot of the session list so recompositions (scroll, swipe, drag) never re-sort */
+private class ListPlan(
+  val searching: Boolean,
+  val snippets: Map<String, String>?,
+  val byProject: Boolean,
+  val listedProjects: List<String>,
+  val empty: Boolean,
+  val groups: List<SessionGroup>,
+  val projects: Map<String, ProjectBucket>,
+  val chats: ProjectBucket?,
+  val time: ListTimeContext,
+)
+
+private fun buildListPlan(
+  model: AppModel,
+  sorted: List<SessionSummary>,
+  archivedOnly: Boolean,
+  terms: List<String>,
+  hits: cc.hotic.acpira.logic.SessionHits?,
+  viewMode: SessionListView,
+  pinPlace: PinPlace,
+  listedProjects: List<String>,
+  openProjects: Set<String>,
+  moreShown: Map<String, Int>,
+  activeId: String?,
+  time: ListTimeContext,
+): ListPlan {
+  val searching = terms.isNotEmpty()
+  val snippets = if (searching) hits?.takeIf { it.query == terms.joinToString(" ") }?.snippets else null
+  val byProject = viewMode == SessionListView.project && !searching && !archivedOnly
+  val pinsInProject = byProject && pinPlace == PinPlace.project
+
+  // Fast single-pass path for by-project view: `sorted` is already ordered newest-first
+  if (byProject) {
+    val topPins = if (pinsInProject) null else ArrayList<SessionSummary>()
+    val openPins = HashMap<String, ArrayList<SessionSummary>>()
+    val openSessions = HashMap<String, ArrayList<SessionSummary>>()
+    val foldedMarks = HashMap<String, ProjectMarkBuilder>()
+    val chatEnabled = model.chatRoot != null
+    val chatPins = if (chatEnabled && pinsInProject) ArrayList<SessionSummary>() else null
+    val chatSessions = if (chatEnabled) ArrayList<SessionSummary>() else null
+    var hasAny = false
+
+    for (s in sorted) {
+      if (s.archived == true) continue
+      hasAny = true
+      val pinned = s.pinned == true
+      if (pinned && topPins != null) topPins.add(s)
+      val cwd = s.cwd
+      if (chatEnabled && model.isChat(cwd)) {
+        if (pinned) chatPins?.add(s) else chatSessions?.add(s)
+        continue
+      }
+      if (cwd in openProjects) {
+        if (pinned) {
+          if (pinsInProject) openPins.getOrPut(cwd) { ArrayList() }.add(s)
+        } else {
+          openSessions.getOrPut(cwd) { ArrayList() }.add(s)
+        }
+      } else {
+        foldedMarks.getOrPut(cwd) { ProjectMarkBuilder() }.add(s)
+      }
+    }
+
+    val groups = if (!topPins.isNullOrEmpty()) listOf(SessionGroup("pinned", t("session.group.pinned"), topPins)) else emptyList()
+    val buckets = HashMap<String, ProjectBucket>(listedProjects.size * 2)
+    for (cwd in listedProjects) {
+      val open = cwd in openProjects
+      if (!open) {
+        buckets[cwd] = ProjectBucket(false, foldedMarks[cwd]?.build(), emptyList(), emptyList(), null)
+      } else {
+        val pins = openPins[cwd].orEmpty()
+        val sessions = openSessions[cwd].orEmpty()
+        val cut = if (sessions.size <= ListScene.PER_PROJECT + 1) sessions.size else ListScene.PER_PROJECT
+        val extra = moreShown[cwd] ?: 0
+        val page = SessionListRows(sessions, cut, extra, activeId)
+        buckets[cwd] = ProjectBucket(
+          open = true, mark = null, pins = pins, rows = page.rows,
+          more = if (page.canFold) MoreSummary.of(page.rest) else null,
+        )
+      }
+    }
+    val chatsBucket = if (!chatEnabled) null else {
+      val pins = chatPins.orEmpty()
+      val sessions = chatSessions.orEmpty()
+      val cut = if (sessions.size <= ListScene.PER_PROJECT + 1) sessions.size else ListScene.PER_PROJECT
+      val extra = moreShown[ListScene.CHATS_KEY] ?: 0
+      val page = SessionListRows(sessions, cut, extra, activeId)
+      ProjectBucket(
+        open = true, mark = null, pins = pins, rows = page.rows,
+        more = if (page.canFold) MoreSummary.of(page.rest) else null,
+        empty = pins.isEmpty() && sessions.isEmpty(),
+      )
+    }
+    val empty = !hasAny && listedProjects.isEmpty() && model.lists.sections.isEmpty() && !chatEnabled
+    return ListPlan(false, null, true, listedProjects, empty, groups, buckets, chatsBucket, time)
+  }
+
+  // Non-project views (time, agent, ungrouped, archived, search): reuse pre-sorted `sorted` without re-sorting
+  val pinnedOut = ArrayList<SessionSummary>()
+  val restOut = ArrayList<SessionSummary>()
+  var known: HashSet<String>? = null
+  if (snippets != null && hits != null && hits.summaries.isNotEmpty()) {
+    known = HashSet(sorted.size * 2)
+    for (s in sorted) known.add(s.id)
+  }
+  fun consider(s: SessionSummary) {
+    if ((s.archived == true) != archivedOnly) return
+    if (searching && snippets?.get(s.id) == null &&
+      !SessionSearch.matches(listOf(s.title, model.agent(s.agent).name, model.placeName(s.cwd)), terms)) return
+    if (s.pinned == true) pinnedOut.add(s) else restOut.add(s)
+  }
+  for (s in sorted) consider(s)
+  if (known != null && hits != null) {
+    val extras = hits.summaries.filter { it.id !in known && (it.archived == true) == archivedOnly }
+    if (extras.isNotEmpty()) {
+      for (s in extras) consider(s)
+      pinnedOut.sortByDescending { it.updatedAt }
+      restOut.sortByDescending { it.updatedAt }
+    }
+  }
+
+  val groups = ArrayList<SessionGroup>()
+  if (searching || viewMode == SessionListView.none) {
+    val all = if (pinnedOut.isEmpty()) restOut else if (restOut.isEmpty()) pinnedOut else pinnedOut + restOut
+    groups += SessionGroup("all", null, all)
+  } else {
+    if (pinnedOut.isNotEmpty()) groups += SessionGroup("pinned", t("session.group.pinned"), pinnedOut)
+    if (viewMode == SessionListView.agent) {
+      val byAgent = LinkedHashMap<String, ArrayList<SessionSummary>>()
+      for (s in restOut) byAgent.getOrPut(s.agent) { ArrayList() }.add(s)
+      for ((agent, items) in byAgent) groups += SessionGroup("agent.$agent", model.agent(agent).name, items)
+    } else {
+      val today = ArrayList<SessionSummary>()
+      val yesterday = ArrayList<SessionSummary>()
+      val week = ArrayList<SessionSummary>()
+      val month = ArrayList<SessionSummary>()
+      val older = ArrayList<SessionSummary>()
+      for (s in restOut) {
+        when (time.recency(s.updatedAt)) {
+          "today" -> today.add(s)
+          "yesterday" -> yesterday.add(s)
+          "week" -> week.add(s)
+          "month" -> month.add(s)
+          else -> older.add(s)
+        }
+      }
+      if (today.isNotEmpty()) groups += SessionGroup("today", t("session.when.today"), today, dated = true)
+      if (yesterday.isNotEmpty()) groups += SessionGroup("yesterday", t("session.when.yesterday"), yesterday, dated = true)
+      if (week.isNotEmpty()) groups += SessionGroup("week", t("session.when.week"), week, dated = true)
+      if (month.isNotEmpty()) groups += SessionGroup("month", t("session.when.month"), month, dated = true)
+      if (older.isNotEmpty()) groups += SessionGroup("older", t("session.when.older"), older, dated = true)
+    }
+  }
+  val empty = pinnedOut.isEmpty() && restOut.isEmpty()
+  return ListPlan(searching, snippets, false, emptyList(), empty, groups, emptyMap(), null, time)
+}
+
 /**
- * One render of the list: what it draws from and how it is grouped, and the rows it lays into the lazy column. Made
- * afresh on every recomposition of the screen; its rows read the model again where they need more
+ * One render of the list: reads the precomputed [plan] and lays its rows into the lazy column.
  */
 private class ListScene(
   val model: AppModel,
+  val plan: ListPlan,
   val drag: ListDrag,
   val terms: List<String>,
-  val archivedOnly: Boolean,
+  val activeId: String?,
   val swiped: String?,
   val moreShown: Map<String, Int>,
   val onSwiped: (String?) -> Unit,
@@ -344,86 +535,39 @@ private class ListScene(
   val onSectionPrompt: (SectionPrompt) -> Unit,
 ) {
   val lists = model.lists
-  val now: Instant = model.now()
-  val searching = terms.isNotEmpty()
-  // Content hits count for the query they answered only
-  val snippets: Map<String, String>? = lists.hits?.takeIf { it.query == terms.joinToString(" ") }?.snippets
-  /** The sessions the list draws from: archived ones only while the view menu asks for them */
-  val listed: List<SessionSummary> = model.summaries.filter { (it.archived == true) == archivedOnly }
-  val ordered: List<SessionSummary>
-  val byProject = lists.view == SessionListView.project && !searching && !archivedOnly
-  val pinsInProject = byProject && lists.pinPlace == PinPlace.project
-  /** The chat open beside the sidebar: it stays outside paging even when it is older and idle */
-  val activeId: String? = (model.path.firstOrNull() as? Screen.Chat)?.id?.takeIf { model.listInSidebar }
-  val listedProjects = lists.listedProjects
-
-  init {
-    val known = model.summaries.map { it.id }.toSet()
-    val extra = if (snippets == null) emptyList() else lists.hits?.summaries.orEmpty().filter { it.id !in known && (it.archived == true) == archivedOnly }
-    val pool = listed + extra
-    val shown = if (!searching) pool else pool.filter {
-      snippets?.get(it.id) != null || SessionSearch.matches(listOf(it.title, model.agent(it.agent).name, model.placeName(it.cwd)), terms)
-    }
-    // Pinned first, then the latest
-    ordered = shown.sortedWith(compareByDescending<SessionSummary> { it.pinned == true }.thenByDescending { it.updatedAt })
-  }
+  val searching = plan.searching
+  val snippets = plan.snippets
+  val byProject = plan.byProject
+  val listedProjects = plan.listedProjects
+  val time = plan.time
 
   fun content(scope: LazyListScope) = with(scope) {
-    // By project, the chats' group still stands (its "new chat" row) when nothing else does
-    if (ordered.isEmpty() && !(byProject && (listedProjects.isNotEmpty() || lists.sections.isNotEmpty() || model.chatRoot != null))) {
-      item(key = "empty") { EmptyNote(model, searching, snippets != null) }
+    if (plan.empty) {
+      item(key = "empty", contentType = "empty") { EmptyNote(model, searching, snippets != null) }
     }
-    for (group in groups()) group(group)
+    for (group in plan.groups) group(group)
     if (byProject) {
       projectGroups()
       chatGroup()
     }
   }
 
-  /**
-   * By time: pinned, then today / yesterday / this week / this month / older, captions over each. By project: the pinned
-   * run alone (none when pins sit in their projects), the projects follow. By channel: pinned, then a run per agent
-   * under its name, the agent of the latest session first (sessionView.ts groupSessions). Ungrouped, or a search: one
-   * run, its pins first
-   */
-  private fun groups(): List<SessionGroup> {
-    if (searching || lists.view == SessionListView.none) {
-      return listOf(SessionGroup("all", null, ordered))
-    }
-    val top = if (pinsInProject) emptyList() else ordered.filter { it.pinned == true }
-    val out = ArrayList<SessionGroup>()
-    if (top.isNotEmpty()) out += SessionGroup("pinned", t("session.group.pinned"), top)
-    if (byProject) return out
-    val rest = ordered.filter { it.pinned != true }
-    if (lists.view == SessionListView.agent) {
-      for (agent in rest.map { it.agent }.distinct()) {
-        out += SessionGroup("agent.$agent", model.agent(agent).name, rest.filter { it.agent == agent })
-      }
-      return out
-    }
-    val buckets = rest.groupBy { recency(it.updatedAt, now) }
-    for (key in listOf("today", "yesterday", "week", "month", "older")) {
-      buckets[key]?.let { out += SessionGroup(key, t("session.when.$key"), it, dated = true) }
-    }
-    return out
-  }
-
   private fun LazyListScope.group(group: SessionGroup) {
-    group.caption?.let { caption -> item(key = "caption:${group.id}") { Caption(caption) } }
+    group.caption?.let { caption -> item(key = "caption:${group.id}", contentType = "caption") { Caption(caption) } }
     group.sessions.forEachIndexed { i, s ->
       // A caption already says "pinned"; one run without captions (a search) ends its leading pins at the pin rule
       val pinEnd = group.caption == null && s.pinned == true && group.sessions.getOrNull(i + 1)?.let { it.pinned != true } == true
-      item(key = "${group.id}:${s.id}") {
+      item(key = "${group.id}:${s.id}", contentType = "session") {
         SessionItem(
           s, place = model.placeName(s.cwd),
           // A day caption already says when; pinned rows and search hits have none, so they keep the time
-          time = if (group.dated) null else sessionTime(s.updatedAt, now),
+          time = if (group.dated) null else time.format(s.updatedAt),
           // Captions part the runs and rows sit on space alone; one run without captions parts by hairlines
           divider = i < group.sessions.size - 1 && group.caption == null && !pinEnd,
           snippet = snippets?.get(s.id),
         )
       }
-      if (pinEnd) item(key = "pinEnd:${group.id}") { PinRule() }
+      if (pinEnd) item(key = "pinEnd:${group.id}", contentType = "pinRule") { PinRule() }
     }
   }
 
@@ -432,17 +576,18 @@ private class ListScene(
    * order, then the projects in none under "Projects"; without sections, the projects alone
    */
   private fun LazyListScope.projectGroups() {
-    val runs = lists.sections.map { it to it.projects.filter(listedProjects::contains) }
+    val listedSet = if (lists.sections.isEmpty()) emptySet() else listedProjects.toHashSet()
+    val runs = lists.sections.map { it to it.projects.filter(listedSet::contains) }
     if (runs.isEmpty()) {
       for (cwd in listedProjects) projectGroup(cwd, null, listedProjects)
       return
     }
-    val filed = runs.flatMap { it.second }.toSet()
+    val filed = runs.flatMap { it.second }.toHashSet()
     val rest = listedProjects.filter { it !in filed }
     runs.forEachIndexed { index, (section, projects) ->
       val open = section.collapsed != true
       // A project dropped on a section's caption joins the end of that section
-      item(key = "section:${section.id}") {
+      item(key = "section:${section.id}", contentType = "section") {
         SectionHeader(
           section = section,
           open = open,
@@ -457,14 +602,14 @@ private class ListScene(
       }
       if (open) {
         if (projects.isEmpty()) {
-          item(key = "section-empty:${section.id}") { SectionEmptyRow(section.id) }
+          item(key = "section-empty:${section.id}", contentType = "sectionEmpty") { SectionEmptyRow(section.id) }
         } else {
           for (cwd in projects) projectGroup(cwd, section.id, projects)
         }
       }
     }
     if (rest.isNotEmpty()) {
-      item(key = "section:") { SectionCaption(t("session.group.projects"), null) }
+      item(key = "section:", contentType = "caption") { SectionCaption(t("session.group.projects"), null) }
       for (cwd in rest) projectGroup(cwd, null, rest)
     }
   }
@@ -548,17 +693,13 @@ private class ListScene(
    * dragged session into the project and a dragged project after it
    */
   private fun LazyListScope.projectGroup(cwd: String, section: String?, run: List<String>) {
-    val all = listed.filter { it.cwd == cwd }
-    val pins = if (pinsInProject) all.filter { it.pinned == true }.sortedByDescending { it.updatedAt } else emptyList()
-    val sessions = all.filter { it.pinned != true }.sortedByDescending { it.updatedAt }
-    val open = cwd in lists.openProjects
-    // The latest few (all of them when only one more would hide), plus the desktop's live / attention exceptions
-    val cut = if (sessions.size <= PER_PROJECT + 1) sessions.size else PER_PROJECT
+    val bucket = plan.projects[cwd] ?: return
+    val open = bucket.open
+    val pins = bucket.pins
+    val rows = bucket.rows
+    val more = bucket.more
+    val paged = open && more != null
     val extra = moreShown[cwd] ?: 0
-    val page = SessionListRows(sessions, cut, extra, activeId)
-    val rows = if (open) page.rows else emptyList()
-    // The "N more" row stays once paging began, reading "show less" with everything out
-    val paged = open && page.canFold
     // A project landing after this one draws its line under the group's last row, not between the header and its rows
     val insert = insertEdge(cwd, section, run)
     val lastRow = if (open && !paged) (rows.lastOrNull() ?: pins.lastOrNull())?.id else null
@@ -566,9 +707,9 @@ private class ListScene(
     val zone = { header: Boolean, key: String ->
       Modifier.dropZone(drag, "zone:$cwd:$key") { item, y, height -> dropTarget(item, cwd, section, run, upper = header && y < height / 2) }
     }
-    item(key = "project:$cwd") {
+    item(key = "project:$cwd", contentType = "project") {
       ProjectHeader(
-        model, cwd, first = listedProjects.firstOrNull() == cwd, open = open, sessions = all,
+        model, cwd, first = listedProjects.firstOrNull() == cwd, open = open, mark = bucket.mark,
         modifier = zone(true, "header").dropMarks(
           hot = drag.over == ListDropTarget.Project(cwd),
           insert = if (insert == DropEdge.Top || (lastRow == null && !paged)) insert else null,
@@ -580,17 +721,17 @@ private class ListScene(
     }
     if (open) {
       // Inside its project a row is one line, the mark naming the agent; no caption says when, so every row keeps its time
-      for (s in pins) item(key = "p:$cwd:${s.id}") {
-        SessionItem(s, null, sessionTime(s.updatedAt, now), divider = false, nested = true, modifier = zone(false, s.id).dropMarks(false, if (s.id == lastRow) tail else null))
+      for (s in pins) item(key = "p:$cwd:${s.id}", contentType = "sessionNested") {
+        SessionItem(s, null, time.format(s.updatedAt), divider = false, nested = true, modifier = zone(false, s.id).dropMarks(false, if (s.id == lastRow) tail else null))
       }
-      if (pins.isNotEmpty() && (rows.isNotEmpty() || paged)) item(key = "pinEnd:$cwd") { PinRule() }
+      if (pins.isNotEmpty() && (rows.isNotEmpty() || paged)) item(key = "pinEnd:$cwd", contentType = "pinRule") { PinRule() }
     }
-    for (s in rows) item(key = "p:$cwd:${s.id}") {
-      SessionItem(s, null, sessionTime(s.updatedAt, now), divider = false, nested = true, modifier = zone(false, s.id).dropMarks(false, if (s.id == lastRow) tail else null))
+    for (s in rows) item(key = "p:$cwd:${s.id}", contentType = "sessionNested") {
+      SessionItem(s, null, time.format(s.updatedAt), divider = false, nested = true, modifier = zone(false, s.id).dropMarks(false, if (s.id == lastRow) tail else null))
     }
-    if (paged) item(key = "more:$cwd") {
-      MoreRow(page.rest, model::agentName, tag = "more:$cwd", modifier = zone(false, "more").dropMarks(false, tail)) {
-        if (!closeSwipe()) onMore(cwd, if (page.rest.isEmpty()) null else extra + MORE_PAGE)
+    if (paged && more != null) item(key = "more:$cwd", contentType = "more") {
+      MoreRow(more, model::agentName, tag = "more:$cwd", modifier = zone(false, "more").dropMarks(false, tail)) {
+        if (!closeSwipe()) onMore(cwd, if (more.count == 0) null else extra + MORE_PAGE)
       }
     }
   }
@@ -600,24 +741,21 @@ private class ListScene(
    * top level's inset, the latest few until "N more"; with none yet, a row starting one. Shown where the engine keeps chats
    */
   private fun LazyListScope.chatGroup() {
-    if (model.chatRoot == null) return
-    val all = listed.filter { model.isChat(it.cwd) }
-    val pins = if (pinsInProject) all.filter { it.pinned == true }.sortedByDescending { it.updatedAt } else emptyList()
-    // Pinned to the top, a chat already sits in the pinned run
-    val sessions = all.filter { it.pinned != true }.sortedByDescending { it.updatedAt }
-    val cut = if (sessions.size <= PER_PROJECT + 1) sessions.size else PER_PROJECT
+    val bucket = plan.chats ?: return
+    val pins = bucket.pins
+    val rows = bucket.rows
+    val more = bucket.more
     val extra = moreShown[CHATS_KEY] ?: 0
-    val page = SessionListRows(sessions, cut, extra, activeId)
-    item(key = "caption:chats") { Caption(t("session.group.chats")) }
-    for (s in pins) item(key = "c:${s.id}") { SessionItem(s, null, sessionTime(s.updatedAt, now), divider = false) }
-    if (pins.isNotEmpty() && page.rows.isNotEmpty()) item(key = "pinEnd:chats") { PinRule() }
-    for (s in page.rows) item(key = "c:${s.id}") { SessionItem(s, null, sessionTime(s.updatedAt, now), divider = false) }
-    if (page.canFold) item(key = "more:chats") {
-      MoreRow(page.rest, model::agentName, nested = false, tag = "more:chats") {
-        if (!closeSwipe()) onMore(CHATS_KEY, if (page.rest.isEmpty()) null else extra + MORE_PAGE)
+    item(key = "caption:chats", contentType = "caption") { Caption(t("session.group.chats")) }
+    for (s in pins) item(key = "c:${s.id}", contentType = "sessionChat") { SessionItem(s, null, time.format(s.updatedAt), divider = false) }
+    if (pins.isNotEmpty() && rows.isNotEmpty()) item(key = "pinEnd:chats", contentType = "pinRule") { PinRule() }
+    for (s in rows) item(key = "c:${s.id}", contentType = "sessionChat") { SessionItem(s, null, time.format(s.updatedAt), divider = false) }
+    if (more != null) item(key = "more:chats", contentType = "more") {
+      MoreRow(more, model::agentName, nested = false, tag = "more:chats") {
+        if (!closeSwipe()) onMore(CHATS_KEY, if (more.count == 0) null else extra + MORE_PAGE)
       }
     }
-    if (all.isEmpty()) item(key = "newChat") { NewChatRow { if (!closeSwipe()) model.open(Screen.New(cwd = "")) } }
+    if (bucket.empty) item(key = "newChat", contentType = "newChat") { NewChatRow { if (!closeSwipe()) model.open(Screen.New(cwd = "")) } }
   }
 
   /**
@@ -635,8 +773,8 @@ private class ListScene(
         SessionRow(
           s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested,
           snippet = snippet, terms = terms,
-          // The sidebar marks the chat open beside it
-          active = model.listInSidebar && model.path.firstOrNull() == Screen.Chat(s.id),
+          // The sidebar marks the chat open beside it (activeId is null on phones, never observing model.path)
+          active = activeId == s.id,
           // A tap while a row stands swiped open only puts it back
           onSelect = { if (!closeSwipe()) model.open(Screen.Chat(s.id)) },
           press = Modifier
@@ -668,7 +806,7 @@ private class ListScene(
    * already); a project goes before it over the header's upper half, after it anywhere lower in its group
    */
   private fun dropTarget(item: ListDragItem, cwd: String, section: String?, run: List<String>, upper: Boolean): ListDropTarget? = when (item) {
-    is ListDragItem.Session -> model.summaries.firstOrNull { it.id == item.id }?.takeIf { it.cwd != cwd }?.let { ListDropTarget.Project(cwd) }
+    is ListDragItem.Session -> model.summary(item.id)?.takeIf { it.cwd != cwd }?.let { ListDropTarget.Project(cwd) }
     is ListDragItem.Project -> when {
       item.cwd == cwd -> null
       upper -> ListDropTarget.Slot(section, cwd)
@@ -725,29 +863,61 @@ private fun EmptyNote(model: AppModel, searching: Boolean, answered: Boolean) {
 
 private fun parse(iso: String): Instant? = runCatching { Instant.parse(iso) }.getOrNull()
 
-private fun recency(iso: String, now: Instant): String {
-  val date = parse(iso) ?: return "older"
-  val zone = ZoneId.systemDefault()
-  val day = date.atZone(zone).toLocalDate()
-  val today = now.atZone(zone).toLocalDate()
-  if (day == today) return "today"
-  if (day == today.minusDays(1)) return "yesterday"
-  val days = (now.toEpochMilli() - date.toEpochMilli()) / 86_400_000.0
-  return if (days < 7) "week" else if (days < 30) "month" else "older"
+/** Cached locale formatters so list rows never rebuild DateTimeFormatter or Locale per item */
+private class LocaleTimeFormatters(
+  val shortTime: DateTimeFormatter,
+  val monthDay: DateTimeFormatter,
+  val samples: Pair<String, String>,
+)
+
+private object SessionTimeCache {
+  private val byLocale = ConcurrentHashMap<String, LocaleTimeFormatters>()
+
+  fun of(localeTag: String): LocaleTimeFormatters = byLocale.computeIfAbsent(localeTag) { tag ->
+    val locale = Locale.forLanguageTag(tag)
+    val shortTime = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
+    val monthDay = DateTimeFormatter.ofPattern("M/d", locale)
+    val sample = java.time.LocalDateTime.of(2026, 12, 28, 23, 59)
+    LocaleTimeFormatters(shortTime, monthDay, sample.format(shortTime) to sample.format(monthDay))
+  }
+}
+
+/** Precomputed zone, day boundaries and cached formatters for one list pass */
+private class ListTimeContext(now: Instant, localeTag: String) {
+  private val zone: ZoneId = ZoneId.systemDefault()
+  private val today: LocalDate = now.atZone(zone).toLocalDate()
+  private val yesterday: LocalDate = today.minusDays(1)
+  private val nowMs: Long = now.toEpochMilli()
+  private val formatters: LocaleTimeFormatters = SessionTimeCache.of(localeTag)
+  private val formatted = HashMap<String, String>()
+
+  fun recency(iso: String): String {
+    val date = parse(iso) ?: return "older"
+    val day = date.atZone(zone).toLocalDate()
+    if (day == today) return "today"
+    if (day == yesterday) return "yesterday"
+    val days = (nowMs - date.toEpochMilli()) / 86_400_000.0
+    return if (days < 7) "week" else if (days < 30) "month" else "older"
+  }
+
+  fun format(iso: String): String = formatted.getOrPut(iso) {
+    val date = parse(iso) ?: return@getOrPut ""
+    val local = date.atZone(zone)
+    local.format(if (local.toLocalDate() == today) formatters.shortTime else formatters.monthDay)
+  }
 }
 
 /** Today: the time of day; earlier: month/day, both in the UI locale */
 fun sessionTime(iso: String, now: Instant): String {
   val date = parse(iso) ?: return ""
   val zone = ZoneId.systemDefault()
-  val locale = Locale.forLanguageTag(L10n.locale)
   val local = date.atZone(zone)
-  return if (local.toLocalDate() == now.atZone(zone).toLocalDate()) {
-    local.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale))
-  } else {
-    local.format(DateTimeFormatter.ofPattern("M/d", locale))
-  }
+  val fmt = SessionTimeCache.of(L10n.locale)
+  return local.format(if (local.toLocalDate() == now.atZone(zone).toLocalDate()) fmt.shortTime else fmt.monthDay)
 }
+
+/** Widest locale-formatted short time ("23:59" / "11:59 PM") and month/day ("12/28") for a uniform trailing time column */
+internal fun sessionTimeSamples(localeTag: String): Pair<String, String> = SessionTimeCache.of(localeTag).samples
 
 /** [text] with a search's terms in the strong ink and weight (SessionRows.tsx Marked) */
 @Composable

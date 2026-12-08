@@ -22,6 +22,7 @@ struct AttachPickers: ViewModifier {
   @State private var picked: [PhotosPickerItem] = []
   #endif
   @Environment(\.sessionActions) private var actions
+  @Environment(\.composerBare) private var bare
 
   private static var cameraAvailable: Bool {
     #if canImport(UIKit)
@@ -63,45 +64,49 @@ struct AttachPickers: ViewModifier {
   #endif
 
   func body(content: Content) -> some View {
-    content
-      #if canImport(PhotosUI)
-      // `.current` keeps the original encoding: a video is compressed here anyway (VideoCompressor), and asking for
-      // `.compatible` would have Photos transcode it once more first
-      .photosPicker(isPresented: shown(.photos), selection: $picked, maxSelectionCount: 4,
-                    matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
-      .onChange(of: picked) { _, items in
-        guard !items.isEmpty else { return }
-        picked = []
-        // Videos take their pill at once and fill it as they compress; photos arrive as they load
-        for item in items where item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-          stageVideo(item)
-        }
-        Task {
-          for item in items where !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
-            if let data = try? await item.loadTransferable(type: Data.self), let image = AttachmentImage.thumbnail(data) {
-              staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil))
+    if bare {
+      content
+    } else {
+      content
+        #if canImport(PhotosUI)
+        // `.current` keeps the original encoding: a video is compressed here anyway (VideoCompressor), and asking for
+        // `.compatible` would have Photos transcode it once more first
+        .photosPicker(isPresented: shown(.photos), selection: $picked, maxSelectionCount: 4,
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in
+          guard !items.isEmpty else { return }
+          picked = []
+          // Videos take their pill at once and fill it as they compress; photos arrive as they load
+          for item in items where item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+            stageVideo(item)
+          }
+          Task {
+            for item in items where !item.supportedContentTypes.contains(where: { $0.conforms(to: .movie) }) {
+              if let data = try? await item.loadTransferable(type: Data.self), let image = AttachmentImage.thumbnail(data) {
+                staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil))
+              }
             }
           }
         }
-      }
-      #endif
-      .fileImporter(isPresented: shown(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-        guard case .success(let urls) = result else { return }
-        staged += urls.compactMap(AttachmentFile.copy)
-      }
-      #if canImport(UIKit)
-      .fullScreenCover(isPresented: shown(.camera)) {
-        CameraPicker { data in
-          if let image = AttachmentImage.thumbnail(data) { staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil)) }
+        #endif
+        .fileImporter(isPresented: shown(.files), allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+          guard case .success(let urls) = result else { return }
+          staged += urls.compactMap(AttachmentFile.copy)
         }
-        .ignoresSafeArea()
-      }
-      #endif
-      .onChange(of: source) { _, now in
-        guard now == .camera, !Self.cameraAvailable else { return }
-        source = nil
-        actions.toast(t("mobile.camera.unavailable"), .camera)
-      }
+        #if canImport(UIKit)
+        .fullScreenCover(isPresented: shown(.camera)) {
+          CameraPicker { data in
+            if let image = AttachmentImage.thumbnail(data) { staged.append(.image(blob: image, mimeType: "image/jpeg", name: nil)) }
+          }
+          .ignoresSafeArea()
+        }
+        #endif
+        .onChange(of: source) { _, now in
+          guard now == .camera, !Self.cameraAvailable else { return }
+          source = nil
+          actions.toast(t("mobile.camera.unavailable"), .camera)
+        }
+    }
   }
 }
 

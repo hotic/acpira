@@ -14,8 +14,8 @@ impl SessionManager {
     }
   }
 
-  /// A page landed on the session, in any window of any engine: read everywhere
-  pub(super) fn mark_read(&self, id: &str) {
+  /// A page landed on the session: read everywhere. Returns whether this engine's list changed.
+  pub(super) fn mark_read(&self, id: &str) -> bool {
     let removed = {
       let mut st = self.state.lock();
       st.kept_unread.remove(id);
@@ -24,6 +24,7 @@ impl SessionManager {
     if removed {
       self.persist_unread(UnreadOp::Remove(id.to_owned()));
     }
+    removed
   }
 
   /// The row menu's "mark as unread / read". A session a page here shows keeps the mark until a page selects it again,

@@ -49,6 +49,9 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         <Field label={t('settings.defaultAgent')} desc={t('settings.defaultAgent.desc')}>
           <Select options={agentOptions} value={pickDefaultAgent(agents, settings.defaultAgent)} onChange={v => on.setSetting('defaultAgent', v)} label={t('settings.defaultAgent')} />
         </Field>
+        <Field label={t('settings.autoTitle')} desc={t('settings.autoTitle.desc')}>
+          <Switch checked={settings.autoTitle} onChange={v => on.setSetting('autoTitle', v)} label={t('settings.autoTitle')} />
+        </Field>
         {/* The desktop app always lists every project, grouped (rust/crates/acpira-desktop/src/settings.rs seeds `all`) */}
         {!desktop && <Field label={t('settings.sessionScope')} desc={t('settings.sessionScope.desc')}>
           <Select<SessionScope> options={scopes} value={settings.sessionScope} onChange={v => on.setSetting('sessionScope', v)} label={t('settings.sessionScope')} />

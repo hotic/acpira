@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -284,25 +285,57 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
    * Every known project for the folder menus, the latest first: folders added by hand, the ones sessions work in, then
    * the registered ones no session used yet
    */
-  val projects: List<String>
-    get() {
-      val removed = removedProjects.toSet()
-      val used = model.summaries.sortedByDescending { it.updatedAt }.map { it.cwd }
-      return (model.addedProjects + used + model.projectOrder).filter { it.isNotEmpty() && !model.isChat(it) && it !in removed }.distinct()
+  val projects: List<String> by derivedStateOf {
+    val removed = removedProjects.toHashSet()
+    val latest = HashMap<String, String>()
+    for (s in model.summaries) {
+      val cwd = s.cwd
+      if (cwd.isEmpty() || cwd in removed || model.isChat(cwd)) continue
+      val prev = latest[cwd]
+      if (prev == null || s.updatedAt > prev) latest[cwd] = s.updatedAt
     }
+    val used = latest.entries.sortedByDescending { it.value }.map { it.key }
+    val seen = HashSet<String>(model.addedProjects.size + used.size + model.projectOrder.size)
+    val out = ArrayList<String>(used.size + model.projectOrder.size)
+    fun addAll(items: List<String>) {
+      for (cwd in items) {
+        if (cwd.isNotEmpty() && cwd !in removed && !model.isChat(cwd) && seen.add(cwd)) out.add(cwd)
+      }
+    }
+    addAll(model.addedProjects)
+    addAll(used)
+    addAll(model.projectOrder)
+    out
+  }
 
   /**
    * The by-project view's projects (sessionTree.ts buildSessionTree): the user's order first, then every other folder a
    * session ran in, the latest first. Folders taken off the list stay off, and so does a host folder nobody added
    */
-  val listedProjects: List<String>
-    get() {
-      val registered = model.projectOrder + model.addedProjects
-      val removed = removedProjects.toSet()
-      val used = model.summaries.sortedByDescending { it.updatedAt }.map { it.cwd }
-        .filter { !it.startsWith(SSH) || it in registered }
-      return (registered + used).filter { it.isNotEmpty() && !model.isChat(it) && it !in removed }.distinct()
+  val listedProjects: List<String> by derivedStateOf {
+    val registered = model.projectOrder + model.addedProjects
+    val registeredSet = registered.toHashSet()
+    val removed = removedProjects.toHashSet()
+    val latest = HashMap<String, String>()
+    for (s in model.summaries) {
+      val cwd = s.cwd
+      if (cwd.isEmpty() || cwd in removed || model.isChat(cwd)) continue
+      if (cwd.startsWith(SSH) && cwd !in registeredSet) continue
+      val prev = latest[cwd]
+      if (prev == null || s.updatedAt > prev) latest[cwd] = s.updatedAt
     }
+    val used = latest.entries.sortedByDescending { it.value }.map { it.key }
+    val seen = HashSet<String>(registered.size + used.size)
+    val out = ArrayList<String>(registered.size + used.size)
+    fun addAll(items: List<String>) {
+      for (cwd in items) {
+        if (cwd.isNotEmpty() && cwd !in removed && !model.isChat(cwd) && seen.add(cwd)) out.add(cwd)
+      }
+    }
+    addAll(registered)
+    addAll(used)
+    out
+  }
 
   /** The project leads the by-project view: registered if it was not, then moved before the first one */
   fun moveProjectToTop(cwd: String) {

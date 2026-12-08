@@ -16,6 +16,8 @@ let dialect: [SwiftSetting] = [
 ]
 
 let modules = ["AcpiraModels", "AcpiraSync", "AcpiraDesign", "AcpiraLive", "AcpiraMarkdown", "AcpiraFixtures", "AcpiraUI"]
+// Attach to the dependency roots so standalone SwiftPM targets and Xcode's app and widget builds all run the gate.
+let sourceUnitGate: [Target.PluginUsage] = [.plugin(name: "SourceUnitGate")]
 
 // Paired remote access: acpira-mobile's XCFramework and its UniFFI bindings (apps/ios/scripts/build-net.sh), git-ignored
 // build output under Artifacts/. AcpiraNet wraps them and AcpiraRemote implements AcpiraSync's PairingService on top;
@@ -60,18 +62,19 @@ let package = Package(
     .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.1", traits: []),
   ],
   targets: [
+    .plugin(name: "SourceUnitGate", capability: .buildTool()),
     // Codable mirrors of the host ↔ webview contract in packages/shared
-    .target(name: "AcpiraModels", swiftSettings: dialect),
+    .target(name: "AcpiraModels", swiftSettings: dialect, plugins: sourceUnitGate),
     // Envelope client, session patches, transports
     .target(name: "AcpiraSync", dependencies: ["AcpiraModels"], swiftSettings: dialect),
     // Tokens and motion parameters from the webview CSS plus the phone's own sizes, the Lucide and vendor marks
     // Inter ships as a bundled resource (OFL), registered at launch
-    .target(name: "AcpiraDesign", resources: [.copy("Fonts")], swiftSettings: dialect),
+    .target(name: "AcpiraDesign", resources: [.copy("Fonts")], swiftSettings: dialect, plugins: sourceUnitGate),
     // The running turn's Live Activity: what it shows (the engine's `LiveState`) and its lock screen and Dynamic
     // Island views. The app starts and updates it; the widget extension (AcpiraWidgets) draws it
     .target(name: "AcpiraLive", dependencies: ["AcpiraDesign"], swiftSettings: dialect),
     // Markdown → block AST → native views, safe against half-streamed syntax
-    .target(name: "AcpiraMarkdown", swiftSettings: dialect),
+    .target(name: "AcpiraMarkdown", swiftSettings: dialect, plugins: sourceUnitGate),
     // Synthetic session views shared with the web reference page (lab/ios-reference), for previews, screenshots and tests
     .target(name: "AcpiraFixtures", dependencies: ["AcpiraModels"], resources: [.copy("synthetic")], swiftSettings: dialect),
     // Screens and components; main-actor by default, like the app target. The i18n tables are exported from the

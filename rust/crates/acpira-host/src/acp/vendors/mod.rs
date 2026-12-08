@@ -28,7 +28,7 @@ pub mod pi_failure;
 pub mod pi_usage;
 pub mod steering;
 
-use acpira_shared::transcript::ConfigControl;
+use acpira_shared::transcript::{ConfigControl, SessionOption};
 
 /// The built-in agents whose adapters the session handles specially
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,6 +38,7 @@ pub enum Vendor {
   Codex,
   Devin,
   Droid,
+  Fx,
   Grok,
   Hermes,
   Kimi,
@@ -80,6 +81,7 @@ impl Vendor {
       "codex" => Vendor::Codex,
       "devin" => Vendor::Devin,
       "droid" => Vendor::Droid,
+      "fx" => Vendor::Fx,
       "grok" => Vendor::Grok,
       "hermes" => Vendor::Hermes,
       "kimi" => Vendor::Kimi,
@@ -87,6 +89,12 @@ impl Vendor {
       "pi" => Vendor::Pi,
       _ => Vendor::Other,
     }
+  }
+
+  /// Whether mode `id`, one of `relay::READ_ONLY_MODES` elsewhere, still writes here: fx's `ask` is a permission level
+  /// (it asks before acting), where Devin's `ask` only answers
+  pub fn mode_writes(self, id: &str) -> bool {
+    self == Vendor::Fx && id == "ask"
   }
 
   /// Context usage polled while a prompt is on the wire, until the process sends a `usage_update` itself
@@ -215,11 +223,27 @@ impl Vendor {
     self == Vendor::Antigravity && antigravity::steers_by_prompt(init)
   }
 
-  /// Droid's fallback when the steering extension is absent: concurrent prompts can settle together.
+  /// A steer is a concurrent `session/prompt` that settles with the running one. Droid's fallback when the steering
+  /// extension is absent, and fx's only way (its steer prompt is marked `_meta.fx.steer`).
   pub fn batches_prompts(self, init: &serde_json::Value) -> bool {
-    self == Vendor::Droid
-      && init.pointer("/agentCapabilities/_meta/factory/promptWhileRunning").and_then(serde_json::Value::as_bool) == Some(true)
-      && !steering::supported(init)
+    let cap = match self {
+      Vendor::Droid => "/agentCapabilities/_meta/factory/promptWhileRunning",
+      Vendor::Fx => "/agentCapabilities/_meta/fx/steering",
+      _ => return false,
+    };
+    init.pointer(cap).and_then(serde_json::Value::as_bool) == Some(true) && !steering::supported(init)
+  }
+
+  /// fx steers with text blocks only, up to 64 KiB; anything else stays a queued follow-up
+  pub fn steer_takes(self, blocks: &[serde_json::Value]) -> bool {
+    if self != Vendor::Fx {
+      return true;
+    }
+    let mut bytes = 0;
+    blocks.iter().all(|b| {
+      bytes += b["text"].as_str().map_or(0, str::len);
+      b["type"] == "text" && bytes <= 64 * 1024
+    })
   }
 
   /// A failed turn arrives as the reply's last text with `end_turn` (`antigravity::reply_error`)
@@ -290,6 +314,23 @@ impl Vendor {
     }
   }
 
+  /// Classify fx's modes the way codex-acp marks its own (`_meta.kind`), which fx 0.0.18 leaves out: a client labels
+  /// and draws a mode by its kind before guessing from the id, and `ask` alone reads as another CLI's read-only Q&A mode
+  pub fn tidy_modes(self, modes: &mut [SessionOption]) {
+    if self != Vendor::Fx {
+      return;
+    }
+    for m in modes.iter_mut().filter(|m| m.kind.is_none()) {
+      let kind = match m.id.as_str() {
+        "ask" => "standard",
+        "auto" => "auto_review",
+        "full-access" => "full_access",
+        _ => continue,
+      };
+      m.kind = Some(kind.to_owned());
+    }
+  }
+
   /// Tidy Claude's session controls at every boundary (probes, startup previews, live sessions, reopened records):
   /// - Drop `ultracode`: claude-agent-acp 0.97.0+ publishes its own boolean, while the host's Ultra effort level stands
   ///   for it (`session/ultracode.rs`).
@@ -297,7 +338,16 @@ impl Vendor {
   ///   when only `default` remains: claude-agent-acp 0.108.1's `BUILTIN_AGENT_NAMES` misses Claude Code 2.1.299's
   ///   built-in `web-fetch` subagent. Keep an entry while it is the session's current value so an already-selected
   ///   session can still switch back to `default`.
+  ///
+  /// fx 0.0.18 files its `provider` select under the `model` category next to `model` itself: the category is dropped
+  /// there, so `model` is the one model control and `provider` shows as a plain select.
   pub fn tidy_controls(self, options: &mut Vec<ConfigControl>) {
+    if self == Vendor::Fx {
+      for ctl in options.iter_mut().filter(|c| c.id == "provider" && c.category.as_deref() == Some("model")) {
+        ctl.category = None;
+      }
+      return;
+    }
     if self != Vendor::Claude {
       return;
     }
@@ -316,8 +366,6 @@ impl Vendor {
 
 #[cfg(test)]
 mod tests {
-  use acpira_shared::transcript::SessionOption;
-
   use super::*;
 
   #[test]
@@ -328,6 +376,19 @@ mod tests {
     assert!(Vendor::Droid.batches_prompts(&init));
     init["_meta"]["steering"]["supported"] = true.into();
     assert!(!Vendor::Droid.batches_prompts(&init));
+  }
+
+  #[test]
+  fn fx_steers_by_a_marked_prompt_of_text_only() {
+    let init = serde_json::json!({ "agentCapabilities": { "_meta": { "fx": { "steering": true } } } });
+    assert!(Vendor::Fx.batches_prompts(&init) && !Vendor::Droid.batches_prompts(&init));
+    assert!(!Vendor::Fx.batches_prompts(&serde_json::json!({ "agentCapabilities": {} })));
+    let text = |t: &str| serde_json::json!({ "type": "text", "text": t });
+    let link = serde_json::json!({ "type": "resource_link", "uri": "file:///a", "name": "a" });
+    assert!(Vendor::Fx.steer_takes(&[text("a"), text("b")]));
+    assert!(!Vendor::Fx.steer_takes(&[text("a"), link.clone()]));
+    assert!(!Vendor::Fx.steer_takes(&[text(&"x".repeat(40 * 1024)), text(&"x".repeat(40 * 1024))]));
+    assert!(Vendor::Droid.steer_takes(&[link]));
   }
 
   fn agent_control(value: Option<&str>, ids: &[&str]) -> ConfigControl {
@@ -381,6 +442,29 @@ mod tests {
     Vendor::Codex.tidy_controls(&mut options);
     assert_eq!(options.len(), 1);
     assert_eq!(options[0].options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["default", "web-fetch"]);
+  }
+
+  #[test]
+  fn fx_modes_are_classified_and_another_clis_are_left_alone() {
+    let modes = || ["auto", "ask", "full-access", "other"].map(|id| SessionOption { id: id.into(), name: id.into(), ..Default::default() }).to_vec();
+    let mut fx = modes();
+    Vendor::Fx.tidy_modes(&mut fx);
+    assert_eq!(fx.iter().map(|m| m.kind.as_deref()).collect::<Vec<_>>(), [Some("auto_review"), Some("standard"), Some("full_access"), None]);
+    let mut devin = modes();
+    Vendor::Devin.tidy_modes(&mut devin);
+    assert!(devin.iter().all(|m| m.kind.is_none()));
+    assert!(Vendor::Fx.mode_writes("ask") && !Vendor::Devin.mode_writes("ask") && !Vendor::Fx.mode_writes("plan"));
+  }
+
+  #[test]
+  fn fx_keeps_one_model_control_by_uncategorising_its_provider_select() {
+    let provider = ConfigControl { id: "provider".into(), name: "Provider".into(), ..model_control() };
+    let mut options = vec![provider.clone(), model_control()];
+    Vendor::Fx.tidy_controls(&mut options);
+    assert_eq!(options.iter().map(|o| (o.id.as_str(), o.category.as_deref())).collect::<Vec<_>>(), [("provider", None), ("model", Some("model"))]);
+    let mut other = vec![provider, model_control()];
+    Vendor::Other.tidy_controls(&mut other);
+    assert_eq!(other[0].category.as_deref(), Some("model"));
   }
 
   #[test]

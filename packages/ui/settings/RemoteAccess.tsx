@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CircleHelp, Plus, QrCode, RotateCw, Server, Unlink } from 'lucide-react';
-import type { DeviceStatus, Relays, RemoteAccessView } from '@acpira/shared/devices';
+import type { DeviceStatus, PluginRelayView, Relays, RemoteAccessView } from '@acpira/shared/devices';
 import { Button } from '../ui/Button';
 import { StableText } from '../ui/StableText';
 import { Tooltip } from '../ui/Tooltip';
@@ -57,11 +57,14 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
   const kept = useRef(custom);
   if (custom) kept.current = custom;
   const home = gateway?.relayConnected ? gateway.relay : undefined;
-  // The public relays carry the links while own ones are set: none of the own connects (the engine puts them first)
-  const onPublic = !!custom && !sent && home !== undefined && !custom.urls.some(u => relayKey(u) === relayKey(home));
+  const pluginRelays = gateway?.pluginRelays ?? [];
+  const activeOwnUrls = [...(custom?.urls ?? []), ...(relay !== 'off' ? pluginRelays.map(r => r.url) : [])];
+  // The public relays carry the links while own or plugin ones are active: none of them connects (the engine puts them first)
+  const onPublic = activeOwnUrls.length > 0 && !sent && home !== undefined && !activeOwnUrls.some(u => relayKey(u) === relayKey(home));
   const own = view.enabled && relay === 'custom' && <OwnRelays saved={custom} home={home}
     onSave={next => { setDrafting(false); send(next); }}
     onNone={() => { setDrafting(false); kept.current = undefined; send({ mode: 'n0' }); }} />;
+  const fromPlugins = view.enabled && relay !== 'off' && pluginRelays.length > 0 && <PluginRelaysList rows={pluginRelays} home={home} />;
   const device = devices.find(d => d.id === open);
   // A device revoked (here or elsewhere) closes its dialog
   useEffect(() => { if (open && !device) setOpen(undefined); }, [open, device]);
@@ -100,6 +103,7 @@ export function RemoteAccessSection({ view }: { view: RemoteAccessView }) {
       </Field>}
     </Section>
     {own}
+    {fromPlugins}
     {view.enabled && <Section title={t('devices.title')} count={devices.length} desc={t('devices.listDesc')}
       action={<SectionAction icon={<Plus />} disabled={!running} onClick={() => setPairing(true)}>{t('devices.add')}</SectionAction>}>
       {devices.length === 0 && <Note>{t('devices.empty')}</Note>}
@@ -161,6 +165,18 @@ function OwnRelays({ saved, home, onSave, onNone }: { saved?: OwnRelays; home?: 
     {rows.length === 0 && <Note>{t('devices.relays.empty')}</Note>}
     {list}
     {dialog}
+  </Section>;
+}
+
+// Live relays contributed by plugins (`relays/set`): shown read-only beside the user's own list so the source is clear
+function PluginRelaysList({ rows, home }: { rows: PluginRelayView[]; home?: string }) {
+  return <Section title={t('devices.relays.plugin')} count={rows.length}>
+    {rows.map(r => {
+      const source = r.pluginName || r.plugin;
+      const desc = r.label ? `${source} · ${shown(r.url)}` : source;
+      return <ItemRow key={`${r.plugin}:${r.url}`} lead={<Server />} title={r.label || shown(r.url)} desc={desc}
+        trailing={home !== undefined && relayKey(home) === relayKey(r.url) ? <span className="flex shrink-0 items-center gap-1.5 text-2 text-fg-2"><Dot ok />{t('devices.relays.inUse')}</span> : undefined} />;
+    })}
   </Section>;
 }
 

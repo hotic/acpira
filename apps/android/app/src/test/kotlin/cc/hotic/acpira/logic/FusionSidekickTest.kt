@@ -188,6 +188,27 @@ class FusionSidekickTest {
     assertEquals("Medium Fast", plan.meta)
   }
 
+  @Test fun nativeSpeedKeepsAllOfferedTiersAndTheirWireIds() {
+    val lead = ConfigControl("fast", "Fast", "model_config", options = options("standard" to "Off", "fast" to "Fast", "ultrafast" to "Ultra Fast"), value = "standard")
+    val sidekick = lead.copy(id = "host_sidekick_fast", category = "_sidekick_fast", value = "ultrafast")
+    val controls = SessionControls(options = listOf(lead, sidekick))
+    val c = choices(controls.options)
+    assertNull(c.fast)
+    assertEquals(lead, c.speed)
+    assertEquals(sidekick, c.sidekickSpeed)
+    for (option in lead.options) {
+      val draft = editTurnConfig(controls, controls, lead.id, option.id, null)
+      assertEquals(option.id, choices(draft.options).speed?.value)
+      assertEquals(option.id, captureTurnSettings(draft).config[lead.id])
+    }
+    val alias = lead.copy(options = options("off" to "Off", "priority" to "Fast"), value = "off")
+    val sets = mutableListOf<String>()
+    choices(listOf(alias)) { _, value -> sets += value }.fast?.set(true)
+    choices(listOf(alias.copy(value = "priority"))) { _, value -> sets += value }.fast?.set(false)
+    assertEquals(listOf("priority", "off"), sets)
+    assertFalse(ComposerControls.isFast(lead.copy(options = lead.options + SessionOption("custom", "Custom"))))
+  }
+
   @Test fun ultraFastKeepsNameSpeedJoinsModelConfigAndAgentJoinsLeftControls() {
     val ultra = ModelCatalog.parse("GPT-6.2 Sol Ultra Fast")
     assertEquals("GPT-6.2 Sol Ultra Fast", ultra.family)

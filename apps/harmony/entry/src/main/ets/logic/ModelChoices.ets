@@ -1,7 +1,7 @@
 import { ConfigControl, SessionControls, SessionOption } from '../wire/Wire';
 import { t } from '../store/L10n';
 import {
-  ComposerControls, ControlSplit, Effort, EffortLevel, FusionSides, ModelCatalog, ModelFamily, ModelVariant, Toggle
+  ComposerControls, ControlSplit, FastControlKind, Effort, EffortLevel, FusionSides, ModelCatalog, ModelFamily, ModelVariant, Toggle
 } from './ModelCatalog';
 
 function nativeToggle(c: ConfigControl, set: (id: string, value: string) => void): Toggle {
@@ -38,6 +38,8 @@ export class ModelChoices {
   sidekickEffort: ConfigControl | undefined = undefined;
   sidekickEffortScale: Effort | undefined = undefined;
   sidekickFast: Toggle | undefined = undefined;
+  speed: ConfigControl | undefined = undefined;
+  sidekickSpeed: ConfigControl | undefined = undefined;
   private nativeFast: Toggle | undefined = undefined;
   private onSetConfig: (id: string, value: string) => void;
 
@@ -56,7 +58,8 @@ export class ModelChoices {
     this.cur = this.families.find((f: ModelFamily) => f.variants.some((v: ModelVariant) => v.id === model?.value));
     this.curVar = this.cur?.variants.find((v: ModelVariant) => v.id === model?.value);
     this.modelId = model?.id;
-    const fastControl = split.modelConfig.find((c: ConfigControl) => ComposerControls.isFast(c));
+    this.speed = split.modelConfig.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Tiers);
+    const fastControl = split.modelConfig.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Toggle);
     this.nativeFast = fastControl !== undefined ? nativeToggle(fastControl, onSetConfig) : undefined;
     this.effort = this.effortOf(split);
     this.mode = controls.modes.find((m: SessionOption) => m.id === controls.modeId) ?? controls.modes[0];
@@ -74,7 +77,9 @@ export class ModelChoices {
     this.sidekickCur = skPicked?.family;
     this.sidekickCurVar = skPicked?.variant;
     this.sidekickEffort = split.sidekickEffort[0];
-    const nativeSkFast = split.sidekickFast.length > 0 ? nativeToggle(split.sidekickFast[0], onSetConfig) : undefined;
+    this.sidekickSpeed = split.sidekickFast.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Tiers);
+    const skToggle = split.sidekickFast.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Toggle);
+    const nativeSkFast = skToggle !== undefined ? nativeToggle(skToggle, onSetConfig) : undefined;
     this.sidekickEffortScale = this.sidekickEffortOf(this.sidekick, this.sidekickCur, this.sidekickCurVar, this.sidekickEffort, nativeSkFast);
     const skFast = this.sidekickEffortScale?.fast ?? nativeSkFast;
     this.sidekickFast = skFast !== undefined && skFast.disabled && !skFast.on ? undefined : skFast;
@@ -103,13 +108,17 @@ export class ModelChoices {
     return f !== undefined && f.disabled && !f.on ? undefined : f;
   }
 
+  get fastOn(): boolean {
+    return this.fast?.on === true || (this.speed !== undefined && ComposerControls.fastOn(this.speed));
+  }
+
   get fusion(): FusionSides | undefined {
     return this.cur?.fusion;
   }
 
   /** Any bean at all: the chip shows only for an agent that offers something to pick */
   get any(): boolean {
-    return this.hasModel || this.hasEffort || this.fast !== undefined || this.collaboration !== undefined ||
+    return this.hasModel || this.hasEffort || this.fast !== undefined || this.speed !== undefined || this.collaboration !== undefined ||
       this.modes.length > 0 || this.access !== undefined || this.agent !== undefined || this.sidekick !== undefined;
   }
 

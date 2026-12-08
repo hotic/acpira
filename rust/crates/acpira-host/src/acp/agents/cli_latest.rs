@@ -1,4 +1,4 @@
-//! Latest published versions of built-in non-npm CLIs (Antigravity, Grok, Devin, Kimi, OpenCode, Droid, Hermes, Oh My Pi).
+//! Latest published versions of built-in non-npm CLIs (Antigravity, Grok, Devin, Kimi, OpenCode, Droid, Hermes, Oh My Pi, FX).
 //!
 //! Mirrors `npm_latest`: a probe pass only reads the cache and starts a background HTTP lookup when it is stale, so
 //! neither engine startup nor session launch ever waits on the network. Requests honour `net_proxy`. When a lookup
@@ -30,6 +30,7 @@ pub enum ReleaseSource {
   Droid,
   Hermes,
   Omp,
+  Fx,
 }
 
 #[derive(Default)]
@@ -128,6 +129,11 @@ fn lookup(source: ReleaseSource, os: Os) -> Option<semver::Version> {
       let body = fetch(&agent, &format!("https://build.stencil.so/api/products/omp/latest/{target}?channel=stable"), true)?;
       parse_release(source, os, &body)
     }
+    ReleaseSource::Fx => {
+      // The tag fx.sh/setup.sh installs (fx 0.0.18)
+      let body = fetch(&agent, "https://releases.fx.sh/latest.txt", false)?;
+      parse_release(source, os, &body)
+    }
   }
 }
 
@@ -191,7 +197,7 @@ fn parse_release(source: ReleaseSource, os: Os, body: &str) -> Option<semver::Ve
       let json: Value = serde_json::from_str(body).ok()?;
       parse_semver(json.get("version")?.as_str()?)
     }
-    ReleaseSource::Grok | ReleaseSource::Kimi => body.lines().find(|l| !l.trim().is_empty()).and_then(parse_semver),
+    ReleaseSource::Grok | ReleaseSource::Kimi | ReleaseSource::Fx => body.lines().find(|l| !l.trim().is_empty()).and_then(parse_semver),
     ReleaseSource::OpenCode => {
       // opencode.ai/install only installs OpenCode 1.x and refuses 2.x: never offer a major the installer cannot install
       let json: Value = serde_json::from_str(body).ok()?;
@@ -274,6 +280,7 @@ mod tests {
         .to_string(),
       "19.4.4"
     );
+    assert_eq!(parse_release(ReleaseSource::Fx, Os::Posix, "v0.0.18\n").unwrap().to_string(), "0.0.18");
   }
 
   #[test]

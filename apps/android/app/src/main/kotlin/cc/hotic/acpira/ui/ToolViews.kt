@@ -279,8 +279,8 @@ private fun ComputerSteps(block: ToolCallBlock, modifier: Modifier = Modifier) {
   Text(text, modifier, color = dim, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
 }
 
-/** The app's session list, for rows that name a session by its title (read / search session tools) */
-val LocalSessionSummaries = compositionLocalOf<List<cc.hotic.acpira.model.SessionSummary>> { emptyList() }
+/** O(1) session summary lookup, for rows that name a session by its title without subscribing the whole chat to list changes */
+val LocalSessionSummary = androidx.compose.runtime.staticCompositionLocalOf<(String) -> cc.hotic.acpira.model.SessionSummary?> { { null } }
 
 /**
  * A read / search session row's target (SessionToolTarget): the session's title in place of its link, then the turns
@@ -291,7 +291,9 @@ private fun RowScope.SessionToolTarget(block: ToolCallBlock) {
   val (id, rest) = SessionLinks.splitTarget(block.target)
   val aside = if (block.verbKey == "verb.readSession") SessionLinks.readLabel(rest) else rest
   if (id != null) {
-    TargetWithAside(SessionLinks.title(id, LocalSessionSummaries.current), aside)
+    val summary = LocalSessionSummary.current(id)
+    val title = summary?.title?.trim()?.takeIf { it.isNotEmpty() } ?: SessionLinks.title(id, emptyList())
+    TargetWithAside(title, aside)
   } else if (aside != null) {
     RowTarget(aside)
   }

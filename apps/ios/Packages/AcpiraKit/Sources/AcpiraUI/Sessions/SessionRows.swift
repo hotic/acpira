@@ -151,12 +151,12 @@ struct SectionCaptionHeader: View {
     .accessibilityAddTraits(.isHeader)
     .contextMenu {
       Section {
-        Button(t("common.rename"), systemImage: "pencil", action: onRename)
-        if canMoveUp { Button(t("session.section.moveUp"), systemImage: "arrow.up", action: onMoveUp) }
-        if canMoveDown { Button(t("session.section.moveDown"), systemImage: "arrow.down", action: onMoveDown) }
+        Button(action: onRename) { MenuLabel(t("common.rename"), symbol: "pencil") }
+        if canMoveUp { Button(action: onMoveUp) { MenuLabel(t("session.section.moveUp"), symbol: "arrow.up") } }
+        if canMoveDown { Button(action: onMoveDown) { MenuLabel(t("session.section.moveDown"), symbol: "arrow.down") } }
       }
       Section {
-        Button(t("session.section.delete"), systemImage: "trash", role: .destructive, action: onDelete)
+        Button(role: .destructive, action: onDelete) { MenuLabel(t("session.section.delete"), symbol: "trash") }
       }
     }
   }
@@ -214,10 +214,9 @@ struct ListTopBar: ViewModifier {
   }
 }
 
-/// One session, full width, one fact per block: the agent's mark centred on both lines; the title, with the time at
-/// its right end where no day caption says it; under it the place (the project, or inside a project's group the
-/// agent); then the state's mark alone in a trailing column centred on both lines, the desktop's marks without a word
-/// beside them
+/// One session, full width, one fact per block: the agent's mark centred on both lines; the title, with any state mark
+/// leading the time at its right end (so times sit flush with the row's edge, as on the desktop); under it the place
+/// (the project, or inside a project's group the agent)
 struct SessionRow<Items: View>: View {
   let session: SessionSummary
   let agentName: String
@@ -255,20 +254,13 @@ struct SessionRow<Items: View>: View {
               .textStyle(TypeScale.field)
               .foregroundStyle(Palette.fgStrong)
               .frame(maxWidth: .infinity, alignment: .leading)
-            if let time {
-              Text(web: time, paragraph: false)
-                .textStyle(TypeScale.text3).monospacedDigit().foregroundStyle(Palette.fg3).fixedSize()
+            // State mark sits before a fixed-width right-aligned time column, as on the desktop, so both the trailing
+            // times and the leading marks line up on straight vertical rails regardless of time length ("1:11" vs "17:05")
+            if let state = session.state, state != .unknown {
+              StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
             }
-            // The state is its mark alone, as on the desktop (its meaning is the mark's accessibility label), on the
-            // time's line and centred on its digits: centred on both lines it sat below the time. Every row keeps the
-            // slot, so the times above line up: an empty `Group` with a frame lays out as nothing
-            Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-              if let state = session.state, state != .unknown {
-                StateMark(state: state, unread: session.unread == true, sending: sending.contains(session.id))
-              }
-            }
-            .padding(.leading, Metrics.gap - Metrics.s2)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + TypeScale.text3.size * 0.35 }
+            if let time { SessionTimeLabel(text: time) }
           }
           if let place {
             Text(web: place, paragraph: false).lineLimit(1).truncationMode(.middle)
@@ -303,6 +295,68 @@ struct SessionRow<Items: View>: View {
   }
 }
 
+/// The most urgent state mark across a collapsed project or hidden "N more" slice
+struct ProjectMark: Equatable {
+  let state: SessionState
+  let unread: Bool
+  let sending: Bool
+}
+
+/// Single-pass accumulator for `ProjectMark` (SessionList.tsx STATE_RANK: working > waiting > error > unread > background)
+struct ProjectMarkBuilder {
+  private var bestRank = Int.max
+  private var bestState: SessionState?
+  private var bgUnread = false
+  private var anySending = false
+
+  mutating func add(_ s: SessionSummary, sending: Set<String>) {
+    if !anySending && !sending.isEmpty && sending.contains(s.id) { anySending = true }
+    guard let st = s.state else { return }
+    let rank: Int
+    switch st {
+    case .working: rank = 0
+    case .waiting: rank = 1
+    case .error: rank = 2
+    case .unread: rank = 3
+    case .background:
+      rank = 4
+      if s.unread == true { bgUnread = true }
+    case .unknown: return
+    }
+    if rank < bestRank {
+      bestRank = rank
+      bestState = st
+    }
+  }
+
+  var mark: ProjectMark? {
+    bestState.map { ProjectMark(state: $0, unread: $0 == .background && bgUnread, sending: anySending) }
+  }
+}
+
+/// Pre-computed summary of hidden rows for `MoreRow` so SwiftUI never stores or diffs hundreds of `SessionSummary` structs
+struct MoreSummary: Equatable {
+  let count: Int
+  let agents: [AgentId]
+  let mark: ProjectMark?
+
+  init(_ rest: [SessionSummary], sending: Set<String>) {
+    count = rest.count
+    var seen = Set<AgentId>()
+    var found: [AgentId] = []
+    found.reserveCapacity(MoreRow.marks)
+    var builder = ProjectMarkBuilder()
+    for s in rest {
+      if found.count < MoreRow.marks && seen.insert(s.agent).inserted {
+        found.append(s.agent)
+      }
+      builder.add(s, sending: sending)
+    }
+    agents = found
+    mark = builder.mark
+  }
+}
+
 /// A project's header in the by-project view: the folder in the marks' column, the name and a chevron turning down
 /// while open; folded, the project's most pressing state sits in the rows' state column. A folder on an SSH host wears
 /// the globe and ends in its host's alias and connection dot, as on the desktop. A tap folds it open or shut; its menu
@@ -313,7 +367,8 @@ struct ProjectHeader: View {
   /// It leads the list already, so "move to top" is not offered
   let first: Bool
   let open: Bool
-  let sessions: [SessionSummary]
+  /// Pre-computed most pressing state when folded; nil while open
+  let mark: ProjectMark?
   /// The SSH host the folder lives on (`AppModel.host(of:)`); nil for a local folder
   var host: (folder: RemoteFolder, view: ConnectionView?)?
   /// The desktop's sections; "Move to section" shows once there is one (they are made on the desktop)
@@ -326,7 +381,6 @@ struct ProjectHeader: View {
   var onSection: (String?) -> Void = { _ in }
   var onNewSection: () -> Void = {}
   var onCopyPath: () -> Void = {}
-  @Environment(\.sendingSessions) private var sending
 
   var body: some View {
     Button(action: onToggle) {
@@ -356,13 +410,18 @@ struct ProjectHeader: View {
             .rotationEffect(.degrees(open ? 90 : 0))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // The alias keeps its room (up to `hostAlias`); the project's name truncates first, as on the desktop
-        if let host { HostTag(alias: host.folder.alias, view: host.view).layoutPriority(1) }
-        // Open, each row shows its own state; the slot stays either way, as in the rows
-        Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-          if !open, let mark = Self.pressing(sessions) {
-            StateMark(state: mark.state, unread: mark.unread, sending: sessions.contains { sending.contains($0.id) })
+        // Folded, the project's most pressing state leads the host tag (or sits flush right for local projects), keeping
+        // the host alias and connection dot flush with the trailing edge like session times
+        let visibleMark = open ? nil : mark
+        if visibleMark != nil || host != nil {
+          HStack(spacing: Metrics.s2) {
+            if let visibleMark {
+              StateMark(state: visibleMark.state, unread: visibleMark.unread, sending: visibleMark.sending)
+            }
+            // The alias keeps its room (up to `hostAlias`); the project's name truncates first, as on the desktop
+            if let host { HostTag(alias: host.folder.alias, view: host.view) }
           }
+          .layoutPriority(1)
         }
       }
       .padding(.horizontal, Metrics.pad)
@@ -372,13 +431,13 @@ struct ProjectHeader: View {
     .buttonStyle(ListRowStyle(active: false))
     .accessibilityAddTraits(.isHeader)
     .contextMenu {
-      Section { Button(t("session.project.newSession"), systemImage: "square.and.pencil", action: onNew) }
+      Section { Button(action: onNew) { MenuLabel(t("session.project.newSession"), symbol: "square.and.pencil") } }
       Section {
-        if !first { Button(t("mobile.project.moveTop"), systemImage: "arrow.up.to.line", action: onMoveTop) }
+        if !first { Button(action: onMoveTop) { MenuLabel(t("mobile.project.moveTop"), symbol: "arrow.up.to.line") } }
         sectionMenu
-        Button(t("session.project.copyPath"), systemImage: "doc.on.doc", action: onCopyPath)
+        Button(action: onCopyPath) { MenuLabel(t("session.project.copyPath"), symbol: "doc.on.doc") }
       }
-      Section { Button(t("session.project.remove"), systemImage: "minus.circle", action: onRemove) }
+      Section { Button(action: onRemove) { MenuLabel(t("session.project.remove"), symbol: "minus.circle") } }
     }
   }
 
@@ -397,20 +456,12 @@ struct ProjectHeader: View {
         .pickerStyle(.inline)
       }
       Section {
-        Button(t("session.section.newEllipsis"), systemImage: "plus", action: onNewSection)
-        if current != nil { Button(t("session.section.remove"), systemImage: "minus.circle") { onSection(nil) } }
+        Button(action: onNewSection) { MenuLabel(t("session.section.newEllipsis"), symbol: "plus") }
+        if current != nil { Button { onSection(nil) } label: { MenuLabel(t("session.section.remove"), symbol: "minus.circle") } }
       }
     } label: {
-      Label(t("session.section.moveTo"), systemImage: "square.stack")
+      MenuLabel(t("session.section.moveTo"), symbol: "square.stack")
     }
-  }
-
-  /// The project's mark, ranked as the desktop's project rows rank it (SessionList.tsx STATE_RANK): running first, then
-  /// waiting, failed, unread, background work (lit when one of those sessions has a reply nobody has looked at)
-  static func pressing(_ sessions: [SessionSummary]) -> (state: SessionState, unread: Bool)? {
-    let rank: [SessionState] = [.working, .waiting, .error, .unread, .background]
-    guard let state = rank.first(where: { state in sessions.contains { $0.state == state } }) else { return nil }
-    return (state, state == .background && sessions.contains { $0.state == .background && $0.unread == true })
   }
 }
 
@@ -440,9 +491,9 @@ struct RemoteFolderGlyph: View {
   }
 }
 
-/// A host folder's header end (SessionListSections.tsx GroupHeader): the host's alias, then its connection as a dot:
-/// green connected, amber failed, breathing while connecting, faint when off. No dot until the engine has said how the
-/// host is (an older gateway keeps the hosts from devices)
+/// A host folder's header end on mobile: the host's alias followed by its connection dot (green connected, red failed,
+/// amber breathing while connecting, faint when off) — phones have no desktop footer HostsButton, so the green dot
+/// stays here flush with the trailing edge. No dot until the engine has said how the host is
 struct HostTag: View {
   let alias: String
   let view: ConnectionView?
@@ -473,8 +524,8 @@ struct HostTag: View {
   static func dot(_ state: ConnectionState) -> Color {
     switch state {
     case .connected: Palette.ok
-    case .error: Palette.warn
-    case .connecting: Palette.fg3
+    case .error: Palette.danger
+    case .connecting: Palette.warn
     case .off, .unknown: Palette.fg3.opacity(0.4)
     }
   }
@@ -503,21 +554,18 @@ private struct Breathing: ViewModifier {
 /// brings out the next page above it; with all of them out it reads "show less", the chevron turned over, and a tap
 /// folds them away
 struct MoreRow: View {
-  /// The sessions still hidden, in list order
-  let rest: [SessionSummary]
+  /// Pre-computed count, leading agents and urgent mark of the hidden sessions
+  let summary: MoreSummary
   var nameOf: (AgentId) -> String
   /// Under a project's rows, a step in; under the chats, at the top level's inset
   var nested = true
   var action: () -> Void
-  @Environment(\.sendingSessions) private var sending
 
   /// SessionList.tsx MORE_MARKS
   static let marks = 3
 
   var body: some View {
-    let all = rest.isEmpty
-    var seen = Set<AgentId>()
-    let agents = Array(rest.map(\.agent).filter { seen.insert($0).inserted }.prefix(Self.marks))
+    let all = summary.count == 0
     Button(action: action) {
       HStack(spacing: Metrics.gap) {
         // The chevron in the sessions' mark column
@@ -527,23 +575,25 @@ struct MoreRow: View {
           .frame(width: Metrics.rowMark)
           .frame(width: Metrics.lead, alignment: .leading)
         ZStack(alignment: .leading) {
-          Text(web: t("session.showMore", ["n": String(rest.count)]), paragraph: false).opacity(all ? 0 : 1)
+          Text(web: t("session.showMore", ["n": String(summary.count)]), paragraph: false).opacity(all ? 0 : 1)
           Text(web: t("session.showLess"), paragraph: false).opacity(all ? 1 : 0)
         }
         .textStyle(TypeScale.text2)
         .foregroundStyle(Palette.fg3)
         .lineLimit(1)
         HStack(spacing: Metrics.s1) {
-          ForEach(agents, id: \.self) { agent in
+          ForEach(summary.agents, id: \.self) { agent in
             VendorMark(brand: agent, name: nameOf(agent), size: Metrics.moreMark, fit: true)
           }
         }
         .foregroundStyle(Palette.fg2)
         .opacity(all ? 0 : 1)
         Spacer(minLength: 0)
-        Color.clear.frame(width: Metrics.stateSlot, height: Metrics.stateSlot).overlay {
-          if let mark = ProjectHeader.pressing(rest) {
-            StateMark(state: mark.state, unread: mark.unread, sending: rest.contains { sending.contains($0.id) })
+        if let mark = summary.mark {
+          // Aligns the hidden rows' mark with the session rows' state rail above it (SessionListSections.tsx MoreRow)
+          HStack(spacing: Metrics.s2) {
+            StateMark(state: mark.state, unread: mark.unread, sending: mark.sending)
+            SessionTimeLabel(text: nil)
           }
         }
       }
@@ -554,7 +604,42 @@ struct MoreRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(ListRowStyle(active: false))
-    .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(rest.count)])))
+    .accessibilityLabel(Text(web: all ? t("session.showLess") : t("session.showMore", ["n": String(summary.count)])))
+  }
+}
+
+/// Widest locale-formatted short time ("23:59" / "11:59 PM") and month/day ("12/28") so every row's time column shares
+/// one width for the active locale and text size, aligning every leading `StateMark` onto one vertical rail
+private enum SessionTimeSlot {
+  private static let sampleDate = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 28, hour: 23, minute: 59).date!
+  @MainActor private static var cache: [String: (clock: String, date: String)] = [:]
+
+  @MainActor static func samples(for localeId: String) -> (clock: String, date: String) {
+    if let hit = cache[localeId] { return hit }
+    let locale = Locale(identifier: localeId)
+    let clock = sampleDate.formatted(Date.FormatStyle(locale: locale).hour(.defaultDigits(amPM: .abbreviated)).minute(.twoDigits))
+    let date = sampleDate.formatted(Date.FormatStyle(locale: locale).month(.defaultDigits).day(.defaultDigits))
+    let pair = (clock, date)
+    cache[localeId] = pair
+    return pair
+  }
+}
+
+/// Right-aligned session timestamp with a locale-derived minimum width (`SessionRows.tsx` `min-w-session-time`)
+struct SessionTimeLabel: View {
+  let text: String?
+
+  var body: some View {
+    let samples = SessionTimeSlot.samples(for: L10n.locale)
+    ZStack(alignment: .trailing) {
+      Text(web: samples.clock, paragraph: false).hidden().accessibilityHidden(true)
+      Text(web: samples.date, paragraph: false).hidden().accessibilityHidden(true)
+      if let text { Text(web: text, paragraph: false) }
+    }
+    .textStyle(TypeScale.text3)
+    .monospacedDigit()
+    .foregroundStyle(Palette.fg3)
+    .fixedSize()
   }
 }
 

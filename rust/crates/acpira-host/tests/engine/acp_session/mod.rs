@@ -21,6 +21,7 @@ mod controls;
 mod retry;
 mod queue;
 mod steer;
+mod fx_steer;
 mod goal;
 mod compaction;
 mod lifecycle;
@@ -128,6 +129,17 @@ impl StagingGate {
     let path = self.path.clone();
     std::thread::spawn(move || std::fs::write(path, b"png-bytes"));
   }
+}
+
+/// `until` that answers instead of panicking, for a test that still has a `StagingGate` to release
+#[cfg(unix)]
+async fn settles(mut pred: impl FnMut() -> bool, ms: u64) -> bool {
+  let wait = async {
+    while !pred() {
+      tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+  };
+  tokio::time::timeout(std::time::Duration::from_millis(ms), wait).await.is_ok()
 }
 
 pub fn history_edit(s: &AcpSession, turn_index: usize, text: &str) -> acpira_shared::protocol::EditTurnRequest {

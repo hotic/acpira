@@ -81,7 +81,7 @@ fun SessionMenu(
   AppMenu(expanded = expanded, onDismiss = close, modifier = Modifier.heightIn(max = Metrics.menuRow * MENU_ROWS)) {
     // Read once the menu is out, so a list's rows do not follow every session's changes for a menu that is shut
     val lists = model.lists
-    val summary = model.summaries.firstOrNull { it.id == id }
+    val summary = model.summary(id)
     val cwd = model.views[id]?.cwd ?: summary?.cwd.orEmpty()
     val pinned = summary?.pinned == true
     val unread = summary?.let(::isUnread) == true

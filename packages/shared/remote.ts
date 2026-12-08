@@ -127,6 +127,8 @@ export interface ConnectionView {
   /** Where an agent runs in this host's folders when the host says so itself (`agent -> on this machine`); it outranks
    * the agent's own `sshLocalAgents` entry */
   localAgents?: SshLocalMap;
+  /** The peer's enabled, installed agents; empty until its registry arrives. Older engines omit it. */
+  launchableAgents?: string[];
 }
 
 /** A computer whose engine reaches this one over SSH right now. `name` is its host name (an older peer sends none),

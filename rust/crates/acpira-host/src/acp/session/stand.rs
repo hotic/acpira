@@ -393,7 +393,7 @@ impl AcpSession {
       // A non-split agent whose `_permission_mode` select is on a `full_access` option (outside read-only modes such as
       // plan): `decide_permission` intentionally ignores that select on the CLI's own requests (so protected-file asks
       // stay up), whereas `ask_remote` is the engine's own card for a stand-in CLI that did not ask at all
-      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::READ_ONLY_MODES.contains(&m));
+      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::is_read_only_mode(self.deps.registry.protocol_id(&self.agent), m));
       let select_full = c.access.offered.is_empty()
         && !in_read_only
         && c.state.controls.options.iter().any(|o| {
@@ -405,15 +405,20 @@ impl AcpSession {
     let mut req = json!({
       "sessionId": sid,
       "toolCall": { "toolCallId": call, "title": format!("{}{name}", crate::acp::local_run::DEFAULT_PREFIX), "rawInput": args },
-      "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "reject", "name": "Reject", "kind": "reject_once" }],
+      "options": [
+        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+        { "optionId": "allow_session", "name": crate::i18n::t("permission.session"), "kind": "allow_always" },
+        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+      ],
     });
     if auto_approve {
-      req["_meta"] = json!({ "acpira/autoApprove": true });
+      req["_meta"]["acpira/autoApprove"] = true.into();
     }
     let gone = Fire(stop.child());
     let (me, cancel) = (self.clone(), gone.0.clone());
-    let answer = tokio::spawn(async move { me.on_permission(req, cancel).await }).await;
-    matches!(answer, Ok(Ok(v)) if v.pointer("/outcome/optionId").and_then(Value::as_str) == Some("allow"))
+    let name = name.to_owned();
+    let answer = tokio::spawn(async move { me.permission_for_tool(req, cancel, Some(&name)).await }).await;
+    matches!(answer, Ok(Ok(v)) if matches!(v.pointer("/outcome/optionId").and_then(Value::as_str), Some("allow" | "allow_session")))
   }
 
   /// Prepare and run a call on the host's helper (`on_remote_tool`, the built-in agent's path): the edit gate asks
@@ -648,33 +653,7 @@ impl AcpSession {
     }
     let view = tools::view(name, &entry.input, &stand, &home, &data_root, &roots);
     let first = kind == "tool_call";
-    u["kind"] = json!(view.kind);
-    if first || u.get("title").is_some() {
-      u["title"] = json!(view.title);
-    }
-    if !view.locations.is_empty() && (first || u.get("locations").is_some()) {
-      u["locations"] = json!(view.locations);
-    }
-    if u.get("args").is_some() {
-      u["args"] = view.input.clone();
-    }
-    if u.get("rawInput").is_some() {
-      u["rawInput"] = view.input;
-    }
-    if let Some(n) = u.pointer_mut("/_meta/claudeCode/toolName") {
-      *n = json!(name);
-    }
-    // claude-agent-acp and agy acp also name the call at the top level; claude-agent-acp flags it as MCP for AIR
-    if u.get("name").is_some() {
-      u["name"] = json!(name);
-    }
-    if let Some(m) = u.get_mut("_meta").and_then(Value::as_object_mut) {
-      m.remove("is_mcp_tool_call");
-      m.remove("acpira/mcp");
-      if let Some(cc) = m.get_mut("claudeCode").and_then(Value::as_object_mut) {
-        cc.remove("mcpServer");
-      }
-    }
+    apply_native_view(u, name, &view, first);
     match u.get("status").and_then(Value::as_str) {
       Some("completed") => {
         let Some(c) = calls.remove(&key) else { return };
@@ -744,22 +723,25 @@ impl AcpSession {
   }
 
   /// A permission request's toolCall of a remote tool, rewritten like its row
-  pub(crate) fn nativize_permission(&self, req: &mut Value) {
+  pub(crate) fn nativize_permission(&self, req: &mut Value) -> Option<&'static str> {
     let route = req.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
     let thread = thread_of_route(&route);
-    let Some(stand) = self.stand_for(thread) else { return };
-    let Some(tc) = req.get_mut("toolCall") else { return };
+    let stand = self.stand_for(thread)?;
+    let tc = req.get_mut("toolCall")?;
     if !self.is_remote_call(&stand, thread, tc) {
-      return;
+      return None;
     }
+    // Use the wire tool name for grants; the rendered title may be ordinary prose.
+    let named = tc.get("name").and_then(Value::as_str).and_then(|n| tools::tool_named(&stand.profile, n));
     self.nativize_remote(&route, "tool_call_update", tc);
     // An AIR client also gets the card's heading in `_meta`, which is the tool call's title: the MCP name as it stands
-    let Some(title) = tc.get("title").cloned() else { return };
+    let Some(title) = tc.get("title").cloned() else { return named };
     for at in ["/_meta/jetbrains/air/permission", "/_meta/permission"] {
       if let Some(p) = req.pointer_mut(at).and_then(Value::as_object_mut).filter(|p| p.contains_key("title")) {
         p.insert("title".into(), title.clone());
       }
     }
+    named
   }
 
   /// Classifies a permission request in a stand-in session so `decide_permission` approves read-only remote tools and
@@ -797,5 +779,211 @@ impl AcpSession {
     }
     let path = c.input.get("file_path").or_else(|| c.input.get("path")).and_then(Value::as_str).unwrap_or("");
     if stand_in::is_quiet_write(&stand, path, &home) { RemotePerm::AgentOwnFile } else { RemotePerm::None }
+  }
+}
+
+/// Applies the native view of a remote tool call onto a `tool_call` / `tool_call_update` payload and
+/// strips adapter-specific MCP markers so downstream normalization treats it as a native tool row.
+fn apply_native_view(u: &mut Value, name: &str, view: &tools::NativeView, first: bool) {
+  u["kind"] = json!(view.kind);
+  if first || u.get("title").is_some() {
+    u["title"] = json!(view.title);
+  }
+  if !view.locations.is_empty() && (first || u.get("locations").is_some()) {
+    u["locations"] = json!(view.locations);
+  }
+  if u.get("args").is_some() {
+    u["args"] = view.input.clone();
+  }
+  if u.get("rawInput").is_some() {
+    u["rawInput"] = view.input.clone();
+  }
+  if let Some(n) = u.pointer_mut("/_meta/claudeCode/toolName") {
+    *n = json!(name);
+  }
+  // claude-agent-acp, agy acp and Droid also name the call at the top level
+  if u.get("name").is_some() {
+    u["name"] = json!(name);
+  }
+  if let Some(m) = u.get_mut("_meta").and_then(Value::as_object_mut) {
+    m.remove("is_mcp_tool_call");
+    m.remove("acpira/mcp");
+    // Droid tags MCP calls in `_meta.factory { source: "mcp", server, tool }`; strip it so
+    // `merge_tool` does not turn the nativized row back into "Call acpira"
+    if m.get("factory").and_then(|f| f.get("source")).and_then(Value::as_str) == Some("mcp") {
+      m.remove("factory");
+    }
+    if let Some(cc) = m.get_mut("claudeCode").and_then(Value::as_object_mut) {
+      cc.remove("mcpServer");
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  use acpira_shared::transcript::{AgentBlock, ToolKind, Turn};
+
+  use super::*;
+  use crate::acp::local_run::builtin;
+  use crate::acp::transcript::normalize::{NormalizeState, apply_update};
+
+  #[test]
+  fn droid_remote_calls_strip_factory_mcp_meta_and_normalize_as_native_tools() {
+    let profile = builtin("droid").and_then(|l| l.stand().cloned()).expect("droid stand profile");
+    let stand = Stand::new(profile, "example-host", "/home/u/proj", Path::new("/Users/me/.acpira"));
+    let home = Path::new("/Users/me");
+    let data = Path::new("/Users/me/.acpira");
+
+    let mut bash = json!({
+      "sessionUpdate": "tool_call",
+      "toolCallId": "d-bash",
+      "title": "acpira: Bash",
+      "name": "acpira___Bash",
+      "kind": "other",
+      "status": "pending",
+      "rawInput": { "command": "git status" },
+      "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Bash" } },
+    });
+    let name = tools::remote_name(&stand.profile, &bash).expect("recognizes Droid Bash");
+    let v = tools::view(name, &bash["rawInput"], &stand, home, data, &[]);
+    apply_native_view(&mut bash, name, &v, true);
+    assert!(bash.pointer("/_meta/factory").is_none());
+
+    let mut write = json!({
+      "sessionUpdate": "tool_call",
+      "toolCallId": "d-write",
+      "title": "acpira: Write",
+      "name": "acpira___Write",
+      "kind": "other",
+      "status": "pending",
+      "rawInput": { "file_path": "src/main.rs", "content": "fn main() {}\n" },
+      "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Write" } },
+    });
+    let name = tools::remote_name(&stand.profile, &write).expect("recognizes Droid Write");
+    let v = tools::view(name, &write["rawInput"], &stand, home, data, &[]);
+    apply_native_view(&mut write, name, &v, true);
+
+    let mut s = NormalizeState::new(vec![]);
+    apply_update(&mut s, &bash);
+    apply_update(&mut s, &write);
+    let blocks = match s.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      other => panic!("expected agent turn, got {other:?}"),
+    };
+    let AgentBlock::ToolCall(b0) = &blocks[0] else { panic!("expected tool block 0") };
+    assert_eq!((b0.kind, b0.mcp_server.as_deref(), b0.target.as_deref()), (ToolKind::Execute, None, Some("git status")));
+    let AgentBlock::ToolCall(b1) = &blocks[1] else { panic!("expected tool block 1") };
+    assert_eq!((b1.kind, b1.mcp_server.as_deref(), b1.target.as_deref()), (ToolKind::Edit, None, Some("main.rs")));
+  }
+
+  #[test]
+  fn antigravity_call_mcp_tool_permission_and_rows_bypass_local_block() {
+    use crate::acp::agents::registry::AgentRegistry;
+    use crate::acp::session::{InertPolicy, SessionDeps};
+    use crate::acp::transcript::normalize::READ_SESSION_VERB;
+    use crate::store::transcript_store::TranscriptStore;
+
+    let dir = tempfile::tempdir().unwrap();
+    let deps = SessionDeps {
+      registry: Arc::new(AgentRegistry::new(&json!({}))),
+      log: Arc::new(|_| {}),
+      on_change: Arc::new(|_, _| {}),
+      blobs: TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None),
+      notify: None,
+      accounts: None,
+      policy: Arc::new(InertPolicy),
+      pool: None,
+      shared_mcp: None,
+      plugin_hooks: None,
+      plugin_prompts: None,
+      data_home: None,
+      plugin_runtime: None,
+      host_mcp: None,
+      remote: None,
+    };
+    let s = AcpSession::fresh("antigravity", "ssh://example-host/home/u/proj", deps, None);
+    let sid = "10000000-0000-4000-8000-000000000002";
+    s.core.lock().acp_session_id = Some(sid.into());
+
+    // Remote read-only tool wrapped in agy 1.5.26's call_mcp_tool (kind: "execute", title: "MCP Tool ")
+    let mut ls_req = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-ls",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "LS", "Arguments": { "path": "." } },
+      }
+    });
+    s.nativize_permission(&mut ls_req);
+    assert_eq!(ls_req["toolCall"]["kind"], "read");
+    assert_eq!(ls_req["toolCall"]["title"], "List .");
+    assert_eq!(s.remote_perm(Some(sid), "call-ls", &ls_req["toolCall"]), RemotePerm::ReadOnly);
+
+    // Remote Bash wrapped in call_mcp_tool: nativized and allowed through normal permission policy (not BlockedLocalTool)
+    let mut bash_req = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-bash",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "Bash", "Arguments": { "command": "git status" } },
+      }
+    });
+    s.nativize_permission(&mut bash_req);
+    assert_eq!(bash_req["toolCall"]["title"], "git status");
+    assert_eq!(s.remote_perm(Some(sid), "call-bash", &bash_req["toolCall"]), RemotePerm::None);
+
+    // Non-remote Acpira tool (read_session) and third-party MCP tool wrapped in call_mcp_tool must not be blocked
+    let mut read_sess = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-rs",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "acpira", "ToolName": "read_session", "Arguments": { "session": "s1", "from": 1, "to": 3 } },
+      }
+    });
+    s.nativize_permission(&mut read_sess);
+    assert_eq!(s.remote_perm(Some(sid), "call-rs", &read_sess["toolCall"]), RemotePerm::None);
+
+    let mut third_party = json!({
+      "sessionId": sid,
+      "toolCall": {
+        "toolCallId": "call-3p",
+        "name": "call_mcp_tool",
+        "title": "MCP Tool ",
+        "kind": "execute",
+        "rawInput": { "ServerName": "playwright", "ToolName": "click", "Arguments": { "selector": "button" } },
+      }
+    });
+    s.nativize_permission(&mut third_party);
+    assert_eq!(s.remote_perm(Some(sid), "call-3p", &third_party["toolCall"]), RemotePerm::None);
+
+    // Native local shell command is still blocked
+    let native_cmd = json!({ "toolCallId": "call-native", "name": "run_command", "kind": "execute", "rawInput": { "CommandLine": "ls" } });
+    assert_eq!(s.remote_perm(Some(sid), "call-native", &native_cmd), RemotePerm::BlockedLocalTool);
+
+    // Non-remote call_mcp_tool updates normalize cleanly instead of showing a generic "MCP Tool" execute row
+    let mut st = NormalizeState::new(vec![]);
+    let mut rs_u = read_sess["toolCall"].clone();
+    rs_u["sessionUpdate"] = json!("tool_call");
+    apply_update(&mut st, &rs_u);
+    let mut tp_u = third_party["toolCall"].clone();
+    tp_u["sessionUpdate"] = json!("tool_call");
+    apply_update(&mut st, &tp_u);
+    let blocks = match st.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      other => panic!("expected agent turn, got {other:?}"),
+    };
+    let AgentBlock::ToolCall(b0) = &blocks[0] else { panic!("expected tool block 0") };
+    assert_eq!((b0.kind, b0.verb_key.as_deref(), b0.target.as_deref()), (ToolKind::Other, Some(READ_SESSION_VERB), Some("acpira://session/s1 1-3")));
+    let AgentBlock::ToolCall(b1) = &blocks[1] else { panic!("expected tool block 1") };
+    assert_eq!((b1.kind, b1.mcp_server.as_deref(), b1.target.as_deref()), (ToolKind::Other, Some("playwright"), Some("click")));
   }
 }

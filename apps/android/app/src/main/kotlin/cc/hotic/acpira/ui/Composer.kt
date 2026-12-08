@@ -50,9 +50,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -80,6 +81,7 @@ import cc.hotic.acpira.logic.ComposerControls
 import cc.hotic.acpira.logic.ModelChoices
 import cc.hotic.acpira.logic.ModelVisibility
 import cc.hotic.acpira.model.Attachment
+import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.Draft
 import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.SessionOption
@@ -105,8 +107,9 @@ class Staged(val draft: Draft, val name: String, val thumb: ImageBitmap? = null,
 class Goo {
   var open by mutableStateOf<String?>(null)
   var stage by mutableIntStateOf(0)
-  /** The chips' frames on the screen, so the beans rise out of the chip that opened them */
-  var chips by mutableStateOf<Map<String, Rect>>(emptyMap())
+  /** The chips' placed coordinates, read lazily when the picker opens so page transitions never recompose GooLayer */
+  internal val chipCoords = HashMap<String, LayoutCoordinates>()
+  fun chipRect(id: String): Rect? = chipCoords[id]?.takeIf { it.isAttached }?.boundsInRoot()
   var beans by mutableStateOf<List<Bean>>(emptyList())
   /** The chip opened last, which a closing picker goes home into */
   var last by mutableStateOf("model")
@@ -241,10 +244,16 @@ fun Composer(
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
-  val modelBeans = modelBeans(choices, onSetMode, onSetConfig, goo)
-  val attach = attachBeans(staged, onStaged, goo, onToast, paste = rememberPasteReady()) + summonBeans(assist.personas, goo, tokens::summon)
-  // The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with
+  // Defer building beans and polling ClipboardManager IPC until the corresponding picker actually opens
   val open = goo.open
+  val showModelChip = remember(choices) { hasModelBeans(choices) }
+  var attachMounted by remember { mutableStateOf(false) }
+  if (open == "attach") attachMounted = true
+  val modelBeans = if (open == "model") modelBeans(choices, onSetMode, onSetConfig, goo) else emptyList()
+  val attach = if (open == "attach") {
+    attachBeans(staged, onStaged, goo, onToast, paste = rememberPasteReady()) + summonBeans(assist.personas, goo, tokens::summon)
+  } else emptyList()
+  // The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with
   SideEffect {
     when (open) {
       "attach" -> goo.beans = attach
@@ -257,7 +266,7 @@ fun Composer(
   fun anim() = if (motion) spring<Dp>(dampingRatio = COMPOSER_DAMPING, stiffness = COMPOSER_STIFFNESS) else snap()
   // The pill rides in the chips' group, so the field at rest starts after it
   var pillWidth by remember { mutableStateOf(Metrics.s0) }
-  val lead = (if (modelBeans.isEmpty()) Metrics.barCtl else Metrics.barCtl * 2) + (if (pill != null) pillWidth else Metrics.s0)
+  val lead = (if (!showModelChip) Metrics.barCtl else Metrics.barCtl * 2) + (if (pill != null) pillWidth else Metrics.s0)
   val line = (Metrics.barCtl - FIELD_LINE) / 2
   val corner by animateDpAsState(if (expanded) Metrics.rComposer else Metrics.barCtl / 2, anim(), label = "corner")
   val padStart by animateDpAsState(if (expanded) Metrics.s3 + Metrics.s1 * 2 else lead + Metrics.s1, anim(), label = "start")
@@ -319,7 +328,7 @@ fun Composer(
           Chip("attach", goo, Modifier.testTag("composer.attach")) {
             AttachGlyph(goo, motion)
           }
-          if (modelBeans.isNotEmpty()) {
+          if (showModelChip) {
             Chip("model", goo, Modifier.testTag("composer.model")) {
               ModelGlyph(goo, choices, agentMark, agentName, sidekickLive, motion)
             }
@@ -355,7 +364,7 @@ fun Composer(
       }
     }
   }
-  AttachPickers(goo, onStaged, staged, onToast, context)
+  if (attachMounted) AttachPickers(goo, onStaged, staged, onToast, context)
   if (fullEditor) {
     ExpandedComposer(
       text, onText, staged, onStaged, assist, motion,
@@ -375,7 +384,7 @@ private fun Chip(id: String, goo: Goo, modifier: Modifier, glyph: @Composable ()
       .size(Metrics.barCtl)
       .clip(CircleShape)
       .clickable { goo.toggle(id) }
-      .onGloballyPositioned { goo.chips = goo.chips + (id to it.boundsInRoot()) },
+      .onPlaced { goo.chipCoords[id] = it },
     contentAlignment = Alignment.Center,
   ) { glyph() }
 }
@@ -411,19 +420,42 @@ private fun ModelGlyph(goo: Goo, choices: ModelChoices, agentMark: String, agent
     val cur = choices.cur
     if (cur != null) VendorMark(cur.brand, cur.name, Palette.fg1, size = Metrics.barIcon, fit = true)
     else VendorMark(agentMark, agentName, Palette.fg1, size = Metrics.barIcon, fit = true)
-    if (choices.fast?.on == true) {
+    if (choices.fast?.on == true || choices.speed?.let(ComposerControls::fastOn) == true) {
       Box(Modifier.align(Alignment.TopEnd).layout { m, c ->
         val p = m.measure(c)
         layout(p.width, p.height) { p.place(Metrics.s1.roundToPx(), -Metrics.s1.roundToPx()) }
-      }) { FastGlyph(true, Metrics.chevron) }
+      }) { FastGlyph(true, Metrics.chevron, ultra = choices.speed?.value == "ultrafast") }
     }
   }
 }
 
 /** The Fast bolt, in --fast while Fast is on */
 @Composable
-internal fun FastGlyph(on: Boolean, size: Dp) {
-  Lucide("zap", if (on) Palette.fast else Palette.fg1, size = size)
+internal fun FastGlyph(on: Boolean, size: Dp, ultra: Boolean = false) {
+  val tint = if (on) Palette.fast else Palette.fg1
+  if (ultra) {
+    val side = size * (24f / 33.5f)
+    Box(Modifier.size(size)) {
+      Lucide("zap", tint, Modifier.align(Alignment.CenterStart), size = side)
+      Lucide("zap", tint, Modifier.align(Alignment.CenterEnd), size = side)
+    }
+  } else Lucide("zap", tint, size = size)
+}
+
+internal fun speedBean(speed: ConfigControl, key: String, onSetConfig: (String, String) -> Unit, fold: () -> Unit): Bean {
+  val tier = ComposerControls.speedTier(speed.value)
+  val caption = if (tier == ComposerControls.SpeedTier.UltraFast) tier.label else "Fast"
+  return Bean(key, "Fast", caption, glyph = { FastGlyph(ComposerControls.fastOn(speed), Metrics.barIcon, ultra = tier == ComposerControls.SpeedTier.UltraFast) },
+    rows = speed.options.size, panel = {
+      GooList(speed.options.indexOfFirst { it.id == speed.value }) {
+        for (option in speed.options) {
+          GooRow(ComposerControls.speedTier(option.id)?.label ?: option.name, option.id == speed.value) {
+            onSetConfig(speed.id, option.id)
+            fold()
+          }
+        }
+      }
+    })
 }
 
 /**
@@ -455,6 +487,11 @@ private fun rememberChoices(controls: SessionControls, hidden: Map<String, List<
 
 /** The vendor of an option: its wire id is the real identity ("asgard/kimi-k3"), the name only a label */
 internal fun brandOf(context: Context, o: SessionOption): String? = IconStore.brandOf(context, o.id) ?: IconStore.brandOf(context, o.name)
+
+private fun hasModelBeans(c: ModelChoices): Boolean =
+  (c.hasModel && c.cur != null) || c.fusion != null || (c.hasEffort && c.effort != null) ||
+    c.fast != null || c.speed != null || c.collaboration != null || c.modes.isNotEmpty() ||
+    c.access != null || c.agent != null || c.sidekick != null
 
 /**
  * The model chip's beans (LiquidControls.swift): the model, a Fusion pair's lead, the reasoning level, Fast, the
@@ -509,11 +546,11 @@ private fun modelBeans(c: ModelChoices, onSetMode: (String) -> Unit, onSetConfig
     )
   }
   c.fast?.let { fast ->
-    // Every agent's Fast reads the same: the bolt and its name, lit on a tap, no panel
     out += Bean("fast", "Fast", "Fast", glyph = { FastGlyph(fast.on, Metrics.barIcon) }, tap = {
       if (!fast.disabled) { haptics.play(Haptic.Pick); fast.set(!fast.on) }
     })
   }
+  c.speed?.let { out += speedBean(it, "speed", onSetConfig, fold) }
   c.collaboration?.let { work ->
     val current = work.options.firstOrNull { it.id == work.value } ?: work.options.firstOrNull()
     out += Bean(

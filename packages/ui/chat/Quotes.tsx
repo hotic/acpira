@@ -1,4 +1,4 @@
-import { useState, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import { Check, MessageSquareText, Pencil, Trash2 } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t } from '../i18n';
@@ -7,6 +7,7 @@ import { IconButton } from '../ui/Button';
 import { Popover } from '../ui/Popover';
 import { imeKey } from '../ui/ime';
 import { Removable } from '../ui/Removable';
+import { Lightbox } from '../markdown/Lightbox';
 import { collectDrafts, collectImageSources, hiddenText, imageSources, pastedText, typeInto } from './drafts';
 
 type ImageDraft = Extract<Draft, { kind: 'image' }>;
@@ -87,10 +88,12 @@ function QuoteEntry({ index, quote, editing, onStartEdit, onSave, onCancel, onRe
 }
 
 // One-line remark field shared by the card and the transcript toolbar: Enter saves, Shift+Enter breaks the line, Escape leaves it as it was.
-// With `acceptImages` a pasted screenshot shows as a thumbnail under the text and is handed to `onSave` with it (Escape drops it too).
+// With `acceptImages` a pasted screenshot shows as a thumbnail under the text and is handed to `onSave` with it (Escape drops it too);
+// clicking the thumbnail opens it in the Lightbox, and closing that returns the caret to the field. `onPreview` reports the Lightbox
+// opening and closing, so a host popover can keep the Escape that closes the Lightbox from closing itself too.
 // No focus ring: the field only exists while it is being typed in, so the caret is focus enough. `submit` adds a confirm
 // button at the end of the line, labelled with it, for a field whose Enter is not obvious (the browser panel's pick)
-export function CommentEditor({ initial = '', autoFocus = true, acceptImages = false, submit, className, onSave, onCancel }: {
+export function CommentEditor({ initial = '', autoFocus = true, acceptImages = false, submit, className, onSave, onCancel, onPreview }: {
   initial?: string;
   autoFocus?: boolean;
   acceptImages?: boolean;
@@ -98,9 +101,12 @@ export function CommentEditor({ initial = '', autoFocus = true, acceptImages = f
   className?: string;
   onSave: (comment: string, images: ImageDraft[]) => void;
   onCancel: () => void;
+  onPreview?: (open: boolean) => void;
 }) {
   const [value, setValue] = useState(initial);
   const [images, setImages] = useState<ImageDraft[]>([]);
+  const [preview, setPreview] = useState<ImageDraft>();
+  const field = useRef<HTMLTextAreaElement>(null);
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (imeKey(e.nativeEvent)) return;
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSave(value.trim(), images); }
@@ -129,6 +135,7 @@ export function CommentEditor({ initial = '', autoFocus = true, acceptImages = f
     <div className={cn('flex min-w-0 flex-col rounded-sm bg-bg-0', className)}>
       <div className="flex min-w-0 items-end">
       <textarea
+        ref={field}
         rows={1}
         autoFocus={autoFocus}
         value={value}
@@ -147,13 +154,17 @@ export function CommentEditor({ initial = '', autoFocus = true, acceptImages = f
           {images.map((img, i) => (
             <Removable key={i} label={t('common.removeNamed', { name: img.name ?? t('common.image') })}
               onRemove={() => setImages(list => list.filter((_, j) => j !== i))}>
-              <span title={img.name} className="flex size-thumb shrink-0 overflow-hidden rounded-sm bg-chip">
+              <button type="button" title={img.name} aria-label={t('common.previewImage', { name: img.name ?? t('common.image') })}
+                onClick={() => { setPreview(img); onPreview?.(true); }}
+                className="flex size-thumb shrink-0 cursor-zoom-in overflow-hidden rounded-sm bg-chip outline-none focus-visible:ring-1 focus-visible:ring-focus">
                 <img src={`data:${img.mimeType};base64,${img.data}`} alt="" className="size-full object-cover" />
-              </span>
+              </button>
             </Removable>
           ))}
         </div>
       )}
+      {preview && <Lightbox src={`data:${preview.mimeType};base64,${preview.data}`} name={preview.name} mimeType={preview.mimeType}
+        onClose={() => { setPreview(undefined); onPreview?.(false); field.current?.focus(); }} />}
     </div>
   );
 }

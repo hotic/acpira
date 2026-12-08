@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+build = "../../build_source_units.rs"
 
 [features]
 # The scripted model server tests use (this crate's and the engine's)

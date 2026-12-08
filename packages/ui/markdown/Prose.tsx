@@ -7,7 +7,7 @@ import { STREAM_DURATION_MS, STREAM_MOTION, useSmoothText, useStreamMotion, type
 import { applyGlyphRuns, createGlyphRuns, seedGlyphRuns, type GlyphRunState } from './glyphRuns';
 import { CodeBlock } from './CodeBlock';
 import { scrollbarRoom } from '../ui/scrollbarRoom';
-import { InlineFileCode, Link } from './Link';
+import { InlineCode, Link } from './Link';
 import { decodeLocalImageSrc, parseFileLink, rewriteFileHrefs, sameImageSource } from './fileLinks';
 import { imageMimeOf } from '@acpira/shared/attachments';
 import { AgentImage } from './AgentImage';
@@ -365,7 +365,7 @@ const COMPONENTS: Components = {
     const code = textOf(children).replace(/\n$/, '');
     return lang === 'mermaid' ? <MermaidBlock chart={code} /> : <CodeBlock code={code} lang={lang} />;
   },
-  inlineCode: InlineFileCode,
+  inlineCode: InlineCode,
   a: Link,
   img: MarkdownImage,
   table: ({ children }) => (

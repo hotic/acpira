@@ -1,10 +1,12 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { AgentTurn, NoticeBlock } from '@acpira/shared/transcript';
-import { isContextLengthError } from '@acpira/shared/turnErrors';
+import { isContextLengthError, isQuotaExhaustedError } from '@acpira/shared/turnErrors';
+import { Alert } from '../chat/Alert';
 import { absorbedNotices, hasTurnContent, hasTurnStats, showsTurnActions } from '../chat/turnOutcome';
 import { NoticeRow } from '../chat/Turns';
+import { setLocale } from '../i18n';
 
 // claude-agent-acp, stored transcript 2026-10-04: a session-scoped connection notice offering new_session, then the
 // prompt failed with -32000 and no AIR failure behind it
@@ -57,6 +59,64 @@ describe('context overflow detection', () => {
 
   it.each(['Tool output was too long', 'Maximum output tokens reached', 'Rate limit exceeded', 'Request took too long'])('keeps unrelated failures on their existing path: %s', message => {
     expect(isContextLengthError({ message })).toBe(false);
+  });
+});
+
+describe('quota exhaustion detection and Alert card rendering', () => {
+  afterEach(() => setLocale('en'));
+
+  it('recognizes quota exhaustion from kind, AIR limit with empty actions, and plain text', () => {
+    expect(isQuotaExhaustedError({ message: 'any', kind: 'resource_exhausted', retryable: false })).toBe(true);
+    expect(isQuotaExhaustedError({ message: 'limit', kind: 'limit', failureId: 'f1', actions: [] })).toBe(true);
+    expect(isQuotaExhaustedError({ message: 'Usage limit reached for this plan' })).toBe(true);
+    // Rate limits offer retry and are not quota exhaustion
+    expect(isQuotaExhaustedError({ message: 'Rate limit exceeded', kind: 'limit', failureId: 'f2', actions: ['retry'] })).toBe(false);
+    expect(isQuotaExhaustedError({ message: 'Connection lost', kind: 'internal', retryable: true })).toBe(false);
+  });
+
+  it('uses a quota title, demotes Retry for non-retryable errors, and moves copy-details to the trail icon', () => {
+    setLocale('zh-CN');
+    const noop = () => {};
+    const html = renderToStaticMarkup(createElement(Alert, {
+      turn: {
+        role: 'agent',
+        blocks: [],
+        stop: 'error',
+        error: {
+          message: 'Factory Standard 额度已用完，Fable 5.2 将于 12-08 01:43 恢复。已阻止自动切至 Kimi K3，可切换其他模型继续。',
+          kind: 'resource_exhausted',
+          retryable: false,
+        },
+      },
+      onRetry: noop,
+      onContinue: noop,
+      onDismiss: noop,
+    }));
+    expect(html).toContain('>额度已用完</span>');
+    expect(html).not.toContain('>请求失败</span>');
+    // Raw error kind stays in aria-label / title tooltip, never as visible title-row button text
+    expect(html).not.toContain('>复制详情（resource_exhausted）<');
+    expect(html).toContain('aria-label="复制详情（resource_exhausted）"');
+    // Retry stays available but demoted to secondary outline
+    expect(html).toMatch(/class="[^"]*border-line text-fg-2[^"]*"[^>]*>重试<\/button>/);
+  });
+
+  it('keeps Retry as primary for retryable errors', () => {
+    setLocale('en');
+    const noop = () => {};
+    const html = renderToStaticMarkup(createElement(Alert, {
+      turn: {
+        role: 'agent',
+        blocks: [],
+        stop: 'error',
+        error: { message: 'Connection to the model was lost.', code: -32000, retryable: true },
+      },
+      onRetry: noop,
+      onContinue: noop,
+      onDismiss: noop,
+    }));
+    expect(html).toContain('>Request failed</span>');
+    expect(html).toMatch(/class="[^"]*border-line-strong text-fg-strong[^"]*"[^>]*>Retry<\/button>/);
   });
 });
 

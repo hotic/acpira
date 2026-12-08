@@ -153,6 +153,8 @@ impl HostRuntime {
     );
     // Plugins list accounts of their own beside the saved ones (`accounts/set`)
     plugins.runtimes().set_accounts(accounts.clone());
+    // Plugins overlay remote-access relays in memory beside `gateway.json` (`relays/set`)
+    plugins.runtimes().set_relay_host(remote_access.clone());
     let policy = platform.clone();
     // One strategy for every agent; the setting is read at each switch, so an edit applies to the next exhausted turn
     accounts.set_switch_policy(Arc::new(move |_agent: &str| {
@@ -227,7 +229,7 @@ impl HostRuntime {
       let p = p.clone();
       move |k: &str| p.read_setting(k)
     };
-    let (r1, r2, r3, r4, r5, r6, r7) = (r(&platform), r(&platform), r(&platform), r(&platform), r(&platform), r(&platform), r(&platform));
+    let (r1, r2, r3, r4, r5, r6, r7, r8) = (r(&platform), r(&platform), r(&platform), r(&platform), r(&platform), r(&platform), r(&platform), r(&platform));
     let cwd_p = platform.clone();
     let projects_p = platform.clone();
     let mcp_home = platform.clone();
@@ -267,6 +269,7 @@ impl HostRuntime {
           at_tokens: r3("compactAtTokens").and_then(|v| v.as_f64()).unwrap_or(300_000.0),
           auto: r3("autoCompact").and_then(|v| v.as_bool()).unwrap_or(true),
         }),
+        auto_title: Arc::new(move || r8("autoTitle").and_then(|v| v.as_bool()).unwrap_or(false)),
         plan_auto_approve: Arc::new(move || id_list(&r6("planAutoApprove").unwrap_or(Value::Null))),
         ssh_local_agents: Arc::new(move || ssh_local_agents(&r7("sshLocalAgents").unwrap_or(Value::Null))),
         hidden: Arc::new(move || {

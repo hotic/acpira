@@ -224,6 +224,10 @@ impl crate::devices::host::GatewayEngine for Engine {
   fn connections(&self) -> Option<Arc<crate::remote::connections::Connections>> {
     self.runtime().map(|rt| rt.connections.clone())
   }
+
+  fn plugin_relays(&self) -> Vec<acpira_shared::devices::PluginRelays> {
+    self.runtime().map(|rt| rt.plugins.runtimes().live_relays()).unwrap_or_default()
+  }
 }
 
 impl Engine {

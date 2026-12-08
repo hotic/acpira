@@ -3,6 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { cn } from './cn';
 import { cssTimeVar } from './cssTime';
 import { cva } from 'class-variance-authority';
+import { ShortcutHint } from './ShortcutHint';
 
 type Variant = 'primary' | 'secondary';
 
@@ -55,7 +56,7 @@ export function Button({ variant = 'secondary', tone, kbd, caret, className, chi
       {...rest}
     >
       {children}
-      {kbd && <kbd className="font-sans text-3 opacity-60">{kbd}</kbd>}
+      {kbd && <kbd className="inline-flex items-center leading-none opacity-60"><ShortcutHint value={kbd} /></kbd>}
       {caret && <ChevronDown className={cn('size-3 shrink-0 text-fg-3', CARET_TURN)} strokeWidth={1.75} />}
     </button>
   );

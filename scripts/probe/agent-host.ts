@@ -173,7 +173,7 @@ try {
     // Codex read-only only gates files OUTSIDE its writable roots — and its workspaceWrite policy keeps $TMPDIR
     // and /tmp writable — so its note.txt lands in $HOME, outside both. Claude's default asks either way and
     // writes inside the project.
-    const want = ({ claude: 'default', codex: 'read-only', droid: 'normal', hermes: 'default' } as Record<string, string>)[agentId];
+    const want = ({ claude: 'default', codex: 'read-only', droid: 'normal', hermes: 'default', fx: 'ask' } as Record<string, string>)[agentId];
     if (want && v.controls.modes.some(x => x.id === want)) {
       await m.handle({ type: 'setMode', id: want });
       console.log('mode set to', m.active()!.controls.modeId);

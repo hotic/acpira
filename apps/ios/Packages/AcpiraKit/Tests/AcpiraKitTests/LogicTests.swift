@@ -564,16 +564,20 @@ private let fusionOptions: [SessionOption] = [
     #expect(mixed[1].fast)
   }
 
-  @Test func everyFastShapeIsOneSwitch() {
+  @Test func fastOffersSwitchesOrSpeedTiers() {
     let fast = control(#"{"id":"fast-mode","name":"Fast mode","category":"model_config","type":"boolean","value":"true","options":[{"id":"false","name":"Off"},{"id":"true","name":"On"}]}"#)
     let fastSpeed = control(#"{"id":"fast","name":"Fast mode","category":"speed","type":"boolean","value":"true","options":[{"id":"false","name":"Off"},{"id":"true","name":"On"}]}"#)
     let speed = control(#"{"id":"speed","name":"Speed","category":"model_config","value":"fast","options":[{"id":"standard","name":"Standard"},{"id":"fast","name":"Fast"}]}"#)
     let ultrafast = control(#"{"id":"speed","name":"Speed","category":"model_config","value":"ultrafast","options":[{"id":"standard","name":"Standard"},{"id":"ultrafast","name":"Ultrafast"}]}"#)
-    for c in [fast, fastSpeed, speed, ultrafast] {
+    for c in [fast, fastSpeed, speed] {
+      #expect(ComposerControls.fastKind(c) == .toggle)
       #expect(ComposerControls.isFast(c))
       #expect(ComposerControls.fastOn(c))
       #expect(ComposerControls.modelConfigChip(c) == "Fast")
     }
+    #expect(ComposerControls.isFast(ultrafast))
+    #expect(ComposerControls.fastKind(ultrafast) == .tiers)
+    #expect(ComposerControls.modelConfigChip(ultrafast) == "Ultra Fast")
     let agent = control(#"{"id":"agent","name":"Agent","value":"default","options":[{"id":"default","name":"Default"},{"id":"reviewer","name":"reviewer"}]}"#)
     let split = ComposerControls.split([fastSpeed, agent])
     #expect(split.modelConfig.map(\.id) == ["fast"])
@@ -584,6 +588,21 @@ private let fusionOptions: [SessionOption] = [
     #expect(ComposerControls.fastValue(ultrafast, on: false) == "standard")
     let breakfast = control(#"{"id":"breakfast","name":"Breakfast","type":"boolean","value":"true","options":[]}"#)
     #expect(!ComposerControls.isFast(breakfast))
+  }
+
+  @Test func builtinSpeedOffersEveryTierWithItsWireValue() throws {
+    let controls = try #require(Fixtures.session("builtin")?.controls)
+    let choices = ModelChoices(controls: controls) { _, _ in }
+    let speed = try #require(choices.speed)
+    #expect(choices.fast == nil)
+    #expect(choices.sidekickFast?.on == true)
+    #expect(speed.options.map(\.id) == ["standard", "fast", "ultrafast"])
+    for option in speed.options {
+      let draft = editTurnConfig(controls, live: controls, id: speed.id, value: option.id, shapes: nil)
+      let updated = ModelChoices(controls: draft) { _, _ in }
+      #expect(updated.speed?.value == option.id)
+      #expect(captureTurnSettings(draft).config[speed.id] == option.id)
+    }
   }
 
   @Test func reasoningLevelsNormalizeAndOrder() {

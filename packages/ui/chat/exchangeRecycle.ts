@@ -69,7 +69,6 @@ export interface ExchangeRecycleOptions {
   pause: boolean;
   pinned: ReadonlySet<number>;
   metricKey: string;
-  replayKey?: number | string;
   rewrap: () => void;
 }
 
@@ -180,17 +179,6 @@ export function useExchangeRecycle(
   const reveal = useCallback((keys: Iterable<number>) => {
     unrecycle(keys, true);
   }, [unrecycle]);
-
-  // Reset stored measurements when switching sessions.
-  useEffect(() => {
-    clearTimeout(timer.current);
-    timer.current = undefined;
-    store.boxes.clear();
-    store.outside.clear();
-    store.everRecycled.clear();
-    store.revealedPins.clear();
-    setRecycled(prev => (prev.size ? new Map() : prev));
-  }, [options.replayKey, store]);
 
   // Clear explicit jump pins once the next user scroll settles, or immediately unrecycle when paused/disabled.
   useEffect(() => {

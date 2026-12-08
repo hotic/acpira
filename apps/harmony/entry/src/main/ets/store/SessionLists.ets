@@ -40,10 +40,12 @@ export interface ListHost {
   summaries: SessionSummary[];
   projectOrder: string[];
   addedProjects: string[];
+  chatRoot: string | undefined;
   toast: string | undefined;
   readonly live: boolean;
   postLive(message: WebviewMsg): boolean;
   agentName(id: string): string;
+  summary(id: string): SessionSummary | undefined;
   now(): number;
   isChat(cwd: string): boolean;
   /** The view the phone holds for a session: the open chat, or the demo's */
@@ -212,22 +214,103 @@ export class SessionLists {
 
   // Projects
 
+  // Cached single-pass project lists keyed by input references
+  private projSummaries: SessionSummary[] | undefined = undefined;
+  private projOrder: string[] | undefined = undefined;
+  private projAdded: string[] | undefined = undefined;
+  private projRemoved: string[] | undefined = undefined;
+  private projChatRoot: string | undefined = undefined;
+  private cachedProjects: string[] = [];
+  private cachedListedProjects: string[] = [];
+
+  private ensureProjectsCache(): void {
+    const summaries = this.host.summaries;
+    const order = this.host.projectOrder;
+    const added = this.host.addedProjects;
+    const removed = this.removedProjects;
+    const chatRoot = this.host.chatRoot;
+    if (this.projSummaries === summaries && this.projOrder === order && this.projAdded === added &&
+      this.projRemoved === removed && this.projChatRoot === chatRoot) {
+      return;
+    }
+    this.projSummaries = summaries;
+    this.projOrder = order;
+    this.projAdded = added;
+    this.projRemoved = removed;
+    this.projChatRoot = chatRoot;
+
+    const removedSet = new Set<string>(removed);
+    const registered = order.concat(added);
+    const registeredSet = new Set<string>(registered);
+    const latest = new Map<string, string>();
+    for (const s of summaries) {
+      const cwd = s.cwd;
+      if (cwd.length === 0 || removedSet.has(cwd) || this.host.isChat(cwd)) {
+        continue;
+      }
+      const prev = latest.get(cwd);
+      if (prev === undefined || s.updatedAt > prev) {
+        latest.set(cwd, s.updatedAt);
+      }
+    }
+    const usedPairs: Array<[string, string]> = [];
+    latest.forEach((ts: string, cwd: string) => {
+      usedPairs.push([cwd, ts]);
+    });
+    usedPairs.sort((a: [string, string], b: [string, string]) => (b[1] < a[1] ? -1 : (b[1] > a[1] ? 1 : 0)));
+
+    const seenAll = new Set<string>();
+    const allOut: string[] = [];
+    const addAll = (items: string[]): void => {
+      for (const c of items) {
+        if (c.length > 0 && !removedSet.has(c) && !this.host.isChat(c) && !seenAll.has(c)) {
+          seenAll.add(c);
+          allOut.push(c);
+        }
+      }
+    };
+    addAll(added);
+    for (const pair of usedPairs) {
+      const c = pair[0];
+      if (!seenAll.has(c)) {
+        seenAll.add(c);
+        allOut.push(c);
+      }
+    }
+    addAll(order);
+    this.cachedProjects = allOut;
+
+    const seenListed = new Set<string>();
+    const listedOut: string[] = [];
+    for (const c of registered) {
+      if (c.length > 0 && !removedSet.has(c) && !this.host.isChat(c) && !seenListed.has(c)) {
+        seenListed.add(c);
+        listedOut.push(c);
+      }
+    }
+    for (const pair of usedPairs) {
+      const c = pair[0];
+      if (seenListed.has(c)) {
+        continue;
+      }
+      if (!c.startsWith(SSH) || registeredSet.has(c)) {
+        seenListed.add(c);
+        listedOut.push(c);
+      }
+    }
+    this.cachedListedProjects = listedOut;
+  }
+
   /** Every known project for the folder menus, the latest first: added by hand, used by sessions, registered */
   projects(): string[] {
-    const removed = this.removedProjects;
-    const used = this.host.summaries.slice().sort((a: SessionSummary, b: SessionSummary) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((s: SessionSummary) => s.cwd);
-    return distinct(this.host.addedProjects.concat(used).concat(this.host.projectOrder)
-      .filter((c: string) => c.length > 0 && !this.host.isChat(c) && !removed.includes(c)));
+    this.ensureProjectsCache();
+    return this.cachedProjects;
   }
 
   /** The by-project view's projects (sessionTree.ts buildSessionTree): the user's order, then folders sessions ran in */
   listedProjects(): string[] {
-    const registered = this.host.projectOrder.concat(this.host.addedProjects);
-    const removed = this.removedProjects;
-    const used = this.host.summaries.slice().sort((a: SessionSummary, b: SessionSummary) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((s: SessionSummary) => s.cwd).filter((c: string) => !c.startsWith(SSH) || registered.includes(c));
-    return distinct(registered.concat(used).filter((c: string) => c.length > 0 && !this.host.isChat(c) && !removed.includes(c)));
+    this.ensureProjectsCache();
+    return this.cachedListedProjects;
   }
 
   /** The project leads the by-project view: registered if it was not, then moved before the first one */
@@ -600,7 +683,7 @@ export class SessionLists {
   }
 
   summary(id: string): SessionSummary | undefined {
-    return this.host.summaries.find((s: SessionSummary) => s.id === id);
+    return this.host.summary(id);
   }
 
   titleOf(id: string): string {
@@ -626,14 +709,4 @@ export function copySummary(s: SessionSummary): SessionSummary {
     archived: s.archived, state: s.state, unread: s.unread
   };
   return x;
-}
-
-function distinct(list: string[]): string[] {
-  const out: string[] = [];
-  list.forEach((s: string) => {
-    if (!out.includes(s)) {
-      out.push(s);
-    }
-  });
-  return out;
 }

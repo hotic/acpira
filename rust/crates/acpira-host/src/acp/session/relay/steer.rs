@@ -1,6 +1,8 @@
 //! A caller can steer only the prompt that owns this input. The prompt drives both wire requests so a
 //! handover cannot finish the round early or deliver queued guidance to a later round of the same thread.
 
+mod fx;
+
 use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -8,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use acpira_shared::transcript::{AgentBlock, CompactionStatus};
 
 use super::{Relays, Round};
-use crate::acp::session::AcpSession;
+use crate::acp::session::{AcpSession, Core};
 use crate::acp::session::turn_usage::add_wire_usage;
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::vendors::{Vendor, steering};
@@ -83,12 +85,11 @@ impl AcpSession {
 
   /// The CLI may compact while a round is running. A steer would abort it; agy also refuses one while
   /// it waits on a permission or a question. The caller can wait and follow up without disturbing the child.
-  fn guidance_hold(&self, node: &str, by_prompt: bool) -> Option<&'static str> {
-    let c = self.core.lock();
+  fn guidance_hold(c: &Core, node: &str, by_prompt: bool) -> Option<&'static str> {
     if c.relays.closed || c.tree.relay_cancel_requested(node) {
       return Some("the round is stopping");
     }
-    if by_prompt && (c.perms.pending.iter().any(|p| p.node_id.as_deref() == Some(node)) || Self::relay_question(&c, node).is_some()) {
+    if by_prompt && (c.perms.pending.iter().any(|p| p.node_id.as_deref() == Some(node)) || Self::relay_question(c, node).is_some()) {
       return Some("the child is waiting for an answer");
     }
     let turn = c.tree.relay_turns(node)?.last()?.as_agent()?;
@@ -118,7 +119,10 @@ impl AcpSession {
       rp.activity.subscribe()
     };
     let extension = steering::supported(&proc.init);
-    let vendor = Vendor::of(&r.persona.agent);
+    let vendor = Vendor::of(self.deps.registry.protocol_id(&r.persona.agent));
+    if vendor == Vendor::Fx && vendor.batches_prompts(&proc.init) {
+      return self.relay_fx_prompt(proc, sid, r, params, input, activity).await;
+    }
     let by_prompt = !extension && vendor.steers_by_prompt(&proc.init);
     // Other extension peers can safely take a steer while silently thinking: an idle peer hands it back.
     let needs_activity = by_prompt || (extension && vendor == Vendor::Codex);
@@ -161,7 +165,7 @@ impl AcpSession {
       } else if *activity.borrow() == PromptActivity::Idle {
         Some("its CLI has already reported idle")
       } else {
-        self.guidance_hold(&r.node, by_prompt)
+        Self::guidance_hold(&self.core.lock(), &r.node, by_prompt)
       };
       if let Some(reason) = reason {
         let _ = guidance

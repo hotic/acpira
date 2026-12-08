@@ -1,4 +1,4 @@
-import type { ConfigControl, SessionOption } from './transcript';
+import type { ConfigControl, SessionOption } from './transcriptCore';
 import type { ModelFamily, ModelVariant } from './models';
 import { groupModels } from './models';
 
@@ -134,6 +134,12 @@ export function speedTier(control: ConfigControl): SpeedTier {
 
 export function fastOn(control: ConfigControl): boolean {
   return speedTier(control) !== 'standard';
+}
+
+// The value for an exact tier; a model with no such tier must not silently substitute a different one.
+export function speedValue(control: ConfigControl, tier: SpeedTier): string | undefined {
+  if (control.type === 'boolean') return isFastControl(control) && tier !== 'ultrafast' ? String(tier === 'fast') : undefined;
+  return speedOptions(control)?.[tier];
 }
 
 // The wire value that turns a Fast control on or off

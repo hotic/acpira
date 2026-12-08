@@ -6,12 +6,14 @@ import { builtinAgent } from '../lib/sidecarBin';
 
 // Raw-wire `_session/steering` probe: what an adapter really does with a steer, mid-turn and idle. Spends real model calls.
 //
-//   pnpm exec tsx scripts/probe/steering.ts <claude|codex|…> [--model TEXT] [--idle-wait MS] [--via-prompt] [--out FILE]
+//   pnpm exec tsx scripts/probe/steering.ts <claude|codex|…> [--model TEXT] [--idle-wait MS] [--via-prompt] [--steer-meta JSON] [--out FILE]
 //
 // --model: switch the session's model configOption to the first value whose id or name contains TEXT (case-insensitive)
 // --via-prompt: for agents that steer by a second `session/prompt` sent mid-turn (agy acp): the steer goes out that way, during
 //   a running tool, during streamed prose, and once more followed by a `session/cancel`; there is no idle phase. Checks which
 //   request settles when, which updates land after each answer, and whether the steer is echoed
+// --steer-meta: with --via-prompt, the `_meta` each steer prompt carries (fx: '{"fx":{"steer":true}}'); one more steer then
+//   goes out once the session is idle, to see what a steer with no turn to join answers
 //
 // 1. initialize: prints `_meta.steering`
 // 2. mid-turn: a prompt that runs `sleep 10` through the agent's shell tool; once the first tool call shows up, a steer asks the
@@ -26,7 +28,8 @@ import { builtinAgent } from '../lib/sidecarBin';
 
 const argv = process.argv.slice(2);
 const valued = (f: string) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
-const agentId = argv.find(a => !a.startsWith('--') && ![valued('--idle-wait'), valued('--out'), valued('--model')].includes(a)) ?? 'claude';
+const agentId = argv.find(a => !a.startsWith('--') && ![valued('--idle-wait'), valued('--out'), valued('--model'), valued('--steer-meta')].includes(a)) ?? 'claude';
+const steerMeta = valued('--steer-meta') ? JSON.parse(valued('--steer-meta')!) as Record<string, unknown> : undefined;
 const model = valued('--model');
 const idleWait = Number(valued('--idle-wait') ?? 30_000);
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -110,7 +113,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const SLEEP_PROMPT = (secs: number) => `Run exactly this shell command and wait for it to finish: \`sleep ${secs} && echo sleep-done\`. Then reply with one short sentence saying what it printed.`;
 
 // One `session/prompt`, settled into what it answered, when, and how many updates had arrived by then
-function prompt(sessionId: string, label: string, message: string) {
+function prompt(sessionId: string, label: string, message: string, meta?: Record<string, unknown>) {
   const sent = Date.now();
   const settle = (out: Record<string, unknown>) => {
     answers++;
@@ -118,7 +121,7 @@ function prompt(sessionId: string, label: string, message: string) {
     note(`${label} settled`, at);
     return at;
   };
-  return agent.request<Record<string, unknown>>('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }] })
+  return agent.request<Record<string, unknown>>('session/prompt', { sessionId, prompt: [{ type: 'text', text: message }], ...(meta ? { _meta: meta } : {}) })
     .then(r => settle({ result: r }), (e: unknown) => settle({ error: e instanceof RpcError ? { code: e.code, message: e.message } : String(e) }));
 }
 
@@ -135,7 +138,7 @@ async function steerByPrompt(sessionId: string) {
   await Promise.race([toolSeen, sleep(20_000)]);
   await sleep(1500);
   phase = 'after';
-  const p2 = prompt(sessionId, 'steer prompt (tool)', `Additional instruction from the user: end your final reply with the exact word ${MARKER}.`);
+  const p2 = prompt(sessionId, 'steer prompt (tool)', `Additional instruction from the user: end your final reply with the exact word ${MARKER}.`, steerMeta);
   const [a1, a2] = await Promise.all([p1, p2]);
   summary.midTool = { first: a1, steer: a2, kinds: { before: kindsByAnswers('before'), after: kindsByAnswers('after') },
     markerInReplyAfterSteer: text.after.includes(MARKER), replyBeforeSteer: text.before.slice(-300), replyAfterSteer: text.after.slice(-300) };
@@ -149,7 +152,7 @@ async function steerByPrompt(sessionId: string) {
   await Promise.race([chunk, sleep(30_000)]);
   await sleep(800);
   phase = 'stream-after';
-  const p4 = prompt(sessionId, 'steer prompt (prose)', `Additional instruction from the user: stop the list now and reply with just the word ${MARKER}-PROSE.`);
+  const p4 = prompt(sessionId, 'steer prompt (prose)', `Additional instruction from the user: stop the list now and reply with just the word ${MARKER}-PROSE.`, steerMeta);
   const [a3, a4] = await Promise.all([p3, p4]);
   summary.midProse = { first: a3, steer: a4, kinds: { before: kindsByAnswers('stream'), after: kindsByAnswers('stream-after') },
     markerAfterSteer: text['stream-after'].includes(`${MARKER}-PROSE`), proseBeforeSteerChars: text.stream.length,
@@ -164,7 +167,7 @@ async function steerByPrompt(sessionId: string) {
   await Promise.race([toolSeen2, sleep(20_000)]);
   await sleep(1000);
   phase = 'cancel-after';
-  const p6 = prompt(sessionId, 'steer prompt (cancel)', `Additional instruction from the user: end your final reply with the exact word ${MARKER}-CANCEL.`);
+  const p6 = prompt(sessionId, 'steer prompt (cancel)', `Additional instruction from the user: end your final reply with the exact word ${MARKER}-CANCEL.`, steerMeta);
   await sleep(2000);
   agent.notify('session/cancel', { sessionId });
   note('session/cancel sent');
@@ -173,6 +176,10 @@ async function steerByPrompt(sessionId: string) {
   summary.cancel = { first: a5, steer: a6, kinds: { before: kindsByAnswers('cancel'), after: kindsByAnswers('cancel-after') },
     textAfterSteer: text['cancel-after'].slice(-300) };
 
+  if (steerMeta) {
+    phase = 'idle';
+    summary.idle = { steer: await prompt(sessionId, 'steer prompt (idle)', `Reply with just the word IDLE-${MARKER}.`, steerMeta), textAfter: text.idle.slice(-200) };
+  }
   phase = 'final';
   const finalSent = Date.now();
   const r = await agent.request<Record<string, unknown>>('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'Reply with just OK.' }] });

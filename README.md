@@ -167,7 +167,8 @@ The **Acpira** agent is built in and needs only a model endpoint and its key; se
 - [Antigravity](https://antigravity.google/docs/ide/extensions): installed from its settings page as a checksum-verified native download. It has its own Google sign-in, separate from the `agy` CLI.
 - [Droid](https://factory.ai/product/cli): `droid` (`droid exec --output-format acp`). The copy inside the Factory desktop app is found too.
 - [Hermes Agent](https://hermes-agent.nousresearch.com): `hermes` (`hermes acp`)
-- [Oh My Pi](https://github.com/can1357/oh-my-pi): `omp` (`omp acp`), from `curl -fsSL https://omp.sh/install | sh`
+- [Oh My Pi](https://github.com/can1357/oh-my-pi): `omp` (`omp acp`)
+- [FX](https://fx.sh): `fx` (`fx acp`)
 - Any other ACP-compatible command, added in `~/.acpira/agents.json`
 
 An agent without a CLI is greyed out in the menus. Its settings page installs it in the background with a streamed log, or shows the vendor's install command to copy or run in a terminal. Acpira notices a newly installed CLI on its own. If your network needs a proxy, set **Network proxy** in General settings. It applies to agents, their model requests, sign-ins, and installs.
@@ -261,6 +262,8 @@ General settings also hold notifications, the network proxy, and a CPU cap. Noti
 See the [roadmap](docs/roadmap.md) for the planned directions.
 
 ## Development
+
+Install Node.js 22 or newer and run `pnpm install` before building, including when working only on a native target. Builds reject any source definition longer than 1,000 lines; `pnpm check:source-units` runs the same check across the checkout without compiling.
 
 ```sh
 pnpm install

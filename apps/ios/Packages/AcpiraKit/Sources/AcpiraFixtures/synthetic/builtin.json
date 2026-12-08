@@ -13,32 +13,33 @@
     "modeId": "agent",
     "options": [
       {
-        "id": "model", "name": "Model", "category": "model", "value": "gateway/gemini-4-argon",
+        "id": "model", "name": "Model", "category": "model", "value": "gateway/gpt-6.2-sol",
         "options": [
           { "id": "gateway/gemini-4-argon", "name": "Gemini 4 Argon", "description": "Gateway" },
-          { "id": "gateway/gpt-6-1-sol", "name": "GPT-6.1 Sol", "description": "Gateway" },
+          { "id": "gateway/gpt-6.2-sol", "name": "GPT-6.2 Sol", "description": "Gateway" },
           { "id": "gateway/claude-opus-5-5", "name": "Claude Opus 5.5", "description": "Gateway" },
           { "id": "deepseek/deepseek-v4", "name": "DeepSeek V4", "description": "DeepSeek" }
         ]
       },
       {
-        "id": "effort", "name": "Effort", "category": "thought_level", "value": "high",
+        "id": "effort", "name": "Effort", "category": "thought_level", "value": "xhigh",
         "options": [
           { "id": "low", "name": "Low" },
           { "id": "medium", "name": "Medium" },
-          { "id": "high", "name": "High" }
+          { "id": "high", "name": "High" },
+          { "id": "xhigh", "name": "XHigh" }
         ]
       },
       {
-        "id": "fast", "name": "Fast", "category": "model_config", "type": "boolean", "value": "false",
-        "options": [{ "id": "false", "name": "Off" }, { "id": "true", "name": "On" }]
+        "id": "fast", "name": "Fast", "category": "model_config", "type": "select", "value": "standard",
+        "options": [{ "id": "standard", "name": "Off" }, { "id": "fast", "name": "Fast" }, { "id": "ultrafast", "name": "Ultra Fast" }]
       },
       {
         "id": "sidekick", "name": "Sidekick", "category": "_sidekick", "value": "gateway/claude-opus-5-5",
         "options": [
           { "id": "none", "name": "None" },
           { "id": "gateway/gemini-4-argon", "name": "Gemini 4 Argon", "description": "Gateway" },
-          { "id": "gateway/gpt-6-1-sol", "name": "GPT-6.1 Sol", "description": "Gateway" },
+          { "id": "gateway/gpt-6.2-sol", "name": "GPT-6.2 Sol", "description": "Gateway" },
           { "id": "gateway/claude-opus-5-5", "name": "Claude Opus 5.5", "description": "Gateway" },
           { "id": "deepseek/deepseek-v4", "name": "DeepSeek V4", "description": "DeepSeek" }
         ]

@@ -14,7 +14,7 @@ use acpira_gateway::control::{self, Lifecycle};
 use acpira_gateway::gateway::Opts;
 use acpira_gateway::hosted::Hosted;
 use acpira_gateway::store::Paths;
-use acpira_shared::devices::{GatewayRequest, GatewayStatus};
+use acpira_shared::devices::{GatewayRequest, GatewayStatus, PluginRelays};
 use tokio::sync::mpsc;
 
 use super::service::Service;
@@ -26,6 +26,10 @@ pub trait GatewayEngine: Send + Sync {
   fn set_hosting(&self, on: bool);
   fn link(self: Arc<Self>) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>);
   fn connections(&self) -> Option<Arc<crate::remote::connections::Connections>>;
+  /// In-memory relay overlays contributed by active plugins (`relays/set`)
+  fn plugin_relays(&self) -> Vec<PluginRelays> {
+    vec![]
+  }
 }
 
 /// How often the switch is looked at: remote access turned on or off from another engine shows up within this
@@ -161,9 +165,17 @@ impl Host {
     });
     let engine = self.engine.clone();
     let ssh = super::tunnel::SshHosts::new(move || engine.upgrade().and_then(|e| e.connections()));
+    let plugin_relays = self.engine.upgrade().map(|e| e.plugin_relays()).unwrap_or_default();
     let log = self.log.clone();
-    let opts =
-      Opts { home: self.root.clone(), engine: link, relays: None, bind: None, ssh: Some(ssh), log: Arc::new(move |l: &str| log(&format!("[gateway] {l}"))) };
+    let opts = Opts {
+      home: self.root.clone(),
+      engine: link,
+      relays: None,
+      plugin_relays,
+      bind: None,
+      ssh: Some(ssh),
+      log: Arc::new(move |l: &str| log(&format!("[gateway] {l}"))),
+    };
     match Hosted::start(opts, listener, on_tx.clone()).await {
       Ok(h) => Some(h),
       Err(e) => {
@@ -369,6 +381,7 @@ mod tests {
       name: "name".into(),
       version: "2.0.6".into(),
       relays: Relays::Off,
+      plugin_relays: vec![],
       relay: None,
       relay_connected: false,
       devices: vec![],

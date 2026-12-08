@@ -120,6 +120,10 @@ pub trait SessionPolicy: Send + Sync {
   fn compaction(&self) -> Option<CompactionPolicy> {
     None
   }
+  /// Auto-name external-agent sessions with the built-in fast model after their first turn when the CLI sends no title
+  fn auto_title(&self) -> bool {
+    false
+  }
   /// Whether `agent`'s plan mode answers tool permission requests itself (`acpira.planAutoApprove`)
   fn plan_auto_approve(&self, _agent: &str) -> bool {
     false
@@ -158,6 +162,10 @@ pub trait SessionPolicy: Send + Sync {
   /// `additionalDirectories`; none outside a project of several folders
   fn other_folders(&self, _cwd: &str) -> Vec<String> {
     vec![]
+  }
+  /// Records a Codex MCP startup failure toast key; returns false when this engine already toasted the same failure
+  fn note_mcp_failure_toast(&self, _key: &str) -> bool {
+    true
   }
 }
 
@@ -207,6 +215,8 @@ pub(crate) struct Phase {
   pub running: bool,
   pub staging: bool,
   pub staging_aborted: bool,
+  /// Wakes the prompt being staged when a stop lands, so staging held up by a read or an SSH host ends with the stop
+  pub staging_stop: Arc<tokio::sync::Notify>,
   pub editing: bool,
   /// An edit sent while a turn ran stopped that turn and waits for it to settle: the queue holds until the edit takes the
   /// session (or gives up), else a queued prompt would take the freed turn first
@@ -231,6 +241,10 @@ pub(crate) struct Lineage {
   pub agent_title_muted: bool,
   /// The user renamed the session (`SessionRecord::renamed`): the agent's titles stay ignored for good
   pub renamed: bool,
+  /// The agent itself updated the title via `session_info_update` during this session
+  pub agent_titled: bool,
+  /// Whether host-side fast-model title generation has already been evaluated for this session
+  pub auto_title_tried: bool,
 }
 
 impl Lineage {
@@ -299,6 +313,8 @@ pub(crate) struct Core {
   /// Whether a turn has opened on the current process (`open_turn`, `open_goal_continuation`): before one has,
   /// `codex-acp` flushes `thread/resume` notices that do not belong to the settled turn before it (`codex_notices`)
   pub proc_turn_seen: bool,
+  /// Codex MCP startup failure toast texts already shown by this session, so a resumed process never repeats one
+  pub codex_mcp_toasted: HashSet<String>,
   pub startup_banner: Option<String>,
   /// The `/goal …` command a goal control steered into the running turn over `_session/goal`: its echo is dropped like
   /// a sent prompt's (`goal::is_command_echo`); cleared when the turn settles
@@ -510,8 +526,9 @@ impl AcpSession {
         cwd: Some(record.cwd.clone()),
         ..Default::default()
       };
-      let vendor = Vendor::of(&record.agent);
+      let vendor = Vendor::of(deps.registry.protocol_id(&record.agent));
       let mut controls = record.controls;
+      vendor.tidy_modes(&mut controls.modes);
       vendor.tidy_controls(&mut controls.options);
       // A reopened session whose effort shows Ultra asks for ultracode from its first request
       let ultracode = crate::acp::session::ultracode::UltracodeState {
@@ -529,6 +546,7 @@ impl AcpSession {
       )
       .then(|| record.usage.map(|u| u.used.0))
       .flatten();
+      let has_turns = !turns.is_empty();
       let state = NormalizeState {
         turns,
         controls,
@@ -581,6 +599,7 @@ impl AcpSession {
           phase: Phase::default(),
           replaying: false,
           proc_turn_seen: false,
+          codex_mcp_toasted: HashSet::new(),
           startup_banner: None,
           goal_steered: None,
           goal_due: false,
@@ -604,6 +623,8 @@ impl AcpSession {
             forked_from: record.forked_from,
             import_pending: record.import_pending,
             imported_from: record.imported_from,
+            agent_titled: false,
+            auto_title_tried: has_turns,
           },
           rev: 0,
           switching: false,
@@ -687,10 +708,11 @@ impl AcpSession {
   }
 
   /// "Whoever sends decides": a message sent from another machine makes the next turn read that machine's built-in agent
-  /// settings, one sent from a window here this machine's own. Noted only: the turn that starts next takes it
-  /// (`adopt_sender`), so a send that queues or steers never changes the running turn, its staging or its children
+  /// settings (and fast model for automatic external-agent titles), one sent from a window here this machine's own. Noted
+  /// only: the turn that starts next takes it (`adopt_sender`), so a send that queues or steers never changes the running
+  /// turn, its staging or its children
   pub fn sent_by(&self, from: &SentFrom) {
-    if self.agent != crate::acp::agents::registry::SELF_AGENT_ID || *from == SentFrom::Unknown {
+    if *from == SentFrom::Unknown {
       return;
     }
     *self.next_from.lock() = from.clone();

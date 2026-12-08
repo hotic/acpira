@@ -144,6 +144,7 @@ impl Mgr {
         accounts: opts.accounts.clone(),
         local_accounts: opts.local_accounts.clone(),
         compaction: Arc::new(|| CompactionPolicy { at_tokens: 300_000.0, auto: false }),
+        auto_title: Arc::new(|| false),
         plan_auto_approve: Arc::new(Vec::new),
         ssh_local_agents: {
           let l = opts.ssh_local_agents.clone();

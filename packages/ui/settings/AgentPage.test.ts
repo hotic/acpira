@@ -10,7 +10,8 @@ import { setLocale, t } from '../i18n';
 import { AgentSettings, BinaryPathDialog, type AgentSettingsProps, type AgentTab } from './AgentPage';
 import { NodeInstallDialog } from '../chrome/NodeInstallDialog';
 import { editTokens, fmtTokens, ModelEditor, parseTokens } from './ProviderModel';
-import { dropSlot, type ProvidersState } from './ProvidersSection';
+import { dropSlot } from '../ui/dropSlot';
+import type { ProvidersState } from './ProvidersSection';
 import type { SettingsHandlers } from './SettingsShell';
 
 // A dialog portals into the shell's layer once mounted, so the server renders none of it; here every part renders its
@@ -139,6 +140,29 @@ describe('agent installation settings', () => {
     expect(markup).toContain('Install guide');
     expect(markup).not.toContain('>Install</button>');
     expect(markup).not.toContain(t('settings.install.desc'));
+  });
+});
+
+describe('agent configuration files', () => {
+  it('omits the entire section when Droid has no settings file', () => {
+    const markup = renderAgent({ id: 'droid', name: 'Droid', available: true }, {
+      config: [{ path: '/preview/.factory/settings.json', scope: 'user', exists: false }],
+    });
+    expect(markup).not.toContain(t('settings.agent.configFiles'));
+    expect(markup).not.toContain('settings.json');
+  });
+
+  it('lists detected files without the missing candidates', () => {
+    const markup = renderAgent({ id: 'claude', name: 'Claude Code', available: true }, {
+      config: [
+        { path: '/preview/.claude/settings.json', scope: 'user', exists: true, size: 340 },
+        { path: '/preview/project/.claude/settings.local.json', scope: 'project', exists: false },
+      ],
+    });
+    expect(markup).toContain(t('settings.agent.configFiles'));
+    expect(markup).toContain('>settings.json<');
+    expect(markup).toContain('>340 B<');
+    expect(markup).not.toContain('settings.local.json');
   });
 });
 

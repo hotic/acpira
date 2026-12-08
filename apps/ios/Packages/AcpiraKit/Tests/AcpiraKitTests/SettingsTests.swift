@@ -147,6 +147,8 @@ import Testing
     #expect(doc.contains("--muted-foreground: rgba("))
     #expect(doc.contains("--color-muted-foreground: var(--muted-foreground);"))
     #expect(!WidgetDoc.tailwindTheme.contains("--color-radius"))
+    #expect(doc.contains("overflow-wrap: break-word;"))
+    #expect(WidgetDoc.fit(enabled: false).contains("false"))
     #expect(doc.hasSuffix(#"<p class="text-muted-foreground">hi</p>"#))
   }
 
@@ -212,24 +214,30 @@ import Testing
   #if canImport(UIKit)
   @Test func coordinatorVerifiesTokenAndUpdatesHeightOrPrompt() {
     var reported: CGFloat = 0
+    var fit = WidgetFitState()
     var prompts: [String] = []
     let binding = Binding(get: { reported }, set: { reported = $0 })
-    let coordinator = WidgetWebView(html: "", dark: true, height: binding).makeCoordinator()
+    let fitBinding = Binding(get: { fit }, set: { fit = $0 })
+    let coordinator = WidgetWebView(html: "", dark: true, height: binding, fitState: fitBinding).makeCoordinator()
     coordinator.onPrompt = { prompts.append($0) }
     let t0 = ContinuousClock.now
 
-    // A forged or missing token is ignored for both height and prompt messages
+    // A forged or missing token is ignored for height, fit and prompt messages
     coordinator.receive(["token": "forged", "height": 120.0], now: t0)
+    coordinator.receive(["token": "forged", "wide": true, "scaled": true, "expandable": true], now: t0)
     coordinator.receive(["token": "forged", "prompt": "forged"], now: t0)
     coordinator.receive(["height": 120.0], now: t0)
     #expect(reported == 0)
+    #expect(fit == WidgetFitState())
     #expect(prompts.isEmpty)
 
-    // Positive heights update the binding; zero or negative values are ignored
+    // Positive heights and valid fit states update their bindings; zero or negative heights are ignored
     coordinator.receive(["token": coordinator.token, "height": 0.0], now: t0)
     #expect(reported == 0)
     coordinator.receive(["token": coordinator.token, "height": 48.0], now: t0)
     #expect(reported == 48)
+    coordinator.receive(["token": coordinator.token, "wide": true, "scaled": true, "expandable": true], now: t0)
+    #expect(fit == WidgetFitState(wide: true, scaled: true, expandable: true))
 
     // Valid prompts go through the trim and rate-limit gate, and stop when onPrompt is cleared
     coordinator.receive(["token": coordinator.token, "prompt": "  Picked A \n"], now: t0)

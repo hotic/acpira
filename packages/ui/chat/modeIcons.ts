@@ -45,6 +45,7 @@ export function modeIcon(mode: SessionOption): ModeIcon {
   // The adapter's explicit classification outranks keyword guesses.
   if (mode.kind === 'full_access') return FullAccessShieldGlyph;
   if (mode.kind === 'auto_review') return SmartGlyph;
+  if (asksFirst(mode)) return AskShieldGlyph;
   if (mode.id === 'auto_edit' || mode.id === 'acceptEdits') return CodeGlyph;
   return Object.hasOwn(BY_ID, mode.id) ? BY_ID[mode.id]! : byKeyword(mode);
 }
@@ -100,9 +101,14 @@ const SHORT: Record<string, MsgKey> = {
   'accept-edits': 'composer.modeShort.code',
 };
 
+// An `ask` the adapter classes as its standard approval level (FX: ask before acting, which the engine marks so) is not
+// the read-only question mode other agents give that id (Devin)
+const asksFirst = (mode: SessionOption) => mode.kind === 'standard' && mode.id === 'ask';
+
 export function modeLabel(mode: SessionOption): string {
   const key = mode.kind === 'full_access' ? 'composer.modeShort.full'
     : mode.kind === 'auto_review' ? 'composer.modeShort.auto'
+    : asksFirst(mode) ? 'composer.access.ask'
     : Object.hasOwn(SHORT, mode.id) ? SHORT[mode.id] : undefined;
   return key ? t(key) : mode.name;
 }
@@ -135,8 +141,8 @@ export function accessIcon(level: SessionOption): ModeIcon {
 // A working mode where it is picked by name instead of sitting on a chip (the composer's pill and its row in the / list):
 // the bare name, without the chip labels' padding to one length, and one line on what it does. Unknown modes keep the
 // agent's own wording
-const NAME: Record<string, MsgKey> = { plan: 'composer.modeName.plan', team: 'composer.modeName.team', raw: 'composer.modeName.raw' };
-const HINT: Record<string, MsgKey> = { plan: 'composer.modeHint.plan', team: 'composer.modeHint.team', raw: 'composer.modeHint.raw' };
+const NAME: Record<string, MsgKey> = { plan: 'composer.modeName.plan', spec: 'composer.modeName.plan', team: 'composer.modeName.team', raw: 'composer.modeName.raw' };
+const HINT: Record<string, MsgKey> = { plan: 'composer.modeHint.plan', spec: 'composer.modeHint.plan', team: 'composer.modeHint.team', raw: 'composer.modeHint.raw' };
 
 export function modeName(mode: SessionOption): string {
   return Object.hasOwn(NAME, mode.id) ? t(NAME[mode.id]!) : modeLabel(mode);

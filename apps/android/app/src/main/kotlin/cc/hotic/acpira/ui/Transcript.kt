@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -316,21 +317,7 @@ fun AgentMessage(
   val reveal = LocalTurnReveal.current
   val revealable = reveal != null && !last && !readOnly && actionRow && showsTurnActions(turn, running)
   val tap: (() -> Unit)? = remember(reveal, index, revealable) { if (revealable) ({ reveal?.toggle(index) }) else null }
-  val media = LocalMedia.current
-  val context = LocalContext.current
-  val haptics = LocalHapticFeedback.current
-  val screenshot: ((AnnotatedString) -> Unit)? = if (readOnly) null else media.lightbox?.let { lightbox ->
-    { selection ->
-      if (lightbox.selectionScreenshot == null) {
-        val view = media.session?.let { media.model?.views?.get(it) }
-        val agent = view?.agent.orEmpty()
-        val meta = shareMeta(context, view?.title.orEmpty(), agent, media.model?.agent(agent)?.name ?: agent,
-                             turn.usage, settings, controls)
-        haptics.play(Haptic.Copy)
-        lightbox.selectionScreenshot = meta to selection
-      }
-    }
-  }
+  val screenshot = rememberTurnScreenshot(readOnly, turn, settings, controls)
   CompositionLocalProvider(
     LocalReplyTap provides tap,
     LocalRowHeight provides WebMetrics.chatRow,
@@ -481,9 +468,12 @@ val LocalTurnReveal = androidx.compose.runtime.staticCompositionLocalOf<TurnReve
 /** A tap on a settled older reply, for its prose blocks, whose long-press detector takes their taps (BlockSelection) */
 val LocalReplyTap = androidx.compose.runtime.compositionLocalOf<(() -> Unit)?> { null }
 
+/** TalkBack's touch exploration state hoisted once per chat so scrolled turns never attach per-item system listeners */
+internal val LocalTouchExploration = androidx.compose.runtime.compositionLocalOf { false }
+
 /** TalkBack's touch exploration is on: a tap to open a row is no gesture it offers, so every reply keeps its row */
 @Composable
-private fun touchExploration(): Boolean {
+internal fun rememberTouchExploration(): Boolean {
   val context = LocalContext.current
   val manager = remember(context) { context.getSystemService(android.view.accessibility.AccessibilityManager::class.java) }
   var on by remember(manager) { mutableStateOf(manager?.isTouchExplorationEnabled == true) }
@@ -493,6 +483,34 @@ private fun touchExploration(): Boolean {
     onDispose { manager?.removeTouchExplorationStateChangeListener(listener) }
   }
   return on
+}
+
+@Composable
+private fun rememberTurnScreenshot(
+  readOnly: Boolean,
+  turn: AgentTurn,
+  settings: TurnSettings?,
+  controls: SessionControls,
+): ((AnnotatedString) -> Unit)? {
+  if (readOnly) return null
+  val media = LocalMedia.current
+  val lightbox = media.lightbox ?: return null
+  val context = LocalContext.current
+  val haptics = LocalHapticFeedback.current
+  return remember(lightbox, media, turn, settings, controls) {
+    { selection ->
+      if (lightbox.selectionScreenshot == null) {
+        val view = media.session?.let { media.model?.views?.get(it) }
+        val agent = view?.agent.orEmpty()
+        val meta = shareMeta(
+          context, view?.title.orEmpty(), agent, media.model?.agent(agent)?.name ?: agent,
+          turn.usage, settings, controls,
+        )
+        haptics.play(Haptic.Copy)
+        lightbox.selectionScreenshot = meta to selection
+      }
+    }
+  }
 }
 
 /** What a settled turn's actions do (apps/ios `sessionActions`); the chat wires them to its session */
@@ -515,6 +533,15 @@ private fun TurnActions(
   actions: TurnHandlers?,
   last: Boolean,
 ) {
+  val touchExplore = LocalTouchExploration.current
+  val shown = last || touchExplore || LocalTurnReveal.current?.index == index
+  var everShown by remember { mutableStateOf(shown) }
+  if (shown) everShown = true
+  if (!everShown) {
+    // Hidden older turns reserve the exact pulled-up row height without computing replyMarkdown/ShareContent or mounting 5 buttons
+    Spacer(Modifier.fillMaxWidth().height((Metrics.ctlSm - Metrics.gap).coerceAtLeast(0.dp)))
+    return
+  }
   val reply = remember(turn) { replyMarkdown(turn) }
   val content = remember(turn) { hasTurnContent(turn) }
   if (actions == null && reply.isEmpty() && !content) return
@@ -531,9 +558,11 @@ private fun TurnActions(
   // The screenshot being drawn: its watermark and the card's desktop reading width
   var sharing by remember { mutableStateOf<Pair<ShareMeta, Int>?>(null) }
   val cardWidth = with(LocalDensity.current) { Metrics.contentW.roundToPx() }
-  val shown = last || touchExploration() || LocalTurnReveal.current?.index == index
+  val initialVisible = last || touchExplore
+  var visible by remember { mutableStateOf(initialVisible) }
+  LaunchedEffect(shown) { visible = shown }
   val alpha by androidx.compose.animation.core.animateFloatAsState(
-    if (shown) 1f else 0f, androidx.compose.animation.core.tween(Motion.fade), label = "turnActions",
+    if (visible) 1f else 0f, androidx.compose.animation.core.tween(Motion.fade), label = "turnActions",
   )
   // Hugs the reply (-mt-gap): the row gives a gap of its height back to the column's spacing
   Row(

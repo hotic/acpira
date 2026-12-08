@@ -91,6 +91,9 @@ fun CodeSurface(text: String, lang: String?, modifier: Modifier = Modifier) {
   // A card that scrolls back in, or a theme switch to one seen before, colours from the cache at once
   val usable = colored?.takeIf { it.language == language && it.theme == theme }
     ?: language?.let { l -> SyntaxHighlighter.cached(text, l, theme)?.let { Colored(text, l, theme, it, 0) } }
+  val rendered = remember(text, usable) {
+    if (usable == null) AnnotatedString(text) else codeSource(text, usable.text, usable.lines)
+  }
   val shape = RoundedCornerShape(Metrics.rLg)
   Box(
     modifier.fillMaxWidth()
@@ -101,7 +104,7 @@ fun CodeSurface(text: String, lang: String?, modifier: Modifier = Modifier) {
       .horizontalScroll(rememberScrollState()),
   ) {
     Text(
-      if (usable == null) AnnotatedString(text) else codeSource(text, usable.text, usable.lines),
+      rendered,
       style = WebType.mono, color = Palette.fg1, softWrap = false,
       modifier = Modifier.padding(horizontal = Metrics.pad, vertical = Metrics.pad - Metrics.s0_5),
     )

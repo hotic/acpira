@@ -109,10 +109,10 @@ class BarHandoff {
     val frames = scope?.takeIf { it.isActive } ?: return
     val list = listPage ?: return
     val page = composerPage ?: return
-    if (!list.moving || !page.moving || !listIdle || !composerAtRest) return
+    if (!list.moving() || !page.moving() || !listIdle || !composerAtRest) return
     val composer = part(HandoffPart.Composer)
     if (composer.isEmpty || composer.height > barMax || part(HandoffPart.Search).isEmpty || part(HandoffPart.New).isEmpty) return
-    val start = 1 - page.visibility.value
+    val start = 1 - page.visibility()
     val r = Run(start)
     run = r
     progress = start
@@ -131,20 +131,26 @@ class BarHandoff {
     val page = composerPage
     val list = listPage
     if (!r.finished) {
-      if (page != null) r.target = 1 - page.visibility.value
+      if (page != null) r.target = 1 - page.visibility()
       // The page that left is gone, or both stand still: on the chat the stand-in lands on the composer and ends; on
       // the list it ends as it reaches the list's bar, which already stands in place under it
-      if (page == null || list == null || (!page.moving && !list.moving)) {
+      if (page == null || list == null || (!page.moving() && !list.moving())) {
         r.finished = true
-        r.target = if (page != null && page.transition.targetState == EnterExitState.Visible) 0f else 1f
+        r.target = if (page != null && page.enteringComposer()) 0f else 1f
       }
     }
-    // A frame's step is capped at a 60 Hz frame's, so the bar eases on after a stall instead of leaping its length
-    val k = if (r.last == 0L) 0.0 else 1 - exp(-min((now - r.last) / 1e9, STEP_CAP_S) / FOLLOW_S)
+    // Track interactive gestures and normal frames 1:1; only ease across large post-stall gaps so the bar never leaps
+    val interactive = !r.finished && (page?.interactive() == true || list?.interactive() == true)
+    val gap = r.target - r.shown
+    if (interactive || (!r.finished && kotlin.math.abs(gap) <= DIRECT_TRACK_GAP)) {
+      r.shown = r.target
+    } else {
+      val k = if (r.last == 0L) 0.0 else 1 - exp(-min((now - r.last) / 1e9, STEP_CAP_S) / FOLLOW_S)
+      r.shown += (gap * k).toFloat()
+      if (kotlin.math.abs(r.target - r.shown) < SETTLED) r.shown = r.target
+    }
     r.last = now
-    r.shown += ((r.target - r.shown) * k).toFloat()
-    if (kotlin.math.abs(r.target - r.shown) < SETTLED) r.shown = r.target
-    progress = r.shown
+    if (progress != r.shown) progress = r.shown
     if (r.finished && r.shown == r.target) end()
   }
 
@@ -189,15 +195,52 @@ internal class PageBox {
   var coords: LayoutCoordinates? = null
 }
 
-/** A list or composer page taking part: its transition and how far it has come in (1) or gone out (0) */
+/** A list or composer page taking part: its transition state and how far it has come in (1) or gone out (0) */
 internal class HandoffPage {
-  lateinit var transition: Transition<EnterExitState>
-  lateinit var visibility: State<Float>
-  val moving get() = transition.currentState != transition.targetState || transition.isRunning
+  var visibility: () -> Float = { 0f }
+  var moving: () -> Boolean = { false }
+  var enteringComposer: () -> Boolean = { false }
+  var interactive: () -> Boolean = { false }
 }
 
 val LocalBarHandoff = staticCompositionLocalOf<BarHandoff?> { null }
 private val LocalPageBox = staticCompositionLocalOf<PageBox?> { null }
+
+/**
+ * Direct-driven handoff slot for the phone's persistent stack (ui/Root.kt): tracks both push/pop animations and
+ * interactive Predictive Back drags without destroying the root list.
+ */
+@Composable
+internal fun HandoffSlot(
+  list: Boolean,
+  participating: Boolean,
+  visibility: () -> Float,
+  moving: () -> Boolean,
+  enteringComposer: () -> Boolean,
+  interactive: () -> Boolean = { false },
+  modifier: Modifier = Modifier,
+  content: @Composable () -> Unit,
+) {
+  val handoff = LocalBarHandoff.current
+  val box = remember { PageBox() }
+  if (handoff != null && participating) {
+    val page = remember { HandoffPage() }
+    page.visibility = visibility
+    page.moving = moving
+    page.enteringComposer = enteringComposer
+    page.interactive = interactive
+    DisposableEffect(handoff, list) {
+      if (list) handoff.listPage = page else handoff.composerPage = page
+      onDispose {
+        if (list && handoff.listPage === page) handoff.listPage = null
+        if (!list && handoff.composerPage === page) handoff.composerPage = null
+      }
+    }
+  }
+  Box(modifier.fillMaxSize().onPlaced { box.coords = it }) {
+    CompositionLocalProvider(LocalPageBox provides box, content = content)
+  }
+}
 
 /**
  * A page of the phone stack ([Root]'s pages): its parts measure against it, and the list or a composer page right over
@@ -215,8 +258,10 @@ internal fun AnimatedVisibilityScope.HandoffPage(screen: Screen?, overList: Bool
       label = "handoff",
     ) { if (it == EnterExitState.Visible) 1f else 0f }
     val page = remember { HandoffPage() }
-    page.transition = transition
-    page.visibility = visibility
+    page.visibility = { visibility.value }
+    page.moving = { transition.currentState != transition.targetState || transition.isRunning }
+    page.enteringComposer = { transition.targetState == EnterExitState.Visible }
+    page.interactive = { false }
     DisposableEffect(handoff, list) {
       if (list) handoff.listPage = page else handoff.composerPage = page
       onDispose {
@@ -302,13 +347,16 @@ fun BarHandoffLayer(model: AppModel) {
   handoff.scope = rememberCoroutineScope()
   // Removed animations (developer options, accessibility) snap the pages: no hand-over then either
   handoff.motion = model.motion && ValueAnimator.areAnimatorsEnabled()
-  // The frame the stack moves, when the hand-over may start, redraws both bars and this layer
+  // The frame the stack moves or an interactive back gesture starts, wake both bars and this layer
   handoff.stack = model.path.size to model.path.lastOrNull()
   val fill = Palette.bg1
   val edge = Palette.line
   val barShadow = rememberGraphicsLayer()
   val circleShadow = rememberGraphicsLayer()
-  val wraps = Array(HandoffPart.entries.size) { rememberGraphicsLayer() }
+  val w0 = rememberGraphicsLayer()
+  val w1 = rememberGraphicsLayer()
+  val w2 = rememberGraphicsLayer()
+  val wraps = remember(w0, w1, w2) { arrayOf(w0, w1, w2) }
   Box(
     Modifier.fillMaxSize().drawBehind {
       handoff.stack
@@ -449,8 +497,9 @@ private const val TRAIL_LEAD = 0.75f
 /** The stretch over which the composer's face gives way to the list's */
 private const val FADE_FROM = 0.25f
 private const val FADE_TO = 0.75f
-/** The easing's time constant (s): a page's progress is followed within a frame or two */
-private const val FOLLOW_S = 0.06
+/** The easing's time constant (s) for post-stall catch-up; smaller frame steps track the pages directly */
+private const val FOLLOW_S = 0.03
+private const val DIRECT_TRACK_GAP = 0.18f
 private const val STEP_CAP_S = 1.0 / 60
 /** Close enough to the target to stand on it */
 private const val SETTLED = 0.002f

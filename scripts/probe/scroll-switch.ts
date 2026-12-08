@@ -1,10 +1,14 @@
 // Drives lab/scroll-switch.preview.html in headless Chrome over CDP and checks the transcript's bottom follow
 // when content gains height after mount (slow <img>, mermaid) and across session switches.
+// The switches must keep the scrollport, not the session content inside it.
 // Needs the LAB server: `pnpm exec vite --config lab/vite.config.ts`
 // Usage: pnpm exec tsx scripts/probe/scroll-switch.ts
 // Exit code 1 when a check fails.
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const PORT = 9334;
@@ -23,7 +27,8 @@ const images = createServer((_, res) => {
 });
 await new Promise<void>(r => images.listen(IMAGE_PORT, '127.0.0.1', r));
 
-const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, '--window-size=900,900', '--no-first-run', '--user-data-dir=/tmp/acpira-scroll-profile', 'about:blank'], { stdio: 'ignore' });
+const profile = mkdtempSync(join(tmpdir(), 'acpira-scroll-profile-'));
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`, '--window-size=900,900', '--no-first-run', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
 await sleep(1500);
 const targets = await (await fetch(`http://localhost:${PORT}/json`)).json() as { webSocketDebuggerUrl: string; type: string }[];
 const page = targets.find(t => t.type === 'page')!;
@@ -69,13 +74,38 @@ try {
   check('first mount ends at the bottom after async growth', first.gap <= 1 && first.image > 0 && first.mermaid, first);
 
   for (let round = 1; round <= 2; round++) {
+    await evaluate(`(() => {
+      const el = document.querySelector('[data-thread]');
+      window.__scrollport = el;
+      window.__previousBody = el.firstElementChild;
+      el.dispatchEvent(new WheelEvent('wheel', { deltaY: -200, bubbles: true }));
+      el.scrollTop -= 200;
+    })()`);
+    check(`scrolling up #${round} leaves the tail`, (await geometry()).gap > 100, await geometry());
     await evaluate('scrollProbe.show("b")');
     await sleep(400);
+    const short = await evaluate(`(() => {
+      const el = document.querySelector('[data-thread]');
+      const result = { kept: el === window.__scrollport, disposed: !window.__previousBody.isConnected,
+        top: el.scrollTop, follows: !el.hasAttribute('data-more-below'), shortReply: el.textContent.includes('短回复。') };
+      window.__previousBody = el.firstElementChild;
+      return result;
+    })()`);
+    check(`switch #${round} keeps the scrollport but resets the content and follow state`,
+      short.kept && short.disposed && short.top === 0 && short.follows && short.shortReply, short);
     await evaluate('scrollProbe.show("a")');
     const early = await geometry();
     await settle();
     const late = await geometry();
-    check(`switch back #${round} ends at the bottom`, late.gap <= 1 && late.image > 0 && late.mermaid, { early, late });
+    const returned = await evaluate(`(() => {
+      const kept = document.querySelector('[data-thread]') === window.__scrollport;
+      const disposed = !window.__previousBody.isConnected;
+      delete window.__scrollport;
+      delete window.__previousBody;
+      return { kept, disposed };
+    })()`);
+    check(`switch back #${round} keeps the scrollport and follows its growing tail`,
+      returned.kept && returned.disposed && late.gap <= 1 && late.image > 0 && late.mermaid, { ...returned, early, late });
   }
 
   // WebKit can deliver the last programmatic scroll between a wheel-up and its native displacement. A resize in
@@ -133,6 +163,8 @@ try {
   ws.close();
   chrome.kill();
   images.close();
+  await sleep(300);
+  rmSync(profile, { recursive: true, force: true });
 }
 if (failures.length) { console.log(`\n${failures.length} check(s) failed`); process.exit(1); }
 console.log('\nall checks passed');

@@ -191,6 +191,32 @@ impl Inbound for PluginInbound {
         (_, None) => Err(RpcError::new(-32000, "the engine is closing")),
         (Some(list), Some(rt)) => rt.set_live_providers(&self.id, list).map(|n| json!({ "providers": n })).map_err(|e| RpcError::new(-32602, e)),
       },
+      // Remote-access relay overlay (`relays/set`) and read-only status (`relays/status`)
+      "relays/set" => {
+        let Some(rt) = self.runtimes.upgrade() else {
+          return Box::pin(async { Err(RpcError::new(-32000, "the engine is closing")) });
+        };
+        let (id, hash) = (self.id.clone(), self.want.hash.clone());
+        return Box::pin(async move {
+          let t = Instant::now();
+          while !rt.has_relay_host() && rt.host_coming.load(Ordering::Relaxed) && t.elapsed() < HOST_CALL_WAIT {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+          }
+          rt.set_live_relays(&id, &hash, &params).await.map_err(|e| RpcError::new(-32602, e))
+        });
+      }
+      "relays/status" => {
+        let Some(rt) = self.runtimes.upgrade() else {
+          return Box::pin(async { Err(RpcError::new(-32000, "the engine is closing")) });
+        };
+        return Box::pin(async move {
+          let t = Instant::now();
+          while !rt.has_relay_host() && rt.host_coming.load(Ordering::Relaxed) && t.elapsed() < HOST_CALL_WAIT {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+          }
+          rt.relay_status().await.map_err(|e| RpcError::new(-32000, e))
+        });
+      }
       // The schedules this process sets itself, replacing its last list; answered with when each runs next
       "schedules/set" => match (params.get("schedules").and_then(Value::as_array), self.runtimes.upgrade()) {
         (None, _) => Err(RpcError::new(-32602, "`schedules` must be an array")),

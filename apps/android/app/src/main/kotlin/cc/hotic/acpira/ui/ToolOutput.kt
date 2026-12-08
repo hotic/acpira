@@ -12,7 +12,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -372,10 +371,58 @@ internal fun DiffBlockView(lines: List<DiffLine>, title: String, source: DiffSou
   ) {
     CodeCap {
       BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val viewport = maxWidth
-        Box(Modifier.horizontalScroll(rememberScrollState())) {
-          Column(Modifier.width(IntrinsicSize.Max).widthIn(min = viewport).padding(vertical = Metrics.gapHalf)) {
-            DiffRows(display, tokens)
+        val viewport = if (constraints.hasBoundedWidth) constraints.maxWidth else 0
+        val visible = remember(display) {
+          display.mapIndexedNotNull { i, d -> if (d.kind == DiffLine.Kind.hunk && (i == 0 || i == display.size - 1)) null else i to d }
+        }
+        val geometry = remember { DiffRowGeometry() }
+        val line = Palette.line
+        val addTint = Palette.diffAdd
+        val delTint = Palette.diffDel
+        // Measure rows directly without IntrinsicSize.Max: maxIntrinsicWidth is unclamped and overflows Compose's
+        // 262,142 px Constraints limit on multi-KB single-line diffs, while direct measure lets Text clamp safely.
+        Layout(
+          modifier = Modifier.horizontalScroll(rememberScrollState()).drawBehind {
+            val hairPx = Metrics.hairline.toPx()
+            val hunkPad = Metrics.gapHalf.toPx()
+            val ys = geometry.ys
+            val hs = geometry.heights
+            val ks = geometry.kinds
+            for (idx in ys.indices) {
+              val y = ys[idx].toFloat()
+              val h = hs[idx].toFloat()
+              when (ks[idx]) {
+                DiffLine.Kind.add -> drawRect(addTint, topLeft = Offset(0f, y), size = Size(size.width, h))
+                DiffLine.Kind.del -> drawRect(delTint, topLeft = Offset(0f, y), size = Size(size.width, h))
+                DiffLine.Kind.hunk -> {
+                  drawRect(line, topLeft = Offset(0f, y + hunkPad), size = Size(size.width, hairPx))
+                  drawRect(line, topLeft = Offset(0f, y + h - hunkPad - hairPx), size = Size(size.width, hairPx))
+                }
+                else -> {}
+              }
+            }
+          },
+          content = { DiffRows(visible, tokens) },
+        ) { measurables, _ ->
+          val padY = Metrics.gapHalf.roundToPx()
+          val loose = Constraints()
+          val placeables = measurables.map { it.measure(loose) }
+          val ys = IntArray(placeables.size)
+          val hs = IntArray(placeables.size)
+          val ks = Array(placeables.size) { visible.getOrNull(it)?.second?.kind ?: DiffLine.Kind.ctx }
+          var maxW = viewport
+          var y = padY
+          placeables.forEachIndexed { idx, p ->
+            ys[idx] = y
+            hs[idx] = p.height
+            if (p.width > maxW) maxW = p.width
+            y += p.height
+          }
+          geometry.ys = ys
+          geometry.heights = hs
+          geometry.kinds = ks
+          layout(maxW, y + padY) {
+            placeables.forEachIndexed { idx, p -> p.placeRelative(0, ys[idx]) }
           }
         }
       }
@@ -383,35 +430,30 @@ internal fun DiffBlockView(lines: List<DiffLine>, title: String, source: DiffSou
   }
 }
 
+/** Row slots from the last measure, so add/del tints and hunk hairlines span the full scrolled width */
+private class DiffRowGeometry {
+  var ys = IntArray(0)
+  var heights = IntArray(0)
+  var kinds = emptyArray<DiffLine.Kind>()
+}
+
 @Composable
-private fun DiffRows(display: List<DiffLine>, tokens: List<List<CodeToken>?>? = null) {
+private fun DiffRows(visible: List<Pair<Int, DiffLine>>, tokens: List<List<CodeToken>?>? = null) {
   val density = LocalDensity.current
   val ch = with(density) { (WebType.mono.fontSize.toPx() * WebType.ch).toDp() }
   val number = ch * NUMBER_CH
   val sign = ch * SIGN_CH
-  val line = Palette.line
-  val hairPx = with(density) { Metrics.hairline.toPx() }
-  display.forEachIndexed { i, d ->
+  for ((i, d) in visible) {
     if (d.kind == DiffLine.Kind.hunk) {
-      // A leading or trailing hunk header is not drawn
-      if (i == 0 || i == display.size - 1) return@forEachIndexed
       Box(
-        Modifier.fillMaxWidth().padding(vertical = Metrics.gapHalf).height(WebMetrics.diffHunk).drawBehind {
-          drawRect(line, size = Size(size.width, hairPx))
-          drawRect(line, topLeft = Offset(0f, size.height - hairPx), size = Size(size.width, hairPx))
-        },
+        Modifier.padding(vertical = Metrics.gapHalf).height(WebMetrics.diffHunk),
         contentAlignment = Alignment.CenterStart,
       ) {
         Text("···", color = Palette.fg3, style = WebType.text3, textAlign = TextAlign.Center, modifier = Modifier.width(number + sign))
       }
     } else {
-      val tint = when (d.kind) {
-        DiffLine.Kind.add -> Palette.diffAdd
-        DiffLine.Kind.del -> Palette.diffDel
-        else -> Color.Transparent
-      }
       Row(
-        Modifier.fillMaxWidth().heightIn(min = WebMetrics.codeOutputLine).background(tint),
+        Modifier.heightIn(min = WebMetrics.codeOutputLine),
         verticalAlignment = Alignment.CenterVertically,
       ) {
         Text(

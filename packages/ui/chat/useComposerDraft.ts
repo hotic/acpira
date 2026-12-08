@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Draft } from '@acpira/shared/transcript';
 
 // Unsent drafts by session id. Each session has its own composer state: switching away parks what was typed / pasted here, switching back
@@ -61,29 +61,66 @@ export function parkDraftText(draftKey: string, text: string) {
   DRAFTS.set(draftKey, { text, drafts: DRAFTS.get(draftKey)?.drafts ?? [] });
 }
 
-export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }) {
+interface DraftState {
+  key: string | undefined;
+  text: string;
+  drafts: Draft[];
+}
+
+function readDraft(draftKey?: string, editText?: string): DraftState {
   const parked = draftKey ? DRAFTS.get(draftKey) : undefined;
+  return { key: draftKey, text: parked?.text ?? editText ?? '', drafts: parked?.drafts ?? [] };
+}
+
+export function useComposerDraft(draftKey?: string, editText?: string, main?: { focus: () => void; empty?: () => boolean; write?: (text: string, replace: boolean) => void }) {
   // An inline history editor parks under its own key too, so what was typed there outlives a click elsewhere and wins over the
   // original message text on the next open
-  const [text, setText] = useState(parked?.text ?? editText ?? '');
-  const [drafts, setDrafts] = useState<Draft[]>(parked?.drafts ?? []);
+  const [state, setState] = useState<DraftState>(() => readDraft(draftKey, editText));
+  let current = state;
+  if (state.key !== draftKey) {
+    // Switching sessions without unmounting the composer loads the target draft at once and never writes the previous
+    // session's text under the new key
+    current = readDraft(draftKey, editText);
+    setState(current);
+  }
+  const keyRef = useRef(draftKey);
+  keyRef.current = draftKey;
+  const editRef = useRef(editText);
+  editRef.current = editText;
+  const setText = useCallback((next: string | ((cur: string) => string)) => {
+    const key = keyRef.current;
+    setState(prev => {
+      const base = prev.key === key ? prev : readDraft(key, editRef.current);
+      const text = typeof next === 'function' ? next(base.text) : next;
+      return { key, text, drafts: base.drafts };
+    });
+  }, []);
+  const setDrafts = useCallback((next: Draft[] | ((cur: Draft[]) => Draft[])) => {
+    const key = keyRef.current;
+    setState(prev => {
+      const base = prev.key === key ? prev : readDraft(key, editRef.current);
+      const drafts = typeof next === 'function' ? next(base.drafts) : next;
+      return { key, text: base.text, drafts };
+    });
+  }, []);
   useEffect(() => {
-    if (!draftKey) return;
-    if (text || drafts.length) DRAFTS.set(draftKey, { text, drafts }); else DRAFTS.delete(draftKey);
-  }, [draftKey, text, drafts]);
+    if (!draftKey || state.key !== draftKey) return;
+    if (state.text || state.drafts.length) DRAFTS.set(draftKey, { text: state.text, drafts: state.drafts });
+    else DRAFTS.delete(draftKey);
+  }, [draftKey, state.key, state.text, state.drafts]);
   const isMain = !!main;
   const focus = main?.focus;
   const empty = main?.empty;
   const write = main?.write;
   useEffect(() => {
     if (!isMain || !focus) return;
-    const own: Sink = { update: u => setDrafts(u), focus, empty, write, key: draftKey };
+    const own: Sink = { update: u => setDrafts(u), focus, empty, write, get key() { return keyRef.current; } };
     sink = own;
     for (const u of pending.splice(0)) setDrafts(u);
     if (pendingFocus) { pendingFocus = false; focus(); }
     return () => { if (sink === own) sink = undefined; };
-  }, [isMain, focus, empty, write, draftKey]);
-  return { text, setText, drafts, setDrafts };
+  }, [isMain, focus, empty, write, draftKey, setDrafts]);
+  return { text: current.text, setText, drafts: current.drafts, setDrafts };
 }
 
 // What an inline editor parked under this key, read when its card renders closed

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { LOCALES, translate } from '@acpira/shared/i18n';
-import { AskShieldGlyph, AutoEditShieldGlyph, AutoShieldGlyph, CodeGlyph, FullAccessShieldGlyph, SmartGlyph } from '../chat/modeGlyphs';
-import { accessIcon, modeIcon, modeLabel } from '../chat/modeIcons';
+import { AskShieldGlyph, AutoEditShieldGlyph, AutoShieldGlyph, CodeGlyph, FullAccessShieldGlyph, PlanGlyph, SmartGlyph, WorkspaceGlyph } from '../chat/modeGlyphs';
+import { accessIcon, modeHint, modeIcon, modeLabel, modeName } from '../chat/modeIcons';
 import { setLocale } from '../i18n';
 
 afterEach(() => setLocale('en'));
@@ -59,11 +59,35 @@ describe('ACP mode presentation', () => {
     expect(modeLabel({ id: 'toString', name: 'Custom' })).toBe('Custom');
   });
 
+  it('reads an ask mode classed as the standard approval level as asking first, not as the question mode', () => {
+    // FX's `ask` (the engine classes its modes) next to Devin's read-only `ask`
+    const fx = { id: 'ask', name: 'Ask', kind: 'standard' };
+    for (const locale of LOCALES) {
+      setLocale(locale);
+      expect(modeLabel(fx)).toBe(translate(locale, 'composer.access.ask'));
+      expect(modeLabel({ id: 'ask', name: 'Ask' })).toBe(translate(locale, 'composer.modeShort.ask'));
+      expect(modeLabel({ id: 'full-access', name: 'Full access', kind: 'full_access' })).toBe(translate(locale, 'composer.modeShort.full'));
+    }
+    expect(modeIcon(fx)).toBe(AskShieldGlyph);
+    expect(modeIcon({ id: 'ask', name: 'Ask' })).not.toBe(AskShieldGlyph);
+  });
+
   it('gives the adapter full-access classification priority over an ordinary mode ID or name', () => {
     setLocale('zh-CN');
     const mode = { id: 'code', name: 'Code', kind: 'full_access' };
     expect(modeLabel(mode)).toBe('完全访问');
     expect(modeIcon(mode)).toBe(FullAccessShieldGlyph);
     expect(modeIcon({ id: 'custom', name: 'Custom', kind: 'full_access' })).toBe(FullAccessShieldGlyph);
+  });
+
+  it('maps Droid spec and Hermes modes to their actual working mode and access glyphs', () => {
+    setLocale('zh-CN');
+    const spec = { id: 'spec', name: 'Spec', description: 'Read-only planning' };
+    expect(modeLabel(spec)).toBe('计划模式');
+    expect(modeName(spec)).toBe('计划');
+    expect(modeHint(spec)).toBe(translate('zh-CN', 'composer.modeHint.plan'));
+    expect(modeIcon(spec)).toBe(PlanGlyph);
+    expect(modeIcon({ id: 'accept_edits', name: 'Accept Edits' })).toBe(WorkspaceGlyph);
+    expect(modeIcon({ id: 'dont_ask', name: 'Do not ask' })).toBe(CodeGlyph);
   });
 });

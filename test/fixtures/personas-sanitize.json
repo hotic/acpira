@@ -4,6 +4,7 @@
       "name": "Codex Review",
       "agent": "codex",
       "model": " gpt-6 ",
+      "speed": "fast",
       "mode": "consult",
       "when": "review diffs"
     },
@@ -53,6 +54,7 @@
     {
       "name": "Free Hand",
       "agent": "claude",
+      "fast": false,
       "mode": "bypass"
     },
     {
@@ -71,6 +73,7 @@
       "name": "Odd duty",
       "agent": "codex",
       "duty": "captain",
+      "speed": "broken",
       "changes": "yes"
     },
     {
@@ -83,6 +86,7 @@
       "name": "Sidekick",
       "agent": "acpira",
       "mode": "inherit",
+      "speed": "ultrafast",
       "duty": "executor"
     }
   ],
@@ -92,6 +96,7 @@
       "name": "Codex Review",
       "agent": "codex",
       "model": "gpt-6",
+      "speed": "fast",
       "mode": "consult",
       "when": "review diffs",
       "enabled": true
@@ -149,6 +154,7 @@
       "id": "free-hand",
       "name": "Free Hand",
       "agent": "claude",
+      "speed": "standard",
       "mode": "bypass",
       "when": "",
       "enabled": true
@@ -192,6 +198,7 @@
       "id": "sidekick-2",
       "name": "Sidekick",
       "agent": "acpira",
+      "speed": "ultrafast",
       "mode": "inherit",
       "when": "",
       "enabled": true,

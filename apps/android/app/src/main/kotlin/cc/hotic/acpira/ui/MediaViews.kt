@@ -334,10 +334,17 @@ fun ImageSlot(source: MediaSource?, name: String?) {
 @Composable
 fun ImageCard(width: Dp, modifier: Modifier = Modifier, fill: @Composable () -> Unit, content: @Composable () -> Unit) {
   val shape = RoundedCornerShape(Metrics.rMd)
-  Box(Modifier.fillMaxWidth()) {
+  BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // Cap to the column before widthIn packs into Constraints: an extreme aspect ratio overflows Compose's
+    // 262,142 px SizeNode limit before intersecting with the parent's maxWidth.
+    val bounded = if (constraints.hasBoundedWidth) {
+      if (width.value.isFinite() && width < maxWidth) width.coerceAtLeast(Metrics.s0) else maxWidth
+    } else {
+      if (width.value.isFinite()) width.coerceIn(Metrics.s0, Metrics.contentW) else Metrics.agentImage
+    }
     Box(
       Modifier
-        .widthIn(max = width)
+        .widthIn(max = bounded)
         .fillMaxWidth()
         .height(Metrics.agentImage)
         .clip(shape)
@@ -382,7 +389,7 @@ fun ImageResults(block: ToolCallBlock, grouped: Boolean = false) {
       if (widget != null && session != null) {
         val loader = media.loader
         androidx.compose.runtime.key(widget.uriOrBlob) {
-          WidgetBlock {
+          WidgetBlock(title = block.target) {
             val blob = loader.blobName(session, widget.blob, widget.uri) ?: throw MediaLoader.Failure("not staged")
             loader.text(session, blob)
           }

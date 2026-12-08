@@ -458,6 +458,9 @@ export interface ChannelGroup {
   options: SessionOption[];
 }
 
+export enum SpeedTier { Standard = 'Off', Fast = 'Fast', UltraFast = 'Ultra Fast' }
+export enum FastControlKind { Toggle, Tiers }
+
 export class ComposerControls {
   static readonly sidekickCategory: string = '_sidekick';
   static readonly sidekickEffortCategory: string = '_sidekick_effort';
@@ -698,26 +701,37 @@ export class ComposerControls {
     return p.efforts.length > 1 || p.offId !== undefined;
   }
 
-  private static fastOptionId(c: ConfigControl): string | undefined {
-    if (c.type === 'boolean' || c.options.length !== 2 || !c.options.some((o: SessionOption) => o.id === 'standard')) {
-      return undefined;
+  static speedTier(id: string | undefined): SpeedTier | undefined {
+    switch (id) {
+      case 'standard': case 'default': case 'off': return SpeedTier.Standard;
+      case 'fast': case 'priority': return SpeedTier.Fast;
+      case 'ultrafast': return SpeedTier.UltraFast;
+      default: return undefined;
     }
-    return c.options.find((o: SessionOption) => o.id === 'fast' || o.id === 'ultrafast')?.id;
   }
 
-  static isFast(c: ConfigControl): boolean {
+  static fastKind(c: ConfigControl): FastControlKind | undefined {
     if (c.type === 'boolean') {
-      return /(^|[\s_-])fast($|[\s_-])/i.test(c.id) || /^fast( mode)?$/i.test(c.name);
+      const fast = c.category === ComposerControls.sidekickFastCategory || /(^|[\s_-])fast($|[\s_-])/i.test(c.id) || /^fast( mode)?$/i.test(c.name);
+      return fast ? FastControlKind.Toggle : undefined;
     }
-    return ComposerControls.fastOptionId(c) !== undefined;
+    const tiers = c.options.map((o: SessionOption) => ComposerControls.speedTier(o.id));
+    if (tiers.includes(undefined) || !tiers.includes(SpeedTier.Standard) || !tiers.some(t => t !== SpeedTier.Standard)) {
+      return undefined;
+    }
+    return tiers.length === 2 && !tiers.includes(SpeedTier.UltraFast) ? FastControlKind.Toggle : FastControlKind.Tiers;
   }
 
   static fastOn(c: ConfigControl): boolean {
-    return c.value === (c.type === 'boolean' ? 'true' : (ComposerControls.fastOptionId(c) ?? 'fast'));
+    return c.type === 'boolean' ? c.value === 'true' : (ComposerControls.speedTier(c.value) ?? SpeedTier.Standard) !== SpeedTier.Standard;
   }
 
   static fastValue(c: ConfigControl, on: boolean): string {
-    return c.type === 'boolean' ? `${on}` : on ? (ComposerControls.fastOptionId(c) ?? 'fast') : 'standard';
+    if (c.type === 'boolean') {
+      return `${on}`;
+    }
+    return c.options.find((o: SessionOption) => (ComposerControls.speedTier(o.id) !== SpeedTier.Standard) === on)?.id ??
+      (on ? 'fast' : 'standard');
   }
 
   static split(options: ConfigControl[]): ControlSplit {

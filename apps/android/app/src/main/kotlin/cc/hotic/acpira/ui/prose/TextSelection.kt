@@ -103,12 +103,11 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
   var menu by remember { mutableStateOf(false) }
   // The block handed to range selection (Select text) until its selection is dropped
   var selecting by remember { mutableStateOf(false) }
-  val state = rememberSelectionState()
-  // The block's views move between the plain and the selecting tree, so a selection keeps their state (a code card's
-  // scroll, a loaded image)
+  // Only preserve subtree state across plain <-> selecting swaps for blocks that own scroll/media state
+  val keepState = block is MdBlock.Code || block is MdBlock.Table ||
+    (block is MdBlock.Paragraph && block.inlines.any { it is MdInline.Image })
   val current by rememberUpdatedState(content)
-  val body = remember { movableContentOf { current() } }
-  val bounds = remember { arrayOfNulls<Rect>(1) }
+  val movable = if (keepState) remember { movableContentOf { current() } } else null
   // The long-press detector takes the block's taps too: an older reply's tap (its action row) is passed on from here
   val replyTap by rememberUpdatedState(cc.hotic.acpira.ui.LocalReplyTap.current)
   // The web link the press landed on (InlineText reports it), and the one the open menu leads with
@@ -120,8 +119,10 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
     link = press.url
     menu = true
   }
+  val bounds = if (selecting) remember { arrayOfNulls<Rect>(1) } else null
   Box(
-    Modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() }.then(if (selecting) Modifier else Modifier
+    if (selecting) Modifier.onGloballyPositioned { bounds!![0] = it.boundsInRoot() }
+    else Modifier
       // Ahead of the text below on the way down: a press that reaches no link leaves none behind. A link takes its
       // press for its own tap, so the long press below never sees one on a link: that one is timed here. Either way the
       // release of a long press is taken before the link sees it (a Compose link opens on any release, however late)
@@ -155,10 +156,16 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
           onLongPress = { longPress() },
           onTap = { replyTap?.invoke() },
         )
-      }),
+      },
   ) {
     CompositionLocalProvider(LocalLinkPress provides press) {
-      if (selecting) SelectableBlock(block, onQuote, state, body) else body()
+      if (selecting) {
+        val state = rememberSelectionState()
+        SelectableBlock(block, onQuote, state) { if (movable != null) movable() else content() }
+        SelectAllWhile(true, state, { bounds!![0] }) { selecting = false }
+      } else {
+        if (movable != null) movable() else content()
+      }
     }
     AppMenu(expanded = menu, onDismiss = { menu = false }) {
       // Only the preview is shortened: Copy and Quote take the complete block
@@ -184,7 +191,6 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
       }
     }
   }
-  SelectAllWhile(selecting, state, { bounds[0] }) { selecting = false }
 }
 
 /**

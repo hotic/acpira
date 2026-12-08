@@ -58,6 +58,10 @@
 .acp-prose hr { height: 1px; margin: var(--gap) 0; border: 0; background: var(--conversation-line); }
 .acp-prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .acp-prose a:hover { filter: brightness(1.1); }
+/* A shortcut scales with the surrounding text, one notch smaller. Tight leading lets the paragraph set the line height. */
+.acp-prose code[data-inline-shortcut] { font-family: inherit; font-size: 0.94em; line-height: 1; white-space: nowrap; }
+.acp-prose .inline-shortcut-glyph, .acp-prose .inline-shortcut-glyph > svg { width: 1em; }
+.acp-prose .inline-shortcut-glyph > svg { height: 1em; }
 /* A link around inline code ([`symbol`](file…#L12)): an underline would cut through the chip's lower padding, so the
    chip carries the link instead, tinted, and the underline appears only on hover / focus like the code links in Link.tsx */
 .acp-prose a:has(> code) { text-decoration: none; }

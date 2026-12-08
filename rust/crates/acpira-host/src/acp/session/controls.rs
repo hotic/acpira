@@ -727,7 +727,8 @@ impl AcpSession {
   /// Model sources and catalogue-narrowed efforts over whatever the agent last sent, plus Claude's Ultra level and the
   /// host's sidekick select
   pub(crate) fn refine_controls(&self, c: &mut Core) {
-    refine_controls(&self.agent, &mut c.state.controls.options, &c.model_facts);
+    self.vendor.tidy_modes(&mut c.state.controls.modes);
+    refine_controls(self.deps.registry.protocol_id(&self.agent), &mut c.state.controls.options, &c.model_facts);
     self.place_ultracode(c);
     self.place_host_sidekick(c);
     self.place_access(c);

@@ -149,10 +149,10 @@ final class MediaLoader {
   static let budget = 96 << 20
   static let limit = 64
 
-  private let fetch: BlobFetch
-  private let stage: Stage?
+  private var fetch: BlobFetch
+  private var stage: Stage?
   private let web: WebFetch
-  private let download: Download?
+  private var download: Download?
   private let cache: MediaCache<MediaSource, DecodedImage>
   /// The blob each file source was last staged as: its image shows at once while the engine checks the file again
   private var stagedAs: [MediaSource: MediaSource] = [:]
@@ -171,6 +171,15 @@ final class MediaLoader {
       return data
     }
     cache = MediaCache(budget: budget, limit: limit, cost: \.cost)
+  }
+
+  /// A new wire to the same computer takes the loader over (`EngineLink.inherit`): the rows keep the loader they hold
+  /// and the images it keeps, and what it fetches from here on goes over that wire. A load still under way on the old
+  /// wire fails with it, as it did
+  func rebind(fetch: @escaping BlobFetch, stage: Stage?, download: Download?) {
+    self.fetch = fetch
+    self.stage = stage
+    self.download = download
   }
 
   /// The demo's loader: blob names read the fixtures' bundled files, nothing is staged

@@ -24,7 +24,7 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - 1.0.18 advertises `reasoning_effort` / `thought_level` only when the catalog entry declares `reasoning_efforts`; a custom alias without it rejects effort with `-32602`, and legacy `set_model` can ack an ignored `_meta.reasoningEffort`. Never infer success from an ack.
 - 1.0.18 reports a failed turn as JSON-RPC `-32603` with the provider text in `data`, and keeps answering `-32603` on a live but broken session (hence reconnect on second Retry). An unknown `-m` model is silently ignored; `-m` goes before `stdio`. Unknown session ids answer `-32602`.
 - 1.0.62 signed out: `authMethods` lists `xai.api_key` before `grok.com` (sorted last, so the notice leads with sign-in), `session/new` succeeds, and the prompt fails `-32603` with `Unauthorized (401) … Invalid or expired credentials` in `data`; `is_auth` counts that text as a login failure.
-- 1.0.18 sends no `usage_update`; prompt `_meta.usage` is per prompt, not context. Context comes from `_x.ai/session/info` (`grokUsage`). 1.0.62 also splits it into parts, some counted inside the messages; the sums do not add up to `used` (a fresh session reports `used` as the system prompt alone), so the report scales them into it (`context_estimate.rs` `grok_known`).
+- 1.0.18 sends no `usage_update`; prompt `_meta.usage` is per prompt, not context. Context comes from `_x.ai/session/info` (`grokUsage`). 1.0.62 also splits it into parts, some counted inside the messages; the sums do not add up to `used` (a fresh session reports `used` as the system prompt alone), hence `context_estimate.rs` `grok_known`.
 - Image generation `image_gen` / `image_edit` (1.0.18) results name the saved file's path (binary strings only, never seen on the wire); `normalize.rs`.
 
 ## Kimi
@@ -32,7 +32,7 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - `session/new` auth (`ensureAuthed`) checks only the provider behind `default_model` in `config.toml`, then any OAuth login, so a working custom provider still gets `-32000` when `default_model` is `managed:kimi-code` with no OAuth cache. The reason is only on stderr.
 - `kimi acp` takes no `-m`; `KIMI_CODE_HOME` swaps the whole config dir. Unknown session ids answer `-32602`.
 - 0.41.0 advertises thinking low / high / max and sends `usage_update` asynchronously after the prompt response (probes must stay alive for it). It sends both `modes` and a `category=mode` option; the option is a duplicate.
-- Model switches leave the previous thinking value appended when the new model lacks it; `presentReasoning` drops the stranger and `syncThought` writes a native value.
+- Model switches leave the previous thinking value appended when the new model lacks it; `presentReasoning` drops the stranger and `sync_thought` writes a native value.
 - **Failed turns** (0.41.0, 2.1.1 source): any failure but auth answers a plain `end_turn` with no output; only `provider.filtered` becomes `refusal`. The cause is only in its `wire.jsonl` (`vendors/kimi_failure.rs`). Upstream fix MoonshotAI/kimi-code#3161 still open.
 - Subagents (0.41.0) are the `receipt` tier: the `Agent` tool with result text only.
 
@@ -63,8 +63,8 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 ## Pi (pi-acp)
 
 - pi-acp 0.0.33 spawns `pi --mode rpc`: `loadSession` + list / delete (no resume; `delete` removes pi's file and is deliberately unused), auth `pi_terminal_login`. Modes duplicate `thought_level` (`controls.ignoreModes`); every thought_level pick is echoed as `current_mode_update`.
-- The thinking list is hard-coded in the adapter, not pi's per-model levels, and pi 0.86.0 clamps unsupported picks. `pi_facts` (`acp/agents/model_sources.rs`) recomputes pi's levels from `models-store.json`, `models.json` and `modelOverrides`.
-- No `usage_update` and no prompt usage; `contextUsage` never leaves the adapter. `vendors/pi_usage.rs` reads pi's session `.jsonl` (via `~/.pi/pi-acp/session-map.json`) and reimplements `getContextUsage`; matched pi 0.86.0 `get_session_stats` on real files.
+- The thinking list is hard-coded in the adapter, not pi's per-model levels, and pi 0.86.0 clamps unsupported picks. `pi_facts` (`acp/probe/model_sources.rs`) recomputes pi's levels from `models-store.json`, `models.json` and `modelOverrides`.
+- No `usage_update` and no prompt usage; `contextUsage` never leaves the adapter. `vendors/pi_usage.rs` reads pi's session `.jsonl` (via `~/.pi/pi-acp/session-map.json`) and reimplements `getContextUsage`.
 - Trap: after a compaction with no reply yet pi reports `tokens: null`; the host estimates instead, deliberately. The session file appears only with the first reply, so a fresh session has no usage.
 - The startup prelude arrives as an `agent_message_chunk` a tick after the `session/new` response and in `_meta.piAcp.startupInfo`; it is dropped once by text match, and content before a session id exists is dropped. `quietStartup` removes it at the source.
 - Compaction and provider retries arrive as whole prose chunks (`Context nearing limit…`, `Compaction completed.\nTokens before: N`, `Retrying (attempt N/M…)`, `Retry finished, resuming.`); `compaction_text.rs` / `retry_text.rs` map them (0.0.33 source). The retry end line appears even when the last attempt failed.
@@ -79,3 +79,12 @@ How each external agent CLI behaves on the ACP wire, with the version observed. 
 - `default` never asks before writes or edits, only before bash.
 - Plan approval is a form `elicitation/create` from its `propose` tool, not a permission request; refusing or refining keeps plan mode on and the agent proposes again in the same turn. That is why a consult round in `plan` can loop (`docs/acp-agents-compat.md`).
 - The `terminal` auth method (`--acp-terminal-auth`) is offered only to a client advertising `auth.terminal`.
+
+## FX (fx)
+
+- fx 0.0.18, `fx acp`. Signed out, `initialize` itself fails -32600 naming `fx login`, with no `authMethods`: `is_auth` reads the text.
+- `ask` is ask-before-acting, not another CLI's read-only `ask` (`Vendor::mode_writes`); `full-access` is bypass. Modes carry `_meta.fx.permissionMode` and no kind, so `tidy_modes` classes them. `provider` and `model` also share `category: model`; `tidy_controls` drops the provider's.
+- A mode pick is saved to `~/.fx/settings.json` (`permission_mode`) and starts every later session in any project. `auto` asks for neither shell nor writes; `ask` offers allow once / allow this tool for the session / reject.
+- Tool rows carry native kinds and rawInput. `edit_file` has old / new strings but no result diff; shell completion has a top-level `command_result`. Prompt usage is per turn; no `usage_update` was seen.
+- Steering: advertise `_meta.fx.steering`, then send a text-only prompt (≤64 KiB) with `_meta.fx.steer: true`. A live user chunk echoes the request id when the model takes it; replay has no request id. The RPC settles with the turn as `absorbed` or `dropped`; a turn that ended first answers -32600. The main session requeues undelivered input; a summoned round reports the refusal to its caller. A marked prompt that reaches an idle FX starts a separate native turn with its own usage.
+- A client stdio MCP server starts on the first prompt, not `session/new`. Cancel, resume and list import passed on macOS; Linux glibc handshakes the same. The remaining open items are in `docs/acp-agents-compat.md`.

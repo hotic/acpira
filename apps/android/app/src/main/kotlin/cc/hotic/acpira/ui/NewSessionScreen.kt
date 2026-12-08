@@ -57,6 +57,7 @@ import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.NewSessionDraft
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.commands
+import cc.hotic.acpira.store.personas
 
 /**
  * A new session (apps/ios Sessions/NewSessionScreen.swift): the agent's mark in the middle with its name and the folder
@@ -83,6 +84,8 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   val chat = model.startsChat(cwd)
   val composer = draft.composer
   val goo = remember { Goo() }
+  // `@` and the summon beans offer the personas before the first prompt too (ChatScreen)
+  val personas = remember(model.settings, model.agents) { model.personas }
   val info = model.agent(agent)
   // The agent ring (AgentRing): out or not, the picked agent while its mark flies in, and the hero's name and folder
   // held back until that mark lands or the bubbles are home
@@ -166,8 +169,8 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
         },
         onToast = model::showToast,
         // The agent's newest session's commands give the draft its `/` list, since the CLI only starts with the first
-        // prompt; no session yet to search files in
-        assist = ComposerAssist(commands = model.commands(agent, cwd)),
+        // prompt; `@` summons the personas, but there is no session yet to search files in
+        assist = ComposerAssist(commands = model.commands(agent, cwd), personas = personas),
       )
       }
     },

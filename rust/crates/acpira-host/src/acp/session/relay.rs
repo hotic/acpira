@@ -65,8 +65,15 @@ const PACK_NAME: &str = "handoff-pack.md";
 /// `spec`
 pub(crate) const READ_ONLY_MODES: [&str; 4] = ["read-only", "plan", "ask", "spec"];
 /// Modes that skip the CLI's own approvals: Claude `bypassPermissions`, Codex `agent-full-access`, Devin `bypass`,
-/// Antigravity / Kimi `yolo`, Droid `auto-high`; a mode the agent marks `_meta.kind` `full_access` counts too
-pub(crate) const BYPASS_MODES: [&str; 5] = ["bypassPermissions", "agent-full-access", "bypass", "yolo", "auto-high"];
+/// Antigravity / Kimi `yolo`, Droid `auto-high`, fx `full-access`; a mode the agent marks `_meta.kind` `full_access`
+/// counts too
+pub(crate) const BYPASS_MODES: [&str; 6] = ["bypassPermissions", "agent-full-access", "bypass", "yolo", "auto-high", "full-access"];
+
+/// Whether `agent`'s mode `id` only reads: one of `READ_ONLY_MODES`, unless that id is a permission level in this CLI
+/// (`Vendor::mode_writes`)
+pub(crate) fn is_read_only_mode(agent: &str, id: &str) -> bool {
+  READ_ONLY_MODES.contains(&id) && !crate::acp::vendors::Vendor::of(agent).mode_writes(id)
+}
 const MODEL_KEYS: [&str; 1] = ["model"];
 const MODE_KEYS: [&str; 1] = ["mode"];
 
@@ -142,6 +149,8 @@ pub(crate) struct RelayProc {
   /// Whether this child process has started a prompt yet (false while `session/new` or `session/resume` flushes notices)
   pub(super) turn_seen: bool,
   activity: watch::Sender<steer::PromptActivity>,
+  /// FX echoes the RPC id when a running model actually takes a steering message.
+  fx_guidance: HashMap<i64, (String, steer::Guidance)>,
   pub(crate) host: HostRun,
 }
 
@@ -379,6 +388,11 @@ impl ClientHandlers for RelayHandlers {
       return;
     }
     if let Some(s) = self.session.upgrade() {
+      if let Some(id) = params.pointer("/update/_meta/fx/steering/requestId").and_then(Value::as_i64)
+        && params.pointer("/update/sessionUpdate").and_then(Value::as_str) == Some("user_message_chunk")
+      {
+        s.fx_guidance_echo(&self.thread, self.id, &params, id);
+      }
       if let Some(activity) = params.get("update").and_then(steer::PromptActivity::of)
         && let Some(rp) = s.core.lock().relays.procs.get(&self.thread)
         && params["sessionId"].as_str() == Some(rp.peer.as_str())
@@ -603,11 +617,11 @@ mod tests {
     };
     let plain = json!({ "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }] } });
     let claude = json!({ "modes": { "currentModeId": "default", "availableModes": [{ "id": "default" }, { "id": "plan" }] } });
-    assert!(controls::sidekick_unbound(&plain, &persona("sidekick"), Consult).is_some());
-    assert!(controls::sidekick_unbound(&plain, &persona("sidekick"), Work).is_none());
-    assert!(controls::sidekick_unbound(&claude, &persona("sidekick"), Consult).is_none());
+    assert!(controls::sidekick_unbound(&plain, &persona("sidekick"), "claude", Consult).is_some());
+    assert!(controls::sidekick_unbound(&plain, &persona("sidekick"), "claude", Work).is_none());
+    assert!(controls::sidekick_unbound(&claude, &persona("sidekick"), "claude", Consult).is_none());
     // Any other persona's consult goes on with a note
-    assert!(controls::sidekick_unbound(&plain, &persona("reviewer"), Consult).is_none());
+    assert!(controls::sidekick_unbound(&plain, &persona("reviewer"), "claude", Consult).is_none());
   }
 
   #[test]
@@ -623,6 +637,18 @@ mod tests {
     ] }] });
     assert_eq!(bypass_modes(&select), ["agent-full-access"]);
     assert!(bypass_modes(&json!({ "modes": { "availableModes": [{ "id": "agent" }, { "id": "plan" }] } })).is_empty());
+    // fx 0.0.18 marks none of its modes
+    let fx = json!({ "modes": { "currentModeId": "auto", "availableModes": [{ "id": "auto" }, { "id": "ask" }, { "id": "full-access" }] } });
+    assert_eq!(bypass_modes(&fx), ["full-access"]);
+  }
+
+  #[test]
+  fn ask_is_read_only_except_where_it_is_a_permission_level() {
+    assert!(is_read_only_mode("devin", "ask"));
+    assert!(is_read_only_mode("some-custom-agent", "ask"));
+    assert!(!is_read_only_mode("fx", "ask"));
+    assert!(is_read_only_mode("fx", "plan"));
+    assert!(!is_read_only_mode("devin", "code"));
   }
 
   #[test]
@@ -639,6 +665,13 @@ mod tests {
     assert_eq!(pick_option(Some(&options), &["model"], "claude"), None);
     assert_eq!(current_name(Some(&options), &["model"]).as_deref(), Some("GPT-5.6 Terra"));
     assert_eq!(mode_ids(&json!({ "configOptions": options })), ["build", "plan"]);
+    // fx 0.0.18: `provider` shares the model category and comes first; the select named `model` is the model
+    let fx = json!([
+      { "id": "provider", "category": "model", "currentValue": "gateway", "options": [{ "value": "gateway", "name": "Vercel AI Gateway" }] },
+      { "id": "model", "category": "model", "currentValue": "a/x", "options": [{ "value": "a/x", "name": "X" }, { "value": "a/y", "name": "Y" }] },
+    ]);
+    assert_eq!(pick_option(Some(&fx), &["model"], "y"), Some(("model".into(), "a/y".into())));
+    assert_eq!(current_name(Some(&fx), &["model"]).as_deref(), Some("X"));
   }
 
   #[test]

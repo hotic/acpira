@@ -206,6 +206,16 @@ async fn a_cli_agent_in_a_host_folder_runs_in_the_hosts_engine_and_lists_here() 
   assert_eq!(m.active_id().as_deref(), Some(id.as_str()), "leaving the phone must keep the desktop's view");
   m.m.detach(&phone);
 
+  // Reopening a still-live session after its last peer view detached attaches a new view on the host. The list
+  // subscription must hear that it was read, even though opening it does not start an agent or change its transcript.
+  m.handle(json!({ "type": "deselectSession", "id": id })).await;
+  m.handle(json!({ "type": "setSessionUnread", "id": id, "unread": true })).await;
+  let state = || m.sessions().into_iter().find(|s| s["id"] == id.as_str()).unwrap()["state"].clone();
+  wait(&m, "an unread mark with no peer view", 5000, || state() == "unread").await;
+  m.handle(json!({ "type": "selectSession", "id": id })).await;
+  wait(&m, "the reopened host session", 5000, || m.active().is_some_and(|v| v["id"] == id.as_str())).await;
+  wait(&m, "the list clearing the reopened session's unread mark", 5000, || state().is_null()).await;
+
   // A deletion completes through the list view, so leaving the shown view cannot swallow its receipt. Undo still routes
   // to the host after the id has left its list (and the shown view was detached here).
   m.handle(json!({ "type": "deleteSession", "id": id, "requestId": "host-delete" })).await;
@@ -480,8 +490,12 @@ async fn host_account_metadata_and_actions_never_use_the_local_account_store() {
   let _stop = StopEngines::for_lab(&lab);
   let home = lab.host_home().join(".acpira");
   std::fs::create_dir_all(&home).unwrap();
+  std::fs::write(home.join("settings.json"), r#"{"disabledAgents":["omp","fx"]}"#).unwrap();
   let auth_log = lab.path().join("auth.log");
-  let agents = fake.setting(json!({ "env": { "FAKE_TERMINAL_AUTH": auth_log, "FAKE_FLAG": "agent" } }));
+  let mut agents = fake.setting(json!({ "env": { "FAKE_TERMINAL_AUTH": auth_log, "FAKE_FLAG": "agent" } }));
+  for id in ["omp", "fx"] {
+    agents[id] = agents["fake"].clone();
+  }
   std::fs::write(home.join("agents.json"), serde_json::to_vec(&agents).unwrap()).unwrap();
   let account = |label: &str| json!([{ "id": "same-id", "agent": "fake", "label": label, "addedAt": "2026-01-01T00:00:00.000Z" }]);
   std::fs::write(home.join("accounts.json"), serde_json::to_vec(&account("host@example.test")).unwrap()).unwrap();
@@ -502,13 +516,19 @@ async fn host_account_metadata_and_actions_never_use_the_local_account_store() {
   std::fs::create_dir_all(&work).unwrap();
   // The viewing machine lacks the CLI; only the host's registry may decide whether it can start there.
   let mut local_agents = agents;
-  local_agents["fake"]["command"] = json!("acpira-missing-local-cli-for-remote-test");
+  for id in ["fake", "omp", "fx"] {
+    local_agents[id]["command"] = json!("acpira-missing-local-cli-for-remote-test");
+  }
   let mut opts = crate::session_manager::Opts::with_agents(local_agents, "fake").projects();
   opts.accounts = Some(accounts.clone());
   opts.remote = Some(connections.clone());
   let m = crate::session_manager::Mgr::new(&dir.path().join("sessions"), opts);
   m.init().await;
   assert_eq!(m.m.agents().iter().find(|a| a.id == "fake").unwrap().available, Some(false));
+  // The picker knows the host's offers before any host-owned session supplies remoteAuth.
+  wait(&m, "host offers without a session", 30_000, || connections.views().iter().any(|v| v.launchable_agents.iter().any(|id| id == "fake"))).await;
+  let offers = &connections.views()[0].launchable_agents;
+  assert!(!offers.iter().any(|id| id == "omp" || id == "fx"));
   m.handle(json!({ "type": "newSession", "agent": "fake", "cwd": format!("ssh://example-host{}", work.display()) })).await;
   wait(&m, "host account metadata", 30_000, || m.active().is_some_and(|v| v["remoteAuth"]["accounts"][0]["label"] == "host@example.test")).await;
   let id = m.active_id().unwrap();
@@ -557,6 +577,11 @@ async fn host_account_metadata_and_actions_never_use_the_local_account_store() {
   .await;
   assert_eq!(accounts.list()[0].label, "local@example.test", "identical ids on two hosts must stay isolated");
   assert!(m.events.lock().unwrap().iter().filter(|e| e["type"] == "accounts").all(|e| !e.to_string().contains("host@example.test")));
+
+  // An older picker can still explicitly request a disabled agent. Its host rejects the request without starting it.
+  m.handle(json!({ "type": "newSession", "agent": "omp", "cwd": format!("ssh://example-host{}", work.display()) })).await;
+  wait(&m, "disabled agent refusal from the peer", 15_000, || m.toasts.lock().unwrap().iter().any(|t| t.starts_with("example-host:") && t.contains("Disabled"))).await;
+  assert_eq!(m.active_id().as_deref(), Some(id.as_str()));
 
   // Settings omit sessionId even while a host session is shown.
   m.handle(json!({ "type": "removeAccount", "id": "same-id" })).await;

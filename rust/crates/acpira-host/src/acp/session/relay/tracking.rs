@@ -105,7 +105,7 @@ impl AcpSession {
   pub(crate) fn relay_vendor(&self, session_id: &str) -> Option<crate::acp::vendors::Vendor> {
     let thread = super::thread_of_route(session_id)?;
     let c = self.core.lock();
-    c.tree.relay_latest(thread).map(|r| crate::acp::vendors::Vendor::of(&r.harness.agent))
+    c.tree.relay_latest(thread).map(|r| crate::acp::vendors::Vendor::of(self.deps.registry.protocol_id(&r.harness.agent)))
   }
 
   /// Summoned rounds still running: the session has work in the background even while its own turn is over

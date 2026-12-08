@@ -351,15 +351,43 @@ pub fn tool_defs(alias: &str) -> Vec<Value> {
 /// (`Search tools: acpira Edit`) or another server's `Edit` is none, and a hyphen keeps a word whole, so the server
 /// `acpira-tool` is not Acpira's. `agy` registers a server whose name its process already holds under another
 /// configuration as `acpira_<8 hex>` (`mcp_acpira_9791ed97_Read`): that word right after the server's is skipped
-fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str> {
+/// Whether `w` is `agy`'s 8-hex-digit duplicate-registration suffix (`acpira_9791ed97`).
+fn is_hex_alias(w: &str) -> bool {
+  w.len() == 8 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `server` names Acpira's own MCP server (`acpira`, or `agy`'s `acpira_<8 hex>` alias).
+pub(crate) fn is_acpira_server(server: &str) -> bool {
+  let base = acpira_shared::host_tools::SERVER;
+  if server.eq_ignore_ascii_case(base) {
+    return true;
+  }
+  server
+    .get(..base.len())
+    .is_some_and(|head| head.eq_ignore_ascii_case(base))
+    && server.get(base.len()..).and_then(|tail| tail.strip_prefix('_')).is_some_and(is_hex_alias)
+}
+
+/// Antigravity (`agy` 1.5.26+) invokes lazy-loaded MCP tools through `call_mcp_tool` with
+/// `rawInput` / `args` `{ ServerName, ToolName, Arguments }` and reports `kind: "execute"`, `title: "MCP Tool ..."`.
+pub(crate) fn call_mcp_target(u: &Value) -> Option<(&str, &str)> {
+  let raw = u.get("rawInput").or_else(|| u.get("args"))?;
+  let server = raw.get("ServerName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let tool = raw.get("ToolName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let named = u.get("name").and_then(Value::as_str) == Some("call_mcp_tool");
+  let titled = u.get("title").and_then(Value::as_str).is_some_and(|t| t.trim_start().starts_with("MCP Tool"));
+  let wrapped = raw.get("Arguments").is_some_and(Value::is_object);
+  (named || titled || wrapped).then_some((server, tool))
+}
+
+pub(crate) fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str> {
   let remote = |n: &str| acpira_shared::host_tools::REMOTE.iter().find(|t| **t == n).copied();
   if let Some(n) = Some(profile.prefix.as_str()).filter(|p| !p.is_empty()).and_then(|p| s.strip_prefix(p)).and_then(remote) {
     return Some(n);
   }
-  let alias = |w: &str| w.len() == 8 && w.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
   let (mut server, mut tool, mut after_server) = (false, None, false);
   for w in s.split(|c: char| !c.is_ascii_alphanumeric() && c != '-').filter(|w| !w.is_empty()) {
-    let aliased = std::mem::take(&mut after_server) && alias(w);
+    let aliased = std::mem::take(&mut after_server) && is_hex_alias(w);
     if w.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER) {
       (server, after_server) = (true, true);
     } else if !aliased && !NAME_FILLERS.iter().any(|f| w.eq_ignore_ascii_case(f)) {
@@ -377,11 +405,21 @@ fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str> {
 const NAME_AT: [&str; 5] = ["/_meta/claudeCode/toolName", "/_meta/cognition.ai~1toolName", "/name", "/rawInput/tool_name", "/title"];
 
 /// The native name of a remote tool the update (or a permission request's toolCall) names (`tool_named`, or structured
-/// `_meta["acpira/mcp"]`)
+/// `_meta["acpira/mcp"]` / Droid `_meta.factory`)
 pub fn remote_name(profile: &StandProfile, u: &Value) -> Option<&'static str> {
-  if let Some(m) = u.pointer("/_meta/acpira~1mcp")
+  let structured = u.pointer("/_meta/acpira~1mcp").or_else(|| {
+    u.pointer("/_meta/factory")
+      .filter(|f| f.get("source").and_then(Value::as_str) == Some("mcp"))
+  });
+  if let Some(m) = structured
     && m.get("server").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     && let Some(tool) = m.get("tool").and_then(Value::as_str)
+    && let Some(n) = acpira_shared::host_tools::REMOTE.iter().find(|t| **t == tool).copied()
+  {
+    return Some(n);
+  }
+  if let Some((server, tool)) = call_mcp_target(u)
+    && is_acpira_server(server)
     && let Some(n) = acpira_shared::host_tools::REMOTE.iter().find(|t| **t == tool).copied()
   {
     return Some(n);
@@ -391,12 +429,20 @@ pub fn remote_name(profile: &StandProfile, u: &Value) -> Option<&'static str> {
   NAME_AT.iter().filter(|at| wrapped || **at != "/rawInput/tool_name").find_map(|at| tool_named(profile, u.pointer(at)?.as_str()?))
 }
 
-/// The model's arguments of a call: a CLI that calls MCP tools through a tool of its own (Grok's `use_tool`) nests them
+/// The model's arguments of a call: a CLI that calls MCP tools through a tool of its own (Grok's `use_tool`,
+/// Antigravity's `call_mcp_tool`) nests them
 pub fn call_input(raw: &Value) -> &Value {
-  match (raw.get("tool_name"), raw.get("tool_input")) {
-    (Some(Value::String(_)), Some(input)) if input.is_object() => input,
-    _ => raw,
+  if let (Some(Value::String(_)), Some(input)) = (raw.get("tool_name"), raw.get("tool_input"))
+    && input.is_object()
+  {
+    return input;
   }
+  if let (Some(Value::String(_)), Some(Value::String(_)), Some(args)) = (raw.get("ServerName"), raw.get("ToolName"), raw.get("Arguments"))
+    && args.is_object()
+  {
+    return args;
+  }
+  raw
 }
 
 /// How the adapter reports the native tool for this input: kind, title, locations, and a write's diffs from the input
@@ -552,8 +598,40 @@ mod tests {
     assert_eq!(remote_name(&mine, &json!({ "title": "Calling Edit from acpira" })), Some("Edit"));
     assert_eq!(remote_name(&mine, &json!({ "title": "Called Edit from acpira" })), Some("Edit"));
     assert_eq!(remote_name(&mine, &json!({ "title": "MultiEdit", "_meta": { "acpira/mcp": { "server": "acpira", "tool": "MultiEdit" } } })), Some("MultiEdit"));
+    assert_eq!(remote_name(&mine, &json!({ "title": "Bash", "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Bash" } } })), Some("Bash"));
+    assert_eq!(remote_name(&mine, &json!({ "title": "Bash", "_meta": { "factory": { "source": "connector", "server": "acpira", "tool": "Bash" } } })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "show_image", "_meta": { "acpira/mcp": { "server": "acpira", "tool": "show_image" } } })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "Edit", "_meta": { "acpira/mcp": { "server": "other", "tool": "Edit" } } })), None);
+    // agy 1.5.26+ lazy MCP wrapper (`call_mcp_tool`)
+    let lazy_ls = json!({
+      "name": "call_mcp_tool",
+      "title": "MCP Tool ",
+      "kind": "execute",
+      "rawInput": { "ServerName": "acpira", "ToolName": "LS", "Arguments": { "path": "." } },
+    });
+    assert_eq!(remote_name(&agy, &lazy_ls), Some("LS"));
+    assert_eq!(call_input(&lazy_ls["rawInput"]), &json!({ "path": "." }));
+    assert_eq!(
+      remote_name(
+        &agy,
+        &json!({ "name": "call_mcp_tool", "title": "MCP Tool ", "kind": "execute", "rawInput": { "ServerName": "acpira_9791ed97", "ToolName": "Bash", "Arguments": { "command": "pwd" } } })
+      ),
+      Some("Bash")
+    );
+    assert_eq!(
+      remote_name(
+        &agy,
+        &json!({ "name": "call_mcp_tool", "title": "MCP Tool ", "kind": "execute", "rawInput": { "ServerName": "acpira", "ToolName": "read_session", "Arguments": { "session": "s1" } } })
+      ),
+      None
+    );
+    assert_eq!(
+      remote_name(
+        &agy,
+        &json!({ "name": "call_mcp_tool", "title": "MCP Tool ", "kind": "execute", "rawInput": { "ServerName": "other", "ToolName": "Read", "Arguments": { "file_path": "a" } } })
+      ),
+      None
+    );
     let wrapped = json!({ "title": "use_tool", "rawInput": { "tool_name": "acpira__MultiEdit", "tool_input": { "file_path": "a" } } });
     assert_eq!(remote_name(&mine, &wrapped), Some("MultiEdit"));
     assert_eq!(call_input(&wrapped["rawInput"]), &json!({ "file_path": "a" }));

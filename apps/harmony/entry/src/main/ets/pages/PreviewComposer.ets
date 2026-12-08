@@ -40,11 +40,11 @@ struct Scene {
       model.view = fixtureView(this.fixture);
     }
     const id = model.view?.id ?? '';
-    const draft = model.draftFor(id);
+    const draft = model.composer.draftFor(id);
     // `model`, `model.2`, `attach`, `model.0.sidekick`: a chip's beans out, a panel open, the sidekick's level
     const parts = this.popup.split('.');
     if (parts[0] === 'model' || parts[0] === 'attach') {
-      const goo = this.fixture === 'new' ? model.newGoo : model.goo;
+      const goo = this.fixture === 'new' ? model.composer.newGoo : model.composer.goo;
       goo.open = parts[0];
       goo.last = parts[0];
       goo.stage = parts.length > 1 ? Number(parts[1]) : 0;
@@ -69,7 +69,7 @@ struct Scene {
           last = i;
         }
       });
-      model.beginEdit(last);
+      model.composer.beginEdit(last);
     }
     if (this.popup === 'slash') {
       draft.text = '/';

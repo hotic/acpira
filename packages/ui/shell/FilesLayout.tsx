@@ -121,6 +121,19 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const pages = s.tabs.filter(tab => tab.kind !== 'files' && tab.kind !== 'scm');
   const tabs = [...views, ...pages];
   const groupAt = (index: number) => ({ tabs, index, stageKey: r });
+  // A tab dragged on the stage moves among its own kind (the files ahead, the pages after) and is the one shown after
+  const moveTab = (from: number, to: number) => {
+    const view = views[from];
+    if (view !== undefined) {
+      panel.moveView(r, views, from, to);
+      panel.showView(r, view);
+      return;
+    }
+    const page = pages[from - views.length];
+    if (!page) return;
+    panel.moveTab(page.id, pages[to - views.length]!.id);
+    panel.select(page.id);
+  };
   const livePages = allLiveTabs(s);
   const pluginTabs = usePluginPieces('panel.tab');
   const sessionsLabel = p.sessionsShown ? t('desktop.hideSessions') : t('desktop.showSessions');
@@ -186,7 +199,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
             on the line and still stand as far off the card's top as off the rule under them, and off its side (the corner rule) */}
         <div data-drag-region data-stage-tabs
           className={cn('flex h-[calc(var(--hdr)+var(--hdr-drop,0px))] shrink-0 items-center gap-1 pr-[calc((var(--hdr)+var(--hdr-drop,0px)-var(--ctl-sm))/2)]', hidden ? 'pl-[calc(var(--title-w)-var(--sheet-inset))]' : 'pl-[calc((var(--hdr)+var(--hdr-drop,0px)-var(--ctl))/2+var(--icon-fill-inset))]')}>
-          <PanelTabList>
+          <PanelTabList onMove={moveTab} split={views.length}>
             {views.map((v, index) => (v === 'review'
               ? <TabButton key="review" label={t('panel.allChanges')} on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
                   icon={className => <Layers strokeWidth={1.5} className={className} />} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />

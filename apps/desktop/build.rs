@@ -1,8 +1,12 @@
 #![allow(clippy::expect_used, reason = "a build script fails the build by panicking")]
 
+#[path = "../../rust/check_source_units.rs"]
+mod check_source_units;
+
 use std::path::{Path, PathBuf};
 
 fn main() {
+  check_source_units::check();
   embed_page();
   tauri_build::build();
 }

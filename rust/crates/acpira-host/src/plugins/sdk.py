@@ -105,6 +105,10 @@ class Plugin:
         self.model = _Calls({"generate": lambda prompt, **rest: r("model/generate", {"prompt": prompt, **rest})})
         self.providers = _Calls({"set": lambda providers: r("providers/set", {"providers": providers})})
         self.accounts = _Calls({"set": lambda accounts: r("accounts/set", {"accounts": accounts})})
+        self.relays = _Calls({
+            "set": lambda relays, fallback=True: r("relays/set", {"relays": relays, "fallback": fallback}),
+            "status": lambda: r("relays/status", {}),
+        })
         self.reload = lambda: r("plugin/reload", {})
 
     # Registration

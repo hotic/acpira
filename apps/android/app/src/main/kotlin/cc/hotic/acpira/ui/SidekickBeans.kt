@@ -195,6 +195,7 @@ internal fun sidekickBeans(c: ModelChoices, onSetConfig: (String, String) -> Uni
       if (!fast.disabled) { haptics.play(Haptic.Pick); fast.set(!fast.on) }
     })
   }
+  if (picked != null) c.sidekickSpeed?.let { out += speedBean(it, "sidekick.speed", onSetConfig, fold) }
   return out
 }
 

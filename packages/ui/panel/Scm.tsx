@@ -783,10 +783,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     const hash = c.hash;
     const dir = curDir;
     const cacheKey = `${dir}\0${hash}`;
-    let opening = false;
+    const opening = !expandedCommits.has(hash);
     setExpandedCommits(prev => {
       const next = new Set(prev);
-      if (!next.delete(hash)) { next.add(hash); opening = true; }
+      if (!next.delete(hash)) next.add(hash);
       return next;
     });
     if (!opening || memory.commitFiles.has(cacheKey) || loadingCommits.has(cacheKey)) return;
@@ -802,7 +802,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       memory.commitFiles.set(cacheKey, files);
       setCommitFiles(prev => { const next = new Map(prev); next.set(cacheKey, files); return next; });
     });
-  }, [curDir, loadingCommits, memory]);
+  }, [curDir, expandedCommits, loadingCommits, memory]);
   const openCommitFile = useCallback((c: ScmCommit, f: ScmChange) => {
     if (!curDir) return;
     const path = repoFilePath(f.path);
@@ -946,8 +946,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RefreshCw strokeWidth={1.5} /></span>
               </IconButton>
             </>}>
-            {/* The title row's bottom slack couples tightly to the message box; gap-chip-gap binds message + commit into one form, while pb-gap separates the form from the file list below. */}
-            <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pb-gap">
+            {/* The title row's action boxes nearly fill --row, so pt-chip-gap keeps their hover fill off the message box by the
+                same step that binds message + commit into one form (gap-chip-gap); pb-gap separates the form from the file list below. */}
+            <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pt-chip-gap pb-gap">
               <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
                 <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false} placeholder={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })} aria-label={t('scm.messageLabel')}
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
@@ -987,6 +988,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                   </Group>
                 )}
                 {status?.cut && <div style={stylesAt(0).row} className="flex min-h-row items-center text-3 text-fg-3">{t('scm.cut')}</div>}
+                {/* A clean work tree still answers in the list, or the view switch above seems to do nothing */}
+                {status && !status.cut && !staged.length && !changes.length && <EmptyRow>{t('scm.clean')}</EmptyRow>}
               </ScmFlip>
             </div>
           </Pane>
@@ -1008,7 +1011,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             <div key={cur.dir} ref={fadeGraph} style={EDGE} role="tree" aria-label={t('scm.graph')}
               className={cn(
                 '@container/graph list-fade scroll-thin overflow-auto',
-                graphGrows ? 'min-h-0 flex-1' : expandedCommits.size > 0 ? 'max-h-[min(calc(16*var(--row)),48vh)]' : 'max-h-[calc(8*var(--row))]',
+                // Opening a commit grows its files inside the scroller, never the whole graph upwards into Changes.
+                graphGrows ? 'min-h-0 flex-1' : 'h-[calc(8*var(--row))] shrink-0',
               )}>
               {commits?.map((c, i) => {
                 const incoming = side?.incoming.has(c.hash), local = side?.local.has(c.hash);

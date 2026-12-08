@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { dedupeRecentPages } from '../panel/browserTabs';
 import { FILES_TAB, allLiveTabs, anyModule, panel, panelState } from '../panel/store';
 import { BROWSER_SLEEP_MS, browserSleepDelay, projectPath } from '../panel/ToolPanel';
@@ -353,5 +353,32 @@ describe('commit diff and commit review views', () => {
     // Closing the commit review returns to the previous commit file tab
     panel.closeView('/proj-commit', panelState().views['/proj-commit']!);
     expect(panelState().opened['/proj-commit']).toHaveLength(3);
+  });
+});
+
+describe('tab order', () => {
+  it('keeps the first Files tab where a drag left it across a reload, and implies it again at the front', async () => {
+    let saved: unknown;
+    const scope = globalThis as { __acpiraApi?: unknown };
+    scope.__acpiraApi = { postMessage() {}, getState: () => saved, setState: (next: unknown) => { saved = next; } };
+    try {
+      vi.resetModules();
+      const before = await import('../panel/store');
+      before.panel.setContext('s-order', '/order');
+      const scm = before.panel.openScm();
+      before.panel.moveTab(before.FILES_TAB, scm);
+      expect(before.panelState().tabs.map(t => t.kind)).toEqual(['scm', 'files']);
+
+      vi.resetModules();
+      const after = await import('../panel/store');
+      after.panel.setContext('s-order', '/order');
+      expect(after.panelState().tabs.map(t => t.kind)).toEqual(['scm', 'files']);
+
+      after.panel.moveTab(after.FILES_TAB, scm);
+      expect((saved as { toolPanel: { tabs: { kind: string }[] } }).toolPanel.tabs.map(t => t.kind)).toEqual(['scm']);
+    } finally {
+      delete scope.__acpiraApi;
+      vi.resetModules();
+    }
   });
 });

@@ -286,11 +286,11 @@ impl AcpSession {
         relay_controls(&proc, &sid, &mut opened, &r.persona, notes).await;
       }
       relay_approval(&proc, &sid, &mut opened, r.approval.as_deref(), notes).await;
-      let mode = if last == Some(r.mode) || relay_mode(&proc, &sid, &mut opened, start_mode.as_deref(), wire, &r.persona.agent, notes).await { Some(r.mode) } else { None };
+      let mode = if last == Some(r.mode) || relay_mode(&proc, &sid, &mut opened, start_mode.as_deref(), wire, self.deps.registry.protocol_id(&r.persona.agent), notes).await { Some(r.mode) } else { None };
       // Still in full access (a refused step down, or no mode to step down to): the prompt would run without the
       // approvals this round asked for
       let stuck = stuck_in_bypass(&opened, wire);
-      let unbound = sidekick_unbound(&opened, &r.persona, r.mode);
+      let unbound = sidekick_unbound(&opened, &r.persona, self.deps.registry.protocol_id(&r.persona.agent), r.mode);
       let controls = running_controls(&opened);
       if let Some(rp) = self.core.lock().relays.procs.get_mut(thread) {
         rp.opened = opened;
@@ -389,7 +389,7 @@ impl AcpSession {
       if !c.relays.closed && !r.cancel.is_cancelled() {
         let rp = RelayProc {
           id: proc_id, proc: proc.clone(), peer: String::new(), restorable, idle_since: None, opened: Value::Null, start_mode: None, mode: None,
-          applied: (None, None, None), turn_seen: false, activity: tokio::sync::watch::channel(Default::default()).0, host,
+          applied: (None, None, None), turn_seen: false, activity: tokio::sync::watch::channel(Default::default()).0, fx_guidance: Default::default(), host,
         };
         c.relays.procs.insert(thread.to_owned(), rp);
       }
@@ -473,12 +473,12 @@ impl AcpSession {
     let start_mode = current_mode(&opened);
     relay_controls(proc, &sid, &mut opened, &r.persona, notes).await;
     relay_approval(proc, &sid, &mut opened, r.approval.as_deref(), notes).await;
-    let mode_ok = relay_mode(proc, &sid, &mut opened, start_mode.as_deref(), wire, &r.persona.agent, notes).await;
+    let mode_ok = relay_mode(proc, &sid, &mut opened, start_mode.as_deref(), wire, self.deps.registry.protocol_id(&r.persona.agent), notes).await;
     // A CLI that starts in full access and cannot leave it gets no prompt for a round that wants approvals
     if stuck_in_bypass(&opened, wire) {
       return Err(anyhow!("{} stayed in its full-access mode, so this {:?} round was not sent: {}", r.persona.agent, r.mode, notes.join("; ")));
     }
-    if let Some(e) = sidekick_unbound(&opened, &r.persona, r.mode) {
+    if let Some(e) = sidekick_unbound(&opened, &r.persona, self.deps.registry.protocol_id(&r.persona.agent), r.mode) {
       return Err(e);
     }
     Ok((sid, opened, start_mode, mode_ok))
@@ -529,7 +529,7 @@ impl AcpSession {
     let dir = self.child_cwd(stand.as_ref());
     let caps = runtime_info_of(&proc.init).mcp;
     let mut servers = match &self.deps.shared_mcp {
-      Some(provider) => provider(agent.to_owned(), dir.clone(), caps, self.remote_folder().is_none()).await.0,
+      Some(provider) => provider(self.deps.registry.protocol_id(agent).to_owned(), dir.clone(), caps, self.remote_folder().is_none()).await.0,
       None => vec![],
     };
     // Past the depth limit the entry still leads back here (`ask_caller`, the session tools); the hub lists no personas

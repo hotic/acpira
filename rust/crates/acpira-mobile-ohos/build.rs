@@ -2,9 +2,15 @@
 //! names the SDK's API-level folder (the one holding `native/`), as apps/harmony/scripts/build-net.sh sets it. Nothing
 //! happens for any other target.
 
+#![expect(clippy::expect_used, reason = "Cargo supplies CARGO_MANIFEST_DIR to every build script")]
+
+#[path = "../../check_source_units.rs"]
+mod check_source_units;
+
 use std::env;
 
 fn main() {
+  check_source_units::check();
   println!("cargo::rerun-if-env-changed=OHOS_NDK_HOME");
   if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("ohos") {
     return;

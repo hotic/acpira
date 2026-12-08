@@ -89,6 +89,11 @@ const MARKS: Record<string, string[]> = {
     'M15 7h2.4v7h-2.4z',
     'M14.8 14h2.8a0.6 0.6 0 010.6 0.6v2a0.6 0.6 0 01-0.6 0.6h-2.8a0.6 0.6 0 01-0.6 -0.6v-2a0.6 0.6 0 010.6 -0.6zM15.2 14.8h0.6v1.6h-0.6zM16.4 14.8h0.6v1.6h-0.6z',
   ],
+  // FX's wordmark glyph from its brand assets (https://fx.sh/icon.svg, the path inside the rounded square), scaled into
+  // the 24 viewBox and centred
+  fx: [
+    'M11.19 2.01C11.87 2.01 12.67 2.19 13.14 2.4L13.4 2.52L12.76 4.4L12.45 4.28C12.09 4.15 11.71 4.03 11.27 4.03C10.82 4.03 10.54 4.13 10.32 4.36C10.08 4.6 9.88 5.04 9.7 5.83L9.56 6.48H11.68L14.09 6.49L14.12 6.49L14.14 6.52L16.45 9.92L18.75 6.49H21.84L18.1 11.85L22 17.37H19.08L19.06 17.35L11.61 7.2L11.38 8.35H9.16L7.06 18.33C6.84 19.42 6.48 20.34 5.92 20.98C5.34 21.64 4.56 21.99 3.55 21.99C3.02 21.99 2.58 21.91 2.21 21.78L2 21.71V19.61L2.08 19.64L2.42 19.75C2.76 19.86 3.05 19.95 3.4 19.95C3.58 19.95 3.73 19.91 3.86 19.84C3.99 19.77 4.11 19.66 4.22 19.52C4.45 19.2 4.63 18.71 4.78 18L6.81 8.35H5.03L5.27 7.07L5.31 7.06L7.21 6.43L7.38 5.68C7.68 4.34 8.1 3.41 8.73 2.82C9.38 2.21 10.2 2.01 11.19 2.01ZM15.83 14.72L14.04 17.44H10.76L14.16 12.53L15.83 14.72Z',
+  ],
   // Model vendors with no agent of their own: shown only beside model names (modelBrand keys). Same source and
   // treatment; partly transparent layers (doubao) are drawn solid and yi's dot ellipse is written as two arcs
   minimax: [

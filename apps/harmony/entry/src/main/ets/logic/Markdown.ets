@@ -57,8 +57,60 @@ function block(kind: string): MdBlock {
   return b;
 }
 
+const MARKDOWN_CACHE_LIMIT: number = 256;
+const markdownCache: Map<string, MdBlock[]> = new Map<string, MdBlock[]>();
+
 export function parseMarkdown(source: string): MdBlock[] {
   return new BlockParser(markdownLines(source)).blocks();
+}
+
+/** LRU-cached parse for settled replies so recycled LazyForEach items never re-parse unchanged Markdown */
+export function parseMarkdownCached(source: string): MdBlock[] {
+  const hit = markdownCache.get(source);
+  if (hit !== undefined) {
+    markdownCache.delete(source);
+    markdownCache.set(source, hit);
+    return hit;
+  }
+  const parsed = parseMarkdown(source);
+  if (markdownCache.size >= MARKDOWN_CACHE_LIMIT) {
+    const oldest = markdownCache.keys().next();
+    if (!oldest.done) {
+      markdownCache.delete(oldest.value);
+    }
+  }
+  markdownCache.set(source, parsed);
+  return parsed;
+}
+
+/**
+ * Incremental parser for streaming replies (matches Android MarkdownStream): keeps top-level blocks whose deciding
+ * lines did not change and resumes parsing from the unsettled tail only.
+ */
+export class MarkdownStream {
+  private prevLines: string[] = [];
+  private prevBlocks: MdBlock[] = [];
+  private prevStarts: number[] = [];
+
+  parse(source: string): MdBlock[] {
+    const next = markdownLines(source);
+    let same = 0;
+    const common = Math.min(next.length, this.prevLines.length);
+    while (same < common && next[same] === this.prevLines[same]) {
+      same++;
+    }
+    let keep = 0;
+    while (keep + 1 < this.prevStarts.length && this.prevStarts[keep + 1] + 1 < same) {
+      keep++;
+    }
+    const parser = new BlockParser(next);
+    parser.i = keep < this.prevStarts.length ? this.prevStarts[keep] : 0;
+    const tail = parser.blocks();
+    this.prevLines = next;
+    this.prevBlocks = this.prevBlocks.slice(0, keep).concat(tail);
+    this.prevStarts = this.prevStarts.slice(0, keep).concat(parser.starts);
+    return this.prevBlocks;
+  }
 }
 
 export function markdownLines(source: string): string[] {
@@ -199,6 +251,7 @@ function cells(line: string): string[] {
 
 class BlockParser {
   i: number = 0;
+  starts: number[] = [];
   private lines: string[];
 
   constructor(lines: string[]) {
@@ -230,12 +283,15 @@ class BlockParser {
         this.i++;
         continue;
       }
+      const start = this.i;
       const f = fenceOf(line);
       if (f !== undefined) {
+        this.starts.push(start);
         out.push(this.fencedCode(f));
         continue;
       }
       if (trimSpaces(line).startsWith('$$')) {
+        this.starts.push(start);
         out.push(this.math());
         continue;
       }
@@ -244,24 +300,29 @@ class BlockParser {
         const b = block('heading');
         b.level = h[1].length;
         b.inlines = parseInline(h[2] ?? '');
+        this.starts.push(start);
         out.push(b);
         this.i++;
         continue;
       }
       if (ruleRe.test(line)) {
+        this.starts.push(start);
         out.push(block('rule'));
         this.i++;
         continue;
       }
       if (line.replace(/^ +/, '').startsWith('>')) {
+        this.starts.push(start);
         out.push(this.quote());
         continue;
       }
       if (listMarkerOf(line) !== undefined) {
+        this.starts.push(start);
         out.push(this.list());
         continue;
       }
       if (this.i + 1 < lines.length && line.includes('|') && isTableDelimiter(lines[this.i + 1])) {
+        this.starts.push(start);
         out.push(this.table());
         continue;
       }
@@ -270,6 +331,7 @@ class BlockParser {
       if (p.inlines.every(isBlankInline)) {
         continue;
       }
+      this.starts.push(start);
       out.push(p);
     }
     return out;

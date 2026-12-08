@@ -1,9 +1,16 @@
 package cc.hotic.acpira.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlinx.coroutines.CancellationException
+import kotlin.math.roundToInt
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandHorizontally
@@ -93,8 +100,7 @@ private fun Stack(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?)
     SideEffect { model.listInSidebar = wide }
     if (wide) Split(model, roomy = maxWidth - Metrics.sidebarW >= Metrics.contentW + Metrics.pad * 2)
     else {
-      BackHandler(enabled = model.path.isNotEmpty()) { model.pop() }
-      Pages(model, pairing, model.path.toList(), root = null)
+      PhoneStack(model, pairing)
       BarHandoffLayer(model)
     }
     // The add-computer sheet, also for an `acpira://pair/…` link opened from outside; the first-run flow pairs in place
@@ -126,6 +132,139 @@ private fun Stack(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?)
       }
     }
     if (pairing != null) Welcome(model, pairing)
+  }
+}
+
+/**
+ * The phone's stack: keeps [SessionListScreen] alive at the root instead of disposing and rebuilding it on every
+ * push/pop, and tracks Android's Predictive Back gesture 1:1 alongside [BarHandoff].
+ */
+@Composable
+private fun PhoneStack(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?) {
+  val stack = model.path.toList()
+  val handoff = LocalBarHandoff.current
+  // Overlay stack held while a pop slide-out runs so push starts on frame 0 with zero extra frame delay
+  var exiting by remember { mutableStateOf<List<Screen>>(emptyList()) }
+  var lastNonEmpty by remember { mutableStateOf(stack) }
+  if (stack.isNotEmpty()) {
+    lastNonEmpty = stack
+    if (exiting.isNotEmpty()) exiting = emptyList()
+  } else if (lastNonEmpty.isNotEmpty()) {
+    exiting = lastNonEmpty
+    lastNonEmpty = emptyList()
+  }
+  val shown = if (stack.isNotEmpty()) stack else exiting
+
+  val progress = remember { Animatable(if (stack.isEmpty()) 0f else 1f) }
+  var animating by remember { mutableStateOf(false) }
+  var dragging by remember { mutableStateOf(false) }
+  // Mount the root list immediately when starting on it, or lazily on the first pop when launched straight into a chat
+  var listMounted by remember { mutableStateOf(stack.isEmpty()) }
+  if (stack.isEmpty() || dragging || animating) listMounted = true
+
+  val targetOpen = stack.isNotEmpty()
+  LaunchedEffect(targetOpen) {
+    if (targetOpen) {
+      if (model.motion && progress.value < 1f) {
+        animating = true
+        try {
+          val ms = (Motion.push * (1f - progress.value)).roundToInt().coerceAtLeast(1)
+          progress.animateTo(1f, tween(ms, easing = FastOutSlowInEasing))
+        } finally {
+          animating = false
+        }
+      } else {
+        progress.snapTo(1f)
+      }
+    } else if (exiting.isNotEmpty()) {
+      if (model.motion && progress.value > 0f) {
+        animating = true
+        try {
+          val ms = (Motion.push * progress.value).roundToInt().coerceAtLeast(1)
+          progress.animateTo(0f, tween(ms, easing = FastOutSlowInEasing))
+        } finally {
+          animating = false
+        }
+      } else {
+        progress.snapTo(0f)
+      }
+      exiting = emptyList()
+    }
+  }
+
+  PredictiveBackHandler(enabled = stack.isNotEmpty()) { events ->
+    val rootLevel = stack.size == 1
+    try {
+      events.collect { event ->
+        if (rootLevel) {
+          if (!dragging) {
+            dragging = true
+            // Wake BarHandoff on the very first drag frame
+            handoff?.stack = Any()
+          }
+          progress.snapTo((1f - event.progress).coerceIn(0f, 1f))
+        }
+      }
+      dragging = false
+      model.pop()
+    } catch (_: CancellationException) {
+      dragging = false
+      if (rootLevel && model.path.isNotEmpty()) {
+        if (model.motion) {
+          animating = true
+          try {
+            val ms = (Motion.push * (1f - progress.value)).roundToInt().coerceAtLeast(1)
+            progress.animateTo(1f, tween(ms, easing = FastOutSlowInEasing))
+          } finally {
+            animating = false
+          }
+        } else {
+          progress.snapTo(1f)
+        }
+      }
+    }
+  }
+
+  val moving = {
+    animating || dragging || (targetOpen && progress.value < 1f) || (!targetOpen && progress.value > 0f)
+  }
+  val top = shown.lastOrNull()
+  val composerHandoff = shown.size == 1 && (top is Screen.Chat || top is Screen.New)
+  // Avoid reading progress.value during composition so push/pop/drag frames never recompose PhoneStack
+  val transitioning = animating || dragging
+  val listCovered = targetOpen && !transitioning
+
+  Box(Modifier.fillMaxSize()) {
+    if (listMounted) {
+      HandoffSlot(
+        list = true,
+        participating = true,
+        visibility = { 1f - progress.value },
+        moving = moving,
+        enteringComposer = { targetOpen },
+        interactive = { dragging },
+        modifier = Modifier
+          .then(if (transitioning) Modifier.graphicsLayer { translationX = -size.width * 0.25f * progress.value } else Modifier)
+          .then(if (listCovered) Modifier.clearAndSetSemantics {} else Modifier),
+      ) {
+        Surface(color = Palette.bg0, modifier = Modifier.fillMaxSize()) {
+          SessionListScreen(model)
+        }
+      }
+    }
+    if (shown.isNotEmpty()) {
+      HandoffSlot(
+        list = false,
+        participating = composerHandoff,
+        visibility = { progress.value },
+        moving = moving,
+        enteringComposer = { targetOpen },
+        interactive = { dragging },
+        modifier = if (transitioning) Modifier.graphicsLayer { translationX = size.width * (1f - progress.value) } else Modifier,
+      ) {
+        Pages(model, pairing, shown.drop(1), root = shown.first(), rootLead = NavLead.Back)
+      }
+    }
   }
 }
 

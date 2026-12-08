@@ -8,9 +8,10 @@ import UIKit
 // One floating bar between the session list and a page with a composer (a chat, the new session). The list's search
 // field and new session sit on the system bottom bar, the composer is the page's own glass bar, and each went out and
 // came in with its page: two pieces sliding past each other. Across the push or pop between the two, a stand-in drawn over the whole stack takes
-// both places instead and turns one into the other in step with the pages, the finger's drag included: the composer's
-// bar draws back from its trailing end and leaves send behind as the new-session circle, while the composer's face
-// gives way to the search field's. Both real bars stay hidden under it until the transition has ended.
+// both places instead and turns one into the other: the composer's bar draws back from its trailing end and leaves
+// send behind as the new-session circle, while the composer's face gives way to the search field's. Under a finger's
+// drag it turns in step with the pages; a tapped push or pop turns on a clock of its own, as the system's bar items
+// do. Both real bars stay hidden under it until the transition has ended.
 
 /// The hand-over between a page's composer and the list's bottom bar (`BarHandoffLayer` draws it, `BarHandoffProbe`
 /// drives it)
@@ -61,6 +62,10 @@ final class BarHandoff {
   /// The share of the move in which the bar's trailing end reaches the search field's
   static let trailLead: CGFloat = 0.75
 
+  /// The stretch of the move over which one face gives way to the other
+  static let faceFrom: CGFloat = 0.1
+  static let faceTo: CGFloat = 0.9
+
   /// 0 below `from`, 1 above `to`, smooth between
   static func step(_ from: CGFloat, _ to: CGFloat, _ x: CGFloat) -> CGFloat {
     let t = min(1, max(0, (x - from) / (to - from)))
@@ -100,7 +105,7 @@ struct BarHandoffLayer: View {
       // Both ends are the same glass (`GlassStyle.bar`), so only the shape and what lies on it change. One face fades
       // as the other comes, over the same stretch: run one after the other, the glass stood empty for a few frames
       // mid-move and read as a flicker
-      let out = BarHandoff.step(0.25, 0.75, p)
+      let out = BarHandoff.step(BarHandoff.faceFrom, BarHandoff.faceTo, p)
       let into = out
       ZStack(alignment: .topLeading) {
         GlassGroup(spacing: Metrics.gooMerge) {
@@ -176,6 +181,16 @@ struct BarHandoffLayer: View {
   }
 }
 
+/// Isolates `BarHandoff.hidden` observation to a leaf opacity modifier so toggling hand-over never rebuilds `Dock` or `Composer`
+struct HandoffHidden: ViewModifier {
+  let id: String
+  @Environment(BarHandoff.self) private var handoff: BarHandoff?
+
+  func body(content: Content) -> some View {
+    content.opacity(handoff?.hidden == id ? 0 : 1)
+  }
+}
+
 /// The composer as it rests, drawn bare: the same view, so the stand-in starts exactly as the bar it replaces. Its
 /// inputs stay the same value through the hand-over, so the stand-in's every-frame redraw leaves it be
 private struct ComposerFace: View {
@@ -186,11 +201,9 @@ private struct ComposerFace: View {
   var body: some View {
     Composer(session: session, text: .constant(""), staged: .constant([]), placeholder: placeholder)
       .environment(\.composerBare, true)
-      // A text in place of the field, and no motion of its own
       .environment(\.snapshot, true)
       .environment(\.motionEnabled, false)
       .environment(\.initialPopup, nil)
-      // As the chat sets it: a view carried over from the last wire rests until this one shows it
       .environment(\.syncing, !model.current || !model.shown(session.id))
       .environment(\.hiddenModels, model.settings?.hiddenOptions[session.agent] ?? [:])
   }
@@ -301,8 +314,15 @@ final class HandoffRun: NSObject {
   private var shown: CGFloat = 0
   private var target: CGFloat = 0
   private var last: CFTimeInterval = 0
-  /// The easing's time constant: a drag's progress is followed within a frame or two
-  private static let follow: CFTimeInterval = 0.06
+  /// The easing's time constant when settling a small residual gap after `finish`
+  private static let follow: CFTimeInterval = 0.04
+  /// How far a transition no finger drives has run on its own clock, 0 to 1; nil while the pages are followed (a drag,
+  /// or a transition turned back). The pages of a tapped push or pop cover half their way in the first few frames:
+  /// followed, the bar stood still behind them and then changed faces within some 60 ms, a flash next to the system
+  /// bar items' own morph
+  private var clock: CGFloat?
+  /// The length of that clock: the faces then change over about as long as the system's bar items do
+  private static let duration: CFTimeInterval = 0.42
 
   init(handoff: BarHandoff, probe: BarHandoffController, nav: UINavigationController, toList: Bool) {
     self.handoff = handoff
@@ -315,7 +335,7 @@ final class HandoffRun: NSObject {
              session: SessionView, dark: Bool) {
     guard let handoff, let probe, let nav else { return }
     if let composer { handoff.composer = composer } else { placing = true }
-    if let bar = Self.listBar(nav) {
+    if let bar = Self.listBar(nav, cachedHost: handoff.barHost as? UIView) {
       handoff.search = bar.search.frame
       handoff.new = bar.new.frame
       // A push starts on the list: its contents as the system draws them now
@@ -329,6 +349,7 @@ final class HandoffRun: NSObject {
     handoff.placeholder = placeholder
     shown = toList ? 0 : 1
     target = shown
+    clock = coordinator.isInteractive ? nil : 0
     handoff.progress = shown
     handoff.hidden = session.id
     let driver = probe.driver
@@ -346,7 +367,7 @@ final class HandoffRun: NSObject {
     guard let handoff, !done else { return cancel() }
     if handoff.search == .zero { fallbackListBar(handoff) }
     // The system bar may only now be laid out (the first pop after opening on a chat): hidden as soon as it is there
-    if masked == nil, let nav, let bar = Self.listBar(nav) {
+    if masked == nil, let nav, let bar = Self.listBar(nav, cachedHost: handoff.barHost as? UIView) {
       mask(Self.host(of: bar.search.view, in: nav), top: bar.search.frame.minY)
     }
     if placing {
@@ -356,17 +377,30 @@ final class HandoffRun: NSObject {
       placing = false
       if handoff.search == .zero { fallbackListBar(handoff) }
     }
-    if holdUntil == nil, !landing, let driver = probe?.driver {
-      let moved = CGFloat(driver.layer.presentation()?.opacity ?? Float(driver.alpha))
-      target = toList ? moved : 1 - moved
-    }
     let now = link.targetTimestamp
-    // A frame's step is capped at a 60 Hz frame's, so the bar eases on after a stall instead of leaping its length
-    let k = last == 0 ? 0 : 1 - exp(-min(now - last, 1.0 / 60) / Self.follow)
+    // A frame's step is capped at a 60 Hz frame's, so a clock-driven bar eases on after a stall instead of leaping
+    let dt = last == 0 ? 0 : min(now - last, 1.0 / 60)
     last = now
-    shown += (target - shown) * k
-    if abs(target - shown) < Self.settled { shown = target }
-    handoff.progress = shown
+    if let ran = clock {
+      let u = min(1, ran + dt / Self.duration)
+      clock = u
+      // Eased out only: the pages are already under way when the first frame comes, and a slow start left the bar
+      // standing behind them
+      let eased = 1 - (1 - u) * (1 - u)
+      target = toList ? 1 : 0
+      shown = toList ? eased : 1 - eased
+    } else if holdUntil == nil, !landing {
+      // Interactive drag and its UIKit completion/cancel spring: track the page 1:1 with zero smoothing lag
+      if let driver = probe?.driver {
+        let moved = CGFloat(driver.layer.presentation()?.opacity ?? Float(driver.alpha))
+        target = toList ? moved : 1 - moved
+      }
+      shown = target
+    } else {
+      shown += (target - shown) * (1 - exp(-dt / Self.follow))
+      if abs(target - shown) < Self.settled { shown = target }
+    }
+    if handoff.progress != shown { handoff.progress = shown }
     guard shown == target else { return }
     if landing { return cancel() }
     if let holdUntil, CACurrentMediaTime() >= holdUntil { endOnList() }
@@ -379,6 +413,8 @@ final class HandoffRun: NSObject {
   /// stand-in holds until the system bar has come in under it, then gives way to it
   private func finish(cancelled: Bool) {
     guard !done else { return }
+    // Turned back: the bar eases to where the pages ended instead of running its clock out
+    if cancelled { clock = nil }
     if toList != cancelled {
       target = 1
       holdUntil = CACurrentMediaTime() + Self.hold
@@ -393,7 +429,7 @@ final class HandoffRun: NSObject {
 
   private func endOnList() {
     // The list's bar is in: its place and contents for the next pop
-    if let handoff, let nav, let bar = Self.listBar(nav) {
+    if let handoff, let nav, let bar = Self.listBar(nav, cachedHost: handoff.barHost as? UIView) {
       handoff.search = bar.search.frame
       handoff.new = bar.new.frame
       Self.takeFaces(bar, into: handoff, dark: nav.traitCollection.userInterfaceStyle == .dark)
@@ -455,12 +491,13 @@ final class HandoffRun: NSObject {
 
   /// The list's search capsule and new-session circle: the field's first ancestor as tall as a bar control, and the
   /// leftmost square item of that height on its row past its end
-  static func listBar(_ nav: UINavigationController) -> ListBar? {
-    guard let window = nav.view.window,
-          let field = descendants(of: nav.view).first(where: {
-            $0 is UISearchTextField && $0.window != nil && frame($0).minY > window.bounds.midY
-          })
-    else { return nil }
+  static func listBar(_ nav: UINavigationController, cachedHost: UIView? = nil) -> ListBar? {
+    guard let window = nav.view.window else { return nil }
+    let midY = window.bounds.midY
+    // Check the previously found bar host first, then scan nav chrome while skipping content scroll views
+    let field = (cachedHost.flatMap { $0.superview === nav.view ? findSearchField(in: $0, midY: midY) : nil })
+      ?? findSearchField(in: nav.view, midY: midY)
+    guard let field else { return nil }
     var capsule: UIView? = field
     while let v = capsule, v.bounds.height < Metrics.barCtl - Metrics.s2 { capsule = v.superview }
     guard let capsule, capsule !== nav.view, let row = capsule.superview?.superview else { return nil }
@@ -473,6 +510,20 @@ final class HandoffRun: NSObject {
       .min { frame($0).minX < frame($1).minX }
     guard let new else { return nil }
     return ((capsule, box, field), (new, frame(new)))
+  }
+
+  /// Finds the bottom bar's search field without descending into content scroll views (transcript / session list)
+  private static func findSearchField(in root: UIView, midY: CGFloat) -> UIView? {
+    var stack = [root]
+    while let next = stack.popLast() {
+      if next is UISearchTextField {
+        if next.window != nil && frame(next).minY > midY { return next }
+        continue
+      }
+      if next is UIScrollView { continue }
+      stack.append(contentsOf: next.subviews)
+    }
+    return nil
   }
 
   /// What the stand-in fades in, as the system bar lays it out now: where the search field's glyph and hint sit in

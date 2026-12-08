@@ -3,6 +3,7 @@ name = "acpira-net-chaos"
 version = "0.1.0"
 edition = "2024"
 publish = false
+build = "../../../rust/build_source_units.rs"
 
 # Standalone crate outside rust/Cargo.toml so benchmark iterations never touch workspace manifests.
 [workspace]

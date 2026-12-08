@@ -18,11 +18,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -69,19 +67,20 @@ fun SwipeToDelete(
   val flick = with(density) { Metrics.swipeFlick.toPx() }
   val offset = remember { Animatable(0f) }
   val scope = rememberCoroutineScope()
-  val isOpen by rememberUpdatedState(open == id)
+  val thisOpen = open == id
+  val isOpen by rememberUpdatedState(thisOpen)
   // The drag's own position before resistance, so the row eases past its stop rather than tracking the finger
-  var raw by remember { mutableFloatStateOf(0f) }
+  val raw = remember { FloatArray(1) }
   // The row's stop as a detent the drag feels
   val haptics = LocalHapticFeedback.current
   val detent = remember { arrayOf(Detent()) }
   // Another row's swipe, a tap or a scroll put this one back
-  LaunchedEffect(open) { if (open != id && offset.value != 0f) offset.animateTo(0f, tween(SWIPE_MS)) }
+  LaunchedEffect(thisOpen) { if (!thisOpen && offset.value != 0f) offset.animateTo(0f, tween(SWIPE_MS)) }
   val drag = rememberDraggableState { delta ->
-    raw = min(0f, raw + delta)
+    raw[0] = min(0f, raw[0] + delta)
     // Past its stop the row resists, as UIKit's swipe actions do: the extra drag eases towards one more stop's width
-    val next = if (raw < -stop) -stop - resist(-raw - stop, stop) else raw
-    if (detent[0].cross(raw <= -stop)) haptics.play(Haptic.Detent)
+    val next = if (raw[0] < -stop) -stop - resist(-raw[0] - stop, stop) else raw[0]
+    if (detent[0].cross(raw[0] <= -stop)) haptics.play(Haptic.Detent)
     scope.launch { offset.snapTo(next) }
   }
   val deleteLabel = t("common.delete")
@@ -90,8 +89,8 @@ fun SwipeToDelete(
       .draggable(
         drag, Orientation.Horizontal,
         onDragStarted = {
-          raw = offset.value
-          detent[0] = Detent(past = raw <= -stop)
+          raw[0] = offset.value
+          detent[0] = Detent(past = raw[0] <= -stop)
           // Starting this row's swipe puts any other open row back
           onOpen(id)
         },

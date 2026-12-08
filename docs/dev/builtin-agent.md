@@ -10,7 +10,7 @@ Acpira's own agent (`acpira`) for models without an official harness: OpenAI-com
 
 ## ACP surface
 
-- Agent, Plan and Team offer the identical tool table (`modes::TOOLS`): a mode switch never changes the request prefix; it reaches the model as a `<mode>` note in the next user message.
+- A mode switch never changes the request prefix (Agent, Plan and Team share `modes::TOOLS`); it reaches the model as a `<mode>` note in the next user message.
 - With no effort level and thinking `auto`, no thinking switch goes out — on Claude, no thinking.
 - Approval is the `approval` select (category `_permission_mode`); the host never reads `full` as full access, a plugin may not pick it. Edits to the agent's own config (`providers.json`, `secrets.json`, prompt overrides, `.agents/hooks.json`) ask even under `full`, through symlinks too.
 - Permissions follow OpenCode: layered rules, last match wins. Mode and approval changes re-evaluate waiting actions and govern the rest of the turn; started tools are not interrupted. Under `full` the mode layer drops its `ask` rules, but a mode's deny holds and "always allow" never widens a mode rule. A newly allowed waiting action re-requests with `_meta["acpira/autoApprove"]`, so workspace and plugin gates still judge it; protected config edits keep asking.
@@ -33,12 +33,12 @@ Acpira's own agent (`acpira`) for models without an official harness: OpenAI-com
 
 `compact.rs`, `chunk.rs`; `scripts/probe/builtin-compaction.ts` runs it live (spends calls).
 
-- Triggers: `/compact`, mid-turn `_meta["acpira/compaction"]` threshold, provider length refusal (compact once, resend). Overflow includes `is_refusal`, a rejected request estimated near the window: gateway Claude routes refuse oversized ones with only "There is an issue with this request, please try a different model." inside a 200 stream.
+- Overflow includes `is_refusal`, a rejected request estimated near the window: gateway Claude routes refuse oversized ones with only "There is an issue with this request, please try a different model." inside a 200 stream.
 - Pruning runs only near the threshold (`turn::prune_due`): it breaks the cache from the first cleared result, which far from the threshold costs more than it saves.
 - Summary writers get large output room: at a 4096 cap with thinking on, GLM and DeepSeek routes returned empty or halved summaries in half the calls.
 - `summary_text` ends at the last `</summary>`: a quoted HTML `<summary>` cannot cut sections off.
 - User messages keep start and end (`USER_EDGE_CHARS`): one huge paste otherwise pushed the instruction out ("no task was stated"). A cut tool result says how much more was seen — models read a cut result as the tool returning less.
-- Carried verbatim (`compact::Carry`): user words, last to-do list, re-read files, the running request, all stored in the `compaction` event. Restored files rank by read frequency, not recency — by recency a long read-only turn restored logs and fixtures.
+- Carried verbatim (`compact_data::Carry`): user words, last to-do list, re-read files, the running request, all stored in the `compaction` event. Restored files rank by read frequency, not recency — by recency a long read-only turn restored logs and fixtures.
 - A later summary merges the previous one: kept-every-detail chains grew into code excerpts. The prompt asks for actionable path:line conclusions and a next step that is the change — "read X next" kept the model reading.
 - Chunk compaction (from the Bkm016/opencode fork) calls no model. Shares scale by the provider's count over the estimate — tokenizers count far above the bytes estimate (`gemini-4-argon`). Raw mode never compacts on its own.
 
@@ -63,7 +63,7 @@ Modelled on OpenCode's `webfetch` / `websearch` (`tools/web.rs`, `tools/html.rs`
 
 ## Fewer steps
 
-Model steps take seconds against ms of tool time, so tools batch work (`todos` riders, `then_run`, cross-file `edit`, read windows, grep `context`).
+Model steps take seconds against ms of tool time, so tools batch work.
 
 - An empty `todos` rider is no update: models fill optional arrays with empty ones.
 - Trap: `read` drops a bare `path` when `paths` holds ranges of the same file — `gemini-4-argon` fills the required field with the file and puts wanted lines in `paths`.
@@ -77,7 +77,7 @@ Model steps take seconds against ms of tool time, so tools batch work (`todos` r
 - Servers come only from `mcpServers` in the session request; `sse` skips. A turn waits for servers still starting, so the tool set is complete from the first request.
 - Tools are `<server>_<tool>` (the engine recognizes `acpira_show_image` / `acpira_ask_agent` by it). `tools/list_changed` relists next turn. `toolsDigest` catches a rewritten definition under one name.
 - Server instructions go in an `<mcp>` user-message block, not the system prompt.
-- Engine tools allow by name (`host_tools.rs` `ALL`), not `acpira/*`: a plugin-added tool there asks.
+- No `acpira/*` allow for engine tools (`host_tools.rs` `ALL` names them): a plugin-added tool there asks.
 - Result images go inside `tool_result` on Anthropic, a following user message on Chat / Responses (tool outputs take text only). Cancel never notifies the server.
 
 ## Session log
@@ -90,14 +90,14 @@ Model steps take seconds against ms of tool time, so tools batch work (`todos` r
 ## Model discovery
 
 - `llm/discover.rs`: metadata the endpoint omits is `estimated`, never a limit. A gateway's `default_reasoning_level` is ignored; the family's level wins.
-- `ProviderModel::offered_efforts` governs composer, sidekick, roster and settings. Guessed or empty levels use the catalogue. Turning thinking off disables them. The model select's `_meta["acpira/modelParams"]` previews each provider/model before selection. An entry, even empty, supersedes remembered parameters.
+- `ProviderModel::offered_efforts` governs composer, sidekick, roster and settings. An entry in the model select's `_meta["acpira/modelParams"]`, even empty, supersedes remembered parameters.
 - A reasoning model with no known levels gets `DEFAULT_EFFORTS`, else thinking stays `auto` (`gemini-4-argon` on a gateway Responses route ran on 0 reasoning tokens).
 - Ollama's `/api/show` context is the trained window, not the served `num_ctx` (always estimated); LM Studio's loaded window wins.
 
 ## Windows
 
-- The bash tool runs `powershell.exe`, never PATH's `bash.exe` (often WSL's launcher). Each command first sets `[Console]::OutputEncoding` + `$OutputEncoding` to UTF-8: PowerShell 5.1 pipes in the OEM code page (936 on Chinese systems).
-- Results use forward slashes.
+- The bash tool never runs PATH's `bash.exe`: it is often WSL's launcher.
+- PowerShell 5.1 pipes in the OEM code page (936 on Chinese systems), hence the UTF-8 preamble on each command.
 
 ## Tests
 
@@ -121,9 +121,9 @@ Model steps take seconds against ms of tool time, so tools batch work (`todos` r
 
 Decisions backed by `scripts/eval/run.ts` (`evals.md`); only totals carry signal:
 
-- Claude starts at effort medium (`Family::effort`): high's pass rate at about two thirds the cost, cheaper than Claude Code.
-- `gemini` starts at low: on Gemini 3.8 Flash medium and high spent five to six times the output, passed no more. Not revisited for Gemini 4 Argon (low missed one case, medium matched Antigravity's CLI).
-- GPT and DeepSeek keep high: medium (GPT) and low (DeepSeek) lost tasks. `deepseek` sends `reasoning_effort` beside `thinking.type` — the level was otherwise dropped.
+- Starting efforts (`Family::effort`): Claude at medium reached high's pass rate at about two thirds the cost, cheaper than Claude Code.
+- Gemini 3.8 Flash at medium and high spent five to six times low's output and passed no more. Not revisited for Gemini 4 Argon (low missed one case, medium matched Antigravity's CLI).
+- GPT at medium and DeepSeek at low lost tasks, so neither starts below high. `deepseek` sends `reasoning_effort` beside `thinking.type` — the level was otherwise dropped.
 - Responses beats Chat for GPT: encrypted reasoning carries forward instead of re-reasoning.
 - GPT-6.1 makes one tool call per reply under every harness, whatever `parallel_tool_calls` or the prompt says; hence the Fewer steps riders.
 - `glm` echoes the running turn's reasoning, as Zhipu documents for agentic use (Pi / OpenCode echo none).

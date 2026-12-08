@@ -77,12 +77,17 @@ struct FullEditorCover<Editor: View>: ViewModifier {
   @Binding var open: Bool
   var onDismiss: () -> Void
   @ViewBuilder var editor: () -> Editor
+  @Environment(\.composerBare) private var bare
 
   func body(content: Content) -> some View {
-    #if os(iOS)
-    content.fullScreenCover(isPresented: $open, onDismiss: onDismiss, content: editor)
-    #else
-    content.sheet(isPresented: $open, onDismiss: onDismiss, content: editor)
-    #endif
+    if bare {
+      content
+    } else {
+      #if os(iOS)
+      content.fullScreenCover(isPresented: $open, onDismiss: onDismiss, content: editor)
+      #else
+      content.sheet(isPresented: $open, onDismiss: onDismiss, content: editor)
+      #endif
+    }
   }
 }

@@ -34,12 +34,11 @@ export interface RemoteHostTarget {
 }
 
 // Derived snapshots cached at module level so RTT pings only notify subscribers whose selected slice actually changed.
-let hostLocalAgentsKey = '[]';
+let hostAgentChoicesKey = '[]';
 let remoteHostTargets: readonly RemoteHostTarget[] | undefined;
 
 function refreshDerivedSnapshots(next: ConnectionView[] | undefined) {
-  const nextKey = JSON.stringify((next ?? []).filter(c => c.localAgents).map(c => [c.alias, c.localAgents]));
-  if (nextKey !== hostLocalAgentsKey) hostLocalAgentsKey = nextKey;
+  hostAgentChoicesKey = JSON.stringify((next ?? []).map(c => [c.alias, { localAgents: c.localAgents, launchableAgents: c.launchableAgents }]));
 
   if (!next) {
     remoteHostTargets = undefined;
@@ -87,9 +86,9 @@ export const useHostsKnown = () => useSyncExternalStore(subscribe, knownSnapshot
 const inboundSnapshot = () => inbound;
 export const useInbound = () => useSyncExternalStore(subscribe, inboundSnapshot, inboundSnapshot);
 
-/** Serialized per-host `localAgents` overrides; unchanged across SSH RTT pings. */
-const hostLocalAgentsSnapshot = () => hostLocalAgentsKey;
-export const useHostLocalAgentsKey = () => useSyncExternalStore(subscribe, hostLocalAgentsSnapshot, hostLocalAgentsSnapshot);
+/** Per-host execution overrides and new-session offers, stable across SSH RTT pings. */
+const hostAgentChoicesSnapshot = () => hostAgentChoicesKey;
+export const useHostAgentChoicesKey = () => useSyncExternalStore(subscribe, hostAgentChoicesSnapshot, hostAgentChoicesSnapshot);
 
 /** Host aliases and addresses for menus; ignores RTT and state transitions, and skips subscribing when disabled. */
 const remoteHostTargetsSnapshot = () => remoteHostTargets;

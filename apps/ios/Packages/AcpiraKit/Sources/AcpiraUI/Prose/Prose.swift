@@ -235,7 +235,7 @@ public struct StreamProse: View {
       } else if streaming {
         Prose(blocks: adjusted(parse(markdown)), tone: tone, blockIdOffset: blockIdOffset)
       } else {
-        Prose(blocks: adjusted(Markdown.parse(markdown.trimmingCharacters(in: .newlines))), tone: tone,
+        Prose(blocks: adjusted(ReplyParses.shared(markdown).blocks), tone: tone,
               blockIdOffset: blockIdOffset)
       }
     }
@@ -758,7 +758,9 @@ struct CodeSurface: View {
   var body: some View {
     let theme = CodeTheme(scheme)
     let language = fenceLanguage(lang)
+    let cachedLines: [[CodeToken]]? = colored == nil ? language.flatMap { SyntaxHighlighter.shared.cached(text, language: $0, theme: theme) } : nil
     let usable = colored.flatMap { $0.language == language && $0.theme == theme ? $0 : nil }
+      ?? cachedLines.map { Colored(text: text, language: language ?? "", theme: theme, lines: $0, at: .now) }
       // The full-length render tokenizes in place, as its tasks may not run before the image is taken
       ?? (snapshot ? language.flatMap { l in
         SyntaxHighlighter.shared.tokenize(text, language: l, theme: theme).map { Colored(text: text, language: l, theme: theme, lines: $0, at: .now) }
@@ -782,7 +784,7 @@ struct CodeSurface: View {
     // colour the text it covers), and its landing asks again for the text then: dropped by every chunk, a pass of a
     // streaming fence never landed
     .task(id: Pass(text: text, language: language, theme: theme, landed: colored?.at)) {
-      guard !snapshot, let language, !running.on,
+      guard !snapshot, let language, !running.on, cachedLines == nil,
             !(colored?.text == text && colored?.language == language && colored?.theme == theme) else { return }
       if let last = colored, last.language == language, last.theme == theme, text.utf8.starts(with: last.text.utf8) {
         try? await Task.sleep(until: last.at + Self.settle)
@@ -804,8 +806,15 @@ struct ProseTable: View {
   let header: [[MDInline]]
   let rows: [[[MDInline]]]
   let style: ProseStyle
+  @Environment(\.room) private var room
   @State private var width: CGFloat = 0
   @State private var shown = ProseCap.page
+
+  /// Seed the scrollport's width from the known reading column so top-level tables lay out in one pass instead of two
+  private var seededWidth: CGFloat {
+    guard room.size.width > 0 else { return 0 }
+    return max(0, min(room.size.width, Metrics.contentW) - (Metrics.threadInset + Metrics.pad + Metrics.hairline) * 2)
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: Metrics.gap) {
@@ -818,6 +827,7 @@ struct ProseTable: View {
 
   private var grid: some View {
     let drawn = rows.prefix(shown)
+    let minWidth = width > 0 ? width : seededWidth
     return Scroller(.horizontal) {
       // Top-align cells across each row (`vertical-align: top`) without making cells vertically flexible:
       // `maxHeight: .infinity` on grid cells makes the whole Grid vertically flexible inside a horizontal ScrollView,
@@ -840,9 +850,11 @@ struct ProseTable: View {
         }
       }
       // min-width: 100%
-      .frame(minWidth: width, alignment: .leading)
+      .frame(minWidth: minWidth, alignment: .leading)
     }
-    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
+      if abs(measured - minWidth) > 0.5 { width = measured }
+    }
     // The frame's 1 px border takes room around the scrollport
     .padding(Metrics.hairline)
     .clipShape(RoundedRectangle(cornerRadius: Metrics.rLg))
@@ -878,13 +890,30 @@ struct ProseTable: View {
 private struct TableCellWidth: Layout {
   var max: CGFloat
 
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    guard let child = subviews.first else { return .zero }
-    let width = proposal.width.map { min($0, max) } ?? max
-    return child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+  /// Caches the two most recent clamped-width probes so `Grid`'s min/ideal/max/final sizing passes avoid repeated typesetting
+  struct Cache {
+    var widths: (CGFloat, CGFloat) = (-1, -1)
+    var sizes: (CGSize, CGSize) = (.zero, .zero)
   }
 
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+  func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+  func updateCache(_ cache: inout Cache, subviews: Subviews) {
+    cache = Cache()
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+    guard let child = subviews.first else { return .zero }
+    let width = proposal.width.map { min($0, max) } ?? max
+    if cache.widths.0 == width { return cache.sizes.0 }
+    if cache.widths.1 == width { return cache.sizes.1 }
+    let size = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+    cache.widths = (width, cache.widths.0)
+    cache.sizes = (size, cache.sizes.0)
+    return size
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
     subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                           proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
   }

@@ -41,6 +41,30 @@ pub async fn generate(home: &Path, pick: Option<&str>, system: &str, prompt: &st
   };
   let (provider, model) = found;
   let endpoint = Endpoint::of(provider, model, config.api_key(&provider.id)).ok_or_else(|| format!("`{}` has no key or address", provider.id))?;
+  run_one(endpoint, model_pick(&provider.id, &model.id), model, system, prompt, images, max_tokens).await
+}
+
+/// Ask the fast model for one short answer (returns `Ok(None)` when the fast model is turned off or no source is set up).
+/// When `client` names an SSH peer, reads the settings that machine brought if present, else `home`'s own.
+pub async fn generate_fast(home: &Path, client: Option<&str>, system: &str, prompt: &str, max_tokens: Option<u64>) -> Result<Option<Generated>, String> {
+  let cache = client.and_then(|m| ConfigCache::of_client(home.to_path_buf(), m)).unwrap_or_else(|| ConfigCache::new(home.to_path_buf()));
+  let config = cache.get();
+  let catalog = crate::catalog::CatalogCache::new(home).get();
+  let Some((provider, model)) = config.fast_model(&catalog) else { return Ok(None) };
+  let Some(endpoint) = Endpoint::of(provider, model, config.api_key(&provider.id)) else { return Ok(None) };
+  let generated = run_one(endpoint, model_pick(&provider.id, &model.id), model, system, prompt, vec![], max_tokens).await?;
+  Ok(Some(generated))
+}
+
+async fn run_one(
+  endpoint: Endpoint,
+  name: String,
+  model: &acpira_shared::providers::ProviderModel,
+  system: &str,
+  prompt: &str,
+  images: Vec<Image>,
+  max_tokens: Option<u64>,
+) -> Result<Generated, String> {
   let limit = max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
   let request = Request {
     model: model.id.clone(),
@@ -55,7 +79,6 @@ pub async fn generate(home: &Path, pick: Option<&str>, system: &str, prompt: &st
     cache_key: None,
     fast: crate::llm::fast::SpeedTier::Standard,
   };
-  let name = model_pick(&provider.id, &model.id);
   let call = async {
     let mut rx = llm::stream(llm::default_http(), endpoint, request);
     while let Some(ev) = rx.recv().await {

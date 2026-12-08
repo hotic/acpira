@@ -19,7 +19,7 @@ import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { usePresence } from '../ui/usePresence';
 import {
-  blockItem, blockList, DangerAction, DialogBody, Dot, FooterNote, Group, ItemRow, Note, PickContent, Section, SectionAction,
+  blockItem, blockList, DangerAction, DialogBody, Dot, Field, FooterNote, Group, ItemRow, Note, PickContent, Section, SectionAction,
   Select, SettingsDialog, Status, shortPath, Switch, useSettingRow,
 } from '../chrome/controls';
 import type { SettingsEnv, SettingsHandlers } from './SettingsShell';
@@ -198,8 +198,9 @@ function HostDialog({ view, env, projects, agents, settings, on, fresh, onClose 
         </Section>
         {/* Sessions the host runs read the host's own model sources: this computer's are kept there unless turned off */}
         <Section>
-          <ItemRow title={t('connections.models')} desc={t('connections.modelsDesc')}
-            trailing={<Switch checked={!view.modelsOff} label={t('connections.models')} onChange={on => connectionOp({ op: 'setModels', alias, on })} />} />
+          <Field label={t('connections.models')} desc={t('connections.modelsDesc')}>
+            <Switch checked={!view.modelsOff} label={t('connections.models')} onChange={on => connectionOp({ op: 'setModels', alias, on })} />
+          </Field>
         </Section>
         {/* Where agents run in this host's folders, as exceptions only (`ConnectionView.localAgents`): an agent listed
             here runs where its row says, which outranks its own switch (Settings → the agent → SSH hosts); every other

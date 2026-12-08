@@ -33,7 +33,8 @@ struct LiveShown: Equatable {
     let status = ask != nil ? t("host.awaitingApproval") : waiting ? t("host.attention.waiting", ["agent": name]) : nil
     let count = todo.map { t("mobile.live.todoCount", ["done": $0.done, "total": $0.total]) }
     return LiveShown(session: lead.id, agent: lead.agent, agentName: name,
-                     state: LiveState(title: lead.title, status: status, line: ask?.text ?? todo?.current, count: count, since: live.since))
+                     state: LiveState(title: lead.title, status: status, line: ask?.text ?? todo?.current,
+                                      count: count, done: todo?.done, total: todo?.total, since: live.since))
   }
 }
 

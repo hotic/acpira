@@ -24,14 +24,18 @@ export function arrangeAgents<A extends AgentInfo>(list: A[], prefs: AgentPrefs)
 // install lists only what the machine has; not probed yet (`available` undefined) still counts as installed
 export const launchable = (agents: AgentInfo[]) => agents.filter(a => !a.disabled && a.available !== false);
 
-// Keep this machine's order and enabled choices, but probe availability where a new session would actually run.
-// Older peers omit their agent list: unknown stays selectable instead of inheriting a missing local CLI.
-export function agentsForFolder(agents: AgentInfo[], cwd: string | undefined, host: AgentInfo[] | undefined, localOnSsh: readonly AgentId[] = []): AgentInfo[] {
+// Preserve the viewer's order and opt-outs. A host-run agent must also be offered by the executing host.
+// The connection's list applies even to local-run sessions; older engines only list agents on a host-owned view.
+export function agentsForFolder(agents: AgentInfo[], cwd: string | undefined, host: AgentInfo[] | undefined, localOnSsh: readonly AgentId[] = [], hostOffers?: readonly AgentId[]): AgentInfo[] {
   if (!cwd || !parseRemoteFolder(cwd)) return agents;
   return agents.map(a => {
     if (localOnSsh.includes(a.id)) return a;
     const remote = host?.find(r => r.id === a.id);
-    return remote ? { ...remote, disabled: a.disabled } : { ...a, available: host ? false : undefined };
+    return {
+      ...(remote ?? a),
+      available: hostOffers ? hostOffers.includes(a.id) : remote ? remote.available : host ? false : undefined,
+      disabled: a.disabled || remote?.disabled,
+    };
   });
 }
 
@@ -57,16 +61,17 @@ export function pickFolderAgent(
   activeCwd: string | undefined,
   host: AgentInfo[] | undefined,
   localOnSsh: readonly AgentId[] = [],
+  hostOffers?: readonly AgentId[],
 ): AgentId | undefined {
   const remote = targetCwd ? parseRemoteFolder(targetCwd) : undefined;
   if (!remote || localOnSsh.includes(preferred)) {
     return launchable(agents).some(a => a.id === preferred && a.available !== false) ? preferred : undefined;
   }
   const activeRemote = activeCwd ? parseRemoteFolder(activeCwd) : undefined;
-  if (activeRemote?.alias === remote.alias && host) {
-    return pickDefaultAgent(agentsForFolder(agents, targetCwd, host, localOnSsh), preferred);
-  }
-  return undefined;
+  const registry = activeRemote?.alias === remote.alias ? host : undefined;
+  if (!hostOffers && !registry) return undefined;
+  const offered = launchable(agentsForFolder(agents, targetCwd, registry, localOnSsh, hostOffers));
+  return (offered.find(a => a.id === preferred) ?? offered[0])?.id;
 }
 
 // Move one id to another position of the full visible list; the result is what agentOrder stores

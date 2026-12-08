@@ -573,6 +573,20 @@ export struct TurnActions {
   @Event onShare: () => void = () => {};
   @Local copied: boolean = false;
   @Local stats: boolean = false;
+  @Local mounted: boolean = false;
+
+  aboutToAppear(): void {
+    if (this.shown) {
+      this.mounted = true;
+    }
+  }
+
+  @Monitor('shown')
+  onShownChanged(): void {
+    if (this.shown) {
+      this.mounted = true;
+    }
+  }
 
   @Builder
   statsCard() {
@@ -645,6 +659,15 @@ export struct TurnActions {
   }
 
   build() {
+    if (!this.mounted && !this.shown) {
+      // Hidden older replies reserve the exact action row height without computing replyMarkdown/shareBlocks/stats or 5 glyphs
+      Row()
+        .height(WebMetrics.ctlSm)
+        .margin({ top: -Metrics.gap })
+        .width('100%')
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no-hide-descendants')
+    } else {
     Row({ space: WebMetrics.s0_5 }) {
       if (this.retry && this.actions) {
         ActionGlyph({ icon: 'rotateCcw', label: t('common.retry'), onTap: () => this.onRetry() })
@@ -691,6 +714,7 @@ export struct TurnActions {
     .animation({ duration: WebMetrics.revealMs, curve: Curve.EaseOut })
     .hitTestBehavior(this.shown ? HitTestMode.Default : HitTestMode.None)
     .accessibilityLevel(this.shown ? 'auto' : 'no-hide-descendants')
+    }
   }
 }
 
@@ -699,5 +723,14 @@ export function showsTurnActions(turn: TurnX, running: boolean): boolean {
   if (running) {
     return false;
   }
-  return replyMarkdown(turn).length > 0 || clockStart(turn) !== undefined;
+  if (clockStart(turn) !== undefined) {
+    return true;
+  }
+  const blocks = (turn.blocks ?? []) as Block[];
+  for (const b of blocks) {
+    if (b.type === 'text' && (b.markdown ?? '').trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
 }

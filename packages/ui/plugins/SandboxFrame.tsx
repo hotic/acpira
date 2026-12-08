@@ -100,6 +100,17 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inline, sourceHtml, wantsLib, lib, version, html === undefined]);
 
+  // Keep the iframe invisible until its themed document has committed, preventing WebKit's cross-color-scheme
+  // white backdrop flash while `about:blank` or `/plugin-frame.html` loads (especially under non-1x page zoom)
+  const frameKey = `${plugin}\0${piece}\0${version}\0${doc ?? ''}`;
+  const [loaded, setLoaded] = useState(false);
+  const [loadedKey, setLoadedKey] = useState(frameKey);
+  if (loadedKey !== frameKey) {
+    setLoadedKey(frameKey);
+    setLoaded(false);
+  }
+  const revealRef = useRef<(() => void) | undefined>(undefined);
+
   // Layout effect registers the frame before a srcDoc iframe parses and runs its scripts, so early calls never race
   useLayoutEffect(() => {
     const el = ref.current;
@@ -114,6 +125,13 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
       if (run !== undefined) target.postMessage({ acpira: 'backdrop', run }, '*');
       if (state) target.postMessage({ acpira: 'state', state }, '*');
     };
+    let raf = 0;
+    const reveal = () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+      if (document.hidden || typeof requestAnimationFrame !== 'function') { setLoaded(true); return; }
+      raf = requestAnimationFrame(() => { raf = 0; setLoaded(true); });
+    };
+    revealRef.current = reveal;
     const off = registerPluginFrame(win, plugin, piece, css, {
       element: el,
       ...(html !== undefined ? { html: () => html } : {}),
@@ -122,10 +140,12 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
       inline,
       // What the session does now, in the document's first load (a piece that never posts `drawn` would miss it)
       state: () => live.current.state,
-      ready: inline ? syncLive : undefined,
+      ready: inline ? () => { syncLive(); reveal(); } : undefined,
+      loaded: inline ? undefined : reveal,
       drawn: () => {
         // What changed while it loaded
         syncLive();
+        reveal();
         drawn.current?.();
       },
     });
@@ -145,7 +165,14 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
     watch.observe(document.body, { attributes: true, attributeFilter: ['class'] });
     // The plugins' theme layer is a style element of its own
     watch.observe(document.head, { childList: true, subtree: true, characterData: true });
-    return () => { clearTimeout(timer); watch.disconnect(); visible?.disconnect(); off(); };
+    return () => {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+      revealRef.current = undefined;
+      clearTimeout(timer);
+      watch.disconnect();
+      visible?.disconnect();
+      off();
+    };
     // A new document or another piece makes the frame anew; the rest is posted to it below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plugin, piece, version, doc]);
@@ -157,12 +184,12 @@ export function SandboxFrame({ plugin, piece, html, options, run, offscreen = fa
   if (inline) {
     if (doc === undefined) return null;
     return (
-      <iframe key={version} ref={ref} onLoad={syncMotion} title={title} {...data} srcDoc={doc} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
-        className={cn('block border-0 bg-transparent', className)} />
+      <iframe key={version} ref={ref} onLoad={() => { syncMotion(); revealRef.current?.(); }} title={title} {...data} srcDoc={doc} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
+        className={cn('block border-0 bg-transparent', className, !loaded && 'opacity-0')} />
     );
   }
   return (
     <iframe key={version} ref={ref} onLoad={syncMotion} title={title} {...data} src={`${location.origin}/plugin-frame.html`} sandbox="allow-scripts" tabIndex={focusable ? undefined : -1}
-      className={cn('block border-0 bg-transparent', className)} />
+      className={cn('block border-0 bg-transparent', className, !loaded && 'opacity-0')} />
   );
 }

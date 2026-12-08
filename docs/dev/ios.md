@@ -4,7 +4,7 @@
 
 ## Layout
 
-- `Acpira.xcodeproj`: app target `Acpira` (iPhone and iPad, iOS 18+: newer APIs go through `AcpiraDesign/Compat26.swift`; Swift 6, main-actor default isolation; one window — the scene manifest comes from `Acpira-Info.plist`, since every window's root view would claim the shared push and pairing state), the hosted `AcpiraTests` and the widget extension `AcpiraWidgets` (the Live Activity; it links `AcpiraLive` alone). Synchronized groups: new files join their target without editing `project.pbxproj`. No signing team set.
+- `Acpira.xcodeproj`: app target `Acpira` (iPhone and iPad; newer APIs go through `AcpiraDesign/Compat26.swift`; Swift 6, main-actor default isolation; one window — the scene manifest comes from `Acpira-Info.plist`, since every window's root view would claim the shared push and pairing state), the hosted `AcpiraTests` and the widget extension `AcpiraWidgets` (the Live Activity; it links `AcpiraLive` alone). Synchronized groups: new files join their target without editing `project.pbxproj`. No signing team set.
 - `Packages/AcpiraKit` holds nearly all code:
   - `AcpiraModels`: Codable mirrors of the wire; decoding is tolerant (unknown kind → placeholder) — the Mac's engine ships faster than the App Store.
   - `AcpiraSync`: transport, envelope client, session patches (reference: `sessionPatch.ts` / `sessionViews.ts`; views are values, so `reuse.ts` has no counterpart); no SwiftUI or UIKit. `SyncTests` replays `test/fixtures/engine-patches.json`.
@@ -16,11 +16,10 @@
 ## Rules
 
 - Every AcpiraKit module also builds for macOS (`swift test` builds them all): UIKit-only code goes behind `#if canImport(UIKit)`.
-- SwiftTerm is pinned `exact:` (its 2.0 API moves between releases), linked into `AcpiraUI` on iOS only. Its build plugin needs `-skipPackagePluginValidation` (scripts pass it) and Xcode "Trust & Enable".
+- SwiftTerm is pinned `exact:` (its 2.0 API moves between releases), linked into `AcpiraUI` on iOS only. SwiftTerm and `SourceUnitGate` are SwiftPM build plugins: Xcode needs "Trust & Enable" (scripts pass `-skipPackagePluginValidation`). The source gate also covers the app and widgets through their package dependencies, so Xcode's user-script sandbox stays enabled.
 - The package uses the app target's concurrency dialect (`dialect`, `Package.swift`).
-- Views use no raw numbers: sizes, spacing, radii, type, motion come from `AcpiraDesign`; rows share `Row`.
-- One look, no style switch: a variant is tried on a branch, not behind a flag.
-- Real prompts from the app spend model calls: develop against fixtures or the fake agent; ask before a real CLI turn.
+- Views use no raw numbers (`AcpiraDesign`); rows share `Row`.
+- One look, no style switch: try variants on a branch, not behind a flag.
 
 ## Engine contracts
 
@@ -29,13 +28,13 @@
 - A chat's wait page ends on the view or on `sessionUnavailable` (record gone / unreadable), also set when an envelope fails to decode while it waits. Open: a host session whose host never answers and a mirror waiting for its owner's first push send neither; engines before the message send nothing.
 - Session actions carry a `clientId` (`AcpiraSync/Outbox.swift`), run once by the engine. A resumed model resends what the lost wire may not have delivered (the composer cleared the prompt) and holds session actions until init: the engine refuses an action for a session its view does not show yet. Claimed ids save with the session record — the engine may be a new one when the device returns (upgrade, crash). A prompt the session already shows is never resent: resending selects its session first, clearing the unread dot even when the duplicate is refused.
 - `observeSubagent` answers only once the view shows the parent session, never later for an early observe. The engine keeps one observed child per view, ignores an unobserve naming another, and drops it with its session (a return observes again); `SubagentFeed` ends the previous child first and drops pushes whose `rev` is not newer.
-- New-session controls (`loadControls`) are asked for every agent up front and again on every new wire (a lost wire's answer never comes); an empty answer gets one probe per wire; picks are kept per agent for the draft, never replaced by a later answer, incl. after switching away and back. No session answers `set_config_option` there, so a model pick reshapes the draft from the answer's `shapes` (`editTurnConfig`); writing only the model value kept the previous model's Fast. An unknown model drops the previous model's reasoning / model parameters until its shape is known, rather than offer an unverified effort. The first prompt's picks replay after its model switch even when equal to startup values: the switch may reset them. The answer's `commands` (the agent's newest session's) give the draft its `/` menu — the CLI only starts with the first prompt.
+- New-session controls (`loadControls`) are requested per agent up front and on each new wire (one probe per wire on empty); draft picks persist per agent across switches. Model picks reshape the draft from `shapes` (`editTurnConfig`), dropping previous reasoning/parameters for unknown models; first-prompt picks replay after model switch even if equal to startup values. `commands` feed the draft's `/` menu before the CLI starts.
 - Turn edits use `openTurnControls` / `editTurnConfig`, never `setConfig`; they post `editTurn`.
-- A paired phone's writes pass the gateway only where `devices::device_allowed` lets them (settings: `DEVICE_SETTINGS`); others return a denial the phone ignores. Folder picker / model sources / the rename wand also need helloOk.features `localDir` / `providers` / `suggestTitle` (else typed path, disabled row, no wand).
+- A paired phone's writes pass the gateway only where `devices::device_allowed` lets them; others return a denial the phone ignores. Folder picker / model sources / the rename wand also need helloOk.features `localDir` / `providers` / `suggestTitle` (else typed path, disabled row, no wand).
 - Chats: a session whose folder sits directly in init's `chats` (host-architecture.md). A folderless draft or one started from a chat posts `chat: true`; only a project shell's engine honours it, others use the default folder.
 - Terminal: one engine terminal per project (`phone:<cwd>`), as the desktop's `terminals.ts`.
 - Markdown preview links try the file's folder first, then the path as written (agents name root paths).
-- A new session in an SSH folder under local run, or on an unknown host, starts on the built-in agent (Shell.tsx `agentIn`). The connection dot needs the `connections` push; older gateways send none, so the dot is left out.
+- A new session in an SSH folder under local run, or on an unknown host, starts on the built-in agent (`shared/agentOrder.ts` `pickFolderAgent`). The connection dot needs the `connections` push; older gateways send none, so the dot is left out.
 
 ## Prompts in flight
 
@@ -64,12 +63,10 @@
 
 ## Commands
 
-- `scripts/check.sh [simulator]` is the done check: `swift test` on macOS, `AcpiraKit` on the simulator, then app tests. Derived data: `apps/ios/build/`.
-- `engine.sh [port]` serves `acpira --ws` on a throwaway home with only the fake agent enabled, prints `-engine PORT:TOKEN`; `gateway.sh` is the paired equivalent. The fake agent keeps no sessions: one made by another connection reopens read-only; start live ones from the app (`-start`).
-- Launch arguments, including every `-popup` name, are parsed by `LaunchOptions` in `AcpiraUI/RootView.swift`; popup names match where each popup opens (grep `popup`). Debug-only `menu:X,Y` uses UIKit's private `_presentMenuAtLocation:`.
-- `simctl` takes no taps and the repo has no UI-test target; XCTest waits for idle before every event (a streaming chat stalls): take frame timings from the app.
-- Scripts default `DEVELOPER_DIR` to Xcode: Command Line Tools have no iOS SDK.
-- CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`, no signing secrets. TestFlight stays local: `scripts/testflight-upload.sh` exports, uploads, runs `testflight-public.mjs` (their headers hold the why).
+- `scripts/check.sh [simulator]` is the done check (`apps/ios/build/`). `engine.sh` / `gateway.sh` serve fake-agent dev wires (sessions from another connection reopen read-only; start live ones with `-start`).
+- Launch arguments and `-popup` names: `LaunchOptions` in `AcpiraUI/RootView.swift` (debug `menu:X,Y` uses private `_presentMenuAtLocation:`).
+- `simctl` takes no taps and XCTest waits for idle (stalls on streaming): take frame timings from the app.
+- CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`. TestFlight is local (`scripts/testflight-upload.sh`, `testflight-public.mjs`).
 
 ## Simulator
 
@@ -88,7 +85,7 @@
 Observed: Xcode 27 / iOS 27 simulator.
 
 - A package test target referenced from the project's scheme is not run (`-only-testing` fails; scheme "not configured for the test action"); from the package directory `-scheme AcpiraKit-Package` runs them.
-- SwiftTerm 1.99.1: the iOS view draws its ground from the layer colour `nativeBackgroundColor` sets; setting `backgroundColor` too clears it and the ground draws black.
+- SwiftTerm: the iOS view draws its ground from the layer colour `nativeBackgroundColor` sets; setting `backgroundColor` too clears it and the ground draws black.
 - iPhone Duo puts every bar on the side in every pose; `verticalBarEdge` is read by selector so pre-27.1 SDKs still build.
 
 Harness wire (`acpira --ws`, `sidecar/ws.rs`):

@@ -66,15 +66,10 @@ jobs:
       - name: Install musl-gcc
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      # The engine suites drive test/fake-agent.ts, which needs the repository's node_modules. They run in the dry run
-      # (workflow_dispatch) only: the release checks the candidate beforehand on macOS and Linux (verify-candidate.sh)
-      # and windows-compat runs on every push, so a published Release builds straight away instead of waiting on the
-      # slowest, flakiest suite of the critical path
+      # Cargo runs the shared source-unit gate. The engine suites use the same install for their scripted agent,
+      # and run only in the Linux x64 dry run: windows-compat runs on every push.
       - uses: pnpm/action-setup@v6
-        if: matrix.platform == 'linux-x86_64' && github.event_name == 'workflow_dispatch'
-      - name: Install node_modules for the engine suites
-        if: matrix.platform == 'linux-x86_64' && github.event_name == 'workflow_dispatch'
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       # Each engine handover case lands its own copy of the debug engine (hundreds of MB) under a temp home, which
       # ran the runner's disk full; the preinstalled Android SDK, .NET and GHC are not needed here
       - name: Free disk space for the engine suites
@@ -149,6 +144,8 @@ jobs:
         with:
           workspaces: rust
           key: windows-compat
+      - uses: pnpm/action-setup@v6
+      - run: pnpm install --frozen-lockfile
       - name: Windows compatibility regressions (PowerShell 5.1)
         shell: powershell
         run: ./scripts/ci/test-windows.ps1
@@ -672,6 +669,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: pnpm/action-setup@v6
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-node@v7
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+        if: env.HAS_KEY == 'true'
       - uses: dtolnay/rust-toolchain@master
         if: env.HAS_KEY == 'true'
         with:
@@ -763,6 +768,14 @@ jobs:
         with:
           workspaces: rust
           key: desktop-update
+      - uses: pnpm/action-setup@v6
+        if: steps.key.outputs.ready == 'true'
+      - uses: actions/setup-node@v7
+        if: steps.key.outputs.ready == 'true'
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+        if: steps.key.outputs.ready == 'true'
       - uses: actions/download-artifact@v8
         if: steps.key.outputs.ready == 'true'
         with:
@@ -850,6 +863,14 @@ jobs:
         with:
           workspaces: rust
           key: desktop-update
+      - uses: pnpm/action-setup@v6
+        if: env.HAS_KEY == 'true'
+      - uses: actions/setup-node@v7
+        if: env.HAS_KEY == 'true'
+        with:
+          node-version: '22'
+      - run: pnpm install --frozen-lockfile
+        if: env.HAS_KEY == 'true'
       - uses: actions/download-artifact@v8
         with:
           pattern: sums-*

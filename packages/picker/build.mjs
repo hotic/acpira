@@ -1,5 +1,6 @@
 import { context } from 'esbuild';
 import { fileURLToPath } from 'node:url';
+import { sourceUnitBuildStart } from '../../scripts/check-source-units.mjs';
 
 // picker.ts → the repository's dist/picker.js: the element picker the engine's preview proxy serves to pages shown in the
 // browser panel. It runs in those pages, so it is a plain browser script; every shell ships the same file
@@ -14,6 +15,7 @@ const ctx = await context({
   sourcemap: watch,
   minify: !watch,
   logLevel: 'info',
+  plugins: [{ name: 'source-units', setup(build) { build.onStart(sourceUnitBuildStart); } }],
   entryPoints: [here('./picker.ts')],
   outfile: here('../../dist/picker.js'),
 });

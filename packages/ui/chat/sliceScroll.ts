@@ -180,6 +180,15 @@ function readerOf(scroller: HTMLElement): Reader {
   return reader;
 }
 
+// A new transcript in a kept scrollport must not inherit the previous transcript's scroll intent or slice correction.
+export function resetReaderScroll(scroller: HTMLElement) {
+  const state = readers.get(scroller);
+  if (!state) return;
+  state.until = -Infinity;
+  state.scrolled = undefined;
+  state.landed = undefined;
+}
+
 // Whether the reader is scrolling `scroller` right now, so a slice has to wait. Starts listening on its first call,
 // which must come before any slice can land (the hooks call it as they mount). At the very top nothing is in flight,
 // the offset being clamped there: a reader who outran what is mounted gets the next slice at once

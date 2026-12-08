@@ -74,7 +74,7 @@ struct ChatScreen: View {
 
   private func screen(_ session: SessionView) -> some View {
     let agent = model.agent(session.agent)
-    let summary = model.summaries.first { $0.id == id }
+    let summary = model.summary(id)
     let pinned = summary?.pinned == true
     // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them
     let draft = model.draft(for: id)
@@ -330,12 +330,32 @@ struct SystemChatBar: ViewModifier {
             Button(action: actions.new) { Image(systemName: "square.and.pencil").offset(y: -Metrics.pencilLift) }
               .barButtonBase()
               .accessibilityLabel(Text(web: t("session.new")))
-            Menu { NativeSessionMenu(pinned: pinned, unread: unread, archived: archived, actions: actions) } label: { Image(systemName: "ellipsis") }
-              .barButtonBase()
-              .accessibilityLabel(Text(web: t("session.more")))
+            more
           }
         }
       }
+  }
+
+  @ViewBuilder private var more: some View {
+    let menu = NativeSessionMenu(pinned: pinned, unread: unread, archived: archived, actions: actions)
+    #if os(iOS)
+    if #available(iOS 26, *) {
+      // Let the toolbar measure its usual label; a represented button alone takes all the width it is offered.
+      Button {} label: { Image(systemName: "ellipsis") }
+        .hidden()
+        .overlay { DeferredSessionMenu(menu: menu) }
+    } else {
+      moreButton(menu)
+    }
+    #else
+    moreButton(menu)
+    #endif
+  }
+
+  private func moreButton(_ menu: NativeSessionMenu) -> some View {
+    Menu { menu } label: { Image(systemName: "ellipsis") }
+      .barButtonBase()
+      .accessibilityLabel(Text(web: t("session.more")))
   }
 }
 

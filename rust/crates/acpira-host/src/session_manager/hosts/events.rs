@@ -37,6 +37,18 @@ impl SessionManager {
           }
           return;
         }
+        if view_id == LIST_VIEW && let Some(c) = &self.deps.remote {
+          let agents = match msg["type"].as_str() {
+            Some("init") => msg.pointer("/state/agents"),
+            Some("agents") => msg.get("agents"),
+            _ => None,
+          };
+          if let Some(list) = agents.and_then(Value::as_array) {
+            let offered = list.iter().filter(|a| a["disabled"] != true && a["available"] == true)
+              .filter_map(|a| a["id"].as_str().map(str::to_owned)).collect();
+            c.set_launchable_agents(&run.alias, offered);
+          }
+        }
         self.on_host_auth(run, &msg);
         if msg.get("type").and_then(Value::as_str) == Some("deleteSessionResult") {
           let Some(request_id) = msg.get("requestId").and_then(Value::as_str) else { return };
@@ -322,7 +334,8 @@ impl SessionManager {
       .and_then(Value::as_str)
       .is_some_and(|id| run.shown.lock().get(id).is_some_and(|s| s.view_id == view_id));
     // A reused host viewer has moved to its new session. Move the local pages with it and retire the old patch base.
-    if let Some(id) = whole.and_then(|w| w.get("id")).and_then(Value::as_str) {
+    let abandoned_view = run.asked.lock().get(view_id).is_some_and(|a| a.abandoned);
+    if !abandoned_view && let Some(id) = whole.and_then(|w| w.get("id")).and_then(Value::as_str) {
       let previous = {
         let mut shown = run.shown.lock();
         let previous = shown.iter().find(|(old, s)| old.as_str() != id && s.view_id == view_id).map(|(old, _)| old.clone());
@@ -343,22 +356,53 @@ impl SessionManager {
         }
       }
     }
-    // A view that asked for a new session: the first one it shows is that session, and its viewer goes there
+    // A view that asked for a new session: the first one it shows is that session, and its viewer goes there.
+    // Abandoned requests (viewer switched elsewhere before the host answered) discard any empty session they created.
     if let Some(id) = whole.and_then(|w| w.get("id")).and_then(Value::as_str)
       && !again
-      && let Some(asked) = run.asked.lock().remove(view_id)
     {
-      run.shown.lock().insert(id.to_owned(), Shown::new(view_id.to_owned()));
-      if let Some(v) = asked.viewer.upgrade() {
-        self.set_active(&v, Some(id.to_owned()));
-      }
-      if let Some(category) = asked.category {
-        let me = self.clone();
-        let sid = id.to_owned();
-        let cwd = asked.cwd;
-        tokio::spawn(async move {
-          let _ = me.file_host_session(&sid, &cwd, Some(category)).await;
-        });
+      let outcome = {
+        let mut asked = run.asked.lock();
+        if let Some(entry) = asked.get_mut(view_id) {
+          entry.pending = entry.pending.saturating_sub(1);
+          let done = entry.pending == 0;
+          if entry.abandoned {
+            if done {
+              asked.remove(view_id);
+            }
+            Some((true, done, None, None, String::new()))
+          } else if done {
+            asked.remove(view_id).map(|taken| (false, true, Some(taken.viewer), taken.category, taken.cwd))
+          } else {
+            Some((false, false, Some(entry.viewer.clone()), None, String::new()))
+          }
+        } else {
+          None
+        }
+      };
+      if let Some((abandoned, done, viewer, category, cwd)) = outcome {
+        if abandoned {
+          let empty = whole.is_some_and(is_empty_view_json);
+          run.shown.lock().remove(id);
+          if done {
+            run.send(json!({ "type": "detachView", "viewId": view_id }));
+          }
+          if empty {
+            run.send_to_view(LIST_VIEW, json!({ "type": "deleteSession", "id": id }));
+          }
+          return;
+        }
+        run.shown.lock().insert(id.to_owned(), Shown::new(view_id.to_owned()));
+        if let Some(v) = viewer.and_then(|w| w.upgrade()) {
+          self.set_active(&v, Some(id.to_owned()));
+        }
+        if let Some(category) = category {
+          let me = self.clone();
+          let sid = id.to_owned();
+          tokio::spawn(async move {
+            let _ = me.file_host_session(&sid, &cwd, Some(category)).await;
+          });
+        }
       }
     }
     let Some(id) = run.shown.lock().iter().find(|(_, s)| s.view_id == view_id).map(|(id, _)| id.clone()) else { return };
@@ -417,6 +461,13 @@ impl SessionManager {
       }
     }
   }
+}
+
+/// True when a whole `session` view JSON has no turns, no queued prompts and is not running
+fn is_empty_view_json(view: &Value) -> bool {
+  view.get("turns").and_then(Value::as_array).is_some_and(Vec::is_empty)
+    && view.get("running").and_then(Value::as_bool) != Some(true)
+    && view.get("queued").and_then(Value::as_array).is_none_or(Vec::is_empty)
 }
 
 /// The sessions of a new host list whose turn ended since the list before it: `completedAt` set or moved on

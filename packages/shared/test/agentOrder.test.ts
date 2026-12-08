@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { agentsForFolder, arrangeAgents, launchable, moveAgent, pickDefaultAgent } from '../agentOrder';
+import { agentsForFolder, arrangeAgents, launchable, moveAgent, pickDefaultAgent, pickFolderAgent } from '../agentOrder';
 import { sanitizeSetting } from '../settings';
 import type { AgentInfo } from '../transcript';
 
@@ -56,7 +56,7 @@ describe('agent order', () => {
     ];
     const offered = agentsForFolder(local, 'ssh://mini/work', host);
     expect(ids(offered)).toEqual(ids(local));
-    expect(launchable(offered).map(a => [a.id, a.available])).toEqual([['acpira', true], ['codex', true]]);
+    expect(ids(launchable(offered))).toEqual(['acpira']);
     expect(offered[2]).toMatchObject({ available: false, disabled: true });
     expect(local[1]?.available).toBe(false);
     expect(host[1]?.disabled).toBe(true);
@@ -66,6 +66,21 @@ describe('agent order', () => {
     const mixed = agentsForFolder(local, 'ssh://mini/work', host, ['claude']);
     expect(mixed[2]).toBe(local[2]);
     expect(mixed[1]?.available).toBe(true);
+  });
+
+  it.each(['omp', 'fx'])('does not resurrect %s on SSH, regardless of which engine owns the open session', id => {
+    const cwd = 'ssh://mini/work';
+    const local = [{ id, name: id, available: false }, { id: 'codex', name: 'Codex', available: true }];
+    const host = [{ id, name: id, available: true, disabled: true }];
+    // The disabled host binary, the local-run view with no remoteAuth, and the new session inheriting the previous agent.
+    for (const registry of [host, undefined]) {
+      expect(ids(launchable(agentsForFolder(local, cwd, registry, ['codex'], [])))).toEqual(['codex']);
+      expect(pickFolderAgent(local, id, cwd, cwd, registry, ['codex'], [])).toBe('codex');
+    }
+    expect(pickFolderAgent(local, id, cwd, cwd, host)).toBeUndefined();
+    // A different host offers it, and a genuinely local installation does not follow the host's switch.
+    expect(pickFolderAgent(local, id, 'ssh://other/work', cwd, host, [], [id])).toBe(id);
+    expect(ids(launchable(agentsForFolder([{ id, name: id, available: true }], cwd, host, [id], [])))).toEqual([id]);
   });
 
   it('does not mistake missing local CLIs for missing remote CLIs on older peers', () => {

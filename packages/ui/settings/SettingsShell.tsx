@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { RefreshCw, RotateCcw, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeftRight, Laptop, RefreshCw, RotateCcw, Server, X } from 'lucide-react';
 import type { AccountInfo, AgentId, AgentInfo, ConfigControl } from '@acpira/shared/transcript';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
 import type { AgentInventory } from '@acpira/shared/inventory';
@@ -244,7 +244,10 @@ export function SettingsShell(p: SettingsShellProps) {
   // The desktop updater's state for About (HostMsg updateState, kept in packages/ui/desktop.ts)
   const update = useUpdateState();
   // SSH hosts are offered once the engine answered for them (remote/api.ts)
-  const remote = useConnections() !== undefined;
+  const connections = useConnections();
+  const remote = connections !== undefined;
+  const hostCount = connections?.length ?? 0;
+  const syncedHosts = connections?.filter(c => !c.modelsOff).length ?? 0;
   // Remote access (paired devices) once the engine answered for it (remote/access.ts); it heads the same page
   const access = useRemoteAccess();
   // The agents on and installed, for the dialog's switch: the last one cannot be switched off
@@ -286,6 +289,8 @@ export function SettingsShell(p: SettingsShellProps) {
     if (narrow) closeDrawer();
     trail.go(next);
   };
+  // Shown only when at least one SSH host is configured, so local-only users see no remote-scope noise
+  const scope = hostCount > 0 ? buildPageScope(page, syncedHosts, () => pickPage({ kind: 'connections' })) : undefined;
   return (
     <DesktopContext.Provider value={desktop}>
     <AppearanceContext.Provider value={p.appearance}>
@@ -332,7 +337,17 @@ export function SettingsShell(p: SettingsShellProps) {
                 )}
               <main key={page.kind === 'agent' ? 'models' : page.kind} className="scroll-none min-h-0 min-w-0 flex-1 overflow-y-auto">
                 <Page className={narrow ? 'px-dock pt-gap' : undefined}>
-                  {narrow ? (textAction && <div className="flex justify-end">{textAction}</div>) : <PageHeader title={title} action={action} />}
+                  {narrow ? (
+                    <>
+                      {textAction && <div className="flex justify-end">{textAction}</div>}
+                      {scope && (
+                        <div data-page-scope={scope.kind} className="flex flex-col gap-1.5">
+                          <div>{scope.badge}</div>
+                          {scope.sub}
+                        </div>
+                      )}
+                    </>
+                  ) : <PageHeader title={title} badge={scope?.badge} sub={scope?.sub} action={action} />}
                   {page.kind === 'general' && <General settings={p.settings} agents={p.agents} on={p.on} onTour={desktop ? undefined : p.onTour} />}
                   {page.kind === 'appearance' && <AppearancePage settings={p.settings} appearance={p.appearance} on={p.on} />}
                   {page.kind === 'shortcuts' && <ShortcutsPage settings={p.settings} on={p.on} />}
@@ -438,4 +453,85 @@ function usePageTrail(page: SettingsPage, onPage: (p: SettingsPage) => void, lea
     onPage(next);
   });
   return { go, replace, back, forward };
+}
+
+// Quiet scope badge beside a settings page's title plus a flush description below it when SSH hosts are configured:
+// states whether the page applies locally, syncs to SSH hosts, or follows the machine running each agent
+function buildPageScope(page: SettingsPage, syncedHosts: number, onConnections: () => void): { kind: string; badge: ReactNode; sub: ReactNode } | undefined {
+  const kind = page.kind === 'agent' ? 'models' : page.kind;
+  let icon: ReactNode;
+  let label: string;
+  let desc: string;
+  let linkConnections = false;
+  switch (kind) {
+    case 'general':
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.local');
+      desc = t('settings.scope.general');
+      break;
+    case 'appearance':
+    case 'shortcuts':
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.local');
+      desc = t('settings.scope.ui');
+      break;
+    case 'models':
+      linkConnections = true;
+      if (syncedHosts > 0) {
+        icon = <ArrowLeftRight className="size-3 shrink-0" strokeWidth={1.5} />;
+        label = t('settings.scope.synced');
+        desc = t('settings.scope.modelsSynced');
+      } else {
+        icon = <Server className="size-3 shrink-0" strokeWidth={1.5} />;
+        label = t('settings.scope.perHost');
+        desc = t('settings.scope.modelsLocal');
+      }
+      break;
+    case 'shared':
+      linkConnections = true;
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.localOnly');
+      desc = t('settings.scope.shared');
+      break;
+    case 'subagents':
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.localOnly');
+      desc = t('settings.scope.subagents');
+      break;
+    case 'plugins':
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.localOnly');
+      desc = t('settings.scope.plugins');
+      break;
+    case 'usage':
+    case 'storage':
+      icon = <Laptop className="size-3 shrink-0" strokeWidth={1.5} />;
+      label = t('settings.scope.localOnly');
+      desc = t('settings.scope.data');
+      break;
+    default:
+      return undefined;
+  }
+  return {
+    kind,
+    badge: (
+      <span data-page-scope={kind} className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-(--settings-card-line) bg-(--settings-card) px-1.5 py-0.5 text-3 font-medium text-fg-2">
+        {icon}
+        <span>{label}</span>
+      </span>
+    ),
+    sub: (
+      <p className="m-0 text-3 text-fg-3 [overflow-wrap:anywhere]">
+        {desc}
+        {linkConnections && (
+          <>
+            {' '}
+            <button type="button" onClick={onConnections} className="rounded-sm text-fg-2 underline decoration-line-strong underline-offset-2 transition-colors hover:text-fg-1 focus-visible:text-fg-1">
+              {t('settings.scope.connectionsLink')}
+            </button>
+          </>
+        )}
+      </p>
+    ),
+  };
 }
