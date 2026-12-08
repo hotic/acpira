@@ -11,6 +11,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.1.15] - 2026-12-09
+
+### Added
+
+- FX (`fx acp`) as a built-in agent: install, sign-in detection, updates from its release feed, its modes and permission levels, and its marks on iOS, Android and HarmonyOS. A message sent mid-turn steers the running turn, and a steer FX drops goes back to the queue.
+- Droid's approval levels (normal and the auto levels) show as an approval select beside its working modes, with spec as Plan.
+- A remote-tool permission card can allow that tool for the rest of the session, shared with FX's own session allow for the same tool. Only an explicit click records it; full-access auto-answers never do, and read-only modes and hooks still win.
+- External-agent sessions can be named with the built-in agent's fast model after the first turn when the CLI sends no title (Settings → General, off by default).
+- Subagent personas get a speed tier (standard, fast, ultra fast) and a model picker in Subagents settings, on iOS and Android too. A persona saved with the old fast switch keeps it.
+- Plugins can add relays to Remote Access with `relays/set` and read them with `relays/status`. They are kept in memory only and listed read-only in Remote Access settings, without their tokens.
+- Tool panel tabs reorder by dragging.
+- Each settings page says where it applies: this computer, SSH hosts or the machine running the agent. Usage is renamed Statistics and is in the app menu.
+- The session menu copies a session as plain text as well as Markdown.
+- Key chords in replies (such as ⌘⇧E) show as key glyphs and still copy as text. Quoted image thumbnails open in the lightbox.
+- The remote folder dialog accepts a typed path.
+- The built-in agent uses a system prompt variant for GPT-6 models.
+- iOS, Android and HarmonyOS: widgets fit the screen, switch to actual size and expand; Fast selects with three tiers offer Ultra Fast; personas are offered through @ on the new-session screen; the session state mark sits before a fixed time column. The iOS Live Activity is redesigned around to-do progress.
+
+### Changed
+
+- New-session pickers in an SSH folder offer only the agents that host can launch, and the host refuses a new session for an agent switched off there.
+- Usage-limit alerts carry a title, and Droid's exhausted-quota message is shorter.
+- Host group headers in the session list drop the connection dot.
+- The phones respond faster: menus are built when first opened, the session list and chat thread cache their lookups and Markdown work, and push, pop and Android's Predictive Back follow the gesture 1:1.
+
+### Fixed
+
+- Stop ends a prompt that is still being staged at once, instead of waiting for an attachment read, a hook or an SSH host that stopped answering.
+- Codex: a failed MCP server start is shown once per engine, not again after every resume.
+- Antigravity 1.5.26 and later: Acpira's own tools load up front, so agy's lazy MCP loading no longer hides them or costs a schema round trip.
+- Droid: factory MCP calls read as remote tools, and `TaskOutput` reads as waiting for its subagent.
+- Reopening a session that is still loaded clears its unread mark, on an SSH host's list too.
+- Composer plugin frames stay mounted across session switches.
+- Desktop app (WebKit): exchanges no longer paint blank for a frame.
+- Source control: expanding a commit works and grows inside the graph instead of over Changes, and a clean work tree shows a row.
+- The @ in the prompt input no longer changes shape while a name is deleted.
+- Agent settings list only the config files that exist.
+- iOS: engine features and media survive a reconnect, the bar morph stays smooth on tapped push and pop, and process panels fold without a jump. Android: very wide tool output, images and math fall back before they exceed Compose's size limits.
+- serde_json is raised to 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659.
 ## [2.1.14] - 2026-12-06
 
 ### Added
