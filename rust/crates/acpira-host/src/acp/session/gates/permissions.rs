@@ -24,10 +24,14 @@ impl AcpSession {
   // Permission gate
 
   /// A permission request from the agent: the plugins hear it asked and answered around everything that decides it
-  pub(crate) async fn on_permission(self: &Arc<Self>, mut req: Value, cancel: Cancel) -> Result<Value, RpcError> {
-    self.nativize_permission(&mut req);
+  pub(crate) async fn on_permission(self: &Arc<Self>, req: Value, cancel: Cancel) -> Result<Value, RpcError> {
+    self.permission_for_tool(req, cancel, None).await
+  }
+
+  pub(crate) async fn permission_for_tool(self: &Arc<Self>, mut req: Value, cancel: Cancel, engine_tool: Option<&str>) -> Result<Value, RpcError> {
+    let fx_tool = self.nativize_permission(&mut req);
     self.emit_permission_asked(&req);
-    let answer = self.decide_permission(req.clone(), cancel).await;
+    let answer = self.decide_permission(req.clone(), cancel, engine_tool, fx_tool).await;
     match &answer {
       Ok(v) => self.emit_permission_replied(&req, v),
       Err(e) => self.emit_permission_replied(&req, &json!({ "outcome": { "outcome": "error", "message": e.message } })),
@@ -35,14 +39,15 @@ impl AcpSession {
     answer
   }
 
-  async fn decide_permission(self: &Arc<Self>, req: Value, cancel: Cancel) -> Result<Value, RpcError> {
+  async fn decide_permission(self: &Arc<Self>, req: Value, cancel: Cancel, engine_tool: Option<&str>, fx_tool: Option<&str>) -> Result<Value, RpcError> {
     if cancel.is_cancelled() {
       return Ok(cancelled_permission());
     }
     let session_id = req.get("sessionId").and_then(Value::as_str).map(str::to_owned);
     let tool_call = req.get("toolCall").cloned().unwrap_or(Value::Null);
     let tool_call_id = tool_call.get("toolCallId").and_then(Value::as_str).unwrap_or("").to_owned();
-    let auto_rechecked = req.pointer("/_meta/acpira~1autoApprove").and_then(Value::as_bool) == Some(true);
+    let auto_rechecked = (engine_tool.is_some() || self.agent == acpira_shared::host_tools::SELF_AGENT_ID)
+      && req.pointer("/_meta/acpira~1autoApprove").and_then(Value::as_bool) == Some(true);
     // A summoned child's request is read in its own CLI's dialect
     let vendor = session_id.as_deref().and_then(|sid| self.relay_vendor(sid)).unwrap_or(self.vendor);
     if vendor.question_permission(&tool_call) {
@@ -163,7 +168,8 @@ impl AcpSession {
       let mut c = self.core.lock();
       // The epoch tells a request of an ended root turn (or replaced process); a summoned child outlives both, and its
       // node going terminal is checked below
-      let summoned = matches!(&target, Target::Node(id) if c.tree.relay_thread_of(id).is_some());
+      let thread = match &target { Target::Node(id) => c.tree.relay_thread_of(id), Target::Root => None };
+      let summoned = thread.is_some();
       if cancel.is_cancelled() || (!summoned && epoch != c.perms.epoch) {
         return Ok(cancelled_permission());
       }
@@ -179,20 +185,26 @@ impl AcpSession {
       let synth = c.perms.auto_approve;
       // The built-in agent rechecks waiting actions after a live mode/approval change. It has already applied its
       // mode denies and configuration guard; the host's hooks above still get the final say.
+      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::is_read_only_mode(self.deps.registry.protocol_id(&self.agent), m));
+      // FX grants a dynamic MCP tool by name for the live session. Share only its project-tool card with the host.
+      let remote_grant = engine_tool.or(fx_tool.filter(|_| vendor == crate::acp::vendors::Vendor::Fx))
+        .filter(|_| target == Target::Root || summoned)
+        .map(|tool| (thread, tool.to_owned()));
+      let session_allowed = engine_tool.is_some() && remote_grant.as_ref().is_some_and(|grant| c.perms.remote_allowed.contains(grant));
       let full_access = root
         && !insist
         && remote_perm != crate::acp::session::stand::RemotePerm::Unjudged
-        && (synth || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked);
+        && (synth || in_full_access(&c.state.controls) || Self::access_native_full(&c) || auto_rechecked || (session_allowed && !in_read_only));
       // A summoned child in a bypass round: answered without a card, preferring the one-time allow so nothing lasting
       // lands in that CLI's own settings; a request with no plain allow still gets a card
       let bypass = matches!(&target, Target::Node(id) if c.tree.relay_bypass(id)) && remote_perm != crate::acp::session::stand::RemotePerm::Unjudged;
-      if bypass && !insist && let Some(id) = single_allow_once(&options).or_else(|| auto_allow(&options)) {
+      let consult = matches!(&target, Target::Node(id) if c.tree.relay_consult(id));
+      if (bypass || (summoned && session_allowed && !consult)) && !insist && let Some(id) = single_allow_once(&options).or_else(|| auto_allow(&options)) {
         return Ok(json!({ "outcome": { "outcome": "selected", "optionId": id } }));
       }
       // A summoned child in a consult round stays read-only: its request to leave that mode (Claude Code's ExitPlanMode,
       // a plan's approval) is declined without a card, since the round's access is the caller's to set, not a card
       // for the user mid-round
-      let consult = matches!(&target, Target::Node(id) if c.tree.relay_consult(id));
       if consult && !insist && (captured.is_some() || tool_call.get("kind").and_then(Value::as_str) == Some("switch_mode")) {
         return Ok(rejected_permission(&req));
       }
@@ -242,7 +254,6 @@ impl AcpSession {
       }
       // Remote tools on an SSH host (`session/stand.rs`) ask where native ones would not: read-only tools on CLIs without
       // `allowedTools` (`agy acp`), the CLI's own plan / artifact files here, and host writes in accept-edits mode
-      let in_read_only = c.state.controls.mode_id.as_deref().is_some_and(|m| crate::acp::session::relay::READ_ONLY_MODES.contains(&m));
       let select_auto_edit = c.access.offered.is_empty()
         && !in_read_only
         && c.state.controls.options.iter().any(|o| o.category.as_deref() == Some("_permission_mode") && o.value.as_deref() == Some("auto-edit"));
@@ -324,7 +335,7 @@ impl AcpSession {
         Self::bump_target(&mut c, &target);
       }
       let (tx, rx) = oneshot::channel();
-      c.perms.pending.push(PendingPermission { tx, block_id: block_id.clone(), options, plan_id, node_id: target.node_id(), insist });
+      c.perms.pending.push(PendingPermission { tx, block_id: block_id.clone(), options, plan_id, node_id: target.node_id(), insist, remote_grant });
       self.touch(&mut c);
       (rx, block_id)
     };
@@ -345,7 +356,14 @@ impl AcpSession {
 
   pub fn resolve_permission(&self, block_id: &str, option_id: &str) {
     let mut c = self.core.lock();
+    // Automatic answers (full access, including flushing waiting cards) must not become a lasting session grant.
+    let grant = c.perms.pending.iter().find(|p| p.block_id == block_id)
+      .filter(|p| matches!(option_id, "allow_always" | "allow_session") && p.options.iter().any(|o| o["optionId"] == option_id && o["kind"] == "allow_always"))
+      .and_then(|p| p.remote_grant.clone());
     self.resolve_permission_locked(&mut c, block_id, option_id);
+    if let Some(name) = grant {
+      c.perms.remote_allowed.insert(name);
+    }
   }
 
   pub(crate) fn resolve_permission_locked(&self, c: &mut Core, block_id: &str, option_id: &str) {

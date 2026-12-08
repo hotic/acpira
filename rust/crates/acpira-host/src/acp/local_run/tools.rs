@@ -351,7 +351,7 @@ pub fn tool_defs(alias: &str) -> Vec<Value> {
 /// (`Search tools: acpira Edit`) or another server's `Edit` is none, and a hyphen keeps a word whole, so the server
 /// `acpira-tool` is not Acpira's. `agy` registers a server whose name its process already holds under another
 /// configuration as `acpira_<8 hex>` (`mcp_acpira_9791ed97_Read`): that word right after the server's is skipped
-fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str> {
+pub(crate) fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str> {
   let remote = |n: &str| acpira_shared::host_tools::REMOTE.iter().find(|t| **t == n).copied();
   if let Some(n) = Some(profile.prefix.as_str()).filter(|p| !p.is_empty()).and_then(|p| s.strip_prefix(p)).and_then(remote) {
     return Some(n);

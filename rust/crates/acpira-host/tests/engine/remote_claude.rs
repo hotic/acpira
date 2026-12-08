@@ -486,6 +486,123 @@ async fn a_gateless_stand_in_keeps_full_access_with_the_engine() {
   assert!(!wire.contains("bypassPermissions") && wire.contains("acceptEdits"), "modes on the wire: {wire}");
 }
 
+/// fx 0.0.18 on the generic profile calls a project tool without a word, so the engine asks. Its `full-access` answers
+/// those cards, picked (which stays off the wire) or started in (fx saves the last pick); `ask` is one of its permission
+/// levels and goes to the CLI like any ordinary mode
+#[tokio::test(flavor = "multi_thread")]
+async fn fx_full_access_answers_the_engines_cards_for_its_project_tools() {
+  let fake = crate::fake_or_skip!();
+  let logs = tempfile::tempdir().unwrap();
+  let sent = logs.path().join("modes.log");
+  let call = r#"mcp-call:Bash {"command":"pwd"}"#;
+  let ran = |reply: &Value| result_text(reply).contains(&format!("{VIRT}/work"));
+
+  let r = Remote::with(&fake, "fx", json!({ "env": { "FAKE_MIXED_MODES": "fx", "FAKE_MODE_LOG": sent } })).await;
+  let s = r.session().await;
+  assert!(view(&s)["error"].is_null(), "{} {:?}", view(&s)["error"], r.h.logs());
+  let kinds: Vec<Value> = view(&s)["controls"]["modes"].as_array().unwrap().iter().map(|m| json!([m["id"], m["kind"]])).collect();
+  assert_eq!(json!(kinds), json!([["auto", "auto_review"], ["ask", "standard"], ["full-access", "full_access"]]));
+
+  let (cards, reply) = turn(&s, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "auto: the engine asks for the command: {cards:?}");
+  assert!(ran(&reply), "{reply}");
+
+  s.select_mode("full-access".into()).await.unwrap();
+  assert_eq!(view(&s)["controls"]["modeId"], "full-access");
+  let (cards, reply) = turn(&s, call, "allow_once").await;
+  assert!(cards.is_empty(), "full access answers the engine's card: {cards:?}");
+  assert!(ran(&reply), "{reply}");
+
+  s.select_mode("ask".into()).await.unwrap();
+  let (cards, _) = turn(&s, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "ask: back to a card: {cards:?}");
+  let wire = std::fs::read_to_string(&sent).unwrap_or_default();
+  assert!(!wire.contains("full-access") && wire.contains("ask"), "modes on the wire: {wire}");
+  drop(s);
+  drop(r);
+
+  let r = Remote::with(&fake, "fx", json!({ "env": { "FAKE_MIXED_MODES": "fx-full" } })).await;
+  let s = r.session().await;
+  assert_eq!(view(&s)["controls"]["modeId"], "full-access");
+  let (cards, reply) = turn(&s, call, "allow_once").await;
+  assert!(cards.is_empty(), "started in full access: {cards:?}");
+  assert!(ran(&reply), "{reply}");
+}
+
+/// The engine card's session allow is a live, per-tool grant: another tool and another session still ask, and it never
+/// widens a read-only mode the user picked afterwards
+#[tokio::test(flavor = "multi_thread")]
+async fn session_allow_covers_one_remote_tool_without_leaving_the_session_or_plan_mode() {
+  let fake = crate::fake_or_skip!();
+  let r = Remote::with(&fake, "fx", json!({ "env": { "FAKE_MIXED_MODES": "claude" } })).await;
+  let s = r.session().await;
+  let call = r#"mcp-call:Bash {"command":"pwd"}"#;
+  let ran = |reply: &Value| result_text(reply).contains(&format!("{VIRT}/work"));
+
+  let (cards, reply) = turn(&s, call, "allow_always").await;
+  assert_eq!(cards.len(), 1, "the first command asks: {cards:?}");
+  expect_match(&cards[0]["options"], json!([
+    { "id": "allow", "kind": "allow_once" },
+    { "id": "allow_session", "label": "Allow for this session", "kind": "allow_always" },
+    { "id": "reject", "kind": "reject_once" }
+  ]));
+  assert!(ran(&reply), "{reply}");
+  let (cards, reply) = turn(&s, call, "allow_once").await;
+  assert!(cards.is_empty(), "the same tool is allowed for this session: {cards:?}");
+  assert!(ran(&reply), "{reply}");
+
+  let write = r#"mcp-call:Write {"file_path":"session-allow.txt","content":"still asked\n"}"#;
+  let (cards, _) = turn(&s, write, "allow_once").await;
+  assert_eq!(cards.len(), 1, "another tool still asks: {cards:?}");
+  assert_eq!(std::fs::read_to_string(r.real.join("work/session-allow.txt")).unwrap(), "still asked\n");
+
+  let other = r.session().await;
+  let (cards, _) = turn(&other, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "a new session has no grant from the old one: {cards:?}");
+  drop(other);
+
+  s.select_mode("plan".into()).await.unwrap();
+  let (cards, _) = turn(&s, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "a session grant does not widen plan mode: {cards:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_fx_project_tool_session_grant_covers_the_engine_card() {
+  let fake = crate::fake_or_skip!();
+  let r = Remote::with(&fake, "fx", json!({ "env": { "FAKE_MIXED_MODES": "fx" } })).await;
+  let s = r.session().await;
+  let fx_ask = r#"fx-remote-call:Bash {"command":"pwd"}"#;
+  let silent = r#"mcp-call:Bash {"command":"pwd"}"#;
+  let (cards, _) = turn(&s, fx_ask, "allow_once").await;
+  assert_eq!(cards.len(), 1);
+  assert_eq!(turn(&s, silent, "allow_once").await.0.len(), 1);
+  let (cards, _) = turn(&s, fx_ask, "allow_always").await;
+  assert_eq!(cards.len(), 1);
+  let (cards, reply) = turn(&s, silent, "allow_once").await;
+  assert!(cards.is_empty(), "FX already asked for this tool: {cards:?}");
+  assert!(result_text(&reply).contains(&format!("{VIRT}/work")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_childs_fx_session_grant_does_not_answer_the_roots_card() {
+  let fake = crate::fake_or_skip!();
+  let mut r = Remote::for_agent(&fake, "fx").await;
+  let (roster, _) = r.with_child(&fake, "fx").await;
+  let s = r.session().await;
+  let call = r#"mcp-call:Bash {"command":"pwd"}"#;
+  let (cards, _) = turn(&s, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "the root asks before the child starts");
+  let rx = summon(&s, &roster, r#"fx-remote-call:Bash {"command":"pwd"}"#);
+  crate::support::until(|| nodes(&s).first().is_some_and(|n| n["permissions"][0]["id"].is_string()), 15_000).await;
+  let card = &nodes(&s)[0]["permissions"][0];
+  s.resolve_permission(card["id"].as_str().unwrap(), "allow_always");
+  let (ok, reply) = summoned(rx).await;
+  assert!(ok && reply.contains(&format!("{VIRT}/work")), "{reply}");
+
+  let (cards, _) = turn(&s, call, "allow_once").await;
+  assert_eq!(cards.len(), 1, "the root has its own session grants");
+}
+
 /// A summoned stand-in CLI works on the host from a stand-in of its own, whatever CLI the session itself runs: its
 /// project tools land there, its card sits on its node, its rows read as its native tools
 #[tokio::test(flavor = "multi_thread")]

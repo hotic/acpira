@@ -405,15 +405,20 @@ impl AcpSession {
     let mut req = json!({
       "sessionId": sid,
       "toolCall": { "toolCallId": call, "title": format!("{}{name}", crate::acp::local_run::DEFAULT_PREFIX), "rawInput": args },
-      "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }, { "optionId": "reject", "name": "Reject", "kind": "reject_once" }],
+      "options": [
+        { "optionId": "allow", "name": "Allow", "kind": "allow_once" },
+        { "optionId": "allow_session", "name": crate::i18n::t("permission.session"), "kind": "allow_always" },
+        { "optionId": "reject", "name": "Reject", "kind": "reject_once" }
+      ],
     });
     if auto_approve {
-      req["_meta"] = json!({ "acpira/autoApprove": true });
+      req["_meta"]["acpira/autoApprove"] = true.into();
     }
     let gone = Fire(stop.child());
     let (me, cancel) = (self.clone(), gone.0.clone());
-    let answer = tokio::spawn(async move { me.on_permission(req, cancel).await }).await;
-    matches!(answer, Ok(Ok(v)) if v.pointer("/outcome/optionId").and_then(Value::as_str) == Some("allow"))
+    let name = name.to_owned();
+    let answer = tokio::spawn(async move { me.permission_for_tool(req, cancel, Some(&name)).await }).await;
+    matches!(answer, Ok(Ok(v)) if matches!(v.pointer("/outcome/optionId").and_then(Value::as_str), Some("allow" | "allow_session")))
   }
 
   /// Prepare and run a call on the host's helper (`on_remote_tool`, the built-in agent's path): the edit gate asks
@@ -744,22 +749,25 @@ impl AcpSession {
   }
 
   /// A permission request's toolCall of a remote tool, rewritten like its row
-  pub(crate) fn nativize_permission(&self, req: &mut Value) {
+  pub(crate) fn nativize_permission(&self, req: &mut Value) -> Option<&'static str> {
     let route = req.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
     let thread = thread_of_route(&route);
-    let Some(stand) = self.stand_for(thread) else { return };
-    let Some(tc) = req.get_mut("toolCall") else { return };
+    let stand = self.stand_for(thread)?;
+    let tc = req.get_mut("toolCall")?;
     if !self.is_remote_call(&stand, thread, tc) {
-      return;
+      return None;
     }
+    // Use the wire tool name for grants; the rendered title may be ordinary prose.
+    let named = tc.get("name").and_then(Value::as_str).and_then(|n| tools::tool_named(&stand.profile, n));
     self.nativize_remote(&route, "tool_call_update", tc);
     // An AIR client also gets the card's heading in `_meta`, which is the tool call's title: the MCP name as it stands
-    let Some(title) = tc.get("title").cloned() else { return };
+    let Some(title) = tc.get("title").cloned() else { return named };
     for at in ["/_meta/jetbrains/air/permission", "/_meta/permission"] {
       if let Some(p) = req.pointer_mut(at).and_then(Value::as_object_mut).filter(|p| p.contains_key("title")) {
         p.insert("title".into(), title.clone());
       }
     }
+    named
   }
 
   /// Classifies a permission request in a stand-in session so `decide_permission` approves read-only remote tools and

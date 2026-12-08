@@ -1139,10 +1139,11 @@ const app = acp.agent({ name: 'fake-agent' })
     // (`Dialect::Antigravity` in vendors/claude_remote.rs): `Run mcp_acpira_<tool>`, injected `toolSummary` in rawInput/args,
     // permission requested on every MCP tool (including Read/Grep/Glob), no `claudecode/toolUseId` in `_meta`, and no
     // `content` echoed on `tool_call_update` completion.
-    if (text.startsWith('agy-remote-call:')) {
-      const [tool = '', ...rest] = text.split('\n')[0]!.slice('agy-remote-call:'.length).trim().split(' ');
+    const fxRemote = text.startsWith('fx-remote-call:');
+    if (fxRemote || text.startsWith('agy-remote-call:')) {
+      const [tool = '', ...rest] = text.split('\n')[0]!.slice(text.indexOf(':') + 1).trim().split(' ');
       const args = JSON.parse(rest.join(' ') || '{}') as Record<string, unknown>;
-      const argsWithSummary = { toolSummary: `Remote ${tool}`, ...args };
+      const argsWithSummary = fxRemote ? args : { toolSummary: `Remote ${tool}`, ...args };
       const server = mcpBySession.get(sid)?.find(m => m.name === 'acpira' && 'command' in m) as Extract<acp.McpServer, { command: string }> | undefined;
       const toolCallId = `agy_${randomUUID().replace(/-/g, '')}`;
       const title = `Run mcp_acpira_${tool}`;
@@ -1150,10 +1151,10 @@ const app = acp.agent({ name: 'fake-agent' })
       await send({ sessionUpdate: 'tool_call', ...call });
       const perm = await client.request(acp.methods.client.session.requestPermission, {
         sessionId: sid,
-        toolCall: { toolCallId, title, kind: 'other', rawInput: argsWithSummary },
+        toolCall: { toolCallId, title, kind: 'other', rawInput: argsWithSummary, ...(fxRemote ? { name: `mcp_acpira_${tool}` } : {}) },
         options: [
           { optionId: 'proceed_once', name: 'Allow', kind: 'allow_once' },
-          { optionId: 'proceed_always', name: 'Always Allow', kind: 'allow_always' },
+          { optionId: fxRemote ? 'allow_always' : 'proceed_always', name: fxRemote ? 'Allow for this session' : 'Always Allow', kind: 'allow_always' },
           { optionId: 'cancel', name: 'Deny', kind: 'reject_once' },
         ],
       } as acp.RequestPermissionRequest);
