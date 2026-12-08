@@ -225,21 +225,21 @@ export struct ChatPage {
     if (view === undefined) {
       return undefined;
     }
-    return this.model.draftFor(view.id).edit?.controls ?? view.controls;
+    return this.model.composer.draftFor(view.id).edit?.controls ?? view.controls;
   }
 
   /** The open chip's beans, for the screen's layer; a closing picker keeps the beans it goes home with */
   private beans(): Bean[] {
-    const goo = this.model.goo;
+    const goo = this.model.composer.goo;
     if (goo.last === 'attach') {
-      return attachBeans(goo, false, this.model.personas, (p: MentionPersona) => this.summon(p));
+      return attachBeans(goo, false, this.model.composer.personas, (p: MentionPersona) => this.summon(p));
     }
     const model = this.model;
-    const choices = new ModelChoices(this.controls(), model.hiddenFor(model.view?.agent ?? ''),
-      (id: string, value: string) => model.setConfig(id, value));
+    const choices = new ModelChoices(this.controls(), model.composer.hiddenFor(model.view?.agent ?? ''),
+      (id: string, value: string) => model.composer.setConfig(id, value));
     return modelBeans(choices, goo, {
-      setMode: (mode: string) => model.setMode(mode),
-      setConfig: (id: string, value: string) => model.setConfig(id, value)
+      setMode: (mode: string) => model.composer.setMode(mode),
+      setConfig: (id: string, value: string) => model.composer.setConfig(id, value)
     });
   }
 
@@ -249,7 +249,7 @@ export struct ChatPage {
     if (view === undefined) {
       return;
     }
-    const draft = this.model.draftFor(view.id);
+    const draft = this.model.composer.draftFor(view.id);
     draft.text = SlashCommands.summon(draft.text, persona.name, draft.text.length, 0).text;
     draft.focusKey++;
   }
@@ -257,7 +257,7 @@ export struct ChatPage {
   /** While a plan waits, a send revises it */
   private placeholder(): string {
     const view = this.model.view;
-    if (view === undefined || this.model.draftFor(view.id).edit !== undefined) {
+    if (view === undefined || this.model.composer.draftFor(view.id).edit !== undefined) {
       return '';
     }
     const review = pendingPlanReview(view.turns);
@@ -296,7 +296,7 @@ export struct ChatPage {
   }
 
   private receded(): boolean {
-    return this.model.goo.open !== undefined;
+    return this.model.composer.goo.open !== undefined;
   }
 
   build() {
@@ -355,7 +355,7 @@ export struct ChatPage {
             entries: dockPlan(this.model.view.turns, this.model.view.running), running: this.model.view.running,
             goal: this.model.view.goal,
             goalActions: this.model.view.goal !== undefined ? goalHeadActions(this.model.view.goal, this.model.view.goalActions) : [],
-            onGoal: (action: string) => this.model.goal(action)
+            onGoal: (action: string) => this.model.chat.goal(action)
           })
             .padding({ left: Metrics.pad, right: Metrics.pad, bottom: Cmp.dockGap })
             // A definite width under the cap: the card's own 100% resolves against this, not the whole Stack
@@ -372,22 +372,22 @@ export struct ChatPage {
 
         Row() {
           Composer({
-            draft: this.model.draftFor(this.model.view.id),
+            draft: this.model.composer.draftFor(this.model.view.id),
             placeholder: this.placeholder(),
             running: this.model.view.running,
             controls: this.controls(),
-            hidden: this.model.hiddenFor(this.model.view.agent),
+            hidden: this.model.composer.hiddenFor(this.model.view.agent),
             usage: this.model.view.usage,
-            compactAt: this.model.compactAt,
+            compactAt: this.model.composer.compactAt,
             commands: this.model.view.commands ?? [],
-            personas: this.model.personas,
-            files: this.model.files,
-            goo: this.model.goo,
+            personas: this.model.composer.personas,
+            files: this.model.composer.files,
+            goo: this.model.composer.goo,
             popup: this.popup,
-            onSend: (text: string, staged: Attachment[]) => this.model.composerSend(text, staged),
-            onStop: () => this.model.stop(),
-            onCompact: () => this.model.compact(),
-            onSetMode: (mode: string) => this.model.setMode(mode)
+            onSend: (text: string, staged: Attachment[]) => this.model.composer.send(text, staged),
+            onStop: () => this.model.chat.stop(),
+            onCompact: () => this.model.chat.compact(),
+            onSetMode: (mode: string) => this.model.composer.setMode(mode)
           })
         }
         .justifyContent(FlexAlign.Center)
@@ -406,13 +406,13 @@ export struct ChatPage {
         .animation({ curve: Curve.Friction, duration: Cmp.quickMs * 2 })
         .hitTestBehavior(HitTestMode.None)
         .zIndex(1)
-      GooLayer({ goo: this.model.goo, beans: this.beans() })
+      GooLayer({ goo: this.model.composer.goo, beans: this.beans() })
         .position({ x: 0, y: 0 })
         .width('100%')
         .height('100%')
         .zIndex(3)
         // The component's own wrapper node covers the page too: closed, it must let touches through like its Stack
-        .hitTestBehavior(this.model.goo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
+        .hitTestBehavior(this.model.composer.goo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
     }
     .backgroundColor($r('app.color.bg0'))
     .height('100%')
@@ -445,16 +445,16 @@ export struct ChatPage {
           ListItem() {
             AgentMessage({
               turn: row.turn,
-              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId),
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId),
               index: row.turnAt,
               scope: this.model.view?.id ?? '',
               thread: this.model.thread,
               now: (): number => this.model.now(),
               actions: true,
-              onFork: (turnIndex: number) => this.model.fork(turnIndex),
-              onRetry: () => this.model.retry(),
+              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onRetry: () => this.model.chat.retry(),
               onBuild: (planId: string, optionId: string, configId: string, value: string) =>
-                this.model.buildPlan(planId, optionId, configId, value)
+                this.model.chat.buildPlan(planId, optionId, configId, value)
             })
               .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
@@ -471,7 +471,7 @@ export struct ChatPage {
               hasTools: row.hasTools,
               thread: this.model.thread,
               now: (): number => this.model.now(),
-              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId)
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId)
             })
               .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
@@ -499,9 +499,9 @@ export struct ChatPage {
               split: row.split ?? new CodexSplit(),
               thread: this.model.thread,
               actions: true,
-              onPermission: (blockId: string, optionId: string) => this.model.permission(blockId, optionId),
-              onFork: (turnIndex: number) => this.model.fork(turnIndex),
-              onRetry: () => this.model.retry()
+              onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId),
+              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onRetry: () => this.model.chat.retry()
             })
               .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
           }
@@ -513,10 +513,10 @@ export struct ChatPage {
             Column({ space: Metrics.s2 }) {
               ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
                 QueueBubble({
-                  item: item, steer: this.model.steering(),
-                  onSend: () => this.model.sendQueued(item.id),
-                  onEdit: () => this.model.editQueued(item.id),
-                  onRemove: () => this.model.removeQueued(item.id)
+                  item: item, steer: this.model.composer.steering(),
+                  onSend: () => this.model.composer.sendQueued(item.id),
+                  onEdit: () => this.model.composer.editQueued(item.id),
+                  onRemove: () => this.model.composer.removeQueued(item.id)
                 })
               }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
             }
@@ -572,7 +572,7 @@ export struct ChatPage {
         QuestionCard({
           block: this.question() as AgentBlock,
           onAnswer: (answers: Record<string, QuestionAnswer>, skipped: boolean) =>
-            this.model.answer(this.question()?.id ?? '', answers, skipped)
+            this.model.chat.answer(this.question()?.id ?? '', answers, skipped)
         })
           .id(`question:${this.question()?.id ?? ''}`)
       }
@@ -585,16 +585,16 @@ export struct ChatPage {
             const turn = this.alertTurn();
             this.dismissedAlert = turn !== undefined ? this.alertKey(turn) : '';
           },
-          onRetry: () => this.model.retry(),
-          onContinue: () => this.model.carryOn(),
-          onCompact: () => this.model.compact(),
+          onRetry: () => this.model.chat.retry(),
+          onContinue: () => this.model.chat.carryOn(),
+          onCompact: () => this.model.chat.compact(),
           onNewSession: () => this.model.continueNew()
         })
       }
-      if (this.model.view !== undefined && this.model.draftFor(this.model.view.id).edit !== undefined) {
+      if (this.model.view !== undefined && this.model.composer.draftFor(this.model.view.id).edit !== undefined) {
         EditingBar({
-          original: this.model.draftFor(this.model.view.id).edit?.original.text ?? '',
-          onCancel: () => this.model.cancelEdit()
+          original: this.model.composer.draftFor(this.model.view.id).edit?.original.text ?? '',
+          onCancel: () => this.model.composer.cancelEdit()
         })
       }
     }
@@ -613,10 +613,10 @@ export struct ChatPage {
     Menu() {
       if (this.model.view !== undefined && canEditPrompts(this.model.view) && turn.auto !== true) {
         MenuItem({ content: t('history.edit') })
-          .onClick(() => this.model.beginEdit(index))
+          .onClick(() => this.model.composer.beginEdit(index))
       }
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.fork(index))
+        .onClick(() => this.model.chat.fork(index))
     }
   }
 
@@ -625,7 +625,7 @@ export struct ChatPage {
   replyMenu(index: number) {
     Menu() {
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.fork(index))
+        .onClick(() => this.model.chat.fork(index))
     }
   }
 }

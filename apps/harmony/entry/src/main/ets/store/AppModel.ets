@@ -1,29 +1,20 @@
 import {
-  AccountInfo, AgentInfo, applySessionEarlier, applySessionPatch, applySessionsPatch, earlierTurns, HostMsg, SessionEarlierMsg,
-  SessionPatchMsg, SessionsPatchMsg, SessionSummary, SessionView, Turn, UsageView
+  AccountInfo, AgentInfo, applySessionEarlier, applySessionPatch, applySessionsPatch, Attachment, ComposerHostMsg,
+  defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
+  SessionsPatchMsg, SessionSummary, SessionView, SettingsView, Turn, UsageView, viewWithTurns
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, WebviewMsg } from '../wire/EngineClient';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
-import { defaultSettings, InitState, ListHostMsg, SessionCategories, SettingsView } from '../wire/Wire';
 import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { compareUpdatedAtDesc, isUnread, projectName } from './SessionLogic';
-import {
-  AgentBlock, Attachment, ComposerHostMsg, ConfigControl, QuestionAnswer, QueuedPrompt, SessionControls, SlashCommand,
-  viewWithTurns
-} from '../wire/Wire';
-import {
-  canEditPrompts, draftsOf, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
-} from '../logic/Composing';
-import { MentionPersona, personasOf } from '../logic/SlashCommands';
-import { ComposerDraft, FileSearch, Goo } from './Composing';
-import { fixtureView } from './Demo';
-import { util } from '@kit.ArkTS';
-
+import { draftsOf } from '../logic/Composing';
+import { ChatActions, ChatActionsHost } from './ChatActions';
+import { ComposerHost, ComposerState } from './ComposerState';
 import { PairingModel } from './PairingModel';
 import { ThreadContext } from './Thread';
 import { PairingService } from '../remote/PairingService';
@@ -33,19 +24,11 @@ import { PairedComputer } from '../remote/Stores';
 // The app's state (apps/ios Store/AppModel.swift, apps/android store/AppModel.kt): the engine's list and the chat on
 // screen, kept from the wire's pushes. Without an engine the demo fills it, as the other apps' fixtures do.
 
-/** The new-session page's attachments and picks for the session it starts */
-interface StartExtras {
-  attachments: Attachment[];
-  controls?: SessionControls;
-}
-
 /**
  * How long an answer to `loadEarlier` is waited for before the thread may ask again. A late answer still fits: the
  * engine has moved the window over it, and the next one continues from there
  */
 const EARLIER_TIMEOUT_MS = 15000;
-/** The built-in agent's id (providers.ts BUILTIN_AGENT_ID): the one with model sources */
-const BUILTIN_AGENT = 'acpira';
 
 export enum Connection {
   Demo,
@@ -55,12 +38,17 @@ export enum Connection {
 }
 
 @ObservedV2
-export class AppModel implements ListHost {
+export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
+  /** What the open chat's cards and docks do, and what its composer and the new-session page's hold */
+  readonly chat: ChatActions = new ChatActions(this);
+  readonly composer: ComposerState = new ComposerState(this);
   @Trace connection: Connection = Connection.Demo;
   @Trace agents: AgentInfo[] = [];
   /** Every stored login the engine lists, across agents (the `accounts` push) */
   @Trace accounts: AccountInfo[] = [];
   @Trace summaries: SessionSummary[] = [];
+  /** Asked by the alert card's Continue in a new session action */
+  @Trace newSessionAsked: number = 0;
   /** The chat on screen, as the engine last pushed it */
   @Trace view: SessionView | undefined = undefined;
   /** The session the chat page shows; its view may still be on its way */
@@ -107,7 +95,7 @@ export class AppModel implements ListHost {
     this.home = '/Users/demo';
     this.demoClock = demoNow();
     this.listDemo();
-    this.forgetNewSessionState();
+    this.composer.forgetNewSessionState();
   }
 
   /** The time rows are dated against */
@@ -119,7 +107,7 @@ export class AppModel implements ListHost {
   connect(address: string, token: string, language: string): void {
     this.client?.stop();
     // A lost wire's answer never comes: a new wire asks again
-    this.controlsAsked.clear();
+    this.composer.forgetControlRequests();
     this.connection = Connection.Connecting;
     const client = new EngineClient(address, token, language, {
       connected: (features: string[]) => {
@@ -215,9 +203,9 @@ export class AppModel implements ListHost {
       this.openId = undefined;
       this.takeList([]);
       this.replay = [];
-      this.forgetNewSessionState();
+      this.composer.forgetNewSessionState();
     }
-    this.controlsAsked.clear();
+    this.composer.forgetControlRequests();
     this.computer = computer;
     this.synced = false;
     this.connection = Connection.Connecting;
@@ -371,7 +359,7 @@ export class AppModel implements ListHost {
       const drafts = draftsOf(attachments);
       this.post({
         type: 'send', sessionId: view.id, text: body, attachments: drafts.length > 0 ? drafts : undefined,
-        steer: this.steering() ? true : undefined
+        steer: this.composer.steering() ? true : undefined
       });
       return;
     }
@@ -439,39 +427,29 @@ export class AppModel implements ListHost {
     this.earlierAsked = undefined;
   }
 
-  permission(blockId: string, optionId: string): void {
-    const view = this.view;
-    if (view !== undefined) {
-      this.post({ type: 'permission', sessionId: view.id, blockId: blockId, optionId: optionId });
-    }
+  showDemo(view: SessionView): void {
+    this.view = view;
   }
 
-  stop(): void {
-    const view = this.view;
-    if (view !== undefined) {
-      this.post({ type: 'stop', sessionId: view.id });
-    }
+  /** The chat waits on the fork the engine makes, as on a new session with no first prompt */
+  requestFork(id: string, turnIndex: number): void {
+    this.awaiting = '';
+    this.awaitingFrom = id;
+    this.openId = undefined;
+    this.view = undefined;
+    this.post({ type: 'forkSession', sessionId: id, turnIndex: turnIndex });
   }
 
-  // Transcript (transcript agent): what the turn's cards do beyond a permission pick
-
-  /** A saved plan's Build: the approval option it answers (if any) and the execution model picked on the card */
-  buildPlan(planId: string, optionId: string, configId: string, value: string): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const message: WebviewMsg = { type: 'buildPlan', sessionId: view.id, planId: planId };
-    if (optionId.length > 0) {
-      message.optionId = optionId;
-    }
-    if (configId.length > 0 && value.length > 0) {
-      message.model = { configId: configId, value: value };
-    }
-    this.post(message);
+  /** The demo's fork: first in the list, and opened in place of the chat it was cut from */
+  openDemoFork(fork: SessionView): void {
+    const summary: SessionSummary = { id: fork.id, title: fork.title, agent: fork.agent, cwd: fork.cwd, updatedAt: new Date().toISOString() };
+    this.summaries = [summary].concat(this.summaries);
+    this.openId = fork.id;
+    this.view = fork;
+    this.toast = t('mobile.forked');
   }
 
-  private post(message: WebviewMsg): void {
+  post(message: WebviewMsg): void {
     // A paired computer's session actions wait for its wire's init (`reopen`), so a send during a redial is not lost
     if (this.holding && replayable(message)) {
       this.replay.push(message);
@@ -546,9 +524,8 @@ export class AppModel implements ListHost {
           this.awaiting = undefined;
           this.openId = view.id;
           this.view = view;
-          const extras = this.awaitingExtras;
-          this.awaitingExtras = undefined;
-          this.applyPicks(view.id, extras?.controls, view.controls);
+          const extras = this.composer.takeStartExtras();
+          this.composer.applyPicks(view.id, extras?.controls, view.controls);
           if (prompt.length > 0 || (extras?.attachments ?? []).length > 0) {
             this.send(prompt, extras?.attachments ?? []);
           }
@@ -598,7 +575,7 @@ export class AppModel implements ListHost {
         break;
       default:
         this.receiveList(message as Object as ListHostMsg);
-        this.receiveComposer(message as Object as ComposerHostMsg);
+        this.composer.receive(message as Object as ComposerHostMsg);
         break;
     }
   }
@@ -722,7 +699,7 @@ export class AppModel implements ListHost {
       this.computer = undefined;
     }
     if (address !== this.engineAddress || token !== this.engineToken) {
-      this.forgetNewSessionState();
+      this.composer.forgetNewSessionState();
     }
     this.engineAddress = address;
     this.engineToken = token;
@@ -842,9 +819,8 @@ export class AppModel implements ListHost {
 
   /** A new session of `agent` in `cwd` (undefined: a chat); `text` goes as its first prompt */
   startIn(agent: string, cwd: string | undefined, text: string): void {
-    const extras = this.takeStartExtras();
     if (this.live) {
-      this.awaitingExtras = extras;
+      // What the page prepared stays with the composer until the session shows
       this.awaiting = text.trim();
       this.awaitingFrom = this.openId ?? this.view?.id;
       this.openId = undefined;
@@ -852,6 +828,7 @@ export class AppModel implements ListHost {
       this.post({ type: 'newSession', agent: agent, cwd: cwd, chat: cwd === undefined ? true : undefined });
       return;
     }
+    const extras = this.composer.takeStartExtras();
     const id = `demo-new-${++this.demoSeq}`;
     const now = new Date(this.now()).toISOString();
     const title = text.trim().split('\n')[0].slice(0, 40);
@@ -861,7 +838,7 @@ export class AppModel implements ListHost {
     this.openId = id;
     this.view = {
       id: id, agent: agent, title: title, cwd: folder, status: 'ready', running: false, rev: 0, turns: [],
-      controls: extras?.controls ?? this.controlsFor(agent)
+      controls: extras?.controls ?? this.composer.controlsFor(agent)
     };
     this.send(text, extras?.attachments ?? []);
   }
@@ -1026,584 +1003,11 @@ export class AppModel implements ListHost {
     this.summaries = list;
   }
 
-  // composer: the drafts, the @ search and the liquid picker, and what the composer and the dock do (apps/ios
-  // Store/AppModel.swift "Controls", Store/AppModel+Cards.swift "Queue", "Short stops", Store/AppModel+Turns.swift,
-  // Store/AppModel+Composer.swift). With an engine each posts its message; the demo plays the answer locally
-
-  private drafts: Map<string, ComposerDraft> = new Map<string, ComposerDraft>();
-  /** The `@` list's file search (`searchFiles` → `files`) */
-  readonly files: FileSearch = new FileSearch((query: string, seq: number) => {
-    if (!this.live) {
-      return false;
-    }
-    this.post({ type: 'searchFiles', query: query, seq: seq });
-    return true;
-  });
-  /** The liquid picker open over the composer */
-  readonly goo: Goo = new Goo();
-  /** The personas `@` summons (settings → Subagents); none until the engine's settings name some */
-  get personas(): MentionPersona[] {
-    return personasOf(this.settings, this.agents);
-  }
-
-  /** The agent's hidden model families by control id (settings → Agents → Models) */
-  hiddenFor(agent: string): Map<string, string[]> {
-    const out = new Map<string, string[]>();
-    const forAgent = this.settings.hiddenOptions?.[agent];
-    if (forAgent !== undefined) {
-      Object.keys(forAgent).forEach((id: string) => out.set(id, forAgent[id]));
-    }
-    return out;
-  }
-  /** Asked by "Continue in a new session": the root opens the new-session page */
-  @Trace newSessionAsked: number = 0;
-  private composerSeq: number = 0;
-  /** The new-session page's picker and draft (its composer works before any session exists) */
-  readonly newGoo: Goo = new Goo();
-  readonly newDraft: ComposerDraft = new ComposerDraft();
-  /** What a new session of an agent offers before it runs (`controls`), and the picks made on the new-session page */
-  @Trace agentControls: Map<string, ConfigControl[]> = new Map<string, ConfigControl[]>();
-  @Trace agentCommands: Map<string, SlashCommand[]> = new Map<string, SlashCommand[]>();
-  @Trace newPicks: Map<string, SessionControls> = new Map<string, SessionControls>();
-  private controlsAsked: Set<string> = new Set<string>();
-  /** The new-session page's attachments and picks, applied once the engine shows the session it made */
-  private startExtras: StartExtras | undefined = undefined;
-  private awaitingExtras: StartExtras | undefined = undefined;
-
-  /** The auto-compact threshold the context ring marks (settings), none with auto-compaction off */
-  get compactAt(): number | undefined {
-    return this.settings.autoCompact && this.settings.compactAtTokens > 0 ? this.settings.compactAtTokens : undefined;
-  }
-
-  /**
-   * The controls a new session of `agent` starts with (AppModel.controls(for:)): the page's picks, else the open chat's
-   * when it is that agent's, else the engine's answer, else (demo) the showcase fixture's
-   */
-  controlsFor(agent: string): SessionControls {
-    const picked = this.newPicks.get(agent);
-    if (picked !== undefined) {
-      return picked;
-    }
-    this.askControls(agent);
-    const view = this.view;
-    if (view !== undefined && view.agent === agent && view.controls !== undefined && view.controls.options.length > 0) {
-      return view.controls;
-    }
-    const options = this.agentControls.get(agent);
-    if (options !== undefined && options.length > 0) {
-      return { modes: [], options: options };
-    }
-    // The demo borrows the showcase fixture's controls for that fixture's agent only, never another agent's models
-    const demo = this.live ? undefined : fixtureView('showcase');
-    return (demo !== undefined && demo.agent === agent ? demo.controls : undefined) ?? { modes: [], options: [] };
-  }
-
-  /** The engine's new-session controls for `agent`, asked once per wire */
-  private askControls(agent: string): void {
-    if (this.live && !this.controlsAsked.has(agent)) {
-      this.controlsAsked.add(agent);
-      this.post({ type: 'controls', agent: agent });
-    }
-  }
-
-  /**
-   * The built-in agent with no model source yet, as the engine's answer shows it (an approval select, no model): its
-   * first prompt can only fail, so a new session starts on it only when picked or when nothing else can start
-   * (apps/ios AppModel `lacksModel`)
-   */
-  lacksModel(agent: string): boolean {
-    if (agent !== BUILTIN_AGENT) {
-      return false;
-    }
-    this.askControls(agent);
-    const options = this.agentControls.get(agent);
-    return options !== undefined && options.length > 0 && !options.some(isModelControl);
-  }
-
-  commandsFor(agent: string): SlashCommand[] {
-    const view = this.view;
-    return this.agentCommands.get(agent) ?? (view !== undefined && view.agent === agent ? view.commands : undefined) ?? [];
-  }
-
-  setNewMode(agent: string, mode: string): void {
-    const c = this.controlsFor(agent);
-    const next = new Map<string, SessionControls>(this.newPicks);
-    next.set(agent, { modes: c.modes, modeId: mode, modeConfigId: c.modeConfigId, options: c.options });
-    this.newPicks = next;
-  }
-
-  setNewConfig(agent: string, id: string, value: string): void {
-    const next = new Map<string, SessionControls>(this.newPicks);
-    next.set(agent, editTurnConfig(this.controlsFor(agent), id, value));
-    this.newPicks = next;
-  }
-
-  /** The new-session page's send: its attachments ride with the first prompt and its picks are set on the session */
-  prepareStart(agent: string, staged: Attachment[]): void {
-    this.startExtras = { attachments: staged, controls: this.newPicks.get(agent) };
-  }
-
-  /** What startIn hands the session it made: the extras the page prepared, taken once */
-  private takeStartExtras(): StartExtras | undefined {
-    const extras = this.startExtras;
-    this.startExtras = undefined;
-    return extras;
-  }
-
-  /** The page's picks where they differ from what the engine started the session with (AppModel+Engine apply) */
-  private applyPicks(id: string, picked: SessionControls | undefined, made: SessionControls | undefined): void {
-    if (picked === undefined || made === undefined) {
-      return;
-    }
-    if (picked.modeId !== undefined && picked.modeId !== made.modeId && made.modes.some((m) => m.id === picked.modeId)) {
-      this.post({ type: 'setMode', sessionId: id, id: picked.modeId });
-    }
-    const modelChanged = picked.options.some((o: ConfigControl) =>
-      isModelControl(o) && o.value !== made.options.find((m: ConfigControl) => m.id === o.id)?.value);
-    picked.options.forEach((o: ConfigControl) => {
-      const now = made.options.find((m: ConfigControl) => m.id === o.id);
-      // A model switch can reset an equal effort or bring a control absent at startup: after it every pick goes again,
-      // and the engine checks them against the new model
-      if (o.value !== undefined && (modelChanged || (now !== undefined && now.value !== o.value))) {
-        this.post({ type: 'setConfig', sessionId: id, configId: o.id, value: o.value });
-      }
-    });
-  }
-
-  /** Another engine: what new sessions of its agents offer is asked again, and the picks made for the last one go */
-  private forgetNewSessionState(): void {
-    this.controlsAsked.clear();
-    this.agentControls = new Map<string, ConfigControl[]>();
-    this.agentCommands = new Map<string, SlashCommand[]>();
-    this.newPicks = new Map<string, SessionControls>();
-  }
-
-  /** The chat's draft, made on first use; a chat left behind keeps what was typed or staged */
-  draftFor(id: string): ComposerDraft {
-    const kept = this.drafts.get(id);
-    if (kept !== undefined) {
-      return kept;
-    }
-    const made = new ComposerDraft();
-    this.drafts.set(id, made);
-    return made;
-  }
-
-  /** A send while a turn runs joins it (Shell.tsx `steering`) */
-  steering(): boolean {
-    return this.settings.steerQueued && this.view?.canSteer === true && this.view?.running === true;
-  }
-
-  /**
-   * The composer's send: a rewrite while a sent prompt is being edited, a revision while a plan waits on its card, else
-   * a prompt (queued behind a running turn, joined to it with steering on)
-   */
-  composerSend(text: string, staged: Attachment[]): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    if (draft.edit !== undefined) {
-      this.sendEdit(text, staged);
-      return;
-    }
-    const body = text.trim();
-    const review = pendingPlanReview(view.turns);
-    const revise = review?.options?.find((o) => o.kind === 'reject_once' && !o.id.toLowerCase().includes('exit'));
-    if (body.length > 0 && review !== undefined && revise !== undefined && review.id !== undefined) {
-      // Revise answers the card, and the words go out as the next prompt after the rejection
-      this.permission(review.id, revise.id);
-    }
-    if (!this.live && view.running) {
-      const item: QueuedPrompt = { id: `q-${++this.composerSeq}`, text: body, attachments: staged.length > 0 ? staged : undefined };
-      const next = viewWithTurns(view, view.turns);
-      next.queued = (view.queued ?? []).concat([item]);
-      this.view = next;
-      return;
-    }
-    this.send(text, staged);
-  }
-
-  setMode(mode: string): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const edit = this.draftFor(view.id).edit;
-    if (edit !== undefined) {
-      // The editing composer's pickers act on the edit's own selections
-      const controls: SessionControls = {
-        modes: edit.controls.modes, modeId: mode, modeConfigId: edit.controls.modeConfigId, options: edit.controls.options
-      };
-      this.draftFor(view.id).edit = this.withControls(edit, controls);
-      return;
-    }
-    if (this.live) {
-      this.post({ type: 'setMode', sessionId: view.id, id: mode });
-      return;
-    }
-    const controls = view.controls;
-    if (controls !== undefined) {
-      const next = viewWithTurns(view, view.turns);
-      next.controls = { modes: controls.modes, modeId: mode, modeConfigId: controls.modeConfigId, options: controls.options };
-      this.view = next;
-    }
-  }
-
-  setConfig(id: string, value: string): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const edit = this.draftFor(view.id).edit;
-    if (edit !== undefined) {
-      this.draftFor(view.id).edit = this.withControls(edit, editTurnConfig(edit.controls, id, value));
-      return;
-    }
-    if (this.live) {
-      this.post({ type: 'setConfig', sessionId: view.id, configId: id, value: value });
-      return;
-    }
-    if (view.controls !== undefined) {
-      const next = viewWithTurns(view, view.turns);
-      next.controls = editTurnConfig(view.controls, id, value);
-      this.view = next;
-    }
-  }
-
-  private withControls(edit: TurnEdit, controls: SessionControls): TurnEdit {
-    const out: TurnEdit = {
-      turnIndex: edit.turnIndex, turnCount: edit.turnCount, original: edit.original, controls: controls,
-      keptText: edit.keptText, keptStaged: edit.keptStaged
-    };
-    return out;
-  }
-
-  // Queue
-
-  /** Send now: the running turn stops and the queued prompt goes at once; with steering on it joins the turn instead */
-  sendQueued(item: string): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    if (this.live) {
-      this.post({ type: this.steering() ? 'steerQueued' : 'sendQueued', sessionId: view.id, id: item });
-      return;
-    }
-    const prompt = this.takeQueued(item);
-    if (prompt === undefined) {
-      return;
-    }
-    const after = this.view as SessionView;
-    const stopped = viewWithTurns(after, after.turns);
-    stopped.running = false;
-    this.view = stopped;
-    this.send(prompt.text, prompt.attachments ?? []);
-  }
-
-  /** Edit: takes a prompt out of the queue into the composer (its stored attachments stay behind as links) */
-  editQueued(item: string): void {
-    const view = this.view;
-    const prompt = this.takeQueued(item);
-    if (view === undefined || prompt === undefined) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    draft.text = prompt.text;
-    draft.staged = (prompt.attachments ?? []).filter((a: Attachment) => a.kind === 'file' || a.kind === 'quote');
-    draft.focusKey++;
-  }
-
-  removeQueued(item: string): void {
-    this.takeQueued(item);
-  }
-
-  private takeQueued(item: string): QueuedPrompt | undefined {
-    const view = this.view;
-    if (view === undefined) {
-      return undefined;
-    }
-    const prompt = (view.queued ?? []).find((q: QueuedPrompt) => q.id === item);
-    if (this.live) {
-      this.post({ type: 'dequeue', sessionId: view.id, id: item });
-      return prompt;
-    }
-    const next = viewWithTurns(view, view.turns);
-    const left = (view.queued ?? []).filter((q: QueuedPrompt) => q.id !== item);
-    next.queued = left.length > 0 ? left : undefined;
-    this.view = next;
-    return prompt;
-  }
-
-  // Prompt edits
-
-  /**
-   * Takes the sent prompt at `index` (counted from the session's first turn) into the composer; what the composer held
-   * waits until the edit ends
-   */
-  beginEdit(index: number): void {
-    const view = this.view;
-    const ahead = earlierTurns(view);
-    const prompt = view?.turns[index - ahead];
-    if (view === undefined || prompt === undefined || prompt.role !== 'user' || prompt.auto === true || !canEditPrompts(view)) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    const keptText = draft.edit?.keptText ?? draft.text;
-    const keptStaged = draft.edit?.keptStaged ?? draft.staged;
-    const live: SessionControls = view.controls ?? { modes: [], options: [] };
-    draft.edit = {
-      turnIndex: index, turnCount: ahead + view.turns.length, original: prompt, controls: openTurnControls(live, prompt.settings),
-      keptText: keptText, keptStaged: keptStaged
-    };
-    draft.text = prompt.text ?? '';
-    draft.staged = prompt.attachments ?? [];
-    draft.focusKey++;
-  }
-
-  /** The edit dropped: the composer gets back what it held */
-  cancelEdit(): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    const edit = draft.edit;
-    if (edit === undefined) {
-      return;
-    }
-    draft.edit = undefined;
-    draft.text = edit.keptText;
-    draft.staged = edit.keptStaged;
-  }
-
-  /** Send from the editing composer: the turn and everything after it give way to the rewrite (`editTurn`) */
-  private sendEdit(text: string, staged: Attachment[]): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    const edit = draft.edit;
-    if (edit === undefined) {
-      return;
-    }
-    draft.edit = undefined;
-    if (this.live) {
-      const request = util.generateRandomUUID();
-      draft.pending = { request: request, edit: edit, text: text, staged: staged };
-      this.post({ type: 'editTurn', requestId: request, edit: editTurnRequest(view.id, edit, text, staged) });
-      return;
-    }
-    const next = viewWithTurns(view, view.turns.slice(0, Math.max(0, edit.turnIndex - earlierTurns(view))));
-    next.controls = edit.controls;
-    this.view = next;
-    this.send(text, staged);
-    // The composer clears itself after this returns, so the earlier draft comes back on the next pass
-    setTimeout(() => this.restoreKept(draft, edit), 0);
-  }
-
-  private restoreKept(draft: ComposerDraft, edit: TurnEdit): void {
-    if (draft.text.length === 0 && draft.staged.length === 0 && draft.edit === undefined) {
-      draft.text = edit.keptText;
-      draft.staged = edit.keptStaged;
-    }
-  }
-
-  // Short stops, compaction, questions, goal, fork
-
-  /** Retry: the failed turn goes, its prompt runs again (`retryTurn`) */
-  retry(): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    if (this.live) {
-      this.post({ type: 'retryTurn', sessionId: view.id });
-      return;
-    }
-    const turns = view.turns.slice();
-    if (turns.length < 2 || turns[turns.length - 1].role !== 'agent' || turns[turns.length - 2].role !== 'user') {
-      return;
-    }
-    turns.pop();
-    const prompt = turns.pop() as Turn;
-    this.view = viewWithTurns(view, turns);
-    this.send(prompt.text ?? '', prompt.attachments ?? []);
-  }
-
-  /** Continue after a limit: a follow-up asking the agent to carry on */
-  carryOn(): void {
-    this.send(t('alert.continueText'));
-  }
-
-  /** /compact (the ring's card, a context that no longer fits) */
-  compact(): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    if (this.live) {
-      this.post({ type: 'compact', sessionId: view.id });
-      return;
-    }
-    if (view.running) {
-      return;
-    }
-    const prompt: Turn = { role: 'user', text: '/compact', auto: true };
-    const done: Turn = { role: 'agent', stop: 'end_turn', blocks: [{ type: 'compaction', status: 'completed' }] };
-    const next = viewWithTurns(view, view.turns.concat([prompt, done]));
-    if (view.usage !== undefined) {
-      next.usage = { used: view.usage.used, size: view.usage.size, compactedFrom: view.usage.used };
-    }
-    this.view = next;
-  }
-
   /** "Continue in a new session": the root opens the new-session page */
   continueNew(): void {
     this.newSessionAsked++;
   }
 
-  /** A question answered or skipped: it closes, and its card leaves the dock */
-  answer(blockId: string, answers: Record<string, QuestionAnswer>, skipped: boolean): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    if (this.live) {
-      const none: Record<string, QuestionAnswer> = {};
-      this.post({
-        type: 'answer', sessionId: view.id, blockId: blockId, answers: skipped ? none : answers,
-        skip: skipped ? true : undefined
-      });
-      return;
-    }
-    this.view = viewWithTurns(view, view.turns.map((turn: Turn) => {
-      if (turn.role !== 'agent' || !(turn.blocks ?? []).some((b: AgentBlock) => b.id === blockId)) {
-        return turn;
-      }
-      const out: Turn = {
-        role: turn.role, id: turn.id, stop: turn.stop, startedAt: turn.startedAt, endedAt: turn.endedAt, error: turn.error,
-        blocks: (turn.blocks ?? []).map((b: AgentBlock) => {
-          if (b.id !== blockId) {
-            return b;
-          }
-          const settled: AgentBlock = {
-            type: b.type, id: b.id, message: b.message, questions: b.questions, outcome: skipped ? 'skipped' : 'answered'
-          };
-          return settled;
-        })
-      };
-      return out;
-    }));
-  }
-
-  /** A goal control (Goal.tsx): pause / resume / clear */
-  goal(action: string): void {
-    const view = this.view;
-    if (view === undefined) {
-      return;
-    }
-    if (this.live) {
-      this.post({ type: 'goal', sessionId: view.id, action: action });
-      return;
-    }
-    const goal = view.goal;
-    const next = viewWithTurns(view, view.turns);
-    if (action === 'clear' || goal === undefined) {
-      next.goal = undefined;
-    } else {
-      next.goal = {
-        objective: goal.objective, status: action === 'pause' ? 'paused' : 'active', iterations: goal.iterations,
-        tokenBudget: goal.tokenBudget, tokensUsed: goal.tokensUsed, timeUsedSeconds: goal.timeUsedSeconds
-      };
-    }
-    this.view = next;
-  }
-
-  /**
-   * Fork from a turn (`turnIndex` counted from the session's first turn): a new session holding the transcript up to
-   * and including it, opened in place of this one
-   */
-  fork(turnIndex: number): void {
-    const view = this.view;
-    const at = turnIndex - earlierTurns(view);
-    if (view === undefined || at < 0 || at >= view.turns.length) {
-      return;
-    }
-    if (this.live) {
-      // The engine shows the fork it made: the chat opens on it (`session`, as a new session's)
-      this.awaiting = '';
-      this.awaitingFrom = view.id;
-      this.openId = undefined;
-      this.view = undefined;
-      this.post({ type: 'forkSession', sessionId: view.id, turnIndex: turnIndex });
-      return;
-    }
-    const id = `demo-fork-${++this.composerSeq}`;
-    const title = t('session.forkTitle', new Map<string, string>([['title', view.title]]));
-    const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
-    fork.id = id;
-    fork.title = title;
-    fork.running = false;
-    fork.queued = undefined;
-    const summary: SessionSummary = { id: id, title: title, agent: view.agent, cwd: view.cwd, updatedAt: new Date().toISOString() };
-    this.summaries = [summary].concat(this.summaries);
-    this.openId = id;
-    this.view = fork;
-    this.toast = t('mobile.forked');
-  }
-
-  /** Text quoted from the transcript waits in the chat's composer as an annotation (QuoteToolbar's "Add to chat") */
-  quote(text: string): void {
-    const view = this.view;
-    const trimmed = text.trim();
-    if (view === undefined || trimmed.length === 0) {
-      return;
-    }
-    const draft = this.draftFor(view.id);
-    const item: Attachment = { kind: 'quote', text: trimmed };
-    draft.staged = draft.staged.concat([item]);
-  }
-
-  /** The composer's replies: the `@` search's files and an edit's answer */
-  private receiveComposer(message: ComposerHostMsg): void {
-    if (message.type === 'files') {
-      this.files.receive(message.seq ?? -1, message.files ?? []);
-    } else if (message.type === 'editTurnResult') {
-      this.editAnswered(message.requestId ?? '', message.error);
-    } else if (message.type === 'controls' && message.agent !== undefined && message.cwd === undefined) {
-      const controls = new Map<string, ConfigControl[]>(this.agentControls);
-      controls.set(message.agent, message.controls ?? []);
-      this.agentControls = controls;
-      const commands = new Map<string, SlashCommand[]>(this.agentCommands);
-      commands.set(message.agent, message.commands ?? []);
-      this.agentCommands = commands;
-    }
-  }
-
-  /** A refusal names why and puts the rewrite back; an accepted edit gives the composer its earlier draft */
-  private editAnswered(request: string, error: string | undefined): void {
-    this.drafts.forEach((draft: ComposerDraft) => {
-      const pending = draft.pending;
-      if (pending === undefined || pending.request !== request) {
-        return;
-      }
-      draft.pending = undefined;
-      if (error === undefined) {
-        this.restoreKept(draft, pending.edit);
-        return;
-      }
-      this.toast = error;
-      if (draft.text.length === 0 && draft.staged.length === 0 && draft.edit === undefined) {
-        draft.edit = pending.edit;
-        draft.text = pending.text;
-        draft.staged = pending.staged;
-      }
-    });
-  }
 }
 
 /** agentOrder.ts arrangeAgents: the saved order first, the rest in registry order; switched-off agents flagged (list agent) */

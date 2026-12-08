@@ -61,17 +61,17 @@ export struct NewSession {
 
   /** composer: the open chip's beans, acting on the picks the session will start with */
   beans(): Bean[] {
-    const goo = this.model.newGoo;
+    const goo = this.model.composer.newGoo;
     const agent = this.agent();
     const model = this.model;
     if (goo.last === 'attach') {
       return attachBeans(goo, false, [], () => {});
     }
-    const choices = new ModelChoices(model.controlsFor(agent), model.hiddenFor(agent),
-      (id: string, value: string) => model.setNewConfig(agent, id, value));
+    const choices = new ModelChoices(model.composer.controlsFor(agent), model.composer.hiddenFor(agent),
+      (id: string, value: string) => model.composer.setNewConfig(agent, id, value));
     return modelBeans(choices, goo, {
-      setMode: (mode: string) => model.setNewMode(agent, mode),
-      setConfig: (id: string, value: string) => model.setNewConfig(agent, id, value)
+      setMode: (mode: string) => model.composer.setNewMode(agent, mode),
+      setConfig: (id: string, value: string) => model.composer.setNewConfig(agent, id, value)
     });
   }
 
@@ -82,10 +82,10 @@ export struct NewSession {
     }
     // The built-in agent without a model source is passed over while another agent can start (AppModel.lacksModel)
     const startable = this.model.startable();
-    const usable = startable.filter((a: AgentInfo) => !this.model.lacksModel(a.id));
+    const usable = startable.filter((a: AgentInfo) => !this.model.composer.lacksModel(a.id));
     const ready = usable.length > 0 ? usable : startable;
     const asked = this.args.agent;
-    if (asked !== undefined && asked.length > 0 && (ready.some((a: AgentInfo) => a.id === asked) || !this.model.lacksModel(asked))) {
+    if (asked !== undefined && asked.length > 0 && (ready.some((a: AgentInfo) => a.id === asked) || !this.model.composer.lacksModel(asked))) {
       return asked;
     }
     const newest = this.model.summaries.filter((s: SessionSummary) => ready.some((a: AgentInfo) => a.id === s.agent))
@@ -222,24 +222,24 @@ export struct NewSession {
         .layoutWeight(1)
         .width('100%')
         // composer: the hero steps aside while the composer's beans are out
-        .opacity(this.model.newGoo.open !== undefined ? 0 : 1)
+        .opacity(this.model.composer.newGoo.open !== undefined ? 0 : 1)
         .animation({ duration: Cmp.quickMs })
 
         Row() {
           // composer: the agent's model, effort and modes as the composer's beans, set on the session it starts
           Composer({
-            draft: this.model.newDraft,
+            draft: this.model.composer.newDraft,
             placeholder: t('mobile.new.placeholder'),
-            controls: this.model.controlsFor(this.agent()),
-            hidden: this.model.hiddenFor(this.agent()),
-            commands: this.model.commandsFor(this.agent()),
-            personas: this.model.personas,
-            goo: this.model.newGoo,
+            controls: this.model.composer.controlsFor(this.agent()),
+            hidden: this.model.composer.hiddenFor(this.agent()),
+            commands: this.model.composer.commandsFor(this.agent()),
+            personas: this.model.composer.personas,
+            goo: this.model.composer.newGoo,
             onSend: (text: string, staged: Attachment[]) => {
-              this.model.prepareStart(this.agent(), staged);
+              this.model.composer.prepareStart(this.agent(), staged);
               this.onStart(this.agent(), this.cwd(), text);
             },
-            onSetMode: (mode: string) => this.model.setNewMode(this.agent(), mode)
+            onSetMode: (mode: string) => this.model.composer.setNewMode(this.agent(), mode)
           })
         }
         .justifyContent(FlexAlign.Center)
@@ -253,17 +253,17 @@ export struct NewSession {
           .width('100%')
           .height('100%')
           .backgroundColor($r('app.color.goo_dim'))
-          .opacity(this.model.newGoo.open !== undefined ? 1 : 0)
+          .opacity(this.model.composer.newGoo.open !== undefined ? 1 : 0)
           .animation({ curve: Curve.Friction, duration: Cmp.quickMs * 2 })
           .hitTestBehavior(HitTestMode.None)
           .zIndex(1)
-        GooLayer({ goo: this.model.newGoo, beans: this.beans() })
+        GooLayer({ goo: this.model.composer.newGoo, beans: this.beans() })
           .position({ x: 0, y: 0 })
           .width('100%')
           .height('100%')
           .zIndex(3)
           // The component's own wrapper node covers the page too: closed, it must let touches through like its Stack
-          .hitTestBehavior(this.model.newGoo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
+          .hitTestBehavior(this.model.composer.newGoo.open !== undefined ? HitTestMode.Default : HitTestMode.None)
       }
       // The page dims under an open ring; a tap on it folds the ring
       if (this.ring) {
