@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { Fragment, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { ImageIcon, MessageSquarePlus } from 'lucide-react';
 import type { Draft } from '@acpira/shared/transcript';
 import { t, useLocale } from '../i18n';
@@ -64,6 +64,15 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
   addedRef.current = added;
   const actions = usePluginPieces('selection.actions');
   const [busy, setBusy] = useState<string>();
+  // The shell's own layer: the comment field's image preview covers the whole shell, not just the clipped quote layer
+  const shellLayer = useContext(ShellLayerContext);
+  // Set while that preview is open. The Lightbox and this popover both hear the same Escape keydown on the document, in either
+  // order, so the flag is cleared only after the event has finished dispatching
+  const previewing = useRef(false);
+  const onPreview = (open: boolean) => {
+    if (open) previewing.current = true;
+    else window.setTimeout(() => { previewing.current = false; });
+  };
   // The "Add to chat" button grows into the comment field
   const morph = useMorph<HTMLDivElement>(!!added);
 
@@ -182,6 +191,7 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
 
   const close = () => {
     paint();
+    previewing.current = false;
     setAdded(undefined);
     setPicked(undefined);
   };
@@ -228,14 +238,23 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
       {/* Sits under the plan dock and toasts (later siblings at the same z) and under every shell-layer overlay */}
       <div ref={layer} data-quote-layer className="pointer-events-none absolute inset-0 z-10 overflow-hidden data-[covered]:invisible data-[scrolled-out]:invisible" />
       <ShellLayerContext.Provider value={layer}>
-        <Popover.Root open={!!picked} onOpenChange={next => { if (!next) close(); }}>
+        <Popover.Root open={!!picked} onOpenChange={(next, details) => {
+          if (next) return;
+          // The Escape belongs to the image preview: this popup's keydown handler hears it first (React bubbling through the
+          // portal), so it lets the event go on to the preview's own document listener instead of swallowing it, and the
+          // comment and its images stay
+          if (details.reason === 'escape-key' && previewing.current) { details.cancel(); details.allowPropagation(); return; }
+          close();
+        }}>
           <Popover.Portal>
             {/* The bare button leaves once the quote has scrolled out of the thread; the comment field keeps its focus and is only clipped */}
             <Popover.Positioner side="top" align="center" width={added ? 'xl' : 'anchor'} className={cn('pointer-events-auto', !added && 'w-auto data-[anchor-hidden]:invisible')}
               anchor={range ? { getBoundingClientRect: () => range.getBoundingClientRect(), contextElement: range.startContainer.parentElement ?? undefined } : null}>
               <Popover.Popup ref={morph} data-quote-toolbar>
                 {added
-                  ? <CommentEditor className="w-full bg-transparent" acceptImages submit={t('quote.saveComment')} onSave={comment} onCancel={() => { document.getSelection()?.removeAllRanges(); close(); }} />
+                  ? <ShellLayerContext.Provider value={shellLayer}>
+                      <CommentEditor className="w-full bg-transparent" acceptImages submit={t('quote.saveComment')} onSave={comment} onPreview={onPreview} onCancel={() => { document.getSelection()?.removeAllRanges(); close(); }} />
+                    </ShellLayerContext.Provider>
                   : <div className="flex items-center">
                       <button type="button"
                         data-part="quote-add"
