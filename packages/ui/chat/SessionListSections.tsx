@@ -212,8 +212,8 @@ export function MoreRow({ group, open, rest, nameOf, onToggle, indent }: { group
 // that turns 90 deg when open, and a medium-muted name aligned under its project when grouped. Hovered,
 // the resting tail (host / state / count) cross-fades into the actions — "new category", "new session here" and the "…"
 // menu, which right-click opens too. Collapsed, both still show the most urgent state inside. A project on an SSH host
-// (`folder` is `ssh://…`) has the monochrome globe-badged folder and, right-aligned in the tail, the host's name and its
-// connection dot (green connected, breathing while connecting, dimmed when off, amber when failed)
+// (`folder` is `ssh://…`) has the monochrome globe-badged folder and, right-aligned in the tail, the muted host name
+// (host connection status lives in the footer's HostsButton)
 export function GroupHeader({ project, sub, indent, name, title, folder, badge, count, open, state, preview, fresh, dragging, editing, onDragStart, onDragEnd, onToggle, onRename, onNewSession, newSessionLabel = t('session.category.newSession'), onNewCategory, menu }: {
   project?: boolean;
   sub?: boolean;
@@ -319,14 +319,7 @@ export function GroupHeader({ project, sub, indent, name, title, folder, badge, 
           <span className={cn('flex items-center justify-end gap-1.5', actions && CONCEAL)}>
             {preview && <span className="flex items-center gap-1 opacity-70 empty:hidden">{preview}</span>}
             {state && <StateMark {...state} />}
-            {host && <>
-              <span title={hostTitle || host.alias} className="max-w-host truncate text-fg-3/70">{host.alias}</span>
-              <span title={hostTitle || host.alias} className={cn('size-1.5 shrink-0 rounded-full',
-                hostState === 'connected' ? 'bg-ok'
-                  : hostState === 'error' ? 'bg-warn'
-                  : hostState === 'connecting' ? 'bg-fg-3 remote-breathe'
-                  : 'bg-fg-3/40')} />
-            </>}
+            {host && <span title={hostTitle || host.alias} className="max-w-host truncate text-fg-3/70">{host.alias}</span>}
             {count !== undefined && <span className="text-right">{count}</span>}
           </span>
           {actions && (
