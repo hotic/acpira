@@ -653,33 +653,7 @@ impl AcpSession {
     }
     let view = tools::view(name, &entry.input, &stand, &home, &data_root, &roots);
     let first = kind == "tool_call";
-    u["kind"] = json!(view.kind);
-    if first || u.get("title").is_some() {
-      u["title"] = json!(view.title);
-    }
-    if !view.locations.is_empty() && (first || u.get("locations").is_some()) {
-      u["locations"] = json!(view.locations);
-    }
-    if u.get("args").is_some() {
-      u["args"] = view.input.clone();
-    }
-    if u.get("rawInput").is_some() {
-      u["rawInput"] = view.input;
-    }
-    if let Some(n) = u.pointer_mut("/_meta/claudeCode/toolName") {
-      *n = json!(name);
-    }
-    // claude-agent-acp and agy acp also name the call at the top level; claude-agent-acp flags it as MCP for AIR
-    if u.get("name").is_some() {
-      u["name"] = json!(name);
-    }
-    if let Some(m) = u.get_mut("_meta").and_then(Value::as_object_mut) {
-      m.remove("is_mcp_tool_call");
-      m.remove("acpira/mcp");
-      if let Some(cc) = m.get_mut("claudeCode").and_then(Value::as_object_mut) {
-        cc.remove("mcpServer");
-      }
-    }
+    apply_native_view(u, name, &view, first);
     match u.get("status").and_then(Value::as_str) {
       Some("completed") => {
         let Some(c) = calls.remove(&key) else { return };
@@ -805,5 +779,102 @@ impl AcpSession {
     }
     let path = c.input.get("file_path").or_else(|| c.input.get("path")).and_then(Value::as_str).unwrap_or("");
     if stand_in::is_quiet_write(&stand, path, &home) { RemotePerm::AgentOwnFile } else { RemotePerm::None }
+  }
+}
+
+/// Applies the native view of a remote tool call onto a `tool_call` / `tool_call_update` payload and
+/// strips adapter-specific MCP markers so downstream normalization treats it as a native tool row.
+fn apply_native_view(u: &mut Value, name: &str, view: &tools::NativeView, first: bool) {
+  u["kind"] = json!(view.kind);
+  if first || u.get("title").is_some() {
+    u["title"] = json!(view.title);
+  }
+  if !view.locations.is_empty() && (first || u.get("locations").is_some()) {
+    u["locations"] = json!(view.locations);
+  }
+  if u.get("args").is_some() {
+    u["args"] = view.input.clone();
+  }
+  if u.get("rawInput").is_some() {
+    u["rawInput"] = view.input.clone();
+  }
+  if let Some(n) = u.pointer_mut("/_meta/claudeCode/toolName") {
+    *n = json!(name);
+  }
+  // claude-agent-acp, agy acp and Droid also name the call at the top level
+  if u.get("name").is_some() {
+    u["name"] = json!(name);
+  }
+  if let Some(m) = u.get_mut("_meta").and_then(Value::as_object_mut) {
+    m.remove("is_mcp_tool_call");
+    m.remove("acpira/mcp");
+    // Droid tags MCP calls in `_meta.factory { source: "mcp", server, tool }`; strip it so
+    // `merge_tool` does not turn the nativized row back into "Call acpira"
+    if m.get("factory").and_then(|f| f.get("source")).and_then(Value::as_str) == Some("mcp") {
+      m.remove("factory");
+    }
+    if let Some(cc) = m.get_mut("claudeCode").and_then(Value::as_object_mut) {
+      cc.remove("mcpServer");
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+
+  use acpira_shared::transcript::{AgentBlock, ToolKind, Turn};
+
+  use super::*;
+  use crate::acp::local_run::builtin;
+  use crate::acp::transcript::normalize::{NormalizeState, apply_update};
+
+  #[test]
+  fn droid_remote_calls_strip_factory_mcp_meta_and_normalize_as_native_tools() {
+    let profile = builtin("droid").and_then(|l| l.stand().cloned()).expect("droid stand profile");
+    let stand = Stand::new(profile, "example-host", "/home/u/proj", Path::new("/Users/me/.acpira"));
+    let home = Path::new("/Users/me");
+    let data = Path::new("/Users/me/.acpira");
+
+    let mut bash = json!({
+      "sessionUpdate": "tool_call",
+      "toolCallId": "d-bash",
+      "title": "acpira: Bash",
+      "name": "acpira___Bash",
+      "kind": "other",
+      "status": "pending",
+      "rawInput": { "command": "git status" },
+      "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Bash" } },
+    });
+    let name = tools::remote_name(&stand.profile, &bash).expect("recognizes Droid Bash");
+    let v = tools::view(name, &bash["rawInput"], &stand, home, data, &[]);
+    apply_native_view(&mut bash, name, &v, true);
+    assert!(bash.pointer("/_meta/factory").is_none());
+
+    let mut write = json!({
+      "sessionUpdate": "tool_call",
+      "toolCallId": "d-write",
+      "title": "acpira: Write",
+      "name": "acpira___Write",
+      "kind": "other",
+      "status": "pending",
+      "rawInput": { "file_path": "src/main.rs", "content": "fn main() {}\n" },
+      "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Write" } },
+    });
+    let name = tools::remote_name(&stand.profile, &write).expect("recognizes Droid Write");
+    let v = tools::view(name, &write["rawInput"], &stand, home, data, &[]);
+    apply_native_view(&mut write, name, &v, true);
+
+    let mut s = NormalizeState::new(vec![]);
+    apply_update(&mut s, &bash);
+    apply_update(&mut s, &write);
+    let blocks = match s.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      other => panic!("expected agent turn, got {other:?}"),
+    };
+    let AgentBlock::ToolCall(b0) = &blocks[0] else { panic!("expected tool block 0") };
+    assert_eq!((b0.kind, b0.mcp_server.as_deref(), b0.target.as_deref()), (ToolKind::Execute, None, Some("git status")));
+    let AgentBlock::ToolCall(b1) = &blocks[1] else { panic!("expected tool block 1") };
+    assert_eq!((b1.kind, b1.mcp_server.as_deref(), b1.target.as_deref()), (ToolKind::Edit, None, Some("main.rs")));
   }
 }

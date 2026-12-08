@@ -377,9 +377,13 @@ pub(crate) fn tool_named(profile: &StandProfile, s: &str) -> Option<&'static str
 const NAME_AT: [&str; 5] = ["/_meta/claudeCode/toolName", "/_meta/cognition.ai~1toolName", "/name", "/rawInput/tool_name", "/title"];
 
 /// The native name of a remote tool the update (or a permission request's toolCall) names (`tool_named`, or structured
-/// `_meta["acpira/mcp"]`)
+/// `_meta["acpira/mcp"]` / Droid `_meta.factory`)
 pub fn remote_name(profile: &StandProfile, u: &Value) -> Option<&'static str> {
-  if let Some(m) = u.pointer("/_meta/acpira~1mcp")
+  let structured = u.pointer("/_meta/acpira~1mcp").or_else(|| {
+    u.pointer("/_meta/factory")
+      .filter(|f| f.get("source").and_then(Value::as_str) == Some("mcp"))
+  });
+  if let Some(m) = structured
     && m.get("server").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     && let Some(tool) = m.get("tool").and_then(Value::as_str)
     && let Some(n) = acpira_shared::host_tools::REMOTE.iter().find(|t| **t == tool).copied()
@@ -552,6 +556,8 @@ mod tests {
     assert_eq!(remote_name(&mine, &json!({ "title": "Calling Edit from acpira" })), Some("Edit"));
     assert_eq!(remote_name(&mine, &json!({ "title": "Called Edit from acpira" })), Some("Edit"));
     assert_eq!(remote_name(&mine, &json!({ "title": "MultiEdit", "_meta": { "acpira/mcp": { "server": "acpira", "tool": "MultiEdit" } } })), Some("MultiEdit"));
+    assert_eq!(remote_name(&mine, &json!({ "title": "Bash", "_meta": { "factory": { "source": "mcp", "server": "acpira", "tool": "Bash" } } })), Some("Bash"));
+    assert_eq!(remote_name(&mine, &json!({ "title": "Bash", "_meta": { "factory": { "source": "connector", "server": "acpira", "tool": "Bash" } } })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "show_image", "_meta": { "acpira/mcp": { "server": "acpira", "tool": "show_image" } } })), None);
     assert_eq!(remote_name(&mine, &json!({ "title": "Edit", "_meta": { "acpira/mcp": { "server": "other", "tool": "Edit" } } })), None);
     let wrapped = json!({ "title": "use_tool", "rawInput": { "tool_name": "acpira__MultiEdit", "tool_input": { "file_path": "a" } } });

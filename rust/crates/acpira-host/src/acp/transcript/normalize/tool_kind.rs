@@ -161,8 +161,10 @@ pub(super) fn infer_kind(title: Option<&str>) -> Option<ToolKind> {
 /// `mcp__acpira__show_image`, codex-acp `mcp.acpira.show_image` (+ rawInput `{ server, tool, arguments }`), OpenCode
 /// `acpira_show_image`, `agy acp` `mcp_acpira_show_image` or, under its alias for the server (`AGY_MCP`),
 /// `mcp_acpira_0db272fb_show_image`, Factory Droid `acpira___show_image` (+ `_meta.factory`), and a bare `show_image`
-/// from adapters that drop the server prefix
-static SHOW_IMAGE: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_image$"));
+/// from adapters that drop the server prefix. Anchored at the start so a multi-tool title (such as Droid's
+/// `Search tools: ..., tools.mcp.acpira.search_sessions`) never matches on its trailing item.
+static SHOW_IMAGE: LazyLock<Regex> =
+  LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:(?:run\s+)?(?:mcp[_.:/-]{1,2})?acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)?show_image$"));
 pub const SHOW_IMAGE_VERB: &str = "verb.showImage";
 
 /// Factory Droid (`droid` 1.27.0) tags MCP calls with `_meta.factory { source: "mcp", server, tool }`
@@ -208,7 +210,8 @@ pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, t
 }
 
 /// Acpira's `show_video`, in the same adapter namings as show_image.
-static SHOW_VIDEO: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_video$"));
+static SHOW_VIDEO: LazyLock<Regex> =
+  LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:(?:run\s+)?(?:mcp[_.:/-]{1,2})?acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)?show_video$"));
 pub const SHOW_VIDEO_VERB: &str = "verb.showVideo";
 
 pub(super) fn is_show_video_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -216,7 +219,8 @@ pub(super) fn is_show_video_call(u: &Value, meta: Option<&Map<String, Value>>, t
 }
 
 /// Acpira's `show_widget`, in the same namings as show_image
-static SHOW_WIDGET: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)show_widget$"));
+static SHOW_WIDGET: LazyLock<Regex> =
+  LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:(?:run\s+)?(?:mcp[_.:/-]{1,2})?acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)?show_widget$"));
 pub const SHOW_WIDGET_VERB: &str = "verb.showWidget";
 
 pub(super) fn is_show_widget_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -224,7 +228,8 @@ pub(super) fn is_show_widget_call(u: &Value, meta: Option<&Map<String, Value>>, 
 }
 
 /// Acpira's session tools (`host_mcp.rs` search_sessions / read_session), in the same namings as show_image
-static SESSION_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)(search_sessions|read_session)$"));
+static SESSION_TOOL: LazyLock<Regex> =
+  LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:(?:run\s+)?(?:mcp[_.:/-]{1,2})?acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)?(search_sessions|read_session)$"));
 pub const SEARCH_SESSIONS_VERB: &str = "verb.searchSessions";
 pub const READ_SESSION_VERB: &str = "verb.readSession";
 
@@ -242,7 +247,8 @@ pub(super) fn session_tool_verb(
 }
 
 /// Acpira's computer-use tools (`host_mcp/tools.rs`), in the same namings as show_image
-static COMPUTER_TOOL: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)(?:^|acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)computer_(apps|observe|act|see)$"));
+static COMPUTER_TOOL: LazyLock<Regex> =
+  LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:(?:run\s+)?(?:mcp[_.:/-]{1,2})?acpira[_.:/-]{1,3}(?:[0-9a-f]{8}_)?)?computer_(apps|observe|act|see)$"));
 pub const COMPUTER_APPS_VERB: &str = "verb.computerApps";
 pub const COMPUTER_OBSERVE_VERB: &str = "verb.computerObserve";
 pub const COMPUTER_ACT_VERB: &str = "verb.computerAct";
@@ -504,7 +510,9 @@ pub(super) const NAMED_TOOL_VERBS: [&str; 13] = [
 ];
 
 pub(super) fn named_tool(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
-  claude_tool(u, meta, raw).or_else(|| agy_tool(u, title, raw))
+  claude_tool(u, meta, title, raw)
+    .or_else(|| droid_tool(u, title, raw))
+    .or_else(|| agy_tool(u, title, raw))
 }
 
 fn str_arg<'a>(raw: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str> {
@@ -513,6 +521,89 @@ fn str_arg<'a>(raw: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a str
 
 fn plain(text: &str) -> Target {
   Target { text: text.to_owned(), mono: false, from_title: false }
+}
+
+/// Formats one tool name selected via `ToolSearch` (`select:...` or Droid's `Search tools: ...`).
+/// Acpira's own tools drop the server prefix (`tools.mcp.acpira.Bash` -> `Bash`), while third-party
+/// MCP servers stay readable as `<server>: <tool>`.
+fn format_loaded_tool(item: &str) -> String {
+  let item = item.trim();
+  let mcp = item
+    .strip_prefix("tools.mcp.")
+    .and_then(|rest| rest.split_once('.'))
+    .filter(|(server, tool)| {
+      !server.is_empty()
+        && !tool.is_empty()
+        && !server.chars().any(char::is_whitespace)
+        && !tool.chars().any(char::is_whitespace)
+    })
+    .or_else(|| {
+      let c = CLAUDE_MCP.captures(item)?;
+      Some((c.get(1)?.as_str(), c.get(2)?.as_str()))
+    })
+    .or_else(|| {
+      let c = CODEX_MCP.captures(item)?;
+      Some((c.get(1)?.as_str(), c.get(2)?.as_str()))
+    })
+    .or_else(|| {
+      let c = AGY_MCP.captures(item)?;
+      Some((c.get(1)?.as_str(), c.get(2)?.as_str()))
+    })
+    .or_else(|| {
+      let (server, tool) = item.split_once("___")?;
+      (!server.is_empty()
+        && !tool.is_empty()
+        && !server.chars().any(char::is_whitespace)
+        && !tool.chars().any(char::is_whitespace))
+      .then_some((server, tool))
+    });
+  match mcp {
+    Some((server, tool)) if server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER) => tool.to_owned(),
+    Some((server, tool)) => format!("{server}: {tool}"),
+    None => item.to_owned(),
+  }
+}
+
+fn format_loaded_tools(list: &str) -> Option<Target> {
+  let names: Vec<String> = list
+    .split(',')
+    .map(str::trim)
+    .filter(|n| !n.is_empty())
+    .map(format_loaded_tool)
+    .collect();
+  (!names.is_empty()).then(|| plain(&names.join(", ")))
+}
+
+fn strip_select_prefix(q: &str) -> Option<&str> {
+  let (prefix, rest) = q.split_once(':')?;
+  prefix.eq_ignore_ascii_case("select").then_some(rest)
+}
+
+/// Target for `ToolSearch` (Claude Code and Factory Droid): `select:A,B` lists the loaded tools with
+/// internal MCP namespaces cleaned up; keyword queries stay as entered. Falls back to Droid's
+/// `"Search tools: ..."` title when `rawInput` is absent.
+fn tool_search_target(raw: Option<&Map<String, Value>>, title: Option<&str>) -> Option<Target> {
+  if let Some(q) = str_arg(raw, "query") {
+    return match strip_select_prefix(q) {
+      Some(names) => format_loaded_tools(names),
+      None => Some(plain(q)),
+    };
+  }
+  let rest = title?.trim().strip_prefix("Search tools:")?.trim();
+  if rest.is_empty() {
+    return None;
+  }
+  if let Some(names) = strip_select_prefix(rest) {
+    return format_loaded_tools(names);
+  }
+  // Droid formats `select:` titles as comma-separated tool paths without the `select:` prefix,
+  // while keyword queries stay plain text.
+  let parts: Vec<&str> = rest.split(',').map(str::trim).filter(|n| !n.is_empty()).collect();
+  if !parts.is_empty() && parts.iter().all(|p| !p.chars().any(char::is_whitespace)) {
+    let cleaned: Vec<String> = parts.into_iter().map(format_loaded_tool).collect();
+    return Some(plain(&cleaned.join(", ")));
+  }
+  Some(plain(rest))
 }
 
 /// The first of a question tool's `questions: [{ question, … }]`, both CLIs' shape
@@ -528,19 +619,13 @@ fn prose(text: Option<&str>) -> Option<Target> {
 
 /// claude-agent-acp (0.111.0) titles these with the bare tool name and names the tool in `_meta.claudeCode.toolName`
 /// on the call and on its result. `AskUserQuestion` is titled with its question or "Asking for your input"
-fn claude_tool(u: &Value, meta: Option<&Map<String, Value>>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
+fn claude_tool(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
   let name = meta?.get("claudeCode")?.get("toolName")?.as_str()?;
   let arg = |k: &str| str_arg(raw, k);
   let (verb, target) = match name {
     "AskUserQuestion" => ("verb.ask", first_question(raw)),
     // `select:A,B` loads those tools by name; anything else is a keyword search
-    "ToolSearch" => (
-      "verb.loadTools",
-      arg("query").map(|q| match q.strip_prefix("select:") {
-        Some(names) => plain(&names.split(',').map(str::trim).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")),
-        None => plain(q),
-      }),
-    ),
+    "ToolSearch" => ("verb.loadTools", tool_search_target(raw, title)),
     "Monitor" => ("verb.monitor", arg("description").map(plain).or_else(|| arg("command").map(|c| Target { mono: true, ..plain(c) }))),
     "TaskStop" => ("verb.kill", stopped_command(u).or_else(|| arg("task_id").map(|id| Target { mono: true, ..plain(id) }))),
     "ListAgents" => ("verb.listSessions", None),
@@ -550,6 +635,20 @@ fn claude_tool(u: &Value, meta: Option<&Map<String, Value>>, raw: Option<&Map<St
     _ => return None,
   };
   Some(NamedTool { verb, target, meta: None, steps: None })
+}
+
+/// Factory Droid (`droid` 1.28.0) sends built-in control tool names in top-level `name` (without `_meta.claudeCode`)
+/// and titles `ToolSearch` as `"Search tools: ..."`.
+fn droid_tool(u: &Value, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
+  let name = str_of(u, "name").map(str::trim).filter(|n| !n.is_empty());
+  if name == Some("ToolSearch") || title.is_some_and(|t| t.trim().starts_with("Search tools:")) {
+    return Some(NamedTool { verb: "verb.loadTools", target: tool_search_target(raw, title), meta: None, steps: None });
+  }
+  if name == Some("TaskStop") {
+    let target = stopped_command(u).or_else(|| str_arg(raw, "task_id").map(|id| Target { mono: true, ..plain(id) }));
+    return Some(NamedTool { verb: "verb.kill", target, meta: None, steps: None });
+  }
+  None
 }
 
 /// The command a `TaskStop` result names (`{ message, task_id, task_type, command }`, as JSON text or blocks of it)
