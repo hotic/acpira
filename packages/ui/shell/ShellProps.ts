@@ -73,7 +73,8 @@ export interface ShellProps {
   // The session list's user categories (absent: the list shows no categories)
   categories?: SessionCategories;
   activeSessionId?: string;
-  // The session picked while its view is still on the way: the list shows it selected, the last one steps back
+  // The session picked while its view is still on the way: the list shows it selected, the last one steps back.
+  // Also a blank draft still listed while the session replacing it is on its way (chat/draftSwap.ts)
   pendingSessionId?: string;
   // Workspace root of the session; attachments are labeled relative to it
   cwd?: string;

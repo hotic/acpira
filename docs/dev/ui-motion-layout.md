@@ -64,7 +64,7 @@ Rules for motion, status signals, rails, sticky prompts, bottom follow, scrollba
 - A retired empty `CodexFold` cancels its sibling gap on `Collapsible.Root` (the flex item), not the inner head.
 - Tool result cards stay mounted between process panels (`processParts`). Moving them between a panel and the fold's tail makes later rows flash before the first image and resets video and widget state.
 - `FoldRows` wraps `Collapsible.Section`, not inside it: a closed body unmounts, so inner rows never replay their entrance.
-- `FlipRows` cancels, reads and animates in three passes, never interleaved per row (that froze long lists). Existing rows only translate.
+- `FlipRows` cancels, reads and animates in three passes, never interleaved per row (that froze long lists). Existing rows only translate. A session row mounting exactly where one left in the same commit replaces it: only the mark cross-fades. A blank draft's agent change, a new session under another id, relies on that: its list and view arrive in separate pushes, so the page holds the old row until the new one is on screen and listed (`chat/draftSwap.ts`).
 
 ## Appearance
 

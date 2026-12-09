@@ -51,7 +51,7 @@ export function RowChunk({ count, first, keep, children }: { count: number; firs
 // document first, so cancelling, measuring and animating row by row cost a restyle per row: with ~500 rows listed that
 // froze the column for most of a second on every new or deleted session (lab/session-list-perf). Only rows on screen
 // before or after the commit animate; the others land where they belong out of sight
-type FlipFirst = { tops: Map<string, number>; known: Set<string>; open: Set<Element> };
+type FlipFirst = { tops: Map<string, number>; rows: Map<string, [HTMLElement, number]>; known: Set<string>; open: Set<Element> };
 // Each row carries its own unique key: a project's full path, never its display name, which a local folder and one on an
 // SSH host (or two local folders) can share; with a shared key one row slid from the other's place
 const flipKey = (el: HTMLElement) => el.dataset.session
@@ -120,6 +120,27 @@ function lowerBoundRow(rows: NodeListOf<HTMLElement>, targetY: number, skip: (el
   return lo;
 }
 
+// A new session row exactly where one left in the same commit took its place (a blank draft whose agent changed is
+// another session, chat/draftSwap.ts): the row keeps still and only the mark, the one part that tells them apart,
+// crosses over from the old row's
+const MARK_FADE = { duration: 160, easing: 'ease-out' } as const;
+function crossMarks(row: HTMLElement, old: HTMLElement) {
+  const mark = row.querySelector<HTMLElement>('[data-mark]');
+  const now = mark?.firstElementChild;
+  const was = old.querySelector('[data-mark]')?.firstElementChild?.cloneNode(true);
+  if (!mark || !now || !was) return;
+  const ghost = document.createElement('span');
+  ghost.className = 'pointer-events-none absolute inset-0 flex items-center justify-center';
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.append(was);
+  mark.append(ghost);
+  now.animate([{ opacity: 0 }, { opacity: 1 }], MARK_FADE);
+  const out = ghost.animate([{ opacity: 1 }, { opacity: 0 }], MARK_FADE);
+  const drop = () => ghost.remove();
+  out.addEventListener('finish', drop, { once: true });
+  out.addEventListener('cancel', drop, { once: true });
+}
+
 export class FlipRows extends Component<{ on: boolean; layout: string; children: ReactNode }> {
   box = createRef<HTMLDivElement>();
   // Track flip animations we started per element so we cancel only those without `box.getAnimations({ subtree: true })`
@@ -150,6 +171,7 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
     const bandTop = above - margin;
     const bandBottom = below + margin;
     const tops: FlipFirst['tops'] = new Map();
+    const seenRows: FlipFirst['rows'] = new Map();
     const skip = (el: HTMLElement) => this.active.has(el) || inSkippedFold(el);
     const start = lowerBoundRow(rows, bandTop, skip);
     for (let i = start; i < rows.length; i++) {
@@ -159,6 +181,7 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
       if (isHiddenRect(r)) continue;
       if (r.top > bandBottom) break;
       tops.set(flipKey(el), r.top);
+      seenRows.set(flipKey(el), [el, r.top]);
     }
     // Always snapshot any rows currently mid-slide so a restarting animation resumes from its on-screen position.
     for (const el of this.active.keys()) {
@@ -166,7 +189,7 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
       const r = el.getBoundingClientRect();
       if (!isHiddenRect(r)) tops.set(flipKey(el), r.top);
     }
-    return { tops, known, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
+    return { tops, rows: seenRows, known, open: new Set(box.querySelectorAll('[data-fold][data-open]')) };
   }
   componentDidUpdate(_prev: unknown, _state: unknown, first: FlipFirst | null) {
     const box = this.box.current;
@@ -183,6 +206,13 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
     const skip = (el: HTMLElement) => inSkippedFold(el, first.open);
     const slides: [HTMLElement, number][] = [];
     const entries: HTMLElement[] = [];
+    const swaps: [HTMLElement, HTMLElement][] = [];
+    // The session row that left the DOM from this top, looked for only when a new row shows
+    let gone: [number, HTMLElement][] | undefined;
+    const left = (top: number) => {
+      gone ??= [...first.rows].filter(([, [el]]) => !el.isConnected && el.dataset.session !== undefined).map(([, [el, was]]) => [was, el]);
+      return gone.find(([was]) => Math.abs(was - top) <= 0.5)?.[1];
+    };
     const start = lowerBoundRow(rows, above, skip);
     // Catch rows that were visible before commit and slid above the viewport, stopping on geometry rather than the first new row.
     for (let i = start - 1; i >= 0; i--) {
@@ -218,10 +248,14 @@ export class FlipRows extends Component<{ on: boolean; layout: string; children:
         continue;
       }
       if (first.known.has(key)) continue;
-      if (seen(r.top, r.height)) entries.push(el);
+      if (!seen(r.top, r.height)) continue;
+      const old = el.dataset.session === undefined ? undefined : left(r.top);
+      if (old) swaps.push([el, old]);
+      else entries.push(el);
     }
     for (const [el, dy] of slides) this.track(el, el.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { id: 'flip', duration: 260, easing: MOVE_EASE }));
     for (const el of entries) this.track(el, el.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], { id: 'flip', duration: 220, easing: MOVE_EASE }));
+    for (const [el, old] of swaps) crossMarks(el, old);
   }
   render() { return <div ref={this.box} className="contents">{this.props.children}</div>; }
 }

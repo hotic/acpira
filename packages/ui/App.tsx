@@ -33,6 +33,7 @@ import { deliverRemoteAccess, watchRemoteAccess } from './remote/access';
 import type { QuickSettings } from './shell/DesktopFrame';
 import type { SettingsHandlers } from './settings/SettingsShell';
 import type { UsageView } from '@acpira/shared/usage';
+import { useDraftSwap } from './chat/draftSwap';
 import { contextDrafts, sameContext, sameRange, selectionDraft, setContextSelection, setEditorCopy, setEditorSelection } from './chat/editorContext';
 import { focusMainComposer, updateMainComposer, writeMainComposer } from './chat/useComposerDraft';
 import { playChime } from './effects/chime';
@@ -232,6 +233,9 @@ export function App() {
     const timer = setTimeout(() => setPending(undefined), PENDING_MS);
     return () => clearTimeout(timer);
   }, [pending]);
+  // A blank draft given another agent is replaced by a new session: its row stays until that one can take its place
+  const draftSwap = useDraftSwap(sessions, session?.id, !!session && !session.turns.length && !session.queued?.length);
+  const beginSwap = draftSwap.begin;
   // The desktop shell's folder / file dialogs under way, settled by pickedFolder / pickedFile (a newer request settles the older one empty)
   const folderPick = useRef<(path?: string) => void>(undefined);
   const filePick = useRef<(path?: string) => void>(undefined);
@@ -632,9 +636,12 @@ export function App() {
   // "Use this machine's agent" on a host session carries the conversation on: a fork up to its last reply, which the
   // engine starts on this machine once the agent runs here (`host_action`). A blank session only when nothing was said
   type RunHere = { agent: string; cwd: string; from?: { sessionId: string; turnIndex: number } };
-  const startHere = (want: RunHere) => post(want.from
-    ? { type: 'forkSession', sessionId: want.from.sessionId, turnIndex: want.from.turnIndex }
-    : { type: 'newSession', agent: want.agent, cwd: want.cwd });
+  const startHere = (want: RunHere) => {
+    if (!want.from) beginSwap();
+    post(want.from
+      ? { type: 'forkSession', sessionId: want.from.sessionId, turnIndex: want.from.turnIndex }
+      : { type: 'newSession', agent: want.agent, cwd: want.cwd });
+  };
   const runHerePending = useRef<RunHere>(undefined);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -684,7 +691,10 @@ export function App() {
       setPending(kept ? undefined : id);
       post({ type: 'selectSession', id });
     },
-    newSession: (agent, category, cwd, chat) => post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) }),
+    newSession: (agent, category, cwd, chat) => {
+      beginSwap();
+      post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) });
+    },
     renameSession: (id, title) => post({ type: 'renameSession', id, title }),
     suggestSessionTitle,
     deleteSession,
@@ -755,7 +765,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent]);
+  }), [observeSubagent, beginSwap]);
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
@@ -984,10 +994,10 @@ export function App() {
       steerQueued={settings.steerQueued && !!session?.canSteer}
       sshLocalAgents={settings.sshLocalAgents}
       personas={personas}
-      sessions={sessions}
+      sessions={draftSwap.sessions}
       categories={categories}
       activeSessionId={session?.id}
-      pendingSessionId={pending}
+      pendingSessionId={pending ?? draftSwap.activeId}
       cwd={session?.cwd}
       workspace={init.cwd}
       sessionScope={settings.sessionScope}

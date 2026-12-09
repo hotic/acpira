@@ -167,7 +167,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     >
       {/* The mark at 90 %: a filled vendor logo carries more ink than the outlined folder above it (picked over 100 / 86 % in
           lab/desk-files.preview, 2026-10-24) */}
-      <span className={cn(foreign && 'mark-flip', '-mr-gap-half flex size-lead shrink-0 scale-90 items-center justify-center text-fg-3 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-selected:opacity-100 group-data-[menu-open]:opacity-100')}
+      <span data-mark className={cn(foreign && 'mark-flip', 'relative -mr-gap-half flex size-lead shrink-0 scale-90 items-center justify-center text-fg-3 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-selected:opacity-100 group-data-[menu-open]:opacity-100')}
         title={s.model ? `${agentName}${t('common.metaSep')}${s.model.name}` : agentName}>
         {foreign
           ? <span className="mark-flip-card size-icon">
