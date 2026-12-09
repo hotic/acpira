@@ -102,12 +102,6 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const fresh = useFreshTab();
   const width = s.explorerW;
   // On the stage: the project's files open as tabs (the one shown among them even if it never was), then the pages
-  // A Files tab the conversation layout opened from "+" has no place here: the stage shows the first one's files, and the
-  // first one takes the selection so a file link lands where this layout shows it
-  useEffect(() => { if (onFiles && s.tab !== FILES_TAB) panel.select(FILES_TAB); }, [onFiles, s.tab]);
-  // A source control tab the conversation layout opened is the explorer's here: the stage keeps the files
-  const onScm = s.tabs.find(tab => tab.id === s.tab)?.kind === 'scm';
-  useEffect(() => { if (onScm) { panel.setExplorerTab('scm'); panel.select(FILES_TAB); } }, [onScm]);
   const shown = onFiles ? f.view : undefined;
   const activeFile = isFileView(shown) && shown.text === undefined && !shown.commit ? shown.path : undefined;
   const activeCommit = isFileView(shown) && shown.commit
@@ -118,7 +112,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const r = scopedRoot(root, p.sessionId);
   const opened = s.opened[r] ?? [];
   const views = f.view && !opened.some(v => sameView(v, f.view!)) ? [...opened, f.view] : opened;
-  const pages = s.tabs.filter(tab => tab.kind !== 'files' && tab.kind !== 'scm');
+  const pages = s.tabs.filter(tab => tab.kind !== 'files');
   const tabs = [...views, ...pages];
   const groupAt = (index: number) => ({ tabs, index, stageKey: r });
   // A tab dragged on the stage moves among its own kind (the files ahead, the pages after) and is the one shown after

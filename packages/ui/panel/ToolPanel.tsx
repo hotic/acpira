@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, Globe, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -32,7 +32,7 @@ import { flyStandIn } from '../plugins/Pieces';
 import { motionOff } from '../effects/magic';
 import { playWhoosh } from '../effects/whoosh';
 import { useDocumentHidden } from '../chrome/motion';
-import { FILES_TAB, allLiveTabs, anyTab, isCommitReview, isFileView, panel, panelState, usePanel, viewKey, type LineRange, type PanelTab, type PanelView, type TabGroup } from './store';
+import { FILES_TAB, allLiveTabs, anyTab, isCommitReview, isFileView, panel, panelState, sameView, scopedRoot, usePanel, viewKey, type LineRange, type PanelTab, type PanelView, type TabGroup } from './store';
 import { TerminalFrame } from './TerminalFrame';
 import { useTabDrag } from './tabDrag';
 
@@ -261,7 +261,7 @@ export const ToolPanelDock = memo(function ToolPanelDock(p: ToolPanelDockProps) 
   );
 });
 
-export const TAB_ICON: Record<PanelTab['kind'], LucideIcon> = { files: Folder, new: LayoutGrid, terminal: SquareTerminal, browser: Globe, plugin: Puzzle, context: ChartBarStacked, scm: GitBranch };
+export const TAB_ICON: Record<PanelTab['kind'], LucideIcon> = { files: Folder, new: LayoutGrid, terminal: SquareTerminal, browser: Globe, plugin: Puzzle, context: ChartBarStacked };
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
 export function tabLabel(tab: PanelTab): string {
   switch (tab.kind) {
@@ -272,7 +272,6 @@ export function tabLabel(tab: PanelTab): string {
     case 'browser': return tab.title || (tab.url ? hostOf(tab.url) : t('panel.browser'));
     case 'plugin': return tab.title || tab.plugin;
     case 'context': return t('usage.title');
-    case 'scm': return t('panel.scm');
   }
 }
 // A tab's tooltip: a terminal's folder, a plugin piece's plugin, else its label
@@ -465,25 +464,14 @@ export function fileTabMenu(view: PanelView | null | undefined, root: string, op
   });
 }
 
-// What "+" made becomes in its place: a Files tab of its own (the project's tree, like a browser tab each time and never
-// the file the first Files tab shows), a terminal in the project folder, a browser tab or a plugin's piece
+// What "+" made becomes in its place: a terminal, a browser tab or a plugin's piece; Files and Source Control focus
+// the singleton explorer instead of spawning duplicate tabs
 export function pickNewTab(tab: string, choice: TabPick, root: string) {
   if (choice.kind === 'browser') panel.openBrowser(choice.url, tab);
   else if (choice.kind === 'terminal') panel.openTerminal(root, tab);
   else if (choice.kind === 'plugin') panel.openPlugin(choice.plugin, choice.piece, choice.title, tab);
   else if (choice.kind === 'scm') panel.openScm(tab);
   else panel.openFiles(tab);
-}
-
-// A Files tab on the title line: the file (or commit diff) it shows, else the tab's own name
-function filesTabFace(view: PanelView | null | undefined): { label: string; title?: string; path?: string } {
-  if (isFileView(view)) {
-    return view.commit
-      ? { label: `${nameOf(view.path)} (${view.commit.short})`, title: `${view.path} @ ${view.commit.short}${view.commit.subject ? ` — ${view.commit.subject}` : ''}`, path: view.path }
-      : { label: nameOf(view.path), title: view.path, path: view.path };
-  }
-  if (isCommitReview(view)) return { label: view.commitReview.short, title: `${view.commitReview.short} ${view.commitReview.subject}` };
-  return { label: t('panel.files') };
 }
 
 // A path a terminal printed (absolute): a file of the project opens in the viewer (`reveal`: and shows in the files
@@ -523,63 +511,220 @@ interface ToolPanelProps {
   context?: ContextTabInfo;
 }
 
+// Below this panel width the right-side explorer opens as an overlay drawer so code keeps readable room
+const SPLIT_MIN = 540;
+const DEFAULT_PANEL_W = 560;
+
 function ToolPanel(p: ToolPanelProps) {
   panel.setContext(p.sessionId, p.root);
   const s = usePanel();
   const fresh = useFreshTab();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [panelW, setPanelW] = useState(() => s.width ?? DEFAULT_PANEL_W);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(entries => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (w > 0) setPanelW(Math.round(w));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const livePages = allLiveTabs(s);
+  const pluginTabs = usePluginPieces('panel.tab');
+  const pages = s.tabs.filter(tab => tab.kind !== 'files');
+  const onFiles = s.tabs.find(tab => tab.id === s.tab)?.kind === 'files';
+  const r = scopedRoot(p.root, p.sessionId);
+  const f = useProjectFiles({
+    sessionId: p.sessionId,
+    root: p.root,
+    running: p.running,
+    shareSelection: p.shareSelection,
+    shown: p.panelShown && s.files && (onFiles || s.treeOpen),
+    reviewByDefault: onFiles && pages.length === 0,
+  });
+  const opened = s.opened[r] ?? [];
+  const views = s.files ? (f.view && !opened.some(v => sameView(v, f.view!)) ? [...opened, f.view] : opened) : [];
+  const shown = onFiles ? f.view : undefined;
+  const hasContent = views.length > 0 || pages.length > 0;
+  const tabs = [...views, ...pages];
+  const groupAt = (index: number) => ({ tabs, index, stageKey: r });
+  // Dragging keeps file views and tool pages in separate groups, matching the files layout
+  const moveTab = (from: number, to: number) => {
+    const view = views[from];
+    if (view !== undefined) {
+      panel.moveView(r, views, from, to);
+      panel.showView(r, view);
+      return;
+    }
+    const page = pages[from - views.length];
+    if (!page) return;
+    panel.moveTab(page.id, pages[to - views.length]!.id);
+    panel.select(page.id);
+  };
+  const canSplit = panelW >= SPLIT_MIN;
+  const fullNav = s.files && !hasContent;
+  const sideNavShown = s.files && !fullNav && s.treeOpen;
+  const splitNav = sideNavShown && canSplit;
+  const overlayNav = s.files && !fullNav && !canSplit;
+  const explorerVisible = p.panelShown && (fullNav || sideNavShown);
+  const scm = s.explorerTab === 'scm';
+  const [scmMounted, setScmMounted] = useState(scm);
+  if (scm && !scmMounted) setScmMounted(true);
+  const filesLit = (fullNav || sideNavShown) && !scm;
+  const scmLit = (fullNav || sideNavShown) && scm;
+  const activeFile = isFileView(shown) && shown.text === undefined && !shown.commit ? shown.path : undefined;
+  const activeCommit = isFileView(shown) && shown.commit
+    ? { repo: shown.commit.repo, hash: shown.commit.hash, file: shown.commit.file }
+    : isCommitReview(shown)
+      ? { repo: shown.commitReview.repo, hash: shown.commitReview.hash }
+      : undefined;
+  // Dragged explorer width in split mode; double-clicking the splitter restores the responsive token share
+  const [dragW, setDragW] = useState<number>();
+  const treeW = dragW ?? s.treeW;
+  const treeBounds = useCallback((): PaneBounds => {
+    const element = bodyRef.current ?? document.documentElement;
+    const px = (name: string) => Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
+    const room = element.clientWidth;
+    return { min: px('--tree-min'), max: room - px('--viewer-min'), initial: clamp(room * px('--tree-share') / 100, px('--tree-min'), px('--tree-max')) };
+  }, []);
+  // Picking a file in overlay mode auto-dismisses the drawer so code immediately takes full width
+  const openFromNav = (path: string) => {
+    f.open(path);
+    if (!canSplit) panel.toggleTree(false);
+  };
+  const openCommitFileFromNav = (path: string, commit: Parameters<typeof panel.openCommitFile>[2]) => {
+    panel.openCommitFile(p.root, path, commit);
+    if (!canSplit) panel.toggleTree(false);
+  };
+  const openCommitReviewFromNav = (commit: Parameters<typeof panel.openCommitReview>[1]) => {
+    panel.openCommitReview(p.root, commit);
+    if (!canSplit) panel.toggleTree(false);
+  };
   return (
-    <div className="flex min-h-0 flex-1 flex-col pt-[var(--title-top)]" data-tool-panel>
-      {/* The tabs on the window's title line, the line moves the window; the pinned toggle sits at its end. The first tab starts
-          on the Files tree's leading edge (panel.css --tree-lead), so the tab and the filter under it line up; a narrow
-          window's panel covers the title row, and --tabs-lead (panel.css) starts the tabs after the traffic lights */}
-      <div data-drag-region data-panel-tabs className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-[calc(var(--start-x)+var(--ctl)+var(--gap)+var(--caps-w,0px))] pl-[var(--tabs-lead,var(--start-x))]">
-        <PanelTabList onMove={(from, to) => {
-          const tab = s.tabs[from];
-          if (!tab) return;
-          panel.moveTab(tab.id, s.tabs[to]!.id);
-          panel.select(tab.id);
-        }}>
-          {s.tabs.map((tab, index) => {
+    <div className="flex min-h-0 flex-1 flex-col pt-[var(--title-top)]" data-tool-panel data-split-nav={splitNav || undefined}>
+      {/* The tabs on the window's title line: open file views and pages on the left, singleton explorer toggles on the right
+          directly above the right-edge explorer, separated by a hairline from the pinned outer panel toggle */}
+      <div data-drag-region data-panel-tabs data-has-nav={s.files || undefined}
+        className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-(--panel-tabs-trail) pl-[var(--tabs-lead,var(--start-x))]">
+        <PanelTabList onMove={moveTab} split={views.length}>
+          {views.map((v, index) => (v === 'review'
+            ? <TabButton key="review" label={t('panel.allChanges')} on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                icon={className => <Layers strokeWidth={1.5} className={className} />}
+                onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />
+            : isCommitReview(v)
+              ? <TabButton key={`commit:${v.commitReview.repo}:${v.commitReview.hash}`}
+                  label={`${v.commitReview.short} ${v.commitReview.subject}`} title={`${v.commitReview.short} ${v.commitReview.subject}`}
+                  on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                  icon={className => <GitCommitHorizontal strokeWidth={1.5} className={className} />}
+                  onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />
+              : <TabButton key={`file:${v.commit ? `${v.commit.hash}:` : ''}${v.path}`}
+                  label={v.commit ? `${nameOf(v.path)} (${v.commit.short})` : nameOf(v.path)}
+                  title={v.commit ? `${v.path} @ ${v.commit.short}${v.commit.subject ? ` — ${v.commit.subject}` : ''}` : v.path}
+                  on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                  icon={className => <FileGlyph name={v.path} className={className} />}
+                  menu={fileTabMenu(v, p.root, p.openEditor, s.terminal, p.sessionId)}
+                  onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />))}
+          {pages.map((tab, index) => {
             const Icon = TAB_ICON[tab.kind];
-            const face = tab.kind === 'files' ? filesTabFace(s.views[viewKey(tab.id, p.root, p.sessionId)]) : { label: tabLabel(tab), title: tabTitle(tab) };
             return (
-              <TabButton key={tab.id} label={face.label} title={face.title} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={{ tabs: s.tabs, index }}
-                menu={tab.kind === 'files' ? fileTabMenu(s.views[viewKey(tab.id, p.root, p.sessionId)], p.root, p.openEditor, s.terminal, p.sessionId) : undefined}
+              <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={groupAt(views.length + index)}
                 spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
-                icon={className => (face.path ? <FileGlyph name={face.path} className={className} /> : <Icon strokeWidth={1.5} className={className} />)}
+                icon={className => <Icon strokeWidth={1.5} className={className} />}
                 onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
             );
           })}
         </PanelTabList>
-        <IconButton data-part="tab-new" title={t('panel.newTab')} aria-label={t('panel.newTab')} onClick={() => fresh.made(panel.newTab())}><Plus strokeWidth={1.5} /></IconButton>
+        {(s.terminal || s.browser || pluginTabs.length > 0) && (
+          <IconButton data-part="tab-new" title={t('panel.newTab')} aria-label={t('panel.newTab')} onClick={() => fresh.made(panel.newTab())}><Plus strokeWidth={1.5} /></IconButton>
+        )}
+        {s.files && (
+          <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
+            <IconButton title={t('panel.files')} aria-label={t('panel.files')} aria-pressed={filesLit}
+              className={cn(filesLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('files', hasContent)}>
+              <Folder strokeWidth={1.5} />
+            </IconButton>
+            <IconButton title={t('panel.scm')} aria-label={t('panel.scm')} aria-pressed={scmLit}
+              className={cn(scmLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('scm', hasContent)}>
+              <GitBranch strokeWidth={1.5} />
+            </IconButton>
+            <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line" />
+          </div>
+        )}
       </div>
-      <div className="relative min-h-0 flex-1">
-        {s.tabs.map(tab => {
-          if (tab.kind === 'files') return s.files ? <FilesTab key={tab.id} {...p} tab={tab.id} shown={s.tab === tab.id} /> : null;
-          if (tab.kind === 'new' && tab.id === s.tab) {
-            return <NewTab key={tab.id} onPick={choice => pickNewTab(tab.id, choice, p.root)} />;
-          }
-          if (tab.kind === 'context') {
-            return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(r, rel) => panel.openFile(r, rel)} />;
-          }
-          // A change opens in the Files tab's viewer, which takes the selection
-          if (tab.kind === 'scm') return s.files ? (
-            <ScmTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id}
-              onOpen={path => panel.openFile(p.root, path)}
-              onOpenCommitFile={(path, commit) => panel.openCommitFile(p.root, path, commit)}
-              onOpenCommitReview={commit => panel.openCommitReview(p.root, commit)}
-              onMention={rel => mentionFile(p.root, rel)} openEditor={p.openEditor} />
-          ) : null;
-          return null;
-        })}
-        {livePages.map(tab => {
-          const active = p.panelShown && s.tabs.some(t => t.id === tab.id) && s.tab === tab.id;
-          if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} /> : null;
-          if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={active} openPath={terminalPathOpener(p.root, p.openEditor)} /> : null;
-          if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={active} />;
-          return null;
-        })}
+      <div ref={bodyRef} className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Stage surface: stays mounted in place so live browser/terminal/plugin frames never reload */}
+        <div className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col', fullNav && 'hidden')}>
+          {s.files && onFiles && shown && (
+            <ViewPane f={f} shown={p.panelShown && onFiles} openEditor={p.openEditor} openPlan={p.openPlan} />
+          )}
+          {pages.map(tab => {
+            if (tab.kind === 'new' && tab.id === s.tab) {
+              return <NewTab key={tab.id} onPick={choice => pickNewTab(tab.id, choice, p.root)} />;
+            }
+            if (tab.kind === 'context') {
+              return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(root, rel) => panel.openFile(root, rel)} />;
+            }
+            return null;
+          })}
+          {livePages.map(tab => {
+            const active = p.panelShown && pages.some(t => t.id === tab.id) && s.tab === tab.id;
+            if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} /> : null;
+            if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={active} openPath={terminalPathOpener(p.root, p.openEditor, f.reveal)} /> : null;
+            if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={active} />;
+            return null;
+          })}
+        </div>
+        {/* Overlay backdrop scrim when panel is narrower than SPLIT_MIN */}
+        {overlayNav && (
+          <div data-panel-nav-scrim aria-hidden onClick={() => panel.toggleTree(false)}
+            className={cn('absolute inset-0 z-20 bg-scrim/30', sideNavShown ? 'opacity-100' : 'pointer-events-none opacity-0')} />
+        )}
+        {/* Singleton shared explorer (FileTree + ScmTab): one mounted container across full-width, split and overlay modes */}
+        {s.files && (
+          <aside aria-label={scm ? t('panel.scm') : t('panel.files')}
+            data-panel-nav-overlay={overlayNav || undefined}
+            data-closed={overlayNav && !sideNavShown ? '' : undefined}
+            className={cn(
+              'flex min-h-0 flex-col',
+              fullNav
+                ? 'relative w-full'
+                : splitNav
+                  ? 'relative shrink-0 border-l border-line'
+                  : overlayNav
+                    ? 'absolute inset-y-0 right-0 z-30 border-l border-line-strong shadow-pop'
+                    : 'hidden',
+            )}
+            style={
+              fullNav
+                ? undefined
+                : splitNav
+                  ? { width: treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))' }
+                  : overlayNav
+                    ? { width: 'clamp(var(--tree-min), var(--tree-overlay-w), var(--tree-overlay-max))' }
+                    : undefined
+            }>
+            {splitNav && (
+              <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
+                onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
+            )}
+            <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')} data-files-tab>
+              <FileTree key={p.root} sessionId={p.sessionId} root={p.root} shown={explorerVisible && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
+                reveal={s.treeReveal?.root === p.root ? s.treeReveal : undefined}
+                expanded={f.expanded} setExpanded={f.setExpanded} onOpen={openFromNav} onMention={f.mention} search={p.searchFiles}
+                onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
+            </div>
+            {scmMounted && (
+              <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}>
+                <ScmTab sessionId={p.sessionId} root={p.root} running={p.running} shown={explorerVisible && scm}
+                  onOpen={openFromNav} onOpenCommitFile={openCommitFileFromNav} onOpenCommitReview={openCommitReviewFromNav}
+                  onMention={f.mention} openEditor={p.openEditor} onChanged={f.reload}
+                  active={activeFile} activeCommit={activeCommit} review={shown === 'review'} />
+              </div>
+            )}
+          </aside>
+        )}
       </div>
     </div>
   );
@@ -813,50 +958,5 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       onOpenEditor={file.media ? undefined : openInEditor}
       onOpenLink={(target, line) => void openMarkdownLink(f, inProject ? file.path : '', target, line, openEditor)}
       treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} actionsSlot={actionsSlot} />
-  );
-}
-
-// A Files tab: the viewer (a file or the session's review), with the project's tree shown when nothing is open or when
-// toggled on from the viewer's bar
-function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan, shareSelection, shown, tab: id }: ToolPanelProps & { shown: boolean; tab: string }) {
-  const s = usePanel();
-  const tab = useRef<HTMLDivElement>(null);
-  const visible = s.open && shown;
-  const f = useProjectFiles({ sessionId, root, running, shareSelection, shown: visible, reviewByDefault: id === FILES_TAB, tab: id });
-  // The tree's width once its edge was dragged; until then it follows the panel. A double click gives it back
-  const [dragW, setDragW] = useState<number>();
-  const treeW = dragW ?? s.treeW;
-  const treeBounds = useCallback((): PaneBounds => {
-    const element = tab.current ?? document.documentElement;
-    const px = (name: string) => Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
-    const room = element.clientWidth;
-    return { min: px('--tree-min'), max: room - px('--viewer-min'), initial: clamp(room * px('--tree-share') / 100, px('--tree-min'), px('--tree-max')) };
-  }, []);
-  const hasView = !!f.view;
-  const showTree = !hasView || s.treeOpen;
-  const split = hasView && s.treeOpen;
-  const closeView = () => {
-    if (s.treeOpen) panel.setView(f.key, null);
-    else panel.closeViewer(id);
-  };
-  return (
-    <div ref={tab} className={cn('absolute inset-0 flex', !shown && 'invisible')} data-files-tab>
-      {hasView && (
-        <div className="flex min-w-0 flex-1 flex-col">
-          <ViewPane f={f} shown={visible} openEditor={openEditor} openPlan={openPlan} treeOpen={s.treeOpen} onToggleTree={() => panel.toggleTree()} onClose={closeView} />
-        </div>
-      )}
-      <div className={cn('relative flex min-h-0 shrink-0 flex-col', !showTree && 'hidden', split && 'border-l border-line')}
-        style={{ width: split ? (treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))') : '100%' }}>
-        {split && (
-          <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
-            onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
-        )}
-        <FileTree key={root} sessionId={sessionId} root={root} shown={visible && showTree} refresh={f.refresh} mark={f.mark} active={f.file?.text === undefined ? f.file?.path : undefined}
-          reveal={s.treeReveal?.root === root ? s.treeReveal : undefined}
-          expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onMention={f.mention} search={searchFiles}
-          onChanged={f.reload} openEditor={openEditor} terminal={s.terminal} />
-      </div>
-    </div>
   );
 }

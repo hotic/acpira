@@ -520,16 +520,16 @@ export function FileTree(p: FileTreeProps) {
     return () => { live = false; clearTimeout(timer); };
   }, [q]);
 
-  // The row to bring to the middle of the list: the open file when it changes, an external reveal request, or again on
-  // the locate button (`locateSeq` asks anew for the same file). Cleared in a ref once it got there, so neither starting
-  // nor finishing the reveal re-renders the tree, and a later relisting (a turn ended) leaves the scroll alone
-  const targetRef = useRef<string | undefined>(p.active);
+  // Switching files follows the selection only when its row is off screen. Explicit reveals and Locate center it even
+  // when it is already visible. Clear the request when handled so later relistings leave the scroll alone.
+  const targetRef = useRef<{ path: string; explicit?: true } | undefined>(p.active ? { path: p.active } : undefined);
   const [locateSeq, setLocateSeq] = useState(0);
   const [revealed, setRevealed] = useState<string>();
   const prevActive = useRef(p.active);
   if (prevActive.current !== p.active) {
     prevActive.current = p.active;
-    if (p.active) targetRef.current = p.active;
+    if (p.active) targetRef.current = { path: p.active };
+    else if (!targetRef.current?.explicit) targetRef.current = undefined;
     if (revealed !== undefined) setRevealed(undefined);
   }
   useEffect(() => {
@@ -537,35 +537,50 @@ export function FileTree(p: FileTreeProps) {
     handledRevealSeq = p.reveal.seq;
     setQuery('');
     setRevealed(p.reveal.path || undefined);
-    if (p.reveal.path) {
-      targetRef.current = p.reveal.path;
-      setLocateSeq(n => n + 1);
-    } else if (list.current) {
-      list.current.scrollTop = 0;
-    }
+    targetRef.current = p.reveal.path ? { path: p.reveal.path, explicit: true } : undefined;
+    if (p.reveal.path) setLocateSeq(n => n + 1);
+    else if (list.current) list.current.scrollTop = 0;
   }, [shown, p.reveal]);
   useEffect(() => {
     const el = list.current;
-    const targetPath = targetRef.current;
-    if (!targetPath || !el || !shown) return;
+    const request = targetRef.current;
+    if (!request || !el || !shown) return;
+    const { path: targetPath, explicit } = request;
     // The folders above it are still unfolding (Fold eases their height), so at first the list is too short to scroll the
     // row to the middle and the scroll is cut short: it is put there frame after frame until the height holds still
     let frame = 0, calm = 0, lastH = -1;
     const end = performance.now() + REVEAL_MAX_MS;
     const step = () => {
-      if (targetRef.current !== targetPath) return;
+      if (targetRef.current !== request) return;
       const row = el.querySelector<HTMLElement>(`[data-path="${CSS.escape(targetPath)}"]`)
         ?? (dirs[targetPath] ? el.querySelector<HTMLElement>(`[data-path="${CSS.escape(chainEnd(targetPath, dirs))}"]`) : null);
       // Not listed yet: the folders above it are still being read, `dirs` runs this again as they arrive
       if (!row) return;
-      // The folders above it stick to the list's top (STUCK_MAX of them at most): the middle is that of what they leave free
+      const box = el.getBoundingClientRect();
+      const at = row.getBoundingClientRect();
+      if (!explicit) {
+        let visibleTop = box.top;
+        // A closed branch keeps its rows mounted. Open ancestors can cover a row with their sticky headings.
+        for (let branch = row.parentElement; branch && branch !== el; branch = branch.parentElement) {
+          const heading = branch.firstElementChild;
+          if (heading?.getAttribute('aria-expanded') === 'false') {
+            targetRef.current = undefined;
+            return;
+          }
+          if (heading?.hasAttribute('data-sticky')) visibleTop = Math.max(visibleTop, heading.getBoundingClientRect().bottom);
+        }
+        if (at.bottom > visibleTop && at.top < box.bottom) {
+          targetRef.current = undefined;
+          return;
+        }
+      }
+      // The middle is that of what the sticky folders above the file leave free.
       const cover = Math.min(Number(row.dataset.depth), STUCK_MAX) * row.offsetHeight;
-      const top = el.scrollTop + row.getBoundingClientRect().top - el.getBoundingClientRect().top;
-      el.scrollTop = top - (el.clientHeight + cover) / 2 + row.offsetHeight / 2;
+      el.scrollTop += at.top - box.top - (el.clientHeight + cover) / 2 + row.offsetHeight / 2;
       calm = el.scrollHeight === lastH ? calm + 1 : 0;
       lastH = el.scrollHeight;
       if (calm < REVEAL_CALM_FRAMES && performance.now() < end) frame = requestAnimationFrame(step);
-      else if (targetRef.current === targetPath) targetRef.current = undefined;
+      else targetRef.current = undefined;
     };
     step();
     return () => cancelAnimationFrame(frame);
@@ -577,7 +592,7 @@ export function FileTree(p: FileTreeProps) {
     setQuery('');
     setRevealed(undefined);
     p.setExpanded(open => [...new Set([...open, ...ancestors(at)])]);
-    targetRef.current = at;
+    targetRef.current = { path: at, explicit: true };
     setLocateSeq(n => n + 1);
   };
 

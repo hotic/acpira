@@ -11,6 +11,9 @@
   --tree-min: 180px;
   --tree-max: 264px;
   --tree-share: 38%;
+  /* Overlay drawer width when the tool panel is narrower than the split threshold */
+  --tree-overlay-w: 248px;
+  --tree-overlay-max: 72%;
   /* What the viewer keeps for code when the tree is dragged wider */
   --viewer-min: 280px;
   /* One tree level; the disclosure chevron's slot (its glyph and the breath before the row's own) */
@@ -48,27 +51,36 @@
 .acp-shell[data-desktop]:not([data-layout="files"]):has(> [data-panel-toggle]):not(:has(> [data-tool-panel-wrap][data-shown])):not([data-subagent-docked]) [data-sheet-header] {
   --sheet-trail: calc(var(--line-end) + var(--ctl) + var(--line-step) + var(--caps-w, 0px));
 }
-/* The Files tab's tree sits at the panel's (and the window's) right edge, under the pinned toggle: its filter, sections and
-   rows end where the toggle's button does (reported 2026-10-24), and start on the tabs' edge, start-x in from the panel's
-   side, as far from the chat sheet as the trailing edge is from the window's (2026-10-26). The files layout's explorer has
-   no toggle above it and keeps its own gaps (FileTree.tsx). The filter starts --gap under the tabs, where the chat's
-   pinned prompt card stops under the sheet's header (HistoryMessage pt-gap), so the two boxes share a top line across the
-   panes and the filter keeps equal breathing room above and below */
-.acp-shell[data-desktop] [data-files-tab] { --tree-lead: var(--start-x); --tree-trail: calc(var(--start-x) + var(--sheet-inset)); --tree-top: var(--gap); }
+/* The shared explorer (FileTree + ScmTab) and file viewer in the conversation layout's tool panel share the panel's
+   outer keylines so the filter, SCM rows, viewer bar actions and the pinned panel toggle all end on one vertical line.
+   When the explorer sits side-by-side on the right (`data-split-nav`), the viewer ends at the inner divider instead. */
+.acp-shell[data-desktop] [data-tool-panel] {
+  --tree-lead: var(--start-x);
+  --tree-trail: calc(var(--start-x) + var(--sheet-inset));
+  --tree-top: var(--gap);
+  --viewer-lead: var(--start-x);
+  --viewer-trail: calc(var(--start-x) + var(--sheet-inset));
+  --frame-lead: var(--start-x);
+  --frame-trail: calc(var(--start-x) + var(--sheet-inset));
+  --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--gap) + var(--caps-w, 0px));
+}
+.acp-shell[data-desktop] [data-tool-panel][data-split-nav] { --viewer-trail: var(--start-x); }
+.acp-shell[data-desktop] [data-panel-tabs][data-has-nav] { --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--caps-w, 0px) + var(--line-step)); }
 /* Narrow window: the panel covers the whole window, so its leading edge mirrors its trailing edge on the cards' line
    directly under the macOS traffic lights (which stay anchored there). Tabs start after the lights with half a gap's
    breath (the tree's leading line where there are none). A token the tab row reads: the row's padding is a utility,
    which a rule in the components layer never overrides */
-.acp-shell[data-desktop][data-narrow] [data-files-tab] { --tree-lead: calc(var(--start-x) + var(--sheet-inset)); }
+.acp-shell[data-desktop][data-narrow] [data-tool-panel] {
+  --tree-lead: calc(var(--start-x) + var(--sheet-inset));
+  --viewer-lead: calc(var(--start-x) + var(--sheet-inset));
+  --frame-lead: calc(var(--start-x) + var(--sheet-inset));
+}
+.acp-shell[data-desktop][data-narrow] [data-tool-panel][data-split-nav] { --tree-lead: var(--start-x); }
 .acp-shell[data-desktop][data-narrow] [data-panel-tabs] { --tabs-lead: max(calc(var(--start-x) + var(--sheet-inset)), calc(var(--lights-w) + var(--gap) / 2)); }
 /* Files layout on macOS: the explorer sits under the traffic lights, so its leading edge stands on the cards' line too */
 .acp-shell[data-desktop][data-os="mac"] [data-explorer] { --tree-lead: calc(var(--sheet-inset) + var(--start-x)); --tree-trail: var(--start-x); }
 /* A plugin's tab piece fills its tab edge to edge and cannot see the page, so it is told where the built-in tabs keep
-   their sides (--frame-lead / --frame-trail, plugins/pluginFrameDoc.ts TOKENS) and pads its own content with them: the
-   Files tab's keylines above in the tool panel, the tab row's ends on the files layout's stage (shell/FilesLayout.tsx
-   data-stage-tabs, its start beside an open explorer) */
-.acp-shell[data-desktop] [data-tool-panel] { --frame-lead: var(--start-x); --frame-trail: calc(var(--start-x) + var(--sheet-inset)); }
-.acp-shell[data-desktop][data-narrow] [data-tool-panel] { --frame-lead: calc(var(--start-x) + var(--sheet-inset)); }
+   their sides (--frame-lead / --frame-trail, plugins/pluginFrameDoc.ts TOKENS) and pads its own content with them */
 .acp-shell[data-desktop] [data-stage-body] {
   --frame-lead: calc((var(--hdr) + var(--hdr-drop, 0px) - var(--ctl)) / 2 + var(--icon-fill-inset));
   --frame-trail: calc((var(--hdr) + var(--hdr-drop, 0px) - var(--ctl-sm)) / 2);
@@ -150,7 +162,14 @@
   [data-stage][data-moving] [data-stage-tabs] { transition: padding var(--sidebar-duration) var(--sidebar-ease); }
   /* The last tab closed: the empty list still takes the row's gap, so "+" steps back over it and its fill's inset, and its
      fill stands where the first tab's would */
-  [data-stage-tabs] > [role="tablist"]:empty + [data-part="tab-new"] { margin-inline-start: calc(-1 * (var(--spacing) + var(--icon-fill-inset))); }
+  :is([data-stage-tabs], [data-panel-tabs]) > [role="tablist"]:empty + [data-part="tab-new"] { margin-inline-start: calc(-1 * (var(--spacing) + var(--icon-fill-inset))); }
+  /* Overlay explorer drawer when the tool panel is narrower than SPLIT_MIN */
+  [data-panel-nav-overlay] { background: var(--panel-bg); transition: transform 200ms var(--start-ease), opacity 160ms ease-out; }
+  [data-panel-nav-overlay][data-closed] { opacity: 0; pointer-events: none; transform: translateX(12px); }
+  [data-panel-nav-scrim] { transition: opacity 160ms ease-out; }
+  @media (prefers-reduced-motion: reduce) {
+    [data-panel-nav-overlay], [data-panel-nav-scrim] { transition: none; transform: none; }
+  }
 
   /* Every tree row: a tint (hover, selected) over a base. Plain file rows use background-color directly; sticky open
      folders composite the tint over the opaque canvas base so rows scrolling under them stay hidden, while only --tint

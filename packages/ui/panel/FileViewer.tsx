@@ -150,7 +150,7 @@ export function readError(error: string): string {
   return t('panel.error.other', { error });
 }
 
-export const VIEW_BAR = 'flex h-[calc(var(--ctl)+var(--spacing-gap))] shrink-0 items-center gap-1 border-b border-line pr-gap pl-pad';
+export const VIEW_BAR = 'flex h-[calc(var(--ctl)+var(--spacing-gap))] shrink-0 items-center gap-1 border-b border-line pr-[var(--viewer-trail,var(--spacing-gap))] pl-[var(--viewer-lead,var(--spacing-pad))]';
 // Files the viewer can show rendered as well as as source
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
 const isSvg = (path: string) => /\.svg$/i.test(path);

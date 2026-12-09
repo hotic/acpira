@@ -185,6 +185,63 @@ describe('file viewer tab close and tree toggle', () => {
     expect(panelState().views[root]).toBeUndefined();
   });
 
+  it('focuses the singleton explorer instead of spawning duplicate Files or Source Control tabs', () => {
+    const root = '/proj-singleton-nav';
+    panel.setContext('s-singleton', root);
+    panel.openFile(root, 'a.ts');
+    panel.openFile(root, 'b.ts');
+    expect(panelState().opened[root]).toEqual([{ path: 'a.ts' }, { path: 'b.ts' }]);
+
+    // Picking Files or Source Control from "+" drops the transient new-tab page and opens the shared explorer
+    const n1 = panel.newTab();
+    panel.openFiles(n1);
+    expect(panelState().tabs.filter(t => t.kind === 'files')).toHaveLength(1);
+    expect(panelState().tabs.some(t => t.id === n1)).toBe(false);
+    expect(panelState().treeOpen).toBe(true);
+    expect(panelState().explorerTab).toBe('files');
+
+    const n2 = panel.newTab();
+    panel.openScm(n2);
+    expect(panelState().tabs.filter(t => t.kind === 'files')).toHaveLength(1);
+    expect(panelState().tabs.some(t => t.id === n2)).toBe(false);
+    expect(panelState().treeOpen).toBe(true);
+    expect(panelState().explorerTab).toBe('scm');
+
+    // Toggling the active explorer icon collapses it when content tabs exist; switching to the other opens it
+    panel.toggleNav('scm', true);
+    expect(panelState().treeOpen).toBe(false);
+    panel.toggleNav('files', true);
+    expect(panelState().treeOpen).toBe(true);
+    expect(panelState().explorerTab).toBe('files');
+
+    // Reveal switches the shared explorer back to Files without disturbing the open file tab
+    panel.toggleNav('scm', true);
+    panel.revealFile(root, 'src/nested/c.ts', false);
+    expect(panelState().explorerTab).toBe('files');
+    expect(panelState().treeOpen).toBe(true);
+    expect(panelState().views[root]).toEqual({ path: 'b.ts' });
+
+    // Closing file tabs one by one falls back to the neighbour, then leaves the stage empty for the full-width explorer
+    panel.closeView(root, { path: 'b.ts' });
+    expect(panelState().views[root]).toEqual({ path: 'a.ts' });
+    panel.closeView(root, { path: 'a.ts' });
+    expect(panelState().opened[root]).toEqual([]);
+    expect(panelState().views[root]).toBeNull();
+    // With no content tabs, toggling the active explorer icon keeps it open instead of collapsing into nothing
+    panel.toggleNav('files', false);
+    expect(panelState().treeOpen).toBe(true);
+    panel.toggleNav('scm', false);
+    expect(panelState().explorerTab).toBe('scm');
+    expect(panelState().treeOpen).toBe(true);
+
+    // Closing an implicitly shown default review (views[r] === undefined) writes null so it stays closed
+    const revRoot = '/proj-default-review';
+    panel.setContext('s-default-review', revRoot);
+    expect(panelState().views[revRoot]).toBeUndefined();
+    panel.closeView(revRoot, 'review');
+    expect(panelState().views[revRoot]).toBeNull();
+  });
+
   it('closes only the other tabs in the current tool panel and clears their file views', () => {
     panel.setScope('project');
     panel.setContext('s-close-away', '/proj-close-away');
@@ -192,16 +249,14 @@ describe('file viewer tab close and tree toggle', () => {
     const root = '/proj-panel-close';
     panel.setContext('s-panel-close', root);
     panel.openFile(root, 'first.ts');
-    const second = panel.openFiles(panel.newTab());
     panel.openFile(root, 'second.ts');
     const terminal = panel.openTerminal(root);
-    panel.select(second);
-    const tabs = panelState().tabs;
-    panel.closeSiblings({ tabs, index: tabs.findIndex(t => t.id === terminal) }, 'others');
-    expect(panelState().tabs.map(t => t.id)).toEqual([terminal]);
+    const tabs = [...panelState().opened[root]!, ...panelState().tabs.filter(t => t.kind !== 'files')];
+    panel.closeSiblings({ tabs, index: tabs.findIndex(t => t !== 'review' && 'id' in t && t.id === terminal), stageKey: root }, 'others');
+    expect(panelState().tabs.filter(t => t.kind !== 'files').map(t => t.id)).toEqual([terminal]);
     expect(panelState().tab).toBe(terminal);
-    expect(panelState().views[root]).toBeNull();
-    expect(panelState().views[`${second}\n${root}`]).toBeUndefined();
+    expect(panelState().opened[root]).toEqual([]);
+    expect(panelState().views[root]).toBeUndefined();
     expect(allLiveTabs().some(t => t.id === away)).toBe(true);
   });
 
@@ -357,7 +412,7 @@ describe('commit diff and commit review views', () => {
 });
 
 describe('tab order', () => {
-  it('keeps the first Files tab where a drag left it across a reload, and implies it again at the front', async () => {
+  it('keeps the first Files tab where a drag left it across a reload, and strips legacy duplicate files and scm tabs on restore', async () => {
     let saved: unknown;
     const scope = globalThis as { __acpiraApi?: unknown };
     scope.__acpiraApi = { postMessage() {}, getState: () => saved, setState: (next: unknown) => { saved = next; } };
@@ -365,17 +420,24 @@ describe('tab order', () => {
       vi.resetModules();
       const before = await import('../panel/store');
       before.panel.setContext('s-order', '/order');
-      const scm = before.panel.openScm();
-      before.panel.moveTab(before.FILES_TAB, scm);
-      expect(before.panelState().tabs.map(t => t.kind)).toEqual(['scm', 'files']);
+      const browser = before.panel.openBrowser('http://localhost:4321/');
+      before.panel.moveTab(before.FILES_TAB, browser);
+      expect(before.panelState().tabs.map(t => t.kind)).toEqual(['browser', 'files']);
+
+      // Simulate legacy saved tabs containing a second Files tab and a standalone SCM tab
+      const raw = saved as { toolPanel: { tabs: unknown[]; slots?: Record<string, { tabs?: unknown[] }> } };
+      raw.toolPanel.tabs.push({ id: 'files-legacy', kind: 'files' }, { id: 'scm-legacy', kind: 'scm' });
+      if (raw.toolPanel.slots?.['p:/order']?.tabs) {
+        raw.toolPanel.slots['p:/order'].tabs.push({ id: 'files-legacy', kind: 'files' }, { id: 'scm-legacy', kind: 'scm' });
+      }
 
       vi.resetModules();
       const after = await import('../panel/store');
       after.panel.setContext('s-order', '/order');
-      expect(after.panelState().tabs.map(t => t.kind)).toEqual(['scm', 'files']);
+      expect(after.panelState().tabs.map(t => t.kind)).toEqual(['browser', 'files']);
 
-      after.panel.moveTab(after.FILES_TAB, scm);
-      expect((saved as { toolPanel: { tabs: { kind: string }[] } }).toolPanel.tabs.map(t => t.kind)).toEqual(['scm']);
+      after.panel.moveTab(after.FILES_TAB, browser);
+      expect((saved as { toolPanel: { tabs: { kind: string }[] } }).toolPanel.tabs.map(t => t.kind)).toEqual(['browser']);
     } finally {
       delete scope.__acpiraApi;
       vi.resetModules();
