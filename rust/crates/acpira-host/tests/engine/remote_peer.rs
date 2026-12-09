@@ -417,6 +417,54 @@ async fn sessions_driven_here_and_the_hosts_own_list_once() {
   connections.dispose();
 }
 
+/// A session deleted here leaves the list once. The host removes its copy a batch later (`remote::host_store`), and a
+/// list its engine pushes meanwhile still names it: listed again, the row came back as one of the host's own
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_deleted_here_stays_off_the_list_while_the_host_holds_its_copy() {
+  let fake = crate::fake_or_skip!();
+  let lab = Lab::new();
+  let _stop = StopEngines::for_lab(&lab);
+  let connections = lab.engine("engine");
+  connections.op(ConnectionOp::Add { alias: "example-host".into() }).await.unwrap();
+  let work = lab.path().join("hostfs").join("work");
+  std::fs::create_dir_all(&work).unwrap();
+  let folder = format!("ssh://example-host{}", work.display());
+  let path = work.display().to_string();
+  let dir = tempfile::tempdir().unwrap();
+  std::fs::write(dir.path().join("s-mine.json"), list_record("s-mine", &folder, "Driven here", false).to_string()).unwrap();
+  let host = lab.host_home().join(".acpira").join("sessions");
+  std::fs::create_dir_all(&host).unwrap();
+  std::fs::write(host.join("s-mine.json"), list_record("s-mine", &path, "Copy on the host", false).to_string()).unwrap();
+  std::fs::write(host.join("s-host.json"), list_record("s-host", &path, "The host's own", false).to_string()).unwrap();
+
+  let mut opts = crate::session_manager::Opts::fake(&fake).projects();
+  opts.remote = Some(connections.clone());
+  let m = crate::session_manager::Mgr::new(dir.path(), opts);
+  m.init().await;
+  m.handle(json!({ "type": "categoryOp", "op": "addProject", "cwd": folder })).await;
+  let listed = |id: &str| m.session_ids().iter().any(|s| s == id);
+  wait(&m, "the host's list", 30_000, || listed("s-host")).await;
+  assert!(listed("s-mine"));
+
+  // The store's change hook, as `HostMirror` passes it on (this manager runs without one)
+  m.handle(json!({ "type": "deleteSession", "id": "s-mine" })).await;
+  m.m.host_copy_gone("example-host", Some("s-mine"));
+  assert!(!listed("s-mine"));
+  m.handle(json!({ "type": "renameSession", "id": "s-host", "title": "Renamed there" })).await;
+  wait(&m, "a list pushed by the host's engine", 15_000, || m.sessions().iter().any(|s| s["title"] == "Renamed there")).await;
+  assert!(!listed("s-mine"), "the copy the host still holds is not listed again");
+
+
+  // The copy removed there: the host's directory is read again, and its list stands as it is from then on
+  let log: acpira_host::store::transcript_store::LogFn = std::sync::Arc::new(|_: &str| {});
+  acpira_host::store::transcript_store::TranscriptStore::new(host.clone(), log, None).remove("s-mine").await;
+  std::fs::write(host.join("s-late.json"), list_record("s-late", &path, "Read again", false).to_string()).unwrap();
+  m.m.host_copy_gone("example-host", None);
+  wait(&m, "the host's directory read again", 15_000, || listed("s-late")).await;
+  assert!(!listed("s-mine"));
+  m.dispose().await;
+  connections.dispose();
+}
 #[tokio::test(flavor = "multi_thread")]
 async fn switching_agents_replaces_an_empty_host_session() {
   let fake = crate::fake_or_skip!();

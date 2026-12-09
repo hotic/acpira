@@ -64,6 +64,8 @@ const BLOB_SETTLE: Duration = Duration::from_millis(200);
 const PARTIAL_KEEP: Duration = Duration::from_secs(7 * 24 * 3600);
 /// A bounded on-demand metadata query; disconnected hosts never block a history search.
 const QUERY_WAIT: Duration = Duration::from_secs(15);
+/// How long an empty session the host was asked to drop stays off the list while the host's list still names it
+const LEAVE_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub(super) struct Hosts {
@@ -92,6 +94,8 @@ pub(super) struct HostRun {
   deletions: parking_lot::Mutex<HashMap<String, (String, Weak<Viewer>)>>,
   /// Keep the route to an undo after the session has left the host's list.
   deleted: parking_lot::Mutex<HashMap<String, tokio::time::Instant>>,
+  /// Entries of the host's list this engine keeps out of its own, by session id
+  leaving: parking_lot::Mutex<HashMap<String, Leaving>>,
   /// The host engine's pid while connected (tests stop it)
   pid: parking_lot::Mutex<Option<u32>>,
   seq: AtomicU64,
@@ -114,6 +118,15 @@ pub struct HostControls {
   pub controls: Vec<ConfigControl>,
   pub shapes: Option<ModelShapes>,
   pub commands: Vec<SlashCommand>,
+}
+
+/// Why a session the host's list still names stays out of this engine's list. The host's engine learns of either
+/// removal after this engine acted on it, and a list it pushes meanwhile would show the row again
+enum Leaving {
+  /// A copy of a session deleted here, until the host removed it (true) and a whole list read after that came
+  Copy(bool),
+  /// An empty session of the host's own it was asked to drop: until its list drops it, or this instant at the latest
+  Own(tokio::time::Instant),
 }
 
 /// Pending viewer and optional local category for a new session requested on a host
@@ -503,6 +516,7 @@ impl SessionManager {
           asked: Default::default(),
           deletions: Default::default(),
           deleted: Default::default(),
+          leaving: Default::default(),
           pid: Default::default(),
           seq: Default::default(),
           task: Default::default(),
@@ -528,9 +542,27 @@ impl SessionManager {
   pub fn host_copy_gone(self: &Arc<Self>, alias: &str, id: Option<&str>) {
     let Some(run) = self.hosts.runs.lock().get(alias).cloned() else { return };
     let Some(id) = id else {
+      for why in run.leaving.lock().values_mut() {
+        if let Leaving::Copy(removed) = why {
+          *removed = true;
+        }
+      }
       run.send_to_view(LIST_VIEW, json!({ "type": "ready", "patches": false }));
       return;
     };
+    run.leaving.lock().insert(id.to_owned(), Leaving::Copy(false));
+    self.unlist_host_entry(&run, id);
+  }
+
+  /// A session deleted here came back (undo): its copy returns to the host, whose list may name it again
+  pub(super) fn host_copy_kept(&self, id: &str) {
+    for run in self.hosts.runs.lock().values() {
+      run.leaving.lock().remove(id);
+    }
+  }
+
+  /// Take an entry out of a host's list as this engine shows it, ahead of the host's own list
+  fn unlist_host_entry(&self, run: &HostRun, id: &str) {
     let left = {
       let mut items = run.items.lock();
       let before = items.len();
@@ -538,9 +570,15 @@ impl SessionManager {
       (items.len() != before).then(|| items.clone())
     };
     if let Some(items) = left {
-      self.save_host_list(alias, &items);
+      self.save_host_list(&run.alias, &items);
       self.emit_sessions();
     }
+  }
+
+  /// An empty session of the host's own it was just asked to delete leaves this engine's list at once (`Leaving::Own`)
+  fn host_session_dropped(&self, run: &HostRun, id: &str) {
+    run.leaving.lock().insert(id.to_owned(), Leaving::Own(tokio::time::Instant::now() + LEAVE_WAIT));
+    self.unlist_host_entry(run, id);
   }
 
   /// Retire a source-side record after its host took ownership. The host's agent works on the session from then on, so

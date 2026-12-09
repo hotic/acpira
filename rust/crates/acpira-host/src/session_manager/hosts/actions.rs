@@ -590,7 +590,9 @@ impl SessionManager {
         if let Some(view_id) = drop_view {
           // Detach the host view first so `delete_record` -> `rehome` sees no viewers on that session
           run.send(json!({ "type": "detachView", "viewId": view_id }));
-          run.send_to_view(LIST_VIEW, json!({ "type": "deleteSession", "id": id }));
+          if run.send_to_view(LIST_VIEW, json!({ "type": "deleteSession", "id": id })) {
+            self.host_session_dropped(&run, id);
+          }
         }
       }
     }

@@ -624,6 +624,7 @@ impl SessionManager {
     let restored = self.deps.store.load_detailed(id).await.map_err(|e| anyhow!(e.detail()))?;
     let Some(entry) = self.state.lock().trash.remove(id) else { return Ok(()) };
     entry.timer.abort();
+    self.host_copy_kept(id);
     self.bus.touch("index");
     {
       let mut st = self.state.lock();

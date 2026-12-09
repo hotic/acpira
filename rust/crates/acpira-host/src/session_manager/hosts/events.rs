@@ -10,7 +10,7 @@ use acpira_shared::session_patch::{LastTurnParts, ViewParts};
 use acpira_shared::transcript::{SessionSummary, SummaryState};
 
 use super::blobs::blob_refs;
-use super::{HostRun, LIST_VIEW, SessionManager, Shown, host_folder_selected, local_folder};
+use super::{HostRun, LIST_VIEW, Leaving, SessionManager, Shown, host_folder_selected, local_folder};
 use crate::session_manager::{ATTENTION_SETTLE, Attention, AttentionKind};
 
 impl SessionManager {
@@ -199,11 +199,22 @@ impl SessionManager {
       _ => None,
     };
     let Some(list) = list.and_then(|l| serde_json::from_value::<Vec<SessionSummary>>(l.clone()).ok()) else { return };
+    let leaving: std::collections::HashSet<String> = {
+      // Only a whole list is read from the host's directory, after the removals it was asked again for
+      let whole = msg.get("type").and_then(Value::as_str) == Some("init");
+      let now = tokio::time::Instant::now();
+      let mut leaving = run.leaving.lock();
+      leaving.retain(|id, why| match why {
+        Leaving::Copy(removed) => !(whole && *removed),
+        Leaving::Own(until) => *until > now && list.iter().any(|s| &s.id == id),
+      });
+      leaving.keys().cloned().collect()
+    };
     // Sessions the host's engine lists from hosts of its own are theirs, not this host's
     let scope = run.folders.lock();
     let items: Vec<SessionSummary> = list
       .into_iter()
-      .filter(|s| !acpira_shared::remote::is_remote_folder(&s.cwd))
+      .filter(|s| !acpira_shared::remote::is_remote_folder(&s.cwd) && !leaving.contains(&s.id))
       .map(|mut s| {
         s.cwd = local_folder(&run.alias, &s.cwd);
         s.category = None;
@@ -389,6 +400,7 @@ impl SessionManager {
           }
           if empty {
             run.send_to_view(LIST_VIEW, json!({ "type": "deleteSession", "id": id }));
+            self.host_session_dropped(run, id);
           }
           return;
         }
