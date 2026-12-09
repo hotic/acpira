@@ -1,9 +1,11 @@
-import { useContext, useState, type ReactNode } from 'react';
-import { FileText, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect } from 'lucide-react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { FileText, FileVideo, Folder, Image as ImageIcon, MessageSquareText, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
 import type { Attachment, Draft } from '@acpira/shared/transcript';
 import { attachmentLabel, imageMimeOf } from '@acpira/shared/attachments';
 import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
+import { IconButton } from '../ui/Button';
+import { Dialog } from '../ui/Dialog';
 import { cn } from '../ui/cn';
 import { Removable } from '../ui/Removable';
 
@@ -12,7 +14,7 @@ import { AnimatedImage } from '../markdown/AnimatedImage';
 import { Lightbox } from '../markdown/Lightbox';
 import { TextPeek } from './TextPeek';
 import { isFolderUri } from './drafts';
-import { OpenBlobContext, OpenSessionContext, OpenToolFileContext, parseFileLink } from '../markdown/fileLinks';
+import { BlobUrlContext, FileStagerContext, OpenBlobContext, OpenSessionContext, OpenToolFileContext, parseFileLink, type FileStager } from '../markdown/fileLinks';
 import { QuoteChip } from './Quotes';
 
 // An image open in the Lightbox: the source to show, the name for labels, and what its right-click menu needs
@@ -166,6 +168,71 @@ export function attachmentsPillLead(items: readonly (Attachment | Draft)[], indi
   return quotes.length > 0 || (named.length > 0 && !isImage(named[0]!.item));
 }
 
+type VideoSource = { data: string; mimeType: string } | { load: () => Promise<string | undefined> };
+type DraftVideo = { draft: Extract<Draft, { kind: 'file' }>; source: VideoSource };
+
+// Videos are still file drafts. An OS drop or paste carries bytes; a workbench drop or @ mention carries a path.
+function draftVideo(draft: Draft, load?: FileStager['loadAttachment'], blobUrl?: (blob: string) => string): DraftVideo | undefined {
+  if (draft.kind !== 'file' || isFolderUri(draft.uri)) return;
+  const ext = /\.(mp4|webm)$/i.exec(draft.name)?.[1]?.toLowerCase();
+  if (!ext) return;
+  if (draft.data !== undefined) return { draft, source: { data: draft.data, mimeType: `video/${ext}` } };
+  if (!load || !blobUrl || !/^file:/i.test(draft.uri)) return;
+  return { draft, source: { load: async () => {
+    const blob = await load(draft.uri);
+    return blob ? blobUrl(blob) : undefined;
+  } } };
+}
+
+// The dialog owns the video source: resolve it only when opened, and release the player and any local URL on close.
+function VideoPeek({ name, source, onClose }: { name: string; source: VideoSource; onClose: () => void }) {
+  useLocale();
+  const [src, setSrc] = useState<string | null>();
+  const player = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    let live = true;
+    let localUrl: string | undefined;
+    const load = async () => {
+      if ('load' in source) return source.load();
+      // Keep the base64 out of the DOM and hand the browser a seekable Blob URL.
+      const raw = atob(source.data);
+      const bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return localUrl = URL.createObjectURL(new Blob([bytes], { type: source.mimeType }));
+    };
+    void load().then(url => { if (live) setSrc(url ?? null); }, () => { if (live) setSrc(null); });
+    return () => { live = false; if (localUrl) URL.revokeObjectURL(localUrl); };
+  }, [source]);
+  useEffect(() => {
+    const el = player.current;
+    if (!el) return;
+    return () => {
+      el.pause();
+      if (!el.isConnected) { el.removeAttribute('src'); el.load(); }
+    };
+  }, [src]);
+
+  return <Dialog.Root open modal onOpenChange={open => { if (!open) onClose(); }}>
+    <Dialog.Portal>
+      <Dialog.Popup aria-label={name} initialFocus finalFocus onScrimClick={onClose}
+        className="absolute inset-0 z-40 flex items-center justify-center overflow-hidden bg-scrim p-page">
+        <IconButton className="absolute top-page right-page" title={t('common.close')} aria-label={t('common.close')} onClick={onClose}><X strokeWidth={1.5} /></IconButton>
+        {src
+          ? <video ref={player} src={src} controls playsInline preload="metadata" aria-label={name}
+              className="block max-h-(--lightbox-max-h) max-w-(--lightbox-max-w) rounded-md bg-code object-contain shadow-pop"
+              onError={() => setSrc(null)}
+              onLoadedMetadata={e => {
+                // WebKit needs a seek to paint the first frame while paused, as in AgentVideo.
+                if (!e.currentTarget.currentTime) e.currentTarget.currentTime = 0.001;
+              }} />
+          : <div role="status" className="rounded-md bg-bg-1 p-pad text-2 text-fg-2 shadow-pop">
+              {t(src === null ? 'panel.error.media' : 'attach.loading')}
+            </div>}
+      </Dialog.Popup>
+    </Dialog.Portal>
+  </Dialog.Root>;
+}
+
 // Composer images use individual thumbnails; other attachments keep compact file labels.
 // An inline editor's retained attachments (`before`) share this one wrapping row, so a newly pasted image lands beside them instead of on a second row.
 // Quotes from the transcript lead the row as one annotations chip; its corner button drops them all, the card edits or removes one
@@ -182,9 +249,13 @@ export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, cla
   className?: string;
 }) {
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [video, setVideo] = useState<DraftVideo>();
   const peek = useTextPeek();
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
+  const loadAttachment = useContext(FileStagerContext)?.loadAttachment;
+  const blobUrl = useContext(BlobUrlContext);
+  if (video && !drafts.includes(video.draft)) setVideo(undefined);
   if (!drafts.length && !before) return null;
   const { quotes, named } = split(drafts);
   const pillLead = before ? !!beforePill : (quotes.length > 0 || (named.length > 0 && !isImage(named[0]!.item)));
@@ -198,21 +269,23 @@ export function DraftChips({ drafts, before, beforePill, onRemove, onUpdate, cla
             onRemove={onRemove && (i => onRemove([quotes[i]!.index]))} />
         </Removable>
       )}
-      {named.map(({ item: d, index: i }) => (
-        <Removable key={chipKey(d, i)} label={t('common.removeNamed', { name: attachmentLabel(d) ?? t('common.image') })} onRemove={onRemove ? () => onRemove([i]) : undefined}>
+      {named.map(({ item: d, index: i }) => {
+        const playable = draftVideo(d, loadAttachment, blobUrl);
+        return <Removable key={chipKey(d, i)} label={t('common.removeNamed', { name: attachmentLabel(d) ?? t('common.image') })} onRemove={onRemove ? () => onRemove([i]) : undefined}>
           <AttachmentTag
             thumbnail
             name={attachmentLabel(d)}
             image={isImage(d)}
-            icon={chipIcon(d)}
+            icon={playable ? <FileVideo strokeWidth={1.5} /> : chipIcon(d)}
             title={chipTitle(d)}
             src={d.kind === 'image' ? `data:${d.mimeType};base64,${d.data}` : undefined}
             onPreview={src => setPreview(previewOf(d, src))}
-            onOpen={openFor(d, { openFile, openSession, peek })}
+            onOpen={playable ? () => setVideo(playable) : openFor(d, { openFile, openSession, peek })}
           />
-        </Removable>
-      ))}
+        </Removable>;
+      })}
       {preview && <Lightbox {...preview} onClose={() => setPreview(null)} />}
+      {video && <VideoPeek name={video.draft.name} source={video.source} onClose={() => setVideo(undefined)} />}
       {peek.card}
     </div>
   );

@@ -19,6 +19,7 @@ export function useFileStager(
   return useMemo<FileStager | undefined>(() => {
     if (!sid || !imageBlob) return undefined;
     return {
+      loadAttachment: path => imageBlob(sid, path),
       known: path => stagedFiles.get(`${sid}\0${path}`),
       load: path => {
         const key = `${sid}\0${path}`;

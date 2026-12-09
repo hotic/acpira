@@ -65,7 +65,12 @@ export const OpenBlobContext = createContext<((blob: string) => void) | undefine
 // A row's image, video or widget kept as a path (every one of a session on an SSH host), or a Markdown image the host
 // could not read when it streamed: the host reads the file into the session's blob store when the page shows it.
 // `known` answers synchronously what this page last staged (null: unreadable), shown while `load` checks again
-export type FileStager = { known: (path: string) => string | null | undefined; load: (path: string) => Promise<string | undefined> };
+export type FileStager = {
+  known: (path: string) => string | null | undefined;
+  load: (path: string) => Promise<string | undefined>;
+  // Read a user-attached path on click, before it has a row in the transcript.
+  loadAttachment?: (path: string) => Promise<string | undefined>;
+};
 export const FileStagerContext = createContext<FileStager | undefined>(undefined);
 
 // Hash form survives rehype-sanitize / rehype-harden: file: is a hard block and becomes ` [blocked]`.
