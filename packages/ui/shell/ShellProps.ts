@@ -1,4 +1,6 @@
-import type { AccountInfo, AgentInfo, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionCategories, SessionControls, SessionGoal, SessionStatus, SessionSummary, SlashCommand, Turn, Usage } from '@acpira/shared/transcript';
+import type { RefObject } from 'react';
+import type { AccountInfo, AgentInfo, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionCategories, SessionControls, SessionGoal, SessionStatus, SessionSummary, SlashCommand, Turn, Usage, ViewEarlier } from '@acpira/shared/transcript';
+import type { SessionEarlier } from '@acpira/shared/sessionWindow';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
 import type { HiddenMap, SessionScope, SshLocalMap } from '@acpira/shared/settings';
@@ -11,6 +13,8 @@ import type { SettingsPage } from '../chrome/settingsPage';
 import type { ShellHandlers } from '../chat/shellHandlers';
 import type { QuickSettings } from './DesktopFrame';
 import type { ChildTranscript } from './useObservedSubagent';
+
+export type BeforeHistoryPrepend = (chunk: SessionEarlier) => void;
 
 export interface ShellProps {
   appearance: Appearance;
@@ -40,6 +44,11 @@ export interface ShellProps {
   canTakeOver?: boolean;
   authMethods?: AuthMethodInfo[];
   turns: Turn[];
+  earlier?: ViewEarlier;
+  // True when sent. The thread only spends its initial fill allowance on requests that go out.
+  onLoadEarlier?: (id: string) => boolean;
+  // The mounted thread measures its old scroll position before an on-screen chunk commits.
+  beforePrepend?: RefObject<BeforeHistoryPrepend | undefined>;
   running: boolean;
   queued?: QueuedPrompt[];
   // A fork's origin while its copied turns are still there (SessionView.forkedFrom): the thread draws the boundary under them

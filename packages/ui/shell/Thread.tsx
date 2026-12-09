@@ -8,7 +8,8 @@ import { cn } from '../ui/cn';
 import { useMergedRefs } from '../ui/mergeRefs';
 import { QuietEntranceContext } from '../ui/Row';
 import { FollowContext, useBottomFollow } from '../chat/useBottomFollow';
-import { captureSliceScroll, landSlice, readerScrolling, resetReaderScroll, type SliceScroll } from '../chat/sliceScroll';
+import { captureSliceScroll, landSlice, markSelfScroll, peekSelfScroll, readerScrolling, resetReaderScroll, type SliceScroll } from '../chat/sliceScroll';
+import { overflowYOf, scrollerUsable, SCROLL_INTENT_MS } from '../chat/promptStuck';
 import { SkipContext, useExchangeSkip } from '../chat/exchangeSkip';
 import { RecyclePauseContext, useExchangeRecycle } from '../chat/exchangeRecycle';
 import { AgentMessage } from '../chat/Turns';
@@ -22,8 +23,10 @@ import { nodesByTurn, scopeSubagentsByTurn } from '../chat/subagents/subagentSta
 import { PromptActions } from '../plugins/MessageActions';
 import { useSessionOutline } from '../plugins/outline';
 import { useReportLink } from '../chat/reportLink';
+import { StaticProseScrollContext } from '../markdown/Prose';
+import type { ShellProps } from './ShellProps';
 
-interface ThreadProps {
+interface ThreadProps extends Pick<ShellProps, 'earlier' | 'onLoadEarlier' | 'beforePrepend'> {
   // The session shown, for what plugin frames hear of it (plugins/outline.ts)
   session?: string;
   // The settings' UI / code font sizes: they set the text metrics through CSS variables, not the appearance context
@@ -56,12 +59,24 @@ interface ThreadProps {
 const STAGGER_CAP = 12;
 
 // Long transcripts mount the tail exchanges first so the viewport paints within one frame on session switch,
-// then prepend earlier exchanges in frame slices while keeping the scroll position anchored. A slice is a count of
-// exchanges, and in the largest transcripts one exchange can hold hundreds of KB of tool output: 14 at a time made the
-// frames after a switch to a 13 MB session take ~45 ms in WebKit, 6 keep them near 25 ms
+// then prepend earlier exchanges in frame slices while keeping the scroll position anchored. Cap both Frame 1
+// and each background slice by exchange count and text bytes so a few large turns (even inside a wire window
+// smaller than EXCHANGE_WINDOW_THRESHOLD) never stall the opening paint or subsequent frames.
 const EXCHANGE_WINDOW_THRESHOLD = 10;
 const INITIAL_EXCHANGES = 8;
+const MIN_INITIAL_EXCHANGES = 2;
+const INITIAL_EXCHANGE_BYTES = 24 * 1024;
 const EXCHANGE_SLICE = 6;
+const SLICE_EXCHANGE_BYTES = 24 * 1024;
+
+function exchangeTextBytes(slot: ExchangeSlot): number {
+  let bytes = 0;
+  for (const { turn } of slot.items) {
+    if (turn.role === 'user') bytes += turn.text.length;
+    else for (const b of turn.blocks) if (b.type === 'text') bytes += b.markdown.length;
+  }
+  return bytes;
+}
 
 function canWindowExchanges(count: number): boolean {
   return count > EXCHANGE_WINDOW_THRESHOLD
@@ -69,16 +84,54 @@ function canWindowExchanges(count: number): boolean {
     && !/jsdom/i.test(globalThis.navigator?.userAgent ?? '');
 }
 
+function initialExchangeStart(slots: readonly ExchangeSlot[]): number {
+  if (typeof requestAnimationFrame !== 'function' || /jsdom/i.test(globalThis.navigator?.userAgent ?? '')) return 0;
+  if (slots.length <= MIN_INITIAL_EXCHANGES) return 0;
+  let bytes = 0;
+  let kept = 0;
+  for (let i = slots.length - 1; i >= 0 && kept < INITIAL_EXCHANGES; i--) {
+    const size = exchangeTextBytes(slots[i]!);
+    if (kept >= MIN_INITIAL_EXCHANGES && bytes + size > INITIAL_EXCHANGE_BYTES) break;
+    bytes += size;
+    kept++;
+  }
+  const candidate = slots.length - kept;
+  if (candidate <= 0) return 0;
+  return slots.length > EXCHANGE_WINDOW_THRESHOLD
+    || bytes + exchangeTextBytes(slots[candidate - 1]!) > INITIAL_EXCHANGE_BYTES
+    ? candidate
+    : 0;
+}
+
+function prevExchangeSlice(slots: readonly ExchangeSlot[], cur: number): number {
+  let bytes = 0;
+  let next = cur;
+  while (next > 0 && cur - next < EXCHANGE_SLICE) {
+    const size = exchangeTextBytes(slots[next - 1]!);
+    if (next < cur && bytes + size > SLICE_EXCHANGE_BYTES) break;
+    bytes += size;
+    next--;
+  }
+  return next;
+}
+
 function useExchangeWindow(
-  count: number,
+  slots: readonly ExchangeSlot[],
   scrollerRef: RefObject<HTMLDivElement | null>,
   follow: { readonly value: boolean },
   opening: { readonly current: boolean },
 ) {
-  const [start, setStart] = useState(() => canWindowExchanges(count) ? count - INITIAL_EXCHANGES : 0);
+  const slotsRef = useRef(slots);
+  slotsRef.current = slots;
+  const [start, setStart] = useState(() => initialExchangeStart(slots));
   const slicing = useRef(false);
   const [quiet] = useState(() => ({ get current() { return opening.current || slicing.current; } }));
   const before = useRef<SliceScroll | undefined>(undefined);
+  const capture = useCallback(() => {
+    const scroller = scrollerRef.current;
+    before.current = scroller && scrollerUsable(scroller) ? captureSliceScroll(scroller, follow.value) : undefined;
+    slicing.current = true;
+  }, [scrollerRef, follow]);
 
   useEffect(() => {
     if (start <= 0) return;
@@ -91,9 +144,7 @@ function useExchangeWindow(
         frame2 = requestAnimationFrame(() => { timer = setTimeout(land, 0); });
         return;
       }
-      before.current = scroller ? captureSliceScroll(scroller, follow.value) : undefined;
-      slicing.current = true;
-      flushSync(() => setStart(cur => Math.max(0, cur - EXCHANGE_SLICE)));
+      flushSync(() => { capture(); setStart(cur => prevExchangeSlice(slotsRef.current, cur)); });
     };
     // Listening from the mount on, so a wheel turned before the first slice holds it too
     if (scrollerRef.current) readerScrolling(scrollerRef.current);
@@ -106,7 +157,7 @@ function useExchangeWindow(
       if (frame2) cancelAnimationFrame(frame2);
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [start, scrollerRef, follow]);
+  }, [start, scrollerRef, capture]);
 
   useLayoutEffect(() => {
     slicing.current = false;
@@ -114,13 +165,159 @@ function useExchangeWindow(
     before.current = undefined;
     if (!kept) return;
     landSlice(kept);
-  }, [start]);
+    markSelfScroll(kept.scroller, kept.scroller.scrollTop);
+  });
 
-  const effectiveStart = start > 0 ? Math.min(start, Math.max(0, count - INITIAL_EXCHANGES)) : 0;
+  const effectiveStart = start > 0 ? Math.min(start, Math.max(0, slots.length - MIN_INITIAL_EXCHANGES)) : 0;
   // Mount every exchange from `k` on now (a plugin's scrollTo an exchange not reached yet)
   const showFrom = useCallback((k: number) => { if (k >= 0) setStart(cur => Math.min(cur, k)); }, []);
-  return { start: effectiveStart, quiet, showFrom };
+  const prepend = useCallback(() => {
+    capture();
+    setStart(0);
+  }, [capture]);
+  return { start: effectiveStart, quiet, showFrom, prepend };
 }
+
+const EARLIER_TOP_ZONE = 80;
+
+function threadTakesUpwardScroll(scroller: HTMLElement, target: EventTarget | null): boolean {
+  for (let el = target as HTMLElement | null; el && el !== scroller; el = el.parentElement) {
+    if (el.scrollHeight <= el.clientHeight || !['auto', 'scroll'].includes(overflowYOf(el))) continue;
+    const chaining = getComputedStyle(el).overscrollBehaviorY;
+    if (el.scrollTop > 0 || chaining === 'contain' || chaining === 'none') return false;
+  }
+  return true;
+}
+
+// Native scroll events also fire for programmatic writes. Pair them with directional input and reject clamps and
+// anchor corrections. A wheel or a touch pull at the edge can ask even when the browser has no scroll to report.
+export function watchEarlierScroll(el: HTMLElement, load: () => void, rewrapping: () => boolean) {
+  const listeners = new AbortController();
+  const passive = { passive: true, signal: listeners.signal };
+  let until = -Infinity;
+  let thumb = false;
+  let touch: { x: number; y: number; pulled: boolean } | undefined;
+  let top = 0, height = 0, viewport = 0, width = 0;
+  const reset = () => { until = -Infinity; thumb = false; };
+  const ask = () => { reset(); load(); };
+  const up = (pull: boolean) => {
+    if (!scrollerUsable(el)) return;
+    top = el.scrollTop;
+    height = el.scrollHeight;
+    viewport = el.clientHeight;
+    width = el.clientWidth;
+    until = performance.now() + SCROLL_INTENT_MS;
+    if (pull && top <= EARLIER_TOP_ZONE) ask();
+  };
+  el.addEventListener('wheel', e => {
+    if (!e.isTrusted) return;
+    reset();
+    if (!e.defaultPrevented && !e.ctrlKey && e.deltaY < 0 && -e.deltaY >= Math.abs(e.deltaX) && threadTakesUpwardScroll(el, e.target)) up(true);
+  }, passive);
+  el.addEventListener('touchstart', e => {
+    if (!e.isTrusted) return;
+    reset();
+    const t = e.touches.length === 1 ? e.touches[0] : undefined;
+    touch = t && { x: t.clientX, y: t.clientY, pulled: false };
+  }, passive);
+  el.addEventListener('touchmove', e => {
+    if (!e.isTrusted || e.defaultPrevented || !touch || e.touches.length !== 1) { reset(); touch = undefined; return; }
+    const { clientX: x, clientY: y } = e.touches[0]!;
+    const dy = y - touch.y, dx = x - touch.x;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 4) return;
+    touch.x = x;
+    touch.y = y;
+    reset();
+    if (dy <= 0 || dy < Math.abs(dx) || !threadTakesUpwardScroll(el, e.target)) return;
+    const pull = el.scrollTop <= 0 && !touch.pulled;
+    if (pull) touch.pulled = true;
+    up(pull);
+  }, passive);
+  el.addEventListener('touchend', () => { touch = undefined; }, passive);
+  el.addEventListener('touchcancel', () => { touch = undefined; reset(); }, passive);
+  el.addEventListener('keydown', e => {
+    if (!e.isTrusted) return;
+    reset();
+    if (e.target === el && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey
+      && (['ArrowUp', 'PageUp', 'Home'].includes(e.key) || (e.key === ' ' && e.shiftKey))) up(true);
+  }, passive);
+  el.addEventListener('pointerdown', e => {
+    if (!e.isTrusted) return;
+    reset();
+    // Only a press on the scrollport itself can be a scrollbar drag, never a press opening a fold or a menu.
+    if (e.target === el && e.pointerType === 'mouse' && e.button === 0 && scrollerUsable(el)) { up(false); thumb = true; }
+  }, passive);
+  for (const type of ['pointerup', 'pointercancel'] as const) window.addEventListener(type, () => { if (thumb) reset(); }, passive);
+  el.addEventListener('scroll', e => {
+    if (e.target !== el || !e.isTrusted) return;
+    const now = performance.now();
+    if (!thumb && now >= until) return;
+    if (peekSelfScroll(el) !== undefined || rewrapping() || el.scrollHeight !== height || el.clientHeight !== viewport || el.clientWidth !== width) {
+      reset();
+      return;
+    }
+    const next = el.scrollTop;
+    if (next > top && !thumb) reset();
+    else if (next < top) {
+      if (next <= EARLIER_TOP_ZONE) ask();
+      else until = now + SCROLL_INTENT_MS;
+    }
+    top = next;
+  }, { ...passive, capture: true });
+  return { reset, dispose: () => listeners.abort() };
+}
+
+// A short opening may fill itself. Finished steps can stay folded as more blocks land, so cap even fills adding no height.
+export class OpeningHistoryFill {
+  remaining = 2;
+
+  stop() { this.remaining = 0; }
+
+  laidOut(el: Pick<HTMLElement, 'clientHeight' | 'clientWidth' | 'scrollHeight'>, load: () => boolean) {
+    if (!this.remaining || !scrollerUsable(el)) return;
+    if (el.scrollHeight > el.clientHeight) this.stop();
+    else if (load()) this.remaining--;
+  }
+}
+
+function hasUnmountedStaticHead(scroller: HTMLElement): boolean {
+  const firstExchange = scroller.querySelector?.('[data-thread-body] > [data-exchange]');
+  return !!firstExchange?.querySelector('[data-static-more]');
+}
+
+// Measure on open and when the window moves, never on arbitrary layout or scroll events.
+function useEarlierReach(scroller: RefObject<HTMLDivElement | null>, headMounted: boolean, rewrapping: () => boolean, { session, earlier, catchingUp, onLoadEarlier }: ThreadProps) {
+  const [fill] = useState(() => new OpeningHistoryFill());
+  const watching = useRef<ReturnType<typeof watchEarlierScroll>>(undefined);
+  const ready = !!session && !!earlier && !!onLoadEarlier && headMounted;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!ready || !el || !session || !onLoadEarlier) return;
+    const watch = watching.current = watchEarlierScroll(el, () => {
+      // Let an oversized static block at the head mount its own earlier slices before pulling older turns above it.
+      if (hasUnmountedStaticHead(el)) return;
+      fill.stop();
+      onLoadEarlier(session);
+    }, rewrapping);
+    return () => { watch.dispose(); watching.current = undefined; };
+  }, [ready, scroller, rewrapping, session, onLoadEarlier, fill]);
+  useEffect(() => {
+    // Only auto-fill a short opening when the first held turn was cut inside its blocks (collapsed folds);
+    // whole turns ahead of the opening window were deliberately excluded by the wire budget until the user scrolls up.
+    if (!ready || catchingUp || !session || !onLoadEarlier || !fill.remaining || !earlier?.blocks) return;
+    const frame = requestAnimationFrame(() => {
+      const el = scroller.current;
+      if (el) fill.laidOut(el, () => onLoadEarlier(session));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scroller, ready, catchingUp, session, earlier?.turns, earlier?.blocks, onLoadEarlier, fill]);
+  return useCallback(() => watching.current?.reset(), []);
+}
+
+const captureStaticProseScroll = (scroller: HTMLElement) => {
+  const kept = captureSliceScroll(scroller, false);
+  return kept ? () => { landSlice(kept); } : undefined;
+};
 
 export const Thread = memo(function Thread(props: ThreadProps) {
   // Replacing the scrollport detaches its WebKit tile backing on every switch. Key only the transcript so it gets
@@ -140,7 +337,9 @@ export const Thread = memo(function Thread(props: ThreadProps) {
 // Conversation flow: stick-to-bottom following happens on transcript changes (new content / streaming growth) and on async growth
 // (images, diagrams) until the user touches the thread; user actions like expand / collapse never touch the scroll position —
 // the toggle under the mouse stays put while the content below it moves. Scrolling away from the bottom releases the follow; scrolling back to the bottom restores it
-function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, catchingUp, blobUrl, contentRef, commands, summons, subagents, forkedFrom, agents, agentId, onInspect, onPermission, onFailureAction, searchBridge }: ThreadProps) {
+function ThreadContent(props: ThreadProps) {
+  const { session, fontSizes, turns, earlier, beforePrepend, running, wide, replayKey, catchingUp, blobUrl, contentRef, commands, summons, subagents, forkedFrom, agents, agentId, onInspect, onPermission, onFailureAction, searchBridge } = props;
+  const turnOffset = earlier?.turns ?? 0;
   const locale = useLocale();
   const appearance = useAppearance();
   const ref = useRef<HTMLDivElement>(null);
@@ -154,7 +353,11 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
     if (ref.current) resetReaderScroll(ref.current);
   }, []);
   const lastPrompt = useMemo(() => {
-    for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.role === 'user') return turns[i];
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const turn = turns[i]!;
+      // A queued prompt shown as sent is rebuilt when the held turns change, but its id stays the same.
+      if (turn.role === 'user') return turn.id ?? turn;
+    }
     return undefined;
   }, [turns]);
   const follow = useBottomFollow(ref, body, replayKey, [turns, running], lastPrompt);
@@ -193,12 +396,15 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
   }, [subagents, byTurn]);
 
   const layoutRef = useRef<ExchangeLayout>(undefined);
-  const layout = layoutExchanges(turns, layoutRef.current);
+  const layout = layoutExchanges(turns, turnOffset, layoutRef.current);
   useLayoutEffect(() => { layoutRef.current = layout; }, [layout]);
   const { slots: exchangeSlots, starts } = layout;
   const slotsRef = useRef(exchangeSlots);
   slotsRef.current = exchangeSlots;
-  const window = useExchangeWindow(exchangeSlots.length, ref, follow, opening);
+  const window = useExchangeWindow(exchangeSlots, ref, follow, opening);
+  const rewrapping = useCallback(() => follow.inRewrap(), [follow]);
+  const resetEarlierIntent = useEarlierReach(ref, window.start === 0, rewrapping, props);
+  const releaseFollow = useCallback(() => { resetEarlierIntent(); follow.release(); }, [resetEarlierIntent, follow]);
   const [finding, setFinding] = useState(false);
 
   // Per-exchange subagent slices reused by slot key so ticks on one turn's subagents never invalidate historical exchanges.
@@ -239,9 +445,10 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
     return next;
   }, [byTurn, scopedAllByTurn, starts, exchangeSlots]);
   // A submitted prompt may already be visible below the active /compact turn.
-  const lastTurn = turns.length - 1;
+  const lastTurn = turnOffset + turns.length - 1;
   let activeTurn = running ? lastTurn : -1;
-  while (activeTurn >= 0 && turns[activeTurn]?.role !== 'agent') activeTurn--;
+  while (activeTurn >= turnOffset && turns[activeTurn - turnOffset]?.role !== 'agent') activeTurn--;
+  if (activeTurn < turnOffset) activeTurn = -1;
   const activeExchange = exchangeAt(starts, activeTurn);
   const lastExchange = exchangeSlots.length - 1;
 
@@ -278,8 +485,21 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
     metricKey,
     rewrap: follow.rewrap,
   });
-  const { showFrom } = window;
-  const { reveal } = recycler;
+  const { showFrom, prepend } = window;
+  const { reveal, recycled } = recycler;
+  const firstKey = exchangeSlots[0]?.key;
+  useLayoutEffect(() => {
+    if (!beforePrepend) return;
+    beforePrepend.current = chunk => {
+      if (chunk.id !== session || chunk.from.turns !== earlier?.turns || chunk.from.blocks !== earlier.blocks) return;
+      resetEarlierIntent();
+      prepend();
+      // A reader may have moved away from the head while the request was in flight. Its cut exchange
+      // must not retain a placeholder measured before the blocks (or their prompt) landed.
+      if (firstKey !== undefined && recycled.has(firstKey)) reveal([firstKey]);
+    };
+    return () => { beforePrepend.current = undefined; };
+  }, [beforePrepend, session, earlier?.turns, earlier?.blocks, prepend, resetEarlierIntent, firstKey, recycled, reveal]);
   const revealExchange = useCallback((k: number) => {
     showFrom(k);
     if (k < 0) return;
@@ -294,15 +514,15 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
     searchBridge.current = {
       mountAll: () => { window.showFrom(0); recycler.revealAll(); },
       setFinding,
-      releaseFollow: () => follow.release(),
+      releaseFollow,
     };
   }
-  useSessionOutline(ref, session, turns, starts, running, { mount: turn => revealExchange(starts.indexOf(turn)), release: () => follow.release() });
+  useSessionOutline(ref, session, turns, starts, turnOffset, running, { mount: turn => revealExchange(starts.indexOf(turn)), release: releaseFollow });
   // The context report's hover or pick lights its calls' rows here and dims the rest (chat/reportLink.ts)
-  useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, starts, showFrom: revealExchange, release: () => follow.release() });
+  useReportLink(ref, body, { session, enabled: appearance.reportLink !== 'off', turns, turnOffset, starts, showFrom: revealExchange, release: releaseFollow });
 
   const canFork = Boolean(useContext(TurnActionsContext)?.fork);
-  const forkAfter = forkedFrom ? exchangeAt(starts, forkedFrom.turnIndex) : -1;
+  const forkAfter = forkedFrom && forkedFrom.turnIndex <= lastTurn ? exchangeAt(starts, forkedFrom.turnIndex) : -1;
   // The boundary is a sibling so the exchange's spacing still keys off its reply's action row.
   const boundary = useMemo(() => forkedFrom && <ForkBoundary origin={forkedFrom} agents={agents} agentId={agentId} />,
     [forkedFrom, agents, agentId]);
@@ -322,9 +542,9 @@ function ThreadContent({ session, fontSizes, turns, running, wide, replayKey, ca
   // The tail clearance equals the message gap, so the last message sits as far from the composer as from the message above it,
   // plus the floating connecting row's room when the tail holds no action row (`--thread-tail-room`, chat.css)
   return (
-    <div ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><QuietEntranceContext.Provider value={window.quiet}>
+    <div ref={bodyRef} data-thread-body data-tail-actions={tailEndsWithActions || undefined} className={cn('pt-(--pad-y) flex w-full shrink-0 flex-col gap-msg pb-[calc(var(--msg-gap)+var(--thread-tail-room))]', wide ? 'thread-column' : 'mx-auto')}><FollowContext.Provider value={follow}><SkipContext.Provider value={exchangeRef}><RecyclePauseContext.Provider value={finding}><StaticProseScrollContext.Provider value={captureStaticProseScroll}><QuietEntranceContext.Provider value={window.quiet}>
       {renderedExchanges}
-    </QuietEntranceContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
+    </QuietEntranceContext.Provider></StaticProseScrollContext.Provider></RecyclePauseContext.Provider></SkipContext.Provider></FollowContext.Provider></div>
   );
 }
 
@@ -343,6 +563,7 @@ interface ExchangeSlot {
 
 interface ExchangeLayout {
   turns: Turn[];
+  turnOffset: number;
   slots: ExchangeSlot[];
   starts: number[];
 }
@@ -359,36 +580,58 @@ function exchangeAt(starts: number[], turn: number): number {
   return from - 1;
 }
 
-function layoutExchanges(turns: Turn[], before?: ExchangeLayout): ExchangeLayout {
-  if (turns === before?.turns) return before;
+export function layoutExchanges(turns: Turn[], turnOffset: number, before?: ExchangeLayout): ExchangeLayout {
   let first = 0;
-  if (before) {
+  let resume = -1;
+  if (before?.turnOffset === turnOffset) {
+    if (turns === before.turns) return before;
     const limit = Math.min(turns.length, before.turns.length);
     while (first < limit && turns[first] === before.turns[first]) first++;
     if (first === turns.length && first === before.turns.length) return before;
+    // The exchange ending just before the change may join the next turn.
+    resume = exchangeAt(before.starts, turnOffset + first - 1);
   }
-  // Rebuild the exchange ending just before the change too: its final reply may join the next turn.
-  const resume = before ? exchangeAt(before.starts, first - 1) : -1;
-  const oldSlot = before?.slots[resume];
   const slots = before && resume > 0 ? before.slots.slice(0, resume) : [];
-  let index = oldSlot?.items[0]?.index ?? 0;
+  const end = turnOffset + turns.length;
+  let suffixExchange = -1;
+  if (before && end === before.turnOffset + before.turns.length) {
+    // A prepend, including blocks of a cut turn, leaves a reference-identical suffix at the same session indices.
+    // Only the seam can regroup. A typed prompt still starts its own exchange unless it now follows an executing plan.
+    let suffix = end;
+    const lower = Math.max(turnOffset + first, before.turnOffset);
+    while (suffix > lower && turns[suffix - 1 - turnOffset] === before.turns[suffix - 1 - before.turnOffset]) suffix--;
+    if (suffix < end) {
+      const k = exchangeAt(before.starts, suffix);
+      const local = suffix - turnOffset;
+      const turn = turns[local]!;
+      suffixExchange = k + 1;
+      if (before.starts[k] === suffix && turn.role === 'user' && !turn.auto && !planExecutionId(turn, turns[local - 1])) suffixExchange = k;
+    }
+  }
+  const reuseAt = before?.slots[suffixExchange]?.key;
+  let index = 0;
   let slot: ExchangeSlot | undefined;
-  for (let ti = oldSlot?.key ?? 0; ti < turns.length; ti++) {
-    const turn = turns[ti]!;
-    const previous = turns[ti - 1];
+  for (let ti = before?.slots[resume]?.key ?? turnOffset; ti < end; ti++) {
+    if (before && ti === reuseAt) {
+      for (let k = suffixExchange; k < before.slots.length; k++) slots.push(before.slots[k]!);
+      break;
+    }
+    const local = ti - turnOffset;
+    const turn = turns[local]!;
+    const previous = turns[local - 1];
     if (planExecutionId(turn, previous)) continue;
     // A typed prompt sticks within its own exchange. Automatic commands stay in the preceding exchange.
     if (!slot || (turn.role === 'user' && !turn.auto)) {
       slot = { key: ti, items: [] };
       slots.push(slot);
+      index = 0;
     }
-    slot.items.push({ ti, index, turn, previous, next: turns[ti + 1] });
+    slot.items.push({ ti, index, turn, previous: turn.role === 'agent' ? previous : undefined, next: turn.role === 'agent' ? turns[local + 1] : undefined });
     index = Math.min(index + (turn.role === 'agent' ? turn.blocks.length + 1 : 1), STAGGER_CAP);
   }
-  let k = Math.max(0, resume);
-  while (k < slots.length && slots[k]!.key === before?.starts[k]) k++;
-  const starts = before && k === slots.length && k === before.starts.length ? before.starts : slots.map(s => s.key);
-  return { turns, slots, starts };
+  const oldStarts = before?.starts;
+  const starts = oldStarts?.length === slots.length && slots.every((s, k) => s.key === oldStarts[k]) ? oldStarts : slots.map(s => s.key);
+  return { turns, turnOffset, slots, starts };
 }
 
 type ExchangeSubagents = ReadonlyMap<number, { nodes: SubagentSummary[]; all: SubagentSummary[] }>;

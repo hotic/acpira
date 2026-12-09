@@ -10,7 +10,7 @@ import type { ShellProps } from './ShellProps';
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
 type ComposerInputs = Pick<ShellProps,
-  'on' | 'onOpenSettings' | 'pluginView' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'noProject' | 'cwd' | 'theme'
+  'on' | 'onOpenSettings' | 'pluginView' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
   | 'controls' | 'hidden' | 'usage' | 'commands' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'>;
 
 // The main composer's props: a plugin view's routed composer, else the session's own.
@@ -27,7 +27,7 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
   // Plain ids keep the composer props memo stable between stream pushes
   const reviseBlock = review?.id;
   const reviseChoice = review && reviseOption(review)?.id;
-  const turnCount = p.turns.length;
+  const turnCount = (p.earlier?.turns ?? 0) + p.turns.length;
   const isCompacting = useMemo(() => compactingNow(p.turns, p.running), [p.turns, p.running]);
   return useMemo<ComposerProps>(() => (isPluginView ? {
     running: p.running,

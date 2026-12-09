@@ -1,6 +1,7 @@
 import { reuse } from '@acpira/shared/reuse';
 import { applySessionPatch, hasTextDelta, type SessionPatch } from '@acpira/shared/sessionPatch';
-import type { AgentTurn, SessionView } from '@acpira/shared/transcript';
+import { applySessionEarlier, type SessionEarlier } from '@acpira/shared/sessionWindow';
+import type { AgentTurn, SessionSummary, SessionView } from '@acpira/shared/transcript';
 
 // Sessions whose last view the page keeps after switching away. At least the host's SENT_VIEWS_MAX
 // (rust/crates/acpira-shared/src/session_patch.rs): the host only patches against views it sent within its own bound, so
@@ -37,10 +38,15 @@ export class SessionViews {
 
   // Optimistically switch to a kept session on click so the UI updates at once without waiting on the IPC round trip;
   // the host's patch (or whole view) that follows updates it in place, keeping unchanged references.
-  select(id: string): SessionView | undefined {
+  select(id: string, summary?: SessionSummary): SessionView | undefined {
     if (this.current?.id === id) return this.current;
+    // A rapid switch back can pick the session whose last in-flight patch we were ignoring. Its next patch is wanted.
+    if (id === this.leaving) this.leaving = undefined;
     const kept = this.views.get(id);
-    if (!kept) return undefined;
+    // A partial reply is a patch base, not a preview: laying out its shorter tail first puts the prompt further down
+    // the screen until the catch-up lands. The list can also report a new turn in a session left idle.
+    if (!kept || kept.running || summary?.state === 'working' || summary?.state === 'waiting'
+      || summary?.state === 'unread' || summary?.unread) return undefined;
     this.leaving = this.current?.id;
     this.catchingUp = id;
     this.current = kept;
@@ -75,6 +81,18 @@ export class SessionViews {
     return undefined;
   }
 
+  // A chunk grows the held view in place, even if the reader switched away while it was in flight.
+  // It changes neither the cache order nor the catch-up state. A chunk for a different window is dropped.
+  earlier(chunk: SessionEarlier): SessionView | 'stale' {
+    const onScreen = this.current?.id === chunk.id;
+    const next = applySessionEarlier(onScreen ? this.current : this.views.get(chunk.id), chunk);
+    if (!next) return 'stale';
+    if (this.views.has(chunk.id)) this.views.set(chunk.id, next);
+    if (!onScreen) return 'stale';
+    this.current = next;
+    return next;
+  }
+
   // Drop cold views the host already evicted from SentViews so the page stops holding copies it can no longer patch.
   evict(ids: readonly string[] | undefined): void {
     if (!ids?.length) return;
@@ -99,6 +117,31 @@ export class SessionViews {
     }
     this.current = view;
     return view;
+  }
+}
+
+// Replies carry a session id, not a request id. A chunk or a fresh view settles the wait; an engine that
+// already considers the view whole may never reply. A timeout permits the next gesture to try again.
+export class EarlierRequests {
+  private pending = new Map<string, ReturnType<typeof setTimeout>>();
+
+  constructor(private readonly send: (id: string) => void) {}
+
+  ask(id: string): boolean {
+    if (this.pending.has(id)) return false;
+    this.pending.set(id, setTimeout(() => this.pending.delete(id), 15_000));
+    this.send(id);
+    return true;
+  }
+
+  settle(id: string) {
+    clearTimeout(this.pending.get(id));
+    this.pending.delete(id);
+  }
+
+  clear() {
+    for (const timer of this.pending.values()) clearTimeout(timer);
+    this.pending.clear();
   }
 }
 

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentBlock, AgentTurn, SessionView, Turn } from '@acpira/shared/transcript';
+import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { SessionPatch } from '@acpira/shared/sessionPatch';
-import { SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
+import type { SessionEarlier } from '@acpira/shared/sessionWindow';
+import { EarlierRequests, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
 
 const user = (id: string): Turn => ({ role: 'user', id, text: id });
 function view(id: string, rev: number, turns: Turn[]): SessionView {
@@ -21,6 +22,33 @@ describe('page session view cache', () => {
     expect(ids(back as SessionView)).toEqual(['a1', 'a2']);
     expect(v.current?.id).toBe('a');
     expect(v.kept()).toEqual(['b', 'a']);
+  });
+
+  it('waits for a reply finished while away, keeping its partial view as a patch base', () => {
+    const v = new SessionViews();
+    const prompt = user('question');
+    v.whole({ ...view('a', 3, [prompt, { role: 'agent', blocks: [{ type: 'text', markdown: 'part', streaming: true }] }]), running: true });
+    const other = v.whole(view('b', 1, []));
+    expect(v.select('a')).toBeUndefined();
+    expect(v.current).toBe(other);
+    const reply: AgentTurn = { role: 'agent', stop: 'end_turn', blocks: [{ type: 'text', markdown: 'part two' }] };
+    const fresh = v.patch(patch('a', 3, 4, 1, [reply])) as SessionView;
+    expect(fresh.turns).toEqual([prompt, reply]);
+    expect(fresh.turns[0]).toBe(prompt);
+    v.whole(other);
+    expect(v.select('a')).toBe(fresh);
+  });
+
+  it('takes a patch for a reselected session if its list row reports a new turn', () => {
+    const v = new SessionViews();
+    v.whole(view('a', 1, []));
+    v.whole(view('b', 2, []));
+    v.select('a'); // its confirmation has not landed yet
+    const summary: SessionSummary = { id: 'b', title: 't', agent: 'fake', cwd: '/w', updatedAt: 'b', state: 'background', unread: true };
+    expect(v.select('b', summary)).toBeUndefined();
+    const fresh = v.patch(patch('b', 2, 3, 0, [user('new')])) as SessionView;
+    expect(ids(fresh)).toEqual(['new']);
+    expect(v.current).toBe(fresh);
   });
 
   it('copies the kept turn and block prefixes once and reuses equal entries in the incoming tail', () => {
@@ -193,6 +221,77 @@ describe('page session view cache', () => {
     expect(backToB && ids(backToB)).toEqual(['b1', 'b2']);
   });
 
+  it('prepends the earlier turns at the same rev and takes subsequent patches in the enlarged window', () => {
+    const views = new SessionViews();
+    const a1 = user('a1'), a2 = user('a2'), a3 = user('a3');
+    const earlier = { turns: 2, blocks: 0 };
+    const tail = views.whole({ ...view('a', 1, [a3]), earlier });
+    const chunk: SessionEarlier = { id: 'a', from: earlier, turns: [a2], earlier: { turns: 1, blocks: 0 } };
+    const next = views.earlier(chunk) as SessionView;
+    expect(views.current).toBe(next);
+    expect(next.rev).toBe(tail.rev);
+    expect(next.earlier).toBe(chunk.earlier);
+    expect(next.turns).toEqual([a2, a3]);
+    expect(next.turns[1]).toBe(a3);
+    expect(tail.turns).toEqual([a3]);
+    expect(views.earlier(chunk)).toBe('stale');
+    const p = patch('a', 1, 2, 2, [user('a4')]);
+    p.view.earlier = next.earlier;
+    const patched = views.patch(p) as SessionView;
+    expect(patched.rev).toBe(2);
+    const whole = views.earlier({ id: 'a', from: chunk.earlier!, turns: [a1] }) as SessionView;
+    expect(whole).not.toHaveProperty('earlier');
+    expect(whole.turns).toEqual([a1, ...patched.turns]);
+    expect(whole.turns[2]).toBe(a3);
+  });
+
+  it('copies only the cut turn when earlier blocks land', () => {
+    const views = new SessionViews();
+    const first: AgentTurn = { role: 'agent', blocks: [{ type: 'text', markdown: 'kept' }] };
+    const later = user('next');
+    const older: AgentBlock = { type: 'text', markdown: 'older' };
+    const earlier = { turns: 3, blocks: 5 };
+    views.init({ ...view('a', 7, [first, later]), earlier });
+    const next = views.earlier({ id: 'a', from: earlier, turns: [], blocks: [older], earlier: { turns: 3, blocks: 4 } }) as SessionView;
+    expect(next.earlier).toEqual({ turns: 3, blocks: 4 });
+    expect(next.turns[0]).not.toBe(first);
+    expect((next.turns[0] as AgentTurn).blocks).toEqual([older, ...first.blocks]);
+    expect((next.turns[0] as AgentTurn).blocks[1]).toBe(first.blocks[0]);
+    expect(first.blocks).toHaveLength(1);
+    expect(next.turns[1]).toBe(later);
+  });
+
+  it('takes an off-screen chunk without changing which view is shown or its catch-up state', () => {
+    const views = new SessionViews();
+    const a = views.whole(view('a', 1, []));
+    const b2 = user('b2');
+    const from = { turns: 1, blocks: 0 };
+    views.whole({ ...view('b', 2, [b2]), earlier: from });
+    views.select('a');
+    const chunk = { id: 'b', from, turns: [user('b1')] };
+    expect(views.earlier(chunk)).toBe('stale');
+    expect(views.kept()).toEqual(['a', 'b']);
+    expect(views.current).toBe(a);
+    expect(views.catchingUp).toBe('a');
+    expect(views.select('b')?.turns).toEqual([...chunk.turns, b2]);
+    expect(views.current?.turns[1]).toBe(b2);
+  });
+
+  it('drops late chunks for a replaced, evicted or unknown window', () => {
+    const views = new SessionViews();
+    const from = { turns: 1, blocks: 0 };
+    const chunk = { id: 'a', from, turns: [user('a1')] };
+    views.whole({ ...view('a', 1, [user('a2')]), earlier: from });
+    const fresh = views.whole(view('a', 0, [user('different epoch')]));
+    expect(views.earlier(chunk)).toBe('stale');
+    expect(views.current).toBe(fresh);
+    views.whole(view('b', 1, []));
+    views.evict(['a']);
+    expect(views.earlier(chunk)).toBe('stale');
+    expect(views.earlier({ ...chunk, id: 'unknown' })).toBe('stale');
+    expect(views.kept()).toEqual(['b']);
+  });
+
   it('evicts cold views reported by the host without dropping the session on screen', () => {
     const v = new SessionViews();
     v.whole(view('a', 1, [user('a1')]));
@@ -202,5 +301,42 @@ describe('page session view cache', () => {
     expect(v.kept()).toEqual(['b', 'c']);
     expect(v.current?.id).toBe('c');
     expect(v.select('a')).toBeUndefined();
+  });
+});
+
+describe('loadEarlier requests', () => {
+  it('deduplicates per session, reopens on a reply, and clears all on init', () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn();
+      const asks = new EarlierRequests(send);
+      expect(asks.ask('a')).toBe(true);
+      expect(asks.ask('a')).toBe(false);
+      expect(asks.ask('b')).toBe(true);
+      asks.settle('a');
+      expect(asks.ask('a')).toBe(true);
+      expect(asks.ask('b')).toBe(false);
+      expect(send.mock.calls).toEqual([['a'], ['b'], ['a']]);
+      asks.clear();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(asks.ask('b')).toBe(true);
+      asks.clear();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('allows a new gesture after the safety timeout without starting any automatic retries', () => {
+    vi.useFakeTimers();
+    try {
+      const send = vi.fn();
+      const asks = new EarlierRequests(send);
+      asks.ask('a');
+      vi.advanceTimersByTime(14_999);
+      expect(asks.ask('a')).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(asks.ask('a')).toBe(true);
+      expect(send).toHaveBeenCalledTimes(2);
+      asks.clear();
+    } finally { vi.useRealTimers(); }
   });
 });

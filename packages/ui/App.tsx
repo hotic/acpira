@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { AccountAction, AgentInstallProgress, DetectedAgent, EditTurnRequest, ExportFormat, FileHit, HostMsg, InitState, NativeSessionsState, SessionHit, WebviewMsg } from '@acpira/shared/protocol';
 import type { AccountInfo, AgentId, AgentInfo, ConfigControl, FullDiffSource, SessionCategories, SessionControls, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { ModelShapes } from '@acpira/shared/modelShapes';
@@ -9,7 +10,8 @@ import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuse, reuseById } from '@acpira/shared/reuse';
 import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
-import { SessionViews } from './sessionViews';
+import { EarlierRequests, SessionViews } from './sessionViews';
+import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
 import { LocaleContext, setLocale, t, whenLocale } from './i18n';
 import { loadLocale } from '@acpira/shared/i18n/load';
@@ -223,7 +225,7 @@ export function App() {
   const [catchingUp, setCatchingUp] = useState<string>();
   // A project shell (the desktop app) with no project to show a session of: init came without one, or noSession
   const [noProject, setNoProject] = useState(false);
-  // The session picked while its view is on the way: the page holds no copy of it, and a long one read from disk (or
+  // The session picked while its view is on the way: the page holds no current preview, and a long one read from disk (or
   // sent whole from an SSH host) takes a moment. Its row is selected at once; any session landing ends the wait, and so
   // does PENDING_MS, since a pick the host turns down (a record it cannot read) answers with a toast only
   const [pending, setPending] = useState<string>();
@@ -250,6 +252,19 @@ export function App() {
   const resyncAsked = useRef(false);
   // The view on screen and the last view of each recent session, kept in step with the host's record of them
   const [views] = useState(() => new SessionViews());
+  const [earlierRequests] = useState(() => new EarlierRequests(sessionId => post({ type: 'loadEarlier', sessionId })));
+  const beforePrepend = useRef<BeforeHistoryPrepend>(undefined);
+  const loadEarlier = useCallback((id: string) => {
+    const held = views.current;
+    return held?.id === id && !!held.earlier && earlierRequests.ask(id);
+  }, [views, earlierRequests]);
+  const selectSession = useCallback((id: string) => {
+    const kept = views.select(id, wireSessionsRef.current.find(s => s.id === id));
+    if (kept) { setNoProject(false); setSession(kept); }
+    setCatchingUp(views.catchingUp);
+    setPending(kept ? undefined : id);
+    post({ type: 'selectSession', id });
+  }, [views]);
   activeId.current = session?.id;
   // Where an editor range pinned by "Add to chat" is labeled relative to
   const cwdRef = useRef<string>('');
@@ -372,6 +387,7 @@ export function App() {
         // A sidecar that came back answers nothing it was asked before: pending controls requests go out again
         case 'init': {
           const s = m.state;
+          earlierRequests.clear();
           observed.current = undefined;
           observationEpoch.current++;
           setSubagentTranscripts({});
@@ -421,7 +437,22 @@ export function App() {
         case 'agentInstalls': setAgentInstalls(m.installs); break;
         case 'hidden': setHidden(m.hidden); break;
         // Keep unchanged turns / blocks by reference so memoized history skips re-rendering during streaming
-        case 'session': resyncAsked.current = false; setNoProject(false); setSession(views.whole(m.session)); views.evict(m.evicted); break;
+        case 'session':
+          earlierRequests.settle(m.session.id);
+          resyncAsked.current = false;
+          setNoProject(false);
+          setSession(views.whole(m.session));
+          views.evict(m.evicted);
+          break;
+        case 'sessionEarlier': {
+          earlierRequests.settle(m.chunk.id);
+          const next = views.earlier(m.chunk);
+          if (next !== 'stale') flushSync(() => {
+            beforePrepend.current?.(m.chunk);
+            setSession(next);
+          });
+          break;
+        }
         case 'sessionUnavailable': setPending(cur => (cur === m.id ? undefined : cur)); break;
         case 'noSession': setNoProject(true); setSession(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
@@ -442,11 +473,7 @@ export function App() {
         case 'pluginComposer': writeMainComposer(m.text, m.replace, m.session, m.attachments); break;
         case 'pluginOpen': {
           if (!document.hasFocus()) break;
-          const kept = views.select(m.session);
-          if (kept) { setNoProject(false); setSession(kept); }
-          setCatchingUp(views.catchingUp);
-          setPending(kept ? undefined : m.session);
-          post({ type: 'selectSession', id: m.session });
+          selectSession(m.session);
           setView('chat');
           break;
         }
@@ -567,9 +594,7 @@ export function App() {
         case 'probeUrl': { const { id, url } = m; void probeUrl(url).then(r => post({ type: 'probeResult', id, ...r })); break; }
         case 'focusComposer': setView('chat'); focusMainComposer(); break;
         case 'showSession': {
-          const kept = views.select(m.id);
-          if (kept) { setNoProject(false); setSession(kept); }
-          post({ type: 'selectSession', id: m.id });
+          selectSession(m.id);
           setView('chat');
           break;
         }
@@ -584,14 +609,14 @@ export function App() {
       setCatchingUp(views.catchingUp);
     };
     window.addEventListener('message', onMsg);
-    post({ type: 'ready', patches: true, listPatches: true, textAppends: true });
+    post({ type: 'ready', patches: true, listPatches: true, textAppends: true, window: true });
     // The intro's agent row: the shell looks on PATH itself, there being no engine yet
     if (firstRun?.home !== undefined && desktop) post({ type: 'detectAgents' });
     // The shell routes "Add to Chat" to the chat used last; a click into an already visible view changes no visibility it could see
     const onFocus = () => post({ type: 'viewFocus' });
     window.addEventListener('focus', onFocus);
-    return () => { window.removeEventListener('message', onMsg); window.removeEventListener('focus', onFocus); };
-  }, []);
+    return () => { window.removeEventListener('message', onMsg); window.removeEventListener('focus', onFocus); earlierRequests.clear(); };
+  }, [selectSession, earlierRequests]);
 
   // Observed transcripts belong to the session they streamed from
   const sessionId = session?.id;
@@ -684,13 +709,7 @@ export function App() {
     openBlob: (sessionId, name) => post({ type: 'openBlob', sessionId, name }),
     setMode: id => post({ type: 'setMode', sessionId: activeId.current, id }),
     setConfig: (configId, value, also) => post({ type: 'setConfig', sessionId: activeId.current, configId, value, ...(also && Object.keys(also).length ? { also } : {}) }),
-    selectSession: id => {
-      const kept = views.select(id);
-      if (kept) { setNoProject(false); setSession(kept); }
-      setCatchingUp(views.catchingUp);
-      setPending(kept ? undefined : id);
-      post({ type: 'selectSession', id });
-    },
+    selectSession,
     newSession: (agent, category, cwd, chat) => {
       beginSwap();
       post({ type: 'newSession', ...(agent ? { agent } : {}), ...(category ? { category } : {}), ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}) });
@@ -765,7 +784,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, beginSwap]);
+  }), [observeSubagent, beginSwap, selectSession]);
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {
@@ -977,6 +996,9 @@ export function App() {
       canTakeOver={session?.canTakeOver}
       authMethods={session?.authMethods}
       turns={session?.turns ?? EMPTY_TURNS}
+      earlier={session?.earlier}
+      onLoadEarlier={loadEarlier}
+      beforePrepend={beforePrepend}
       running={session?.running ?? false}
       queued={session?.queued}
       goal={session?.goal}

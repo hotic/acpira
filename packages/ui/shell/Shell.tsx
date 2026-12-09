@@ -134,6 +134,7 @@ const MemoQueue = memo(function MemoQueue(props: ComponentProps<typeof Queue>) {
 // Chat and optional session column share one webview. Width determines docking in both host surfaces.
 export const Shell = memo(function Shell(p: ShellProps) {
   const { appearance: a, on } = p;
+  const turnOffset = p.earlier?.turns ?? 0;
   const wide = p.host === 'editor';
   const { shown: skin, leaving: leavingSkin } = useSkin();
   const [editing, setEditing] = useState<{ sessionId: string; index: number; turnId?: string }>();
@@ -283,7 +284,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // The card for a turn that stopped short stands until dismissed or until the transcript moves on; the key ties the dismissal to that one turn.
   // While the session isn't ready the Notice has the floor (a login problem after a failed prompt is its business)
   const lastTurn = p.turns[p.turns.length - 1];
-  const alertKey = `${p.activeSessionId}:${p.turns.length}`;
+  const lastTurnIndex = turnOffset + p.turns.length - 1;
+  const alertKey = `${p.activeSessionId}:${lastTurnIndex}`;
   const [dismissedAlert, setDismissedAlert] = useState<string>();
   const alertTurn = !isPluginView && !p.running && p.status === 'ready' && lastTurn?.role === 'agent' && isShortStop(lastTurn) && dismissedAlert !== alertKey ? lastTurn : undefined;
   // The agent's open question card sits above the composer while the turn waits on it; a resolved card stays in the message as the record.
@@ -317,8 +319,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const remoteHost = p.remoteAuth && p.cwd ? parseRemoteFolder(p.cwd)?.alias : undefined;
   // A session running in an SSH host's engine whose agent can run on this machine (`canRunHere`): offer to run it here
   // instead, even when `sshLocalAgents` is already on for new sessions. Scan turns lazily on click instead of per chunk.
-  const turnsRef = useRef(p.turns);
-  turnsRef.current = p.turns;
+  const transcriptRef = useRef({ turns: p.turns, turnOffset });
+  transcriptRef.current = { turns: p.turns, turnOffset };
   const canOfferRunHere = Boolean(on.runHere && p.remoteAuth && p.cwd && parseRemoteFolder(p.cwd) && p.agents.some(a => a.id === p.agent.id && canRunHere(a)));
   const runHere = useMemo(() => {
     if (!canOfferRunHere || !on.runHere || !p.cwd) return undefined;
@@ -327,9 +329,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
     const sid = p.activeSessionId;
     return () => {
       let lastReply = -1;
-      const turns = turnsRef.current;
+      const { turns, turnOffset } = transcriptRef.current;
       for (let i = turns.length - 1; i >= 0; i--) {
-        if (turns[i]?.role === 'agent') { lastReply = i; break; }
+        if (turns[i]?.role === 'agent') { lastReply = turnOffset + i; break; }
       }
       on.runHere!(agentId, cwd, sid && lastReply >= 0 ? { sessionId: sid, turnIndex: lastReply } : undefined);
     };
@@ -580,7 +582,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // engine's transcript yet, so nothing is editable while one stands in
   const editable = !isPluginView && !composerProps.disabled && (p.running || !held.running);
   // Drop stale editor state on the exact frame a replacement turn lands (e.g. sessionPatch arriving before editTurnResult)
-  const editingTurn = editing && editing.sessionId === p.activeSessionId ? held.turns[editing.index] : undefined;
+  const editingTurn = editing && editing.sessionId === p.activeSessionId ? held.turns[editing.index - turnOffset] : undefined;
   const activeEditing = editing && editingTurn?.role === 'user' && editingTurn.id === editing.turnId ? editing.index : undefined;
   useEffect(() => {
     if (editing && editing.sessionId === p.activeSessionId && activeEditing === undefined) setEditing(undefined);
@@ -852,7 +854,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
-                            onPermission={onPermission} searchBridge={searchBridge} />
+                            onPermission={onPermission} searchBridge={searchBridge}
+                            earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
                           </SidekickModelsContext.Provider>
                         </TurnActionsContext.Provider>
                       </WidgetPromptContext.Provider>

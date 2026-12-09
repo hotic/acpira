@@ -6,20 +6,23 @@ export type { ExchangeOutline, SessionOutline };
 
 interface OutlineStats {
   turns: readonly Turn[];
+  turnOffset: number;
   starts: readonly number[];
   exchanges: ExchangeOutline[];
 }
 
 // The view cache preserves unchanged turn references. Only changed exchanges need their blocks scanned.
-export function outlineOf(turns: readonly Turn[], starts: readonly number[], previous?: OutlineStats): ExchangeOutline[] {
+export function outlineOf(turns: readonly Turn[], starts: readonly number[], turnOffset: number, previous?: OutlineStats): ExchangeOutline[] {
   const out: ExchangeOutline[] = [];
+  let p = 0;
   for (let e = 0; e < starts.length; e++) {
     const from = starts[e]!;
-    const to = starts[e + 1] ?? turns.length;
-    const cached = previous?.exchanges[e];
-    if (previous && cached?.turn === from && (previous.starts[e + 1] ?? previous.turns.length) === to) {
+    const to = starts[e + 1] ?? turnOffset + turns.length;
+    while (previous && p < previous.starts.length && previous.starts[p]! < from) p++;
+    const cached = previous?.exchanges[p];
+    if (previous && cached?.turn === from && (previous.starts[p + 1] ?? previous.turnOffset + previous.turns.length) === to) {
       let ti = from;
-      while (ti < to && turns[ti] === previous.turns[ti]) ti++;
+      while (ti < to && turns[ti - turnOffset] === previous.turns[ti - previous.turnOffset]) ti++;
       if (ti === to) {
         out.push(cached);
         continue;
@@ -28,7 +31,7 @@ export function outlineOf(turns: readonly Turn[], starts: readonly number[], pre
     const files = new Set<string>();
     const x: ExchangeOutline = { turn: from, edits: { files: 0, add: 0, del: 0 }, runs: 0, reads: 0, tools: 0, failed: 0 };
     for (let ti = from; ti < to; ti++) {
-      const turn = turns[ti];
+      const turn = turns[ti - turnOffset];
       if (turn?.role !== 'agent') continue;
       for (const b of turn.blocks) {
         if (b.type !== 'tool_call') continue;
@@ -78,24 +81,26 @@ const OUTLINE_EVERY_MS = 250;
 // Wait for the requested exchange to mount before scrolling to it.
 const SCROLL_WAIT_FRAMES = 30;
 
-export function useSessionOutline(scroller: RefObject<HTMLElement | null>, session: string | undefined, turns: readonly Turn[], starts: readonly number[], running: boolean,
+export function useSessionOutline(scroller: RefObject<HTMLElement | null>, session: string | undefined, turns: readonly Turn[], starts: readonly number[], turnOffset: number, running: boolean,
   nav: { mount: (turn: number) => void; release: () => void }) {
-  const live = useRef({ turns, starts, running, session, nav });
+  const live = useRef({ turns, starts, turnOffset, running, session, nav });
   const schedule = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     const previous = live.current;
-    live.current = { turns, starts, running, session, nav };
+    live.current = { turns, starts, turnOffset, running, session, nav };
     if (schedule.current && (turns !== previous.turns || running !== previous.running || session !== previous.session
-      || starts.length !== previous.starts.length || starts.some((start, i) => start !== previous.starts[i]))) schedule.current();
+      || turnOffset !== previous.turnOffset || starts !== previous.starts)) schedule.current();
   });
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!el) return;
     let stats: OutlineStats | undefined;
     const provide = (seen: SessionOutline['seen']): SessionOutline | undefined => {
-      const { turns, starts, running, session } = live.current;
+      const { turns, starts, turnOffset, running, session } = live.current;
       if (!session) return;
-      if (stats?.turns !== turns || stats.starts !== starts) stats = { turns, starts, exchanges: outlineOf(turns, starts, stats) };
+      if (stats?.turns !== turns || stats.starts !== starts || stats.turnOffset !== turnOffset) {
+        stats = { turns, starts, turnOffset, exchanges: outlineOf(turns, starts, turnOffset, stats) };
+      }
       return { session, running, exchanges: stats.exchanges, ...(seen ? { seen } : {}) };
     };
     const unregister = registerSessionOutlineProvider(() => provide(visibleExchanges(el)));

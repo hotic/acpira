@@ -19,7 +19,8 @@ interface Options {
   session?: string;
   enabled: boolean;
   turns: Turn[];
-  // The first turn of each exchange, in order, and the exchange window's mount
+  turnOffset: number;
+  // The first session-wide turn of each exchange, in order, and the exchange window's mount
   starts: number[];
   showFrom: (exchange: number) => void;
   // Lets go of the bottom follow before a scroll
@@ -52,14 +53,14 @@ export function useReportLink(thread: RefObject<HTMLElement | null>, body: RefOb
     const apply = () => {
       frame = 0;
       const root = body.current;
-      const { session, enabled, turns, starts, showFrom, release } = latest.current;
+      const { session, enabled, turns, turnOffset, starts, showFrom, release } = latest.current;
       const link = getReportLink();
       const want = enabled && root && link && link.session === session ? link : undefined;
       const nextLit = new Set<Element>();
       let missing: number | undefined;
       if (want && root) {
         for (const id of want.calls) {
-          const hit = rowOf(root, id, turns);
+          const hit = rowOf(root, id, turns, turnOffset);
           if (hit instanceof Element) nextLit.add(hit);
           else if (hit !== undefined) missing ??= hit;
         }
@@ -123,14 +124,16 @@ export function useReportLink(thread: RefObject<HTMLElement | null>, body: RefOb
     };
   }, [thread, body]);
 
-  // The setting switched, or the session changed under a kept link
-  useEffect(() => { kick.current?.(); }, [options.enabled, options.session]);
+  // The start can gain a folded call without mounting its row or changing the DOM.
+  useEffect(() => {
+    if (getReportLink()) kick.current?.();
+  }, [options.enabled, options.session, options.turnOffset, options.turns[0]]);
 }
 
 // The element to light for a call: its row, the nearest one holding it that is not inside a closed fold, else the head
 // of the outermost closed fold around it, else its turn's process fold head (or its reply when the fold has none).
 // A turn not mounted gives its index; a call the transcript does not hold gives nothing
-function rowOf(root: Element, id: string, turns: Turn[]): Element | number | undefined {
+export function rowOf(root: Element, id: string, turns: readonly Turn[], turnOffset: number): Element | number | undefined {
   const holders = root.querySelectorAll(`[data-calls~="${CSS.escape(id)}"]`);
   // Ancestors come first in document order: the deepest open one wins
   for (let i = holders.length - 1; i >= 0; i--) {
@@ -142,7 +145,7 @@ function rowOf(root: Element, id: string, turns: Turn[]): Element | number | und
   let turn = -1;
   for (let i = turns.length - 1; i >= 0 && turn < 0; i--) {
     const t = turns[i]!;
-    if (t.role === 'agent' && t.blocks.some(b => b.type === 'tool_call' && b.id === id)) turn = i;
+    if (t.role === 'agent' && t.blocks.some(b => b.type === 'tool_call' && b.id === id)) turn = turnOffset + i;
   }
   if (turn < 0) return undefined;
   const reply = root.querySelector(`[data-part="agent-message"][data-turn="${turn}"]`);

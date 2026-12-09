@@ -5,7 +5,25 @@ import { turnShareMeta } from '../chat/turnActionHelpers';
 import { isContinue } from './Thread';
 import type { ShellProps } from './ShellProps';
 
-type SharingProps = Pick<ShellProps, 'on' | 'activeSessionId' | 'title' | 'agent' | 'agents' | 'controls' | 'modelShapes'>;
+type ShareMetaInput = Pick<ShellProps, 'title' | 'agent' | 'controls' | 'modelShapes'> & { turns: readonly Turn[]; turnOffset: number };
+type SharingProps = Pick<ShellProps, 'on' | 'activeSessionId' | 'title' | 'agent' | 'agents' | 'controls' | 'modelShapes' | 'earlier'>;
+
+export function shareMetaAt({ title, agent, controls, turns, turnOffset, modelShapes }: ShareMetaInput, turnIndex?: number) {
+  const local = turnIndex === undefined ? -1 : turnIndex - turnOffset;
+  const turn = Number.isInteger(local) && local >= 0 && local < turns.length ? turns[local] : undefined;
+  let usage = turn?.role === 'agent' ? turn.usage : undefined;
+  let settings = turn?.role === 'user' ? turn.settings : undefined;
+  if (turn?.role === 'agent') {
+    for (let i = local - 1; i >= 0; i--) {
+      const prev = turns[i];
+      if (prev?.role === 'user' && !isContinue(prev)) { settings = prev.settings; break; }
+    }
+  } else if (turn?.role === 'user') {
+    const next = turns[local + 1];
+    if (next?.role === 'agent') usage = next.usage;
+  }
+  return turnShareMeta({ sessionTitle: title, agent, controls, usage, settings, shapes: modelShapes });
+}
 
 // What a turn's action row and a text selection share: the capture, and the fork and share actions.
 export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: boolean) {
@@ -13,37 +31,21 @@ export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: bo
   // Per-turn actions (copy / fork / share / stats): memoized like the other contexts so a stream push does not re-render consumers
   const [sharePayload, setSharePayload] = useState<SharePayload>();
   useEffect(() => setSharePayload(undefined), [p.activeSessionId]);
-  const shareInputRef = useRef({ title: p.title, agent: p.agent, controls: p.controls, turns, shapes: p.modelShapes });
-  shareInputRef.current = { title: p.title, agent: p.agent, controls: p.controls, turns, shapes: p.modelShapes };
-
-  const shareMetaAt = useCallback((turnIndex?: number) => {
-    const { title, agent, controls, turns, shapes } = shareInputRef.current;
-    const turn = turnIndex !== undefined ? turns[turnIndex] : undefined;
-    let usage = turn?.role === 'agent' ? turn.usage : undefined;
-    let settings = turn?.role === 'user' ? turn.settings : undefined;
-    if (turn?.role === 'agent' && turnIndex !== undefined) {
-      for (let i = turnIndex - 1; i >= 0; i--) {
-        const prev = turns[i];
-        if (prev?.role === 'user' && !isContinue(prev)) { settings = prev.settings; break; }
-      }
-    } else if (turn?.role === 'user' && turnIndex !== undefined) {
-      const next = turns[turnIndex + 1];
-      if (next?.role === 'agent') usage = next.usage;
-    }
-    return turnShareMeta({ sessionTitle: title, agent, controls, usage, settings, shapes });
-  }, []);
+  const shareInput: ShareMetaInput = { title: p.title, agent: p.agent, controls: p.controls, modelShapes: p.modelShapes, turns, turnOffset: p.earlier?.turns ?? 0 };
+  const shareInputRef = useRef(shareInput);
+  shareInputRef.current = shareInput;
 
   const activeSessionRef = useRef(p.activeSessionId);
   activeSessionRef.current = p.activeSessionId;
 
   const shareTurn = useCallback((turnIndex: number, messageEl: HTMLElement) => {
     const sid = activeSessionRef.current;
-    const meta = shareMetaAt(turnIndex);
+    const meta = shareMetaAt(shareInputRef.current, turnIndex);
     void import('../chat/shareCapture').then(m => {
       if (activeSessionRef.current !== sid || !messageEl.isConnected) return;
       setSharePayload({ meta, node: m.cloneMessageContent(messageEl) });
     });
-  }, [shareMetaAt]);
+  }, []);
 
   const shareSelection = useCallback((range: Range) => {
     const sid = activeSessionRef.current;
@@ -52,9 +54,9 @@ export function useShellSharing(p: SharingProps, turns: Turn[], isPluginView: bo
     void import('../chat/shareCapture').then(m => {
       if (activeSessionRef.current !== sid || !frozen.startContainer.isConnected) return;
       const turnIndex = m.turnIndexOfNode(frozen.startContainer) ?? m.turnIndexOfNode(frozen.commonAncestorContainer);
-      setSharePayload({ meta: shareMetaAt(turnIndex), node: m.cloneSelectionContent(frozen) });
+      setSharePayload({ meta: shareMetaAt(shareInputRef.current, turnIndex), node: m.cloneSelectionContent(frozen) });
     });
-  }, [shareMetaAt]);
+  }, []);
 
   // Expose live `controls` and `agents` via getters backed by a ref so model/mode switches never invalidate
   // TurnActionsContext and re-render Thread + every mounted TurnActions across the transcript.
