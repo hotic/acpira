@@ -846,6 +846,56 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn antigravity_lazy_ask_agent_keeps_a_completed_round_at_its_call_row() {
+    use acpira_shared::subagents::{RelayMode, SubagentHarness, SubagentState};
+    use crate::acp::transcript::subagent_tree::RelayOpen;
+
+    let (s, _notices, _dir) = antigravity_session();
+    let update = |u| s.on_update(json!({ "sessionId": "10000000-0000-4000-8000-000000000001", "update": u }));
+    let task = "Check edge cases";
+    let thread = "review-thread";
+    {
+      let mut c = s.core.lock();
+      c.phase.running = true;
+      c.state.turns.push(Turn::Agent(AgentTurn::default()));
+    }
+    update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Summon the reviewer first." } }));
+    update(json!({ "sessionUpdate": "tool_call", "toolCallId": "summon", "kind": "execute", "title": "MCP Tool ask_agent", "status": "pending" }));
+    let node = s.core.lock().tree.relay_open(RelayOpen {
+      parent: None,
+      turn_index: 0,
+      harness: SubagentHarness {
+        agent: "acpira".into(),
+        persona: Some("reviewer".into()),
+        mode: RelayMode::Consult,
+        thread: thread.into(),
+        round: 2,
+        session_id: None,
+        effort: None,
+        group: None,
+      },
+      role: "Reviewer".into(),
+      title: task.into(),
+      task: task.into(),
+      model: None,
+    });
+    // The wrapper's structured input can arrive after the hub starts the round, without repeating the title.
+    update(json!({
+      "sessionUpdate": "tool_call_update", "toolCallId": "summon", "status": "completed",
+      "rawInput": { "ServerName": "acpira_0db272fb", "ToolName": "ask_agent", "Arguments": { "thread": thread, "prompt": task } }
+    }));
+    update(json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Carry on with other work." } }));
+
+    let mut c = s.core.lock();
+    assert_eq!(c.tree.summaries()[0].core.peer.tool_call_id.as_deref(), Some("summon"));
+    c.tree.relay_end(&node, SubagentState::Completed, None);
+    let blocks = &c.state.turns[0].as_agent().unwrap().blocks;
+    assert!(matches!(blocks.as_slice(), [AgentBlock::Thought(_), AgentBlock::ToolCall(row), AgentBlock::Thought(_)]
+      if row.id == "summon" && row.subagent_id.as_deref() == Some(node.as_str())));
+    assert_eq!(c.tree.summaries()[0].core.state, SubagentState::Completed);
+  }
+
+  #[tokio::test]
   async fn antigravity_child_tool_calls_never_split_root_prose_or_open_root_late_reply() {
     let (s, _notices, _dir) = antigravity_session();
     let root = "10000000-0000-4000-8000-000000000001";

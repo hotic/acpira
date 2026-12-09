@@ -14,32 +14,18 @@ use super::texts::wake_text;
 use super::{MAX_WAKES, Owed, PendingCall};
 use crate::acp::session::prompt::Origin;
 use crate::acp::session::{AcpSession, Core};
+use crate::acp::transcript::normalize::{acpira_tool_candidates, mcp_tool_args};
 use crate::acp::transcript::subagent_tree::RouteCtx;
 use crate::acp::transport::process::AgentProcess;
 use crate::i18n::t;
 
-/// The `ask_agent` arguments of a root tool update, when it is Acpira's tool (named like `show_image` per adapter)
-/// The arguments of an `ask_agent` row. `known`: an earlier update of this row already named the tool, so this one
-/// counts even without the name
+/// Whether this update names Acpira's `ask_agent`. The same adapter shapes apply as for other host tools, including
+/// Antigravity's lazy MCP call, whose title alone does not identify the server.
 pub(super) fn names_ask_agent(u: &Value) -> bool {
-  let named = |x: Option<&Value>| x.and_then(Value::as_str).is_some_and(is_ask_name);
-  let factory_ask = u.pointer("/_meta/factory").and_then(Value::as_object).is_some_and(|f| {
-    f.get("source").and_then(Value::as_str) == Some("mcp")
-      && f.get("server").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
-      && f.get("tool").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case(acpira_shared::host_tools::ASK_AGENT))
-  });
-  let raw_tool = u
-    .get("rawInput")
-    .filter(|r| {
-      r.get("server")
-        .and_then(Value::as_str)
-        .is_none_or(|s| s.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
-    })
-    .and_then(|r| r.get("tool"));
-  let colon_ask = u.get("title").and_then(Value::as_str).and_then(|t| t.trim().split_once(": ")).is_some_and(|(s, tool)| {
-    s.trim().eq_ignore_ascii_case(acpira_shared::host_tools::SERVER) && tool.trim().eq_ignore_ascii_case(acpira_shared::host_tools::ASK_AGENT)
-  });
-  named(u.get("title")) || named(u.get("name")) || named(raw_tool) || colon_ask || factory_ask
+  let meta = u.get("_meta").and_then(Value::as_object);
+  let title = u.get("title").and_then(Value::as_str);
+  let raw = u.get("rawInput").and_then(Value::as_object);
+  acpira_tool_candidates(u, meta, title, raw).into_iter().flatten().any(is_ask_name)
 }
 
 /// Whether a tool name is Acpira's `ask_agent` (bare, or the way an adapter prefixes its server)
@@ -49,10 +35,9 @@ pub(super) fn is_ask_name(x: &str) -> bool {
   ASK.is_match(x.trim())
 }
 
-/// The call's arguments, codex-acp's `{ server, tool, arguments }` unwrapped; None while no input arrived yet
-pub(super) fn ask_agent_args(u: &Value) -> Option<Map<String, Value>> {
-  let raw = u.get("rawInput").and_then(Value::as_object)?;
-  Some(raw.get("arguments").and_then(Value::as_object).unwrap_or(raw).clone())
+/// The model's arguments, inside the adapter's wrapper if present; None while no input has arrived
+pub(super) fn ask_agent_args(u: &Value) -> Option<&Map<String, Value>> {
+  mcp_tool_args(u.get("rawInput").and_then(Value::as_object))
 }
 
 impl AcpSession {

@@ -66,7 +66,7 @@ ACP updates → transcript blocks, prompts out. Normalization: `rust/crates/acpi
 - codex-acp's `read-only` mode still lets in-workspace writes through without a card (`acp-agents-compat.md`), so the brief's "do not modify any file" line is what holds a Codex consult.
 - Child traffic is keyed `relay:<thread>`: two CLIs may mint the same session id.
 - `settle("prompt-returned")` leaves running summoned nodes alone (the call may return first).
-- Root rows: `relay_annotate` recognizes `ask_agent` by name before arguments: claude-agent-acp 0.83.0 AIR clients send the first `tool_call` title-only, input in a title-less refinement.
+- Root rows: claude-agent-acp 0.83.0 (AIR) names `ask_agent` before title-less input. `agy` 1.5.26+ wraps identity and arguments in `call_mcp_tool`; decode both to anchor the round.
 - Delivery (`relay_wake`): owed rounds live in memory only, released as an automatic prompt only into a free session with an empty queue. A turn's rounds come back as one batch, as each wake re-reads the caller's context; an `early` round (a race) releases its batch once it ends.
 - Nested follow-ups: a child's round stays open while its own rounds are owed; when it ends anything still owed is voided — the root never receives a grandchild's result.
 - A summoned child's question (`ask_caller` or its CLI's own) goes to its caller only; the user gets the card, waiting mark and notification once that caller cannot answer (`relay_escalate`; a root hands it over by ending its turn unanswered). Permission cards always go to the user. Devin's form has no id, so child forms are remembered per session id.

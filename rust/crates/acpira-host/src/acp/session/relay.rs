@@ -719,6 +719,13 @@ mod tests {
     assert!(names_ask_agent(&claude) && names_ask_agent(&codex) && names_ask_agent(&codex_v2) && !names_ask_agent(&codex_other) && names_ask_agent(&droid) && !names_ask_agent(&droid_other) && !names_ask_agent(&other));
     assert_eq!(ask_agent_args(&claude).unwrap()["agent"], "codex-review");
     assert_eq!(ask_agent_args(&codex).unwrap()["prompt"], "look");
+    let lazy = |server| json!({
+      "toolCallId": "t", "title": "MCP Tool ask_agent", "kind": "execute",
+      "rawInput": { "ServerName": server, "ToolName": "ask_agent", "Arguments": { "agent": "codex-review", "prompt": "look" } }
+    });
+    assert!(names_ask_agent(&lazy("acpira")));
+    assert!(!names_ask_agent(&lazy("other")), "a shared tool name does not make it Acpira's call");
+    assert_eq!(ask_agent_args(&lazy("acpira")).unwrap()["prompt"], "look");
     // claude-agent-acp 0.83.0 refinements carry the grown rawInput without the title
     let refinement = json!({ "toolCallId": "t", "rawInput": { "agent": "codex-review", "prompt": "look" } });
     assert!(!names_ask_agent(&refinement));
