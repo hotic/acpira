@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { anchorOffset, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable } from '../chat/promptStuck';
+import { advanceDownWheel, anchorOffset, DOWN_WHEEL_MS, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable, wheelDeltaPx } from '../chat/promptStuck';
 
 describe('followsBottom', () => {
   it('keeps following when a late scroll event reads a gap left by a second viewport shrink', () => {
@@ -41,6 +41,30 @@ describe('followsBottom', () => {
     // A thought opened at the bottom grows scrollHeight; scrolling down into it must not stay pinned or snap to the tail
     expect(followsBottom({ scrollHeight: 2200, scrollTop: 1120, clientHeight: 900 }, true, 1100, true, false)).toBe(false);
     expect(followsBottom({ scrollHeight: 2200, scrollTop: 1300, clientHeight: 900 }, false, 1120, true, false)).toBe(true);
+  });
+});
+
+describe('advanceDownWheel', () => {
+  it('re-attaches when downward wheel notches accumulate to the bottom even before smooth scroll catches up', () => {
+    const state = { target: -Infinity, at: -Infinity };
+    const el = { scrollHeight: 6100, scrollTop: 4865, clientHeight: 759 };
+    // Remaining distance is 476 px: small downward steps stay detached.
+    expect(advanceDownWheel(state, el, 100, 1000)).toBe(false);
+    expect(advanceDownWheel(state, el, 100, 1010)).toBe(false);
+    // Rapid notches reaching or overshooting the bottom re-attach.
+    expect(advanceDownWheel(state, el, 300, 1020)).toBe(true);
+    expect(state.target).toBe(-Infinity);
+  });
+
+  it('resets accumulated travel after the gesture window expires and converts line/page wheel units', () => {
+    const state = { target: -Infinity, at: -Infinity };
+    const el = { scrollHeight: 2000, scrollTop: 800, clientHeight: 900 };
+    expect(advanceDownWheel(state, el, 200, 1000)).toBe(false);
+    // After DOWN_WHEEL_MS with scrollTop unchanged, a 200 px notch restarts from scrollTop (still 100 px short).
+    expect(advanceDownWheel(state, el, 200, 1000 + DOWN_WHEEL_MS + 1)).toBe(false);
+    expect(wheelDeltaPx(3, 1, 900)).toBe(120);
+    expect(wheelDeltaPx(1, 2, 900)).toBe(900);
+    expect(wheelDeltaPx(53, 0, 900)).toBe(53);
   });
 });
 

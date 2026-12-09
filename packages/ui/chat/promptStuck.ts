@@ -23,6 +23,42 @@ export function followsBottom(el: { scrollHeight: number; scrollTop: number; cli
 // How long after the reader's last wheel, touch, key or pointer release a scroll still counts as theirs (trackpad
 // momentum keeps sending wheel events, so this only has to bridge the gap to the scroll event)
 export const SCROLL_INTENT_MS = 800;
+// Consecutive downward wheel notches within this window accumulate toward the bottom so smooth-scrolling browsers
+// chasing a live growing stream still re-attach once the user's wheel travel reaches the tail.
+export const DOWN_WHEEL_MS = 300;
+// Shield a downward-wheel re-attach from trailing compositor scroll ticks queued for that same wheel gesture.
+export const REATTACH_SETTLE_MS = 250;
+
+export function wheelDeltaPx(deltaY: number, deltaMode: number, clientHeight: number): number {
+  if (deltaMode === 1) return deltaY * 40;
+  if (deltaMode === 2) return deltaY * clientHeight;
+  return deltaY;
+}
+
+export interface DownWheelState {
+  target: number;
+  at: number;
+}
+
+// Advance accumulated downward wheel travel; returns true once the reader's wheel has reached or passed the bottom.
+export function advanceDownWheel(
+  state: DownWheelState,
+  el: { scrollHeight: number; scrollTop: number; clientHeight: number },
+  deltaPx: number,
+  now: number,
+): boolean {
+  if (deltaPx <= 0) return false;
+  const maxTop = el.scrollHeight - el.clientHeight;
+  if (maxTop <= 0) return false;
+  const base = now - state.at <= DOWN_WHEEL_MS ? Math.max(state.target, el.scrollTop) : el.scrollTop;
+  state.target = base + deltaPx;
+  state.at = now;
+  if (state.target >= maxTop - 1) {
+    state.target = -Infinity;
+    return true;
+  }
+  return false;
+}
 
 function isElementNode(value: unknown): value is Element {
   return typeof Element !== 'undefined'

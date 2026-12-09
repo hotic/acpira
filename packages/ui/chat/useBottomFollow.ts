@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
 import { clearSelfScroll, markSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
-import { anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, SCROLL_INTENT_MS, scrollerUsable, type ReadingAnchor } from './promptStuck';
+import { advanceDownWheel, anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, REATTACH_SETTLE_MS, SCROLL_INTENT_MS, scrollerUsable, wheelDeltaPx, type DownWheelState, type ReadingAnchor } from './promptStuck';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
 const REWRAP_SETTLE_MS = 100;
@@ -196,6 +196,16 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     // still reports the old bottom. Let the wheel move away before another scroll or resize can re-arm the follow.
     let pendingWheelUp = false;
     const awaitingWheel = () => pendingWheelUp && !pinned.current && intent();
+    // Smooth-scrolling browsers clamp a downward wheel's target to the scrollHeight at wheel time, so chasing a
+    // rapidly streaming tail can stall 40-150 px short of the new bottom. Track downward wheel travel and re-attach
+    // as soon as the user's wheel reaches the bottom, shielding against trailing ticks of that same wheel animation.
+    const downWheel: DownWheelState = { target: -Infinity, at: -Infinity };
+    let reattachedUntil = -Infinity;
+    const clearDownWheel = () => {
+      downWheel.target = -Infinity;
+      downWheel.at = -Infinity;
+      reattachedUntil = -Infinity;
+    };
     // The content's width as the observer last reported it: a scroll that finds another one comes from a re-wrap the
     // observer has not reported yet
     let seenWidth = -1;
@@ -240,6 +250,12 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       }
       metrics.scrollHeight = el.scrollHeight;
       metrics.scrollTop = el.scrollTop;
+      if (was && performance.now() < reattachedUntil) {
+        if (metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight > 1) pin(true);
+        lastTop = el.scrollTop;
+        return;
+      }
+      if (!was && metrics.scrollTop < lastTop - 1) downWheel.target = -Infinity;
       const next = followsBottom(metrics, was, lastTop, user, untouched.current);
       if (next && awaitingWheel()) return;
       pendingWheelUp = false;
@@ -260,6 +276,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     let seenTop = el.scrollTop;
     const touched = () => {
       clearSelfScroll(el);
+      clearDownWheel();
       pendingWheelUp = false;
       untouched.current = false;
       intentAt = holding.current = performance.now();
@@ -293,25 +310,43 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       released();
     };
     // A wheel over a nested scrollport (thought, command output, code) scrolls that box first, not the thread.
-    const takesWheel = (event: WheelEvent) => {
+    const takesWheel = (event: WheelEvent, down = false) => {
       for (let node = event.target as Element | null; node && node !== el; node = node.parentElement) {
-        if (node.scrollTop <= 0 || node.scrollHeight <= node.clientHeight) continue;
+        if (node.scrollHeight <= node.clientHeight) continue;
+        const canScroll = down ? node.scrollHeight - node.scrollTop - node.clientHeight > 1 : node.scrollTop > 0;
+        if (!canScroll) continue;
         const overflowY = overflowYOf(node);
         if (overflowY === 'auto' || overflowY === 'scroll') return false;
       }
-      return el.scrollTop > 0;
+      return down ? el.scrollHeight > el.clientHeight : el.scrollTop > 0;
     };
     // A history slice can prepend before the wheel's scroll event arrives, making the corrected offset look like a
     // downward scroll. Release on upward wheel intent itself, but only when the thread takes the vertical gesture.
+    // Conversely, a downward wheel whose travel reaches the bottom re-attaches even while a stream keeps growing.
     const moved = (event: WheelEvent | TouchEvent) => {
       clearSelfScroll(el);
-      intentAt = performance.now();
+      const now = performance.now();
+      intentAt = now;
       anchor = undefined;
       pendingWheelUp = false;
-      if ('deltaY' in event && event.deltaY < 0 && !event.ctrlKey && Math.abs(event.deltaY) >= Math.abs(event.deltaX) && takesWheel(event)) {
-        pendingWheelUp = true;
-        pinned.current = false;
-        follow.set(false);
+      if ('deltaY' in event && !event.ctrlKey && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+        if (event.deltaY < 0) {
+          clearDownWheel();
+          if (takesWheel(event)) {
+            pendingWheelUp = true;
+            pinned.current = false;
+            follow.set(false);
+          }
+        } else if (event.deltaY > 0 && !pinned.current && scrollerUsable(el) && takesWheel(event, true)) {
+          const step = wheelDeltaPx(event.deltaY, event.deltaMode, el.clientHeight);
+          if (advanceDownWheel(downWheel, el, step, now)) {
+            pinned.current = true;
+            untouched.current = true;
+            reattachedUntil = now + REATTACH_SETTLE_MS;
+            follow.set(true);
+            pin(true);
+          }
+        }
       }
     };
     // A fold opened or closed by hand changes scrollHeight without firing a scroll event: sync the bottom state so
@@ -368,7 +403,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       seenTop = el.scrollTop;
       if (!rewrap || pinned.current) refreshReadAfterGrowth(true);
     };
-    const touchStart = () => { clearSelfScroll(el); };
+    const touchStart = () => { clearSelfScroll(el); clearDownWheel(); };
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('pointerdown', pressed, { passive: true });
     el.addEventListener('keydown', typed);
