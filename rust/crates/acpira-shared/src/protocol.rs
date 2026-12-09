@@ -985,6 +985,7 @@ pub enum WebviewMsg {
   },
   /// `patches`: the page applies `sessionPatch` messages (the real webview always does; scripts and tests take whole views)
   /// `listPatches`: the page applies `sessionsPatch` messages (the paired phone, where the whole list is costly)
+  /// `textAppends`: the page applies `sessionPatch.textAppend` suffixes; needs `patches`
   /// `window`: the page takes a session view that starts at its tail (`SessionView.earlier`) and asks for the rest with
   /// `loadEarlier` (the paired phone, where a long transcript neither fits the link nor is worth its wait); needs `patches`
   Ready {
@@ -992,6 +993,8 @@ pub enum WebviewMsg {
     patches: bool,
     #[serde(default)]
     list_patches: bool,
+    #[serde(default, rename = "textAppends", skip_serializing_if = "crate::transcript::is_false")]
+    text_appends: bool,
     #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
     window: bool,
   },
@@ -1675,9 +1678,12 @@ mod tests {
     let m: WebviewMsg = serde_json::from_str(r#"{"type":"openFile","sessionId":"s","path":"a.ts","line":3}"#).unwrap();
     assert!(matches!(m, WebviewMsg::OpenFile { line: Some(3), .. }));
     let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready"}"#).unwrap();
-    assert_eq!(r, WebviewMsg::Ready { patches: false, list_patches: false, window: false });
+    assert_eq!(r, WebviewMsg::Ready { patches: false, list_patches: false, text_appends: false, window: false });
     let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready","patches":true}"#).unwrap();
-    assert_eq!(r, WebviewMsg::Ready { patches: true, list_patches: false, window: false });
+    assert_eq!(r, WebviewMsg::Ready { patches: true, list_patches: false, text_appends: false, window: false });
+    assert!(serde_json::to_value(&r).unwrap().get("textAppends").is_none());
+    let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready","patches":true,"textAppends":true}"#).unwrap();
+    assert!(matches!(r, WebviewMsg::Ready { patches: true, text_appends: true, .. }));
   }
 
   #[test]

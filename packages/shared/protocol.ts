@@ -503,7 +503,8 @@ export type WebviewMsg =
   // patches: the page applies sessionPatch messages; without it every push is the whole view
   // window: the page takes a session view that starts at its tail (SessionView.earlier) and asks for the rest with
   // loadEarlier (the paired phone); needs patches
-  | { type: 'ready'; patches?: boolean; listPatches?: boolean; window?: boolean }
+  // textAppends: the page applies sessionPatch.textAppend suffixes; needs patches
+  | { type: 'ready'; patches?: boolean; listPatches?: boolean; window?: boolean; textAppends?: boolean }
   // The part of the session right ahead of what the page holds, answered with one sessionEarlier
   | { type: 'loadEarlier'; sessionId: string }
   // A sessionPatch did not fit the view the page holds: the host sends the whole view again

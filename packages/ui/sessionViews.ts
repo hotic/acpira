@@ -1,5 +1,5 @@
 import { reuse } from '@acpira/shared/reuse';
-import { applySessionPatch, type SessionPatch } from '@acpira/shared/sessionPatch';
+import { applySessionPatch, hasTextDelta, type SessionPatch } from '@acpira/shared/sessionPatch';
 import type { AgentTurn, SessionView } from '@acpira/shared/transcript';
 
 // Sessions whose last view the page keeps after switching away. At least the host's SENT_VIEWS_MAX
@@ -120,7 +120,8 @@ function reusePatch(base: SessionView, next: SessionView, patch: SessionPatch): 
     const turn = turns[i]!;
     let kept = turn;
     if (i === keep && patch.keepBlocks !== undefined && previous?.role === 'agent' && turn.role === 'agent') {
-      kept = reuseBlockTail(previous, turn, turn.blocks.length - (patch.blocks?.length ?? 0));
+      // A delta can change the last kept block even when its markdown did not grow.
+      kept = reuseBlockTail(previous, turn, patch.keepBlocks - Number(hasTextDelta(patch)));
     } else if (previous !== undefined) {
       kept = reuse(previous, turn);
     }

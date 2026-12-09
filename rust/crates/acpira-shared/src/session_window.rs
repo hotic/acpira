@@ -15,7 +15,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::protocol::RawJson;
-use crate::session_patch::{PartsRef, PatchRef, Pieces, diff, raw, splice_items};
+use crate::session_patch::{DiffOptions, PartsRef, Pieces, diff_with_options, raw, splice_items};
 
 /// Encoded bytes of turns a windowed view opens with, and one `sessionEarlier` carries. A single block or an uncut turn
 /// larger than this still goes whole: something must be shown
@@ -152,20 +152,28 @@ pub fn window_view<'a>(parts: impl Into<PartsRef<'a>>, at: Earlier) -> Option<Ra
 /// None when the change reaches ahead of the window or the patch is larger than a fresh window: the page then gets
 /// `next` opened at its tail again
 pub fn window_patch<'a>(prev: impl Into<PartsRef<'a>>, next: impl Into<PartsRef<'a>>, at: Earlier, budget: usize) -> Option<RawJson> {
-  let (prev, next) = (prev.into(), next.into());
+  window_patch_with_options(prev.into(), next.into(), at, budget, DiffOptions::default())
+}
+
+pub(crate) fn window_patch_with_options(prev: PartsRef<'_>, next: PartsRef<'_>, at: Earlier, budget: usize, options: DiffOptions) -> Option<RawJson> {
   let head = stamp(next.head, at);
-  let mut p: PatchRef<'_> = diff(prev, next)?;
+  let mut p = diff_with_options(prev, next, options)?;
   if p.keep < at.turns {
     return None;
   }
   // The cut turn changed: only a block-level change behind the cut reaches the page as one
   if p.keep == at.turns && at.blocks > 0 {
-    let kept = p.keep_blocks?;
-    p.keep_blocks = Some(kept.checked_sub(at.blocks)?);
+    let kept = p.keep_blocks?.checked_sub(at.blocks)?;
+    if kept == 0 && p.has_text_delta() {
+      return None;
+    }
+    p.keep_blocks = Some(kept);
   }
   p.keep -= at.turns;
   p.view = &head;
-  let size = p.turns.iter().map(|t| t.get().len()).sum::<usize>() + p.blocks.iter().flatten().map(|b| b.get().len()).sum::<usize>();
+  let size = p.turns.iter().map(|t| t.get().len()).sum::<usize>()
+    + p.blocks.iter().flatten().map(|b| b.get().len()).sum::<usize>()
+    + p.text_delta_bytes();
   (size <= budget).then(|| RawJson::new(&p))
 }
 
@@ -398,6 +406,69 @@ mod tests {
     let p = value(&window_patch(&prev, &next, at, 1 << 20).unwrap());
     assert_eq!((p["keep"].clone(), p["keepBlocks"].clone()), (json!(0), json!(0)));
     assert_eq!(p["blocks"], json!([{ "type": "text", "markdown": "yz" }]));
+  }
+
+  #[test]
+  fn text_suffix_survives_only_when_its_target_is_held_and_its_payload_fits() {
+    let options = DiffOptions { text_appends: true };
+    let prev = parts(1, vec![user("u"), agent(&["cut", "held", "tail"])]);
+    let next = parts(2, vec![user("u"), agent(&["cut", "held😀", "tail"])]);
+    let patch = |blocks, budget| window_patch_with_options((&prev).into(), (&next).into(), Earlier { turns: 1, blocks }, budget, options);
+    let p = value(&patch(1, 300).unwrap());
+    assert_eq!(p["keep"], 0);
+    assert_eq!(p["keepBlocks"], 1);
+    assert_eq!(p["textAppend"], "😀");
+    assert_eq!(p["blocks"], json!([{"type":"text", "markdown":"tail"}]));
+    assert!(patch(2, 300).is_none(), "the changed block was cut out of the held window");
+    assert!(patch(3, 300).is_none());
+    let parsed = diff_with_options((&prev).into(), (&next).into(), options).unwrap();
+    let head_and_blocks: usize = parsed.turns.iter().chain(parsed.blocks.iter().flatten()).map(|r| r.get().len()).sum();
+    assert!(patch(1, head_and_blocks).is_none(), "the suffix's encoded bytes count toward the budget");
+    assert!(patch(1, head_and_blocks + 6).is_some());
+  }
+
+  #[test]
+  fn streaming_only_patch_respects_the_cut_and_the_wire_budget() {
+    let turns = |streaming: Option<bool>| vec![user("u"), serde_json::from_value(json!({
+      "role":"agent", "blocks":[{"type":"text", "markdown":"cut"}, {"type":"text", "markdown":"keep", "streaming":streaming}]
+    })).unwrap()];
+    let prev = parts(1, turns(Some(true)));
+    let next = parts(2, turns(None));
+    let options = DiffOptions { text_appends: true };
+    for (from, to, flag) in [(&prev, &next, false), (&next, &prev, true)] {
+      let patch = |blocks, budget| window_patch_with_options(from.into(), to.into(), Earlier { turns: 1, blocks }, budget, options);
+      let parsed = diff_with_options(from.into(), to.into(), options).unwrap();
+      let head_bytes = parsed.turns[0].get().len();
+      let budget = head_bytes + format!(",\"textStreaming\":{flag}").len();
+      let p = value(&patch(1, budget).unwrap());
+      assert_eq!(p["keepBlocks"], 1);
+      assert_eq!(p["textStreaming"], flag);
+      assert_eq!(p["blocks"], json!([]));
+      assert!(p.get("textAppend").is_none());
+      assert!(patch(1, budget - 1).is_none());
+      assert!(patch(2, budget).is_none());
+    }
+  }
+
+  #[test]
+  fn a_text_end_stamp_counts_toward_budget_and_needs_its_target() {
+    let ended_at = 1_796_832_382_076_i64;
+    let prev = parts(1, vec![user("u"), agent(&["cut", "held"])]);
+    let next = parts(2, vec![user("u"), serde_json::from_value(json!({
+      "role":"agent", "blocks":[{"type":"text", "markdown":"cut"}, {"type":"text", "markdown":"held", "endedAt":ended_at}]
+    })).unwrap()]);
+    let options = DiffOptions { text_appends: true };
+    let patch = |blocks, budget| window_patch_with_options((&prev).into(), (&next).into(), Earlier { turns: 1, blocks }, budget, options);
+    let parsed = diff_with_options((&prev).into(), (&next).into(), options).unwrap();
+    let budget = parsed.turns[0].get().len() + format!(",\"textEndedAt\":{ended_at}").len();
+    let p = value(&patch(1, budget).unwrap());
+    assert_eq!(p["keepBlocks"], 1);
+    assert_eq!(p["textEndedAt"], ended_at);
+    assert_eq!(p["blocks"], json!([]));
+    assert!(p.get("textAppend").is_none());
+    assert!(p.get("textStreaming").is_none());
+    assert!(patch(1, budget - 1).is_none());
+    assert!(patch(2, budget).is_none());
   }
 
   #[test]

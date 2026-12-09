@@ -3,7 +3,7 @@ import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from '.
 // The changes since the session view a page was sent last (mirror of rust/crates/acpira-shared/src/session_patch.rs). The
 // page keeps turns[0..keep) of the view at rev `base` and takes `turns` after them; with keepBlocks, turns[0] is the head of
 // turn `keep` (its blocks empty) and that turn's blocks are the first keepBlocks of the base turn followed by `blocks`.
-// `view` is the whole view apart from its turns
+// The text delta fields modify the last kept block, which must be text. `view` is the whole view apart from its turns.
 export interface SessionPatch {
   id: string;
   base: number;
@@ -12,6 +12,40 @@ export interface SessionPatch {
   turns: Turn[];
   keepBlocks?: number;
   blocks?: AgentBlock[];
+  textAppend?: string;
+  // True starts streaming, false removes the field, and 'sealed' sets it to explicit false.
+  textStreaming?: boolean | 'sealed';
+  // Only stamps a missing endedAt; a rewrite or removal uses a replacement block.
+  textEndedAt?: number;
+}
+
+type TextDelta = Pick<SessionPatch, 'textAppend' | 'textStreaming' | 'textEndedAt'>;
+
+export function hasTextDelta({ textAppend, textStreaming, textEndedAt }: TextDelta): boolean {
+  return textAppend !== undefined || textStreaming !== undefined || textEndedAt !== undefined;
+}
+
+function applyBlockTail(base: AgentBlock[], keep: number, p: SessionPatch): AgentBlock[] | undefined {
+  const { blocks: extra, textAppend, textStreaming, textEndedAt } = p;
+  if (!Number.isSafeInteger(keep) || keep < 0 || base.length < keep) return undefined;
+  const extraLen = extra?.length ?? 0;
+  const blocks = new Array<AgentBlock>(keep + extraLen);
+  for (let i = 0; i < keep; i++) blocks[i] = base[i]!;
+  if (hasTextDelta(p)) {
+    const prev = base[keep - 1];
+    if (keep === 0 || prev?.type !== 'text' || (textAppend !== undefined && typeof textAppend !== 'string') ||
+      (textStreaming !== undefined && typeof textStreaming !== 'boolean' && textStreaming !== 'sealed') ||
+      (textEndedAt !== undefined && (prev.endedAt !== undefined || !Number.isSafeInteger(textEndedAt)))) return undefined;
+    const next = { ...prev };
+    if (textAppend !== undefined) next.markdown += textAppend;
+    if (textStreaming === true) next.streaming = true;
+    else if (textStreaming === false) delete next.streaming;
+    else if (textStreaming === 'sealed') next.streaming = false;
+    if (textEndedAt !== undefined) next.endedAt = textEndedAt;
+    blocks[keep - 1] = next;
+  }
+  for (let i = 0; i < extraLen; i++) blocks[keep + i] = extra![i]!;
+  return blocks;
 }
 
 // The view a patch leads to, or undefined when the page does not hold the view it was computed against
@@ -24,13 +58,12 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
   if (p.keepBlocks !== undefined) {
     const base = current.turns[p.keep];
     const head = p.turns[0];
-    if (base?.role !== 'agent' || head?.role !== 'agent' || base.blocks.length < p.keepBlocks) return undefined;
-    const extra = p.blocks;
-    const extraLen = extra ? extra.length : 0;
-    const blocks = new Array<AgentBlock>(p.keepBlocks + extraLen);
-    for (let i = 0; i < p.keepBlocks; i++) blocks[i] = base.blocks[i]!;
-    for (let i = 0; i < extraLen; i++) blocks[p.keepBlocks + i] = extra![i]!;
+    if (base?.role !== 'agent' || head?.role !== 'agent') return undefined;
+    const blocks = applyBlockTail(base.blocks, p.keepBlocks, p);
+    if (!blocks) return undefined;
     patchedHead = { ...head, blocks };
+  } else if (hasTextDelta(p)) {
+    return undefined;
   }
   const turns = new Array<Turn>(p.keep + tailLen);
   for (let i = 0; i < p.keep; i++) turns[i] = current.turns[i]!;
@@ -72,32 +105,36 @@ export function applySessionsPatch(held: readonly SessionSummary[], rev: number,
 // chain. Lets a queue that is behind hold one patch instead of a growing run of them
 export function mergeSessionPatches(a: SessionPatch, b: SessionPatch): SessionPatch | undefined {
   if (a.id !== b.id || b.base !== a.view.rev) return undefined;
+  if ([a, b].some(p => hasTextDelta(p) && (p.keepBlocks === undefined || p.keepBlocks < 1))) return undefined;
   // b does not reach into what a changed: a's base view carries it
   if (b.keep < a.keep) return { ...b, base: a.base };
-  if (b.keep === a.keep) {
-    if (b.keepBlocks === undefined) return { ...b, base: a.base };
-    const head = a.turns[0];
-    if (head?.role !== 'agent') return undefined;
-    // a sent turn `keep` whole: b's kept blocks are a's
-    if (a.keepBlocks === undefined) {
-      if (head.blocks.length < b.keepBlocks) return undefined;
-      return { ...b, base: a.base, keepBlocks: undefined, blocks: undefined, turns: [{ ...b.turns[0] as AgentTurn, blocks: head.blocks.slice(0, b.keepBlocks).concat(b.blocks ?? []) }, ...b.turns.slice(1)] };
-    }
-    // both kept blocks of the base turn: the shorter run is what the base still has to supply
-    if (b.keepBlocks <= a.keepBlocks) return { ...b, base: a.base };
-    const extra = b.keepBlocks - a.keepBlocks;
-    if ((a.blocks ?? []).length < extra) return undefined;
-    return { ...b, base: a.base, keepBlocks: a.keepBlocks, blocks: (a.blocks ?? []).slice(0, extra).concat(b.blocks ?? []) };
-  }
-  // b keeps some of a's turns: those come from a's tail, whose first entry may still lean on the base view
   const j = b.keep - a.keep;
+  if (j === 0 && b.keepBlocks === undefined) return { ...b, base: a.base };
+  if (j === 0 && a.keepBlocks !== undefined && b.keepBlocks !== undefined) {
+    if (b.keepBlocks < a.keepBlocks) return { ...b, base: a.base };
+    // Both target the same block, or b just retains a's text change while changing later blocks.
+    if (b.keepBlocks === a.keepBlocks) {
+      const textAppend = a.textAppend === undefined ? b.textAppend : a.textAppend + (b.textAppend ?? '');
+      if (a.textEndedAt !== undefined && b.textEndedAt !== undefined) return undefined;
+      return { ...b, base: a.base, textAppend, textStreaming: b.textStreaming ?? a.textStreaming, textEndedAt: b.textEndedAt ?? a.textEndedAt };
+    }
+    // b's kept tail comes from blocks a supplied, so apply its text change to that tail directly.
+    const blocks = applyBlockTail(a.blocks ?? [], b.keepBlocks - a.keepBlocks, b);
+    if (!blocks) return undefined;
+    return { ...b, base: a.base, keepBlocks: a.keepBlocks, blocks, textAppend: a.textAppend,
+      textStreaming: a.textStreaming, textEndedAt: a.textEndedAt };
+  }
+  // b keeps some of a's turns, or patches a turn that a supplied whole.
   if (a.turns.length < j) return undefined;
   let turns = b.turns;
   if (b.keepBlocks !== undefined) {
     const from = a.turns[j];
     const head = b.turns[0];
-    if (from?.role !== 'agent' || head?.role !== 'agent' || from.blocks.length < b.keepBlocks) return undefined;
-    turns = [{ ...head, blocks: from.blocks.slice(0, b.keepBlocks).concat(b.blocks ?? []) }, ...b.turns.slice(1)];
+    if (from?.role !== 'agent' || head?.role !== 'agent') return undefined;
+    const blocks = applyBlockTail(from.blocks, b.keepBlocks, b);
+    if (!blocks) return undefined;
+    turns = [{ ...head, blocks }, ...b.turns.slice(1)];
   }
-  return { id: b.id, base: a.base, view: b.view, keep: a.keep, turns: a.turns.slice(0, j).concat(turns), keepBlocks: a.keepBlocks, blocks: a.blocks };
+  return { id: b.id, base: a.base, view: b.view, keep: a.keep, turns: a.turns.slice(0, j).concat(turns),
+    keepBlocks: a.keepBlocks, blocks: a.blocks, textAppend: a.textAppend, textStreaming: a.textStreaming, textEndedAt: a.textEndedAt };
 }

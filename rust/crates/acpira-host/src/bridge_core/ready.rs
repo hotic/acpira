@@ -9,7 +9,7 @@ use acpira_shared::session_window::VIEW_WINDOW_BYTES;
 use super::{BridgeCore, HOST_VIEW_WAIT, spawn_on};
 
 impl BridgeCore {
-  pub(super) async fn on_ready(self: &Arc<Self>, patches: bool, list_patches: bool, window: bool) -> anyhow::Result<()> {
+  pub(super) async fn on_ready(self: &Arc<Self>, patches: bool, list_patches: bool, text_appends: bool, window: bool) -> anyhow::Result<()> {
     let (manager, platform) = (&self.manager, &self.platform);
     self.patches.store(patches, std::sync::atomic::Ordering::Release);
     // A window moves with the patches that follow it: without them every push would open it again
@@ -51,6 +51,7 @@ impl BridgeCore {
     // change) waits in `deliver` and goes as a patch against init's view. Before, it found no base yet and went whole,
     // a second copy of a long transcript just before init
     let mut sent = self.sent.lock();
+    self.text_appends.store(text_appends && patches, std::sync::atomic::Ordering::Release);
     self.ready.store(true, std::sync::atomic::Ordering::Release);
     let (whole, active_parts) = match manager.session_msg(self.viewer.active_id().as_deref()) {
       Some(HostMsg::Session { session, parts, .. }) => (Some(session), parts),

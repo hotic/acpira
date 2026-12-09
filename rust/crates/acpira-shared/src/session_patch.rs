@@ -1,16 +1,16 @@
 //! Session view patches (mirror of packages/shared/sessionPatch.ts). A view is encoded turn by turn once per change; a viewer that
 //! already holds the previous encoding gets only the turns from the first one that differs, and for a changed last agent turn
-//! only the blocks from the first one that differs. Streaming into a long conversation then costs the size of the tail, not
-//! the size of the whole transcript, on every hop (sidecar stdout, the extension host, Remote-SSH, the webview)
+//! only the blocks from the first one that differs. Opted-in viewers can receive just appended markdown, a streaming
+//! flag change or an end timestamp for the first changed text block.
 
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use std::sync::{Arc, OnceLock};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::protocol::RawJson;
-use crate::session_window::{self, Earlier, window_patch};
+use crate::session_window::{self, Earlier, window_patch_with_options};
 use crate::transcript::Turn;
 
 /// The last visible turn when it is an agent turn: the turn with `blocks` emptied, and every block on its own
@@ -704,6 +704,186 @@ pub(crate) struct PatchRef<'a> {
   pub(crate) keep_blocks: Option<usize>,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub(crate) blocks: Option<Vec<&'a RawValue>>,
+  /// A JSON string to append to the markdown of the last kept block.
+  #[serde(rename = "textAppend", skip_serializing_if = "Option::is_none")]
+  pub(crate) text_append: Option<Box<RawValue>>,
+  /// A streaming state change on the last kept text block.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  text_streaming: Option<StreamingDelta>,
+  /// A newly stamped `endedAt` on the last kept text block.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  text_ended_at: Option<i64>,
+}
+
+impl PatchRef<'_> {
+  pub(crate) fn has_text_delta(&self) -> bool {
+    self.text_append.is_some() || self.text_streaming.is_some() || self.text_ended_at.is_some()
+  }
+
+  pub(crate) fn text_delta_bytes(&self) -> usize {
+    self.text_append.as_ref().map_or(0, |s| s.get().len())
+      + self.text_streaming.map_or(0, |s| ",\"textStreaming\":".len() + match s {
+        StreamingDelta::Set => "true".len(),
+        StreamingDelta::Clear => "false".len(),
+        StreamingDelta::Seal => "\"sealed\"".len(),
+      })
+      + self.text_ended_at.map_or(0, |at| {
+        let digits = at.unsigned_abs().checked_ilog10().unwrap_or(0) as usize + 1;
+        ",\"textEndedAt\":".len() + digits + usize::from(at < 0)
+      })
+  }
+}
+
+/// Optional patch features negotiated by the viewer.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DiffOptions {
+  pub text_appends: bool,
+}
+
+#[derive(Deserialize)]
+struct TextParts<'a> {
+  #[serde(rename = "type")]
+  kind: &'a str,
+  #[serde(borrow)]
+  markdown: &'a RawValue,
+  #[serde(default, borrow)]
+  streaming: Option<&'a RawValue>,
+  #[serde(default, borrow, rename = "endedAt")]
+  ended_at: Option<&'a RawValue>,
+}
+
+impl<'a> TextParts<'a> {
+  fn read(json: &'a str) -> Option<Self> {
+    // Borrow the JSON fields without unescaping or allocating the accumulated markdown.
+    if !json.starts_with('{') {
+      return None;
+    }
+    let p: Self = serde_json::from_str(json).ok()?;
+    (p.kind == "text").then_some(p)
+  }
+}
+
+// Split around a borrowed field value at its actual offset, even if the same bytes occur elsewhere.
+fn around<'a>(json: &'a str, value: &str) -> Option<(&'a str, &'a str)> {
+  let start = (value.as_ptr() as usize).checked_sub(json.as_ptr() as usize)?;
+  let (before, rest) = json.split_at_checked(start)?;
+  Some((before, rest.strip_prefix(value)?))
+}
+
+fn member_span(json: &str, key: &str, value: Option<&RawValue>) -> Option<(Range<usize>, bool)> {
+  let Some(value) = value else { return Some((0..0, false)) };
+  let (before, after) = around(json, value.get())?;
+  Some((before.strip_suffix(key)?.len()..json.len() - after.len(), true))
+}
+
+// Compare the bytes around markdown and the exact top-level members being changed. Never search inside a string or
+// a nested object for a key, and never copy the accumulated markdown to remove it.
+fn text_metadata<'a>(json: &'a str, p: &TextParts<'a>, skip_streaming: bool, skip_ended_at: bool) -> Option<impl Iterator<Item = u8> + 'a> {
+  let (before, after) = around(json, p.markdown.get())?;
+  let mut spans = [
+    (before.len()..json.len() - after.len(), false),
+    member_span(json, "\"streaming\":", if skip_streaming { p.streaming } else { None })?,
+    member_span(json, "\"endedAt\":", if skip_ended_at { p.ended_at } else { None })?,
+  ];
+  spans.sort_unstable_by_key(|(range, _)| range.start);
+  let skip_first = spans.iter().any(|(range, member)| *member && range.start == 1);
+  let mut kept = [""; 4];
+  let mut at = 0;
+  for ((span, member), piece) in spans.into_iter().zip(&mut kept) {
+    let prefix = json.get(at..span.start)?;
+    *piece = if member && span.start != 1 { prefix.strip_suffix(',')? } else { prefix };
+    at = span.end;
+  }
+  kept[3] = json.get(at..)?;
+  // An omitted first member has no preceding comma. Drop the first remaining separator instead, even when two
+  // adjacent leading members were omitted.
+  if skip_first {
+    let first = kept.iter_mut().find(|piece| !piece.is_empty() && **piece != "{")?;
+    *first = first.strip_prefix(',')?;
+  }
+  Some(kept.into_iter().flat_map(str::bytes))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamingDelta {
+  Set,
+  Clear,
+  Seal,
+}
+
+impl Serialize for StreamingDelta {
+  fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+    match self {
+      Self::Set => serializer.serialize_bool(true),
+      Self::Clear => serializer.serialize_bool(false),
+      // The live normalizer writes explicit false on seal; that is distinct from a missing property.
+      Self::Seal => serializer.serialize_str("sealed"),
+    }
+  }
+}
+
+#[derive(Default)]
+struct TextDelta {
+  append: Option<Box<RawValue>>,
+  streaming: Option<StreamingDelta>,
+  ended_at: Option<i64>,
+}
+
+fn markdown_interior(json: &str) -> Option<&str> {
+  json.strip_prefix('"')?.strip_suffix('"')
+}
+
+fn text_delta(old: &RawValue, new: &RawValue) -> Option<TextDelta> {
+  let (old, new) = (old.get(), new.get());
+  let p = TextParts::read(old)?;
+  let (before, after) = around(old, p.markdown.get())?;
+  let prefix = markdown_interior(p.markdown.get())?;
+  // The common append path only parses the old block. Validating the suffix rules out any extra JSON fields.
+  if let Some(suffix) = new.strip_prefix(before).and_then(|s| s.strip_suffix(after)).and_then(markdown_interior).and_then(|s| s.strip_prefix(prefix))
+    && let Some(append) = encode_suffix(suffix)
+  {
+    return Some(TextDelta { append: Some(append), ..TextDelta::default() });
+  }
+  let q = TextParts::read(new)?;
+  let suffix = markdown_interior(q.markdown.get())?.strip_prefix(prefix)?;
+  let streaming = match (p.streaming.map(RawValue::get), q.streaming.map(RawValue::get)) {
+    (a, b) if a == b => None,
+    (None | Some("false"), Some("true")) => Some(StreamingDelta::Set),
+    (Some("true" | "false"), None) => Some(StreamingDelta::Clear),
+    (None | Some("true"), Some("false")) => Some(StreamingDelta::Seal),
+    _ => return None,
+  };
+  let ended_at = match (p.ended_at.map(RawValue::get), q.ended_at.map(RawValue::get)) {
+    (a, b) if a == b => None,
+    (None, Some(at)) => {
+      let at = serde_json::from_str::<i64>(at).ok()?;
+      // A timestamp on the wire must survive a JavaScript number without rounding.
+      if at.unsigned_abs() >= 1_u64 << 53 {
+        return None;
+      }
+      Some(at)
+    }
+    _ => return None,
+  };
+  if streaming.is_none() && ended_at.is_none()
+    || !text_metadata(old, &p, streaming.is_some(), false)?.eq(text_metadata(new, &q, streaming.is_some(), ended_at.is_some())?)
+  {
+    return None;
+  }
+  let append = if suffix.is_empty() { None } else { Some(encode_suffix(suffix)?) };
+  Some(TextDelta { append, streaming, ended_at })
+}
+
+fn encode_suffix(suffix: &str) -> Option<Box<RawValue>> {
+  if suffix.is_empty() {
+    return None;
+  }
+  let encoded = format!("\"{suffix}\"");
+  // Raw JSON validation alone accepts unpaired surrogate escapes; an append must decode to a UTF-8 string.
+  if suffix.contains("\\u") && serde_json::from_str::<String>(&encoded).is_err() {
+    return None;
+  }
+  RawValue::from_string(encoded).ok()
 }
 
 pub fn common_prefix(a: &[Box<RawValue>], b: &[Box<RawValue>]) -> usize {
@@ -716,28 +896,41 @@ pub fn session_patch<'a>(prev: impl Into<PartsRef<'a>>, next: impl Into<PartsRef
 }
 
 pub(crate) fn diff<'a>(prev: PartsRef<'a>, next: PartsRef<'a>) -> Option<PatchRef<'a>> {
+  diff_with_options(prev, next, DiffOptions::default())
+}
+
+pub(crate) fn diff_with_options<'a>(prev: PartsRef<'a>, next: PartsRef<'a>, options: DiffOptions) -> Option<PatchRef<'a>> {
   if prev.id != next.id || prev.epoch != next.epoch {
     return None;
   }
   let mut keep = prev.turns.common(next.turns);
   let mut keep_blocks = None;
   let mut blocks = None;
+  let mut text = None;
   if keep + 1 == next.len()
     && keep + 1 == prev.len()
     && let (Some((ph, pb)), Some((nh, nb))) = (prev.last, next.last)
   {
     let kb = pb.common(nb);
+    if options.text_appends && kb < pb.len().min(nb.len()) {
+      text = text_delta(pb.at(kb), nb.at(kb));
+    }
     // Two local tails have canonical, identical splices exactly when their heads and blocks match.
-    let equal = if prev.tail.is_some() && next.tail.is_some() {
+    let equal = if text.is_some() {
+      false
+    } else if prev.tail.is_some() && next.tail.is_some() {
       kb == pb.len() && kb == nb.len() && same_raw(ph, nh)
     } else {
       same_raw(prev.turn(keep), next.turn(keep))
     };
     if equal {
       keep += 1;
-    } else if kb > 0 {
-      keep_blocks = Some(kb);
-      blocks = Some((kb..nb.len()).map(|i| nb.at(i)).collect());
+    } else {
+      let kb = kb + usize::from(text.is_some());
+      if kb > 0 {
+        keep_blocks = Some(kb);
+        blocks = Some((kb..nb.len()).map(|i| nb.at(i)).collect());
+      }
     }
   } else {
     // A previous live turn may now be one of the settled turns (or the reverse after truncation).
@@ -752,7 +945,8 @@ pub(crate) fn diff<'a>(prev: PartsRef<'a>, next: PartsRef<'a>) -> Option<PatchRe
     (Some(_), Some((head, _))) => vec![head],
     _ => (keep..next.len()).map(|i| next.turn(i)).collect(),
   };
-  Some(PatchRef { id: next.id, base: prev.rev, view: next.head, keep, turns, keep_blocks, blocks })
+  let TextDelta { append: text_append, streaming: text_streaming, ended_at: text_ended_at } = text.unwrap_or_default();
+  Some(PatchRef { id: next.id, base: prev.rev, view: next.head, keep, turns, keep_blocks, blocks, text_append, text_streaming, text_ended_at })
 }
 
 /// Sessions whose last sent view a page keeps (`packages/shared/sessionPatch.ts` `VIEW_CACHE_ENTRIES` keeps at least as many):
@@ -815,6 +1009,11 @@ impl SentViews {
   /// Record that `next` goes to the page and say how: a patch against the last view of that session the page was sent,
   /// or the whole view. None is a view with nothing to patch against (no parts), which replaces the one on screen
   pub fn deliver(&mut self, next: Option<&ViewParts>) -> Delivery {
+    self.deliver_with_options(next, DiffOptions::default())
+  }
+
+  /// Deliver a view using the page's negotiated patch features.
+  pub fn deliver_with_options(&mut self, next: Option<&ViewParts>, options: DiffOptions) -> Delivery {
     let Some(next) = next else {
       self.current = None;
       return Delivery::Whole;
@@ -822,7 +1021,9 @@ impl SentViews {
     if self.stale(next) {
       return Delivery::Stale;
     }
-    let patch = self.kept.iter().find(|k| k.view.0.id == next.0.id).and_then(|prev| session_patch(&prev.view.0, &next.0));
+    let patch = self.kept.iter().find(|k| k.view.0.id == next.0.id).and_then(|prev| {
+      diff_with_options((&prev.view.0).into(), (&next.0).into(), options).map(|patch| RawJson::new(&patch))
+    });
     self.record(next, Earlier::default());
     patch.map_or(Delivery::Whole, Delivery::Patch)
   }
@@ -830,10 +1031,17 @@ impl SentViews {
   /// `deliver` for a page that takes windowed views: a patch counted inside the window the page holds, else the view
   /// opened at its tail again (`Whole` when that is all of it)
   pub fn deliver_window(&mut self, next: &ViewParts, budget: usize) -> Delivery {
+    self.deliver_window_with_options(next, budget, DiffOptions::default())
+  }
+
+  /// Deliver a window or a patch inside it using the page's negotiated patch features.
+  pub fn deliver_window_with_options(&mut self, next: &ViewParts, budget: usize, options: DiffOptions) -> Delivery {
     if self.stale(next) {
       return Delivery::Stale;
     }
-    let patch = self.kept.iter().find(|k| k.view.0.id == next.0.id).and_then(|prev| Some((window_patch(&prev.view.0, &next.0, prev.at, budget)?, prev.at)));
+    let patch = self.kept.iter().find(|k| k.view.0.id == next.0.id).and_then(|prev| {
+      Some((window_patch_with_options((&prev.view.0).into(), (&next.0).into(), prev.at, budget, options)?, prev.at))
+    });
     if let Some((patch, at)) = patch {
       self.record(next, at);
       return Delivery::Patch(patch);
@@ -964,6 +1172,226 @@ mod tests {
     assert_eq!(p["turns"], json!([{ "role": "agent", "blocks": [] }]));
     assert_eq!(p["blocks"], json!([{ "type": "text", "markdown": "yz" }]));
     assert_eq!(p["view"]["rev"], 2);
+  }
+
+  const TEXT_APPENDS: DiffOptions = DiffOptions { text_appends: true };
+
+  #[test]
+  fn append_uses_the_exact_markdown_suffix_with_or_without_metadata() {
+    let pieces = ["ASCII", "汉字", "é", "😀", "\"quoted\"", "\\", "\n\r\t", "\u{00}\u{08}\u{0c}\u{1f}"];
+    for old in pieces.into_iter().chain([""]) {
+      for suffix in pieces {
+        let next = format!("{old}{suffix}");
+        for meta in [
+          json!({}),
+          json!({"id":"msg\"\\", "phase":"final", "streaming":true, "images":[{"uri":"image.png", "mimeType":"image/png"}], "endedAt":4, "resumedAt":5}),
+        ] {
+          let agent = |md| {
+            let mut block = meta.clone();
+            block["markdown"] = json!(md);
+            block["type"] = json!("text");
+            turn(json!({"role":"agent", "blocks":[block]}))
+          };
+          let a = parts(1, vec![agent(old)]);
+          let b = parts(2, vec![agent(&next)]);
+          let p = diff_with_options((&a).into(), (&b).into(), TEXT_APPENDS).unwrap();
+          assert_eq!(p.keep_blocks, Some(1));
+          assert!(p.blocks.as_ref().is_some_and(Vec::is_empty));
+          let decoded = serde_json::from_str::<String>(p.text_append.unwrap().get()).unwrap();
+          assert_eq!(decoded.as_bytes(), suffix.as_bytes());
+          assert_eq!(format!("{old}{decoded}"), next);
+          assert!(session_patch(&a, &b).is_none(), "a legacy patch needs an unchanged turn or block");
+        }
+      }
+    }
+    // Also accept a complete escaped UTF-16 pair from a peer's JSON encoding.
+    let raw = |s: &str| RawValue::from_string(s.to_owned()).unwrap();
+    let old = raw(r#"{"markdown":"base\\","type":"text"}"#);
+    let new = raw(r#"{"markdown":"base\\\ud83d\ude00","type":"text"}"#);
+    assert_eq!(serde_json::from_str::<String>(text_delta(&old, &new).unwrap().append.unwrap().get()).unwrap(), "😀");
+    let different_shape = raw(r#"{"markdown":"base\\","other":"new","type":"text"}"#);
+    assert!(text_delta(&old, &different_shape).is_none());
+    let unpaired = raw(r#"{"markdown":"base\\\ud83d","type":"text"}"#);
+    assert!(text_delta(&old, &unpaired).is_none());
+    assert!(text_delta(&unpaired, &new).is_none());
+  }
+
+  #[test]
+  fn compact_streaming_change_can_finish_with_or_without_a_suffix() {
+    let agent = |md: &str, streaming: Option<bool>| turn(json!({"role":"agent", "blocks":[{
+      "type":"text", "markdown":md, "streaming":streaming, "images":[{"uri":"image.png", "mimeType":"image/png"}]
+    }]}));
+    let old = parts(1, vec![user("u"), agent("before\\", Some(true))]);
+    for suffix in ["", "😀\n\"end\""] {
+      let next = parts(2, vec![user("u"), agent(&format!("before\\{suffix}"), None)]);
+      let patch = value(&RawJson::new(&diff_with_options((&old).into(), (&next).into(), TEXT_APPENDS).unwrap()));
+      assert_eq!(patch["keepBlocks"], 1);
+      assert_eq!(patch["blocks"], json!([]));
+      assert_eq!(patch["textStreaming"], false);
+      assert_eq!(patch.get("textAppend").and_then(Value::as_str), (!suffix.is_empty()).then_some(suffix));
+      let legacy = value(&session_patch(&old, &next).unwrap());
+      assert!(legacy.get("textStreaming").is_none());
+      assert!(legacy.get("textAppend").is_none());
+    }
+    let raw = |s: &str| RawValue::from_string(s.to_owned()).unwrap();
+    let plain = raw(r#"{"type":"text","markdown":"base","opaque":{"streaming":true}}"#);
+    for flagged in [
+      r#"{"streaming":true,"type":"text","markdown":"base","opaque":{"streaming":true}}"#,
+      r#"{"type":"text","streaming":true,"markdown":"base","opaque":{"streaming":true}}"#,
+      r#"{"type":"text","markdown":"base","opaque":{"streaming":true},"streaming":true}"#,
+    ] {
+      let flagged = raw(flagged);
+      for (from, to, flag) in [(&plain, &flagged, StreamingDelta::Set), (&flagged, &plain, StreamingDelta::Clear)] {
+        let delta = text_delta(from, to).unwrap();
+        assert_eq!(delta.streaming, Some(flag));
+        assert!(delta.append.is_none());
+      }
+    }
+    let nested_change = raw(r#"{"type":"text","markdown":"base","opaque":{"streaming":false},"streaming":true}"#);
+    assert!(text_delta(&plain, &nested_change).is_none());
+  }
+
+  #[test]
+  fn a_text_stamp_can_accompany_streaming_and_markdown_changes() {
+    let raw = |s: &str| RawValue::from_string(s.to_owned()).unwrap();
+    let live = raw(r#"{"type":"text","markdown":"base\\","streaming":true,"images":[{"endedAt":17}],"resumedAt":12}"#);
+    let settled = raw(r#"{"type":"text","markdown":"base\\","images":[{"endedAt":17}],"endedAt":1796832382076,"resumedAt":12}"#);
+    let d = text_delta(&live, &settled).unwrap();
+    assert_eq!(d.ended_at, Some(1796832382076));
+    assert_eq!(d.streaming, Some(StreamingDelta::Clear));
+    assert!(d.append.is_none());
+
+    let sealed = raw(r#"{"type":"text","markdown":"base\\\ud83d\ude00","streaming":false,"images":[{"endedAt":17}],"endedAt":1796832382076,"resumedAt":12}"#);
+    let d = text_delta(&live, &sealed).unwrap();
+    assert_eq!(d.ended_at, Some(1796832382076));
+    assert_eq!(d.streaming, Some(StreamingDelta::Seal));
+    assert_eq!(serde_json::from_str::<String>(d.append.unwrap().get()).unwrap(), "😀");
+
+    let a = raw(r#"{"type":"text","markdown":"base"}"#);
+    let stamp = raw(r#"{"endedAt":0,"type":"text","markdown":"base"}"#);
+    let d = text_delta(&a, &stamp).unwrap();
+    assert_eq!(d.ended_at, Some(0));
+    assert!(d.streaming.is_none() && d.append.is_none());
+    // Two adjacent leading fields share a separator, and neither appears in the old metadata.
+    let b = raw(r#"{"streaming":true,"endedAt":-10,"type":"text","markdown":"base"}"#);
+    let d = text_delta(&a, &b).unwrap();
+    assert_eq!(d.ended_at, Some(-10));
+    assert_eq!(d.streaming, Some(StreamingDelta::Set));
+    assert!(text_delta(&stamp, &a).is_none());
+    assert!(text_delta(&stamp, &b).is_none());
+    for bad in ["null", "1.5", "9007199254740992", "\"123\""] {
+      assert!(text_delta(&a, &raw(&format!(r#"{{"type":"text","markdown":"base","endedAt":{bad}}}"#))).is_none());
+    }
+  }
+
+  #[test]
+  fn append_does_not_hide_rewrites_metadata_changes_or_non_text_blocks() {
+    for (old, new) in [
+      (json!({"type":"text", "markdown":"base"}), json!({"type":"text", "markdown":"replacement"})),
+      (json!({"type":"text", "markdown":"base"}), json!({"type":"text", "markdown":"ba"})),
+      (json!({"type":"text", "markdown":"base", "id":"1"}), json!({"type":"text", "markdown":"base extended", "id":"2", "endedAt":10})),
+      (json!({"type":"text", "markdown":"base", "endedAt":10}), json!({"type":"text", "markdown":"base extended", "endedAt":20})),
+      (json!({"type":"text", "markdown":"base", "endedAt":10}), json!({"type":"text", "markdown":"base extended"})),
+      (json!({"type":"text", "markdown":"base", "resumedAt":10}), json!({"type":"text", "markdown":"base extended", "resumedAt":20, "endedAt":30})),
+      (json!({"type":"text", "markdown":"base", "phase":"commentary"}), json!({"type":"text", "markdown":"base", "phase":"final", "endedAt":10})),
+      (
+        json!({"type":"text", "markdown":"base", "streaming":true, "images":[{"uri":"a.png", "mimeType":"image/png"}]}),
+        json!({"type":"text", "markdown":"base extended", "images":[{"uri":"b.png", "mimeType":"image/png"}], "endedAt":10}),
+      ),
+      (json!({"type":"text", "markdown":"base", "streaming":true}), json!({"type":"text", "markdown":"rewrite"})),
+      (json!({"type":"thought", "text":"base", "streaming":true}), json!({"type":"thought", "text":"base"})),
+      (
+        json!({"type":"tool_call", "id":"tool", "kind":"execute", "verb":"Run", "target":"draft", "status":"in_progress"}),
+        json!({"type":"tool_call", "id":"tool", "kind":"execute", "verb":"Run", "target":"draft extended", "status":"in_progress"}),
+      ),
+      (json!({"type":"text", "markdown":"base"}), json!({"type":"text", "markdown":"base"})),
+    ] {
+      let agent = |b| turn(json!({"role":"agent", "blocks":[{"type":"text", "markdown":"keep"}, b]}));
+      let a = parts(1, vec![agent(old)]);
+      let b = parts(2, vec![agent(new)]);
+      let compact = RawJson::new(&diff_with_options((&a).into(), (&b).into(), TEXT_APPENDS).unwrap());
+      assert_eq!(compact, session_patch(&a, &b).unwrap());
+      let compact = value(&compact);
+      assert!(compact.get("textAppend").is_none());
+      assert!(compact.get("textStreaming").is_none());
+      assert!(compact.get("textEndedAt").is_none());
+    }
+  }
+
+  #[test]
+  fn text_append_and_trailing_blocks_recover_after_a_forgotten_base() {
+    let mut held = SentViews::default();
+    let a = sent("s", 1, 1, vec![agent(&["start"])]);
+    let b = sent("s", 1, 2, vec![agent(&["start!", "tail"])]);
+    assert_eq!(kind(&held.deliver_with_options(Some(&a), TEXT_APPENDS)), "whole");
+    let Delivery::Patch(p) = held.deliver_with_options(Some(&b), TEXT_APPENDS) else { panic!("expected a suffix patch") };
+    let p = value(&p);
+    assert_eq!(p["base"], 1);
+    assert_eq!(p["keepBlocks"], 1);
+    assert_eq!(p["textAppend"], "!");
+    assert_eq!(p["blocks"], json!([{"type":"text", "markdown":"tail"}]));
+    held.forget("s");
+    assert_eq!(kind(&held.deliver_with_options(Some(&b), TEXT_APPENDS)), "whole");
+    let c = sent("s", 1, 3, vec![agent(&["start!", "tail+"])]);
+    let Delivery::Patch(p) = held.deliver_with_options(Some(&c), TEXT_APPENDS) else { panic!("expected a suffix patch after resync") };
+    let p = value(&p);
+    assert_eq!(p["base"], 2);
+    assert_eq!(p["textAppend"], "+");
+    let reopened = sent("s", 2, 1, vec![agent(&["start!", "tail++"])]);
+    assert_eq!(kind(&held.deliver_with_options(Some(&reopened), TEXT_APPENDS)), "whole");
+  }
+
+  #[test]
+  fn streaming_suffix_wire_bytes_scale_with_the_chunks() {
+    let mut reuse = Reuse::default();
+    let user_turns = [user("u")];
+    let mut text = String::new();
+    let ended_at = 1_796_832_382_076_i64;
+    let mut snap = |rev, text: &str, running: bool| {
+      let head = raw(&json!({ "id": "s", "rev": rev, "turns": [], "running": running }));
+      let mut last = turn(json!({"role":"agent", "stop": (!running).then_some("end_turn"), "blocks":[{
+        "type":"text", "markdown":text, "streaming": running.then_some(true), "endedAt": (!running).then_some(ended_at)
+      }]}));
+      let parts = reuse.encode(&user_turns, Some(&mut last)).view("s".into(), 1, rev, head);
+      reuse.keep(&parts);
+      parts
+    };
+    let mut old = snap(0, "", true);
+    let (mut legacy_bytes, mut suffix_bytes) = (0, 0);
+    let chunk = "a".repeat(1024);
+    for rev in 1..=200 {
+      text.push_str(&chunk);
+      let next = snap(rev, &text, true);
+      let patch = diff_with_options((&old.0).into(), (&next.0).into(), TEXT_APPENDS).unwrap();
+      assert_eq!(patch.keep_blocks, Some(1));
+      assert!(patch.blocks.as_ref().is_some_and(Vec::is_empty));
+      assert_eq!(patch.text_append.as_ref().unwrap().get().len(), chunk.len() + 2);
+      assert!(PartsRef::from(&next.0).tail.unwrap().whole.get().is_none(), "suffix delivery must not materialize the live turn");
+      suffix_bytes += RawJson::new(&patch).get().len();
+      let legacy = session_patch(&old.0, &next.0).unwrap();
+      let legacy_view = value(&legacy);
+      assert!(legacy_view.get("textAppend").is_none());
+      assert!(legacy_view.get("textStreaming").is_none());
+      assert!(legacy_view.get("textEndedAt").is_none());
+      legacy_bytes += legacy.get().len();
+      old = next;
+    }
+    let done = snap(201, &text, false);
+    let legacy_end = session_patch(&old.0, &done.0).unwrap();
+    let compact_end = RawJson::new(&diff_with_options((&old.0).into(), (&done.0).into(), TEXT_APPENDS).unwrap());
+    let p = value(&compact_end);
+    assert_eq!(p["textStreaming"], false);
+    assert_eq!(p["textEndedAt"], ended_at);
+    assert!(p.get("textAppend").is_none());
+    assert_eq!(p["keepBlocks"], 1);
+    assert_eq!(p["blocks"], json!([]));
+    let (before, after) = (legacy_end.get().len(), compact_end.get().len());
+    let pre_stamp_bytes = suffix_bytes + before;
+    legacy_bytes += before;
+    suffix_bytes += after;
+    eprintln!("200 chunks ({} text bytes) plus turn end: {legacy_bytes} legacy, {pre_stamp_bytes} pre-stamp, {suffix_bytes} compact patch bytes; turn end: {before} -> {after} bytes", text.len());
+    assert!(after < before / 500);
+    assert!(suffix_bytes < legacy_bytes / 50);
   }
 
   #[test]
@@ -1167,6 +1595,9 @@ mod tests {
             None => eager.turns[keep..].iter().map(AsRef::as_ref).collect(),
           },
           blocks: kb.map(|k| eager.last.as_ref().unwrap().blocks[k..].iter().map(AsRef::as_ref).collect()),
+          text_append: None,
+          text_streaming: None,
+          text_ended_at: None,
         };
         let want = serde_json::to_string(&expected).unwrap();
         let prev: &ViewParts = prev;

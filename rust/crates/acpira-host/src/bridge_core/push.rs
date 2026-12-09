@@ -1,7 +1,7 @@
 //! What goes back to the page: manager events coalesced per batch window, session views and the list sent as patches when the page takes them
 
 use acpira_shared::protocol::HostMsg;
-use acpira_shared::session_patch::Delivery;
+use acpira_shared::session_patch::{Delivery, DiffOptions};
 use acpira_shared::session_window::VIEW_WINDOW_BYTES;
 
 use super::{BATCH_WINDOW, BridgeCore};
@@ -56,9 +56,10 @@ impl BridgeCore {
     let HostMsg::Session { session, running, parts, .. } = m else { return self.emit(m) };
     let mut sent = self.sent.lock();
     let next = parts.as_ref().filter(|_| self.patches.load(std::sync::atomic::Ordering::Acquire));
+    let options = DiffOptions { text_appends: self.text_appends.load(std::sync::atomic::Ordering::Acquire) };
     let delivery = match next {
-      Some(next) if self.window.load(std::sync::atomic::Ordering::Acquire) => sent.deliver_window(next, VIEW_WINDOW_BYTES),
-      next => sent.deliver(next),
+      Some(next) if self.window.load(std::sync::atomic::Ordering::Acquire) => sent.deliver_window_with_options(next, VIEW_WINDOW_BYTES, options),
+      next => sent.deliver_with_options(next, options),
     };
     let evicted = sent.take_evicted();
     match delivery {

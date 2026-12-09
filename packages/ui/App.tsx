@@ -584,7 +584,7 @@ export function App() {
       setCatchingUp(views.catchingUp);
     };
     window.addEventListener('message', onMsg);
-    post({ type: 'ready', patches: true, listPatches: true });
+    post({ type: 'ready', patches: true, listPatches: true, textAppends: true });
     // The intro's agent row: the shell looks on PATH itself, there being no engine yet
     if (firstRun?.home !== undefined && desktop) post({ type: 'detectAgents' });
     // The shell routes "Add to Chat" to the chat used last; a click into an already visible view changes no visibility it could see

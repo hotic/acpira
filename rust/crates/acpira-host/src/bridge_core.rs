@@ -69,6 +69,8 @@ pub struct BridgeCore {
   refused: parking_lot::Mutex<Vec<HostMsg>>,
   /// The page applies `sessionPatch` messages (it said so in `ready`)
   patches: std::sync::atomic::AtomicBool,
+  /// The page also applies suffixes to kept text blocks.
+  text_appends: std::sync::atomic::AtomicBool,
   /// The page takes session views that start at their tail and asks for the rest (`ready` with `window`; a paired phone)
   window: std::sync::atomic::AtomicBool,
   /// The session views this page holds as far as patches go: the one on screen and the last one sent of each recent
@@ -157,6 +159,7 @@ impl BridgeCore {
       view_shown: Default::default(),
       refused: Default::default(),
       patches: Default::default(),
+      text_appends: Default::default(),
       window: Default::default(),
       list_patches: Default::default(),
       listed: Default::default(),
@@ -216,7 +219,7 @@ impl BridgeCore {
     let (manager, platform) = (&self.manager, &self.platform);
     match m {
       W::ViewFocus => {}
-      W::Ready { patches, list_patches, window } => self.on_ready(patches, list_patches, window).await?,
+      W::Ready { patches, list_patches, text_appends, window } => self.on_ready(patches, list_patches, text_appends, window).await?,
       // The page could not apply a patch of the session on screen: that session goes whole, the rest it keeps stay patchable
       W::Resync => {
         if let Some(id) = self.viewer.active_id() {
