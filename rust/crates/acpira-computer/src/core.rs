@@ -421,6 +421,7 @@ impl<P: Platform> Driver<P> {
     let started = Instant::now();
     let target = self.target(request)?;
     let window = target.window().ok_or_else(|| format!("{} has no window{} to picture", target.app.name, P::ELSEWHERE))?;
+    self.platform.show(&scene(&self.known, &target));
     let shot = self.platform.picture(window)?;
     if let Some(known) = self.known.get_mut(&target.app.pid) {
       known.windows.entry(window.key).or_default().scale = shot.scale;

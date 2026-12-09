@@ -75,31 +75,61 @@ pub fn is_chromium(app: &App) -> bool {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
   fn CGSessionCopyCurrentDictionary() -> *const c_void;
-  fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *const c_void;
+  fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
+  fn CGRectMakeWithDictionaryRepresentation(dict: *mut AnyObject, rect: *mut super::overlay::Rect) -> bool;
+  static kCGWindowBounds: *mut AnyObject;
+  static kCGWindowIsOnscreen: *mut AnyObject;
+  fn CGWindowListCreate(option: u32, relative_to: u32) -> *const c_void;
 }
 
-/// Whether the window server is drawing the window on the current Space: not minimized, not hidden, not on another
-/// Space. Covered by other windows still counts.
-pub fn window_on_screen(window: u32) -> bool {
+/// Live WindowServer bounds, including a covered window but excluding hidden, minimized and off-Space windows.
+/// Query just this id: accessibility move notifications can arrive only after the user lets go of the title bar.
+pub fn visible_bounds(window: u32) -> Option<super::overlay::Rect> {
   /// `kCGWindowListOptionIncludingWindow`.
   const INCLUDING_WINDOW: u32 = 1 << 3;
   // SAFETY: the copy call returns a +1 array of dictionaries or null; lookups borrow from it.
   unsafe {
     let list = CGWindowListCopyWindowInfo(INCLUDING_WINDOW, window);
     if list.is_null() {
+      return None;
+    }
+    let read = || {
+      let entry: *mut AnyObject = msg_send![list, firstObject];
+      if entry.is_null() {
+        return None;
+      }
+      let value: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowIsOnscreen];
+      let visible: bool = !value.is_null() && msg_send![value, boolValue];
+      if !visible {
+        return None;
+      }
+      let dict: *mut AnyObject = msg_send![entry, objectForKey: kCGWindowBounds];
+      let mut rect = super::overlay::Rect::default();
+      (!dict.is_null() && CGRectMakeWithDictionaryRepresentation(dict, &mut rect) && rect.size.w > 0.0 && rect.size.h > 0.0).then_some(rect)
+    };
+    let bounds = read();
+    let _: () = msg_send![list, release];
+    bounds
+  }
+}
+
+/// `orderWindow:relativeTo:` places a window once; raising the target later can cover its own frame. Ask for ids
+/// (no window descriptions); front to back, the last id above the target should be the overlay's.
+pub fn directly_above(window: u32, overlay: u32) -> bool {
+  use core_foundation_sys::{
+    array::{CFArrayGetCount, CFArrayGetValueAtIndex},
+    base::CFRelease,
+  };
+  // SAFETY: the list owns a series of raw CGWindowIDs (not CFNumbers), valid until it is released.
+  unsafe {
+    let list: core_foundation_sys::array::CFArrayRef = CGWindowListCreate(1 << 1, window).cast();
+    if list.is_null() {
       return false;
     }
-    let list: *mut AnyObject = list.cast_mut().cast();
-    let count: usize = msg_send![list, count];
-    let mut on_screen = false;
-    if count > 0 {
-      let entry: *mut AnyObject = msg_send![list, objectAtIndex: 0usize];
-      let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"kCGWindowIsOnscreen".as_ptr()];
-      let value: *mut AnyObject = msg_send![entry, objectForKey: key];
-      on_screen = if value.is_null() { false } else { msg_send![value, boolValue] };
-    }
-    let _: () = msg_send![list, release];
-    on_screen
+    let count = CFArrayGetCount(list);
+    let adjacent = count > 0 && CFArrayGetValueAtIndex(list, count - 1) as usize == overlay as usize;
+    CFRelease(list.cast());
+    adjacent
   }
 }
 

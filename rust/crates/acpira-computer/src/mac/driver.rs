@@ -166,22 +166,26 @@ impl Mac {
       window.hash(&mut hasher);
       hasher.finish() | (1 << 63)
     });
-    Window { elem: window.clone(), key, handle, title: ax::text(at(0)).unwrap_or("").to_string(), frame, minimized: matches!(at(3), Some(Value::Bool(true))) }
-  }
-
-  /// Whether the user can see the target window, so drawing over it makes sense.
-  fn visible(&self, target: &MacTarget) -> bool {
-    self.overlay && !target.app.hidden && target.window().is_some_and(|window| !window.minimized && window_id(window).is_some_and(apps::window_on_screen))
+    Window {
+      elem: window.clone(),
+      key,
+      handle,
+      title: ax::text(at(0)).unwrap_or("").to_string(),
+      frame,
+      minimized: matches!(at(3), Some(Value::Bool(true))),
+    }
   }
 
   /// Shows where a step lands, when the user can see the window. Never blocks: the overlay animates on the main
   /// thread while the step runs.
   fn point_out(&self, scene: &MacScene, at: Option<(f64, f64)>, click: bool) {
-    if !self.visible(scene.target) {
+    if !self.overlay {
       return;
     }
-    let Some(window) = scene.target.window() else { return };
-    let Some(window_id) = window_id(window) else { return };
+    let Some(window_id) = scene.target.window().filter(|w| !w.minimized && !scene.target.app.hidden).and_then(window_id) else {
+      overlay::send(overlay::Command::Hide);
+      return;
+    };
     // Windows have had larger corners since macOS 26, larger still under a toolbar.
     let toolbar = scene.rows.is_some_and(|rows| rows.iter().any(|row| row.role == "AXToolbar"));
     let radius = match (private::macos_major() >= 26, toolbar) {
@@ -189,8 +193,7 @@ impl Mac {
       (true, false) => 16.0,
       (false, _) => 10.0,
     };
-    let rect = overlay::Rect { origin: overlay::Point { x: window.frame.x, y: window.frame.y }, size: overlay::Size { w: window.frame.w, h: window.frame.h } };
-    overlay::send(overlay::Command::Frame { window_id, rect, radius });
+    overlay::send(overlay::Command::Frame { window_id, radius });
     if let Some((x, y)) = at {
       let at = overlay::Point { x, y };
       overlay::send(if scene.crowd { overlay::Command::Clone { at, click } } else { overlay::Command::Pointer { at, click } });
@@ -397,13 +400,17 @@ impl Mac {
   fn overlay_op(request: &Json) -> Json {
     let number = |key: &str| request[key].as_f64().unwrap_or(0.0);
     match request["op"].as_str() {
-      Some("frame") => overlay::send(overlay::Command::Frame {
-        window_id: number("window_id") as u32,
-        rect: overlay::Rect { origin: overlay::Point { x: number("x"), y: number("y") }, size: overlay::Size { w: number("w"), h: number("h") } },
-        radius: request["radius"].as_f64().unwrap_or(16.0),
+      Some("frame") => {
+        overlay::send(overlay::Command::Frame { window_id: number("window_id") as u32, radius: request["radius"].as_f64().unwrap_or(16.0) })
+      }
+      Some("pointer") => overlay::send(overlay::Command::Pointer {
+        at: overlay::Point { x: number("x"), y: number("y") },
+        click: request["click"].as_bool().unwrap_or(false),
       }),
-      Some("pointer") => overlay::send(overlay::Command::Pointer { at: overlay::Point { x: number("x"), y: number("y") }, click: request["click"].as_bool().unwrap_or(false) }),
-      Some("clone") => overlay::send(overlay::Command::Clone { at: overlay::Point { x: number("x"), y: number("y") }, click: request["click"].as_bool().unwrap_or(false) }),
+      Some("clone") => overlay::send(overlay::Command::Clone {
+        at: overlay::Point { x: number("x"), y: number("y") },
+        click: request["click"].as_bool().unwrap_or(false),
+      }),
       _ => overlay::send(overlay::Command::Hide),
     }
     json!({"ok": true})
@@ -543,6 +550,7 @@ impl Platform for Mac {
       Step::Key { keys, repeat } => self.key(scene, keys, *repeat),
       Step::Scroll { place, down, right } => self.scroll(scene, place.as_ref(), *down, *right),
       Step::Menu { path } => {
+        self.point_out(scene, None, false);
         let app = self.app_elem(target.app.pid)?;
         if self.commands_need_key(target) {
           return self.focused(target, "this menu item", || self.menus.press_path(&app, path))?.map_err(|refusal| refusal.text);

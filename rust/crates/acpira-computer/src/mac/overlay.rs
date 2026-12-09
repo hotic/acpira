@@ -1,7 +1,7 @@
 //! What the user sees while the agent works: a white frame around the window being driven, the agent's own pointer,
 //! and the clones that show a batch's steps (`crate::motion`).
 //!
-//! One transparent, click-through window covers the target's screen and is ordered directly above the target window,
+//! One transparent, click-through window follows the target with room around it for clones and is ordered directly above it,
 //! not above everything: whatever the user has in front of the target also covers the frame and the pointers, so the
 //! overlay never sits on top of their work. Drawing is Core Animation layers: the frame, click rings, then pointers,
 //! each pointer a layer showing the one bitmap every system draws (`crate::paint`).
@@ -9,8 +9,8 @@
 //! a while.
 
 use objc2::encode::{Encode, Encoding, RefEncode};
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use objc2::runtime::{AnyObject, ClassBuilder, Sel};
+use objc2::{class, msg_send, sel};
 
 use crate::motion::{self, Arc as Move};
 use crate::paint;
@@ -109,16 +109,22 @@ const POINTER_SCALE: f64 = 2.0;
 const BITMAP_INFO: u32 = 2 | (2 << 12);
 /// Keyframes along a move's curve; Core Animation draws straight between them.
 const MOVE_FRAMES: usize = 40;
-/// The frame sits this far outside the window edge.
-const FRAME_OUTSET: f64 = 2.0;
+/// Keep the white stroke inside the window, including where the window meets the screen edge.
+const FRAME_LINE: f64 = 2.5;
+/// A clone starts outside the target; leave room for its whole bitmap there.
+const MARGIN: f64 = motion::CLONE_START + paint::POINTER_SIZE.0;
+/// Only while visible. A tracking tick never renews the idle timeout.
+const TRACK: f64 = 1.0 / 60.0;
 /// Seconds without a command before the overlay fades.
 const IDLE: f64 = 6.0;
 const FADE: f64 = 0.3;
 
 pub enum Command {
-  /// Frame the window `window_id` whose bounds are `rect` (screen points, top-left origin of the primary display),
-  /// with the window's corner radius.
-  Frame { window_id: u32, rect: Rect, radius: f64 },
+  /// Frame this window at its live WindowServer bounds, with the given corner radius.
+  Frame {
+    window_id: u32,
+    radius: f64,
+  },
   /// Move the pointer to a screen point; `click` adds a ripple there.
   Pointer { at: Point, click: bool },
   /// Show one step of a batch with a clone that flies in to a screen point and leaves; `click` adds a ripple.
@@ -135,8 +141,9 @@ struct Overlay {
   root: *mut AnyObject,
   /// The pointer's picture, shared by the pointer and every clone; kept for the life of the process.
   arrow: *mut CGImage,
-  /// The framed window's bounds (screen points, top-left origin), where clones set off around.
-  target: Option<crate::tree::Rect>,
+  /// The window to follow, and the radius to draw; `None` once it leaves the screen.
+  target: Option<(u32, f64)>,
+  tick_pending: bool,
   /// Clones sent so far, which picks the side the next one comes from.
   clones: usize,
   /// The overlay window's frame, in AppKit's space (bottom-left origin of the primary display).
@@ -145,7 +152,6 @@ struct Overlay {
   primary_height: f64,
   /// The pointer has been placed once: before that it appears where it is sent instead of gliding from a corner.
   placed: bool,
-  shown: bool,
 }
 
 thread_local! {
@@ -193,14 +199,8 @@ extern "C" fn remove_when_faded(context: *mut c_void) {
     return;
   }
   OVERLAY.with(|slot| {
-    if let Some(overlay) = slot.borrow_mut().as_mut()
-      && overlay.shown
-    {
-      // SAFETY: main thread; the window lives for the life of the process.
-      unsafe {
-        let _: () = msg_send![overlay.window, orderOut: std::ptr::null_mut::<AnyObject>()];
-      }
-      overlay.shown = false;
+    if let Some(overlay) = slot.borrow_mut().as_mut() {
+      overlay.dismiss();
     }
   });
 }
@@ -228,15 +228,15 @@ pub fn run_main() -> ! {
     // Accessory: no Dock icon, no menu bar, never becomes the active app.
     let _: bool = msg_send![app, setActivationPolicy: 1isize];
 
-    let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-    let count: usize = msg_send![screens, count];
-    let bounds: Rect = if count == 0 {
-      Rect { origin: Point::default(), size: Size { w: 1440.0, h: 900.0 } }
-    } else {
-      let primary: *mut AnyObject = msg_send![screens, objectAtIndex: 0usize];
-      msg_send![primary, frame]
-    };
-    let window: *mut AnyObject = msg_send![class!(NSWindow), alloc];
+    // AppKit would pull the canvas's transparent margin out from under the menu bar when ordering it in,
+    // moving the entire frame down even though the target stayed put. Allow the requested off-screen extent.
+    extern "C-unwind" fn unconstrained(_: &AnyObject, _: Sel, frame: Rect, _: *mut AnyObject) -> Rect { frame }
+    let window_class = ClassBuilder::new(c"AcpiraComputerOverlayWindow", class!(NSWindow)).map_or(class!(NSWindow), |mut class| {
+      class.add_method(sel!(constrainFrameRect:toScreen:), unconstrained as extern "C-unwind" fn(_, _, _, _) -> _);
+      class.register()
+    });
+    let bounds = Rect::default();
+    let window: *mut AnyObject = msg_send![window_class, alloc];
     // Style 0 = borderless, backing 2 = buffered.
     let window: *mut AnyObject = msg_send![window, initWithContentRect: bounds, styleMask: 0usize, backing: 2usize, defer: false];
     let clear: *mut AnyObject = msg_send![class!(NSColor), clearColor];
@@ -265,7 +265,7 @@ pub fn run_main() -> ! {
     let glow = color(1.0);
     let _: () = msg_send![frame, setFillColor: std::ptr::null_mut::<CGColor>()];
     let _: () = msg_send![frame, setStrokeColor: stroke];
-    let _: () = msg_send![frame, setLineWidth: 2.5f64];
+    let _: () = msg_send![frame, setLineWidth: FRAME_LINE];
     let _: () = msg_send![frame, setShadowColor: glow];
     let _: () = msg_send![frame, setShadowOpacity: 0.5f32];
     let _: () = msg_send![frame, setShadowRadius: 7.0f64];
@@ -281,33 +281,36 @@ pub fn run_main() -> ! {
     }
 
     OVERLAY.with(|slot| {
-      *slot.borrow_mut() = Some(Overlay { window, frame, edge, pointer, root, arrow, target: None, clones: 0, bounds, primary_height: bounds.size.h, placed: false, shown: false });
+      *slot.borrow_mut() = Some(Overlay {
+        window,
+        frame,
+        edge,
+        pointer,
+        root,
+        arrow,
+        target: None,
+        tick_pending: false,
+        clones: 0,
+        bounds,
+        primary_height: bounds.size.h,
+        placed: false,
+      });
     });
     let _: () = msg_send![app, run];
   }
   std::process::exit(0)
 }
 
-/// The screen frame (AppKit space) holding `center`, or `None` when no screen does.
-///
-/// # Safety
-/// Main thread only.
-unsafe fn screen_holding(center: Point) -> Option<Rect> {
-  // SAFETY: AppKit calls with their declared signatures, on the main thread.
-  unsafe {
-    let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
-    let count: usize = msg_send![screens, count];
-    for index in 0..count {
-      let screen: *mut AnyObject = msg_send![screens, objectAtIndex: index];
-      let frame: Rect = msg_send![screen, frame];
-      let inside_x = center.x >= frame.origin.x && center.x < frame.origin.x + frame.size.w;
-      let inside_y = center.y >= frame.origin.y && center.y < frame.origin.y + frame.size.h;
-      if inside_x && inside_y {
-        return Some(frame);
+/// One chain on the main queue regardless of how many commands arrive. Always follow the *current* target.
+extern "C" fn follow(_: *mut c_void) {
+  OVERLAY.with_borrow_mut(|slot| {
+    if let Some(overlay) = slot {
+      overlay.tick_pending = false;
+      if let Some((id, radius)) = overlay.target {
+        overlay.track(id, radius);
       }
     }
-  }
-  None
+  });
 }
 
 impl Overlay {
@@ -326,37 +329,21 @@ impl Overlay {
     // SAFETY: main thread; the layers and window live for the life of the process.
     unsafe {
       match command {
-        Command::Frame { window_id, rect, radius } => {
-          // The overlay covers the screen the target is on.
-          let center = Point { x: rect.origin.x + rect.size.w / 2.0, y: self.primary_height - rect.origin.y - rect.size.h / 2.0 };
-          if let Some(screen) = screen_holding(center)
-            && screen != self.bounds
-          {
-            let _: () = msg_send![self.window, setFrame: screen, display: false];
-            self.bounds = screen;
-            self.placed = false;
+        Command::Frame { window_id, radius } => {
+          if self.target.is_some_and(|(id, _)| id != window_id) {
+            self.dismiss();
           }
-          let corner = self.local(Point { x: rect.origin.x, y: rect.origin.y + rect.size.h });
-          let outer = Rect {
-            origin: Point { x: corner.x - FRAME_OUTSET, y: corner.y - FRAME_OUTSET },
-            size: Size { w: rect.size.w + 2.0 * FRAME_OUTSET, h: rect.size.h + 2.0 * FRAME_OUTSET },
-          };
-          let radius = (radius + FRAME_OUTSET).min(outer.size.w / 2.0).min(outer.size.h / 2.0).max(0.0);
-          let path = CGPathCreateWithRoundedRect(outer, radius, radius, std::ptr::null());
-          let _: () = msg_send![class!(CATransaction), begin];
-          let _: () = msg_send![class!(CATransaction), setAnimationDuration: 0.18f64];
-          for layer in [self.edge, self.frame] {
-            let _: () = msg_send![layer, setPath: path];
-            let _: () = msg_send![layer, setOpacity: 1.0f32];
+          if self.track(window_id, radius) {
+            let _: () = msg_send![class!(CATransaction), begin];
+            let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+            for layer in [self.edge, self.frame] {
+              let _: () = msg_send![layer, setOpacity: 1.0f32];
+            }
+            let _: () = msg_send![class!(CATransaction), commit];
+            later(IDLE, fade_when_idle);
           }
-          let _: () = msg_send![class!(CATransaction), commit];
-          CGPathRelease(path);
-          self.target = Some(crate::tree::Rect { x: rect.origin.x, y: rect.origin.y, w: rect.size.w, h: rect.size.h });
-          // 1 = NSWindowAbove: directly over the target, under whatever covers it.
-          let _: () = msg_send![self.window, orderWindow: 1isize, relativeTo: window_id as isize];
-          self.shown = true;
-          later(IDLE, fade_when_idle);
         }
+        Command::Pointer { .. } | Command::Clone { .. } if self.target.is_none() => {}
         Command::Pointer { at, click } => {
           let to = self.local(at);
           // From where the pointer is on screen right now, which is mid-flight when the last move has not ended.
@@ -384,9 +371,86 @@ impl Overlay {
           self.clone_to(at, click);
           later(IDLE, fade_when_idle);
         }
-        Command::Hide => self.hide(),
+        Command::Hide => self.dismiss(),
       }
     }
+  }
+
+  /// Move the whole canvas (including pointers in flight) on a drag. Only a resize or a radius change needs a new path.
+  fn track(&mut self, id: u32, radius: f64) -> bool {
+    let Some(rect) = super::apps::visible_bounds(id) else {
+      self.dismiss();
+      return false;
+    };
+    // SAFETY: main thread; the list owns the screen, the window and layers live for the life of the process.
+    unsafe {
+      let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+      let primary: *mut AnyObject = msg_send![screens, firstObject];
+      if primary.is_null() {
+        self.dismiss();
+        return false;
+      }
+      let primary: Rect = msg_send![primary, frame];
+      self.primary_height = primary.size.h;
+      let bounds = Rect {
+        origin: Point { x: rect.origin.x - MARGIN, y: self.primary_height - rect.origin.y - rect.size.h - MARGIN },
+        size: Size { w: rect.size.w + 2.0 * MARGIN, h: rect.size.h + 2.0 * MARGIN },
+      };
+      let redraw = self.target != Some((id, radius)) || bounds.size != self.bounds.size;
+      if bounds != self.bounds {
+        let _: () = msg_send![self.window, setFrame: bounds, display: false];
+        self.bounds = bounds;
+      }
+      if redraw {
+        let inset = (FRAME_LINE / 2.0).min(rect.size.w / 2.0).min(rect.size.h / 2.0);
+        let size = Size { w: rect.size.w - 2.0 * inset, h: rect.size.h - 2.0 * inset };
+        let outline = Rect { origin: Point { x: MARGIN + inset, y: MARGIN + inset }, size };
+        let r = (radius - inset).clamp(0.0, size.w.min(size.h) / 2.0);
+        let path = CGPathCreateWithRoundedRect(outline, r, r, std::ptr::null());
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+        for layer in [self.edge, self.frame] {
+          let _: () = msg_send![layer, setPath: path];
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+        CGPathRelease(path);
+      }
+      let number: isize = msg_send![self.window, windowNumber];
+      if self.target.is_none() || !super::apps::directly_above(id, number as u32) {
+        let _: () = msg_send![self.window, orderWindow: 1isize, relativeTo: id as isize];
+      }
+    }
+    self.target = Some((id, radius));
+    if !self.tick_pending {
+      self.tick_pending = true;
+      later(TRACK, follow);
+    }
+    true
+  }
+
+  /// Drop stale positions and in-flight effects before the canvas is reused for a different window.
+  fn dismiss(&mut self) {
+    if self.target.take().is_none() {
+      return;
+    }
+    // SAFETY: main thread; removing a transient layer only releases the root's ownership of it.
+    unsafe {
+      let _: () = msg_send![self.window, orderOut: std::ptr::null_mut::<AnyObject>()];
+      let layers: *mut AnyObject = msg_send![self.root, sublayers];
+      let count: usize = msg_send![layers, count];
+      for index in (0..count).rev() {
+        let layer: *mut AnyObject = msg_send![layers, objectAtIndex: index];
+        if layer != self.edge && layer != self.frame && layer != self.pointer {
+          let _: () = msg_send![layer, removeFromSuperlayer];
+        }
+      }
+      let _: () = msg_send![class!(CATransaction), begin];
+      let _: () = msg_send![class!(CATransaction), setDisableActions: true];
+      let _: () = msg_send![self.pointer, removeAllAnimations];
+      let _: () = msg_send![self.pointer, setOpacity: 0.0f32];
+      let _: () = msg_send![class!(CATransaction), commit];
+    }
+    self.placed = false;
   }
 
   fn hide(&mut self) {
@@ -427,15 +491,14 @@ impl Overlay {
   }
 
   /// A clone of the pointer that flies in from outside the window to `at`, stays a moment and backs off as it fades;
-  /// it removes itself. Without a framed window yet, the agent's own pointer goes instead.
+  /// it removes itself.
   ///
   /// # Safety
   /// Main thread only.
   unsafe fn clone_to(&mut self, at: Point, click: bool) {
-    let Some(frame) = self.target else {
-      self.apply(Command::Pointer { at, click });
-      return;
-    };
+    let top_left = self.screen(Point { x: MARGIN, y: self.bounds.size.h - MARGIN });
+    let frame =
+      crate::tree::Rect { x: top_left.x, y: top_left.y, w: self.bounds.size.w - 2.0 * MARGIN, h: self.bounds.size.h - 2.0 * MARGIN };
     let start = motion::entry(frame, (at.x, at.y), self.clones, 1.0);
     self.clones += 1;
     let travel = Move::new(start, (at.x, at.y), 1.0);

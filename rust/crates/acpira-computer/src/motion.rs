@@ -13,7 +13,7 @@ pub const CLONE_LEAVE: f64 = 0.26;
 /// A clone fades in over this long as it sets off, so it never pops up in plain sight.
 pub const CLONE_APPEAR: f64 = 0.12;
 /// How far outside the window a clone sets off, in points.
-const CLONE_START: f64 = 120.0;
+pub const CLONE_START: f64 = 120.0;
 /// How far a clone backs off the way it came before it is gone, in points.
 const CLONE_BACK: f64 = 18.0;
 
