@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, ImagePlus, MessageCircleQuestion } from 'lucide-react';
 import type { ImageDraft, Question, QuestionAnswer, QuestionAnswers, QuestionBlock } from '@acpira/shared/transcript';
 import { t } from '../i18n';
@@ -11,6 +11,7 @@ import { useScrollFade } from '../ui/useScrollFade';
 import { imeKey } from '../ui/ime';
 import { hitShortcut, shortcutHint, useActiveKeybindings } from '../keybindings';
 import { questionOptionIndex } from './questionKeys';
+import { clearQuestionDraft, EMPTY_PICK, updateQuestionDraft, useQuestionDraft, type Pick } from './questionDraft';
 import { DraftChips, TurnAttachments } from './Attachments';
 import { collectImages } from './drafts';
 import { BlobUrlContext } from '../markdown/fileLinks';
@@ -18,15 +19,6 @@ import { BlobUrlContext } from '../markdown/fileLinks';
 // `images`: image drafts by question id, sent only by a card that takes them (QuestionBlock.images)
 export type OnAnswer = (blockId: string, answers: QuestionAnswers, skip?: boolean, images?: Record<string, ImageDraft[]>) => void;
 
-interface Pick {
-  options: string[];
-  other: boolean;
-  text: string;
-  // Images sent with this answer, inside the "other" field (or the text field); alone they answer the question
-  images: ImageDraft[];
-}
-
-const EMPTY: Pick = { options: [], other: false, text: '', images: [] };
 // Images one answer may carry (the engine keeps to the same number)
 const MAX_ANSWER_IMAGES = 4;
 // A question takes images where it has a field of its own to type in
@@ -45,16 +37,17 @@ function answerOf(q: Question, p: Pick): QuestionAnswer | undefined {
 // A waiting question stays visible. One question per page gives the counter and
 // navigation a single meaning; selecting an answer never changes the page.
 // `subtitle` is a faint provenance line above the question (a subagent's card pinned at the root).
-export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock; onAnswer: OnAnswer; subtitle?: string }) {
+export function Questions({ block, onAnswer, subtitle, draftKey }: { block: QuestionBlock; onAnswer: OnAnswer; subtitle?: string; draftKey?: string }) {
   useActiveKeybindings();
   const submitKey = shortcutHint('submitQuestion');
   const root = useRef<HTMLDivElement>(null);
   const titleId = useId();
-  const [picks, setPicks] = useState<Record<string, Pick>>({});
-  const [active, setActive] = useState(0);
+  const key = draftKey ?? `${titleId}:${block.id}`;
+  const draft = useQuestionDraft(key);
+  // Keep the answered page on screen until the host replaces the card with its record.
+  const sent = useRef<typeof draft>(undefined);
+  const { picks, page: active, reading } = sent.current ?? draft;
   const [focusField, setFocusField] = useState(false);
-  // Image reads still running: an answer sent now would leave them out
-  const [reading, setReading] = useState(0);
   const fade = useScrollFade<HTMLDivElement>();
   const qs = block.questions;
   const total = qs.length;
@@ -63,7 +56,7 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
   const last = page === total - 1;
   const answers = useMemo(() => {
     const out: QuestionAnswers = {};
-    for (const q of qs) { const a = answerOf(q, picks[q.id] ?? EMPTY); if (a !== undefined) out[q.id] = a; }
+    for (const q of qs) { const a = answerOf(q, picks[q.id] ?? EMPTY_PICK); if (a !== undefined) out[q.id] = a; }
     return out;
   }, [qs, picks]);
   const images = useMemo(() => {
@@ -72,24 +65,40 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
     return out;
   }, [qs, picks, block]);
   const answered = (q: Question) => answers[q.id] !== undefined || !!images[q.id];
-  const canSubmit = !reading && qs.some(answered) && qs.every(q => !q.required || answered(q));
-  const canAdvance = last ? canSubmit : !!current && (!current.required || answered(current));
-  const skip = useCallback(() => onAnswer(block.id, answers, true), [onAnswer, block.id, answers]);
-  const submit = () => onAnswer(block.id, answers, false, Object.keys(images).length ? images : undefined);
-  const update = (id: string, fn: (p: Pick) => Pick) => setPicks(ps => ({ ...ps, [id]: fn(ps[id] ?? EMPTY) }));
+  const canSubmit = !reading.length && qs.some(answered) && qs.every(q => !q.required || answered(q));
+  const canAdvance = !sent.current && (last ? canSubmit : !!current && (!current.required || answered(current)));
+  const finish = (skip: boolean) => {
+    if (sent.current) return;
+    onAnswer(block.id, answers, skip, !skip && Object.keys(images).length ? images : undefined);
+    sent.current = draft;
+    clearQuestionDraft(key);
+  };
+  const skip = () => finish(true);
+  const update = (id: string, fn: (p: Pick) => Pick) => {
+    if (!sent.current) updateQuestionDraft(key, d => ({ ...d, picks: { ...d.picks, [id]: fn(d.picks[id] ?? EMPTY_PICK) } }));
+  };
   const accepts = !!current && takesImages(block, current);
   // Pasted, dropped or picked images join the current question's answer
   const attach = (files: Iterable<File>) => {
-    if (!current || !accepts) return;
+    if (!current || !accepts || sent.current) return;
     const id = current.id;
-    setReading(n => n + 1);
+    const token = Symbol();
+    updateQuestionDraft(key, d => ({ ...d, reading: [...d.reading, token] }));
     void collectImages(files).then(list => {
-      // Images live in the "other" field, so attaching picks it like typing does
-      if (list.length) update(id, p => ({
-        ...p, images: [...p.images, ...list].slice(0, MAX_ANSWER_IMAGES),
-        ...(current.kind !== 'text' ? { other: true } : {}), ...(current.kind === 'single' ? { options: [] } : {}),
-      }));
-    }).finally(() => setReading(n => n - 1));
+      // Images live in the "other" field, so attaching picks it like typing does.
+      if (list.length) updateQuestionDraft(key, d => {
+        // An async read from a skipped card cannot recreate its draft.
+        if (!d.reading.includes(token)) return d;
+        const p = d.picks[id] ?? EMPTY_PICK;
+        const pick = {
+          ...p, images: [...p.images, ...list].slice(0, MAX_ANSWER_IMAGES),
+          ...(current.kind !== 'text' ? { other: true } : {}), ...(current.kind === 'single' ? { options: [] } : {}),
+        };
+        return { ...d, picks: { ...d.picks, [id]: pick } };
+      });
+    }).finally(() => updateQuestionDraft(key, d => d.reading.includes(token)
+      ? { ...d, reading: d.reading.filter(r => r !== token) }
+      : d));
   };
   const hasFiles = (dt: DataTransfer | null) => !!dt && [...dt.types].includes('Files');
   const onPaste = (e: ClipboardEvent<HTMLDivElement>) => {
@@ -111,10 +120,13 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
     root.current?.querySelector<HTMLInputElement>('input')?.focus({ preventScroll: true });
     setFocusField(false);
   }, [focusField]);
-  const go = (i: number) => setActive(Math.max(0, Math.min(total - 1, i)));
+  const go = (i: number) => {
+    const next = Math.max(0, Math.min(total - 1, i));
+    if (!sent.current && next !== page) updateQuestionDraft(key, d => ({ ...d, page: next }));
+  };
   const advance = () => {
     if (!canAdvance) return;
-    if (last) submit();
+    if (last) finish(false);
     else go(page + 1);
   };
   const advanceRef = useRef(advance);
@@ -213,7 +225,7 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
           </div>
           <div key={current.id} ref={fade} className="scroll-fade scroll-thin flex min-h-0 flex-col gap-(--question-section-gap) overflow-y-auto overscroll-y-contain px-card-pad py-(--question-section-gap) [--scroll-fade-size:var(--question-section-gap)] [&>*]:shrink-0">
             {block.message && page === 0 && <p className="m-0 text-2 text-fg-2 [overflow-wrap:anywhere]">{block.message}</p>}
-            <QuestionItem question={current} titleId={titleId} pick={picks[current.id] ?? EMPTY}
+            <QuestionItem question={current} titleId={titleId} pick={picks[current.id] ?? EMPTY_PICK}
               onAttach={accepts ? attach : undefined}
               onRemoveImages={indices => update(current.id, p => ({ ...p, images: p.images.filter((_, i) => !indices.includes(i)) }))}
               onChoose={id => choose(current, id)} onOther={() => chooseOther(current)}
@@ -222,10 +234,10 @@ export function Questions({ block, onAnswer, subtitle }: { block: QuestionBlock;
           </div>
         </div>
         <div className="flex shrink-0 items-center justify-between gap-gap border-t border-line p-card-corner">
-          <Button variant="secondary" onClick={skip} className={cn(focusRing, 'h-ctl-sm border-line/50')}>{t('question.skip')}</Button>
+          <Button size="sm" onClick={skip} className={cn(focusRing, 'border-line/50')}>{t('question.skip')}</Button>
           <div className="flex items-center gap-gap">
-            {page > 0 && <Button variant="secondary" onClick={() => go(page - 1)} className={cn(focusRing, 'h-ctl-sm border-line/50')}>{t('question.prev')}</Button>}
-            <Button variant="primary" disabled={!canAdvance} onClick={advance} kbd={submitKey || undefined} className={cn(focusRing, 'h-ctl-sm disabled:cursor-not-allowed disabled:opacity-100 disabled:border-line/50 disabled:bg-transparent disabled:text-fg-3')}>
+            {page > 0 && <Button size="sm" onClick={() => go(page - 1)} className={cn(focusRing, 'border-line/50')}>{t('question.prev')}</Button>}
+            <Button size="sm" variant="primary" disabled={!canAdvance} onClick={advance} kbd={submitKey || undefined} className={cn(focusRing, 'disabled:cursor-not-allowed disabled:opacity-100 disabled:border-line/50 disabled:bg-transparent disabled:text-fg-3')}>
               {t(last ? 'question.submit' : 'question.next')}
             </Button>
           </div>

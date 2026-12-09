@@ -25,6 +25,7 @@ import { sessionLink } from '@acpira/shared/sessionLinks';
 import { sessionLinkBase } from '../chat/sessionLinkBase';
 import { Alert, isShortStop } from '../chat/Alert';
 import { Questions } from '../chat/Questions';
+import { questionDraftKey } from '../chat/questionDraft';
 import { PlanBar } from '../chat/PlanBar';
 import { PlanDocumentContext } from '../chat/PlanDocument';
 import { Queue, type QueueHandlers } from '../chat/Queue';
@@ -293,6 +294,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const rootQuestion = p.running && lastTurn?.role === 'agent' ? lastTurn.blocks.find((b): b is QuestionBlock => b.type === 'question' && !b.outcome) : undefined;
   const childQuestion = p.subagents?.find(n => n.question);
   const question = isPluginView ? undefined : (rootQuestion ?? childQuestion?.question);
+  const questionOwner = rootQuestion && lastTurn?.role === 'agent' ? (lastTurn.startedAt ?? lastTurnIndex + 1) : childQuestion?.id;
+  const questionKey = question && p.activeSessionId && questionOwner !== undefined
+    ? questionDraftKey(p.activeSessionId, question.id, questionOwner)
+    : undefined;
   // The session waits on the user: a question, or a permission request in the last reply (what plugin pieces hear)
   const waitingOnUser = !!question || (lastTurn?.role === 'agent' && lastTurn.blocks.some(b => b.type === 'permission'));
   const questionSubtitle = !rootQuestion && childQuestion
@@ -893,7 +898,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 <DockStack className={cn(wide && a.composer === 'island' && 'mx-auto w-full max-w-[calc(var(--chat-w)+2*var(--page))]')} data-start-dock={desktop || undefined}>
                   {/* Pick who answers before handling that agent's notice. Keep it mounted across empty-session switches. */}
                   {start.mounted && <StartPicker open={start.shown} agents={startAgents} current={p.agent.id} onPick={agent => startOver(agent)} />}
-                  {question && on.answer && p.activeSessionId && <Questions key={question.id} block={question} subtitle={questionSubtitle} onAnswer={(blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images)} />}
+                  {question && on.answer && questionKey && <Questions key={questionKey} draftKey={questionKey} block={question} subtitle={questionSubtitle}
+                    onAnswer={(blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images)} />}
                   {alertTurn && (
                     <Alert
                       turn={alertTurn}
@@ -949,6 +955,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
                   onPermission={onPermission}
                   question={inspectNode.question}
+                  questionKey={inspectNode.question && questionDraftKey(p.activeSessionId, inspectNode.question.id, inspectNode.id)}
                   onAnswer={on.answer ? (blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images) : undefined}
                   wide={wide}
                   blobUrl={blobUrl}

@@ -25,8 +25,8 @@ export function ShortcutHint({ value, className }: { value: string; className?: 
         {value.split(KEY_GLYPH).filter(Boolean).map((part, i) => {
           const Glyph = GLYPHS[part];
           return Glyph
-            ? <Glyph key={i} className="size-3.5 shrink-0" strokeWidth={2} />
-            : <span key={i} className="inline-flex h-3.5 items-center">{part}</span>;
+            ? <Glyph key={i} className="size-icon shrink-0" strokeWidth={2} />
+            : <span key={i} className="inline-flex h-icon items-center">{part}</span>;
         })}
       </span>
     </span>

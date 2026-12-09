@@ -10,6 +10,7 @@ type Variant = 'primary' | 'secondary';
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   ref?: Ref<HTMLButtonElement>;
   variant?: Variant;
+  size?: 'sm';
   // A destructive action (Remove): red text that stays red on hover, over a faint red fill
   tone?: 'danger';
   kbd?: string;
@@ -30,6 +31,7 @@ const buttonVariants = cva('inline-flex h-ctl items-center gap-1.5 whitespace-no
       primary: 'border border-line-strong text-fg-strong font-medium enabled:hover:bg-active focus-visible:bg-active',
       secondary: 'border border-line text-fg-2 font-medium enabled:hover:border-line-strong enabled:hover:bg-active enabled:hover:text-fg-1 focus-visible:border-line-strong focus-visible:bg-active focus-visible:text-fg-1',
     },
+    size: { sm: 'h-ctl-sm [--button-height:var(--ctl-sm)]' },
     tone: {
       danger: 'text-danger enabled:hover:border-danger/40 enabled:hover:bg-danger/10 enabled:hover:text-danger focus-visible:border-danger/40 focus-visible:bg-danger/10 focus-visible:text-danger',
     },
@@ -42,13 +44,15 @@ const iconVariants = cva('inline-flex shrink-0 items-center justify-center round
   variants: { size: { sm: 'size-ctl-sm [&_svg]:size-icon', default: 'size-ctl bg-clip-content p-(--icon-fill-inset) [&_svg]:size-icon-ctl' } }, defaultVariants: { size: 'default' },
 });
 
-// All buttons share --ctl height, --r-md radius, and 12px horizontal padding
-export function Button({ variant = 'secondary', tone, kbd, caret, className, children, ...rest }: ButtonProps) {
+// Buttons share the control height tokens, --r-md radius, and 12px label padding.
+export function Button({ variant = 'secondary', size, tone, kbd, caret, className, children, ...rest }: ButtonProps) {
   return (
     <button
       type="button"
       className={cn(
-        buttonVariants({ variant, tone }),
+        buttonVariants({ variant, size, tone }),
+        // Square-cap the bare shortcut: its last glyph has equal top, bottom and end insets, including the border.
+        kbd && !caret && 'pe-[calc((var(--button-height,var(--ctl))-var(--icon))/2-1px)]',
         className,
         // The end padding drops to the label gap, so the caret sits midway between the label and the button's edge
         caret && 'group/chip pr-1.5',
@@ -56,7 +60,7 @@ export function Button({ variant = 'secondary', tone, kbd, caret, className, chi
       {...rest}
     >
       {children}
-      {kbd && <kbd className="inline-flex items-center leading-none opacity-60"><ShortcutHint value={kbd} /></kbd>}
+      {kbd && <ShortcutHint value={kbd} className="shrink-0 opacity-60" />}
       {caret && <ChevronDown className={cn('size-3 shrink-0 text-fg-3', CARET_TURN)} strokeWidth={1.75} />}
     </button>
   );

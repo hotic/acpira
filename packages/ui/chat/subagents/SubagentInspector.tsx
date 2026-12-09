@@ -26,6 +26,7 @@ interface InspectorProps {
   onPermission: (blockId: string, optionId: string) => void;
   // The child's open question card — the overlay makes the main thread inert, so the card renders here too
   question?: QuestionBlock;
+  questionKey?: string;
   onAnswer?: OnAnswer;
   mode: 'docked' | 'overlay';
   // Editor panel: the column caps at --content-w like the main thread
@@ -99,7 +100,7 @@ export const SubagentInspector = memo(function SubagentInspector(p: InspectorPro
       <DiffSourceContext.Provider value={p.diffSource}>
         <CommandStopContext.Provider value={p.stopCommand}>
           <SessionTab key={node.id} node={node} transcript={p.transcript} wide={p.wide} blobUrl={p.blobUrl}
-            onPermission={p.onPermission} question={p.question} onAnswer={p.question ? p.onAnswer : undefined} />
+            onPermission={p.onPermission} question={p.question} questionKey={p.questionKey} onAnswer={p.question ? p.onAnswer : undefined} />
         </CommandStopContext.Provider>
       </DiffSourceContext.Provider>
     </div>
@@ -107,7 +108,7 @@ export const SubagentInspector = memo(function SubagentInspector(p: InspectorPro
 });
 
 // A parent stream update leaves the observed child's history alone, including the user's scroll position.
-const SessionTab = memo(function SessionTab({ node, transcript, onPermission, question, onAnswer, wide, blobUrl }: Pick<InspectorProps, 'node' | 'transcript' | 'onPermission' | 'question' | 'onAnswer' | 'wide' | 'blobUrl'>) {
+const SessionTab = memo(function SessionTab({ node, transcript, onPermission, question, questionKey, onAnswer, wide, blobUrl }: Pick<InspectorProps, 'node' | 'transcript' | 'onPermission' | 'question' | 'questionKey' | 'onAnswer' | 'wide' | 'blobUrl'>) {
   useLocale();
   const scroll = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -225,7 +226,7 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
           )}
         </div>
       </div>
-      {question !== undefined && onAnswer !== undefined && <div className="pb-gap-half"><Questions block={question} onAnswer={onAnswer} /></div>}
+      {question !== undefined && onAnswer !== undefined && <div className="pb-gap-half"><Questions key={questionKey ?? question.id} draftKey={questionKey} block={question} onAnswer={onAnswer} /></div>}
     </QuietEntranceContext.Provider>
   );
 });
