@@ -9,6 +9,9 @@ const TOKENS = [
   '--code-font-size', '--row', '--r-sm', '--r-md', '--r-lg', '--gap', '--pad',
   // What the native-look kit (chrome/pluginKit.ts) builds on
   '--chip-hover', '--ctl', '--ctl-sm', '--input-bg', '--text-2', '--text-3', '--conversation-line',
+  // The side insets the built-in tabs keep where a `panel.tab` piece sits (styles/panel.css), absent in every other
+  // slot. Like the kit's class names, a public contract: plugins pad their content with them
+  '--frame-lead', '--frame-trail',
 ];
 
 // The tokens a plugin's document gets on its root, read where the frame sits, so it follows the page's theme, font and

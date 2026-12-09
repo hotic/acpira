@@ -763,7 +763,7 @@ export function FileTree(p: FileTreeProps) {
           <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])} className={SECTION_ICON}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
         </span>}
       </div>
-      <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="list-fade scroll-thin relative min-h-0 flex-1 overflow-auto pr-[var(--tree-trail,var(--spacing-gap-half))] pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))]">
+      <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="list-fade scroll-thin scroll-stable relative min-h-0 flex-1 overflow-x-hidden pr-(--edge-right) pb-gap pl-(--edge-left)">
         {matches
           ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
           : <Branch dir="" depth={0} ctx={ctx} />}

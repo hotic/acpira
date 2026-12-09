@@ -21,6 +21,7 @@ import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
 import { SECTION_ICON, TREE_ROW, stylesAt } from './FileTree';
+import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, markIndex, nameOf, relPath, type TreeNode } from './files';
 import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from './store';
 
@@ -406,27 +407,45 @@ function RowEnd({ mark, dir, staged, paths, acts }: { mark?: ScmMark; dir?: bool
 // a partially staged file appearing in both groups keeps a per-group key so neither copy steals the other's origin
 const fileFlipKey = (path: string, staged: boolean, both: Set<string>) => (both.has(path) ? `file:${staged ? 's' : 'u'}:${path}` : `file:${path}`);
 
+// Only mount nearby rows in a large change set. WKWebView re-lays even the off-screen rows on every splitter move.
+// Use the file tree's fixed-height placeholders; the context-menu target and keyboard focus must survive scrolling away.
+const SCM_BLOCK = 20;
+const WINDOW_CHANGES = 100;
+function ChangeBlocks({ count, render, menuIndex }: { count: number; render: (index: number) => ReactNode; menuIndex: number }) {
+  const { near, watch } = useNearBlocks('[data-scm-scroll]', 2, true);
+  const [focus, setFocus] = useState<number>();
+  return Array.from({ length: Math.ceil(count / SCM_BLOCK) }, (_, b) => {
+    const from = b * SCM_BLOCK, rows = Math.min(SCM_BLOCK, count - from);
+    const mount = near.has(b) || b === focus || b === Math.floor(menuIndex / SCM_BLOCK);
+    return <div key={b} ref={watch} data-block={b} data-pending={!mount || undefined} className="tree-block"
+      style={{ '--tree-block-rows': rows } as CSSProperties} onFocus={() => setFocus(b)} onBlur={() => setFocus(undefined)}>
+      {mount && Array.from({ length: rows }, (_, i) => render(from + i))}
+    </div>;
+  });
+}
+
 // The changes one row a file: its name then its folder, quiet, giving way first; file icons align with the group label
 function ChangeList({ changes, staged, label, acts, both }: { changes: ScmChange[]; staged: boolean; label: string; acts: RowActs; both: Set<string> }) {
   const sorted = useMemo(() => [...changes].sort((a, b) => nameOf(a.path).localeCompare(nameOf(b.path)) || a.path.localeCompare(b.path)), [changes]);
-  return (
-    // A column too narrow for a useful folder drops it: a name and a letter read better than a name and "…t"
-    <div role="tree" aria-label={label} className="@container">
-      {sorted.map(c => {
-        const mkey = `change:${staged ? 's' : 'u'}:${c.path}`;
-        return (
-          <Row key={c.path} role="treeitem" title={c.from ? `${c.from} → ${c.path}` : c.path} data-file data-scm-menu="" data-menu-open={acts.menuKey === mkey || undefined}
-            data-scm-row={fileFlipKey(c.path, staged, both)} onClick={() => acts.open(c)}
-            onContextMenu={() => acts.menu({ kind: 'change', key: mkey, change: c, staged })}
-            style={stylesAt(0).row} className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')}
-            lead={<FileGlyph name={c.path} />} trailing={<RowEnd mark={c.mark} staged={staged} paths={[c.path]} acts={acts} />}>
-            <span className={cn('min-w-0 truncate', c.mark === 'D' && 'line-through')}>{nameOf(c.path)}</span>
-            <span className="min-w-0 flex-1 truncate text-3 text-fg-3 @max-sm:hidden" dir="rtl"><bdi>{dirOf(c.path)}</bdi></span>
-          </Row>
-        );
-      })}
-    </div>
-  );
+  const menuPrefix = `change:${staged ? 's' : 'u'}:`;
+  const draw = (c: ScmChange) => {
+    const mkey = menuPrefix + c.path;
+    return (
+      <Row key={c.path} role="treeitem" title={c.from ? `${c.from} → ${c.path}` : c.path} data-file data-scm-menu="" data-menu-open={acts.menuKey === mkey || undefined}
+        data-scm-row={fileFlipKey(c.path, staged, both)} onClick={() => acts.open(c)}
+        onContextMenu={() => acts.menu({ kind: 'change', key: mkey, change: c, staged })}
+        style={stylesAt(0).row} className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')}
+        lead={<FileGlyph name={c.path} />} trailing={<RowEnd mark={c.mark} staged={staged} paths={[c.path]} acts={acts} />}>
+        <span className={cn('min-w-0 truncate', c.mark === 'D' && 'line-through')}>{nameOf(c.path)}</span>
+        <span className="min-w-0 flex-1 truncate text-3 text-fg-3 @max-sm:hidden" dir="rtl"><bdi>{dirOf(c.path)}</bdi></span>
+      </Row>
+    );
+  };
+  // A column too narrow for a useful folder drops it: a name and a letter read better than a name and "…t"
+  return <div role="tree" aria-label={label} className="@container">
+    {sorted.length <= WINDOW_CHANGES ? sorted.map(draw) : <ChangeBlocks count={sorted.length} render={i => draw(sorted[i]!)}
+      menuIndex={acts.menuKey?.startsWith(menuPrefix) ? sorted.findIndex(c => menuPrefix + c.path === acts.menuKey) : -1} />}
+  </div>;
 }
 
 // A folder holding nothing but one folder shares its row with it (FileTree's chainEnd)
@@ -443,40 +462,64 @@ function ChangeTree({ changes, staged, label, acts, both }: { changes: ScmChange
   const look = useMemo(() => markIndex(Object.fromEntries(changes.map(c => [c.path, tone(c.mark)]))), [changes]);
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const flip = (path: string) => setClosed(s => { const next = new Set(s); if (!next.delete(path)) next.add(path); return next; });
-  const rows = (nodes: TreeNode[], depth: number): ReactNode => nodes.map(raw => {
-    const n = raw.dir ? chain(raw) : raw;
+  // Large trees window the visible outline across folder boundaries, including a root with thousands of small folders.
+  // Small trees keep their nested folds and their opening animation.
+  const flat = useMemo(() => {
+    if (changes.length <= WINDOW_CHANGES) return undefined;
+    const out: { node: TreeNode; depth: number }[] = [];
+    const visit = (nodes: TreeNode[], depth: number) => {
+      for (const raw of nodes) {
+        const node = raw.dir ? chain(raw) : raw;
+        out.push({ node, depth });
+        if (node.dir && !closed.has(node.path)) visit(node.children, depth + 1);
+      }
+    };
+    visit(tree, 1);
+    return out;
+  }, [changes.length, tree, closed]);
+  const keyFor = (n: TreeNode) => `${n.dir ? 'dir' : 'change'}:${staged ? 's' : 'u'}:${n.path}`;
+  const draw = (n: TreeNode, depth: number) => {
     const change = n.dir ? undefined : byPath.get(n.path);
     const open = !closed.has(n.path);
     const parts = n.name.split('/');
     // A folder's actions take every change under it
     const paths = n.dir ? changes.filter(c => c.path.startsWith(`${n.path}/`)).map(c => c.path) : [n.path];
-    const mkey = `${n.dir ? 'dir' : 'change'}:${staged ? 's' : 'u'}:${n.path}`;
+    const mkey = keyFor(n);
+    return (
+      <Row key={n.path} role="treeitem" aria-level={depth} aria-expanded={n.dir ? open : undefined}
+        data-file={n.dir ? undefined : ''}
+        data-dir={n.dir ? '' : undefined}
+        data-scm-menu=""
+        data-menu-open={acts.menuKey === mkey || undefined}
+        data-scm-row={n.dir ? `dir:${staged ? 's' : 'u'}:${n.path}` : fileFlipKey(n.path, staged, both)}
+        title={change?.from ? `${change.from} → ${n.path}` : undefined} style={stylesAt(depth).row}
+        className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')} onClick={n.dir ? () => flip(n.path) : () => change && acts.open(change)}
+        onContextMenu={() => {
+          if (n.dir) acts.menu({ kind: 'dir', key: mkey, path: n.path, staged, paths });
+          else if (change) acts.menu({ kind: 'change', key: mkey, change, staged });
+        }}
+        lead={n.dir ? (open ? <FolderOpen strokeWidth={1.5} className="size-icon" /> : <Folder strokeWidth={1.5} className="size-icon" />) : <FileGlyph name={n.name} />}
+        trailing={<RowEnd mark={n.dir ? (look(n.path, true) as ScmMark | undefined) : change?.mark} dir={n.dir} staged={staged} paths={paths} acts={acts} />}>
+        {n.dir && <Chevron open={open} depth={depth} />}
+        <span className={cn('min-w-0 truncate', change?.mark === 'D' && 'line-through')}>
+          {parts.map((part, i) => <Fragment key={i}>{i > 0 && <span className="text-fg-3">/</span>}{part}</Fragment>)}
+        </span>
+      </Row>
+    );
+  };
+  const rows = (nodes: TreeNode[], depth: number): ReactNode => nodes.map(raw => {
+    const n = raw.dir ? chain(raw) : raw;
     return (
       <div key={n.path}>
-        <Row role="treeitem" aria-expanded={n.dir ? open : undefined}
-          data-file={n.dir ? undefined : ''}
-          data-dir={n.dir ? '' : undefined}
-          data-scm-menu=""
-          data-menu-open={acts.menuKey === mkey || undefined}
-          data-scm-row={n.dir ? `dir:${staged ? 's' : 'u'}:${n.path}` : fileFlipKey(n.path, staged, both)}
-          title={change?.from ? `${change.from} → ${n.path}` : undefined} style={stylesAt(depth).row}
-          className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')} onClick={n.dir ? () => flip(n.path) : () => change && acts.open(change)}
-          onContextMenu={() => {
-            if (n.dir) acts.menu({ kind: 'dir', key: mkey, path: n.path, staged, paths });
-            else if (change) acts.menu({ kind: 'change', key: mkey, change, staged });
-          }}
-          lead={n.dir ? (open ? <FolderOpen strokeWidth={1.5} className="size-icon" /> : <Folder strokeWidth={1.5} className="size-icon" />) : <FileGlyph name={n.name} />}
-          trailing={<RowEnd mark={n.dir ? (look(n.path, true) as ScmMark | undefined) : change?.mark} dir={n.dir} staged={staged} paths={paths} acts={acts} />}>
-          {n.dir && <Chevron open={open} depth={depth} />}
-          <span className={cn('min-w-0 truncate', change?.mark === 'D' && 'line-through')}>
-            {parts.map((part, i) => <Fragment key={i}>{i > 0 && <span className="text-fg-3">/</span>}{part}</Fragment>)}
-          </span>
-        </Row>
-        {n.dir && <Fold open={open} rows="[data-file], [data-dir]">{rows(n.children, depth + 1)}</Fold>}
+        {draw(n, depth)}
+        {n.dir && <Fold open={!closed.has(n.path)} rows="[data-file], [data-dir]">{rows(n.children, depth + 1)}</Fold>}
       </div>
     );
   });
-  return <div role="tree" aria-label={label}>{rows(tree, 1)}</div>;
+  return <div role="tree" aria-label={label}>
+    {flat ? <ChangeBlocks count={flat.length} render={i => draw(flat[i]!.node, flat[i]!.depth)}
+      menuIndex={acts.menuKey ? flat.findIndex(r => keyFor(r.node) === acts.menuKey) : -1} /> : rows(tree, 1)}
+  </div>;
 }
 
 function ago(at: number, locale: string): string {
@@ -971,7 +1014,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 <CommitMenu disabled={!canCommit} onPick={mode => void commit(mode)} />
               </div>
             </div>
-            <div key={`list:${listScope}`} ref={fadeList} style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
+            <div key={`list:${listScope}`} ref={fadeList} data-scm-scroll style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
               <ScmFlip scope={listScope} layout={listLayout}>
                 {staged.length > 0 && (
                   <Group id="staged" label={t('scm.staged')} count={staged.length} open={fold.staged} onToggle={() => flip('staged')}

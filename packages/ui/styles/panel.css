@@ -63,6 +63,16 @@
 .acp-shell[data-desktop][data-narrow] [data-panel-tabs] { --tabs-lead: max(calc(var(--start-x) + var(--sheet-inset)), calc(var(--lights-w) + var(--gap) / 2)); }
 /* Files layout on macOS: the explorer sits under the traffic lights, so its leading edge stands on the cards' line too */
 .acp-shell[data-desktop][data-os="mac"] [data-explorer] { --tree-lead: calc(var(--sheet-inset) + var(--start-x)); --tree-trail: var(--start-x); }
+/* A plugin's tab piece fills its tab edge to edge and cannot see the page, so it is told where the built-in tabs keep
+   their sides (--frame-lead / --frame-trail, plugins/pluginFrameDoc.ts TOKENS) and pads its own content with them: the
+   Files tab's keylines above in the tool panel, the tab row's ends on the files layout's stage (shell/FilesLayout.tsx
+   data-stage-tabs, its start beside an open explorer) */
+.acp-shell[data-desktop] [data-tool-panel] { --frame-lead: var(--start-x); --frame-trail: calc(var(--start-x) + var(--sheet-inset)); }
+.acp-shell[data-desktop][data-narrow] [data-tool-panel] { --frame-lead: calc(var(--start-x) + var(--sheet-inset)); }
+.acp-shell[data-desktop] [data-stage-body] {
+  --frame-lead: calc((var(--hdr) + var(--hdr-drop, 0px) - var(--ctl)) / 2 + var(--icon-fill-inset));
+  --frame-trail: calc((var(--hdr) + var(--hdr-drop, 0px) - var(--ctl-sm)) / 2);
+}
 @theme inline {
   --spacing-tool-panel: var(--tool-panel-w);
   --spacing-tree-chevron: var(--tree-chevron);

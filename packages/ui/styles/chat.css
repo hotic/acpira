@@ -182,7 +182,8 @@
   --edge-right: max(0px, calc(var(--column-pad) - var(--scrollbar-thin)));
   &[role="tree"] {
     --edge-left: var(--tree-lead, var(--spacing-gap-half));
-    --edge-right: var(--tree-trail, var(--spacing-gap-half));
+    /* The tree uses these same insets for padding: the stable bar takes its room out of the trailing inset. */
+    --edge-right: max(0px, calc(var(--tree-trail, var(--spacing-gap-half)) - var(--scrollbar-thin)));
   }
   --fade-top: 0px;
   --fade-bottom: calc(var(--gap) * 2);
