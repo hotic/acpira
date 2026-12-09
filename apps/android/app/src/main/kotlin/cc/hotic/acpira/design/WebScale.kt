@@ -65,8 +65,9 @@ object WebMetrics {
   /** --rail-fade: the line's top end fades in over this length below its icon */
   val railFade = 14.dp
   val scrollFade = 28.dp
-  /** --code-output-max / --code-output-line-height: the transcript's cut of a code card */
+  /** --code-output-max / --code-output-line-height / mobile MCP input header cap (~4 lines) */
   val codeOutputMax = 350.dp
+  val mcpInputMax = 96.dp
   val codeOutputLine = 22.dp
   /** The command card's insets (pad − gap / 2, gap × 0.75) */
   val commandX = Metrics.pad - Metrics.gap / 2

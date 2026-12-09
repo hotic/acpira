@@ -13,6 +13,7 @@ struct ProcessPrefs: Equatable, Sendable {
   var hidden: Set<StepKind> = []
   var stepIcons = true
   var keepProcess = false
+  var toolInput = false
 
   /// The stored hidden kinds (`Prefs.hiddenSteps`): raw names, comma-separated; unknown names are dropped
   static func hidden(_ stored: String) -> Set<StepKind> {

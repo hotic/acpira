@@ -98,6 +98,8 @@ export class RowSpec {
   /** Dim text after the target that gives way before it: what a computer act's steps did */
   detail: string = '';
   aside: string = '';
+  /** Whether the aside gives way before the target on narrow rows (MCP server beside the tool name) */
+  asideShrink: boolean = false;
   count: string = '';
   /** '', right (the fold chevron), caret (the plan's count caret) */
   chevron: string = '';
@@ -139,7 +141,9 @@ export class RowSpec {
     s.target = this.target;
     s.targetMono = this.targetMono;
     s.targetInk = this.targetInk;
+    s.detail = this.detail;
     s.aside = this.aside;
+    s.asideShrink = this.asideShrink;
     s.count = this.count;
     s.chevron = this.chevron.length > 0 ? this.chevron : 'right';
     s.open = open;
@@ -486,7 +490,8 @@ export struct AcpRow {
             .fontColor(this.spec.action ? $r('app.color.action_fg') : $r('app.color.fg2'))
             .fontFeature('"tnum" on')
             .maxLines(1)
-            .flexShrink(0)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .flexShrink(this.spec.asideShrink ? (this.spec.target.length > 0 ? 9999 : 1) : 0)
         }
         if (this.spec.count.length > 0) {
           Text(this.spec.count)

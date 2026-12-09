@@ -47,19 +47,22 @@ fn mcp_calls_name_their_server_and_take_the_tools_title_whatever_the_adapter_nam
   let meta = json!({ "acpira/mcp": { "server": "blockbench", "tool": "screenshot", "title": "Take Screenshot" } });
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "a1", "title": "blockbench_screenshot", "kind": "other", "status": "pending", "_meta": meta }));
   apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a1", "title": "blockbench_screenshot", "rawInput": { "path": "/tmp/x" }, "_meta": meta }));
-  expect_match(block(&s, 0, 0), json!({ "mcpServer": "blockbench", "kind": "other", "target": "Take Screenshot", "targetMono": false }));
+  expect_match(block(&s, 0, 0), json!({ "mcpServer": "blockbench", "kind": "other", "target": "Take Screenshot", "targetMono": false, "toolInput": "{\n  \"path\": \"/tmp/x\"\n}" }));
   // A later update without the note keeps the row as it is
   apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "a1", "status": "completed", "rawInput": { "command": "ls" } }));
   expect_match(block(&s, 0, 0), json!({ "mcpServer": "blockbench", "target": "Take Screenshot", "status": "completed" }));
-  // claude-agent-acp: `mcp__<server>__<tool>`; without a title the tool's name stands in, its separators as spaces
+  // claude-agent-acp: `mcp__<server>__<tool>`; without a title the tool's own name stands in verbatim as mono
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "c1", "name": "mcp__chrome-devtools__take_screenshot", "title": "mcp__chrome-devtools__take_screenshot",
     "kind": "other", "status": "pending", "rawInput": { "format": "png" } }));
-  expect_match(block(&s, 0, 1), json!({ "mcpServer": "chrome-devtools", "kind": "other", "target": "take screenshot" }));
-  // codex-acp: `mcp.<server>.<tool>`, filed as `execute`, in every update
+  expect_match(block(&s, 0, 1), json!({ "mcpServer": "chrome-devtools", "kind": "other", "target": "take_screenshot", "targetMono": true, "toolInput": "{\n  \"format\": \"png\"\n}" }));
+  // codex-acp: `mcp.<server>.<tool>`, filed as `execute`, in every update; empty arguments store no toolInput
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "x1", "title": "mcp.hilfa.query_npc_lore", "kind": "execute", "status": "in_progress",
     "rawInput": { "server": "hilfa", "tool": "query_npc_lore", "arguments": {} } }));
-  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "x1", "kind": "execute", "status": "completed" }));
-  expect_match(block(&s, 0, 2), json!({ "mcpServer": "hilfa", "kind": "other", "target": "query npc lore", "status": "completed" }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "x1", "kind": "execute", "status": "completed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": "{\"stdout\":\"ok\\n\",\"stderr\":\"\"}" } }] }));
+  expect_match(block(&s, 0, 2), json!({ "mcpServer": "hilfa", "kind": "other", "target": "query_npc_lore", "targetMono": true, "status": "completed",
+    "content": { "type": "text", "text": "{\n  \"stdout\": \"ok\\n\",\n  \"stderr\": \"\"\n}" } }));
+  expect_absent(block(&s, 0, 2), "toolInput");
   // The engine's own tools keep their rows: show_image is an image row, ask_agent stands behind its agent's node
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "s1", "title": "mcp__acpira__show_image", "status": "pending", "rawInput": { "path": "/tmp/a.png" } }));
   expect_match(block(&s, 0, 3), json!({ "verbKey": "verb.showImage" }));
@@ -81,6 +84,7 @@ fn mcp_calls_name_their_server_and_take_the_tools_title_whatever_the_adapter_nam
   apply(&mut s, agy("tool_call", "in_progress"));
   apply(&mut s, agy("tool_call_update", "completed"));
   expect_match(block(&s, 0, 7), json!({ "mcpServer": "acpira-probe", "kind": "other", "target": "ping", "status": "completed" }));
+  expect_absent(block(&s, 0, 7), "toolInput");
   // The same pair on the engine's own tools: show_image stays an image row
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "y2", "name": "mcp_acpira_show_image", "title": "Run mcp_acpira_show_image", "kind": "other",
     "status": "in_progress", "rawInput": { "path": "/tmp/a.png", "toolSummary": "Show the shot" } }));
@@ -92,7 +96,7 @@ fn mcp_calls_name_their_server_and_take_the_tools_title_whatever_the_adapter_nam
   // agy acp 1.5.13: the server of a second session request in one process is registered as `<server>_<8 hex>`
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "y4", "name": "mcp_blockbench_9defe6f0_get_project_state",
     "title": "Run mcp_blockbench_9defe6f0_get_project_state", "kind": "other", "status": "in_progress" }));
-  expect_match(block(&s, 0, 10), json!({ "mcpServer": "blockbench", "target": "get project state" }));
+  expect_match(block(&s, 0, 10), json!({ "mcpServer": "blockbench", "target": "get_project_state", "targetMono": true }));
   apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "y5", "name": "mcp_acpira_0db272fb_show_image", "title": "Run mcp_acpira_0db272fb_show_image",
     "kind": "other", "status": "in_progress", "rawInput": { "path": "/tmp/a.png" } }));
   expect_match(block(&s, 0, 11), json!({ "verbKey": "verb.showImage" }));

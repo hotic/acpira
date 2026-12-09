@@ -205,7 +205,7 @@ fn agy_call_mcp<'a>(u: &Value, title: Option<&str>, raw: Option<&'a Map<String, 
 
 /// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool` (when `server` is absent or
 /// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, and `agy`'s `call_mcp_tool`
-fn acpira_tool_candidates<'a>(
+pub(crate) fn acpira_tool_candidates<'a>(
   u: &'a Value,
   meta: Option<&'a Map<String, Value>>,
   title: Option<&'a str>,
@@ -402,7 +402,7 @@ pub(super) fn session_tool_target(key: &str, args: Option<&Map<String, Value>>) 
 
 /// The tool's own arguments: codex-acp nests them under `arguments`, `agy`'s `call_mcp_tool` under `Arguments`, and the
 /// others send them as rawInput itself
-pub(super) fn show_image_args(raw: Option<&Map<String, Value>>) -> Option<&Map<String, Value>> {
+pub(crate) fn mcp_tool_args(raw: Option<&Map<String, Value>>) -> Option<&Map<String, Value>> {
   let raw = raw?;
   raw.get("arguments").or_else(|| raw.get("Arguments")).and_then(Value::as_object).or(Some(raw))
 }

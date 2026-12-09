@@ -317,6 +317,16 @@
     padding-inline-start: var(--command-prompt-indent);
     text-indent: calc(-1 * var(--command-prompt-indent));
   }
+  /* Compact monochrome JSON arguments at the top of an expanded MCP card (Appearance `toolInput`) */
+  .mcp-input {
+    max-height: var(--mcp-input-max);
+    border-bottom: 1px solid var(--line);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .mcp-input:last-child { border-bottom: 0; }
+  /* MCP server aside yields before the tool name on narrow rows so long servers do not crush the tool identifier */
+  .mcp-server { flex: 0 9999 auto; }
 
   /* The command at the head of a command card: a hanging indent keeps wrapped and heredoc lines clear of the `$ `.
      Terminal.tsx cuts the text itself and drives the height inline while it animates */

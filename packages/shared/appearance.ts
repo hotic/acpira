@@ -41,6 +41,8 @@ export interface Appearance {
   codeWrap: 'off' | 'on';
   // Process rows lead with an icon; `off` leaves the words alone, flush with the reply, and drops the rails that hang from the icons
   stepIcons: 'on' | 'off';
+  // Expanded MCP tool cards show their compact JSON arguments above the output
+  toolInput: 'off' | 'on';
 }
 
 export type AxisKey = keyof Appearance;
@@ -82,6 +84,7 @@ export const AXES: AxisDef[] = [
   { key: 'chatWidth', label: 'Chat width', group: 'Conversation', options: [{ value: 'standard', label: 'Standard' }, { value: 'narrow', label: 'Narrow' }, { value: 'wide', label: 'Wide' }, { value: 'full', label: 'Full' }] },
   { key: 'codeWrap', label: 'Code wrap', group: 'Conversation', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] },
   { key: 'stepIcons', label: 'Step icons', group: 'Conversation', options: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }] },
+  { key: 'toolInput', label: 'Tool input', group: 'Conversation', options: [{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }] },
 ];
 
 // Combo code ↔ Appearance: one option index digit per axis
@@ -98,14 +101,14 @@ export function decodeAppearance(code: string, fallback: Appearance): Appearance
   return out as unknown as Appearance;
 }
 
-// Baseline: finalized as 2011102003021001110000000000
-export const BASE_APPEARANCE: Appearance = decodeAppearance('2011102003021001110000000000', {
+// Baseline: finalized as 20111020030210011100000000000
+export const BASE_APPEARANCE: Appearance = decodeAppearance('20111020030210011100000000000', {
   density: 'airy', radius: '12', surface: 'tonal', font: 'inter',
   userMessage: 'block', toolLine: 'icon', thought: 'orb', sessions: 'dropdown',
   composer: 'island', beam: 'full', beamColor: 'mono', send: 'metal',
   accent: 'agent', motion: 'on', fold: 'codex', autoExpand: 'off', reportLink: 'off', projectMarks: 'off',
   keepProcess: 'off', showThoughts: 'on', showCommentary: 'on', showReads: 'on', showCommands: 'on', showEdits: 'on', showOtherTools: 'on',
-  chatWidth: 'standard', codeWrap: 'off', stepIcons: 'on',
+  chatWidth: 'standard', codeWrap: 'off', stepIcons: 'on', toolInput: 'off',
 });
 
 // Builds an Appearance from a bag of setting values (acpira.appearance.<axis>); invalid values fall back to the baseline

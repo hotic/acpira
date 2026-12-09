@@ -995,3 +995,14 @@ struct DetentTests {
     #expect(!UsageBreakdown.compactingNow([ask, ordinaryProse], running: true))
   }
 }
+
+@MainActor
+@Suite struct McpRowTests {
+  @Test func mcpVerbAndPrettyJsonBodyPreserveOrder() {
+    let mcp = ToolCallBlock(id: "m1", kind: .other, verb: "Call", mcpServer: "work", target: "Bash", status: .completed)
+    #expect(toolVerb(mcp) == t("fold.done", ["verb": t("verb.call")]))
+    #expect(prettyJsonBody(#"{"stdout":"hi","stderr":"","empty":{}}"#) == "{\n  \"stdout\": \"hi\",\n  \"stderr\": \"\",\n  \"empty\": {}\n}")
+    #expect(prettyJsonBody("plain text") == "plain text")
+    #expect(prettyJsonBody(#"{"stdout":"cut"#) == #"{"stdout":"cut"#)
+  }
+}

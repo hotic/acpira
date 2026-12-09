@@ -241,6 +241,8 @@ private fun ProcessSection(model: AppModel) {
     SwitchRow(t("settings.stepIcons"), prefs.stepIcons, tag = "settings.stepIcons") { model.pickProcess(prefs.copy(stepIcons = it)) }
     RowRule()
     SwitchRow(t("settings.keepProcess"), prefs.keepProcess, tag = "settings.keepProcess") { model.pickProcess(prefs.copy(keepProcess = it)) }
+    RowRule()
+    SwitchRow(t("settings.toolInput"), prefs.toolInput, tag = "settings.toolInput") { model.pickProcess(prefs.copy(toolInput = it)) }
   }
 }
 

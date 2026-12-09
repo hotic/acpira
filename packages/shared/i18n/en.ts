@@ -59,6 +59,7 @@ export const en = {
   'code.diff': 'Code changes',
   'code.commandOutput': 'Command output',
   'code.copyOutput': 'Copy command output',
+  'code.toolInput': 'Tool input',
   'code.toolOutput': 'Tool output',
   'code.copyToolOutput': 'Copy tool output',
   'code.commandExpand': 'Show full command',
@@ -980,6 +981,7 @@ export const en = {
   'verb.switch_mode': 'Switch mode',
   'verb.other': 'Use tool',
   'verb.mcp': 'Call {server}',
+  'verb.call': 'Call',
   // A todo-list tool is recognized by name regardless of the kind the agent filed it under
   'verb.todo': 'Update todos',
   // The agent's ask-user-question tool, recognized by name too
@@ -1404,6 +1406,8 @@ export const en = {
   'settings.steps.some': '{n} kinds',
   'settings.keepProcess': 'Keep the process open when done',
   'settings.keepProcess.desc': 'Otherwise it folds to one row',
+  'settings.toolInput': 'Show tool call input',
+  'settings.toolInput.desc': 'Shows compact JSON arguments at the top of expanded MCP details',
   'settings.group.chat': 'Conversation',
   'settings.steps': 'Steps shown',
   'settings.steps.thought': 'Thinking',

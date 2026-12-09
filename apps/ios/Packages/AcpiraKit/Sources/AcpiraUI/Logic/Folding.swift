@@ -388,7 +388,69 @@ public func toolVerb(_ block: ToolCallBlock) -> String {
   case .failed: "fold.failed"
   case .cancelled: "fold.cancelled"
   }
-  return t(key, ["verb": t(block.verbKey ?? "verb.\(block.kind.rawValue)")])
+  let verb = block.verbKey ?? (block.mcpServer != nil ? "verb.call" : "verb.\(block.kind.rawValue)")
+  return t(key, ["verb": t(verb)])
+}
+
+/// Format a valid JSON object or array with 2-space indentation while preserving original key order;
+/// plain text and invalid/truncated JSON return verbatim (Terminal.tsx prettyJsonBody).
+public func prettyJsonBody(_ text: String) -> String {
+  let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+  guard let first = trimmed.first, first == "{" || first == "[" else { return text }
+  guard let data = trimmed.data(using: .utf8),
+        let parsed = try? JSONSerialization.jsonObject(with: data),
+        parsed is [String: Any] || parsed is [Any] else { return text }
+  var out = String()
+  out.reserveCapacity(trimmed.count + trimmed.count / 4)
+  var depth = 0
+  var inString = false
+  var escaped = false
+  let chars = Array(trimmed)
+  var i = 0
+  while i < chars.count {
+    let ch = chars[i]
+    if inString {
+      out.append(ch)
+      if escaped { escaped = false }
+      else if ch == "\\" { escaped = true }
+      else if ch == "\"" { inString = false }
+      i += 1
+      continue
+    }
+    switch ch {
+    case "\"":
+      inString = true
+      out.append(ch)
+    case "{", "[":
+      out.append(ch)
+      var j = i + 1
+      while j < chars.count && chars[j].isWhitespace { j += 1 }
+      if j < chars.count && ((ch == "{" && chars[j] == "}") || (ch == "[" && chars[j] == "]")) {
+        out.append(chars[j])
+        i = j + 1
+        continue
+      }
+      depth += 1
+      out.append("\n")
+      out.append(String(repeating: "  ", count: depth))
+    case "}", "]":
+      depth = max(0, depth - 1)
+      out.append("\n")
+      out.append(String(repeating: "  ", count: depth))
+      out.append(ch)
+    case ",":
+      out.append(",\n")
+      out.append(String(repeating: "  ", count: depth))
+    case ":":
+      out.append(": ")
+    case " ", "\t", "\n", "\r":
+      break
+    default:
+      out.append(ch)
+    }
+    i += 1
+  }
+  return out
 }
 
 /// folding.ts clockStart: where a turn's clock starts, its first streamed output (the send time on older transcripts);

@@ -383,8 +383,9 @@ public struct ToolCallBlock: Codable, Hashable, Sendable {
   public var kind: ToolKind
   public var verb: String
   public var verbKey: String?
-  /// The MCP server the call went to, as a label: the row reads "Call <server>" with the tool's title as its target
+  /// The MCP server label (aside beside the tool name) and pretty-printed JSON arguments (`toolInput`)
   public var mcpServer: String?
+  public var toolInput: String?
   public var target: String?
   public var targetMono: Bool?
   public var locations: [ToolLocation]?
@@ -402,9 +403,7 @@ public struct ToolCallBlock: Codable, Hashable, Sendable {
   public var subagentId: String?
 
   /// Every content item, `content` first (the contract carries either or both)
-  public var allContents: [ToolContent] {
-    (content.map { [$0] } ?? []) + (contents ?? [])
-  }
+  public var allContents: [ToolContent] { (content.map { [$0] } ?? []) + (contents ?? []) }
 }
 
 public struct ThoughtBlock: Codable, Hashable, Sendable {

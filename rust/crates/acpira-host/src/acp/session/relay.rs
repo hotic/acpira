@@ -821,6 +821,7 @@ mod tests {
       verb: String::new(),
       verb_key: None,
       mcp_server: None,
+      tool_input: None,
       target: None,
       target_mono: None,
       locations: Some(paths.iter().map(|p| Location { path: (*p).to_owned(), line: None }).collect()),

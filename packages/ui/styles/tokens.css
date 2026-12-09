@@ -90,6 +90,7 @@
   --diff-number-width: 3.7ch;
   --diff-sign-width: 2.2ch;
   --code-output-max: 350px;
+  --mcp-input-max: 112px;
   --code-output-line-height: 22px;
   --code-copy-duration: 120ms;
   /* Command card: the full command's lines shown before "show all", and the hanging indent under its `$ ` prompt */

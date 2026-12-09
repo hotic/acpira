@@ -7,6 +7,7 @@ import {
 import { computerApp, computerEntryLabel, computerIcon, computerNote, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
 import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
+import { processLook } from '../store/Prefs';
 import { Lucide } from './Glyphs';
 import { AcpRow, Disclosure, RailBody, RowSpec } from './Rows';
 import { CodeBody, CodeFrame, DiffBlockView, shellCommand, TerminalOutput, ToolOutput } from './ToolOutput';
@@ -36,10 +37,26 @@ function taskInk(state: string): ResourceColor {
   return state === 'failed' ? $r('app.color.danger') : state === 'completed' ? $r('app.color.ok') : $r('app.color.fg3');
 }
 
+function isMcpCall(b: Block): boolean {
+  return (b.mcpServer ?? '').trim().length > 0 && b.verbKey === undefined;
+}
+
+function mcpInputOf(b: Block): string {
+  return isMcpCall(b) && processLook.toolInput && (b.toolInput ?? '').trim().length > 0 ? (b.toolInput ?? '') : '';
+}
+
+function toolCardTitle(b: Block): string {
+  if (!isMcpCall(b)) {
+    return '';
+  }
+  const name = (b.target ?? '').trim();
+  return name.length > 0 ? name : (b.mcpServer ?? '').trim();
+}
+
 /**
  * The tool row (ToolCall.tsx): the kind's icon, the verb (shimmering while it runs), then the command or target with an
- * edit's line span. Commands end with ✓ / ✗ and their run time; other rows show their diff stat; a background task its
- * state
+ * edit's line span. Commands and MCP calls end with ✓ / ✗ and their run time; other rows show their diff stat; a
+ * background task its state
  */
 export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
   const s = new RowSpec();
@@ -51,6 +68,7 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
   s.now = now;
   const command = shellCommand(b);
   const files = toolFiles(b);
+  const mcp = isMcpCall(b);
   if (command.length > 0) {
     s.target = command;
     s.targetMono = true;
@@ -60,6 +78,13 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
     const note = b.verbKey === 'verb.computerAct' ? computerNote(b) : '';
     s.target = app.length > 0 ? app : note;
     s.detail = b.verbKey === 'verb.computerAct' ? (app.length > 0 ? (computerStepsLabel(b) || note) : '') : '';
+  } else if (mcp) {
+    // An MCP call puts the tool name first and its server as a muted aside that yields before the tool name when narrow
+    const name = (b.target ?? '').trim();
+    s.target = name;
+    s.targetMono = b.targetMono ?? (name.length > 0 && !name.includes(' '));
+    s.aside = (b.mcpServer ?? '').trim();
+    s.asideShrink = true;
   } else if (!(b.kind === 'read' && files.length > 0) && (b.target ?? '').length > 0) {
     s.target = b.target ?? '';
     s.targetMono = b.targetMono === true;
@@ -68,15 +93,16 @@ export function toolSpec(b: Block, rowH: number, now: () => number): RowSpec {
     }
   }
   const task = b.asyncTask;
-  if (b.kind === 'execute' && task !== undefined) {
+  const timed = b.kind === 'execute' || mcp;
+  if (timed && task !== undefined) {
     s.meta = t(taskKey(task.state));
     s.metaInk = taskInk(task.state);
-  } else if (b.kind === 'execute') {
+  } else if (timed) {
     s.outcomeSlot = true;
     s.outcome = b.status === 'completed' || b.status === 'failed' ? (b.status ?? '') : '';
     if (b.startedAt !== undefined && b.endedAt !== undefined) {
       s.duration = commandDuration(b.endedAt - b.startedAt);
-    } else if (b.status === 'in_progress' && b.startedAt !== undefined) {
+    } else if (b.status === 'in_progress' && b.observation !== 'unknown' && b.startedAt !== undefined) {
       s.runSince = b.startedAt;
     }
   } else {
@@ -117,7 +143,7 @@ export function blockSig(b: Block): string {
     size += (c.text ?? '').length + (c.lines ?? []).length + (c.items ?? []).length;
   }
   return `${b.type}:${b.id ?? ''}:${b.status ?? ''}:${(b.markdown ?? '').length}:${(b.text ?? '').length}:` +
-    `${b.streaming === true}:${size}:${b.endedAt ?? ''}:${b.resumedAt ?? ''}:${b.asyncTask?.state ?? ''}:${b.outcome ?? ''}:` +
+    `${b.streaming === true}:${size}:${(b.toolInput ?? '').length}:${b.endedAt ?? ''}:${b.resumedAt ?? ''}:${b.asyncTask?.state ?? ''}:${b.outcome ?? ''}:` +
     `${(b.entries ?? b.todoEntries ?? []).map((e: PlanEntry) => e.status).join('')}:${b.retry?.attempts.length ?? ''}` +
     `${b.retry?.status ?? ''}:${b.diffStat?.add ?? ''}:${b.diffStat?.del ?? ''}`;
 }
@@ -216,11 +242,13 @@ export struct ToolCallView {
       return 'files';
     }
     const command = shellCommand(b);
+    const mcpInput = mcpInputOf(b);
     if (b.kind === 'read' || b.kind === 'search' || (b.kind === 'edit' && visible.length === 0 && b.asyncTask === undefined) ||
-      (this.grouped && b.content === undefined && b.contents === undefined && command.length === 0)) {
+      (this.grouped && b.content === undefined && b.contents === undefined && command.length === 0 && mcpInput.length === 0)) {
       return 'row';
     }
-    if (b.kind === 'execute' || (visible.length > 0 && visible.every((c: ToolContent) => c.type === 'text'))) {
+    if (b.kind === 'execute' || (mcpInput.length > 0 && visible.length === 0) ||
+      (visible.length > 0 && visible.every((c: ToolContent) => c.type === 'text'))) {
       return 'command';
     }
     if (b.content?.type === 'list') {
@@ -267,7 +295,12 @@ export struct ToolCallView {
           if (this.block.kind === 'execute') {
             TerminalOutput({ block: this.block })
           } else {
-            ToolOutput({ text: visibleToolContents(this.block).map((c: ToolContent) => c.text ?? '').join('\n') })
+            ToolOutput({
+              text: visibleToolContents(this.block).map((c: ToolContent) => c.text ?? '').join('\n'),
+              input: mcpInputOf(this.block),
+              title: toolCardTitle(this.block),
+              prettyJson: this.block.kind !== 'fetch'
+            })
           }
         }
         .width('100%')
@@ -325,19 +358,36 @@ struct ToolBody {
   @Param block: Block = { type: 'tool_call' };
   @Param rowH: number = WebMetrics.chatRow;
 
+  firstTextIndex(items: ToolContent[]): number {
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type === 'text') {
+        return i;
+      }
+    }
+    return -1;
+  }
+
   build() {
     Column({ space: Metrics.gap }) {
-      ForEach(visibleToolContents(this.block), (c: ToolContent) => {
+      if (mcpInputOf(this.block).length > 0 && this.firstTextIndex(visibleToolContents(this.block)) < 0) {
+        ToolOutput({ text: '', input: mcpInputOf(this.block), title: toolCardTitle(this.block), prettyJson: false })
+      }
+      ForEach(visibleToolContents(this.block), (c: ToolContent, i: number) => {
         if (c.type === 'diff') {
           DiffBlockView({ content: c, title: this.block.target ?? '' })
         } else if (c.type === 'list') {
           ResultList({ items: c.items ?? [], kind: this.block.kind ?? '', rowH: this.rowH })
         } else if (c.type === 'text') {
-          ToolOutput({ text: c.text ?? '' })
+          ToolOutput({
+            text: c.text ?? '',
+            input: i === this.firstTextIndex(visibleToolContents(this.block)) ? mcpInputOf(this.block) : '',
+            title: toolCardTitle(this.block),
+            prettyJson: this.block.kind !== 'fetch'
+          })
         } else if (c.type === 'image') {
           AgentImage({ uri: c.uri ?? '', name: '' })
         }
-      }, (c: ToolContent, i: number) => `${i}:${c.type}:${(c.text ?? '').length}:${(c.lines ?? []).length}:${(c.items ?? []).length}`)
+      }, (c: ToolContent, i: number) => `${i}:${c.type}:${(c.text ?? '').length}:${(c.lines ?? []).length}:${(c.items ?? []).length}:${mcpInputOf(this.block).length}`)
     }
     .width('100%')
   }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { commandNewlineBound, fitCommand, fitsSingleLineFast, unfence } from './Terminal';
+import { commandNewlineBound, fitCommand, fitsSingleLineFast, prettyJsonBody, unfence } from './Terminal';
 
 describe('unfence', () => {
   it('unwraps a body that is a single fenced block', () => {
@@ -9,6 +9,18 @@ describe('unfence', () => {
   it('leaves prose and several blocks alone', () => {
     expect(unfence('intro\n```\nx\n```')).toBe('intro\n```\nx\n```');
     expect(unfence('```\na\n```\n\n```\nb\n```')).toBe('```\na\n```\n\n```\nb\n```');
+  });
+});
+
+describe('prettyJsonBody', () => {
+  it('formats compact JSON objects and arrays with 2-space indentation', () => {
+    expect(prettyJsonBody('{"a":1,"b":["x","y"]}')).toBe('{\n  "a": 1,\n  "b": [\n    "x",\n    "y"\n  ]\n}');
+    expect(prettyJsonBody('[1,2]')).toBe('[\n  1,\n  2\n]');
+  });
+  it('leaves plain text, scalars and truncated JSON untouched', () => {
+    expect(prettyJsonBody('plain text')).toBe('plain text');
+    expect(prettyJsonBody('123')).toBe('123');
+    expect(prettyJsonBody('{"stdout":"cut off')).toBe('{"stdout":"cut off');
   });
 });
 

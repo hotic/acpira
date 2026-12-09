@@ -17,12 +17,12 @@ use crate::util::{js_num, now_ms};
 use super::ToolCtx;
 use super::content::{
   append_exit_code, attach_read_image_uris, attach_saved_images, attach_shown_images, attach_shown_video, attach_shown_widget, formatted_output,
-  mcp_raw_output, show_image_paths, tool_contents,
+  mcp_raw_output, pretty_json_text, show_image_paths, tool_contents,
 };
 use super::tool_kind::{
   ASK_TITLE, named_tool, NAMED_TOOL_VERBS, IMAGE_GEN, IMAGE_GEN_TITLE, IMAGE_GEN_VERB, READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, SHOW_VIDEO_VERB, SHOW_WIDGET_VERB,
   JOB_INPUT, SKILL_VERB, COMPUTER_ACT_VERB, COMPUTER_VERBS, computer_did, computer_tool_target, computer_tool_verb, TODO_TITLE, WEB_SEARCH_VERB, WebTool, infer_kind, is_show_image_call, is_show_video_call, is_show_widget_call, mcp_identity, mcp_label, drop_server_prefix, session_tool_target,
-  session_tool_verb, shell_verb, show_image_args, skill_load, verb_of, wakeup_time, wakeup_verb, web_search_query, web_tool, WAKEUP_STOP_VERB,
+  session_tool_verb, shell_verb, mcp_tool_args, skill_load, verb_of, wakeup_time, wakeup_verb, web_search_query, web_tool, WAKEUP_STOP_VERB,
   WAKEUP_VERBS,
 };
 use super::tool_target::{
@@ -61,6 +61,7 @@ pub fn empty_tool(id: String) -> ToolCallBlock {
     verb: String::new(),
     verb_key: None,
     mcp_server: None,
+    tool_input: None,
     target: None,
     target_mono: None,
     locations: None,
@@ -140,6 +141,21 @@ fn append_terminal_output(b: &mut ToolCallBlock, term_out: &Value) {
       b.content = Some(ToolContent::Text { text });
     }
   }
+}
+
+/// Pretty-printed JSON of an MCP call's arguments, dropping Antigravity's injected `toolSummary` and skipping empty objects
+fn format_mcp_input(raw: Option<&Map<String, Value>>) -> Option<String> {
+  let args = mcp_tool_args(raw)?;
+  let mut cleaned = Map::new();
+  for (k, v) in args {
+    if k != "toolSummary" {
+      cleaned.insert(k.clone(), v.clone());
+    }
+  }
+  if cleaned.is_empty() {
+    return None;
+  }
+  Some(slice16(&pretty(&Value::Object(cleaned)), TOOL_OUTPUT_MAX))
 }
 
 /// Fields of tool_call and tool_call_update are all optional; overwrite only the ones provided
@@ -236,14 +252,14 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     set_verb(b, SHOW_IMAGE_VERB);
     // codex-acp reports every MCP call as `execute`; this one is no command
     b.kind = ToolKind::Other;
-    if let Some(paths) = show_image_args(raw).map(show_image_paths).filter(|p| !p.is_empty()) {
+    if let Some(paths) = mcp_tool_args(raw).map(show_image_paths).filter(|p| !p.is_empty()) {
       b.locations = Some(paths.into_iter().map(|path| Location { path, line: None }).collect());
     }
   }
   if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) || (b.verb_key.is_none() && is_show_video_call(u, meta, title, raw)) {
     set_verb(b, SHOW_VIDEO_VERB);
     b.kind = ToolKind::Other;
-    if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(path) = mcp_tool_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
       b.locations = Some(vec![Location { path: path.to_owned(), line: None }]);
     }
   }
@@ -251,7 +267,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) || (b.verb_key.is_none() && is_show_widget_call(u, meta, title, raw)) {
     set_verb(b, SHOW_WIDGET_VERB);
     b.kind = ToolKind::Other;
-    if let Some(path) = show_image_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
+    if let Some(path) = mcp_tool_args(raw).and_then(|a| a.get("path")).and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()) {
       b.locations = Some(vec![Location { path: path.to_owned(), line: None }]);
     }
   }
@@ -277,16 +293,24 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     set_verb(b, &key);
     b.kind = ToolKind::Other;
   }
-  // Any other MCP call reads "Call <server>" with the tool's title as its target, whichever naming it came in
+  // Any other MCP call reads "Call <tool> <server>" with the server as an aside, whichever naming it came in
   let mut mcp_target = None;
   if b.verb_key.is_none()
     && let Some(call) = mcp_identity(u, meta, title, raw)
   {
     let label = mcp_label(&call.server);
-    b.verb = tp("verb.mcp", &[("server", &label)]);
-    mcp_target = Some(drop_server_prefix(call.title.unwrap_or_else(|| call.tool.replace(['_', '-'], " ")), &label));
+    b.verb = t("verb.call");
+    mcp_target = Some(match call.title {
+      Some(title) => Target { text: drop_server_prefix(title, &label), mono: false, from_title: false },
+      None => Target { text: drop_server_prefix(call.tool, &label), mono: true, from_title: false },
+    });
     b.mcp_server = Some(label);
     b.kind = ToolKind::Other;
+  }
+  if b.mcp_server.is_some()
+    && let Some(input) = format_mcp_input(raw)
+  {
+    b.tool_input = Some(input);
   }
   if b.verb_key.is_none()
     && b.mcp_server.is_none()
@@ -379,17 +403,17 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     if b.verb_key.as_deref() == Some(SHOW_VIDEO_VERB) && raw.is_none() && b.target.is_some() {
       None
     } else {
-      show_image_target(show_image_args(raw), b.locations.as_deref())
+      show_image_target(mcp_tool_args(raw), b.locations.as_deref())
     }
   } else if b.verb_key.as_deref() == Some(SHOW_WIDGET_VERB) {
-    show_widget_target(show_image_args(raw), b.locations.as_deref())
+    show_widget_target(mcp_tool_args(raw), b.locations.as_deref())
   } else if let Some(key @ (SEARCH_SESSIONS_VERB | READ_SESSION_VERB)) = b.verb_key.as_deref() {
-    session_tool_target(key, show_image_args(raw))
+    session_tool_target(key, mcp_tool_args(raw))
   } else if let Some(key) = b.verb_key.as_deref().filter(|k| COMPUTER_VERBS.contains(k)) {
-    computer_tool_target(key, show_image_args(raw))
+    computer_tool_target(key, mcp_tool_args(raw))
   } else if b.mcp_server.is_some() {
     // Set once from the call's identity; a later update's arguments do not replace it
-    mcp_target.map(|text| Target { text, mono: false, from_title: false })
+    mcp_target
   } else {
     pick_target(u, b.kind)
   };
@@ -421,7 +445,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     let add = lines.iter().filter(|l| l.kind == DiffKind::Add).count() as u64;
     let diff = ToolContent::Diff { lines, source: Some(DiffSource::whole(path, String::new(), content)) };
     let items =
-      u.get("content").and_then(Value::as_array).filter(|a| !a.is_empty()).map(|a| tool_contents(a, ctx.as_deref())).unwrap_or_default();
+      u.get("content").and_then(Value::as_array).filter(|a| !a.is_empty()).map(|a| tool_contents(a, ctx.as_deref(), false)).unwrap_or_default();
     let receipts: Vec<ToolContent> = items.into_iter().filter(|x| matches!(x, ToolContent::Text { text } if !text.is_empty())).collect();
     b.contents = if receipts.is_empty() {
       None
@@ -434,7 +458,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
     b.diff_stat = Some(DiffStat { add, del: 0 });
   }
   if let Some(items) = u.get("content").and_then(Value::as_array).filter(|a| !a.is_empty()) {
-    let list = tool_contents(items, ctx.as_deref());
+    let list = tool_contents(items, ctx.as_deref(), b.mcp_server.is_some());
     let primary = list.iter().find(|x| matches!(x, ToolContent::Diff { .. })).or(list.first()).cloned();
     // Kimi sends the edit diff before execution, then a plain success receipt: keep the diff
     let keep_diff = b.kind == ToolKind::Edit
@@ -526,7 +550,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   if b.content.is_none()
     && let Some(out) = u.get("rawOutput").filter(|v| !v.is_null() && !job_link(v))
   {
-    if let Some(list) = mcp_raw_output(out, ctx.as_deref()) {
+    if let Some(list) = mcp_raw_output(out, ctx.as_deref(), b.mcp_server.is_some()) {
       b.content = list.first().cloned();
       b.contents = if list.len() > 1 { Some(list) } else { None };
     } else {
@@ -534,7 +558,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
         Some((text, Some(code))) => append_exit_code(&text, &code),
         Some((text, None)) => text,
         None => match out {
-          Value::String(s) => s.clone(),
+          Value::String(s) => if b.mcp_server.is_some() { pretty_json_text(s).into_owned() } else { s.clone() },
           other => pretty(other),
         },
       };

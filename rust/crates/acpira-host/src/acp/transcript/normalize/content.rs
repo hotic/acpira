@@ -1,6 +1,7 @@
 //! What a tool row carries as output: text, exit codes and images (ACP image content, local resource links, the files
 //! show_image / show_widget name, saved images), and the local images a reply embeds with Markdown
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::LazyLock;
 
@@ -298,27 +299,40 @@ fn file_image_content(c: &Value, ctx: Option<&ToolCtx>) -> Option<ToolContent> {
   Some(ToolContent::Image(ImageRef { blob: Some(blob), mime_type: mime.to_owned(), uri: Some(uri.to_owned()) }))
 }
 
-fn push_text(out: &mut Vec<ToolContent>, text: &str) {
-  if text.is_empty() {
-    return;
+/// Pretty-print compact JSON object/array strings before TOOL_OUTPUT_MAX truncation so large MCP payloads stay legible
+pub(super) fn pretty_json_text(text: &str) -> Cow<'_, str> {
+  let trimmed = text.trim();
+  if !trimmed.starts_with('{') && !trimmed.starts_with('[') {
+    return Cow::Borrowed(text);
   }
-  if let Some(ToolContent::Text { text: last }) = out.last_mut() {
-    *last = slice16(&format!("{last}\n{text}"), TOOL_OUTPUT_MAX);
-  } else {
-    out.push(ToolContent::Text { text: slice16(text, TOOL_OUTPUT_MAX) });
+  match serde_json::from_str::<Value>(trimmed) {
+    Ok(v @ (Value::Object(_) | Value::Array(_))) => Cow::Owned(crate::json::pretty(&v)),
+    _ => Cow::Borrowed(text),
   }
 }
 
-fn push_content_item(out: &mut Vec<ToolContent>, content: &Value, ctx: Option<&ToolCtx>) {
+fn push_text(out: &mut Vec<ToolContent>, text: &str, pretty_json: bool) {
+  if text.is_empty() {
+    return;
+  }
+  let text = if pretty_json { pretty_json_text(text) } else { Cow::Borrowed(text) };
+  if let Some(ToolContent::Text { text: last }) = out.last_mut() {
+    *last = slice16(&format!("{last}\n{text}"), TOOL_OUTPUT_MAX);
+  } else {
+    out.push(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+  }
+}
+
+fn push_content_item(out: &mut Vec<ToolContent>, content: &Value, ctx: Option<&ToolCtx>, pretty_json: bool) {
   match image_content(content, ctx).or_else(|| file_image_content(content, ctx)) {
-    Some(ToolContent::Text { text }) => push_text(out, &text),
+    Some(ToolContent::Text { text }) => push_text(out, &text, false),
     Some(img) => out.push(img),
-    None => push_text(out, &content_text(content)),
+    None => push_text(out, &content_text(content), pretty_json),
   }
 }
 
 /// codex-acp 2.x wraps MCP results in `rawOutput: { result: { content: [...] }, error }` instead of ACP `content`
-pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>) -> Option<Vec<ToolContent>> {
+pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>, pretty_json: bool) -> Option<Vec<ToolContent>> {
   let map = raw.as_object()?;
   if map.is_empty() || !map.keys().all(|k| matches!(k.as_str(), "result" | "error")) {
     return None;
@@ -337,7 +351,7 @@ pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>) -> Option<Vec<T
   if let Some(items) = result.get("content").and_then(Value::as_array) {
     let mut out = Vec::new();
     for item in items {
-      push_content_item(&mut out, item, ctx);
+      push_content_item(&mut out, item, ctx, pretty_json);
     }
     if !out.is_empty() {
       return Some(out);
@@ -353,7 +367,7 @@ pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>) -> Option<Vec<T
 }
 
 /// Every renderable content item, in wire order
-pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>) -> Vec<ToolContent> {
+pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>, pretty_json: bool) -> Vec<ToolContent> {
   let mut out: Vec<ToolContent> = vec![];
   for item in items {
     match str_of(item, "type") {
@@ -367,7 +381,7 @@ pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>) -> Vec<ToolC
       }
       Some("content") => {
         let content = item.get("content").unwrap_or(&Value::Null);
-        push_content_item(&mut out, content, ctx);
+        push_content_item(&mut out, content, ctx, pretty_json);
       }
       _ => {}
     }

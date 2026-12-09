@@ -243,10 +243,13 @@ pub struct ToolCallBlock {
   pub verb: String,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub verb_key: Option<String>,
-  /// The MCP server a tool call went to, as a label (`Blockbench`): the row reads "Call Blockbench" with the tool's
-  /// title as its target, whichever adapter naming the call came in (`normalize/tool_kind.rs`, `mcp_identity`)
+  /// The MCP server a tool call went to, as a label (`blockbench`): the row renders the tool name with the server as
+  /// a muted aside, whichever adapter naming the call came in (`normalize/tool_kind.rs`, `mcp_identity`)
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub mcp_server: Option<String>,
+  /// Pretty-printed JSON arguments of an MCP call; shown at the top of the card only when Appearance `toolInput` is on
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub tool_input: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub target: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]

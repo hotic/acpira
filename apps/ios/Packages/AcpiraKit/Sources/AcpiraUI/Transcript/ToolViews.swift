@@ -43,6 +43,7 @@ struct ToolCallView: View {
   let block: ToolCallBlock
   var grouped = false
   @Environment(\.preOpen) private var preOpen
+  @Environment(\.processPrefs) private var processPrefs
   @State private var manual: Bool?
   @Environment(\.foldMemory) private var folds
   @Environment(\.entranceScope) private var entrance
@@ -56,6 +57,8 @@ struct ToolCallView: View {
   @ViewBuilder private var rows: some View {
     let running = block.status == .in_progress
     let execute = block.kind == .execute
+    let mcp = block.mcpServer != nil && block.verbKey == nil
+    let mcpInput = mcp && processPrefs.toolInput ? block.toolInput : nil
     let target = block.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     // A shell command handed over verbatim: one line on the row, the whole command in the card
     let command: String? = execute && block.targetMono == true && block.verbKey == nil && !target.isEmpty ? block.target : nil
@@ -66,7 +69,7 @@ struct ToolCallView: View {
     let label = ToolLabel(verb: toolVerb(block), shimmer: running, command: command,
                           target: block.kind == .read && !files.isEmpty ? nil : block.target,
                           mono: block.targetMono == true, span: span, sessionTool: SessionLinks.isTool(block) ? block : nil,
-                          computerTool: isComputerTool(block) ? block : nil)
+                          computerTool: isComputerTool(block) ? block : nil, mcpTool: mcp ? block : nil)
     let trailing = ToolTrailing(block: block, execute: execute)
     let icon = toolIcon(block)
 
@@ -96,15 +99,16 @@ struct ToolCallView: View {
       }
       .connectedRail(enabled: true, endAtLastRow: true)
     } else if block.kind == .read || block.kind == .search || (block.kind == .edit && visible.isEmpty && block.asyncTask == nil)
-                || (grouped && block.content == nil && command == nil) {
+                || (grouped && block.content == nil && command == nil && mcpInput == nil) {
       Row(tone: .action) { LeadIcon(icon) } content: { label } trailing: { trailing }
-    } else if execute || (!visible.isEmpty && visible.allSatisfy({ if case .text = $0 { true } else { false } })) {
+    } else if execute || (mcpInput != nil && visible.isEmpty)
+                || (!visible.isEmpty && visible.allSatisfy({ if case .text = $0 { true } else { false } })) {
       // The command card sits in the label column, `codeCardGap` from the rows around it
-      CommandDisclosure(block: block, command: command, items: visible, icon: icon, label: label, trailing: trailing,
+      CommandDisclosure(block: block, command: command, input: mcpInput, items: visible, icon: icon, label: label, trailing: trailing,
                         defaultOpen: execute && !grouped && running)
     } else if case .list = block.content {
       Disclosure(open: foldBinding(fold, preOpen.contains(.results)), icon: icon, indent: false, rail: .rows) { label } trailing: { trailing } content: {
-        ToolBody(block: block, items: visible)
+        ToolBody(block: block, items: visible, input: mcpInput)
       }
     } else {
       // A diff is a code card too: in the label column on the row's rail, spaced as the command card is (the webview
@@ -113,7 +117,7 @@ struct ToolCallView: View {
                  bodyTop: Metrics.codeCardGap, bodyAfter: Metrics.codeCardAfter) { label } trailing: { trailing } content: {
         VStack(alignment: .leading, spacing: Metrics.gap) {
           TaskMeta(task: block.asyncTask)
-          ToolBody(block: block, items: visible)
+          ToolBody(block: block, items: visible, input: mcpInput)
         }
       }
     }
@@ -130,6 +134,7 @@ struct ToolLabel: View {
   var span: String?
   var sessionTool: ToolCallBlock? = nil
   var computerTool: ToolCallBlock? = nil
+  var mcpTool: ToolCallBlock? = nil
 
   var body: some View {
     RowLabel(verb, shimmer: shimmer)
@@ -139,6 +144,8 @@ struct ToolLabel: View {
       SessionToolTarget(block: sessionTool)
     } else if let computerTool {
       ComputerTarget(block: computerTool)
+    } else if let mcpTool {
+      McpTarget(block: mcpTool)
     } else if let target, !target.isEmpty {
       if let span {
         HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
@@ -149,6 +156,31 @@ struct ToolLabel: View {
         RowTarget(target, mono: mono)
       }
     }
+  }
+}
+
+/// An MCP call: the tool name first, then its server as a muted aside that yields before the tool name when narrow
+struct McpTarget: View {
+  let block: ToolCallBlock
+  @State private var serverRoom = true
+
+  var body: some View {
+    let name = block.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let mono = block.targetMono ?? (!name.isEmpty && !name.contains(" "))
+    let server = block.mcpServer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    HStack(alignment: .firstTextBaseline, spacing: Metrics.s1) {
+      if !name.isEmpty {
+        RowTarget(name, mono: mono).layoutPriority(0)
+      }
+      if !server.isEmpty {
+        // Yields before the tool name on narrow rows; hides if squeezed below an ellipsis + character (`CSSLineRenderer`)
+        Aside(server)
+          .layoutPriority(name.isEmpty ? 0 : -1)
+          .onGeometryChange(for: Bool.self) { $0.size.width >= WebType.text3.size * 2 } action: { serverRoom = $0 }
+          .opacity(name.isEmpty || serverRoom ? 1 : 0)
+      }
+    }
+    .layoutPriority(-1)
   }
 }
 
@@ -221,13 +253,14 @@ struct ToolTrailing: View {
   @Environment(\.canStopCommands) private var canStop
 
   var body: some View {
-    if execute, let task = block.asyncTask {
+    let mcp = block.mcpServer != nil && block.verbKey == nil
+    if (execute || mcp), let task = block.asyncTask {
       TaskTag(task: task)
-    } else if execute {
-      if canStop && commandStoppable(block) { CommandStop(id: block.id) }
+    } else if execute || mcp {
+      if execute && canStop && commandStoppable(block) { CommandStop(id: block.id) }
       let duration = block.startedAt.flatMap { start in block.endedAt.map { commandDuration(ms: $0 - start) } }
       CommandOutcome(status: block.status, duration: duration,
-                     since: block.kind == .execute && block.status == .in_progress ? block.startedAt : nil)
+                     since: block.status == .in_progress && block.observation != .unknown ? block.startedAt : nil)
     } else {
       if let stat = block.diffStat {
         DiffStatView(add: stat.add, del: stat.del)
@@ -426,6 +459,7 @@ struct TaskMeta: View {
 struct CommandDisclosure<Label: View, Trailing: View>: View {
   let block: ToolCallBlock
   let command: String?
+  var input: String? = nil
   let items: [ToolContent]
   let icon: LucideIcon
   let label: Label
@@ -438,10 +472,10 @@ struct CommandDisclosure<Label: View, Trailing: View>: View {
   private var fold: Binding<Bool?> { rememberedFold($manual, folds, "\(entrance.scope):command:\(block.id)") }
   @Environment(\.preOpen) private var preOpen
 
-  init(block: ToolCallBlock, command: String?, items: [ToolContent], icon: LucideIcon, label: Label, trailing: Trailing,
-       defaultOpen: Bool) {
-    self.block = block; self.command = command; self.items = items; self.icon = icon; self.label = label; self.trailing = trailing
-    self.defaultOpen = defaultOpen
+  init(block: ToolCallBlock, command: String?, input: String? = nil, items: [ToolContent], icon: LucideIcon, label: Label,
+       trailing: Trailing, defaultOpen: Bool) {
+    self.block = block; self.command = command; self.input = input; self.items = items
+    self.icon = icon; self.label = label; self.trailing = trailing; self.defaultOpen = defaultOpen
   }
 
   var body: some View {
@@ -457,7 +491,8 @@ struct CommandDisclosure<Label: View, Trailing: View>: View {
           TerminalOutput(block: block, command: command)
           ForEach(Array(toolImages(block).enumerated()), id: \.offset) { _, image in AgentImageView(blob: image.blob, uri: image.uri) }
         } else {
-          ToolOutput(text: items.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n"))
+          ToolOutput(text: items.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n"),
+                     input: input, title: toolCardTitle(block), prettyJson: block.kind != .fetch)
         }
       }
     }
@@ -468,21 +503,35 @@ struct CommandDisclosure<Label: View, Trailing: View>: View {
 struct ToolBody: View {
   let block: ToolCallBlock
   let items: [ToolContent]
+  var input: String? = nil
 
   var body: some View {
+    let firstText = items.firstIndex(where: { if case .text = $0 { true } else { false } })
     VStack(alignment: .leading, spacing: Metrics.gap) {
-      ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+      if let input, firstText == nil {
+        ToolOutput(text: "", input: input, title: toolCardTitle(block), prettyJson: false)
+      }
+      ForEach(Array(items.enumerated()), id: \.offset) { index, item in
         switch item {
         case .diff(let lines, let source):
           DiffBlockView(lines: lines, title: block.target ?? "", source: source, locate: diffLocation(block, lines))
         case .list(let list): ResultList(items: list, kind: block.kind)
-        case .text(let text): ToolOutput(text: text)
+        case .text(let text):
+          ToolOutput(text: text, input: index == firstText ? input : nil, title: toolCardTitle(block), prettyJson: block.kind != .fetch)
         case .image(let image): if !isWidget(image) { AgentImageView(blob: image.blob, uri: image.uri) }
         case .unknown: EmptyView()
         }
       }
     }
   }
+}
+
+/// Code sheet title for a non-command tool card: the MCP tool name (or server) when present
+private func toolCardTitle(_ block: ToolCallBlock) -> String? {
+  guard block.mcpServer != nil && block.verbKey == nil else { return nil }
+  let name = block.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  if !name.isEmpty { return name }
+  return block.mcpServer
 }
 
 // MARK: - Result list
@@ -673,6 +722,7 @@ struct ToolGroupView: View {
   let kind: GroupKind
   let blocks: [ToolCallBlock]
   @Environment(\.preOpen) private var preOpen
+  @Environment(\.processPrefs) private var processPrefs
   @State private var manual: Bool?
   @Environment(\.foldMemory) private var folds
   @Environment(\.entranceScope) private var entrance

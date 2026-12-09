@@ -36,20 +36,41 @@ export function TerminalOutput({ block, command }: { block: ToolCallBlock; comma
   );
 }
 
+// Format compact JSON objects and arrays as plain 2-space indented monochrome text; leaves other text untouched.
+export function prettyJsonBody(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed === 'object' && parsed !== null) return JSON.stringify(parsed, null, 2);
+  } catch { /* plain text or truncated JSON stays verbatim */ }
+  return text;
+}
+
 // Text a non-command tool returned (MCP results, background task reports, …) in the command card's frame and padding.
-// Unlike terminal output it wraps: these are `key: value` reports and prose, not column-aligned logs, and a horizontal
+// Unlike terminal output it wraps: these are `key: value` reports, JSON and prose, not column-aligned logs, and a horizontal
 // scrollbar under a short report cost more than it saved. A wrapped line hangs under its own start
-export function ToolOutput({ block, text }: { block: ToolCallBlock; text: string }) {
-  const body = unfence(text.trimEnd());
-  if (!body.trim()) return null;
+export function ToolOutput({ block, text = '', input }: { block: ToolCallBlock; text?: string; input?: string }) {
+  const body = text ? unfence(text.trimEnd()) : '';
+  const hasInput = !!input?.trim();
+  const hasBody = !!body.trim();
+  const shown = useMemo(() => (hasBody && block.kind !== 'fetch' ? prettyJsonBody(body) : body), [body, hasBody, block.kind]);
+  if (!hasInput && !hasBody) return null;
   // Fetched pages and web search summaries are usually markdown: render them like a message, inside the same capped card.
   // The engine already cuts each text item to TOOL_OUTPUT_MAX, so the rendered document stays bounded
-  if (block.kind === 'fetch' && looksLikeMarkdown(body)) return <FetchMarkdown block={block} text={body} />;
+  if (!hasInput && block.kind === 'fetch' && looksLikeMarkdown(body)) return <FetchMarkdown block={block} text={body} />;
   return (
     <div className="group/code-output code-output">
-      <OutputPane text={body} follow={outputFollows(block)} label={t('code.toolOutput')} copyLabel={t('code.copyToolOutput')} className="tool-output">
-        {body.split('\n').map((line, index) => <span key={index} className="tool-output-line">{line || ' '}</span>)}
-      </OutputPane>
+      {hasInput && (
+        <pre aria-label={t('code.toolInput')} className="mcp-input scroll-thin m-0 overflow-auto px-command-x py-command-y font-mono text-mono text-fg-3">
+          {input}
+        </pre>
+      )}
+      {hasBody && (
+        <OutputPane text={shown} follow={outputFollows(block)} label={t('code.toolOutput')} copyLabel={t('code.copyToolOutput')} className="tool-output">
+          {shown.split('\n').map((line, index) => <span key={index} className="tool-output-line">{line || ' '}</span>)}
+        </OutputPane>
+      )}
     </div>
   );
 }

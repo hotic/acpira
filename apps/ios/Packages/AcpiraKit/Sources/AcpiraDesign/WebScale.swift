@@ -51,8 +51,9 @@ public enum WebMetrics {
   public static var rowGap: CGFloat { Metrics.gap + 4 }
   /// The label column (chat.css `--indent`): the icon and the row gap after it. Bodies under a row start here
   public static var indent: CGFloat { icon + rowGap }
-  /// --code-output-max / --code-output-line-height
+  /// --code-output-max / --code-output-line-height / mobile MCP input header cap (~4 lines)
   public static let codeOutputMax: CGFloat = 350
+  public static let mcpInputMax: CGFloat = 96
   public static let codeOutputLine: CGFloat = 22
   /// --subagent-mark: the subagent row's state mark fills its lead slot, so the dotted bars read
   public static let subagentMark: CGFloat = 20

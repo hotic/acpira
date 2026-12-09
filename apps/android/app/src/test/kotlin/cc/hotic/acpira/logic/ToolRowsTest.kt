@@ -32,4 +32,12 @@ class ToolRowsTest {
     // A cadence with no words for it stays as written
     assertEquals(ScheduleMeta("0 9 * * 1-5", mono = true), formatScheduleMeta("0 9 * * 1-5"))
   }
+
+  @Test fun mcpVerbAndPrettyJsonBody() {
+    val mcp = ToolCallBlock(id = "m1", kind = ToolKind.other, verb = "Call", mcpServer = "work", target = "Bash")
+    assertEquals(t("fold.done", "verb" to t("verb.call")), toolVerb(mcp))
+    assertEquals("{\n  \"stdout\": \"hi\",\n  \"stderr\": \"\"\n}", prettyJsonBody("""{"stdout":"hi","stderr":""}"""))
+    assertEquals("plain text", prettyJsonBody("plain text"))
+    assertEquals("{\"stdout\":\"cut", prettyJsonBody("{\"stdout\":\"cut"))
+  }
 }

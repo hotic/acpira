@@ -382,6 +382,11 @@ export struct SettingsPage {
           label: t('settings.keepProcess'), on: processLook.keepProcess, tag: 'settings.keepProcess',
           onChange: (on: boolean) => processLook.setKeepProcess(on)
         })
+        rowRule(false)
+        SwitchRow({
+          label: t('settings.toolInput'), on: processLook.toolInput, tag: 'settings.toolInput',
+          onChange: (on: boolean) => processLook.setToolInput(on)
+        })
       }
       // The engine's own settings, shared with the computer
       FormSection({ title: t('mobile.settings.agents') }) {

@@ -285,9 +285,11 @@ export interface ToolCallBlock {
   verb: string;
   // Set when the verb comes from the tool's identity (e.g. a todo-list tool filed under kind "think") rather than its ACP kind; renders in the current UI locale
   verbKey?: MsgKey;
-  // The MCP server the call went to, as configured (`blockbench`): the row reads "Call blockbench" with the tool's title as
-  // its target, whichever adapter naming the call came in
+  // The MCP server the call went to, as configured (`blockbench`): the row renders the tool name first with the
+  // server as a muted aside, whichever adapter naming the call came in
   mcpServer?: string;
+  // Pretty-printed JSON arguments of an MCP call; shown at the top of the card only when Appearance `toolInput` is on
+  toolInput?: string;
   target?: string;
   targetMono?: boolean;
   // Preserve ACP file references independently of the compact heading target.

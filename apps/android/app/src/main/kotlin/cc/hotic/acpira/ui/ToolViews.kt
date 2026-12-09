@@ -142,6 +142,8 @@ fun ToolCallView(block: ToolCallBlock, grouped: Boolean = false) {
 private fun ToolRows(block: ToolCallBlock, grouped: Boolean) {
   val running = block.status == ToolStatus.in_progress
   val execute = block.kind == ToolKind.execute
+  val mcp = block.mcpServer != null && block.verbKey == null
+  val mcpInput = if (mcp && LocalProcessPrefs.current.toolInput) block.toolInput else null
   val target = block.target?.trim().orEmpty()
   // A shell command handed over verbatim: one line on the row, the whole command in the card
   val command = if (execute && block.targetMono == true && block.verbKey == null && target.isNotEmpty()) block.target else null
@@ -151,7 +153,10 @@ private fun ToolRows(block: ToolCallBlock, grouped: Boolean) {
   val verb = toolVerb(block)
   val shownTarget = if (block.kind == ToolKind.read && files.isNotEmpty()) null else block.target
   val label: @Composable RowScope.() -> Unit = {
-    ToolLabel(verb, running, command, shownTarget, block.targetMono == true, span, block.takeIf(SessionLinks::isTool), block.takeIf(::isComputerTool))
+    ToolLabel(
+      verb, running, command, shownTarget, block.targetMono == true, span,
+      block.takeIf(SessionLinks::isTool), block.takeIf(::isComputerTool), block.takeIf { mcp },
+    )
   }
   val trailing: @Composable RowScope.() -> Unit = { ToolTrailing(block, execute) }
   val icon = toolIcon(block)
@@ -180,14 +185,14 @@ private fun ToolRows(block: ToolCallBlock, grouped: Boolean) {
     }
     block.kind == ToolKind.read || block.kind == ToolKind.search ||
       (block.kind == ToolKind.edit && visible.isEmpty() && block.asyncTask == null) ||
-      (grouped && block.content == null && command == null) ->
+      (grouped && block.content == null && command == null && mcpInput == null) ->
       AcpRow(tone = RowTone.action, icon = icon, trailing = trailing, content = label)
-    execute || (visible.isNotEmpty() && visible.all { it is ToolContent.Text }) ->
+    execute || (mcpInput != null && visible.isEmpty()) || (visible.isNotEmpty() && visible.all { it is ToolContent.Text }) ->
       // The command card sits in the label column, `codeCardGap` from the rows around it
-      CommandDisclosure(block, command, visible, icon, label, trailing, defaultOpen = execute && !grouped && running)
+      CommandDisclosure(block, command, mcpInput, visible, icon, label, trailing, defaultOpen = execute && !grouped && running)
     block.content is ToolContent.ListItems ->
       Disclosure(fold.open, fold::toggle, icon = icon, indent = false, rail = RailMode.rows, label = label, trailing = trailing) {
-        ToolBody(block, visible)
+        ToolBody(block, visible, mcpInput)
       }
     else -> {
       // A diff is a code card too: in the label column on the row's rail, spaced as the command card is
@@ -197,7 +202,7 @@ private fun ToolRows(block: ToolCallBlock, grouped: Boolean) {
       ) {
         Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
           TaskMeta(block.asyncTask)
-          ToolBody(block, visible)
+          ToolBody(block, visible, mcpInput)
         }
       }
     }
@@ -216,14 +221,55 @@ private fun foldAfter(open: Boolean, room: Dp): Dp {
 @Composable
 private fun RowScope.ToolLabel(
   verb: String, shimmer: Boolean, command: String?, target: String?, mono: Boolean, span: String?, sessionTool: ToolCallBlock? = null,
-  computerTool: ToolCallBlock? = null,
+  computerTool: ToolCallBlock? = null, mcpTool: ToolCallBlock? = null,
 ) {
   RowLabel(verb, shimmer)
   when {
     command != null -> RowTarget(command, mono = true)
     sessionTool != null -> SessionToolTarget(sessionTool)
     computerTool != null -> ComputerTarget(computerTool)
+    mcpTool != null -> McpTarget(mcpTool)
     !target.isNullOrEmpty() -> TargetWithAside(target, span, mono)
+  }
+}
+
+/** An MCP call: the tool name first, then its server as a muted aside that yields before the tool name when narrow */
+@Composable
+private fun RowScope.McpTarget(block: ToolCallBlock) {
+  val name = block.target?.trim().orEmpty()
+  val server = block.mcpServer?.trim().orEmpty()
+  val mono = block.targetMono ?: (name.isNotEmpty() && !name.contains(' '))
+  if (name.isEmpty()) {
+    if (server.isNotEmpty()) {
+      Text(
+        server, color = if (LocalActionTone.current) Palette.actionFg else Palette.fg2,
+        style = WebType.text3.copy(fontFeatureSettings = TABULAR),
+        maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false,
+        modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+      )
+    }
+    return
+  }
+  if (server.isEmpty()) {
+    RowTarget(name, mono = mono)
+    return
+  }
+  val action = LocalActionTone.current
+  val toolColor = if (action) Palette.actionFg else Palette.fg1.copy(alpha = APP_ALPHA)
+  val toolStyle = if (mono) LocalTextStyle.current.copy(fontFamily = WebType.mono.fontFamily, fontSize = WebType.mono.fontSize) else LocalTextStyle.current
+  Row(Modifier.weight(1f, fill = false).alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(Metrics.s1)) {
+    // Non-weighted tool name measures first (still bounded by the Row); weighted server aside shrinks and truncates first
+    Text(
+      name.replace('\n', ' '), color = toolColor, style = toolStyle,
+      maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false,
+      modifier = Modifier.alignByBaseline(),
+    )
+    Text(
+      server, color = if (action) Palette.actionFg else Palette.fg2,
+      style = WebType.text3.copy(fontFeatureSettings = TABULAR),
+      maxLines = 1, overflow = TextOverflow.Ellipsis, softWrap = false,
+      modifier = Modifier.weight(1f, fill = false).alignByBaseline(),
+    )
   }
 }
 
@@ -305,18 +351,19 @@ private fun RowScope.SessionToolTarget(block: ToolCallBlock) {
  */
 @Composable
 internal fun RowScope.ToolTrailing(block: ToolCallBlock, execute: Boolean) {
+  val mcp = block.mcpServer != null && block.verbKey == null
   val task = block.asyncTask
   when {
-    execute && task != null -> TaskTag(task)
-    execute -> {
+    (execute || mcp) && task != null -> TaskTag(task)
+    execute || mcp -> {
       val stop = LocalChatHandlers.current?.stopCommand
-      if (stop != null && LocalCanStopCommands.current && commandStoppable(block)) CommandStop(block.id, stop)
+      if (execute && stop != null && LocalCanStopCommands.current && commandStoppable(block)) CommandStop(block.id, stop)
       val start = block.startedAt
       val end = block.endedAt
       CommandOutcome(
         block.status,
         if (start != null && end != null) commandDuration(end - start) else null,
-        if (block.status == ToolStatus.in_progress) start else null,
+        if (block.status == ToolStatus.in_progress && block.observation != "unknown") start else null,
       )
     }
     else -> {
@@ -579,6 +626,7 @@ private fun RetryOutput(log: RetryLog) {
 private fun CommandDisclosure(
   block: ToolCallBlock,
   command: String?,
+  input: String?,
   items: List<ToolContent>,
   icon: String,
   label: @Composable RowScope.() -> Unit,
@@ -598,7 +646,10 @@ private fun CommandDisclosure(
         // An image the command produced (screenshot tools) sits below its output (ToolCall.tsx ToolBody)
         for (image in remember(block) { cc.hotic.acpira.store.toolImages(block) }) AgentImageView(image.blob, image.uri)
       } else {
-        ToolOutput(items.filterIsInstance<ToolContent.Text>().joinToString("\n") { it.text })
+        ToolOutput(
+          items.filterIsInstance<ToolContent.Text>().joinToString("\n") { it.text },
+          input = input, title = toolCardTitle(block), prettyJson = block.kind != ToolKind.fetch,
+        )
       }
     }
   }
@@ -606,18 +657,31 @@ private fun CommandDisclosure(
 
 /** Diff / list / text bodies, stacked in wire order */
 @Composable
-private fun ToolBody(block: ToolCallBlock, items: List<ToolContent>) {
+private fun ToolBody(block: ToolCallBlock, items: List<ToolContent>, input: String? = null) {
+  val firstText = items.indexOfFirst { it is ToolContent.Text }
   Column(verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-    for (item in items) {
+    if (input != null && firstText < 0) {
+      ToolOutput("", input = input, title = toolCardTitle(block), prettyJson = false)
+    }
+    items.forEachIndexed { index, item ->
       when (item) {
         is ToolContent.Diff -> DiffBlockView(item.lines, block.target.orEmpty(), item.source, diffLocation(block, item))
         is ToolContent.ListItems -> ResultList(item.items, block.kind)
-        is ToolContent.Text -> ToolOutput(item.text)
+        is ToolContent.Text -> ToolOutput(
+          item.text, input = if (index == firstText) input else null,
+          title = toolCardTitle(block), prettyJson = block.kind != ToolKind.fetch,
+        )
         is ToolContent.Image -> if (!cc.hotic.acpira.store.isWidget(item.mimeType)) AgentImageView(item.blob, item.uri)
         is ToolContent.Unknown -> {}
       }
     }
   }
+}
+
+/** Code sheet title for a non-command tool card: the MCP tool name (or server) when present */
+private fun toolCardTitle(block: ToolCallBlock): String? {
+  if (block.mcpServer == null || block.verbKey != null) return null
+  return block.target?.trim()?.takeIf { it.isNotEmpty() } ?: block.mcpServer
 }
 
 // Result list

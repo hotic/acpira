@@ -471,8 +471,9 @@ export class WebMetrics {
   static readonly railWidth: number = 1;
   static readonly railDot: number = 4;
   static readonly scrollFade: number = 28;
-  /** --code-output-max: the transcript's cut of a code card */
+  /** --code-output-max / mobile MCP input header cap (~4 lines) */
   static readonly codeOutputMax: number = 350;
+  static readonly mcpInputMax: number = 96;
   /** The command card's insets (pad − gap / 2, gap × 0.75) */
   static readonly commandX: number = 10;
   static readonly commandY: number = 9;

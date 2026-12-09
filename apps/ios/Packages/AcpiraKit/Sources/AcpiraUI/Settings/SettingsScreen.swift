@@ -23,6 +23,7 @@ enum Prefs {
   static let hiddenSteps = "acpira.process.hidden"
   static let stepIcons = "acpira.process.stepIcons"
   static let keepProcess = "acpira.process.keepOpen"
+  static let toolInput = "acpira.process.toolInput"
   /// The session list's view: `time` (day captions) or `project` (folding project groups)
   static let listView = "acpira.listView"
   /// Where pinned sessions sit by project: `top` or `project` (PinPlace)
@@ -181,6 +182,7 @@ struct ProcessSettingsSection: View {
   @AppStorage(Prefs.hiddenSteps) private var hiddenSteps = ""
   @AppStorage(Prefs.stepIcons) private var stepIcons = true
   @AppStorage(Prefs.keepProcess) private var keepProcess = false
+  @AppStorage(Prefs.toolInput) private var toolInput = false
 
   var body: some View {
     let shown = StepKind.allCases.count - ProcessPrefs.hidden(hiddenSteps).count
@@ -193,6 +195,7 @@ struct ProcessSettingsSection: View {
       }
       Toggle(t("settings.stepIcons"), isOn: $stepIcons).tint(.green)
       Toggle(t("settings.keepProcess"), isOn: $keepProcess).tint(.green)
+      Toggle(t("settings.toolInput"), isOn: $toolInput).tint(.green)
     } header: {
       Text(web: t("settings.group.process"))
     }

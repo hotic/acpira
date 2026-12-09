@@ -28,6 +28,7 @@ export class PrefKey {
   static readonly hiddenSteps: string = 'process.hidden';
   static readonly stepIcons: string = 'process.stepIcons';
   static readonly keepProcess: string = 'process.keepOpen';
+  static readonly toolInput: string = 'process.toolInput';
   static readonly hudFps: string = 'hud.fps';
   static readonly hudHitches: string = 'hud.hitches';
 }
@@ -105,12 +106,14 @@ export class ProcessLook {
   @Trace hidden: string[] = [];
   @Trace stepIcons: boolean = true;
   @Trace keepProcess: boolean = false;
+  @Trace toolInput: boolean = false;
 
   /** Read back once the preferences file is open */
   load(): void {
     this.hidden = hiddenSteps(prefs.string(PrefKey.hiddenSteps, ''));
     this.stepIcons = prefs.bool(PrefKey.stepIcons, true);
     this.keepProcess = prefs.bool(PrefKey.keepProcess, false);
+    this.toolInput = prefs.bool(PrefKey.toolInput, false);
   }
 
   /** One step kind shown or left out */
@@ -127,6 +130,11 @@ export class ProcessLook {
   setKeepProcess(on: boolean): void {
     this.keepProcess = on;
     prefs.set(PrefKey.keepProcess, on);
+  }
+
+  setToolInput(on: boolean): void {
+    this.toolInput = on;
+    prefs.set(PrefKey.toolInput, on);
   }
 }
 

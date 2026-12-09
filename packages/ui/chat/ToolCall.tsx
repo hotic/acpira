@@ -65,13 +65,17 @@ export function ToolResult({ block }: { block: ToolCallBlock }) {
 }
 
 function ToolCallRows({ block, grouped, continuing, externalResult }: { block: ToolCallBlock; grouped: boolean; continuing: boolean; externalResult: boolean }) {
-  const { toolLine } = useAppearance();
+  const { toolLine, toolInput } = useAppearance();
   const running = block.status === 'in_progress' && block.observation !== 'unknown';
   const execute = block.kind === 'execute';
+  const mcp = !!block.mcpServer && !block.verbKey;
+  const timed = execute || mcp;
   const seconds = useToolSeconds(block);
   // A shell command the agent handed over verbatim: the row shows it on one line (truncated to the row), the card wraps it whole.
   // Title-derived targets may be prose, and background wait / kill rows name another command, so both stay on the row
   const command = execute && block.targetMono && !block.verbKey && block.target?.trim() ? clampTarget(block.target) : undefined;
+  // Compact JSON arguments shown at the top of an expanded MCP card only when the user opts in under Appearance > Process
+  const mcpInput = mcp && toolInput === 'on' && block.toolInput?.trim() ? block.toolInput.trimEnd() : undefined;
   const files = toolFiles(block);
   const images = block.kind === 'read' ? toolImages(block) : undefined;
   const visibleContent = visibleToolContents(block);
@@ -138,7 +142,7 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   const duration = seconds === undefined ? undefined
     : block.startedAt !== undefined && block.endedAt !== undefined ? commandDuration(block.endedAt - block.startedAt)
       : commandDuration(seconds * 1000, true);
-  const trailing = execute
+  const trailing = timed
     ? <>
         {toolLine === 'rich' && block.meta && <span>{block.meta}</span>}
         {taskTag}
@@ -160,12 +164,12 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   const editFile = block.kind === 'edit' ? editReference([block]) : undefined;
   const targetName = toolTarget(block);
   const target = isSessionTool(block) ? <SessionToolTarget block={block} /> : isSkillTool(block) ? <SkillTarget block={block} />
-    : isComputerTool(block) ? <ComputerTarget block={block} /> : <RowTarget mono={block.targetMono}>{targetName}</RowTarget>;
+    : isComputerTool(block) ? <ComputerTarget block={block} /> : mcp ? <McpTarget block={block} /> : <RowTarget mono={block.targetMono}>{targetName}</RowTarget>;
   const label = <>
     <ToolLabel block={block} continuing={continuing} />
     {command
       ? <RowTarget mono>{command}</RowTarget>
-      : targetName && !(block.kind === 'read' && files.length) && (editFile
+      : (targetName || mcp) && !(block.kind === 'read' && files.length) && (editFile
         ? <FileRef hit={editFile.path} line={editFile.line} aside={span}>{target}</FileRef>
         : span ? <span className="flex min-w-0 items-baseline gap-1">{target}<Aside>{span}</Aside></span> : target)}
   </>;
@@ -216,20 +220,20 @@ function ToolCallRows({ block, grouped, continuing, externalResult }: { block: T
   // to the no-content rule: its card already holds the command, so a running one opens before any output arrives and
   // the output streams into the open card (the process fold's auto-open relies on this too)
   if (block.kind === 'read' || block.kind === 'search' || (block.kind === 'edit' && !visibleContent.length && !task)
-    || (grouped && !block.content && !command)) return <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>;
+    || (grouped && !block.content && !command && !mcpInput)) return <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>;
 
   // Opening a process fold reveals action rows; outputs only expand on an explicit click.
   // A command card sits in the label column on the row's rail; the space after it stays outside the rail so the end dot meets the card.
-  // A tool that returned only text gets the same card; diffs, lists and images stay full width
-  if (execute || (visibleContent.length && visibleContent.every(item => item.type === 'text'))) return (
+  // A tool that returned only text (or an MCP call showing its input JSON) gets the same card; diffs, lists and images stay full width
+  if (execute || (mcpInput && !visibleContent.length) || (visibleContent.length && visibleContent.every(item => item.type === 'text'))) return (
     <Disclosure independentAction={!!editFile} className="action-details data-open:mb-command-after" bodyClassName="pt-gap-half" tone="action" lead={lead} trailing={trailing} defaultOpen={execute && !grouped && running}
       open={fold?.open} onToggle={fold?.onToggle}
-      body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} command={command} /></>}>
+      body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} command={command} input={mcpInput} /></>}>
       {label}
     </Disclosure>
   );
   return (
-    <Disclosure independentAction={!!editFile} className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail={block.content?.type === 'list' ? 'rows' : false} open={fold?.open} onToggle={fold?.onToggle} body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} /></>}>
+    <Disclosure independentAction={!!editFile} className="action-details" tone="action" lead={lead} trailing={trailing} indent={false} rail={block.content?.type === 'list' ? 'rows' : false} open={fold?.open} onToggle={fold?.onToggle} body={<><TaskMeta task={block.asyncTask} /><ToolBody block={block} items={visibleContent} input={mcpInput} /></>}>
       {label}
     </Disclosure>
   );
@@ -304,19 +308,21 @@ function TaskFile({ path, children }: { path: string; children: ReactNode }) {
     : <span className="min-w-0" title={path}>{children}</span>;
 }
 
-function ToolBody({ block, items, command }: { block: ToolCallBlock; items: ReturnType<typeof visibleToolContents>; command?: string }) {
+function ToolBody({ block, items, command, input }: { block: ToolCallBlock; items: ReturnType<typeof visibleToolContents>; command?: string; input?: string }) {
   // Command output owns the execute body; an image it produced (screenshot tools) renders below the text
   if (block.kind === 'execute') {
     const images = block.contents?.filter((i): i is Extract<typeof i, { type: 'image' }> => i.type === 'image') ?? [];
     return <div className="flex flex-col gap-gap"><TerminalOutput block={block} command={command} />{images.map((i, n) => <AgentImage key={n} image={i} />)}</div>;
   }
-  // Text-only results read as one output stream, like several text items of a command
+  // Text-only results (or an MCP call with input JSON and no output yet) read as one output card
   const texts = items.filter((i): i is Extract<typeof i, { type: 'text' }> => i.type === 'text');
-  if (items.length && texts.length === items.length) return <ToolOutput block={block} text={texts.map(i => i.text).join('\n')} />;
+  if (!items.length && input) return <ToolOutput block={block} input={input} />;
+  if (items.length && texts.length === items.length) return <ToolOutput block={block} text={texts.map(i => i.text).join('\n')} input={input} />;
   // Several content items in one update (e.g. two diffs with a receipt line between them) render stacked in wire order —
   // each diff keeps its own file path, `content` alone would only ever show the first
   if (items.length > 1) {
     return <div className="flex flex-col gap-gap">
+      {input && <ToolOutput block={block} input={input} />}
       {items.map((item, i) => {
         if (item.type === 'diff') return <DiffBlock key={i} lines={item.lines} source={item.source} path={item.source?.path ?? block.locations?.[0]?.path ?? block.target}
           locate={{ toolCallId: block.id, nth: diffIndex(items, i) }} />;
@@ -328,9 +334,11 @@ function ToolBody({ block, items, command }: { block: ToolCallBlock; items: Retu
   }
   const c = items[0];
   if (!c || c.type === 'text') return null;
-  if (c.type === 'diff') return <DiffBlock lines={c.lines} source={c.source} path={block.locations?.[0]?.path ?? block.target} locate={{ toolCallId: block.id, nth: 0 }} />;
-  if (c.type === 'list') return <ResultList items={c.items} kind={block.kind} />;
-  return <AgentImage image={c} />;
+  const single = c.type === 'diff'
+    ? <DiffBlock lines={c.lines} source={c.source} path={block.locations?.[0]?.path ?? block.target} locate={{ toolCallId: block.id, nth: 0 }} />
+    : c.type === 'list' ? <ResultList items={c.items} kind={block.kind} />
+    : <AgentImage image={c} />;
+  return input ? <div className="flex flex-col gap-gap"><ToolOutput block={block} input={input} />{single}</div> : single;
 }
 
 // Result rows share the parent's connected icon rail, with a faint line/host suffix.
@@ -421,6 +429,18 @@ export function ComputerSteps({ block }: { block: ToolCallBlock }) {
   </span>)}</>;
 }
 
+// An MCP call puts the tool name first and its server as a muted aside that yields before the tool name when tight
+function McpTarget({ block }: { block: ToolCallBlock }) {
+  const name = toolTarget(block);
+  const mono = block.targetMono ?? (!!name && !name.includes(' '));
+  return (
+    <span className="flex min-w-0 items-baseline gap-1">
+      {name && <RowTarget mono={mono}>{name}</RowTarget>}
+      <Aside shrink={false} className="mcp-server min-w-0 truncate">{block.mcpServer}</Aside>
+    </span>
+  );
+}
+
 // A skill row's name: hover tells what the skill does (the description its slash command was advertised with), a click
 // opens its SKILL.md when the agent said where it is
 function SkillTarget({ block }: { block: ToolCallBlock }) {
@@ -431,8 +451,8 @@ function SkillTarget({ block }: { block: ToolCallBlock }) {
 }
 
 // A note beside a target (line range, host): a size smaller, in the row's own ink, so a row reads in one grey
-export function Aside({ children }: { children: ReactNode }) {
-  return <span className="shrink-0 whitespace-nowrap text-3 tabular-nums">{children}</span>;
+export function Aside({ children, shrink = true, className }: { children: ReactNode; shrink?: boolean; className?: string }) {
+  return <span className={cn('whitespace-nowrap text-3 tabular-nums', shrink && 'shrink-0', className)}>{children}</span>;
 }
 
 // Only the sides that changed: a zero count carries nothing, and a red "−0" was the loudest thing in the row. The red

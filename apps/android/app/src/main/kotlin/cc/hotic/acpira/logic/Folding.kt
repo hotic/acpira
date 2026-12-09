@@ -52,9 +52,14 @@ fun visibleSteps(blocks: List<AgentBlock>, hidden: Set<StepKind>): List<AgentBlo
 
 /**
  * The settings' process group (Appearance.tsx, apps/ios ProcessPrefs): the step kinds left out, whether steps keep
- * their lead icons, whether a finished turn's process stays open
+ * their lead icons, whether a finished turn's process stays open, whether MCP cards show their JSON input
  */
-data class ProcessPrefs(val hidden: Set<StepKind> = emptySet(), val stepIcons: Boolean = true, val keepProcess: Boolean = false) {
+data class ProcessPrefs(
+  val hidden: Set<StepKind> = emptySet(),
+  val stepIcons: Boolean = true,
+  val keepProcess: Boolean = false,
+  val toolInput: Boolean = false,
+) {
   companion object {
     /** The stored list: raw names, comma-separated; unknown names drop out */
     fun hidden(stored: String): Set<StepKind> = stored.split(',').mapNotNull { n -> StepKind.entries.firstOrNull { it.name == n } }.toSet()
@@ -280,7 +285,23 @@ fun toolVerb(block: ToolCallBlock): String {
     ToolStatus.failed -> "fold.failed"
     ToolStatus.cancelled -> "fold.cancelled"
   }
-  return t(key, "verb" to t(block.verbKey ?: "verb.${block.kind.name}"))
+  val verb = block.verbKey ?: if (block.mcpServer != null) "verb.call" else "verb.${block.kind.name}"
+  return t(key, "verb" to t(verb))
+}
+
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+private val PRETTY_JSON = kotlinx.serialization.json.Json {
+  prettyPrint = true
+  prettyPrintIndent = "  "
+}
+
+/** Format a valid JSON object or array with 2-space indentation; plain text and invalid/truncated JSON return verbatim. */
+fun prettyJsonBody(text: String): String {
+  val trimmed = text.trim()
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return text
+  val parsed = runCatching { PRETTY_JSON.parseToJsonElement(trimmed) }.getOrNull() ?: return text
+  if (parsed !is kotlinx.serialization.json.JsonObject && parsed !is kotlinx.serialization.json.JsonArray) return text
+  return PRETTY_JSON.encodeToString(kotlinx.serialization.json.JsonElement.serializer(), parsed)
 }
 
 /**

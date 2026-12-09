@@ -340,7 +340,7 @@ mod tests {
     };
     assert_eq!(summary(0), Some((Some("verb.computerAct".into()), Some("Safari\nclick \"Reload\"".into()), None)));
     assert_eq!(summary(1), Some((Some("verb.computerObserve".into()), Some("Notes".into()), None)));
-    assert_eq!(summary(2), Some((None, Some("computer observe".into()), Some("chrome-devtools".into()))));
+    assert_eq!(summary(2), Some((None, Some("computer_observe".into()), Some("chrome-devtools".into()))));
     assert_eq!(summary(3), Some((None, Some("Linear: Create issue".into()), None)));
   }
 
@@ -446,7 +446,7 @@ mod tests {
     };
     assert_eq!(tool(0).kind, ToolKind::Other);
     assert_eq!(tool(0).mcp_server.as_deref(), Some("codex_apps"));
-    assert_eq!(tool(0).target.as_deref(), Some("github.fetch file"));
+    assert_eq!(tool(0).target.as_deref(), Some("github.fetch_file"));
     assert_eq!(tool(0).content, Some(ToolContent::Text { text: "# Hello\nworld".into() }));
 
     assert_eq!(tool(1).verb_key, None);

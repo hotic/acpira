@@ -31,10 +31,10 @@ extension CompactionBlock {
 }
 
 extension ToolCallBlock {
-  public init(id: String, kind: ToolKind, verb: String, target: String? = nil, targetMono: Bool? = nil,
-              status: ToolStatus, meta: String? = nil) {
-    self.id = id; self.kind = kind; self.verb = verb; self.target = target; self.targetMono = targetMono
-    self.status = status; self.meta = meta
+  public init(id: String, kind: ToolKind, verb: String, mcpServer: String? = nil, toolInput: String? = nil,
+              target: String? = nil, targetMono: Bool? = nil, status: ToolStatus, meta: String? = nil) {
+    self.id = id; self.kind = kind; self.verb = verb; self.mcpServer = mcpServer; self.toolInput = toolInput
+    self.target = target; self.targetMono = targetMono; self.status = status; self.meta = meta
   }
 }
 

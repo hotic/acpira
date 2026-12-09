@@ -60,6 +60,9 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
         <Field label={t('settings.keepProcess')} desc={t('settings.keepProcess.desc')}>
           <Switch checked={appearance.keepProcess === 'on'} onChange={v => on.setAppearance('keepProcess', v ? 'on' : 'off')} label={t('settings.keepProcess')} />
         </Field>
+        <Field label={t('settings.toolInput')} desc={t('settings.toolInput.desc')}>
+          <Switch checked={appearance.toolInput === 'on'} onChange={v => on.setAppearance('toolInput', v ? 'on' : 'off')} label={t('settings.toolInput')} />
+        </Field>
       </Section>
 
       <Section title={t('settings.group.chat')}>

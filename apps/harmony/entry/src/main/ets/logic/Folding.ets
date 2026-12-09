@@ -538,7 +538,25 @@ export function toolVerb(b: Block, verbKey?: string): string {
     default:
       key = 'fold.done';
   }
-  return tp(key, 'verb', t(verbKey ?? b.verbKey ?? `verb.${b.kind ?? 'other'}`));
+  const verb = verbKey ?? b.verbKey ?? (b.mcpServer !== undefined && b.mcpServer.length > 0 ? 'verb.call' : `verb.${b.kind ?? 'other'}`);
+  return tp(key, 'verb', t(verb));
+}
+
+/** Format a valid JSON object or array with 2-space indentation; plain text and invalid/truncated JSON return verbatim */
+export function prettyJsonBody(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    return text;
+  }
+  try {
+    const parsed: Object = JSON.parse(trimmed) as Object;
+    if (typeof parsed === 'object' && parsed !== null) {
+      return JSON.stringify(parsed, null, 2);
+    }
+  } catch (_e) {
+    return text;
+  }
+  return text;
 }
 
 /** chat/icons.ts TOOL_ICON */

@@ -169,9 +169,9 @@ const FOLD_KEY: Record<ToolCallBlock['status'], MsgKey> = {
 
 export function toolVerb(block: ToolCallBlock, status = block.status): string {
   if (block.observation === 'unknown') return t('observation.unknownTool');
-  // Stored verbs use the host locale at creation time; render from semantic kind, or from verbKey when the verb came from the tool's identity
-  // An MCP call names its server ("Call blockbench"), its target is the tool's title
-  const verb = block.mcpServer && !block.verbKey ? t('verb.mcp', { server: block.mcpServer })
+  // Stored verbs use the host locale at creation time; render from semantic kind, or from verbKey when the verb came from the tool's identity.
+  // An MCP call uses the generic Call verb; the row puts the tool name first and the server as a muted aside
+  const verb = block.mcpServer && !block.verbKey ? t('verb.call')
     : t(block.verbKey ?? (isWorkflowRun(block) ? 'verb.workflow' : `verb.${block.kind}`));
   return t(FOLD_KEY[status], { verb });
 }
@@ -244,7 +244,9 @@ export function foldActivity(turn: AgentTurn): FoldActivity {
   for (let i = turn.blocks.length - 1; i >= 0; i--) {
     const b = turn.blocks[i]!;
     if (b.type === 'tool_call' && !b.background && (b.status === 'pending' || b.status === 'in_progress')) {
-      return { kind: b.kind, label: toolVerb(b), target: toolTarget(b), mono: b.targetMono, active: true };
+      const target = toolTarget(b);
+      const mono = b.mcpServer && !b.verbKey ? (b.targetMono ?? (!!target && !target.includes(' '))) : b.targetMono;
+      return { kind: b.kind, label: toolVerb(b), target, mono, active: true };
     }
     if (b.type === 'compaction' && b.status === 'in_progress') return { kind: 'compaction', label: t('turns.compacting') };
   }
@@ -255,7 +257,11 @@ export function foldActivity(turn: AgentTurn): FoldActivity {
     if (b.type === 'text' && b.streaming) return { kind: 'other', label: t('host.replying'), active: true };
     // An open thought may already be followed by unreported tool-argument generation.
     if (b.type === 'thought' && b.streaming) return { kind: 'think', label: t('host.working'), active: true };
-    if (b.type === 'tool_call' && !b.background) return { kind: b.kind, label: toolVerb(b), target: toolTarget(b), mono: b.targetMono };
+    if (b.type === 'tool_call' && !b.background) {
+      const target = toolTarget(b);
+      const mono = b.mcpServer && !b.verbKey ? (b.targetMono ?? (!!target && !target.includes(' '))) : b.targetMono;
+      return { kind: b.kind, label: toolVerb(b), target, mono };
+    }
   }
   return { kind: 'other', label: t('host.working'), active: true };
 }

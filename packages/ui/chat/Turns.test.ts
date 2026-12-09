@@ -2,8 +2,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { SubagentSummary } from '@acpira/shared/subagents';
-import type { AgentTurn } from '@acpira/shared/transcript';
+import type { AgentTurn, ToolCallBlock } from '@acpira/shared/transcript';
+import { AppearanceContext, BASE_APPEARANCE } from '../appearance';
 import { setLocale } from '../i18n';
+import { ToolCall } from './ToolCall';
 import { AgentMessage } from './Turns';
 
 // The bottom-follow and per-row fold stores have no server snapshot: a reader at the bottom is what a live turn assumes,
@@ -85,5 +87,46 @@ describe('plain-reply CodexFold attributes', () => {
     }));
     expect(html).toContain('data-panel-tail="true"');
     expect(html).toContain('data-has-blocks="true"');
+  });
+});
+
+describe('MCP tool row presentation', () => {
+  const mcpBlock: ToolCallBlock = {
+    type: 'tool_call',
+    id: 'mcp-1',
+    kind: 'other',
+    verb: 'Call',
+    mcpServer: 'work',
+    target: 'Bash',
+    targetMono: true,
+    toolInput: '{\n  "command": "ls -la"\n}',
+    status: 'completed',
+    startedAt: 1_000,
+    endedAt: 2_400,
+    content: { type: 'text', text: '{"stdout":"ok\\n","stderr":""}' },
+  };
+
+  it('renders tool name first, server aside, outcome duration, and hides toolInput by default', () => {
+    setLocale('zh-CN');
+    const html = renderToStaticMarkup(createElement(AppearanceContext.Provider, { value: BASE_APPEARANCE },
+      createElement(ToolCall, { block: mcpBlock }),
+    ));
+    expect(html).toContain('已调用');
+    expect(html).toContain('Bash');
+    expect(html).toContain('work');
+    expect(html.indexOf('Bash')).toBeLessThan(html.indexOf('work'));
+    expect(html).toContain('1.4 秒');
+    expect(html).not.toContain('mcp-input');
+    setLocale('en');
+  });
+
+  it('renders compact monochrome JSON input when Appearance toolInput is on', () => {
+    const html = renderToStaticMarkup(createElement(AppearanceContext.Provider, { value: { ...BASE_APPEARANCE, toolInput: 'on' } },
+      createElement(ToolCall, { block: { ...mcpBlock, content: undefined } }),
+    ));
+    // With toolInput on, even an output-less MCP call renders an expandable disclosure button
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('Bash');
+    expect(html).toContain('work');
   });
 });

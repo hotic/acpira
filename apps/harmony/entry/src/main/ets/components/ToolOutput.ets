@@ -1,6 +1,6 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Block, DiffLine, ToolContent } from '../wire/Blocks';
-import { diffCode, diffCopyText, outputOf, toolVerb } from '../logic/Folding';
+import { diffCode, diffCopyText, outputOf, prettyJsonBody, toolVerb } from '../logic/Folding';
 import { codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { t } from '../store/L10n';
 import { copyText } from './Copy';
@@ -25,6 +25,7 @@ export class CodeBody {
   copy: string = '';
   copyLabel: string = '';
   command: string = '';
+  input: string = '';
   text: string = '';
   content: ToolContent | undefined = undefined;
 }
@@ -45,14 +46,35 @@ function codeBody(b: CodeBody, whole: boolean) {
   } else if (b.kind === 'diff') {
     DiffRows({ content: b.content ?? emptyContent('diff'), title: b.title, whole: whole })
   } else {
-    Text(b.text.trimEnd())
-      .fontFamily('monospace')
-      .fontSize(WebType.mono)
-      .lineHeight(WebType.monoLine)
-      .fontColor($r('app.color.fg2'))
-      .copyOption(CopyOptions.LocalDevice)
-      .padding({ left: WebMetrics.commandX, right: WebMetrics.commandX, top: WebMetrics.commandY, bottom: WebMetrics.commandY })
-      .width('100%')
+    Column() {
+      if (b.input.length > 0 && whole) {
+        Text(b.input.trimEnd())
+          .fontFamily('monospace')
+          .fontSize(WebType.mono)
+          .lineHeight(WebType.monoLine)
+          .fontColor($r('app.color.fg3'))
+          .copyOption(CopyOptions.LocalDevice)
+          .padding({ left: WebMetrics.commandX, right: WebMetrics.commandX, top: WebMetrics.commandY, bottom: WebMetrics.commandY })
+          .width('100%')
+        if (b.text.trimEnd().length > 0) {
+          Column()
+            .width('100%')
+            .height(Metrics.hairline)
+            .backgroundColor($r('app.color.line'))
+        }
+      }
+      if (b.text.trimEnd().length > 0) {
+        Text(b.text.trimEnd())
+          .fontFamily('monospace')
+          .fontSize(WebType.mono)
+          .lineHeight(WebType.monoLine)
+          .fontColor($r('app.color.fg2'))
+          .copyOption(CopyOptions.LocalDevice)
+          .padding({ left: WebMetrics.commandX, right: WebMetrics.commandX, top: WebMetrics.commandY, bottom: WebMetrics.commandY })
+          .width('100%')
+      }
+    }
+    .width('100%')
   }
 }
 
@@ -70,6 +92,7 @@ function emptyContent(type: string): ToolContent {
 export struct CodeFrame {
   @Param body: CodeBody = new CodeBody();
   @Local natural: number = 0;
+  @Local inputNatural: number = 0;
   @Local sheet: boolean = false;
 
   @Builder
@@ -114,27 +137,71 @@ export struct CodeFrame {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Bottom }) {
-      Scroll() {
-        Column() {
-          codeBody(this.body, false)
+    Column() {
+      if (this.body.kind === 'wrap' && this.body.input.length > 0) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Scroll() {
+            Column() {
+              Text(this.body.input.trimEnd())
+                .fontFamily('monospace')
+                .fontSize(WebType.mono)
+                .lineHeight(WebType.monoLine)
+                .fontColor($r('app.color.fg3'))
+                .copyOption(CopyOptions.LocalDevice)
+                .padding({ left: WebMetrics.commandX, right: WebMetrics.commandX, top: WebMetrics.commandY, bottom: WebMetrics.commandY })
+                .width('100%')
+            }
+            .width('100%')
+            .onAreaChange((before: Area, after: Area) => {
+              this.inputNatural = Number(after.height);
+            })
+          }
+          .enableScrollInteraction(false)
+          .scrollBar(BarState.Off)
+          .align(Alignment.TopStart)
+          .constraintSize({ maxHeight: WebMetrics.mcpInputMax })
+          .width('100%')
+          if (this.inputNatural > WebMetrics.mcpInputMax) {
+            Column()
+              .height(WebMetrics.scrollFade)
+              .width('100%')
+              .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [$r('app.color.bg_code'), 1]] })
+              .hitTestBehavior(HitTestMode.None)
+          }
         }
         .width('100%')
-        .onAreaChange((before: Area, after: Area) => {
-          this.natural = Number(after.height);
-        })
+        if (this.body.text.trimEnd().length > 0) {
+          Column()
+            .width('100%')
+            .height(Metrics.hairline)
+            .backgroundColor($r('app.color.line'))
+        }
       }
-      .enableScrollInteraction(false)
-      .scrollBar(BarState.Off)
-      .align(Alignment.TopStart)
-      .constraintSize({ maxHeight: WebMetrics.codeOutputMax })
-      .width('100%')
-      if (this.natural > WebMetrics.codeOutputMax) {
-        Column()
-          .height(WebMetrics.scrollFade)
+      if (this.body.kind !== 'wrap' || this.body.text.trimEnd().length > 0) {
+        Stack({ alignContent: Alignment.Bottom }) {
+          Scroll() {
+            Column() {
+              codeBody(this.body, false)
+            }
+            .width('100%')
+            .onAreaChange((before: Area, after: Area) => {
+              this.natural = Number(after.height);
+            })
+          }
+          .enableScrollInteraction(false)
+          .scrollBar(BarState.Off)
+          .align(Alignment.TopStart)
+          .constraintSize({ maxHeight: WebMetrics.codeOutputMax })
           .width('100%')
-          .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [$r('app.color.bg_code'), 1]] })
-          .hitTestBehavior(HitTestMode.None)
+          if (this.natural > WebMetrics.codeOutputMax) {
+            Column()
+              .height(WebMetrics.scrollFade)
+              .width('100%')
+              .linearGradient({ angle: 180, colors: [[Color.Transparent, 0], [$r('app.color.bg_code'), 1]] })
+              .hitTestBehavior(HitTestMode.None)
+          }
+        }
+        .width('100%')
       }
     }
     .backgroundColor($r('app.color.bg_code'))
@@ -325,22 +392,28 @@ export struct TerminalOutput {
   }
 }
 
-/** Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs) */
+/** Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs); optionally preceded by a
+ * monochrome JSON input header for MCP calls when `toolInput` is enabled */
 @ComponentV2
 export struct ToolOutput {
   @Param text: string = '';
+  @Param input: string = '';
+  @Param title: string = '';
+  @Param prettyJson: boolean = false;
 
   body(): CodeBody {
     const b = new CodeBody();
-    b.text = this.text.trimEnd();
-    b.title = t('code.copyToolOutput');
-    b.copy = b.text;
+    const raw = this.text.trimEnd();
+    b.input = this.input.trimEnd();
+    b.text = raw.length > 0 && this.prettyJson ? prettyJsonBody(raw) : raw;
+    b.title = this.title.length > 0 ? this.title : t('code.copyToolOutput');
+    b.copy = b.text.length > 0 ? b.text : b.input;
     b.copyLabel = t('code.copyToolOutput');
     return b;
   }
 
   build() {
-    if (this.text.trim().length > 0) {
+    if (this.text.trim().length > 0 || this.input.trim().length > 0) {
       CodeFrame({ body: this.body() })
     }
   }

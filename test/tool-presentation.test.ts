@@ -87,13 +87,13 @@ describe('ACP tool presentation', () => {
     expect(toolVerb({ ...block, verb: '读取' })).toBe('Read');
   });
 
-  it('names the server of an MCP call in the current UI language', () => {
-    const block: ToolCallBlock = { type: 'tool_call', id: 'm', kind: 'other', verb: '调用 blockbench', mcpServer: 'blockbench', target: 'Take Screenshot', status: 'completed' };
+  it('renders an MCP call with the generic call verb in the current UI language', () => {
+    const block: ToolCallBlock = { type: 'tool_call', id: 'm', kind: 'other', verb: '调用', mcpServer: 'blockbench', target: 'Take Screenshot', status: 'completed' };
     setLocale('zh-CN');
-    expect(toolVerb(block)).toBe('已调用 blockbench');
-    expect(toolVerb({ ...block, status: 'in_progress' })).toBe('正在调用 blockbench');
+    expect(toolVerb(block)).toBe('已调用');
+    expect(toolVerb({ ...block, status: 'in_progress' })).toBe('正在调用');
     setLocale('en');
-    expect(toolVerb(block)).toBe('Call blockbench');
+    expect(toolVerb(block)).toBe('Call');
   });
 
   it('labels a todo-list tool by name whatever kind the agent filed it under', () => {

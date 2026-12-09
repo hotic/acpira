@@ -78,14 +78,19 @@ struct TerminalOutput: View {
   }
 }
 
-/// Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs)
+/// Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs); optionally preceded by a
+/// monochrome JSON input header for MCP calls when `toolInput` is enabled
 struct ToolOutput: View {
   let text: String
+  var input: String? = nil
+  var title: String? = nil
+  var prettyJson: Bool = false
   @Environment(\.codeSheet) private var inSheet
 
   /// Lines of the transcript's card, which is cut at --code-output-max and never scrolls (as `TerminalOutput`): one
   /// line more keeps the card past the cut, so its fade still shows
   private static var previewLines: Int { Int((WebMetrics.codeOutputMax / WebType.mono.lineHeight).rounded(.up)) + 1 }
+  private static var inputPreviewLines: Int { Int((WebMetrics.mcpInputMax / WebType.mono.lineHeight).rounded(.up)) + 1 }
   /// Characters a wrapped line can hold at most, in the widest column: the card's head keeps as many visual lines as
   /// the line count above even when the text is one long line (a JSON reply)
   private static let lineChars = 100
@@ -95,45 +100,81 @@ struct ToolOutput: View {
   private static let pieceChars = 1200
 
   var body: some View {
-    let body = text.trimmingTrailingWhitespace()
-    if !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    let shownInput = input?.trimmingTrailingWhitespace()
+    let hasInput = !(shownInput?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    let rawBody = text.trimmingTrailingWhitespace()
+    let hasOutput = !rawBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let formatted = hasOutput && prettyJson ? prettyJsonBody(rawBody) : rawBody
+    if hasInput || hasOutput {
+      let copyText = hasOutput ? formatted : (shownInput ?? "")
       Group {
         if inSheet {
           // One `Text` per piece: drawn whole, a page of fetched text (20 000 characters, thousands of points tall)
           // drew nothing and showed an empty card
           Scroller(.vertical) {
             LazyVStack(alignment: .leading, spacing: 0) {
-              ForEach(Array(textPieces(body, lines: Self.pieceLines, chars: Self.pieceChars).enumerated()), id: \.offset) {
-                line($0.element)
+              if hasInput, let shownInput {
+                Color.clear.frame(height: Metrics.commandY)
+                ForEach(Array(textPieces(shownInput, lines: Self.pieceLines, chars: Self.pieceChars).enumerated()), id: \.offset) {
+                  line($0.element, ink: Palette.fg3).padding(.horizontal, Metrics.commandX)
+                }
+                Color.clear.frame(height: Metrics.commandY)
+                if hasOutput {
+                  Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
+                }
+              }
+              if hasOutput {
+                Color.clear.frame(height: Metrics.commandY)
+                ForEach(Array(textPieces(formatted, lines: Self.pieceLines, chars: Self.pieceChars).enumerated()), id: \.offset) {
+                  line($0.element, ink: Palette.fg2).padding(.horizontal, Metrics.commandX)
+                }
+                Color.clear.frame(height: Metrics.commandY)
               }
             }
-            .padding(.horizontal, Metrics.commandX)
-            .padding(.vertical, Metrics.commandY)
           }
           .scrollBounceBehavior(.basedOnSize)
         } else {
           // The transcript preview never scrolls; laying it out directly avoids `UIScrollView`'s late
           // self-sizing inside `FoldLayout` (which popped the card in several frames late over rows below).
           // Only its head is drawn, for the same reason as the sheet's pieces
-          let head = String(body.prefix(Self.previewLines * Self.lineChars))
-            .split(separator: "\n", maxSplits: Self.previewLines, omittingEmptySubsequences: false)
-            .prefix(Self.previewLines).joined(separator: "\n")
-          CappedPreview(limit: WebMetrics.codeOutputMax) {
-            line(head)
-              .padding(.horizontal, Metrics.commandX)
-              .padding(.vertical, Metrics.commandY)
+          VStack(alignment: .leading, spacing: 0) {
+            if hasInput, let shownInput {
+              CappedPreview(limit: WebMetrics.mcpInputMax) {
+                line(previewHead(shownInput, lines: Self.inputPreviewLines), ink: Palette.fg3)
+                  .padding(.horizontal, Metrics.commandX)
+                  .padding(.vertical, Metrics.commandY)
+              }
+              if hasOutput {
+                Rectangle().fill(Palette.line).frame(height: Metrics.hairline)
+              }
+            }
+            if hasOutput {
+              CappedPreview(limit: WebMetrics.codeOutputMax) {
+                line(previewHead(formatted, lines: Self.previewLines), ink: Palette.fg2)
+                  .padding(.horizontal, Metrics.commandX)
+                  .padding(.vertical, Metrics.commandY)
+              }
+            }
           }
         }
       }
       .modifier(CodeOutputFrame())
-      .codeViewer(title: t("code.copyToolOutput"), copy: body, copyLabel: t("code.copyToolOutput")) { ToolOutput(text: text) }
+      .codeViewer(title: title ?? t("code.copyToolOutput"), copy: copyText, copyLabel: t("code.copyToolOutput")) {
+        ToolOutput(text: text, input: input, title: title, prettyJson: prettyJson)
+      }
     }
   }
 
-  private func line(_ piece: String) -> some View {
+  private func previewHead(_ source: String, lines: Int) -> String {
+    String(source.prefix(lines * Self.lineChars))
+      .split(separator: "\n", maxSplits: lines, omittingEmptySubsequences: false)
+      .prefix(lines).joined(separator: "\n")
+  }
+
+  private func line(_ piece: String, ink: Color) -> some View {
     Text(web: piece, size: WebType.mono.size)
       .textStyle(WebType.mono)
-      .foregroundStyle(Palette.fg2)
+      .foregroundStyle(ink)
       .fixedSize(horizontal: false, vertical: true)
       .frame(maxWidth: .infinity, alignment: .leading)
   }

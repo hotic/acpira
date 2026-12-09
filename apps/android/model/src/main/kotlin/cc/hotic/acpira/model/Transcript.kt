@@ -327,6 +327,7 @@ data class ToolCallBlock(
   val verb: String = "",
   val verbKey: String? = null,
   val mcpServer: String? = null,
+  val toolInput: String? = null,
   val target: String? = null,
   val targetMono: Boolean? = null,
   val locations: List<ToolLocation>? = null,

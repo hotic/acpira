@@ -41,6 +41,7 @@ impl SubagentTree {
         verb: tc.verb.clone(),
         verb_key: tc.verb_key.clone(),
         mcp_server: tc.mcp_server.clone(),
+        tool_input: None,
         target: tc.target.clone(),
         target_mono: tc.target_mono,
         locations: None,

@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import cc.hotic.acpira.design.Haptic
 import cc.hotic.acpira.design.IconStroke
 import cc.hotic.acpira.design.LocalMotion
@@ -79,6 +80,7 @@ import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.design.play
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.CodeToken
+import cc.hotic.acpira.logic.prettyJsonBody
 import cc.hotic.acpira.logic.toolVerb
 import cc.hotic.acpira.model.DiffLine
 import cc.hotic.acpira.model.DiffSource
@@ -178,14 +180,14 @@ private const val COPIED_MS = 1500L
  * vertically (long lines still scroll sideways); a fade at the cut shows there is more, and a tap opens the whole card
  */
 @Composable
-internal fun CodeCap(content: @Composable () -> Unit) {
+internal fun CodeCap(maxHeight: Dp = WebMetrics.codeOutputMax, content: @Composable () -> Unit) {
   if (LocalCodeSheet.current) { content(); return }
   var natural by remember { mutableIntStateOf(0) }
-  val max = with(LocalDensity.current) { WebMetrics.codeOutputMax.toPx() }
+  val max = with(LocalDensity.current) { maxHeight.toPx() }
   val fade = with(LocalDensity.current) { WebMetrics.scrollFade.toPx() }
   val bg = Palette.bgCode
   Box(
-    Modifier.fillMaxWidth().heightIn(max = WebMetrics.codeOutputMax).clipToBounds().drawWithContent {
+    Modifier.fillMaxWidth().heightIn(max = maxHeight).clipToBounds().drawWithContent {
       drawContent()
       if (natural > max) {
         drawRect(
@@ -331,17 +333,36 @@ private fun FoldCaretSmall(open: Boolean) {
 private const val HALF_TURN = 180f
 private const val CARET_STEP = 0.1f
 
-/** Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs) */
+/** Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs); optionally preceded by a
+ * monochrome JSON input header for MCP calls when `toolInput` is enabled */
 @Composable
-internal fun ToolOutput(text: String) {
-  val body = text.trimEnd()
-  if (body.isBlank()) return
-  CodeFrame(t("code.copyToolOutput"), body, t("code.copyToolOutput"), full = { ToolOutput(text) }) {
-    CodeCap {
-      Text(
-        body, color = Palette.fg2, style = WebType.mono,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = WebMetrics.commandX, vertical = WebMetrics.commandY),
-      )
+internal fun ToolOutput(text: String, input: String? = null, title: String? = null, prettyJson: Boolean = false) {
+  val shownInput = input?.trimEnd().orEmpty()
+  val hasInput = shownInput.isNotBlank()
+  val rawBody = text.trimEnd()
+  val hasOutput = rawBody.isNotBlank()
+  if (!hasInput && !hasOutput) return
+  val formatted = remember(rawBody, prettyJson) { if (hasOutput && prettyJson) prettyJsonBody(rawBody) else rawBody }
+  val copyText = if (hasOutput) formatted else shownInput
+  CodeFrame(title ?: t("code.copyToolOutput"), copyText, t("code.copyToolOutput"), full = { ToolOutput(text, input, title, prettyJson) }) {
+    Column(Modifier.fillMaxWidth()) {
+      if (hasInput) {
+        CodeCap(WebMetrics.mcpInputMax) {
+          Text(
+            shownInput, color = Palette.fg3, style = WebType.mono,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = WebMetrics.commandX, vertical = WebMetrics.commandY),
+          )
+        }
+        if (hasOutput) Box(Modifier.fillMaxWidth().height(Metrics.hairline).background(Palette.line))
+      }
+      if (hasOutput) {
+        CodeCap {
+          Text(
+            formatted, color = Palette.fg2, style = WebType.mono,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = WebMetrics.commandX, vertical = WebMetrics.commandY),
+          )
+        }
+      }
     }
   }
 }

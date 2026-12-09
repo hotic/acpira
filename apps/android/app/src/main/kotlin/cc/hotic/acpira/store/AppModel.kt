@@ -281,6 +281,7 @@ class AppModel(
       hidden = cc.hotic.acpira.logic.ProcessPrefs.hidden(prefs.getString("process.hidden", null).orEmpty()),
       stepIcons = prefs.getBoolean("process.stepIcons", true),
       keepProcess = prefs.getBoolean("process.keepOpen", false),
+      toolInput = prefs.getBoolean("process.toolInput", false),
     ),
   )
     private set
@@ -291,6 +292,7 @@ class AppModel(
       .putString("process.hidden", cc.hotic.acpira.logic.ProcessPrefs.stored(next.hidden))
       .putBoolean("process.stepIcons", next.stepIcons)
       .putBoolean("process.keepOpen", next.keepProcess)
+      .putBoolean("process.toolInput", next.toolInput)
       .apply()
   }
 
