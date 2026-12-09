@@ -1,20 +1,400 @@
-import { createElement } from 'react';
+import { act, createElement, useState, type ComponentProps } from 'react';
+import { flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { Streamdown, defaultRehypePlugins } from 'streamdown';
+import { Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
 import { createMathPlugin } from '@streamdown/math';
-import { describe, expect, it } from 'vitest';
-import { Prose, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
+import { describe, expect, it, vi } from 'vitest';
+import { Prose, StaticProseScrollContext, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
+import { captureSliceScroll, landSlice } from '../chat/sliceScroll';
+import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 import { CodeBlock } from './CodeBlock';
 import { fenceLanguage } from './codeSyntax';
 import { QuietEntranceContext } from '../ui/Row';
 import { OpenSessionContext, OpenToolFileContext, rewriteFileHrefs } from './fileLinks';
 import { isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
+import { STREAM_MOTION, useStreamMotion } from './streamMotion';
+
+vi.mock('streamdown', async importOriginal => {
+  const actual = await importOriginal<typeof import('streamdown')>();
+  return {
+    ...actual,
+    Streamdown: vi.fn((props: ComponentProps<typeof actual.Streamdown>) => createElement(actual.Streamdown, props)),
+    parseMarkdownIntoBlocks: vi.fn(actual.parseMarkdownIntoBlocks),
+  };
+});
+
+vi.mock('./streamMotion', async importOriginal => {
+  const actual = await importOriginal<typeof import('./streamMotion')>();
+  return { ...actual, useStreamMotion: vi.fn(actual.useStreamMotion) };
+});
 
 const prose = (markdown: string) => renderToStaticMarkup(createElement(Prose, { block: { type: 'text', markdown } as never }));
 const streamingProse = (markdown: string) => renderToStaticMarkup(
   createElement(QuietEntranceContext.Provider, { value: { current: true } },
     createElement(Prose, { block: { type: 'text', markdown, streaming: true } as never })));
+
+describe('oversized plain prose', () => {
+  it.each([['static', prose], ['streaming', streamingProse]] as const)('chunks %s text exactly at grapheme boundaries', (_mode, render) => {
+    const head = '中'.repeat(4095) + '👩🏽‍💻';
+    const tail = '下一行\n继续阅读 [[PERF_END:1:200]]';
+    const html = render(head + tail);
+    const chunks = [...html.matchAll(/<div class="acp-prose-chunk">([^<]*)<\/div>/g)];
+    expect(chunks.map(match => match[1])).toEqual([head, tail]);
+    expect(html.replace(/<[^>]+>/g, '')).toBe(head + tail);
+  });
+
+  it('keeps short text and blocks with images on Streamdown, and allows intraword underscores', () => {
+    expect(prose('a'.repeat(4095))).not.toContain('acp-prose-chunk');
+    const markdown = 'a'.repeat(4096) + ' snake_case_id';
+    expect(prose(markdown)).toContain('acp-prose-chunk');
+    const html = renderToStaticMarkup(createElement(Prose, { block: {
+      type: 'text', markdown, images: [{ uri: 'file:///example.png', mimeType: 'image/png' }],
+    } }));
+    expect(html).toContain('<p>');
+    expect(html).not.toContain('acp-prose-chunk');
+  });
+
+  it.each([
+    '[a](b)', '**bold**', ' _italic_', '__bold__', '中文_em_', '`code`', '\n[a]: /x', '[^1]', '<tag>', '\n\nnext', '\n- item',
+    '\n + item', '\n1) item', '\n=', '  \nnext', '\n \t\nnext', 'https://example.com', 'www.example.com',
+    'a@example.com', '&amp;', '\r', '---', '===', '\\*', '$$x$$', '<!--comment-->',
+  ])('uses Streamdown when an oversized block contains %j', syntax => {
+    expect(prose('a'.repeat(4096) + syntax)).not.toContain('acp-prose-chunk');
+  });
+});
+
+describe('static tail boundaries', () => {
+  it('prefers the last blank line before the goal and returns contiguous slices in reverse order', () => {
+    const text = 'First paragraph.\n\nSecond paragraph.\n\nThird paragraph.\n\nFourth paragraph.';
+    let end = text.length;
+    const slices: string[] = [];
+    while (end) {
+      const slice = carveTailSlice(text, end, 30);
+      expect(slice.end).toBe(end);
+      expect(slice.start).toBeLessThan(end);
+      slices.unshift(text.slice(slice.start, end));
+      end = slice.start;
+    }
+    expect(slices).toEqual(['First paragraph.\n\nSecond paragraph.\n\n', 'Third paragraph.\n\nFourth paragraph.']);
+    expect(carveTailSlice(text, 25, 20)).toEqual({ start: 0, end: 25 });
+  });
+
+  it('preserves Markdown numbering at a single-newline cut', () => {
+    const text = Array.from({ length: 12 }, (_, i) => `${i + 1}. A list item`).join('\n');
+    const { start } = carveTailSlice(text, text.length, 35);
+    expect(text.slice(start)).toBe('10. A list item\n11. A list item\n12. A list item');
+    expect(prose(text.slice(start))).toContain('start="10"');
+  });
+
+  it.each(['```', '~~~'])('moves above a %s fence instead of starting inside at a blank line', mark => {
+    const before = 'A paragraph above the fence.\n\n';
+    const fence = `   ${mark}text\none code line\n\nanother code line\n  ${mark}\n\n`;
+    const text = before + fence + 'A paragraph after the fence.';
+    const { start } = carveTailSlice(text, text.length, 35);
+    expect(start).toBe(before.length);
+    expect(text.slice(start, start + fence.length)).toBe(fence);
+    const html = prose(text.slice(start));
+    expect(html.match(/class="code-fence/g)).toHaveLength(1);
+    expect(html).toMatch(/another code line[\s\S]*<p>A paragraph after the fence.<\/p>/);
+  });
+
+  it('keeps a fence that starts at the beginning, even when there is no preceding blank line', () => {
+    const text = '```\nFirst line\nSecond line\nThird line\n```\nEnd of the response';
+    expect(carveTailSlice(text, text.length, 27).start).toBe(0);
+  });
+
+  it('falls back to a full log line and recognizes whitespace-only CRLF blank lines', () => {
+    const text = 'one small line\ntwo small lines\nthird small line\nfourth small line';
+    expect(text.slice(carveTailSlice(text, text.length, 19).start)).toBe('third small line\nfourth small line');
+    const crlf = 'First paragraph\r\n \t\r\nSecond paragraph\r\nLast line';
+    expect(crlf.slice(carveTailSlice(crlf, crlf.length, 11).start)).toBe('Second paragraph\r\nLast line');
+  });
+
+  it.each(['🙂', '👩🏽‍💻', 'e\u0301', 'e' + '\u0301'.repeat(48), '🇨🇦'])('does not cut through %s on a line with no breaks', cluster => {
+    const after = 'y'.repeat(60);
+    const text = 'x'.repeat(60) + cluster + after;
+    for (let inside = 1; inside < cluster.length; inside++) {
+      const start = carveTailSlice(text, text.length, after.length + cluster.length - inside).start;
+      expect(text.slice(start)).toBe(after);
+    }
+  });
+
+  it('keeps line-dense Markdown slices small without depending on its syntax', () => {
+    const text = '8. A very short item\n'.repeat(8000);
+    const { start } = carveTailSlice(text, text.length);
+    const tail = text.slice(start);
+    expect(tail.startsWith('8.')).toBe(true);
+    expect(tail.split('\n').length).toBeLessThan(120);
+  });
+
+  it('never reads outside the lookback even when a closing fence has no opener nearby', () => {
+    const text = '```\n' + 'one line of a log\n'.repeat(10_000) + '```\nEnd';
+    const floor = text.length - 64 * 1024;
+    const suffixOnly = {
+      length: text.length,
+      charCodeAt: (at: number) => {
+        if (at < floor - 2) throw new Error('unexpected prefix read');
+        return text.charCodeAt(at);
+      },
+      slice: (from: number, to: number) => {
+        if (from < floor - 2) throw new Error('unexpected prefix slice');
+        return text.slice(from, to);
+      },
+    } as unknown as string;
+    const slice = carveTailSlice(suffixOnly, text.length);
+    expect(slice.start).toBeGreaterThanOrEqual(floor);
+    expect(text.charCodeAt(slice.start - 1)).toBe(10);
+  });
+
+  it('carves the tail of a 10 MiB line without searching back to a distant blank line', () => {
+    // JSON.parse produces the flat string received from the host; exclude fixture setup from the timing.
+    const text = JSON.parse(JSON.stringify('An old paragraph.\n\n' + 'x'.repeat(10 * 1024 * 1024))) as string;
+    const at = performance.now();
+    const slice = carveTailSlice(text, text.length);
+    const elapsed = performance.now() - at;
+    expect(slice.end - slice.start).toBe(20 * 1024);
+    expect(elapsed).toBeLessThan(50);
+  });
+});
+
+describe('settled Prose path selection', () => {
+  it('keeps small Markdown whole, and uses native chunks for eligible small plain blocks', () => {
+    const head = '**First paragraph**\n\n';
+    const tail = '\n\n`end`';
+    const text = head + 'a'.repeat(STATIC_SLICE_THRESHOLD - head.length - tail.length - 1) + tail;
+    expect(text.length).toBeLessThan(STATIC_SLICE_THRESHOLD);
+    const html = prose(text);
+    expect(html).toContain('First paragraph');
+    expect(html).not.toContain('[contain:layout_style]');
+    expect(prose('plain text '.repeat(3700))).toContain('class="acp-prose-chunk"');
+  });
+
+  it('does not slice a large block with host-resolved images, or an active Markdown stream', () => {
+    const markdown = '**Head**\n\n' + 'a'.repeat(STATIC_SLICE_THRESHOLD) + '\n\n`tail`';
+    const withImages = renderToStaticMarkup(createElement(Prose, { block: {
+      type: 'text', markdown, images: [{ uri: 'file:///example.png', mimeType: 'image/png' }],
+    } }));
+    for (const html of [withImages, streamingProse(markdown)]) {
+      expect(html).toContain('data-streamdown="strong">Head');
+      expect(html).not.toContain('[contain:layout_style]');
+    }
+    const streamedPlain = streamingProse('plain text '.repeat(5500));
+    expect(streamedPlain).toContain('class="acp-prose-chunk"');
+    expect(streamedPlain).not.toContain('[contain:layout_style]');
+  });
+});
+
+// React's client renderer needs the host tree and events here; layout is modeled explicitly so rounding
+// and late scroll events are deterministic without a browser emulator dependency.
+class ProseTestElement extends EventTarget {
+  readonly nodeType = 1;
+  readonly namespaceURI = 'http://www.w3.org/1999/xhtml';
+  readonly tagName: string;
+  readonly attributes = new Map<string, string>();
+  readonly style: Record<string, string> = {};
+  readonly children: ProseTestElement[] = [];
+  parentNode: ProseTestElement | null = null;
+  nodeValue = '';
+  overflowY = 'visible';
+  scrollTop = 0;
+  clientHeight = 600;
+  clientWidth = 800;
+  constructor(readonly ownerDocument: ProseTestDocument, name: string) { super(); this.tagName = name.toUpperCase(); }
+  get parentElement() { return this.parentNode; }
+  get firstChild() { return this.children[0] ?? null; }
+  get firstElementChild() { return this.firstChild; }
+  get textContent(): string { return this.nodeValue + this.children.map(child => child.textContent).join(''); }
+  set textContent(value: string) { this.children.splice(0); this.nodeValue = value; }
+  get isConnected() { return true; }
+  get scrollHeight() { return this.getBoundingClientRect().height; }
+  setAttribute(name: string, value: unknown) { this.attributes.set(name, String(value)); }
+  removeAttribute(name: string) { this.attributes.delete(name); }
+  hasAttribute(name: string) { return this.attributes.has(name); }
+  appendChild(child: ProseTestElement) { this.insertBefore(child, null); }
+  insertBefore(child: ProseTestElement, next: ProseTestElement | null) {
+    child.parentNode?.removeChild(child);
+    this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, child);
+    child.parentNode = this;
+  }
+  removeChild(child: ProseTestElement) {
+    this.children.splice(this.children.indexOf(child), 1);
+    child.parentNode = null;
+  }
+  getBoundingClientRect() { return { top: 0, bottom: this.clientHeight, height: this.clientHeight }; }
+  find(tag: string): ProseTestElement | undefined {
+    if (this.tagName === tag) return this;
+    for (const child of this.children) {
+      const match = child.find(tag);
+      if (match) return match;
+    }
+  }
+}
+
+class ProseTestDocument extends EventTarget {
+  readonly nodeType = 9;
+  readonly documentElement = this.createElement('html');
+  readonly body = this.createElement('body');
+  readonly defaultView = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+  get activeElement() { return this.body; }
+  createElement(name: string) { return new ProseTestElement(this, name); }
+  createTextNode(text: string) {
+    const node = this.createElement('#text');
+    Object.defineProperty(node, 'nodeType', { value: 3 });
+    node.nodeValue = text;
+    return node;
+  }
+}
+
+function staticMount() {
+  const document = new ProseTestDocument();
+  vi.stubGlobal('document', document);
+  vi.stubGlobal('window', document.defaultView);
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('getComputedStyle', (el: ProseTestElement) => ({ overflowY: el.overflowY }));
+  const scroller = document.createElement('div');
+  scroller.setAttribute('data-thread', '');
+  const body = document.createElement('div');
+  scroller.appendChild(body);
+  const root = createRoot(body as unknown as HTMLElement);
+  const fire = (type: string, { isTrusted = true, ...props }: { isTrusted?: boolean; [key: string]: unknown } = {}) => scroller.dispatchEvent(
+    Object.defineProperty(Object.assign(new Event(type), props), 'isTrusted', { value: isTrusted }),
+  );
+  const capture = vi.fn((el: HTMLElement) => {
+    const kept = captureSliceScroll(el, false);
+    return kept ? () => landSlice(kept) : undefined;
+  });
+  const render = (markdown: string, streaming = false, withCapture = true) => act(() => {
+    flushSync(() => root.render(createElement(QuietEntranceContext.Provider, { value: { current: true } },
+      createElement(StaticProseScrollContext.Provider, { value: withCapture ? capture : undefined },
+        createElement(Prose, { block: { type: 'text', markdown, streaming } })))));
+  });
+  const dispose = () => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  };
+  return { scroller, body, capture, render, fire, dispose };
+}
+
+const staticExample = (prefix: string, tail: string) => `**${prefix}**\n\n` +
+  'A paragraph about the recorded progress, spanning several visual lines in the transcript. '.repeat(6).concat('\n\n').repeat(227) +
+  `**${tail}** with [a link](https://example.com/) and \`inline code\`.\n\n6. First visible item\n7. Last visible item`;
+
+it('mounts only the tail, then prepends on upward user scroll and preserves the tail and reading position', () => {
+  vi.useFakeTimers();
+  const { scroller, body, capture, render, fire, dispose } = staticMount();
+  try {
+    const text = staticExample('Unseen prefix', 'Shown tail');
+    expect(text.length).toBeGreaterThanOrEqual(120 * 1024);
+    vi.mocked(Streamdown).mockClear();
+    render(text);
+    const block = body.firstElementChild!;
+    const tail = block.firstElementChild!;
+    const initialLink = tail.find('A');
+    expect(block.children).toEqual([tail]);
+    expect(tail.textContent).toContain('Shown tail');
+    expect(tail.textContent).not.toContain('Unseen prefix');
+    expect(tail.find('SPAN')?.attributes.get('data-streamdown')).toBe('strong');
+    expect(initialLink?.attributes.get('href')).toBe('https://example.com/');
+    expect(tail.find('OL')?.attributes.get('start')).toBe('6');
+    expect(tail.find('CODE')?.textContent).toBe('inline code');
+
+    const sliceHeight = 1200.6;
+    const preceding = 180;
+    const margin = () => Number.parseFloat(body.style.marginTop ?? '') || 0;
+    const rect = (top: number, height: number) => ({ top, bottom: top + height, height });
+    const blockTop = () => preceding + margin() - scroller.scrollTop;
+    const totalHeight = () => preceding + block.children.length * sliceHeight + 800;
+    scroller.getBoundingClientRect = () => rect(0, scroller.clientHeight);
+    body.getBoundingClientRect = () => rect(margin() - scroller.scrollTop, totalHeight());
+    block.getBoundingClientRect = () => rect(blockTop(), block.children.length * sliceHeight);
+    tail.getBoundingClientRect = () => rect(blockTop() + block.children.indexOf(tail) * sliceHeight, sliceHeight);
+    let offset = 1000;
+    Object.defineProperties(scroller, {
+      scrollTop: { get: () => offset, set: (top: number) => { offset = Math.round(top); } },
+      scrollHeight: { get: () => Math.round(totalHeight() + margin()) },
+    });
+    const scroll = (top: number) => { scroller.scrollTop = top; fire('scroll'); };
+    const wheel = (deltaY: number, props?: object) => fire('wheel', { deltaX: 0, deltaY, ...props });
+    act(() => { vi.runAllTimers(); });
+    // A session's initial pin and a subsequent history prepend both produce scroll without reader input.
+    scroll(600);
+    wheel(20);
+    wheel(-20, { isTrusted: false });
+    act(() => { vi.runAllTimers(); });
+    expect(block.children).toEqual([tail]);
+    expect(capture).not.toHaveBeenCalled();
+
+    scroll(1400);
+    wheel(-20);
+    scroll(1300);
+    act(() => { vi.runAllTimers(); });
+    expect(block.children).toEqual([tail]);
+    wheel(-500);
+    scroll(870);
+    const before = tail.getBoundingClientRect().top;
+    act(() => { vi.runAllTimers(); });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(block.children).toHaveLength(2);
+    expect(block.children[1]).toBe(tail);
+    expect(tail.find('A')).toBe(initialLink);
+    expect(Streamdown).toHaveBeenCalledTimes(2); // The original tail and the prepended slice only.
+    expect(Math.abs(tail.getBoundingClientRect().top - before)).toBeLessThanOrEqual(1);
+    fire('scroll');
+    scroll(700);
+    act(() => { vi.runAllTimers(); });
+    expect(block.children).toHaveLength(2);
+
+    render(staticExample('New hidden head', 'Replacement'));
+    expect(block.children).toHaveLength(1);
+    expect(block.textContent).toContain('Replacement');
+    expect(block.textContent).not.toMatch(/Shown tail|New hidden head/);
+  } finally { dispose(); }
+});
+
+it('uses the nearest overflow ancestor and accepts an upward wheel at its clamped top', () => {
+  vi.useFakeTimers();
+  const { scroller, body, capture, render, fire, dispose } = staticMount();
+  try {
+    scroller.removeAttribute('data-thread');
+    scroller.overflowY = 'auto';
+    render(staticExample('Earlier text', 'Tail'), false, false);
+    const block = body.firstElementChild!;
+    const tail = block.firstElementChild!;
+    tail.getBoundingClientRect = () => {
+      const top = (block.children.length - 1) * 900 - scroller.scrollTop;
+      return { top, bottom: top + 900, height: 900 };
+    };
+    fire('wheel', { deltaX: 0, deltaY: -10 });
+    act(() => { vi.runAllTimers(); });
+    expect(block.children).toHaveLength(2);
+    expect(block.children[1]).toBe(tail);
+    expect(capture).not.toHaveBeenCalled();
+    expect(tail.getBoundingClientRect().top).toBe(0);
+    fire('scroll');
+    act(() => { vi.runAllTimers(); });
+    expect(block.children).toHaveLength(2);
+  } finally { dispose(); }
+});
+
+it.each(['Markdown', 'plain'])('keeps the large %s streaming path when a live block settles', kind => {
+  vi.useFakeTimers();
+  const { body, render, dispose } = staticMount();
+  try {
+    const head = 'Visible head';
+    const filler = 'always visible '.repeat(3480);
+    const markdown = kind === 'plain' ? head + ' ' + filler : `**${head}**\n\n${filler}\n\n\`end\``;
+    render(markdown, true);
+    render(markdown);
+    act(() => { vi.runAllTimers(); });
+    expect(body.textContent).toContain(head);
+    const className = body.firstChild?.firstChild?.attributes.get('class');
+    if (kind === 'plain') expect(className).toBe('acp-prose-chunks');
+    else expect(className ?? '').not.toContain('[contain:layout_style]');
+  } finally { dispose(); }
+});
 
 describe('markdown prose', () => {
   it('closes bold runs that end on CJK punctuation directly before a CJK letter', () => {
@@ -205,6 +585,41 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
       expect(html).toContain('Build passed');
       expect(html).toContain('t99');
     }
+  });
+
+  it('keeps the live splitter and Markdown semantics after the same Prose renders busy then settled', () => {
+    const markdown = [
+      '**bold** with `code`, [safe](https://example.com/ok) and [evil](javascript:alert(1)).',
+      '| Col A | Col B |\n| --- | --- |\n| 1 | 2 |',
+      '$$x^2 + 1$$',
+      '<task-notification>\n<task-id>t99</task-id>\n<summary>Build passed</summary>\n</task-notification>',
+      'An incomplete **tail',
+    ].join('\n\n');
+    // SSR normally only takes one snapshot. A render-phase update re-renders this same Prose
+    // with the settling flag cleared while retaining its hook state, including wasStreamedRef.
+    vi.mocked(useStreamMotion).mockImplementation(function useBusyThenSettled() {
+      const [busy, setBusy] = useState(true);
+      if (busy) setBusy(false);
+      return { animated: STREAM_MOTION.animation, animating: busy };
+    });
+    vi.mocked(parseMarkdownIntoBlocks).mockClear();
+    let html: string;
+    try {
+      html = prose(markdown);
+    } finally {
+      vi.mocked(useStreamMotion).mockReset();
+    }
+    for (const token of ['data-streamdown="strong">bold', '<code', 'href="https://example.com/ok"',
+      '[blocked]', '<table', 'Col B', 'katex', 'data-task-note', 'Build passed', 't99', 'An incomplete **tail']) {
+      expect(html).toContain(token);
+    }
+    expect(html).not.toMatch(/javascript:|stream-glyph/);
+    expect(parseMarkdownIntoBlocks).toHaveBeenCalledWith(isolateTaskNotes(markdown));
+  });
+
+  it('preserves document-wide reference links when rendered by the live splitter', () => {
+    const markdown = '[use][dest]\n\nBetween paragraphs.\n\n[dest]: https://example.com/reference';
+    expect(streamingProse(markdown)).toContain('href="https://example.com/reference"');
   });
 
   it('isolates concurrent streaming blocks and reuses leased glyph slots across settled blocks', () => {

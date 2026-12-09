@@ -5,6 +5,7 @@ import { graphemeEnd } from './streamMotion';
 import { isolateTaskNotes } from './taskNotes';
 import { applyGlyphRuns, createGlyphRuns } from './glyphRuns';
 import { tokenizeCode, type CodePrefixCache, type Language } from './codeSyntax';
+import { createOversizedPlain } from './oversizedPlain';
 
 const paragraphs = 'Opening paragraph.\n\n第二段有 **强调**。\n\nMore words.\n\n';
 const constructs = [
@@ -23,14 +24,17 @@ const constructs = [
   'Heading\r\n===\r\n\r\nTabs\tand CRLF\r\n',
 ];
 
+// Document-wide constructs must reach the Markdown processor intact, even when Marked would split them.
+const expectedBlocks = (text: string) => /\[\^|\]:|\r/.test(text) ? [text] : parseMarkdownIntoBlocks(text);
+
 describe('streaming Markdown', () => {
-  it.each(constructs)('matches the full block split at every character of %j', fragment => {
+  it.each(constructs)('keeps the correct block boundaries at every character of %j', fragment => {
     const live = createLiveBlocks(false);
     const source = paragraphs + fragment + '\n\nAfterwards.\n\n下一段\n\nEnd.';
     for (let end = 0; end <= source.length; end++) {
       const text = isolateTaskNotes(source.slice(0, end));
       const blocks = live.parse(text);
-      expect(blocks, 'offset ' + end).toEqual(parseMarkdownIntoBlocks(text));
+      expect(blocks, 'offset ' + end).toEqual(expectedBlocks(text));
       expect(live.count).toBe(blocks.length);
     }
   });
@@ -41,11 +45,11 @@ describe('streaming Markdown', () => {
     for (const size of [37, 5, 1]) {
       for (let end = 0; end < text.length + size; end += size) {
         const chunk = isolateTaskNotes(text.slice(0, end));
-        expect(live.parse(chunk)).toEqual(parseMarkdownIntoBlocks(chunk));
+        expect(live.parse(chunk)).toEqual(expectedBlocks(chunk));
       }
     }
     for (const next of [text, text, paragraphs, paragraphs.replace('Opening', 'Changed'), '', text]) {
-      expect(live.parse(next)).toEqual(parseMarkdownIntoBlocks(next));
+      expect(live.parse(next)).toEqual(expectedBlocks(next));
     }
   });
 
@@ -73,6 +77,46 @@ describe('streaming Markdown', () => {
     expect(grown[1]?.properties).toEqual({ 'data-glyph-marker': true });
     expect(grown[2]).toEqual({ type: 'text', value: '\t\r\n\u3000' });
     expect(pass(' next', 600)[1]?.properties).toEqual({});
+  });
+});
+
+describe('oversized plain-text checkpoints', () => {
+  const plain = 'a'.repeat(8192);
+
+  it('keeps sealed chunks fixed as the tail grows, including across a sentinel append', () => {
+    const scan = createOversizedPlain();
+    const source = plain + '[[PERF_END:1:200]]';
+    const initial = scan(source, plain.length)!;
+    expect(initial).toEqual(['a'.repeat(4096), 'a'.repeat(4096)]);
+    for (let end = plain.length + 1; end <= source.length; end++) {
+      const chunks = scan(source, end)!;
+      expect(chunks.slice(0, 2)).toEqual(initial);
+      expect(chunks.join('')).toBe(source.slice(0, end));
+    }
+  });
+
+  it.each([
+    ['[a]', '(b)'], ['www', '.example.com'], ['http:', '//example.com'], ['[', '^1]'],
+    ['\n', '\n'], ['\n  ' + '1'.repeat(100), ') item'], ['\n ', '+ item'], ['[ref]', ': /dest'],
+  ])('falls back on a token split across appends (%j, %j)', (before, after) => {
+    const scan = createOversizedPlain();
+    const prefix = plain + before;
+    expect(scan(prefix, prefix.length)).toBeDefined();
+    const next = prefix + after;
+    expect(scan(next, next.length)).toBeUndefined();
+    expect(scan(plain, plain.length)?.join('')).toBe(plain);
+    const rewritten = 'b' + plain.slice(1) + '*';
+    expect(scan(rewritten, rewritten.length)).toBeUndefined();
+  });
+
+  it('does not seal an end-of-text boundary until there is a following grapheme', () => {
+    const scan = createOversizedPlain();
+    const base = '中'.repeat(4095) + 'a';
+    expect(scan(base, base.length)).toEqual([base]);
+    const grapheme = base + '\u0301'.repeat(40);
+    expect(scan(grapheme, grapheme.length)).toEqual([grapheme]);
+    const appended = grapheme + '👩🏽‍💻尾';
+    expect(scan(appended, appended.length)).toEqual([grapheme, '👩🏽‍💻尾']);
   });
 });
 

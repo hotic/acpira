@@ -1,4 +1,5 @@
-import { cloneElement, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { cloneElement, createContext, isValidElement, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { Block, Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, type BlockProps, type Components, type ExtraProps } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
 import { createMathPlugin } from '@streamdown/math';
@@ -18,6 +19,8 @@ import { t, useLocale } from '../i18n';
 import { Bell } from 'lucide-react';
 import { QuietEntranceContext, Row, RowLabel, RowTarget } from '../ui/Row';
 import { TASK_NOTE_TAG, isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
+import { createOversizedPlain } from './oversizedPlain';
+import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 
 // Full Markdown via streamdown: GFM + KaTeX + Mermaid, streaming-aware (remend repairs incomplete syntax mid-stream).
 // All typography lives in styles/prose.css under .acp-prose — Tailwind never scans node_modules, so streamdown's own classes don't resolve here.
@@ -46,6 +49,10 @@ const THOUGHT_CLASS = 'acp-prose acp-thought flex min-w-0 flex-col gap-gap text-
 // Static mode renders the whole markdown at once without splitting into blocks; passing a single-element splitter skips
 // streamdown's unconditional marked.lex pass on settled turns.
 const STATIC_BLOCKS = (markdown: string) => [markdown];
+
+const PlainChunk = memo(function PlainChunk({ text }: { text: string }) {
+  return <div className="acp-prose-chunk">{text}</div>;
+});
 // `motion` is a stable module-level config (streamdown compares props by reference); the LAB passes alternatives.
 // `onBusy` hears whether the text is still being drawn (received, paced out or fading in), for a turn that waits for
 // its reply to finish on screen before folding its process away; pass a stable function.
@@ -67,27 +74,46 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   const streaming = !!block.streaming || smooth.draining;
   const { animated, animating } = useStreamMotion(streaming, motion);
   const busy = streaming || animating;
+  const wasStreamedRef = useRef(false);
+  const [plainChunks] = useState(createOversizedPlain);
+  const showedChunks = useRef(false);
+  const canSliceStatic = !busy && !wasStreamedRef.current && !block.images?.length && smooth.text.length >= STATIC_SLICE_THRESHOLD;
+  // Discovering a new plain block scans from its head, including the entire revealed string for a large log or
+  // ordered list. Keep the existing fast path for smaller blocks, live replies and already-rendered plain chunks.
+  const chunks = block.images?.length || (canSliceStatic && !showedChunks.current) ? undefined : plainChunks(block.markdown, smooth.text.length);
   const [blocks] = useState(() => createLiveBlocks(resume));
   blocks.runs = runsFit(motion);
-  if (caughtUp) blocks.resume = true;
-  // Only a resumed or caught-up render seeds the block plugins; later text animates past what it rendered
-  useLayoutEffect(() => { blocks.resume = false; });
+  // Switching back from plain chunks must not replay an entrance for already visible text.
+  if (caughtUp || showedChunks.current) blocks.resume = true;
+  useLayoutEffect(() => {
+    blocks.resume = false;
+    showedChunks.current = !!chunks;
+  });
   useEffect(() => { onBusy?.(busy); }, [busy, onBusy]);
   useEffect(() => () => onBusy?.(false), [onBusy]);
+  const className = tone === 'thought' ? THOUGHT_CLASS : REPLY_CLASS;
+  if (canSliceStatic && !chunks) return <StaticProse text={smooth.text} className={className} />;
   // The turn heading already indicates waiting before the first visible words.
-  if (!smooth.text.trim()) return null;
+  if (!/\S/.test(smooth.text)) return null;
+  // The plain path has no glyph decoration to remove when the turn finishes.
+  if (chunks) return <div className={className}><div className="acp-prose-chunks">
+    {chunks.map((text, index) => <PlainChunk key={index} text={text} />)}
+  </div></div>;
+  if (busy) wasStreamedRef.current = true;
+  const live = wasStreamedRef.current;
   const content = isolateTaskNotes(smooth.text);
-  // Keep top-level plugin arrays stable while streaming so Streamdown never resets per-block plugin caches mid-turn;
-  // SettlingBlock narrows plugins per block while streaming, and static mode narrows them directly here.
-  const hasMath = busy || needsMath(content);
-  const hasRaw = busy || content.includes('<') || content.includes('|');
+  // Keep the same parser, provider and plugin identities after a streamed reply finishes.
+  // SettlingBlock narrows plugins per block; never-streamed replies narrow them directly here.
+  const hasMath = live || needsMath(content);
+  const hasRaw = live || content.includes('<') || content.includes('|');
   return (
     <MarkdownImages.Provider value={block.images}>
     <LiveBlocks.Provider value={blocks}>
     <Streamdown
-      mode={busy ? 'streaming' : 'static'}
+      mode={live ? 'streaming' : 'static'}
       isAnimating={busy}
-      animated={animated}
+      animated={busy && animated}
+      parseIncompleteMarkdown={busy}
       controls={false}
       lineNumbers={false}
       codeBlockMaxHeight={0}
@@ -97,8 +123,8 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
       plugins={hasMath ? PLUGINS : PLUGINS_NO_MATH}
       components={COMPONENTS}
       BlockComponent={SettlingBlock}
-      parseMarkdownIntoBlocksFn={busy ? blocks.parse : STATIC_BLOCKS}
-      className={tone === 'thought' ? THOUGHT_CLASS : REPLY_CLASS}
+      parseMarkdownIntoBlocksFn={live ? blocks.parse : STATIC_BLOCKS}
+      className={className}
     >
       {content}
     </Streamdown>
@@ -106,6 +132,175 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
     </MarkdownImages.Provider>
   );
 });
+
+// A transcript can supply its fractional scroll correction and engine-specific landing watch without a Markdown → chat import.
+export const StaticProseScrollContext = createContext<((scroller: HTMLElement) => (() => void) | undefined) | undefined>(undefined);
+
+const StaticSlice = memo(function StaticSlice({ text, className }: { text: string; className: string }) {
+  const content = isolateTaskNotes(text);
+  const hasRaw = content.includes('<') || content.includes('|');
+  return (
+    <Streamdown
+      mode="static"
+      controls={false}
+      lineNumbers={false}
+      codeBlockMaxHeight={0}
+      tableMaxHeight={0}
+      linkSafety={LINK_SAFETY}
+      rehypePlugins={hasRaw ? REHYPE : REHYPE_NO_RAW}
+      plugins={needsMath(content) ? PLUGINS : PLUGINS_NO_MATH}
+      components={COMPONENTS}
+      parseMarkdownIntoBlocksFn={STATIC_BLOCKS}
+      className={`${className} [contain:layout_style]`}
+    >{content}</Streamdown>
+  );
+});
+
+function staticSlice(text: string, end: number) {
+  const { start } = carveTailSlice(text, end);
+  return { start, text: text.slice(start, end) };
+}
+
+function initialStaticSlices(text: string) {
+  return { text, slices: [staticSlice(text, text.length)] };
+}
+
+function StaticProse({ text, className }: { text: string; className: string }) {
+  const [state, setState] = useState(() => initialStaticSlices(text));
+  if (state.text !== text) setState(initialStaticSlices(text));
+  const root = useRef<HTMLDivElement>(null);
+  const restore = useRef<(() => void) | undefined>(undefined);
+  const capture = useContext(StaticProseScrollContext);
+  useEffect(() => {
+    const shownStart = state.slices[0]!.start;
+    const block = root.current;
+    if (!shownStart || !block) return;
+    const scroller = staticScroller(block);
+    if (!scroller) return;
+    return watchStaticPrepend(block, scroller, () => {
+      const slice = staticSlice(state.text, shownStart);
+      restore.current = capture?.(scroller);
+      if (!restore.current) {
+        // Other scrollports have no shared scroll controller: hold the first existing slice itself.
+        const anchor = block.firstElementChild!;
+        const top = anchor.getBoundingClientRect().top;
+        restore.current = () => { scroller.scrollTop += anchor.getBoundingClientRect().top - top; };
+      }
+      flushSync(() => setState({ text: state.text, slices: [slice, ...state.slices] }));
+    });
+  }, [state, capture]);
+  useLayoutEffect(() => {
+    const land = restore.current;
+    restore.current = undefined;
+    land?.();
+  }, [state]);
+  return <div ref={root} data-static-more={state.slices[0]!.start > 0 ? '' : undefined} className={className}>
+    {state.slices.map(slice => <StaticSlice key={slice.start} text={slice.text} className={className} />)}
+  </div>;
+}
+
+function staticScroller(block: HTMLElement) {
+  for (let el = block.parentElement; el; el = el.parentElement) {
+    if (el.hasAttribute('data-thread') || /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)) return el;
+  }
+}
+
+const STATIC_LOAD_MARGIN = 800;
+const STATIC_SCROLL_INTENT_MS = 400;
+const STATIC_SCROLL_IDLE_MS = 120;
+
+function watchStaticPrepend(block: HTMLElement, scroller: HTMLElement, prepend: () => void) {
+  const listeners = new AbortController();
+  const passive = { passive: true, signal: listeners.signal };
+  let intent: { top: number; height: number; width: number; viewport: number; until: number } | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let touch: { x: number; y: number } | undefined;
+  let thumb = false;
+  const reset = () => { clearTimeout(timer); timer = undefined; intent = undefined; thumb = false; };
+  const sameSize = (snap: NonNullable<typeof intent>) => snap.height === scroller.scrollHeight
+    && snap.viewport === scroller.clientHeight && snap.width === scroller.clientWidth;
+  const nearTop = () => {
+    const port = scroller.getBoundingClientRect();
+    const rect = block.getBoundingClientRect();
+    return rect.top >= port.top - STATIC_LOAD_MARGIN && rect.top < port.bottom && rect.bottom > port.top;
+  };
+  const schedule = (snap: NonNullable<typeof intent>) => {
+    clearTimeout(timer);
+    if (!nearTop()) return;
+    // Moving scrollTop in the middle of a native wheel animation can discard the rest of its travel.
+    timer = setTimeout(() => {
+      const ready = scroller.scrollTop === snap.top && sameSize(snap) && nearTop();
+      reset();
+      if (ready) prepend();
+    }, snap.top <= 0 ? 0 : STATIC_SCROLL_IDLE_MS);
+  };
+  const arm = (pullAtEdge: boolean) => {
+    const top = scroller.scrollTop;
+    intent = { top, height: scroller.scrollHeight, width: scroller.clientWidth, viewport: scroller.clientHeight, until: performance.now() + STATIC_SCROLL_INTENT_MS };
+    if (pullAtEdge && top <= 0 && intent.viewport > 0 && intent.width > 0) schedule(intent);
+  };
+  const takesUpwardScroll = (target: EventTarget | null) => {
+    for (let el = target as HTMLElement | null; el && el !== scroller; el = el.parentElement) {
+      if (el.nodeType !== 1 || el.scrollHeight <= el.clientHeight) continue;
+      const { overflowY, overscrollBehaviorY } = getComputedStyle(el);
+      if ((overflowY === 'auto' || overflowY === 'scroll') && (el.scrollTop > 0 || overscrollBehaviorY === 'contain' || overscrollBehaviorY === 'none')) return false;
+    }
+    return true;
+  };
+  scroller.addEventListener('wheel', e => {
+    if (!e.isTrusted) return;
+    reset();
+    if (!e.defaultPrevented && !e.ctrlKey && e.deltaY < 0 && -e.deltaY >= Math.abs(e.deltaX) && takesUpwardScroll(e.target)) arm(true);
+  }, passive);
+  scroller.addEventListener('keydown', e => {
+    if (!e.isTrusted) return;
+    reset();
+    if (e.target === scroller && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey
+      && (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey))) arm(true);
+  }, passive);
+  scroller.addEventListener('touchstart', e => {
+    if (!e.isTrusted) return;
+    reset();
+    const point = e.touches.length === 1 ? e.touches[0] : undefined;
+    touch = point && { x: point.clientX, y: point.clientY };
+  }, passive);
+  scroller.addEventListener('touchmove', e => {
+    if (!e.isTrusted || !touch || e.defaultPrevented || e.touches.length !== 1) return;
+    const { clientX: x, clientY: y } = e.touches[0]!;
+    const dy = y - touch.y;
+    const dx = Math.abs(x - touch.x);
+    if (Math.max(Math.abs(dy), dx) < 4) return;
+    touch = { x, y };
+    reset();
+    if (dy >= Math.max(4, dx) && takesUpwardScroll(e.target)) arm(true);
+  }, passive);
+  scroller.addEventListener('touchend', () => { touch = undefined; }, passive);
+  scroller.addEventListener('touchcancel', () => { touch = undefined; reset(); }, passive);
+  scroller.addEventListener('pointerdown', e => {
+    if (!e.isTrusted) return;
+    reset();
+    if (e.target === scroller && e.button === 0 && e.pointerType === 'mouse') { arm(false); thumb = true; }
+  }, passive);
+  window.addEventListener('pointerup', () => { thumb = false; }, passive);
+  window.addEventListener('pointercancel', () => { if (thumb) reset(); }, passive);
+  scroller.addEventListener('scroll', e => {
+    // Scripted scrollTop writes also dispatch trusted scroll events. Require a fresh directional gesture and reject
+    // viewport resizes and changes in content height (including sessionEarlier and our own prepend).
+    const snap = intent;
+    if (!snap || e.target !== scroller || !e.isTrusted) return;
+    if ((!thumb && performance.now() >= snap.until) || !sameSize(snap)) { reset(); return; }
+    const top = scroller.scrollTop;
+    if (top === snap.top) return;
+    const up = top < snap.top;
+    snap.top = top;
+    if (up) {
+      snap.until = performance.now() + STATIC_SCROLL_INTENT_MS;
+      schedule(snap);
+    } else if (!thumb) reset();
+    else clearTimeout(timer);
+  }, passive);
+  return () => { reset(); listeners.abort(); };
+}
 
 // streamdown's animate plugin wraps every character of an animated block in its own span and keeps a plugin per
 // block, so while a turn streams every block it has ever animated stays one span per character: a minute of
@@ -141,29 +336,31 @@ export function createLiveBlocks(resume: boolean): LiveBlocksState {
         offset = 0;
         whole = false;
       }
-      // Footnotes switch Streamdown to one block. Marked definitions (even multiline or
-      // duplicate ones) are document-wide, and its raw offsets normalize carriage returns.
+      // Definitions and footnotes need one document-wide parse. Marked can drop duplicate
+      // definitions from its split and normalizes CRs in token offsets.
       const added = markdown.slice(append ? Math.max(0, previous.length - 1) : 0);
       whole ||= added.includes('[^') || added.includes(']:') || added.includes('\r');
       previous = markdown;
-      const tail = parseMarkdownIntoBlocks(whole ? markdown : markdown.slice(offset));
-      const blocks = whole || !prefix.length ? tail : prefix.concat(tail);
-      if (!whole) {
-        // Restart only at a top-level token after a blank line, with two tokens still live.
-        // An unclosed fence, HTML element or math span stays inside one Streamdown block.
-        let end = offset;
-        let settled = 0;
-        for (let i = 0; i < tail.length - 2; i++) {
-          const raw = tail[i]!;
-          if (!markdown.startsWith(raw, end)) break;
-          end += raw.length;
-          if (raw.endsWith('\n\n') && /^(?:\p{L}|#{1,6} |`{3,}|~{3,})/u.test(tail[i + 1]!)) {
-            offset = end;
-            settled = i + 1;
-          }
-        }
-        if (settled) prefix = blocks.slice(0, prefix.length + settled);
+      if (whole) {
+        state.count = 1;
+        return [markdown];
       }
+      const tail = parseMarkdownIntoBlocks(markdown.slice(offset));
+      const blocks = !prefix.length ? tail : prefix.concat(tail);
+      // Restart only at a top-level token after a blank line, with two tokens still live.
+      // An unclosed fence, HTML element or math span stays inside one Streamdown block.
+      let end = offset;
+      let settled = 0;
+      for (let i = 0; i < tail.length - 2; i++) {
+        const raw = tail[i]!;
+        if (!markdown.startsWith(raw, end)) break;
+        end += raw.length;
+        if (raw.endsWith('\n\n') && /^(?:\p{L}|#{1,6} |`{3,}|~{3,})/u.test(tail[i + 1]!)) {
+          offset = end;
+          settled = i + 1;
+        }
+      }
+      if (settled) prefix = blocks.slice(0, prefix.length + settled);
       state.count = blocks.length;
       return blocks;
     },
@@ -194,14 +391,12 @@ function remarkForBlock(remarkPlugins: BlockProps['remarkPlugins'], hasMath: boo
 function buildRehypeVariant(
   list: RehypeList,
   variant: number,
-  drop?: unknown,
   replace?: { from: unknown; to: RehypeList[number] },
 ): RehypeList {
   const keepMath = (variant & 1) !== 0;
   const keepRaw = (variant & 2) !== 0;
   const out: RehypeList[number][] = [];
   for (const p of list) {
-    if (p === drop) continue;
     if (!keepMath && p === MATH_PLUGIN.rehypePlugin) continue;
     if (!keepRaw && (p === rehypeRaw || p === rewriteTaskNotes)) continue;
     out.push(replace && p === replace.from ? replace.to : p);
@@ -209,18 +404,10 @@ function buildRehypeVariant(
   return out;
 }
 
-// Per-list cached variant tuples (indexed 0..3 by blockVariant) so Block's reference-equality memo stays intact.
-const settledPlugins = new WeakMap<object, (RehypeList | undefined)[]>();
+// Streamdown appends math to REHYPE, and only appends animation while busy. Use the same
+// settled lists on both sides of that change so Block's reference-equality memo can bail out.
+const settledPlugins = [0, 1, 2, 3].map(variant => buildRehypeVariant([...REHYPE, MATH_PLUGIN.rehypePlugin], variant));
 const animatedPlugins = new WeakMap<object, (RehypeList | undefined)[]>();
-
-function settledRehypeList(animatePlugin: NonNullable<BlockProps['animatePlugin']>, rehypePlugins: RehypeList, variant: number): RehypeList {
-  let table = settledPlugins.get(rehypePlugins);
-  if (!table) {
-    table = [];
-    settledPlugins.set(rehypePlugins, table);
-  }
-  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant, animatePlugin.rehypePlugin);
-}
 
 function animatedRehypeList(rehypePlugins: RehypeList, variant: number): RehypeList {
   if (variant === 3) return rehypePlugins;
@@ -297,7 +484,7 @@ function slotRehypeList(slot: GlyphSlot, animatePlugin: NonNullable<BlockProps['
     table = [];
     slot.lists.set(rehypePlugins, table);
   }
-  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant, undefined, { from: animatePlugin.rehypePlugin, to: slot.plugin });
+  return table[variant] ??= buildRehypeVariant(rehypePlugins, variant, { from: animatePlugin.rehypePlugin, to: slot.plugin });
 }
 
 /** @internal Exposed for unit tests verifying slot reuse across streamed blocks. */
@@ -330,10 +517,12 @@ function SettlingBlock(props: BlockProps) {
     };
   }, [usingRuns]);
 
-  if (!live || !animatePlugin || !rehypePlugins) return <Block {...props} />;
-  const variant = blockVariant(props.content);
+  // Streamdown repairs the source before splitting it. Block never uses this flag except
+  // in its memo comparator, so forwarding it would invalidate even unchanged blocks at settle.
+  const blockProps = { ...props, shouldParseIncompleteMarkdown: false };
+  const variant = useMemo(() => blockVariant(props.content), [props.content]);
   const remarkPlugins = remarkForBlock(props.remarkPlugins, (variant & 1) !== 0);
-  if (inTail) {
+  if (inTail && animatePlugin && rehypePlugins) {
     if (usingRuns) {
       let slot = slotRef.current;
       if (!slot) {
@@ -345,14 +534,14 @@ function SettlingBlock(props: BlockProps) {
         ownerRef.current = animatePlugin;
       }
       if (live.resume) seedGlyphRuns(slot.state);
-      return <Block {...props} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={slotRehypeList(slot, animatePlugin, rehypePlugins, variant)} />;
+      return <Block {...blockProps} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={slotRehypeList(slot, animatePlugin, rehypePlugins, variant)} />;
     }
     // The plugin counts rendered characters, which never exceed the markdown source, so every glyph of this
     // render counts as already shown; Block's commit then records the real count for the next chunk
     if (live.resume) animatePlugin.setPrevContentLength(props.content.length);
-    return <Block {...props} remarkPlugins={remarkPlugins} rehypePlugins={animatedRehypeList(rehypePlugins, variant)} />;
+    return <Block {...blockProps} remarkPlugins={remarkPlugins} rehypePlugins={animatedRehypeList(rehypePlugins, variant)} />;
   }
-  return <Block {...props} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={settledRehypeList(animatePlugin, rehypePlugins, variant)} />;
+  return <Block {...blockProps} animatePlugin={null} remarkPlugins={remarkPlugins} rehypePlugins={settledPlugins[variant]} />;
 }
 
 // streamdown routes fenced code through `code` and inline through `inlineCode`, telling them apart by a `data-block`

@@ -4,6 +4,9 @@
    without a layer, and only unlayered rules beat them. */
 .acp-prose > * { margin: 0; }
 .acp-prose p, .acp-prose li { overflow-wrap: anywhere; }
+.acp-prose-chunks { display: flex; flex-direction: column; gap: 0; white-space: normal; }
+/* Block-level containment isolates each 4 KiB chunk's WebKit line layout from earlier sealed chunks. */
+.acp-prose-chunk { display: block; contain: layout style; overflow-wrap: anywhere; margin: 0; }
 .acp-prose :is(h1, h2, h3, h4, h5, h6) { margin: 0; color: var(--fg-strong); font-weight: 600; line-height: var(--text-1-lh); }
 .acp-prose :is(h1, h2, h3, h4, h5, h6):not(:first-child) { margin-top: var(--gap); }
 /* The file viewer previews a long document in parts (panel/previewParts.ts): a heading that opens a later part keeps the gap it has in the whole */

@@ -36,11 +36,24 @@ const BENCH_NO_GLYPH = BENCH === 'noglyph';
 const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 
 // First grapheme boundary at or after `n`, so a cut never splits a surrogate pair, a ZWJ emoji or a combining mark.
-export function graphemeEnd(text: string, n: number) {
+export function graphemeEnd(text: string, n: number, from?: number) {
   if (n <= 0) return 0;
   if (n >= text.length) return text.length;
   const before = text.charCodeAt(n - 1);
   if (before < 0x80 && before !== 0x0d && text.charCodeAt(n) < 0x80) return n;
+  // A known boundary permits exact segmentation, even for a long combining sequence or flag run.
+  if (from !== undefined) {
+    for (let lookahead = 16; ; lookahead *= 2) {
+      let hi = Math.min(text.length, n + lookahead);
+      const last = text.charCodeAt(hi - 1);
+      if (hi < text.length && last >= 0xd800 && last <= 0xdbff) hi++;
+      const part = segmenter.segment(text.slice(from, hi)).containing(n - from)!;
+      const start = from + part.index;
+      if (start === n) return n;
+      const end = start + part.segment.length;
+      if (end < hi || hi === text.length) return end;
+    }
+  }
   const lo = Math.max(0, n - 16);
   for (const { index } of segmenter.segment(text.slice(lo, n + 16))) if (lo + index >= n) return lo + index;
   return Math.min(text.length, n + 16);
@@ -118,7 +131,10 @@ export function useSmoothText(text: string, streaming: boolean, pace: StreamPace
   useEffect(() => {
     if (!pending || !pace) return;
     let last = performance.now();
-    const timer = setInterval(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const advance = () => {
+      if (disposed) return;
       const s = state.current;
       const now = performance.now();
       const dt = now - last;
@@ -132,8 +148,10 @@ export function useSmoothText(text: string, streaming: boolean, pace: StreamPace
       s.pos = Math.min(s.target.length, s.pos + s.speed * dt);
       const next = cutAt(s.target, Math.floor(s.pos), s.streaming);
       setCount(value => Math.max(value, next));
-    }, pace.tickMs);
-    return () => clearInterval(timer);
+      if (!disposed) timer = setTimeout(advance, pace.tickMs);
+    };
+    timer = setTimeout(advance, pace.tickMs);
+    return () => { disposed = true; clearTimeout(timer); };
   }, [pending, pace]);
   return { text: off || skip ? text : text.slice(0, Math.min(count, text.length)), draining: pending };
 }
