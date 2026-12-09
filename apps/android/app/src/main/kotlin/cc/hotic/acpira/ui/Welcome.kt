@@ -424,6 +424,10 @@ fun WelcomeFlow(pairing: PairingModel, start: String?, motion: Boolean, onDone: 
     mutableStateOf(when (start) { "pair" -> WelcomeStep.Pair; "notify" -> WelcomeStep.Notify; else -> WelcomeStep.Intro })
   }
   val context = androidx.compose.ui.platform.LocalContext.current
+  // A build that carries the engine offers this phone itself (local/LocalEngine.kt): the only way past this flow
+  // without a computer. The activity starts over in local mode, where the flow is not shown
+  val activity = context as? cc.hotic.acpira.MainActivity
+  val local: (() -> Unit)? = if (activity != null && cc.hotic.acpira.local.LocalEngine.available(activity)) ({ activity.setLocal(true) }) else null
   // Paired and the wire up: notifications next while the system has not been asked, else the screens
   val paired = {
     if (notifyPending(context)) step = WelcomeStep.Notify else onDone()
@@ -448,7 +452,7 @@ fun WelcomeFlow(pairing: PairingModel, start: String?, motion: Boolean, onDone: 
         }
         .blur(WelcomeMetrics.swapBlur * away),
     ) {
-      Intro(clock, copyIn, motion, onStart = { step = WelcomeStep.Pair })
+      Intro(clock, copyIn, motion, onStart = { step = WelcomeStep.Pair }, onLocal = local)
     }
     AnimatedVisibility(
       visible = step == WelcomeStep.Pair,
@@ -609,7 +613,7 @@ private const val EDGE_LEN = 0.16f
 
 /** The intro, one composition at one proportion on every screen: laid out on a phone's page and scaled to fit */
 @Composable
-private fun Intro(clock: State<Float>, copyIn: Boolean, motion: Boolean, onStart: () -> Unit) {
+private fun Intro(clock: State<Float>, copyIn: Boolean, motion: Boolean, onStart: () -> Unit, onLocal: (() -> Unit)?) {
   BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
     val w = maxWidth
     val h = maxHeight
@@ -632,11 +636,11 @@ private fun Intro(clock: State<Float>, copyIn: Boolean, motion: Boolean, onStart
         if (beside >= markMin && pageH >= markMin) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.page * 2 * k)) {
             LightMark(clock, WelcomeMetrics.markMax * k, Modifier.weight(1f).fillMaxHeight())
-            CopyColumn(k, room, copyIn, motion, onStart, Modifier.width(WelcomeMetrics.wideColumn * k).verticalScroll(rememberScrollState()))
+            CopyColumn(k, room, copyIn, motion, onStart, onLocal, Modifier.width(WelcomeMetrics.wideColumn * k).verticalScroll(rememberScrollState()))
           }
         } else {
           CopyColumn(
-            k, room, copyIn, motion, onStart,
+            k, room, copyIn, motion, onStart, onLocal,
             Modifier.align(Alignment.Center).widthIn(max = WelcomeMetrics.wideColumn * k).verticalScroll(rememberScrollState()),
           )
         }
@@ -644,7 +648,7 @@ private fun Intro(clock: State<Float>, copyIn: Boolean, motion: Boolean, onStart
         Layout(
           content = {
             LightMark(clock, WelcomeMetrics.markMax * k)
-            CopyColumn(k, room, copyIn, motion, onStart)
+            CopyColumn(k, room, copyIn, motion, onStart, onLocal)
           },
           modifier = Modifier.verticalScroll(rememberScrollState()),
         ) { measurables, constraints ->
@@ -684,7 +688,7 @@ private fun Modifier.rise(on: Boolean, at: Float, motion: Boolean, x: Dp = 0.dp)
  * leaves out the agents, then the brand line; the headline and Start always stay whole
  */
 @Composable
-private fun CopyColumn(k: Float, room: Int, copyIn: Boolean, motion: Boolean, onStart: () -> Unit, modifier: Modifier = Modifier) {
+private fun CopyColumn(k: Float, room: Int, copyIn: Boolean, motion: Boolean, onStart: () -> Unit, onLocal: (() -> Unit)?, modifier: Modifier = Modifier) {
   val inset = WelcomeMetrics.copyInset * k
   YieldColumn(room, modifier.fillMaxWidth()) {
     Row(
@@ -720,6 +724,15 @@ private fun CopyColumn(k: Float, room: Int, copyIn: Boolean, motion: Boolean, on
       modifier = Modifier.padding(top = WelcomeMetrics.actionsGap * k, bottom = Metrics.s2 * k).fillMaxWidth().heightIn(min = Metrics.barCtl * k)
         .rise(copyIn, WL.actionsAt, motion).testTag("welcome.start"),
     ) { Text(t("welcome.start"), fontSize = Type.body * k, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+    if (onLocal != null) {
+      Box(Modifier.fillMaxWidth().rise(copyIn, WL.actionsAt, motion), contentAlignment = Alignment.Center) {
+        Box(
+          Modifier.height(WelcomeMetrics.laterHeight * k).clip(RoundedCornerShape(percent = 50)).clickable(onClick = onLocal)
+            .padding(horizontal = Metrics.pad * k).testTag("welcome.local"),
+          contentAlignment = Alignment.Center,
+        ) { Text(t("mobile.local.use"), color = Palette.fg3, fontSize = Type.text2 * k, maxLines = 1) }
+      }
+    }
   }
 }
 

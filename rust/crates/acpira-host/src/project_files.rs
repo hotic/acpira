@@ -144,6 +144,7 @@ pub async fn edit(root: &Path, edit: &ProjectEditOp, trash: bool) -> Result<(), 
   }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) fn to_trash(path: &Path) -> Result<(), ProjectError> {
   #[cfg_attr(not(target_os = "macos"), expect(unused_mut, reason = "only macOS picks a method"))]
   let mut ctx = trash::TrashContext::new();
@@ -151,6 +152,12 @@ pub(crate) fn to_trash(path: &Path) -> Result<(), ProjectError> {
   #[cfg(target_os = "macos")]
   trash::macos::TrashContextExtMacos::set_delete_method(&mut ctx, trash::macos::DeleteMethod::NsFileManager);
   ctx.delete(path).map_err(|e| ProjectError::Other(e.to_string()))
+}
+
+/// A phone has no Trash an app can reach: refused rather than deleted for good, which the caller did not ask for
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) fn to_trash(_path: &Path) -> Result<(), ProjectError> {
+  Err(ProjectError::Other("this device has no Trash".into()))
 }
 
 /// One folder: folders first, then files, each by name without case (as an editor's explorer orders them)

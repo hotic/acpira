@@ -261,7 +261,13 @@ fun PairHeroList(pairing: PairingModel, modifier: Modifier = Modifier) {
   LaunchedEffect(diagnosis == null) { if (diagnosis == null) detailsOpen = false }
   PairHeroPlacement(modifier.testTag("pair.hero")) {
     if (current == null) {
-      PairHero("laptop", t("mobile.pair.none"), action = t("mobile.pair.add"), onAction = { pairing.addOpen = true })
+      // A build that carries the engine offers this phone itself (local/LocalEngine.kt)
+      val activity = androidx.compose.ui.platform.LocalContext.current as? cc.hotic.acpira.MainActivity
+      val local = activity != null && cc.hotic.acpira.local.LocalEngine.available(activity)
+      PairHero(
+        "laptop", t("mobile.pair.none"), action = t("mobile.pair.add"), secondary = if (local) t("mobile.local.use") else null,
+        onAction = { pairing.addOpen = true }, onSecondary = { activity?.setLocal(true) },
+      )
       return@PairHeroPlacement
     }
     val named = "name" to current.name

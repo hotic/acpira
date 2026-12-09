@@ -1,3 +1,6 @@
 <resources>
   <string name="app_name">Acpira</string>
+  <!-- Shown by the system's accessibility settings for local mode's screen service -->
+  <string name="screen_service_summary">Lets an agent running on this phone use other apps for you</string>
+  <string name="screen_service_description">While this is on, an agent you start in Acpira\'s local mode can read what other apps show and tap, type and swipe in them. Nothing is read or touched unless you ask an agent to. Password managers and the system\'s own prompts stay out of its reach.</string>
 </resources>

@@ -12,6 +12,10 @@ val sharedAssets = layout.buildDirectory.dir("generated/acpira-assets")
 // the app builds with `src/nonet`, which offers no pairing service, as the iOS package leaves AcpiraRemote out
 val net = rootDir.resolve("net")
 val withNet = net.resolve("stamp").exists()
+// Local mode: the engine itself as an executable under a library's name, from scripts/build-engine.sh (git-ignored).
+// Without it the app carries no engine and offers no local mode
+val engine = rootDir.resolve("engine")
+val withEngine = engine.resolve("stamp").exists()
 
 // The app ships with Acpira's version (the root package.json, which `pnpm version:set` writes): X.Y.Z becomes the
 // versionCode X*1_000_000 + Y*1_000 + Z, so every release installs over the one before it
@@ -92,9 +96,15 @@ android {
       } else {
         kotlin.srcDir("src/nonet/kotlin")
       }
+      if (withEngine) jniLibs.srcDir(engine.resolve("jniLibs"))
     }
   }
-  packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+  packaging {
+    resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    // The engine is a program, not a library: it can only be executed from a file, so native libraries are unpacked
+    // at install instead of being mapped out of the APK
+    if (withEngine) jniLibs { useLegacyPackaging = true }
+  }
 }
 
 kotlin { jvmToolchain(21) }

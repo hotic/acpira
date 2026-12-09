@@ -16,6 +16,13 @@
   <!-- Android 16: the running-turn notice as a Live Update (status bar chip, top of the shade and the lock screen) -->
   <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
   <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <!-- Local mode: the apps a launcher shows, which an agent on this phone can open (local/ScreenReader.kt) -->
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+  </queries>
 
   <application
     android:allowBackup="false"
@@ -60,6 +67,18 @@
       android:name=".store.AttentionService"
       android:exported="false"
       android:foregroundServiceType="remoteMessaging" />
+    <!-- Local mode: the engine on this phone drives other apps through it (local/ScreenService.kt). Only the system
+         binds it, once the user switches it on in the accessibility settings -->
+    <service
+      android:name=".local.ScreenService"
+      android:exported="true"
+      android:label="@string/app_name"
+      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+      <intent-filter>
+        <action android:name="android.accessibilityservice.AccessibilityService" />
+      </intent-filter>
+      <meta-data android:name="android.accessibilityservice" android:resource="@xml/screen_service" />
+    </service>
     <!-- A permission notification's Allow / Reject (store/Attention.kt) -->
     <receiver android:name=".store.AskReceiver" android:exported="false" />
     <!-- The composer's camera bean: the system camera writes its photo into a file of this app's cache -->

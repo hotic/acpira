@@ -325,6 +325,35 @@ const COMPUTER_SEE_DESCRIPTION: &str = "Take a picture of one app window on the 
 windows cover it. Use it for what the outline cannot tell: canvases, images, charts, custom-drawn views, visual \
 checks. For everything else computer_observe is faster and far cheaper.";
 
+/// A phone shows one app at a time and has no pointer to leave alone: what the tools say there
+const ON_PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
+const PHONE_APPS_DESCRIPTION: &str = "List the apps of this phone: the ones on screen with their window titles, then \
+every installed app that can be opened. Start here to find the name the other computer tools take as `app`.";
+
+const PHONE_OBSERVE_DESCRIPTION: &str = "Read the screen of an app on this phone as an indented outline, one element \
+per line: `b3 button \"Save\"`, `t1 textfield \"Name\" = \"Ada\"`. The leading word is the element's ref, which stays the \
+same across calls. An app that is not on screen is opened first, in front of what the user was looking at. The first \
+call for a screen answers the whole outline, later ones only what changed since (`+` added, `~` changed, `-` \
+removed); `full` asks for the outline again. A long screen is cut short: a line ending in `(+N not read)` can be read \
+on its own with `focus`, and `(+N off screen)` means scrolling shows more.";
+
+const PHONE_ACT_DESCRIPTION: &str = "Carry out steps in an app on this phone's screen, in order, and get back what \
+changed, so there is no need to observe afterwards. The app is brought to the screen first. Steps: \
+{do:\"click\", on:\"b3\"} is a tap (also \"double_click\"; \"right_click\" is a long press); \
+{do:\"type\", on:\"t1\", text:\"…\"} inserts at the caret (without `on` it types into whatever has focus); \
+{do:\"set\", on:\"t1\", value:\"…\"} replaces the whole value, and sets a switch (\"on\" / \"off\") or a slider; \
+{do:\"key\", keys:\"back\"} (back, home, recents, notifications, enter, delete; in a text field also ctrl+a, ctrl+c, \
+ctrl+x, ctrl+v); \
+{do:\"scroll\", on:\"e5\", down:5} is a swipe that moves the content by rows (also up, left, right); \
+{do:\"wait\", ms:500}. \
+Use refs from computer_observe. For something the outline does not list, take a picture with computer_see and give \
+`at:[x, y]`, a point in that picture, instead of `on`. The steps stop at the first one that fails. A reply line \
+starting with `!` says what got in the way, such as another app's dialog in front.";
+
+const PHONE_SEE_DESCRIPTION: &str = "Take a picture of an app's screen on this phone; the app is brought to the screen \
+first. Use it for what the outline cannot tell: canvases, images, charts, custom-drawn views, games, visual checks. \
+For everything else computer_observe is faster and far cheaper.";
 /// The computer-use tools (`computer.rs`). The ones that only read say so, which lets a client run them without a card
 pub(super) fn computer_tool_defs() -> Vec<Value> {
   let app = json!({ "type": "string", "description": "The app, as computer_apps names it, or the id that list gives after the name." });
@@ -334,7 +363,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
     json!({
       "name": COMPUTER_APPS,
       "title": "List apps",
-      "description": COMPUTER_APPS_DESCRIPTION,
+      "description": if ON_PHONE { PHONE_APPS_DESCRIPTION } else { COMPUTER_APPS_DESCRIPTION },
       "inputSchema": { "type": "object", "properties": {} },
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "_meta": hint("computer use desktop mac windows apps running list control gui"),
@@ -342,7 +371,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
     json!({
       "name": COMPUTER_OBSERVE,
       "title": "Read a window",
-      "description": COMPUTER_OBSERVE_DESCRIPTION,
+      "description": if ON_PHONE { PHONE_OBSERVE_DESCRIPTION } else { COMPUTER_OBSERVE_DESCRIPTION },
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -359,7 +388,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
     json!({
       "name": COMPUTER_ACT,
       "title": "Act in a window",
-      "description": COMPUTER_ACT_DESCRIPTION.replace("KEYS", computer_keys()),
+      "description": if ON_PHONE { PHONE_ACT_DESCRIPTION.to_owned() } else { COMPUTER_ACT_DESCRIPTION.replace("KEYS", computer_keys()) },
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -397,7 +426,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
     json!({
       "name": COMPUTER_SEE,
       "title": "Picture a window",
-      "description": COMPUTER_SEE_DESCRIPTION,
+      "description": if ON_PHONE { PHONE_SEE_DESCRIPTION } else { COMPUTER_SEE_DESCRIPTION },
       "inputSchema": { "type": "object", "properties": { "app": app, "window": window }, "required": ["app"] },
       "annotations": { "readOnlyHint": true, "openWorldHint": false },
       "_meta": hint("computer use desktop mac windows app window screenshot picture see look visual"),

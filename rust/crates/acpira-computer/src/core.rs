@@ -30,6 +30,7 @@ pub struct Window<E> {
   /// What the window is remembered by: its handle, or a hash of the element when it has none.
   pub key: u64,
   /// The system's handle for the window (a window server id, an HWND), when it has one.
+  #[cfg_attr(all(target_os = "android", not(test)), allow(dead_code, reason = "a phone's windows are known by their key"))]
   pub handle: Option<u64>,
   pub title: String,
   /// Screen coordinates, top-left origin.
@@ -98,6 +99,13 @@ pub trait Platform {
   fn windows(&mut self, app: &App) -> Vec<Window<Self::Elem>>;
   /// The window the app itself acts on: where a request that names none goes.
   fn front(&mut self, app: &App, windows: &[Window<Self::Elem>]) -> Option<usize>;
+  /// Brings the app a request names on screen before its windows are read, where only the app on screen can be read
+  /// or touched (a phone). Not called again while the request runs: a step may well lead to another app.
+  fn summon(&mut self, _app: &App) {}
+  /// A line for the reply about what stands in front of the app's window, where a screen shows one app at a time.
+  fn over(&mut self, _app: &App) -> Option<String> {
+    None
+  }
   /// `root` (a window or an element of one) as rows.
   fn read(&mut self, app: &App, root: &Self::Elem, refs: &mut Refs<Self::Elem>, budget: Budget) -> Snapshot;
   /// A line to add under a window's outline, about what the outline cannot show.
@@ -241,6 +249,7 @@ impl<P: Platform> Driver<P> {
     self.known.entry(app.pid).or_insert_with(|| Known { identity, refs: Refs::default(), windows: HashMap::new() });
     let wanted = request["window"].as_str().unwrap_or("").trim().to_string();
     let mut target = Target { app, windows: Vec::new(), chosen: None, wanted };
+    self.platform.summon(&target.app);
     self.refresh(&mut target);
     if !target.wanted.is_empty() && target.chosen.is_none() {
       let titles: Vec<&str> = target.windows.iter().map(|window| window.title.as_str()).collect();
@@ -273,6 +282,13 @@ impl<P: Platform> Driver<P> {
       text.push_str(&format!("# other windows: {}\n", quoted(&others)));
     }
     text
+  }
+
+  fn note_over(&mut self, app: &App, text: &mut String) {
+    if let Some(line) = self.platform.over(app) {
+      text.push_str(&line);
+      text.push('\n');
+    }
   }
 
   fn budget(request: &Json) -> Budget {
@@ -322,6 +338,7 @@ impl<P: Platform> Driver<P> {
       text.push_str(&format!("{} has no window{}.\n", target.app.name, P::ELSEWHERE));
       text.push_str(&self.platform.windowless(&target.app));
     }
+    self.note_over(&target.app, &mut text);
     Ok(json!({"ok": true, "text": text, "ms": {"read": ms(started.elapsed())}}))
   }
 
@@ -408,6 +425,7 @@ impl<P: Platform> Driver<P> {
     } else if before.is_none() && target.window().is_none() {
       text.push_str(&format!("(the app still has no window{})\n", P::ELSEWHERE));
     }
+    self.note_over(&target.app, &mut text);
     let reading = at.elapsed();
     Ok(json!({
       "ok": failure.is_none(),

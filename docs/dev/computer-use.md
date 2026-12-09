@@ -1,6 +1,6 @@
 # Computer use
 
-An agent reads and operates the windows of other apps on the user's computer: `computer_apps`, `computer_observe`, `computer_act`, `computer_see` on Acpira's MCP server. Engine side: `acpira-host/src/computer.rs`. Driver: `rust/crates/acpira-computer`. macOS and Windows; elsewhere the tools are not listed.
+An agent reads and operates the windows of other apps on the user's computer: `computer_apps`, `computer_observe`, `computer_act`, `computer_see` on Acpira's MCP server. Engine side: `acpira-host/src/computer.rs`. Driver: `rust/crates/acpira-computer`. macOS, Windows and Android; elsewhere the tools are not listed.
 
 ## Shape
 
@@ -49,7 +49,7 @@ All in `private.rs`, resolved at run time. Facts verified on macOS 26 and 27 by 
 ## Overlay
 
 - A transparent click-through window ordered directly above the target window (`NSWindowAbove` relative to its id), not above everything: what covers the target covers the frame and pointer too.
-- Never drawn for a hidden, minimized or off-Space window.
+- Ordering relative to another process's window neither attaches to its geometry nor survives that window being raised. While visible, follow the id's WindowServer bounds and stacking order; a hidden, minimized or off-Space window loses its overlay. On macOS 27.2 AppKit also constrains a borderless window's transparent margin below the menu bar on order-in unless `constrainFrameRect:toScreen:` permits it.
 - The pointer is one bitmap from `paint.rs` on every system (macOS shows it as a layer's contents), so its look changes in one place. A test binary that makes a Core Graphics bitmap context stalls for minutes: the main bundle lookup lists `target/debug/deps`.
 - In one `act`, every step that lands somewhere except the last is shown by a clone flying in from outside the window; the agent's own pointer takes the last. `core.rs` marks the steps, `motion.rs` holds the curve and timing both systems draw with, so macOS and Windows move alike.
 - objc2 cannot send `functionWithControlPoints::::` (unnamed selector parts), so macOS moves are keyframe animations sampled from `motion.rs` rather than a timing function.
@@ -77,6 +77,18 @@ Run on Windows 11 26200 with a Chinese UI: Notepad (WinUI), Character Map and Sy
 - The overlay is layered click-through windows (the frame, the pointer, one per clone in flight, reused) kept directly above the target in Z-order, drawn in software (`paint.rs`).
 - `cmd` in a shortcut means `ctrl`; the Windows key is refused.
 
+## Android
+
+Run on an Android 17 (API 37) arm64 emulator against Settings; no real phone yet. Only with the app's local mode (android.md), where the engine runs on the phone.
+
+- The binary ships in the APK as `libacpira.so` (`apps/android/scripts/build-engine.sh`): Android executes only what an app installed as a native library, unpacked (`useLegacyPackaging`).
+- An accessibility service cannot live in a child process. It is the app's (`local/Screen*.kt`), and the driver asks it over a unix socket in the app's files (`ACPIRA_PHONE_LINK`, peer uid checked). `android/link.rs` lists the requests; `ScreenReader.kt` and `driver.rs` mirror the node flag bits.
+- One app is on screen at a time: a request for another opens it first (`summon`), in front of the user. An app is a package (a hash of its name stands in for the pid), a window an accessibility window: each activity and dialog, so moving between an app's screens reads as a window closing and another coming to the front.
+- A touch, a key and a picture reach whatever is in front. Every step and picture is refused unless that is the target (`reachable`): a click by point would otherwise press a permission prompt of the never-list. Acpira's own windows are listed (`self`) only for this check and never read.
+- The `computer` group is on by default on a phone (`OFF_BY_DEFAULT`): the system's accessibility switch is the consent.
+- Text is committed by the service's input-method editor (Android 13+, `flagInputMethodEditor`); before that a field's whole value is set.
+- Traps in tests: the install path holds `=` (`/data/app/~~…==/`), which `env VAR=x path` reads as an assignment; drive the driver as `run-as cc.hotic.acpira sh script.sh serve`. Force-stopping the app empties `enabled_accessibility_services`.
+- Open: a real phone, vendors ending the engine child, WebView trees, split screen, secure windows in pictures, an agent turn end to end (needs a provider key).
 ## Checking
 
 - Live checks need a real, unlocked screen. Use a fixture app, a scratch file in TextEdit and a dedicated Chrome window, and check the front app after every step. A check after the step misses a front that was taken and given back: sample it while the step runs.

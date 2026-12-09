@@ -104,6 +104,7 @@ fun SettingsScreen(model: AppModel) {
       AgentsSections(model)
       SessionsSection(model)
       UsageSettingsSection(model)
+      LocalSection()
       // Paired remote access: the computers in place of the engine row
       val pairing = LocalPairing.current
       if (pairing != null) PairComputersSection(pairing) { model.push(cc.hotic.acpira.store.Screen.Computer(it.id)) }
@@ -177,6 +178,43 @@ private fun NotificationsSection() {
   }
 }
 
+/**
+ * Local mode, on a build that carries the engine (local/LocalEngine.kt): the switch starts the app over on the engine
+ * of this phone or back on the paired computers, and the row under it says whether the system lets an agent use other
+ * apps, one tap from the system's accessibility settings where that is switched
+ */
+@Composable
+private fun LocalSection() {
+  val context = LocalContext.current
+  if (!cc.hotic.acpira.local.LocalEngine.available(context)) return
+  val activity = context as? cc.hotic.acpira.MainActivity
+  val on = activity?.local == true
+  var screen by remember { mutableStateOf(cc.hotic.acpira.local.ScreenService.instance != null) }
+  // Back from the system's settings, where it may have changed
+  val owner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+  androidx.compose.runtime.DisposableEffect(owner) {
+    val watch = androidx.lifecycle.LifecycleEventObserver { _, event ->
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) screen = cc.hotic.acpira.local.ScreenService.instance != null
+    }
+    owner.lifecycle.addObserver(watch)
+    onDispose { owner.lifecycle.removeObserver(watch) }
+  }
+  FormSection(t("mobile.local"), footer = t("mobile.local.desc")) {
+    SwitchRow(t("mobile.local.run"), on, tag = "settings.local") { activity?.setLocal(it) }
+    if (on) {
+      RowRule()
+      FormRow(
+        t("mobile.local.screen"),
+        Modifier.clickable {
+          runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        }.testTag("settings.local.screen"),
+      ) {
+        Text(t(if (screen) "mobile.local.screen.on" else "mobile.local.screen.off"), color = Palette.fg2, fontSize = Type.text1)
+        Lucide("chevronRight", Palette.fg3, size = Metrics.chevron)
+      }
+    }
+  }
+}
 /** On, off (refused, or switched off in the system's settings), or not asked yet */
 private fun notifyState(context: android.content.Context, prefs: android.content.SharedPreferences): String = when {
   cc.hotic.acpira.store.Attention.allowed(context) -> "mobile.notify.on"

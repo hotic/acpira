@@ -12,7 +12,6 @@ name = "acpira"
 path = "src/bin/acpira.rs"
 
 [dependencies]
-trash.workspace = true
 acpira-shared = { workspace = true, features = ["local-ipc"] }
 acpira-rpc.workspace = true
 acpira-host-base.workspace = true
@@ -48,6 +47,10 @@ toml.workspace = true
 ureq.workspace = true
 uuid.workspace = true
 zstd.workspace = true
+
+# The system Trash (project_files.rs); a phone has none an app can reach
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+trash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 junction.workspace = true

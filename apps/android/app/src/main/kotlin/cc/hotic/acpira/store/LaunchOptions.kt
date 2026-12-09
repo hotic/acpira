@@ -19,6 +19,8 @@ data class LaunchOptions(
   val textSize: String? = null,
   /** `PORT:TOKEN` of the development engine `acpira --ws` (apps/ios/scripts/engine.sh), reached through adb reverse */
   val engine: String? = null,
+  /** Local mode on launch: the engine this build carries runs on the phone itself (local/LocalEngine.kt), no computer */
+  val local: Boolean = false,
   /** With an engine: that session's chat opens on launch */
   val session: String? = null,
   /** With an engine: a session of [agent] (the default one when absent) starts on launch, [prompt] its first prompt */
@@ -63,6 +65,7 @@ data class LaunchOptions(
         locale = s("locale"),
         textSize = s("textSize"),
         engine = s("engine"),
+        local = s("local") != null,
         session = s("session"),
         start = s("start") != null,
         agent = s("agent"),

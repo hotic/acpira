@@ -25,7 +25,8 @@ const REQUEST_WITHIN: Duration = Duration::from_secs(120);
 const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// Apps no agent drives, even with the switch on: they hold the user's secrets or stand between the user and a
-/// permission (lower case: bundle ids on macOS, program file names on Windows)
+/// permission (lower case: bundle ids on macOS, program file names on Windows, package names on Android, where the
+/// system's own surfaces also hold the lock screen and its consent prompts)
 const NEVER: &[&str] = &[
   "com.apple.loginwindow",
   "com.apple.securityagent",
@@ -47,6 +48,18 @@ const NEVER: &[&str] = &[
   "bitwarden.exe",
   "keepassxc.exe",
   "keepass.exe",
+  "com.android.systemui",
+  "com.android.permissioncontroller",
+  "com.google.android.permissioncontroller",
+  "com.android.packageinstaller",
+  "com.google.android.packageinstaller",
+  "com.google.android.gms",
+  "com.onepassword.android",
+  "com.agilebits.onepassword",
+  "com.x8bit.bitwarden",
+  "com.kunzisoft.keepass.free",
+  "com.kunzisoft.keepass.libre",
+  "keepass2android.keepass2android",
 ];
 
 struct Driver {
@@ -86,7 +99,7 @@ impl ComputerHost {
   /// One tool call of an agent, as its MCP result
   pub async fn call(self: &Arc<Self>, name: &str, arguments: Value) -> HubReply {
     if !acpira_computer::SUPPORTED {
-      return HubReply::Error("Computer use works on macOS and Windows only for now.".into());
+      return HubReply::Error("Computer use works on macOS, Windows and Android only for now.".into());
     }
     let op = match name {
       COMPUTER_APPS => "apps",

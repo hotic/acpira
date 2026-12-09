@@ -41,8 +41,9 @@ pub const GROUPS: &[(&str, &[&str])] = &[
 ];
 pub const COMPUTER_GROUP: &str = "computer";
 
-/// The groups that stay off until the user switches them on
-pub const OFF_BY_DEFAULT: &[&str] = &[COMPUTER_GROUP];
+/// The groups that stay off until the user switches them on. An engine on a phone is there to use the phone's apps,
+/// and the system's own accessibility switch is the consent there, so it has none
+pub const OFF_BY_DEFAULT: &[&str] = if cfg!(any(target_os = "android", target_os = "ios")) { &[] } else { &[COMPUTER_GROUP] };
 
 /// Whether `group` is on when the user never touched its switch
 pub fn group_default(group: &str) -> bool {

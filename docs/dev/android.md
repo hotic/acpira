@@ -72,6 +72,11 @@
 - A read leaves the camera page at once, before any network: a scan that does nothing is the reader, not the link.
 - Open: the camera scan on a real phone, NSD on a real network, background grace under Doze.
 
+## Local mode
+
+- A build that carries the engine (`scripts/build-engine.sh` into `engine/`; without it nothing is offered) follows an engine on the phone: `local/LocalEngine.kt` starts `libacpira.so --ws` on a loopback port and the app dials it like a development engine (`Wire.Engine`), with no pairing service. The switch (Settings, the connect page, the first-run intro, the only way past it without a computer) recreates the activity. `--es local 1` forces it.
+- On the API 37 emulator `kill -9` of the app took the engine and its children with it; `engine.pid` ends a leftover one on the next start.
+- Driving other apps: computer-use.md "Android".
 ## Notifications
 
 - No push channel: no Firebase project, and phones sold without Google services have none anyway. Notices come from the followed wire's list instead (`store/Attention.kt`): a session turning to waiting, or ending unread, posts the desktop's `host.attention.*` text. A model's first list is only a baseline.

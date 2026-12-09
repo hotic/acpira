@@ -35,8 +35,11 @@ import cc.hotic.acpira.sync.PairedConnection
 class MainActivity : ComponentActivity() {
   /** The model the screens follow: the demo, the development engine, or the followed computer's current wire */
   private var model by mutableStateOf<AppModel?>(null)
-  /** Paired remote access; null for a development engine, a demo launch, or a build without acpira-mobile */
+  /** Paired remote access; null for a development engine, local mode, a demo launch, or a build without acpira-mobile */
   private var pairing: PairingModel? = null
+  /** The screens follow the engine on this phone (local/LocalEngine.kt) */
+  var local = false
+    private set
   /** Notices from the followed computer's list (store/Attention.kt) */
   private val attention by lazy { cc.hotic.acpira.store.Attention(applicationContext) }
   /** The activity is on screen: the chat it shows notifies nothing */
@@ -50,13 +53,19 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     val options = LaunchOptions.from(intent)
-    val service = if (options.engine == null && !options.demo) Remote.service(applicationContext) else null
+    // Local mode: the engine this build carries runs on the phone itself, so no computer is followed. A launch that
+    // names its own engine or the demo keeps to it
+    val bare = options.engine == null && !options.demo
+    val local = (options.local || bare && cc.hotic.acpira.local.LocalEngine.chosen(applicationContext)) && cc.hotic.acpira.local.LocalEngine.available(applicationContext)
+    this.local = local
+    val service = if (options.engine == null && !options.demo && !local) Remote.service(applicationContext) else null
     val pairing = service?.let { PairingModel(it, applicationContext, lifecycleScope) }
     this.pairing = pairing
     // A paired build launched bare shows no fixtures: the list stands empty under the connect page until a computer's
     // wire brings its own model
-    val first = if (pairing != null) AppModel(applicationContext, options, lifecycleScope, Wire.Blank) else AppModel(applicationContext, options, lifecycleScope)
+    val first = if (pairing != null || local) AppModel(applicationContext, options, lifecycleScope, Wire.Blank) else AppModel(applicationContext, options, lifecycleScope)
     model = first
+    if (local) startLocal(options)
     enableEdgeToEdge(first.theme)
     super.onCreate(savedInstanceState)
     // Settings → Developer's frame-rate and hitch overlay, in a window of its own above every screen and sheet
@@ -121,6 +130,31 @@ class MainActivity : ComponentActivity() {
       pendingOpen = null
       if (next.path.lastOrNull() != cc.hotic.acpira.store.Screen.Chat(open.session)) next.open(cc.hotic.acpira.store.Screen.Chat(open.session))
     }
+  }
+
+  /** Local mode: the engine starts off the main thread, and its wire becomes the model the screens follow */
+  private fun startLocal(options: LaunchOptions) {
+    lifecycleScope.launch {
+      val address = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { cc.hotic.acpira.local.LocalEngine.start(applicationContext) }
+      }.onFailure {
+        Log.w("acpira", "local engine: $it")
+        model?.showToast(cc.hotic.acpira.i18n.t("mobile.local.failed"))
+      }.getOrNull() ?: return@launch
+      val previous = model
+      model = AppModel(applicationContext, options, lifecycleScope, Wire.Engine(address))
+      previous?.close()
+    }
+  }
+
+  /** Local mode switched on or off: the activity starts over, on this phone's engine or on the paired computers */
+  fun setLocal(on: Boolean) {
+    if (on == local) return
+    cc.hotic.acpira.local.LocalEngine.choose(applicationContext, on)
+    if (!on) cc.hotic.acpira.local.LocalEngine.stop()
+    // A recreated activity is not finishing, so its model would stay open under the new one
+    model?.close()
+    recreate()
   }
 
   override fun onNewIntent(intent: Intent) {
