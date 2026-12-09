@@ -63,12 +63,14 @@ public struct LiveWidget: Widget {
         .contentMargins(.trailing, LiveMetrics.islandMarginX)
         .contentMargins(.top, LiveMetrics.islandMarginTop)
         DynamicIslandExpandedRegion(.bottom) {
+          // The system masks the lower corners inside the region's margins. Inset the text within the region too.
           LiveIslandBottom(display: display, state: state)
+            .padding([.horizontal, .bottom], LiveMetrics.islandTextInset)
         }
         .contentMargins(.horizontal, LiveMetrics.islandMarginX)
         .contentMargins(.bottom, LiveMetrics.islandMarginBottom)
       } compactLeading: {
-        LiveRingMark(display: display, state: state)
+        LiveRingMark(display: display, state: state, compactLeading: true)
       } compactTrailing: {
         LiveCompactTrailing(state: state)
       } minimal: {
@@ -138,8 +140,10 @@ enum LiveMetrics {
   static let islandMarginX: CGFloat = 20
   static let islandMarginTop: CGFloat = 18
   static let islandMarginBottom: CGFloat = 18
+  static let islandTextInset: CGFloat = 8
   /// Compact / minimal ring around the mark when a to-do list is active
   static let ringSize: CGFloat = 20
+  static let compactLeadingRingSize: CGFloat = 18
   static let ringStroke: CGFloat = 1.8
   static let ringGlyph: CGFloat = 10
   static let compactMark: CGFloat = 16
@@ -275,7 +279,7 @@ private struct LiveMetaBadge: View {
   }
 }
 
-/// Dynamic Island expanded bottom region: clean two-line title + step/request aligned straight beneath the leading orb
+/// Dynamic Island expanded bottom region: title and current step or request
 public struct LiveIslandBottom: View {
   let display: LiveDisplay
   let state: LiveState
@@ -373,25 +377,28 @@ public struct LiveTile: View {
 public struct LiveRingMark: View {
   let display: LiveDisplay
   let state: LiveState
+  let compactLeading: Bool
 
-  public init(display: LiveDisplay, state: LiveState) {
-    self.display = display; self.state = state
+  public init(display: LiveDisplay, state: LiveState, compactLeading: Bool = false) {
+    self.display = display; self.state = state; self.compactLeading = compactLeading
   }
 
   public var body: some View {
     if let progress = state.progress, !state.isWaiting {
       let ratio = Double(progress.done) / Double(progress.total)
       let stroke = brandAccent(agent: display.agent) ?? .primary
+      let size = compactLeading ? LiveMetrics.compactLeadingRingSize : LiveMetrics.ringSize
+      // Keep the compact slot's footprint, but keep all ink inside its leading side, clear of the camera.
+      let ring = Circle().inset(by: compactLeading ? LiveMetrics.ringStroke / 2 : 0)
       ZStack {
-        Circle()
-          .stroke(.primary.opacity(LiveMetrics.ringTrackOpacity), lineWidth: LiveMetrics.ringStroke)
-        Circle()
-          .trim(from: 0, to: max(ratio, 0.06))
+        ring.stroke(.primary.opacity(LiveMetrics.ringTrackOpacity), lineWidth: LiveMetrics.ringStroke)
+        ring.trim(from: 0, to: max(ratio, 0.06))
           .stroke(stroke, style: StrokeStyle(lineWidth: LiveMetrics.ringStroke, lineCap: .round))
           .rotationEffect(.degrees(-90))
         LiveGlyph(display: display, size: LiveMetrics.ringGlyph)
       }
-      .frame(width: LiveMetrics.ringSize, height: LiveMetrics.ringSize)
+      .frame(width: size, height: size)
+      .frame(width: LiveMetrics.ringSize, height: LiveMetrics.ringSize, alignment: compactLeading ? .leading : .center)
     } else {
       LiveGlyph(display: display, size: LiveMetrics.compactMark)
     }
