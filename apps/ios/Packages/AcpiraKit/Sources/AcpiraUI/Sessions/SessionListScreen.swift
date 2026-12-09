@@ -133,8 +133,8 @@ struct SessionListScreen: View {
         }
         ForEach(groups) { group($0, terms: terms, snippets: snippets, projects: projects) }
         if byProject, let buckets {
-          projectGroups(listed: listedProjects, buckets: buckets, sending: sending, projects: projects)
-          chatGroup(buckets: buckets, sending: sending, projects: projects)
+          projectGroups(listed: listedProjects, buckets: buckets, projects: projects)
+          chatGroup(buckets: buckets, projects: projects)
         }
       }
       .padding(.bottom, Metrics.msgGap)
@@ -205,11 +205,16 @@ struct SessionListScreen: View {
   /// their urgent state mark, and chats gather into their own slice
   private struct ProjectBuckets {
     var pinsByCwd: [String: [SessionSummary]] = [:]
-    var sessionsByCwd: [String: [SessionSummary]] = [:]
+    var pages: [String: ProjectPage] = [:]
     var closedMarks: [String: ProjectMark] = [:]
     var chatPins: [SessionSummary] = []
-    var chatSessions: [SessionSummary] = []
     var hasChats = false
+  }
+
+  /// The same projection drives row identity and rendering. Scrolling a group into view never scans its hidden tail.
+  private struct ProjectPage {
+    let rows: [SessionSummary]
+    let more: MoreSummary?
   }
 
   private func makeProjectBuckets(_ ordered: [SessionSummary], pinsInProject: Bool, sending: Set<String>) -> ProjectBuckets {
@@ -217,6 +222,7 @@ struct SessionListScreen: View {
     let openProjects = model.openProjects
     let trackChats = model.chatRoot != nil
     var closedBuilders: [String: ProjectMarkBuilder] = [:]
+    var pageable: [String: [SessionSummary]] = [:]
     for s in ordered {
       let cwd = s.cwd
       if trackChats && model.isChat(cwd) {
@@ -224,7 +230,7 @@ struct SessionListScreen: View {
         if s.pinned == true {
           if pinsInProject { out.chatPins.append(s) }
         } else {
-          out.chatSessions.append(s)
+          pageable[Self.chatsKey, default: []].append(s)
         }
         continue
       }
@@ -232,7 +238,7 @@ struct SessionListScreen: View {
         if s.pinned == true {
           if pinsInProject { out.pinsByCwd[cwd, default: []].append(s) }
         } else {
-          out.sessionsByCwd[cwd, default: []].append(s)
+          pageable[cwd, default: []].append(s)
         }
       } else {
         closedBuilders[cwd, default: ProjectMarkBuilder()].add(s, sending: sending)
@@ -241,6 +247,12 @@ struct SessionListScreen: View {
     for (cwd, builder) in closedBuilders {
       if let mark = builder.mark { out.closedMarks[cwd] = mark }
     }
+    let active = activeId
+    for (key, sessions) in pageable {
+      let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
+      let page = SessionListRows(sessions, cut: cut, extra: moreShown[key] ?? 0, activeId: active)
+      out.pages[key] = ProjectPage(rows: page.rows, more: page.canFold ? MoreSummary(page.rest, sending: sending) : nil)
+    }
     return out
   }
 
@@ -248,19 +260,13 @@ struct SessionListScreen: View {
   private func visibleProjectRowIds(groups: [SessionGroup], listedProjects: [String], buckets: ProjectBuckets) -> [String] {
     var ids: [String] = []
     for g in groups { ids.append(contentsOf: g.sessions.lazy.map(\.id)) }
-    let active = activeId
     for cwd in listedProjects where model.openProjects.contains(cwd) {
       if let pins = buckets.pinsByCwd[cwd] { ids.append(contentsOf: pins.lazy.map(\.id)) }
-      let sessions = buckets.sessionsByCwd[cwd] ?? []
-      let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
-      let page = SessionListRows(sessions, cut: cut, extra: moreShown[cwd] ?? 0, activeId: active)
-      ids.append(contentsOf: page.rows.lazy.map(\.id))
+      if let page = buckets.pages[cwd] { ids.append(contentsOf: page.rows.lazy.map(\.id)) }
     }
     if model.chatRoot != nil {
       ids.append(contentsOf: buckets.chatPins.lazy.map(\.id))
-      let cut = buckets.chatSessions.count <= Self.perProject + 1 ? buckets.chatSessions.count : Self.perProject
-      let page = SessionListRows(buckets.chatSessions, cut: cut, extra: moreShown[Self.chatsKey] ?? 0, activeId: active)
-      ids.append(contentsOf: page.rows.lazy.map(\.id))
+      if let page = buckets.pages[Self.chatsKey] { ids.append(contentsOf: page.rows.lazy.map(\.id)) }
     }
     return ids
   }
@@ -268,13 +274,13 @@ struct SessionListScreen: View {
   /// The by-project view's projects: the user's sections first, each under its name with its projects in its own order,
   /// then the projects in none under "Projects" (the desktop list's layout); without sections, the projects alone
   @ViewBuilder
-  private func projectGroups(listed: [String], buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
+  private func projectGroups(listed: [String], buckets: ProjectBuckets, projects: [String]) -> some View {
     let firstProject = listed.first
     let listedSet = model.sections.isEmpty ? Set<String>() : Set(listed)
     let runs = model.sections.map { SectionRun(section: $0, projects: $0.projects.filter(listedSet.contains)) }
     if runs.isEmpty {
       ForEach(listed, id: \.self) {
-        projectGroup($0, firstProject: firstProject, section: nil, run: listed, buckets: buckets, sending: sending, projects: projects)
+        projectGroup($0, firstProject: firstProject, section: nil, run: listed, buckets: buckets, projects: projects)
       }
     } else {
       let filed = Set(runs.flatMap(\.projects))
@@ -304,7 +310,7 @@ struct SessionListScreen: View {
           } else {
             ForEach(run.projects, id: \.self) {
               projectGroup($0, firstProject: firstProject, section: run.section.id, run: run.projects,
-                           buckets: buckets, sending: sending, projects: projects)
+                           buckets: buckets, projects: projects)
             }
           }
         }
@@ -312,7 +318,7 @@ struct SessionListScreen: View {
       if !rest.isEmpty {
         Caption(text: t("session.group.projects")).modifier(captionZone(section: nil))
         ForEach(rest, id: \.self) {
-          projectGroup($0, firstProject: firstProject, section: nil, run: rest, buckets: buckets, sending: sending, projects: projects)
+          projectGroup($0, firstProject: firstProject, section: nil, run: rest, buckets: buckets, projects: projects)
         }
       }
     }
@@ -324,23 +330,18 @@ struct SessionListScreen: View {
   /// a dragged session into the project and a dragged project after it
   @ViewBuilder
   private func projectGroup(_ cwd: String, firstProject: String?, section: String?, run: [String],
-                            buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
+                            buckets: ProjectBuckets, projects: [String]) -> some View {
     let open = model.openProjects.contains(cwd)
     let pins = open ? (buckets.pinsByCwd[cwd] ?? []) : []
-    let sessions = open ? (buckets.sessionsByCwd[cwd] ?? []) : []
-    // The latest few (all of them when only one more would hide), plus the desktop's live / attention exceptions.
-    let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
-    let extra = open ? (moreShown[cwd] ?? 0) : 0
-    let page = open ? SessionListRows(sessions, cut: cut, extra: extra, activeId: activeId) : nil
+    let page = buckets.pages[cwd]
     let rows = page?.rows ?? []
-    let rest = page?.rest ?? []
     // The "N more" row stays once paging began, reading "show less" with everything out.
-    let paged = page?.canFold == true
+    let paged = page?.more != nil
     // A project landing after this one draws its line under the group's last row, not between the header and its rows
     let insert = insertEdge(cwd, section: section, run: run)
     let lastRow = open ? paged ? nil : (rows.last ?? pins.last)?.id : nil
     let tail = insert == .bottom ? VerticalEdge.bottom : nil
-    let zone: (Bool) -> ListDropZone = { header in ListDropZone(held: held, over: $over, perform: drop) { item, y, height in
+    let zone: (Bool) -> ListDropZone = { header in ListDropZone(held: held, over: $over, measuresHeight: header, perform: drop) { item, y, height in
       dropTarget(item, over: cwd, section: section, run: run, upper: header && y < height / 2)
     } }
     // A group rather than a stack: the lazy list then builds a project's rows as they scroll in, not all of them on
@@ -377,10 +378,10 @@ struct SessionListScreen: View {
           .modifier(zone(false))
           .dropMarks(hot: false, insert: s.id == lastRow ? tail : nil)
       }
-      if paged {
-        MoreRow(summary: MoreSummary(rest, sending: sending), nameOf: { model.agent($0).name }) {
+      if let more = page?.more {
+        MoreRow(summary: more, nameOf: { model.agent($0).name }) {
           if closeSwipe() { return }
-          withAnimation(Motion.ease) { moreShown[cwd] = rest.isEmpty ? nil : extra + Self.morePage }
+          withAnimation(Motion.ease) { moreShown[cwd] = more.count == 0 ? nil : (moreShown[cwd] ?? 0) + Self.morePage }
         }
         .modifier(zone(false))
         .dropMarks(hot: false, insert: tail)
@@ -392,15 +393,11 @@ struct SessionListScreen: View {
   /// then the rows at the top level's inset (one line, the caption already says where), the latest few until "N more";
   /// with none yet, a row starting one. Shown where the engine keeps chats
   @ViewBuilder
-  private func chatGroup(buckets: ProjectBuckets, sending: Set<String>, projects: [String]) -> some View {
+  private func chatGroup(buckets: ProjectBuckets, projects: [String]) -> some View {
     if model.chatRoot != nil {
       let pins = buckets.chatPins
-      let sessions = buckets.chatSessions
-      let cut = sessions.count <= Self.perProject + 1 ? sessions.count : Self.perProject
-      let extra = moreShown[Self.chatsKey] ?? 0
-      let page = SessionListRows(sessions, cut: cut, extra: extra, activeId: activeId)
-      let rows = page.rows
-      let rest = page.rest
+      let page = buckets.pages[Self.chatsKey]
+      let rows = page?.rows ?? []
       Group {
         Caption(text: t("session.group.chats"))
         ForEach(pins, id: \.id) { s in
@@ -410,10 +407,10 @@ struct SessionListScreen: View {
         ForEach(rows, id: \.id) { s in
           row(s, place: nil, time: sessionTime(s.updatedAt, now: now), divider: false, projects: projects)
         }
-        if page.canFold {
-          MoreRow(summary: MoreSummary(rest, sending: sending), nameOf: { model.agent($0).name }, nested: false) {
+        if let more = page?.more {
+          MoreRow(summary: more, nameOf: { model.agent($0).name }, nested: false) {
             if closeSwipe() { return }
-            withAnimation(Motion.ease) { moreShown[Self.chatsKey] = rest.isEmpty ? nil : extra + Self.morePage }
+            withAnimation(Motion.ease) { moreShown[Self.chatsKey] = more.count == 0 ? nil : (moreShown[Self.chatsKey] ?? 0) + Self.morePage }
           }
         }
         if !buckets.hasChats {

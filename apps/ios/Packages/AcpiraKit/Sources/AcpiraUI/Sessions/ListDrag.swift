@@ -50,6 +50,8 @@ enum ListDropTarget: Equatable {
 struct ListDropZone: ViewModifier {
   var held: ListDragItem?
   @Binding var over: ListDropTarget?
+  /// Only a project header splits its drop target at the vertical midpoint.
+  var measuresHeight = false
   var perform: (ListDragItem, ListDropTarget) -> Void
   var resolve: (_ held: ListDragItem, _ y: CGFloat, _ height: CGFloat) -> ListDropTarget?
   @State private var height: CGFloat = 0
@@ -57,9 +59,12 @@ struct ListDropZone: ViewModifier {
   @State private var mine: ListDropTarget?
 
   func body(content: Content) -> some View {
-    content
-      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
-      .onDrop(of: [.utf8PlainText], delegate: Delegate(zone: self))
+    let target = content.onDrop(of: [.utf8PlainText], delegate: Delegate(zone: self))
+    if measuresHeight {
+      target.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+    } else {
+      target
+    }
   }
 
   private struct Delegate: DropDelegate {
