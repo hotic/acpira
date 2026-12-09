@@ -182,6 +182,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           )}
           <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')}>
             <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
+              reveal={s.treeReveal?.root === root ? s.treeReveal : undefined}
               expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
               onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
           </div>
@@ -210,7 +211,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
                     label={v.commit ? `${nameOf(v.path)} (${v.commit.short})` : nameOf(v.path)}
                     title={v.commit ? `${v.path} @ ${v.commit.short}${v.commit.subject ? ` — ${v.commit.subject}` : ''}` : v.path}
                     on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
-                    icon={className => <FileGlyph name={v.path} className={className} />} menu={fileTabMenu(v, root, p.openEditor, s.terminal)} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />))}
+                    icon={className => <FileGlyph name={v.path} className={className} />} menu={fileTabMenu(v, root, p.openEditor, s.terminal, p.sessionId, true)} onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(root, v)} />))}
             {pages.map((tab, index) => {
               const Icon = TAB_ICON[tab.kind];
               return (

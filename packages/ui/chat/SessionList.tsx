@@ -797,7 +797,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     const items = [
       onEditProject && desktop && filing && <DropdownMenu.Item key="edit" onClick={() => onEditProject(cwd)}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('session.project.edit')}</OptionContent></DropdownMenu.Item>,
       filing && <DropdownMenu.Item key="category" onClick={() => createCategory(cwd)}><OptionContent icon={<CategoryAddIcon />}>{t('session.category.new')}</OptionContent></DropdownMenu.Item>,
-      onRevealPath && <DropdownMenu.Item key="reveal" onClick={() => onRevealPath(cwd)}><OptionContent icon={<FolderOpen strokeWidth={1.5} />}>{revealLabel()}</OptionContent></DropdownMenu.Item>,
+      onRevealPath && !parseRemoteFolder(cwd) && <DropdownMenu.Item key="reveal" onClick={() => onRevealPath(cwd)}><OptionContent icon={<FolderOpen strokeWidth={1.5} />}>{revealLabel()}</OptionContent></DropdownMenu.Item>,
       onCopyPath && <DropdownMenu.Item key="copy" title={cwd} onClick={() => onCopyPath(cwd)}><OptionContent icon={<Copy strokeWidth={1.5} />}>{t('session.project.copyPath')}</OptionContent></DropdownMenu.Item>,
     ].filter(Boolean);
     const remove = desktop && filing;

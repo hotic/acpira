@@ -13,7 +13,7 @@ function projectPath(root: string, path: string): string | undefined {
   if (path === '~' || /^~[\\/]/.test(path)) return undefined;
   if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(parseRemoteFolder(root)?.path ?? root, path);
   const rel = path.replace(/\\/g, '/').replace(/^\.\//, '');
-  return rel.startsWith('../') ? undefined : rel;
+  return rel === '..' || rel.startsWith('../') ? undefined : rel;
 }
 
 export const loadToolPanel = () => import('../panel/ToolPanel');
@@ -152,9 +152,19 @@ export function useShellFiles(p: FileProps, {
   const toolFileActions = useMemo<ToolFileActions | undefined>(() => {
     const sid = p.activeSessionId;
     if (!sid) return undefined;
+    const revealInTree = filePanelRoot
+      ? (path: string) => {
+          const resolved = resolveSessionPath(path, undefined, homeRef.current);
+          const rel = projectPath(filePanelRoot, resolved)?.replace(/\/+$/, '');
+          if (!rel || rel === '.') return undefined;
+          return () => panel.revealFile(filePanelRoot, rel, files);
+        }
+      : undefined;
     return {
       openInEditor,
-      revealInOS: on.openFile ? (path: string) => on.openFile!(sid, path, undefined, true) : undefined,
+      revealInTree,
+      // A remote host's files are not on this machine's disk; offer Download and Reveal in file tree instead
+      revealInOS: !onHost && on.openFile ? (path: string) => on.openFile!(sid, path, undefined, true) : undefined,
       download: onHost && on.downloadFile ? (path: string) => on.downloadFile!(sid, path) : undefined,
       copyPath: (path: string) => {
         const raw = activeCwdRef.current ? parseRemoteFolder(activeCwdRef.current)?.path ?? activeCwdRef.current : undefined;
@@ -162,7 +172,7 @@ export function useShellFiles(p: FileProps, {
       },
       previewImage,
     };
-  }, [p.activeSessionId, openInEditor, on.openFile, on.downloadFile, onHost, copied, previewImage]);
+  }, [p.activeSessionId, filePanelRoot, files, openInEditor, on.openFile, on.downloadFile, onHost, copied, previewImage]);
   return {
     panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
     openInEditor, openToolFile, toolFileActions,

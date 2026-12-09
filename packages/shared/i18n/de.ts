@@ -81,6 +81,7 @@ export const de = {
   'image.copy': 'Bild kopieren',
   'video.copy': 'Video kopieren',
   'file.download': 'Herunterladen',
+  'file.revealInTree': 'Im Dateibaum anzeigen',
   'image.openInEditor': 'Im Editor öffnen',
   'common.previewImage': 'Vorschau von {name}',
   'common.removeNamed': '{name} entfernen',

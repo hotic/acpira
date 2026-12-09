@@ -2,7 +2,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { FileHit, GitMark, ProjectEdit, ProjectEntry } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
+import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, Download, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, FolderTree, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
@@ -305,10 +305,11 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
       const open = ctx.expanded.has(path);
       const end = chainEnd(path, ctx.dirs);
       const listed = !!ctx.dirs[end];
+      const selected = ctx.active === end || (ctx.active !== undefined && chainEnd(ctx.active, ctx.dirs) === end);
       return (
         <div key={path}>
           <TreeRow name={end.slice(path.length - e.name.length)} path={end} dir head={path} depth={depth} open={open}
-            mark={ctx.mark(end, true)} selected={false} renaming={rename === end} menuOpen={ctx.menu === end} query={ctx.query} actions={ctx.actions} />
+            mark={ctx.mark(end, true)} selected={selected} renaming={rename === end} menuOpen={ctx.menu === end} query={ctx.query} actions={ctx.actions} />
           <Fold open={open && listed}>{(open || ctx.seen.has(path)) && <Branch dir={end} depth={depth + 1} ctx={ctx} />}</Fold>
         </div>
       );
@@ -348,6 +349,8 @@ function Matches({ nodes, depth, ctx }: { nodes: TreeNode[]; depth: number; ctx:
 // Revealing a row follows the folds above it until the list's height holds for this many frames, for at most this long
 const REVEAL_CALM_FRAMES = 3;
 const REVEAL_MAX_MS = 1000;
+// Tracks the last consumed external reveal request so remounting the tree never replays an old reveal
+let handledRevealSeq = 0;
 
 // A section's label stands on the leading edge of the boxes around it (the filter, the rows' fills), drawn in by a
 // quarter of their radius as bare text over a box is
@@ -364,6 +367,8 @@ export interface FileTreeProps {
   refresh: number;
   mark: MarkLookup;
   active?: string;
+  // External reveal request (chat link, tab menu, SCM) scoped to this root
+  reveal?: { path: string; seq: number };
   expanded: string[];
   setExpanded: (fn: (open: string[]) => string[]) => void;
   onOpen: (path: string) => void;
@@ -390,11 +395,13 @@ export const menuRule = (key: string) => <DropdownMenu.Separator key={key} class
 
 export interface FileTabMenu {
   root: string;
+  sessionId?: string;
   // As the view names it: relative to the project, or absolute for a file outside it (a plan under ~/.agents/plans)
   path: string;
   openEditor?: (path: string) => void;
   terminal?: boolean;
   onMention: (path: string) => void;
+  onRevealInTree?: (rel: string) => void;
 }
 
 // A file tab's right-click menu: the tree's own entries for that file, minus what needs the tree in place (new entries,
@@ -408,11 +415,17 @@ export function fileTabMenuItems(m: FileTabMenu): ReactNode[] {
   const folder = dirOf(m.path);
   // The tree's cwd for a project folder; a folder outside the project only on this computer
   const cwd = rel !== undefined ? (folder ? absPath(m.root, folder) : m.root) : host ? undefined : folder;
-  return [
+  const top: ReactNode[] = [
     ...m.openEditor ? [menuItem('editor', SquareArrowOutUpRight, t('panel.openFile'), () => m.openEditor!(abs))] : [],
-    menuItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }), !!host),
+    ...rel !== undefined && m.onRevealInTree ? [menuItem('reveal-tree', FolderTree, t('file.revealInTree'), () => m.onRevealInTree!(rel))] : [],
+    // A host's files are not on this computer's disk; offer Download instead of OS reveal
+    ...(!host ? [menuItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }))] : []),
+    ...(host && m.sessionId ? [menuItem('download', Download, t('file.download'), () => vscodeApi().postMessage({ type: 'openFile', sessionId: m.sessionId!, path: abs, download: true }))] : []),
     ...m.terminal && cwd ? [menuItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(cwd))] : [],
-    menuRule('sep-copy'),
+  ];
+  return [
+    ...top,
+    ...top.length ? [menuRule('sep-copy')] : [],
     menuItem('mention', AtSign, t('panel.mention'), () => m.onMention(m.path)),
     menuItem('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(abs)),
     ...rel !== undefined ? [menuItem('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(rel))] : [],
@@ -507,27 +520,42 @@ export function FileTree(p: FileTreeProps) {
     return () => { live = false; clearTimeout(timer); };
   }, [q]);
 
-  // The row to bring to the middle of the list: the open file when it changes, or again on the locate button (`locateSeq`
-  // asks anew for the same file). Cleared in a ref once it got there, so neither starting nor finishing the reveal re-renders
-  // the tree, and a later relisting (a turn ended) leaves the scroll alone
+  // The row to bring to the middle of the list: the open file when it changes, an external reveal request, or again on
+  // the locate button (`locateSeq` asks anew for the same file). Cleared in a ref once it got there, so neither starting
+  // nor finishing the reveal re-renders the tree, and a later relisting (a turn ended) leaves the scroll alone
   const targetRef = useRef<string | undefined>(p.active);
   const [locateSeq, setLocateSeq] = useState(0);
+  const [revealed, setRevealed] = useState<string>();
   const prevActive = useRef(p.active);
   if (prevActive.current !== p.active) {
     prevActive.current = p.active;
     if (p.active) targetRef.current = p.active;
+    if (revealed !== undefined) setRevealed(undefined);
   }
+  useEffect(() => {
+    if (!shown || !p.reveal || p.reveal.seq === handledRevealSeq) return;
+    handledRevealSeq = p.reveal.seq;
+    setQuery('');
+    setRevealed(p.reveal.path || undefined);
+    if (p.reveal.path) {
+      targetRef.current = p.reveal.path;
+      setLocateSeq(n => n + 1);
+    } else if (list.current) {
+      list.current.scrollTop = 0;
+    }
+  }, [shown, p.reveal]);
   useEffect(() => {
     const el = list.current;
     const targetPath = targetRef.current;
-    if (!targetPath || !el) return;
+    if (!targetPath || !el || !shown) return;
     // The folders above it are still unfolding (Fold eases their height), so at first the list is too short to scroll the
     // row to the middle and the scroll is cut short: it is put there frame after frame until the height holds still
     let frame = 0, calm = 0, lastH = -1;
     const end = performance.now() + REVEAL_MAX_MS;
     const step = () => {
       if (targetRef.current !== targetPath) return;
-      const row = el.querySelector<HTMLElement>(`[data-path="${CSS.escape(targetPath)}"]`);
+      const row = el.querySelector<HTMLElement>(`[data-path="${CSS.escape(targetPath)}"]`)
+        ?? (dirs[targetPath] ? el.querySelector<HTMLElement>(`[data-path="${CSS.escape(chainEnd(targetPath, dirs))}"]`) : null);
       // Not listed yet: the folders above it are still being read, `dirs` runs this again as they arrive
       if (!row) return;
       // The folders above it stick to the list's top (STUCK_MAX of them at most): the middle is that of what they leave free
@@ -541,12 +569,13 @@ export function FileTree(p: FileTreeProps) {
     };
     step();
     return () => cancelAnimationFrame(frame);
-  }, [p.active, locateSeq, dirs]);
+  }, [p.active, locateSeq, dirs, shown]);
   // VS Code's "reveal active file": the folders above the open file open, the filter clears, its row comes to the middle
   const locate = () => {
     const at = p.active;
     if (!at) return;
     setQuery('');
+    setRevealed(undefined);
     p.setExpanded(open => [...new Set([...open, ...ancestors(at)])]);
     targetRef.current = at;
     setLocateSeq(n => n + 1);
@@ -566,6 +595,7 @@ export function FileTree(p: FileTreeProps) {
     }
   };
   const toggle = (path: string, row: HTMLElement) => {
+    setRevealed(undefined);
     const tree = list.current;
     const branch = row.parentElement;
     const depth = Number(row.dataset.depth);
@@ -657,12 +687,16 @@ export function FileTree(p: FileTreeProps) {
   const menuItems = (at: MenuTarget) => {
     const folder = at.dir ? at.path : dirOf(at.path);
     const item = menuItem, rule = menuRule;
-    return [
+    const top: ReactNode[] = [
       ...!at.dir && p.openEditor ? [item('editor', SquareArrowOutUpRight, t('panel.openFile'), () => p.openEditor!(abs(at.path)))] : [],
-      // A host's files are not on this computer's disk
-      item('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs(at.path), reveal: true }), !!host),
+      // A host's files are not on this computer's disk; offer Download for files instead
+      ...(!host ? [item('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs(at.path), reveal: true }))] : []),
+      ...(host && !at.dir ? [item('download', Download, t('file.download'), () => vscodeApi().postMessage({ type: 'openFile', sessionId: p.sessionId, path: abs(at.path), download: true }))] : []),
       ...p.terminal ? [item('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(folder ? absPath(p.root, folder) : p.root))] : [],
-      rule('sep-copy'),
+    ];
+    return [
+      ...top,
+      ...top.length ? [rule('sep-copy')] : [],
       ...!at.dir ? [item('mention', AtSign, t('panel.mention'), () => p.onMention(at.path))] : [],
       item('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(abs(at.path))),
       ...at.path ? [item('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(at.path))] : [],
@@ -684,7 +718,7 @@ export function FileTree(p: FileTreeProps) {
   };
 
   // The callers recreate their handlers when a file opens. Rows keep the wrappers but call the current handlers.
-  const handlers = { toggle, open: p.onOpen, drag, commit, create: () => create({ path: '', dir: true }, false), retry: load };
+  const handlers = { toggle, open: (path: string) => { setRevealed(undefined); p.onOpen(path); }, drag, commit, create: () => create({ path: '', dir: true }, false), retry: load };
   const latest = useRef(handlers);
   latest.current = handlers;
   const [actions] = useState<RowActions>(() => ({
@@ -695,7 +729,7 @@ export function FileTree(p: FileTreeProps) {
     create: () => latest.current.create(),
     retry: dir => latest.current.retry(dir),
   }));
-  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
+  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: revealed ?? p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
   // Nothing to filter, find or fold in a folder that holds nothing or was not read: the filter and the section's actions
   // wait for a row

@@ -81,6 +81,7 @@ export const ja = {
   'image.copy': '画像をコピー',
   'video.copy': '動画をコピー',
   'file.download': 'ダウンロード',
+  'file.revealInTree': 'ファイルツリーで表示',
   'image.openInEditor': 'エディターで開く',
   'common.previewImage': '{name} をプレビュー',
   'common.removeNamed': '{name} を削除',

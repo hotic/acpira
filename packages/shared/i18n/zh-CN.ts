@@ -83,6 +83,7 @@ export const zhCN = {
   'image.copy': '复制图片',
   'video.copy': '复制视频',
   'file.download': '下载',
+  'file.revealInTree': '在文件树中显示',
   'image.openInEditor': '在编辑器中打开',
   'common.previewImage': '预览 {name}',
   'common.removeNamed': '移除 {name}',

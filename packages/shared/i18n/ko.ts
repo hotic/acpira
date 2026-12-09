@@ -81,6 +81,7 @@ export const ko = {
   'image.copy': '이미지 복사',
   'video.copy': '동영상 복사',
   'file.download': '다운로드',
+  'file.revealInTree': '파일 트리에서 보기',
   'image.openInEditor': '편집기에서 열기',
   'common.previewImage': '{name} 미리 보기',
   'common.removeNamed': '{name} 제거',

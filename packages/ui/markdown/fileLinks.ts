@@ -11,6 +11,9 @@ export const OpenToolFileContext = createContext<((path: string, line?: number) 
 // Right-click actions and image preview for file references in the transcript
 export interface ToolFileActions {
   openInEditor?: (path: string, line?: number) => void;
+  // Reveals a project path in the desktop app's built-in file tree (returns undefined when outside the project)
+  revealInTree?: (path: string) => (() => void) | undefined;
+  // Reveals a local path in the OS file manager (absent on SSH host sessions)
   revealInOS?: (path: string) => void;
   // Only in a session on an SSH host: the host's file copied into this machine's Downloads folder
   download?: (path: string) => void;

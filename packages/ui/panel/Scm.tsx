@@ -2,7 +2,7 @@ import { Component, createRef, Fragment, memo, useCallback, useEffect, useMemo, 
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, GitBranch, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
 import { Button, CARET_TURN, IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -848,6 +848,15 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             ctxItem('discard-all', Undo2, t('scm.discardAll'), () => setAsking([]), { danger: true }),
           ];
     }
+    const sysItems = (abs: string, termDir: string, proj: string, gone = false, dir = false): ReactNode[] => {
+      const items: ReactNode[] = [
+        ...(!gone && !/^([a-z]:)?[\\/]/i.test(proj) ? [ctxItem('reveal-tree', FolderTree, t('file.revealInTree'), () => panel.revealFile(root, proj, !!explorer))] : []),
+        ...(!host ? [ctxItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }), { disabled: gone })] : []),
+        ...(host && !gone && !dir ? [ctxItem('download', Download, t('file.download'), () => vscodeApi().postMessage({ type: 'openFile', sessionId, path: abs, download: true }))] : []),
+        ...(terminal && !host ? [ctxItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(termDir))] : []),
+      ];
+      return items.length ? [ctxRule('sep-sys'), ...items] : [];
+    };
     if (target.kind === 'dir') {
       const abs = absOf(target.path);
       return [
@@ -858,9 +867,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
         ctxRule('sep-copy'),
         ctxItem('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(abs)),
         ctxItem('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(target.path)),
-        ctxRule('sep-sys'),
-        ctxItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }), { disabled: !!host }),
-        ...(terminal && !host ? [ctxItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(abs))] : []),
+        ...sysItems(abs, abs, repoFilePath(target.path), false, true),
       ];
     }
     const { change } = target;
@@ -877,9 +884,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
         ...(!gone && onMention ? [ctxItem('mention', AtSign, t('panel.mention'), () => onMention(projPath))] : []),
         ctxItem('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(abs)),
         ctxItem('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(change.path)),
-        ctxRule('sep-sys'),
-        ctxItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }), { disabled: !!host || gone }),
-        ...(terminal && !host ? [ctxItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(folderAbs))] : []),
+        ...sysItems(abs, folderAbs, projPath, gone),
       ];
     }
     // Working tree / staged file change
@@ -895,9 +900,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       ...(!gone && onMention ? [ctxItem('mention', AtSign, t('panel.mention'), () => onMention(projPath))] : []),
       ctxItem('path', Copy, t('panel.menu.copyPath'), () => void navigator.clipboard.writeText(abs)),
       ctxItem('rel', CopySlash, t('panel.menu.copyRelPath'), () => void navigator.clipboard.writeText(change.path)),
-      ctxRule('sep-sys'),
-      ctxItem('reveal', FolderSearch, revealLabel(), () => vscodeApi().postMessage({ type: 'openPath', path: abs, reveal: true }), { disabled: !!host || gone }),
-      ...(terminal && !host ? [ctxItem('terminal', SquareTerminal, t('panel.menu.terminal'), () => panel.openTerminal(folderAbs))] : []),
+      ...sysItems(abs, folderAbs, projPath, gone),
     ];
   };
   const Changes = tree ? ChangeTree : ChangeList;

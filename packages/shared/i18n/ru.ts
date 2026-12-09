@@ -82,6 +82,7 @@ export const ru = {
   'image.copy': 'Копировать изображение',
   'video.copy': 'Копировать видео',
   'file.download': 'Скачать',
+  'file.revealInTree': 'Показать в дереве файлов',
   'image.openInEditor': 'Открыть в редакторе',
   'common.previewImage': 'Просмотр {name}',
   'common.removeNamed': 'Убрать {name}',

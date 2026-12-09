@@ -83,6 +83,7 @@ export const zhTW = {
   'image.copy': '複製圖片',
   'video.copy': '複製影片',
   'file.download': '下載',
+  'file.revealInTree': '在檔案樹中顯示',
   'image.openInEditor': '在編輯器中開啟',
   'common.previewImage': '預覽 {name}',
   'common.removeNamed': '移除 {name}',

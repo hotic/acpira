@@ -455,10 +455,14 @@ export function mentionFile(root: string, path: string) {
 }
 
 // A file tab's right-click menu; none for the review, a commit review, or a plan shown from its Markdown with no file of its own
-export function fileTabMenu(view: PanelView | null | undefined, root: string, openEditor?: (path: string) => void, terminal?: boolean): (() => ReactNode) | undefined {
+export function fileTabMenu(view: PanelView | null | undefined, root: string, openEditor?: (path: string) => void, terminal?: boolean, sessionId?: string, filesLayout = false): (() => ReactNode) | undefined {
   if (!isFileView(view) || (view.planId && !/^([a-z]:)?[\\/]/i.test(view.path))) return undefined;
   const path = view.path;
-  return () => fileTabMenuItems({ root, path, openEditor, terminal, onMention: rel => mentionFile(root, rel) });
+  return () => fileTabMenuItems({
+    root, sessionId, path, openEditor, terminal,
+    onMention: rel => mentionFile(root, rel),
+    onRevealInTree: rel => panel.revealFile(root, rel, filesLayout),
+  });
 }
 
 // What "+" made becomes in its place: a Files tab of its own (the project's tree, like a browser tab each time and never
@@ -541,7 +545,7 @@ function ToolPanel(p: ToolPanelProps) {
             const face = tab.kind === 'files' ? filesTabFace(s.views[viewKey(tab.id, p.root, p.sessionId)]) : { label: tabLabel(tab), title: tabTitle(tab) };
             return (
               <TabButton key={tab.id} label={face.label} title={face.title} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={{ tabs: s.tabs, index }}
-                menu={tab.kind === 'files' ? fileTabMenu(s.views[viewKey(tab.id, p.root, p.sessionId)], p.root, p.openEditor, s.terminal) : undefined}
+                menu={tab.kind === 'files' ? fileTabMenu(s.views[viewKey(tab.id, p.root, p.sessionId)], p.root, p.openEditor, s.terminal, p.sessionId) : undefined}
                 spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                 icon={className => (face.path ? <FileGlyph name={face.path} className={className} /> : <Icon strokeWidth={1.5} className={className} />)}
                 onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
@@ -805,7 +809,7 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}
       onSelect={f.select} onSelectionText={f.liveSelection} onAdd={f.addRange}
-      onReveal={inProject ? () => { panel.toggleTree(true); f.reveal(file.path); } : undefined}
+      onReveal={inProject ? () => panel.revealFile(root, file.path, !!actionsSlot) : undefined}
       onOpenEditor={file.media ? undefined : openInEditor}
       onOpenLink={(target, line) => void openMarkdownLink(f, inProject ? file.path : '', target, line, openEditor)}
       treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} actionsSlot={actionsSlot} />
@@ -849,6 +853,7 @@ function FilesTab({ sessionId, root, running, searchFiles, openEditor, openPlan,
             onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
         )}
         <FileTree key={root} sessionId={sessionId} root={root} shown={visible && showTree} refresh={f.refresh} mark={f.mark} active={f.file?.text === undefined ? f.file?.path : undefined}
+          reveal={s.treeReveal?.root === root ? s.treeReveal : undefined}
           expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onMention={f.mention} search={searchFiles}
           onChanged={f.reload} openEditor={openEditor} terminal={s.terminal} />
       </div>

@@ -79,6 +79,7 @@ export const en = {
   'image.copy': 'Copy image',
   'video.copy': 'Copy video',
   'file.download': 'Download',
+  'file.revealInTree': 'Reveal in file tree',
   'image.openInEditor': 'Open in editor',
   'common.previewImage': 'Preview {name}',
   'common.removeNamed': 'Remove {name}',

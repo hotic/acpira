@@ -564,7 +564,7 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
         onScrimClick={zoom.onBackdropClick(onClose)}
         className="absolute inset-0 z-40 flex touch-none items-center justify-center overflow-hidden bg-scrim p-page"
       >
-        <ImageMenu src={src} mimeType={mimeType} path={path} line={line} openInEditor={openInEditor}>
+        <ImageMenu src={src} mimeType={mimeType} path={path} line={line} openInEditor={openInEditor} onRevealInTree={onClose}>
           <img
             ref={zoom.imgRef}
             src={src}

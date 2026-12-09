@@ -1,5 +1,5 @@
 import { useCallback, useContext, useState, type ReactElement } from 'react';
-import { Copy, Download, ExternalLink, FolderOpen } from 'lucide-react';
+import { Copy, Download, ExternalLink, FolderOpen, FolderTree } from 'lucide-react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import { macOS, windowsOS } from '../desktop';
 import { t } from '../i18n';
@@ -20,13 +20,14 @@ const revealFileLabel = () => t(macOS ? 'session.project.revealFinder' : windows
 // `mimeType` may be omitted when unknown: copyImage then trusts the fetched bytes' own type.
 // `video` makes it a recording's menu, in place of the webview's own (Copy Video Frame, …): the name its file takes on
 // the clipboard. Copy video is offered only where the shell can put a file there (videoCopy).
-export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor, children }: {
+export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor, onRevealInTree, children }: {
   src: string;
   mimeType?: string;
   video?: string;
   path?: string;
   line?: number;
   openInEditor?: () => void;
+  onRevealInTree?: () => void;
   children: ReactElement<Record<string, unknown>>;
 }) {
   const layer = useContext(ShellLayerContext);
@@ -38,12 +39,14 @@ export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor,
   );
   const { state: copyState, copy } = useCopyAction(src, writeImage);
   const open = openInEditor ?? (path && actions?.openInEditor ? () => actions.openInEditor!(path, line) : undefined);
+  const revealTree = path ? actions?.revealInTree?.(path) : undefined;
+  const runRevealTree = revealTree ? () => { revealTree(); onRevealInTree?.(); } : undefined;
   const reveal = path && actions?.revealInOS ? () => actions.revealInOS!(path) : undefined;
   const download = path && actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = path && actions?.copyPath ? () => actions.copyPath!(path) : undefined;
   const copyable = video === undefined || !!copyFile;
   // A recording with nothing to offer keeps the webview's own menu
-  if (!copyable && !open && !reveal && !download && !copyFilePath) return children;
+  if (!copyable && !open && !revealTree && !reveal && !download && !copyFilePath) return children;
   return (
     <>
       <ContextMenu.Root>
@@ -63,6 +66,12 @@ export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor,
                 <ContextMenu.Item onClick={open} className={optionClass}>
                   <ExternalLink className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                   {t('image.openInEditor')}
+                </ContextMenu.Item>
+              )}
+              {runRevealTree && (
+                <ContextMenu.Item onClick={runRevealTree} className={optionClass}>
+                  <FolderTree className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                  {t('file.revealInTree')}
                 </ContextMenu.Item>
               )}
               {reveal && (
@@ -107,10 +116,11 @@ export function FileMenu({ path, line, openInEditor, children }: {
   const [menuOpen, setMenuOpen] = useState(false);
   if (!actions && !openInEditor) return children;
   const open = openInEditor ?? (actions?.openInEditor ? () => actions.openInEditor!(path, line) : openFile ? () => openFile(path, line) : undefined);
+  const revealTree = actions?.revealInTree?.(path);
   const reveal = actions?.revealInOS ? () => actions.revealInOS!(path) : undefined;
   const download = actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = actions?.copyPath ? () => actions.copyPath!(path) : undefined;
-  if (!open && !reveal && !download && !copyFilePath) return children;
+  if (!open && !revealTree && !reveal && !download && !copyFilePath) return children;
   return (
     <ContextMenu.Root onOpenChange={setMenuOpen}>
       <ContextMenu.Trigger render={children} />
@@ -123,6 +133,12 @@ export function FileMenu({ path, line, openInEditor, children }: {
                   <ContextMenu.Item onClick={open} className={optionClass}>
                     <ExternalLink className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                     {t('image.openInEditor')}
+                  </ContextMenu.Item>
+                )}
+                {revealTree && (
+                  <ContextMenu.Item onClick={revealTree} className={optionClass}>
+                    <FolderTree className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                    {t('file.revealInTree')}
                   </ContextMenu.Item>
                 )}
                 {reveal && (

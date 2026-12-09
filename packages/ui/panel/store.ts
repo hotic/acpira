@@ -157,6 +157,8 @@ export interface PanelState {
   scmTree: boolean;
   // Bumped by each View report: the dock widens the panel to read the report (not saved, a counter so every ask counts)
   widen?: number;
+  // Path to reveal and scroll into view in FileTree (not saved; `seq` lets the same path be revealed again)
+  treeReveal?: { root: string; path: string; seq: number };
   // The file viewer's code size, in pixels over the code font's own (Ctrl / ⌘ + wheel over the code; undefined: none)
   codeZoom?: number;
 }
@@ -693,6 +695,23 @@ export const panel = {
   setExpanded(root: string, fn: (open: string[]) => string[]) {
     const s = current();
     update({ expanded: { ...s.expanded, [root]: fn(s.expanded[root] ?? []) } });
+  },
+  // Reveals `path` (relative to `root`) in the project's file tree: unfolds the tree pane/explorer and ancestor folders
+  revealFile(root: string, path: string, filesLayout = false) {
+    const s = current();
+    if (!s.files) return;
+    const clean = path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    const parts = clean ? clean.split('/') : [];
+    const parents = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join('/'));
+    const prev = s.expanded[root] ?? [];
+    const expanded = parents.some(d => !prev.includes(d)) ? { ...s.expanded, [root]: [...new Set([...prev, ...parents])] } : s.expanded;
+    const treeReveal = { root, path: clean, seq: (s.treeReveal?.seq ?? 0) + 1 };
+    if (filesLayout) {
+      update({ explorerHidden: false, explorerTab: 'files', expanded, treeReveal });
+      return;
+    }
+    const tab = s.tabs.find(t => t.id === s.tab)?.kind === 'files' ? s.tab : FILES_TAB;
+    update({ open: true, tab, ...withFiles(s, tab), treeOpen: true, expanded, treeReveal });
   },
   // The tab `id` dragged to where the tab `to` stands, the tabs between stepping aside
   moveTab(id: string, to: string) {
