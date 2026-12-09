@@ -24,6 +24,8 @@ impl Transport {
   pub fn send(&self, json: String) {
     let channel = self.channel.lock().clone();
     if let Some(c) = channel {
+      #[cfg(feature = "smoke")]
+      crate::smoke::bridge::record_down(&json);
       let _ = c.send(InvokeResponseBody::Json(json));
     }
   }

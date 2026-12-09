@@ -31,6 +31,8 @@ pub fn acpira_post(webview: Webview, request: Request<'_>) {
   };
   let Some(a) = try_app() else { return };
   let label = webview.label();
+  #[cfg(feature = "smoke")]
+  crate::smoke::bridge::record_up(&batch, body.len());
   if let Some(w) = a.window_by_label(label) {
     for m in batch {
       w.on_page_message(m);

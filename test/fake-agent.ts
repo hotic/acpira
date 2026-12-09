@@ -8,6 +8,7 @@ import {
   agyFailure, agyFailureChunk, backgroundPrompt, droidChildren, droidGone, droidTimes, lateCommand, lateMs, lateStage, lateSteps, lateTurns,
 } from './fakeBackgroundPrompts';
 import { failurePrompt } from './fakeFailurePrompts';
+import { handlePerfPrompt } from './fakePerfPrompts';
 import { cancelled, cancelWaiters, lateTerminal, subagentPrompt } from './fakeSubagentPrompts';
 
 // Claude's read-only credential probe is separate from ACP: session/new can succeed while signed out.
@@ -1312,6 +1313,7 @@ const app = acp.agent({ name: 'fake-agent' })
       else return { stopReason: 'end_turn' };
     }
 
+    if (text.trimStart().startsWith('perf:')) return handlePerfPrompt(text, send, () => cancelled.has(sid));
     return await failurePrompt(text, sid, send, client, airCaps)
       ?? await backgroundPrompt(text, sid, send, client, airCaps, tokens => usedTokens += tokens)
       ?? ordinaryPrompt(text, params, client, send, sid);

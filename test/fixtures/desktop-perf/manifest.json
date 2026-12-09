@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "scenarios": {
+    "scm-drag": {
+      "seed": 74301,
+      "sizes": { "small": 20, "large": 1000 },
+      "views": ["tree", "list"],
+      "window": { "width": 1440, "height": 900 },
+      "statusCycle": ["M ", " M", "A ", "D ", " D", "??", "MM", "AM"],
+      "expected": {
+        "small": { "stagedCount": 13, "unstagedCount": 11, "checksum": "d8c1c7e8012c3b42909bc5ccadce8b619a883e45d14f964a1c6d5deca3e96a3b" },
+        "large": { "stagedCount": 625, "unstagedCount": 625, "checksum": "94bb34e07c462736018c452267a4857233c88e484804c1411c0092f13311c597" }
+      },
+      "trajectory": {
+        "coordinateSpace": "window-client-fraction",
+        "origin": "splitter-center",
+        "interpolation": "linear",
+        "tickMs": 16,
+        "points": [
+          { "atMs": 0, "action": "down", "dx": 0, "dy": 0 },
+          { "atMs": 800, "action": "move", "dx": -0.11, "dy": 0 },
+          { "atMs": 1600, "action": "move", "dx": 0, "dy": 0 },
+          { "atMs": 2400, "action": "move", "dx": -0.11, "dy": 0 },
+          { "atMs": 3200, "action": "up", "dx": 0, "dy": 0 }
+        ]
+      },
+      "assertions": ["fileCount", "statusChecksum", "widthChangesDuringDrag", "finalWidth", "midAndBottomRows", "collapseBehavior", "focusPreserved", "menuTarget"]
+    },
+    "history-open": {
+      "seed": 27183,
+      "sizes": { "1mib": 1048576, "10mib": 10485760, "50mib": 52428800 },
+      "sizeUnit": "UTF-8 bytes of all user text and agent markdown (excludes record JSON and SQLite overhead)",
+      "shapes": ["multi-small-blocks", "single-oversized-block"],
+      "smallBlockBytes": 16384,
+      "smallBlocksPerTurn": 4,
+      "windowBudgetBytes": 524288,
+      "expectedGlobalTurnIndex": {
+        "multi-small-blocks": { "1mib": { "search": 32, "edit": 32, "fork": 33 }, "10mib": { "search": 320, "edit": 320, "fork": 321 }, "50mib": { "search": 1600, "edit": 1600, "fork": 1601 } },
+        "single-oversized-block": { "1mib": { "search": 2, "edit": 2, "fork": 3 }, "10mib": { "search": 2, "edit": 2, "fork": 3 }, "50mib": { "search": 2, "edit": 2, "fork": 3 } }
+      },
+      "canonicalTail": {
+        "hashEncoding": "sha256 of compact JSON array of the tail turns in manifest key order",
+        "sha256": "4831108c17b4488a3a5b29815605985db457f1c97ab435b29f61307b13dfdf4a",
+        "marker": "ACPIRA-HISTORY-TAIL-V1",
+        "searchMarker": "ACPIRA-HISTORY-INDEX-V1",
+        "turnOffsetsFromEnd": { "search": 4, "edit": 4, "fork": 3 },
+        "turns": [
+          { "role": "user", "id": "tail-user-1", "text": "ACPIRA-HISTORY-INDEX-V1: Which fixtures remained stable?" },
+          { "role": "agent", "blocks": [{ "type": "text", "markdown": "The same turns were restored. Review [fixture notes](https://example.com/history)." }], "startedAt": 1767225600000, "endedAt": 1767225601000, "stop": "end_turn" },
+          { "role": "user", "id": "tail-user-2", "text": "Show the final tail marker." },
+          { "role": "agent", "blocks": [{ "type": "text", "markdown": "**ACPIRA-HISTORY-TAIL-V1** — 最后一条记录。" }], "startedAt": 1767225602000, "endedAt": 1767225603000, "stop": "end_turn" }
+        ]
+      },
+      "operations": {
+        "cold-open": { "timeline": [{ "atMs": 0, "action": "open-session" }], "postReadableObservationMs": 3000, "engine": "fresh", "fileCache": "record-separately" },
+        "warm-switch": { "timeline": [{ "atMs": 0, "action": "switch-to-recent-session" }], "postReadableObservationMs": 3000 },
+        "load-earlier": { "timeline": [{ "atMs": 0, "action": "wheel", "x": 0.52, "y": 0.30, "dy": -0.80 }] }
+      },
+      "assertions": ["tailHash", "tailMarker", "globalSearchIndex", "globalEditIndex", "globalForkIndex", "stableScrollAnchor", "concurrentPushPreserved"]
+    },
+    "stream-append": {
+      "seed": 31027,
+      "startAtMs": 0,
+      "intervalMs": 20,
+      "chunkCount": 200,
+      "chunkBytes": 1024,
+      "sourceUtf8Bytes": 204800,
+      "tailMarker": "[[PERF_END:31027:200]]",
+      "cases": {
+        "single": {
+          "promptCommand": "perf:stream-append:single?seed=31027&chunks=200&intervalMs=20&chunkBytes=1024",
+          "blockCount": 1,
+          "expectedFinalTextHash": "1b21d3aa5223393c06c9cadc39db5008f1df6d982989312647f7f0cc7e96a7c0"
+        },
+        "multi": {
+          "promptCommand": "perf:stream-append:multi?seed=31027&chunks=200&intervalMs=20&chunkBytes=1024&blocks=4",
+          "blockCount": 4,
+          "expectedFinalTextHash": "1b21d3aa5223393c06c9cadc39db5008f1df6d982989312647f7f0cc7e96a7c0"
+        },
+        "rewrite": {
+          "promptCommand": "perf:stream-append:rewrite?seed=31027&chunks=200&intervalMs=20&chunkBytes=1024",
+          "blockCount": 1,
+          "rewrite": { "seq": 100, "toolCallId": "perf-rewrite", "before": "Draft snapshot awaiting additional rows", "after": "Revised" },
+          "expectedFinalTextHash": "1b21d3aa5223393c06c9cadc39db5008f1df6d982989312647f7f0cc7e96a7c0"
+        },
+        "unicode": {
+          "promptCommand": "perf:stream-append:unicode?seed=31027&chunks=200&intervalMs=20",
+          "blockCount": 1,
+          "sourceUtf8Bytes": 63449,
+          "expectedFinalTextHash": "4eb4ddc15589d8a666d2a2a494029bc3b10f9bedabff8c254121dd44281c0d5e"
+        }
+      },
+      "assertions": ["finalTextHash", "perStepReplayEqual", "unchangedReferencesReused", "noUnexpectedResync", "badBaseRecovery", "compatibilityFallback"]
+    },
+    "stream-interact": {
+      "seed": 59021,
+      "promptCommand": "perf:stream-interact:markdown?seed=59021&chunks=192&intervalMs=32",
+      "startAtMs": 0,
+      "intervalMs": 32,
+      "chunkCount": 192,
+      "sourceUtf8Bytes": 20811,
+      "observationMs": 7150,
+      "links": { "label": "参考链接", "hrefPrefix": "https://example.com/perf/doc-", "count": 24 },
+      "tailMarker": "[[PERF_MD_END:59021]]",
+      "expectedFinalTextHash": "d5029b5245fc1899ae7b63d368339122e00de68c19e2d1f651dfc7077a280ec9",
+      "modes": {
+        "static": { "stream": false, "timeline": [] },
+        "stream-only": { "stream": true, "timeline": [] },
+        "stream-typing": { "stream": true, "timeline": [{ "atMs": 150, "action": "type", "intervalMs": 80, "text": "benchmark typing 123" }] },
+        "stream-scroll-up": { "stream": true, "timeline": [{ "atMs": 850, "action": "wheel", "x": 0.52, "y": 0.46, "dy": -0.75 }, { "atMs": 1250, "action": "wheel", "x": 0.52, "y": 0.46, "dy": -0.50 }] },
+        "stream-scroll-bottom": { "stream": true, "timeline": [{ "atMs": 850, "action": "wheel", "x": 0.52, "y": 0.46, "dy": -0.75 }, { "atMs": 1500, "action": "wheel", "x": 0.52, "y": 0.46, "dy": 1.00 }, { "atMs": 1800, "action": "go-to-bottom" }] }
+      },
+      "assertions": ["finalTextHash", "tailMarker", "linkSemantics", "markdownSemantics", "selectionAndCopy"],
+      "modeAssertions": { "stream-typing": ["noDroppedKeys"], "stream-scroll-up": ["stableScrollAnchor"], "stream-scroll-bottom": ["tailFollowResumed"] },
+      "manualAssertions": ["imeCompositionCommits"]
+    }
+  }
+}

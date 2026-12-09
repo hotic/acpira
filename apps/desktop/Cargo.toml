@@ -12,7 +12,7 @@ default-run = "acpira-desktop-tauri"
 
 [features]
 # The in-app hook the smoke run drives (scripts/smoke.mjs); never in a release build
-smoke = []
+smoke = ["windows/Win32_Graphics_Dwm", "windows/Win32_Graphics_Gdi", "windows/Win32_System_Performance", "windows/Win32_System_Power", "windows/Win32_System_RemoteDesktop", "windows/Win32_System_StationsAndDesktops", "windows/Win32_UI_HiDpi", "windows/Win32_UI_Input_KeyboardAndMouse"]
 
 [build-dependencies]
 tauri-build = { version = "2.7", features = [] }
