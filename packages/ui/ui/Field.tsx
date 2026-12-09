@@ -26,12 +26,11 @@ export function SwitchRow({ label, icon, checked, disabled, onChange }: SwitchRo
       checked={checked}
       disabled={disabled}
       onCheckedChange={onChange}
-      className="flex min-h-row w-full items-center gap-2 rounded-md px-2 text-left text-2 text-fg-1 outline-none transition-colors hover:bg-hover focus-visible:bg-hover disabled:text-fg-3 disabled:hover:bg-transparent"
     >
       {icon && <span className="flex size-icon shrink-0 items-center justify-center [&_svg]:size-icon">{icon}</span>}
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <span className={cn('relative flex h-switch-track-h w-switch-track-w shrink-0 items-center rounded-full transition-colors', checked ? 'bg-btn-1' : 'bg-active', disabled && 'opacity-50')}>
-        <span className={cn('size-switch-thumb rounded-full transition-transform', checked ? 'translate-x-switch-on bg-btn-1-fg' : 'translate-x-switch-off bg-fg-3')} />
+      <span className={cn('relative flex h-switch-track-h w-switch-track-w shrink-0 items-center rounded-full transition-[background-color]', checked ? 'bg-btn-1' : 'bg-active', disabled && 'opacity-50')}>
+        <span className={cn('size-switch-thumb rounded-full transition-[translate,background-color]', checked ? 'translate-x-switch-on bg-btn-1-fg' : 'translate-x-switch-off bg-fg-3')} />
       </span>
     </Switch>
   );
