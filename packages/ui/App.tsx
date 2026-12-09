@@ -541,9 +541,8 @@ export function App() {
           break;
         case 'providers': {
           const settled = providerWrites.receive();
-          const drafts = providerWrites.drafts;
-          const pending = providerWrites.pending;
-          setProviders(s => ({ view: m.view, error: m.error, probes: s?.probes, drafts, pending, settled }));
+          const { drafts, picks } = providerWrites;
+          setProviders(s => ({ view: m.view, error: m.error, probes: s?.probes, drafts, picks, settled }));
           break;
         }
         case 'providerProbed': setProviders(s => s && ({ ...s, probes: { ...s.probes, [m.id]: m.outcome } })); break;
@@ -836,8 +835,8 @@ export function App() {
     providers: () => providerWrites.refresh(),
     providerAction: (action, optimistic) => {
       providerWrites.push(action, optimistic);
-      const drafts = providerWrites.drafts;
-      setProviders(s => s && ({ ...s, drafts, pending: providerWrites.pending }));
+      const { drafts, picks } = providerWrites;
+      setProviders(s => s && ({ ...s, drafts, picks }));
     },
     providerProbe: (id, probe) => post({ type: 'providerProbe', id, probe }),
   }), []);

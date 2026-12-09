@@ -57,6 +57,36 @@ describe('provider writes', () => {
     // The caller renders the reply's authoritative view, unchanged when the save failed.
   });
 
+  it('holds the latest behavior choice across earlier replies, but releases it on its own reply', () => {
+    const { writes } = setup();
+    const first = { kind: 'rawMode', on: true } as const;
+    const latest = { kind: 'rawMode', on: false } as const;
+    const compaction = { kind: 'compaction', strategy: 'chunk' } as const;
+    writes.push(first, true);
+    writes.push(latest, true);
+    writes.push(compaction, true);
+    expect(writes.picks).toEqual({ rawMode: false, compaction: 'chunk' });
+    expect(writes.receive()).toBe(first);
+    expect({ rawMode: true, ...writes.picks }).toEqual({ rawMode: false, compaction: 'chunk' });
+    expect(writes.receive()).toBe(latest);
+    expect(writes.picks).toEqual({ compaction: 'chunk' });
+    expect(writes.receive()).toBe(compaction);
+    expect(writes.picks).toEqual({});
+  });
+
+  it('overlays an explicit reset to default, not a pending credential save', () => {
+    const { writes } = setup();
+    writes.refresh();
+    writes.push({ kind: 'fastModel' }, true);
+    writes.push({ kind: 'webSearch', backend: 'deepseek', via: '' }, true);
+    writes.push({ kind: 'webSearch', backend: 'jina', key: 'test-key' });
+    expect(writes.picks).toStrictEqual({ fastModel: undefined, webSearch: 'deepseek', webSearchVia: '' });
+    writes.receive(); // Read in flight.
+    writes.receive(); // Fast model reply.
+    writes.receive(); // DeepSeek route reply.
+    expect(writes.picks).toEqual({});
+  });
+
   it('holds a click behind a pending read and suppresses refreshes during saves', () => {
     const { writes, send, read } = setup();
     writes.refresh();

@@ -40,15 +40,15 @@ describe('providers contract', () => {
     expect(readFileSync(join(data, 'providers.json'), 'utf8')).not.toContain('sk-contract');
     expect(JSON.parse(readFileSync(join(data, 'secrets.json'), 'utf8'))['acpira.provider.deep-seek']).toBe('sk-contract');
 
-    // A refused edit keeps the view and says why
-    s.view('V', { type: 'providerAction', action: { kind: 'save', provider: { ...draft, baseUrl: 'api.test' } } });
-    expect((await s.hostMsg('V', 'providers', m => !!m.error)).error).toContain('http');
-
-    s.view('V', { type: 'controls', agent: 'acpira', fresh: true });
-    const controls = await s.hostMsg('V', 'controls', m => m.agent === 'acpira');
+    // Saving publishes the picker controls without a separate redetection request from the page.
+    const controls = await s.hostMsg('V', 'controls', m => m.agent === 'acpira' && m.controls.some(c => c.id === 'model' && c.value === 'deep-seek/deepseek-chat'));
     const model = controls.controls.find(c => c.id === 'model');
     expect(model?.value).toBe('deep-seek/deepseek-chat');
     expect(model?.options.map(o => o.id)).toEqual(['deep-seek/deepseek-chat']);
+
+    // A refused edit keeps the view and says why
+    s.view('V', { type: 'providerAction', action: { kind: 'save', provider: { ...draft, baseUrl: 'api.test' } } });
+    expect((await s.hostMsg('V', 'providers', m => !!m.error)).error).toContain('http');
 
     // The fast model takes only a usable pick or off, lands in the file as `fastModel`, and an absent pick is automatic:
     // the only keyed model here

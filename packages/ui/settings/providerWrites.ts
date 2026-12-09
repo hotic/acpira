@@ -1,4 +1,6 @@
-import type { Provider, ProviderAction } from '@acpira/shared/providers';
+import type { Provider, ProviderAction, ProvidersView } from '@acpira/shared/providers';
+
+export type ProviderPicks = Partial<Pick<ProvidersView, 'fastModel' | 'compaction' | 'rawMode' | 'scratchPlace' | 'webSearch' | 'webSearchVia'>>;
 
 type Write = { action: ProviderAction; optimistic: boolean };
 
@@ -19,13 +21,34 @@ export class ProviderWrites {
     this.read();
   }
 
-  // Only row edits echo optimistically. A form still waits for its own successful reply before closing.
+  private get writes(): readonly Write[] { return this.active ? [this.active, ...this.queue] : this.queue; }
+
+  // A form still waits for its own successful reply before closing.
   get drafts(): Record<string, Provider> {
     const drafts: Record<string, Provider> = {};
-    for (const write of [...(this.active ? [this.active] : []), ...this.queue]) {
+    for (const write of this.writes) {
       if (write.optimistic && write.action.kind === 'save') drafts[write.action.provider.id] = write.action.provider;
     }
     return drafts;
+  }
+
+  // Only pending picks overlay the file's view. An older reply may replace that view but cannot clear a newer pick.
+  get picks(): ProviderPicks {
+    const picks: ProviderPicks = {};
+    for (const { action, optimistic } of this.writes) {
+      if (!optimistic) continue;
+      switch (action.kind) {
+        case 'fastModel': picks.fastModel = action.pick; break;
+        case 'compaction': picks.compaction = action.strategy; break;
+        case 'rawMode': picks.rawMode = action.on; break;
+        case 'scratchPlace': picks.scratchPlace = action.place; break;
+        case 'webSearch':
+          picks.webSearch = action.backend;
+          if (action.via !== undefined) picks.webSearchVia = action.via;
+          break;
+      }
+    }
+    return picks;
   }
 
   push(action: ProviderAction, optimistic = false): void {

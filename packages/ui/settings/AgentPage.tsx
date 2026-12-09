@@ -32,7 +32,7 @@ import type { SettingsEnv, SettingsHandlers } from './SettingsShell';
 import { ProvidersSection, type ProvidersState } from './ProvidersSection';
 import {
   BUILTIN_AGENT_ID, COMPACTION_STRATEGIES, compactionOf, FAST_MODEL_OFF, SCRATCH_PLACES, scratchPlaceOf, usableModels, WEB_SEARCH_BACKENDS, webSearchOf, type CompactionStrategy,
-  type ScratchPlace, type WebSearchBackend,
+  type ProvidersView, type ScratchPlace, type WebSearchBackend,
 } from '@acpira/shared/providers';
 
 // One agent's settings, opened from its tile on the Plugins page as a tabbed dialog. A CLI agent: Overview (runtime facts,
@@ -117,7 +117,7 @@ export function AgentDialog(p: AgentSettingsProps & {
   const version = inventoryVersion(inventory);
   const sub = agent.id === BUILTIN_AGENT_ID ? t('settings.plugins.bundled') : agent.available === false ? t('settings.plugins.notInstalled') : version;
   const refresh = t('settings.agent.refresh');
-  // Counts clicks on the refresh: the sources tab asks every source for its model list on each
+  // The engine pushes controls after a provider save. Only a manual refresh probes the sources' model lists.
   const [detect, setDetect] = useState(0);
   return (
     <SettingsDialog wide tall icon={<AgentMark id={agent.id} name={agent.name} />} title={agent.name} sub={sub} onClose={p.onClose}
@@ -253,19 +253,19 @@ function AccountKeyField({ agent, action, onSave }: { agent: AgentInfo; action?:
 
 // The built-in agent's behaviour, one list: the fast model, how it compacts, where it searches the web (with that
 // backend's key); Raw mode's switch and system prompt in a block of their own. The approval level is the session's, in
-// the composer's mode menu. Each pick shows at once and gives way
-// to the file's once the host answers with a new view
+// the composer's mode menu. Pending picks are layered over the file until their own replies land.
 function BehaviorTab({ state, on }: { state?: ProvidersState; on: SettingsHandlers }) {
   if (!state) return <Group><Note shimmer>{t('settings.loading')}</Note></Group>;
+  const view = { ...state.view, ...state.picks };
   return <>
     <Group>
-      <FastModelField state={state} on={on} />
-      <CompactionField state={state} on={on} />
-      <WebSearchFields state={state} on={on} />
-      <ScratchFolderField state={state} on={on} />
+      <FastModelField view={view} on={on} />
+      <CompactionField view={view} on={on} />
+      <WebSearchFields view={view} on={on} />
+      <ScratchFolderField view={view} on={on} />
     </Group>
     <Section title={t('settings.agent.raw')} desc={t('settings.agent.rawPrompt.desc')}>
-      <RawModeField state={state} on={on} />
+      <RawModeField view={view} on={on} />
       <div className="flex py-(--setting-row-pad)">
         <TextBox multiline value={state.view.rawSystemPrompt ?? ''} label={t('settings.agent.rawPrompt')} placeholder={t('settings.agent.rawPrompt.placeholder')}
           onCommit={text => on.providerAction?.({ kind: 'rawSystemPrompt', text: text.trim() ? text : undefined })} />
@@ -274,23 +274,15 @@ function BehaviorTab({ state, on }: { state?: ProvidersState; on: SettingsHandle
   </>;
 }
 
-// A pick that shows at once and gives way to the file's once the host answers with a new view
-function usePick<V>(state: ProvidersState, stored: V): [V, (v: V) => boolean] {
-  const [picked, setPicked] = useState<V>();
-  useEffect(() => { setPicked(undefined); }, [state.view, state.error]);
-  const value = picked ?? stored;
-  return [value, v => { if (v === value) return false; setPicked(v); return true; }];
-}
-
 // The fast model (`fastModel` in providers.json): a cheap model for side jobs such as naming a session from its first
 // message. Unset is automatic, and a pick no longer usable reads as automatic, as the agent treats it
-function FastModelField({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const models = usableModels(state.view);
-  const stored = state.view.fastModel ?? '';
-  const [value, pick] = usePick(state, stored === FAST_MODEL_OFF || models.some(m => m.pick === stored) ? stored : '');
+function FastModelField({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
+  const models = usableModels(view);
+  const stored = view.fastModel ?? '';
+  const value = stored === FAST_MODEL_OFF || models.some(m => m.pick === stored) ? stored : '';
   const name = (m: (typeof models)[number]) => m.model.name?.trim() || m.model.id;
   const names = models.map(name);
-  const auto = models.find(m => m.pick === state.view.fastModelAuto);
+  const auto = models.find(m => m.pick === view.fastModelAuto);
   const options = [
     // Automatic and off carry a line glyph on the marks' column, so every row of the list leads with one.
     // Automatic names the model it lands on now
@@ -308,7 +300,7 @@ function FastModelField({ state, on }: { state: ProvidersState; on: SettingsHand
   return (
     <Field label={t('settings.agent.fastModel')} desc={t('settings.agent.fastModel.desc')}>
       <Select options={options} value={value} label={t('settings.agent.fastModel')}
-        onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'fastModel', pick: v || undefined }); }} />
+        onChange={v => { if (v !== value) on.providerAction?.({ kind: 'fastModel', pick: v || undefined }, true); }} />
     </Field>
   );
 }
@@ -320,24 +312,23 @@ const COMPACTION_KEYS: Record<CompactionStrategy, { label: MsgKey; desc: MsgKey 
   chunk: { label: 'settings.agent.compaction.chunk', desc: 'settings.agent.compaction.chunk.desc' },
 };
 
-function CompactionField({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const [strategy, pick] = usePick(state, compactionOf(state.view));
+function CompactionField({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
+  const strategy = compactionOf(view);
   return (
     // Both descriptions are laid out, so a pick never changes the row's height
     <Field label={t('settings.agent.compaction')} desc={<StableText current={strategy} items={COMPACTION_STRATEGIES.map(v => ({ key: v, text: t(COMPACTION_KEYS[v].desc) }))} />}>
       <Select options={COMPACTION_STRATEGIES.map(v => ({ value: v, label: t(COMPACTION_KEYS[v].label) }))} value={strategy} label={t('settings.agent.compaction')}
-        onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'compaction', strategy: v }); }} />
+        onChange={v => { if (v !== strategy) on.providerAction?.({ kind: 'compaction', strategy: v }, true); }} />
     </Field>
   );
 }
 
 // Raw mode in the mode menu (`rawMode`): off by default, since it is for talking to a model with nothing around it.
 // Open sessions pick up changes too; one already in Raw mode keeps it either way
-function RawModeField({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const [shown, pick] = usePick(state, !!state.view.rawMode);
+function RawModeField({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
   return (
     <Field label={t('settings.agent.rawMode')} desc={t('settings.agent.rawMode.desc')}>
-      <Switch checked={shown} onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'rawMode', on: v }); }} label={t('settings.agent.rawMode')} />
+      <Switch checked={!!view.rawMode} onChange={v => on.providerAction?.({ kind: 'rawMode', on: v }, true)} label={t('settings.agent.rawMode')} />
     </Field>
   );
 }
@@ -351,13 +342,13 @@ const SCRATCH_KEYS: Record<ScratchPlace, { label: MsgKey; desc: MsgKey }> = {
   off: { label: 'settings.agent.scratchFolder.off', desc: 'settings.agent.scratchFolder.off.desc' },
 };
 
-function ScratchFolderField({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const [place, pick] = usePick(state, scratchPlaceOf(state.view));
+function ScratchFolderField({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
+  const place = scratchPlaceOf(view);
   return (
     // Every description is laid out, so a pick never changes the row's height
     <Field label={t('settings.agent.scratchFolder')} desc={<StableText current={place} items={SCRATCH_PLACES.map(v => ({ key: v, text: t(SCRATCH_KEYS[v].desc) }))} />}>
       <Select options={SCRATCH_PLACES.map(v => ({ value: v, label: t(SCRATCH_KEYS[v].label) }))} value={place} label={t('settings.agent.scratchFolder')}
-        onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'scratchPlace', place: v }); }} />
+        onChange={v => { if (v !== place) on.providerAction?.({ kind: 'scratchPlace', place: v }, true); }} />
     </Field>
   );
 }
@@ -377,33 +368,33 @@ const WEB_KEY_FIELDS: Record<Exclude<WebSearchBackend, 'default'>, { label: MsgK
   deepseek: { label: 'settings.agent.webSearch.deepseekKey', placeholder: 'settings.agent.webSearch.deepseekKey.placeholder' },
 };
 
-function WebSearchFields({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const [backend, pick] = usePick(state, webSearchOf(state.view));
+function WebSearchFields({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
+  const backend = webSearchOf(view);
   return <>
     {/* Every description is laid out, so a pick never changes the picker row's height */}
     <Field label={t('settings.agent.webSearch')} desc={<StableText current={backend} items={WEB_SEARCH_BACKENDS.map(v => ({ key: v, text: t(WEB_SEARCH_KEYS[v].desc) }))} />}>
       <Select options={WEB_SEARCH_BACKENDS.map(v => ({ value: v, label: t(WEB_SEARCH_KEYS[v].label) }))} value={backend} label={t('settings.agent.webSearch')}
-        onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'webSearch', backend: v }); }} />
+        onChange={v => { if (v !== backend) on.providerAction?.({ kind: 'webSearch', backend: v }, true); }} />
     </Field>
-    {backend === 'jina' && <WebKeyField backend="jina" stored={!!state.view.webKeys?.includes('jina')} on={on} />}
-    {backend === 'deepseek' && <DeepSeekRows state={state} on={on} />}
+    {backend === 'jina' && <WebKeyField backend="jina" stored={!!view.webKeys?.includes('jina')} on={on} />}
+    {backend === 'deepseek' && <DeepSeekRows view={view} on={on} />}
   </>;
 }
 
 // Where DeepSeek's search goes: DeepSeek's own API (with the key row below) or a model source that serves the same
 // /v1/tools/search, such as a gateway, whose address and key are used. Sources with a key are offered, plus the one
 // already picked
-function DeepSeekRows({ state, on }: { state: ProvidersState; on: SettingsHandlers }) {
-  const [via, pick] = usePick(state, state.view.webSearchVia ?? '');
-  const sources = state.view.providers.filter(p => p.hasKey || p.id === via);
+function DeepSeekRows({ view, on }: { view: ProvidersView; on: SettingsHandlers }) {
+  const via = view.webSearchVia ?? '';
+  const sources = view.providers.filter(p => p.hasKey || p.id === via);
   const options = [{ value: '', label: t('settings.agent.webSearch.via.official') }, ...sources.map(p => ({ value: p.id, label: p.name || p.id }))];
   return (
     <>
       <Field label={t('settings.agent.webSearch.via')} desc={t('settings.agent.webSearch.via.desc')}>
         <Select options={options} value={via} label={t('settings.agent.webSearch.via')}
-          onChange={v => { if (pick(v)) on.providerAction?.({ kind: 'webSearch', backend: 'deepseek', via: v }); }} />
+          onChange={v => { if (v !== via) on.providerAction?.({ kind: 'webSearch', backend: 'deepseek', via: v }, true); }} />
       </Field>
-      {via === '' && <WebKeyField backend="deepseek" stored={!!state.view.webKeys?.includes('deepseek')} on={on} />}
+      {via === '' && <WebKeyField backend="deepseek" stored={!!view.webKeys?.includes('deepseek')} on={on} />}
     </>
   );
 }

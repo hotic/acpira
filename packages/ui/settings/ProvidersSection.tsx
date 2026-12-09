@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type K
 import { Eye, EyeOff, Globe, LoaderCircle, Plus, Server, Settings2 } from 'lucide-react';
 import { optionBrand } from '@acpira/shared/models';
 import {
-  BUILTIN_AGENT_ID, newModel, orderModels, syncListedModels,
+  newModel, orderModels, syncListedModels,
   type LocalSource, type ProbeOutcome, type Provider, type ProviderAction, type ProviderModel, type ProviderProbe, type ProvidersView, type ProviderView,
 } from '@acpira/shared/providers';
 import { Button, Chip, IconButton } from '../ui/Button';
@@ -15,6 +15,7 @@ import { blockItem, blockList, DangerAction, DialogBody, Dot, Field, FooterNote,
 import { modelDesc, ModelRow } from './ProviderModel';
 import { SortableRows } from './SortableRows';
 import type { SettingsHandlers } from './SettingsShell';
+import type { ProviderPicks } from './providerWrites';
 
 // The page's last providers view (error when the action that produced it failed) and the answers to its probes by id
 export interface ProvidersState {
@@ -23,7 +24,7 @@ export interface ProvidersState {
   probes?: Record<string, ProbeOutcome>;
   // Latest row edits stay visible until their ordered writes settle, even across dialog remounts.
   drafts?: Record<string, Provider>;
-  pending?: boolean;
+  picks?: ProviderPicks;
   settled?: ProviderAction;
 }
 
@@ -81,10 +82,6 @@ export function ProvidersSection({ state, on, detect }: { state?: ProvidersState
     before.current = undefined;
     listedOnSave.current = undefined;
   }, [state]);
-  // Refresh once the last write lands, not between queued snapshots of the same list.
-  useEffect(() => {
-    if (state?.settled && !state.pending && !state.error) on.refreshAgent(BUILTIN_AGENT_ID);
-  }, [state?.view, state?.pending, state?.settled, state?.error, on]);
   const act = (action: ProviderAction, form = false, optimistic = false) => {
     if (form) { formAction.current = action; setBusy(true); }
     on.providerAction?.(action, optimistic);
