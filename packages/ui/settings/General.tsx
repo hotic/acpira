@@ -49,6 +49,12 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         <Field label={t('settings.defaultAgent')} desc={t('settings.defaultAgent.desc')}>
           <Select options={agentOptions} value={pickDefaultAgent(agents, settings.defaultAgent)} onChange={v => on.setSetting('defaultAgent', v)} label={t('settings.defaultAgent')} />
         </Field>
+        {/* IDE shells open files in their own editor; the desktop app asks the system or an editor's command line */}
+        {desktop && (
+          <Field label={t('settings.openFilesWith')} desc={t('settings.openFilesWith.desc')}>
+            <Select<FileOpener> options={fileOpeners} value={settings.openFilesWith} onChange={v => on.setSetting('openFilesWith', v)} label={t('settings.openFilesWith')} />
+          </Field>
+        )}
         <Field label={t('settings.autoTitle')} desc={t('settings.autoTitle.desc')}>
           <Switch checked={settings.autoTitle} onChange={v => on.setSetting('autoTitle', v)} label={t('settings.autoTitle')} />
         </Field>
@@ -56,12 +62,6 @@ export function General({ settings, agents, on, onTour }: { settings: SettingsVi
         {!desktop && <Field label={t('settings.sessionScope')} desc={t('settings.sessionScope.desc')}>
           <Select<SessionScope> options={scopes} value={settings.sessionScope} onChange={v => on.setSetting('sessionScope', v)} label={t('settings.sessionScope')} />
         </Field>}
-        {/* IDE shells open files in their own editor; the desktop app asks the system or an editor's command line */}
-        {desktop && (
-          <Field label={t('settings.openFilesWith')} desc={t('settings.openFilesWith.desc')}>
-            <Select<FileOpener> options={fileOpeners} value={settings.openFilesWith} onChange={v => on.setSetting('openFilesWith', v)} label={t('settings.openFilesWith')} />
-          </Field>
-        )}
       </Section>
 
       <Section title={t('settings.group.input')}>

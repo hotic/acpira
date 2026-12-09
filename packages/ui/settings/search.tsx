@@ -43,7 +43,8 @@ const PLUGIN_KIND_ALIASES: Record<PluginKind, MsgKey[]> = {
 // pages (General.tsx, Appearance.tsx, …): an entry whose label is not on the page lands on the page's top
 function holds(page: SearchPage, desktop: boolean): MsgKey[] {
   switch (page) {
-    case 'general': return ['settings.group.basic', 'settings.language', 'settings.defaultAgent', 'settings.autoTitle', desktop ? 'settings.openFilesWith' : 'settings.sessionScope',
+    case 'general': return ['settings.group.basic', 'settings.language', 'settings.defaultAgent',
+      ...(desktop ? ['settings.openFilesWith', 'settings.autoTitle'] as const : ['settings.autoTitle', 'settings.sessionScope'] as const),
       'settings.group.input', 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.compaction.title', 'settings.autoCompact',
       'settings.compactAt', 'settings.group.run', 'settings.accountSwitch', 'settings.agentCpuCap', 'settings.agentPriority', 'settings.proxy',
       'settings.notifications.title', 'settings.notifySound', 'settings.notifySystem'];
