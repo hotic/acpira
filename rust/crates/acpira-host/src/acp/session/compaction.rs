@@ -40,6 +40,8 @@ pub(crate) struct CompactionState {
   pub completion: Option<CompactionCompletion>,
   /// The last turn was a live, successfully completed user turn: a late usage report may still trigger auto-compaction
   pub auto_eligible: bool,
+  /// A temporary native worker must release the session before another engine may take it.
+  pub(crate) native_exit: Option<oneshot::Receiver<()>>,
 }
 
 pub fn is_compact_command(text: &str) -> bool {
@@ -54,6 +56,7 @@ pub struct CompactionCompletion {
   text: String,
   release: Option<oneshot::Sender<()>>,
   pub tokens_after: Option<f64>,
+  pub(crate) native_stop: Option<oneshot::Sender<()>>,
 }
 
 impl CompactionCompletion {
@@ -66,6 +69,7 @@ impl CompactionCompletion {
       text: String::new(),
       release: None,
       tokens_after: None,
+      native_stop: None,
     }
   }
 
@@ -123,6 +127,7 @@ impl CompactionCompletion {
 
   /// RPC failure, process exit, or session disposal ends the local wait as well
   pub fn close(&mut self) {
+    self.native_stop.take();
     self.manual = false;
     self.pending.clear();
     if let Some(r) = self.release.take() {

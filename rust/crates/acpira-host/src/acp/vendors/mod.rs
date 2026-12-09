@@ -15,6 +15,7 @@ pub mod claude_workflow_log;
 pub mod claude_window;
 pub(crate) mod codex_notices;
 pub mod dispatch;
+pub(crate) mod droid_compact;
 pub(crate) mod droid_core;
 pub(crate) mod droid_retry;
 pub(crate) mod droid_usage;

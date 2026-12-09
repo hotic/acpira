@@ -167,6 +167,15 @@ impl AcpSession {
       self.log(&format!("agent title ignored: {head}"));
       u["title"] = Value::Null;
     }
+    // Droid resume re-emits last-call occupancy, even when the native worker just compacted those messages.
+    // Keep the stale mark until the figure changes or a new model turn supplies its own snapshot.
+    if self.vendor == Vendor::Droid && kind == "usage_update"
+      && (!c.phase.running || c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running))
+      && let Some(before) = c.state.usage.and_then(|v| v.compacted_from)
+      && u.get("used").and_then(Value::as_f64) == Some(before.0)
+    {
+      return;
+    }
     if self.vendor.corrects_window()
       && kind == "usage_update"
       && let Some(size) = u.get("size").and_then(Value::as_f64)

@@ -347,6 +347,8 @@ impl AcpSession {
       // So is a host skill's `/name` in a stand-in session (`local_run::skills`)
       let steerable = steerable
         && entry.is_none_or(|e| !crate::acp::local_run::skills::leads_with(&e.text, &c.host_skills, |n| c.state.commands.iter().any(|x| x.name == n)));
+      // A native Droid compaction needs an idle session. Do not send its spelling to the running model.
+      let steerable = steerable && entry.is_none_or(|e| !super::compaction::is_compact_command(&e.text) || Self::droid_compact_launch(&c).is_none());
       let steerable = steerable && entry.is_none_or(|e| self.vendor.steer_takes(&e.prepared.blocks));
       match entry {
         None => return Ok(()),

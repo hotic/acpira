@@ -2,6 +2,7 @@
 //! the automatic account switch and plan execution are further `impl AcpSession` blocks in sibling modules
 
 pub(super) mod droid;
+mod droid_compact;
 mod settle;
 
 use std::sync::Arc;
@@ -267,6 +268,9 @@ impl AcpSession {
     }
     let mut droid_cut = false;
     let result = match &turn.proc {
+      Some(p) if accepted.compacting && Self::droid_compact_launch(&self.core.lock()).is_some() => {
+        self.compact_droid(p, &turn, &text, &accepted).await
+      }
       Some(p) => {
         let mut params = self.prompt_params(turn.acp_id.as_deref(), blocks);
         // An agent that rewinds its own history (`edit::rewinds`) learns which user turn this prompt is, to rewind to

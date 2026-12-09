@@ -908,7 +908,7 @@ impl AcpSession {
   }
 
   pub(crate) fn can_compact_of(c: &Core) -> bool {
-    c.state.commands.iter().any(|x| x.name == "compact")
+    c.state.commands.iter().any(|x| x.name == "compact") || Self::droid_compact_launch(c).is_some()
   }
 
   /// A queued prompt can join the running turn: over `_session/steering` (`vendors::steering::supported`), or as a

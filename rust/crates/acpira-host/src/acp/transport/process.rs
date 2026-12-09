@@ -135,6 +135,8 @@ pub struct AgentProcess {
   pub pid: Option<u32>,
   /// Droid's actual session store, after the launch env and account overrides have been applied.
   pub(crate) droid_sessions: Option<PathBuf>,
+  /// Launch context for a native Droid operation on the same account, including a borrowed warm process.
+  pub(crate) droid_launch: Option<SpawnSpec>,
   /// The folders this child was told to keep the CLI's own files in (`OwnFiles::env_dirs`).
   pub(crate) own_dirs: Vec<PathBuf>,
   signals: Option<Signals>,
@@ -263,7 +265,7 @@ impl AgentProcess {
     let timeout = spec.init_timeout.unwrap_or(INIT_TIMEOUT);
     let mut exit_rx = exit_info_rx;
     let outcome = tokio::select! {
-      r = conn.request("initialize", spec.initialize_params) => r.map_err(anyhow::Error::new),
+      r = conn.request("initialize", spec.initialize_params.clone()) => r.map_err(anyhow::Error::new),
       seen = exit_rx.wait_for(|v| v.is_some()) => {
         let (code, signal) = seen.ok().and_then(|v| v.clone()).unwrap_or((None, None));
         let code = code.map(|c| c.to_string()).unwrap_or_else(|| "-".into());
@@ -276,6 +278,7 @@ impl AgentProcess {
         conn,
         init,
         pid,
+        droid_launch: spec.droid_sessions.as_ref().map(|_| spec.clone()),
         droid_sessions: spec.droid_sessions,
         own_dirs: spec.own_dirs,
         signals,
@@ -334,6 +337,7 @@ impl AgentProcess {
       conn,
       init,
       pid: None,
+      droid_launch: None,
       droid_sessions: None,
       own_dirs: vec![],
       signals: None,

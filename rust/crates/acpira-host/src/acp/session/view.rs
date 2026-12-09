@@ -353,6 +353,7 @@ impl AcpSession {
         // The plugins' slash commands join the agent's own in the menu, a stand-in CLI's skills on its host leading them
         let merged = self.plugin_commands(&c.state.commands, &c.plugin_state.menus);
         let merged = crate::acp::local_run::skills::with_commands(merged, &c.state.commands, &c.host_skills);
+        let merged = Self::with_droid_compact(&c, merged);
         let encoded: Arc<RawValue> = Arc::from(raw(merged.as_deref().unwrap_or(&c.state.commands)));
         c.head_cache.commands = Some((meta_rev, encoded.clone()));
         encoded

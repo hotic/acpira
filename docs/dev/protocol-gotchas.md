@@ -85,7 +85,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Compaction and context usage
 
-- ACP has no compact request, so auto-compaction sends the advertised `/compact` at a turn boundary; it never resizes the window or interrupts a prompt. Settings ride `_meta["acpira/compaction"]` per `session/prompt` for the built-in agent, which compacts inside the turn.
+- ACP has no compact request, so auto-compaction sends the advertised `/compact` at a turn boundary (Droid's native fallback: `agent-quirks.md`); it never resizes the window or interrupts a prompt. Settings ride `_meta["acpira/compaction"]` per `session/prompt` for the built-in agent, which compacts inside the turn.
 - `compactAtTokens` 0 is the model's own window (TS, Rust, Swift share the sentinel): the host compacts near the session's reported `size`, never while no size is known.
 - `usage_update` replaces the snapshot (Grok: polled `_x.ai/session/info`). Kimi 0.41.0 sends usage after acknowledging the prompt: auto-compaction holds the turn briefly for it.
 - A missing usage report never takes a transcript estimate (history still holds what the CLI compacted). A completed `/compact` with no new snapshot and no `Tokens after` (Devin) marks usage stale (`compactedFrom`).

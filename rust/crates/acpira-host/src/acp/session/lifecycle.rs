@@ -52,6 +52,8 @@ impl AcpSession {
     c.adapter_stale = false;
     c.credential_stale = false;
     let proc = c.proc.take()?;
+    let native_exit = c.compaction.native_exit.take();
+    if let Some(comp) = &mut c.compaction.completion { comp.native_stop.take(); }
     c.proc_gen += 1;
     c.perms.epoch += 1;
     c.peer = PeerTurn::default();
@@ -68,6 +70,7 @@ impl AcpSession {
         }
       }
       proc.kill().await;
+      if let Some(exit) = native_exit { let _ = exit.await; }
       if let Some(sid) = session_id {
         me.close_host_jobs(vec![sid]).await;
       }
