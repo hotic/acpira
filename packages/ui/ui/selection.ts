@@ -4,7 +4,8 @@
 //    `preventDefault()` on `mousedown` (apps/desktop/src/init.js), blocking the native clear on every engine.
 // 2. Under `contain: paint` / `content-visibility: auto` (transcript `[data-exchange]`, file viewer blocks) paired with
 //    `position: sticky` prompt cards, WebKit can leave ghost blue `::selection` pixels painted on some blocks even after
-//    the DOM selection has collapsed. Invalidate the text paint while keeping each block on its existing layer.
+//    the DOM selection has collapsed. Custom highlights can leave the same residue without a selectionchange event.
+//    Invalidate the text paint while keeping each block on its existing layer.
 
 const PRESERVE = '[data-quote-toolbar], [data-app-menus], [role="menu"], [role="menuitem"], [data-preserve-selection]';
 const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]';
@@ -118,24 +119,33 @@ function sameSelection(sel: Selection, snap: SelectionSnapshot): boolean {
     && sel.focusOffset === snap.focusOffset;
 }
 
-function selectedContained(sel: Selection | null): Set<HTMLElement> {
-  const out = new Set<HTMLElement>();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return out;
-  for (let i = 0; i < sel.rangeCount; i++) {
-    const range = sel.getRangeAt(i);
-    const start = elementOf(range.startContainer)?.closest<HTMLElement>(CONTAINED);
-    const end = elementOf(range.endContainer)?.closest<HTMLElement>(CONTAINED);
-    if (start) out.add(start);
-    if (end) out.add(end);
-    // Selections spanning multiple exchanges also cover every contained block in between
-    const common = elementOf(range.commonAncestorContainer);
-    if (common && !common.closest(CONTAINED) && typeof common.querySelectorAll === 'function') {
-      for (const el of common.querySelectorAll<HTMLElement>(CONTAINED)) {
-        if (typeof range.intersectsNode === 'function' && range.intersectsNode(el)) out.add(el);
-      }
+function addContained(range: Range, out: Set<HTMLElement>) {
+  const start = elementOf(range.startContainer)?.closest<HTMLElement>(CONTAINED);
+  const end = elementOf(range.endContainer)?.closest<HTMLElement>(CONTAINED);
+  if (start) out.add(start);
+  if (end) out.add(end);
+  // Selections spanning multiple exchanges also cover every contained block in between
+  const common = elementOf(range.commonAncestorContainer);
+  if (common && !common.closest(CONTAINED) && typeof common.querySelectorAll === 'function') {
+    for (const el of common.querySelectorAll<HTMLElement>(CONTAINED)) {
+      if (typeof range.intersectsNode === 'function' && range.intersectsNode(el)) out.add(el);
     }
   }
+}
+
+function selectedContained(sel: Selection | null): Set<HTMLElement> {
+  const out = new Set<HTMLElement>();
+  if (sel && !sel.isCollapsed) {
+    for (let i = 0; i < sel.rangeCount; i++) addContained(sel.getRangeAt(i), out);
+  }
   return out;
+}
+
+const rangeRepaints = new WeakMap<Document, (range: Range) => void>();
+
+// A custom highlight owns its range independently of the document selection.
+export function repaintClearedRange(doc: Document, range: Range) {
+  rangeRepaints.get(doc)?.(range);
 }
 
 export function fixStaleSelection(doc: Document = document, options?: SelectionFixOptions): () => void {
@@ -243,12 +253,18 @@ export function fixStaleSelection(doc: Document = document, options?: SelectionF
 
   const cancelPending = () => { pending = undefined; };
 
+  if (webkit) rangeRepaints.set(doc, range => {
+    const contained = new Set<HTMLElement>();
+    addContained(range, contained);
+    nudgeRepaint(contained);
+  });
   doc.addEventListener('mousedown', onMouseDown, true);
   doc.addEventListener('mouseup', onMouseUp, true);
   doc.addEventListener('dragstart', cancelPending, true);
   doc.addEventListener('selectionchange', syncTracked);
 
   return () => {
+    rangeRepaints.delete(doc);
     doc.removeEventListener('mousedown', onMouseDown, true);
     doc.removeEventListener('mouseup', onMouseUp, true);
     doc.removeEventListener('dragstart', cancelPending, true);

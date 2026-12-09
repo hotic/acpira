@@ -6,6 +6,7 @@ import { usePluginPieces } from '../pluginSlots';
 import { runPluginAction } from '../plugins/MessageActions';
 import { cn } from '../ui/cn';
 import { Popover, ShellLayerContext } from '../ui/Popover';
+import { repaintClearedRange } from '../ui/selection';
 import { useMorph } from '../ui/useMorph';
 import { CommentEditor } from './Quotes';
 import { updateMainComposer } from './useComposerDraft';
@@ -17,15 +18,7 @@ interface Picked {
   text: string;
 }
 
-// The quote stays painted while focus sits in the comment field (the document selection moves there): a CSS custom highlight,
-// styled like ::selection in base.css. Engines without the Highlight API simply lose the paint
 const HIGHLIGHT = 'acpira-quote';
-function paint(range?: Range) {
-  const registry = (globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights;
-  const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-  if (!registry || !Highlight) return;
-  if (range) registry.set(HIGHLIGHT, new Highlight(range)); else registry.delete(HIGHLIGHT);
-}
 
 // The selection bar's buttons, Acpira's own and the plugins' (selection.actions) alike
 const BAR_BUTTON = 'inline-flex h-ctl-sm items-center gap-1 rounded-sm px-2 text-3 font-medium text-fg-1 outline-none transition-colors hover:bg-active focus-visible:bg-active [&_svg]:size-icon [&_svg]:text-fg-3';
@@ -103,13 +96,24 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
     };
   }, [root]);
 
-  useEffect(() => () => paint(), []);
+  const range = picked?.range;
+  useLayoutEffect(() => {
+    if (!added || !range) return;
+    // The custom highlight keeps the quote painted while the comment field has focus.
+    const registry = (globalThis.CSS as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+    const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    if (!registry || !Highlight) return;
+    registry.set(HIGHLIGHT, new Highlight(range));
+    return () => {
+      registry.delete(HIGHLIGHT);
+      repaintClearedRange(document, range);
+    };
+  }, [added, range]);
 
   // The toolbar belongs to the transcript, so it lives in a clip layer over the thread instead of the shell layer: the composer
   // dock below and the header above are outside the layer, and its top edge follows the bottom of the prompt card of the exchange
   // holding the quote (stuck or not), so neither the composer nor the prompt card is ever covered by it
   const layer = useRef<HTMLDivElement>(null);
-  const range = picked?.range;
   useLayoutEffect(() => {
     // Check `range` before `offsetParent` so initial mount / idle renders never force a synchronous layout.
     if (!range) return;
@@ -190,7 +194,6 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
   }, [range, root, added]);
 
   const close = () => {
-    paint();
     previewing.current = false;
     setAdded(undefined);
     setPicked(undefined);
@@ -198,8 +201,9 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
   const add = () => {
     if (!picked) return;
     const quote: QuoteDraft = { kind: 'quote', text: picked.text };
+    // Hand off from the native selection before focusing the editor, so the two highlights never overlap.
+    document.getSelection()?.removeAllRanges();
     updateMainComposer(d => [...d, quote]);
-    paint(picked.range);
     setAdded(quote);
   };
   const share = () => {

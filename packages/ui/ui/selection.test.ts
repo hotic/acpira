@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fixStaleSelection, isSelectAllKey, selectElementContents, type SelectAllKeyLike } from './selection';
+import { fixStaleSelection, isSelectAllKey, repaintClearedRange, selectElementContents, type SelectAllKeyLike } from './selection';
 
 interface FakeElement {
   nodeType: 1;
@@ -386,6 +386,24 @@ describe('fixStaleSelection', () => {
     nonWebkit.flushRaf();
     expect(ex.style.textShadow).toBe('');
     nonWebkit.dispose();
+  });
+
+  it.each([true, false])('repaints a removed custom highlight independently of the native selection (WebKit: %s)', webkit => {
+    const h = makeHarness(webkit);
+    const exchange = makeElement({ matches: ['[data-exchange]'] });
+    const unrelated = makeElement({ matches: ['[data-exchange]'] });
+    const text = makeElement({ parent: exchange });
+    const range = { startContainer: text, endContainer: text, commonAncestorContainer: text } as unknown as Range;
+    h.selectRange(makeElement({ parent: unrelated }));
+
+    repaintClearedRange(h.doc, range);
+    h.flushRaf();
+    expect(exchange.style.textShadow).toBe(webkit ? '0 0 0 transparent' : '');
+    expect(unrelated.style.textShadow).toBe('');
+    expect(h.removeAllRanges).not.toHaveBeenCalled();
+    h.flushRaf();
+    expect(exchange.style.textShadow).toBe('');
+    h.dispose();
   });
 
   it('restores inline styles if disposed mid-repaint', () => {
