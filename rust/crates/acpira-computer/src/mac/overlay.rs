@@ -245,6 +245,8 @@ pub fn run_main() -> ! {
     let _: () = msg_send![window, setHasShadow: false];
     let _: () = msg_send![window, setIgnoresMouseEvents: true];
     let _: () = msg_send![window, setReleasedWhenClosed: false];
+    // The layers own the idle fade; an AppKit order-in/out animation would lag a rapid change of target.
+    let _: () = msg_send![window, setAnimationBehavior: 2isize];
     // Stationary + ignores-cycle + full-screen auxiliary: not in Mission Control or the window cycle.
     let _: () = msg_send![window, setCollectionBehavior: (1usize << 4) | (1usize << 6) | (1usize << 8)];
 

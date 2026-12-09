@@ -48,8 +48,7 @@ All in `private.rs`, resolved at run time. Facts verified on macOS 26 and 27 by 
 
 ## Overlay
 
-- A transparent click-through window ordered directly above the target window (`NSWindowAbove` relative to its id), not above everything: what covers the target covers the frame and pointer too.
-- Ordering relative to another process's window neither attaches to its geometry nor survives that window being raised. While visible, follow the id's WindowServer bounds and stacking order; a hidden, minimized or off-Space window loses its overlay. On macOS 27.2 AppKit also constrains a borderless window's transparent margin below the menu bar on order-in unless `constrainFrameRect:toScreen:` permits it.
+- `NSWindowAbove` relative to the target neither tracks its bounds nor survives a raise. Follow the visible id in WindowServer; let the canvas margin extend under the menu bar (`constrainFrameRect:toScreen:`), or AppKit shifts the frame down on order-in.
 - The pointer is one bitmap from `paint.rs` on every system (macOS shows it as a layer's contents), so its look changes in one place. A test binary that makes a Core Graphics bitmap context stalls for minutes: the main bundle lookup lists `target/debug/deps`.
 - In one `act`, every step that lands somewhere except the last is shown by a clone flying in from outside the window; the agent's own pointer takes the last. `core.rs` marks the steps, `motion.rs` holds the curve and timing both systems draw with, so macOS and Windows move alike.
 - objc2 cannot send `functionWithControlPoints::::` (unnamed selector parts), so macOS moves are keyframe animations sampled from `motion.rs` rather than a timing function.

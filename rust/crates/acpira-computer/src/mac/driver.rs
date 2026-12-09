@@ -166,14 +166,7 @@ impl Mac {
       window.hash(&mut hasher);
       hasher.finish() | (1 << 63)
     });
-    Window {
-      elem: window.clone(),
-      key,
-      handle,
-      title: ax::text(at(0)).unwrap_or("").to_string(),
-      frame,
-      minimized: matches!(at(3), Some(Value::Bool(true))),
-    }
+    Window { elem: window.clone(), key, handle, title: ax::text(at(0)).unwrap_or("").to_string(), frame, minimized: matches!(at(3), Some(Value::Bool(true))) }
   }
 
   /// Shows where a step lands, when the user can see the window. Never blocks: the overlay animates on the main
@@ -400,17 +393,9 @@ impl Mac {
   fn overlay_op(request: &Json) -> Json {
     let number = |key: &str| request[key].as_f64().unwrap_or(0.0);
     match request["op"].as_str() {
-      Some("frame") => {
-        overlay::send(overlay::Command::Frame { window_id: number("window_id") as u32, radius: request["radius"].as_f64().unwrap_or(16.0) })
-      }
-      Some("pointer") => overlay::send(overlay::Command::Pointer {
-        at: overlay::Point { x: number("x"), y: number("y") },
-        click: request["click"].as_bool().unwrap_or(false),
-      }),
-      Some("clone") => overlay::send(overlay::Command::Clone {
-        at: overlay::Point { x: number("x"), y: number("y") },
-        click: request["click"].as_bool().unwrap_or(false),
-      }),
+      Some("frame") => overlay::send(overlay::Command::Frame { window_id: number("window_id") as u32, radius: request["radius"].as_f64().unwrap_or(16.0) }),
+      Some("pointer") => overlay::send(overlay::Command::Pointer { at: overlay::Point { x: number("x"), y: number("y") }, click: request["click"].as_bool().unwrap_or(false) }),
+      Some("clone") => overlay::send(overlay::Command::Clone { at: overlay::Point { x: number("x"), y: number("y") }, click: request["click"].as_bool().unwrap_or(false) }),
       _ => overlay::send(overlay::Command::Hide),
     }
     json!({"ok": true})
