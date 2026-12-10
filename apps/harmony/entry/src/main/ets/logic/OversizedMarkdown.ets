@@ -139,8 +139,19 @@ function fenceSlices(source: string, body: number, end: number, fence: Fence, ou
   } while (start < end);
 }
 
+let lastSliceSource: string = '';
+let lastSlices: StaticSlice[] = [];
+
 /** The context scan is forward-only; code contents skip the Markdown line scan entirely. */
 export function staticMarkdownSlices(source: string): StaticSlice[] {
+  if (source.length > 0 && source === lastSliceSource) return lastSlices;
+  const result: StaticSlice[] = planStaticMarkdownSlices(source);
+  lastSliceSource = source;
+  lastSlices = result;
+  return result;
+}
+
+function planStaticMarkdownSlices(source: string): StaticSlice[] {
   if (!CONTEXT_LINE.test(source)) return plainStaticSlices(source);
   const slices: StaticSlice[] = [];
   const list: StaticList = new StaticList();

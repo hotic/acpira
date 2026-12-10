@@ -304,9 +304,17 @@ function measureRenderPass(mod, model, rowSource, proseInstances, view, { parseV
 
   if (parseVisible) {
     // Parse visible viewport agent/reply rows (tail on open/warm-switch, head when loadEarlier prepends) including lazy slices.
-    const replyRows = rows.filter(r => (r?.piece?.blocks?.length ?? 0) > 0 || r?.turn?.role === 'agent');
+    const replyRows = rows.filter(r => r?.piece?.slice !== undefined || (r?.piece?.blocks?.length ?? 0) > 0 || r?.turn?.role === 'agent');
     const visible = inspectHead ? replyRows.slice(0, 6) : replyRows.slice(-6);
     for (const row of visible) {
+      if (row?.piece?.slice !== undefined && typeof mod.MarkdownMod.parseMarkdownSlice === 'function') {
+        const realized = mod.MarkdownMod.parseMarkdownSlice(row.piece.slice);
+        visibleParsedCount += realized.length;
+        for (const rb of realized) {
+          if (rb?.kind === 'code') mod.ProseMod.codeRuns(rb.text, rb.lang);
+        }
+        continue;
+      }
       const blocks = row?.piece?.blocks ?? [];
       for (const b of blocks) {
         const realized = materializeBlock(mod, b);
@@ -320,6 +328,7 @@ function measureRenderPass(mod, model, rowSource, proseInstances, view, { parseV
           const prose = new mod.ProseMod.Prose();
           prose.markdown = tb.markdown ?? '';
           prose.streaming = tb.streaming === true;
+          if ('streamBlock' in prose) prose.streamBlock = tb;
           const pBlocks = prose.blocks ?? [];
           const pick = inspectHead ? pBlocks.slice(0, 2) : pBlocks.slice(-2);
           for (const b of pick) {
