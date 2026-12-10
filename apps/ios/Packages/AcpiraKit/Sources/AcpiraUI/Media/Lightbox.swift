@@ -121,6 +121,7 @@ struct Lightbox: View {
   /// The swipe-down's progress, 0 at rest
   @State private var pull: CGFloat = 0
   @State private var bars = true
+  @State private var sharing = false
   /// The tapped picture alone until the session's other images join it on appear
   @State private var pages: [LightboxPage]
   @State private var index = 0
@@ -151,12 +152,13 @@ struct Lightbox: View {
           }
           if let current {
             ToolbarItem(placement: .primaryAction) {
-              let image = Image(decorative: current.cgImage, scale: 1)
-              ShareLink(item: image, preview: SharePreview(Text(web: name ?? t("common.image")), image: image)) {
-                Label { Text(web: t("mobile.share")) } icon: { Image(systemName: "square.and.arrow.up") }
+              if #available(iOS 26, macOS 26, *) {
+                let image = Image(decorative: current.cgImage, scale: 1)
+                ShareLink(item: image, preview: SharePreview(Text(web: name ?? t("common.image")), image: image)) { shareLabel }
+              } else {
+                Button { sharing = true } label: { shareLabel }
+                  .barButtonBase()
               }
-              .labelStyle(.iconOnly)
-              .barButtonBase()
             }
           }
         }
@@ -165,6 +167,15 @@ struct Lightbox: View {
         .containerBackground(.clear, for: .navigation)
         #endif
     }
+    #if os(iOS)
+    // Present from the lightbox itself. On iOS 18 a toolbar ShareLink asked the chat's controller to present,
+    // which UIKit refused because that controller was already presenting this full-screen cover.
+    .sheet(isPresented: $sharing) {
+      if let current {
+        ShareSheet(image: UIImage(cgImage: current.cgImage)).presentationDetents([.medium, .large])
+      }
+    }
+    #endif
     .environment(\.colorScheme, .dark)
     .presentationBackground(.clear)
     .allowsHitTesting(!closing)
@@ -177,6 +188,11 @@ struct Lightbox: View {
         if !closing { chrome = true }
       }
     }
+  }
+
+  private var shareLabel: some View {
+    Label { Text(web: t("mobile.share")) } icon: { Image(systemName: "square.and.arrow.up") }
+      .labelStyle(.iconOnly)
   }
 
   @ViewBuilder private var pager: some View {

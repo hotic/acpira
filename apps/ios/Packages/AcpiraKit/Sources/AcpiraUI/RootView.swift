@@ -165,12 +165,16 @@ public struct RootView: View {
           WelcomeFlow(start: options.welcome, onDone: endWelcome)
             .environment(model)
             .environment(\.pairing, pairing)
-            .preferredColorScheme(scheme)
             .environment(\.motionEnabled, options.motion && motion)
             .tint(Palette.fg1)
             .transition(.opacity)
         }
       }
+      #if canImport(UIKit)
+      .background { WindowTheme(scheme: scheme) }
+      #else
+      .preferredColorScheme(scheme)
+      #endif
       .animation(options.motion && motion ? Motion.ease : nil, value: welcoming)
       .onChange(of: pairing?.loaded, initial: true) { _, _ in startWelcome() }
     }
@@ -359,7 +363,6 @@ public struct RootView: View {
         _ = model.openLink(url)
       }
     }
-    .preferredColorScheme(scheme)
     .environment(\.motionEnabled, options.motion && motion)
     .environment(\.processPrefs, ProcessPrefs(hidden: ProcessPrefs.hidden(hiddenSteps), stepIcons: stepIcons,
                                                keepProcess: keepProcess, toolInput: toolInput))
@@ -462,11 +465,37 @@ private struct PathWatcher: View {
 }
 
 #if canImport(UIKit)
-/// The system share sheet for an exported file
+/// Set the theme on the window: an open sheet keeps its old scheme when only the presenting view's preference changes.
+/// A nil scheme clears the override so the window and its sheets follow subsequent system changes too.
+private struct WindowTheme: UIViewRepresentable {
+  let scheme: ColorScheme?
+
+  final class Anchor: UIView {
+    var style: UIUserInterfaceStyle = .unspecified { didSet { apply() } }
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      apply()
+    }
+
+    private func apply() {
+      guard let window, window.overrideUserInterfaceStyle != style else { return }
+      window.overrideUserInterfaceStyle = style
+    }
+  }
+
+  func makeUIView(context: Context) -> Anchor { Anchor() }
+  func updateUIView(_ view: Anchor, context: Context) { view.style = UIUserInterfaceStyle(scheme) }
+}
+
+/// The system share sheet for an exported file or the lightbox's current image
 struct ShareSheet: UIViewControllerRepresentable {
-  let url: URL
+  private let item: Any
+  init(url: URL) { item = url }
+  init(image: UIImage) { item = image }
+
   func makeUIViewController(context: Context) -> UIActivityViewController {
-    UIActivityViewController(activityItems: [url], applicationActivities: nil)
+    UIActivityViewController(activityItems: [item], applicationActivities: nil)
   }
   func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
