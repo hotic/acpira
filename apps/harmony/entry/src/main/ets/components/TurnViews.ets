@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { WebMetrics, Metrics } from '../design/Tokens';
-import { AgentBlock, Turn } from '../wire/Wire';
+import { AgentBlock, QueuedPrompt, Turn } from '../wire/Wire';
 import { asTurn, Attachment, Block, SubagentSummary, TurnX } from '../wire/Blocks';
 import {
   clockStart, CodexSplit, elapsedLabel, FoldPart, groupProcess, LiveActivity, liveActivity, observed, PlanSection,
@@ -14,6 +14,7 @@ import { Bubble } from './Bubble';
 import { PermissionCard, PlanDocumentCard, showsTurnActions, TurnActions } from './Cards';
 import { Prose, ProsePiece, ProseSelection } from './Prose';
 import { ReplyPiece, REPLY_SPLIT_MINIMUM, splitSettledReply } from '../logic/ReplyPieces';
+import { MdBlock, parseMarkdownSlice } from '../logic/Markdown';
 import { earlierTurns, SessionView } from '../wire/Wire';
 import { turnKey } from '../store/Thread';
 import { captureShare, shareBlocks, shareMeta, SharePayload, SharePreview } from './ShareCard';
@@ -309,7 +310,7 @@ struct CodexMessage {
       }
       ForEach(this.split.reply, (b: Block) => {
         if ((b.markdown ?? '').trim().length > 0) {
-          Prose({ markdown: b.markdown ?? '', streaming: b.streaming === true, onScreenshot: this.onScreenshot })
+          Prose({ markdown: b.markdown ?? '', streaming: b.streaming === true, streamBlock: b, onScreenshot: this.onScreenshot })
         }
       }, (b: Block, i: number) => `${i}:${blockSig(b)}`)
       // A compaction run after the reply was written: a status row under it, outside the fold
@@ -489,78 +490,99 @@ export class ThreadRow {
   pullInner: boolean = false;
   turn: Turn | undefined = undefined;
   split: CodexSplit | undefined = undefined;
-  placement: Placement | undefined = undefined;
   piece: ReplyPiece | undefined = undefined;
   markdown: string = '';
   hasTools: boolean = false;
 }
 
-/** Flattens a SessionView into LazyForEach rows, slicing long settled replies into ReplyPieces */
+interface SettledRows {
+  at: number;
+  hidden: string;
+  nodes: SubagentSummary[];
+  rows: ThreadRow[];
+}
+
+const settledRows: WeakMap<Turn, SettledRows> = new WeakMap<Turn, SettledRows>();
+const nodesByTurn: WeakMap<SubagentSummary[], Map<number, SubagentSummary[]>> =
+  new WeakMap<SubagentSummary[], Map<number, SubagentSummary[]>>();
+const NO_NODES: SubagentSummary[] = [];
+
+function groupNodes(nodes: SubagentSummary[]): Map<number, SubagentSummary[]> {
+  const hit: Map<number, SubagentSummary[]> | undefined = nodesByTurn.get(nodes);
+  if (hit !== undefined) return hit;
+  const grouped: Map<number, SubagentSummary[]> = new Map<number, SubagentSummary[]>();
+  for (const node of nodes) {
+    let list: SubagentSummary[] | undefined = grouped.get(node.turnIndex);
+    if (list === undefined) {
+      list = [];
+      grouped.set(node.turnIndex, list);
+    }
+    list.push(node);
+  }
+  nodesByTurn.set(nodes, grouped);
+  return grouped;
+}
+
+/** Rows depend only on placement; the head observes current node details through ThreadContext. */
+function sameNodeLayout(a: SubagentSummary[], b: SubagentSummary[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i: number = 0; i < a.length; i++) {
+    if (a[i].id !== b[i].id || a[i].parentId !== b[i].parentId) return false;
+  }
+  return true;
+}
+
+function wholeTurnRow(turn: Turn, at: number, key: string): ThreadRow {
+  const row: ThreadRow = new ThreadRow();
+  row.kind = turn.role === 'user' ? 'user' : 'agentWhole';
+  row.key = key;
+  row.turnAt = at;
+  row.turn = turn;
+  return row;
+}
+
+/** Flattens a SessionView into LazyForEach rows, reusing the rows of each unchanged settled turn. */
 export function buildThreadRows(view: SessionView | undefined, allSubagents: SubagentSummary[], hidden: string[]): ThreadRow[] {
   const out: ThreadRow[] = [];
   if (view === undefined) {
     return out;
   }
-  const ahead = earlierTurns(view);
-  const cutBlocks = view.earlier?.blocks ?? 0;
+  const ahead: number = earlierTurns(view);
+  const cutBlocks: number = view.earlier?.blocks ?? 0;
   if (view.earlier !== undefined) {
-    const lead = new ThreadRow();
+    const lead: ThreadRow = new ThreadRow();
     lead.kind = 'earlier';
     lead.key = 'earlier';
     out.push(lead);
   }
-  const turns = view.turns;
-  const subagentsByTurn = new Map<number, SubagentSummary[]>();
-  for (const node of allSubagents) {
-    const idx = node.turnIndex;
-    if (idx === undefined) {
+  const turns: Turn[] = view.turns;
+  const grouped: Map<number, SubagentSummary[]> = groupNodes(allSubagents);
+  const hiddenSig: string = hidden.join('\u0000');
+  for (let i: number = 0; i < turns.length; i++) {
+    const turn: Turn = turns[i];
+    const at: number = ahead + i;
+    const isAgent: boolean = turn.role === 'agent';
+    if (isAgent && ((view.running && i === turns.length - 1) || (i === 0 && cutBlocks > 0))) {
+      out.push(wholeTurnRow(turn, at, turnKey(turn, at)));
       continue;
     }
-    let list = subagentsByTurn.get(idx);
-    if (list === undefined) {
-      list = [];
-      subagentsByTurn.set(idx, list);
+    const nodes: SubagentSummary[] = isAgent ? (grouped.get(at) ?? NO_NODES) : NO_NODES;
+    let memo: SettledRows | undefined = settledRows.get(turn);
+    if (memo === undefined || memo.at !== at || memo.hidden !== hiddenSig || !sameNodeLayout(memo.nodes, nodes)) {
+      const key: string = turnKey(turn, at);
+      const sliced: ThreadRow[] | undefined = isAgent ? sliceSettledHarmonyTurn(turn, at, key, nodes, hidden) : undefined;
+      memo = { at: at, hidden: hiddenSig, nodes: nodes, rows: sliced ?? [wholeTurnRow(turn, at, key)] };
+      settledRows.set(turn, memo);
     }
-    list.push(node);
+    for (const row of memo.rows) out.push(row);
   }
 
-  for (let i = 0; i < turns.length; i++) {
-    const turn = turns[i];
-    const at = ahead + i;
-    const baseKey = turnKey(turn, at);
-    if (turn.role === 'user') {
-      const row = new ThreadRow();
-      row.kind = 'user';
-      row.key = baseKey;
-      row.turnAt = at;
-      row.turn = turn;
-      out.push(row);
-      continue;
-    }
-    const isLast = i === turns.length - 1;
-    const isLive = view.running && isLast;
-    const isCut = i === 0 && cutBlocks > 0;
-    if (!isLive && !isCut) {
-      const sliced = sliceSettledHarmonyTurn(turn, at, baseKey, subagentsByTurn.get(at) ?? [], hidden);
-      if (sliced !== undefined) {
-        for (const r of sliced) {
-          out.push(r);
-        }
-        continue;
-      }
-    }
-    const row = new ThreadRow();
-    row.kind = 'agentWhole';
-    row.key = baseKey;
-    row.turnAt = at;
-    row.turn = turn;
-    out.push(row);
-  }
-
-  if ((view.queued ?? []).length > 0) {
-    const q = new ThreadRow();
+  const queued: QueuedPrompt[] = view.queued ?? [];
+  if (queued.length > 0) {
+    const q: ThreadRow = new ThreadRow();
     q.kind = 'queue';
-    q.key = `queue:${(view.queued ?? []).map((item) => `${item.id}:${item.sending === true}`).join(',')}`;
+    q.key = `queue:${queued.map((item: QueuedPrompt): string => `${item.id}:${item.sending === true}`).join(',')}`;
     q.turnAt = -2;
     out.push(q);
   }
@@ -574,10 +596,10 @@ function sliceSettledHarmonyTurn(
   turnNodes: SubagentSummary[],
   hidden: string[],
 ): ThreadRow[] | undefined {
-  const tx = asTurn(turn);
-  const blocks = (turn.blocks ?? []) as Block[];
-  const delegated = delegatedIds(blocks, turnNodes);
-  const sections = splitPlanSections(blocks, delegated);
+  const tx: TurnX = asTurn(turn);
+  const blocks: Block[] = (turn.blocks ?? []) as Block[];
+  const delegated: Set<string> = delegatedIds(blocks, turnNodes);
+  const sections: PlanSection[] = splitPlanSections(blocks, delegated);
   if (sections.length !== 1 || sections[0].plan !== undefined) {
     return undefined;
   }
@@ -620,7 +642,6 @@ function sliceSettledHarmonyTurn(
     r.pullInner = false;
     r.turn = turn;
     r.split = split;
-    r.placement = placement;
     r.hasTools = hasTools;
     rows.push(r);
     first = false;
@@ -631,7 +652,7 @@ function sliceSettledHarmonyTurn(
     if (pieces.length === 0) {
       const r = new ThreadRow();
       r.kind = 'agentReply';
-      r.key = `${baseKey}:b${bIdx}`;
+      r.key = `${baseKey}:b${bIdx}:${first}`;
       r.turnAt = at;
       r.pullInner = !first;
       r.turn = turn;
@@ -642,7 +663,7 @@ function sliceSettledHarmonyTurn(
       pieces.forEach((p: ReplyPiece, pIdx: number) => {
         const r = new ThreadRow();
         r.kind = 'agentReply';
-        r.key = `${baseKey}:b${bIdx}p${pIdx}`;
+        r.key = `${baseKey}:b${bIdx}p${pIdx}:${first}`;
         r.turnAt = at;
         r.pullInner = !first;
         r.turn = turn;
@@ -671,7 +692,6 @@ export struct AgentHeadItem {
   @Param index: number = 0;
   @Param scope: string = '';
   @Param split: CodexSplit = new CodexSplit();
-  @Param placement: Placement = new Placement();
   @Param hasTools: boolean = false;
   @Param thread: ThreadContext = new ThreadContext();
   @Param now: () => number = () => Date.now();
@@ -680,6 +700,12 @@ export struct AgentHeadItem {
   @Computed
   get sidekick(): SidekickModels {
     return sidekickModels(this.thread.controls, this.thread.agent);
+  }
+
+  @Computed
+  get placement(): Placement {
+    const nodes: SubagentSummary[] = groupNodes(this.thread.subagents).get(this.index) ?? NO_NODES;
+    return placeNodes(nodes, delegatedIds((this.turn.blocks ?? []) as Block[], nodes));
   }
 
   build() {
@@ -744,11 +770,17 @@ export struct AgentReplyPieceItem {
     SharePreview({ picture: this.shot, onClose: () => { this.shot = undefined; } })
   }
 
+  @Computed
+  get blocks(): MdBlock[] {
+    const source: string | undefined = this.piece?.source;
+    return source === undefined ? (this.piece?.blocks ?? []) : parseMarkdownSlice(source);
+  }
+
   build() {
     Column() {
       if (this.piece !== undefined) {
         ProsePiece({
-          blocks: this.piece.blocks, firstInReply: this.piece.first,
+          blocks: this.blocks, firstInReply: this.piece.first,
           onScreenshot: (selection: ProseSelection) => this.share(selection)
         })
       } else {

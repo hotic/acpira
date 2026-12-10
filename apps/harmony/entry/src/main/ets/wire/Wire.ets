@@ -103,6 +103,7 @@ export interface AgentBlock {
   // text
   markdown?: string;
   streaming?: boolean;
+  endedAt?: number;
   // thought
   text?: string;
   // tool_call
@@ -189,6 +190,10 @@ export interface SessionPatch {
   turns: Turn[];
   keepBlocks?: number;
   blocks?: AgentBlock[];
+  textAppend?: string;
+  /** true starts streaming, false removes the field, and 'sealed' sets it to explicit false */
+  textStreaming?: boolean | string;
+  textEndedAt?: number;
 }
 
 /** protocol.ts SessionsPatch: runs of the new list, `[from, count]` copied from the held list or a new entry */
@@ -256,6 +261,8 @@ export interface HostMsg {
   agents?: AgentInfo[];
   accounts?: AccountInfo[];
   session?: SessionView;
+  /** Cold session views the engine no longer keeps as patch bases */
+  evicted?: string[];
   text?: string;
   /** `sessionUnavailable`: the session picked and the engine's sentence for why it cannot be shown */
   id?: string;
@@ -302,27 +309,67 @@ export interface SidecarMsg {
   features?: string[];
 }
 
+// Only a wire text delta proves append-only lineage. A replacement block starts a new stream state.
+export class TextLineage {}
+const textLineages: WeakMap<AgentBlock, TextLineage> = new WeakMap<AgentBlock, TextLineage>();
+
+export function textLineage(block: AgentBlock): TextLineage {
+  let line: TextLineage | undefined = textLineages.get(block);
+  if (line === undefined) {
+    line = new TextLineage();
+    textLineages.set(block, line);
+  }
+  return line;
+}
+
 /** The view a patch leads to, or undefined when the app does not hold the view it was computed against (then resync) */
 export function applySessionPatch(current: SessionView | undefined, p: SessionPatch): SessionView | undefined {
-  if (current === undefined || current.id !== p.id || current.rev !== p.base || current.turns.length < p.keep) {
+  if (current === undefined || current.id !== p.id || current.rev !== p.base ||
+    !Number.isSafeInteger(p.keep) || p.keep < 0 || current.turns.length < p.keep) {
     return undefined;
   }
+  // Loading history moves the window without advancing rev. An absent window is not an explicit zero window.
+  if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) {
+    return undefined;
+  }
+  const delta: boolean = p.textAppend !== undefined || p.textStreaming !== undefined || p.textEndedAt !== undefined;
   const tail: Turn[] = p.turns.slice();
-  if (p.keepBlocks !== undefined) {
+  const keep: number | undefined = p.keepBlocks;
+  if (keep !== undefined) {
     const base: Turn | undefined = current.turns[p.keep];
     const head: Turn | undefined = tail[0];
-    if (base === undefined || head === undefined || base.role !== 'agent' || head.role !== 'agent') {
+    if (base?.role !== 'agent' || head?.role !== 'agent') {
       return undefined;
     }
     const kept: AgentBlock[] = base.blocks ?? [];
-    if (kept.length < p.keepBlocks) {
+    if (!Number.isSafeInteger(keep) || keep < 0 || kept.length < keep) {
       return undefined;
     }
-    // The parsed head and view are this patch's own objects: completed in place, so every field the wire sent (error,
-    // usage, the view's commands and subagents …) reaches the transcript, not only the ones declared here
-    head.blocks = kept.slice(0, p.keepBlocks).concat(p.blocks ?? []);
+    const blocks: AgentBlock[] = kept.slice(0, keep);
+    if (delta) {
+      const prev: AgentBlock | undefined = kept[keep - 1];
+      const append: string | undefined = p.textAppend;
+      const streaming: boolean | string | undefined = p.textStreaming;
+      const end: number | undefined = p.textEndedAt;
+      if (keep < 1 || prev?.type !== 'text' || (append !== undefined && typeof append !== 'string') ||
+        (streaming !== undefined && typeof streaming !== 'boolean' && streaming !== 'sealed') ||
+        (end !== undefined && (prev.endedAt !== undefined || !Number.isSafeInteger(end)))) {
+        return undefined;
+      }
+      const next: AgentBlock = copyOf(prev, streaming === false ? 'streaming' : undefined) as Object as AgentBlock;
+      if (append !== undefined) next.markdown = (prev.markdown ?? '') + append;
+      if (streaming === true || streaming === 'sealed') next.streaming = streaming === true;
+      if (end !== undefined) next.endedAt = end;
+      textLineages.set(next, textLineage(prev));
+      blocks[keep - 1] = next;
+    }
+    const patchedHead: Turn = copyOf(head) as Object as Turn;
+    patchedHead.blocks = blocks.concat(p.blocks ?? []);
+    tail[0] = patchedHead;
+  } else if (delta) {
+    return undefined;
   }
-  const view: SessionView = p.view;
+  const view: SessionView = copyOf(p.view) as Object as SessionView;
   view.turns = current.turns.slice(0, p.keep).concat(tail);
   return view;
 }
@@ -333,12 +380,12 @@ export function earlierTurns(view: SessionView | undefined): number {
 }
 
 /** A parsed wire object's own copy, one level deep, with every field the wire sent (ArkTS has no object spread) */
-function copyOf(source: Object): Record<string, Object> {
-  const from = source as Record<string, Object>;
+function copyOf(source: Object, omit?: string): Record<string, Object> {
+  const from: Record<string, Object> = source as Record<string, Object>;
   const out: Record<string, Object> = {};
-  Object.keys(from).forEach((key: string) => {
-    out[key] = from[key];
-  });
+  for (const key of Object.keys(from)) {
+    if (key !== omit) out[key] = from[key];
+  }
   return out;
 }
 

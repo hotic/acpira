@@ -1,17 +1,18 @@
 import {
-  AccountInfo, AgentInfo, applySessionEarlier, applySessionPatch, applySessionsPatch, Attachment, ComposerHostMsg,
+  AccountInfo, AgentInfo, applySessionsPatch, Attachment, ComposerHostMsg,
   defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
   SessionsPatchMsg, SessionSummary, SessionView, SettingsView, Turn, UsageView, viewWithTurns
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, WebviewMsg } from '../wire/EngineClient';
+import { EarlierRequests, SessionViews } from '../wire/SessionViews';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
-import { compareUpdatedAtDesc, isUnread, projectName } from './SessionLogic';
+import { arrangeAgents, compareUpdatedAtDesc, isUnread, projectName } from './SessionLogic';
 import { draftsOf } from '../logic/Composing';
 import { ChatActions, ChatActionsHost } from './ChatActions';
 import { ComposerHost, ComposerState } from './ComposerState';
@@ -23,12 +24,6 @@ import { PairedComputer } from '../remote/Stores';
 
 // The app's state (apps/ios Store/AppModel.swift, apps/android store/AppModel.kt): the engine's list and the chat on
 // screen, kept from the wire's pushes. Without an engine the demo fills it, as the other apps' fixtures do.
-
-/**
- * How long an answer to `loadEarlier` is waited for before the thread may ask again. A late answer still fits: the
- * engine has moved the window over it, and the next one continues from there
- */
-const EARLIER_TIMEOUT_MS = 15000;
 
 export enum Connection {
   Demo,
@@ -55,9 +50,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   @Trace openId: string | undefined = undefined;
   /** Why the session the chat page waits for never showed (`sessionUnavailable`); a retry or its view clears it */
   @Trace unavailable: string | undefined = undefined;
-  /** The session whose earlier part was asked for and has not come (`loadEarlier`): one request at a time */
-  @Trace earlierAsked: string | undefined = undefined;
-  private earlierTimer: number | undefined = undefined;
+  private readonly sessionViews: SessionViews = new SessionViews();
+  private readonly earlierRequests: EarlierRequests = new EarlierRequests();
   /** Whole views taken from the engine (`session`): by it the thread tells a fresh window from one patched or grown */
   windows: number = 0;
   /** What the chat's rows read from the view beyond their own turn; the chat page keeps it in step with `view` */
@@ -89,6 +83,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** The demo list and chat, until an engine is given */
   demo(): void {
     this.connection = Connection.Demo;
+    this.sessionViews.reset(undefined);
+    this.earlierRequests.clear();
     this.agents = demoAgents();
     this.accounts = demoAccounts();
     this.summaries = demoSessions();
@@ -106,6 +102,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** Dials the development engine `acpira --ws` at `address` (`host:port`) with its token */
   connect(address: string, token: string, language: string): void {
     this.client?.stop();
+    this.sessionViews.reset(undefined);
     // A lost wire's answer never comes: a new wire asks again
     this.composer.forgetControlRequests();
     this.connection = Connection.Connecting;
@@ -123,9 +120,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       }
     });
     this.client = client;
-    // listPatches: the whole list is hundreds of KB and changes whenever any session starts, waits or ends. window: a
-    // session view starts at its tail, so a session of any size fits a paired link's bounded queue
-    client.post({ type: 'ready', patches: true, listPatches: true, window: true });
+    client.ready();
     client.start();
   }
 
@@ -190,6 +185,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   connectPaired(computer: string, transport: EngineTransport, language: string): void {
     const previous = this.client;
     previous?.stop();
+    this.sessionViews.reset(undefined);
     const resumed = this.computer === computer;
     if (resumed) {
       // What the lost wire may not have delivered goes again once this one's init is in (the engine runs a stamped
@@ -232,7 +228,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     }, transport);
     this.client = client;
     // The open chat is selected again once init is in (`reopen`): the engine refuses actions before it
-    client.post({ type: 'ready', patches: true, listPatches: true, window: true });
+    client.ready();
     client.start();
   }
 
@@ -330,7 +326,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     // A new pick is a new try
     this.unavailable = undefined;
     if (this.live) {
-      this.view = undefined;
+      this.view = this.sessionViews.select(id, this.summary(id));
       // A paired wire not synced yet selects it with its init
       if (!this.holding) {
         this.post({ type: 'selectSession', id: id });
@@ -344,6 +340,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   close(): void {
     const id = this.openId;
     this.openId = undefined;
+    this.sessionViews.hide();
     if (id !== undefined && this.live && !this.holding) {
       this.post({ type: 'deselectSession', id: id });
     }
@@ -393,38 +390,16 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.send(text);
   }
 
-  /** The chat on screen waits for the part ahead of its window: the thread's head shows it */
   get loadingEarlier(): boolean {
-    return this.earlierAsked !== undefined && this.earlierAsked === this.view?.id;
+    return this.earlierRequests.pending(this.view?.id);
   }
 
-  /**
-   * Asks for the part of the chat right ahead of what its view holds (the thread, as the reader nears its top). Nothing
-   * while the answer to the last request is out, or while a paired wire is down: its next init brings the view again
-   */
+  /** Asks for the part ahead of the window, at most one pending request per session. */
   loadEarlier(): void {
-    const view = this.view;
-    if (view === undefined || view.earlier === undefined || this.earlierAsked === view.id || !this.live || this.holding) {
-      return;
+    const view: SessionView | undefined = this.view;
+    if (view?.earlier !== undefined && this.live && !this.holding && this.earlierRequests.ask(view.id)) {
+      this.post({ type: 'loadEarlier', sessionId: view.id });
     }
-    const id = view.id;
-    clearTimeout(this.earlierTimer);
-    this.earlierAsked = id;
-    this.earlierTimer = setTimeout(() => this.earlierSettled(id), EARLIER_TIMEOUT_MS);
-    this.post({ type: 'loadEarlier', sessionId: id });
-  }
-
-  /**
-   * The request for the earlier part of `id` (undefined: of any session) is over: answered, overtaken by a whole view
-   * of the session (the engine's answer when it no longer knows what the app holds), or given up on
-   */
-  private earlierSettled(id: string | undefined): void {
-    if (this.earlierAsked === undefined || (id !== undefined && id !== this.earlierAsked)) {
-      return;
-    }
-    clearTimeout(this.earlierTimer);
-    this.earlierTimer = undefined;
-    this.earlierAsked = undefined;
   }
 
   showDemo(view: SessionView): void {
@@ -466,8 +441,12 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
           return;
         }
         this.synced = true;
-        // A request the last wire carried is never answered on this one
-        this.earlierSettled(undefined);
+        this.earlierRequests.clear();
+        const active: SessionView | undefined = this.sessionViews.reset(state.active);
+        if (active !== undefined) {
+          this.openId = active.id;
+          this.view = active;
+        }
         this.agents = state.agents;
         this.accounts = state.accounts ?? [];
         this.home = state.home;
@@ -475,6 +454,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         this.takeInit(state);
         if (this.computer !== undefined) {
           this.reopen();
+        } else if (active === undefined && this.openId !== undefined && !this.away) {
+          this.post({ type: 'selectSession', id: this.openId });
         }
         if (this.startOnConnect !== undefined) {
           const prompt = this.startOnConnect;
@@ -511,32 +492,34 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       }
       case 'session': {
-        const view = message.session;
-        if (view === undefined) {
-          return;
-        }
-        this.earlierSettled(view.id);
+        const next: SessionView | undefined = message.session;
+        if (next === undefined) break;
+        this.earlierRequests.settle(next.id);
+        // A late push of the old session is not the new one made for the waiting prompt.
+        const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
+        const present: boolean = next.id === this.openId || prompt !== undefined;
+        const view: SessionView = this.sessionViews.whole(next, present);
+        this.sessionViews.evict(message.evicted);
+        if (!present) break;
         this.windows++;
-        // A session made for a new prompt: the chat opens on it and the prompt goes. A late push of the session on
-        // screen before is not it (AppModel+Engine.swift `awaiting.from`)
-        if (this.awaiting !== undefined && this.openId === undefined && view.id !== this.awaitingFrom) {
-          const prompt = this.awaiting;
+        this.view = view;
+        this.unavailable = undefined;
+        if (prompt !== undefined) {
           this.awaiting = undefined;
           this.openId = view.id;
-          this.view = view;
           const extras = this.composer.takeStartExtras();
           this.composer.applyPicks(view.id, extras?.controls, view.controls);
-          if (prompt.length > 0 || (extras?.attachments ?? []).length > 0) {
-            this.send(prompt, extras?.attachments ?? []);
-          }
-          return;
-        }
-        if (view.id === this.openId) {
-          this.view = view;
-          this.unavailable = undefined;
+          if (prompt.length > 0 || (extras?.attachments ?? []).length > 0) this.send(prompt, extras?.attachments ?? []);
         }
         break;
       }
+      case 'noSession':
+        this.sessionViews.hide();
+        this.earlierRequests.clear();
+        this.openId = undefined;
+        this.view = undefined;
+        this.unavailable = undefined;
+        break;
       case 'sessionUnavailable':
         if (message.id === this.openId && this.view === undefined) {
           this.unavailable = message.reason ?? '';
@@ -544,25 +527,21 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       case 'sessionPatch': {
         const patch = (message as Object as SessionPatchMsg).patch;
-        if (patch.id !== this.openId) {
-          return;
-        }
-        const next = applySessionPatch(this.view, patch);
+        const next: SessionView | string | undefined = this.sessionViews.patch(patch, patch.id === this.openId);
+        this.sessionViews.evict(message.evicted);
         if (next === undefined) {
-          this.post({ type: 'resync' });
-          return;
+          if (this.sessionViews.requestResync(patch.id)) this.post({ type: 'resync' });
+        } else if (typeof next !== 'string') {
+          this.view = next;
+          this.unavailable = undefined;
         }
-        this.view = next;
         break;
       }
       case 'sessionEarlier': {
         const chunk = (message as Object as SessionEarlierMsg).chunk;
-        this.earlierSettled(chunk.id);
-        // Only the chat on screen is held; a chunk for a view that has gone, or cut for another window, is dropped
-        const next = chunk.id === this.openId ? applySessionEarlier(this.view, chunk) : undefined;
-        if (next !== undefined) {
-          this.view = next;
-        }
+        this.earlierRequests.settle(chunk.id);
+        const next: SessionView | undefined = this.sessionViews.earlier(chunk);
+        if (next !== undefined && chunk.id === this.openId) this.view = next;
         break;
       }
       case 'usage':
@@ -1008,19 +987,6 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.newSessionAsked++;
   }
 
-}
-
-/** agentOrder.ts arrangeAgents: the saved order first, the rest in registry order; switched-off agents flagged (list agent) */
-export function arrangeAgents(list: AgentInfo[], settings: SettingsView): AgentInfo[] {
-  const rank = (id: string, i: number): number => {
-    const at = settings.agentOrder.indexOf(id);
-    return (at < 0 ? settings.agentOrder.length : at) * 10000 + i;
-  };
-  return list.map((a: AgentInfo, i: number) => {
-    const x: AgentInfo = { id: a.id, name: a.name, available: a.available, disabled: settings.disabledAgents.includes(a.id) ? true : undefined };
-    return x;
-  }).map((a: AgentInfo, i: number) => [rank(a.id, i), a] as [number, AgentInfo])
-    .sort((x: [number, AgentInfo], y: [number, AgentInfo]) => x[0] - y[0]).map((p: [number, AgentInfo]) => p[1]);
 }
 
 /** The model the whole app shares */

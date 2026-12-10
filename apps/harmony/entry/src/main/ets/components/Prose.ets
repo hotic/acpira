@@ -1,5 +1,6 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
-import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, plainInline, repairStream } from '../logic/Markdown';
+import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice, plainInline } from '../logic/Markdown';
+import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
@@ -153,38 +154,17 @@ function imageRuns(inlines: MdInline[]): MdInline[][] {
   return out;
 }
 
-/** Fast inline character count without allocating temporary strings */
-function inlineLength(inlines: MdInline[]): number {
-  let n = 0;
-  for (const i of inlines) {
-    if (i.kind === 'text' || i.kind === 'code' || i.kind === 'image') {
-      n += i.text.length;
-    } else if (i.kind === 'br') {
-      n += 1;
-    } else {
-      n += inlineLength(i.children);
-    }
-  }
-  return n;
-}
+const blockIds: WeakMap<MdBlock, number> = new WeakMap<MdBlock, number>();
+let lastBlockId: number = 0;
 
-/** A block's identity in its stack: lightweight single-pass signature without recursive string allocations */
-function blockSize(b: MdBlock): number {
-  let size = b.text.length + b.items.length * 7 + b.rows.length * 13 + b.blocks.length * 17 + b.checks.length;
-  size += inlineLength(b.inlines);
-  for (const item of b.items) {
-    for (const inner of item) {
-      size += blockSize(inner);
-    }
-  }
-  for (const inner of b.blocks) {
-    size += blockSize(inner);
-  }
-  return size;
-}
-
+/** The parser reuses sealed blocks. A same-length rewrite must not reuse the old block's component. */
 function blockKey(b: MdBlock, i: number): string {
-  return `${i}:${b.kind}:${b.level}:${blockSize(b)}`;
+  let id: number | undefined = blockIds.get(b);
+  if (id === undefined) {
+    id = ++lastBlockId;
+    blockIds.set(b, id);
+  }
+  return `${i}:${id}`;
 }
 
 /** Inline content in one Text: code chips, strong / emphasis / strike, links in the accent that open on a tap */
@@ -679,11 +659,21 @@ export struct ProseStack {
     .width('100%')
   }
 
+  private visibleBlocks(): number {
+    // A deferred slice already holds a page of Markdown. Mount one more slice per expansion.
+    return this.blocks[0]?.kind === 'slice' ? this.shown / WebMetrics.prosePage : this.shown;
+  }
+
   build() {
-    Column({ space: this.space }) {
-      ForEach(this.blocks.slice(0, this.shown), (b: MdBlock, i: number) => {
-        if (b.kind === 'p') {
+    Column({ space: this.blocks[0]?.kind === 'plain' ? 0 : this.space }) {
+      ForEach(this.blocks.slice(0, this.visibleBlocks()), (b: MdBlock, i: number) => {
+        if (b.kind === 'p' || b.kind === 'plain') {
           this.paragraph(b)
+        } else if (b.kind === 'slice') {
+          ProseStack({
+            blocks: parseMarkdownSlice(b.text), tone: this.tone, space: this.space,
+            firstInReply: this.firstInReply && i === 0, onScreenshot: this.onScreenshot
+          })
         } else if (b.kind === 'heading') {
           InlineText({
             inlines: b.inlines, fontSize: headingSize(this.tone, b.level), lineHeight: WebType.text1Line,
@@ -723,8 +713,8 @@ export struct ProseStack {
             .width('100%')
         }
       }, (b: MdBlock, i: number) => blockKey(b, i))
-      if (this.blocks.length > this.shown) {
-        Text(tp('session.showMore', 'n', `${this.blocks.length - this.shown}`))
+      if (this.blocks.length > this.visibleBlocks()) {
+        Text(tp('session.showMore', 'n', `${this.blocks.length - this.visibleBlocks()}`))
           .fontSize(WebType.text2)
           .fontColor($r('app.color.fg3'))
           .onClick(() => {
@@ -737,6 +727,9 @@ export struct ProseStack {
   }
 }
 
+// A LazyForEach row can be rebuilt on a patch. Keep its parser with the wire's append lineage, not the row instance.
+const lineageStreams: WeakMap<TextLineage, MarkdownStream> = new WeakMap<TextLineage, MarkdownStream>();
+
 /**
  * A Markdown document in the transcript's prose. `streaming`: the text is still arriving, so its unfinished tail is
  * repaired first (streamdown's streaming mode); blocks keep their keys while their text stands, so only the growing tail
@@ -747,16 +740,21 @@ export struct Prose {
   @Param markdown: string = '';
   @Param tone: string = 'reply';
   @Param streaming: boolean = false;
+  @Param streamBlock: AgentBlock | undefined = undefined;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private stream: MarkdownStream = new MarkdownStream();
 
   @Computed
   get blocks(): MdBlock[] {
-    if (this.streaming) {
-      const repaired = repairStream(this.markdown).replace(/^\n+/, '').replace(/\n+$/, '');
-      return this.stream.parse(repaired);
+    if (!this.streaming) return parseMarkdownCached(this.markdown);
+    if (this.streamBlock === undefined) return this.stream.parse(this.markdown);
+    const lineage: TextLineage = textLineage(this.streamBlock);
+    let stream: MarkdownStream | undefined = lineageStreams.get(lineage);
+    if (stream === undefined) {
+      stream = new MarkdownStream();
+      lineageStreams.set(lineage, stream);
     }
-    return parseMarkdownCached(this.markdown.replace(/^\n+/, '').replace(/\n+$/, ''));
+    return stream.parse(this.markdown, true);
   }
 
   build() {

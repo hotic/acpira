@@ -41,7 +41,7 @@
 
 ## Engine wire
 
-- Same contract as the other clients: hello, `attachView` (`initial: {empty: true}`), `ready` with `patches`, `listPatches` and `window`, `resync` / `resyncSessions` when a patch does not fit.
+- `ready` negotiates `patches`, `listPatches`, `textAppends` and `window`. `SessionViews` keeps recent patch bases across switches, drops the ids the engine evicts, and resets with the wire's `init`.
 - The development engine checks the handshake's `Origin` is its own loopback port: the app dials `127.0.0.1` and an emulator needs that port forwarded to the engine (`hdc rport tcp:PORT tcp:PORT`, as `adb reverse`).
 - NetworkKit's `webSocket` sends an `Origin` of its own (scheme and host, no port) ahead of the one the app sets; the engine accepts the handshake when any `Origin` header matches (`sidecar/ws.rs`).
 - ArkUI `ForEach` keeps a child whose key is unchanged, however its item changed: a nested `ForEach` (list sections) needs the outer key to carry the inner rows' keys, or rows keep stale summaries.
@@ -50,9 +50,9 @@
 - A `bindContextMenu` builder closes itself through `getUIContext().getContextMenuController().close()`; it has no `isShow` binding like `bindMenu`.
 - `EntryAbility` sets the keyboard to resize the page; the default lifts the whole page, bar included, off screen.
 - `defaultFocus` counts only when a page is first created: a field that swaps in later (a sheet's step) asks through `focusControl.requestFocus` on appear, or no keyboard comes until a tap. Open: not seen on a device.
-- A field added to `SessionView` must be copied in `viewWithTurns` (`wire/Wire.ets`) too, or the app's own edits (send, stop, edit, fork) drop it; `applySessionPatch` completes the parsed patch in place, so a patch keeps every field the wire sent.
+- A field added to `SessionView` must be copied in `viewWithTurns` (`wire/Wire.ets`) too, or the app's own edits (send, stop, edit, fork) drop it. Wire patches and history chunks copy the parsed payload so untyped wire fields survive, along with the references of unchanged turns and blocks.
 - Turn rows key on the turn object (`store/Thread.ets` `turnKey`): a patch keeps the objects of the turns before `keep`, so their rows stay. What a row reads from the view beyond its turn (subagents, controls, the running and retryable turn) comes through the observed `ThreadContext`, written only when its content changed, not through ForEach params. The chat page keeps it in step with `view`: a `@Monitor('view')` inside the `@ObservedV2` `AppModel` never fired in the Previewer, while a component's `@Monitor('model.view')` does (it skips the initial value, hence the `aboutToAppear` call).
-- `maintainVisibleContentPosition` ignores `ForEach`: an earlier part landing in front of a windowed view is held in place by `ChatPage.holdPlace`'s jump, set in the view monitor (it runs before the rows update). Open: not seen on a device.
+- `maintainVisibleContentPosition` ignores `ForEach`. `ChatPage` reads the history anchor before notifying `LazyForEach`: `onDataAdd` shifts the list's held indices, so measuring the old index afterward can read a different row. Open: not seen on a device.
 - The live turn and its stretches are built again whenever their content changes (the nested keys carry block signatures), so nothing a row must keep lives in its own state: fold choices sit in `components/Rows.ets` `folds` keyed by session and block, and clocks, the shimmer and the Orb run off the shared `ticker` / one epoch. Sheets and expansions on a streaming turn's rows (`@Local`) still reset with each chunk.
 - A `@Builder` handed to `.background()` is drawn once: state it reads never redraws it (the Previewer showed no fill at all once `active` turned true). And on a device a row's `stateStyles` pressed fill stayed lit after its tap opened the chat beside it; which of the two lit several rows there is open. The session row's fill is its own inner box and its press a `@Local` set from `onTouch`.
 - A child's width limit from its parent is what its content may take: its own padding comes on top (the list bar's title holds that much more back).

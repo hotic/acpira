@@ -19,6 +19,8 @@ export interface WebviewMsg {
   type: string;
   patches?: boolean;
   listPatches?: boolean;
+  /** `ready`: the client applies text suffixes in session patches */
+  textAppends?: boolean;
   /** `ready`: session views start at their tail (SessionView.earlier) and `loadEarlier` asks for the part ahead */
   window?: boolean;
   id?: string;
@@ -246,6 +248,11 @@ export class EngineClient {
       },
       closed: (reason: string | undefined) => this.end(reason)
     });
+  }
+
+  /** Queues the capabilities the view supports, sent after attachView. */
+  ready(): void {
+    this.post({ type: 'ready', patches: true, listPatches: true, window: true, textAppends: true });
   }
 
   /** Sends an action now, or once the view is attached; an action that drives a session gets its clientId here */

@@ -1,4 +1,4 @@
-import { AgentBlock, SessionSection, SessionSummary, SessionView, Turn } from '../wire/Wire';
+import { AgentBlock, AgentInfo, SessionSection, SessionSummary, SessionView, SettingsView, Turn } from '../wire/Wire';
 import { t } from './L10n';
 
 // Pure pieces of the session list, its menus and exports: apps/ios Logic/SessionListRows.swift, SessionSearch.swift,
@@ -6,6 +6,19 @@ import { t } from './L10n';
 
 const DAY_MS: number = 86400000;
 const SSH: string = 'ssh://';
+
+/** agentOrder.ts arrangeAgents: the saved order first, the rest in registry order; switched-off agents flagged. */
+export function arrangeAgents(list: AgentInfo[], settings: SettingsView): AgentInfo[] {
+  const rank = (id: string, i: number): number => {
+    const at: number = settings.agentOrder.indexOf(id);
+    return (at < 0 ? settings.agentOrder.length : at) * 10000 + i;
+  };
+  return list.map((a: AgentInfo, i: number): AgentInfo => {
+    const x: AgentInfo = { id: a.id, name: a.name, available: a.available, disabled: settings.disabledAgents.includes(a.id) ? true : undefined };
+    return x;
+  }).map((a: AgentInfo, i: number): [number, AgentInfo] => [rank(a.id, i), a])
+    .sort((x: [number, AgentInfo], y: [number, AgentInfo]): number => x[0] - y[0]).map((p: [number, AgentInfo]): AgentInfo => p[1]);
+}
 
 /** Whether the list shows the session's unread mark (a background session carries it beside its ring) */
 export function isUnread(s: SessionSummary): boolean {

@@ -1,4 +1,5 @@
 import { MdBlock, MdInline, parseMarkdownCached } from './Markdown';
+import { staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
 
 // Ported from apps/ios Transcript/ReplyPieces.swift and apps/android logic/ReplyPieces.kt: slices long settled
 // Markdown replies into LazyForEach-sized rows so scrolling never builds or measures an entire multi-thousand-word
@@ -6,6 +7,8 @@ import { MdBlock, MdInline, parseMarkdownCached } from './Markdown';
 
 export class ReplyPiece {
   blocks: MdBlock[] = [];
+  /** Raw Markdown for an oversized slice; parsed only when its list item mounts. */
+  source: string | undefined = undefined;
   heavy: boolean = false;
   first: boolean = false;
 }
@@ -76,8 +79,16 @@ export function splitSettledReply(markdown: string): ReplyPiece[] {
   if (markdown.length < REPLY_SPLIT_MINIMUM) {
     return [];
   }
-  const trimmed = markdown.replace(/^\n+/, '').replace(/\n+$/, '');
-  const blocks = parseMarkdownCached(trimmed);
+  if (markdown.length >= STATIC_SLICE_THRESHOLD) {
+    // The list mounts and parses only visible chunks; inserting history does not parse the whole reply.
+    return staticMarkdownSlices(markdown).map((slice: string, i: number): ReplyPiece => {
+      const piece: ReplyPiece = new ReplyPiece();
+      piece.source = slice;
+      piece.first = i === 0;
+      return piece;
+    });
+  }
+  const blocks: MdBlock[] = parseMarkdownCached(markdown);
   if (blocks.length <= 1) {
     return [];
   }

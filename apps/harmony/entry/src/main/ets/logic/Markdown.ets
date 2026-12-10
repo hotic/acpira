@@ -6,6 +6,8 @@
 // math stays off, like the webview ("$5 and $10"). Task items are GFM's (streamdown draws them; the iOS parser reads
 // them as plain text).
 
+import { OversizedPlain, PlainTail, staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
+
 /** Inline content; `kind`: text, code, strong, em, strike, link, image, br */
 export class MdInline {
   kind: string = 'text';
@@ -14,7 +16,7 @@ export class MdInline {
   children: MdInline[] = [];
 }
 
-/** One block; `kind`: heading, p, list, quote, code, table, rule, math */
+/** One block; `plain` is a streamed paragraph fragment, `slice` is Markdown to parse when mounted. */
 export class MdBlock {
   kind: string = 'p';
   level: number = 0;
@@ -64,9 +66,23 @@ export function parseMarkdown(source: string): MdBlock[] {
   return new BlockParser(markdownLines(source)).blocks();
 }
 
-/** LRU-cached parse for settled replies so recycled LazyForEach items never re-parse unchanged Markdown */
+function trimNewlines(source: string): string {
+  if (source.startsWith('\n')) source = source.replace(/^\n+/, '');
+  if (source.endsWith('\n')) source = source.replace(/\n+$/, '');
+  return source;
+}
+
+/** LRU-cached parse for settled replies. Oversized sources are never cache keys or parsed whole. */
 export function parseMarkdownCached(source: string): MdBlock[] {
-  const hit = markdownCache.get(source);
+  if (source.length >= STATIC_SLICE_THRESHOLD) {
+    return staticMarkdownSlices(source).map((text: string): MdBlock => {
+      const slice: MdBlock = block('slice');
+      slice.text = text;
+      return slice;
+    });
+  }
+  source = trimNewlines(source);
+  const hit: MdBlock[] | undefined = markdownCache.get(source);
   if (hit !== undefined) {
     markdownCache.delete(source);
     markdownCache.set(source, hit);
@@ -83,6 +99,17 @@ export function parseMarkdownCached(source: string): MdBlock[] {
   return parsed;
 }
 
+/** Called for a mounted slice, which can exceed the threshold when keeping a fence intact. */
+export function parseMarkdownSlice(source: string): MdBlock[] {
+  return source.length < STATIC_SLICE_THRESHOLD ? parseMarkdownCached(source) : parseMarkdown(trimNewlines(source));
+}
+
+function plainFragment(text: string): MdBlock {
+  const b: MdBlock = block('plain');
+  b.inlines = [inline('text', text)];
+  return b;
+}
+
 /**
  * Incremental parser for streaming replies (matches Android MarkdownStream): keeps top-level blocks whose deciding
  * lines did not change and resumes parsing from the unsettled tail only.
@@ -91,25 +118,47 @@ export class MarkdownStream {
   private prevLines: string[] = [];
   private prevBlocks: MdBlock[] = [];
   private prevStarts: number[] = [];
+  private readonly plain: OversizedPlain = new OversizedPlain();
+  private sealed: string[] | undefined = undefined;
+  private plainBlocks: MdBlock[] = [];
+  private source: string = '';
+  private rendered: MdBlock[] = [];
 
-  parse(source: string): MdBlock[] {
-    const next = markdownLines(source);
-    let same = 0;
-    const common = Math.min(next.length, this.prevLines.length);
+  parse(source: string, knownAppend: boolean = false): MdBlock[] {
+    if (source === this.source) return this.rendered;
+    this.source = source;
+    const plain: PlainTail | undefined = this.plain.push(source, knownAppend);
+    if (plain !== undefined) {
+      if (plain.sealed !== this.sealed) {
+        this.sealed = plain.sealed;
+        this.plainBlocks = [];
+      }
+      for (let i: number = this.plainBlocks.length; i < plain.sealed.length; i++) {
+        this.plainBlocks.push(plainFragment(plain.sealed[i]));
+      }
+      this.rendered = this.plainBlocks.concat(plainFragment(plain.tail));
+      return this.rendered;
+    }
+    this.sealed = undefined;
+    this.plainBlocks = [];
+    const next: string[] = markdownLines(trimNewlines(repairStream(source)));
+    let same: number = 0;
+    const common: number = Math.min(next.length, this.prevLines.length);
     while (same < common && next[same] === this.prevLines[same]) {
       same++;
     }
-    let keep = 0;
+    let keep: number = 0;
     while (keep + 1 < this.prevStarts.length && this.prevStarts[keep + 1] + 1 < same) {
       keep++;
     }
-    const parser = new BlockParser(next);
+    const parser: BlockParser = new BlockParser(next);
     parser.i = keep < this.prevStarts.length ? this.prevStarts[keep] : 0;
-    const tail = parser.blocks();
+    const tail: MdBlock[] = parser.blocks();
     this.prevLines = next;
     this.prevBlocks = this.prevBlocks.slice(0, keep).concat(tail);
     this.prevStarts = this.prevStarts.slice(0, keep).concat(parser.starts);
-    return this.prevBlocks;
+    this.rendered = this.prevBlocks;
+    return this.rendered;
   }
 }
 
@@ -887,11 +936,12 @@ class InlineParser {
 
   /** GFM bare `https://…` / `www.…` links, trailing punctuation excluded */
   private bareUrl(): MdInline | undefined {
-    const chars = this.chars;
-    if (this.i > 0 && letterOrNumber(chars.charAt(this.i - 1))) {
+    const chars: string = this.chars;
+    if (!chars.startsWith('http://', this.i) && !chars.startsWith('https://', this.i) && !chars.startsWith('www.', this.i)) {
       return undefined;
     }
-    const m = chars.slice(this.i).match(bareUrlRe);
+    if (this.i > 0 && letterOrNumber(chars.charAt(this.i - 1))) return undefined;
+    const m: RegExpMatchArray | null = chars.slice(this.i).match(bareUrlRe);
     if (m === null) {
       return undefined;
     }
@@ -924,15 +974,20 @@ class InlineParser {
  * its label. The finished text is never repaired, so a literal stays literal once the stream ends
  */
 export function repairStream(text: string): string {
-  const fences = (text.match(/^ {0,3}(```|~~~)/gm) ?? []).length;
-  if (fences % 2 === 1) {
+  const floor: number = Math.max(0, text.length - 8192);
+  const suffix: string = text.slice(floor);
+  const blank: number = suffix.lastIndexOf('\n\n');
+  // No known paragraph boundary inside the repair budget: let the parser treat incomplete markers as literal.
+  if (blank < 0 && floor > 0) return text;
+  const start: number = blank < 0 ? 0 : floor + blank + 2;
+  let tail: string = text.slice(start);
+  if (!/[`*~\[]/.test(tail)) return text;
+  if ((text.includes('```') || text.includes('~~~')) && (text.match(/^ {0,3}(```|~~~)/gm) ?? []).length % 2 === 1) {
     return text;
   }
-  const cut = text.lastIndexOf('\n\n');
-  const head = cut >= 0 ? text.slice(0, cut + 2) : '';
-  let tail = cut >= 0 ? text.slice(cut + 2) : text;
+  const head: string = text.slice(0, start);
   // An unfinished link: `[label](partial` or `[label]` with nothing after it yet
-  tail = tail.replace(/\[([^\]\n]*)\]\([^)\n]*$/, '$1').replace(/\[([^\]\n]*)$/, '$1');
+  if (tail.includes('[')) tail = tail.replace(/\[([^\]\n]*)\]\([^)\n]*$/, '$1').replace(/\[([^\]\n]*)$/, '$1');
   // Code spans first: markers inside an open span are code, not emphasis
   const ticks = (tail.match(/`/g) ?? []).length;
   if (ticks % 2 === 1) {

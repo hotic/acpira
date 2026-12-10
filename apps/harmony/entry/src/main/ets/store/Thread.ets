@@ -1,5 +1,5 @@
-import { earlierTurns, SessionView, SlashCommand, Turn } from '../wire/Wire';
-import { asView, SubagentSummary } from '../wire/Blocks';
+import { ConfigControl, earlierTurns, SessionControls, SessionOption, SessionView, SlashCommand, Turn } from '../wire/Wire';
+import { asView, SubagentHarness, SubagentSummary } from '../wire/Blocks';
 import { isContextLengthError, shortStop } from '../logic/Composing';
 import { accessibility } from '@kit.AccessibilityKit';
 
@@ -26,24 +26,68 @@ export function turnKey(turn: Turn, i: number): string {
 }
 
 const NO_SUBAGENTS: SubagentSummary[] = [];
-const NO_COMMANDS: string[] = [];
+const NO_COMMANDS: SlashCommand[] = [];
+const TOUCH_GUIDE_REFRESH_MS: number = 5000;
 
-/** The view's controls as the plan card reads them */
-interface ViewControls {
-  controls?: Object;
+function sameItems<T>(a: T[] | undefined, b: T[] | undefined, same: (left: T, right: T) => boolean): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i: number = 0; i < a.length; i++) {
+    if (!same(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+function sameHarness(a: SubagentHarness | undefined, b: SubagentHarness | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.agent === b.agent && a.persona === b.persona &&
+    a.mode === b.mode && a.thread === b.thread && a.round === b.round && a.sessionId === b.sessionId &&
+    a.effort === b.effort && a.group === b.group);
+}
+
+function sameSubagent(a: SubagentSummary, b: SubagentSummary): boolean {
+  // Structured card payloads are opaque here. A new payload must reach the row even when the summary is unchanged.
+  return a === b || (a.id === b.id && a.parentId === b.parentId && a.turnIndex === b.turnIndex && a.title === b.title &&
+    a.task === b.task && a.role === b.role && a.state === b.state && a.announcedAt === b.announcedAt &&
+    a.endedAt === b.endedAt && a.model === b.model && a.activity === b.activity && a.result === b.result &&
+    a.toolCount === b.toolCount && a.permissions === b.permissions && a.question === b.question && a.steps === b.steps &&
+    sameHarness(a.harness, b.harness));
+}
+
+function sameOption(a: SessionOption, b: SessionOption): boolean {
+  return a === b || (a.id === b.id && a.name === b.name && a.description === b.description && a.kind === b.kind &&
+    a.group?.id === b.group?.id && a.group?.name === b.group?.name && a.source?.id === b.source?.id &&
+    a.source?.name === b.source?.name && a.source?.kind === b.source?.kind);
+}
+
+function sameControl(a: ConfigControl, b: ConfigControl): boolean {
+  return a === b || (a.id === b.id && a.name === b.name && a.category === b.category && a.type === b.type &&
+    a.value === b.value && sameItems(a.options, b.options, sameOption));
+}
+
+function sameControls(a: SessionControls | undefined, b: SessionControls | undefined): boolean {
+  return a === b || (a !== undefined && b !== undefined && a.modeId === b.modeId && a.modeConfigId === b.modeConfigId &&
+    sameItems(a.modes, b.modes, sameOption) && sameItems(a.options, b.options, sameControl));
+}
+
+function sameCommands(names: string[], commands: SlashCommand[]): boolean {
+  if (names.length !== commands.length) return false;
+  for (let i: number = 0; i < names.length; i++) {
+    if (names[i] !== commands[i].name) return false;
+  }
+  return true;
 }
 
 @ObservedV2
 export class ThreadContext {
   /** The view's subagents: every node, for counts and provenance */
   @Trace subagents: SubagentSummary[] = NO_SUBAGENTS;
-  /** The session's controls (the plan card's execution model), read loosely */
-  @Trace controls: Object | undefined = undefined;
+  /** The session's controls (the plan card's execution model and the sidekick). */
+  @Trace controls: SessionControls | undefined = undefined;
   @Trace agent: string = '';
   /** The session's title: a reply's screenshot names it */
   @Trace title: string = '';
   /** The agent's advertised command names: the prompt bubbles tint them */
-  @Trace commands: string[] = NO_COMMANDS;
+  @Trace commands: string[] = [];
   /** The running turn's index, -1 while idle; like `retry`, counted from the session's first turn, as the rows' own */
   @Trace live: number = -1;
   /** The failed turn Retry answers (TurnEdit.swift retryableTurn), -1 for none */
@@ -55,11 +99,7 @@ export class ThreadContext {
   /** The screen reader's touch guide is on: a tap to open a row is no gesture it offers, so every reply keeps its row */
   @Trace touchGuide: boolean = false;
   private viewId: string = '';
-  // Every patch parses its own copy of the view's fields: a field is written only when its content changed, so rows
-  // that read it render again only then
-  private subagentsSig: string = '';
-  private controlsSig: string = '';
-  private commandsSig: string = '';
+  private guideCheckedAt: number = 0;
 
   /** A tap on an older reply: opens its action row, closes it again, or moves it there from another reply */
   toggleReveal(turn: number): void {
@@ -67,38 +107,29 @@ export class ThreadContext {
   }
 
   follow(view: SessionView | undefined): void {
-    const viewId = view?.id ?? '';
-    if (viewId !== this.viewId) {
+    const viewId: string = view?.id ?? '';
+    const switched: boolean = viewId !== this.viewId;
+    if (switched) {
       this.viewId = viewId;
       this.revealed = -1;
     }
-    const subagents = view === undefined ? NO_SUBAGENTS : (asView(view).subagents ?? NO_SUBAGENTS);
-    const subagentsSig = JSON.stringify(subagents);
-    if (subagentsSig !== this.subagentsSig) {
-      this.subagentsSig = subagentsSig;
-      this.subagents = subagents;
-    }
-    const controls = view === undefined ? undefined : (view as Object as ViewControls).controls;
-    const controlsSig = JSON.stringify(controls ?? null);
-    if (controlsSig !== this.controlsSig) {
-      this.controlsSig = controlsSig;
-      this.controls = controls;
-    }
-    const commands = view === undefined ? NO_COMMANDS : (view.commands ?? []).map((c: SlashCommand) => c.name);
-    const commandsSig = commands.join('\n');
-    if (commandsSig !== this.commandsSig) {
-      this.commandsSig = commandsSig;
-      this.commands = commands;
-    }
+    // Each patch decodes fresh metadata; only changed values should wake rows observing the context.
+    const subagents: SubagentSummary[] = view === undefined ? NO_SUBAGENTS : (asView(view).subagents ?? NO_SUBAGENTS);
+    if (!sameItems(this.subagents, subagents, sameSubagent)) this.subagents = subagents;
+    if (!sameControls(this.controls, view?.controls)) this.controls = view?.controls;
+    const commands: SlashCommand[] = view?.commands ?? NO_COMMANDS;
+    if (!sameCommands(this.commands, commands)) this.commands = commands.map((c: SlashCommand): string => c.name);
     this.agent = view?.agent ?? '';
     this.title = view?.title ?? '';
-    const last = view !== undefined ? earlierTurns(view) + view.turns.length - 1 : -1;
+    const last: number = view !== undefined ? earlierTurns(view) + view.turns.length - 1 : -1;
     this.live = view !== undefined && view.running ? last : -1;
     this.retry = view !== undefined && retryable(view) ? last : -1;
     this.newest = last;
-    const guide = touchGuideOn();
-    if (guide !== this.touchGuide) {
-      this.touchGuide = guide;
+    const now: number = Date.now();
+    if (switched || now - this.guideCheckedAt >= TOUCH_GUIDE_REFRESH_MS) {
+      this.guideCheckedAt = now;
+      const guide: boolean = touchGuideOn();
+      if (guide !== this.touchGuide) this.touchGuide = guide;
     }
   }
 }

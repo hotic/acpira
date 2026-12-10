@@ -15,7 +15,6 @@ import {
 import { LazyDataSource } from '../store/LazyDataSource';
 import { processLook } from '../store/Prefs';
 import { CodexSplit } from '../logic/Folding';
-import { Placement } from '../logic/Subagents';
 import { Composer } from '../components/Composer';
 import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble } from '../components/Dock';
 import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
@@ -39,6 +38,12 @@ interface Shown {
   cut: number;
   turns: number;
   head: number;
+}
+
+interface HistoryAnchor {
+  key: string;
+  turnAt: number;
+  offset: number;
 }
 
 function shownOf(view: SessionView | undefined): Shown {
@@ -99,11 +104,12 @@ export struct ChatPage {
     const view = this.model.view;
     this.model.thread.follow(view);
     // Capture the previously laid-out rows before updating the LazyForEach source
-    const held = this.shown;
-    const prevRows = this.rowSource.all();
+    const held: Shown = this.shown;
     this.shown = shownOf(view);
-    const nextRows = this.syncRows();
-    const moved = view !== undefined && held.id === view.id && (held.ahead !== this.shown.ahead || held.cut !== this.shown.cut);
+    const moved: boolean = view !== undefined && held.id === view.id && (held.ahead !== this.shown.ahead || held.cut !== this.shown.cut);
+    // onDataAdd shifts the list's held indices. Read the old geometry before it receives the patch.
+    const anchor: HistoryAnchor | undefined = moved && !this.atEnd ? this.historyAnchor(held) : undefined;
+    const nextRows: ThreadRow[] = this.syncRows();
     // A whole view from the engine, not a patch or a part in front: a fresh window may be filled again
     const fresh = this.windows !== this.model.windows;
     if (fresh) {
@@ -119,8 +125,8 @@ export struct ChatPage {
       setTimeout(() => {
         this.scroller.scrollEdge(Edge.Bottom);
       }, 0);
-    } else if (moved) {
-      this.holdPlace(held, prevRows, nextRows);
+    } else if (anchor !== undefined) {
+      this.holdPlace(anchor, nextRows);
     }
     if ((fresh || moved) && this.fill > 0 && this.shown.head > 0) {
       // Once the list has laid the new rows out (a list already on the page reports no layout of its own)
@@ -128,41 +134,27 @@ export struct ChatPage {
     }
   }
 
-  /**
-   * The view's window moved while the reader is away from the end: keep the first visible content row anchored in
-   * place by matching its key (or turn index for a cut turn growing at its head) in the updated LazyForEach row list.
-   */
-  private holdPlace(held: Shown, prevRows: ThreadRow[], nextRows: ThreadRow[]): void {
-    const rowIdx = Math.max(this.first, held.head);
-    if (rowIdx >= prevRows.length) {
-      return;
-    }
-    const anchor = prevRows[rowIdx];
-    if (anchor.turnAt < 0) {
-      return;
-    }
-    let nextIdx = nextRows.findIndex((r: ThreadRow) => r.key === anchor.key);
-    if (nextIdx < 0) {
-      // Cut turn changed object identity when blocks landed at its head: anchor to that turn's row by turnAt
-      nextIdx = nextRows.findIndex((r: ThreadRow) => r.turnAt === anchor.turnAt);
-    }
-    if (nextIdx < 0) {
-      return;
-    }
-    let rect: RectResult;
+  private historyAnchor(held: Shown): HistoryAnchor | undefined {
+    const rowIdx: number = Math.max(this.first, held.head);
+    const row: ThreadRow | undefined = this.rowSource.all()[rowIdx];
+    if (row === undefined || row.turnAt < 0 || this.threadH <= 0) return undefined;
     try {
-      rect = this.scroller.getItemRect(rowIdx);
+      const rect: RectResult = this.scroller.getItemRect(rowIdx);
+      if (rect.height <= 0) return undefined;
+      // END puts the row's bottom at the viewport's foot; the offset restores its old position.
+      return { key: row.key, turnAt: row.turnAt, offset: this.threadH - this.footPad() - (rect.y + rect.height) };
     } catch (e) {
-      // No list on the page to hold a place in
-      return;
+      return undefined; // No list on the page to hold a place in.
     }
-    if (rect.height <= 0 || this.threadH <= 0) {
-      return;
+  }
+
+  private holdPlace(anchor: HistoryAnchor, nextRows: ThreadRow[]): void {
+    let nextIdx: number = nextRows.findIndex((r: ThreadRow): boolean => r.key === anchor.key);
+    // A cut turn gains a new object when blocks land ahead of it, but keeps its global index.
+    if (nextIdx < 0) nextIdx = nextRows.findIndex((r: ThreadRow): boolean => r.turnAt === anchor.turnAt);
+    if (nextIdx >= 0) {
+      this.scroller.scrollToIndex(nextIdx, false, ScrollAlign.END, { extraOffset: LengthMetrics.vp(anchor.offset) });
     }
-    // END puts the row's bottom on the content's end; a positive extra offset scrolls on towards the end from there
-    const foot = this.threadH - this.footPad();
-    this.scroller.scrollToIndex(nextIdx, false, ScrollAlign.END,
-      { extraOffset: LengthMetrics.vp(foot - (rect.y + rect.height)) });
   }
 
   /**
@@ -467,7 +459,6 @@ export struct ChatPage {
               index: row.turnAt,
               scope: this.model.view?.id ?? '',
               split: row.split ?? new CodexSplit(),
-              placement: row.placement ?? new Placement(),
               hasTools: row.hasTools,
               thread: this.model.thread,
               now: (): number => this.model.now(),
