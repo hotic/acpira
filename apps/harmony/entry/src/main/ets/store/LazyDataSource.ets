@@ -42,13 +42,17 @@ export class LazyDataSource<T> implements IDataSource {
   /** Keys encode the row content. A new array with identical keys needs no notification. */
   replace(next: T[], keyOf: (item: T) => string): void {
     const prevKeys: string[] = this.keys;
-    const nextKeys: string[] = next.map(keyOf);
+    const nextKeys: string[] = new Array<string>(next.length);
+    const common: number = Math.min(prevKeys.length, next.length);
+    let first: number = common;
+    for (let i: number = 0; i < next.length; i++) {
+      const key: string = keyOf(next[i]);
+      nextKeys[i] = key;
+      if (first === common && i < common && prevKeys[i] !== key) first = i;
+    }
     this.items = next;
     this.keys = nextKeys;
-    const common: number = Math.min(prevKeys.length, nextKeys.length);
-    let first: number = 0;
-    while (first < common && prevKeys[first] === nextKeys[first]) first++;
-    if (first === common && prevKeys.length === nextKeys.length) return;
+    if (this.listeners.length === 0 || (first === common && prevKeys.length === nextKeys.length)) return;
 
     // Keep the suffix too: loading earlier inserts rows before it (often after a fixed spinner row).
     let oldEnd: number = prevKeys.length;

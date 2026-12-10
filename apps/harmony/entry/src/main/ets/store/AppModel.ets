@@ -12,7 +12,7 @@ import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
-import { arrangeAgents, compareUpdatedAtDesc, isUnread, projectName } from './SessionLogic';
+import { arrangeAgents, isUnread, newestSummaries, projectName } from './SessionLogic';
 import { draftsOf } from '../logic/Composing';
 import { ChatActions, ChatActionsHost } from './ChatActions';
 import { ComposerHost, ComposerState } from './ComposerState';
@@ -309,7 +309,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** Summaries sorted once newest-first with fast string comparison, cached until `summaries` changes */
   @Computed
   get sortedSummaries(): SessionSummary[] {
-    return this.summaries.slice().sort(compareUpdatedAtDesc);
+    return newestSummaries(this.summaries);
   }
 
   summary(id: string): SessionSummary | undefined {

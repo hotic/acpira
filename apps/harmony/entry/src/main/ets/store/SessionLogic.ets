@@ -67,6 +67,14 @@ export function compareUpdatedAtDesc(a: SessionSummary, b: SessionSummary): numb
   return b.updatedAt < a.updatedAt ? -1 : (b.updatedAt > a.updatedAt ? 1 : 0);
 }
 
+/** Keep the engine's order when it is already newest first; demo edits and restored records may be out of order. */
+export function newestSummaries(sessions: SessionSummary[]): SessionSummary[] {
+  for (let i: number = 1; i < sessions.length; i++) {
+    if (sessions[i - 1].updatedAt < sessions[i].updatedAt) return sessions.slice().sort(compareUpdatedAtDesc);
+  }
+  return sessions;
+}
+
 /** The project's mark, ranked as the desktop's project rows rank it (SessionList.tsx STATE_RANK) */
 export class Pressing {
   state: string = '';
@@ -258,6 +266,9 @@ function startOfDay(ms: number): number {
   return d.getTime();
 }
 
+// A list patch keeps the unchanged summary objects. Re-evaluate their buckets as time moves without parsing ISO again.
+const summaryDates: WeakMap<SessionSummary, number> = new WeakMap<SessionSummary, number>();
+
 /** Precomputed day boundaries and per-pass formatted timestamp cache for list builds */
 export class TimeContext {
   private now: number;
@@ -273,19 +284,17 @@ export class TimeContext {
     this.locale = locale;
   }
 
-  recency(iso: string): string {
-    const at = Date.parse(iso);
-    if (isNaN(at)) {
-      return 'older';
+  /** Index into the chronological headings, newest first. */
+  bucket(summary: SessionSummary): number {
+    let at: number | undefined = summaryDates.get(summary);
+    if (at === undefined) {
+      at = Date.parse(summary.updatedAt);
+      summaryDates.set(summary, at);
     }
-    if (at >= this.today) {
-      return 'today';
-    }
-    if (at >= this.yesterday) {
-      return 'yesterday';
-    }
-    const days = (this.now - at) / DAY_MS;
-    return days < 7 ? 'week' : days < 30 ? 'month' : 'older';
+    if (at >= this.today) return 0;
+    if (at >= this.yesterday) return 1;
+    const days: number = (this.now - at) / DAY_MS;
+    return days < 7 ? 2 : days < 30 ? 3 : 4;
   }
 
   sessionTime(iso: string): string {

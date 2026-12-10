@@ -110,14 +110,60 @@ function plainFragment(text: string): MdBlock {
   return b;
 }
 
+const PROMOTE_AFTER: number = 2048;
+const MIN_PROMOTED_PREFIX: number = 512;
+
+interface SettledCut {
+  offset: number;
+  line: number;
+  blocks: number;
+  verifiedThrough: number;
+}
+
+function findSettledCut(text: string, lines: string[], starts: number[], blocks: MdBlock[]): SettledCut | undefined {
+  let offset: number = 0;
+  let line: number = 0;
+  let keep: number = 0;
+  let cut: number = 0;
+  // trimNewlines removes leading LFs; the parsed line lengths no longer include CR from a CRLF.
+  while (text.charCodeAt(offset) === 10) offset++;
+  for (let i: number = 1; i < starts.length && starts[i] + 2 < lines.length; i++) {
+    while (line < starts[i]) {
+      offset += lines[line].length;
+      if (text.charCodeAt(offset) === 13 && text.charCodeAt(offset + 1) === 10) offset++;
+      if (text.charCodeAt(offset) !== 10) return undefined;
+      offset++;
+      line++;
+    }
+    if (offset >= MIN_PROMOTED_PREFIX + 2 && text.startsWith('\n\n', offset - 2)) {
+      keep = i;
+      // Keep the separator in the repair tail, including when it later falls outside the repair lookback.
+      cut = offset - 2;
+    }
+  }
+  if (keep === 0) return undefined;
+  const prefix: string = text.slice(0, cut);
+  const lastKind: string = blocks[keep - 1].kind;
+  // A closed fence or display math may contain its own blank lines. Its contents are not inline repair syntax.
+  if (hasUnclosedFence(prefix) || (lastKind !== 'code' && lastKind !== 'math' && repairStream(prefix) !== prefix)) return undefined;
+  // The first two complete lines of the following block decide the cut (e.g. a table header and delimiter).
+  // Validate them too: replacing them with more list items or indentation could reopen the preceding block.
+  const endOfFirst: number = text.indexOf('\n', cut + 2);
+  const endOfSecond: number = endOfFirst < 0 ? -1 : text.indexOf('\n', endOfFirst + 1);
+  return endOfSecond < 0 ? undefined : { offset: cut, line: starts[keep], blocks: keep, verifiedThrough: endOfSecond + 1 };
+}
+
 /**
- * Incremental parser for streaming replies (matches Android MarkdownStream): keeps top-level blocks whose deciding
- * lines did not change and resumes parsing from the unsettled tail only.
+ * Keeps independent top-level blocks and only repairs and splits the unsettled tail. Inside that tail, unchanged
+ * deciding lines can still reuse blocks even when the text has not crossed a checkpoint boundary.
  */
 export class MarkdownStream {
   private prevLines: string[] = [];
   private prevBlocks: MdBlock[] = [];
   private prevStarts: number[] = [];
+  private settledBlocks: MdBlock[] = [];
+  private settledPrefixLen: number = 0;
+  private verifiedPrefixLen: number = 0;
   private readonly plain: OversizedPlain = new OversizedPlain();
   private sealed: string[] | undefined = undefined;
   private plainBlocks: MdBlock[] = [];
@@ -126,8 +172,17 @@ export class MarkdownStream {
 
   parse(source: string, knownAppend: boolean = false): MdBlock[] {
     if (source === this.source) return this.rendered;
+    if (this.settledPrefixLen > 0 && (source.length < this.verifiedPrefixLen ||
+      (!knownAppend && !source.startsWith(this.source.slice(0, this.verifiedPrefixLen))))) {
+      this.settledBlocks = [];
+      this.settledPrefixLen = 0;
+      this.verifiedPrefixLen = 0;
+      this.prevLines = [];
+      this.prevBlocks = [];
+      this.prevStarts = [];
+    }
     this.source = source;
-    const plain: PlainTail | undefined = this.plain.push(source, knownAppend);
+    const plain: PlainTail | undefined = this.settledPrefixLen === 0 ? this.plain.push(source, knownAppend) : undefined;
     if (plain !== undefined) {
       if (plain.sealed !== this.sealed) {
         this.sealed = plain.sealed;
@@ -139,9 +194,12 @@ export class MarkdownStream {
       this.rendered = this.plainBlocks.concat(plainFragment(plain.tail));
       return this.rendered;
     }
-    this.sealed = undefined;
-    this.plainBlocks = [];
-    const next: string[] = markdownLines(trimNewlines(repairStream(source)));
+    if (this.sealed !== undefined) {
+      this.sealed = undefined;
+      this.plainBlocks = [];
+    }
+    const rawTail: string = this.settledPrefixLen === 0 ? source : source.slice(this.settledPrefixLen);
+    const next: string[] = markdownLines(trimNewlines(repairStream(rawTail)));
     let same: number = 0;
     const common: number = Math.min(next.length, this.prevLines.length);
     while (same < common && next[same] === this.prevLines[same]) {
@@ -155,10 +213,23 @@ export class MarkdownStream {
     parser.i = keep < this.prevStarts.length ? this.prevStarts[keep] : 0;
     const tail: MdBlock[] = parser.blocks();
     this.prevLines = next;
-    this.prevBlocks = this.prevBlocks.slice(0, keep).concat(tail);
-    this.prevStarts = this.prevStarts.slice(0, keep).concat(parser.starts);
-    this.rendered = this.prevBlocks;
+    this.prevBlocks = keep === 0 ? tail : this.prevBlocks.slice(0, keep).concat(tail);
+    this.prevStarts = keep === 0 ? parser.starts : this.prevStarts.slice(0, keep).concat(parser.starts);
+    if (rawTail.length > PROMOTE_AFTER && this.prevStarts.length > 1) this.promote(rawTail);
+    this.rendered = this.settledPrefixLen === 0 ? this.prevBlocks : this.settledBlocks.concat(this.prevBlocks);
     return this.rendered;
+  }
+
+  private promote(text: string): void {
+    const cut: SettledCut | undefined = findSettledCut(text, this.prevLines, this.prevStarts, this.prevBlocks);
+    if (cut === undefined) return;
+    this.verifiedPrefixLen = this.settledPrefixLen + cut.verifiedThrough;
+    this.settledPrefixLen += cut.offset;
+    this.settledBlocks = this.settledBlocks.concat(this.prevBlocks.slice(0, cut.blocks));
+    this.prevBlocks = this.prevBlocks.slice(cut.blocks);
+    this.prevLines = this.prevLines.slice(cut.line);
+    this.prevStarts = this.prevStarts.slice(cut.blocks).map((line: number): number => line - cut.line);
+    this.plain.reset();
   }
 }
 
@@ -968,10 +1039,13 @@ class InlineParser {
   }
 }
 
+function hasUnclosedFence(text: string): boolean {
+  return (text.includes('```') || text.includes('~~~')) && (text.match(/^ {0,3}(```|~~~)/gm) ?? []).length % 2 === 1;
+}
+
 /**
- * The streamed tail repaired before parsing (streamdown's remend, default mode): a fence left open is closed, and in the
- * last paragraph an unmatched `**`, `~~`, `` ` `` or `*` closes at the end, and a link still missing its target shows
- * its label. The finished text is never repaired, so a literal stays literal once the stream ends
+ * Repair the last paragraph of a stream outside an open fence: close unfinished emphasis and code spans or show an
+ * unfinished link's label. Finished text is never repaired, so a literal stays literal once the stream ends.
  */
 export function repairStream(text: string): string {
   const floor: number = Math.max(0, text.length - 8192);
@@ -982,9 +1056,7 @@ export function repairStream(text: string): string {
   const start: number = blank < 0 ? 0 : floor + blank + 2;
   let tail: string = text.slice(start);
   if (!/[`*~\[]/.test(tail)) return text;
-  if ((text.includes('```') || text.includes('~~~')) && (text.match(/^ {0,3}(```|~~~)/gm) ?? []).length % 2 === 1) {
-    return text;
-  }
+  if (hasUnclosedFence(text)) return text;
   const head: string = text.slice(0, start);
   // An unfinished link: `[label](partial` or `[label]` with nothing after it yet
   if (tail.includes('[')) tail = tail.replace(/\[([^\]\n]*)\]\([^)\n]*$/, '$1').replace(/\[([^\]\n]*)$/, '$1');

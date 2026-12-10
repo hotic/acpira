@@ -145,23 +145,32 @@ export interface PlainTail {
 export class OversizedPlain {
   private source: string = '';
   private checked: number = 0;
-  private rejected: boolean = false;
+  private rejectedPrefix: string = '';
   private line: Line = Line.Start;
   private indentation: number = 0;
   private start: number = 0;
   private sealed: string[] = [];
 
+  reset(): void {
+    this.source = '';
+    this.checked = 0;
+    this.rejectedPrefix = '';
+    this.line = Line.Start;
+    this.indentation = 0;
+    this.start = 0;
+    this.sealed = [];
+  }
+
   push(next: string, knownAppend: boolean): PlainTail | undefined {
-    if (next.length < this.source.length || (!knownAppend && !next.startsWith(this.source))) {
-      this.checked = 0;
-      this.rejected = false;
-      this.line = Line.Start;
-      this.indentation = 0;
-      this.start = 0;
-      this.sealed = [];
+    if (this.rejectedPrefix.length > 0) {
+      // A replacement may remove the syntax. Compare only through the reason for rejection, not the old reply.
+      if ((knownAppend && next.length >= this.rejectedPrefix.length) || next.startsWith(this.rejectedPrefix)) return undefined;
+      this.reset();
+    } else if (next.length < this.source.length || (!knownAppend && !next.startsWith(this.source))) {
+      this.reset();
     }
     this.source = next;
-    if (next.length < PLAIN_CHUNK || this.rejected || !this.scan() || this.line === Line.Marker) return undefined;
+    if (next.length < PLAIN_CHUNK || !this.scan() || this.line === Line.Marker) return undefined;
     while (this.start + PLAIN_CHUNK < next.length) {
       let end: number = graphemeEnd(next, this.start + PLAIN_CHUNK, this.start, next.length);
       const limit: number = Math.min(next.length, end + CHUNK_PADDING);
@@ -186,25 +195,27 @@ export class OversizedPlain {
   private scan(): boolean {
     const source: string = this.source;
     // Only a four-code-unit token can overlap the boundary of the previous scan.
-    if (PLAIN_SYNTAX.test(source.slice(Math.max(0, this.checked - 3)))) return this.reject();
+    const start: number = Math.max(0, this.checked - 3);
+    const match: RegExpExecArray | null = PLAIN_SYNTAX.exec(source.slice(start));
+    if (match !== null) return this.reject(start + match.index + match[0].length);
     for (; this.checked < source.length; this.checked++) {
       const at: number = this.checked;
       const ch: string = source.charAt(at);
       if (ch === '_') {
-        if (at === 0 || !asciiAlnum(source.charCodeAt(at - 1))) return this.reject();
+        if (at === 0 || !asciiAlnum(source.charCodeAt(at - 1))) return this.reject(at + 1);
         if (at + 1 === source.length) return false;
-        if (!asciiAlnum(source.charCodeAt(at + 1))) return this.reject();
+        if (!asciiAlnum(source.charCodeAt(at + 1))) return this.reject(at + 2);
       }
       const space: boolean = ch === ' ' || ch === '\t';
       if (ch === '\n') {
-        if (this.line === Line.Start || this.line === Line.Marker || source.startsWith('  ', at - 2)) return this.reject();
+        if (this.line === Line.Start || this.line === Line.Marker || source.startsWith('  ', at - 2)) return this.reject(at + 1);
         this.line = Line.Start;
         this.indentation = 0;
       } else if (this.line === Line.Start) {
         if (space) {
-          if (ch === '\t' || ++this.indentation >= 4) return this.reject();
+          if (ch === '\t' || ++this.indentation >= 4) return this.reject(at + 1);
         } else if (ch === '=' || ch === '-') {
-          return this.reject();
+          return this.reject(at + 1);
         } else if (ch === '+') {
           this.line = Line.Marker;
         } else {
@@ -214,15 +225,16 @@ export class OversizedPlain {
         if (ch === '.' || ch === ')') this.line = Line.Marker;
         else if (ch < '0' || ch > '9') this.line = Line.Body;
       } else if (this.line === Line.Marker) {
-        if (space) return this.reject();
+        if (space) return this.reject(at + 1);
         this.line = Line.Body;
       }
     }
     return true;
   }
 
-  private reject(): boolean {
-    this.rejected = true;
+  private reject(end: number): boolean {
+    this.rejectedPrefix = this.source.slice(0, end);
+    this.source = '';
     return false;
   }
 }

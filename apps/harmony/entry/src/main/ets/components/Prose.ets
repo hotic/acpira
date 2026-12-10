@@ -1,5 +1,6 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice, plainInline } from '../logic/Markdown';
+import { STATIC_SLICE_THRESHOLD } from '../logic/OversizedMarkdown';
 import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
@@ -106,8 +107,27 @@ export class CodeRun {
   role: string = '';
 }
 
-/** The code's runs in order, each line's tokens then its newline; plain text is one run */
+const CODE_RUN_CACHE_SIZE: number = 128;
+const CODE_RUN_CACHE_CHARS: number = 8192;
+const codeRunCache: Map<string, CodeRun[]> = new Map<string, CodeRun[]>();
+
+/** Keep the realized span runs as well as the tokens; a completed fence is visited throughout the following stream. */
 export function codeRuns(text: string, language: string): CodeRun[] {
+  if (text.length + language.length > CODE_RUN_CACHE_CHARS) return buildCodeRuns(text, language);
+  const key: string = `${language}\u0000${text}`;
+  const hit: CodeRun[] | undefined = codeRunCache.get(key);
+  if (hit !== undefined) {
+    codeRunCache.delete(key);
+    codeRunCache.set(key, hit);
+    return hit;
+  }
+  const runs: CodeRun[] = buildCodeRuns(text, language);
+  if (codeRunCache.size >= CODE_RUN_CACHE_SIZE) codeRunCache.delete(codeRunCache.keys().next().value);
+  codeRunCache.set(key, runs);
+  return runs;
+}
+
+function buildCodeRuns(text: string, language: string): CodeRun[] {
   const lines: CodeToken[][] | undefined = highlightCached(text, language);
   const out: CodeRun[] = [];
   if (lines === undefined) {
@@ -729,6 +749,13 @@ export struct ProseStack {
 
 // A LazyForEach row can be rebuilt on a patch. Keep its parser with the wire's append lineage, not the row instance.
 const lineageStreams: WeakMap<TextLineage, MarkdownStream> = new WeakMap<TextLineage, MarkdownStream>();
+// Oversized sources bypass the string-keyed Markdown LRU. Kept wire blocks still share their slice descriptors.
+const oversizedByBlock: WeakMap<AgentBlock, MdBlock[]> = new WeakMap<AgentBlock, MdBlock[]>();
+
+interface OversizedView {
+  source: string;
+  blocks: MdBlock[];
+}
 
 /**
  * A Markdown document in the transcript's prose. `streaming`: the text is still arriving, so its unfinished tail is
@@ -743,10 +770,32 @@ export struct Prose {
   @Param streamBlock: AgentBlock | undefined = undefined;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private stream: MarkdownStream = new MarkdownStream();
+  private oversized: OversizedView | undefined = undefined;
+
+  private staticBlocks(): MdBlock[] {
+    const source: string = this.markdown;
+    if (source.length < STATIC_SLICE_THRESHOLD) {
+      this.oversized = undefined;
+      return parseMarkdownCached(source);
+    }
+    const block: AgentBlock | undefined = this.streamBlock;
+    if (block !== undefined && block.markdown === source) {
+      this.oversized = undefined;
+      let hit: MdBlock[] | undefined = oversizedByBlock.get(block);
+      if (hit === undefined) {
+        hit = parseMarkdownCached(source);
+        oversizedByBlock.set(block, hit);
+      }
+      return hit;
+    }
+    if (this.oversized?.source !== source) this.oversized = { source: source, blocks: parseMarkdownCached(source) };
+    return this.oversized.blocks;
+  }
 
   @Computed
   get blocks(): MdBlock[] {
-    if (!this.streaming) return parseMarkdownCached(this.markdown);
+    if (!this.streaming) return this.staticBlocks();
+    this.oversized = undefined;
     if (this.streamBlock === undefined) return this.stream.parse(this.markdown);
     const lineage: TextLineage = textLineage(this.streamBlock);
     let stream: MarkdownStream | undefined = lineageStreams.get(lineage);
