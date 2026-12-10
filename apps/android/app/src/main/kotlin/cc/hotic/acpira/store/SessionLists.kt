@@ -125,7 +125,10 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
 
   fun toggleOpen(cwd: String) {
     val now = openProjects
-    opened = if (cwd in now) now - cwd else now + cwd
+    val opening = cwd !in now
+    // Reopening starts at the latest few, as on desktop.
+    if (opening && cwd in moreShown) setMore(cwd, null)
+    opened = if (opening) now + cwd else now - cwd
   }
 
   /** Sets or clears how many extra rows are expanded for a project (or chats) */

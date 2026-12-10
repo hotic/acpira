@@ -349,7 +349,14 @@ struct SessionListScreen: View {
     Group {
       ProjectHeader(cwd: cwd, first: firstProject == cwd, open: open, mark: open ? nil : buckets.closedMarks[cwd],
                     host: model.host(of: cwd), sections: model.sections,
-                    onToggle: { if !closeSwipe() { withAnimation(Motion.ease) { model.toggleOpen(cwd) } } },
+                    onToggle: {
+                      if closeSwipe() { return }
+                      withAnimation(Motion.ease) {
+                        // Reopening starts at the latest few, as on desktop.
+                        if !open { moreShown[cwd] = nil }
+                        model.toggleOpen(cwd)
+                      }
+                    },
                     onMoveTop: { withAnimation(Motion.ease) { model.moveProjectToTop(cwd) } },
                     onRemove: { withAnimation(Motion.ease) { model.removeProject(cwd) } },
                     onNew: { show(.new(agent: nil, cwd: cwd)) },

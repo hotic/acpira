@@ -176,6 +176,7 @@ export struct ProjectHeader {
   /** Precomputed most pressing state for a folded project; undefined when open or idle */
   @Param mark: Pressing | undefined = undefined;
   @Event onNew: (cwd: string) => void = () => {};
+  @Event onToggle: () => void = () => {};
 
   @Builder
   menu() {
@@ -244,7 +245,7 @@ export struct ProjectHeader {
     .width('100%')
     .backgroundColor($r('app.color.bg0'))
     .stateStyles({ pressed: { .backgroundColor($r('app.color.active')) } })
-    .onClick(() => this.model.lists.toggleOpen(this.cwd))
+    .onClick(() => this.onToggle())
     .bindContextMenu(this.menu(), ResponseType.LongPress, {
       preview: MenuPreviewMode.NONE, enableArrow: false, backgroundColor: Color.Transparent, backgroundBlurStyle: BlurStyle.NONE
     })

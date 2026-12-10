@@ -746,7 +746,14 @@ export struct SessionList {
     } else if (e.kind === 'project') {
       ProjectHeader({
         model: this.model, cwd: e.cwd, open: e.open, first: e.first, mark: e.mark,
-        onNew: (cwd: string) => this.onNew(cwd)
+        onNew: (cwd: string) => this.onNew(cwd),
+        onToggle: () => {
+          // Reopening starts at the latest few, as on desktop.
+          if (!e.open && this.moreShown.has(e.cwd)) {
+            this.more(e.cwd, 0);
+          }
+          this.model.lists.toggleOpen(e.cwd);
+        }
       })
     } else if (e.kind === 'more') {
       this.moreRow(e)
