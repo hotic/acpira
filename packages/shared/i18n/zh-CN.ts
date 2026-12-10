@@ -1436,6 +1436,8 @@ export const zhCN = {
   'settings.reportLink.desc': '悬停或选中调用时，点亮对话里的对应行',
   'settings.projectMarks': '折叠的项目显示智能体图标',
   'settings.projectMarks.desc': '该项目下最常用的几个智能体',
+  'settings.hideOfflineIcons': '隐藏未连接的图标',
+  'settings.hideOfflineIcons.desc': '侧栏底部的 SSH 主机和设备图标仅在各自有连接时显示',
   'settings.diffMarkers': '差异标记',
   'settings.diffMarkers.desc': '用底色或只用 +/− 标出改动的行',
   'settings.diffMarkers.color': '颜色',

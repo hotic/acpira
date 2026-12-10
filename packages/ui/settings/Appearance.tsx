@@ -42,6 +42,9 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
         <Field label={t('settings.projectMarks')} desc={t('settings.projectMarks.desc')}>
           <Switch checked={appearance.projectMarks === 'on'} onChange={v => on.setAppearance('projectMarks', v ? 'on' : 'off')} label={t('settings.projectMarks')} />
         </Field>
+        {desktop && <Field label={t('settings.hideOfflineIcons')} desc={t('settings.hideOfflineIcons.desc')}>
+          <Switch checked={appearance.hideOfflineIcons === 'on'} onChange={v => on.setAppearance('hideOfflineIcons', v ? 'on' : 'off')} label={t('settings.hideOfflineIcons')} />
+        </Field>}
       </Section>
 
       {/* How a turn's work reads: which kinds of step it lists and when they open, shown on a sample turn below */}

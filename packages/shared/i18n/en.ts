@@ -1429,6 +1429,8 @@ export const en = {
   'settings.reportLink.desc': 'Hovering or picking a call lights its row and dims the rest',
   'settings.projectMarks': 'Agent marks on folded projects',
   'settings.projectMarks.desc': 'Most-used agents across its sessions',
+  'settings.hideOfflineIcons': 'Hide disconnected icons',
+  'settings.hideOfflineIcons.desc': 'Show each sidebar icon only while an SSH host or a paired device is connected.',
   'settings.diffMarkers': 'Diff markers',
   'settings.diffMarkers.desc': 'Changed lines in color or +/− only',
   'settings.diffMarkers.color': 'Color',

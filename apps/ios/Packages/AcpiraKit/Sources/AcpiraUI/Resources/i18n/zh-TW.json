@@ -1376,6 +1376,8 @@
   "settings.reportLink.desc": "懸停或選取呼叫時，點亮對話中的對應行",
   "settings.projectMarks": "摺疊的專案顯示智慧體圖示",
   "settings.projectMarks.desc": "該專案下最常用的幾個智慧體",
+  "settings.hideOfflineIcons": "隱藏未連線的圖示",
+  "settings.hideOfflineIcons.desc": "側邊欄底部的 SSH 主機和裝置圖示僅在各自有連線時顯示",
   "settings.diffMarkers": "差異標記",
   "settings.diffMarkers.desc": "以底色或僅用 +/− 標出變更的行",
   "settings.diffMarkers.color": "顏色",

@@ -1396,6 +1396,8 @@ export const ja = {
   'settings.reportLink.desc': '呼び出しにホバーまたは選択すると、会話の該当行を強調',
   'settings.projectMarks': '折りたたんだプロジェクトにエージェントのアイコンを表示',
   'settings.projectMarks.desc': 'プロジェクト内でよく使うエージェント',
+  'settings.hideOfflineIcons': '未接続のアイコンを隠す',
+  'settings.hideOfflineIcons.desc': 'サイドバー下部の SSH ホストとペアリング済みデバイスのアイコンを、それぞれ接続中のみ表示',
   'settings.diffMarkers': '差分の表示',
   'settings.diffMarkers.desc': '変更行を背景色または +/− のみで表示',
   'settings.diffMarkers.color': '色',

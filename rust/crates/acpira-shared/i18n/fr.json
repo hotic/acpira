@@ -1379,6 +1379,8 @@
   "settings.reportLink.desc": "Survoler ou choisir un appel éclaire sa ligne et atténue le reste",
   "settings.projectMarks": "Icônes des agents sur les projets repliés",
   "settings.projectMarks.desc": "Agents les plus utilisés du projet",
+  "settings.hideOfflineIcons": "Masquer les icônes hors connexion",
+  "settings.hideOfflineIcons.desc": "En bas de la barre latérale, chaque icône s’affiche uniquement si un hôte SSH ou un appareil jumelé correspondant est connecté.",
   "settings.diffMarkers": "Marqueurs de diff",
   "settings.diffMarkers.desc": "Changements en couleur ou +/− seul",
   "settings.diffMarkers.color": "Couleur",

@@ -55,12 +55,13 @@ function RowGlyph({ mark }: { mark: Mark }) {
 
 /** The foot's host button and its card, once the engine answered with its hosts (only pages that offer SSH hosts ask,
  *  remote/api.ts `useHostsKnown`). `anchor`: what the card rises from (DevicesCard.tsx `DevicesButton`) */
-export function HostsButton({ onOpenSettings, anchor }: { onOpenSettings?: (page?: SettingsPage) => void; anchor?: RefObject<HTMLElement | null> }) {
+export function HostsButton({ onOpenSettings, anchor, connectedOnly }: { onOpenSettings?: (page?: SettingsPage) => void; anchor?: RefObject<HTMLElement | null>; connectedOnly?: boolean }) {
   const list = useConnections();
   const inbound = useInbound();
   const [open, setOpen] = useState(false);
   if (!list) return null;
   const live = list.filter(c => c.state === 'connected').length;
+  if (connectedOnly && !live && !inbound.length && !open) return null;
   const bad = list.filter(failed).length;
   const mark: Mark = bad ? 'warn' : live || inbound.length ? 'live' : undefined;
   const title = [

@@ -1378,6 +1378,8 @@
   "settings.reportLink.desc": "Al señalar o elegir una llamada se ilumina su fila y se atenúa el resto",
   "settings.projectMarks": "Iconos de agentes en proyectos plegados",
   "settings.projectMarks.desc": "Agentes más usados en sus sesiones",
+  "settings.hideOfflineIcons": "Ocultar iconos sin conexión",
+  "settings.hideOfflineIcons.desc": "Los iconos de hosts SSH y dispositivos enlazados al pie de la barra lateral solo se muestran cuando hay una conexión del tipo correspondiente.",
   "settings.diffMarkers": "Marcadores de diff",
   "settings.diffMarkers.desc": "Cambios en color o solo con +/−",
   "settings.diffMarkers.color": "Color",

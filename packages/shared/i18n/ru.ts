@@ -1428,6 +1428,8 @@ export const ru = {
   'settings.reportLink.desc': 'Наведение или выбор вызова подсвечивает его строку, остальное приглушается',
   'settings.projectMarks': 'Значки агентов у свёрнутых проектов',
   'settings.projectMarks.desc': 'Самые частые агенты этого проекта',
+  'settings.hideOfflineIcons': 'Скрывать значки без подключения',
+  'settings.hideOfflineIcons.desc': 'Значки SSH-хостов и сопряжённых устройств внизу боковой панели видны только при наличии подключения соответствующего типа.',
   'settings.diffMarkers': 'Отметки в диффах',
   'settings.diffMarkers.desc': 'Изменения цветом или только +/−',
   'settings.diffMarkers.color': 'Цвет',

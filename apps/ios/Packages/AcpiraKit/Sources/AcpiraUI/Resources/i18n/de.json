@@ -1379,6 +1379,8 @@
   "settings.reportLink.desc": "Beim Zeigen auf einen Aufruf seine Zeile hervorheben, den Rest abdunkeln",
   "settings.projectMarks": "Agent-Symbole bei eingeklappten Projekten",
   "settings.projectMarks.desc": "Meistgenutzte Agenten des Projekts",
+  "settings.hideOfflineIcons": "Symbole ohne Verbindung ausblenden",
+  "settings.hideOfflineIcons.desc": "Die Symbole für SSH-Hosts und gekoppelte Geräte unten in der Seitenleiste erscheinen nur, wenn eine entsprechende Verbindung besteht.",
   "settings.diffMarkers": "Diff-Markierungen",
   "settings.diffMarkers.desc": "Geänderte Zeilen farbig oder nur +/−",
   "settings.diffMarkers.color": "Farbe",

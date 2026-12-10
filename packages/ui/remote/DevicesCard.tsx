@@ -72,13 +72,15 @@ export const devicesSoon = (view: RemoteAccessView | undefined) => !!view && soo
 /** The foot's phone button with its card. How many devices are online is the phone's presence notch and the button's
  *  tooltip, as the host button beside it says its own state. `anchor`: what the card rises from (the foot's buttons
  *  as a group, so both cards stand in one place) */
-export function DevicesButton({ onOpenSettings, anchor }: { onOpenSettings?: (page?: SettingsPage) => void; anchor?: RefObject<HTMLElement | null> }) {
+export function DevicesButton({ onOpenSettings, anchor, connectedOnly }: { onOpenSettings?: (page?: SettingsPage) => void; anchor?: RefObject<HTMLElement | null>; connectedOnly?: boolean }) {
   const view = useRemoteAccess();
   const [open, setOpen] = useState(false);
   if (!devicesShown(view)) return null;
   if (soon(view)) return <SoonButton open={open} setOpen={setOpen} />;
   const devices = view.gateway?.devices ?? [];
   const online = devices.filter(d => d.online).length;
+  // Keep an open card anchored if the last device leaves mid-pairing.
+  if (connectedOnly && !online && !open) return null;
   const pairing = !!view.gateway?.pairing;
   const title = pairing ? t('devices.buttonPairing') : online ? t('devices.buttonOnline', { n: online }) : t('devices.title');
   return <Popover.Root open={open} onOpenChange={setOpen}>

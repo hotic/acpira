@@ -1391,6 +1391,8 @@ export const ko = {
   'settings.reportLink.desc': '호출을 가리키거나 선택하면 대화의 해당 줄을 강조',
   'settings.projectMarks': '접힌 프로젝트에 에이전트 아이콘 표시',
   'settings.projectMarks.desc': '프로젝트에서 자주 쓴 에이전트',
+  'settings.hideOfflineIcons': '연결되지 않은 아이콘 숨기기',
+  'settings.hideOfflineIcons.desc': '사이드바 하단의 SSH 호스트 및 페어링된 기기 아이콘은 해당 연결이 있을 때만 표시합니다.',
   'settings.diffMarkers': '차이 표시',
   'settings.diffMarkers.desc': '변경 줄을 배경색 또는 +/−로만 표시',
   'settings.diffMarkers.color': '색상',

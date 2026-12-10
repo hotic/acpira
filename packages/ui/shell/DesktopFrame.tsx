@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Check, ChevronRight, CircleAlert, Columns3, Copy
 import { DESKTOP_LAYOUTS, PANEL_SCOPES, THEMES, type DesktopLayout, type PanelScope, type ThemeSetting } from '@acpira/shared/settings';
 import { LANGUAGES, type Language } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
+import { useAppearance } from '../appearance';
 import { Button, IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
@@ -284,8 +285,9 @@ export function AppMenu({ onOpenSettings, onOpenExternal, quick, agentUpdate }: 
   // its glyph takes the control icon size (--icon-ctl), matching the title bar buttons. The foot sits by the chat
   // sheet's bottom edge (--foot-bottom), on macOS in the window's corner, its fill as far off the bottom as off the left
   const access = useRemoteAccess();
-  const devices = devicesShown(access);
-  const soon = devicesSoon(access);
+  const connectedOnly = useAppearance().hideOfflineIcons === 'on';
+  const devices = devicesShown(access) && !(connectedOnly && devicesSoon(access));
+  const soon = devices && devicesSoon(access);
   const links = useRef<HTMLSpanElement>(null);
   const row = useHostsKnown() || devices;
   // Something new to install, an agent's adapter or Acpira itself: a breathing dot in the gear's top right corner, which the
@@ -348,8 +350,8 @@ export function AppMenu({ onOpenSettings, onOpenExternal, quick, agentUpdate }: 
         : <>
           <FootName />
           <span ref={links} className="ml-auto flex shrink-0 items-center pl-pad">
-            <HostsButton onOpenSettings={onOpenSettings} anchor={links} />
-            {devices && <DevicesButton onOpenSettings={onOpenSettings} anchor={links} />}
+            <HostsButton onOpenSettings={onOpenSettings} anchor={links} connectedOnly={connectedOnly} />
+            {devices && <DevicesButton onOpenSettings={onOpenSettings} anchor={links} connectedOnly={connectedOnly} />}
           </span>
         </>}
     </div>
