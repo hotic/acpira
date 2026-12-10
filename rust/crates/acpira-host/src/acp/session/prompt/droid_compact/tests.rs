@@ -1,4 +1,5 @@
 //! Exercise the UI entry and both transports without sending a model prompt to Factory.
+#![allow(clippy::unwrap_used, clippy::panic, reason = "test code")]
 
 use super::*;
 use crate::acp::session::handlers::SessionHandlers;
@@ -11,7 +12,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 async fn round_trip(fail: bool) {
   let (dir, s) = make_session(json!({"id":"fixture", "agent":"droid", "cwd":"/", "acpSessionId":"sid-1", "turns":[],
     "createdAt":"2026-01-01T00:00:00Z", "updatedAt":"2026-01-01T00:00:00Z", "usage":{"used":70000,"size":250000}}));
-  let binary = dir.path().join("worker");
+  // Canonicalize the temp root so macOS `/var` -> `/private/var` matches `$PWD` inside the shell script.
+  let root = std::fs::canonicalize(dir.path()).unwrap();
+  let binary = root.join("worker");
   std::fs::write(&binary, r##"#!/bin/sh
 set -eu
 [ "$*" = 'exec --input-format stream-jsonrpc --output-format stream-jsonrpc' ]
@@ -30,10 +33,10 @@ printf '%s\n' "{\"type\":\"response\",\"id\":\"droid.compact_session\",$ANSWER}"
   let (mut proc, peer) = AgentProcess::from_duplex(init, handlers);
   Arc::get_mut(&mut proc).unwrap().droid_launch = Some(SpawnSpec {
     binary: binary.to_string_lossy().into_owned(),
-    cwd: dir.path().to_string_lossy().into_owned(),
+    cwd: root.to_string_lossy().into_owned(),
     args: ["exec", "--output-format", "acp"].map(String::from).to_vec(),
     env_set: [
-      ("FACTORY_HOME_OVERRIDE".into(), dir.path().join("account").to_string_lossy().into_owned()),
+      ("FACTORY_HOME_OVERRIDE".into(), root.join("account").to_string_lossy().into_owned()),
       (
         "ANSWER".into(),
         if fail { "\"error\":{\"message\":\"Nothing to compact\"}" } else { "\"result\":{\"newSessionId\":\"sid-1\",\"removedCount\":4}" }
@@ -86,7 +89,7 @@ printf '%s\n' "{\"type\":\"response\",\"id\":\"droid.compact_session\",$ANSWER}"
     assert_eq!(agent.stop, Some(TurnStop::EndTurn));
   }
   let sent: Vec<Value> =
-    std::fs::read_to_string(dir.path().join("requests")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    std::fs::read_to_string(root.join("requests")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
   assert_eq!(sent[0]["params"]["sessionId"], "sid-1");
   assert_eq!(sent[1]["method"], "droid.compact_session");
   assert_eq!(sent[1]["params"], json!({}));
