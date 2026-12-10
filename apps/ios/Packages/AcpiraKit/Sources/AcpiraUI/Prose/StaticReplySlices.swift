@@ -5,7 +5,7 @@ import Foundation
 /// row construction needs the boundaries, while only a displayed row needs an AST.
 enum StaticReplySlices {
   static let threshold = 48 * 1024
-  private static let target = 20 * 1024
+  static let target = 20 * 1024
 
   static func split(_ source: String) -> [Substring] {
     var text = source
@@ -24,22 +24,19 @@ enum StaticReplySlices {
   }
 
   private static func boundary(_ text: String, _ bytes: UnsafeBufferPointer<UInt8>, end: Int) -> Int {
-    guard end > target * 5 / 4 else { return 0 }
-    let goal = end - target, floor = max(0, end - 64 * 1024)
+    let cap = target * 5 / 4
+    guard end > cap else { return 0 }
+    let goal = end - target, floor = end - cap
     var oddFence = false, lines = 0
     var nearest: Int?, balanced: Int?
     for start in stride(from: end - 1, through: floor, by: -1) {
-      if start > 0 && bytes[start - 1] != 10 { continue }
+      if bytes[start - 1] != 10 { continue }
       var i = start
       while i < min(start + 3, end) && bytes[i] == 32 { i += 1 }
       if i + 2 < end && (bytes[i] == 96 || bytes[i] == 126)
           && bytes[i] == bytes[i + 1] && bytes[i] == bytes[i + 2] { oddFence.toggle() }
       lines += 1
       if lines < 64 && start > goal { continue }
-      if start == 0 {
-        if !oddFence && nearest != nil && balanced == nil { return 0 }
-        break
-      }
       if nearest == nil { nearest = start }
       if oddFence { continue }
       i = start - 2
@@ -61,30 +58,39 @@ enum StaticReplySlices {
   }
 }
 
-/// Keep list numbering and item spacing across virtual cells. A dense head slice can contain
-/// more items than ProseList displays at once, even when it meets the byte budget.
+/// Shared by every rendered page of a split fence. Materialize the normalized body only for a whole-block action.
+final class FenceCopySource: Equatable, Sendable {
+  let fence: MarkdownFence
+  let body: Substring
+
+  init(fence: MarkdownFence, body: Substring) {
+    self.fence = fence
+    self.body = body
+  }
+
+  static func == (lhs: FenceCopySource, rhs: FenceCopySource) -> Bool { lhs === rhs }
+  var text: String { fence.bodyText(body) }
+}
+
 struct StaticReplySlice: Equatable, Sendable {
   let text: Substring
-  let listStart: Int?
-  let continuesList: Bool
+  var listStart: Int? = nil
+  var continuesList = false
+  private var tableHead: Substring? = nil
 
   private struct Code: Equatable, Sendable {
-    let fence: MarkdownFence
+    let full: FenceCopySource
     let body: Substring
     let startsLine: Bool
   }
 
-  private struct FenceSpan {
-    let range: Range<String.Index>
-    let body: Range<String.Index>
-    let fence: MarkdownFence
-  }
-
   private var code: Code? = nil
+  var fenceCopySource: FenceCopySource? { code?.full }
 
   var blocks: [MDBlock] {
-    if let code { return [code.fence.code(code.body, startsLine: code.startsLine)] }
-    var blocks = ReplyParses.shared.parseChunk(String(text)).blocks
+    if let code { return [code.full.fence.code(code.body, startsLine: code.startsLine)] }
+    let source = tableHead.map { String($0) + String(text) } ?? String(text)
+    var blocks = ReplyParses.shared.parseChunk(source).blocks
     if let listStart, case .list(true, let raw, let items)? = blocks.first, raw != listStart {
       blocks[0] = .list(ordered: true, start: listStart, items: items)
     }
@@ -93,117 +99,239 @@ struct StaticReplySlice: Equatable, Sendable {
 
   static func layout(_ source: String) -> [Self] {
     var out: [Self] = [], nextNumber: Int?
-    for part in fencedSlices(source) {
-      if part.code != nil {
-        out.append(part)
+    for slice in blockSlices(source) {
+      guard slice.code == nil, slice.tableHead == nil else {
+        out.append(slice)
         nextNumber = nil
         continue
       }
-      let slice = part.text
-      guard let list = numberedLines(slice) else {
-        out.append(Self(text: slice, listStart: nil, continuesList: false))
-        nextNumber = nil
-        continue
-      }
-      let first = nextNumber ?? list.start
+      let inherited = startsLine(slice.text.startIndex, in: source) ? nextNumber : nil
+      nextNumber = nil
+      let text = slice.text
       let groupSize = 32
-      for i in stride(from: 0, to: list.offsets.count, by: groupSize) {
-        let lo = i == 0 ? slice.startIndex : slice.utf8.index(slice.startIndex, offsetBy: list.offsets[i])
-        let hi = i + groupSize < list.offsets.count
-          ? slice.utf8.index(slice.startIndex, offsetBy: list.offsets[i + groupSize]) : slice.endIndex
-        out.append(Self(text: slice[lo..<hi], listStart: first + i, continuesList: nextNumber != nil || i > 0))
+      func appendList(start: Int, offsets: [Int], end: Int, inherited: Int?) -> Int {
+        let first = inherited ?? start
+        for i in stride(from: 0, to: offsets.count, by: groupSize) {
+          let lo = text.utf8.index(text.startIndex, offsetBy: offsets[i])
+          let hi = text.utf8.index(text.startIndex, offsetBy: i + groupSize < offsets.count ? offsets[i + groupSize] : end)
+          out.append(Self(text: text[lo..<hi], listStart: first + i, continuesList: inherited != nil || i > 0))
+        }
+        return first + offsets.count
       }
-      nextNumber = first + list.offsets.count
+      switch numberedLines(text) {
+      case .none:
+        out.append(slice)
+      case .simple(let start, var offsets):
+        offsets[0] = 0 // Keep any leading blank lines in the first page.
+        nextNumber = appendList(start: start, offsets: offsets, end: text.utf8.count, inherited: inherited)
+      case .mixed:
+        // Only ambiguous, bounded pages need the block parser. Its item offsets keep nested blocks and lazy
+        // continuation lines with their own items. A heading earlier in the page does not end the trailing list.
+        let layout = Markdown.parseLayout(String(text))
+        var cursor = text.startIndex
+        func appendProse(to end: String.Index) {
+          if cursor < end { out.append(Self(text: text[cursor..<end])) }
+          cursor = end
+        }
+        for (i, block) in layout.blocks.enumerated() {
+          guard case .list(true, let start, _) = block, let items = layout.listItemStarts[i] else { continue }
+          let offsets = items.map { layout.lineOffsets[$0] }
+          appendProse(to: text.utf8.index(text.startIndex, offsetBy: offsets[0]))
+          let end = layout.lineOffsets[layout.ends[i]]
+          let after = appendList(start: start, offsets: offsets, end: end, inherited: i == 0 ? inherited : nil)
+          if end == text.utf8.count { nextNumber = after }
+          cursor = text.utf8.index(text.startIndex, offsetBy: end)
+        }
+        appendProse(to: text.endIndex)
+      }
     }
     return out
   }
 
-  /// Keep the tail-first cuts for prose. Where a cut actually crosses a fence, separate its code from any
-  /// prose in the same slice. Interior rows never parse the body as Markdown, even after a fallback cut.
-  private static func fencedSlices(_ source: String) -> [Self] {
-    let slices = StaticReplySlices.split(source)
-    let spans = crossingFences(source, slices: slices)
-    var result: [Self] = [], fenceIndex = 0
-    for slice in slices {
-      var start = slice.startIndex
-      func appendProse(_ end: String.Index) {
-        if start < end { result.append(Self(text: source[start..<end], listStart: nil, continuesList: false)) }
-      }
-      while fenceIndex < spans.count, spans[fenceIndex].range.lowerBound < slice.endIndex {
-        let span = spans[fenceIndex]
-        let lo = max(start, span.range.lowerBound), hi = min(slice.endIndex, span.range.upperBound)
-        appendProse(lo)
-        let bodyStart = max(lo, span.body.lowerBound), bodyEnd = min(hi, span.body.upperBound)
-        let code = Code(fence: span.fence, body: source[bodyStart..<max(bodyStart, bodyEnd)],
-                        startsLine: bodyStart == source.startIndex || source.utf8[source.utf8.index(before: bodyStart)] == 10)
-        result.append(Self(text: source[lo..<hi], listStart: nil, continuesList: false, code: code))
-        start = hi
-        if hi < span.range.upperBound { break }
-        fenceIndex += 1
-      }
-      appendProse(slice.endIndex)
-    }
-    return result
+  private static func startsLine(_ at: String.Index, in source: String) -> Bool {
+    at == source.startIndex || source.utf8[source.utf8.index(before: at)] == 10
   }
 
-  private static func crossingFences(_ source: String, slices: [Substring]) -> [FenceSpan] {
-    guard slices.count > 1 else { return [] }
-    var contiguous = source
-    let hasMarker = contiguous.withUTF8 { bytes in
-      memchr(bytes.baseAddress!, 96, bytes.count) != nil || memchr(bytes.baseAddress!, 126, bytes.count) != nil
+  private struct Span {
+    enum Kind {
+      case fence(MarkdownFence, body: Range<String.Index>)
+      case table(bodyStart: String.Index)
+      case math
     }
-    guard hasMarker else { return [] }
-    var lines = FenceLines(source[...]), cut = 1, spans: [FenceSpan] = []
-    var open: (fence: MarkdownFence, start: String.Index, body: String.Index)?
-    var math = false
-    func close(at end: String.Index, bodyEnd: String.Index) {
-      guard let block = open else { return }
-      while cut < slices.count && slices[cut].startIndex <= block.start { cut += 1 }
-      if cut < slices.count && slices[cut].startIndex < end {
-        spans.append(FenceSpan(range: block.start..<end, body: block.body..<bodyEnd, fence: block.fence))
-      }
-      open = nil
+    let range: Range<String.Index>
+    let kind: Kind
+  }
+
+  private static func blockSlices(_ source: String) -> [Self] {
+    let slices = StaticReplySlices.split(source)
+    guard slices.count > 1 else { return slices.map { Self(text: $0) } }
+    var cuts = slices.dropFirst().map(\.startIndex)
+    let spans = blockSpans(source)
+    var proseStart = source.startIndex, cut = 0
+    for span in spans {
+      let first = cut
+      while cut < cuts.count && cuts[cut] <= span.range.lowerBound { cut += 1 }
+      StaticInlineCuts.adjust(&cuts, indices: first..<cut, in: source, prose: proseStart..<span.range.lowerBound)
+      while cut < cuts.count && cuts[cut] < span.range.upperBound { cut += 1 }
+      proseStart = span.range.upperBound
     }
-    while let line = lines.line(includePartial: true) {
-      if let block = open {
-        if block.fence.closes(line.text) {
-          let body = beforeFenceClose(source[block.body..<line.text.startIndex])
-          close(at: line.end, bodyEnd: body.endIndex)
+    let moved = StaticInlineCuts.adjust(&cuts, indices: cut..<cuts.count, in: source, prose: proseStart..<source.endIndex)
+    if spans.isEmpty && !moved { return slices.map { Self(text: $0) } }
+
+    var out: [Self] = [], start = source.startIndex, probe = 0
+    cut = 0
+    func appendProse(to end: String.Index) {
+      while cut < cuts.count && cuts[cut] <= end {
+        if start < cuts[cut] {
+          out.append(Self(text: source[start..<cuts[cut]]))
+          start = cuts[cut]
         }
-      } else if math {
-        math = !line.text.trimmingCharacters(in: .whitespaces).hasSuffix("$$")
-      } else if let fence = MarkdownFence(line.text) {
-        open = (fence, line.text.startIndex, line.end)
-      } else if line.text.drop(while: \.isWhitespace).hasPrefix("$$") {
+        cut += 1
+      }
+      if start < end { out.append(Self(text: source[start..<end])); start = end }
+    }
+    for span in spans {
+      while probe < cuts.count && cuts[probe] <= span.range.lowerBound { probe += 1 }
+      guard probe < cuts.count && cuts[probe] < span.range.upperBound else { continue }
+      appendProse(to: span.range.lowerBound)
+      let end = span.range.upperBound
+      switch span.kind {
+      case .fence(let fence, let body):
+        let full = FenceCopySource(fence: fence, body: source[body])
+        func appendCode(to stop: String.Index) {
+          let lo = max(start, body.lowerBound), hi = max(lo, min(stop, body.upperBound))
+          let code = Code(full: full, body: source[lo..<hi], startsLine: startsLine(lo, in: source))
+          out.append(Self(text: source[start..<stop], code: code))
+          start = stop
+        }
+        // A diagram's header and edges must reach the renderer together. Only ordinary source fences are paged.
+        if !fence.isMermaid {
+          while cut < cuts.count && cuts[cut] < body.upperBound {
+            let stop = cuts[cut]
+            if stop > body.lowerBound && stop > start { appendCode(to: stop) }
+            cut += 1
+          }
+        }
+        appendCode(to: end)
+      case .table(let bodyStart):
+        let head = source[start..<bodyStart]
+        var lines = FenceLines(source[...], from: bodyStart, through: end), rows = 0
+        func appendTable(to stop: String.Index) {
+          out.append(Self(text: source[start..<stop], tableHead: start == span.range.lowerBound ? nil : head))
+          start = stop
+          rows = 0
+        }
+        while let row = lines.line(includePartial: true) {
+          if rows > 0 && (rows == 64 || source.utf8.distance(from: start, to: row.end) > StaticReplySlices.target) {
+            appendTable(to: row.text.startIndex)
+          }
+          rows += 1
+        }
+        appendTable(to: end)
+      case .math:
+        out.append(Self(text: source[start..<end]))
+        start = end
+      }
+      while cut < cuts.count && cuts[cut] <= end { cut += 1 }
+    }
+    appendProse(to: source.endIndex)
+    return out
+  }
+
+  /// Walk only source lines, skipping the interiors of fences, math and tables. The common plain/list path
+  /// does not need a line pass at all. Spans also keep the inline scan out of these other grammars.
+  private static func blockSpans(_ source: String) -> [Span] {
+    var contiguous = source
+    let (mayFence, mayTable, mayMath) = contiguous.withUTF8 { bytes in
+      func has(_ byte: Int32) -> Bool { memchr(bytes.baseAddress!, byte, bytes.count) != nil }
+      let fence = has(96) || has(126), table = has(124)
+      return (fence, table, (fence || table) && has(36))
+    }
+    guard mayFence || mayTable else { return [] }
+    var lines = FenceLines(source[...]), spans: [Span] = []
+    var fence: (fence: MarkdownFence, start: String.Index, body: String.Index)?
+    var math: String.Index?
+    var header: Substring?
+    var table: (start: String.Index, body: String.Index)?
+    while let line = lines.line(includePartial: true) {
+      let start = line.text.startIndex
+      if let block = fence {
+        if block.fence.closes(line.text) {
+          let bodyEnd = beforeFenceClose(source[block.body..<start]).endIndex
+          spans.append(Span(range: block.start..<line.end, kind: .fence(block.fence, body: block.body..<bodyEnd)))
+          fence = nil
+        }
+        continue
+      }
+      if let mathStart = math {
+        if line.text.trimmingCharacters(in: .whitespaces).hasSuffix("$$") {
+          spans.append(Span(range: mathStart..<line.end, kind: .math))
+          math = nil
+        }
+        continue
+      }
+      if let block = table {
+        if Markdown.continuesTable(row: line.text) { continue }
+        spans.append(Span(range: block.start..<start, kind: .table(bodyStart: block.body)))
+        table = nil
+      }
+      if mayFence, let opener = MarkdownFence(line.text) {
+        fence = (opener, start, line.end)
+        header = nil
+      } else if mayMath, line.text.drop(while: \.isWhitespace).hasPrefix("$$") {
         let rest = line.text.trimmingCharacters(in: .whitespaces).dropFirst(2)
-        math = !rest.hasSuffix("$$")
+        if !rest.hasSuffix("$$") { math = start }
+        else { spans.append(Span(range: start..<line.end, kind: .math)) }
+        header = nil
+      } else if mayTable, let pending = header, Markdown.startsTable(header: pending, delimiter: line.text) {
+        table = (pending.startIndex, line.end)
+        header = nil
+      } else {
+        header = mayTable && line.text.utf8.contains(124) ? line.text : nil
       }
     }
-    close(at: source.endIndex, bodyEnd: source.endIndex)
+    let end = source.endIndex
+    if let block = fence { spans.append(Span(range: block.start..<end, kind: .fence(block.fence, body: block.body..<end))) }
+    if let math { spans.append(Span(range: math..<end, kind: .math)) }
+    if let table { spans.append(Span(range: table.start..<end, kind: .table(bodyStart: table.body))) }
     return spans
   }
 
-  /// Recognize only complete, unindented one-line items. Leave mixed or nested Markdown to its parser.
-  private static func numberedLines(_ slice: Substring) -> (start: Int, offsets: [Int])? {
-    slice.utf8.withContiguousStorageIfAvailable { bytes -> (Int, [Int])? in
-      var i = 0, first = 0, offsets: [Int] = []
+  private enum NumberedLines {
+    case none, simple(start: Int, offsets: [Int]), mixed
+  }
+
+  /// Fast path for dense one-line lists. Spot ordered markers even after other blocks so mixed pages can
+  /// use the parser to locate their trailing list (and never treat a heading as a list boundary reset).
+  private static func numberedLines(_ slice: Substring) -> NumberedLines {
+    slice.utf8.withContiguousStorageIfAvailable { bytes -> NumberedLines in
+      var i = 0, first = 0, offsets: [Int] = [], sawOther = false
       while i < bytes.count {
-        if bytes[i] == 10 || bytes[i] == 13 { i += 1; continue }
         let start = i
+        while i < bytes.count && bytes[i] == 32 { i += 1 }
+        if i == bytes.count || bytes[i] == 10 || bytes[i] == 13 { i += 1; continue }
+        let digits = i
         var number = 0
-        while i < bytes.count && (48...57).contains(bytes[i]) {
-          guard i - start < 9 else { return nil }
+        while i < bytes.count && i - digits < 9 && (48...57).contains(bytes[i]) {
           number = number * 10 + Int(bytes[i] - 48)
           i += 1
         }
-        guard i > start, i + 1 < bytes.count, (bytes[i] == 46 || bytes[i] == 41), bytes[i + 1] == 32 else { return nil }
-        if offsets.isEmpty { first = number }
-        offsets.append(start)
+        let markerEnd = i + 1 < bytes.count ? bytes[i + 1] : 10
+        let ordered = i > digits && i < bytes.count && (bytes[i] == 46 || bytes[i] == 41)
+          && (markerEnd == 32 || markerEnd == 10 || markerEnd == 13)
+        if ordered {
+          if sawOther || start != digits { return .mixed }
+          if offsets.isEmpty { first = number }
+          offsets.append(start)
+        } else {
+          if !offsets.isEmpty { return .mixed }
+          sawOther = true
+        }
         let pointer = bytes.baseAddress! + i
         guard let lf = memchr(pointer, 10, bytes.count - i) else { break }
         i += UnsafeRawPointer(pointer).distance(to: lf) + 1
       }
-      return offsets.isEmpty ? nil : (first, offsets)
-    } ?? nil
+      return offsets.isEmpty ? .none : .simple(start: first, offsets: offsets)
+    } ?? .none
   }
 }

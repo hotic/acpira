@@ -42,6 +42,7 @@ struct BlockHitEntry: Sendable {
   /// Frame local to its `BlockStackLayout` container
   var localFrame: CGRect
   var offersSelection: Bool
+  var fenceCopySource: FenceCopySource? = nil
 }
 
 /// Non-observable per-row storage recording top-level reply block frames during layout, without adding any
@@ -205,14 +206,15 @@ final class HitBucketToken {}
 
 extension View {
   /// The original block actions and an explicit entry into native range selection.
-  @ViewBuilder func quoteMenu(_ block: MDBlock, _ quote: QuoteAction?, deferred: Bool = false) -> some View {
+  @ViewBuilder func quoteMenu(_ block: MDBlock, _ quote: QuoteAction?, deferred: Bool = false,
+                              fenceCopySource: FenceCopySource? = nil) -> some View {
     if !deferred, let quote, block != .rule {
       #if canImport(UIKit)
-      modifier(QuoteMenu(block: block, quote: quote))
+      modifier(QuoteMenu(block: block, quote: quote, fenceCopySource: fenceCopySource))
       #else
       contextMenu {
-        Button(t("quote.add"), systemImage: "text.quote") { quote.run(QuoteText.of(block)) }
-        Button(t("common.copy"), systemImage: "doc.on.doc") { UIPasteboardBridge.copy(QuoteText.of(block)) }
+        Button(t("quote.add"), systemImage: "text.quote") { quote.run(QuoteText.forAction(block, fenceCopySource)) }
+        Button(t("common.copy"), systemImage: "doc.on.doc") { UIPasteboardBridge.copy(QuoteText.forAction(block, fenceCopySource)) }
       }
       #endif
     } else {
@@ -225,6 +227,7 @@ extension View {
 private struct QuoteMenu: ViewModifier {
   let block: MDBlock
   let quote: QuoteAction
+  let fenceCopySource: FenceCopySource?
   @State private var selection = TextSelectionScope()
   @Environment(\.textSelectionScope) private var parentSelection
 
@@ -246,9 +249,12 @@ private struct QuoteMenu: ViewModifier {
                 Button(t("mobile.link.copy"), systemImage: "link") { UIPasteboardBridge.copy(link.absoluteString) }
               }
             }
-            let text = pressed?.label ?? QuoteText.of(block)
-            Button(t("quote.add"), systemImage: "text.quote") { quote.run(text) }
-            Button(t("common.copy"), systemImage: "doc.on.doc") { UIPasteboardBridge.copy(text) }
+            Button(t("quote.add"), systemImage: "text.quote") {
+              quote.run(pressed?.label ?? QuoteText.forAction(block, fenceCopySource))
+            }
+            Button(t("common.copy"), systemImage: "doc.on.doc") {
+              UIPasteboardBridge.copy(pressed?.label ?? QuoteText.forAction(block, fenceCopySource))
+            }
             // Diagrams, formulas and image-only blocks have no native text surface.
             if pressed != nil || offersSelection {
               Button(t("history.selectText"), systemImage: "text.cursor") { selection.select(pressed) }
@@ -285,6 +291,10 @@ private struct QuoteMenu: ViewModifier {
 
 /// The plain text a quoted block carries: what a selection over it would copy
 enum QuoteText {
+  static func forAction(_ block: MDBlock, _ fence: FenceCopySource?) -> String {
+    fence?.text ?? of(block)
+  }
+
   static func of(_ block: MDBlock) -> String {
     switch block {
     case .paragraph(let inlines), .heading(_, let inlines):

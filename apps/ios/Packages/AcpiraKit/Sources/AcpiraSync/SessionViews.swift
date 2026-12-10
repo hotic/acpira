@@ -9,7 +9,7 @@ public let viewCacheEntries = 12
 public enum SessionPush: Equatable, Sendable {
   /// The view to show
   case show(SessionView)
-  /// Older than the view on screen, or a late patch of the session just left: nothing changes on screen
+  /// Older than the view on screen, or a patch for a different session: nothing changes on screen
   case stale
   /// The page does not hold the view the patch was computed against: ask for the whole view (`resync`)
   case unknown
@@ -27,15 +27,15 @@ public enum EarlierPush: Equatable, Sendable {
 
 /// What the page shows plus the last view of each recent session (packages/ui/sessionViews.ts, the reference for every
 /// rule here). Switching back to a kept session arrives as a patch against the kept view, not the whole transcript.
-/// A whole view (init, `session`) is always taken: the engine sends one only when the page holds nothing it can patch,
-/// and revs are not comparable across epochs (a session followed from another engine counts from -2^40, a reopened one
-/// from 0 again), so gating a whole view on rev would freeze the page on its old copy
+/// A whole view always replaces its patch base, but only the selected session can be shown. Revs are not comparable
+/// across epochs (a session followed from another engine counts from -2^40, a reopened one from 0 again).
 public struct SessionViews: Sendable {
   /// Least recently shown first; the view on screen is in here too
   private var views: [String: SessionView] = [:]
   private var order: [String] = []
-  /// The session just switched away from optimistically, until the engine's reply for the target lands
-  private var leaving: String?
+  /// The requested session, including while it has no preview or is waiting for a fresh view.
+  public private(set) var selectedId: String?
+  public private(set) var selectionGeneration: UInt64 = 0
   /// The kept session `select` put on screen, until the engine's first reply for it lands. That reply carries what
   /// happened while the reader was away, which the thread shows in place instead of playing it as live output
   public private(set) var catchingUp: String?
@@ -47,9 +47,7 @@ public struct SessionViews: Sendable {
   public mutating func reset(active: SessionView?) -> SessionView? {
     views = [:]
     order = []
-    leaving = nil
-    catchingUp = nil
-    current = nil
+    beginSelection(active?.id)
     guard let active else { return nil }
     return show(active)
   }
@@ -57,47 +55,53 @@ public struct SessionViews: Sendable {
   /// Optimistically switch to a kept session on a tap, so the screen changes before the engine answers; its patch (or
   /// whole view) that follows updates it in place. Nil when the session is not kept
   public mutating func select(_ id: String, summary: SessionSummary? = nil) -> SessionView? {
-    if let current, current.id == id { return current }
-    if id == leaving { leaving = nil }
+    if selectedId == id, let current {
+      selectionGeneration &+= 1
+      return current
+    }
+    beginSelection(id)
     guard let kept = views[id], !kept.running, summary?.unread != true,
           summary?.state != .working, summary?.state != .waiting, summary?.state != .unread else { return nil }
-    leaving = current?.id
     catchingUp = id
-    current = kept
-    return kept
+    return show(kept)
   }
 
   /// Leave the chat, retaining its view as a patch base. An in-flight push must not select it again.
-  public mutating func leave() {
-    leaving = current?.id ?? leaving
+  public mutating func leave() { beginSelection(nil) }
+
+  private mutating func beginSelection(_ id: String?) {
+    selectedId = id
+    selectionGeneration &+= 1
     current = nil
     catchingUp = nil
   }
 
-  /// A whole view, taken whatever its rev: the kept copy (on screen after an optimistic `select`, too) must not win on rev
-  public mutating func whole(_ next: SessionView) -> SessionView {
-    if current == nil, leaving == next.id {
-      keep(next)
-      return next
-    }
-    leaving = nil
+  /// A whole view is taken whatever its rev. A late view only refreshes its kept patch base.
+  public mutating func whole(_ next: SessionView) -> SessionView? {
+    // A standalone feed can start with a whole baseline instead of init. Once it has a selection history,
+    // even a nil selection is intentional.
+    if selectionGeneration == 0 { beginSelection(next.id) }
+    guard next.id == selectedId else { keep(next); return nil }
     catchingUp = nil
     return show(next)
   }
 
   public mutating func patch(_ p: SessionPatch) -> SessionPush {
-    // A late patch of the session the reader just left keeps its kept copy current without flipping the screen back
-    if let leaving, p.id == leaving, current?.id != p.id {
-      if let base = views[p.id], let updated = applySessionPatch(base, p) { views[p.id] = newer(base, updated) } else { drop(p.id) }
+    let selected = p.id == selectedId
+    let onScreen = selected ? current : nil
+    let held = onScreen ?? views[p.id]
+    if let next = applySessionPatch(held, p) {
+      let updated = newer(onScreen ?? held, next)
+      if selected {
+        catchingUp = nil
+        return .show(show(updated))
+      }
+      views[p.id] = updated
       return .stale
     }
-    leaving = nil
-    if p.id == catchingUp { catchingUp = nil }
-    let onScreen = current?.id == p.id ? current : nil
-    if let next = applySessionPatch(onScreen ?? views[p.id], p) { return .show(show(newer(onScreen, next))) }
-    if let onScreen, let rev = onScreen.rev, rev >= (p.view.rev ?? 0) { return .stale }
+    if let rev = (selected ? onScreen : held)?.rev, rev >= (p.view.rev ?? 0) { return .stale }
     drop(p.id)
-    return .unknown
+    return selected ? .unknown : .stale
   }
 
   /// The part right ahead of a view the page holds, on screen or kept (the reader may have switched away since the
@@ -131,16 +135,15 @@ public struct SessionViews: Sendable {
     order.removeAll { $0 == view.id }
     order.append(view.id)
     views[view.id] = view
-    while order.count > viewCacheEntries { views[order.removeFirst()] = nil }
+    while order.count > viewCacheEntries, let index = order.firstIndex(where: { $0 != selectedId }) {
+      views[order.remove(at: index)] = nil
+    }
   }
 
   /// Drop kept views the engine evicted from its sent views: it can no longer patch them, so holding them only costs
   /// memory (packages/ui/sessionViews.ts `evict`). The view on screen stays
   public mutating func evict(_ ids: [String]?) {
-    for id in ids ?? [] where id != current?.id {
-      drop(id)
-      if id == leaving { leaving = nil }
-    }
+    for id in ids ?? [] where id != current?.id { drop(id) }
   }
 
   private mutating func drop(_ id: String) {
@@ -165,22 +168,23 @@ public struct SessionFeed: Sendable {
   }
 
   public private(set) var views = SessionViews()
-  private var resyncAsked = false
+  private var resyncGeneration: UInt64?
 
   public init() {}
 
   public mutating func receive(_ message: HostMsg) -> Outcome {
     switch message {
     case .initState(let state):
-      resyncAsked = false
+      resyncGeneration = nil
       return .show(views.reset(active: state.active))
     case .session(let view, let evicted):
-      resyncAsked = false
       let shown = views.whole(view)
       views.evict(evicted)
-      return views.current == nil ? .unchanged : .show(shown)
+      guard let shown else { return .unchanged }
+      resyncGeneration = nil
+      return .show(shown)
     case .noSession:
-      resyncAsked = false
+      resyncGeneration = nil
       views.leave()
       return .show(nil)
     case .sessionPatch(let patch, let evicted):
@@ -206,8 +210,9 @@ public struct SessionFeed: Sendable {
   public mutating func malformedUpdate() -> Outcome { askResync() }
 
   private mutating func askResync() -> Outcome {
-    if resyncAsked { return .unchanged }
-    resyncAsked = true
+    let generation = views.selectionGeneration
+    guard views.selectedId != nil, resyncGeneration != generation else { return .unchanged }
+    resyncGeneration = generation
     return .resync
   }
 

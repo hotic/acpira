@@ -163,7 +163,9 @@ extension AppModel {
       earlierAnswered(view.id)
       // A view sent afresh may fill a short thread again
       earlierFills[view.id] = nil
+      let made = link.adoptNewSession(view.id)
       present(message)
+      made?(view.id)
     case .sessionEarlier(let chunk):
       earlierAnswered(chunk.id)
       present(message)
@@ -253,10 +255,6 @@ extension AppModel {
         if left != sent { outgoing[view.id] = left.isEmpty ? nil : left }
       }
       settleSummary(view)
-      if let awaiting = link.awaiting, view.id != awaiting.from {
-        link.awaiting = nil
-        awaiting.then(view.id)
-      }
     case .earlier(let view):
       // The part ahead of what a thread shows. Nothing in the session changed, so this is no live output, no turn's
       // end and no list feedback; its rows count as there all along (a running turn plays entrances for new ones)
@@ -394,7 +392,7 @@ extension AppModel {
     let want = watchable
     if let was = watching, was != want {
       watching = nil
-      link.feed.leave()
+      if link.feed.views.selectedId == was { link.feed.leave() }
       link.client.post(.deselectSession(id: was))
     }
     guard back, let want, watching == nil else { return }
@@ -452,13 +450,13 @@ extension AppModel {
   func engineNewSession(agent: AgentId?, cwd: String, controls: SessionControls? = nil, text: String,
                         attachments: [Attachment] = [], opened: (() -> Void)? = nil) {
     guard let link else { return }
-    link.awaiting = (from: link.feed.views.current?.id, then: { [weak self] id in
+    link.awaitNewSession { [weak self] id in
       guard let self else { return }
       if let controls, let made = self.views[id]?.controls { self.apply(controls, over: made, to: id) }
       self.send(id, text: text, attachments: attachments)
       if case .new? = self.path.last { self.path[self.path.count - 1] = .chat(id) } else { self.path.append(.chat(id)) }
       opened?()
-    })
+    }
     let start = agent ?? ""
     // A chat gets a fresh folder of its own from the engine; an engine that is no project shell ignores the flag and
     // starts it in its default folder
@@ -544,10 +542,10 @@ extension AppModel {
   /// first turn
   func engineFork(_ id: String, through turn: Int) {
     guard let link else { return }
-    link.awaiting = (from: id, then: { [weak self] fork in
+    link.awaitNewSession { [weak self] fork in
       self?.path.append(.chat(fork))
       self?.show(t("mobile.forked"), icon: .gitBranch)
-    })
+    }
     post(.forkSession(sessionId: id, turnIndex: turn))
   }
 }

@@ -4,10 +4,10 @@ import Foundation
 /// Kept by the view between pacing ticks so only the unsettled tail is parsed again.
 final class StreamParse {
   private var stream = MarkdownStream()
-  private var last: (text: String, fence: MarkdownFence?, blocks: [MDBlock])?
+  private var last: (text: String, fence: FencedCodeTail.Continuation?, blocks: [MDBlock])?
   private var settledUTF8 = 0
   private var settledBlocks: [MDBlock] = []
-  private var settledFence: MarkdownFence?
+  private var settledFence: FencedCodeTail.Continuation?
 
   private var visibleGeneration: UUID?
   private(set) var drawsPlain = false
@@ -29,7 +29,7 @@ final class StreamParse {
   }
 
   func callAsFunction(_ text: String, generation: UUID? = nil, knownPlain: Bool = false,
-                      continuing fence: MarkdownFence? = nil) -> [MDBlock] {
+                      continuing fence: FencedCodeTail.Continuation? = nil) -> [MDBlock] {
     let proven = generation != nil && generation == visibleGeneration
     let appended = last.map {
       $0.fence == fence && (proven ? text.utf8.count >= $0.text.utf8.count : startsWithBytes(text, $0.text))
@@ -70,10 +70,10 @@ final class StreamParse {
       settledUTF8 += tail[..<prefix.end].utf8.count
       settledBlocks += prefix.blocks
       settledFence = prefix.continuation
-      if settledFence != nil {
-        return settledBlocks + code.blocks(from: prefix.end, parseProse: parse)
-      }
       tail = tail[prefix.end...]
+      if let settledFence, let rest = FencedCodeTail(tail, continuing: settledFence) {
+        return settledBlocks + rest.blocks(parseProse: parse)
+      }
       stream = MarkdownStream()
     }
     let source = String(tail)

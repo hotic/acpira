@@ -33,7 +33,7 @@ import UIKit
       case .source(let slice):
         close()
         out += slice.blocks
-      case let .block(block, _):
+      case let .block(block, _, _):
         close()
         out.append(block)
       case let .items(list, _, _, items):
@@ -190,6 +190,154 @@ import UIKit
       #expect(actual == lang)
       return text
     }.joined()
+  }
+
+  @Test(arguments: [64 * 1024, 256 * 1024, 1024 * 1024])
+  func aGrowingSingleLineFenceFreezesBoundedRows(bytes: Int) throws {
+    let body = String(repeating: "a", count: bytes)
+    let opener = "```js\n"
+    let source = opener + body
+    let parse = StreamParse()
+    _ = parse(opener)
+    let blocks = parse(source)
+    #expect(blocks.allSatisfy { replyWeight($0) <= 4096 })
+    #expect(Self.codeText(blocks).utf8.elementsEqual(body.utf8))
+
+    let splits = LiveReplySplits()
+    let initial = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: source)
+    #expect(splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: initial.tail,
+                            settledTailUTF8: source.utf8.count, images: nil) > 0)
+    let midLine = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: source)
+    #expect(midLine.tail.utf8.count <= 4096)
+    let frozen = Self.joined(midLine.state.frozen.flatMap(\.segments))
+    #expect(frozen.allSatisfy { replyWeight($0) <= 4096 })
+    let closing = "\n```\n\n## Outside"
+    let closed = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: source + closing)
+    let continuation = try #require(closed.state.fence)
+    #expect(continuation.midLine)
+    let tail = StreamParse()(closed.tail, continuing: continuation)
+    #expect(closed.state.frozen == midLine.state.frozen)
+    #expect(tail.last == .heading(level: 2, [.text("Outside")]))
+    #expect(Self.codeText(frozen + Array(tail.dropLast())).utf8.elementsEqual(body.utf8))
+  }
+
+  @Test func aMidLineFenceCutKeepsGraphemesIndentAndThePendingBreak() throws {
+    let fullGrapheme = "👩🏽‍💻"
+    let source = "  ~~~js\r\n  " + String(repeating: "a", count: 4090) + fullGrapheme
+      + "  ~~~" + String(repeating: fullGrapheme, count: 500)
+    let parse = StreamParse()
+    let first = parse(source)
+    let expected = Self.codeText(Markdown.parse(source))
+    #expect(first.count > 1 && Self.codeText(first) == expected)
+    #expect(first.flatMap { Array(Self.codeText([$0])) } == Array(expected))
+    let close = source + "\r\n  second line\r\n    ~~~\r\n  ~~~\r\n\r\n# After"
+    let whole = Markdown.parse(close)
+    let streamed = parse(close)
+    #expect(streamed.last == whole.last)
+    #expect(Self.codeText(Array(streamed.dropLast())).utf8.elementsEqual(Self.codeText([whole[0]]).utf8))
+    #expect(Self.codeText(Array(streamed.dropLast())).hasSuffix("\nsecond line\n  ~~~"))
+    #expect(parse("# Rewrite") == [.heading(level: 1, [.text("Rewrite")])])
+  }
+
+  @Test func aCloserShapeAtAMidLineCutIsLiteralCode() {
+    let body = "  " + String(repeating: "a", count: 4094) + "  ~~~"
+    let source = "  ~~~js\r\n" + body
+    let parse = StreamParse()
+    let first = parse(source)
+    #expect(first.count == 2)
+    #expect(first.last == .code(lang: "js", text: "  ~~~"))
+    let closer = "\r\n  ~~~"
+    #expect(Self.codeText(parse(source + closer)) == String(body.dropFirst(2)))
+    #expect(Self.codeText(parse(source + closer + "\r\n")) == String(body.dropFirst(2)))
+  }
+
+  @Test(arguments: ["[docs](https://example.com/path)", "![alt text](<path to image.png>)",
+                    "[docs and examples][ref label]", "<https://example.com/path>",
+                    "https://example.com/path", "``one ` two``"])
+  func staticCutKeepsInlineConstructIntact(atomic: String) {
+    let source = String(repeating: "a", count: 44 * 1024) + " " + atomic + " "
+      + String(repeating: "z", count: 20 * 1024 - atomic.utf8.count / 2)
+    let pages = StaticReplySlice.layout(source)
+    #expect(pages.count > 1)
+    #expect(pages.contains { $0.text.contains(atomic) })
+    #expect(pages.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    func nonText(_ blocks: [MDBlock]) -> [MDInline] {
+      blocks.flatMap { block -> [MDInline] in
+        guard case .paragraph(let inlines) = block else { return [] }
+        return inlines.filter { if case .text = $0 { false } else { true } }
+      }
+    }
+    #expect(nonText(pages.flatMap(\.blocks)) == nonText(Markdown.parse(source)))
+  }
+
+  @Test func largeTablePagesKeepTheWholeTablesHeaderAlignmentAndRows() throws {
+    let header = "| a | b |\n| :- | -: |\n"
+    let source = "# Intro\n\n" + header + (1...3000).map { "| \($0) | `cell \($0)` |\n" }.joined() + "\n## After"
+    let pages = ReplyParses.shared(source).slices
+    #expect(pages.count > 3)
+    #expect(pages.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    let original = Markdown.parse(source)
+    let blocks = pages.flatMap(\.blocks)
+    #expect(blocks.first == original.first && blocks.last == original.last)
+    guard case .table(let align, let header, let rows) = original[1] else { Issue.record("Expected a table"); return }
+    var pagedRows: [[[MDInline]]] = []
+    for block in blocks.dropFirst().dropLast() {
+      guard case .table(let pageAlign, let pageHeader, let pageRows) = block else {
+        Issue.record("A table page became prose"); return
+      }
+      #expect(pageAlign == align && pageHeader == header)
+      pagedRows += pageRows
+    }
+    #expect(pagedRows.count == 3000 && pagedRows == rows)
+  }
+
+  @Test func orderedListKeepsNumberingWhenTheFirstPageStartsWithAHeading() throws {
+    let source = "# Intro\n\n" + String(repeating: "1. checkpoint item\n", count: 4500)
+    let pages = ReplyParses.shared(source).slices
+    #expect(pages.count > 3)
+    let blocks = pages.flatMap(\.blocks)
+    #expect(blocks.first == .heading(level: 1, [.text("Intro")]))
+    var next = 1
+    for block in blocks.dropFirst() {
+      guard case .list(true, let start, let items) = block else { Issue.record("Expected ordered items"); return }
+      #expect(start == next)
+      next += items.count
+    }
+    #expect(next == 4501)
+  }
+
+  @Test func oversizedMermaidFenceIsOneCompleteDiagram() {
+    let body = "flowchart TD\n" + (1...9000).map { "A\($0)-->A\($0 + 1)" }.joined(separator: "\n")
+    let source = "Above.\n\n```mermaid\n" + body + "\n```\n\nBelow."
+    let pages = ReplyParses.shared(source).slices
+    #expect(pages.count == 3)
+    #expect(pages.flatMap(\.blocks) == Markdown.parse(source))
+  }
+
+  @Test(arguments: [false, true])
+  func everyOversizedFencePageCopiesTheWholeFence(singleLine: Bool) throws {
+    let body = singleLine ? "  " + String(repeating: "👩🏽‍💻  abc", count: 6_000)
+      : String(repeating: "  first line\r\n    second line\r\n\r\n", count: 4_000)
+    let markdown = "  ```js\r\n" + body + "\r\n  ```"
+    let text = TextBlock(markdown: markdown)
+    let expected = Self.codeText(Markdown.parse(markdown))
+    let parsed = ReplyParses.shared(markdown)
+    let shared = try #require(parsed.slices.first?.fenceCopySource)
+    for lazy in [false, true] {
+      let segments = replySlices([text], parsed: [parsed], cut: .whole, lazy: lazy).flatMap(\.segments)
+      try #require(segments.count > 4)
+      for segment in segments {
+        let (block, copy): (MDBlock, FenceCopySource?) = switch segment {
+        case .source(let page): (try #require(page.blocks.first), page.fenceCopySource)
+        case .block(let block, _, let copy): (block, copy)
+        case .items: throw CocoaError(.coderInvalidValue)
+        }
+        #expect(copy === shared)
+        #expect(replyWeight(block) <= 26 * 1024)
+        #expect(QuoteText.forAction(block, copy).utf8.elementsEqual(expected.utf8))
+      }
+      #expect(Self.codeText(Self.joined(segments)).utf8.elementsEqual(expected.utf8))
+    }
   }
 
   @Test func oversizedFenceHistoryRowsContainOnlyVerbatimCode() {

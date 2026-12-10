@@ -142,7 +142,7 @@ enum ReplySegment: Equatable {
   /// A bounded source slice, parsed when its collection cell is displayed.
   case source(StaticReplySlice)
   /// The whole block, at its place among its text's blocks (a heading drops its top margin only at the text's start)
-  case block(MDBlock, index: Int)
+  case block(MDBlock, index: Int, fenceCopySource: FenceCopySource? = nil)
   /// A run of a list's items, numbered where they stand in the list; `list` is the whole block, which its menu quotes
   case items(list: MDBlock, ordered: Bool, start: Int, items: [[MDBlock]])
 }
@@ -250,7 +250,7 @@ enum ReplyPieces {
     if !parsed.slices.isEmpty {
       if lazy { return parsed.slices[low..<high].map(ReplySegment.source) }
       return parsed.slices[low..<high].flatMap { slice in
-        slice.blocks.enumerated().map { .block($0.element, index: $0.offset) }
+        slice.blocks.enumerated().map { .block($0.element, index: $0.offset, fenceCopySource: slice.fenceCopySource) }
       }
     }
     var segments: [ReplySegment] = []
@@ -299,7 +299,7 @@ enum StreamingReplySplitter {
     /// Whether the remaining tail starts inside the list that the last frozen piece ended in
     let tailInList: Bool
     /// The remaining tail starts in this fence rather than in ordinary Markdown.
-    var nextFence: MarkdownFence? = nil
+    var nextFence: FencedCodeTail.Continuation? = nil
   }
 
   /// Heavy blocks (tables, fenced code, display math) are promoted as soon as a following block starts so later
@@ -317,7 +317,7 @@ enum StreamingReplySplitter {
                              inheritedListStart: Int?, initiallyInList: Bool,
                              images: [ImageRef]?, nextPieceID: Int,
                              budget: Int = ReplyPieces.budget, plain: Bool? = nil,
-                             inheritedFence: MarkdownFence? = nil) -> Cut? {
+                             inheritedFence: FencedCodeTail.Continuation? = nil) -> Cut? {
     // Cheap guard: nothing worth splitting until at least a short paragraph has settled.
     guard inheritedFence != nil || (settledUTF8 >= 64 && tail.utf8.count >= 64) else { return nil }
     if plain != true, let code = FencedCodeTail(tail[...], continuing: inheritedFence) {
@@ -535,7 +535,7 @@ enum StreamingReplySplitter {
     var committedBlockCount: Int = 0
     var nextListStart: Int? = nil
     var tailInList: Bool = false
-    var fence: MarkdownFence? = nil
+    var fence: FencedCodeTail.Continuation? = nil
     var frozen: [FrozenReplyPiece] = []
     var nextPieceID: Int = 0
   }
@@ -594,7 +594,7 @@ enum StreamingReplySplitter {
 
   func wasSeenRunning(_ turnIndex: Int) -> Bool { seenRunning.contains(turnIndex) }
 
-  func fence(at turnIndex: Int) -> MarkdownFence? { states[turnIndex]?.fence }
+  func fence(at turnIndex: Int) -> FencedCodeTail.Continuation? { states[turnIndex]?.fence }
 
   /// Current split state for the last reply text of `turnIndex`, resetting cleanly if the turn rewrote or switched text
   func state(for turnIndex: Int, textIndex: Int, markdown: String,

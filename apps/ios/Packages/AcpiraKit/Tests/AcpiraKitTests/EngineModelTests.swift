@@ -54,7 +54,9 @@ struct EngineModelTests {
     model.open("gone")
     push(wire, #"{"type":"sessionUnavailable","id":"gone","reason":"record unreadable"}"#)
     push(wire, #"{"type":"session","session":{"id":"s2","agent":"fake","title":"New","cwd":"/w","rev":0,"turns":[]}}"#)
-    try await until { model.views["s2"] != nil }
+    try await until { model.link?.feed.views.kept.contains("s2") == true }
+    #expect(model.views["s2"] == nil)
+    #expect(model.link?.feed.views.selectedId == "gone")
     #expect(model.unavailable["gone"] == "record unreadable")
     model.open("gone")
     #expect(model.unavailable["gone"] == nil)
@@ -381,6 +383,7 @@ struct EngineModelTests {
   /// copy (syncing) at once rather than a spinner until its whole transcript arrives
   @Test func aReconnectKeepsTheOtherChatsViews() async throws {
     let (before, lost) = try await connected()
+    before.open("s2")
     push(lost, #"{"type":"session","session":{"id":"s2","agent":"fake","title":"U","cwd":"/w","rev":1,"turns":[]}}"#)
     try await until { before.views["s2"] != nil }
     before.path = [.chat("s2")]
@@ -723,6 +726,7 @@ struct EngineModelTests {
     let part = { (left: Int) in
       #"{"type":"sessionEarlier","chunk":{"id":"s2","from":{"turns":3,"blocks":\#(left + 1)},"turns":[],"blocks":[{"type":"text","markdown":"a"}],"earlier":{"turns":3,"blocks":\#(left)}}}"#
     }
+    model.open("s2")
     push(wire, window(4))
     try await until { model.views["s2"] != nil }
     let asks = { wire.types.filter { $0 == "webviewMessage:loadEarlier" }.count }
@@ -757,6 +761,7 @@ struct EngineModelTests {
     let node = { (id: String, turn: Int) in
       #"{"id":"\#(id)","turnIndex":\#(turn),"visibility":"session","state":"completed","stateSource":"agent","announcedAt":1000}"#
     }
+    model.open("s2")
     push(wire, #"{"type":"session","session":{"id":"s2","agent":"fake","title":"Long","cwd":"/w","rev":4,"earlier":{"turns":3,"blocks":1},"subagents":[\#(node("ahead", 1)),\#(node("held", 5))],"turns":[{"role":"agent","blocks":[{"type":"text","markdown":"b"}],"stop":"end_turn"},{"role":"user","id":"u4","text":"again"},{"role":"agent","blocks":[{"type":"text","markdown":"c"}],"stop":"end_turn"}]}}"#)
     try await until { model.views["s2"] != nil }
     let asks = { wire.types.filter { $0 == "webviewMessage:loadEarlier" }.count }

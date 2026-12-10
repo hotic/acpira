@@ -242,6 +242,7 @@ struct SessionWindowTests {
     // session on screen and the order of the kept ones stay
     var w = SessionViews()
     _ = w.whole(try windowed([try user("u2")], at))
+    _ = w.select("b")
     _ = w.whole(try view("b", 1, ["b1"]))
     guard case .took(let kept) = w.earlier(chunk) else { Issue.record("not taken"); return }
     #expect(prompts(kept) == ["u1", "u2"])
@@ -287,7 +288,7 @@ struct SessionViewsTests {
       hint.state = SessionState(rawValue: state)
       hint.unread = state == "flag"
       #expect(v.select("a", summary: hint) == nil)
-      #expect(v.current?.id == "b")
+      #expect(v.current == nil && v.selectedId == "a")
       #expect(v.patch(try patch("a", base: 1, rev: 2, keep: 0, ["new"])).shown?.id == "a")
     }
   }
@@ -297,6 +298,8 @@ struct SessionViewsTests {
     var v = SessionViews()
     _ = v.whole(try view("a", 3, ["a1"]))
     _ = v.whole(try view("b", 1, ["b1"]))
+    _ = v.select("b")
+    _ = v.select("a")
     let pushed = v.patch(try patch("a", base: 3, rev: 4, keep: 1, ["a2"]))
     let back = try #require(pushed.shown)
     #expect(prompts(back) == ["a1", "a2"])
@@ -308,19 +311,22 @@ struct SessionViewsTests {
     var v = SessionViews()
     _ = v.whole(try view("a", 9, ["old"]))
     _ = v.whole(try view("b", 1, []))
-    let next = v.whole(try view("a", 0, ["new"]))
-    #expect(next.rev == 0)
-    #expect(prompts(next) == ["new"])
+    _ = v.select("b")
+    #expect(v.whole(try view("a", 0, ["new"])) == nil)
+    let next = v.select("a")
+    #expect(next?.rev == 0)
+    #expect(prompts(try #require(next)) == ["new"])
   }
 
   @Test func aWholeViewReplacesTheKeptCopyAnOptimisticSelectPutOnScreen() throws {
     var v = SessionViews()
     _ = v.whole(try view("a", 50, ["a1"]))
     _ = v.whole(try view("b", 1, []))
+    _ = v.select("b")
     _ = v.select("a")
     let follower = -(1 << 40)
     let next = v.whole(try view("a", follower, ["a1", "a2"]))
-    #expect(next.rev == follower)
+    #expect(next?.rev == follower)
     let pushed = v.patch(try patch("a", base: follower, rev: follower + 1, keep: 2, ["a3"]))
     let streamed = try #require(pushed.shown)
     #expect(prompts(streamed) == ["a1", "a2", "a3"])
@@ -331,6 +337,7 @@ struct SessionViewsTests {
     _ = v.whole(try view("a", 3, ["a1"]))
     _ = v.whole(try view("b", 1, ["b1"]))
     #expect(v.catchingUp == nil)
+    _ = v.select("b")
     _ = v.select("a")
     #expect(v.catchingUp == "a")
     // a late patch of the session left behind does not end it
@@ -350,10 +357,11 @@ struct SessionViewsTests {
     var v = SessionViews()
     _ = v.whole(try view("a", 3, ["a1"]))
     _ = v.whole(try view("b", 1, []))
-    #expect(v.patch(try patch("a", base: 5, rev: 6, keep: 1, ["a2"])) == .unknown)
+    _ = v.select("b")
+    #expect(v.patch(try patch("a", base: 5, rev: 6, keep: 1, ["a2"])) == .stale)
     #expect(v.kept == ["b"])
     #expect(v.current?.id == "b")
-    #expect(v.patch(try patch("c", base: 0, rev: 1, keep: 0, [])) == .unknown)
+    #expect(v.patch(try patch("c", base: 0, rev: 1, keep: 0, [])) == .stale)
   }
 
   @Test func aPatchOlderThanTheViewOnScreenIsStale() throws {
@@ -365,7 +373,10 @@ struct SessionViewsTests {
 
   @Test func keepsTheMostRecentlyShownSessionsWithinItsBound() throws {
     var v = SessionViews()
-    for i in 0...viewCacheEntries { _ = v.whole(try view("s\(i)", 1, [])) }
+    for i in 0...viewCacheEntries {
+      _ = v.select("s\(i)")
+      _ = v.whole(try view("s\(i)", 1, []))
+    }
     #expect(v.kept.count == viewCacheEntries)
     #expect(v.kept.first == "s1")
     #expect(v.current?.id == "s\(viewCacheEntries)")
@@ -388,6 +399,7 @@ struct SessionViewsTests {
     var v = SessionViews()
     _ = v.whole(try view("a", 3, ["a1"]))
     _ = v.whole(try view("b", 1, ["b1"]))
+    _ = v.select("b")
     #expect(v.select("a")?.id == "a")
     #expect(v.patch(try patch("b", base: 1, rev: 2, keep: 1, ["b2"])) == .stale)
     #expect(v.current?.id == "a")
@@ -408,6 +420,8 @@ struct SessionFeedTests {
     let whole = try view("a", 9, ["a1", "a2"])
     #expect(feed.receive(.session(session: whole)) == .show(whole))
     #expect(feed.receive(.sessionPatch(patch: try patch("a", base: 4, rev: 5, keep: 1, []))) == .unchanged)
+    #expect(feed.receive(.sessionPatch(patch: try patch("b", base: 1, rev: 2, keep: 0, []))) == .unchanged)
+    _ = feed.select("b")
     #expect(feed.receive(.sessionPatch(patch: try patch("b", base: 1, rev: 2, keep: 0, []))) == .resync)
     #expect(feed.receive(.noSession) == .show(nil))
   }
@@ -417,6 +431,7 @@ struct SessionFeedTests {
     var feed = SessionFeed()
     _ = feed.receive(.session(session: a))
     _ = feed.receive(.session(session: b))
+    _ = feed.select("b")
     #expect(feed.select("a") == a && feed.views.catchingUp == "a")
     feed.leave()
     #expect(feed.views.current == nil && feed.views.catchingUp == nil && feed.views.kept.contains("a"))
@@ -431,6 +446,61 @@ struct SessionFeedTests {
       return
     }
     #expect(prompts(shown) == ["old", "new"])
+  }
+
+  @Test func selectingAnUncachedChatDoesNotKeepTheOldRunningPreview() throws {
+    var feed = SessionFeed()
+    var running = try view("a", 1, ["old"])
+    running.running = true
+    _ = feed.select("a")
+    #expect(feed.receive(.session(session: running)) == .show(running))
+    #expect(feed.select("b") == nil)
+    #expect(feed.views.current == nil)
+    #expect(feed.select("a") == nil)
+    #expect(feed.views.current == nil)
+    let outcome = feed.receive(.sessionPatch(patch: try patch("a", base: 1, rev: 2, keep: 1, ["new"])))
+    guard case .show(let caughtUp?) = outcome else { Issue.record("Lost the running patch base"); return }
+    #expect(prompts(caughtUp) == ["old", "new"])
+  }
+
+  @Test func aLateWholeViewDoesNotHijackAnotherChatsPreview() throws {
+    var feed = SessionFeed()
+    let a = try view("a", 1, ["a1"]), b = try view("b", 1, ["b1"])
+    _ = feed.select("b")
+    _ = feed.receive(.session(session: b))
+    _ = feed.select("a")
+    _ = feed.receive(.session(session: a))
+    feed.leave()
+    #expect(feed.select("b") == b && feed.views.catchingUp == "b")
+    let late = try view("a", 0, ["from a new epoch"])
+    #expect(feed.receive(.session(session: late)) == .unchanged)
+    #expect(feed.views.current == b && feed.views.catchingUp == "b")
+    #expect(feed.receive(.sessionPatch(patch: try patch("a", base: 0, rev: 1, keep: 1, ["offline"]))) == .unchanged)
+    #expect(feed.views.current == b && feed.views.catchingUp == "b")
+    let preview = feed.select("a")
+    #expect(prompts(try #require(preview)) == ["from a new epoch", "offline"])
+  }
+
+  @Test(arguments: [false, true])
+  func switchingChatsGetsAnIndependentRecovery(malformed: Bool) throws {
+    var feed = SessionFeed()
+    let a = try view("a", 1, []), b = try view("b", 1, [])
+    _ = feed.select("b")
+    _ = feed.receive(.session(session: b))
+    _ = feed.select("a")
+    _ = feed.receive(.session(session: a))
+    func badUpdate(_ id: String) throws -> SessionFeed.Outcome {
+      if malformed { return feed.malformedUpdate() }
+      return feed.receive(.sessionPatch(patch: try patch(id, base: 6, rev: 7, keep: 0, [])))
+    }
+    #expect(try badUpdate("a") == .resync)
+    #expect(try badUpdate("a") == .unchanged)
+    #expect(feed.select("b") == b)
+    #expect(try badUpdate("b") == .resync)
+    #expect(feed.receive(.session(session: a)) == .unchanged)
+    #expect(try badUpdate("b") == .unchanged)
+    #expect(feed.receive(.session(session: b)) == .show(b))
+    #expect(try badUpdate("b") == .resync)
   }
 
   @MainActor @Test(arguments: [false, true])
@@ -466,6 +536,7 @@ struct SessionFeedTests {
     var feed = SessionFeed()
     _ = feed.receive(.session(session: try view("a", 3, ["a1"])))
     _ = feed.receive(.session(session: try view("b", 2, ["b1"])))
+    _ = feed.select("c")
     #expect(feed.receive(.session(session: try view("c", 1, ["c1"]), evicted: ["a", "c"])) == .show(try view("c", 1, ["c1"])))
     #expect(feed.select("a") == nil)
     #expect(feed.select("b")?.id == "b")

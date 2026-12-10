@@ -16,6 +16,7 @@ public struct Prose: View {
   var fade: StreamFadeSignal?
   /// Top-level block index offset for a split live tail so surviving blocks keep their SwiftUI identity and heading margin
   var blockIdOffset: Int = 0
+  private var fenceCopySource: FenceCopySource?
   @Environment(\.agentAccent) private var accent
 
   /// `streaming`: the text is still arriving, so its unfinished tail is repaired first (streamdown's streaming mode)
@@ -37,10 +38,15 @@ public struct Prose: View {
     self.blockIdOffset = blockIdOffset
   }
 
+  init(slice: StaticReplySlice, tone: ProseTone) {
+    self.init(blocks: slice.blocks, tone: tone)
+    fenceCopySource = slice.fenceCopySource
+  }
+
   public var body: some View {
     if !blocks.isEmpty {
       ProseBlocks(blocks: blocks, style: ProseStyle(tone: tone, accent: accent), fade: fade,
-                  blockIdOffset: blockIdOffset)
+                  blockIdOffset: blockIdOffset, fenceCopySource: fenceCopySource)
     }
   }
 }
@@ -182,9 +188,9 @@ public struct StreamProse: View {
   var blockIdOffset: Int = 0
   /// Continued ordered-list start number when a split cut landed mid-list
   var firstListStart: Int? = nil
-  var fence: MarkdownFence?
+  var fence: FencedCodeTail.Continuation?
   /// The pacer drops the frozen characters and changes fence context in lockstep with the new rows.
-  typealias FreezePrefix = (Int) -> (chars: Int, fence: MarkdownFence?)?
+  typealias FreezePrefix = (Int) -> (chars: Int, fence: FencedCodeTail.Continuation?)?
   var onFreezePrefix: FreezePrefix? = nil
   @Environment(\.motionEnabled) private var motion
   @Environment(\.quietEntrance) private var quiet
@@ -194,7 +200,7 @@ public struct StreamProse: View {
   @State private var parse = StreamParse()
   // A long-lived pacing task must freeze the currently mounted tail, not its initial snapshot.
   @State private var freezeCurrent: FreezePrefix?
-  @State private var pacedFence: MarkdownFence?
+  @State private var pacedFence: FencedCodeTail.Continuation?
   var oversizedPlain = false
 
   public init(markdown: String, tone: ProseTone = .reply, streaming: Bool) {
@@ -211,7 +217,7 @@ public struct StreamProse: View {
 
   init(markdown: String, streaming: Bool, tone: ProseTone = .reply, images: [ImageRef]? = nil,
        blockIdOffset: Int = 0, firstListStart: Int? = nil, oversizedPlain: Bool = false,
-       continuing fence: MarkdownFence? = nil, onFreezePrefix: FreezePrefix? = nil) {
+       continuing fence: FencedCodeTail.Continuation? = nil, onFreezePrefix: FreezePrefix? = nil) {
     self.markdown = markdown
     self.streaming = streaming
     self.tone = tone
@@ -254,7 +260,7 @@ public struct StreamProse: View {
         } else {
           LazyVStack(alignment: .leading, spacing: Metrics.gap) {
             ForEach(layout.slices.indices, id: \.self) { i in
-              Prose(blocks: layout.slices[i].blocks, tone: tone)
+              Prose(slice: layout.slices[i], tone: tone)
             }
           }
         }
@@ -405,6 +411,7 @@ struct ProseBlocks: View {
   var fade: StreamFadeSignal?
   /// Offset added to `ForEach` identity and `first` check when earlier blocks were frozen into separate rows
   var blockIdOffset: Int = 0
+  var fenceCopySource: FenceCopySource?
   @Environment(\.quoteProse) private var quote
   @Environment(\.deferQuoteMenu) private var deferQuoteMenu
   @Environment(\.rowHitTargets) private var hitTargets
@@ -424,7 +431,7 @@ struct ProseBlocks: View {
           let block = blocks[i]
           guard block != .rule else { continue }
           entries.append(BlockHitEntry(quoteBlock: block, renderedBlock: block, localFrame: frames[i],
-                                       offersSelection: RowHitTargets.offersSelection(block)))
+                                       offersSelection: RowHitTargets.offersSelection(block), fenceCopySource: fenceCopySource))
         }
         hitTargets?.setEntriesFromLayout(entries, for: bucketKey)
       }
@@ -451,7 +458,7 @@ struct ProseBlocks: View {
         #if !canImport(UIKit)
         .environment(\.quoteProse, nil)
         #endif
-        .quoteMenu(block, quote, deferred: deferQuoteMenu)
+        .quoteMenu(block, quote, deferred: deferQuoteMenu, fenceCopySource: fenceCopySource)
     }
     if blocks.count > shown {
       ProseMore(rest: blocks.count - shown) { shown += ProseCap.page }
@@ -480,10 +487,10 @@ struct ProseRun: View {
         for i in 0..<min(segments.count, frames.count) {
           switch segments[i] {
           case .source: continue // The nested prose registers its own hit targets.
-          case let .block(block, _):
+          case let .block(block, _, fenceCopySource):
             guard block != .rule else { continue }
             entries.append(BlockHitEntry(quoteBlock: block, renderedBlock: block, localFrame: frames[i],
-                                         offersSelection: RowHitTargets.offersSelection(block)))
+                                         offersSelection: RowHitTargets.offersSelection(block), fenceCopySource: fenceCopySource))
           case let .items(list, ordered, start, items):
             let slice: MDBlock = .list(ordered: ordered, start: start, items: items)
             entries.append(BlockHitEntry(quoteBlock: list, renderedBlock: slice, localFrame: frames[i],
@@ -513,9 +520,10 @@ struct ProseRun: View {
       Group {
         switch segment {
         case .source(let slice):
-          Prose(blocks: slice.blocks, tone: .reply)
-        case let .block(block, index):
-          ProseBlock(block: block, style: style, first: index == 0).quoteMenu(block, quote, deferred: deferQuoteMenu)
+          Prose(slice: slice, tone: .reply)
+        case let .block(block, index, fenceCopySource):
+          ProseBlock(block: block, style: style, first: index == 0)
+            .quoteMenu(block, quote, deferred: deferQuoteMenu, fenceCopySource: fenceCopySource)
         case let .items(list, ordered, start, items):
           // Long-pressed, a run of the list still quotes the whole list, as the list drawn whole does
           ProseList(ordered: ordered, start: start, items: items, style: style).quoteMenu(list, quote, deferred: deferQuoteMenu)
@@ -553,13 +561,14 @@ struct ProseBlock: View {
     case .quote(let inner):
       ProseQuote(blocks: inner, style: style, fade: fade)
     case .code(let lang, let text):
-      // A mermaid block the flowchart parser reads is drawn natively; any other diagram goes to mermaid itself in a web
-      // view, and stays source if mermaid cannot read it either, as a failed render does in the webview
-      if lang == "mermaid", let diagram = MermaidBlock(source: text) {
-        diagram
-      } else if lang == "mermaid" {
-        MermaidWebBlock(source: text)
+      if lang == "mermaid", text.utf8.count < StaticReplySlices.threshold {
+        if let diagram = MermaidBlock(source: text) {
+          diagram
+        } else {
+          MermaidWebBlock(source: text)
+        }
       } else {
+        // Oversized diagrams keep one full-source fallback instead of laying out thousands of nodes on the UI thread.
         CodeSurface(text: text, lang: lang)
       }
     case .table(let align, let header, let rows):

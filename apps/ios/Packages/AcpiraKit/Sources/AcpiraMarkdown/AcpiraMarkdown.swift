@@ -77,6 +77,15 @@ public enum Markdown {
                         listItemStarts: parser.listItemStarts, lineOffsets: lineOffsets, lineCount: rawLines.count)
   }
 
+  /// The source-only table scan used before history pages are parsed on demand.
+  package static func startsTable(header: Substring, delimiter: Substring) -> Bool {
+    guard delimiter.utf8.contains(45), BlockParser.isTableDelimiter(String(delimiter)) else { return false }
+    let line = String(header)
+    return line.contains("|") && !BlockParser.startsBlock(line) && BlockParser.listMarker(line) == nil
+  }
+
+  package static func continuesTable(row: Substring) -> Bool { BlockParser.continuesTable(String(row)) }
+
   /// Plain text of inline content (copy, accessibility)
   public static func plain(_ inlines: [MDInline]) -> String {
     inlines.map { inline in
@@ -197,7 +206,7 @@ struct BlockParser {
   }
 
   /// Whether a line can interrupt a paragraph
-  func startsBlock(_ line: String) -> Bool {
+  static func startsBlock(_ line: String) -> Bool {
     MarkdownFence(line[...]) != nil || BlockParser.heading(line) != nil || BlockParser.isRule(line)
       || line.drop { $0 == " " }.hasPrefix(">") || line.trimmingCharacters(in: .whitespaces).hasPrefix("$$")
       || (BlockParser.listMarker(line).map { m in
@@ -205,6 +214,8 @@ struct BlockParser {
         (!m.ordered || m.number == 1) && !BlockParser.isBlank(String(line.dropFirst(min(m.content, line.count))))
       } ?? false)
   }
+
+  static func continuesTable(_ line: String) -> Bool { !isBlank(line) && !Self.startsBlock(line) }
 
   mutating func blocks() -> [MDBlock] {
     var out: [MDBlock] = []
@@ -276,7 +287,7 @@ struct BlockParser {
         var rest = stripped.dropFirst()
         if rest.first == " " { rest = rest.dropFirst() }
         inner.append(String(rest)); i += 1
-      } else if !BlockParser.isBlank(line), let last = inner.last, !BlockParser.isBlank(last), !startsBlock(line) {
+      } else if !BlockParser.isBlank(line), let last = inner.last, !BlockParser.isBlank(last), !Self.startsBlock(line) {
         // Lazy continuation of the quoted paragraph
         inner.append(line); i += 1
       } else { break }
@@ -304,7 +315,7 @@ struct BlockParser {
           body.append(String(line.dropFirst(min(m.content, line.count)))); blankRun = false; i += 1; continue
         }
         // A sibling or an outer block ends the item; a lazy line continues its paragraph
-        if blankRun || BlockParser.listMarker(line) != nil || startsBlock(line) { break }
+        if blankRun || BlockParser.listMarker(line) != nil || Self.startsBlock(line) { break }
         body.append(line.trimmingCharacters(in: .whitespaces)); i += 1
       }
       while body.last.map(BlockParser.isBlank) == true { body.removeLast() }
@@ -330,8 +341,7 @@ struct BlockParser {
     }
     i += 2
     var rows: [[[MDInline]]] = []
-    while i < lines.count, !BlockParser.isBlank(lines[i]), lines[i].contains("|") || !startsBlock(lines[i]) {
-      if startsBlock(lines[i]) { break }
+    while i < lines.count, Self.continuesTable(lines[i]) {
       var row = BlockParser.cells(lines[i]).map(Inline.parse)
       // Rows take the header's width
       if row.count < header.count { row += Array(repeating: [], count: header.count - row.count) }
@@ -344,7 +354,7 @@ struct BlockParser {
   mutating func paragraph() -> MDBlock {
     var text: [String] = [lines[i]]
     i += 1
-    while i < lines.count, !BlockParser.isBlank(lines[i]), !startsBlock(lines[i]) {
+    while i < lines.count, !BlockParser.isBlank(lines[i]), !Self.startsBlock(lines[i]) {
       if i + 1 < lines.count, lines[i].contains("|"), BlockParser.isTableDelimiter(lines[i + 1]) { break }
       text.append(lines[i]); i += 1
     }

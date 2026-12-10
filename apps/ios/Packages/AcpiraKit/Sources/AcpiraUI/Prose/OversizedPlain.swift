@@ -133,10 +133,11 @@ struct OversizedPlain {
 
 /// Usually the byte offset is already a boundary. For an unusually long combining sequence,
 /// walk by whole characters from the nearest known chunk edge.
-func graphemeBoundary(in text: String, at goal: String.Index, from start: String.Index) -> String.Index {
+func graphemeBoundary(in text: some StringProtocol, at goal: String.Index, from start: String.Index) -> String.Index {
   var at = goal
   for _ in 0..<16 {
     if let exact = String.Index(at, within: text) { return exact }
+    guard at < text.endIndex else { return text.endIndex }
     at = text.utf8.index(after: at)
   }
   at = start

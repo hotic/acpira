@@ -31,15 +31,22 @@ func beforeFenceClose(_ body: Substring) -> Substring {
   body.utf8.last == 10 ? body.dropLast() : body
 }
 
-/// A leading fenced block, or the suffix left after some of its complete lines moved to frozen rows.
+/// A leading fenced block, or the suffix left after some of its body moved to frozen rows.
 struct FencedCodeTail {
   static let chunkSize = 4 * 1024
-  let fence: MarkdownFence
+
+  struct Continuation: Equatable, Sendable {
+    let fence: MarkdownFence
+    /// A virtual row may begin inside a real code line: no indentation or closer syntax applies there.
+    var midLine = false
+  }
+
+  private let context: Continuation
   private let body: Substring
 
-  init?(_ text: Substring, continuing: MarkdownFence?) {
+  init?(_ text: Substring, continuing: Continuation?) {
     if let continuing {
-      fence = continuing
+      context = continuing
       body = text
       return
     }
@@ -49,42 +56,71 @@ struct FencedCodeTail {
     let start = bytes[..<significant.startIndex].lastIndex(of: 10).map { bytes.index(after: $0) } ?? text.startIndex
     var lines = FenceLines(text, from: start)
     guard let opener = lines.line(), let fence = MarkdownFence(opener.text) else { return nil }
-    self.fence = fence
+    context = Continuation(fence: fence)
     body = text[opener.end...]
   }
 
   struct Prefix {
     let blocks: [MDBlock]
     let end: String.Index
-    let continuation: MarkdownFence?
+    let continuation: Continuation?
   }
 
   func promote(through limit: String.Index) -> Prefix? {
-    var lines = FenceLines(body, through: limit)
+    guard limit >= body.startIndex else { return nil }
+    let ceiling = graphemeBoundary(in: body, at: limit, from: body.endIndex)
+    let settled = ceiling == limit ? limit : body.index(before: ceiling)
+    let fence = context.fence
+    var lines = FenceLines(body, through: settled)
     var blocks: [MDBlock] = [], start = body.startIndex
-    while let line = lines.line() {
-      let chunk = body[start..<line.text.startIndex]
-      if fence.closes(line.text) {
-        blocks.append(fence.code(beforeFenceClose(chunk)))
-        return Prefix(blocks: blocks, end: line.end, continuation: nil)
+    var startsLine = !context.midLine, atLineStart = startsLine
+    while let line = lines.line(includePartial: true) {
+      let complete = line.text.endIndex < line.end
+      let lineStart = line.text.startIndex
+      let lineEnd = line.text.endIndex
+      if atLineStart {
+        // A partial closer may still acquire non-fence text. Do not freeze it or the preceding newline.
+        if !complete && fence.mayClose(line.text) { break }
+        if complete && fence.closes(line.text) {
+          blocks.append(fence.code(beforeFenceClose(body[start..<lineStart]), startsLine: startsLine))
+          return Prefix(blocks: blocks, end: line.end, continuation: nil)
+        }
       }
-      // Hold one complete body line live: the newline after it disappears if the next line closes the fence.
-      if chunk.utf8.count >= Self.chunkSize {
-        blocks.append(fence.code(chunk))
-        start = line.text.startIndex
+      if !fence.isMermaid {
+        // This is another body line, so the newline before it is now safe to keep.
+        if body.utf8.distance(from: start, to: lineStart) >= Self.chunkSize {
+          blocks.append(fence.code(body[start..<lineStart], startsLine: startsLine))
+          start = lineStart
+          startsLine = atLineStart
+        }
+        while body.utf8.distance(from: start, to: lineEnd) > Self.chunkSize {
+          let goal = body.utf8.index(start, offsetBy: Self.chunkSize)
+          let cut = graphemeBoundary(in: body, at: goal, from: start)
+          // Keep the last cluster live, as well as the newline that a following closer may remove.
+          guard cut < lineEnd else { break }
+          blocks.append(fence.code(body[start..<cut], startsLine: startsLine))
+          start = cut
+          startsLine = false
+        }
       }
+      atLineStart = true
     }
-    return blocks.isEmpty ? nil : Prefix(blocks: blocks, end: start, continuation: fence)
+    let continuation = Continuation(fence: fence, midLine: !startsLine)
+    return blocks.isEmpty ? nil : Prefix(blocks: blocks, end: start, continuation: continuation)
   }
 
-  func blocks(from start: String.Index? = nil, parseProse: (String) -> [MDBlock]) -> [MDBlock] {
-    let start = start ?? body.startIndex
-    var lines = FenceLines(body, from: start)
+  func blocks(parseProse: (String) -> [MDBlock]) -> [MDBlock] {
+    let fence = context.fence
+    let startsLine = !context.midLine
+    var atLineStart = startsLine
+    var lines = FenceLines(body)
     while let line = lines.line(includePartial: true) {
-      if fence.closes(line.text) {
-        return [fence.code(beforeFenceClose(body[start..<line.text.startIndex]))] + parseProse(String(body[line.end...]))
+      if atLineStart && fence.closes(line.text) {
+        let text = beforeFenceClose(body[..<line.text.startIndex])
+        return [fence.code(text, startsLine: startsLine)] + parseProse(String(body[line.end...]))
       }
+      atLineStart = true
     }
-    return [fence.code(body[start...])]
+    return [fence.code(body, startsLine: startsLine)]
   }
 }

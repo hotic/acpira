@@ -21,11 +21,26 @@ package struct MarkdownFence: Equatable, Sendable {
     self.lang = info.split(separator: " ").first.map(String.init)
   }
 
-  package func closes(_ line: Substring) -> Bool {
-    let start = line.drop(while: \.isWhitespace)
-    guard start.first == marker else { return false }
+  package var isMermaid: Bool { lang == "mermaid" }
+
+  private func closingRun(_ line: Substring) -> (width: Int, suffix: Substring) {
+    var start = line
+    for _ in 0..<3 where start.first == " " { start.removeFirst() }
     let run = start.prefix { $0 == marker }
-    return run.count >= count && start[run.endIndex...].allSatisfy(\.isWhitespace)
+    return (run.count, start[run.endIndex...])
+  }
+
+  package func closes(_ line: Substring) -> Bool {
+    guard let first = line.first, first == marker || first == " " else { return false }
+    let (width, suffix) = closingRun(line)
+    return width >= count && suffix.allSatisfy { $0 == " " || $0 == "\t" }
+  }
+
+  /// Whether more bytes (including a possible LF after a CR) can still make this line a closer.
+  package func mayClose(_ partialLine: Substring) -> Bool {
+    let line = partialLine.last == "\r" ? partialLine.dropLast() : partialLine
+    let (width, suffix) = closingRun(line)
+    return suffix.isEmpty || (width >= count && suffix.allSatisfy { $0 == " " || $0 == "\t" })
   }
 
   func stripIndent(_ line: Substring) -> Substring {
@@ -35,15 +50,15 @@ package struct MarkdownFence: Equatable, Sendable {
   }
 
   package func code(_ body: Substring, startsLine: Bool = true) -> MDBlock {
-    if indent == 0 {
-      let text = String(body)
-      return .code(lang: lang, text: text.utf8.contains(13) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text)
-    }
-    let lines = Markdown.lines(String(body))
-    let text = lines.enumerated().map { i, line in
+    .code(lang: lang, text: bodyText(body, startsLine: startsLine))
+  }
+
+  package func bodyText(_ body: Substring, startsLine: Bool = true) -> String {
+    let text = String(body)
+    if indent == 0 { return text.utf8.contains(13) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text }
+    return Markdown.lines(text).enumerated().map { i, line in
       i == 0 && !startsLine ? Substring(line) : stripIndent(line[...])
     }.joined(separator: "\n")
-    return .code(lang: lang, text: text)
   }
 
   func code(_ lines: [Substring]) -> MDBlock { .code(lang: lang, text: lines.joined(separator: "\n")) }

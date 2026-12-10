@@ -511,8 +511,8 @@ struct TranscriptCollection: UIViewRepresentable {
                                y: hit.pointInCell.y - hit.frameInCell.minY)
       let pressed = pressedLink(at: location, in: view)
       let link = pressed?.link
-      let quoteText = link?.label ?? QuoteText.of(hit.entry.quoteBlock)
-      let preview = link?.label ?? TextSelectionProbe.preview(block: hit.entry.renderedBlock, fallback: quoteText,
+      let entry = hit.entry
+      let preview = link?.label ?? TextSelectionProbe.preview(block: entry.renderedBlock, fallback: QuoteText.of(entry.quoteBlock),
                                                               width: hit.frameInCell.width, point: localPoint)
       let quoteAction = environment.sessionActions.quote
       let offersSelection = link != nil || hit.entry.offersSelection
@@ -547,10 +547,10 @@ struct TranscriptCollection: UIViewRepresentable {
           items.append(UIMenu(title: link.absoluteString, options: .displayInline, children: [openSystem, copyLink]))
         }
         items.append(UIAction(title: t("quote.add"), image: UIImage(systemName: "text.quote")) { _ in
-          quoteAction(quoteText)
+          quoteAction(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
         })
         items.append(UIAction(title: t("common.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
-          UIPasteboardBridge.copy(quoteText)
+          UIPasteboardBridge.copy(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
         })
         if offersSelection {
           items.append(UIAction(title: t("history.selectText"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in
@@ -830,7 +830,7 @@ private extension ThreadItem {
     return !segments.contains { seg in
       switch seg {
       case .source: return true // The offscreen slice has not been parsed yet.
-      case .block(let b, _):
+      case .block(let b, _, _):
         return Self.hasStatefulBlock(b)
       case .items(_, _, _, let items):
         return items.contains { $0.contains(where: Self.hasStatefulBlock) }

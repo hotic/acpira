@@ -26,7 +26,7 @@ struct LiveTailPayload: Equatable {
   var blockIdOffset: Int
   var oversizedPlain: Bool
   var firstListStart: Int?
-  var fence: MarkdownFence?
+  var fence: FencedCodeTail.Continuation?
   var compactions: [CompactionBlock]
   var goals: [GoalBlock]
   var permissions: [PermissionBlock]

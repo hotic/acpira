@@ -21,8 +21,24 @@ struct EngineAddress: Equatable, Sendable {
 final class EngineLink {
   let client: EngineClient
   var feed = SessionFeed()
-  /// After newSession or forkSession: the next session the engine shows that is not `from` is the one it made
-  var awaiting: (from: String?, then: (String) -> Void)?
+  /// A newSession or forkSession supplies its id in the first whole view, without a request id.
+  var awaiting: (generation: UInt64, known: Set<String>, then: (String) -> Void)?
+
+  func awaitNewSession(_ then: @escaping (String) -> Void) {
+    let views = feed.views
+    var known = Set(views.kept)
+    if let selected = views.selectedId { known.insert(selected) }
+    awaiting = (views.selectionGeneration, known, then)
+  }
+
+  func adoptNewSession(_ id: String) -> ((String) -> Void)? {
+    guard let awaiting else { return nil }
+    guard awaiting.generation == feed.views.selectionGeneration else { self.awaiting = nil; return nil }
+    guard !awaiting.known.contains(id) else { return nil }
+    self.awaiting = nil
+    _ = feed.select(id)
+    return awaiting.then
+  }
   /// Where blobs load from (`{blobBase}/{sessionId}/{blob}`): hello's, until InitState names the engine's own. A paired
   /// wire ignores it: its blobs come over the link
   var blobBase: String?
