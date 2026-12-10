@@ -1,0 +1,683 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import { getStreamFixture } from '../desktop-perf/fixtures.mjs';
+import { launchEngine, seedHistoryHome, seedLargeSessionListHome } from './engine.mjs';
+
+const REPO = fileURLToPath(new URL('../../../', import.meta.url));
+const sha256 = text => createHash('sha256').update(text, 'utf8').digest('hex');
+
+function quantile(values, q) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (sorted.length - 1) * q;
+  const lo = Math.floor(at);
+  return sorted[lo] + (sorted[Math.ceil(at)] - sorted[lo]) * (at - lo);
+}
+
+/**
+ * Transform ArkTS UI syntax (.ets) into plain TypeScript so esbuild can bundle HarmonyOS's real production modules
+ * (AppModel, EngineClient, Wire, ThreadContext, TurnViews, LazyDataSource, Prose, Markdown, ReplyPieces, Syntax,
+ * SessionList) and execute them against a live `acpira --ws` engine.
+ */
+function transformArkTs(source) {
+  let out = source;
+  // Remove ArkUI @Builder and struct build() methods (UI tree DSL) while keeping every state/logic/computed method.
+  out = stripUiBlocks(out);
+  // Strip ArkUI V2 decorators cleanly (including parameterized decorators like @Provider('...'), @Consumer('...')).
+  out = out.replace(/(?<![\w$])@(?:ObservedV2|ComponentV2|Entry|Trace|Computed|Param|Local|Event|Require|Provider|Consumer|Monitor|BuilderParam|Builder|ReusableV2|Extend|Styles)(?:\([^)]*\))?\s*/g, '');
+  // Convert `export struct Foo` / `struct Foo` to `class Foo`.
+  out = out.replace(/\b(export\s+)?struct\s+([A-Za-z_]\w*)/g, '$1class $2');
+  // Replace ArkUI resource helper $r('...') with its string key.
+  out = out.replace(/\$r\(([^)]+)\)/g, '$1');
+  return out;
+}
+
+/** Count net `{` / `}` on a line while ignoring strings and comments. */
+function braceDelta(line, state) {
+  let delta = 0;
+  let sawOpen = false;
+  for (let k = 0; k < line.length; k++) {
+    const ch = line[k];
+    const next = line[k + 1];
+    if (state.blockComment) {
+      if (ch === '*' && next === '/') { state.blockComment = false; k++; }
+      continue;
+    }
+    if (state.quote) {
+      if (ch === '\\') { k++; continue; }
+      if (ch === state.quote) state.quote = '';
+      continue;
+    }
+    if (ch === '/' && next === '/') break;
+    if (ch === '/' && next === '*') { state.blockComment = true; k++; continue; }
+    if (ch === '\'' || ch === '"' || ch === '`') { state.quote = ch; continue; }
+    if (ch === '{') { delta++; sawOpen = true; }
+    else if (ch === '}') delta--;
+  }
+  return { delta, sawOpen };
+}
+
+/** Remove `build() { ... }` and `@Builder ...() { ... }` method bodies that contain ArkUI DSL statements. */
+function stripUiBlocks(source) {
+  const lines = source.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    const isBuilder = trimmed === '@Builder';
+    const isExtend = /^@(?:Extend|Styles)\b/.test(trimmed);
+    const isBuild = /^build\s*\(\s*\)\s*(?::\s*\w+\s*)?\{/.test(trimmed);
+    if (isBuilder || isExtend || isBuild) {
+      let depth = 0;
+      let started = false;
+      const state = { blockComment: false, quote: '' };
+      if (isBuilder || isExtend) i++;
+      while (i < lines.length) {
+        const { delta, sawOpen } = braceDelta(lines[i], state);
+        depth += delta;
+        if (sawOpen) started = true;
+        i++;
+        if (started && depth <= 0) break;
+      }
+      continue;
+    }
+    out.push(lines[i]);
+    i++;
+  }
+  return out.join('\n');
+}
+
+const KIT_STUB = `
+export const hilog = { info() {}, warn() {}, error() {}, debug() {} };
+export const accessibility = { isOpenTouchGuideSync() { return false; } };
+export const util = { generateRandomUUID() { return globalThis.crypto.randomUUID(); } };
+export const webSocket = { createWebSocket() { return { on() {}, connect() {}, send() {}, close() {} }; } };
+export const ConfigurationConstant = { ColorMode: { COLOR_MODE_DARK: 0, COLOR_MODE_LIGHT: 1, COLOR_MODE_NOT_SET: -1 } };
+export const preferences = { getPreferencesSync() { return { getSync(_k, d) { return d; }, putSync() {}, deleteSync() {}, flush() {} }; } };
+export const LengthMetrics = { vp(v) { return v; } };
+export const i18n = { System: { getSystemLanguage() { return 'en'; }, getSystemLocale() { return 'en-US'; } } };
+export const pasteboard = {};
+export const picker = {};
+export const fileUri = {};
+export const fileIo = {};
+export const emitter = { on() {}, off() {}, emit() {} };
+export const image = {};
+export const text = { RectWidthStyle: { TIGHT: 0 }, RectHeightStyle: { MAX: 0 } };
+export const common = {};
+export const connection = { getDefaultNetSync() { return {}; } };
+export const photoAccessHelper = {};
+export const componentSnapshot = {};
+export const promptAction = {};
+export const media = {};
+export const avSession = {};
+export const window = {};
+export const display = {};
+export const deviceInfo = { sdkApiVersion: 26 };
+export const bundleManager = {};
+export const abilityAccessCtrl = {};
+export const camera = {};
+export const webview = {};
+export const buffer = { from(s) { return Buffer.from(s); } };
+export class ComponentContent {}
+export const mdns = {};
+export const systemDateTime = { getTime() { return Date.now(); } };
+export const asset = {};
+export const FontWeight = { Normal: 400, Medium: 500, SemiBold: 600, Bold: 700 };
+export const Color = { Black: '#000', Transparent: 'transparent', White: '#fff' };
+export const Curve = { Smooth: 0 };
+export const Edge = { Bottom: 0 };
+export const ScrollState = { Scroll: 1, Fling: 2, Idle: 0 };
+export const ScrollAlign = { END: 2 };
+export const ModalTransition = { ALPHA: 0 };
+export const HorizontalAlign = { Start: 0, Center: 1, End: 2 };
+export const VerticalAlign = { Top: 0, Center: 1, Bottom: 2 };
+export const FlexAlign = { Start: 0, Center: 1, End: 2 };
+export const TextOverflow = { Ellipsis: 0 };
+export const CopyOptions = { LocalDevice: 1 };
+export const ScrollDirection = { Horizontal: 0 };
+export const BarState = { Off: 0 };
+export const EdgeEffect = { None: 0 };
+export const Alignment = { TopStart: 0 };
+export const ImageFit = { Contain: 0 };
+export const TextAlign = { Center: 1 };
+export const TransitionEffect = { OPACITY: { animation() { return {}; } } };
+export default {};
+`;
+
+/** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM module in tempDir. */
+async function loadHarmonyModules(repoRoot) {
+  const etsRoot = join(repoRoot, 'apps/harmony/entry/src/main/ets');
+  const genAssets = join(etsRoot, 'generated/Assets.generated.ets');
+  if (!existsSync(genAssets)) {
+    mkdirSync(dirname(genAssets), { recursive: true });
+    writeFileSync(genAssets, [
+      'export const I18N: Map<string, string> = new Map<string, string>();',
+      'export const FIXTURES: Map<string, string> = new Map<string, string>();',
+      'export const DEV_ENGINE = ""; export const DEV_PROMPT = ""; export const DEV_NEARBY = "";',
+      'export const PREVIEW_FIXTURE = ""; export const PREVIEW_OPEN = false; export const PREVIEW_FRAME = 0;',
+    ].join('\n'));
+  }
+
+  const work = mkdtempSync(join(tmpdir(), 'acpira-mperf-ohos-'));
+  const entry = join(work, 'entry.ts');
+  writeFileSync(entry, `
+    globalThis.FontWeight = { Normal: 400, Medium: 500, SemiBold: 600, Bold: 700 };
+    globalThis.Color = { Black: '#000', Transparent: 'transparent', White: '#fff' };
+    globalThis.TextAlign = { Center: 1 };
+    globalThis.HorizontalAlign = { Start: 0, Center: 1, End: 2 };
+    globalThis.TextController = class TextController { closeSelectionMenu() {} getLayoutManager() { return {}; } };
+    globalThis.ListScroller = class ListScroller {};
+    globalThis.Scroller = class Scroller { scrollEdge() {} scrollToIndex() {} currentOffset() { return { yOffset: 0 }; } isAtEnd() { return true; } };
+    globalThis.canIUse = () => false;
+    export * as Wire from ${JSON.stringify(join(etsRoot, 'wire/Wire.ets'))};
+    export * as EngineClientMod from ${JSON.stringify(join(etsRoot, 'wire/EngineClient.ets'))};
+    export * as AppModelMod from ${JSON.stringify(join(etsRoot, 'store/AppModel.ets'))};
+    export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};
+    export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
+    export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
+    export * as ProseMod from ${JSON.stringify(join(etsRoot, 'components/Prose.ets'))};
+    export * as MarkdownMod from ${JSON.stringify(join(etsRoot, 'logic/Markdown.ets'))};
+    export * as ReplyPiecesMod from ${JSON.stringify(join(etsRoot, 'logic/ReplyPieces.ets'))};
+    export * as SyntaxMod from ${JSON.stringify(join(etsRoot, 'logic/Syntax.ets'))};
+    export * as SessionListMod from ${JSON.stringify(join(etsRoot, 'pages/SessionList.ets'))};
+    export * as SessionLogicMod from ${JSON.stringify(join(etsRoot, 'store/SessionLogic.ets'))};
+  `);
+
+  const outFile = join(work, 'bundle.mjs');
+  const plugin = {
+    name: 'arkts-node-loader',
+    setup(build) {
+      build.onResolve({ filter: /^@kit\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+      build.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+      build.onResolve({ filter: /libacpira_mobile_ohos/ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
+      build.onLoad({ filter: /.*/, namespace: 'ohos-kit' }, () => ({ contents: KIT_STUB, loader: 'js' }));
+      build.onResolve({ filter: /^\./ }, args => {
+        const base = resolve(args.resolveDir, args.path);
+        for (const ext of ['', '.ets', '.ts']) {
+          if (existsSync(base + ext) && !existsSync(join(base + ext, 'package.json'))) {
+            if ((base + ext).endsWith('.ets')) return { path: base + ext, namespace: 'arkts' };
+          }
+        }
+        return null;
+      });
+      build.onResolve({ filter: /\.ets$/ }, args => ({ path: args.path, namespace: 'arkts' }));
+      build.onLoad({ filter: /.*/, namespace: 'arkts' }, args => ({
+        contents: transformArkTs(readFileSync(args.path, 'utf8')),
+        loader: 'ts',
+        resolveDir: dirname(args.path),
+      }));
+    },
+  };
+
+  await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    format: 'esm',
+    platform: 'node',
+    outfile: outFile,
+    plugins: [plugin],
+    logLevel: 'silent',
+  });
+
+  const mod = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
+  return {
+    mod,
+    cleanup() { rmSync(work, { recursive: true, force: true }); },
+  };
+}
+
+/** Real Node WebSocket transport implementing Harmony's EngineTransport interface. */
+class NodeWsTransport {
+  constructor(port, token, onFrame) {
+    this.port = port;
+    this.token = token;
+    this.onFrame = onFrame;
+    this.ws = null;
+    this.sentMessages = [];
+  }
+
+  start(handlers) {
+    const url = `ws://127.0.0.1:${this.port}/ws?token=${this.token}`;
+    // Node 22 built-in undici WebSocket supports custom headers via constructor init or undici; verify Origin.
+    const ws = new WebSocket(url, { headers: { Origin: `http://127.0.0.1:${this.port}` } });
+    this.ws = ws;
+    ws.addEventListener('open', () => handlers.opened());
+    ws.addEventListener('message', ev => {
+      const text = typeof ev.data === 'string' ? ev.data : Buffer.from(ev.data).toString('utf8');
+      this.onFrame?.(text);
+      handlers.frame(text);
+    });
+    ws.addEventListener('close', () => handlers.closed(undefined));
+    ws.addEventListener('error', () => handlers.closed('ws error'));
+  }
+
+  send(text) {
+    this.sentMessages.push(text);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(text);
+  }
+
+  close() {
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+async function waitFor(predicate, timeoutMs = 45_000, label = 'condition') {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
+    if (predicate()) return;
+    await sleep(10);
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+function collectReplyText(view) {
+  const turns = view?.turns ?? [];
+  const last = turns[turns.length - 1];
+  if (!last || last.role !== 'agent') return '';
+  return (last.blocks ?? []).filter(b => b.type === 'text').map(b => b.markdown ?? '').join('');
+}
+
+function measureRenderPass(mod, model, rowSource, proseInstances, view) {
+  const t0 = performance.now();
+  model.thread.follow(view);
+  const rows = mod.TurnViewsMod.buildThreadRows(view, model.thread.subagents, []);
+  rowSource.replace(rows, r => r.key);
+  // Render active streaming blocks (or settled unsplit blocks) through Harmony's real Prose pipeline.
+  const turns = view?.turns ?? [];
+  const lastTurn = turns[turns.length - 1];
+  if (lastTurn && lastTurn.role === 'agent') {
+    const textBlocks = (lastTurn.blocks ?? []).filter(b => b.type === 'text');
+    for (let i = 0; i < textBlocks.length; i++) {
+      const tb = textBlocks[i];
+      const key = `${view.id}:${turns.length - 1}:${i}`;
+      let prose = proseInstances.get(key);
+      if (!prose) {
+        prose = new mod.ProseMod.Prose();
+        proseInstances.set(key, prose);
+      }
+      prose.markdown = tb.markdown ?? '';
+      prose.streaming = tb.streaming === true;
+      const blocks = prose.blocks;
+      for (const b of blocks) {
+        if (b.kind === 'code') mod.ProseMod.codeRuns(b.text, b.lang);
+      }
+    }
+  }
+  return performance.now() - t0;
+}
+
+/** Verify 64-bit mirror rev, bad-base recovery, and window-mismatch guard on Harmony's real Wire.applySessionPatch. */
+function runSyncUnitAssertions(mod) {
+  const MIRROR_REV = -(2 ** 40);
+  const baseView = {
+    id: 's-mirror', agent: 'fake', title: 'M', cwd: '/tmp', status: 'ready', running: true, rev: MIRROR_REV,
+    earlier: { turns: 5, blocks: 0 },
+    turns: [{ role: 'agent', blocks: [{ type: 'text', markdown: 'hello', streaming: true }] }],
+  };
+  const mirrorPatch = {
+    id: 's-mirror', base: MIRROR_REV,
+    view: { ...baseView, rev: MIRROR_REV + 1, turns: [] },
+    keep: 0, turns: [{ role: 'agent', blocks: [] }], keepBlocks: 1, blocks: [],
+  };
+  const applied = mod.Wire.applySessionPatch(baseView, mirrorPatch);
+  const mirrorRev64Bit = applied !== undefined && applied.rev === MIRROR_REV + 1;
+
+  const badBase = mod.Wire.applySessionPatch(baseView, { ...mirrorPatch, base: MIRROR_REV + 99 });
+  const badBaseRecovery = badBase === undefined;
+
+  // Window guard: a patch whose view.earlier differs from current.earlier must be rejected (resync).
+  const mismatchWindow = mod.Wire.applySessionPatch(baseView, {
+    ...mirrorPatch,
+    view: { ...baseView, rev: MIRROR_REV + 1, earlier: { turns: 2, blocks: 0 }, turns: [] },
+  });
+  const windowGuard = mismatchWindow === undefined;
+
+  return { mirrorRev64Bit, badBaseRecovery, windowGuard };
+}
+
+export async function runHarmonySuite({ repoRoot = REPO, engineBin, fakeAgentPath, cases, rounds, onSample }) {
+  const loaded = await loadHarmonyModules(repoRoot);
+  const { mod } = loaded;
+  const syncAssertions = runSyncUnitAssertions(mod);
+
+  try {
+    for (const spec of cases) {
+      for (let r = 0; r < rounds; r++) {
+        const pairId = `${spec.caseId}#r${r}`;
+        const trialId = `harmony-${spec.scenario}-${spec.caseId}-r${r}-${randomUUID().slice(0, 8)}`;
+
+        if (spec.scenario === 'stream-append' || spec.scenario === 'stream-interact') {
+          const fixture = getStreamFixture(spec.caseId);
+          const engine = await launchEngine({ engineBin, fakeAgentPath });
+          try {
+            const sample = await runHarmonyStreamTrial({
+              mod, engine, fixture, spec, pairId, trialId, syncAssertions,
+            });
+            onSample(sample);
+          } finally {
+            await engine.stop();
+          }
+        } else if (spec.scenario === 'history-open') {
+          const shape = spec.caseId.split('/')[1];
+          const engine = await launchEngine({
+            engineBin,
+            fakeAgentPath,
+            seedFn: ({ home, cwd }) => seedHistoryHome(home, {
+              targetBytes: 10 * 1024 * 1024, shape, seed: 27183, cwd, sessionId: 'mobile-perf-history',
+            }),
+          });
+          try {
+            const sample = await runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId });
+            onSample(sample);
+          } finally {
+            await engine.stop();
+          }
+        } else if (spec.scenario === 'session-list') {
+          const engine = await launchEngine({
+            engineBin,
+            fakeAgentPath,
+            seedFn: ({ home, cwd }) => seedLargeSessionListHome(home, { count: 500, projectCount: 20, baseCwd: cwd }),
+          });
+          try {
+            const sample = await runHarmonySessionListTrial({ mod, engine, spec, pairId, trialId });
+            onSample(sample);
+          } finally {
+            await engine.stop();
+          }
+        }
+      }
+    }
+  } finally {
+    loaded.cleanup();
+  }
+}
+
+function attachModel(mod, engine, onHostMessage) {
+  const model = new mod.AppModelMod.AppModel();
+  let lastFrameDecodeMs = 0;
+  let lastMsg = null;
+  const transport = new NodeWsTransport(engine.proxyPort, engine.token);
+  const origStart = transport.start.bind(transport);
+  transport.start = (handlers) => {
+    const origFrame = handlers.frame;
+    handlers.frame = (text) => {
+      const t0 = performance.now();
+      lastMsg = null;
+      origFrame(text);
+      const totalMs = performance.now() - t0;
+      lastFrameDecodeMs = totalMs;
+      if (lastMsg) onHostMessage?.(lastMsg, totalMs);
+    };
+    origStart(handlers);
+  };
+  const origReceive = model.receive.bind(model);
+  model.receive = (msg) => {
+    lastMsg = msg;
+    origReceive(msg);
+  };
+  // Use connectPaired so AppModel executes its real EngineClient + ready() call over our NodeWsTransport.
+  model.connectPaired('bench-host', transport, 'en');
+  return { model, transport, getLastFrameDecodeMs: () => lastFrameDecodeMs };
+}
+
+async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trialId, syncAssertions }) {
+  const decodeApplySamples = [];
+  const renderSamples = [];
+  let fullReloads = 0;
+  let incrementalChanges = 0;
+  let measuring = false;
+  let settled = false;
+
+  const rowSource = new mod.LazyMod.LazyDataSource();
+  rowSource.registerDataChangeListener({
+    onDataReloaded() { if (measuring) fullReloads++; },
+    onDataAdd() { if (measuring) incrementalChanges++; },
+    onDataAdded() { if (measuring) incrementalChanges++; },
+    onDataChange() { if (measuring) incrementalChanges++; },
+    onDataChanged() { if (measuring) incrementalChanges++; },
+    onDataDelete() { if (measuring) incrementalChanges++; },
+    onDataDeleted() { if (measuring) incrementalChanges++; },
+    onDataMove() { if (measuring) incrementalChanges++; },
+    onDataMoved() { if (measuring) incrementalChanges++; },
+    onDatasetChange() { if (measuring) incrementalChanges++; },
+  });
+  const proseInstances = new Map();
+
+  let model;
+  const { model: m, transport } = attachModel(mod, engine, (msg, applyMs) => {
+    if (!measuring) return;
+    if (msg.type === 'session' || msg.type === 'sessionPatch') {
+      decodeApplySamples.push(applyMs);
+      if (model.view) {
+        renderSamples.push(measureRenderPass(mod, model, rowSource, proseInstances, model.view));
+        if (!model.view.running && collectReplyText(model.view).includes(fixture.expectedMarkers[0])) {
+          settled = true;
+        }
+      }
+    }
+  });
+  model = m;
+
+  try {
+    await waitFor(() => model.synced, 15_000, 'harmony init');
+    // Create a clean fake session before resetting counters and sending the perf prompt.
+    model.post({ type: 'newSession', agent: 'fake', cwd: engine.cwd });
+    await waitFor(() => model.summaries.length > 0, 15_000, 'newSession summary');
+    const sessionId = model.summaries[0].id;
+    model.open(sessionId);
+    await waitFor(() => model.view?.id === sessionId && model.view.status === 'ready', 15_000, 'fresh session ready');
+    // Seed initial render pass outside the measurement window.
+    measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+
+    engine.proxy.reset();
+    const sentBefore = transport.sentMessages.length;
+    measuring = true;
+    model.send(fixture.promptCommand);
+    await waitFor(() => settled, 90_000, `${spec.scenario}/${spec.caseId} stream settle`);
+    measuring = false;
+
+    const wire = engine.proxy.stats();
+    const resyncs = transport.sentMessages.slice(sentBefore).filter(s => s.includes('"type":"resync"')).length;
+    const finalText = collectReplyText(model.view);
+    const actualHash = sha256(finalText);
+
+    const assertions = {
+      finalTextHash: actualHash === fixture.expectedFinalTextHash,
+      tailMarker: finalText.includes(fixture.expectedMarkers[0]),
+      noUnexpectedResync: resyncs === 0,
+      ...(spec.scenario === 'stream-append' ? syncAssertions : {}),
+    };
+
+    const renderTotal = renderSamples.reduce((a, b) => a + b, 0);
+    const decodeTotal = decodeApplySamples.reduce((a, b) => a + b, 0);
+    return {
+      scenario: spec.scenario,
+      caseId: spec.caseId,
+      trialId,
+      pairId,
+      valid: true,
+      invalidReason: null,
+      wire: { downBytes: wire.downBytes, upBytes: wire.upBytes },
+      pipeline: {
+        pushCount: decodeApplySamples.length,
+        decodeApplyTotalMs: decodeTotal,
+        decodeApplyP95Ms: quantile(decodeApplySamples, 0.95),
+        renderWorkTotalMs: renderTotal,
+        renderWorkP95Ms: quantile(renderSamples, 0.95),
+        renderWorkMaxMs: renderSamples.length ? Math.max(...renderSamples) : 0,
+        fullReloadCount: fullReloads,
+        incrementalChangeCount: incrementalChanges,
+        resyncCount: resyncs,
+      },
+      correctnessAssertions: assertions,
+    };
+  } finally {
+    transport.close();
+  }
+}
+
+async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
+  const rowSource = new mod.LazyMod.LazyDataSource();
+  const proseInstances = new Map();
+  let model;
+  const { model: m, transport } = attachModel(mod, engine);
+  model = m;
+
+  try {
+    await waitFor(() => model.synced && model.summaries.length >= 2, 15_000, 'history init');
+    const targetId = engine.seedMeta.sessionId;
+    const siblingId = engine.seedMeta.siblingId;
+
+    // 1. Cold open of 10 MiB session from tail window.
+    engine.proxy.reset();
+    const sentBeforeCold = transport.sentMessages.length;
+    const tCold0 = performance.now();
+    model.open(targetId);
+    await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 30_000, 'cold open tail');
+    const coldRenderMs = measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+    const coldOpenMs = performance.now() - tCold0;
+    const coldWire = engine.proxy.stats();
+
+    const tailText = collectReplyText(model.view);
+    const earlierPresent = model.view.earlier !== undefined && (model.view.earlier.turns > 0 || model.view.earlier.blocks > 0);
+    const lastGlobalIdx = mod.Wire.earlierTurns(model.view) + model.view.turns.length - 1;
+    const globalTurnIndexOk = lastGlobalIdx === engine.seedMeta.turnCount - 1;
+
+    // 2. Load earlier (3 pages).
+    const earlierTimes = [];
+    for (let page = 0; page < 3; page++) {
+      if (model.view.earlier === undefined) break;
+      const beforeTurns = model.view.turns.length;
+      const beforeBlocks = model.view.earlier.blocks;
+      const t0 = performance.now();
+      model.loadEarlier();
+      await waitFor(
+        () => model.view.turns.length > beforeTurns || (model.view.earlier?.blocks ?? 0) < beforeBlocks || model.view.earlier === undefined,
+        20_000,
+        `loadEarlier page ${page}`,
+      );
+      measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+      earlierTimes.push(performance.now() - t0);
+    }
+
+    // 3. Switch to sibling and back (warm switch: tests SessionViews cache & patch vs resync!).
+    model.open(siblingId);
+    await waitFor(() => model.view?.id === siblingId, 15_000, 'open sibling');
+
+    engine.proxy.reset();
+    const sentBeforeWarm = transport.sentMessages.length;
+    const tWarm0 = performance.now();
+    model.open(targetId);
+    await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm switch back');
+    measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+    const warmSwitchMs = performance.now() - tWarm0;
+    const warmWire = engine.proxy.stats();
+    const coldResyncs = transport.sentMessages.slice(sentBeforeCold, sentBeforeWarm).filter(s => s.includes('"type":"resync"')).length;
+    const warmResyncs = transport.sentMessages.slice(sentBeforeWarm).filter(s => s.includes('"type":"resync"')).length;
+
+    return {
+      scenario: spec.scenario,
+      caseId: spec.caseId,
+      trialId,
+      pairId,
+      valid: true,
+      invalidReason: null,
+      wire: { coldOpenBytes: coldWire.downBytes, warmSwitchBytes: warmWire.downBytes },
+      stage: {
+        coldOpenMs,
+        renderWorkMs: coldRenderMs,
+        warmSwitchMs,
+        loadEarlierP95Ms: quantile(earlierTimes, 0.95),
+        warmResyncCount: warmResyncs,
+      },
+      correctnessAssertions: {
+        tailMarker: tailText.includes(engine.seedMeta.tailMarker),
+        earlierWindowPresent: earlierPresent,
+        globalTurnIndex: globalTurnIndexOk,
+        // Warm switch resync is tracked as a metric + assertion only on unexpected cold resyncs;
+        // note baseline Harmony lacks SessionViews cache so warmResyncCount > 0 is captured in warmSwitchBytes!
+        noUnexpectedResync: coldResyncs === 0,
+      },
+    };
+  } finally {
+    transport.close();
+  }
+}
+
+async function runHarmonySessionListTrial({ mod, engine, spec, pairId, trialId }) {
+  let initDecodeMs = 0;
+  const listPatchTimes = [];
+  const listBuildTimes = [];
+  let model;
+  let sessionList;
+
+  const { model: m, transport } = attachModel(mod, engine, (msg, applyMs) => {
+    if (msg.type === 'init') initDecodeMs = applyMs;
+    if (msg.type === 'sessionsPatch') listPatchTimes.push(applyMs);
+  });
+  model = m;
+
+  try {
+    await waitFor(() => model.synced && model.summaries.length === 500, 20_000, '500-session init');
+    sessionList = new mod.SessionListMod.SessionList();
+    sessionList.model = model;
+    sessionList.sidebar = false;
+    sessionList.aboutToAppear();
+
+    // Time initial entryList build + LazyDataSource replace on 500 sessions.
+    const measureListBuild = () => {
+      const t0 = performance.now();
+      const entries = sessionList.entryList;
+      sessionList.onEntryListChanged();
+      const elapsed = performance.now() - t0;
+      listBuildTimes.push(elapsed);
+      return entries.length;
+    };
+
+    const initialEntryCount = measureListBuild();
+    engine.proxy.reset();
+    const sentBefore = transport.sentMessages.length;
+
+    // Trigger 10 real pin/unpin mutations on the engine -> 10 real sessionsPatch pushes.
+    const targetIds = engine.seedMeta.ids.slice(10, 20);
+    for (let i = 0; i < targetIds.length; i++) {
+      const beforeCount = listPatchTimes.length;
+      model.post({ type: 'pinSession', id: targetIds[i], pinned: true });
+      await waitFor(() => listPatchTimes.length > beforeCount, 10_000, `sessionsPatch ${i}`);
+      measureListBuild();
+    }
+
+    const wire = engine.proxy.stats();
+    const resyncs = transport.sentMessages.slice(sentBefore).filter(s => s.includes('"type":"resyncSessions"')).length;
+    const pinnedCount = model.summaries.filter(s => s.pinned === true).length;
+
+    return {
+      scenario: spec.scenario,
+      caseId: spec.caseId,
+      trialId,
+      pairId,
+      valid: true,
+      invalidReason: null,
+      wire: { listPatchBytes: wire.downBytes },
+      stage: {
+        initDecodeMs,
+        listPatchP95Ms: quantile(listPatchTimes, 0.95),
+        listBuildP95Ms: quantile(listBuildTimes, 0.95),
+        entryCount: initialEntryCount,
+      },
+      correctnessAssertions: {
+        sessionCount500: model.summaries.length === 500,
+        noUnexpectedResync: resyncs === 0,
+        listParity: pinnedCount === 15,
+      },
+    };
+  } finally {
+    transport.close();
+  }
+}

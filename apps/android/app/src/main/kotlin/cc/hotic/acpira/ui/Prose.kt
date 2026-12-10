@@ -229,7 +229,7 @@ private fun nowSeconds() = System.nanoTime() / 1e9
  * A streamed text's parse, kept by its view between pacing ticks so only the unsettled tail is parsed again. Only a
  * cache: its result is always that of a whole parse of the repaired text
  */
-private class StreamParse {
+internal class StreamParse {
   private val stream = MarkdownStream()
   private var last: Pair<String, List<MdBlock>>? = null
 
