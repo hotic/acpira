@@ -11,6 +11,10 @@
     {
       "name": "camera_reason",
       "value": "Scan a computer's pairing code"
+    },
+    {
+      "name": "prose_show_earlier",
+      "value": "Show earlier"
     }
   ]
 }

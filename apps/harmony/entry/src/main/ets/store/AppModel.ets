@@ -271,6 +271,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       return;
     }
     this.away = away;
+    if (away) this.sessionViews.leave();
     const open = this.openId;
     if (open !== undefined && this.live && !this.holding) {
       this.post({ type: away ? 'deselectSession' : 'selectSession', id: open });
@@ -326,6 +327,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     // A new pick is a new try
     this.unavailable = undefined;
     if (this.live) {
+      // A refused preview clears the previous chat while the selected session catches up.
       this.view = this.sessionViews.select(id, this.summary(id));
       // A paired wire not synced yet selects it with its init
       if (!this.holding) {
@@ -340,7 +342,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   close(): void {
     const id = this.openId;
     this.openId = undefined;
-    this.sessionViews.hide();
+    this.sessionViews.leave();
+    this.view = undefined;
     if (id !== undefined && this.live && !this.holding) {
       this.post({ type: 'deselectSession', id: id });
     }
@@ -497,7 +500,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         this.earlierRequests.settle(next.id);
         // A late push of the old session is not the new one made for the waiting prompt.
         const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
-        const present: boolean = next.id === this.openId || prompt !== undefined;
+        const present: boolean = (next.id === this.openId && !this.away) || prompt !== undefined;
         const view: SessionView = this.sessionViews.whole(next, present);
         this.sessionViews.evict(message.evicted);
         if (!present) break;
@@ -514,7 +517,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       }
       case 'noSession':
-        this.sessionViews.hide();
+        this.sessionViews.leave();
         this.earlierRequests.clear();
         this.openId = undefined;
         this.view = undefined;
@@ -527,7 +530,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       case 'sessionPatch': {
         const patch = (message as Object as SessionPatchMsg).patch;
-        const next: SessionView | string | undefined = this.sessionViews.patch(patch, patch.id === this.openId);
+        const next: SessionView | string | undefined = this.sessionViews.patch(patch, patch.id === this.openId && !this.away);
         this.sessionViews.evict(message.evicted);
         if (next === undefined) {
           if (this.sessionViews.requestResync(patch.id)) this.post({ type: 'resync' });
@@ -541,7 +544,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         const chunk = (message as Object as SessionEarlierMsg).chunk;
         this.earlierRequests.settle(chunk.id);
         const next: SessionView | undefined = this.sessionViews.earlier(chunk);
-        if (next !== undefined && chunk.id === this.openId) this.view = next;
+        if (next !== undefined && chunk.id === this.openId && !this.away) this.view = next;
         break;
       }
       case 'usage':

@@ -2,7 +2,7 @@ import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice, plainInline } from '../logic/Markdown';
 import { STATIC_SLICE_THRESHOLD } from '../logic/OversizedMarkdown';
 import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
-import { codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
+import { CODE_CACHE_CHARS, codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
 import { copyText, linkPress, openLink, openOutside } from './Copy';
@@ -108,12 +108,11 @@ export class CodeRun {
 }
 
 const CODE_RUN_CACHE_SIZE: number = 128;
-const CODE_RUN_CACHE_CHARS: number = 8192;
 const codeRunCache: Map<string, CodeRun[]> = new Map<string, CodeRun[]>();
 
 /** Keep the realized span runs as well as the tokens; a completed fence is visited throughout the following stream. */
 export function codeRuns(text: string, language: string): CodeRun[] {
-  if (text.length + language.length > CODE_RUN_CACHE_CHARS) return buildCodeRuns(text, language);
+  if (text.length + language.length > CODE_CACHE_CHARS) return buildCodeRuns(text, language);
   const key: string = `${language}\u0000${text}`;
   const hit: CodeRun[] | undefined = codeRunCache.get(key);
   if (hit !== undefined) {
@@ -607,6 +606,7 @@ export struct ProseStack {
   @Param space: number = Metrics.gap;
   /** False on continuation ReplyPieces so a leading heading keeps its `:not(:first-child)` top gap */
   @Param firstInReply: boolean = true;
+  @Param streaming: boolean = false;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   @Local shown: number = WebMetrics.prosePage;
 
@@ -629,20 +629,38 @@ export struct ProseStack {
     }
   }
 
+  private listStart(b: MdBlock): number {
+    return this.streaming ? Math.max(0, b.items.length - this.shown) : 0;
+  }
+
+  @Builder
+  more(label: string | Resource, inset: number) {
+    Text(label)
+      .fontSize(WebType.text2)
+      .fontColor($r('app.color.fg3'))
+      .padding({ left: inset })
+      .onClick(() => {
+        this.shown += WebMetrics.prosePage;
+      })
+  }
+
   @Builder
   list(b: MdBlock) {
     Column({ space: WebMetrics.s0_5 }) {
-      ForEach(b.items.slice(0, this.shown), (item: MdBlock[], i: number) => {
+      if (this.listStart(b) > 0) {
+        this.more($r('app.string.prose_show_earlier'), WebMetrics.listIndent)
+      }
+      ForEach(b.items.slice(this.listStart(b), this.listStart(b) + this.shown), (item: MdBlock[], i: number) => {
         Row() {
           // The marker column: "1." or a disc right-aligned, a task box in place of the disc
           Row() {
-            if (i < b.checks.length && b.checks[i] >= 0) {
+            if (b.checks[i + this.listStart(b)] >= 0) {
               Lucide({
-                name: b.checks[i] === 1 ? 'squareCheck' : 'square', tint: $r('app.color.fg3'), extent: WebMetrics.icon,
+                name: b.checks[i + this.listStart(b)] === 1 ? 'squareCheck' : 'square', tint: $r('app.color.fg3'), extent: WebMetrics.icon,
                 weight: WebMetrics.strokeIcon
               })
             } else if (b.ordered) {
-              Text(`${b.start + i}.`)
+              Text(`${b.start + i + this.listStart(b)}.`)
                 .fontSize(WebType.text1)
                 .lineHeight(WebType.text1Line)
                 .fontColor($r('app.color.fg3'))
@@ -658,41 +676,47 @@ export struct ProseStack {
           .padding({ right: WebMetrics.markerSpace })
           .height(WebType.text1Line)
           .constraintSize({ minWidth: WebMetrics.listIndent })
-          ProseStack({ blocks: item, tone: this.tone, space: WebMetrics.s0_5, onScreenshot: this.onScreenshot })
+          ProseStack({ blocks: item, tone: this.tone, space: WebMetrics.s0_5, streaming: this.streaming, onScreenshot: this.onScreenshot })
             .layoutWeight(1)
         }
         .alignItems(VerticalAlign.Top)
         .padding({ top: Metrics.s1, bottom: Metrics.s1 })
         .width('100%')
-      }, (item: MdBlock[], i: number) => `${i}:${b.checks[i] ?? -1}:${item.map((x: MdBlock, k: number) => blockKey(x, k)).join(',')}`)
-      if (b.items.length > this.shown) {
-        Text(tp('session.showMore', 'n', `${b.items.length - this.shown}`))
-          .fontSize(WebType.text2)
-          .fontColor($r('app.color.fg3'))
-          .padding({ left: WebMetrics.listIndent })
-          .onClick(() => {
-            this.shown += WebMetrics.prosePage;
-          })
+      }, (item: MdBlock[], i: number) => `${i + this.listStart(b)}:${b.checks[i + this.listStart(b)] ?? -1}:${item.map((x: MdBlock, k: number) => blockKey(x, k)).join(',')}`)
+      if (!this.streaming && b.items.length > this.shown) {
+        this.more(tp('session.showMore', 'n', `${b.items.length - this.shown}`), WebMetrics.listIndent)
       }
     }
     .alignItems(HorizontalAlign.Start)
     .width('100%')
   }
 
-  private visibleBlocks(): number {
+  private visibleCount(): number {
     // A deferred slice already holds a page of Markdown. Mount one more slice per expansion.
     return this.blocks[0]?.kind === 'slice' ? this.shown / WebMetrics.prosePage : this.shown;
   }
 
+  private visibleStart(): number {
+    return this.streaming || this.blocks[0]?.kind === 'slice' ? Math.max(0, this.blocks.length - this.visibleCount()) : 0;
+  }
+
+  private visibleBlocks(): MdBlock[] {
+    const start: number = this.visibleStart();
+    return this.blocks.slice(start, start + this.visibleCount());
+  }
+
   build() {
     Column({ space: this.blocks[0]?.kind === 'plain' ? 0 : this.space }) {
-      ForEach(this.blocks.slice(0, this.visibleBlocks()), (b: MdBlock, i: number) => {
+      if (this.visibleStart() > 0) {
+        this.more($r('app.string.prose_show_earlier'), 0)
+      }
+      ForEach(this.visibleBlocks(), (b: MdBlock, i: number) => {
         if (b.kind === 'p' || b.kind === 'plain') {
           this.paragraph(b)
-        } else if (b.kind === 'slice') {
+        } else if (b.slice !== undefined) {
           ProseStack({
-            blocks: parseMarkdownSlice(b.text), tone: this.tone, space: this.space,
-            firstInReply: this.firstInReply && i === 0, onScreenshot: this.onScreenshot
+            blocks: parseMarkdownSlice(b.slice), tone: this.tone, space: this.space,
+            firstInReply: this.firstInReply && i + this.visibleStart() === 0, onScreenshot: this.onScreenshot
           })
         } else if (b.kind === 'heading') {
           InlineText({
@@ -701,13 +725,13 @@ export struct ProseStack {
             strongInk: this.tone === 'reply' ? $r('app.color.fg_strong') : strongInk(this.tone), onScreenshot: this.onScreenshot
           })
             // :not(:first-child) gets margin-top: var(--gap) on top of the block gap
-            .margin({ top: (this.firstInReply && i === 0) ? 0 : Metrics.gap })
+            .margin({ top: (this.firstInReply && i + this.visibleStart() === 0) ? 0 : Metrics.gap })
         } else if (b.kind === 'list') {
           this.list(b)
         } else if (b.kind === 'quote') {
           // The rail is the quote's own left edge, so it runs exactly the quote's height
           Column() {
-            ProseStack({ blocks: b.blocks, tone: 'quote', onScreenshot: this.onScreenshot })
+            ProseStack({ blocks: b.blocks, tone: 'quote', streaming: this.streaming, onScreenshot: this.onScreenshot })
           }
           .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.gap, bottom: Metrics.gap })
           .border({ width: { left: WebMetrics.quoteRail }, color: { left: $r('app.color.line_strong') } })
@@ -732,14 +756,9 @@ export struct ProseStack {
             .copyOption(CopyOptions.LocalDevice)
             .width('100%')
         }
-      }, (b: MdBlock, i: number) => blockKey(b, i))
-      if (this.blocks.length > this.visibleBlocks()) {
-        Text(tp('session.showMore', 'n', `${this.blocks.length - this.visibleBlocks()}`))
-          .fontSize(WebType.text2)
-          .fontColor($r('app.color.fg3'))
-          .onClick(() => {
-            this.shown += WebMetrics.prosePage;
-          })
+      }, (b: MdBlock, i: number) => blockKey(b, i + this.visibleStart()))
+      if (this.visibleStart() === 0 && this.blocks.length > this.visibleCount()) {
+        this.more(tp('session.showMore', 'n', `${this.blocks.length - this.visibleCount()}`), 0)
       }
     }
     .alignItems(HorizontalAlign.Start)
@@ -807,7 +826,7 @@ export struct Prose {
   }
 
   build() {
-    ProseStack({ blocks: this.blocks, tone: this.tone, onScreenshot: this.onScreenshot })
+    ProseStack({ blocks: this.blocks, tone: this.tone, streaming: this.streaming, onScreenshot: this.onScreenshot })
   }
 }
 

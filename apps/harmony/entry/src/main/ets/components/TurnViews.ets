@@ -772,8 +772,8 @@ export struct AgentReplyPieceItem {
 
   @Computed
   get blocks(): MdBlock[] {
-    const source: string | undefined = this.piece?.source;
-    return source === undefined ? (this.piece?.blocks ?? []) : parseMarkdownSlice(source);
+    const piece: ReplyPiece | undefined = this.piece;
+    return piece?.slice === undefined ? (piece?.blocks ?? []) : parseMarkdownSlice(piece.slice);
   }
 
   build() {

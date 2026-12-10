@@ -609,14 +609,14 @@ export function highlight(code: string, language: string): CodeToken[][] | undef
   return lines;
 }
 
+export const CODE_CACHE_CHARS: number = 8192;
 const cache: Map<string, CodeToken[][]> = new Map<string, CodeToken[][]>();
 const cacheCap = 400;
 
 /** highlight, cached by language and source: a card drawn again (a patch, a scroll back) costs a lookup */
 export function highlightCached(code: string, language: string): CodeToken[][] | undefined {
-  if (language.length === 0) {
-    return undefined;
-  }
+  // Bound both tokenization work and retained keys, even for a large single line still streaming.
+  if (language.length === 0 || code.length + language.length > CODE_CACHE_CHARS) return undefined;
   const key = `${language}\u0000${code}`;
   const hit = cache.get(key);
   if (hit !== undefined) {

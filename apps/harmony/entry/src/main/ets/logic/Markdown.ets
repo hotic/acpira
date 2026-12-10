@@ -6,7 +6,11 @@
 // math stays off, like the webview ("$5 and $10"). Task items are GFM's (streamdown draws them; the iOS parser reads
 // them as plain text).
 
-import { OversizedPlain, PlainTail, staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
+import { OversizedPlain, PlainTail, StaticSlice, staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
+import {
+  beforeLineBreak, closesFence, Fence, FenceEnd, fenceOf, fenceText, headingRe, indentWidth, isBlankLine,
+  ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, trimSpaces
+} from './MarkdownLines';
 
 /** Inline content; `kind`: text, code, strong, em, strike, link, image, br */
 export class MdInline {
@@ -32,6 +36,7 @@ export class MdBlock {
   // code, math
   lang: string = '';
   text: string = '';
+  slice: StaticSlice | undefined = undefined;
   // table: per column 'none', 'left', 'center', 'right'
   align: string[] = [];
   header: MdInline[][] = [];
@@ -59,6 +64,13 @@ function block(kind: string): MdBlock {
   return b;
 }
 
+function codeBlock(fence: Fence, text: string): MdBlock {
+  const b: MdBlock = block('code');
+  b.lang = fence.lang;
+  b.text = text;
+  return b;
+}
+
 const MARKDOWN_CACHE_LIMIT: number = 256;
 const markdownCache: Map<string, MdBlock[]> = new Map<string, MdBlock[]>();
 
@@ -68,16 +80,16 @@ export function parseMarkdown(source: string): MdBlock[] {
 
 function trimNewlines(source: string): string {
   if (source.startsWith('\n')) source = source.replace(/^\n+/, '');
-  if (source.endsWith('\n')) source = source.replace(/\n+$/, '');
+  if (source.endsWith('\n')) source = source.slice(0, trimTrailingBreaks(source, source.length));
   return source;
 }
 
 /** LRU-cached parse for settled replies. Oversized sources are never cache keys or parsed whole. */
 export function parseMarkdownCached(source: string): MdBlock[] {
   if (source.length >= STATIC_SLICE_THRESHOLD) {
-    return staticMarkdownSlices(source).map((text: string): MdBlock => {
+    return staticMarkdownSlices(source).map((page: StaticSlice): MdBlock => {
       const slice: MdBlock = block('slice');
-      slice.text = text;
+      slice.slice = page;
       return slice;
     });
   }
@@ -99,9 +111,24 @@ export function parseMarkdownCached(source: string): MdBlock[] {
   return parsed;
 }
 
-/** Called for a mounted slice, which can exceed the threshold when keeping a fence intact. */
-export function parseMarkdownSlice(source: string): MdBlock[] {
-  return source.length < STATIC_SLICE_THRESHOLD ? parseMarkdownCached(source) : parseMarkdown(trimNewlines(source));
+/** A code page has no Markdown syntax. A list continuation overrides only the leading list's start. */
+export function parseMarkdownSlice(slice: StaticSlice): MdBlock[] {
+  if (slice.fence !== undefined) return [codeBlock(slice.fence, fenceText(slice.text, slice.fence.indent, slice.startsLine))];
+  const source: string = slice.text;
+  const blocks: MdBlock[] = source.length < STATIC_SLICE_THRESHOLD ? parseMarkdownCached(source) : parseMarkdown(trimNewlines(source));
+  const first: MdBlock | undefined = blocks[0];
+  if (slice.orderedListStart === undefined || first?.kind !== 'list' || !first.ordered || first.start === slice.orderedListStart) {
+    return blocks;
+  }
+  // The same source may be parsed in different lists. Never mutate the cached AST.
+  const list: MdBlock = block('list');
+  list.ordered = true;
+  list.start = slice.orderedListStart;
+  list.items = first.items;
+  list.checks = first.checks;
+  const out: MdBlock[] = blocks.slice();
+  out[0] = list;
+  return out;
 }
 
 function plainFragment(text: string): MdBlock {
@@ -112,6 +139,7 @@ function plainFragment(text: string): MdBlock {
 
 const PROMOTE_AFTER: number = 2048;
 const MIN_PROMOTED_PREFIX: number = 512;
+const CODE_PAGE_CHARS: number = 4096;
 
 interface SettledCut {
   offset: number;
@@ -164,6 +192,7 @@ export class MarkdownStream {
   private settledBlocks: MdBlock[] = [];
   private settledPrefixLen: number = 0;
   private verifiedPrefixLen: number = 0;
+  private fence: Fence | undefined = undefined;
   private readonly plain: OversizedPlain = new OversizedPlain();
   private sealed: string[] | undefined = undefined;
   private plainBlocks: MdBlock[] = [];
@@ -177,11 +206,11 @@ export class MarkdownStream {
       this.settledBlocks = [];
       this.settledPrefixLen = 0;
       this.verifiedPrefixLen = 0;
-      this.prevLines = [];
-      this.prevBlocks = [];
-      this.prevStarts = [];
+      this.fence = undefined;
+      this.clearTail();
     }
     this.source = source;
+    if (this.fence !== undefined) return this.continueFence(this.fence);
     const plain: PlainTail | undefined = this.settledPrefixLen === 0 ? this.plain.push(source, knownAppend) : undefined;
     if (plain !== undefined) {
       if (plain.sealed !== this.sealed) {
@@ -198,7 +227,11 @@ export class MarkdownStream {
       this.sealed = undefined;
       this.plainBlocks = [];
     }
-    const rawTail: string = this.settledPrefixLen === 0 ? source : source.slice(this.settledPrefixLen);
+    return this.parseTail();
+  }
+
+  private parseTail(): MdBlock[] {
+    const rawTail: string = this.source.slice(this.settledPrefixLen);
     const next: string[] = markdownLines(trimNewlines(repairStream(rawTail)));
     let same: number = 0;
     const common: number = Math.min(next.length, this.prevLines.length);
@@ -215,8 +248,62 @@ export class MarkdownStream {
     this.prevLines = next;
     this.prevBlocks = keep === 0 ? tail : this.prevBlocks.slice(0, keep).concat(tail);
     this.prevStarts = keep === 0 ? parser.starts : this.prevStarts.slice(0, keep).concat(parser.starts);
+    const fence: Fence | undefined = parser.openFence;
+    if (fence !== undefined && rawTail.length > CODE_PAGE_CHARS) {
+      const openLine: number = this.prevStarts[this.prevStarts.length - 1];
+      let at: number = 0;
+      while (rawTail.charCodeAt(at) === 10) at++;
+      for (let line: number = 0; line < openLine; line++) at = rawTail.indexOf('\n', at) + 1;
+      const body: number = rawTail.indexOf('\n', at) + 1;
+      if (body > 0) {
+        this.settledBlocks = this.settledBlocks.concat(this.prevBlocks.slice(0, -1));
+        this.settledPrefixLen += body;
+        this.verifiedPrefixLen = Math.max(this.verifiedPrefixLen, this.settledPrefixLen);
+        this.fence = fence;
+        this.clearTail();
+        this.plain.reset();
+        return this.continueFence(fence);
+      }
+    }
     if (rawTail.length > PROMOTE_AFTER && this.prevStarts.length > 1) this.promote(rawTail);
     this.rendered = this.settledPrefixLen === 0 ? this.prevBlocks : this.settledBlocks.concat(this.prevBlocks);
+    return this.rendered;
+  }
+
+  private clearTail(): void {
+    this.prevLines = [];
+    this.prevStarts = [];
+    this.prevBlocks = [];
+  }
+
+  private continueFence(fence: Fence): MdBlock[] {
+    const raw: string = this.source.slice(this.settledPrefixLen);
+    const close: FenceEnd | undefined = fence.closingLine(raw, 0);
+    const closed: boolean = close !== undefined && raw.charCodeAt(close.after - 1) === 10;
+    const bodyEnd: number = close === undefined ? trimTrailingBreaks(raw, raw.length) : beforeLineBreak(raw, close.start, 0);
+    // A marker at EOF is tentative. A following complete body line makes the separator on a frozen page safe.
+    const through: number = bodyEnd === 0 ? 0 : raw.lastIndexOf('\n', bodyEnd - 1) + 1;
+    const safeEnd: number = closed ? bodyEnd : trimTrailingBreaks(raw, through);
+    let cut: number = 0;
+    while (safeEnd - cut > CODE_PAGE_CHARS) {
+      const goal: number = cut + CODE_PAGE_CHARS;
+      const local: number = raw.slice(cut, goal).lastIndexOf('\n');
+      const lf: number = local < 0 ? raw.indexOf('\n', goal) : cut + local;
+      if (lf < 0 || lf + 1 >= safeEnd) break;
+      this.settledBlocks.push(codeBlock(fence, fenceText(raw.slice(cut, lf + 1), fence.indent, true)));
+      cut = lf + 1;
+    }
+    this.verifiedPrefixLen = Math.max(this.verifiedPrefixLen, this.settledPrefixLen + (cut > 0 ? through : 0));
+    const live: MdBlock = codeBlock(fence, fenceText(raw.slice(cut, bodyEnd), fence.indent, true));
+    if (closed && close !== undefined) {
+      this.settledBlocks.push(live);
+      this.settledPrefixLen += close.after;
+      this.verifiedPrefixLen = this.settledPrefixLen;
+      this.fence = undefined;
+      return this.parseTail();
+    }
+    this.settledPrefixLen += cut;
+    this.rendered = this.settledBlocks.concat(live);
     return this.rendered;
   }
 
@@ -231,6 +318,11 @@ export class MarkdownStream {
     this.prevStarts = this.prevStarts.slice(cut.blocks).map((line: number): number => line - cut.line);
     this.plain.reset();
   }
+}
+
+function trimTrailingBreaks(text: string, end: number): number {
+  while (text.charCodeAt(end - 1) === 10) end = beforeLineBreak(text, end, 0);
+  return end;
 }
 
 export function markdownLines(source: string): string[] {
@@ -253,87 +345,10 @@ export function plainInline(inlines: MdInline[]): string {
 }
 
 // The parser's patterns, compiled once: they run on every line of a streamed reply on every patch
-const headingRe = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$/;
-const ruleRe = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-const listMarkerRe = /^( *)([-*+]|\d{1,9}[.)])( +|$)/;
 const tableDelimiterRe = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
 const autolinkRe = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$/;
 const bareUrlRe = /^(?:https?:\/\/|www\.)[^\s<]+/;
 const taskRe = /^\[([ xX])\](?:[ \t]+|$)/;
-
-class ListMarker {
-  indent: number = 0;
-  ordered: boolean = false;
-  num: number = 1;
-  content: number = 0;
-}
-
-class Fence {
-  marker: string = '';
-  lang: string = '';
-}
-
-function indentWidth(line: string): number {
-  let n = 0;
-  for (let i = 0; i < line.length; i++) {
-    const c = line.charAt(i);
-    if (c === ' ') {
-      n++;
-    } else if (c === '\t') {
-      n += 4;
-    } else {
-      break;
-    }
-  }
-  return n;
-}
-
-function isBlankLine(line: string): boolean {
-  return /^[ \t]*$/.test(line);
-}
-
-function trimSpaces(s: string): string {
-  return s.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
-}
-
-function fenceOf(line: string): Fence | undefined {
-  if (indentWidth(line) >= 4) {
-    return undefined;
-  }
-  const trimmed = line.replace(/^ +/, '');
-  for (const mark of ['```', '~~~']) {
-    if (!trimmed.startsWith(mark)) {
-      continue;
-    }
-    let run = 0;
-    while (run < trimmed.length && trimmed.charAt(run) === mark.charAt(0)) {
-      run++;
-    }
-    const info = trimmed.slice(run).trim();
-    if (mark === '```' && info.includes('`')) {
-      return undefined;
-    }
-    const f = new Fence();
-    f.marker = trimmed.slice(0, run);
-    f.lang = info.length === 0 ? '' : info.split(' ')[0];
-    return f;
-  }
-  return undefined;
-}
-
-function listMarkerOf(line: string): ListMarker | undefined {
-  const m = line.match(listMarkerRe);
-  if (m === null) {
-    return undefined;
-  }
-  const marker = new ListMarker();
-  marker.indent = m[1].length;
-  marker.ordered = /\d/.test(m[2].charAt(0));
-  marker.num = marker.ordered ? (parseInt(m[2].slice(0, -1)) || 1) : 1;
-  const spaces = Math.min(Math.max(m[3].length, 1), 4);
-  marker.content = marker.indent + m[2].length + spaces;
-  return marker;
-}
 
 function isTableDelimiter(line: string): boolean {
   return tableDelimiterRe.test(line) && line.includes('-');
@@ -372,26 +387,11 @@ function cells(line: string): string[] {
 class BlockParser {
   i: number = 0;
   starts: number[] = [];
+  openFence: Fence | undefined = undefined;
   private lines: string[];
 
   constructor(lines: string[]) {
     this.lines = lines;
-  }
-
-  /** Whether a line can interrupt a paragraph */
-  private startsBlock(line: string): boolean {
-    if (fenceOf(line) !== undefined || headingRe.test(line) || ruleRe.test(line)) {
-      return true;
-    }
-    if (line.replace(/^ +/, '').startsWith('>') || trimSpaces(line).startsWith('$$')) {
-      return true;
-    }
-    const m = listMarkerOf(line);
-    if (m === undefined) {
-      return false;
-    }
-    // An ordered list interrupts a paragraph only from 1; an empty item never does
-    return (!m.ordered || m.num === 1) && !isBlankLine(line.slice(Math.min(m.content, line.length)));
   }
 
   blocks(): MdBlock[] {
@@ -459,28 +459,17 @@ class BlockParser {
 
   private fencedCode(f: Fence): MdBlock {
     const lines = this.lines;
-    const indent = indentWidth(lines[this.i]);
     this.i++;
     const body: string[] = [];
     while (this.i < lines.length) {
-      const line = lines[this.i];
-      const trimmed = trimSpaces(line);
-      if (trimmed.startsWith(f.marker) && trimmed.split('').every((c: string) => c === f.marker.charAt(0))) {
-        this.i++;
-        break;
-      }
-      // Strip up to the fence's own indent
-      let drop = 0;
-      while (drop < indent && drop < line.length && line.charAt(drop) === ' ') {
-        drop++;
-      }
+      const line: string = lines[this.i++];
+      if (closesFence(line, f)) return codeBlock(f, body.join('\n'));
+      let drop: number = 0;
+      while (drop < f.indent && line.charAt(drop) === ' ') drop++;
       body.push(line.slice(drop));
-      this.i++;
     }
-    const b = block('code');
-    b.lang = f.lang;
-    b.text = body.join('\n');
-    return b;
+    this.openFence = f;
+    return codeBlock(f, body.join('\n'));
   }
 
   private math(): MdBlock {
@@ -526,7 +515,7 @@ class BlockParser {
         }
         inner.push(rest);
         this.i++;
-      } else if (!isBlankLine(line) && inner.length > 0 && !isBlankLine(inner[inner.length - 1]) && !this.startsBlock(line)) {
+      } else if (!isBlankLine(line) && inner.length > 0 && !isBlankLine(inner[inner.length - 1]) && !startsMarkdownBlock(line)) {
         // Lazy continuation of the quoted paragraph
         inner.push(line);
         this.i++;
@@ -547,7 +536,7 @@ class BlockParser {
     b.start = first.num;
     while (this.i < lines.length) {
       const m = listMarkerOf(lines[this.i]);
-      if (m === undefined || m.ordered !== first.ordered || m.indent >= first.content || m.indent > first.indent + 3) {
+      if (m === undefined || !sameList(first, m)) {
         break;
       }
       // The item's first line, dedented to its content column; a GFM task box leads it
@@ -576,7 +565,7 @@ class BlockParser {
           continue;
         }
         // A sibling or an outer block ends the item; a lazy line continues its paragraph
-        if (blankRun || listMarkerOf(line) !== undefined || this.startsBlock(line)) {
+        if (blankRun || listMarkerOf(line) !== undefined || startsMarkdownBlock(line)) {
           break;
         }
         body.push(trimSpaces(line));
@@ -616,7 +605,7 @@ class BlockParser {
       return spec.endsWith(':') ? 'right' : 'none';
     });
     this.i += 2;
-    while (this.i < lines.length && !isBlankLine(lines[this.i]) && !this.startsBlock(lines[this.i])) {
+    while (this.i < lines.length && !isBlankLine(lines[this.i]) && !startsMarkdownBlock(lines[this.i])) {
       const row = cells(lines[this.i]).map((c: string) => parseInline(c));
       // Rows take the header's width
       while (row.length < b.header.length) {
@@ -632,7 +621,7 @@ class BlockParser {
     const lines = this.lines;
     const text: string[] = [lines[this.i]];
     this.i++;
-    while (this.i < lines.length && !isBlankLine(lines[this.i]) && !this.startsBlock(lines[this.i])) {
+    while (this.i < lines.length && !isBlankLine(lines[this.i]) && !startsMarkdownBlock(lines[this.i])) {
       if (this.i + 1 < lines.length && lines[this.i].includes('|') && isTableDelimiter(lines[this.i + 1])) {
         break;
       }
@@ -1040,7 +1029,24 @@ class InlineParser {
 }
 
 function hasUnclosedFence(text: string): boolean {
-  return (text.includes('```') || text.includes('~~~')) && (text.match(/^ {0,3}(```|~~~)/gm) ?? []).length % 2 === 1;
+  if (!text.includes('```') && !text.includes('~~~')) return false;
+  const open: RegExp = /(?:^|\n) {0,3}(?:```|~~~)/g;
+  let match: RegExpExecArray | null = open.exec(text);
+  while (match !== null) {
+    const start: number = match.index + (match[0].startsWith('\n') ? 1 : 0);
+    const lf: number = text.indexOf('\n', open.lastIndex);
+    const body: number = lf < 0 ? text.length : lf + 1;
+    const fence: Fence | undefined = fenceOf(text.slice(start, beforeLineBreak(text, body, start)));
+    if (fence !== undefined) {
+      if (body === text.length) return true;
+      const close: FenceEnd | undefined = fence.closingLine(text, body);
+      if (close === undefined) return true;
+      if (close.after === text.length) return false;
+      open.lastIndex = close.after - 1;
+    }
+    match = open.exec(text);
+  }
+  return false;
 }
 
 /**

@@ -6,19 +6,22 @@ export const VIEW_CACHE_ENTRIES: number = 12;
 export class SessionViews {
   private readonly views: Map<string, SessionView> = new Map<string, SessionView>();
   private current: SessionView | undefined = undefined;
+  /** The cached preview remains in catch-up until the engine replies for this selection. */
+  catchingUp: string | undefined = undefined;
   // The session whose in-flight patches are still valid for the cache after an optimistic switch away.
   private leaving: string | undefined = undefined;
   private resyncing: string | undefined = undefined;
 
   reset(active: SessionView | undefined): SessionView | undefined {
     this.views.clear();
-    this.hide();
+    this.leave();
     return active === undefined ? undefined : this.whole(active);
   }
 
   /** No view on screen, but the engine still holds the patch bases for recent sessions. */
-  hide(): void {
+  leave(): void {
     this.current = undefined;
+    this.catchingUp = undefined;
     this.leaving = undefined;
     this.resyncing = undefined;
   }
@@ -30,18 +33,23 @@ export class SessionViews {
     // A partial reply is a patch base only. Don't lay out a stale tail and pin the reader to it before catch-up.
     const state: string | undefined = summary?.state;
     if (kept === undefined || kept.running || summary?.unread === true ||
-      state === 'working' || state === 'waiting' || state === 'unread') {
+      state === 'running' || state === 'working' || state === 'waiting' || state === 'unread') {
+      this.leave();
       return undefined;
     }
     if (id !== this.current?.id) this.leaving = this.current?.id;
     this.current = kept;
+    this.catchingUp = id;
     return kept;
   }
 
   /** A whole view wins even with a lower rev: a new session epoch can start at zero or at a mirror revision. */
   whole(next: SessionView, present: boolean = true): SessionView {
     if (this.resyncing === next.id) this.resyncing = undefined;
-    if (present) this.leaving = undefined;
+    if (present) {
+      this.leaving = undefined;
+      this.catchingUp = undefined;
+    }
     return this.remember(next, present);
   }
 
@@ -62,6 +70,7 @@ export class SessionViews {
       return 'stale';
     }
     this.leaving = undefined;
+    if (this.catchingUp === p.id) this.catchingUp = undefined;
     if (next !== undefined) return this.remember(newer(onScreen, next), true);
     const rev: number | undefined = onScreen?.rev;
     if (rev !== undefined && rev >= (p.view.rev ?? 0)) return 'stale';

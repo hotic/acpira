@@ -1,135 +1,225 @@
-// Ports packages/ui/markdown/oversizedPlain.ts and oversizedStatic.ts: scan only the incoming plain suffix and find
-// static slice boundaries without parsing or searching back through the unread document.
+import { graphemeEnd } from './Grapheme';
+import {
+  beforeLineBreak, Fence, FenceEnd, fenceOf, indentWidth, isBlankLine, ListMarker, listMarkerOf, ruleRe, sameList,
+  startsMarkdownBlock, trimSpaces
+} from './MarkdownLines';
 
+// The plain stream scans only incoming text. The static planner records page boundaries without building an AST.
 const PLAIN_CHUNK: number = 4096;
-const PLAIN_SYNTAX: RegExp = /[*`~#<>|$\\&@\r\0]|\]\(|\]:|\[\^|\]\[|:\/\/|www\.|---|===/i;
+const PLAIN_SYNTAX: RegExp = /[*`~#<>|$\\&@\r\0\[]|\]\(|\]:|:\/\/|www\.|---|===/i;
 const SPACE: RegExp = /[ \t\n\f]/;
-const MARK: RegExp = /\p{M}/u;
 const CHUNK_PADDING: number = 32;
 export const STATIC_SLICE_THRESHOLD: number = 48 * 1024;
 const TARGET_CHARS: number = 20 * 1024;
-const MAX_LOOKBACK: number = 64 * 1024;
 const TARGET_LINES: number = 64;
-const BLANK_SEARCH_LINES: number = 24;
 const LINE_PAGE: RegExp = new RegExp(`^(?:[^\n]*\n){1,${TARGET_LINES}}`);
+const FLAT_ITEM_LINE: string = '\\d{1,9}[.)](?: [^\\n]*)?\\r?\\n';
+const FLAT_BLANK_LINE: string = '[ \\t]*\\r?\\n';
+const FLAT_LIST_PAGE: RegExp = new RegExp(
+  `^(?:((?:${FLAT_ITEM_LINE}${FLAT_BLANK_LINE}){${TARGET_LINES / 2}})|` +
+  `((?:${FLAT_ITEM_LINE}){${TARGET_LINES}})|(?:${FLAT_ITEM_LINE}|${FLAT_BLANK_LINE}){${TARGET_LINES}})`);
+const FLAT_LIST_ITEM: RegExp = /^\d{1,9}[.)](?: |\r?\n|$)/;
+const CONTEXT_LINE: RegExp = /(?:^|\n)(?: {0,3}(?:```|~~~)| *\d{1,9}[.)](?= |\r?\n|$))/;
 
 function asciiAlnum(code: number): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
-function lowSurrogate(code: number): boolean {
-  return code >= 0xdc00 && code <= 0xdfff;
-}
+export class StaticSlice {
+  readonly text: string;
+  readonly orderedListStart: number | undefined;
+  readonly fence: Fence | undefined;
+  readonly startsLine: boolean;
 
-/** A cut must not split a surrogate pair, a combining sequence, a ZWJ emoji or a flag. */
-function graphemeEnd(text: string, goal: number, floor: number, limit: number): number {
-  if (goal >= limit) return limit;
-  const before: number = text.charCodeAt(goal - 1);
-  if (before < 0x80 && before !== 13 && text.charCodeAt(goal) < 0x80) return goal;
-  // ArkTS has no Intl.Segmenter. Keep the common extended sequences intact with bounded lookbehind.
-  let cut: number = lowSurrogate(text.charCodeAt(goal)) ? goal + 1 : goal;
-  while (cut < limit) {
-    const point: number = text.codePointAt(cut) ?? 0;
-    const previousStart: number = cut - (lowSurrogate(text.charCodeAt(cut - 1)) ? 2 : 1);
-    const previous: number = text.codePointAt(previousStart) ?? 0;
-    const extendsCluster: boolean = point === 0x200d || (point >= 0x1f3fb && point <= 0x1f3ff) ||
-      (point >= 0xe0020 && point <= 0xe007f) || MARK.test(String.fromCodePoint(point));
-    if (!extendsCluster && previous !== 0x200d && !(previous === 13 && point === 10)) {
-      if (point < 0x1f1e6 || point > 0x1f1ff) break;
-      let flags: number = 0;
-      for (let i: number = cut - 2; i >= floor; i -= 2) {
-        const flag: number = text.codePointAt(i) ?? 0;
-        if (flag < 0x1f1e6 || flag > 0x1f1ff) break;
-        flags++;
-      }
-      if (flags % 2 === 0) break;
-    }
-    cut += point > 0xffff ? 2 : 1;
+  constructor(text: string, orderedListStart?: number, fence?: Fence, startsLine: boolean = true) {
+    this.text = text;
+    this.orderedListStart = orderedListStart;
+    this.fence = fence;
+    this.startsLine = startsLine;
   }
-  return cut;
 }
 
-function fenceLine(text: string, start: number, end: number): boolean {
-  let i: number = start;
-  while (i < start + 3 && text.charCodeAt(i) === 32) i++;
-  const mark: number = text.charCodeAt(i);
-  return i + 2 < end && (mark === 96 || mark === 126) && text.charCodeAt(i + 1) === mark && text.charCodeAt(i + 2) === mark;
-}
-
-function followsBlank(text: string, start: number): boolean {
-  let i: number = start - 2;
-  if (text.charCodeAt(i) === 13) i--;
-  while (i >= 0 && (text.charCodeAt(i) === 32 || text.charCodeAt(i) === 9)) i--;
-  return text.charCodeAt(i) === 10;
-}
-
-/** The start of the preceding slice ending at `end`. Prefer a blank line outside a fenced region. */
-function carveTailStart(text: string, end: number): number {
-  if (end <= TARGET_CHARS * 1.25) return 0;
-  const floor: number = Math.max(0, end - MAX_LOOKBACK);
-  // lastIndexOf on this bounded window is cheap even for a single multi-megabyte line without newlines.
-  const low: number = floor > 0 && lowSurrogate(text.charCodeAt(floor)) ? floor - 1 : floor;
-  const window: string = text.slice(low, end);
-  const goal: number = end - TARGET_CHARS - low;
-  let odd: boolean = false;
-  let lines: number = 0;
-  let nearest: number = -1;
-  let balanced: number = -1;
-  let newline: number = window.lastIndexOf('\n', window.length - 2);
-  while (newline >= 0) {
-    const start: number = newline + 1;
-    if (fenceLine(window, start, window.length)) odd = !odd;
-    lines++;
-    if (lines >= TARGET_LINES || start <= goal) {
-      if (nearest < 0) nearest = start;
-      if (!odd) {
-        if (followsBlank(window, start)) return low + start;
-        if (balanced < 0) balanced = start;
-        if (lines >= TARGET_LINES + BLANK_SEARCH_LINES) break;
-      }
-    }
-    if (newline === 0) break;
-    newline = window.charCodeAt(newline - 1) === 10 ? newline - 1 : window.lastIndexOf('\n', newline - 1);
-  }
-  if (low === 0 && odd && fenceLine(window, 0, window.length) && balanced < 0) return 0;
-  if (balanced >= 0 || nearest >= 0) return low + (balanced >= 0 ? balanced : nearest);
-  const cut: number = graphemeEnd(window, goal, 0, window.length);
-  if (cut < window.length) return low + cut;
-  const earlier: number = graphemeEnd(window, 1, 0, window.length);
-  return low + (earlier < window.length ? earlier : 0);
-}
-
-/** Without fences, count each bounded page's lines in one native scan. Prefer a nearby paragraph break. */
-function plainStaticSlices(source: string): string[] {
-  const slices: string[] = [];
+/** For plain pages, count lines in one native scan and prefer a nearby paragraph break. */
+function plainStaticSlices(source: string): StaticSlice[] {
+  const slices: StaticSlice[] = [];
   let start: number = 0;
   while (start < source.length) {
     const goal: number = Math.min(start + TARGET_CHARS, source.length);
     const lines: string | undefined = LINE_PAGE.exec(source.slice(start, goal))?.[0];
     let end: number;
     if (lines === undefined) {
-      end = graphemeEnd(source, goal, start, Math.min(source.length, goal + TARGET_CHARS));
+      end = graphemeEnd(source, goal, start);
     } else {
       const blank: number = lines.lastIndexOf('\n\n') + 2;
       end = start + (blank > 1 && lines.length - blank <= 256 ? blank : lines.length);
     }
-    slices.push(source.slice(start, end));
+    slices.push(new StaticSlice(source.slice(start, end)));
     start = end;
   }
   return slices;
 }
 
-/** Plans raw, independently mountable slices. The source is never passed to the Markdown parser or cache. */
-export function staticMarkdownSlices(source: string): string[] {
-  if (!source.includes('```') && !source.includes('~~~')) return plainStaticSlices(source);
-  const slices: string[] = [];
-  let end: number = source.length;
-  while (end > 0) {
-    const start: number = carveTailStart(source, end);
-    slices.push(source.slice(start, end));
-    end = start;
+/** Keep the numbering of sibling items, including across blank lines and nested item content. */
+class StaticList {
+  private first: ListMarker | undefined = undefined;
+  private item: ListMarker | undefined = undefined;
+  private next: number = 1;
+  private blank: boolean = false;
+  inItem: boolean = false;
+
+  line(text: string): number | undefined {
+    const item: ListMarker | undefined = this.item;
+    const first: ListMarker | undefined = this.first;
+    this.inItem = false;
+    if (this.first !== undefined && isBlankLine(text)) {
+      this.blank = true;
+      this.inItem = true;
+      return undefined;
+    }
+    // Dedented siblings, not child markers, advance the outer list's number.
+    const marker: ListMarker | undefined = ruleRe.test(text) ? undefined : listMarkerOf(text);
+    if (item !== undefined && (indentWidth(text) >= item.content ||
+      (!this.blank && marker === undefined && !startsMarkdownBlock(text)))) {
+      this.blank = false;
+      this.inItem = true;
+      return undefined;
+    }
+    const continued: boolean = first !== undefined && marker !== undefined && sameList(first, marker);
+    this.blank = false;
+    this.item = marker;
+    if (!continued) {
+      this.first = marker;
+      this.next = marker?.num ?? 1;
+    }
+    if (marker?.ordered !== true) return undefined;
+    const number: number = this.next++;
+    return continued ? number : undefined;
   }
-  slices.reverse();
+
+  /** Scan consecutive flat pages in native regexes, without allocating markers for a multi-megabyte list. */
+  flatPages(source: string, start: number, listStart: number | undefined, out: StaticSlice[]): number {
+    let pos: number = start;
+    // The first item was already counted by line().
+    let next: number = this.next - 1;
+    while (pos < source.length) {
+      const match: RegExpExecArray | null = FLAT_LIST_PAGE.exec(source.slice(pos, pos + TARGET_CHARS));
+      if (match === null) break;
+      const page: string = match[0];
+      const end: number = pos + page.length;
+      // A dedented sibling proves the page does not cut through item content.
+      if (end !== source.length && !FLAT_LIST_ITEM.test(source.slice(end, end + 13))) break;
+      out.push(new StaticSlice(page, listStart));
+      if (match[1] !== undefined) next += TARGET_LINES / 2;
+      else if (match[2] !== undefined) next += TARGET_LINES;
+      else {
+        // Irregular spacing: the match guarantees every line is an item or blank.
+        for (let at: number = 0; at < page.length; at = page.indexOf('\n', at) + 1) {
+          const digit: number = page.charCodeAt(at);
+          if (digit >= 48 && digit <= 57) next++;
+        }
+      }
+      listStart = next;
+      pos = end;
+    }
+    if (pos > start) this.next = next;
+    return pos;
+  }
+}
+
+function fenceSlices(source: string, body: number, end: number, fence: Fence, out: StaticSlice[]): void {
+  let start: number = body;
+  do {
+    let cut: number = end;
+    if (end - start > TARGET_CHARS) {
+      const newline: number = source.slice(start, start + TARGET_CHARS).lastIndexOf('\n');
+      cut = newline >= 0 ? start + newline + 1 : graphemeEnd(source, start + TARGET_CHARS, start);
+    }
+    out.push(new StaticSlice(source.slice(start, cut), undefined, fence, start === body || source.charCodeAt(start - 1) === 10));
+    start = cut;
+  } while (start < end);
+}
+
+/** The context scan is forward-only; code contents skip the Markdown line scan entirely. */
+export function staticMarkdownSlices(source: string): StaticSlice[] {
+  if (!CONTEXT_LINE.test(source)) return plainStaticSlices(source);
+  const slices: StaticSlice[] = [];
+  const list: StaticList = new StaticList();
+  let start: number = 0;
+  let pos: number = 0;
+  let lines: number = 0;
+  let listStart: number | undefined = undefined;
+  let math: boolean = false;
+  while (pos < source.length) {
+    const lf: number = source.indexOf('\n', pos);
+    const after: number = lf < 0 ? source.length : lf + 1;
+    const line: string = source.slice(pos, beforeLineBreak(source, after, pos));
+    const continued: number | undefined = math ? undefined : list.line(line);
+    const fence: Fence | undefined = math || list.inItem ? undefined : fenceOf(line);
+    if (fence !== undefined) {
+      const close: FenceEnd | undefined = fence.closingLine(source, after);
+      if (close !== undefined && close.after - pos <= TARGET_CHARS) {
+        // A short, complete fence can share a Markdown page with its surrounding blocks.
+        const size: number = (source.slice(pos, close.after).match(/\n/g)?.length ?? 0) +
+          (source.charCodeAt(close.after - 1) === 10 ? 0 : 1);
+        if (size <= TARGET_LINES) {
+          if (close.after - start > TARGET_CHARS || lines + size > TARGET_LINES) {
+            slices.push(new StaticSlice(source.slice(start, pos), listStart));
+            start = pos;
+            lines = 0;
+            listStart = undefined;
+          }
+          lines += size;
+          pos = close.after;
+          continue;
+        }
+      }
+      if (pos > start) slices.push(new StaticSlice(source.slice(start, pos), listStart));
+      const bodyEnd: number = close === undefined ? source.length : beforeLineBreak(source, close.start, after);
+      fenceSlices(source, after, bodyEnd, fence, slices);
+      pos = close?.after ?? source.length;
+      start = pos;
+      lines = 0;
+      listStart = undefined;
+      continue;
+    }
+    if (pos > start && (after - start > 2 * TARGET_CHARS ||
+      (!list.inItem && (lines >= TARGET_LINES || after - start > TARGET_CHARS)))) {
+      slices.push(new StaticSlice(source.slice(start, pos), listStart));
+      start = pos;
+      lines = 0;
+    }
+    if (start === pos) {
+      listStart = continued;
+      if (!math && !list.inItem && FLAT_LIST_ITEM.test(line)) {
+        const end: number = list.flatPages(source, pos, listStart, slices);
+        if (end > pos) {
+          pos = end;
+          start = end;
+          lines = 0;
+          continue;
+        }
+      }
+    }
+    if (after - pos > TARGET_CHARS) {
+      // A single oversized line has no nearby line boundary. Do not cut its graphemes or the next list marker.
+      while (start < after) {
+        const cut: number = after - start <= TARGET_CHARS ? after : graphemeEnd(source, start + TARGET_CHARS, start);
+        slices.push(new StaticSlice(source.slice(start, cut), listStart));
+        listStart = undefined;
+        start = cut;
+      }
+      lines = 0;
+    } else {
+      lines++;
+    }
+    if (line.includes('$$')) {
+      const trimmed: string = trimSpaces(line);
+      if (math) math = !trimmed.endsWith('$$');
+      else if (!list.inItem && trimmed.startsWith('$$')) math = trimmed.length < 4 || !trimmed.endsWith('$$');
+    }
+    pos = after;
+  }
+  if (start < source.length) slices.push(new StaticSlice(source.slice(start), listStart));
   return slices;
 }
 
@@ -172,10 +262,10 @@ export class OversizedPlain {
     this.source = next;
     if (next.length < PLAIN_CHUNK || !this.scan() || this.line === Line.Marker) return undefined;
     while (this.start + PLAIN_CHUNK < next.length) {
-      let end: number = graphemeEnd(next, this.start + PLAIN_CHUNK, this.start, next.length);
+      let end: number = graphemeEnd(next, this.start + PLAIN_CHUNK, this.start);
       const limit: number = Math.min(next.length, end + CHUNK_PADDING);
       while (end < limit && (SPACE.test(next.charAt(end - 1)) || SPACE.test(next.charAt(end)))) {
-        end = graphemeEnd(next, end + 1, this.start, next.length);
+        end = graphemeEnd(next, end + 1, this.start);
       }
       if (end >= next.length) break;
       this.sealed.push(this.fragment(end, false));
