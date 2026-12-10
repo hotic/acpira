@@ -154,8 +154,15 @@ export interface ViewEarlier {
   blocks: number;
 }
 
+// Public account metadata of the engine that owns a host-run session; an empty list is authoritative.
+export interface RemoteAuth {
+  agent: AgentInfo;
+  accounts: AccountInfo[];
+}
+
 export interface SessionView {
   id: string;
+  remoteAuth?: RemoteAuth;
   agent: string;
   title: string;
   cwd: string;
@@ -791,7 +798,7 @@ export function viewWithTurns(view: SessionView, turns: Turn[]): SessionView {
     id: view.id, agent: view.agent, title: view.title, cwd: view.cwd, status: view.status, running: view.running,
     rev: view.rev, turns: turns, controls: view.controls, usage: view.usage, commands: view.commands, queued: view.queued,
     canSteer: view.canSteer, goal: view.goal, goalActions: view.goalActions, subagents: view.subagents,
-    earlier: view.earlier
+    earlier: view.earlier, remoteAuth: view.remoteAuth
   };
   return out;
 }

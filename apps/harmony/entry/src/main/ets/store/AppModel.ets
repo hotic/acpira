@@ -928,8 +928,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   /** An agent's accounts came into view: the engine reads their quotas again */
-  refreshQuota(agent: string): void {
-    this.post({ type: 'refreshQuota', agent: agent });
+  refreshQuota(agent: string, sessionId?: string): void {
+    this.post({ type: 'refreshQuota', agent: agent, sessionId: sessionId });
   }
 
   private takeInit(state: InitState): void {

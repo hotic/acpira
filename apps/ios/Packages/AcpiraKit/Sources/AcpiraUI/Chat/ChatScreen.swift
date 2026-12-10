@@ -73,7 +73,8 @@ struct ChatScreen: View {
   }
 
   private func screen(_ session: SessionView) -> some View {
-    let agent = model.agent(session.agent)
+    // A host-run session carries its executing engine's public account metadata, even when its list is empty.
+    let agent = session.remoteAuth?.agent ?? model.agent(session.agent)
     let summary = model.summary(id)
     let pinned = summary?.pinned == true
     // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them
@@ -157,11 +158,11 @@ struct ChatScreen: View {
     .environment(model.fileSearch)
     // The accounts as a system sheet with a form
     .sheet(isPresented: $accountOpen) {
-      NativeAccountSheet(agent: agent, accounts: model.accounts.filter { $0.agent == agent.id }, accountId: session.accountId,
+      NativeAccountSheet(agent: agent, accounts: (session.remoteAuth?.accounts ?? model.accounts).filter { $0.agent == agent.id }, accountId: session.accountId,
                          onSelect: { model.selectAccount(id, $0) },
-                         onRemove: { model.removeAccount($0) })
+                         onRemove: { model.removeAccount($0, sessionId: id) })
         // The quotas are fetched when an account list comes into view, as on the desktop
-        .onAppear { model.refreshQuota(agent.id) }
+        .onAppear { model.refreshQuota(agent.id, sessionId: id) }
     }
     .sheet(isPresented: $renaming) { RenameSheet(id: id, title: session.title).environment(model) }
     .confirmationDialog(t("mobile.deleteConfirm", ["title": session.title]), isPresented: $deleting, titleVisibility: .visible) {

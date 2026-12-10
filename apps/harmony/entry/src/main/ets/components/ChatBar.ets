@@ -24,7 +24,7 @@ export class ChatBarActions {
   /** A new session, with the chat's agent and folder */
   newSession: (agent: string, cwd: string | undefined) => void = () => {};
   settings: () => void = () => {};
-  /** A page another part of the app builds, by its title key (account, changes, subagents, terminal) */
+  /** A page another part of the app builds, by its title key (changes, subagents, terminal) */
   coming: (title: string) => void = () => {};
 }
 
@@ -49,12 +49,13 @@ export struct LeadButton {
 export struct ChatBar {
   @Require @Param model: AppModel;
   @Param actions: ChatBarActions = new ChatBarActions();
+  @Event onAccount: (() => void) | undefined = undefined;
   @Local menu: boolean = false;
 
   entries(): ChatEntries {
     const e = new ChatEntries();
     const actions = this.actions;
-    e.account = () => actions.coming('common.account');
+    e.account = this.onAccount;
     e.changes = (this.model.view?.cwd ?? '').length > 0 ? () => actions.coming('panel.changes') : undefined;
     e.terminal = (this.model.view?.cwd ?? '').length > 0 ? () => actions.coming('panel.terminal') : undefined;
     e.settings = () => actions.settings();

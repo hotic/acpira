@@ -626,10 +626,10 @@ final class AppModel {
   }
 
   /// An agent's accounts came into view: the engine refreshes their quotas
-  func refreshQuota(_ agent: AgentId) { post(.refreshQuota(agent: agent)) }
+  func refreshQuota(_ agent: AgentId, sessionId: String? = nil) { post(.refreshQuota(agent: agent, sessionId: sessionId)) }
 
-  func removeAccount(_ account: String) {
-    if post(.removeAccount(id: account)) { return }
+  func removeAccount(_ account: String, sessionId: String? = nil) {
+    if post(.removeAccount(id: account, sessionId: sessionId)) { return }
     accounts.removeAll { $0.id == account }
   }
 

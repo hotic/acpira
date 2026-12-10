@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import {
-  AgentBlock, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
+  AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
 } from '../wire/Wire';
 import { Cmp, ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
@@ -22,6 +22,7 @@ import { GooLayer } from '../components/composer/GooLayer';
 import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { topFade } from '../components/Chrome';
+import { AccountQuotaSection } from './Settings';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
 // dock under it (Chat/Dock.swift: question, alert, the prompt being edited, the composer), the to-do card floating over
@@ -70,6 +71,7 @@ export struct ChatPage {
   @Local planHeight: number = 0;
   /** The thread has moved off its top: the fade under the bar shows */
   @Local scrolled: boolean = false;
+  @Local accountOpen: boolean = false;
   private scroller: Scroller = new Scroller();
   private atEnd: boolean = true;
   /** The thread's first row in sight (a list index) and its height: what holds the reader's place when a part lands */
@@ -291,10 +293,29 @@ export struct ChatPage {
     return this.model.composer.goo.open !== undefined;
   }
 
+  private accountAgent(): AgentInfo | undefined {
+    const view = this.model.view;
+    const agent = view?.remoteAuth?.agent ?? this.model.agents.find((a: AgentInfo) => a.id === view?.agent);
+    return agent?.accounts === true || agent?.localAccount !== undefined ? agent : undefined;
+  }
+
+  @Builder
+  accountSheet() {
+    Scroll() {
+      if (this.accountAgent() !== undefined) {
+        AccountQuotaSection({ model: this.model, agent: this.accountAgent() as AgentInfo, sessionId: this.model.view?.id,
+          accounts: this.model.view?.remoteAuth?.accounts ?? this.model.accounts })
+          .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.page })
+      }
+    }
+    .width('100%')
+  }
+
   build() {
     Column() {
       // The bar and its "…" menu (components/ChatBar.ets)
-      ChatBar({ model: this.model, actions: this.actions })
+      ChatBar({ model: this.model, actions: this.actions,
+        onAccount: this.accountAgent() === undefined ? undefined : () => { this.accountOpen = true; } })
         .blur(this.receded() ? Cmp.gooBlur : 0)
 
       if (this.model.view === undefined && this.model.unavailable !== undefined) {
@@ -409,6 +430,11 @@ export struct ChatPage {
     .backgroundColor($r('app.color.bg0'))
     .height('100%')
     .width('100%')
+    .bindSheet(this.accountOpen, this.accountSheet(), {
+      title: { title: t('common.account'), subtitle: this.accountAgent()?.name ?? '' },
+      preferType: SheetType.CENTER, detents: [SheetSize.MEDIUM, SheetSize.LARGE], showClose: true,
+      onDisappear: () => { this.accountOpen = false; }
+    })
   }
 
   @Builder

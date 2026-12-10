@@ -372,12 +372,12 @@ fun AppModel.selectAccount(id: String, account: String) {
 }
 
 /** An agent's accounts came into view: the engine refreshes their quotas */
-fun AppModel.refreshQuota(agent: String) {
-  post(WebviewMsg.RefreshQuota(agent))
+fun AppModel.refreshQuota(agent: String, sessionId: String? = null) {
+  post(WebviewMsg.RefreshQuota(agent, sessionId = sessionId))
 }
 
-fun AppModel.removeAccount(account: String) {
-  if (!post(WebviewMsg.RemoveAccount(account))) chat.accounts = chat.accounts.filter { it.id != account }
+fun AppModel.removeAccount(account: String, sessionId: String? = null) {
+  if (!post(WebviewMsg.RemoveAccount(account, sessionId = sessionId))) chat.accounts = chat.accounts.filter { it.id != account }
 }
 
 // Prompt edits

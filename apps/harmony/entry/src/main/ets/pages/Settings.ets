@@ -567,16 +567,19 @@ function accountIssue(agent: AgentInfo, account: AccountInfo): string {
  * trailing value, with the quota bars between the same two edges. The quotas are fetched as the list comes into view
  */
 @ComponentV2
-struct AccountQuotaSection {
+export struct AccountQuotaSection {
   @Require @Param model: AppModel;
   @Require @Param agent: AgentInfo;
+  @Require @Param accounts: AccountInfo[];
+  /** Set in a chat sheet: its refresh follows the session to the executing engine */
+  @Param sessionId: string | undefined = undefined;
 
   aboutToAppear(): void {
-    this.model.refreshQuota(this.agent.id);
+    this.model.refreshQuota(this.agent.id, this.sessionId);
   }
 
-  accounts(): AccountInfo[] {
-    return this.model.accounts.filter((a: AccountInfo) => a.agent === this.agent.id);
+  rows(): AccountInfo[] {
+    return this.accounts.filter((a: AccountInfo) => a.agent === this.agent.id);
   }
 
   /** Before a login is found the label is only the product name the page's title already shows */
@@ -620,15 +623,15 @@ struct AccountQuotaSection {
   }
 
   build() {
-    FormSection({ title: t('settings.agent.accounts'), footer: this.footer() }) {
+    FormSection({ title: this.sessionId === undefined ? t('settings.agent.accounts') : '', footer: this.footer() }) {
       if (this.agent.localAccount !== undefined) {
         this.localRow(this.agent.localAccount)
       } else {
-        if (this.accounts().length === 0) {
+        if (this.rows().length === 0) {
           ValueRow({ label: t('settings.agent.accounts.none'), active: false, tag: 'agent.account.none' })
         }
         // The key carries the row's content: ForEach keeps a child whose key is unchanged
-        ForEach(this.accounts(), (a: AccountInfo, i: number) => {
+        ForEach(this.rows(), (a: AccountInfo, i: number) => {
           if (i > 0) {
             rowRule(false)
           }
@@ -707,7 +710,7 @@ export struct AgentSettingsPage {
         })
       }
       if (this.agent() !== undefined && (this.agent()?.accounts === true || this.agent()?.localAccount !== undefined)) {
-        AccountQuotaSection({ model: this.model, agent: this.agent() as AgentInfo })
+        AccountQuotaSection({ model: this.model, agent: this.agent() as AgentInfo, accounts: this.model.accounts })
       }
       FormSection({
         title: t('settings.agent.permissions'),

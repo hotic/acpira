@@ -172,7 +172,8 @@ fun ChatScreen(model: AppModel, id: String) {
   // A prompt the session holds back (starting, replaying remembered controls) shows as sent, and so does the phone's
   // own prompt still on its way to the engine; the working row says which stage holds it (HeldPrompt.kt)
   val pending = model.outgoing[id].orEmpty()
-  val agentName = model.agent(agent).name
+  val info = view?.remoteAuth?.agent ?: model.agent(agent)
+  val agentName = info.name
   val held = remember(view, pending) { view?.let { heldPrompt(it, pending) } }
   val stage = remember(view, pending, agentName) { view?.let { heldStage(it, pending, agentName) } }
   val running = held?.running == true
@@ -251,24 +252,20 @@ fun ChatScreen(model: AppModel, id: String) {
     delay(FOLD_SETTLE_MS)
     if (!thread.isScrollInProgress && !thread.canScrollForward) following = true
   }
-  LaunchedEffect(thread) {
-    snapshotFlow { thread.layoutInfo.let { info -> (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 1 } }
-      .collect { atEnd -> if (!thread.isScrollInProgress) return@collect; following = atEnd }
-  }
   LaunchedEffect(held?.turns, queued.size) {
     if (following && total > 0) thread.scrollToItem(total - 1, Int.MAX_VALUE / 2)
   }
   // The last exchange can still grow after it is laid out (prose measured late, a card's actions arriving), and the dock
-  // under it can too: keep the thread's end in view while following (skip per-frame allocations during active scrolls)
+  // under it can too. Watch their geometry: finishing a drag is not a layout change.
   LaunchedEffect(thread) {
     snapshotFlow {
-      if (!following || thread.isScrollInProgress) return@snapshotFlow 0L
+      if (!following) return@snapshotFlow 0L
       val info = thread.layoutInfo
       val last = info.visibleItemsInfo.lastOrNull() ?: return@snapshotFlow 0L
       if (last.index != info.totalItemsCount - 1) return@snapshotFlow 0L
       (last.index.toLong() shl 40) xor (last.size.toLong() shl 20) xor ((info.afterContentPadding.toLong() and 0x3FF) shl 10) xor (info.viewportEndOffset.toLong() and 0x3FF)
     }.collect { sig ->
-      if (sig == 0L || !following || thread.isScrollInProgress) return@collect
+      if (sig == 0L || !following || thread.isScrollInProgress || !thread.canScrollForward) return@collect
       val count = thread.layoutInfo.totalItemsCount
       if (count > 0) thread.scrollToItem(count - 1, Int.MAX_VALUE / 2)
     }
@@ -287,8 +284,7 @@ fun ChatScreen(model: AppModel, id: String) {
     if (!start.aheadOf(old)) return@SideEffect
     val shown = thread.layoutInfo.visibleItemsInfo.map { ThreadItem(it.key, it.index, it.offset, it.size) }
     val hold = holdPlace(old, start, shown) ?: return@SideEffect
-    // "Following" only says the last turn is in view. A reader further up inside it (a long last turn is where a
-    // window gets cut) is not at the end: the chunk changed the turns, and following would take them there
+    // A prepend changes the turns too: only let that update pin a reader who was at the end before it landed
     if (thread.canScrollForward) following = false
     hold.request?.let { (index, offset) -> thread.requestScrollToItem(index, offset) }
     grown.pending = hold.grown
@@ -299,6 +295,8 @@ fun ChatScreen(model: AppModel, id: String) {
   val reaching = remember(id, model, thread, reach) {
     object : NestedScrollConnection {
       override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        // A drag or fling owns follow until it reaches the actual bottom, even inside a still-visible long last turn.
+        if (consumed.y != 0f) following = !thread.canScrollForward
         // y grows towards the thread's start: what the list took of a drag or fling that way, and what it left
         if (thread.nearStart() && reach.reached(consumed.y, available.y, source == NestedScrollSource.UserInput)) model.loadEarlier(id)
         return Offset.Zero
@@ -361,7 +359,7 @@ fun ChatScreen(model: AppModel, id: String) {
           ChatMenuButton(
             model, id,
             ChatEntries(
-              account = { model.openAccount(id) }.takeIf { hasAccountMenu(model.agent(agent)) },
+              account = { model.openAccount(id) }.takeIf { hasAccountMenu(info) },
               changes = { model.push(Screen.Changes(id)) }.takeIf { !view?.cwd.isNullOrEmpty() },
               subagents = { model.push(Screen.Subagents(id)) }.takeIf { helpers.isNotEmpty() },
               subagentCounts = countsLabel(helpers),
@@ -608,12 +606,11 @@ fun ChatScreen(model: AppModel, id: String) {
   GooLayer(goo, model.motion)
   // The logins as a sheet; the quotas are fetched as it comes up, as on the desktop (AccountQuota.swift)
   if (model.chat.accountSheet == id) {
-    val info = model.agent(agent)
     AccountSheet(
-      info, model.chat.accounts.filter { it.agent == info.id }, view?.accountId, model::clockNow,
+      info, (view?.remoteAuth?.accounts ?: model.chat.accounts).filter { it.agent == info.id }, view?.accountId, model::clockNow,
       onSelect = { model.selectAccount(id, it) },
-      onRemove = { model.removeAccount(it) },
-      onAppear = { model.refreshQuota(info.id) },
+      onRemove = { model.removeAccount(it, sessionId = id) },
+      onAppear = { model.refreshQuota(info.id, sessionId = id) },
       onDismiss = { model.chat.accountSheet = null },
     )
   }
