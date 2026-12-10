@@ -503,8 +503,9 @@ struct HostTag: View {
       Text(verbatim: alias).lineLimit(1).truncationMode(.middle)
         .textStyle(TypeScale.text3)
         .foregroundStyle(Palette.fg3)
+        // Take the capped frame's ideal width; a short alias must not leave a gap before its text.
         .frame(maxWidth: Metrics.hostAlias, alignment: .trailing)
-        .fixedSize(horizontal: false, vertical: true)
+        .fixedSize(horizontal: true, vertical: true)
       if let view {
         Circle().fill(Self.dot(view.state)).frame(width: Metrics.hostDot, height: Metrics.hostDot)
           .breathing(view.state == .connecting)
