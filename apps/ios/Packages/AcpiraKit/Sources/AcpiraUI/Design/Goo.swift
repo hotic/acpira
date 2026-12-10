@@ -397,7 +397,13 @@ struct GooChip<Glyph: View>: View {
   var pieces: [GooPiece]
   @ViewBuilder var glyph: () -> Glyph
   @Environment(\.motionEnabled) private var motion
-  @Environment(\.gooBare) private var bare
+  @Environment(\.gooBare) private var onPlate
+
+  // Before Liquid Glass the chip's material cannot merge into the bar. Keep both the glyph and its picker seed bare.
+  private var bare: Bool {
+    if #available(iOS 26, macOS 26, *) { return onPlate }
+    return true
+  }
 
   private var isOpen: Bool { open == id }
 
