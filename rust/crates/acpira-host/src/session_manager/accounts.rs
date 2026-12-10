@@ -236,8 +236,7 @@ impl SessionManager {
 
   /// The CLI's own login (`AgentDef::login`) in a terminal, for an agent whose credentials Acpira does not store;
   /// false when the registry names no such command.
-  /// Nothing to wait for: the local account is re-read on the next quota refresh, and a session stopped on sign-in
-  /// retries from its notice
+  /// The login-file watch publishes the resulting account; a session stopped on sign-in retries from its notice.
   async fn cli_login(&self, agent: &str) -> bool {
     let registry = self.registry();
     let Ok(def) = registry.get(agent).cloned() else { return false };

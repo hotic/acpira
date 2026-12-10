@@ -93,6 +93,41 @@ async fn missing_and_expired_logins_are_reported_without_requests_or_credential_
 }
 
 #[tokio::test]
+async fn a_terminal_login_replaces_the_cached_signed_out_state_on_the_next_read() {
+  let home = tempfile::tempdir().unwrap();
+  let (http, calls) = service(|_| Ok(json!({ "config": { "creditUsagePercent": 10 } })));
+  let local = monitor(home.path(), &[], http);
+  local.refresh(Some("grok"), false).await;
+  assert_eq!(v(local.get("grok"))["status"], "login_required");
+  save(home.path(), ".grok/auth.json", json!({ "https://auth.x.ai::cli": { "key": "test-key", "email": "one@example.com" } }));
+  local.refresh(Some("grok"), false).await;
+  expect_match(v(local.get("grok")), json!({ "label": "one@example.com", "status": "ready" }));
+  local.refresh_manual(Some("grok")).await;
+  assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn terminal_sign_in_and_sign_out_publish_without_an_open_account_menu() {
+  let home = tempfile::tempdir().unwrap();
+  let (http, calls) = service(|_| Ok(json!({ "config": { "creditUsagePercent": 10 } })));
+  let local = monitor(home.path(), &[], http);
+  local.refresh(None, false).await;
+  let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
+  local.subscribe(Arc::new(move || { let _ = tx.send(()); }));
+  let observer = local.clone();
+  let watch = tokio::spawn(async move { observer.watch_logins().await });
+  let timeout = std::time::Duration::from_secs(10);
+  save(home.path(), ".grok/auth.json", json!({ "https://auth.x.ai::cli": { "key": "test-key", "email": "one@example.com" } }));
+  assert!(tokio::time::timeout(timeout, updates.recv()).await.unwrap().is_some());
+  expect_match(v(local.get("grok")), json!({ "label": "one@example.com", "status": "ready" }));
+  std::fs::remove_file(home.path().join(".grok/auth.json")).unwrap();
+  assert!(tokio::time::timeout(timeout, updates.recv()).await.unwrap().is_some());
+  assert_eq!(v(local.get("grok"))["status"], "login_required");
+  assert_eq!(calls.lock().unwrap().len(), 2);
+  watch.abort();
+}
+
+#[tokio::test]
 async fn requests_deduplicate_the_grok_identity_is_used_and_a_failure_clears_stale_quota() {
   let home = tempfile::tempdir().unwrap();
   save(home.path(), ".grok/auth.json", json!({ "https://auth.x.ai::cli": { "key": "local-secret", "email": "one@example.com", "expires_at": "2099-01-01T00:00:00Z" } }));

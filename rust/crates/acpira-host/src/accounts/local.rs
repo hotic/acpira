@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Map, Value};
 
@@ -14,10 +14,10 @@ use acpira_shared::transcript::{AccountQuota, LocalAccountInfo, LocalAccountStat
 use crate::store::data_dir::home_dir;
 use crate::util::{iso_of_ms, ms_of_iso, now_iso, now_ms};
 
-const MAX_AGE_MS: i64 = 30_000;
+const MAX_AGE: Duration = Duration::from_secs(30);
 /// Minimum cooldown between manual quota refreshes for official CLI accounts (Grok, Kimi)
 pub const MANUAL_QUOTA_COOLDOWN_SECS: u32 = 15;
-const MANUAL_COOLDOWN_MS: i64 = MANUAL_QUOTA_COOLDOWN_SECS as i64 * 1000;
+const LOGIN_FILE_POLL: Duration = Duration::from_secs(2);
 
 fn name_of(agent: &str) -> Option<&'static str> {
   match agent {
@@ -31,12 +31,17 @@ pub type EnvFn = Arc<dyn Fn(&str) -> HashMap<String, String> + Send + Sync>;
 /// One JSON GET (url, headers); the default is `http::get_json`, tests substitute a canned service
 pub type HttpGet = Arc<dyn Fn(String, Vec<(String, String)>) -> crate::acp::transport::rpc::BoxFuture<anyhow::Result<Value>> + Send + Sync>;
 
+struct LastRead {
+  at: Instant,
+  path: PathBuf,
+  stamp: Option<(u64, Option<SystemTime>)>,
+}
+
 pub struct LocalAccounts {
   env: EnvFn,
   http: HttpGet,
   snapshots: parking_lot::Mutex<HashMap<String, LocalAccountInfo>>,
-  checked: parking_lot::Mutex<HashMap<String, i64>>,
-  fetching: tokio::sync::Mutex<()>,
+  checked: tokio::sync::Mutex<HashMap<String, LastRead>>,
   listeners: parking_lot::Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -78,7 +83,6 @@ impl LocalAccounts {
       http,
       snapshots: Default::default(),
       checked: Default::default(),
-      fetching: tokio::sync::Mutex::new(()),
       listeners: Default::default(),
     })
   }
@@ -93,31 +97,44 @@ impl LocalAccounts {
   }
 
   pub async fn refresh(&self, agent: Option<&str>, force: bool) {
-    self.refresh_with_floor(agent, if force { 0 } else { MAX_AGE_MS }).await;
+    self.refresh_with_floor(agent, Some(if force { Duration::ZERO } else { MAX_AGE })).await;
   }
 
   /// Explicit user refresh: skips the 30 s background cache but still enforces the manual cooldown
   pub async fn refresh_manual(&self, agent: Option<&str>) {
-    self.refresh_with_floor(agent, MANUAL_COOLDOWN_MS).await;
+    self.refresh_with_floor(agent, Some(Duration::from_secs(MANUAL_QUOTA_COOLDOWN_SECS.into()))).await;
   }
 
-  async fn refresh_with_floor(&self, agent: Option<&str>, min_age_ms: i64) {
+  /// A terminal login completes outside the engine. Observe file creation, replacement and removal even with the
+  /// account menu closed; an unchanged file never polls the quota service on this timer.
+  pub async fn watch_logins(&self) {
+    loop {
+      self.refresh_with_floor(None, None).await;
+      tokio::time::sleep(LOGIN_FILE_POLL).await;
+    }
+  }
+
+  async fn refresh_with_floor(&self, agent: Option<&str>, min_age: Option<Duration>) {
     let agents: Vec<&str> = match agent {
       Some(a) => vec![a],
       None => vec!["grok", "kimi"],
     };
     for a in agents {
       let Some(name) = name_of(a) else { continue };
-      let _serial = self.fetching.lock().await;
-      if min_age_ms > 0 && now_ms() - self.checked.lock().get(a).copied().unwrap_or(0) < min_age_ms {
+      let mut checked = self.checked.lock().await;
+      let env = (self.env)(a);
+      let (var, default_home, file) = if a == "grok" { ("GROK_HOME", ".grok", "auth.json") } else { ("KIMI_CODE_HOME", ".kimi-code", "credentials/kimi-code.json") };
+      let home = env.get(var).filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home_dir().join(default_home));
+      let path = home.join(file);
+      let stamp = tokio::fs::metadata(&path).await.ok().map(|m| (m.len(), m.modified().ok()));
+      if checked.get(a).is_some_and(|c| c.path == path && c.stamp == stamp && min_age.is_none_or(|age| c.at.elapsed() < age)) {
         continue;
       }
-      let env = (self.env)(a);
-      let result = if a == "grok" { self.grok(&env).await } else { self.kimi(&env).await };
+      let result = if a == "grok" { self.grok(&path).await } else { self.kimi(&env, &home, &path).await };
       // A previous account's quota is never kept after a login change or a failed request
       let info = result.unwrap_or_else(|_| account(name, LocalAccountStatus::Unavailable));
       self.snapshots.lock().insert(a.to_owned(), info);
-      self.checked.lock().insert(a.to_owned(), now_ms());
+      checked.insert(a.to_owned(), LastRead { at: Instant::now(), path, stamp });
       let ls: Vec<_> = self.listeners.lock().clone();
       for f in ls {
         f();
@@ -129,9 +146,8 @@ impl LocalAccounts {
     Ok(obj(Some(&(self.http)(url.to_owned(), headers).await?)))
   }
 
-  async fn grok(&self, env: &HashMap<String, String>) -> anyhow::Result<LocalAccountInfo> {
-    let home = env.get("GROK_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home_dir().join(".grok"));
-    let auth = json_file(&home.join("auth.json")).await;
+  async fn grok(&self, path: &Path) -> anyhow::Result<LocalAccountInfo> {
+    let auth = json_file(path).await;
     let mut entries: Vec<(&String, &Value)> =
       auth.iter().filter(|(k, _)| k.starts_with("https://auth.x.ai::") || *k == "https://accounts.x.ai/sign-in").collect();
     entries.sort_by_key(|(k, _)| !k.starts_with("https://auth.x.ai::"));
@@ -160,17 +176,16 @@ impl LocalAccounts {
     })
   }
 
-  async fn kimi(&self, env: &HashMap<String, String>) -> anyhow::Result<LocalAccountInfo> {
+  async fn kimi(&self, env: &HashMap<String, String>, home: &Path, path: &Path) -> anyhow::Result<LocalAccountInfo> {
     let unavailable = || account("Kimi Code", LocalAccountStatus::Unavailable);
     // Official subscription usage must not inherit a custom endpoint or its key
     if ["KIMI_CODE_BASE_URL", "KIMI_CODE_OAUTH_HOST", "KIMI_OAUTH_HOST"].iter().any(|k| env.get(*k).is_some_and(|v| !v.is_empty())) {
       return Ok(unavailable());
     }
-    let home = env.get("KIMI_CODE_HOME").filter(|x| !x.is_empty()).map(PathBuf::from).unwrap_or_else(|| home_dir().join(".kimi-code"));
     let mut token = env.get("KIMI_CODE_API_KEY").map(|x| x.trim().to_owned()).filter(|x| !x.is_empty());
     let mut headers: Vec<(String, String)> = vec![];
     if token.is_none() {
-      let cred = json_file(&home.join("credentials").join("kimi-code.json")).await;
+      let cred = json_file(path).await;
       token = s(cred.get("access_token"));
       if token.is_none() {
         return Ok(account("Kimi Code", LocalAccountStatus::LoginRequired));

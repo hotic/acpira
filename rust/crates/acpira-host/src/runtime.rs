@@ -264,7 +264,7 @@ impl HostRuntime {
         run_in_terminal: terminal,
         toast,
         accounts: Some(accounts.clone()),
-        local_accounts: Some(local_accounts),
+        local_accounts: Some(local_accounts.clone()),
         compaction: Arc::new(move || CompactionPolicy {
           at_tokens: r3("compactAtTokens").and_then(|v| v.as_f64()).unwrap_or(300_000.0),
           auto: r3("autoCompact").and_then(|v| v.as_bool()).unwrap_or(true),
@@ -455,7 +455,7 @@ impl HostRuntime {
     // Files may be edited from any IDE or terminal, including on volumes without reliable native watch events.
     // Keep only a weak owner between ticks and stop the task explicitly before session teardown.
     let weak = Arc::downgrade(&runtime);
-    *runtime.config_watch.lock() = Some(tokio::spawn(async move {
+    let watch_config = async move {
       let mut last_error = None;
       let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
       loop {
@@ -477,6 +477,11 @@ impl HostRuntime {
           }
         }
       }
+    };
+    // Quota requests after a CLI sign-in may take seconds; keep watching settings while they run. Both watches
+    // end on drain/dispose or when the config watch loses its runtime.
+    *runtime.config_watch.lock() = Some(tokio::spawn(async move {
+      tokio::select! { _ = watch_config => {}, _ = local_accounts.watch_logins() => {} }
     }));
     set_host_locale(runtime.settings.locale());
     // Weak: the process-wide hook must not keep a disposed runtime's settings alive
