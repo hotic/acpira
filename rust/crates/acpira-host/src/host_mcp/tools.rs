@@ -299,9 +299,9 @@ stays the same across calls. The first call for a window answers the whole outli
 pointer, keyboard focus and front app stay untouched.";
 
 /// `KEYS` stands for the key step's example, which names the system's own modifier keys (`computer_keys`)
-const COMPUTER_ACT_DESCRIPTION: &str = "Carry out steps in an app's window on the user's computer, in order, and get \
-back what changed in the window, so there is no need to observe afterwards. The app stays in the background and a blue \
-frame shows the user which window is being used. Steps: \
+const COMPUTER_ACT_DESCRIPTION: &str = "Operate an app's window in the background. Batch the steps that are already \
+known, stopping where the next choice depends on the result. The reply shows what changed; for a virtual machine, \
+canvas or visual check, set `screenshot:true` to see the result in this call. A blue frame shows the window. Steps: \
 {do:\"click\", on:\"b3\"} (also \"double_click\" and \"right_click\"); \
 {do:\"type\", on:\"t1\", text:\"…\"} inserts at the caret (without `on` it types into whatever has focus); \
 {do:\"set\", on:\"t1\", value:\"…\"} replaces the whole value; \
@@ -309,8 +309,7 @@ frame shows the user which window is being used. Steps: \
 {do:\"scroll\", on:\"e5\", down:5} in lines (also up, left, right); \
 {do:\"menu\", path:\"File > Save As…\"}, with the titles in the language the app shows them in; \
 {do:\"wait\", ms:500}. \
-Use refs from computer_observe. For something the outline does not list, take a picture with computer_see and give \
-`at:[x, y]`, a point in that picture, instead of `on`. The steps stop at the first one that fails.";
+Use refs from the outline, or `at:[x, y]` from the last picture of this window. Use computer_see for a picture before acting. The steps stop at the first one that fails.";
 
 /// The key step's example for the system the engine runs on: the Windows driver has no cmd key to press
 fn computer_keys() -> &'static str {
@@ -338,8 +337,9 @@ call for a screen answers the whole outline, later ones only what changed since 
 removed); `full` asks for the outline again. A long screen is cut short: a line ending in `(+N not read)` can be read \
 on its own with `focus`, and `(+N off screen)` means scrolling shows more.";
 
-const PHONE_ACT_DESCRIPTION: &str = "Carry out steps in an app on this phone's screen, in order, and get back what \
-changed, so there is no need to observe afterwards. The app is brought to the screen first. Steps: \
+const PHONE_ACT_DESCRIPTION: &str = "Operate an app on this phone's screen. Batch the steps that are already known, \
+stopping where the next choice depends on the result. The reply shows what changed; for a game, canvas or visual \
+check, set `screenshot:true` to see the result in this call. The app is brought to the screen first. Steps: \
 {do:\"click\", on:\"b3\"} is a tap (also \"double_click\"; \"right_click\" is a long press); \
 {do:\"type\", on:\"t1\", text:\"…\"} inserts at the caret (without `on` it types into whatever has focus); \
 {do:\"set\", on:\"t1\", value:\"…\"} replaces the whole value, and sets a switch (\"on\" / \"off\") or a slider; \
@@ -347,8 +347,7 @@ changed, so there is no need to observe afterwards. The app is brought to the sc
 ctrl+x, ctrl+v); \
 {do:\"scroll\", on:\"e5\", down:5} is a swipe that moves the content by rows (also up, left, right); \
 {do:\"wait\", ms:500}. \
-Use refs from computer_observe. For something the outline does not list, take a picture with computer_see and give \
-`at:[x, y]`, a point in that picture, instead of `on`. The steps stop at the first one that fails. A reply line \
+Use refs from the outline, or `at:[x, y]` from the last picture of this window. Use computer_see for a picture before acting. The steps stop at the first one that fails. A reply line \
 starting with `!` says what got in the way, such as another app's dialog in front.";
 
 const PHONE_SEE_DESCRIPTION: &str = "Take a picture of an app's screen on this phone; the app is brought to the screen \
@@ -394,6 +393,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
         "properties": {
           "app": app,
           "window": window,
+          "screenshot": { "type": "boolean", "description": "Include one picture after the steps finish or stop at a failed step. Default: text changes only." },
           "steps": {
             "type": "array",
             "minItems": 1,
@@ -402,7 +402,7 @@ pub(super) fn computer_tool_defs() -> Vec<Value> {
               "properties": {
                 "do": { "type": "string", "enum": ["click", "double_click", "right_click", "type", "set", "key", "scroll", "menu", "wait"] },
                 "on": { "type": "string", "description": "The element's ref." },
-                "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "A point in the latest computer_see picture of this window, instead of `on`." },
+                "at": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "description": "A point in the latest picture of this window, instead of `on`." },
                 "text": { "type": "string" },
                 "value": { "type": "string" },
                 "keys": { "type": "string" },

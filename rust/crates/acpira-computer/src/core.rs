@@ -3,7 +3,7 @@
 //! - `apps`: the running apps and their windows.
 //! - `observe`: a window as an outline the first time, then only what changed.
 //! - `act`: steps run in order, each followed by a wait for the app to go quiet; the reply is what changed, so no
-//!   second read is needed.
+//!   second read is needed. `screenshot: true` also pictures the window at the end of the batch.
 //! - `see`: a picture of a window.
 //!
 //! What a system needs for that is its `Platform`: how it lists apps and windows, reads an element, carries out a
@@ -427,31 +427,49 @@ impl<P: Platform> Driver<P> {
     }
     self.note_over(&target.app, &mut text);
     let reading = at.elapsed();
-    Ok(json!({
+    let image = if request["screenshot"] == true {
+      match self.capture(&target, &mut text) {
+        Ok(image) => Some(image),
+        Err(error) => {
+          // A missing picture must not turn completed steps into a batch to retry.
+          text.push_str(&format!("! screenshot unavailable: {error}\n"));
+          None
+        }
+      }
+    } else {
+      None
+    };
+    let mut reply = json!({
       "ok": failure.is_none(),
       "text": text,
       "ms": {"act": ms(acting), "settle": ms(settling), "read": ms(reading), "total": ms(started.elapsed())},
       "events": events,
-    }))
+    });
+    if let Some(image) = image {
+      reply["image"] = image;
+    }
+    Ok(reply)
   }
 
   fn see(&mut self, request: &Json) -> Result<Json, Failure> {
     let started = Instant::now();
     let target = self.target(request)?;
+    let mut text = String::new();
+    let image = self.capture(&target, &mut text)?;
+    Ok(json!({"ok": true, "text": text, "image": image, "ms": {"total": ms(started.elapsed())}}))
+  }
+
+  /// Both tools picture the selected window without summoning the app again; a step may have opened a dialog.
+  fn capture(&mut self, target: &Target<P::Elem>, text: &mut String) -> Result<Json, Failure> {
     let window = target.window().ok_or_else(|| format!("{} has no window{} to picture", target.app.name, P::ELSEWHERE))?;
-    self.platform.show(&scene(&self.known, &target));
+    self.platform.show(&scene(&self.known, target));
     let shot = self.platform.picture(window)?;
     if let Some(known) = self.known.get_mut(&target.app.pid) {
       known.windows.entry(window.key).or_default().scale = shot.scale;
     }
-    let mut text = Self::header(&target);
+    text.push_str(&Self::header(target));
     text.push_str(&format!("The picture is {} x {}; a click `at` takes a point in it.\n", shot.width, shot.height));
-    Ok(json!({
-      "ok": true,
-      "text": text,
-      "image": {"mime": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(&shot.jpeg)},
-      "ms": {"total": ms(started.elapsed())},
-    }))
+    Ok(json!({"mime": "image/jpeg", "data": base64::engine::general_purpose::STANDARD.encode(&shot.jpeg)}))
   }
 
   fn debug(&mut self, request: &Json) -> Result<Json, Failure> {
