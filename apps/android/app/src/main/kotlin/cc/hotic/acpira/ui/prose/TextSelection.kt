@@ -80,7 +80,7 @@ internal const val LIST_MARKER_TAG = "acpira.listMarker"
 /** Blocks with text to select: diagrams, formulas and image-only blocks have none (Quotes.swift offersSelection) */
 private fun offersSelection(block: MdBlock): Boolean = when (block) {
   is MdBlock.Math, MdBlock.Rule -> false
-  is MdBlock.Code -> block.lang != "mermaid"
+  is MdBlock.Code -> !block.isMermaid
   is MdBlock.Paragraph -> block.inlines.none { it is MdInline.Image }
   else -> true
 }
@@ -185,7 +185,7 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
         AppMenuGap()
       }
       AppMenuItem(t("quote.add"), onClick = { menu = false; onQuote(QuoteText.of(block)) }, modifier = Modifier.testTag("block.quote"), icon = { MenuGlyph("messageSquareText") })
-      AppMenuItem(t("common.copy"), onClick = { menu = false; copyText(context, QuoteText.of(block)) }, modifier = Modifier.testTag("block.copy"), icon = { MenuGlyph("copy") })
+      AppMenuItem(t("common.copy"), onClick = { menu = false; copyText(context, QuoteText.forCopy(block)) }, modifier = Modifier.testTag("block.copy"), icon = { MenuGlyph("copy") })
       if (selectable) {
         AppMenuItem(t("history.selectText"), onClick = { menu = false; selecting = true }, modifier = Modifier.testTag("block.select"), icon = { MenuGlyph("textSelect") })
       }
@@ -306,6 +306,8 @@ private object CopyKey
 
 /** The plain text a quoted block carries: what a selection over it would copy (Quotes.swift QuoteText) */
 object QuoteText {
+  internal fun forCopy(block: MdBlock): String = if (block is MdBlock.Code) block.copyText() else of(block)
+
   fun of(block: MdBlock): String = when (block) {
     is MdBlock.Paragraph -> Markdown.plain(block.inlines)
     is MdBlock.Heading -> Markdown.plain(block.inlines)

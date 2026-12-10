@@ -28,7 +28,10 @@ sealed interface MdBlock {
   /** Items are block lists; `start` is the first number of an ordered list */
   data class ListBlock(val ordered: Boolean, val start: Int, val items: List<List<MdBlock>>) : MdBlock
   data class Quote(val blocks: List<MdBlock>) : MdBlock
-  data class Code(val lang: String?, val text: String) : MdBlock
+  data class Code(val lang: String?, val text: String, internal val fullFence: FenceSource? = null) : MdBlock {
+    internal val isMermaid get() = lang.equals("mermaid", ignoreCase = true)
+    fun copyText(): String = fullFence?.text() ?: text
+  }
   data class Table(val align: List<MdAlign>, val header: List<List<MdInline>>, val rows: List<List<List<MdInline>>>) : MdBlock
   data object Rule : MdBlock
   data class Math(val tex: String) : MdBlock
@@ -39,11 +42,12 @@ sealed interface MdBlock {
     internal val end: Int,
     private val code: FenceChunk? = null,
     private val orderedListStart: Int? = null,
+    private val tableHead: TableHead? = null,
   ) : MdBlock {
     fun text(): String = source.substring(start, end)
 
     fun blocks(): List<MdBlock> {
-      if (code != null) return listOf(code.fence.code(source, code.start, code.end))
+      if (code != null) return listOf(code.block(source))
       val parsed = parseSlice()
       val first = parsed.firstOrNull() as? ListBlock
       if (first?.ordered == true && orderedListStart != null && first.start != orderedListStart) {
@@ -54,19 +58,12 @@ sealed interface MdBlock {
 
     private fun parseSlice(): List<MdBlock> {
       val slice = text()
+      if (tableHead != null) return Markdown.parseCachedSlice(source.substring(tableHead.start, tableHead.end) + slice)
       val hardStart = start > 0 && source[start - 1] != '\n'
       val hardEnd = end < source.length && source[end - 1] != '\n'
       if (!hardStart && !hardEnd) return Markdown.parseCachedSlice(slice)
-      val newline = slice.indexOf('\n')
-      if (newline < 0) return listOf(Paragraph(Inline.parse(slice), continued = hardStart))
-      // Parse the complete lines, but a cut inside a line must not invent a Markdown block marker.
-      val from = if (hardStart) newline + 1 else 0
-      val until = if (hardEnd) slice.lastIndexOf('\n') + 1 else slice.length
-      return buildList {
-        if (hardStart) add(Paragraph(Inline.parse(slice.substring(0, from - 1).removeSuffix("\r")), continued = true))
-        if (from < until) addAll(Markdown.parseCachedSlice(slice.substring(from, until)))
-        if (hardEnd) add(Paragraph(Inline.parse(slice.substring(until))))
-      }
+      // Partial lines cannot start blocks, but they can share inline syntax with neighboring lines.
+      return BlockParser(Markdown.lines(slice), hardStart, hardEnd).blocks()
     }
   }
 }
@@ -137,7 +134,7 @@ private object Patterns {
   val heading = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
   val rule = Regex("""^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
   val tableDelimiter = Regex("""^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$""")
-  val autolink = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$""")
+  val autolink = Regex("""<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>""")
   val bareURL = Regex("""(?:https?://|www\.)[^\s<]+""")
 }
 
@@ -181,9 +178,11 @@ class MarkdownStream {
 internal class MarkdownFence private constructor(
   private val marker: Char, private val width: Int, private val indent: Int, val lang: String?,
 ) {
+  val isMermaid get() = lang.equals("mermaid", ignoreCase = true)
+
   fun closes(text: String, start: Int = 0, end: Int = text.length): Boolean {
     var i = start
-    while (i < end && (text[i] == ' ' || text[i] == '\t')) i++
+    while (i < end && i - start < 3 && text[i] == ' ') i++
     val first = i
     while (i < end && text[i] == marker) i++
     if (i - first < width) return false
@@ -191,13 +190,59 @@ internal class MarkdownFence private constructor(
     return i == end
   }
 
+  /** Incremental counterpart of [closes]: a partial line stays mutable until the closing shape is ruled out. */
+  inner class ClosingLine {
+    private var spaces = 0
+    private var marks = 0
+    private var trailing = false
+    var code = false; private set
+    val closes get() = !code && marks >= width
+
+    fun scan(text: String, start: Int, end: Int) {
+      if (code) return
+      for (i in start until end) {
+        val c = text[i]
+        when {
+          !trailing && c == marker -> marks++
+          marks == 0 && c == ' ' && spaces < 3 -> spaces++
+          marks >= width && (c == ' ' || c == '\t') -> trailing = true
+          else -> { code = true; return }
+        }
+      }
+    }
+
+    fun reset() {
+      spaces = 0
+      marks = 0
+      trailing = false
+      code = false
+    }
+  }
+
+  private fun stripIndent(text: String, start: Int, end: Int): Int {
+    var from = start
+    while (from < end && from - start < indent && text[from] == ' ') from++
+    return from
+  }
+
   fun code(lines: List<String>) = MdBlock.Code(lang, lines.joinToString("\n") { line ->
-    if (indent == 0) line else line.drop(minOf(line.count { it == ' ' }, indent))
+    if (indent == 0) line else line.substring(stripIndent(line, 0, line.length))
   })
 
-  fun code(text: String, start: Int, end: Int): MdBlock.Code {
-    val body = text.substring(start, end)
-    return if (indent == 0) MdBlock.Code(lang, body.replace("\r\n", "\n")) else code(Markdown.lines(body))
+  fun code(text: String, start: Int, end: Int, midLine: Boolean = false) =
+    MdBlock.Code(lang, bodyText(text, start, end, midLine))
+
+  fun bodyText(text: String, start: Int, end: Int, midLine: Boolean = false): String {
+    if (indent == 0) return text.substring(start, end).replace("\r\n", "\n")
+    return buildString(end - start) {
+      var from = if (midLine) start else stripIndent(text, start, end)
+      for (lf in from until end) {
+        if (text[lf] != '\n') continue
+        append(text, from, markdownLineEnd(text, from, lf)).append('\n')
+        from = stripIndent(text, lf + 1, end)
+      }
+      append(text, from, end)
+    }
   }
 
   companion object {
@@ -216,15 +261,30 @@ internal class MarkdownFence private constructor(
   }
 }
 
-internal class FenceChunk(val fence: MarkdownFence, val start: Int, val end: Int)
+/** All pages of one logical fence share this range. The complete body is materialized only on Copy. */
+class FenceSource internal constructor(
+  private val source: String, private val fence: MarkdownFence, private val start: Int, private val end: Int,
+) {
+  internal fun text(): String = fence.bodyText(source, start, end)
+}
+
+internal class FenceChunk(
+  private val fence: MarkdownFence, private val start: Int, private val end: Int,
+  private val fullFence: FenceSource? = null, private val midLine: Boolean = false,
+) {
+  fun block(source: String) = MdBlock.Code(fence.lang, fence.bodyText(source, start, end, midLine), fullFence)
+}
 
 /** The content end of a line whose LF (or end-of-input) is at [end]. */
 internal fun markdownLineEnd(text: String, start: Int, end: Int): Int =
   if (end < text.length && text[end] == '\n' && end > start && text[end - 1] == '\r') end - 1 else end
 
 internal class ListMarker(val indent: Int, val ordered: Boolean, val number: Int, val content: Int)
+internal class TableHead(val start: Int, val end: Int)
 
-internal class BlockParser(private val lines: List<String>) {
+internal class BlockParser(
+  private val lines: List<String>, private val hardStart: Boolean = false, private val hardEnd: Boolean = false,
+) {
   var i = 0
   /** The first line of each block `blocks()` returned */
   val starts = ArrayList<Int>()
@@ -311,38 +371,61 @@ internal class BlockParser(private val lines: List<String>) {
       out += cell.toString()
       return out.map { it.trim(' ', '\t').replace("\\|", "|") }
     }
+    /** Whether a line can interrupt a paragraph */
+    fun startsBlock(line: String): Boolean = when (line.getOrNull(firstContent(line, tabs = true))) {
+      '`', '~' -> MarkdownFence.open(line) != null
+      '#' -> heading(line) != null
+      '>' -> isQuote(line)
+      '$' -> isMath(line)
+      '_' -> isRule(line)
+      '*', '-' -> isRule(line) || startsList(line)
+      '+', in '0'..'9' -> startsList(line)
+      else -> false
+    }
+
+    private fun startsList(line: String): Boolean {
+      val m = listMarker(line) ?: return false
+      // An ordered list interrupts a paragraph only from 1; an empty item never does.
+      return (!m.ordered || m.number == 1) && !isBlank(line, m.content)
+    }
+
+    fun isTableRow(line: String) = !isBlank(line) && !startsBlock(line)
   }
 
-  /** Whether a line can interrupt a paragraph */
-  private fun startsBlock(line: String): Boolean {
-    if (MarkdownFence.open(line) != null || heading(line) != null || isRule(line)) return true
-    if (isQuote(line) || isMath(line)) return true
-    val m = listMarker(line) ?: return false
-    // An ordered list interrupts a paragraph only from 1; an empty item never does
-    return (!m.ordered || m.number == 1) && !isBlank(line, m.content)
+  private fun partialLine(index: Int) = (hardStart && index == 0) || (hardEnd && index == lines.lastIndex)
+
+  private fun tableAt(index: Int): Boolean {
+    val delimiter = lines.getOrNull(index + 1) ?: return false
+    return when (delimiter.getOrNull(firstContent(delimiter, tabs = true))) {
+      '|', ':', '-' -> lines[index].contains('|') && !partialLine(index + 1) && Patterns.tableDelimiter.matches(delimiter)
+      else -> false
+    }
   }
 
   fun blocks(): List<MdBlock> {
     val out = ArrayList<MdBlock>()
     while (i < lines.size) {
       val line = lines[i]
-      if (isBlank(line)) { i++; continue }
-      // Every branch below adds exactly one block; one that adds none takes its start back
+      val partial = partialLine(i)
+      if (!partial && isBlank(line)) { i++; continue }
+      // Every branch below adds exactly one block; one that adds none takes its start back.
       starts += i
-      val f = MarkdownFence.open(line)
-      if (f != null) { out += fencedCode(f); continue }
-      if (isMath(line)) { out += math(); continue }
-      val h = heading(line)
-      if (h != null) { out += MdBlock.Heading(h.first, Inline.parse(h.second)); i++; continue }
-      if (isRule(line)) { out += MdBlock.Rule; i++; continue }
-      if (isQuote(line)) { out += quote(); continue }
-      val marker = listMarker(line)
-      if (marker != null) { out += list(marker); continue }
-      if (i + 1 < lines.size && line.contains('|') && isTableDelimiter(lines[i + 1])) { out += table(); continue }
+      if (!partial) {
+        val f = MarkdownFence.open(line)
+        if (f != null) { out += fencedCode(f); continue }
+        if (isMath(line)) { out += math(); continue }
+        val h = heading(line)
+        if (h != null) { out += MdBlock.Heading(h.first, Inline.parse(h.second)); i++; continue }
+        if (isRule(line)) { out += MdBlock.Rule; i++; continue }
+        if (isQuote(line)) { out += quote(); continue }
+        val marker = listMarker(line)
+        if (marker != null) { out += list(marker); continue }
+        if (tableAt(i)) { out += table(); continue }
+      }
       val block = paragraph()
       // A paragraph of nothing but `<br>` tags adds no block: a model stuck repeating the tag until its output limit
-      // filled one reply with thousands of them, and each stood as a paragraph of its own
-      if (block.inlines.all(Inline::isBlank)) { starts.removeAt(starts.size - 1); continue }
+      // filled one reply with thousands of them, and each stood as a paragraph of its own.
+      if (!partial && block.inlines.all(Inline::isBlank)) { starts.removeAt(starts.size - 1); continue }
       out += block
     }
     return out
@@ -437,8 +520,7 @@ internal class BlockParser(private val lines: List<String>) {
     }
     i += 2
     val rows = ArrayList<List<List<MdInline>>>()
-    while (i < lines.size && !isBlank(lines[i]) && (lines[i].contains('|') || !startsBlock(lines[i]))) {
-      if (startsBlock(lines[i])) break
+    while (i < lines.size && !partialLine(i) && isTableRow(lines[i])) {
       val row = cells(lines[i]).map(Inline::parse).toMutableList()
       // Rows take the header's width
       while (row.size < header.size) row += emptyList<MdInline>()
@@ -449,16 +531,18 @@ internal class BlockParser(private val lines: List<String>) {
   }
 
   private fun paragraph(): MdBlock.Paragraph {
-    val first = lines[i++].trimStart(' ')
+    val continued = i == 0 && hardStart
+    val line = lines[i]
+    val first = if (partialLine(i++)) line else line.trimStart(' ')
     var joined: StringBuilder? = null
     while (i < lines.size) {
-      val line = lines[i]
-      if (isBlank(line) || startsBlock(line) || (i + 1 < lines.size && line.contains('|') && isTableDelimiter(lines[i + 1]))) break
+      val next = lines[i]
+      if (!partialLine(i) && (isBlank(next) || startsBlock(next) || tableAt(i))) break
       val builder = joined ?: StringBuilder(first).also { joined = it }
-      builder.append('\n').append(line, firstContent(line), line.length)
+      builder.append('\n').append(next, firstContent(next), next.length)
       i++
     }
-    return MdBlock.Paragraph(Inline.parse(joined?.toString() ?: first))
+    return MdBlock.Paragraph(Inline.parse(joined?.toString() ?: first), continued)
   }
 }
 
@@ -491,6 +575,53 @@ internal object Inline {
 
   /** A break or whitespace: shows nothing on its own */
   fun isBlank(inline: MdInline) = inline == MdInline.LineBreak || (inline is MdInline.Text && inline.text.all(Char::isWhitespace))
+}
+
+/** Locate complete inline atoms around provisional page cuts without parsing the unread paragraph into an AST. */
+internal class InlinePageCuts(private val text: String, private val end: Int) {
+  private val parser = InlineParser(text)
+  private var scanned = 0
+  private var limit = 0
+  private var lastLinkSeparator = -1
+
+  fun safeEnd(from: Int, cut: Int): Int {
+    var i = maxOf(from, scanned)
+    while (i < cut) {
+      val atom = when (text[i]) {
+        'h', 'w' -> InlineParser.startsBareUrl(text, i)
+        '!' -> text.getOrNull(i + 1) == '['
+        '\\', '`', '[', '<' -> true
+        else -> false
+      }
+      if (!atom) { i++; continue }
+      if (i >= limit) {
+        limit = paragraphEnd(i)
+        lastLinkSeparator = limit - 2
+        while (lastLinkSeparator > i && !text.startsWith("](", lastLinkSeparator)) lastLinkSeparator--
+      }
+      val until = parser.atomEnd(i, limit, canLink = i < lastLinkSeparator)
+      if (until > cut) {
+        scanned = until
+        return until
+      }
+      i = maxOf(i + 1, until)
+    }
+    scanned = cut
+    return cut
+  }
+
+  private fun paragraphEnd(from: Int): Int {
+    var line = from
+    while (line < end) {
+      val lf = text.indexOf('\n', line)
+      if (lf < 0 || lf + 1 >= end) break
+      var lead = lf + 1
+      while (lead < end && (text[lead] == ' ' || text[lead] == '\t')) lead++
+      if (lead == end || text[lead] == '\n' || text.startsWith("\r\n", lead)) return lf
+      line = lf + 1
+    }
+    return end
+  }
 }
 
 private class InlineParser(private val chars: String) {
@@ -531,7 +662,16 @@ private class InlineParser(private val chars: String) {
         while (i < chars.length && chars[i] == ' ') i++
         continue
       }
-      if (c == '`') { val code = codeSpan(); if (code != null) { flush(); out += MdInline.Code(code); continue } }
+      if (c == '`') {
+        val width = runLength(i, '`')
+        val close = closingBackticks(i + width, width, chars.length)
+        if (close >= 0) {
+          flush(); out += MdInline.Code(codeSpan(i + width, close)); i = close + width
+        } else {
+          text.append(chars, i, i + width); i += width
+        }
+        continue
+      }
       if (c == '!' && i + 1 < chars.length && chars[i + 1] == '[') { val image = imageAt(); if (image != null) { flush(); out += image; continue } }
       if (c == '[') { val link = linkAt(); if (link != null) { flush(); out += link; continue } }
       if (c == '<') {
@@ -556,28 +696,41 @@ private class InlineParser(private val chars: String) {
     return out
   }
 
-  private fun runLength(index: Int, c: Char): Int {
+  fun atomEnd(start: Int, limit: Int, canLink: Boolean): Int = when (chars[start]) {
+    '\\' -> if (start + 1 < limit && (chars[start + 1] == '\n' || chars[start + 1] in PUNCTUATION)) start + 2 else -1
+    '`' -> {
+      val width = runLength(start, '`', limit)
+      val close = closingBackticks(start + width, width, limit)
+      if (close < 0) start + width else close + width
+    }
+    '[' -> if (canLink) withLinkBounds(start, limit) { _, end -> end } ?: -1 else -1
+    '!' -> if (canLink) withLinkBounds(start + 1, limit) { _, end -> end } ?: -1 else -1
+    '<' -> autolinkEnd(start).takeIf { it <= limit } ?: -1
+    else -> bareUrlEnd(start, limit)
+  }
+
+  private fun runLength(index: Int, c: Char, limit: Int = chars.length): Int {
     var n = 0
-    while (index + n < chars.length && chars[index + n] == c) n++
+    while (index + n < limit && chars[index + n] == c) n++
     return n
   }
 
-  private fun codeSpan(): String? {
-    val run = runLength(i, '`')
-    var j = i + run
-    while (j < chars.length) {
-      if (chars[j] == '`') {
-        val close = runLength(j, '`')
-        if (close == run) {
-          var body = chars.substring(i + run, j).replace('\n', ' ')
-          if (body.length >= 2 && body.first() == ' ' && body.last() == ' ' && body.any { it != ' ' }) body = body.substring(1, body.length - 1)
-          i = j + close
-          return body
-        }
-        j += close
-      } else j++
+  private fun closingBackticks(from: Int, width: Int, limit: Int): Int {
+    var j = from
+    while (j < limit) {
+      if (chars[j] != '`') { j++; continue }
+      val run = runLength(j, '`', limit)
+      if (run == width) return j
+      j += run
     }
-    return null
+    return -1
+  }
+
+  private fun codeSpan(start: Int, end: Int): String {
+    val body = chars.substring(start, end).replace('\n', ' ')
+    return if (body.length >= 2 && body.first() == ' ' && body.last() == ' ' && body.any { it != ' ' }) {
+      body.substring(1, body.length - 1)
+    } else body
   }
 
   /** `**strong**`, `*em*`, `_em_`, `__strong__`, `~~strike~~`, `***both***` */
@@ -625,33 +778,36 @@ private class InlineParser(private val chars: String) {
     return null
   }
 
-  private fun linkAt(): MdInline.Link? {
-    // [label](url "title")
+  private inline fun <T> withLinkBounds(start: Int, limit: Int, found: (Int, Int) -> T): T? {
     var depth = 0
-    var j = i
-    while (j < chars.length) {
+    var j = start
+    while (j < limit) {
       if (chars[j] == '\\') { j += 2; continue }
       if (chars[j] == '[') depth++
       if (chars[j] == ']') { depth--; if (depth == 0) break }
       j++
     }
-    if (j + 1 >= chars.length || chars[j] != ']' || chars[j + 1] != '(') return null
+    if (j + 1 >= limit || chars[j + 1] != '(') return null
     var k = j + 2
     var parens = 1
-    while (k < chars.length) {
+    while (k < limit) {
       if (chars[k] == '(') parens++
-      if (chars[k] == ')') { parens--; if (parens == 0) break }
+      if (chars[k] == ')') { parens--; if (parens == 0) return found(j, k + 1) }
       k++
     }
-    if (k >= chars.length) return null
-    val label = chars.substring(i + 1, j)
-    var target = chars.substring(j + 2, k).trim(' ', '\t')
+    return null
+  }
+
+  private fun linkAt(): MdInline.Link? = withLinkBounds(i, chars.length) { labelEnd, end ->
+    // [label](url "title")
+    val label = chars.substring(i + 1, labelEnd)
+    var target = chars.substring(labelEnd + 2, end - 1).trim(' ', '\t')
     // `<a path with spaces>` keeps its spaces; otherwise a space starts the title
     val close = target.indexOf('>')
     if (target.startsWith("<") && close >= 0) target = target.substring(1, close)
     else if (target.indexOf(' ') >= 0) target = target.substring(0, target.indexOf(' '))
-    i = k + 1
-    return MdInline.Link(target, Inline.parse(label))
+    i = end
+    MdInline.Link(target, Inline.parse(label))
   }
 
   /** `![alt](src "title")`: a link's syntax after the bang; the bang stays text when no link follows */
@@ -675,30 +831,44 @@ private class InlineParser(private val chars: String) {
     return j + 1 - i
   }
 
+  private fun autolinkEnd(start: Int) = Patterns.autolink.matchAt(chars, start)?.range?.last?.plus(1) ?: -1
+
   private fun autolink(): MdInline? {
-    val close = chars.indexOf('>', i)
-    if (close < 0) return null
-    val body = chars.substring(i + 1, close)
-    if (!Patterns.autolink.containsMatchIn(body)) return null
-    i = close + 1
+    val end = autolinkEnd(i)
+    if (end < 0) return null
+    val body = chars.substring(i + 1, end - 1)
+    i = end
     return MdInline.Link(body, listOf(MdInline.Text(body)))
   }
 
-  /** GFM bare `https://…` / `www.…` links, trailing punctuation excluded */
-  private fun bareURL(): MdInline? {
-    if (!startsBareUrl(chars, i) || (i > 0 && chars[i - 1].letterOrNumber())) return null
-    val m = Patterns.bareURL.matchAt(chars, i) ?: return null
-    var url = m.value
-    while (url.isNotEmpty() && URL_TRAIL.indexOf(url.last()) >= 0) {
-      // Keep a closing paren that balances one inside the URL
-      if (url.last() == ')' && url.count { it == '(' } >= url.count { it == ')' }) break
-      url = url.dropLast(1)
+  private fun bareUrlEnd(start: Int, limit: Int): Int {
+    if (!startsBareUrl(chars, start) || (start > 0 && chars[start - 1].letterOrNumber())) return -1
+    val match = Patterns.bareURL.matchAt(chars, start) ?: return -1
+    var end = minOf(limit, match.range.last + 1)
+    var imbalance: Int? = null
+    while (end > start && chars[end - 1] in URL_TRAIL) {
+      if (chars[end - 1] == ')') {
+        // Keep a closing paren that balances one inside the URL.
+        var balance = imbalance ?: 0
+        if (imbalance == null) for (pos in start until end) {
+          if (chars[pos] == '(') balance++
+          if (chars[pos] == ')') balance--
+        }
+        if (balance >= 0) break
+        imbalance = balance + 1
+      }
+      end--
     }
-    // CJK punctuation ends the URL as well
-    val cut = url.indexOfFirst { CJK_STOP.indexOf(it) >= 0 }
-    if (cut >= 0) url = url.substring(0, cut)
-    if (url.isEmpty()) return null
-    i += url.length
+    for (pos in start until end) if (chars[pos] in CJK_STOP) return pos
+    return if (end > start) end else -1
+  }
+
+  /** GFM bare `https://…` / `www.…` links, trailing punctuation excluded. */
+  private fun bareURL(): MdInline? {
+    val end = bareUrlEnd(i, chars.length)
+    if (end < 0) return null
+    val url = chars.substring(i, end)
+    i = end
     return MdInline.Link(if (url.startsWith("www.")) "http://$url" else url, listOf(MdInline.Text(url)))
   }
 }

@@ -84,7 +84,7 @@ object CodeLanguages {
 object SyntaxHighlighter {
   private const val TAG = "AcpiraSyntax"
   private const val CACHE_SIZE = 200
-  private const val MAX_CACHED_CHARS = 8 * 1024
+  internal const val HIGHLIGHT_MAX_CHARS = 8 * 1024
   /** shiki's per-line `tokenizeTimeLimit` in seconds (scripts/export/ios-shiki.ts) */
   private const val TIME_LIMIT_MS = 5000L
 
@@ -110,13 +110,22 @@ object SyntaxHighlighter {
 
   /** A cached answer only, never tokenizing: what a view can draw at once */
   fun cached(code: String, language: String?, theme: CodeTheme): List<List<CodeToken>>? {
-    if (language == null || code.length > MAX_CACHED_CHARS) return null
+    if (language == null || code.length > HIGHLIGHT_MAX_CHARS) return null
     return synchronized(cache) { cache[key(code, language, theme)] }
   }
 
   /** One token list per source line (codeSyntax.ts tokenizeCode); null without a language or a working highlighter */
-  suspend fun tokenize(code: String, language: String?, theme: CodeTheme): List<List<CodeToken>>? {
-    language ?: return null
+  suspend fun tokenize(code: String, language: String?, theme: CodeTheme): List<List<CodeToken>>? =
+    tokenizeUpToLimit(code, language) { tokenizeBounded(code, it, theme) }
+
+  internal inline fun tokenizeUpToLimit(
+    code: String, language: String?, highlight: (String) -> List<List<CodeToken>>?,
+  ): List<List<CodeToken>>? {
+    if (language == null || code.length > HIGHLIGHT_MAX_CHARS) return null
+    return highlight(language)
+  }
+
+  private suspend fun tokenizeBounded(code: String, language: String, theme: CodeTheme): List<List<CodeToken>>? {
     cached(code, language, theme)?.let { return it }
     if (failed) return null
     return withContext(Dispatchers.Default) {
@@ -136,7 +145,7 @@ object SyntaxHighlighter {
         }
         val truncated = (System.nanoTime() - started) / 1_000_000 > TIME_LIMIT_MS
         val lines = runCatching { parse(answer, theme) }.getOrNull() ?: return@withLock null
-        if (!truncated && code.length <= MAX_CACHED_CHARS) synchronized(cache) { cache[key(code, language, theme)] = lines }
+        if (!truncated) synchronized(cache) { cache[key(code, language, theme)] = lines }
         lines
       }
     }

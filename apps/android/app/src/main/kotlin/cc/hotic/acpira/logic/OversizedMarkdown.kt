@@ -32,7 +32,7 @@ internal class OversizedPlain {
         end = graphemeEnd(text, end + 1, start, visible)
       }
       if (end >= visible) break
-      if (text[end] == '\n' && text[end - 1] == ' ') end--
+      if (text[end] == '\n' && text[end - 1] == ' ' && graphemeEnd(text, end - 1, start, visible) == end - 1) end--
       chunks += paragraph(text, end)
       var i = end
       while (i > start && text[i - 1] == ' ') i--
@@ -154,7 +154,7 @@ private fun tailCuts(text: String): List<Int> {
   return cuts
 }
 
-/** Keep the tail-first cuts except where they cross a fence or a run of simple ordered items. */
+/** Keep the tail-first cuts except where they cross Markdown that needs structure shared across pages. */
 private class StaticSlices(private val text: String) {
   private val slices = ArrayList<MdBlock>()
   // An all-list reply can be planned in a single forward pass without carving the entire source first.
@@ -182,10 +182,18 @@ private class StaticSlices(private val text: String) {
         }
         if (lead + 1 < end && text[lead] == '$' && text[lead + 1] == '$') {
           math = !endsMath(lead + 2, end)
-        } else if (lead == line && text[line] in '0'..'9') {
-          val number = orderedNumber(line, end)
-          if (number >= 0 && (afterBlank || number == 1)) {
-            line = consumeOrdered(line, number)
+        } else {
+          if (lead == line && text[line] in '0'..'9') {
+            val number = orderedNumber(line, end)
+            if (number >= 0 && (afterBlank || number == 1)) {
+              line = consumeOrdered(line, number)
+              afterBlank = false
+              continue
+            }
+          }
+          val rows = tableBody(line, end, next)
+          if (rows != null) {
+            line = consumeTable(line, rows)
             afterBlank = false
             continue
           }
@@ -215,18 +223,60 @@ private class StaticSlices(private val text: String) {
     if (end - header > TARGET_CHARS || crossesCut(header, end)) {
       ordinaryThrough(header)
       var from = body
-      while (bodyEnd - from > TARGET_CHARS) {
+      var fullFence: FenceSource? = null
+      // A diagram is one program; feeding its renderer the suffix would drop the diagram type and declarations.
+      if (!fence.isMermaid) while (bodyEnd - from > TARGET_CHARS) {
         val goal = from + TARGET_CHARS
         var until = goal
         while (until > from && text[until - 1] != '\n') until--
         if (until == from) until = graphemeEnd(text, goal, from, bodyEnd)
         if (until >= bodyEnd) break
-        add(until, code = FenceChunk(fence, from, beforeBreak(from, until)))
+        if (fullFence == null) fullFence = FenceSource(text, fence, body, bodyEnd)
+        add(until, code = FenceChunk(fence, from, beforeBreak(from, until), fullFence, midLine = midLine(from)))
         from = until
       }
-      add(end, code = FenceChunk(fence, from, bodyEnd))
+      add(end, code = FenceChunk(fence, from, bodyEnd, fullFence, midLine = midLine(from)))
     }
     return end
+  }
+
+  private fun midLine(offset: Int) = offset > 0 && text[offset - 1] != '\n'
+
+  private fun tableBody(header: Int, headerEnd: Int, delimiter: Int): Int? {
+    if (delimiter == text.length) return null
+    var lead = delimiter
+    while (lead < text.length && (text[lead] == ' ' || text[lead] == '\t')) lead++
+    if (lead == text.length || text[lead] !in "|:-") return null
+    if ((header until headerEnd).none { text[it] == '|' }) return null
+    val body = nextLine(delimiter)
+    val spec = text.substring(delimiter, beforeBreak(delimiter, body))
+    if (!BlockParser.isTableDelimiter(spec) || BlockParser.startsBlock(text.substring(header, headerEnd))) return null
+    return body
+  }
+
+  private fun consumeTable(header: Int, body: Int): Int {
+    val pageEnds = ArrayList<Int>()
+    var line = body
+    var pageStart = header
+    var rows = 0
+    while (line < text.length) {
+      val next = nextLine(line)
+      if (!BlockParser.isTableRow(text.substring(line, beforeBreak(line, next)))) break
+      if (rows == TARGET_LINES || (rows > 0 && next - pageStart > TARGET_CHARS)) {
+        pageEnds += line
+        pageStart = line
+        rows = 0
+      }
+      rows++
+      line = next
+    }
+    if (pageEnds.isNotEmpty() || crossesCut(header, line)) {
+      ordinaryThrough(header)
+      val head = TableHead(header, body)
+      for (end in pageEnds) add(end, tableHead = if (start == header) null else head)
+      add(line, tableHead = if (start == header) null else head)
+    }
+    return line
   }
 
   private fun consumeOrdered(first: Int, number: Int): Int {
@@ -293,13 +343,23 @@ private class StaticSlices(private val text: String) {
 
   private fun ordinaryThrough(end: Int) {
     if (start == end) return
-    while (cut < cuts.size && cuts[cut] <= start) cut++
-    while (cut < cuts.size && cuts[cut] < end) add(cuts[cut++])
+    val inline = InlinePageCuts(text, end)
+    while (cut < cuts.size && cuts[cut] < end) {
+      val candidate = cuts[cut++]
+      if (candidate <= start) continue
+      var boundary = candidate
+      while (boundary < end) {
+        val glyph = graphemeEnd(text, boundary, start, end)
+        boundary = if (glyph == end || (!midLine(glyph) && followsBlankLine(text, glyph, start))) glyph else inline.safeEnd(start, glyph)
+        if (boundary == glyph) break
+      }
+      if (boundary < end) add(boundary)
+    }
     add(end)
   }
 
-  private fun add(end: Int, code: FenceChunk? = null, orderedListStart: Int? = null) {
-    slices += MdBlock.Slice(text, start, end, code, orderedListStart)
+  private fun add(end: Int, code: FenceChunk? = null, orderedListStart: Int? = null, tableHead: TableHead? = null) {
+    slices += MdBlock.Slice(text, start, end, code, orderedListStart, tableHead)
     start = end
   }
 }
@@ -335,12 +395,8 @@ private fun carveTailSlice(text: String, end: Int): Int {
   if (balanced >= 0) return balanced
   if (nearest >= 0) return nearest
 
-  // An unbroken line still has bounded layout. Don't cut within a surrogate pair or emoji sequence.
-  val low = if (floor > 0 && text[floor].isLowSurrogate()) floor - 1 else floor
-  val cut = graphemeEnd(text, goal, low, end)
-  if (cut < end) return cut
-  val first = graphemeEnd(text, low + 1, low, end)
-  return if (first < end) first else low
+  // A hard cut is provisional. Round it forwards from a known boundary when building the pages.
+  return goal
 }
 
 private fun mathDelimiter(text: String, from: Int, end: Int): Boolean {

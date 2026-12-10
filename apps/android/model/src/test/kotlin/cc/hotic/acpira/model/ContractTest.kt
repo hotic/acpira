@@ -223,11 +223,25 @@ class ContractTest {
     }
   }
 
+  private fun patchWithKeepBlocks(keepBlocks: String): SidecarMsg = SidecarMsg.decode(
+    """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":
+      {"id":"s","base":1,"view":{"id":"s","rev":2},"keep":0,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":$keepBlocks}}}""",
+  )
+
+  @Test fun integralJsonSpellingDoesNotChangeAKeepBlocksIndex() {
+    val expected = patchWithKeepBlocks("1")
+    val patch = assertIs<HostMsg.Patch>(assertIs<SidecarMsg.HostMessage>(expected).message).patch
+    assertEquals(1, patch.keepBlocks)
+    for (number in listOf("1e0", "1.0", "1.000", "10e-1")) assertEquals(expected, patchWithKeepBlocks(number), number)
+    for ((number, index) in listOf("1e2" to 100, "-0.0" to 0, "2147483647.0" to Int.MAX_VALUE)) {
+      assertEquals(patchWithKeepBlocks(index.toString()), patchWithKeepBlocks(number), number)
+      assertEquals(index, assertIs<HostMsg.Patch>(assertIs<SidecarMsg.HostMessage>(patchWithKeepBlocks(number)).message).patch.keepBlocks)
+    }
+  }
+
   @Test fun invalidPatchAndEarlierFieldsStillReachTheSessionFeed() {
-    for (keepBlocks in listOf("1.5", "\"1\"", "null")) {
-      val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":
-        {"id":"s","base":1,"view":{"id":"s","rev":2},"keep":0,"keepBlocks":$keepBlocks}}}"""
-      assertEquals(SidecarMsg.HostMessage("v", HostMsg.MalformedSessionUpdate("s")), SidecarMsg.decode(raw))
+    for (keepBlocks in listOf("1.5", "1.00000000000000001", "-1", "\"1\"", "true", "null", "2147483648", "1e2147483647")) {
+      assertEquals(SidecarMsg.HostMessage("v", HostMsg.MalformedSessionUpdate("s")), patchWithKeepBlocks(keepBlocks), keepBlocks)
     }
     val earlier = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionEarlier","chunk":
       {"id":"s","from":{"turns":1.5}}}}"""

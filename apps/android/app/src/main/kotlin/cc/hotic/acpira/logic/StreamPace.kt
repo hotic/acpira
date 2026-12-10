@@ -112,20 +112,30 @@ private fun hasStandaloneUnits(text: String, from: Int): Boolean {
   return true
 }
 
-/** First grapheme boundary at or past [cut], starting at a known boundary and with bounded lookahead. */
+private fun standaloneBoundary(text: String, i: Int): Boolean {
+  val left = text[i - 1]
+  val right = text[i]
+  return left == '\n' || (right == '\n' && left != '\r') || (standaloneUnit(left) && standaloneUnit(right))
+}
+
+/** First grapheme boundary at or past [cut]. [from] must be a real boundary, not a lookback limit. */
 internal fun graphemeEnd(text: String, cut: Int, from: Int, end: Int): Int {
-  if (cut >= end || (standaloneUnit(text[cut - 1]) && standaloneUnit(text[cut]))) return cut
+  if (cut <= from || cut >= end || standaloneBoundary(text, cut)) return cut
+  // Restart only at a definite break. A run of extends, ZWJ, or regional indicators can reach arbitrarily far back.
+  var low = cut - 1
+  while (low > from && !standaloneBoundary(text, low)) low--
   val it = BreakIterator.getCharacterInstance()
-  var lookahead = 16
+  var lookahead = minOf(16, end - cut)
   while (true) {
-    var hi = cut + minOf(lookahead, end - cut)
-    if (hi < end && text[hi - 1].isHighSurrogate()) hi++
-    it.setText(text.substring(from, hi))
-    val target = cut - from
+    var hi = cut + lookahead
+    if (hi < end && text[hi].isLowSurrogate() && text[hi - 1].isHighSurrogate()) hi++
+    it.setText(text.substring(low, hi))
+    val target = cut - low
     if (it.isBoundary(target)) return cut
-    val next = from + it.following(target)
+    val next = low + it.following(target)
+    // The end of a truncated window is always a boundary according to BreakIterator, even inside a cluster.
     if (next < hi || hi == end) return next
-    lookahead *= 2
+    lookahead += minOf(lookahead, end - hi)
   }
 }
 

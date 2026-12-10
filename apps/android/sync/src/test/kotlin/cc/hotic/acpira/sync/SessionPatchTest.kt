@@ -176,6 +176,19 @@ class SessionPatchTest {
     assertEquals(SessionFeed.Outcome.Show(applySessionPatch(inFlight, catchUp)!!), feed.receive(HostMsg.Patch(catchUp)))
   }
 
+  @Test fun integralKeepBlocksFormsApplyTheSamePatchWithoutAResync() {
+    val fields = WireJson.encodeToJsonElement(SessionPatch.serializer(), delta.copy(keepBlocks = 1)).jsonObject
+    val expected = assertNotNull(applySessionPatch(kept, delta.copy(keepBlocks = 1)))
+    for (number in listOf("1", "1e0", "1.0")) {
+      val patch = JsonObject(fields + ("keepBlocks" to WireJson.parseToJsonElement(number)))
+      val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":$patch}}"""
+      val message = assertIs<SidecarMsg.HostMessage>(SidecarMsg.decode(raw)).message
+      val feed = SessionFeed()
+      feed.receive(HostMsg.Session(kept))
+      assertEquals(SessionFeed.Outcome.Show(expected), feed.receive(assertIs<HostMsg.Patch>(message)), number)
+    }
+  }
+
   @Test fun malformedDeltasResyncOnceWithoutAdvancingTheHeldRevision() {
     val serial = SessionPatch.serializer()
     val fields = WireJson.encodeToJsonElement(serial, delta).jsonObject
@@ -194,7 +207,7 @@ class SessionPatchTest {
       assertSame(kept, feed.views.current)
     }
     feed.receive(HostMsg.Session(kept))
-    val fractional = message("keepBlocks", "1.5")
+    val fractional = assertIs<HostMsg.MalformedSessionUpdate>(message("keepBlocks", "1.5"))
     assertEquals(SessionFeed.Outcome.Resync, feed.receive(fractional))
     assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(fractional))
     assertSame(kept, feed.views.current)

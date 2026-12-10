@@ -55,6 +55,8 @@ import cc.hotic.acpira.logic.Remend
 import cc.hotic.acpira.logic.StreamFade
 import cc.hotic.acpira.logic.StreamPace
 import cc.hotic.acpira.logic.StreamPacer
+import cc.hotic.acpira.logic.SyntaxHighlighter
+import cc.hotic.acpira.logic.graphemeEnd
 import cc.hotic.acpira.logic.markdownLineEnd
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.ui.prose.BlockSelection
@@ -304,51 +306,75 @@ internal class StreamParse {
   }
 }
 
-/** Only complete code lines settle. A closing marker can still turn into code until its line ends. */
+/** Complete lines settle first; long lines can also settle once they cannot be closing markers. */
 private class LiveFence(private val fence: MarkdownFence, start: Int) {
-  private var bodyStart = start
+  private val closing = fence.ClosingLine()
+  private var chunkStart = start
   private var lineStart = start
   private var scanFrom = start
+  private var midLine = false
   private var chunked = false
 
   fun advance(text: String, length: Int, settled: MutableList<MdBlock>): Int? {
-    for (lf in scanFrom until length) {
-      if (text[lf] != '\n') continue
-      if (fence.closes(text, lineStart, markdownLineEnd(text, lineStart, lf))) {
-        if (lineStart > bodyStart || !chunked) settled += codeThrough(text, lineStart)
+    var lf = scanFrom
+    while (lf < length) {
+      while (lf < length && text[lf] != '\n') lf++
+      // Leave a final CR unclassified until we know whether it belongs to a CRLF.
+      val contentEnd = if (lf > lineStart && text[lf - 1] == '\r') lf - 1 else lf
+      closing.scan(text, scanFrom, contentEnd)
+      if (lf == length) {
+        if (closing.code && !fence.isMermaid) splitLine(text, contentEnd, settled)
+        scanFrom = contentEnd
+        return null
+      }
+      if (closing.closes) {
+        if (lineStart > chunkStart || !chunked) settled += codeThrough(text, lineStart)
         return lf + 1
       }
-      // Stop before the newest line if it would take the previous chunk over budget.
-      if (lf + 1 - bodyStart > CHUNK && lineStart > bodyStart) settle(text, lineStart, settled)
+      if (!fence.isMermaid) {
+        splitLine(text, contentEnd, settled)
+        if (contentEnd - chunkStart >= CHUNK) settle(text, lf + 1, settled)
+      }
       lineStart = lf + 1
-      if (lineStart - bodyStart >= CHUNK) settle(text, lineStart, settled)
+      closing.reset()
+      scanFrom = ++lf
     }
-    scanFrom = length
     return null
   }
 
   fun tail(text: String, length: Int): List<MdBlock> {
-    if (fence.closes(text, lineStart, length)) {
-      return if (lineStart > bodyStart || !chunked) listOf(codeThrough(text, lineStart)) else emptyList()
+    if (closing.closes) {
+      return if (lineStart > chunkStart || !chunked) listOf(codeThrough(text, lineStart)) else emptyList()
     }
-    if (bodyStart == length && chunked) return emptyList()
-    val end = if (length == lineStart) codeEnd(text, length) else length
-    return listOf(fence.code(text, bodyStart, end))
+    if (chunkStart == length && chunked) return emptyList()
+    return listOf(codeThrough(text, length))
   }
 
-  private fun settle(text: String, end: Int, blocks: MutableList<MdBlock>) {
+  private fun splitLine(text: String, end: Int, blocks: MutableList<MdBlock>) {
+    if (end - chunkStart <= CHUNK) return
+    if (chunkStart < lineStart) settle(text, lineStart, blocks)
+    while (end - chunkStart > CHUNK) {
+      val cut = graphemeEnd(text, chunkStart + CHUNK, chunkStart, end)
+      // Keep the last cluster mutable until the next character (or the real line break) arrives.
+      if (cut == end) return
+      settle(text, cut, blocks, continuesLine = true)
+    }
+  }
+
+  private fun settle(text: String, end: Int, blocks: MutableList<MdBlock>, continuesLine: Boolean = false) {
     blocks += codeThrough(text, end)
-    bodyStart = end
+    chunkStart = end
+    midLine = continuesLine
     chunked = true
   }
 
-  private fun codeThrough(text: String, end: Int) = fence.code(text, bodyStart, codeEnd(text, end))
-
-  private fun codeEnd(text: String, end: Int) =
-    if (end > bodyStart && text[end - 1] == '\n') markdownLineEnd(text, bodyStart, end - 1) else end
+  private fun codeThrough(text: String, end: Int): MdBlock.Code {
+    val contentEnd = if (end > chunkStart && text[end - 1] == '\n') markdownLineEnd(text, chunkStart, end - 1) else end
+    return fence.code(text, chunkStart, contentEnd, midLine)
+  }
 
   companion object {
-    private const val CHUNK = 8 * 1024
+    private const val CHUNK = SyntaxHighlighter.HIGHLIGHT_MAX_CHARS
 
     fun open(text: String, start: Int, length: Int): LiveFence? {
       if (length - start < CHUNK) return null
@@ -459,7 +485,7 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
     is MdBlock.Quote -> ProseQuote(block.blocks, style, fade, liveTail)
     // A mermaid block the flowchart parser reads is drawn natively; any other diagram goes to mermaid itself in a web
     // view, and stays source if mermaid cannot read it either, as a failed render does in the webview
-    is MdBlock.Code -> if (block.lang == "mermaid") {
+    is MdBlock.Code -> if (block.isMermaid) {
       MermaidDiagram(block.text, fallback = { CodeSurface(block.text, block.lang) })
     } else CodeSurface(block.text, block.lang)
     is MdBlock.Table -> ProseTable(
