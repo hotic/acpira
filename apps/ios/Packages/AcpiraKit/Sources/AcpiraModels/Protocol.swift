@@ -53,7 +53,7 @@ public struct SessionEarlier: Codable, Hashable, Sendable {
 public enum WebviewMsg: Codable, Hashable, Sendable {
   /// The page is mounted: the engine answers with `init`. patches: the page applies `sessionPatch`; listPatches:
   /// `sessionsPatch`; window: session views start at their tail (`SessionView.earlier`) and the rest is asked for with
-  /// `loadEarlier`, which needs patches. textAppends allows deltas on the last kept text block
+  /// `loadEarlier`, which needs patches; textAppends: a patch can update the last kept text block in place
   case ready(patches: Bool? = nil, listPatches: Bool? = nil, window: Bool? = nil, textAppends: Bool? = nil)
   /// The part of the session right ahead of what the page holds, answered with one `sessionEarlier` (or with the whole
   /// `session` again, when the engine no longer knows what the page holds)

@@ -105,6 +105,32 @@ struct SessionPatchTests {
     #expect(next.turns[1] == (try agent(["x", "yz"])))
   }
 
+  @Test func textDeltaUpdatesOnlyTheLastKeptBlock() throws {
+    var current = try view("s", 1, ["u"])
+    current.turns.append(try agent(["keep", "hi"]))
+    let json = #"{"id":"s","base":1,"view":{"id":"s","agent":"fake","rev":2},"keep":1,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":2,"blocks":[{"type":"text","markdown":"tail"}],"textAppend":"😀","textStreaming":true,"textEndedAt":0}"#
+    var p = try JSONDecoder().decode(SessionPatch.self, from: Data(json.utf8))
+    let next = try #require(applySessionPatch(current, p))
+    guard case .agent(let turn) = next.turns.last, case .text(let text) = turn.blocks[1] else { Issue.record("missing text"); return }
+    #expect(text.markdown == "hi😀" && text.streaming == true && text.endedAt == 0)
+    #expect(turn.blocks.count == 3 && turn.blocks.last == p.blocks?.last)
+
+    p.base = 2
+    p.textAppend = nil
+    #expect(applySessionPatch(next, p) == nil) // Cannot rewrite an existing end time.
+    p.textEndedAt = nil
+    for (wire, expected) in [("false", nil as Bool?), (#""sealed""#, false)] {
+      p.textStreaming = try JSONDecoder().decode(TextStreamingDelta.self, from: Data(wire.utf8))
+      let updated = try #require(applySessionPatch(next, p))
+      guard case .agent(let turn) = updated.turns.last, case .text(let text) = turn.blocks[1] else { Issue.record("missing text"); return }
+      #expect(text.streaming == expected && text.markdown == "hi😀" && text.endedAt == 0)
+    }
+    for keep in [0, nil] {
+      p.keepBlocks = keep
+      #expect(applySessionPatch(next, p) == nil)
+    }
+  }
+
   @Test func aPatchAgainstAViewThePageDoesNotHoldDoesNotApply() throws {
     var current = try view("s", 5, ["u1"])
     current.turns.append(try agent(["a"]))

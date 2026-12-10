@@ -22,6 +22,7 @@ public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> Ses
     if hasDelta {
       guard case .text(var text)? = head.blocks.last else { return nil }
       if let stamp = p.textEndedAt {
+        // The wire stamp is a JavaScript safe integer and only fills a missing end time.
         guard text.endedAt == nil, (-9_007_199_254_740_991...9_007_199_254_740_991).contains(stamp) else { return nil }
         text.endedAt = Double(stamp)
       }

@@ -99,7 +99,7 @@ describe('session patches', () => {
     views.init(current);
     const next = views.patch(p);
     const before = current.turns[1] as AgentTurn;
-    expect(next).toStrictEqual(view(2, [current.turns[0]!, { ...before, blocks: [before.blocks[0]!, { ...before.blocks[1]!, endedAt: 0 }] }]));
+    expect(next).toStrictEqual(view(2, [current.turns[0]!, { ...before, blocks: [before.blocks[0]!, { type: 'text', markdown: 'done', endedAt: 0 }] }]));
     if (!next || next === 'stale') throw new Error('Expected applied patch');
     expect(next.turns[0]).toBe(current.turns[0]);
     expect((next.turns[1] as AgentTurn).blocks[0]).toBe(before.blocks[0]);
