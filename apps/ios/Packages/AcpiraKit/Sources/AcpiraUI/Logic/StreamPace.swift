@@ -36,6 +36,8 @@ struct StreamPacer: Equatable {
   private(set) var count = 0
   /// Cached visible prefix (`String(target[0..<count])`), updated incrementally as `count` grows
   private var cachedVisible = ""
+  /// A rendered prefix grows byte-for-byte within this generation, including an extended final grapheme.
+  private(set) var visibleGeneration = UUID()
   private(set) var streaming = false
   /// Recent reveal steps, newest last, kept for one glyph fade (STREAM_DURATION_MS)
   private(set) var reveals: [StreamReveal] = []
@@ -75,6 +77,7 @@ struct StreamPacer: Equatable {
     guard chars > 0 else { return }
     let n = min(chars, count, target.count)
     guard n > 0 else { return }
+    visibleGeneration = UUID()
     target.removeFirst(n)
     if let cut = rawText.index(rawText.startIndex, offsetBy: n, limitedBy: rawText.endIndex) {
       rawText.removeSubrange(rawText.startIndex..<cut)
@@ -98,39 +101,31 @@ struct StreamPacer: Equatable {
   /// already there before the reader looked (`skip`: a session opened mid-turn or the catch-up after returning to it)
   /// shows at once and measures the rate from scratch on the next chunk
   mutating func receive(_ text: String, streaming: Bool, now: Double, skip: Bool = false) {
-    let appended: Bool
-    let added: Int
-    if text.utf8.count >= rawText.utf8.count && text.utf8.starts(with: rawText.utf8) {
-      if text.utf8.count == rawText.utf8.count {
-        appended = true
-        added = 0
-      } else {
-        // Only split the newly appended suffix when the grapheme boundary stays intact; otherwise fall back safely
-        let suffix = text[rawText.endIndex...]
-        let combinedTailCheck = target.last.map { String($0) + String(suffix.prefix(1)) }
-        if combinedTailCheck == nil || combinedTailCheck!.count == 2 {
-          let extra = Array(suffix)
-          target.append(contentsOf: extra)
-          rawText = text
-          appended = true
-          added = extra.count
-        } else {
-          let next = Array(text)
-          appended = next.starts(with: target)
-          added = next.count - target.count
-          target = next
-          rawText = text
+    let oldCount = target.count
+    let oldBytes = rawText.utf8.count
+    let appended = startsWithBytes(text, rawText)
+    if appended && text.utf8.count > oldBytes {
+      // Re-segment the last old cluster with the suffix: a modifier, ZWJ, or regional indicator
+      // can extend it. Earlier character boundaries cannot move.
+      let lastBytes = target.last.map { String($0).utf8.count } ?? 0
+      let start = text.utf8.index(text.startIndex, offsetBy: oldBytes - lastBytes)
+      var suffix = text[start...]
+      if oldCount > 0, let first = suffix.popFirst() {
+        if count == oldCount && target[oldCount - 1] != first {
+          cachedVisible.removeLast()
+          cachedVisible.append(first)
         }
+        target[oldCount - 1] = first
       }
-    } else {
-      let next = Array(text)
-      appended = next.starts(with: target)
-      added = next.count - target.count
-      target = next
-      rawText = text
+      target.append(contentsOf: suffix)
+    } else if !appended {
+      target = Array(text)
     }
+    rawText = text
+    let added = target.count - oldCount
     self.streaming = streaming
     guard appended, !skip else {
+      visibleGeneration = UUID()
       count = target.count; pos = Double(count); speed = 0; reveals = []
       cachedVisible = rawText
       skipEpoch += 1

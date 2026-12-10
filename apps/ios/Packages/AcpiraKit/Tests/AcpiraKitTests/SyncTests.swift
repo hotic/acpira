@@ -29,6 +29,48 @@ private extension SessionPush {
 
 /// packages/shared/sessionPatch.ts against the patches the engine really sends
 struct SessionPatchTests {
+  @Test func lastKeptTextReceivesOnlyTheRequestedChanges() throws {
+    let rev = -(1 << 40)
+    var base = try view("s", rev, [])
+    let before = TextBlock(markdown: "keep", id: "first")
+    let changed = TextBlock(markdown: "cafe", id: "reply")
+    base.turns = [.agent(AgentTurn(blocks: [.text(before), .text(changed), .text(before)]))]
+    base.earlier = ViewEarlier(turns: 2, blocks: 3)
+    var head = base
+    head.rev = rev + 1; head.turns = []
+    var delta = SessionPatch(id: "s", base: rev, view: head, keep: 0, turns: [try agent([])], keepBlocks: 2,
+                             blocks: [.text(before)], textAppend: "\u{301}", textStreaming: .streaming, textEndedAt: 119)
+    func applied(_ patch: SessionPatch) throws -> TextBlock {
+      let result = try #require(applySessionPatch(base, patch))
+      #expect(result.rev == rev + 1)
+      guard case .agent(let turn)? = result.turns.first, turn.blocks.count == 3,
+            case .text(let text) = turn.blocks[1] else { throw CocoaError(.coderInvalidValue) }
+      #expect(turn.blocks.first == .text(before) && turn.blocks.last == .text(before))
+      return text
+    }
+    let text = try applied(delta)
+    #expect(text.markdown.utf8.elementsEqual("cafe\u{301}".utf8))
+    #expect(text.id == "reply" && text.streaming == true && text.endedAt == 119)
+    base.turns = [.agent(AgentTurn(blocks: [.text(before), .text(text)]))]
+    #expect(applySessionPatch(base, delta) == nil)
+    delta.textEndedAt = nil; delta.textAppend = nil; delta.textStreaming = .remove
+    #expect(try applied(delta).streaming == nil)
+    delta.textStreaming = .sealed
+    #expect(try applied(delta).streaming == false)
+    #expect(try applied(delta).endedAt == 119)
+    delta.view.earlier = ViewEarlier(turns: 2, blocks: 2)
+    #expect(applySessionPatch(base, delta) == nil)
+    delta.view.earlier = base.earlier
+    for keep in [nil, 0, -1, 3] as [Int?] {
+      delta.keepBlocks = keep
+      #expect(applySessionPatch(base, delta) == nil)
+    }
+    delta.keepBlocks = 1
+    base.turns = [.agent(AgentTurn(blocks: [.thought(ThoughtBlock(text: "thinking"))]))]
+    #expect(applySessionPatch(base, delta) == nil)
+  }
+
+
   /// test/fixtures/engine-patches.json (rust/crates/acpira-host/tests/engine/golden.rs): each recorded update sequence
   /// streamed into a conversation; applied in order from the first whole view, every patch must reach the engine's view
   @Test func enginePatchesReachEveryView() throws {
@@ -232,6 +274,24 @@ struct SessionWindowTests {
 
 /// packages/ui/test/sessionViews.test.ts, the cases that do not hinge on object identity
 struct SessionViewsTests {
+  @Test func returningToAnActiveSessionWaitsForItsPatch() throws {
+    for state in ["working", "waiting", "unread", "flag", "running"] {
+      var v = SessionViews()
+      _ = v.whole(try view("b", 1, []))
+      var a = try view("a", 1, [])
+      a.running = state == "running"
+      _ = v.whole(a)
+      #expect(v.select("b") != nil)
+      var hint = try JSONDecoder().decode(SessionSummary.self, from: Data(#"{"id":"a","agent":"fake","cwd":"","title":"","updatedAt":""}"#.utf8))
+      hint.state = SessionState(rawValue: state)
+      hint.unread = state == "flag"
+      #expect(v.select("a", summary: hint) == nil)
+      #expect(v.current?.id == "b")
+      #expect(v.patch(try patch("a", base: 1, rev: 2, keep: 0, ["new"])).shown?.id == "a")
+    }
+  }
+
+
   @Test func switchingBackToAKeptSessionAppliesThePatchAgainstItsKeptView() throws {
     var v = SessionViews()
     _ = v.whole(try view("a", 3, ["a1"]))

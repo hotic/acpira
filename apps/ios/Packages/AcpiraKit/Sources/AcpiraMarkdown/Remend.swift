@@ -9,24 +9,36 @@ public enum Remend {
   /// The tail-repaired markdown a streaming block renders
   public static func repair(_ text: String) -> String {
     guard !text.isEmpty else { return text }
+    // One bit per ASCII trigger lets each repair pass skip unrelated text.
+    var triggers: UInt128 = 0
+    for byte in text.utf8 {
+      switch byte {
+      case 126, 62, 60, 45, 61, 91, 93, 42, 95, 96, 36: triggers |= 1 << byte
+      default: break
+      }
+    }
+    if triggers == 0 {
+      return text.utf8.last == 32 && !text.hasSuffix("  ") ? String(decoding: text.utf8.dropLast(), as: UTF8.self) : text
+    }
+    func has(_ unit: UInt16) -> Bool { triggers & (1 << unit) != 0 }
     var run = Run()
     var n = Array(text.utf16)
     // A single trailing space is dropped; two are a hard break
     if n.last == U.space && !(n.count >= 2 && n[n.count - 2] == U.space) { n.removeLast() }
-    n = run.singleTilde(n)
-    n = run.comparisonOperators(n)
-    n = run.htmlTags(n)
-    n = run.setextHeadings(n)
-    n = run.links(n)
+    if has(U.tilde) { n = run.singleTilde(n) }
+    if has(U.gt) { n = run.comparisonOperators(n) }
+    if has(U.lt) { n = run.htmlTags(n) }
+    if has(45) || has(61) { n = run.setextHeadings(n) }
+    if has(U.lbracket) { n = run.links(n) }
     if n.hasSuffix(Tokens.incompleteLinkSuffix) { return U.string(n) }
-    n = run.boldItalic(n)
-    n = run.bold(n)
-    n = run.italicDoubleUnderscore(n)
-    n = run.italicSingleAsterisk(n)
-    n = run.italicSingleUnderscore(n)
-    n = run.inlineCode(n)
-    n = run.strikethrough(n)
-    n = run.katex(n)
+    if has(U.star) { n = run.boldItalic(n) }
+    if has(U.star) { n = run.bold(n) }
+    if has(U.under) { n = run.italicDoubleUnderscore(n) }
+    if has(U.star) { n = run.italicSingleAsterisk(n) }
+    if has(U.under) { n = run.italicSingleUnderscore(n) }
+    if has(U.tick) { n = run.inlineCode(n) }
+    if has(U.tilde) { n = run.strikethrough(n) }
+    if has(U.dollar) { n = run.katex(n) }
     return U.string(n)
   }
 

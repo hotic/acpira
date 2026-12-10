@@ -34,7 +34,7 @@ extension AppModel {
   /// Says ready (queued until the view is attached) and applies every event until the wire ends
   func connect() {
     guard let link else { return }
-    link.client.post(.ready(patches: true, listPatches: true, window: true))
+    link.client.post(.ready(patches: true, listPatches: true, window: true, textAppends: true))
     Task { [weak self] in
       await link.client.start()
       for await event in link.client.events {
@@ -206,7 +206,7 @@ extension AppModel {
     case .show(let view?):
       let isQuiet: Bool = switch message {
       case .initState: true
-      default: !known.contains(view.id) || catchingUp == view.id
+      default: !known.contains(view.id) || views[view.id] == nil || catchingUp == view.id
       }
       if isQuiet {
         liveSessions.remove(view.id)
@@ -428,11 +428,14 @@ extension AppModel {
     guard let link else { return }
     // A new pick is a new try
     if unavailable[id] != nil { unavailable[id] = nil }
-    if let kept = link.feed.select(id) {
+    if let kept = link.feed.select(id, summary: summary(id)) {
       liveSessions.remove(id)
       EntranceLedger.seed(kept)
       // Usually the view already shown: an equal write would still redraw the chat in the middle of its push
       if views[id] != kept { views[id] = kept }
+    } else if link.feed.views.kept.contains(id) {
+      // The feed retains the patch base while the chat waits for the current reply.
+      views[id] = nil
     }
     watching = id
     link.client.post(.selectSession(id: id))

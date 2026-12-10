@@ -100,7 +100,6 @@ private enum Patterns {
   nonisolated(unsafe) static let listMarker = /^( *)([-*+]|\d{1,9}[.)])( +|$)/
   nonisolated(unsafe) static let tableDelimiter = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
   nonisolated(unsafe) static let autolink = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$/
-  nonisolated(unsafe) static let bareURL = /(?:https?:\/\/|www\.)[^\s<]+/
 }
 
 /// A growing text parsed again from its unsettled tail only (a streamed reply re-parses on every pacing tick). Top-level
@@ -155,7 +154,7 @@ struct BlockParser {
 
   static func fence(_ line: String) -> (marker: String, lang: String?)? {
     let trimmed = line.drop { $0 == " " }
-    guard BlockParser.indentWidth(Substring(line)) < 4 else { return nil }
+    guard trimmed.first == "`" || trimmed.first == "~", BlockParser.indentWidth(Substring(line)) < 4 else { return nil }
     for mark in ["```", "~~~"] where trimmed.hasPrefix(mark) {
       let run = trimmed.prefix { $0 == mark.first! }
       let info = trimmed.dropFirst(run.count).trimmingCharacters(in: .whitespaces)
@@ -166,17 +165,20 @@ struct BlockParser {
   }
 
   static func heading(_ line: String) -> (Int, String)? {
-    guard let m = line.firstMatch(of: Patterns.heading) else { return nil }
+    guard line.drop(while: { $0 == " " }).first == "#", let m = line.firstMatch(of: Patterns.heading) else { return nil }
     return (m.1.count, String(m.2 ?? ""))
   }
 
   static func isRule(_ line: String) -> Bool {
-    line.wholeMatch(of: Patterns.rule) != nil
+    guard let first = line.drop(while: { $0 == " " }).first, first == "*" || first == "-" || first == "_" else { return false }
+    return line.wholeMatch(of: Patterns.rule) != nil
   }
 
   /// A list marker: indent, ordered, number, content column
   static func listMarker(_ line: String) -> (indent: Int, ordered: Bool, number: Int, content: Int)? {
-    guard let m = line.firstMatch(of: Patterns.listMarker) else { return nil }
+    guard let first = line.drop(while: { $0 == " " }).first,
+          first == "-" || first == "*" || first == "+" || first.isNumber,
+          let m = line.firstMatch(of: Patterns.listMarker) else { return nil }
     let indent = m.1.count
     let marker = String(m.2)
     let ordered = marker.first!.isNumber
@@ -371,6 +373,19 @@ struct BlockParser {
 
 enum Inline {
   static func parse(_ text: String) -> [MDInline] {
+    var source = text
+    let syntax = source.withUTF8 { bytes in
+      for i in bytes.indices {
+        switch bytes[i] {
+        case 10, 92, 96, 33, 91, 60, 42, 95, 126: return true
+        case 104 where bytes[i...].starts(with: "http".utf8): return true
+        case 119 where bytes[i...].starts(with: "www.".utf8): return true
+        default: continue
+        }
+      }
+      return false
+    }
+    guard syntax else { return text.isEmpty ? [] : [.text(text)] }
     var p = InlineParser(chars: Array(text))
     return merge(p.parse(until: nil))
   }
@@ -400,6 +415,13 @@ struct InlineParser {
   let chars: [Character]
   var i = 0
 
+  var bracketPairs: [Int: Int]?
+  var parenPairs: [Int: Int]?
+  var ticks: [Int: [Int]]?
+  var tickEnds: [Int: Int] = [:]
+  var lastRun: (start: Int, end: Int, marker: Character)?
+  var failedClosers: [String: Set<Int>] = [:]
+
   static let punctuation = Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 
   /// Parses until the closing delimiter `close` (consumed) or the end; returns nil content when `close` never came
@@ -418,10 +440,10 @@ struct InlineParser {
       }
       // Hard break: two trailing spaces; a soft break renders as a space
       if c == "\n" {
-        if text.hasSuffix("  ") { text = String(text.dropLast(2)); flush(); out.append(.lineBreak) }
+        if text.hasSuffix("  ") { text.removeLast(2); flush(); out.append(.lineBreak) }
         // A newline right after a break starts the next line without a leading space
         else if text.isEmpty && out.last == .lineBreak {}
-        else { text = String(text.reversed().drop { $0 == " " }.reversed()); text.append(" ") }
+        else { while text.last == " " { text.removeLast() }; text.append(" ") }
         i += 1
         while i < chars.count && chars[i] == " " { i += 1 }
         continue
@@ -445,35 +467,63 @@ struct InlineParser {
   }
 
   func matches(_ s: String, at index: Int) -> Bool {
-    let needle = Array(s)
-    guard index + needle.count <= chars.count else { return false }
-    return Array(chars[index..<index + needle.count]) == needle
+    chars[index...].starts(with: s)
   }
 
-  func runLength(at index: Int, of c: Character) -> Int {
+  /// Balanced pairs can be reused even after an outer link fails to close.
+  func pairs(open: Character, close: Character, escapes: Bool) -> [Int: Int] {
+    var stack: [Int] = []
+    var pairs: [Int: Int] = [:]
+    var at = 0
+    while at < chars.count {
+      if escapes && chars[at] == "\\" { at += 2; continue }
+      if chars[at] == open { stack.append(at) }
+      else if chars[at] == close, let start = stack.popLast() { pairs[start] = at }
+      at += 1
+    }
+    return pairs
+  }
+
+  mutating func tickRun(at start: Int) -> (width: Int, close: Int?) {
+    if ticks == nil {
+      var runs: [Int: [Int]] = [:]
+      var j = 0
+      while j < chars.count {
+        guard chars[j] == "`" else { j += 1; continue }
+        let end = j + runLength(at: j, of: "`")
+        runs[end - j, default: []].append(j)
+        for k in j..<end { tickEnds[k] = end }
+        j = end
+      }
+      ticks = runs
+    }
+    let width = tickEnds[start]! - start
+    guard let candidates = ticks?[width] else { return (width, nil) }
+    var lo = 0, hi = candidates.count
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if candidates[mid] <= start { lo = mid + 1 } else { hi = mid }
+    }
+    return (width, lo < candidates.count ? candidates[lo] : nil)
+  }
+
+  mutating func runLength(at index: Int, of c: Character) -> Int {
+    if let lastRun, lastRun.marker == c, index >= lastRun.start && index < lastRun.end { return lastRun.end - index }
     var n = 0
     while index + n < chars.count && chars[index + n] == c { n += 1 }
+    lastRun = (index, index + n, c)
     return n
   }
 
   mutating func codeSpan() -> String? {
-    let run = runLength(at: i, of: "`")
-    var j = i + run
-    while j < chars.count {
-      if chars[j] == "`" {
-        let close = runLength(at: j, of: "`")
-        if close == run {
-          var body = String(chars[(i + run)..<j]).replacingOccurrences(of: "\n", with: " ")
-          if body.count >= 2, body.first == " ", body.last == " ", body.contains(where: { $0 != " " }) {
-            body = String(body.dropFirst().dropLast())
-          }
-          i = j + close
-          return body
-        }
-        j += close
-      } else { j += 1 }
+    let (width, closer) = tickRun(at: i)
+    guard let closer else { return nil }
+    var body = String(chars[(i + width)..<closer]).replacingOccurrences(of: "\n", with: " ")
+    if body.count >= 2, body.first == " ", body.last == " ", body.contains(where: { $0 != " " }) {
+      body = String(body.dropFirst().dropLast())
     }
-    return nil
+    i = closer + width
+    return body
   }
 
   /// `**strong**`, `*em*`, `_em_`, `__strong__`, `~~strike~~`, `***both***`
@@ -489,24 +539,20 @@ struct InlineParser {
     let delimiter = String(repeating: c, count: width)
     // Find a closer that is preceded by non-space
     var j = i + width
-    var depth = 0
+    var visited: [Int] = []
     while j < chars.count {
+      if failedClosers[delimiter]?.contains(j) == true { break }
+      visited.append(j)
       if chars[j] == "`" {
-        // Skip code spans
-        let r = runLength(at: j, of: "`")
-        var k = j + r
-        var closed = false
-        while k < chars.count { if chars[k] == "`" && runLength(at: k, of: "`") == r { closed = true; break }; k += 1 }
-        j = closed ? k + r : j + r
+        let (width, close) = tickRun(at: j)
+        j = (close ?? j) + width
         continue
       }
       if chars[j] == "\\" { j += 2; continue }
-      if chars[j] == "[" { depth += 1 } else if chars[j] == "]" { depth = max(0, depth - 1) }
       if chars[j] == c, matches(delimiter, at: j), !chars[j - 1].isWhitespace {
         let after = j + width
-        let next = runLength(at: j, of: c)
         // For a single delimiter, a longer run is a different (strong) closer unless it is the outer one
-        if width == 1 && next == 2 { j += 2; continue }
+        if width == 1 && j + 1 < chars.count && chars[j + 1] == c && (j + 2 == chars.count || chars[j + 2] != c) { j += 2; continue }
         if c == "_" && after < chars.count && (chars[after].isLetter || chars[after].isNumber) { j += 1; continue }
         let inner = String(chars[(i + width)..<j])
         i = after
@@ -520,28 +566,16 @@ struct InlineParser {
       }
       j += 1
     }
+    failedClosers[delimiter, default: []].formUnion(visited)
     return nil
   }
 
   mutating func linkAt() -> MDInline? {
     // [label](url "title")
-    var depth = 0
-    var j = i
-    while j < chars.count {
-      if chars[j] == "\\" { j += 2; continue }
-      if chars[j] == "[" { depth += 1 }
-      if chars[j] == "]" { depth -= 1; if depth == 0 { break } }
-      j += 1
-    }
-    guard j + 1 < chars.count, chars[j] == "]", chars[j + 1] == "(" else { return nil }
-    var k = j + 2
-    var parens = 1
-    while k < chars.count {
-      if chars[k] == "(" { parens += 1 }
-      if chars[k] == ")" { parens -= 1; if parens == 0 { break } }
-      k += 1
-    }
-    guard k < chars.count else { return nil }
+    if bracketPairs == nil { bracketPairs = pairs(open: "[", close: "]", escapes: true) }
+    guard let j = bracketPairs?[i], j + 1 < chars.count, chars[j + 1] == "(" else { return nil }
+    if parenPairs == nil { parenPairs = pairs(open: "(", close: ")", escapes: false) }
+    guard let k = parenPairs?[j + 1] else { return nil }
     let label = String(chars[(i + 1)..<j])
     var target = String(chars[(j + 2)..<k]).trimmingCharacters(in: .whitespaces)
     // `<a path with spaces>` keeps its spaces; otherwise a space starts the title
@@ -576,7 +610,12 @@ struct InlineParser {
   }
 
   mutating func autolink() -> MDInline? {
-    guard let close = chars[i...].firstIndex(of: ">") else { return nil }
+    var close = i + 1
+    while close < chars.count && chars[close] != ">" {
+      if chars[close] == "<" || chars[close].isWhitespace { return nil }
+      close += 1
+    }
+    guard close < chars.count else { return nil }
     let body = String(chars[(i + 1)..<close])
     guard body.firstMatch(of: Patterns.autolink) != nil else { return nil }
     i = close + 1
@@ -586,16 +625,32 @@ struct InlineParser {
   /// GFM bare `https://…` / `www.…` links, trailing punctuation excluded
   mutating func bareURL() -> MDInline? {
     if i > 0, chars[i - 1].isLetter || chars[i - 1].isNumber { return nil }
-    let rest = String(chars[i...])
-    guard let m = rest.prefixMatch(of: Patterns.bareURL) else { return nil }
-    var url = String(m.0)
-    while let last = url.last, ".,:;!?)\"'*_~".contains(last) {
-      // Keep a closing paren that balances one inside the URL
-      if last == ")" && url.filter({ $0 == "(" }).count >= url.filter({ $0 == ")" }).count { break }
+    let width: Int
+    if matches("https://", at: i) { width = 8 }
+    else if matches("http://", at: i) { width = 7 }
+    else if matches("www.", at: i) { width = 4 }
+    else { return nil }
+    var end = i + width
+    guard end < chars.count && !chars[end].isWhitespace && chars[end] != "<" else { return nil }
+    var cutAtPunctuation = false
+    var balance = 0
+    while end < chars.count && !chars[end].isWhitespace && chars[end] != "<" {
+      if !chars[end].isASCII && "，。；：！？、）》」』".contains(chars[end]) {
+        cutAtPunctuation = true
+        break
+      }
+      if chars[end] == "(" { balance += 1 }
+      if chars[end] == ")" { balance -= 1 }
+      end += 1
+    }
+    var url = String(chars[i..<end])
+    while !cutAtPunctuation, let last = url.last, ".,:;!?)\"'*_~".contains(last) {
+      if last == ")" {
+        if balance >= 0 { break }
+        balance += 1
+      }
       url.removeLast()
     }
-    // CJK punctuation ends the URL as well
-    if let cut = url.firstIndex(where: { "，。；：！？、）》」』".contains($0) }) { url = String(url[..<cut]) }
     guard !url.isEmpty else { return nil }
     i += url.count
     return .link(url: url.hasPrefix("www.") ? "http://\(url)" : url, [.text(url)])

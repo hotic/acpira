@@ -191,6 +191,9 @@ public struct StreamProse: View {
   @Environment(\.scrollGesture) private var gesture
   @State private var pacer: StreamPacer?
   @State private var parse = StreamParse()
+  // A long-lived pacing task must freeze the currently mounted tail, not its initial snapshot.
+  @State private var freezeCurrent: ((Int) -> Int)?
+  var oversizedPlain = false
 
   public init(markdown: String, tone: ProseTone = .reply, streaming: Bool) {
     self.markdown = markdown; self.streaming = streaming; self.tone = tone
@@ -205,13 +208,15 @@ public struct StreamProse: View {
   }
 
   init(markdown: String, streaming: Bool, tone: ProseTone = .reply, images: [ImageRef]? = nil,
-       blockIdOffset: Int = 0, firstListStart: Int? = nil, onFreezePrefix: ((Int) -> Int)? = nil) {
+       blockIdOffset: Int = 0, firstListStart: Int? = nil, oversizedPlain: Bool = false,
+       onFreezePrefix: ((Int) -> Int)? = nil) {
     self.markdown = markdown
     self.streaming = streaming
     self.tone = tone
     self.images = images
     self.blockIdOffset = blockIdOffset
     self.firstListStart = firstListStart
+    self.oversizedPlain = oversizedPlain
     self.onFreezePrefix = onFreezePrefix
     _pacer = State(initialValue: streaming ? StreamPacer(streaming: true) : nil)
   }
@@ -227,7 +232,8 @@ public struct StreamProse: View {
         // character instead of trimming a copy of the whole text on every tick
         if !text.unicodeScalars.allSatisfy(CharacterSet.whitespacesAndNewlines.contains) {
           let signal = StreamFadeSignal(seedEpoch: pacer.skipEpoch, seeded: resume || quiet || pacer.seeded)
-          Prose(blocks: adjusted(parse(text)), tone: tone, fade: signal, blockIdOffset: blockIdOffset)
+          let blocks = parse(text, generation: resume ? nil : pacer.visibleGeneration, knownPlain: oversizedPlain)
+          Prose(blocks: adjusted(blocks), tone: tone, fade: parse.drawsPlain ? nil : signal, blockIdOffset: blockIdOffset)
         } else {
           // An empty Group is no view at all and would never start the task below; this holds it for the first tick
           Color.clear.frame(height: 0)
@@ -235,13 +241,22 @@ public struct StreamProse: View {
       } else if streaming {
         Prose(blocks: adjusted(parse(markdown)), tone: tone, blockIdOffset: blockIdOffset)
       } else {
-        Prose(blocks: adjusted(ReplyParses.shared(markdown).blocks), tone: tone,
-              blockIdOffset: blockIdOffset)
+        let layout = ReplyParses.shared(markdown)
+        if layout.slices.isEmpty {
+          Prose(blocks: adjusted(layout.blocks), tone: tone, blockIdOffset: blockIdOffset)
+        } else {
+          LazyVStack(alignment: .leading, spacing: Metrics.gap) {
+            ForEach(layout.slices.indices, id: \.self) { i in
+              Prose(blocks: layout.slices[i].blocks, tone: tone)
+            }
+          }
+        }
       }
     }
     .onAppear { receive(initial: true) }
     .onChange(of: markdown) { receive(initial: false) }
     .onChange(of: streaming) { receive(initial: false) }
+    .onChange(of: blockIdOffset) { receive(initial: false) }
     .task(id: pacer != nil && motion) { await pace() }
     .environment(\.markdownImages, images)
   }
@@ -256,6 +271,7 @@ public struct StreamProse: View {
   }
 
   private func receive(initial: Bool) {
+    freezeCurrent = onFreezePrefix
     guard motion, var next = pacer else {
       // Without pacing motion, all received text is immediately settled and eligible to freeze
       if streaming, let onFreezePrefix, markdown.utf8.count >= ReplyPieces.budget {
@@ -292,8 +308,9 @@ public struct StreamProse: View {
       next.tick(now: now, dt: now - last, fade: Motion.streamChar + 0.04)
       last = now
       // Promote already-settled, fully faded prefix blocks into static thread rows so this live cell stays tiny
-      if let onFreezePrefix {
-        let settledChars = next.settledCount
+      if let onFreezePrefix = freezeCurrent {
+        // Plain chunks use native text without a glyph fade, so every visible grapheme is settled.
+        let settledChars = parse.drawsPlain ? next.count : next.settledCount
         if settledChars >= 80 {
           let visible = next.visible
           let settledUTF8: Int
@@ -311,7 +328,7 @@ public struct StreamProse: View {
             let to = utf8.index(utf8.startIndex, offsetBy: settledUTF8)
             let hasNewline = utf8[from..<to].contains(0x0A)
             lastCheckedUTF8 = settledUTF8
-            if hasNewline {
+            if hasNewline || settledUTF8 >= OversizedPlain.chunkSize {
               let dropped = onFreezePrefix(settledUTF8)
               if dropped > 0 {
                 next.dropPrefix(dropped)
@@ -333,7 +350,7 @@ public struct StreamProse: View {
 
 /// A streamed text's parse, kept by its view between pacing ticks so only the unsettled tail is parsed again: parsing a
 /// long reply whole on every tick was the largest cost of the app's own code in a profile of one streaming. A reference,
-/// so the view's body advances it; it is only a cache, its result always that of a whole parse of the repaired text
+/// so the view's body advances it. Oversized plain paragraphs keep grapheme-aligned segments.
 final class StreamParse {
   private var stream = MarkdownStream()
   /// The last text parsed and its blocks. The body runs again with the same visible text whenever only the pacer's
@@ -344,24 +361,45 @@ final class StreamParse {
   private var settledPrefix = ""
   private var settledBlocks: [MDBlock] = []
 
+  private var visibleGeneration: UUID?
+  private(set) var drawsPlain = false
+  private var plain = OversizedPlain()
+  private var plainEnd = 0
+  private var plainBlocks: [MDBlock] = []
+
   func reset() {
+    drawsPlain = false
+    visibleGeneration = nil
+    plain = OversizedPlain()
+    plainEnd = 0
+    plainBlocks = []
     stream = MarkdownStream()
     last = nil
     settledPrefix = ""
     settledBlocks = []
   }
 
-  func callAsFunction(_ text: String) -> [MDBlock] {
-    if let last, last.text.utf8.count == text.utf8.count, last.text.utf8.elementsEqual(text.utf8) { return last.blocks }
-    // Verify the cached prefix still matches; reset on any non-append rewrite
-    if !settledPrefix.isEmpty {
-      if text.utf8.count < settledPrefix.utf8.count || !text.utf8.starts(with: settledPrefix.utf8) {
-        settledPrefix = ""
-        settledBlocks = []
-        stream = MarkdownStream()
+  func callAsFunction(_ text: String, generation: UUID? = nil, knownPlain: Bool = false) -> [MDBlock] {
+    let proven = generation != nil && generation == visibleGeneration
+    let appended = last.map { proven ? text.utf8.count >= $0.text.utf8.count : startsWithBytes(text, $0.text) } ?? false
+    if appended, let last, last.text.utf8.count == text.utf8.count { return last.blocks }
+    if !appended { reset() }
+    visibleGeneration = generation
+    drawsPlain = knownPlain || (text.utf8.count >= OversizedPlain.chunkSize && plain.accepts(text, knownAppend: appended))
+    if drawsPlain {
+      var start = text.utf8.index(text.startIndex, offsetBy: plainEnd)
+      while let cut = OversizedPlain.cut(text, from: plainEnd, settled: text.utf8.count) {
+        plainBlocks.append(OversizedPlain.paragraph(text[start..<cut], first: plainEnd == 0))
+        start = cut
+        plainEnd = text.utf8.distance(from: text.startIndex, to: cut)
       }
+      var tail = text[start...]
+      if tail.last == " ", !tail.hasSuffix("  ") { tail.removeLast() }
+      let blocks = plainBlocks + [OversizedPlain.paragraph(tail, first: plainEnd == 0, last: true)]
+      last = (text, blocks)
+      return blocks
     }
-    let tail = settledPrefix.isEmpty ? text : String(text[settledPrefix.endIndex...])
+    let tail = settledPrefix.isEmpty ? text : String(text[text.utf8.index(text.startIndex, offsetBy: settledPrefix.utf8.count)...])
     let repairedTail = Remend.repair(tail).trimmingCharacters(in: .newlines)
     let tailBlocks = stream.parse(repairedTail)
     var combined = settledBlocks.isEmpty ? tailBlocks : (settledBlocks + tailBlocks)
@@ -559,6 +597,7 @@ struct ProseRun: View {
         entries.reserveCapacity(min(segments.count, frames.count))
         for i in 0..<min(segments.count, frames.count) {
           switch segments[i] {
+          case .source: continue // The nested prose registers its own hit targets.
           case let .block(block, _):
             guard block != .rule else { continue }
             entries.append(BlockHitEntry(quoteBlock: block, renderedBlock: block, localFrame: frames[i],
@@ -591,6 +630,8 @@ struct ProseRun: View {
     ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
       Group {
         switch segment {
+        case .source(let slice):
+          Prose(blocks: slice.blocks, tone: .reply)
         case let .block(block, index):
           ProseBlock(block: block, style: style, first: index == 0).quoteMenu(block, quote, deferred: deferQuoteMenu)
         case let .items(list, ordered, start, items):

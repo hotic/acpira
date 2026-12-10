@@ -56,9 +56,11 @@ public struct SessionViews: Sendable {
 
   /// Optimistically switch to a kept session on a tap, so the screen changes before the engine answers; its patch (or
   /// whole view) that follows updates it in place. Nil when the session is not kept
-  public mutating func select(_ id: String) -> SessionView? {
+  public mutating func select(_ id: String, summary: SessionSummary? = nil) -> SessionView? {
     if let current, current.id == id { return current }
-    guard let kept = views[id] else { return nil }
+    if id == leaving { leaving = nil }
+    guard let kept = views[id], !kept.running, summary?.unread != true,
+          summary?.state != .working, summary?.state != .waiting, summary?.state != .unread else { return nil }
     leaving = current?.id
     catchingUp = id
     current = kept
@@ -189,7 +191,7 @@ public struct SessionFeed: Sendable {
   }
 
   /// A tap on a session: its kept view at once, or nil to wait for the engine's
-  public mutating func select(_ id: String) -> SessionView? {
-    views.select(id)
+  public mutating func select(_ id: String, summary: SessionSummary? = nil) -> SessionView? {
+    views.select(id, summary: summary)
   }
 }

@@ -30,6 +30,8 @@ public actor EngineClient {
   private let actions: AsyncStream<WebviewMsg>
   private let transport: any EngineTransport
   private let hello: Hello
+  private let decoder = JSONDecoder()
+  private let encoder = JSONEncoder()
   private let viewId: String
   private let initial: InitialView?
   private var reader: Task<Void, Never>?
@@ -107,13 +109,11 @@ public actor EngineClient {
     var failure: String?
     do {
       let frames = transport.frames()
-      try await transport.send(Self.encode(.hello(hello)))
+      try await transport.send(encode(.hello(hello)))
       for try await frame in frames {
         // Envelopes end at "\n" alone. JSON leaves U+0085 and U+2028 / U+2029 unescaped inside strings, and Swift's
         // isNewline counts them, so splitting on it cut a view holding one into pieces that all failed to decode
-        for line in frame.utf8.split(separator: UInt8(ascii: "\n")) where line.contains(where: { !Self.blank($0) }) {
-          try await receive(Data(line))
-        }
+        for line in Self.lines(frame) { try await receive(line) }
       }
     } catch {
       failure = (error as? EngineError)?.description ?? error.localizedDescription
@@ -137,6 +137,24 @@ public actor EngineClient {
     sink.finish()
   }
 
+  private static func lines(_ frame: String) -> [Data] {
+    var frame = frame
+    return frame.withUTF8 { bytes in
+      var result: [Data] = []
+      var start = 0
+      while start < bytes.count {
+        let pointer = bytes.baseAddress! + start
+        let newline = memchr(pointer, 10, bytes.count - start)
+        let size = newline.map { UnsafeRawPointer(pointer).distance(to: $0) } ?? (bytes.count - start)
+        if (0..<size).contains(where: { !blank(pointer[$0]) }) {
+          result.append(Data(bytes: pointer, count: size))
+        }
+        start += size + 1
+      }
+      return result
+    }
+  }
+
   private static func blank(_ byte: UInt8) -> Bool {
     byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") || byte == UInt8(ascii: "\r")
   }
@@ -144,7 +162,7 @@ public actor EngineClient {
   private func receive(_ line: Data) async throws {
     let message: SidecarMsg
     do {
-      message = try JSONDecoder().decode(SidecarMsg.self, from: line)
+      message = try decoder.decode(SidecarMsg.self, from: line)
     } catch {
       sink.yield(.dropped("\(String(decoding: line.prefix(120), as: UTF8.self)): \(error)"))
       return
@@ -191,12 +209,12 @@ public actor EngineClient {
 
   /// A failed write ends nothing by itself: the reader sees the wire close
   private func write(_ message: ShellMsg) async {
-    guard let text = try? Self.encode(message) else { return }
+    guard let text = try? encode(message) else { return }
     try? await transport.send(text)
   }
 
-  static func encode(_ message: ShellMsg) throws -> String {
-    String(decoding: try JSONEncoder().encode(message), as: UTF8.self)
+  private func encode(_ message: ShellMsg) throws -> String {
+    String(decoding: try encoder.encode(message), as: UTF8.self)
   }
 }
 

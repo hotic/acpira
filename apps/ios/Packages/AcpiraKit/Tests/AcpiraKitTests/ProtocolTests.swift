@@ -19,6 +19,22 @@ struct ProtocolTests {
     #expect(try decode(T.self, json) == value, sourceLocation: sourceLocation)
   }
 
+  @Test func streamingDeltaUsesTheExactWireLiterals() throws {
+    try roundTrip(WebviewMsg.ready(textAppends: true), #"{"type":"ready","textAppends":true}"#)
+    for (json, value) in [("true", TextStreamingDelta.streaming), ("false", .remove), (#""sealed""#, .sealed)] {
+      let input = #"{"id":"s","base":-1099511627776,"view":{"id":"s","agent":"fake"},"keep":0,"turns":[],"textAppend":"","textStreaming":\#(json),"textEndedAt":42}"#
+      let delta = try decode(SessionPatch.self, input)
+      #expect(delta.textAppend == "" && delta.textStreaming == value && delta.textEndedAt == 42)
+      #expect(delta.base == -(1 << 40))
+      let encoded = try JSONObject.of(delta)
+      let literal = try #require(encoded["textStreaming"])
+      #expect(try String(decoding: JSONSerialization.data(withJSONObject: literal, options: .fragmentsAllowed), as: UTF8.self) == json)
+    }
+    for invalid in [#""true""#, #""closed""#, "0", "null"] {
+      #expect(throws: DecodingError.self) { try decode(TextStreamingDelta.self, invalid) }
+    }
+  }
+
   // MARK: Actions
 
   /// rust/crates/acpira-shared/src/protocol.rs `parses_webview_messages`

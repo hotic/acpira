@@ -91,7 +91,7 @@ struct LiveReplyTailView: View {
     VStack(alignment: .leading, spacing: Metrics.gap) {
       StreamProse(markdown: payload.tailMarkdown, streaming: payload.streaming, images: payload.images,
                   blockIdOffset: payload.blockIdOffset, firstListStart: payload.firstListStart,
-                  onFreezePrefix: onFreeze)
+                  oversizedPlain: payload.oversizedPlain, onFreezePrefix: onFreeze)
         .id(payload.textIndex)
         .environment(\.quoteProse, quote)
         .environment(\.selectionScreenshotTurn, readOnly ? nil : payload.index)

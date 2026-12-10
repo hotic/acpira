@@ -19,7 +19,6 @@ const ALLOWED: Record<string, string> = {
   // Contracts: the bulk is the HostMsg / WebviewMsg enums, which cannot span files, and one file per language keeps
   // the Rust / TS / Swift / Kotlin mirrors easy to diff
   'rust/crates/acpira-shared/src/protocol.rs': 'contract enums',
-  'apps/ios/Packages/AcpiraKit/Sources/AcpiraModels/Protocol.swift': 'contract enums',
   // Bundled by esbuild and run by plain node; the wire driver and the ordinary prompt scenarios share session state.
   // Escaped so test/globalSetup.ts, which greps suites for the fixture's name, does not build the sidecar for this one
   'test/fake\u002dagent.ts': 'test fixture wire driver',

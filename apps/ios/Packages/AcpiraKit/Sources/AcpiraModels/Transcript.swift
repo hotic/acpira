@@ -418,20 +418,6 @@ public struct PlanBlock: Codable, Hashable, Sendable {
   public var changed: Bool?
 }
 
-public struct TextBlock: Codable, Hashable, Sendable {
-  public enum Phase: String, TolerantEnum {
-    case commentary, final
-    public static var unknownCase: Self { .commentary }
-  }
-  public var id: String?
-  public var phase: Phase?
-  public var markdown: String
-  public var streaming: Bool?
-  public var images: [ImageRef]?
-  public var endedAt: Double?
-  public var resumedAt: Double?
-}
-
 public struct PermissionOption: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var label: String

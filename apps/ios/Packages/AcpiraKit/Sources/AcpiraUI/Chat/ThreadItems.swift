@@ -23,6 +23,7 @@ struct LiveTailPayload: Equatable {
   var streaming: Bool
   var images: [ImageRef]?
   var blockIdOffset: Int
+  var oversizedPlain: Bool
   var firstListStart: Int?
   var compactions: [CompactionBlock]
   var goals: [GoalBlock]
@@ -176,11 +177,12 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
           // The turn's own row ends inside its reply; the rest follows a block gap apart (a list's item gap inside a
           // list, ProseList), the last row closing the turn
           let texts = replyTexts(item.turn, subagents: subagents)
+          let parsed = texts.map { ReplyParses.shared($0.markdown) }
           out.append(row("a\(index)", .head(end: cuts[1].start), top: gap))
           for m in 1..<cuts.count {
             let cut: ReplyCut = m == cuts.count - 1 ? .tail(start: cuts[m].start) : .piece(cuts[m].start..<cuts[m + 1].start)
             var pieceRow = row("a\(index).\(m)", cut, top: cuts[m].inList ? Metrics.s0_5 : Metrics.gap)
-            if case .piece = cut { pieceRow.settledSlices = replySlices(texts, cut) }
+            if case .piece = cut { pieceRow.settledSlices = replySlices(texts, parsed: parsed, cut: cut, lazy: true) }
             out.append(pieceRow)
           }
         } else {
@@ -219,11 +221,12 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
   var rows: [ThreadItem] = []
   var firstRow = true
 
-  func nextTop(inList: Bool = false) -> CGFloat {
+  func nextTop(inList: Bool = false, continuation: Bool = false) -> CGFloat {
     if firstRow {
       firstRow = false
       return gap
     }
+    if continuation { return 0 }
     return inList ? Metrics.s0_5 : Metrics.gap
   }
 
@@ -252,26 +255,29 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
 
   let liveIdx = split.reply.count - 1
   let liveBlock = split.reply[liveIdx]
-  let (state, tail) = splits.prepare(turnIndex: index, textIndex: liveIdx, fullMarkdown: liveBlock.markdown)
+  let (state, tail) = splits.prepare(turnIndex: index, textIndex: liveIdx, fullMarkdown: liveBlock.markdown,
+                                     version: liveBlock.markdownVersion, parent: liveBlock.appendParent)
   for piece in state.frozen {
     rows.append(ThreadItem(
       id: "a\(index).s\(liveIdx).\(piece.id)",
       kind: .replyPiece(segments: piece.segments, images: piece.images, turnIndex: index,
                         canTapActions: canTapActions),
-      exchange: exchange, top: nextTop(inList: piece.inList), preOpen: preOpen))
+      exchange: exchange, top: nextTop(inList: piece.inList, continuation: state.frozenPlain && piece.id > 0), preOpen: preOpen))
   }
 
   let payload = LiveTailPayload(
     index: index, scope: scope, running: running, last: last, settings: settings, retry: retry, actions: actions,
     textIndex: liveIdx, committedUTF8: state.committedUTF8, tailMarkdown: tail,
     streaming: liveBlock.streaming == true, images: liveBlock.images,
-    blockIdOffset: state.committedBlockCount, firstListStart: state.nextListStart,
+    blockIdOffset: state.committedBlockCount,
+    oversizedPlain: state.plain && (liveBlock.images ?? []).isEmpty && liveBlock.markdown.utf8.count >= OversizedPlain.chunkSize,
+    firstListStart: state.nextListStart,
     compactions: split.compactions, goals: split.goals,
     permissions: split.permissions.filter { $0.planId == nil },
     settledTurn: running ? nil : turn, canTapActions: canTapActions)
   rows.append(ThreadItem(
     id: "a\(index).live", kind: .liveTail(payload),
-    exchange: exchange, top: nextTop(inList: state.tailInList), preOpen: preOpen))
+    exchange: exchange, top: nextTop(inList: state.tailInList, continuation: state.frozenPlain), preOpen: preOpen))
   return rows
 }
 

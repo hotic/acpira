@@ -11,15 +11,32 @@ public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> Ses
   guard let current, current.id == p.id, current.rev == p.base, p.keep >= 0, current.turns.count >= p.keep else { return nil }
   // A patch counts its indices inside the window the engine has on record for the page and never moves that window
   // (only a chunk or a whole view does). One for another window means a `sessionEarlier` went missing on the way: its
-  // indices would splice into the wrong turns. Not in sessionPatch.ts, whose pages take no windows
+  // indices would splice into the wrong turns.
   guard p.view.earlier == current.earlier else { return nil }
+  let hasDelta = p.textAppend != nil || p.textStreaming != nil || p.textEndedAt != nil
   var tail = p.turns
   if let keepBlocks = p.keepBlocks {
     guard keepBlocks >= 0, p.keep < current.turns.count, case .agent(let base) = current.turns[p.keep],
           case .agent(var head)? = tail.first, base.blocks.count >= keepBlocks else { return nil }
-    head.blocks = Array(base.blocks[..<keepBlocks]) + (p.blocks ?? [])
+    head.blocks = Array(base.blocks.prefix(keepBlocks))
+    if hasDelta {
+      guard case .text(var text)? = head.blocks.last else { return nil }
+      if let stamp = p.textEndedAt {
+        guard text.endedAt == nil, (-9_007_199_254_740_991...9_007_199_254_740_991).contains(stamp) else { return nil }
+        text.endedAt = Double(stamp)
+      }
+      if let suffix = p.textAppend { text.appendMarkdown(suffix) }
+      switch p.textStreaming {
+      case .streaming: text.streaming = true
+      case .remove: text.streaming = nil
+      case .sealed: text.streaming = false
+      case nil: break
+      }
+      head.blocks[keepBlocks - 1] = .text(text)
+    }
+    if let blocks = p.blocks { head.blocks.append(contentsOf: blocks) }
     tail[0] = .agent(head)
-  }
+  } else if hasDelta { return nil }
   var next = p.view
   next.turns = Array(current.turns[..<p.keep]) + tail
   return next

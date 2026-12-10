@@ -27,7 +27,10 @@ import UIKit
       let view = DiffBlockView(lines: rows, title: "notes.txt")
         .environment(\.snapshot, true)
         .frame(width: 402)
-      return try #require(ImageRenderer(content: view).cgImage)
+      // Compare before the 8-bit output conversion dithers the bottom fade.
+      let renderer = ImageRenderer(content: view)
+      renderer.colorMode = .extendedLinear
+      return try #require(renderer.cgImage)
     }
     let full = try render(lines), cut = try render(preview)
     #expect(full.height == cut.height)

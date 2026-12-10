@@ -30,6 +30,9 @@ import UIKit
     func close() { if let run = open, case let .list(ordered, start, _) = run.list { out.append(.list(ordered: ordered, start: start, items: run.items)) }; open = nil }
     for segment in segments {
       switch segment {
+      case .source(let slice):
+        close()
+        out += slice.blocks
       case let .block(block, _):
         close()
         out.append(block)
@@ -51,6 +54,126 @@ import UIKit
 
   static func cuts(_ rows: [ThreadItem]) -> [ReplyCut] {
     rows.compactMap { row in if case let .agent(_, _, _, _, _, _, _, _, cut, _) = row.kind { cut } else { nil } }
+  }
+
+  @Test func aSplitGraphemeExtendsBothThePendingAndVisibleTail() {
+    for sequence in ["👩🏽‍💻", "👨‍👩‍👧‍👦", "e\u{301}", "🇨🇦"] {
+      let prefix = "before "
+      let scalars = sequence.unicodeScalars.map(String.init)
+      for visible in [false, true] {
+        var text = prefix + scalars[0]
+        var pacer = StreamPacer(text: text, streaming: !visible)
+        for scalar in scalars.dropFirst() {
+          text += scalar
+          pacer.receive(text, streaming: true, now: 1)
+          #expect(pacer.skipEpoch == 0 && pacer.target == Array(text))
+          #expect(pacer.visible == (visible ? text : ""))
+        }
+        pacer.receive(text + "!", streaming: false, now: 2)
+        pacer.tick(now: 10, dt: 8)
+        #expect(pacer.visible == prefix + sequence + "!")
+      }
+    }
+  }
+
+  @Test func frozenPlainRowsRetractOnRewritesAndLateMarkdown() {
+    let store = LiveReplySplits()
+    let original = String(repeating: "a_b字👩🏽‍💻", count: 4000)
+    let bytes = original.utf8.count
+    _ = store.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original)
+    let frozen = store.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: original,
+                                 settledTailUTF8: bytes, images: nil)
+    #expect(frozen > 0)
+    let grown = store.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original + "more")
+    #expect(grown.state.frozen.count > 5 && original.prefix(frozen) + grown.tail == original + "more")
+    let mid = original.index(original.startIndex, offsetBy: 300)
+    var rewrite = original
+    rewrite.replaceSubrange(mid...mid, with: "X")
+    let changed = store.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: rewrite)
+    #expect(changed.state.frozen.isEmpty && changed.tail == rewrite)
+    _ = store.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: rewrite,
+                        settledTailUTF8: bytes, images: nil)
+    let formatted = store.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: rewrite + "\n---")
+    #expect(formatted.state.frozen.isEmpty && formatted.tail == rewrite + "\n---")
+  }
+
+  @Test func divergentAppendsCannotReuseEachOthersFrozenRows() {
+    var base = TextBlock(markdown: "")
+    base.appendMarkdown("seed")
+    var left = base, right = base
+    left.appendMarkdown(String(repeating: "L", count: 10000))
+    right.appendMarkdown(String(repeating: "R", count: 10000))
+    let splits = LiveReplySplits()
+    func prepare(_ text: TextBlock) -> LiveReplySplits.TurnState {
+      splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: text.markdown,
+                     version: text.markdownVersion, parent: text.appendParent).state
+    }
+    _ = prepare(base)
+    _ = prepare(left)
+    let frozen = splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: left.markdown,
+                                  settledTailUTF8: left.markdown.utf8.count, images: nil)
+    #expect(frozen > 0)
+    #expect(prepare(right).frozen.isEmpty)
+    let stale = splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: left.markdown,
+                                 settledTailUTF8: left.markdown.utf8.count, images: nil)
+    #expect(stale == 0)
+  }
+
+  @Test func plainGrammarSpansIncomingSnapshotBoundaries() {
+    let base = String(repeating: "abc", count: 2000)
+    for token in ["**", "`", "~", "#", "<", ">", "|", "$", "\\", "&", "@", "\r", "\0",
+                  "](", "]:", "[^", "][", "://", "WwW.", "---", "===", "\n\n", "  \n",
+                  "\n + ", "\n123. ", "\n42) ", "\n-", "\n=", "_!"] {
+      var scan = OversizedPlain()
+      var value = base
+      for c in token { value.append(c); _ = scan.accepts(value) }
+      let accepted = scan.accepts(value)
+      #expect(!accepted, "accepted \(token)")
+    }
+    var scan = OversizedPlain()
+    let pending = scan.accepts(base + "_")
+    #expect(!pending)
+    let completed = scan.accepts(base + "_N\n中文👨‍👩‍👧‍👦")
+    #expect(completed)
+  }
+
+  @Test func staticSlicesReassembleExactSourceAndKeepSmallFencesTogether() {
+    let paragraph = "paragraph 👨‍👩‍👧‍👦\r\n\r\n"
+    let fence = "```swift\nlet x = 1\n\nprint(x)\n```\n\n"
+    let source = String(repeating: paragraph + fence, count: 1800)
+    let layout = ReplyParses.shared(source)
+    #expect(layout.blocks.isEmpty && layout.slices.count > 4)
+    #expect(layout.slices.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    #expect(layout.slices.allSatisfy { $0.text.components(separatedBy: "```").count % 2 == 1 })
+    let emoji = String(repeating: "👩🏽‍💻", count: 5000)
+    #expect(StaticReplySlices.split(emoji).allSatisfy { $0.allSatisfy { $0 == "👩🏽‍💻" } })
+  }
+
+  @Test func virtualHistoryRowsRenderEveryNumberedItemInOrder() {
+    let lines = (1...2000).map { "history row \($0) with a link to https://example.com" }
+    let markdown = lines.map { "1. \($0)" }.joined(separator: "\n\n")
+    let texts = [TextBlock(markdown: markdown)]
+    let turn = AgentTurn(blocks: texts.map(AgentBlock.text), stop: .end_turn)
+    let rows = ReplyPieces.rows(turn, subagents: []) ?? []
+    #expect(rows.count > 4 && rows.dropFirst().allSatisfy(\.inList))
+    var seen = 0
+    for (i, row) in rows.enumerated() {
+      let end = i + 1 < rows.count ? rows[i + 1].start : Int.max
+      let segments = replySlices(texts, .piece(row.start..<end)).flatMap(\.segments)
+      for block in Self.joined(segments) {
+        guard case .list(true, let start, let items) = block else { Issue.record("Lost list structure"); return }
+        #expect(start == seen + 1)
+        for item in items {
+          guard case .paragraph(let runs)? = item.first, case .link(let url, _)? = runs.last else {
+            Issue.record("Lost link in history item"); return
+          }
+          #expect(url == "https://example.com")
+          #expect(Markdown.plain(runs) == lines[seen])
+          seen += 1
+        }
+      }
+    }
+    #expect(seen == lines.count)
   }
 
   @Test func aLongSettledReplyIsCutIntoRowsThatDrawEachBlockOnce() {

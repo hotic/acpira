@@ -829,6 +829,7 @@ private extension ThreadItem {
     guard let segments = pieceSegments else { return false }
     return !segments.contains { seg in
       switch seg {
+      case .source: return true // The offscreen slice has not been parsed yet.
       case .block(let b, _):
         return Self.hasStatefulBlock(b)
       case .items(_, _, _, let items):

@@ -3,6 +3,13 @@ import Testing
 
 // The markdown subset the transcript renders, including half-streamed input
 struct MarkdownTests {
+  @Test func failedOpenersLeaveInnerLinksAndLaterClosersIntact() {
+    let literal = String(repeating: "[<word *open ~open _open ", count: 500)
+    let source = literal + "[inner](https://example.com)"
+    #expect(Markdown.parse(source) == [.paragraph([.text(literal), .link(url: "https://example.com", [.text("inner")])])])
+    #expect(Markdown.parse("hello world www. https://") == [.paragraph([.text("hello world www. https://")])])
+  }
+
   @Test func blocks() {
     let doc = Markdown.parse("""
     ## 改动总结

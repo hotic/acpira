@@ -578,7 +578,7 @@ enum ContractSamples {
   ]
 
   static let actions: [WebviewMsg] = [
-    .ready(patches: true, listPatches: true, window: true),
+    .ready(patches: true, listPatches: true, window: true, textAppends: true),
     .loadEarlier(sessionId: "s1"),
     .resync,
     .resyncSessions,

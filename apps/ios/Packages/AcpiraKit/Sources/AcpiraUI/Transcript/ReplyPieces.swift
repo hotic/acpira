@@ -65,6 +65,11 @@ struct ReplyUnit: Equatable {
 struct ParsedReply: Sendable {
   let blocks: [MDBlock]
   let units: [ReplyUnit]
+  var slices: [StaticReplySlice] = []
+
+  func continuesList(_ unit: ReplyUnit) -> Bool {
+    slices.isEmpty ? (unit.item ?? 0) > 0 : slices[unit.block].continuesList
+  }
 }
 
 /// Settled reply texts parsed once each: the thread asks on every push and each row of a cut reply on every redraw
@@ -73,8 +78,24 @@ final class ReplyParses {
   static let shared = ReplyParses()
   private var cache: [String: ParsedReply] = [:]
 
+  private var large: [(source: String, layout: ParsedReply)] = []
+
   func callAsFunction(_ markdown: String) -> ParsedReply {
-    if let hit = cache[markdown] { return hit }
+    guard markdown.utf8.count >= StaticReplySlices.threshold else { return parseChunk(markdown) }
+    if let hit = large.first(where: {
+      $0.source.utf8.count == markdown.utf8.count && startsWithBytes(markdown, $0.source)
+    }) { return hit.layout }
+    let slices = StaticReplySlice.layout(markdown)
+    let units = slices.enumerated().map { ReplyUnit(block: $0.offset, item: nil, weight: $0.element.text.utf8.count) }
+    let layout = ParsedReply(blocks: [], units: units, slices: slices)
+    if large.count == 4 { large.removeFirst() }
+    large.append((markdown, layout))
+    return layout
+  }
+
+  func parseChunk(_ markdown: String) -> ParsedReply {
+    let cacheable = markdown.utf8.count < StaticReplySlices.threshold
+    if cacheable, let hit = cache[markdown] { return hit }
     // Trimmed as `Prose(markdown:)` trims the text it parses
     let blocks = Markdown.parse(markdown.trimmingCharacters(in: .newlines))
     var units: [ReplyUnit] = []
@@ -90,7 +111,7 @@ final class ReplyParses {
     let parsed = ParsedReply(blocks: blocks, units: units)
     // Long threads can hold dozens of settled turns; keep enough entries to avoid thrashing during history flings
     if cache.count >= 128 { cache.removeAll(keepingCapacity: true) }
-    cache[markdown] = parsed
+    if cacheable { cache[markdown] = parsed }
     return parsed
   }
 }
@@ -118,6 +139,8 @@ func replyTexts(_ turn: AgentTurn, subagents: [SubagentSummary]) -> [TextBlock] 
 
 /// What a row draws of one top-level block
 enum ReplySegment: Equatable {
+  /// A bounded source slice, parsed when its collection cell is displayed.
+  case source(StaticReplySlice)
   /// The whole block, at its place among its text's blocks (a heading drops its top margin only at the text's start)
   case block(MDBlock, index: Int)
   /// A run of a list's items, numbered where they stand in the list; `list` is the whole block, which its menu quotes
@@ -133,7 +156,10 @@ struct ReplySlice: Equatable {
 
 /// What the row cut `cut` draws of the reply texts, text by text
 func replySlices(_ texts: [TextBlock], _ cut: ReplyCut) -> [ReplySlice] {
-  let parsed = texts.map { ReplyParses.shared($0.markdown) }
+  replySlices(texts, parsed: texts.map { ReplyParses.shared($0.markdown) }, cut: cut)
+}
+
+func replySlices(_ texts: [TextBlock], parsed: [ParsedReply], cut: ReplyCut, lazy: Bool = false) -> [ReplySlice] {
   let range = cut.range(count: parsed.reduce(0) { $0 + $1.units.count })
   var out: [ReplySlice] = []
   var offset = 0
@@ -142,22 +168,7 @@ func replySlices(_ texts: [TextBlock], _ cut: ReplyCut) -> [ReplySlice] {
     let high = min(range.upperBound - offset, reply.units.count)
     offset += reply.units.count
     guard low < high else { continue }
-    var segments: [ReplySegment] = []
-    var at = low
-    while at < high {
-      let unit = reply.units[at]
-      let block = reply.blocks[unit.block]
-      // The run of this block's units within the row; a list the row holds whole is drawn as the block it is
-      var end = at + 1
-      while end < high, reply.units[end].block == unit.block { end += 1 }
-      if case .list(let ordered, let start, let items) = block, let first = unit.item,
-         let last = reply.units[end - 1].item, last - first + 1 < items.count {
-        segments.append(.items(list: block, ordered: ordered, start: start + first, items: Array(items[first...last])))
-      } else {
-        segments.append(.block(block, index: unit.block))
-      }
-      at = end
-    }
+    let segments = ReplyPieces.buildSegments(parsed: reply, low: low, high: high, lazy: lazy)
     out.append(ReplySlice(id: i, text: texts[i], segments: segments))
   }
   return out
@@ -199,9 +210,9 @@ enum ReplyPieces {
     for text in texts {
       let parsed = ReplyParses.shared(text.markdown)
       for unit in parsed.units {
-        let heavy = unit.item == nil && isHeavy(parsed.blocks[unit.block])
+        let heavy = !parsed.slices.isEmpty || (unit.item == nil && isHeavy(parsed.blocks[unit.block]))
         if (weight >= settledBudget || (heavy && weight > 0)), index > rows[rows.count - 1].start {
-          rows.append(Row(start: index, inList: (unit.item ?? 0) > 0))
+          rows.append(Row(start: index, inList: parsed.continuesList(unit)))
           weight = 0
         }
         weight += heavy ? max(unit.weight, settledBudget) : unit.weight
@@ -219,7 +230,7 @@ enum ReplyPieces {
     var weight = 0
     for (index, unit) in parsed.units.enumerated() {
       if weight >= budget, index > cuts[cuts.count - 1].start {
-        cuts.append(Row(start: index, inList: (unit.item ?? 0) > 0))
+        cuts.append(Row(start: index, inList: parsed.continuesList(unit)))
         weight = 0
       }
       weight += unit.weight
@@ -228,14 +239,20 @@ enum ReplyPieces {
     for m in 0..<cuts.count {
       let low = cuts[m].start
       let high = m + 1 < cuts.count ? cuts[m + 1].start : parsed.units.count
-      let segments = buildSegments(parsed: parsed, low: low, high: high)
+      let segments = buildSegments(parsed: parsed, low: low, high: high, lazy: true)
       guard !segments.isEmpty else { continue }
       out.append(FrozenReplyPiece(id: startID + m, segments: segments, inList: cuts[m].inList, images: text.images))
     }
     return out
   }
 
-  fileprivate static func buildSegments(parsed: ParsedReply, low: Int, high: Int) -> [ReplySegment] {
+  fileprivate static func buildSegments(parsed: ParsedReply, low: Int, high: Int, lazy: Bool) -> [ReplySegment] {
+    if !parsed.slices.isEmpty {
+      if lazy { return parsed.slices[low..<high].map(ReplySegment.source) }
+      return parsed.slices[low..<high].flatMap { slice in
+        slice.blocks.enumerated().map { .block($0.element, index: $0.offset) }
+      }
+    }
     var segments: [ReplySegment] = []
     var at = low
     while at < high {
@@ -297,10 +314,33 @@ enum StreamingReplySplitter {
   static func extractSettled(tail: String, settledUTF8: Int, blockIndexOffset: Int,
                              inheritedListStart: Int?, initiallyInList: Bool,
                              images: [ImageRef]?, nextPieceID: Int,
-                             budget: Int = ReplyPieces.budget) -> Cut? {
+                             budget: Int = ReplyPieces.budget, plain: Bool? = nil) -> Cut? {
     // Cheap guard: nothing worth splitting until at least a short paragraph has settled
     guard settledUTF8 >= 64, tail.utf8.count >= 64 else { return nil }
-    let layout = Markdown.parseLayout(tail)
+    var scanner = OversizedPlain()
+    if (images ?? []).isEmpty && (plain ?? scanner.accepts(tail)) {
+      var start = tail.startIndex, offset = 0
+      var pieces: [FrozenReplyPiece] = []
+      while let end = OversizedPlain.cut(tail, from: offset, settled: settledUTF8) {
+        let index = blockIndexOffset + pieces.count
+        let block = OversizedPlain.paragraph(tail[start..<end], first: index == 0)
+        pieces.append(FrozenReplyPiece(id: nextPieceID + pieces.count, segments: [.block(block, index: index)],
+                                       inList: false, images: images))
+        start = end
+        offset = tail.utf8.distance(from: tail.startIndex, to: end)
+      }
+      guard !pieces.isEmpty else { return nil }
+      return Cut(cutUTF8: offset, cutChars: tail[..<start].count, pieces: pieces, wholeBlocksFrozen: pieces.count,
+                 nextListStart: nil, tailInList: false)
+    }
+    // A top-level Markdown boundary must start a line. Two following lines supply the
+    // lookahead for a table delimiter or list continuation; later unrevealed text cannot freeze yet.
+    let utf8 = tail.utf8
+    let limit = utf8.index(tail.startIndex, offsetBy: min(settledUTF8, utf8.count))
+    guard utf8[..<limit].contains(10) else { return nil }
+    let next = utf8[limit...].firstIndex(of: 10).map { utf8.index(after: $0) }
+    let end = next.flatMap { utf8[$0...].firstIndex(of: 10) }
+    let layout = Markdown.parseLayout(end.map { String(tail[..<$0]) } ?? tail)
     guard !layout.blocks.isEmpty else { return nil }
 
     // 1. Collect complete top-level blocks that are syntactically settled and whose boundary is <= `settledUTF8`.
@@ -473,7 +513,11 @@ enum StreamingReplySplitter {
   struct TurnState {
     var textIndex: Int
     var committedUTF8: Int = 0
-    var committedText: String = ""
+    var source = ""
+    var version: MarkdownVersion?
+    var scanner = OversizedPlain()
+    var plain = false
+    var frozenPlain = false
     var committedBlockCount: Int = 0
     var nextListStart: Int? = nil
     var tailInList: Bool = false
@@ -514,16 +558,21 @@ enum StreamingReplySplitter {
   func wasSeenRunning(_ turnIndex: Int) -> Bool { seenRunning.contains(turnIndex) }
 
   /// Current split state for the last reply text of `turnIndex`, resetting cleanly if the turn rewrote or switched text
-  func state(for turnIndex: Int, textIndex: Int, markdown: String) -> TurnState {
-    if let existing = states[turnIndex],
-       existing.textIndex == textIndex,
-       markdown.utf8.count >= existing.committedUTF8,
-       markdown.utf8.starts(with: existing.committedText.utf8) {
-      return existing
+  func state(for turnIndex: Int, textIndex: Int, markdown: String,
+             version: MarkdownVersion? = nil, parent: MarkdownVersion? = nil) -> TurnState {
+    var state = states[turnIndex] ?? TurnState(textIndex: textIndex)
+    let proven = state.version != nil && (state.version === version || state.version === parent)
+    let appended = state.textIndex == textIndex && (proven || startsWithBytes(markdown, state.source))
+    if !appended { state = TurnState(textIndex: textIndex) }
+    state.plain = state.scanner.accepts(markdown, knownAppend: true)
+    // New syntax can reclassify a whole paragraph (a Setext underline, for example).
+    if state.frozenPlain && !state.plain {
+      state = TurnState(textIndex: textIndex, scanner: state.scanner)
     }
-    let fresh = TurnState(textIndex: textIndex)
-    states[turnIndex] = fresh
-    return fresh
+    state.source = markdown
+    state.version = version
+    states[turnIndex] = state
+    return state
   }
 
   /// Attempts to freeze settled, faded Markdown blocks from the live tail of `(turnIndex, textIndex)`.
@@ -535,16 +584,18 @@ enum StreamingReplySplitter {
     guard var current = states[turnIndex],
           current.textIndex == textIndex,
           current.committedUTF8 == expectedCommittedUTF8 else { return 0 }
+    if current.plain && (images ?? []).isEmpty && settledTailUTF8 < OversizedPlain.chunkSize { return 0 }
+    guard current.source.utf8.count - current.committedUTF8 == tailMarkdown.utf8.count,
+          startsWithBytes(current.source, tailMarkdown, at: current.committedUTF8) else { return 0 }
     guard let cut = StreamingReplySplitter.extractSettled(
       tail: tailMarkdown, settledUTF8: settledTailUTF8, blockIndexOffset: current.committedBlockCount,
       inheritedListStart: current.nextListStart, initiallyInList: current.tailInList,
-      images: images, nextPieceID: current.nextPieceID
+      images: images, nextPieceID: current.nextPieceID, plain: current.plain
     ) else { return 0 }
 
     let firstNewID = "a\(turnIndex).s\(textIndex).\(cut.pieces[0].id)"
-    let cutEndIdx = tailMarkdown.utf8.index(tailMarkdown.utf8.startIndex, offsetBy: cut.cutUTF8)
     current.committedUTF8 += cut.cutUTF8
-    current.committedText.append(contentsOf: tailMarkdown[..<cutEndIdx])
+    current.frozenPlain = current.plain && (images ?? []).isEmpty
     current.committedBlockCount += cut.wholeBlocksFrozen
     current.nextListStart = cut.nextListStart
     current.tailInList = cut.tailInList
@@ -558,8 +609,9 @@ enum StreamingReplySplitter {
 
   /// Ensures a state entry exists for `(turnIndex, textIndex)` matching `fullMarkdown`, and returns the slice
   /// remaining after `committedUTF8`
-  func prepare(turnIndex: Int, textIndex: Int, fullMarkdown: String) -> (state: TurnState, tail: String) {
-    let current = state(for: turnIndex, textIndex: textIndex, markdown: fullMarkdown)
+  func prepare(turnIndex: Int, textIndex: Int, fullMarkdown: String, version: MarkdownVersion? = nil,
+               parent: MarkdownVersion? = nil) -> (state: TurnState, tail: String) {
+    let current = state(for: turnIndex, textIndex: textIndex, markdown: fullMarkdown, version: version, parent: parent)
     if current.committedUTF8 == 0 { return (current, fullMarkdown) }
     let startIdx = fullMarkdown.utf8.index(fullMarkdown.utf8.startIndex, offsetBy: current.committedUTF8)
     return (current, String(fullMarkdown[startIdx...]))
