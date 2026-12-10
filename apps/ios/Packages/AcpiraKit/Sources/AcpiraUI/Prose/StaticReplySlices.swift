@@ -1,5 +1,6 @@
 import AcpiraMarkdown
 import Foundation
+import Synchronization
 
 /// Tail-first slicing mirrors oversizedStatic.ts. Keep ranges into the original backing store;
 /// row construction needs the boundaries, while only a displayed row needs an AST.
@@ -62,6 +63,7 @@ enum StaticReplySlices {
 final class FenceCopySource: Equatable, Sendable {
   let fence: MarkdownFence
   let body: Substring
+  private let cached = Mutex<String?>(nil)
 
   init(fence: MarkdownFence, body: Substring) {
     self.fence = fence
@@ -69,7 +71,14 @@ final class FenceCopySource: Equatable, Sendable {
   }
 
   static func == (lhs: FenceCopySource, rhs: FenceCopySource) -> Bool { lhs === rhs }
-  var text: String { fence.bodyText(body) }
+  var text: String {
+    cached.withLock { value in
+      if let value { return value }
+      let built = fence.bodyText(body)
+      value = built
+      return built
+    }
+  }
 }
 
 struct StaticReplySlice: Equatable, Sendable {

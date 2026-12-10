@@ -54,11 +54,43 @@ package struct MarkdownFence: Equatable, Sendable {
   }
 
   package func bodyText(_ body: Substring, startsLine: Bool = true) -> String {
-    let text = String(body)
-    if indent == 0 { return text.utf8.contains(13) ? text.replacingOccurrences(of: "\r\n", with: "\n") : text }
-    return Markdown.lines(text).enumerated().map { i, line in
-      i == 0 && !startsLine ? Substring(line) : stripIndent(line[...])
-    }.joined(separator: "\n")
+    if indent == 0 && !body.utf8.contains(13) { return String(body) }
+    var text = String(body)
+    return text.withUTF8 { bytes in
+      guard let base = bytes.baseAddress else { return "" }
+      var out: [UInt8] = []
+      out.reserveCapacity(bytes.count)
+      var offset = 0
+      var first = true
+      while true {
+        let rem = bytes.count - offset
+        let nl = rem > 0 ? memchr(base + offset, 10, rem) : nil
+        let lfOffset = nl.map { UnsafeRawPointer(base).distance(to: $0) } ?? bytes.count
+        var lineEnd = lfOffset
+        if nl != nil && lineEnd > offset && bytes[lineEnd - 1] == 13 { lineEnd -= 1 }
+        var lineStart = offset
+        if (!first || startsLine) && indent > 0 {
+          var stripped = 0
+          while stripped < indent && lineStart < lineEnd && bytes[lineStart] == 32 {
+            // Check Swift grapheme semantics only when a non-ASCII scalar immediately follows the space.
+            if lineStart + 1 < lineEnd && bytes[lineStart + 1] >= 0x80 {
+              let probe = String(decoding: UnsafeBufferPointer(start: base + lineStart, count: min(32, lineEnd - lineStart)), as: UTF8.self)
+              if probe.first != " " { break }
+            }
+            lineStart += 1
+            stripped += 1
+          }
+        }
+        if !first { out.append(10) }
+        if lineStart < lineEnd {
+          out.append(contentsOf: UnsafeBufferPointer(start: base + lineStart, count: lineEnd - lineStart))
+        }
+        first = false
+        if nl == nil { break }
+        offset = lfOffset + 1
+      }
+      return String(decoding: out, as: UTF8.self)
+    }
   }
 
   func code(_ lines: [Substring]) -> MDBlock { .code(lang: lang, text: lines.joined(separator: "\n")) }

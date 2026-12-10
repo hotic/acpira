@@ -1,6 +1,7 @@
 import AcpiraDesign
 import AcpiraMarkdown
 import AcpiraModels
+import Foundation
 import SwiftUI
 import Testing
 #if canImport(UIKit)
@@ -175,7 +176,7 @@ import UIKit
     let source = String(repeating: paragraph + fence, count: 1800)
     let layout = ReplyParses.shared(source)
     #expect(layout.blocks.isEmpty && layout.slices.count > 4)
-    #expect(layout.slices.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    #expect(Data(layout.slices.map(\.text).joined().utf8) == Data(source.utf8))
     #expect(layout.slices.allSatisfy { $0.text.components(separatedBy: "```").count % 2 == 1 })
     let emoji = String(repeating: "👩🏽‍💻", count: 5000)
     #expect(StaticReplySlices.split(emoji).allSatisfy { $0.allSatisfy { $0 == "👩🏽‍💻" } })
@@ -201,7 +202,7 @@ import UIKit
     _ = parse(opener)
     let blocks = parse(source)
     #expect(blocks.allSatisfy { replyWeight($0) <= 4096 })
-    #expect(Self.codeText(blocks).utf8.elementsEqual(body.utf8))
+    #expect(Data(Self.codeText(blocks).utf8) == Data(body.utf8))
 
     let splits = LiveReplySplits()
     let initial = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: source)
@@ -218,7 +219,7 @@ import UIKit
     let tail = StreamParse()(closed.tail, continuing: continuation)
     #expect(closed.state.frozen == midLine.state.frozen)
     #expect(tail.last == .heading(level: 2, [.text("Outside")]))
-    #expect(Self.codeText(frozen + Array(tail.dropLast())).utf8.elementsEqual(body.utf8))
+    #expect(Data(Self.codeText(frozen + Array(tail.dropLast())).utf8) == Data(body.utf8))
   }
 
   @Test func aMidLineFenceCutKeepsGraphemesIndentAndThePendingBreak() throws {
@@ -234,7 +235,7 @@ import UIKit
     let whole = Markdown.parse(close)
     let streamed = parse(close)
     #expect(streamed.last == whole.last)
-    #expect(Self.codeText(Array(streamed.dropLast())).utf8.elementsEqual(Self.codeText([whole[0]]).utf8))
+    #expect(Data(Self.codeText(Array(streamed.dropLast())).utf8) == Data(Self.codeText([whole[0]]).utf8))
     #expect(Self.codeText(Array(streamed.dropLast())).hasSuffix("\nsecond line\n  ~~~"))
     #expect(parse("# Rewrite") == [.heading(level: 1, [.text("Rewrite")])])
   }
@@ -260,7 +261,7 @@ import UIKit
     let pages = StaticReplySlice.layout(source)
     #expect(pages.count > 1)
     #expect(pages.contains { $0.text.contains(atomic) })
-    #expect(pages.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    #expect(Data(pages.map(\.text).joined().utf8) == Data(source.utf8))
     func nonText(_ blocks: [MDBlock]) -> [MDInline] {
       blocks.flatMap { block -> [MDInline] in
         guard case .paragraph(let inlines) = block else { return [] }
@@ -275,7 +276,7 @@ import UIKit
     let source = "# Intro\n\n" + header + (1...3000).map { "| \($0) | `cell \($0)` |\n" }.joined() + "\n## After"
     let pages = ReplyParses.shared(source).slices
     #expect(pages.count > 3)
-    #expect(pages.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    #expect(Data(pages.map(\.text).joined().utf8) == Data(source.utf8))
     let original = Markdown.parse(source)
     let blocks = pages.flatMap(\.blocks)
     #expect(blocks.first == original.first && blocks.last == original.last)
@@ -321,6 +322,7 @@ import UIKit
     let markdown = "  ```js\r\n" + body + "\r\n  ```"
     let text = TextBlock(markdown: markdown)
     let expected = Self.codeText(Markdown.parse(markdown))
+    let expectedUTF8 = Data(expected.utf8)
     let parsed = ReplyParses.shared(markdown)
     let shared = try #require(parsed.slices.first?.fenceCopySource)
     for lazy in [false, true] {
@@ -334,9 +336,9 @@ import UIKit
         }
         #expect(copy === shared)
         #expect(replyWeight(block) <= 26 * 1024)
-        #expect(QuoteText.forAction(block, copy).utf8.elementsEqual(expected.utf8))
+        #expect(Data(QuoteText.forAction(block, copy).utf8) == expectedUTF8)
       }
-      #expect(Self.codeText(Self.joined(segments)).utf8.elementsEqual(expected.utf8))
+      #expect(Data(Self.codeText(Self.joined(segments)).utf8) == expectedUTF8)
     }
   }
 
@@ -348,14 +350,14 @@ import UIKit
     #expect(rows.count > 4)
     let blocks = Self.joined(rows.flatMap(\.segments))
     #expect(blocks.count >= rows.count)
-    #expect(Self.codeText(blocks).utf8.elementsEqual(body.utf8))
+    #expect(Data(Self.codeText(blocks).utf8) == Data(body.utf8))
   }
 
   @Test func fenceContextDoesNotConsumeProseOrMistakeAShorterRunForTheCloser() throws {
     let body = "```\r\n~~~\r\n" + String(repeating: "  ## inside\r\n\r\n  const n = 1;\r\n", count: 3_000) + "last value"
     let source = "Before.\r\n\r\n  ````js title\r\n" + body + "\r\n`````\r\n\r\n## After"
     let layout = ReplyParses.shared(source)
-    #expect(layout.slices.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    #expect(Data(layout.slices.map(\.text).joined().utf8) == Data(source.utf8))
     let blocks = layout.slices.flatMap(\.blocks)
     let original = Markdown.parse(source)
     try #require(original.count == 3 && blocks.count > 4)
