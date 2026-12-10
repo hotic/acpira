@@ -25,8 +25,8 @@ jobs:
   check:
     # GitHub's Xcode 27 runner image (macos-26 stops at Xcode 26.6)
     runs-on: xcode-27
-    # A clean run takes about ten minutes; a hung test should not hold the runner for an hour
-    timeout-minutes: 30
+    # A full run (macOS + simulator package + hosted app) takes ~25-32 min on xcode-27; cap hung runs at 45 min
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:

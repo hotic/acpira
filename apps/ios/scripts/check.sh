@@ -50,11 +50,13 @@ echo "== AcpiraKit on $sim"
 # SwiftTerm's build-tool plugin (its version stamp) is never trusted in Xcode on a fresh checkout or machine, and
 # xcodebuild refuses an untrusted plugin; every iOS script passes this flag
 (cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
-  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
-  -skip-testing:AcpiraKitTests/PairingModelTests $(results package) -quiet test)
+  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation -quiet build-for-testing)
 (cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
   -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
-  -only-testing:AcpiraKitTests/PairingModelTests $(results package-pairing) -quiet test)
+  -skip-testing:AcpiraKitTests/PairingModelTests $(results package) -quiet test-without-building)
+(cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
+  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
+  -only-testing:AcpiraKitTests/PairingModelTests $(results package-pairing) -quiet test-without-building)
 
 echo "== Acpira app on $sim"
 # Disable simulator cloning so the hosted app tests run on the already-booted simulator instead of cold-booting a clone
