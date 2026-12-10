@@ -383,7 +383,7 @@ struct TranscriptCollection: UIViewRepresentable {
       }
       dataSource.apply(snapshot, animatingDifferences: false) { [weak view] in
         DispatchQueue.main.async {
-          guard let view, view.maintainsBottomAnchor, !view.isTracking, !view.isDragging, !view.isDecelerating else { return }
+          guard let view, view.maintainsBottomAnchor, !view.readerMoving else { return }
           view.layoutIfNeeded()
           view.followBottom(animated: !initial)
         }

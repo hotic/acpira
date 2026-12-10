@@ -88,7 +88,7 @@ struct CellSizeAnchor: UIViewRepresentable {
 /// Self-sizing hosted rows change the thread's height after a snapshot lands, and the keyboard changes the viewport
 /// without changing the content at all: the end is kept only while the reader follows it, and otherwise the rows on
 /// screen are (T3 Code's `BottomAnchoredTranscriptCollectionView`)
-final class TranscriptCollectionView: UICollectionView {
+class TranscriptCollectionView: UICollectionView {
   // Bar and keyboard clearance already lives in contentInset. Passing UIKit's safe area on to hosted cells makes
   // their intrinsic height grow as they cross a bar, feeding their own scrolling position back into the layout.
   override var safeAreaInsets: UIEdgeInsets { .zero }
@@ -149,6 +149,10 @@ final class TranscriptCollectionView: UICollectionView {
   /// room above it (`keepEnd`)
   private var heldEnd: VisibleItem?
 
+  /// `isTracking` starts at touch-down, before a pan. While following, size changes in that interval still move the
+  /// end: a drag starting from the old offset could otherwise open several screens of history in its first few points.
+  var readerMoving: Bool { isDragging || isDecelerating }
+
   /// The room between the insets
   var room: CGFloat { bounds.height - adjustedContentInset.top - adjustedContentInset.bottom }
   /// How far the end lies below the room's bottom edge
@@ -203,7 +207,7 @@ final class TranscriptCollectionView: UICollectionView {
   }
 
   @objc private func stepBottomGlide(_ link: CADisplayLink) {
-    guard maintainsBottomAnchor, window != nil, !isTracking, !isDragging, !isDecelerating else {
+    guard maintainsBottomAnchor, window != nil, !readerMoving else {
       stopBottomGlide()
       return
     }
@@ -275,13 +279,13 @@ final class TranscriptCollectionView: UICollectionView {
     // Self-sizing can land before or during super's layout. Keep the following reader's gap when a process closes,
     // rather than keeping the cell's top until UIKit clamps to the shrinking end and abruptly reverses the reply.
     let shrinkOffset = lastLaidOutGeometry.flatMap { previous -> CGFloat? in
-      guard maintainsBottomAnchor, !isTracking, !isDragging, !isDecelerating,
+      guard maintainsBottomAnchor, !readerMoving,
             beforeLayout.glidesToBottom(after: previous), beforeLayout.contentHeight < previous.contentHeight else { return nil }
       return previousOffset - (previous.contentHeight - beforeLayout.contentHeight)
     }
     isPerformingLayout = true
     defer { isPerformingLayout = false }
-    let scrolling = isTracking || isDragging || isDecelerating
+    let scrolling = isTracking || readerMoving
     if window != nil, !safeFrame.isEmpty,
        !scrolling || safeFrame != lastInsetSafeFrame || bounds.size != lastInsetBoundsSize {
       let frame = convert(bounds, to: nil)
@@ -308,7 +312,7 @@ final class TranscriptCollectionView: UICollectionView {
     // place. Resize in the frame the content changes; following is the glide's job
     UIView.performWithoutAnimation { super.layoutSubviews() }
     let afterLayout = viewportGeometry
-    let shrank = maintainsBottomAnchor && !isTracking && !isDragging && !isDecelerating
+    let shrank = maintainsBottomAnchor && !readerMoving
       && afterLayout.glidesToBottom(after: beforeLayout) && afterLayout.contentHeight < beforeLayout.contentHeight
     if shrank || shrinkOffset != nil {
       let offset = (shrinkOffset ?? previousOffset) + afterLayout.contentHeight - beforeLayout.contentHeight
@@ -347,7 +351,7 @@ final class TranscriptCollectionView: UICollectionView {
       }
     }
 
-    let isInteracting = isTracking || isDragging || isDecelerating || isRestoringBottomAnchor
+    let isInteracting = readerMoving || isRestoringBottomAnchor
     if needsInitialBottomPosition, isInteracting { needsInitialBottomPosition = false }
     if needsInitialBottomPosition, window != nil, bounds.height > 0, contentSize.height > 0 {
       needsInitialBottomPosition = false
@@ -428,7 +432,7 @@ final class TranscriptCollectionView: UICollectionView {
   /// stepping, so scrolling up keeps loading. A thread too short to scroll has only the pull at its top: one ask a pull
   func readerScrolled() {
     guard let loadEarlier, window != nil, !isRestoringBottomAnchor, !isPerformingLayout, !needsInitialBottomPosition,
-          isTracking || isDragging || isDecelerating || readerJump else { return }
+          readerMoving || readerJump else { return }
     let above = contentOffset.y + adjustedContentInset.top
     if scrolls {
       if above < room { loadEarlier() }

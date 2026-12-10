@@ -657,6 +657,47 @@ import UIKit
     }
   }
 
+  private final class FingerView: TranscriptCollectionView {
+    var fingerDown = false
+    var fingerMoved = false
+    override var isTracking: Bool { fingerDown || super.isTracking }
+    override var isDragging: Bool { fingerMoved || super.isDragging }
+  }
+
+  /// A touch goes into tracking before the pan recognizer starts a drag. If the thread first fills or its tail
+  /// finishes sizing during that interval, the drag must start at the measured end, not the old offset.
+  @Test(arguments: [true, false]) func firstDragStartsAtTheMeasuredEnd(touchBeforeOpening: Bool) throws {
+    let layout = UICollectionViewFlowLayout()
+    layout.itemSize = CGSize(width: 402, height: 1600)
+    let view = FingerView(frame: CGRect(x: 0, y: 0, width: 402, height: 874), collectionViewLayout: layout)
+    view.fingerDown = touchBeforeOpening
+    view.motion = false
+    view.contentInsetAdjustmentBehavior = .never
+    let source = SingleRow()
+    view.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "row")
+    view.dataSource = source
+    let coordinator = TranscriptCollection.Coordinator(control: TranscriptControl())
+    view.delegate = coordinator
+    let controller = UIViewController()
+    controller.view.addSubview(view)
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    view.reloadData()
+    view.layoutIfNeeded()
+    #expect(abs(view.distanceToEnd) <= 0.5)
+    view.fingerDown = true
+    layout.itemSize.height = 4600
+    layout.invalidateLayout()
+    view.layoutIfNeeded()
+    view.fingerMoved = true
+    coordinator.scrollViewWillBeginDragging(view)
+    view.contentOffset.y -= 24
+    view.layoutIfNeeded()
+    #expect(abs(view.distanceToEnd - 24) <= 0.5)
+  }
+
   private final class SingleRow: NSObject, UICollectionViewDataSource {
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 1 }
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
