@@ -617,7 +617,8 @@ export type WebviewMsg =
   // `category`: file the new session under that category (of the window's project) from the start
   // cwd: the project folder to start in (a project shell, `ShellEnv.projects`); the shell's workspace when absent
   // `chat` (project shells): the engine makes the session a fresh folder under InitState.chats, `cwd` ignored
-  | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean }
+  // Draft choices ride with creation so the first view and the first turn share the same picks.
+  | { type: 'newSession'; agent?: AgentId; category?: string; cwd?: string; chat?: boolean; settings?: TurnSettings }
   | { type: 'renameSession'; id: string; title: string }
   | { type: 'suggestSessionTitle'; requestId: string; id: string }
   | { type: 'deleteSession'; id: string; requestId?: string }

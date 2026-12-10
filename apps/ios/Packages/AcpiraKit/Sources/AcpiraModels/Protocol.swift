@@ -79,7 +79,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   case deselectSession(id: String)
   /// category: file it under that category from the start; cwd: the project folder to start in
   /// `chat`: a session in a fresh folder of its own under InitState.chats (project shells), `cwd` ignored
-  case newSession(agent: AgentId? = nil, category: String? = nil, cwd: String? = nil, chat: Bool? = nil)
+  case newSession(agent: AgentId? = nil, category: String? = nil, cwd: String? = nil, chat: Bool? = nil, settings: TurnSettings? = nil)
   case renameSession(id: String, title: String)
   /// A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
   /// echoing `requestId`. Only an engine whose helloOk.features has `suggestTitle` answers
@@ -292,7 +292,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
 
   private enum Keys: String, CodingKey {
     case type, patches, listPatches, window, textAppends, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
-    case value, agent, category, cwd, chat, title, pinned, archived, unread, query, seq, turnIndex, retainedAttachments, clientId
+    case value, agent, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, turnIndex, retainedAttachments, clientId
     case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
     case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual
   }
@@ -328,7 +328,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
                         also: try c.decodeIfPresent([String: String].self, forKey: .also))
     case "selectSession": self = .selectSession(id: try str(.id))
     case "deselectSession": self = .deselectSession(id: try str(.id))
-    case "newSession": self = .newSession(agent: try opt(.agent), category: try opt(.category), cwd: try opt(.cwd), chat: try c.decodeIfPresent(Bool.self, forKey: .chat))
+    case "newSession": self = .newSession(agent: try opt(.agent), category: try opt(.category), cwd: try opt(.cwd), chat: try c.decodeIfPresent(Bool.self, forKey: .chat),
+                                           settings: try c.decodeIfPresent(TurnSettings.self, forKey: .settings))
     case "renameSession": self = .renameSession(id: try str(.id), title: try str(.title))
     case "suggestSessionTitle": self = .suggestSessionTitle(requestId: try str(.requestId), id: try str(.id))
     case "deleteSession": self = .deleteSession(id: try str(.id), requestId: try opt(.requestId))
@@ -464,7 +465,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case let .suggestSessionTitle(requestId, id):
       try c.encode(requestId, forKey: .requestId)
       try c.encode(id, forKey: .id)
-    case let .newSession(agent, category, cwd, chat):
+    case let .newSession(agent, category, cwd, chat, settings):
+      try c.encodeIfPresent(settings, forKey: .settings)
       try c.encodeIfPresent(agent, forKey: .agent)
       try c.encodeIfPresent(category, forKey: .category)
       try c.encodeIfPresent(cwd, forKey: .cwd)

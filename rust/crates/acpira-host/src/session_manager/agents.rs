@@ -375,7 +375,7 @@ impl SessionManager {
     tokio::spawn(async move {
       let agent = SELF_AGENT_ID.to_owned();
       let commands = me.known_commands(&agent).await;
-      me.emit(HostMsg::Controls { controls: me.builtin_controls(), shapes: me.model_shapes(&agent), commands, agent, cwd: None });
+      me.emit(HostMsg::Controls { controls: me.builtin_controls(None), shapes: me.model_shapes(&agent), commands, agent, cwd: None });
       for s in me.live_sessions() {
         if s.agent != SELF_AGENT_ID {
           s.refresh_host_sidekick().await;
@@ -387,10 +387,11 @@ impl SessionManager {
   /// The built-in agent's configOptions as a new session of it gets them. They follow from its settings
   /// (`providers.json`), so they are worked out from the file rather than remembered from a session or probe that read
   /// an older one: a model added or switched off shows everywhere at once
-  fn builtin_controls(&self) -> Vec<ConfigControl> {
+  fn builtin_controls(&self, settings: Option<&TurnSettings>) -> Vec<ConfigControl> {
     use acpira_agent::acp::{Offers, SessionState, config_options};
     let config = acpira_agent::config::ConfigCache::new(self.data_root()).get();
-    let st = SessionState { approval: config.approval(), ..Default::default() };
+    // Preview the picked model's speed control: the provider default can offer boolean Fast or no speed at all.
+    let st = SessionState { model: settings.and_then(|s| s.config.get("model")).cloned(), approval: config.approval(), ..Default::default() };
     // The capabilities the engine's initialize declares (`transport/process.rs`), so the preview has the live shape
     let options = config_options(&config, &crate::model_catalog::current(), &st, Offers { booleans: true, sidekick: true });
     let mut controls = SessionControls::default();
@@ -402,7 +403,7 @@ impl SessionManager {
   /// The configOptions an agent offered most recently
   pub async fn known_controls(&self, agent: &str) -> Vec<ConfigControl> {
     if agent == SELF_AGENT_ID {
-      return self.builtin_controls();
+      return self.builtin_controls(None);
     }
     if let Some(p) = self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()) {
       return p.options.clone();
@@ -435,7 +436,7 @@ impl SessionManager {
       // The built-in agent's list comes from its settings, never from an older record
       let builtin = a.id == SELF_AGENT_ID;
       let mut options = if builtin {
-        self.builtin_controls()
+        self.builtin_controls(None)
       } else {
         self.state.lock().probed.get(&a.id).map(|p| p.options.clone()).unwrap_or_default()
       };
@@ -508,9 +509,9 @@ impl SessionManager {
 
   /// What a new session of this agent paints before session/new: the probe's or a stored session's options (the built-in
   /// agent's from its settings), and the modes a stored session showed (protocol modes are never probed)
-  pub(super) async fn known_start_controls(&self, agent: &str) -> SessionControls {
+  pub(super) async fn known_start_controls(&self, agent: &str, settings: Option<&TurnSettings>) -> SessionControls {
     let probed = if agent == SELF_AGENT_ID {
-      Some(self.builtin_controls())
+      Some(self.builtin_controls(settings))
     } else {
       self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()).map(|p| p.options.clone())
     };

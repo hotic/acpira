@@ -205,6 +205,24 @@ struct EngineModelTests {
     #expect(wire.sent.last?.contains(#""kind":"image""#) == true)
   }
 
+  @Test func theFirstSendCarriesUltraFastWithCreation() async throws {
+    let (model, wire) = try await connected()
+    let controls = #"{"options":[{"id":"model","name":"Model","category":"model","value":"sol","options":[{"id":"sol","name":"GPT-6.2 Sol"}]},{"id":"fast","name":"Fast","category":"model_config","value":"ultrafast","options":[{"id":"standard","name":"Off"},{"id":"fast","name":"Fast"},{"id":"ultrafast","name":"Ultra Fast"}]}]}"#
+    let picked = try JSONDecoder().decode(SessionControls.self, from: Data(controls.utf8))
+    model.newSession(agent: "fake", cwd: "/w", controls: picked, text: "go", attachments: [])
+    try await until { wire.types.last == "webviewMessage:newSession" }
+    let line = try #require(wire.sent.last)
+    let envelope = try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+    let message = try #require(envelope["message"] as? [String: Any])
+    let settings = try #require(message["settings"] as? [String: Any])
+    #expect(settings["config"] as? [String: String] == ["model": "sol", "fast": "ultrafast"])
+    push(wire, #"{"type":"session","session":{"id":"s2","agent":"fake","cwd":"/w","status":"starting","rev":0,"controls":\#(controls)}}"#)
+    try await until { wire.types.last == "webviewMessage:send" }
+    #expect(Array(wire.types.suffix(2)) == ["webviewMessage:newSession", "webviewMessage:send"])
+    let dock = dockSession(try #require(model.views["s2"]))
+    #expect(ModelChoices(controls: dock.controls, onSetConfig: { _, _ in }).speed?.value == "ultrafast")
+  }
+
   @Test func aNewSessionResendsThePickedEffortWhenChangingModelsEvenIfItMatchesTheStartupValue() async throws {
     let (model, wire) = try await connected()
     let picked = try JSONDecoder().decode(SessionControls.self, from: Data(#"{"options":[{"id":"model","name":"Model","category":"model","value":"gemini","options":[{"id":"startup","name":"Startup"},{"id":"gemini","name":"Gemini"}]},{"id":"effort","name":"Effort","category":"thought_level","value":"high","options":[{"id":"low","name":"Low"},{"id":"high","name":"High"}]}]}"#.utf8))

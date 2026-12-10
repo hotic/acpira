@@ -428,11 +428,11 @@ impl SessionManager {
         }
       }
       // A chat (project shells): a fresh folder of its own, unfiled
-      W::NewSession { agent, chat: Some(true), .. } if self.projects_of(Some(v)) => {
+      W::NewSession { agent, chat: Some(true), settings, .. } if self.projects_of(Some(v)) => {
         let dir = self.new_chat_folder().await?;
-        self.new_session_for(v, agent, None, None, Some(dir)).await?
+        self.start_session_for(v, agent, None, None, Some(dir), settings).await?
       }
-      W::NewSession { agent, category, cwd, .. } => self.new_session_for(v, agent, None, category, cwd).await?,
+      W::NewSession { agent, category, cwd, settings, .. } => self.start_session_for(v, agent, None, category, cwd, settings).await?,
       W::RenameSession { id, title } => self.rename_session(&id, &title).await?,
       W::SuggestSessionTitle { request_id, id } => {
         let m = self.clone();

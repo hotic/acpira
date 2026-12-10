@@ -144,6 +144,12 @@ impl SessionManager {
     category: Option<String>,
     cwd: Option<String>,
   ) -> BoxFuture<Result<()>> {
+    self.start_session_for(v, agent, account, category, cwd, None)
+  }
+
+  pub(super) fn start_session_for<'a>(
+    self: &'a Arc<Self>, v: &'a Arc<Viewer>, agent: Option<String>, account: Option<String>, category: Option<String>, cwd: Option<String>, draft: Option<TurnSettings>,
+  ) -> BoxFuture<Result<()>> {
     let me = self.clone();
     let v = v.clone();
     Box::pin(async move {
@@ -169,7 +175,8 @@ impl SessionManager {
       // "New session in this category": filed on the session itself before anything awaits, so a switch made while it
       // spawns can never move the filing onto whichever session the viewer shows by then
       let category = me.category_for(category, &cwd).flatten();
-      if let Some(cur) = me.current(&v)
+      // A draft awaits the id of the chat it creates; reusing the previous empty chat returns no new id.
+      if draft.is_none() && let Some(cur) = me.current(&v)
         && keep_empty(&cur, &id, acc.as_deref(), &cwd)
       {
         cur.sent_by(&v.sent_from());
@@ -186,7 +193,12 @@ impl SessionManager {
       }
       me.register_project(Some(&v), &cwd).await;
       // Inheritable settings are snapped before the session starts spawning
-      let last = me.last_settings(&id);
+      let last = me.last_settings(&id).unwrap_or_default();
+      let mut held = last.clone();
+      if let Some(draft) = draft {
+        held.config.extend(draft.config);
+        if draft.mode_id.is_some() { held.mode_id = draft.mode_id; }
+      }
       let s = AcpSession::fresh(&id, &cwd, me.session_deps(), acc);
       // Started from a page, it reads the settings of the page's machine from its first request
       s.sent_by(&v.sent_from());
@@ -195,10 +207,9 @@ impl SessionManager {
       if category.is_some() {
         s.set_category(category);
       }
-      s.preview_controls(&me.known_start_controls(&id).await, last.as_ref());
+      s.preview_controls(&me.known_start_controls(&id, Some(&held)).await, Some(&held));
       // Held even with nothing remembered: a pick made while the session starts then waits for the replay instead of
       // being dropped
-      let held = last.unwrap_or_default();
       s.hold_settings(&held);
       me.state.lock().live.insert(s.id.clone(), s.clone());
       me.set_active(&v, Some(s.id.clone()));
@@ -207,7 +218,8 @@ impl SessionManager {
       s.start().await;
       // A real session just read the current configOptions; the probe snapshot retires
       me.state.lock().probed.remove(&id);
-      let picked = s.adopt_controls(held).await;
+      // The holds override the inherited values. Their differences (including later clicks) are remembered as picks.
+      let picked = s.adopt_controls(last).await;
       me.remember_picked(&s, &picked);
       Ok(())
     })

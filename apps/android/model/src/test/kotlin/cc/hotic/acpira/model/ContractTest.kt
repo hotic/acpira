@@ -516,7 +516,7 @@ private object Samples {
     WebviewMsg.SetConfig("s1", "effort", "high", mapOf("model" to "m1")),
     WebviewMsg.SelectSession("s1"),
     WebviewMsg.DeselectSession("s1"),
-    WebviewMsg.NewSession("claude", "/w", chat = true, category = "c1"),
+    WebviewMsg.NewSession("claude", "/w", chat = true, category = "c1", settings = edit.settings),
     WebviewMsg.RenameSession("s1", "Renamed"),
     WebviewMsg.SuggestSessionTitle("t1", "s1"),
     WebviewMsg.DeleteSession("s1", "d1"),

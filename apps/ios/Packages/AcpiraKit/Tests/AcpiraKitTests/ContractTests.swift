@@ -591,7 +591,7 @@ enum ContractSamples {
     .setConfig(sessionId: "s1", configId: "effort", value: "high", also: ["model": "m1"]),
     .selectSession(id: "s1"),
     .deselectSession(id: "s1"),
-    .newSession(agent: "claude", category: "c1", cwd: "/w", chat: true),
+    .newSession(agent: "claude", category: "c1", cwd: "/w", chat: true, settings: edit.settings),
     .renameSession(id: "s1", title: "Renamed"),
     .suggestSessionTitle(requestId: "t1", id: "s1"),
     .deleteSession(id: "s1", requestId: "d1"),

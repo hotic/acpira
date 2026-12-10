@@ -325,7 +325,7 @@ impl SessionManager {
     let asked_on = match m {
       // The folder resolves as `new_session_for` resolves it: a page may name only a category, or nothing (the
       // current session's folder), and either may be a host's
-      W::NewSession { cwd, agent, category, chat } if *chat != Some(true) => {
+      W::NewSession { cwd, agent, category, chat, .. } if *chat != Some(true) => {
         if let Some(f) = self.new_session_folder(v, cwd.clone(), category.as_ref()).as_deref().and_then(parse_remote_folder) {
           let agent = agent.clone().unwrap_or_else(|| self.default_agent());
           if self.runs_here_on_ssh(&agent, &f.alias).await {
@@ -339,7 +339,11 @@ impl SessionManager {
       }
       _ => None,
     };
-    if let (W::NewSession { agent, category, .. }, Some((f, run))) = (m, asked_on) {
+    if let (W::NewSession { agent, category, settings, .. }, Some((f, run))) = (m, asked_on) {
+      let mut request = json!({ "type": "newSession", "agent": agent, "cwd": f.path });
+      if let Some(settings) = settings {
+        request["settings"] = json!(settings);
+      }
       let folder = local_folder(&f.alias, &f.path);
       self.register_project(Some(v), &folder).await;
       let category = category.clone().filter(|c| self.category_for(Some(c.clone()), &folder).is_some());
@@ -368,7 +372,7 @@ impl SessionManager {
           let mut asked = run.asked.lock();
           match asked.get_mut(&view_id) {
             Some(prev) if !prev.abandoned => {
-              if prev.agent != *agent || prev.cwd != folder {
+              if settings.is_some() || prev.agent != *agent || prev.cwd != folder {
                 prev.pending += 1;
               }
               prev.viewer = Arc::downgrade(v);
@@ -384,7 +388,7 @@ impl SessionManager {
             }
           }
         }
-        let sent = run.send_to_view(&view_id, json!({ "type": "newSession", "agent": agent, "cwd": f.path }));
+        let sent = run.send_to_view(&view_id, request);
         return Some(if sent { Ok(()) } else { Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &f.alias)]))) });
       }
       let view_id = run.next_view_id();
@@ -394,7 +398,7 @@ impl SessionManager {
       );
       run.open_view(&view_id, json!({ "sessionList": { "folders": [] } }));
       // The host's categories are its own: the new session starts unfiled there and is filed locally once its id lands
-      let sent = run.send_to_view(&view_id, json!({ "type": "newSession", "agent": agent, "cwd": f.path }));
+      let sent = run.send_to_view(&view_id, request);
       // An empty session this page left here (an agent run here, then one run on the host) goes, as `new_session_for`
       // drops it when the next one starts here
       if sent {

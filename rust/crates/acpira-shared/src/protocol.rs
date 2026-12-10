@@ -1265,6 +1265,9 @@ pub enum WebviewMsg {
     /// A project shell's chat: the engine makes a fresh folder under `<ACPIRA_HOME>/chats` and starts there (`cwd` ignored)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat: Option<bool>,
+    /// A new-session draft's picks to hold before the first view and replay before the first turn
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<TurnSettings>,
   },
   RenameSession {
     id: String,

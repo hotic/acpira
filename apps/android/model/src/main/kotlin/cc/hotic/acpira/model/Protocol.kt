@@ -309,11 +309,7 @@ data class EditTurnRequest(
     opt("turnId", turnId); put("text", text)
     put("retainedAttachments", buildJsonArray { retainedAttachments.forEach { add(it) } })
     put("attachments", drafts(attachments))
-    // TurnSettings.config is always on the wire (TypeScript requires it), even when empty
-    put("settings", buildJsonObject {
-      opt("modeId", settings.modeId)
-      put("config", buildJsonObject { settings.config.forEach { (k, v) -> put(k, v) } })
-    })
+    put("settings", settings.toJson())
     intent?.let { put("intent", it.name) }
   }
 }
@@ -599,7 +595,13 @@ sealed interface WebviewMsg {
   /** The list is on top or the app went to the background: the chat no longer counts as watched */
   data class DeselectSession(val id: String) : WebviewMsg
   /** category: file it under that category from the start; `chat`: a session in a fresh folder of its own, `cwd` ignored */
-  data class NewSession(val agent: AgentId? = null, val cwd: String? = null, val chat: Boolean? = null, val category: String? = null) : WebviewMsg
+  data class NewSession(
+    val agent: AgentId? = null,
+    val cwd: String? = null,
+    val chat: Boolean? = null,
+    val category: String? = null,
+    val settings: TurnSettings? = null,
+  ) : WebviewMsg
   data class RenameSession(val id: String, val title: String) : WebviewMsg
   /**
    * A title for the session from its conversation, written by the model; answered with suggestSessionTitleResult
@@ -857,7 +859,10 @@ sealed interface WebviewMsg {
       }
       is SelectSession -> put("id", m.id)
       is DeselectSession -> put("id", m.id)
-      is NewSession -> { opt("agent", m.agent); opt("category", m.category); opt("cwd", m.cwd); m.chat?.let { put("chat", it) } }
+      is NewSession -> {
+        opt("agent", m.agent); opt("category", m.category); opt("cwd", m.cwd); m.chat?.let { put("chat", it) }
+        m.settings?.let { put("settings", it.toJson()) }
+      }
       is RenameSession -> { put("id", m.id); put("title", m.title) }
       is SuggestSessionTitle -> { put("requestId", m.requestId); put("id", m.id) }
       is DeleteSession -> { put("id", m.id); opt("requestId", m.requestId) }
@@ -937,6 +942,12 @@ sealed interface WebviewMsg {
       "terminalClose", "terminalKill", "connections", "localDir", "providers", "providerAction", "providerProbe", "usage",
     )
   }
+}
+
+// TurnSettings.config is always on the wire (TypeScript requires it), even when empty.
+private fun TurnSettings.toJson(): JsonObject = buildJsonObject {
+  opt("modeId", modeId)
+  put("config", buildJsonObject { config.forEach { (k, v) -> put(k, v) } })
 }
 
 private fun drafts(list: List<Draft>): JsonArray = buildJsonArray { list.forEach { add(it.toJson()) } }

@@ -202,7 +202,7 @@ impl Api {
         if m.registry().try_get(agent).is_none() {
           return Err(bad(format!("no agent `{agent}`")));
         }
-        let controls = serde_json::to_value(m.known_start_controls(agent).await).map_err(|e| RpcError::internal(e.to_string()))?;
+        let controls = serde_json::to_value(m.known_start_controls(agent, None).await).map_err(|e| RpcError::internal(e.to_string()))?;
         Ok(json!({ "controls": controls }))
       }
       "ui/toast" => {

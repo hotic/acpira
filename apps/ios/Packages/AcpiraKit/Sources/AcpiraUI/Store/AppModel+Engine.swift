@@ -460,14 +460,15 @@ extension AppModel {
     let start = agent ?? ""
     // A chat gets a fresh folder of its own from the engine; an engine that is no project shell ignores the flag and
     // starts it in its default folder
+    let settings = controls.map(captureTurnSettings)
     if startsChat(cwd) {
-      post(.newSession(agent: start.isEmpty ? nil : start, chat: true))
+      post(.newSession(agent: start.isEmpty ? nil : start, chat: true, settings: settings))
     } else {
-      post(.newSession(agent: start.isEmpty ? nil : start, cwd: cwd.isEmpty ? nil : cwd))
+      post(.newSession(agent: start.isEmpty ? nil : start, cwd: cwd.isEmpty ? nil : cwd, settings: settings))
     }
   }
 
-  /// The picks a new session's screen made where they differ from what the engine started it with
+  /// Older engines ignore `newSession.settings`: replay differences against the session they made.
   private func apply(_ picked: SessionControls, over made: SessionControls, to id: String) {
     if let mode = picked.modeId, mode != made.modeId, made.modes.contains(where: { $0.id == mode }) {
       post(.setMode(sessionId: id, id: mode))

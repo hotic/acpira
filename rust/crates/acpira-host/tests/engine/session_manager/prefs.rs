@@ -248,6 +248,44 @@ async fn remembered_choices_show_from_the_first_frame_and_a_prompt_waits_for_the
   m.dispose().await;
 }
 
+// The provider default has no speed control. Neither it nor the previous session's Fast may leak into the
+// first frames or the first model request of a mobile draft that picked Ultra Fast.
+#[tokio::test(flavor = "multi_thread")]
+async fn draft_speed_survives_the_first_send_and_switching_back() {
+  let root = tempfile::tempdir().unwrap();
+  let home = root.path().join("lease-home");
+  let server = acpira_agent::mock::MockModel::start();
+  std::fs::create_dir_all(&home).unwrap();
+  std::fs::write(home.join("providers.json"), json!({ "version": 1, "fastModel": "off", "providers": [{
+    "id": "mock", "format": "openai-chat", "baseUrl": server.base_url(), "models": [{ "id": "plain" }, { "id": "gpt-6.2-astra" }]
+  }] }).to_string()).unwrap();
+  std::fs::write(home.join("secrets.json"), json!({ "acpira.provider.mock": "test" }).to_string()).unwrap();
+  let opts = Opts::with_agents(json!({ "acpira": { "name": "Acpira", "command": env!("CARGO_BIN_EXE_acpira"), "args": ["agent", "--home", home] } }), "acpira");
+  let m = Mgr::new(root.path(), opts);
+  m.init().await;
+  let mut ids = vec![];
+  for (tier, wire) in [("fast", "priority"), ("ultrafast", "ultrafast")] {
+    let opening = m.spawn_handle(json!({ "type": "newSession", "settings": { "config": { "model": "mock/gpt-6.2-astra", "fast": tier } } }));
+    until(|| m.active_id().is_some_and(|id| !ids.contains(&id)), 5000).await;
+    let id = m.active_id().unwrap();
+    server.push(acpira_agent::mock::text("done"));
+    m.handle(json!({ "type": "send", "sessionId": id, "text": "hello" })).await;
+    opening.await.unwrap();
+    until(|| m.active().is_some_and(|a| a["running"] == false && turns_len(Some(a)) == 2), 5000).await;
+    let frames: Vec<Value> = m.events.lock().unwrap().iter().filter(|e| e["type"] == "session" && e["session"]["id"] == id).map(|e| e["session"].clone()).collect();
+    assert!(frames.iter().any(|f| f["status"] == "starting"));
+    for frame in frames { assert_eq!(option_value(&frame, "fast"), tier, "status {}", frame["status"]); }
+    assert_eq!(server.requests()[ids.len()].body["service_tier"], wire);
+    assert_eq!(m.m.last_settings("acpira").unwrap().config["fast"], tier);
+    ids.push(id);
+  }
+  for (id, tier) in ids.iter().zip(["fast", "ultrafast"]) {
+    m.handle(json!({ "type": "selectSession", "id": id })).await;
+    assert_eq!(option_value(&m.active().unwrap(), "fast"), tier);
+  }
+  m.dispose().await;
+}
+
 // A new-session screen sends its picks as soon as the session appears, while the agent still starts: they replace the
 // remembered values the replay sets, the first prompt runs under them, and they are remembered like any pick
 #[tokio::test(flavor = "multi_thread")]

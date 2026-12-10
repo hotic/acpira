@@ -272,7 +272,7 @@ impl SessionManager {
     // over before the spawn (held, so a prompt sent while it spawns waits for them), adopted once it is up
     let last = target.as_ref().and_then(|id| self.last_settings(id));
     if let Some(id) = &target {
-      s.preview_controls(&self.known_start_controls(id).await, last.as_ref());
+      s.preview_controls(&self.known_start_controls(id, last.as_ref()).await, last.as_ref());
       if let Some(last) = &last {
         s.hold_settings(last);
       }
