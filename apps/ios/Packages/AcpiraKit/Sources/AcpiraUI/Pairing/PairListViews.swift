@@ -1,6 +1,9 @@
 import AcpiraDesign
 import AcpiraSync
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 // The session list's side of pairing: the bar title's menu of computers (it switches computers or adds one), the page
 // that stands in for the list while there is nothing to list (no computer, connecting, offline, removed), and the root
@@ -95,6 +98,11 @@ struct PairHeroList: View {
           guard pairing.selected != nil, pairing.link != .failed(.revoked) else { return }
           await pairing.manualRefresh {}
         }
+      } else if let error = pairing.loadError {
+        PairHeroPlacement {
+          PairHero(symbol: "lock.fill", line: error, action: t("mobile.pair.retry"),
+                   onAction: { Task { await pairing.loadWhenUnlocked() } })
+        }
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -153,6 +161,16 @@ struct PairHeroList: View {
   }
 }
 
+private extension PairingModel {
+  /// A real app scene can arrive before its protected files and preferences. Unlock or activation tries again.
+  func loadWhenUnlocked() async {
+    #if os(iOS)
+    guard UIApplication.shared.isProtectedDataAvailable else { return }
+    #endif
+    await load()
+  }
+}
+
 /// On the root: loads the paired computers, raises the add-computer sheet, and takes `acpira://pair/…` links opened from
 /// outside the app (the camera app, AirDrop, a tapped link), which the sheet confirms before pairing
 struct PairingLayer: ViewModifier {
@@ -171,12 +189,21 @@ struct PairingLayer: ViewModifier {
         }
         .onOpenURL { url in pairing.open(url) }
         .task {
-          await pairing.load()
+          await pairing.loadWhenUnlocked()
           await popup(pairing)
         }
         .onChange(of: scenePhase) { _, phase in
-          if phase == .active { Task { await pairing.refreshPresence() } }
+          if phase == .active {
+            Task {
+              if pairing.loaded { await pairing.refreshPresence() } else { await pairing.loadWhenUnlocked() }
+            }
+          }
         }
+        #if os(iOS)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+          Task { await pairing.loadWhenUnlocked() }
+        }
+        #endif
     } else {
       content
     }

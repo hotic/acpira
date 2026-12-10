@@ -78,7 +78,9 @@ final class ScriptedService: PairingService, @unchecked Sendable {
   func clearScript() { script.withLock { $0.removeAll() } }
   private let failed = Mutex(0)
 
-  func computers() async -> [PairedComputer] {
+  let listLocked = Mutex(false)
+  func computers() async throws -> [PairedComputer] {
+    if listLocked.withLock({ $0 }) { throw CocoaError(.fileReadNoPermission) }
     var current = computer
     current.version = cachedVersion.withLock { $0 }
     return [current] + (other.map { [$0] } ?? [])
@@ -156,6 +158,24 @@ struct PairingModelTests {
   func until(_ done: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     while !done(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
+  }
+
+  @Test func aLockedListIsNotFirstRunAndUnlockDialsJustOnce() async throws {
+    let service = ScriptedService([])
+    let pairing = PairingModel(service: service, remembers: false)
+    service.listLocked.withLock { $0 = true }
+    await pairing.load()
+    #expect(!pairing.loaded && pairing.loadError != nil)
+    #expect(service.dials == 0)
+
+    service.listLocked.withLock { $0 = false }
+    async let unlock: Void = pairing.load()
+    async let active: Void = pairing.load()
+    _ = await (unlock, active)
+    try await until { pairing.link == .online(.relay) }
+    #expect(pairing.loaded && pairing.loadError == nil)
+    #expect(pairing.selected?.id == service.computer.id)
+    #expect(pairing.link == .online(.relay) && service.dials == 1)
   }
 
   @Test func aConnectionRefreshesTheComputerVersionAndKeepsItOffline() async throws {

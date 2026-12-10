@@ -45,10 +45,26 @@ import Testing
   let b = PairedComputer(id: "b", name: "Air", pairedAt: Date(timeIntervalSince1970: 2_000), version: "2.0.11")
   try store.save([a, b])
   let service = RemotePairingService(directory: dir, keys: MemoryIdentityStore(), relays: .off, observesLifecycle: false)
-  #expect(await service.computers() == [b, a], "versions survive a relaunch; older entries need none")
+  #expect(try await service.computers() == [b, a], "versions survive a relaunch; older entries need none")
   #expect(throws: PairingError.invalidLink) { try service.computerName(link: "acpira://pair/nope") }
   await service.remove("b")
-  #expect(store.load() == [a])
+  #expect(try store.load() == [a])
+}
+
+@Test func anUnreadableComputerListIsRetriedInTheSameProcess() async throws {
+  let dir = FileManager.default.temporaryDirectory.appending(path: "acpira-remote-\(UUID().uuidString)")
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let store = ComputerStore(directory: dir)
+  #expect(try store.load().isEmpty, "a missing file is a new install")
+  let mac = PairedComputer(id: "mac", name: "Studio", pairedAt: Date(timeIntervalSince1970: 1_000))
+  try store.save([mac])
+  // Deny this process the first read, as file protection does until the first unlock after a reboot.
+  try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: store.file.path)
+  let service = RemotePairingService(directory: dir, keys: MemoryIdentityStore(), relays: .off, observesLifecycle: false)
+  await #expect(throws: CocoaError.self) { _ = try await service.computers() }
+  await service.remove("unknown") // Must not overwrite pairings we have not been able to read.
+  try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: store.file.path)
+  #expect(try await service.computers() == [mac])
 }
 
 @Test func aComputerNobodyAnswersForIsOffline() async throws {
@@ -80,7 +96,7 @@ func pairsWithALocalGatewayAndReachesItsEngine() async throws {
   let named = try service.computerName(link: link)
   let computer = try await service.pair(link: link)
   #expect(computer.name == named)
-  #expect(await service.computers() == [computer])
+  #expect(try await service.computers() == [computer])
   #expect(!computer.addrs.isEmpty)
   await #expect(throws: PairingError.closed) { _ = try await service.pair(link: link) }
   let presence = await service.presence(of: computer)
@@ -90,7 +106,7 @@ func pairsWithALocalGatewayAndReachesItsEngine() async throws {
   }
   let probedVersion = try #require(await service.computers().first?.version)
   #expect(!probedVersion.isEmpty)
-  #expect(ComputerStore(directory: dir).load().first?.version == probedVersion)
+  #expect(try ComputerStore(directory: dir).load().first?.version == probedVersion)
 
   let connection = try await service.connect(computer)
   let hello = Hello(requestId: "swift-test", client: ClientInfo(name: "acpira-ios", version: "0", capabilities: EngineClient.capabilities),
@@ -118,7 +134,7 @@ func pairsWithALocalGatewayAndReachesItsEngine() async throws {
   watchdog.cancel()
   #expect(connected?.protocolVersion == SidecarProtocol.version)
   #expect(connected?.sidecar.version == probedVersion, "the reported version belongs to the remote engine, not this app")
-  #expect(await service.computers().first?.version == probedVersion)
+  #expect(try await service.computers().first?.version == probedVersion)
   #expect(listed, "the view's init arrived through the gateway")
 
   var paths = connection.paths().makeAsyncIterator()
@@ -622,7 +638,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool, timeou
     relayTokens: [RelayToken(url: "https://own.example/", token: "secret-tok")]
   ))
   await waitUntil {
-    store.load().first?.addrs == ["192.168.1.99:41641"]
+    (try? store.load().first?.addrs) == ["192.168.1.99:41641"]
   }
   let persisted = try #require(store.load().first)
   #expect(persisted.relay == "https://relay.example/")

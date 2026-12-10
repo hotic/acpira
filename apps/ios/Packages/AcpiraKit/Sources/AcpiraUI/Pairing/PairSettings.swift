@@ -108,8 +108,8 @@ struct PairSettingsHooks: ViewModifier {
       .navigationDestination(for: PairedComputer.self) { PairComputerDetail(computer: $0, pairing: pairing).backWithoutMenu() }
       .navigationDestination(item: $shown) { PairComputerDetail(computer: $0, pairing: pairing).backWithoutMenu() }
       .sheet(isPresented: Bindable(pairing).addOpen) { PairSheet() }
-      .task {
-        while !pairing.loaded { try? await Task.sleep(for: .milliseconds(50)) }
+      .task(id: pairing.loaded) {
+        guard pairing.loaded else { return }
         if initialPopup == "pair.computer" { shown = pairing.selected }
         await pairing.refreshPresence()
       }

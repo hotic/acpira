@@ -56,7 +56,8 @@ public actor RemotePairingService: PairingService {
   private let networkProbeMs: UInt64
   private let now: @Sendable () -> ContinuousClock.Instant
   private let watchesNetwork: Bool
-  private var list: [PairedComputer]
+  private var list: [PairedComputer] = []
+  private var listLoaded = false
   private var node: Node?
   private var starting: Task<Node, any Error>?
   /// Rebuild the node on the way back from the background (it was in use before)
@@ -104,7 +105,6 @@ public actor RemotePairingService: PairingService {
        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now },
        makeNode: @escaping NodeFactory = { try await startNode(secret: $0, relays: $1) }) {
     store = ComputerStore(directory: directory ?? ComputerStore.defaultDirectory())
-    list = store.load()
     self.keys = keys
     self.relays = relays
     self.device = device
@@ -127,8 +127,16 @@ public actor RemotePairingService: PairingService {
 
   // MARK: PairingService
 
-  public func computers() -> [PairedComputer] {
-    list.sorted { $0.pairedAt > $1.pairedAt }
+  /// The process may start before the first unlock. Cache only a successful read, also before any pairing can write.
+  private func loadList() throws {
+    guard !listLoaded else { return }
+    list = try store.load()
+    listLoaded = true
+  }
+
+  public func computers() throws -> [PairedComputer] {
+    try loadList()
+    return list.sorted { $0.pairedAt > $1.pairedAt }
   }
 
   public nonisolated func computerName(link: String) throws -> String {
@@ -172,6 +180,7 @@ public actor RemotePairingService: PairingService {
   }
 
   public func remove(_ id: String) {
+    guard (try? loadList()) != nil else { return }
     cancelPresence(for: id)
     list.removeAll { $0.id == id }
     try? store.save(list)
@@ -457,6 +466,7 @@ public actor RemotePairingService: PairingService {
 
   private func liveNode() async throws -> Node {
     if background { throw ConnectionError.suspended }
+    try loadList()
     watchSystem()
     if let node { return node }
     if let starting { return try await starting.value }

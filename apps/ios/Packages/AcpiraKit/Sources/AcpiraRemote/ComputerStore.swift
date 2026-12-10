@@ -15,9 +15,12 @@ struct ComputerStore {
     file = directory.appending(path: "computers.json")
   }
 
-  func load() -> [PairedComputer] {
-    guard let data = try? Data(contentsOf: file) else { return [] }
-    return (try? Self.decoder.decode([PairedComputer].self, from: data)) ?? []
+  func load() throws -> [PairedComputer] {
+    do {
+      return try Self.decoder.decode([PairedComputer].self, from: Data(contentsOf: file))
+    } catch CocoaError.fileReadNoSuchFile {
+      return [] // First install. A protected or unreadable file may still hold every pairing.
+    }
   }
 
   func save(_ computers: [PairedComputer]) throws {

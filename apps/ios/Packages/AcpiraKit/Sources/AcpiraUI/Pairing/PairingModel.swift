@@ -36,8 +36,9 @@ final class PairingModel {
   let camera: PairCamera
   /// Paired computers, most recently paired first
   private(set) var computers: [PairedComputer] = []
-  /// The service answered once
+  /// The service returned the list at least once (including a genuinely empty list).
   private(set) var loaded = false
+  private(set) var loadError: String?
   /// What a probe (or the followed computer's live wire) last said about each computer
   private(set) var presence: [String: Presence] = [:]
   private(set) var link: PairLink = .idle
@@ -141,7 +142,6 @@ final class PairingModel {
     self.camera = camera
     self.remembers = remembers
     self.timing = timing
-    selectedId = remembers ? UserDefaults.standard.string(forKey: Self.selectedKey) : nil
   }
 
   isolated deinit {
@@ -158,9 +158,21 @@ final class PairingModel {
 
   /// Reads the paired computers, probes them and dials the followed one
   func load() async {
-    startNetworkObserver()
-    computers = await service.computers()
+    guard !loaded else { return }
+    do {
+      let list = try await service.computers()
+      // Unlock, scene activation and the initial task can all request the first load; only one starts the dial.
+      guard !loaded, !Task.isCancelled else { return }
+      computers = list
+    } catch {
+      if !loaded, !Task.isCancelled { loadError = error.localizedDescription }
+      return
+    }
+    if remembers { selectedId = UserDefaults.standard.string(forKey: Self.selectedKey) }
+    loadError = nil
     loaded = true
+    startNetworkObserver()
+    guard front else { return }
     connectSelected()
     await refreshPresence()
   }
@@ -185,6 +197,7 @@ final class PairingModel {
   /// its own dial or wire is up: the gateway keeps one connection per device, so a probe landing after the dial
   /// replaced the app's wire
   func refreshPresence() async {
+    guard loaded else { return }
     if let resumingTask { await resumingTask.value }
     let service = service
     let probing = computers.filter { !($0.id == selected?.id && wired) }
@@ -195,7 +208,7 @@ final class PairingModel {
       return out
     }
     for (id, state) in probed where !(id == selected?.id && link != .idle && link != .connecting) { presence[id] = state }
-    computers = await service.computers()
+    if let updated = try? await service.computers() { computers = updated }
   }
 
   /// The followed computer is being dialed or its wire is up
@@ -398,13 +411,13 @@ final class PairingModel {
       }
       do {
         let wire = try await service.connect(computer)
-        let updated = await service.computers()
+        let updated = try? await service.computers()
         guard !Task.isCancelled, selected?.id == computer.id, front else {
           wire.close()
           if !front, selected?.id == computer.id, connection == nil, link == .connecting { link = .idle }
           return
         }
-        computers = updated
+        if let updated { computers = updated }
         diagnosis = nil
         connection = wire
         wiredAt = .now
@@ -564,7 +577,7 @@ final class PairingModel {
 
   /// A pairing finished: the list follows the new computer at once, so its wire is up by the time the sheet goes
   func paired(_ computer: PairedComputer) async {
-    computers = await service.computers()
+    if let updated = try? await service.computers() { computers = updated }
     if !computers.contains(where: { $0.id == computer.id }) { computers.insert(computer, at: 0) }
     selectedId = computer.id
     if remembers { UserDefaults.standard.set(computer.id, forKey: Self.selectedKey) }

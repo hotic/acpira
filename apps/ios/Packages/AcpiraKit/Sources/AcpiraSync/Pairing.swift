@@ -185,8 +185,8 @@ public struct PushTarget: Equatable, Sendable {
 }
 
 public protocol PairingService: AnyObject, Sendable {
-  /// Paired computers, most recently paired first
-  func computers() async -> [PairedComputer]
+  /// Paired computers, most recently paired first. An unreadable store throws so first-run UI waits for a real list.
+  func computers() async throws -> [PairedComputer]
   /// The computer a link names, for the confirmation step before pairing; throws `.invalidLink`
   func computerName(link: String) throws -> String
   /// Pair through a scanned QR code or a pasted link
