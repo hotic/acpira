@@ -392,8 +392,8 @@ struct GooChip<Glyph: View>: View {
   var deeper: Binding<String?>? = nil
   /// The beans are tucked into the chip while they trade for another level's (`LiquidControls.enter`)
   var held = false
-  /// Steps back out of `deeper` (the same trade, the other way)
-  var leave: (() -> Void)? = nil
+  /// The nested picker owns its route: a panel may have been opened from another panel or directly from the chip.
+  var backInside: (() -> Void)? = nil
   var pieces: [GooPiece]
   @ViewBuilder var glyph: () -> Glyph
   @Environment(\.motionEnabled) private var motion
@@ -435,8 +435,8 @@ struct GooChip<Glyph: View>: View {
   /// One level back: an open panel into its bean, a deeper level's beans for the chip's own, else the beans into the
   /// chip
   private func back() {
+    if deeper?.wrappedValue != nil, let backInside { return backInside() }
     if stage > 0 { return withAnimation(motion ? Motion.gooSpring : nil) { stage = 0 } }
-    if deeper?.wrappedValue != nil, let leave { return leave() }
     set(nil)
   }
 

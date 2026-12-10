@@ -66,16 +66,20 @@ struct Loop<Content: View, Moved: View>: View {
   @Environment(\.scenePhase) private var phase
 
   var body: some View {
-    LoopRun(period: period, shape: shape, content: content, move: move)
-      .id(run)
-      .transition(.identity)
-      .onAppear {
-        if armed { restart() }
-        armed = true
-      }
-      .onChange(of: phase) { old, now in
-        if old != .active, now == .active, armed { restart() }
-      }
+    // The appearance observer needs a stable parent: on iOS 18 replacing the keyed child can otherwise fire
+    // onAppear again, incrementing run until SwiftUI stops returning to the main run loop.
+    ZStack {
+      LoopRun(period: period, shape: shape, content: content, move: move)
+        .id(run)
+        .transition(.identity)
+    }
+    .onAppear {
+      if armed { restart() }
+      armed = true
+    }
+    .onChange(of: phase) { old, now in
+      if old != .active, now == .active, armed { restart() }
+    }
   }
 
   private func restart() {

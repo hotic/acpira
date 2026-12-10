@@ -123,6 +123,8 @@ struct LiquidControls: View {
   /// The CLI whose models the sidekick's model bean lists, once one was picked from its agent bean; nil: the picked
   /// sidekick's CLI
   @State private var browse: String?
+  /// An unconfigured sidekick opens its first list straight from the lead's beans, skipping the settings level.
+  @State private var skippedSidekickSettings = false
 
   /// The value of `deeper` while the sidekick's beans are out
   static let sidekickLevel = "sidekick"
@@ -133,7 +135,7 @@ struct LiquidControls: View {
     let beans = nested ? (c.fusion != nil ? [fusionModelBean(c, sidekick: true)] : sidekickBeans(c)) : beans(c)
     let inside = stage > 0 || deeper != nil
     if !beans.isEmpty {
-      GooChip(id: "model", open: $open, stage: $stage, deeper: $deeper, held: held, leave: { enter(nil) },
+      GooChip(id: "model", open: $open, stage: $stage, deeper: $deeper, held: held, backInside: backFromSidekick,
               pieces: GooColumn.pieces(beans, room: room, motion: motion, stage: $stage)) {
         // The model's mark alone, large; Fast shows as a bolt on its shoulder. Open, it is the way back: × over the
         // beans, ‹ over a panel
@@ -367,12 +369,11 @@ struct LiquidControls: View {
   /// sidekick's own (`sidekickBeans`)
   private func sidekickBean(_ sk: ConfigControl, picked: ModelFamily?) -> GooBean {
     let pickedOpt = Self.picked(sk)
-    // None yet, with models from two or more CLIs: the tap goes straight to the CLI list, not to a lone agent bean
-    let toAgents = pickedOpt == nil && ComposerControls.sidekickClis(sk.options).count > 1
+    // With no sidekick the first panel is the CLI list, or the models directly for a single CLI.
     return GooBean(key: "sidekick", title: t("composer.sidekick"),
                    glyph: AnyView(SidekickMark(picked: pickedOpt).foregroundStyle(Palette.fg1)),
                    caption: AnyView(GooCaption(text: picked?.name ?? pickedOpt?.name ?? t("composer.sidekickNone"), note: t("composer.sidekickHint"))),
-                   tap: { enter(Self.sidekickLevel, opening: toAgents ? 1 : 0) })
+                   tap: { enter(Self.sidekickLevel, opening: pickedOpt == nil ? 1 : 0) })
   }
 
   /// The sidekick's own beans, as the lead's read: its model (families grouped identically to the lead, with None first
@@ -410,8 +411,7 @@ struct LiquidControls: View {
       let noneRow = GooRow(name: t("composer.sidekickNone"), checked: picked == nil) {
         SidekickRowGlyph(option: nil, size: Metrics.iconCtl)
       } action: {
-        onSetConfig(sk.id, ComposerControls.noSidekick)
-        fold()
+        pickSidekick(sk.id, ComposerControls.noSidekick)
       }
       .id(ComposerControls.noSidekick)
       let familyRow = { (f: ModelFamily) in
@@ -420,8 +420,7 @@ struct LiquidControls: View {
         return GooRow(name: f.name, checked: checked) {
           VendorMark(brand: f.brand, name: f.name, size: Metrics.iconCtl)
         } action: {
-          onSetConfig(sk.id, target)
-          fold()
+          pickSidekick(sk.id, target)
         }
         .id(f.key)
       }
@@ -497,9 +496,7 @@ struct LiquidControls: View {
                      GooRow(name: t("composer.sidekickNone"), checked: picked == nil) {
                        SidekickRowGlyph(option: nil, size: Metrics.iconCtl)
                      } action: {
-                       onSetConfig(sk.id, none)
-                       browse = nil
-                       fold()
+                       pickSidekick(sk.id, none)
                      }
                      .id(none)
                      ForEach(clis) { cli in
@@ -528,6 +525,7 @@ struct LiquidControls: View {
   /// Without motion it swaps at once
   private func enter(_ level: String?, opening: Int = 0) {
     browse = nil
+    skippedSidekickSettings = opening > 0
     guard motion else {
       stage = opening
       deeper = level
@@ -546,6 +544,30 @@ struct LiquidControls: View {
         held = false
         stage = opening
       }
+    }
+  }
+
+  /// Retrace the route actually taken: models reached through a CLI return to its list, while a panel opened
+  /// directly from an existing sidekick's settings folds back into those settings (including Fusion's model).
+  private func backFromSidekick() {
+    if stage == 2, browse != nil {
+      withAnimation(motion ? Motion.gooSpring : nil) {
+        browse = nil
+        stage = 1
+      }
+    } else if stage == 0 || skippedSidekickSettings {
+      enter(nil)
+    } else {
+      fold()
+    }
+  }
+
+  /// Only a model or an explicit None commits the switch. Keep the closing level intact as it shrinks home.
+  private func pickSidekick(_ control: String, _ value: String) {
+    onSetConfig(control, value)
+    withAnimation(motion ? Motion.gooSpring : nil) {
+      open = nil
+      stage = 0
     }
   }
 

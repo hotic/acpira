@@ -7,7 +7,7 @@ import SwiftUI
 // carry the chip attribute too, and a TextRenderer paints one rounded rect behind each run of chip glyphs per line.
 
 /// Marks the glyphs that sit on an inline code chip
-struct InlineCodeChip: TextAttribute {}
+nonisolated struct InlineCodeChip: TextAttribute {}
 
 /// The destination on a rendered run, including each fragment of a link that wraps.
 struct InlineLink: TextAttribute {
@@ -102,17 +102,21 @@ struct InlineCodeRenderer: TextRenderer {
   }
 }
 
-private func hasChip(_ line: Text.Layout.Line) -> Bool {
+nonisolated private func hasChip(_ line: Text.Layout.Line) -> Bool {
   line.contains { $0[InlineCodeChip.self] != nil }
 }
 
-/// The height chip lines add to a laid-out paragraph
-private func chipGrowth(_ layouts: [Text.LayoutKey.AnchoredLayout], _ growth: (top: CGFloat, bottom: CGFloat)) -> CGFloat {
-  let extra = growth.top + growth.bottom
-  // Most paragraphs have no code. Walking their glyph runs on every hosted layout cannot add any height.
-  guard extra > 0 else { return 0 }
-  let lines = layouts.reduce(0) { n, anchored in n + anchored.layout.filter(hasChip).count }
-  return CGFloat(lines) * extra
+private extension View {
+  /// Layout preferences can arrive on SwiftUI's render thread. Capture the thread-safe State storage, not the
+  /// main-actor view: deferring this measurement made the row grow after it was placed and shifted the transcript.
+  nonisolated func measureChipLines(_ growth: (top: CGFloat, bottom: CGFloat), extra: State<CGFloat>) -> some View {
+    onPreferenceChange(Text.LayoutKey.self) { @Sendable layouts in
+      let lines = layouts.reduce(0) { $0 + $1.layout.filter(hasChip).count }
+      let total = CGFloat(lines) * (growth.top + growth.bottom)
+      if extra.wrappedValue != total { extra.wrappedValue = total }
+    }
+    .padding(.bottom, extra.wrappedValue)
+  }
 }
 
 struct InlineText: View {
@@ -213,12 +217,7 @@ private struct ChippedInlineParagraph: View {
       .fixedSize(horizontal: false, vertical: true)
     let measured = Group {
       if needsMeasure {
-        base
-          .onPreferenceChange(Text.LayoutKey.self) { layouts in
-            let total = chipGrowth(layouts, growth)
-            MainActor.assumeIsolated { if extra != total { extra = total } }
-          }
-          .padding(.bottom, extra)
+        base.measureChipLines(growth, extra: _extra)
       } else {
         base
       }
@@ -302,14 +301,7 @@ private struct LiveInlineText: View {
       .fixedSize(horizontal: false, vertical: true)
     let measured = Group {
       if needsMeasure {
-        base
-          .onPreferenceChange(Text.LayoutKey.self) { layouts in
-            let total = chipGrowth(layouts, growth)
-            // In this pass, not a task's hop later: the paragraph then grew after its row was measured and placed, and
-            // a chat just opened slid by the chip lines' growth
-            MainActor.assumeIsolated { if extra != total { extra = total } }
-          }
-          .padding(.bottom, extra)
+        base.measureChipLines(growth, extra: _extra)
       } else {
         base
       }
