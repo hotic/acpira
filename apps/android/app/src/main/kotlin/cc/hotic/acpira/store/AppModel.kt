@@ -387,14 +387,14 @@ class AppModel(
     if (!listInSidebar) return push(screen)
     val left = path.lastOrNull { it is Screen.Chat } as Screen.Chat?
     path.clear()
-    if (left != null && left != screen) post(WebviewMsg.DeselectSession(left.id))
+    if (left != null && left != screen) unwatch(left.id)
     push(screen)
   }
 
   /** The top screen goes; a chat left for the list stops counting as watched */
   fun pop() {
     val top = path.removeLastOrNull() ?: return
-    if (top is Screen.Chat && path.none { it is Screen.Chat }) post(WebviewMsg.DeselectSession(top.id))
+    if (top is Screen.Chat && path.none { it is Screen.Chat }) unwatch(top.id)
     path.lastOrNull()?.let { if (it is Screen.Chat) select(it.id) }
   }
 
@@ -412,7 +412,7 @@ class AppModel(
     // its notice); back in front it is selected again (apps/ios AppModel `setAway` / `syncWatching`)
     if (background) {
       holdClock()
-      if (connection == Connection.Live) onScreenChat()?.let { post(WebviewMsg.DeselectSession(it)) }
+      if (connection == Connection.Live) onScreenChat()?.let(::unwatch)
     } else if (connection == Connection.Live) onScreenChat()?.let {
       select(it)
       // The engine drops the observed child with its session: the inspector on screen follows it again
@@ -473,8 +473,15 @@ class AppModel(
     if (!live) return
     // A new pick is a new try
     unavailable.remove(id)
-    feed.select(id, summary(id))?.let { views[id] = it }
+    val preview = feed.select(id, summary(id))
+    // The feed can retain a running view as a patch base without showing its stale reply.
+    if (preview == null) views.remove(id) else views[id] = preview
     post(WebviewMsg.SelectSession(id))
+  }
+
+  private fun unwatch(id: String) {
+    feed.leave()
+    post(WebviewMsg.DeselectSession(id))
   }
 
   // Actions
@@ -972,6 +979,10 @@ class AppModel(
         // kept off screen grows in the feed, which `select` reads
         (feed.receive(message) as? SessionFeed.Outcome.Show)?.view?.let { views[it.id] = it }
       }
+      is HostMsg.MalformedSessionUpdate -> {
+        message.id?.let(::earlierAnswered)
+        present(message)
+      }
       is HostMsg.Patch, HostMsg.NoSession -> present(message)
       is HostMsg.SessionUnavailable -> if (views[message.id] == null) unavailable[message.id] = message.reason
       is HostMsg.LocalDir -> folders.receive(message)
@@ -1078,22 +1089,6 @@ class AppModel(
     if (shown != onScreen && onScreen != null) post(WebviewMsg.SelectSession(onScreen))
   }
 
-  private fun sessionOf(action: WebviewMsg): String? = when (action) {
-    is WebviewMsg.Send -> action.sessionId
-    is WebviewMsg.Stop -> action.sessionId
-    is WebviewMsg.Permission -> action.sessionId
-    is WebviewMsg.Answer -> action.sessionId
-    is WebviewMsg.SendQueued -> action.sessionId
-    is WebviewMsg.SetMode -> action.sessionId
-    is WebviewMsg.SetConfig -> action.sessionId
-    is WebviewMsg.BuildPlan -> action.sessionId
-    is WebviewMsg.SteerQueued -> action.sessionId
-    is WebviewMsg.Dequeue -> action.sessionId
-    is WebviewMsg.Goal -> action.sessionId
-    is WebviewMsg.EditTurn -> action.edit.sessionId
-    else -> null
-  }
-
   companion object {
     /** The built-in agent's id (providers.ts BUILTIN_AGENT_ID): the one with model sources */
     const val BUILTIN_AGENT = "acpira"
@@ -1106,6 +1101,22 @@ class AppModel(
     private const val DEMO_STEP_MS = 700L
     private const val DEMO_WORD_MS = 60L
   }
+}
+
+private fun sessionOf(action: WebviewMsg): String? = when (action) {
+  is WebviewMsg.Send -> action.sessionId
+  is WebviewMsg.Stop -> action.sessionId
+  is WebviewMsg.Permission -> action.sessionId
+  is WebviewMsg.Answer -> action.sessionId
+  is WebviewMsg.SendQueued -> action.sessionId
+  is WebviewMsg.SetMode -> action.sessionId
+  is WebviewMsg.SetConfig -> action.sessionId
+  is WebviewMsg.BuildPlan -> action.sessionId
+  is WebviewMsg.SteerQueued -> action.sessionId
+  is WebviewMsg.Dequeue -> action.sessionId
+  is WebviewMsg.Goal -> action.sessionId
+  is WebviewMsg.EditTurn -> action.edit.sessionId
+  else -> null
 }
 
 /** Where [AppModel.hostControls] keeps an agent's answer for a folder on an SSH host (`ssh://<alias>/<path>`); null otherwise */

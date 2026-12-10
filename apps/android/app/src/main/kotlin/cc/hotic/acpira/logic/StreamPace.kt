@@ -146,6 +146,7 @@ class StreamPacer(text: String = "", streaming: Boolean = false, val pace: Strea
 
   /** The visible text still trails the received one */
   val pending get() = count < target.size
+  val finished get() = !streaming && !pending && reveals.isEmpty()
   val visible: String get() = target.prefix(count)
 
   /**

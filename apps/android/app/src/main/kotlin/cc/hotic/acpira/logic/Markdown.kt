@@ -37,23 +37,35 @@ sealed interface MdBlock {
     private val source: String,
     internal val start: Int,
     internal val end: Int,
+    private val code: FenceChunk? = null,
+    private val orderedListStart: Int? = null,
   ) : MdBlock {
     fun text(): String = source.substring(start, end)
 
     fun blocks(): List<MdBlock> {
+      if (code != null) return listOf(code.fence.code(source, code.start, code.end))
+      val parsed = parseSlice()
+      val first = parsed.firstOrNull() as? ListBlock
+      if (first?.ordered == true && orderedListStart != null && first.start != orderedListStart) {
+        return listOf(first.copy(start = orderedListStart)) + parsed.drop(1)
+      }
+      return parsed
+    }
+
+    private fun parseSlice(): List<MdBlock> {
       val slice = text()
       val hardStart = start > 0 && source[start - 1] != '\n'
       val hardEnd = end < source.length && source[end - 1] != '\n'
       if (!hardStart && !hardEnd) return Markdown.parseCachedSlice(slice)
       val newline = slice.indexOf('\n')
-      if (newline < 0) return listOf(plainParagraph(slice, continued = hardStart))
+      if (newline < 0) return listOf(Paragraph(Inline.parse(slice), continued = hardStart))
       // Parse the complete lines, but a cut inside a line must not invent a Markdown block marker.
       val from = if (hardStart) newline + 1 else 0
       val until = if (hardEnd) slice.lastIndexOf('\n') + 1 else slice.length
       return buildList {
-        if (hardStart) add(plainParagraph(slice.substring(0, from), continued = true))
+        if (hardStart) add(Paragraph(Inline.parse(slice.substring(0, from - 1).removeSuffix("\r")), continued = true))
         if (from < until) addAll(Markdown.parseCachedSlice(slice.substring(from, until)))
-        if (hardEnd) add(plainParagraph(slice.substring(until), continued = false))
+        if (hardEnd) add(Paragraph(Inline.parse(slice.substring(until))))
       }
     }
   }
@@ -165,6 +177,51 @@ class MarkdownStream {
   }
 }
 
+/** The original fence header, shared by the parser and the two bounded render paths. */
+internal class MarkdownFence private constructor(
+  private val marker: Char, private val width: Int, private val indent: Int, val lang: String?,
+) {
+  fun closes(text: String, start: Int = 0, end: Int = text.length): Boolean {
+    var i = start
+    while (i < end && (text[i] == ' ' || text[i] == '\t')) i++
+    val first = i
+    while (i < end && text[i] == marker) i++
+    if (i - first < width) return false
+    while (i < end && (text[i] == ' ' || text[i] == '\t')) i++
+    return i == end
+  }
+
+  fun code(lines: List<String>) = MdBlock.Code(lang, lines.joinToString("\n") { line ->
+    if (indent == 0) line else line.drop(minOf(line.count { it == ' ' }, indent))
+  })
+
+  fun code(text: String, start: Int, end: Int): MdBlock.Code {
+    val body = text.substring(start, end)
+    return if (indent == 0) MdBlock.Code(lang, body.replace("\r\n", "\n")) else code(Markdown.lines(body))
+  }
+
+  companion object {
+    fun open(text: String, from: Int = 0, until: Int = text.length): MarkdownFence? {
+      var start = from
+      while (start < until && start - from < 4 && text[start] == ' ') start++
+      if (start - from == 4 || start + 2 >= until) return null
+      val mark = text[start]
+      if ((mark != '`' && mark != '~') || text[start + 1] != mark || text[start + 2] != mark) return null
+      var end = start + 3
+      while (end < until && text[end] == mark) end++
+      val info = text.substring(end, until).trim()
+      if (mark == '`' && info.contains('`')) return null
+      return MarkdownFence(mark, end - start, start - from, info.substringBefore(' ').ifEmpty { null })
+    }
+  }
+}
+
+internal class FenceChunk(val fence: MarkdownFence, val start: Int, val end: Int)
+
+/** The content end of a line whose LF (or end-of-input) is at [end]. */
+internal fun markdownLineEnd(text: String, start: Int, end: Int): Int =
+  if (end < text.length && text[end] == '\n' && end > start && text[end - 1] == '\r') end - 1 else end
+
 internal class ListMarker(val indent: Int, val ordered: Boolean, val number: Int, val content: Int)
 
 internal class BlockParser(private val lines: List<String>) {
@@ -192,20 +249,6 @@ internal class BlockParser(private val lines: List<String>) {
 
     private fun isMath(line: String) = line.startsWith("$$", firstContent(line, tabs = true))
     private fun isQuote(line: String) = line.getOrNull(firstContent(line)) == '>'
-
-    /** A fence: its marker run and its language (the info string's first word) */
-    fun fence(line: String): Pair<String, String?>? {
-      var start = 0
-      while (start < 4 && start < line.length && line[start] == ' ') start++
-      if (start == 4 || start + 2 >= line.length) return null
-      val mark = line[start]
-      if ((mark != '`' && mark != '~') || line[start + 1] != mark || line[start + 2] != mark) return null
-      var end = start + 3
-      while (end < line.length && line[end] == mark) end++
-      val info = line.substring(end).trim()
-      if (mark == '`' && info.contains('`')) return null
-      return line.substring(start, end) to info.substringBefore(' ').ifEmpty { null }
-    }
 
     fun heading(line: String): Pair<Int, String>? {
       val lead = firstContent(line)
@@ -272,7 +315,7 @@ internal class BlockParser(private val lines: List<String>) {
 
   /** Whether a line can interrupt a paragraph */
   private fun startsBlock(line: String): Boolean {
-    if (fence(line) != null || heading(line) != null || isRule(line)) return true
+    if (MarkdownFence.open(line) != null || heading(line) != null || isRule(line)) return true
     if (isQuote(line) || isMath(line)) return true
     val m = listMarker(line) ?: return false
     // An ordered list interrupts a paragraph only from 1; an empty item never does
@@ -286,7 +329,7 @@ internal class BlockParser(private val lines: List<String>) {
       if (isBlank(line)) { i++; continue }
       // Every branch below adds exactly one block; one that adds none takes its start back
       starts += i
-      val f = fence(line)
+      val f = MarkdownFence.open(line)
       if (f != null) { out += fencedCode(f); continue }
       if (isMath(line)) { out += math(); continue }
       val h = heading(line)
@@ -305,21 +348,13 @@ internal class BlockParser(private val lines: List<String>) {
     return out
   }
 
-  private fun fencedCode(f: Pair<String, String?>): MdBlock {
-    val indent = indentWidth(lines[i])
-    val marker = f.first
+  private fun fencedCode(f: MarkdownFence): MdBlock {
     i++
-    val body = ArrayList<String>()
-    while (i < lines.size) {
-      val line = lines[i]
-      val trimmed = line.trim(' ', '\t')
-      if (trimmed.startsWith(marker) && trimmed.all { it == marker[0] }) { i++; break }
-      // Strip up to the fence's own indent
-      val drop = if (indent == 0) 0 else minOf(line.count { it == ' ' }, indent)
-      body += line.drop(drop)
-      i++
-    }
-    return MdBlock.Code(f.second, body.joinToString("\n"))
+    val first = i
+    while (i < lines.size && !f.closes(lines[i])) i++
+    val code = f.code(lines.subList(first, i))
+    if (i < lines.size) i++
+    return code
   }
 
   private fun math(): MdBlock {

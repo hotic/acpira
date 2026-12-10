@@ -6,6 +6,7 @@ import cc.hotic.acpira.model.SessionPatch
 import cc.hotic.acpira.model.SessionState
 import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.SidecarMsg
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.TextStreamingDelta
 import cc.hotic.acpira.model.ThoughtBlock
@@ -14,9 +15,12 @@ import cc.hotic.acpira.model.ViewEarlier
 import cc.hotic.acpira.model.WireJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -131,23 +135,83 @@ class SessionPatchTest {
       assertNull(views.select(kept.id, SessionSummary(kept.id, state = state)))
     }
     assertNull(views.select(kept.id, SessionSummary(kept.id, state = SessionState.background, unread = true)))
-    assertSame(other, views.current)
+    assertNull(views.current)
     assertNull(views.catchingUp)
     assertSame(kept, views.select(kept.id, SessionSummary(kept.id, state = SessionState.background)))
     assertEquals(kept.id, views.catchingUp)
   }
 
-  @Test fun switchingBackToTheLeavingSessionWantsItsPatchEvenWithoutAPreview() {
-    val views = SessionViews()
+  @Test fun switchingBackToRunningAWaitsForCatchUpEvenIfBWasNotCached() {
+    val running = kept.copy(running = true)
     val other = kept.copy(id = "other")
-    views.reset(other)
-    views.whole(kept)
-    assertSame(other, views.select(other.id))
-    val append = delta.copy(textAppend = " new")
-    assertEquals(SessionPush.Stale, views.patch(append), "before switching back, the patch is kept off screen")
-    assertNull(views.select(kept.id, SessionSummary(kept.id, state = SessionState.working)))
-    val updated = append.copy(base = append.view.rev!!, view = append.view.copy(rev = append.view.rev!! + 1))
-    assertEquals(SessionPush.Show(applySessionPatch(applySessionPatch(kept, append), updated)!!), views.patch(updated))
-    assertEquals(kept.id, views.current?.id)
+    for (cached in listOf(true, false)) {
+      val feed = SessionFeed()
+      if (cached) feed.receive(HostMsg.Session(other))
+      feed.receive(HostMsg.Session(running))
+      assertEquals(other.takeIf { cached }, feed.select(other.id))
+      val append = delta.copy(textAppend = " new", view = delta.view.copy(running = true))
+      assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(HostMsg.Patch(append)), "late A updates its off-screen base")
+      assertNull(feed.select(running.id, SessionSummary(running.id, state = SessionState.working)))
+      assertNull(feed.views.current)
+      val updated = append.copy(base = append.view.rev!!, view = append.view.copy(rev = append.view.rev!! + 1))
+      assertEquals(SessionFeed.Outcome.Show(applySessionPatch(applySessionPatch(running, append), updated)!!), feed.receive(HostMsg.Patch(updated)))
+    }
+  }
+
+  @Test fun leavingAForTheListClearsItsPreviewButKeepsItsPatchBase() {
+    val feed = SessionFeed()
+    val other = kept.copy(id = "other")
+    feed.receive(HostMsg.Session(kept))
+    feed.receive(HostMsg.Session(other))
+    assertSame(kept, feed.select(kept.id))
+    assertEquals(kept.id, feed.views.catchingUp)
+    feed.leave()
+    assertNull(feed.views.current)
+    assertNull(feed.views.catchingUp)
+    assertEquals(listOf(kept.id, other.id), feed.views.kept)
+    val inFlight = kept.copy(rev = kept.rev!! + 1, running = true)
+    assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(HostMsg.Session(inFlight)))
+    assertNull(feed.select(kept.id, SessionSummary(kept.id, state = SessionState.working)))
+    val catchUp = delta.copy(base = inFlight.rev!!, textAppend = " while away", view = delta.view.copy(rev = inFlight.rev!! + 1, running = true))
+    assertEquals(SessionFeed.Outcome.Show(applySessionPatch(inFlight, catchUp)!!), feed.receive(HostMsg.Patch(catchUp)))
+  }
+
+  @Test fun malformedDeltasResyncOnceWithoutAdvancingTheHeldRevision() {
+    val serial = SessionPatch.serializer()
+    val fields = WireJson.encodeToJsonElement(serial, delta).jsonObject
+    fun message(key: String, value: String): HostMsg {
+      val patch = JsonObject(fields + (key to WireJson.parseToJsonElement(value)))
+      val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":$patch}}"""
+      return assertIs<SidecarMsg.HostMessage>(SidecarMsg.decode(raw)).message
+    }
+    val feed = SessionFeed()
+    for (field in listOf("textAppend", "textStreaming", "textEndedAt")) {
+      feed.receive(HostMsg.Session(kept))
+      val bad = assertIs<HostMsg.Patch>(message(field, "null"))
+      assertNull(applySessionPatch(kept, bad.patch))
+      assertEquals(SessionFeed.Outcome.Resync, feed.receive(bad))
+      assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(bad))
+      assertSame(kept, feed.views.current)
+    }
+    feed.receive(HostMsg.Session(kept))
+    val fractional = message("keepBlocks", "1.5")
+    assertEquals(SessionFeed.Outcome.Resync, feed.receive(fractional))
+    assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(fractional))
+    assertSame(kept, feed.views.current)
+    val full = kept.copy(rev = kept.rev!! + 2)
+    assertEquals(SessionFeed.Outcome.Show(full), feed.receive(HostMsg.Session(full)))
+    val valid = delta.copy(base = full.rev!!, view = full.copy(rev = full.rev!! + 1, turns = emptyList()), textAppend = " fresh")
+    assertEquals(SessionFeed.Outcome.Show(applySessionPatch(full, valid)!!), feed.receive(HostMsg.Patch(valid)))
+  }
+
+  @Test fun anUndecodableEarlierChunkResyncsOnceInsteadOfLosingTheWindowBoundary() {
+    val feed = SessionFeed()
+    feed.receive(HostMsg.Session(kept))
+    val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionEarlier","chunk":
+      {"id":"s","from":{"turns":1.5}}}}"""
+    val bad = assertIs<SidecarMsg.HostMessage>(SidecarMsg.decode(raw)).message
+    assertEquals(SessionFeed.Outcome.Resync, feed.receive(bad))
+    assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(bad))
+    assertSame(kept, feed.views.current)
   }
 }

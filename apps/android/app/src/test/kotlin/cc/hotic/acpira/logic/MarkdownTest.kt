@@ -1,5 +1,7 @@
 package cc.hotic.acpira.logic
 
+import cc.hotic.acpira.ui.useStaticProse
+
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -155,6 +157,29 @@ class StreamPaceTest {
     assertEquals(100, pacer.count)
     pacer.expire(now + 1)
     assertTrue(pacer.reveals.isEmpty())
+  }
+
+  @Test fun aLiveReplyDoesNotSwitchToStaticUntilTheSealedPacerDrainsAndFades() {
+    val text = "Streaming still has work to do. ".repeat(16) + "**"
+    val pacer = StreamPacer(streaming = true)
+    val tick = StreamPace.standard.tick
+    var now = 1.0
+    pacer.receive(text, streaming = true, now = now)
+    pacer.tick(now + tick, tick)
+    now += tick
+    val beforeSeal = pacer.count
+    pacer.receive(text, streaming = false, now = now)
+    assertEquals(beforeSeal, pacer.count)
+    assertTrue(pacer.pending && !pacer.finished)
+    assertTrue(!useStaticProse(streaming = false, pacer = pacer))
+    repeat(120) { if (pacer.pending) { now += tick; pacer.tick(now, tick) } }
+    assertEquals(text, pacer.visible)
+    assertTrue(pacer.reveals.isNotEmpty() && !pacer.finished)
+    assertTrue(!useStaticProse(streaming = false, pacer = pacer))
+    pacer.tick(now + StreamPace.GLYPH_FADE + tick, StreamPace.GLYPH_FADE + tick)
+    assertTrue(pacer.finished)
+    assertTrue(useStaticProse(streaming = false, pacer = null))
+    assertTrue(!useStaticProse(streaming = true, pacer = null))
   }
 
   @Test fun replacedTextShowsAtOnce() {

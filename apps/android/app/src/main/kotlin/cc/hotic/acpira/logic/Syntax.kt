@@ -84,6 +84,7 @@ object CodeLanguages {
 object SyntaxHighlighter {
   private const val TAG = "AcpiraSyntax"
   private const val CACHE_SIZE = 200
+  private const val MAX_CACHED_CHARS = 8 * 1024
   /** shiki's per-line `tokenizeTimeLimit` in seconds (scripts/export/ios-shiki.ts) */
   private const val TIME_LIMIT_MS = 5000L
 
@@ -109,7 +110,7 @@ object SyntaxHighlighter {
 
   /** A cached answer only, never tokenizing: what a view can draw at once */
   fun cached(code: String, language: String?, theme: CodeTheme): List<List<CodeToken>>? {
-    language ?: return null
+    if (language == null || code.length > MAX_CACHED_CHARS) return null
     return synchronized(cache) { cache[key(code, language, theme)] }
   }
 
@@ -135,7 +136,7 @@ object SyntaxHighlighter {
         }
         val truncated = (System.nanoTime() - started) / 1_000_000 > TIME_LIMIT_MS
         val lines = runCatching { parse(answer, theme) }.getOrNull() ?: return@withLock null
-        if (!truncated) synchronized(cache) { cache[key(code, language, theme)] = lines }
+        if (!truncated && code.length <= MAX_CACHED_CHARS) synchronized(cache) { cache[key(code, language, theme)] = lines }
         lines
       }
     }

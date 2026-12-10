@@ -5,6 +5,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -205,6 +206,32 @@ class ContractTest {
         WireJson.decodeFromJsonElement(s, JsonObject(original + ("textStreaming" to bad)))
       }
     }
+  }
+
+  @Test fun explicitNullTextDeltasAreMalformedRatherThanAbsent() {
+    val serializer = SessionPatch.serializer()
+    val patch = SessionPatch("s", 1, SessionView("s", rev = 2), 0, keepBlocks = 1)
+    val fields = WireJson.encodeToJsonElement(serializer, patch).jsonObject
+    assertEquals(patch, WireJson.decodeFromJsonElement(serializer, fields))
+    for (key in listOf("textAppend", "textStreaming", "textEndedAt")) {
+      val malformed = JsonObject(fields + (key to JsonNull))
+      val expected = patch.copy(malformedDelta = true)
+      val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":$malformed}}"""
+      val message = assertIs<SidecarMsg.HostMessage>(SidecarMsg.decode(raw)).message
+      assertEquals(expected, assertIs<HostMsg.Patch>(message).patch, key)
+      assertEquals(fields, WireJson.encodeToJsonElement(serializer, expected), "the local flag stays off the wire")
+    }
+  }
+
+  @Test fun invalidPatchAndEarlierFieldsStillReachTheSessionFeed() {
+    for (keepBlocks in listOf("1.5", "\"1\"", "null")) {
+      val raw = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":
+        {"id":"s","base":1,"view":{"id":"s","rev":2},"keep":0,"keepBlocks":$keepBlocks}}}"""
+      assertEquals(SidecarMsg.HostMessage("v", HostMsg.MalformedSessionUpdate("s")), SidecarMsg.decode(raw))
+    }
+    val earlier = """{"type":"hostMessage","viewId":"v","message":{"type":"sessionEarlier","chunk":
+      {"id":"s","from":{"turns":1.5}}}}"""
+    assertEquals(SidecarMsg.HostMessage("v", HostMsg.MalformedSessionUpdate("s")), SidecarMsg.decode(earlier))
   }
 
   /** A windowed view says what it leaves out, and counts its turns from the session's first */

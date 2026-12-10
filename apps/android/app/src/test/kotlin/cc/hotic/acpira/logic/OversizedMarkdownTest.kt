@@ -1,9 +1,11 @@
 package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.ui.StreamParse
+import cc.hotic.acpira.ui.prosePageRange
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -11,7 +13,7 @@ class OversizedMarkdownTest {
   private fun text(blocks: List<MdBlock>): String = blocks.joinToString("") { Markdown.plain(assertIs<MdBlock.Paragraph>(it).inlines) }
 
   @Test fun streamingPlainChunksAreLosslessAndKeepTheirSettledPrefix() {
-    val source = "alpha_word letters\n中文👩🏽‍💻 e\u0301 steady text. ".repeat(800)
+    val source = "alpha_word letters 中文👩🏽‍💻 e\u0301 steady text. ".repeat(800)
     val parse = StreamParse()
     val first = parse(source, 9_000)
     val second = parse(source, 14_000)
@@ -121,6 +123,112 @@ class OversizedMarkdownTest {
     val sliced = Markdown.parseCached(longLine).map { assertIs<MdBlock.Slice>(it) }
     assertEquals(longLine, sliced.joinToString("") { it.text() })
     assertEquals(longLine, text(sliced.flatMap { it.blocks() }))
+  }
+
+  @Test fun softBreaksMatchMarkdownEvenWhenTheyCrossPlainChunkBoundaries() {
+    val source = "   " + "a".repeat(4090) + " \n" + " ".repeat(80) +
+      "first line \n  another line\n\tthird line ".repeat(260) + "\n  "
+    val plain = OversizedPlain()
+    for (end in listOf(4096, 4130, 4170, 4200, source.length)) {
+      val expected = assertIs<MdBlock.Paragraph>(Markdown.parse(source.take(end)).single())
+      val blocks = checkNotNull(plain.reveal(source, end))
+      assertEquals(Markdown.plain(expected.inlines), text(blocks), "offset $end")
+    }
+  }
+
+  @Test fun anIncompleteLinkOrImageLeavesThePlainFastPath() {
+    val prefix = "a".repeat(4500)
+    for (suffix in listOf(" [docs", " ![docs")) {
+      val source = prefix + suffix
+      val parse = StreamParse()
+      parse(prefix)
+      assertNull(OversizedPlain().reveal(source, source.length))
+      val repaired = Remend.repair(source)
+      assertTrue(repaired != source)
+      assertEquals(Markdown.parse(repaired), parse(source))
+    }
+  }
+
+  @Test fun staticFencePagesKeepLanguageAndTreatInteriorHeadingsAsCode() {
+    val body = "## inside\r\nconst sample = 'this line may not become prose';\r\n```js\r\n".repeat(1700)
+    val source = "Before.\r\n\r\n````js highlight\r\n$body`````\r\n\r\n# After"
+    val pages = Markdown.parseCached(source).map { assertIs<MdBlock.Slice>(it) }
+    assertEquals(source, pages.joinToString("") { it.text() })
+    val blocks = pages.flatMap { it.blocks() }
+    assertIs<MdBlock.Paragraph>(blocks.first())
+    assertEquals(MdBlock.Heading(1, listOf(MdInline.Text("After"))), blocks.last())
+    val code = blocks.subList(1, blocks.lastIndex).map { assertIs<MdBlock.Code>(it) }
+    assertTrue(code.size > 2)
+    assertTrue(code.all { it.lang == "js" && it.text.length <= 20 * 1024 })
+    assertEquals(body.removeSuffix("\r\n").replace("\r\n", "\n"), code.joinToString("\n") { it.text })
+  }
+
+  @Test fun aFullInlineLinkInAHardCutLineStillParsesAsALink() {
+    val link = MdInline.Link("https://example.com", listOf(MdInline.Text("docs")))
+    val source = "x".repeat(74_000) + " [docs](https://example.com) " + "y".repeat(11_000)
+    val pages = Markdown.parseCached(source).map { assertIs<MdBlock.Slice>(it) }
+    assertEquals(source, pages.joinToString("") { it.text() })
+    val inlines = pages.flatMap { page -> assertIs<MdBlock.Paragraph>(page.blocks().single()).inlines }
+    assertEquals(listOf(link), inlines.filterIsInstance<MdInline.Link>())
+    assertEquals(source.replace("[docs](https://example.com)", "docs"), Markdown.plain(inlines))
+  }
+
+  @Test fun everyOrderedPageContinuesNumberingFromTheCountOfItsPredecessors() {
+    val source = (1..4500).joinToString("\n") { "1. Checkpoint item $it" }
+    val pages = Markdown.parseCached(source).map { assertIs<MdBlock.Slice>(it) }
+    assertEquals(source, pages.joinToString("") { it.text() })
+    val lists = pages.map { assertIs<MdBlock.ListBlock>(it.blocks().single()) }
+    assertEquals(65, lists[1].start)
+    var next = 1
+    lists.forEach { list ->
+      assertTrue(list.ordered)
+      assertEquals(next, list.start)
+      assertTrue(list.items.size in 1..64)
+      next += list.items.size
+    }
+    assertEquals(4501, next)
+  }
+
+  @Test fun pagesOpenAtTheTailAndLoadEarlierWithoutHidingTheLiveEdge() {
+    val pages = Markdown.parseCached("1. A long list item for every page.\n".repeat(5000))
+    val initial = prosePageRange(pages.size, 1, tailFirst = true)
+    assertEquals(listOf(pages.last()), initial.map(pages::get))
+    assertEquals(pages.takeLast(3), prosePageRange(pages.size, 3, tailFirst = true).map(pages::get))
+    val parse = StreamParse()
+    val received = "p".repeat(4096 * 70) + " live"
+    val first = parse(received)
+    assertTrue(first.size > 64)
+    val visible = prosePageRange(first.size, 64, tailFirst = true).map(first::get)
+    assertEquals(64, visible.size)
+    assertTrue(text(visible).endsWith("live"))
+    val updated = parse(received + " edge")
+    assertTrue(text(prosePageRange(updated.size, 64, tailFirst = true).map(updated::get)).endsWith("live edge"))
+  }
+
+  @Test fun aGrowingFenceSettlesCodeLinesAndKeepsItsPrefixAfterClosing() {
+    for (marker in listOf("```", "~~~~")) {
+      val line = "## inside [docs](https://example.com) \\ keep this verbatim\n"
+      val body = line.repeat(1300)
+      val leading = if (marker.startsWith('~')) "\r\n  \r\n" else ""
+      val source = "${leading}${marker}js\n${body}last line"
+      val parse = StreamParse()
+      val early = parse(source, 18_400)
+      assertTrue(early.size > 2)
+      val late = parse(source)
+      assertSame(early.first(), late.first())
+      val code = late.map { assertIs<MdBlock.Code>(it) }
+      assertTrue(code.all { it.lang == "js" && it.text.length <= 8 * 1024 })
+      assertEquals(body + "last line", code.joinToString("\n") { it.text })
+      val provisionalClose = "$source\n$marker"
+      assertEquals(late, parse(provisionalClose))
+      val notACloser = "$provisionalClose still code"
+      assertTrue(assertIs<MdBlock.Code>(parse(notACloser).last()).text.endsWith("$marker still code"))
+      val closed = parse("$notACloser\n$marker\n\n## after")
+      assertSame(late.first(), closed.first())
+      assertEquals("after", Markdown.plain(assertIs<MdBlock.Heading>(closed.last()).inlines))
+      val rewritten = parse("${marker}kt\nnew code\n$marker")
+      assertEquals(listOf(MdBlock.Code("kt", "new code")), rewritten)
+    }
   }
 
   @Test fun aZwjEmojiIsOneGraphemeEvenWhenReceivedAcrossChunks() {

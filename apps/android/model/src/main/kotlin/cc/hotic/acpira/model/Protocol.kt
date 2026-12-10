@@ -2,10 +2,13 @@
 
 package cc.hotic.acpira.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -19,6 +22,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,6 +30,7 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
@@ -352,7 +357,9 @@ data class InitState(
  * turn's blocks are the base turn's first `keepBlocks` followed by `blocks`. Text deltas update the last kept block.
  * `view` is the whole view but its turns.
  */
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = SessionPatch.S::class)
 data class SessionPatch(
   val id: String,
   val base: Long,
@@ -364,7 +371,25 @@ data class SessionPatch(
   val textAppend: String? = null,
   val textStreaming: TextStreamingDelta? = null,
   val textEndedAt: Long? = null,
-)
+  @Transient val malformedDelta: Boolean = false,
+) {
+  object S : KSerializer<SessionPatch> by generatedSerializer() {
+    override fun deserialize(decoder: Decoder): SessionPatch {
+      val input = decoder as JsonDecoder
+      val obj = input.decodeJsonElement() as? JsonObject ?: throw SerializationException("Expected session patch object")
+      // The wire distinguishes missing delta fields from explicit null, unlike Kotlin's nullable fields.
+      val malformed = obj["textAppend"]?.let { (it as? JsonPrimitive)?.isString != true } == true ||
+        obj["textStreaming"] == JsonNull ||
+        obj["textEndedAt"]?.let { it == JsonNull || (it as? JsonPrimitive)?.isString != false } == true
+      val keep = obj["keepBlocks"]
+      if (keep != null && (keep !is JsonPrimitive || keep.isString || keep.intOrNull == null)) {
+        throw SerializationException("Invalid keepBlocks")
+      }
+      val patch = input.json.decodeFromJsonElement(generatedSerializer(), obj)
+      return if (malformed) patch.copy(malformedDelta = true) else patch
+    }
+  }
+}
 
 /** True starts streaming, false removes the field, and `sealed` sets it to explicit false. */
 @Serializable(with = TextStreamingDelta.S::class)
@@ -472,6 +497,8 @@ sealed interface HostMsg {
   data class Patch(val patch: SessionPatch, val evicted: List<String>? = null) : HostMsg
   /** sessionEarlier: the answer to loadEarlier, only to pages that said `window` in ready */
   data class Earlier(val chunk: SessionEarlier) : HostMsg
+  /** A known session update that could not be decoded. The engine may already be patching from it. */
+  data class MalformedSessionUpdate(val id: String?) : HostMsg
   /** sessionsPatch: the session list as runs over the list sent last; only to pages that said `listPatches` in ready */
   data class ListPatch(val patch: SessionsPatch) : HostMsg
   data class Accounts(val accounts: List<AccountInfo>) : HostMsg
@@ -577,8 +604,10 @@ sealed interface HostMsg {
         "noSession" -> NoSession
         "sessionUnavailable" -> SessionUnavailable(obj.string("id") ?: "", obj.string("reason") ?: "")
         "session" -> Session(field("session", SessionView.serializer()), optional("evicted", ListSerializer(String.serializer())))
-        "sessionPatch" -> Patch(field("patch", SessionPatch.serializer()), optional("evicted", ListSerializer(String.serializer())))
-        "sessionEarlier" -> Earlier(field("chunk", SessionEarlier.serializer()))
+        "sessionPatch" -> sessionUpdate(obj, "patch") {
+          Patch(field("patch", SessionPatch.serializer()), optional("evicted", ListSerializer(String.serializer())))
+        }
+        "sessionEarlier" -> sessionUpdate(obj, "chunk") { Earlier(field("chunk", SessionEarlier.serializer())) }
         "sessionsPatch" -> ListPatch(field("patch", SessionsPatch.serializer()))
         "accounts" -> Accounts(field("accounts", ListSerializer(AccountInfo.serializer())))
         "accountActions" -> AccountActions(field("actions", ListSerializer(AccountAction.serializer())))
@@ -623,6 +652,12 @@ sealed interface HostMsg {
         "usage" -> Usage(field("view", UsageView.serializer()))
         else -> Unknown(type)
       }
+    }
+
+    private inline fun sessionUpdate(obj: JsonObject, key: String, decode: () -> HostMsg): HostMsg = try {
+      decode()
+    } catch (_: IllegalArgumentException) {
+      MalformedSessionUpdate((obj[key] as? JsonObject)?.string("id"))
     }
 
     private val hiddenSerializer = MapSerializer(String.serializer(), MapSerializer(String.serializer(), ListSerializer(String.serializer())))

@@ -25,7 +25,7 @@ import cc.hotic.acpira.model.ViewEarlier
  * rev or window, invalid turns or blocks): the page then asks for the whole view (`resync`).
  */
 fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
-  if (current == null || current.id != p.id || current.rev != p.base || p.keep < 0 || current.turns.size < p.keep) return null
+  if (p.malformedDelta || current == null || current.id != p.id || current.rev != p.base || p.keep < 0 || current.turns.size < p.keep) return null
   // Loading history changes patch indices without changing rev. Absent is distinct from explicit zero offsets.
   if (current.earlier != p.view.earlier) return null
   val keepBlocks = p.keepBlocks
@@ -134,9 +134,17 @@ class SessionViews {
     return active?.let { show(it) }
   }
 
+  /** Stop showing the current session without throwing away the engine's patch base. */
+  fun leave() {
+    leaving = current?.id ?: leaving
+    current = null
+    catchingUp = null
+  }
+
   /** Optimistically switch to a kept, settled session on a tap. */
   fun select(id: String, summary: SessionSummary? = null): SessionView? {
     current?.let { if (it.id == id) return it }
+    leave()
     // A rapid switch back wants the next patch even if this session cannot be previewed.
     if (id == leaving) leaving = null
     val kept = views[id] ?: return null
@@ -145,14 +153,17 @@ class SessionViews {
     if (kept.running || state == SessionState.working || state == SessionState.waiting ||
       state == SessionState.unread || summary?.unread == true
     ) return null
-    leaving = current?.id
     catchingUp = id
     current = kept
     return kept
   }
 
-  /** A whole view, taken whatever its rev */
-  fun whole(next: SessionView): SessionView {
+  /** A whole view, taken whatever its rev. A reply already in flight can still land after leaving. */
+  fun whole(next: SessionView): SessionView? {
+    if (isLeaving(next.id)) {
+      remember(next)
+      return null
+    }
     leaving = null
     catchingUp = null
     return show(next)
@@ -171,8 +182,9 @@ class SessionViews {
   }
 
   fun patch(p: SessionPatch): SessionPush {
+    if (p.malformedDelta) return malformed(p.id)
     // A late patch of the session the reader just left keeps its kept copy current without flipping the screen back
-    if (leaving != null && p.id == leaving && current?.id != p.id) {
+    if (isLeaving(p.id)) {
       val base = views[p.id]
       val updated = applySessionPatch(base, p)
       if (base != null && updated != null) views[p.id] = newer(base, updated) else drop(p.id)
@@ -185,6 +197,15 @@ class SessionViews {
     val rev = onScreen?.rev
     if (rev != null && rev >= (p.view.rev ?: 0L)) return SessionPush.Stale
     drop(p.id)
+    return SessionPush.Unknown
+  }
+
+  internal fun malformed(id: String?): SessionPush {
+    if (id != null && isLeaving(id)) {
+      // Resync would fetch the newly selected session; invalidate the off-screen base instead.
+      drop(id)
+      return SessionPush.Stale
+    }
     return SessionPush.Unknown
   }
 
@@ -205,13 +226,19 @@ class SessionViews {
   /** Ids kept, least recently shown first */
   val kept: List<String> get() = order.toList()
 
+  private fun isLeaving(id: String) = id == leaving && current?.id != id
+
   private fun show(view: SessionView): SessionView {
+    remember(view)
+    current = view
+    return view
+  }
+
+  private fun remember(view: SessionView) {
     order.remove(view.id)
     order.add(view.id)
     views[view.id] = view
     while (order.size > VIEW_CACHE_ENTRIES) views.remove(order.removeAt(0))
-    current = view
-    return view
   }
 
   private fun drop(id: String) {
@@ -237,29 +264,45 @@ class SessionFeed {
   private var resyncAsked = false
 
   fun receive(message: HostMsg): Outcome = when (message) {
-    is HostMsg.Init -> Outcome.Show(views.reset(message.state.active))
-    is HostMsg.Session -> {
+    is HostMsg.Init -> {
       resyncAsked = false
+      Outcome.Show(views.reset(message.state.active))
+    }
+    is HostMsg.Session -> {
       val shown = views.whole(message.session)
       views.evict(message.evicted)
-      Outcome.Show(shown)
-    }
-    HostMsg.NoSession -> Outcome.Show(null)
-    is HostMsg.Patch -> when (val push = views.patch(message.patch).also { views.evict(message.evicted) }) {
-      is SessionPush.Show -> Outcome.Show(push.view)
-      SessionPush.Stale -> Outcome.Unchanged
-      SessionPush.Unknown -> if (resyncAsked) Outcome.Unchanged else {
-        resyncAsked = true
-        Outcome.Resync
+      if (shown == null) Outcome.Unchanged else {
+        resyncAsked = false
+        Outcome.Show(shown)
       }
     }
-    is HostMsg.Earlier -> when (val push = views.earlier(message.chunk)) {
-      is SessionPush.Show -> Outcome.Show(push.view)
-      else -> Outcome.Unchanged
+    HostMsg.NoSession -> {
+      leave()
+      Outcome.Show(null)
     }
+    is HostMsg.Patch -> outcome(views.patch(message.patch).also { views.evict(message.evicted) })
+    is HostMsg.Earlier -> outcome(views.earlier(message.chunk))
+    is HostMsg.MalformedSessionUpdate -> outcome(views.malformed(message.id))
     else -> Outcome.Unchanged
   }
 
+  private fun outcome(push: SessionPush): Outcome = when (push) {
+    is SessionPush.Show -> Outcome.Show(push.view)
+    SessionPush.Stale -> Outcome.Unchanged
+    SessionPush.Unknown -> if (resyncAsked) Outcome.Unchanged else {
+      resyncAsked = true
+      Outcome.Resync
+    }
+  }
+
+  fun leave() {
+    views.leave()
+    resyncAsked = false
+  }
+
   /** A tap on a session: its kept view at once, or null to wait for the engine's */
-  fun select(id: String, summary: SessionSummary? = null): SessionView? = views.select(id, summary)
+  fun select(id: String, summary: SessionSummary? = null): SessionView? {
+    if (views.current?.id != id) resyncAsked = false
+    return views.select(id, summary)
+  }
 }

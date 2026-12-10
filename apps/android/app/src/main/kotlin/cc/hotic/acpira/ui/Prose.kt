@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.hotic.acpira.R
 import cc.hotic.acpira.design.LocalMotion
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
@@ -44,6 +46,7 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Markdown
+import cc.hotic.acpira.logic.MarkdownFence
 import cc.hotic.acpira.logic.MarkdownStream
 import cc.hotic.acpira.logic.MdBlock
 import cc.hotic.acpira.logic.MdInline
@@ -52,6 +55,7 @@ import cc.hotic.acpira.logic.Remend
 import cc.hotic.acpira.logic.StreamFade
 import cc.hotic.acpira.logic.StreamPace
 import cc.hotic.acpira.logic.StreamPacer
+import cc.hotic.acpira.logic.markdownLineEnd
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.ui.prose.BlockSelection
 import cc.hotic.acpira.ui.prose.CodeSurface
@@ -135,7 +139,7 @@ fun Prose(
 ) {
   val parse = if (streaming) remember { StreamParse() } else null
   val blocks = remember(markdown, parse) { parse?.invoke(markdown) ?: Markdown.parseCached(markdown.trim('\n')) }
-  if (blocks.isNotEmpty()) ProseBlocks(blocks, rememberProseStyle(tone, color), modifier, top = true, onQuote = onQuote)
+  if (blocks.isNotEmpty()) ProseBlocks(blocks, rememberProseStyle(tone, color), modifier, top = true, onQuote = onQuote, live = streaming)
 }
 
 /**
@@ -161,8 +165,10 @@ fun StreamProse(
   id: String? = null,
   onQuote: ((String) -> Unit)? = null,
 ) {
-  // Settled replies skip StreamPacer, StreamParse, EntranceLedger and both LaunchedEffects completely
-  if (!streaming) {
+  var pacer by remember(id) { mutableStateOf(if (streaming) StreamPacer(streaming = true) else null) }
+  val p = pacer
+  // A stream that just sealed stays in this composition until its backlog and fades finish.
+  if (useStaticProse(streaming, p)) {
     Prose(markdown, modifier, tone = tone, onQuote = onQuote)
     return
   }
@@ -170,20 +176,19 @@ fun StreamProse(
   val entrance = LocalEntranceScope.current
   // A block entering a live turn paces from its first glyph; one composed again, or opened mid-turn, shows its text
   val rowEnter = remember { entrance.live && (id == null || EntranceLedger.claim("${entrance.scope}\u0000prose:$id")) }
-  var pacer by remember { mutableStateOf(if (streaming) StreamPacer(streaming = true) else null) }
   // The pacer is a mutable value: each step that moves it bumps this, so its readers compose again
-  var version by remember { mutableIntStateOf(0) }
-  val parse = remember { StreamParse() }
+  var version by remember(id) { mutableIntStateOf(0) }
+  val parse = remember(id) { StreamParse() }
   val style = rememberProseStyle(tone)
-  val p = pacer
 
-  LaunchedEffect(markdown, streaming) {
-    val next = pacer ?: return@LaunchedEffect
+  LaunchedEffect(markdown, streaming, motion, id) {
+    val next = pacer ?: StreamPacer(streaming = true).also { pacer = it }
     val initial = next.target.size == 0 && next.count == 0 && version == 0
-    next.receive(markdown, streaming, nowSeconds(), skip = initial && !rowEnter)
+    next.receive(markdown, streaming, nowSeconds(), skip = !motion || (initial && !rowEnter))
+    if (!motion && next.finished) pacer = null
     version++
   }
-  LaunchedEffect(p != null && motion) {
+  LaunchedEffect(p, motion) {
     if (p == null || !motion) return@LaunchedEffect
     var last = nowSeconds()
     while (true) {
@@ -194,7 +199,7 @@ fun StreamProse(
       val fading = next.reveals.size
       next.tick(now, now - last)
       last = now
-      if (!next.streaming && !next.pending && next.reveals.isEmpty()) {
+      if (next.finished) {
         pacer = null
         return@LaunchedEffect
       }
@@ -211,19 +216,20 @@ fun StreamProse(
       val length = if (resume) markdown.length else p.target.offset(p.count)
       if (length > 0) {
         val blocks = parse(text, length)
-        ProseBlocks(blocks, style, modifier, top = true, onQuote = onQuote, fade = if (resume) null else StreamFade(p.count, p.reveals))
+        ProseBlocks(blocks, style, modifier, top = true, onQuote = onQuote, live = true, fade = if (resume) null else StreamFade(p.count, p.reveals))
       } else {
         // Holds the place for the first tick
         Box(modifier.height(Metrics.s0))
       }
     }
-    streaming -> {
+    else -> {
       val blocks = parse(markdown)
-      if (blocks.isNotEmpty()) ProseBlocks(blocks, style, modifier, top = true, onQuote = onQuote)
+      if (blocks.isNotEmpty()) ProseBlocks(blocks, style, modifier, top = true, onQuote = onQuote, live = true)
     }
-    else -> Prose(markdown, modifier, tone = tone, onQuote = onQuote)
   }
 }
+
+internal fun useStaticProse(streaming: Boolean, pacer: StreamPacer?) = !streaming && pacer == null
 
 private fun nowSeconds() = System.nanoTime() / 1e9
 
@@ -235,8 +241,9 @@ internal class StreamParse {
   private var revealed = 0
   private var blocks: List<MdBlock> = emptyList()
   private var settledEnd = 0
-  private var settled: List<MdBlock> = emptyList()
+  private val settled = ArrayList<MdBlock>()
   private var nextPromotionAt = PROMOTE_AT
+  private var fence: LiveFence? = null
 
   operator fun invoke(text: String, length: Int = text.length): List<MdBlock> {
     if (text === source && length == revealed) return blocks
@@ -245,7 +252,8 @@ internal class StreamParse {
       stream = MarkdownStream()
       plain = OversizedPlain()
       settledEnd = 0
-      settled = emptyList()
+      settled.clear()
+      fence = null
       nextPromotionAt = PROMOTE_AT
     }
     source = text
@@ -255,6 +263,16 @@ internal class StreamParse {
   }
 
   private fun parseTail(text: String, length: Int): List<MdBlock> {
+    while (true) {
+      val active = fence ?: LiveFence.open(text, settledEnd, length) ?: break
+      fence = active
+      val closedAt = active.advance(text, length, settled)
+      if (closedAt == null) return settled + active.tail(text, length)
+      settledEnd = closedAt
+      fence = null
+      stream = MarkdownStream()
+      nextPromotionAt = PROMOTE_AT
+    }
     val tail = text.substring(settledEnd, length)
     val repaired = Remend.repair(tail).trimEnd('\n')
     val parsed = stream.parse(repaired)
@@ -275,7 +293,7 @@ internal class StreamParse {
     if (nextLine < 0 || tail.indexOf('\n', nextLine + 1) < 0) return
     if (!Remend.neutralPrefix(tail.substring(0, cut))) return
     settledEnd += cut
-    settled = settled + parsed.take(keep)
+    settled.addAll(parsed.subList(0, keep))
     stream = MarkdownStream()
     nextPromotionAt = PROMOTE_AT
   }
@@ -285,6 +303,76 @@ internal class StreamParse {
     const val MIN_PREFIX = 256
   }
 }
+
+/** Only complete code lines settle. A closing marker can still turn into code until its line ends. */
+private class LiveFence(private val fence: MarkdownFence, start: Int) {
+  private var bodyStart = start
+  private var lineStart = start
+  private var scanFrom = start
+  private var chunked = false
+
+  fun advance(text: String, length: Int, settled: MutableList<MdBlock>): Int? {
+    for (lf in scanFrom until length) {
+      if (text[lf] != '\n') continue
+      if (fence.closes(text, lineStart, markdownLineEnd(text, lineStart, lf))) {
+        if (lineStart > bodyStart || !chunked) settled += codeThrough(text, lineStart)
+        return lf + 1
+      }
+      // Stop before the newest line if it would take the previous chunk over budget.
+      if (lf + 1 - bodyStart > CHUNK && lineStart > bodyStart) settle(text, lineStart, settled)
+      lineStart = lf + 1
+      if (lineStart - bodyStart >= CHUNK) settle(text, lineStart, settled)
+    }
+    scanFrom = length
+    return null
+  }
+
+  fun tail(text: String, length: Int): List<MdBlock> {
+    if (fence.closes(text, lineStart, length)) {
+      return if (lineStart > bodyStart || !chunked) listOf(codeThrough(text, lineStart)) else emptyList()
+    }
+    if (bodyStart == length && chunked) return emptyList()
+    val end = if (length == lineStart) codeEnd(text, length) else length
+    return listOf(fence.code(text, bodyStart, end))
+  }
+
+  private fun settle(text: String, end: Int, blocks: MutableList<MdBlock>) {
+    blocks += codeThrough(text, end)
+    bodyStart = end
+    chunked = true
+  }
+
+  private fun codeThrough(text: String, end: Int) = fence.code(text, bodyStart, codeEnd(text, end))
+
+  private fun codeEnd(text: String, end: Int) =
+    if (end > bodyStart && text[end - 1] == '\n') markdownLineEnd(text, bodyStart, end - 1) else end
+
+  companion object {
+    private const val CHUNK = 8 * 1024
+
+    fun open(text: String, start: Int, length: Int): LiveFence? {
+      if (length - start < CHUNK) return null
+      var line = start
+      var lead = start
+      while (lead < length) {
+        when (text[lead]) {
+          ' ', '\t' -> lead++
+          '\n' -> line = ++lead
+          '\r' -> if (lead + 1 < length && text[lead + 1] == '\n') lead++ else return null
+          else -> break
+        }
+      }
+      if (lead >= length || lead - line > 3 || text[lead] !in "`~") return null
+      val lf = text.indexOf('\n', lead)
+      if (lf < 0 || lf >= length) return null
+      val fence = MarkdownFence.open(text, line, markdownLineEnd(text, line, lf)) ?: return null
+      return LiveFence(fence, lf + 1)
+    }
+  }
+}
+
+internal fun prosePageRange(size: Int, shown: Int, tailFirst: Boolean): IntRange =
+  if (tailFirst) maxOf(0, size - shown) until size else 0 until minOf(shown, size)
 
 /**
  * A stack of blocks. `top` gives each block its own selection (one block owns its menu); nested stacks (list items,
@@ -298,47 +386,53 @@ private fun ProseBlocks(
   top: Boolean = false,
   onQuote: ((String) -> Unit)? = null,
   fade: StreamFade? = null,
+  live: Boolean = false,
 ) {
   val continued = (blocks.getOrNull(1) as? MdBlock.Paragraph)?.continued == true
+  val sliced = blocks.firstOrNull() is MdBlock.Slice
+  val tailFirst = sliced || continued || live || top
   val page = when {
-    blocks.firstOrNull() is MdBlock.Slice -> 1
+    sliced -> 1
     continued -> PLAIN_PROSE_PAGE
     else -> PROSE_PAGE
   }
   var shown by remember(page) { mutableIntStateOf(page) }
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (continued) Metrics.s0 else Metrics.gap)) {
-    for (index in 0 until minOf(shown, blocks.size)) {
+    if (tailFirst && blocks.size > shown) ProseMore(blocks.size - shown, earlier = true) { shown += page }
+    for (index in prosePageRange(blocks.size, shown, tailFirst)) {
       key(index) {
         val block = blocks[index]
         val tail = if (index == blocks.lastIndex) fade else null
+        val liveTail = live && index == blocks.lastIndex
         if (block is MdBlock.Slice) {
           // Pages stay inside the same turn item, so loading history still uses ThreadWindow.holdPlace.
           val slice = remember(block) { block.blocks() }
           ProseBlocks(slice, style, top = top, onQuote = onQuote)
         } else if (top) {
-          BlockSelection(block, onQuote) { ProseBlock(block, style, index == 0, tail) }
+          BlockSelection(block, onQuote) { ProseBlock(block, style, index == 0, tail, liveTail) }
         } else {
-          ProseBlock(block, style, index == 0, tail)
+          ProseBlock(block, style, index == 0, tail, liveTail)
         }
       }
     }
-    if (blocks.size > shown) ProseMore(blocks.size - shown) { shown += page }
+    if (!tailFirst && blocks.size > shown) ProseMore(blocks.size - shown) { shown += page }
   }
 }
 
-/** The "N more" line under a capped stack; each tap draws another page */
+/** Reveal another page, holding the current scroll position. */
 @Composable
-private fun ProseMore(rest: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun ProseMore(rest: Int, modifier: Modifier = Modifier, earlier: Boolean = false, onClick: () -> Unit) {
   val holdScroll = LocalHoldScroll.current
   Text(
-    t("session.showMore", "n" to rest), color = Palette.fg3, fontSize = Type.text2, lineHeight = Type.text2Line,
+    if (earlier) stringResource(R.string.prose_show_earlier) else t("session.showMore", "n" to rest),
+    color = Palette.fg3, fontSize = Type.text2, lineHeight = Type.text2Line,
     modifier = modifier.clickable { holdScroll(); onClick() },
   )
 }
 
 /** One block; the streamed tail's fade reaches text only (tables, code and math appear whole) */
 @Composable
-private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: StreamFade?) {
+private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: StreamFade?, liveTail: Boolean) {
   when (block) {
     is MdBlock.Paragraph -> if (block.inlines.none { it is MdInline.Image }) {
       InlineText(block.inlines, style.body, style.inks, fade = fade)
@@ -361,8 +455,8 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
         modifier = Modifier.padding(top = if (first) Metrics.s0 else Metrics.gap),
       )
     }
-    is MdBlock.ListBlock -> ProseList(block, style, fade)
-    is MdBlock.Quote -> ProseQuote(block.blocks, style, fade)
+    is MdBlock.ListBlock -> ProseList(block, style, fade, liveTail)
+    is MdBlock.Quote -> ProseQuote(block.blocks, style, fade, liveTail)
     // A mermaid block the flowchart parser reads is drawn natively; any other diagram goes to mermaid itself in a web
     // view, and stays source if mermaid cannot read it either, as a failed render does in the webview
     is MdBlock.Code -> if (block.lang == "mermaid") {
@@ -381,7 +475,7 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
 
 /** Lists: `li::marker` in fg-3 outside the content box, items on py-1 with 2 px between them (Prose.swift ProseList) */
 @Composable
-private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFade?) {
+private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFade?, liveTail: Boolean) {
   var shown by remember { mutableIntStateOf(PROSE_PAGE) }
   val density = LocalDensity.current
   val size = style.body.fontSize.value
@@ -389,19 +483,26 @@ private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFa
   val indent = ems(ProseMetrics.listIndent)
   val space = ems(ProseMetrics.markerSpace)
   Column(verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
-    list.items.take(shown).forEachIndexed { index, item ->
-      Row(Modifier.padding(vertical = Metrics.s1)) {
-        Box(Modifier.width(indent).alignBy(FirstBaseline)) {
-          ListMarker(list.ordered, list.start + index, style, space, ems(ProseMetrics.disc), ems(ProseMetrics.discAfter))
-        }
-        Column(Modifier.weight(1f).alignBy(FirstBaseline), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
-          item.forEachIndexed { i, b ->
-            ProseBlock(b, style, i == 0, if (index == list.items.size - 1 && i == item.size - 1) fade else null)
+    val rest = list.items.size - shown
+    val more = Modifier.padding(start = indent)
+    if (liveTail && rest > 0) ProseMore(rest, more, earlier = true) { shown += PROSE_PAGE }
+    for (index in prosePageRange(list.items.size, shown, liveTail)) {
+      key(index) {
+        val item = list.items[index]
+        Row(Modifier.padding(vertical = Metrics.s1)) {
+          Box(Modifier.width(indent).alignBy(FirstBaseline)) {
+            ListMarker(list.ordered, list.start + index, style, space, ems(ProseMetrics.disc), ems(ProseMetrics.discAfter))
+          }
+          Column(Modifier.weight(1f).alignBy(FirstBaseline), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
+            item.forEachIndexed { i, b ->
+              val last = index == list.items.lastIndex && i == item.lastIndex
+              ProseBlock(b, style, i == 0, if (last) fade else null, last && liveTail)
+            }
           }
         }
       }
     }
-    if (list.items.size > shown) ProseMore(list.items.size - shown, Modifier.padding(start = indent)) { shown += PROSE_PAGE }
+    if (!liveTail && rest > 0) ProseMore(rest, more) { shown += PROSE_PAGE }
   }
 }
 
@@ -433,7 +534,7 @@ private fun ListMarker(ordered: Boolean, number: Int, style: ProseStyle, space: 
 
 /** A block quote: its blocks in fg-2, padded gap × pad, a 2 px rail on the left (Prose.swift ProseQuote) */
 @Composable
-private fun ProseQuote(blocks: List<MdBlock>, style: ProseStyle, fade: StreamFade?) {
+private fun ProseQuote(blocks: List<MdBlock>, style: ProseStyle, fade: StreamFade?, liveTail: Boolean) {
   val rail = Palette.lineStrong
   val quiet = style.quiet(Palette.fg2)
   Box(
@@ -442,7 +543,7 @@ private fun ProseQuote(blocks: List<MdBlock>, style: ProseStyle, fade: StreamFad
       drawRoundRect(rail, size = Size(w, size.height), cornerRadius = CornerRadius(Metrics.rSm.toPx()))
     }.padding(vertical = Metrics.gap, horizontal = Metrics.pad),
   ) {
-    ProseBlocks(blocks, quiet, fade = fade)
+    ProseBlocks(blocks, quiet, fade = fade, live = liveTail)
   }
 }
 

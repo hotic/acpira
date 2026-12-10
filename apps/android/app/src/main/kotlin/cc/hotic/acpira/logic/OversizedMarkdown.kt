@@ -14,33 +14,62 @@ internal class OversizedPlain {
   private var start = 0
   private var rejected = false
   private var line = Line.Start
+  private var lastNewline = -1
+  private var trimLeading = true
   private var chunks = ArrayList<MdBlock>()
 
   fun reveal(text: String, length: Int): List<MdBlock>? {
     if (length < PLAIN_CHUNK || rejected) return null
     if (!scan(text, length) || line == Line.Marker) return null
 
-    while (start + PLAIN_CHUNK < length) {
-      var end = graphemeEnd(text, start + PLAIN_CHUNK, start, length)
+    // A paragraph has no soft break into the still-empty last line.
+    val visible = if (line == Line.Start && lastNewline >= 0) lastNewline else length
+    while (start + PLAIN_CHUNK < visible) {
+      var end = graphemeEnd(text, start + PLAIN_CHUNK, start, visible)
       // Keep soft whitespace inside a text box when possible rather than at the edge of one.
-      val limit = minOf(length, end + 32)
+      val limit = minOf(visible, end + 32)
       while (end < limit && (collapsible(text[end - 1]) || collapsible(text[end]))) {
-        end = graphemeEnd(text, end + 1, start, length)
+        end = graphemeEnd(text, end + 1, start, visible)
       }
-      if (end >= length) break
-      chunks += plainParagraph(text.substring(start, end), continued = start != 0)
+      if (end >= visible) break
+      if (text[end] == '\n' && text[end - 1] == ' ') end--
+      chunks += paragraph(text, end)
+      var i = end
+      while (i > start && text[i - 1] == ' ') i--
+      if (i > start) trimLeading = text[i - 1] == '\n'
       start = end
     }
-    return PlainSnapshot(chunks, chunks.size, plainParagraph(text.substring(start, length), continued = start != 0))
+    return PlainSnapshot(chunks, chunks.size, paragraph(text, visible))
+  }
+
+  private fun paragraph(text: String, end: Int): MdBlock.Paragraph {
+    var from = start
+    if (trimLeading) while (from < end && text[from] == ' ') from++
+    val raw = text.substring(from, end)
+    var newline = raw.indexOf('\n')
+    if (newline < 0) return plainParagraph(raw, continued = start != 0)
+    val normalized = buildString(raw.length) {
+      var pos = 0
+      while (newline >= 0) {
+        var bound = newline
+        while (bound > pos && raw[bound - 1] == ' ') bound--
+        append(raw, pos, bound).append(' ')
+        pos = newline + 1
+        while (pos < raw.length && raw[pos] == ' ') pos++
+        newline = raw.indexOf('\n', pos)
+      }
+      append(raw, pos, raw.length)
+    }
+    return plainParagraph(normalized, continued = start != 0)
   }
 
   private fun scan(text: String, length: Int): Boolean {
     // The longest token is four code units. Recheck only the part that can straddle the last reveal.
     for (i in maxOf(0, checked - 3) until length) {
-      val syntax = when (text[i]) {
-        '*', '`', '~', '#', '<', '>', '|', '$', '\\', '&', '@', '\r', '\u0000' -> true
-        ']' -> i + 1 < length && (text[i + 1] == '(' || text[i + 1] == ':' || text[i + 1] == '[')
-        '[' -> i + 1 < length && text[i + 1] == '^'
+      val ch = text[i]
+      val syntax = when (ch) {
+        '*', '`', '~', '#', '<', '>', '|', '$', '[', '\\', '&', '@', '\r', '\u0000' -> true
+        ']' -> i + 1 < length && (text[i + 1] == '(' || text[i + 1] == ':')
         ':' -> i + 3 <= length && text.startsWith("://", i)
         'w', 'W' -> i + 4 <= length && text.startsWith("www.", i, ignoreCase = true)
         '-' -> i + 3 <= length && text.startsWith("---", i)
@@ -48,9 +77,7 @@ internal class OversizedPlain {
         else -> false
       }
       if (syntax) return reject()
-    }
-    while (checked < length) {
-      val ch = text[checked]
+      if (i < checked) continue
       if (ch == '_') {
         if (checked == 0) return reject()
         // Do not decide on an underscore at the very end until there is a right neighbor.
@@ -61,6 +88,7 @@ internal class OversizedPlain {
       line = when {
         ch == '\n' -> {
           if (line == Line.Start || line == Line.Marker || text.startsWith("  ", checked - 2)) return reject()
+          lastNewline = checked
           Line.Start
         }
         line == Line.Start -> when {
@@ -112,17 +140,168 @@ private const val MAX_LOOKBACK = 64 * 1024
 private const val TARGET_LINES = 64
 private const val BLANK_SEARCH_LINES = 24
 
-/** Plan the pages without parsing the unread part of the reply (oversizedStatic.ts). */
-internal fun sliceOversizedMarkdown(text: String): List<MdBlock> {
-  val slices = ArrayList<MdBlock>()
+/** Plan bounded pages without building ASTs for their unread content. */
+internal fun sliceOversizedMarkdown(text: String): List<MdBlock> = StaticSlices(text).build()
+
+private fun tailCuts(text: String): List<Int> {
+  val cuts = ArrayList<Int>()
   var end = text.length
   while (end > 0) {
-    val start = carveTailSlice(text, end)
-    slices += MdBlock.Slice(text, start, end)
-    end = start
+    cuts += end
+    end = carveTailSlice(text, end)
   }
-  slices.reverse()
-  return slices
+  cuts.reverse()
+  return cuts
+}
+
+/** Keep the tail-first cuts except where they cross a fence or a run of simple ordered items. */
+private class StaticSlices(private val text: String) {
+  private val slices = ArrayList<MdBlock>()
+  // An all-list reply can be planned in a single forward pass without carving the entire source first.
+  private val cuts by lazy(LazyThreadSafetyMode.NONE) { tailCuts(text) }
+  private var start = 0
+  private var cut = 0
+
+  fun build(): List<MdBlock> {
+    var line = 0
+    var math = false
+    var afterBlank = true
+    while (line < text.length) {
+      val next = nextLine(line)
+      val end = markdownLineEnd(text, line, if (text[next - 1] == '\n') next - 1 else next)
+      var lead = line
+      while (lead < end && (text[lead] == ' ' || text[lead] == '\t')) lead++
+      if (math) {
+        math = !endsMath(line, end)
+      } else {
+        val fence = MarkdownFence.open(text, line, end)
+        if (fence != null) {
+          line = consumeFence(line, next, fence)
+          afterBlank = true
+          continue
+        }
+        if (lead + 1 < end && text[lead] == '$' && text[lead + 1] == '$') {
+          math = !endsMath(lead + 2, end)
+        } else if (lead == line && text[line] in '0'..'9') {
+          val number = orderedNumber(line, end)
+          if (number >= 0 && (afterBlank || number == 1)) {
+            line = consumeOrdered(line, number)
+            afterBlank = false
+            continue
+          }
+        }
+      }
+      afterBlank = lead == end
+      line = next
+    }
+    ordinaryThrough(text.length)
+    return slices
+  }
+
+  private fun consumeFence(header: Int, body: Int, fence: MarkdownFence): Int {
+    var line = body
+    var end = text.length
+    var bodyEnd = end
+    while (line < text.length) {
+      val lf = text.indexOf('\n', line).let { if (it < 0) text.length else it }
+      val next = minOf(lf + 1, text.length)
+      if (fence.closes(text, line, markdownLineEnd(text, line, lf))) {
+        end = next
+        bodyEnd = beforeBreak(body, line)
+        break
+      }
+      line = next
+    }
+    if (end - header > TARGET_CHARS || crossesCut(header, end)) {
+      ordinaryThrough(header)
+      var from = body
+      while (bodyEnd - from > TARGET_CHARS) {
+        val goal = from + TARGET_CHARS
+        var until = goal
+        while (until > from && text[until - 1] != '\n') until--
+        if (until == from) until = graphemeEnd(text, goal, from, bodyEnd)
+        if (until >= bodyEnd) break
+        add(until, code = FenceChunk(fence, from, beforeBreak(from, until)))
+        from = until
+      }
+      add(end, code = FenceChunk(fence, from, bodyEnd))
+    }
+    return end
+  }
+
+  private fun consumeOrdered(first: Int, number: Int): Int {
+    val pages = ArrayList<Pair<Int, Int>>()
+    var line = first
+    var end = first
+    var items = 0
+    var firstItem = 0
+    var pageStart = first
+    while (line < text.length) {
+      val next = nextLine(line)
+      val lf = if (text[next - 1] == '\n') next - 1 else next
+      val contentEnd = markdownLineEnd(text, line, lf)
+      if (orderedNumber(line, contentEnd) >= 0 && next - line <= TARGET_CHARS) {
+        if (items - firstItem == TARGET_LINES || next - pageStart > TARGET_CHARS) {
+          pages += line to number + firstItem
+          pageStart = line
+          firstItem = items
+        }
+        items++
+        end = next
+      } else {
+        var i = line
+        while (i < contentEnd && (text[i] == ' ' || text[i] == '\t')) i++
+        if (i < contentEnd) break
+      }
+      line = next
+    }
+    if (items == 0) return nextLine(first)
+    // A following indented or lazy line may still belong to the last item. Do not detach mixed lists.
+    if ((line > end || line == text.length) && (pages.isNotEmpty() || crossesCut(first, end))) {
+      ordinaryThrough(first)
+      for ((until, firstNumber) in pages) add(until, orderedListStart = firstNumber)
+      add(end, orderedListStart = number + firstItem)
+    }
+    return line
+  }
+
+  private fun orderedNumber(from: Int, end: Int): Int {
+    var i = from
+    var number = 0
+    while (i < end && i - from < 9 && text[i] in '0'..'9') {
+      number = number * 10 + (text[i] - '0')
+      i++
+    }
+    return if (i > from && i + 1 < end && (text[i] == '.' || text[i] == ')') && text[i + 1] == ' ') number else -1
+  }
+
+  private fun nextLine(from: Int): Int = text.indexOf('\n', from).let { if (it < 0) text.length else it + 1 }
+
+  private fun beforeBreak(from: Int, end: Int): Int =
+    if (end > from && text[end - 1] == '\n') markdownLineEnd(text, from, end - 1) else end
+
+  private fun endsMath(from: Int, end: Int): Boolean {
+    var i = end
+    while (i > from && (text[i - 1] == ' ' || text[i - 1] == '\t')) i--
+    return i - from >= 2 && text[i - 1] == '$' && text[i - 2] == '$'
+  }
+
+  private fun crossesCut(from: Int, until: Int): Boolean {
+    val index = cuts.binarySearch(from)
+    return cuts[if (index >= 0) index + 1 else -index - 1] < until
+  }
+
+  private fun ordinaryThrough(end: Int) {
+    if (start == end) return
+    while (cut < cuts.size && cuts[cut] <= start) cut++
+    while (cut < cuts.size && cuts[cut] < end) add(cuts[cut++])
+    add(end)
+  }
+
+  private fun add(end: Int, code: FenceChunk? = null, orderedListStart: Int? = null) {
+    slices += MdBlock.Slice(text, start, end, code, orderedListStart)
+    start = end
+  }
 }
 
 private fun carveTailSlice(text: String, end: Int): Int {
