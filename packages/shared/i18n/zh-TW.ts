@@ -1050,6 +1050,7 @@ export const zhTW = {
   'schedule.hourlyAt': '每小時 {mm} 分',
   'schedule.daily': '每天 {time}',
   'verb.loadTools': '載入工具',
+  'verb.findTools': '尋找工具',
   'verb.monitor': '監視',
   'verb.listSessions': '列出會話',
   'verb.notify': '推送通知',

@@ -813,6 +813,62 @@ mod retitled_row_tests {
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("show_image, github: create_issue")));
   }
 
+  #[test]
+  fn devin_lists_mcp_tools_then_calls_the_named_tool() {
+    // Devin 3000.16.16: the listing's title is already past tense when it opens; the real call has a qualified name.
+    let mut s = NormalizeState::new(vec![]);
+    let discovery = json!({ "cognition.ai/inferenceToolName": "mcp_list_tools" });
+    let found = "\n- `acpira_probe_ping`";
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call", "toolCallId": "mcp_list_tools:0", "title": "Listed MCP tools for acpira-probe",
+      "rawInput": { "server_name": "acpira-probe" }, "_meta": discovery,
+    }));
+    assert_eq!(row(&mut s, "mcp_list_tools:0").status, ToolStatus::Pending);
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call_update", "toolCallId": "mcp_list_tools:0", "status": "completed", "_meta": discovery,
+      "content": [{ "type": "content", "content": { "type": "text", "text": found } }],
+    }));
+    let b = row(&mut s, "mcp_list_tools:0");
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref(), b.mcp_server, b.status), (Some("verb.findTools"), Some("acpira-probe"), None, ToolStatus::Completed));
+    assert_eq!(b.content, Some(ToolContent::Text { text: found.into() }));
+
+    let tool = "mcp__acpira-probe__acpira_probe_ping";
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call", "toolCallId": "mcp_call_tool:1", "title": "Calling acpira_probe_ping from acpira-probe", "rawInput": {},
+      "_meta": { "cognition.ai/toolName": tool, "cognition.ai/eventType": "mcp_tool_call", "cognition.ai/inferenceToolName": tool },
+    }));
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call_update", "toolCallId": "mcp_call_tool:1", "status": "completed", "_meta": { "cognition.ai/inferenceToolName": tool },
+      "content": [{ "type": "content", "content": { "type": "text", "text": "pong" } }],
+    }));
+    let b = row(&mut s, "mcp_call_tool:1");
+    assert_eq!((b.verb_key, b.target.as_deref(), b.mcp_server.as_deref()), (None, Some("ping"), Some("acpira-probe")));
+    assert_eq!(b.content, Some(ToolContent::Text { text: "pong".into() }));
+  }
+
+  #[test]
+  fn grok_tool_discovery_uses_its_own_verb_and_keeps_a_failure() {
+    let mut s = NormalizeState::new(vec![]);
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call", "toolCallId": "g", "title": "Use tool acpira Bash", "kind": "other",
+      "_meta": { "x.ai/tool": { "name": "search_tool" } },
+    }));
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call_update", "toolCallId": "g", "status": "failed", "kind": "search",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "Server unavailable" } }],
+    }));
+    let b = row(&mut s, "g");
+    assert_eq!((b.kind, b.verb_key.as_deref(), b.target.as_deref(), b.status), (ToolKind::Other, Some("verb.findTools"), Some("acpira Bash"), ToolStatus::Failed));
+    assert_eq!(b.content, Some(ToolContent::Text { text: "Server unavailable".into() }));
+
+    // A call sharing the title shape is not mistaken for tool discovery.
+    apply_update(&mut s, &json!({
+      "sessionUpdate": "tool_call", "toolCallId": "use", "title": "Use tool acpira Bash", "kind": "other",
+      "rawInput": { "tool_name": "acpira__Bash", "tool_input": {} }, "_meta": { "x.ai/tool": { "name": "use_tool" } },
+    }));
+    assert_eq!(row(&mut s, "use").verb_key, None);
+  }
+
   // Droid 1.28.0 `TaskOutput`: titled after the Task it reads, the child named in `_meta`; the result update has no title
   #[test]
   fn droid_task_output_reads_as_waiting_for_its_subagent() {
@@ -880,15 +936,15 @@ mod retitled_row_tests {
         "toolCallId": "ts-2",
         "name": "ToolSearch",
         "kind": "search",
-        "title": "Search tools: tools.mcp.acpira.Read, tools.mcp.github.create_issue, tools.mcp.acpira.search_sessions",
+        "title": "Search tools: tools.WebSearch, tools.FetchUrl, tools.mcp.acpira.Read, tools.mcp.github.create_issue, tools.mcp.acpira.search_sessions",
         "status": "completed",
-        "rawInput": { "query": "SELECT:tools.mcp.acpira.Read,tools.mcp.github.create_issue,tools.mcp.acpira.search_sessions" },
+        "rawInput": { "query": "SELECT:tools.WebSearch,tools.FetchUrl,tools.mcp.acpira.Read,tools.mcp.github.create_issue,tools.mcp.acpira.search_sessions" },
       }),
     );
     let b = row(&mut s, "ts-2");
     assert_eq!(
       (b.kind, b.verb_key.as_deref(), b.target.as_deref()),
-      (ToolKind::Other, Some("verb.loadTools"), Some("Read, github: create_issue, search_sessions"))
+      (ToolKind::Other, Some("verb.loadTools"), Some("WebSearch, FetchUrl, Read, github: create_issue, search_sessions"))
     );
 
     // Title-only fallback and keyword search
@@ -898,12 +954,12 @@ mod retitled_row_tests {
         "sessionUpdate": "tool_call",
         "toolCallId": "ts-3",
         "kind": "search",
-        "title": "Search tools: acpira___Bash, linear___list_issues",
+        "title": "Search tools: tools.WebSearch, tools.FetchUrl, acpira___Bash, linear___list_issues",
         "status": "completed",
       }),
     );
     let b = row(&mut s, "ts-3");
-    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("Bash, linear: list_issues")));
+    assert_eq!((b.verb_key.as_deref(), b.target.as_deref()), (Some("verb.loadTools"), Some("WebSearch, FetchUrl, Bash, linear: list_issues")));
 
     apply_update(
       &mut s,

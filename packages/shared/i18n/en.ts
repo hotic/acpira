@@ -1048,6 +1048,7 @@ export const en = {
   'schedule.hourlyAt': 'Hourly :{mm}',
   'schedule.daily': 'Daily {time}',
   'verb.loadTools': 'Load tools',
+  'verb.findTools': 'Find tools',
   'verb.monitor': 'Watch',
   'verb.listSessions': 'List sessions',
   'verb.notify': 'Send notification',

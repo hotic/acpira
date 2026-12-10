@@ -1022,6 +1022,7 @@
   "schedule.hourlyAt": "每小时 {mm} 分",
   "schedule.daily": "每天 {time}",
   "verb.loadTools": "加载工具",
+  "verb.findTools": "查找工具",
   "verb.monitor": "监视",
   "verb.listSessions": "列出会话",
   "verb.notify": "推送通知",

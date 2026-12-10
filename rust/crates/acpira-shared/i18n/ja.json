@@ -1019,6 +1019,7 @@
   "schedule.hourlyAt": "毎時{mm}分",
   "schedule.daily": "毎日 {time}",
   "verb.loadTools": "ツールを読み込み",
+  "verb.findTools": "ツールを検索",
   "verb.monitor": "監視",
   "verb.listSessions": "セッションを一覧表示",
   "verb.notify": "通知を送信",

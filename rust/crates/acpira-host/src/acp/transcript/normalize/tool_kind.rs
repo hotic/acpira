@@ -203,14 +203,23 @@ fn agy_call_mcp<'a>(u: &Value, title: Option<&str>, raw: Option<&'a Map<String, 
   (named || titled || wrapped).then_some((strip_agy_server_alias(server), tool))
 }
 
+/// Devin (3000.16.16) puts the qualified MCP name in `toolName` on the call and `inferenceToolName` on updates.
+fn devin_mcp_name(meta: Option<&Map<String, Value>>) -> Option<&str> {
+  let meta = meta?;
+  ["cognition.ai/toolName", "cognition.ai/inferenceToolName"]
+    .into_iter()
+    .filter_map(|key| meta.get(key).and_then(Value::as_str))
+    .find(|name| name.starts_with("mcp__"))
+}
+
 /// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool` (when `server` is absent or
-/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, and `agy`'s `call_mcp_tool`
+/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, `agy`'s `call_mcp_tool` and Devin's qualified name
 pub(crate) fn acpira_tool_candidates<'a>(
   u: &'a Value,
   meta: Option<&'a Map<String, Value>>,
   title: Option<&'a str>,
   raw: Option<&'a Map<String, Value>>,
-) -> [Option<&'a str>; 6] {
+) -> [Option<&'a str>; 7] {
   let factory = factory_mcp(meta)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
@@ -229,7 +238,7 @@ pub(crate) fn acpira_tool_candidates<'a>(
   let agy_mcp = agy_call_mcp(u, title, raw)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
-  [title, str_of(u, "name"), raw_tool, colon_tool, factory, agy_mcp]
+  [title, str_of(u, "name"), raw_tool, colon_tool, factory, agy_mcp, devin_mcp_name(meta)]
 }
 
 pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -464,7 +473,7 @@ pub(super) fn mcp_identity(u: &Value, meta: Option<&Map<String, Value>>, title: 
     McpCall { server: s(m.get("server"))?, tool: s(m.get("tool"))?, title: s(m.get("title")) }
   } else if let Some((server, tool)) = factory_mcp(meta) {
     McpCall { server: server.to_owned(), tool: tool.to_owned(), title: None }
-  } else if let Some(c) = [title, str_of(u, "name")].into_iter().flatten().find_map(|x| CLAUDE_MCP.captures(x.trim())) {
+  } else if let Some(c) = [title, str_of(u, "name"), devin_mcp_name(meta)].into_iter().flatten().find_map(|x| CLAUDE_MCP.captures(x.trim())) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
   } else if let Some(c) = str_of(u, "name").filter(|n| title.is_some_and(|t| t.trim().strip_prefix("Run ") == Some(*n))).and_then(|n| AGY_MCP.captures(n)) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
@@ -522,8 +531,10 @@ pub(super) struct NamedTool {
   pub(super) steps: Option<Vec<PlanEntry>>,
 }
 
+pub(super) const FIND_TOOLS_VERB: &str = "verb.findTools";
+
 /// The verb keys `named_tool` gives besides the shared ones (`verb.todo` / `ask` / `wait` / `kill`)
-pub(super) const NAMED_TOOL_VERBS: [&str; 13] = [
+pub(super) const NAMED_TOOL_VERBS: [&str; 14] = [
   "verb.awaitSubagent",
   "verb.stopSubagent",
   "verb.readBoard",
@@ -534,13 +545,15 @@ pub(super) const NAMED_TOOL_VERBS: [&str; 13] = [
   "verb.schedule",
   "verb.scheduleCron",
   "verb.loadTools",
+  FIND_TOOLS_VERB,
   "verb.monitor",
   "verb.listSessions",
   "verb.notify",
 ];
 
 pub(super) fn named_tool(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
-  claude_tool(u, meta, title, raw)
+  tool_discovery(meta, title, raw)
+    .or_else(|| claude_tool(u, meta, title, raw))
     .or_else(|| droid_tool(u, title, raw))
     .or_else(|| agy_tool(u, title, raw))
 }
@@ -553,9 +566,24 @@ fn plain(text: &str) -> Target {
   Target { text: text.to_owned(), mono: false, from_title: false }
 }
 
+/// Tool discovery is separate from calling a tool. Devin titles even the opening packet `Listed MCP tools for …`;
+/// Grok titles the search `Use tool <query>`. The adapter's tool identity, not these titles, tells the two apart.
+fn tool_discovery(meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> Option<NamedTool> {
+  let meta = meta?;
+  let (arg, prefix) = if meta.get("cognition.ai/inferenceToolName").and_then(Value::as_str) == Some("mcp_list_tools") {
+    ("server_name", "Listed MCP tools for ")
+  } else if meta.get("x.ai/tool").and_then(|v| v.get("name")).and_then(Value::as_str) == Some("search_tool") {
+    ("query", "Use tool ")
+  } else {
+    return None;
+  };
+  let target = str_arg(raw, arg).or_else(|| title?.trim().strip_prefix(prefix).map(str::trim).filter(|s| !s.is_empty() && *s != "search_tool"));
+  Some(NamedTool { verb: FIND_TOOLS_VERB, target: target.map(plain), meta: None, steps: None })
+}
+
 /// Formats one tool name selected via `ToolSearch` (`select:...` or Droid's `Search tools: ...`).
-/// Acpira's own tools drop the server prefix (`tools.mcp.acpira.Bash` -> `Bash`), while third-party
-/// MCP servers stay readable as `<server>: <tool>`.
+/// Droid's native Script tools (`tools.WebSearch`) and Acpira's own MCP tools show only the tool name;
+/// third-party MCP servers stay readable as `<server>: <tool>`.
 fn format_loaded_tool(item: &str) -> String {
   let item = item.trim();
   let mcp = item
@@ -590,7 +618,11 @@ fn format_loaded_tool(item: &str) -> String {
   match mcp {
     Some((server, tool)) if server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER) => tool.to_owned(),
     Some((server, tool)) => format!("{server}: {tool}"),
-    None => item.to_owned(),
+    None => item
+      .strip_prefix("tools.")
+      .filter(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'))
+      .unwrap_or(item)
+      .to_owned(),
   }
 }
 

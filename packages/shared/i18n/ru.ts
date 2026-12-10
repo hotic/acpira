@@ -1052,6 +1052,7 @@ export const ru = {
   'schedule.hourlyAt': 'Каждый час :{mm}',
   'schedule.daily': 'Ежедневно {time}',
   'verb.loadTools': 'Загрузка инструментов',
+  'verb.findTools': 'Поиск инструментов',
   'verb.monitor': 'Мониторинг',
   'verb.listSessions': 'Список сессий',
   'verb.notify': 'Отправка уведомления',

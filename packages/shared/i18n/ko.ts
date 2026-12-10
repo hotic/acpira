@@ -1028,6 +1028,7 @@ export const ko = {
   'schedule.hourlyAt': '매시간 {mm}분',
   'schedule.daily': '매일 {time}',
   'verb.loadTools': '도구 불러오기',
+  'verb.findTools': '도구 찾기',
   'verb.monitor': '모니터링',
   'verb.listSessions': '세션 목록',
   'verb.notify': '알림 보내기',

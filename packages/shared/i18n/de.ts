@@ -1033,6 +1033,7 @@ export const de = {
   'schedule.hourlyAt': 'Stündlich :{mm}',
   'schedule.daily': 'Täglich {time}',
   'verb.loadTools': 'Tools laden',
+  'verb.findTools': 'Tools suchen',
   'verb.monitor': 'Überwachen',
   'verb.listSessions': 'Sitzungen auflisten',
   'verb.notify': 'Benachrichtigung senden',

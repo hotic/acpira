@@ -1032,6 +1032,7 @@ export const es = {
   'schedule.hourlyAt': 'Cada hora :{mm}',
   'schedule.daily': 'Diario {time}',
   'verb.loadTools': 'Carga de herramientas',
+  'verb.findTools': 'Búsqueda de herramientas',
   'verb.monitor': 'Monitorización',
   'verb.listSessions': 'Lista de sesiones',
   'verb.notify': 'Envío de notificación',

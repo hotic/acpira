@@ -20,7 +20,7 @@ use super::content::{
   mcp_raw_output, pretty_json_text, show_image_paths, tool_contents,
 };
 use super::tool_kind::{
-  ASK_TITLE, named_tool, NAMED_TOOL_VERBS, IMAGE_GEN, IMAGE_GEN_TITLE, IMAGE_GEN_VERB, READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, SHOW_VIDEO_VERB, SHOW_WIDGET_VERB,
+  ASK_TITLE, named_tool, FIND_TOOLS_VERB, NAMED_TOOL_VERBS, IMAGE_GEN, IMAGE_GEN_TITLE, IMAGE_GEN_VERB, READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, SHOW_VIDEO_VERB, SHOW_WIDGET_VERB,
   JOB_INPUT, SKILL_VERB, COMPUTER_ACT_VERB, COMPUTER_VERBS, computer_did, computer_tool_target, computer_tool_verb, TODO_TITLE, WEB_SEARCH_VERB, WebTool, infer_kind, is_show_image_call, is_show_video_call, is_show_widget_call, mcp_identity, mcp_label, drop_server_prefix, session_tool_target,
   session_tool_verb, shell_verb, mcp_tool_args, skill_load, verb_of, wakeup_time, wakeup_verb, web_search_query, web_tool, WAKEUP_STOP_VERB,
   WAKEUP_VERBS,
@@ -180,8 +180,8 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   // A skill row keeps the name it got from an earlier packet; this one may carry only a status or the command again
   let skill_before = (b.verb_key.as_deref() == Some(SKILL_VERB)).then(|| b.target.clone()).flatten();
   let wake_before = b.verb_key.as_deref().is_some_and(|k| WAKEUP_VERBS.contains(&k)).then(|| b.target.clone()).flatten();
-  // An MCP row stays `other`: codex-acp files every MCP call as `execute`
-  if let Some(k) = kind_field(u).filter(|_| b.mcp_server.is_none()) {
+  // MCP and tool-discovery rows stay `other`, including on sparse updates with the adapter's generic kind
+  if let Some(k) = kind_field(u).filter(|_| b.mcp_server.is_none() && b.verb_key.as_deref() != Some(FIND_TOOLS_VERB)) {
     b.kind = k;
     b.verb = verb_of(k);
   }
@@ -391,6 +391,8 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   // A tool named by its bare-name title shows the target it picked; a packet without its input keeps the earlier one
   let target = if let Some(tg) = named_tool.and_then(|tool| tool.target) {
     Some(tg)
+  } else if b.verb_key.as_deref() == Some(FIND_TOOLS_VERB) {
+    None
   } else if matches!(b.verb_key.as_deref(), Some("verb.wait" | "verb.kill")) {
     shell_target(raw, ctx.as_deref())
   } else if b.verb_key.as_deref() == Some(WEB_SEARCH_VERB) {
