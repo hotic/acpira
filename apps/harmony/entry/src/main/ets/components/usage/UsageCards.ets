@@ -129,6 +129,7 @@ export struct UsageSectionHead {
   @Param title: string = '';
   @Param reading: UsageReading | undefined = undefined;
   @Param count: number = -1;
+  @Param separateReading: boolean = false;
   @BuilderParam trailing: () => void = this.emptyBuilder;
 
   @Builder
@@ -143,15 +144,23 @@ export struct UsageSectionHead {
     return spaced(f.value + (f.unit ?? ''));
   }
 
-  build() {
+  @Builder
+  heading() {
+    Text(this.title)
+      .fontSize(Type.text2)
+      .fontWeight(FontWeight.Medium)
+      .fontColor($r('app.color.fg1'))
+      .maxLines(1)
+  }
+
+  @Builder
+  readingLine(inlineTitle: boolean) {
     Row({ space: Metrics.s2 }) {
       Row({ space: Metrics.s2 }) {
-        Text(this.title)
-          .fontSize(Type.text2)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.fg1'))
-          .maxLines(1)
-        if (this.count >= 0) {
+        if (inlineTitle) {
+          this.heading()
+        }
+        if (inlineTitle && this.count >= 0) {
           Text(`${this.count}`)
             .fontSize(Type.text4)
             .fontColor($r('app.color.fg3'))
@@ -179,24 +188,48 @@ export struct UsageSectionHead {
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                   .constraintSize({ maxWidth: UsageMetrics.nameWide })
+                  .flexShrink(1)
               }
               .flexShrink(1)
               .padding({ bottom: Metrics.hairline })
             }
           }
         }
-        Blank()
-        if (this.reading?.date !== undefined) {
-          Text(this.reading.date)
-            .fontSize(Type.text4)
-            .fontColor($r('app.color.fg3'))
-            .maxLines(1)
-            .padding({ bottom: Metrics.hairline })
-        }
       }
       .alignItems(VerticalAlign.Bottom)
       .layoutWeight(1)
-      this.trailing()
+      .clip(true)
+      if (this.reading?.date !== undefined) {
+        Text(this.reading.date)
+          .fontSize(Type.text4)
+          .fontColor($r('app.color.fg3'))
+          .maxLines(1)
+          .padding({ bottom: Metrics.hairline })
+      }
+    }
+    .alignItems(VerticalAlign.Bottom)
+    .width('100%')
+    .padding({ right: inlineTitle ? 0 : Metrics.s1 })
+  }
+
+  build() {
+    Column({ space: Metrics.s1 }) {
+      Row({ space: Metrics.s2 }) {
+        Row() {
+          if (this.separateReading) {
+            this.heading()
+          } else {
+            this.readingLine(true)
+          }
+        }
+        .layoutWeight(1)
+        this.trailing()
+      }
+      .width('100%')
+      // Keep the same row and chart position when a column is inspected.
+      if (this.separateReading) {
+        this.readingLine(false)
+      }
     }
     .padding({ left: Metrics.s2, right: Metrics.s2 })
     .width('100%')

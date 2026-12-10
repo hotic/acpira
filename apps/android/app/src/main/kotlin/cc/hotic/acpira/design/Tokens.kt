@@ -350,7 +350,7 @@ object Metrics {
   val widgetPlaceholder = 120.dp
   val widgetMax = 900.dp
   // Usage page (usage/UsagePage.tsx, styles/usage.css)
-  val usageTilesWide = 520.dp
+  val usageWide = 520.dp
   val usageDotPitchMin = 10.dp
   val usageDotGapMin = 2.dp
   val usageDotCornerMax = 3.dp

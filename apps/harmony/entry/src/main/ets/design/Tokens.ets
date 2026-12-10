@@ -548,7 +548,7 @@ export class WebMetrics {
 
 /** Settings → Usage (packages/ui/usage/UsagePage.tsx, styles/usage.css) */
 export class UsageMetrics {
-  static readonly tilesWide: number = 520;
+  static readonly wide: number = 520;
   static readonly dotPitchMin: number = 10;
   static readonly dotGapMin: number = 2;
   static readonly dotCornerMax: number = 3;

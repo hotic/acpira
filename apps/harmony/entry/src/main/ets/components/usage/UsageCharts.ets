@@ -243,6 +243,7 @@ export struct UsageTrend {
   @Param focusedKey: string = '';
   @Param labels: UsageModelLabels = new UsageModelLabels();
   @Param chartW: number = 312;
+  @Param wide: boolean = false;
   @Event onPeriod: (p: UsagePeriod) => void = () => {};
   @Local inspected: number = -1;
 
@@ -462,6 +463,7 @@ export struct UsageTrend {
       UsageSectionHead({
         title: t('usagePage.trend'),
         reading: this.reading(),
+        separateReading: !this.wide,
         trailing: () => { this.periodControl(); }
       })
       Column({ space: Metrics.s2 }) {

@@ -555,8 +555,8 @@ public enum Metrics {
   /// The dot on the composer's model mark while the sidekick works a round (the desktop's `.sidekick-pulse`)
   public static let sidekickPulse: CGFloat = 6
   // Usage page (usage/UsagePage.tsx, styles/usage.css)
-  /// Width below which the four summary tiles stack two by two and breakdown rows stack their share bar underneath
-  public static let usageTilesWide: CGFloat = 520
+  /// Minimum width for four tiles in a row, an inline trend reading and inline breakdown share bars
+  public static let usageWide: CGFloat = 520
   /// Narrowest pitch between columns of the activity dot lattice
   public static let usageDotPitchMin: CGFloat = 10
   public static let usageDotGapMin: CGFloat = 2

@@ -118,7 +118,7 @@ fun UsageScreen(model: AppModel) {
       Modifier.fillMaxSize().padding(top = padding.calculateTopPadding()).verticalScroll(rememberScrollState())
         .readableWidth().padding(horizontal = Metrics.pad).navigationBarsPadding().padding(bottom = Metrics.page),
     ) {
-      val wide = maxWidth >= Metrics.usageTilesWide
+      val wide = maxWidth >= Metrics.usageWide
       val view = model.usageView
       Column(
         Modifier.fillMaxWidth().padding(top = Metrics.s2),
@@ -146,7 +146,7 @@ fun UsageScreen(model: AppModel) {
 
           UsageTilesCard(all, streak, wide)
           UsageYearDots(days, today, pick, focus != null, labels, zone)
-          UsageTrend(days, hours, today, nowHour, period, { period = it }, pick, focus != null, labels, zone)
+          UsageTrend(days, hours, today, nowHour, period, { period = it }, pick, focus != null, labels, zone, wide)
           UsageBreakdownCard(
             dim = dim,
             onDim = { dim = it; focus = null },
@@ -183,10 +183,23 @@ private fun UsageSectionHead(
   title: String,
   reading: UsageReading? = null,
   count: Int? = null,
+  separateReading: Boolean = false,
   action: (@Composable () -> Unit)? = null,
 ) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = Metrics.s2), verticalArrangement = Arrangement.spacedBy(Metrics.s1)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
+      UsageReadingLine(title, if (separateReading) null else reading, count, Modifier.weight(1f))
+      action?.invoke()
+    }
+    // Keep the same row and chart position when a column is inspected.
+    if (separateReading) UsageReadingLine(null, reading, null, Modifier.fillMaxWidth().padding(end = Metrics.s1))
+  }
+}
+
+@Composable
+private fun UsageReadingLine(title: String?, reading: UsageReading?, count: Int?, modifier: Modifier) {
   Row(
-    Modifier.fillMaxWidth().padding(horizontal = Metrics.s2),
+    modifier,
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
   ) {
@@ -195,7 +208,9 @@ private fun UsageSectionHead(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
     ) {
-      Text(title, color = Palette.fg1, fontSize = Type.text2, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+      if (title != null) {
+        Text(title, color = Palette.fg1, fontSize = Type.text2, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+      }
       when {
         count != null -> {
           Text(
@@ -234,7 +249,6 @@ private fun UsageSectionHead(
           )
           if (reading.topModel != null) {
             Row(
-              Modifier.weight(1f, fill = false),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(Metrics.s1),
             ) {
@@ -243,6 +257,8 @@ private fun UsageSectionHead(
                 reading.topModel,
                 color = Palette.fg3,
                 fontSize = Type.text4,
+                // Match the figure and date instead of inheriting Material's taller body line.
+                style = TextStyle.Default,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
               )
@@ -250,19 +266,17 @@ private fun UsageSectionHead(
           }
         }
       }
-      Spacer(Modifier.weight(1f))
-      if (reading?.date != null) {
-        Text(
-          reading.date,
-          color = Palette.fg3,
-          fontSize = Type.text4,
-          style = TNUM,
-          maxLines = 1,
-          softWrap = false,
-        )
-      }
     }
-    action?.invoke()
+    if (reading?.date != null) {
+      Text(
+        reading.date,
+        color = Palette.fg3,
+        fontSize = Type.text4,
+        style = TNUM,
+        maxLines = 1,
+        softWrap = false,
+      )
+    }
   }
 }
 
@@ -537,6 +551,7 @@ private fun UsageTrend(
   focusActive: Boolean,
   labels: UsageModelLabels,
   zone: ZoneId,
+  wide: Boolean,
 ) {
   var inspected by remember { mutableStateOf<Int?>(null) }
   val haptic = LocalHapticFeedback.current
@@ -607,7 +622,7 @@ private fun UsageTrend(
   val line = Palette.line
 
   Column(verticalArrangement = Arrangement.spacedBy(Metrics.usageGroupHeadGap)) {
-    UsageSectionHead(t("usagePage.trend"), reading = reading) {
+    UsageSectionHead(t("usagePage.trend"), reading = reading, separateReading = !wide) {
       UsageSegmented(
         items = UsagePeriod.entries.map { it to it.label() },
         selected = period,

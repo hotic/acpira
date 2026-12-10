@@ -172,7 +172,7 @@ struct UsageDerived {
 
   build() {
     Column({ space: UsageMetrics.sectionGap }) {
-      UsageTilesCard({ items: this.tiles(), wide: this.contentW >= UsageMetrics.tilesWide })
+      UsageTilesCard({ items: this.tiles(), wide: this.contentW >= UsageMetrics.wide })
       UsageYearDots({
         days: this.days,
         today: this.today,
@@ -191,6 +191,7 @@ struct UsageDerived {
         focusedKey: this.focusedKey,
         labels: this.labels,
         chartW: Math.max(120, this.contentW - Metrics.s2 * 2),
+        wide: this.contentW >= UsageMetrics.wide,
         onPeriod: (p: UsagePeriod) => this.onPeriod(p)
       })
       UsageBreakdownCard({
@@ -199,7 +200,7 @@ struct UsageDerived {
         items: this.current.parts(this.dim),
         labels: this.labels,
         focusedKey: this.focusedKey,
-        wide: this.contentW >= UsageMetrics.tilesWide,
+        wide: this.contentW >= UsageMetrics.wide,
         onDim: (d: UsageDim) => this.onDim(d),
         onPickFocus: (k: string) => this.onPickFocus(k)
       })

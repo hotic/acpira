@@ -5,7 +5,7 @@ import SwiftUI
 // Settings → Usage (packages/ui/usage/UsagePage.tsx, styles/usage.css): four all-time summary tiles, an activity dot
 // lattice over the full history, a period-switched trend bar chart (7 days in 4-hour buckets, 30 days daily, all
 // adaptive), and a breakdown card by model, agent or project. Tap or press-and-scrub inspects a day or column in place
-// on the section's header line without shifting the charts below; tapping a breakdown row filters both charts to its share.
+// in the section header without shifting the charts below; tapping a breakdown row filters both charts to its share.
 
 struct UsagePage: View {
   @Environment(AppModel.self) private var model
@@ -26,13 +26,13 @@ struct UsagePage: View {
           let hours = UsageStats.hoursOf(view, labels)
           let all = UsageStats.summarize(view, labels, from: 0)
           let current = UsageStats.summarize(view, labels, from: UsageStats.periodStart(period, today: today))
-          let wide = contentW >= Metrics.usageTilesWide
+          let wide = contentW >= Metrics.usageWide
           let pick: ((UsageDay) -> Int64)? = focus.map { key in { d in d.tokens(for: dim, key: key) } }
 
           UsageTiles(all: all, streak: UsageStats.currentRun(days, today: today), wide: wide)
           UsageYearDots(days: days, today: today, pick: pick, focusActive: focus != nil, labels: labels)
           UsageTrend(days: days, hours: hours, today: today, now: nowHour, period: $period, pick: pick,
-                     focusActive: focus != nil, labels: labels)
+                     focusActive: focus != nil, labels: labels, wide: wide)
           UsageBreakdownCard(dim: $dim, items: current.parts(for: dim), labels: labels, agents: model.agents,
                              focus: $focus, wide: wide)
         } else {
@@ -68,81 +68,104 @@ private struct UsageReading {
   var activeDays: Int?
 }
 
-/// One-line section header: title, inline reading (or inspected slot's tokens + crown + top model + trailing date), and
-/// optional segmented control. Nothing wraps so inspection never pushes the chart underneath.
+/// Keep the reading in the same slot at rest and on inspection. A narrow trend header gives it a full row so the
+/// date and model do not compete with the period control.
 private struct UsageSectionHead<Action: View>: View {
   let title: String
   var reading: UsageReading?
   var count: Int?
+  var separateReading = false
   @ViewBuilder var action: () -> Action
 
   var body: some View {
-    HStack(spacing: Metrics.s2) {
-      HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
-        Text(web: title, paragraph: false)
-          .textStyle(TypeScale.text2, weight: .medium)
-          .foregroundStyle(Palette.fg1)
-          .fixedSize(horizontal: true, vertical: false)
+    VStack(alignment: .leading, spacing: Metrics.s1) {
+      HStack(spacing: Metrics.s2) {
+        if separateReading {
+          heading
+          Spacer(minLength: 0)
+        } else {
+          readingLine(inlineTitle: true)
+        }
+        action()
           .layoutPriority(2)
-
-        if let count {
-          Text(verbatim: "\(count)")
-            .textStyle(TypeScale.text4)
-            .foregroundStyle(Palette.fg3)
-            .monospacedDigit()
-            .fixedSize(horizontal: true, vertical: false)
-        } else if let reading {
-          if let activeDays = reading.activeDays {
-            Text(web: t("usagePage.period.days", ["n": activeDays]), paragraph: false)
-              .textStyle(TypeScale.text4)
-              .foregroundStyle(Palette.fg3)
-              .monospacedDigit()
-              .fixedSize(horizontal: true, vertical: false)
-          } else {
-            let formatted = UsageStats.figure(reading.tokens)
-            let tokenText = reading.tokens > 0 || reading.date == nil
-              ? UsageStats.spaced(formatted.value + (formatted.unit ?? ""))
-              : t("usagePage.noUse")
-            Text(verbatim: tokenText)
-              .textStyle(TypeScale.text4)
-              .foregroundStyle(reading.date != nil ? Palette.fg2 : Palette.fg3)
-              .monospacedDigit()
-              .fixedSize(horizontal: true, vertical: false)
-              .layoutPriority(1.5)
-
-            if let top = reading.topModel {
-              HStack(spacing: Metrics.s1) {
-                Icon(.crown, size: Metrics.usageCrown)
-                  .foregroundStyle(Palette.fg3)
-                Text(verbatim: top)
-                  .textStyle(TypeScale.text4)
-                  .foregroundStyle(Palette.fg3)
-                  .lineLimit(1)
-                  .truncationMode(.tail)
-              }
-              .frame(minWidth: 0)
-            }
-          }
-        }
-
-        Spacer(minLength: 0)
-
-        if let date = reading?.date {
-          Text(verbatim: date)
-            .textStyle(TypeScale.text4)
-            .foregroundStyle(Palette.fg3)
-            .monospacedDigit()
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .layoutPriority(1)
-        }
       }
-      .frame(minWidth: 0, maxWidth: .infinity)
-
-      action()
-        .layoutPriority(2)
+      if separateReading {
+        readingLine(inlineTitle: false)
+          .padding(.trailing, Metrics.s1)
+      }
     }
     .padding(.horizontal, Metrics.s2)
+  }
+
+  private var heading: some View {
+    Text(web: title, paragraph: false)
+      .textStyle(TypeScale.text2, weight: .medium)
+      .foregroundStyle(Palette.fg1)
+      .fixedSize(horizontal: true, vertical: false)
+      .layoutPriority(2)
+  }
+
+  private func readingLine(inlineTitle: Bool) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
+      if inlineTitle { heading }
+      if let count {
+        Text(verbatim: "\(count)")
+          .textStyle(TypeScale.text4)
+          .foregroundStyle(Palette.fg3)
+          .monospacedDigit()
+          .fixedSize(horizontal: true, vertical: false)
+      } else if let reading {
+        if let activeDays = reading.activeDays {
+          Text(web: t("usagePage.period.days", ["n": activeDays]), paragraph: false)
+            .textStyle(TypeScale.text4)
+            .foregroundStyle(Palette.fg3)
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+          let formatted = UsageStats.figure(reading.tokens)
+          let tokenText = reading.tokens > 0 || reading.date == nil
+            ? UsageStats.spaced(formatted.value + (formatted.unit ?? ""))
+            : t("usagePage.noUse")
+          Text(verbatim: tokenText)
+            .cssBaseline()
+            .textStyle(TypeScale.text4)
+            .foregroundStyle(reading.date != nil ? Palette.fg2 : Palette.fg3)
+            .monospacedDigit()
+            .fixedSize(horizontal: true, vertical: false)
+            .layoutPriority(1.5)
+
+          if let top = reading.topModel {
+            HStack(spacing: Metrics.s1) {
+              Icon(.crown, size: Metrics.usageCrown)
+                .foregroundStyle(Palette.fg3)
+              Text(verbatim: top)
+                .cssBaseline()
+                .textStyle(TypeScale.text4)
+                .foregroundStyle(Palette.fg3)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                // The custom text renderer can draw past an extremely narrow proposal.
+                .clipped()
+            }
+            .frame(minWidth: 0)
+          }
+        }
+      }
+
+      Spacer(minLength: 0)
+
+      if let date = reading?.date {
+        Text(verbatim: date)
+          .cssBaseline()
+          .textStyle(TypeScale.text4)
+          .foregroundStyle(Palette.fg3)
+          .monospacedDigit()
+          .lineLimit(1)
+          .fixedSize(horizontal: true, vertical: false)
+          .layoutPriority(1)
+      }
+    }
+    .frame(minWidth: 0, maxWidth: .infinity)
   }
 }
 
@@ -426,6 +449,7 @@ private struct UsageTrend: View {
   let pick: ((UsageDay) -> Int64)?
   let focusActive: Bool
   let labels: UsageModelLabels
+  let wide: Bool
 
   @State private var width: CGFloat = 0
   @State private var inspectedIndex: Int?
@@ -529,7 +553,7 @@ private struct UsageTrend: View {
     }
 
     VStack(alignment: .leading, spacing: Metrics.usageGroupHeadGap) {
-      UsageSectionHead(title: t("usagePage.trend"), reading: reading) {
+      UsageSectionHead(title: t("usagePage.trend"), reading: reading, separateReading: !wide) {
         UsageSegmented(
           items: UsagePeriod.allCases.map { ($0, $0.label) },
           selection: $period,
