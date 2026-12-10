@@ -290,7 +290,7 @@ function collectReplyText(view) {
 /** Materialize a lazy slice block into rendered AST blocks when present on candidate builds. */
 function materializeBlock(mod, b) {
   if (b && b.kind === 'slice' && typeof mod.MarkdownMod.parseMarkdownSlice === 'function') {
-    return mod.MarkdownMod.parseMarkdownSlice(b);
+    return mod.MarkdownMod.parseMarkdownSlice(b.slice !== undefined ? b.slice : b);
   }
   return [b];
 }
