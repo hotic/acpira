@@ -1,12 +1,14 @@
 import { graphemeEnd } from './Grapheme';
+import { inlineSafeEnd } from './MarkdownInline';
 import {
-  beforeLineBreak, Fence, FenceEnd, fenceOf, indentWidth, isBlankLine, ListMarker, listMarkerOf, ruleRe, sameList,
-  startsMarkdownBlock, trimSpaces
+  beforeLineBreak, continuesTable, Fence, FenceEnd, fenceOf, fencePageEnd, FenceSource, indentWidth, isBlankLine,
+  ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, startsTable, TableHead, trimSpaces
 } from './MarkdownLines';
 
 // The plain stream scans only incoming text. The static planner records page boundaries without building an AST.
 const PLAIN_CHUNK: number = 4096;
 const PLAIN_SYNTAX: RegExp = /[*`~#<>|$\\&@\r\0\[]|\]\(|\]:|:\/\/|www\.|---|===/i;
+const BODY_BREAK: RegExp = /[_\n]/;
 const SPACE: RegExp = /[ \t\n\f]/;
 const CHUNK_PADDING: number = 32;
 export const STATIC_SLICE_THRESHOLD: number = 48 * 1024;
@@ -28,15 +30,21 @@ function asciiAlnum(code: number): boolean {
 export class StaticSlice {
   readonly text: string;
   readonly orderedListStart: number | undefined;
-  readonly fence: Fence | undefined;
+  readonly fenceSource: FenceSource | undefined;
   readonly startsLine: boolean;
+  readonly table: TableHead | undefined;
 
-  constructor(text: string, orderedListStart?: number, fence?: Fence, startsLine: boolean = true) {
+  constructor(text: string, orderedListStart?: number, fenceSource?: FenceSource, startsLine: boolean = true, table?: TableHead) {
     this.text = text;
     this.orderedListStart = orderedListStart;
-    this.fence = fence;
+    this.fenceSource = fenceSource;
     this.startsLine = startsLine;
+    this.table = table;
   }
+}
+
+function proseSlice(source: string, start: number, end: number, listStart?: number): StaticSlice {
+  return new StaticSlice(source.slice(start, end), listStart, undefined, start === 0 || source.charCodeAt(start - 1) === 10);
 }
 
 /** For plain pages, count lines in one native scan and prefer a nearby paragraph break. */
@@ -53,7 +61,8 @@ function plainStaticSlices(source: string): StaticSlice[] {
       const blank: number = lines.lastIndexOf('\n\n') + 2;
       end = start + (blank > 1 && lines.length - blank <= 256 ? blank : lines.length);
     }
-    slices.push(new StaticSlice(source.slice(start, end)));
+    end = inlineSafeEnd(source, start, end);
+    slices.push(proseSlice(source, start, end));
     start = end;
   }
   return slices;
@@ -127,16 +136,38 @@ class StaticList {
 }
 
 function fenceSlices(source: string, body: number, end: number, fence: Fence, out: StaticSlice[]): void {
+  const full: FenceSource = new FenceSource(fence, source, body, end);
   let start: number = body;
   do {
-    let cut: number = end;
-    if (end - start > TARGET_CHARS) {
-      const newline: number = source.slice(start, start + TARGET_CHARS).lastIndexOf('\n');
-      cut = newline >= 0 ? start + newline + 1 : graphemeEnd(source, start + TARGET_CHARS, start);
-    }
-    out.push(new StaticSlice(source.slice(start, cut), undefined, fence, start === body || source.charCodeAt(start - 1) === 10));
+    const cut: number = Math.min(end, fencePageEnd(source, start, end, TARGET_CHARS));
+    out.push(new StaticSlice(source.slice(start, cut), undefined, full, start === body || source.charCodeAt(start - 1) === 10));
     start = cut;
   } while (start < end);
+}
+
+function lineAfter(source: string, start: number): number {
+  const lf: number = source.indexOf('\n', start);
+  return lf < 0 ? source.length : lf + 1;
+}
+
+/** Page the body at row boundaries. Every page reuses the same header and alignment source. */
+function tableSlices(source: string, body: number, table: TableHead, out: StaticSlice[]): number {
+  let start: number = body;
+  let pos: number = body;
+  let rows: number = 0;
+  while (pos < source.length) {
+    const after: number = lineAfter(source, pos);
+    if (!continuesTable(source.slice(pos, beforeLineBreak(source, after, pos)))) break;
+    if (rows >= TARGET_LINES || (pos > start && after - start > TARGET_CHARS)) {
+      out.push(new StaticSlice(source.slice(start, pos), undefined, undefined, true, table));
+      start = pos;
+      rows = 0;
+    }
+    rows++;
+    pos = after;
+  }
+  out.push(new StaticSlice(source.slice(start, pos), undefined, undefined, true, table));
+  return pos;
 }
 
 let lastSliceSource: string = '';
@@ -152,7 +183,7 @@ export function staticMarkdownSlices(source: string): StaticSlice[] {
 }
 
 function planStaticMarkdownSlices(source: string): StaticSlice[] {
-  if (!CONTEXT_LINE.test(source)) return plainStaticSlices(source);
+  if (!CONTEXT_LINE.test(source) && !source.includes('|')) return plainStaticSlices(source);
   const slices: StaticSlice[] = [];
   const list: StaticList = new StaticList();
   let start: number = 0;
@@ -160,12 +191,14 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
   let lines: number = 0;
   let listStart: number | undefined = undefined;
   let math: boolean = false;
+  let safeAfter: number = 0;
   while (pos < source.length) {
-    const lf: number = source.indexOf('\n', pos);
-    const after: number = lf < 0 ? source.length : lf + 1;
+    const atLineStart: boolean = pos === 0 || source.charCodeAt(pos - 1) === 10;
+    const after: number = lineAfter(source, pos);
     const line: string = source.slice(pos, beforeLineBreak(source, after, pos));
-    const continued: number | undefined = math ? undefined : list.line(line);
-    const fence: Fence | undefined = math || list.inItem ? undefined : fenceOf(line);
+    const topLevel: boolean = atLineStart && !math;
+    const continued: number | undefined = topLevel ? list.line(line) : undefined;
+    const fence: Fence | undefined = topLevel && !list.inItem ? fenceOf(line) : undefined;
     if (fence !== undefined) {
       const close: FenceEnd | undefined = fence.closingLine(source, after);
       if (close !== undefined && close.after - pos <= TARGET_CHARS) {
@@ -174,7 +207,7 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
           (source.charCodeAt(close.after - 1) === 10 ? 0 : 1);
         if (size <= TARGET_LINES) {
           if (close.after - start > TARGET_CHARS || lines + size > TARGET_LINES) {
-            slices.push(new StaticSlice(source.slice(start, pos), listStart));
+            slices.push(proseSlice(source, start, pos, listStart));
             start = pos;
             lines = 0;
             listStart = undefined;
@@ -184,7 +217,7 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
           continue;
         }
       }
-      if (pos > start) slices.push(new StaticSlice(source.slice(start, pos), listStart));
+      if (pos > start) slices.push(proseSlice(source, start, pos, listStart));
       const bodyEnd: number = close === undefined ? source.length : beforeLineBreak(source, close.start, after);
       fenceSlices(source, after, bodyEnd, fence, slices);
       pos = close?.after ?? source.length;
@@ -193,15 +226,31 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
       listStart = undefined;
       continue;
     }
-    if (pos > start && (after - start > 2 * TARGET_CHARS ||
+    if (topLevel && !list.inItem && after < source.length && line.includes('|') &&
+      !startsMarkdownBlock(line) && listMarkerOf(line) === undefined) {
+      const body: number = lineAfter(source, after);
+      const delimiter: string = source.slice(after, beforeLineBreak(source, body, after));
+      if (startsTable(line, delimiter)) {
+        if (pos > start) slices.push(proseSlice(source, start, pos, listStart));
+        pos = tableSlices(source, body, new TableHead(line, delimiter), slices);
+        start = pos;
+        lines = 0;
+        listStart = undefined;
+        continue;
+      }
+    }
+    if (pos > start && pos >= safeAfter && (after - start > 2 * TARGET_CHARS ||
       (!list.inItem && (lines >= TARGET_LINES || after - start > TARGET_CHARS)))) {
-      slices.push(new StaticSlice(source.slice(start, pos), listStart));
-      start = pos;
-      lines = 0;
+      safeAfter = inlineSafeEnd(source, start, pos);
+      if (safeAfter === pos) {
+        slices.push(proseSlice(source, start, pos, listStart));
+        start = pos;
+        lines = 0;
+      }
     }
     if (start === pos) {
       listStart = continued;
-      if (!math && !list.inItem && FLAT_LIST_ITEM.test(line)) {
+      if (topLevel && !list.inItem && FLAT_LIST_ITEM.test(line)) {
         const end: number = list.flatPages(source, pos, listStart, slices);
         if (end > pos) {
           pos = end;
@@ -212,10 +261,11 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
       }
     }
     if (after - pos > TARGET_CHARS) {
-      // A single oversized line has no nearby line boundary. Do not cut its graphemes or the next list marker.
+      // An oversized inline is atomic, even if its closer appears on the next line of the paragraph.
       while (start < after) {
-        const cut: number = after - start <= TARGET_CHARS ? after : graphemeEnd(source, start + TARGET_CHARS, start);
-        slices.push(new StaticSlice(source.slice(start, cut), listStart));
+        const goal: number = after - start <= TARGET_CHARS ? after : graphemeEnd(source, start + TARGET_CHARS, start);
+        const cut: number = inlineSafeEnd(source, start, goal);
+        slices.push(proseSlice(source, start, cut, listStart));
         listStart = undefined;
         start = cut;
       }
@@ -223,14 +273,14 @@ function planStaticMarkdownSlices(source: string): StaticSlice[] {
     } else {
       lines++;
     }
-    if (line.includes('$$')) {
+    if (atLineStart && line.includes('$$')) {
       const trimmed: string = trimSpaces(line);
       if (math) math = !trimmed.endsWith('$$');
       else if (!list.inItem && trimmed.startsWith('$$')) math = trimmed.length < 4 || !trimmed.endsWith('$$');
     }
-    pos = after;
+    pos = Math.max(after, start);
   }
-  if (start < source.length) slices.push(new StaticSlice(source.slice(start), listStart));
+  if (start < source.length) slices.push(proseSlice(source, start, source.length, listStart));
   return slices;
 }
 
@@ -297,8 +347,14 @@ export class OversizedPlain {
     const source: string = this.source;
     // Only a four-code-unit token can overlap the boundary of the previous scan.
     const start: number = Math.max(0, this.checked - 3);
-    const match: RegExpExecArray | null = PLAIN_SYNTAX.exec(source.slice(start));
+    const incoming: string = source.slice(start);
+    const match: RegExpExecArray | null = PLAIN_SYNTAX.exec(incoming);
     if (match !== null) return this.reject(start + match.index + match[0].length);
+    // After a plain line starts, only an underscore or a newline needs the per-character state machine.
+    if (this.line === Line.Body && !BODY_BREAK.test(incoming)) {
+      this.checked = source.length;
+      return true;
+    }
     for (; this.checked < source.length; this.checked++) {
       const at: number = this.checked;
       const ch: string = source.charAt(at);

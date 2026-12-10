@@ -322,17 +322,82 @@ export function textLineage(block: AgentBlock): TextLineage {
   return line;
 }
 
-/** The view a patch leads to, or undefined when the app does not hold the view it was computed against (then resync) */
+export function isWireObject(value: Object | undefined | null): boolean {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function sessionUpdateId(update: SessionPatch | SessionEarlier | SessionView | undefined): string | undefined {
+  if (update === undefined || !isWireObject(update)) return undefined;
+  return typeof update.id === 'string' && update.id.length > 0 ? update.id : undefined;
+}
+
+function isIndex(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function validWindow(window: ViewEarlier): boolean {
+  return isWireObject(window) && isIndex(window.turns) && isIndex(window.blocks);
+}
+
+function validBlocks(blocks: AgentBlock[] | undefined): boolean {
+  if (blocks === undefined) return true;
+  if (!Array.isArray(blocks)) return false;
+  for (const item of blocks) {
+    if (!isWireObject(item) || typeof item.type !== 'string') return false;
+    if (item.type === 'text' && item.markdown !== undefined && typeof item.markdown !== 'string') return false;
+  }
+  return true;
+}
+
+function validTurns(turns: Turn[]): boolean {
+  if (!Array.isArray(turns)) return false;
+  for (const turn of turns) {
+    if (!isWireObject(turn) || typeof turn.role !== 'string' || !validBlocks(turn.blocks)) return false;
+  }
+  return true;
+}
+
+function validViewHead(view: SessionView): boolean {
+  return sessionUpdateId(view) !== undefined && typeof view.agent === 'string' && typeof view.title === 'string' &&
+    typeof view.cwd === 'string' && typeof view.status === 'string' && typeof view.running === 'boolean' &&
+    (view.earlier === undefined || validWindow(view.earlier));
+}
+
+export function validSessionView(view: SessionView): boolean {
+  return validViewHead(view) && (view.rev === undefined || Number.isSafeInteger(view.rev)) && validTurns(view.turns);
+}
+
+function hasTextDelta(p: SessionPatch): boolean {
+  return p.textAppend !== undefined || p.textStreaming !== undefined || p.textEndedAt !== undefined;
+}
+
+export function validSessionPatch(p: SessionPatch): boolean {
+  if (sessionUpdateId(p) === undefined || !Number.isSafeInteger(p.base) || !isIndex(p.keep) ||
+    !validViewHead(p.view) || p.view.id !== p.id || !Number.isSafeInteger(p.view.rev) ||
+    !validTurns(p.turns) || !validBlocks(p.blocks)) return false;
+  if (p.keepBlocks === undefined) return !hasTextDelta(p) && p.blocks === undefined;
+  return isIndex(p.keepBlocks) && p.turns[0]?.role === 'agent' &&
+    (!hasTextDelta(p) || (p.keepBlocks > 0 &&
+      (p.textAppend === undefined || typeof p.textAppend === 'string') &&
+      (p.textStreaming === undefined || typeof p.textStreaming === 'boolean' || p.textStreaming === 'sealed') &&
+      (p.textEndedAt === undefined || Number.isSafeInteger(p.textEndedAt))));
+}
+
+export function validSessionEarlier(chunk: SessionEarlier): boolean {
+  return sessionUpdateId(chunk) !== undefined && validWindow(chunk.from) &&
+    (chunk.earlier === undefined || validWindow(chunk.earlier)) && validTurns(chunk.turns) && validBlocks(chunk.blocks);
+}
+
+/** The view a patch leads to, or undefined for a malformed patch or an incompatible base. */
 export function applySessionPatch(current: SessionView | undefined, p: SessionPatch): SessionView | undefined {
-  if (current === undefined || current.id !== p.id || current.rev !== p.base ||
-    !Number.isSafeInteger(p.keep) || p.keep < 0 || current.turns.length < p.keep) {
+  if (!validSessionPatch(p) || current === undefined || !isWireObject(current) || current.id !== p.id ||
+    current.rev !== p.base || !Array.isArray(current.turns) || current.turns.length < p.keep) {
     return undefined;
   }
   // Loading history moves the window without advancing rev. An absent window is not an explicit zero window.
   if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) {
     return undefined;
   }
-  const delta: boolean = p.textAppend !== undefined || p.textStreaming !== undefined || p.textEndedAt !== undefined;
   const tail: Turn[] = p.turns.slice();
   const keep: number | undefined = p.keepBlocks;
   if (keep !== undefined) {
@@ -342,18 +407,16 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
       return undefined;
     }
     const kept: AgentBlock[] = base.blocks ?? [];
-    if (!Number.isSafeInteger(keep) || keep < 0 || kept.length < keep) {
+    if (!Array.isArray(kept) || kept.length < keep) {
       return undefined;
     }
     const blocks: AgentBlock[] = kept.slice(0, keep);
-    if (delta) {
+    if (hasTextDelta(p)) {
       const prev: AgentBlock | undefined = kept[keep - 1];
       const append: string | undefined = p.textAppend;
       const streaming: boolean | string | undefined = p.textStreaming;
       const end: number | undefined = p.textEndedAt;
-      if (keep < 1 || prev?.type !== 'text' || (append !== undefined && typeof append !== 'string') ||
-        (streaming !== undefined && typeof streaming !== 'boolean' && streaming !== 'sealed') ||
-        (end !== undefined && (prev.endedAt !== undefined || !Number.isSafeInteger(end)))) {
+      if (prev?.type !== 'text' || (end !== undefined && prev.endedAt !== undefined)) {
         return undefined;
       }
       const next: AgentBlock = copyOf(prev, streaming === false ? 'streaming' : undefined) as Object as AgentBlock;
@@ -366,8 +429,6 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
     const patchedHead: Turn = copyOf(head) as Object as Turn;
     patchedHead.blocks = blocks.concat(p.blocks ?? []);
     tail[0] = patchedHead;
-  } else if (delta) {
-    return undefined;
   }
   const view: SessionView = copyOf(p.view) as Object as SessionView;
   view.turns = current.turns.slice(0, p.keep).concat(tail);
@@ -396,7 +457,8 @@ function copyOf(source: Object, omit?: string): Record<string, Object> {
  * a new object, and its row alone is built again
  */
 export function applySessionEarlier(current: SessionView | undefined, c: SessionEarlier): SessionView | undefined {
-  if (current === undefined || current.id !== c.id) {
+  if (!validSessionEarlier(c) || current === undefined || !isWireObject(current) || current.id !== c.id ||
+    !Array.isArray(current.turns)) {
     return undefined;
   }
   if ((current.earlier?.turns ?? 0) !== c.from.turns || (current.earlier?.blocks ?? 0) !== c.from.blocks) {
@@ -409,8 +471,10 @@ export function applySessionEarlier(current: SessionView | undefined, c: Session
     if (first === undefined || first.role !== 'agent') {
       return undefined;
     }
+    const kept: AgentBlock[] = first.blocks ?? [];
+    if (!Array.isArray(kept)) return undefined;
     const grown = copyOf(first) as Object as Turn;
-    grown.blocks = lead.concat(first.blocks ?? []);
+    grown.blocks = lead.concat(kept);
     const front: Turn[] = [grown];
     held = front.concat(held.slice(1));
   }
@@ -422,22 +486,27 @@ export function applySessionEarlier(current: SessionView | undefined, c: Session
 
 /** `held` (at revision `heldRev`) with the patch applied; undefined when it does not fit (then ask for the whole list) */
 export function applySessionsPatch(held: SessionSummary[], heldRev: number, p: SessionsPatch): SessionSummary[] | undefined {
-  if (heldRev !== p.base || held.length !== p.size) {
+  if (!isWireObject(p) || !Array.isArray(p.runs) || !Number.isSafeInteger(p.base) || !Number.isSafeInteger(p.rev) ||
+    !isIndex(p.size) || !Array.isArray(held) || heldRev !== p.base || held.length !== p.size) {
     return undefined;
   }
   const out: SessionSummary[] = [];
   for (const run of p.runs) {
-    if (run instanceof Array) {
-      const from: number = run[0];
-      const count: number = run[1];
-      if (from < 0 || count < 0 || from > held.length - count) {
+    if (Array.isArray(run)) {
+      const range: number[] = run as number[];
+      const from: number = range[0];
+      const count: number = range[1];
+      if (range.length !== 2 || !isIndex(from) || !isIndex(count) || from > held.length - count) {
         return undefined;
       }
       for (let i = from; i < from + count; i++) {
         out.push(held[i]);
       }
     } else {
-      out.push(run as SessionSummary);
+      const summary: SessionSummary = run as SessionSummary;
+      if (!isWireObject(summary) || typeof summary.id !== 'string' || typeof summary.title !== 'string' ||
+        typeof summary.agent !== 'string' || typeof summary.cwd !== 'string' || typeof summary.updatedAt !== 'string') return undefined;
+      out.push(summary);
     }
   }
   return out;

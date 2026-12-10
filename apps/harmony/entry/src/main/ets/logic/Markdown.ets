@@ -8,17 +8,13 @@
 
 import { OversizedPlain, PlainTail, StaticSlice, staticMarkdownSlices, STATIC_SLICE_THRESHOLD } from './OversizedMarkdown';
 import {
-  beforeLineBreak, closesFence, Fence, FenceEnd, fenceOf, fenceText, headingRe, indentWidth, isBlankLine,
-  ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, trimSpaces
+  beforeLineBreak, closesFence, continuesTable, Fence, FenceEnd, fenceOf, fencePageEnd, FenceSource, fenceText,
+  headingRe, indentWidth, isBlankLine, ListMarker, listMarkerOf, ruleRe, sameList, startsMarkdownBlock, startsTable,
+  TableHead, trimSpaces
 } from './MarkdownLines';
+import { inline, MdInline, parseInline } from './MarkdownInline';
 
-/** Inline content; `kind`: text, code, strong, em, strike, link, image, br */
-export class MdInline {
-  kind: string = 'text';
-  text: string = '';
-  url: string = '';
-  children: MdInline[] = [];
-}
+export { MdInline, parseInline, plainInline } from './MarkdownInline';
 
 /** One block; `plain` is a streamed paragraph fragment, `slice` is Markdown to parse when mounted. */
 export class MdBlock {
@@ -36,26 +32,12 @@ export class MdBlock {
   // code, math
   lang: string = '';
   text: string = '';
+  fenceSource: FenceSource | undefined = undefined;
   slice: StaticSlice | undefined = undefined;
   // table: per column 'none', 'left', 'center', 'right'
   align: string[] = [];
   header: MdInline[][] = [];
   rows: MdInline[][][] = [];
-}
-
-function inline(kind: string, text: string): MdInline {
-  const i = new MdInline();
-  i.kind = kind;
-  i.text = text;
-  return i;
-}
-
-function styled(kind: string, children: MdInline[], url: string = ''): MdInline {
-  const i = new MdInline();
-  i.kind = kind;
-  i.children = children;
-  i.url = url;
-  return i;
 }
 
 function block(kind: string): MdBlock {
@@ -64,10 +46,11 @@ function block(kind: string): MdBlock {
   return b;
 }
 
-function codeBlock(fence: Fence, text: string): MdBlock {
+function codeBlock(fence: Fence, text: string, source?: FenceSource): MdBlock {
   const b: MdBlock = block('code');
   b.lang = fence.lang;
   b.text = text;
+  b.fenceSource = source;
   return b;
 }
 
@@ -111,11 +94,18 @@ export function parseMarkdownCached(source: string): MdBlock[] {
   return parsed;
 }
 
-/** A code page has no Markdown syntax. A list continuation overrides only the leading list's start. */
+/** A code page is literal; a table page carries the header and delimiter of its logical table. */
 export function parseMarkdownSlice(slice: StaticSlice): MdBlock[] {
-  if (slice.fence !== undefined) return [codeBlock(slice.fence, fenceText(slice.text, slice.fence.indent, slice.startsLine))];
+  const fenceSource: FenceSource | undefined = slice.fenceSource;
+  if (fenceSource !== undefined) {
+    const fence: Fence = fenceSource.fence;
+    return [codeBlock(fence, fenceText(slice.text, fence.indent, slice.startsLine), fenceSource)];
+  }
+  if (slice.table !== undefined) return [new BlockParser(markdownLines(slice.text)).table(slice.table)];
   const source: string = slice.text;
-  const blocks: MdBlock[] = source.length < STATIC_SLICE_THRESHOLD ? parseMarkdownCached(source) : parseMarkdown(trimNewlines(source));
+  const midLine: boolean = !slice.startsLine && source.charCodeAt(0) !== 10;
+  const blocks: MdBlock[] = !midLine && source.length < STATIC_SLICE_THRESHOLD ? parseMarkdownCached(source) :
+    new BlockParser(markdownLines(trimNewlines(source))).blocks(midLine);
   const first: MdBlock | undefined = blocks[0];
   if (slice.orderedListStart === undefined || first?.kind !== 'list' || !first.ordered || first.start === slice.orderedListStart) {
     return blocks;
@@ -139,7 +129,7 @@ function plainFragment(text: string): MdBlock {
 
 const PROMOTE_AFTER: number = 2048;
 const MIN_PROMOTED_PREFIX: number = 512;
-const CODE_PAGE_CHARS: number = 4096;
+const CODE_PAGE_CHARS: number = 8192;
 
 interface SettledCut {
   offset: number;
@@ -192,7 +182,8 @@ export class MarkdownStream {
   private settledBlocks: MdBlock[] = [];
   private settledPrefixLen: number = 0;
   private verifiedPrefixLen: number = 0;
-  private fence: Fence | undefined = undefined;
+  private fence: FenceSource | undefined = undefined;
+  private midLine: boolean = false;
   private readonly plain: OversizedPlain = new OversizedPlain();
   private sealed: string[] | undefined = undefined;
   private plainBlocks: MdBlock[] = [];
@@ -207,6 +198,7 @@ export class MarkdownStream {
       this.settledPrefixLen = 0;
       this.verifiedPrefixLen = 0;
       this.fence = undefined;
+      this.midLine = false;
       this.clearTail();
     }
     this.source = source;
@@ -259,10 +251,11 @@ export class MarkdownStream {
         this.settledBlocks = this.settledBlocks.concat(this.prevBlocks.slice(0, -1));
         this.settledPrefixLen += body;
         this.verifiedPrefixLen = Math.max(this.verifiedPrefixLen, this.settledPrefixLen);
-        this.fence = fence;
+        const fenceSource: FenceSource = new FenceSource(fence, this.source, this.settledPrefixLen, this.source.length);
+        this.fence = fenceSource;
         this.clearTail();
         this.plain.reset();
-        return this.continueFence(fence);
+        return this.continueFence(fenceSource);
       }
     }
     if (rawTail.length > PROMOTE_AFTER && this.prevStarts.length > 1) this.promote(rawTail);
@@ -276,30 +269,42 @@ export class MarkdownStream {
     this.prevBlocks = [];
   }
 
-  private continueFence(fence: Fence): MdBlock[] {
+  private continueFence(source: FenceSource): MdBlock[] {
+    const fence: Fence = source.fence;
     const raw: string = this.source.slice(this.settledPrefixLen);
-    const close: FenceEnd | undefined = fence.closingLine(raw, 0);
-    const closed: boolean = close !== undefined && raw.charCodeAt(close.after - 1) === 10;
+    // A fragment of a line we already know is code cannot turn into a closing marker.
+    const firstLine: number = this.midLine ? raw.indexOf('\n') + 1 : 0;
+    const close: FenceEnd | undefined = this.midLine && firstLine === 0 ? undefined : fence.closingLine(raw, firstLine);
     const bodyEnd: number = close === undefined ? trimTrailingBreaks(raw, raw.length) : beforeLineBreak(raw, close.start, 0);
-    // A marker at EOF is tentative. A following complete body line makes the separator on a frozen page safe.
-    const through: number = bodyEnd === 0 ? 0 : raw.lastIndexOf('\n', bodyEnd - 1) + 1;
-    const safeEnd: number = closed ? bodyEnd : trimTrailingBreaks(raw, through);
+    source.update(this.source, this.settledPrefixLen + bodyEnd);
+    let safeEnd: number = bodyEnd;
+    if (close === undefined && bodyEnd === raw.length && bodyEnd > CODE_PAGE_CHARS) {
+      const lastLine: number = raw.lastIndexOf('\n') + 1;
+      // Keep a possible closer and its preceding separator mutable until that line is decided.
+      if ((!this.midLine || lastLine > 0) && fence.couldClose(raw.slice(lastLine))) {
+        safeEnd = beforeLineBreak(raw, lastLine, 0);
+      } else {
+        const last: number = raw.charCodeAt(bodyEnd - 1);
+        if (last >= 0xd800 && last <= 0xdbff) safeEnd--;
+      }
+    }
     let cut: number = 0;
     while (safeEnd - cut > CODE_PAGE_CHARS) {
-      const goal: number = cut + CODE_PAGE_CHARS;
-      const local: number = raw.slice(cut, goal).lastIndexOf('\n');
-      const lf: number = local < 0 ? raw.indexOf('\n', goal) : cut + local;
-      if (lf < 0 || lf + 1 >= safeEnd) break;
-      this.settledBlocks.push(codeBlock(fence, fenceText(raw.slice(cut, lf + 1), fence.indent, true)));
-      cut = lf + 1;
+      const end: number = fencePageEnd(raw, cut, safeEnd, CODE_PAGE_CHARS);
+      // The last grapheme may still grow, and a trailing line break may become part of the closer.
+      if (end >= safeEnd) break;
+      this.settledBlocks.push(codeBlock(fence, fenceText(raw.slice(cut, end), fence.indent, !this.midLine), source));
+      cut = end;
+      this.midLine = raw.charCodeAt(cut - 1) !== 10;
     }
-    this.verifiedPrefixLen = Math.max(this.verifiedPrefixLen, this.settledPrefixLen + (cut > 0 ? through : 0));
-    const live: MdBlock = codeBlock(fence, fenceText(raw.slice(cut, bodyEnd), fence.indent, true));
-    if (closed && close !== undefined) {
+    if (cut > 0) this.verifiedPrefixLen = Math.max(this.verifiedPrefixLen, this.settledPrefixLen + safeEnd);
+    const live: MdBlock = codeBlock(fence, fenceText(raw.slice(cut, bodyEnd), fence.indent, !this.midLine), source);
+    if (close !== undefined && raw.charCodeAt(close.after - 1) === 10) {
       this.settledBlocks.push(live);
       this.settledPrefixLen += close.after;
       this.verifiedPrefixLen = this.settledPrefixLen;
       this.fence = undefined;
+      this.midLine = false;
       return this.parseTail();
     }
     this.settledPrefixLen += cut;
@@ -329,30 +334,8 @@ export function markdownLines(source: string): string[] {
   return source.replace(/\r\n/g, '\n').split('\n');
 }
 
-/** Plain text of inline content (copy, alt text) */
-export function plainInline(inlines: MdInline[]): string {
-  let out = '';
-  for (const i of inlines) {
-    if (i.kind === 'text' || i.kind === 'code' || i.kind === 'image') {
-      out += i.text;
-    } else if (i.kind === 'br') {
-      out += '\n';
-    } else {
-      out += plainInline(i.children);
-    }
-  }
-  return out;
-}
-
 // The parser's patterns, compiled once: they run on every line of a streamed reply on every patch
-const tableDelimiterRe = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
-const autolinkRe = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$/;
-const bareUrlRe = /^(?:https?:\/\/|www\.)[^\s<]+/;
 const taskRe = /^\[([ xX])\](?:[ \t]+|$)/;
-
-function isTableDelimiter(line: string): boolean {
-  return tableDelimiterRe.test(line) && line.includes('-');
-}
 
 function cells(line: string): string[] {
   let s = trimSpaces(line);
@@ -394,7 +377,7 @@ class BlockParser {
     this.lines = lines;
   }
 
-  blocks(): MdBlock[] {
+  blocks(firstLineIsProse: boolean = false): MdBlock[] {
     const out: MdBlock[] = [];
     const lines = this.lines;
     while (this.i < lines.length) {
@@ -404,6 +387,12 @@ class BlockParser {
         continue;
       }
       const start = this.i;
+      // A cut inside a line cannot turn its remainder into a fence, list item or other block opener.
+      if (firstLineIsProse && start === 0) {
+        const p: MdBlock = this.paragraph();
+        if (!p.inlines.every(isBlankInline)) out.push(p);
+        continue;
+      }
       const f = fenceOf(line);
       if (f !== undefined) {
         this.starts.push(start);
@@ -441,9 +430,11 @@ class BlockParser {
         out.push(this.list());
         continue;
       }
-      if (this.i + 1 < lines.length && line.includes('|') && isTableDelimiter(lines[this.i + 1])) {
+      if (this.i + 1 < lines.length && startsTable(line, lines[this.i + 1])) {
         this.starts.push(start);
-        out.push(this.table());
+        const head: TableHead = new TableHead(line, lines[this.i + 1]);
+        this.i += 2;
+        out.push(this.table(head));
         continue;
       }
       const p = this.paragraph();
@@ -591,11 +582,11 @@ class BlockParser {
     return b;
   }
 
-  private table(): MdBlock {
+  table(head: TableHead): MdBlock {
     const lines = this.lines;
     const b = block('table');
-    b.header = cells(lines[this.i]).map((c: string) => parseInline(c));
-    b.align = cells(lines[this.i + 1]).map((spec: string) => {
+    b.header = cells(head.header).map((c: string) => parseInline(c));
+    b.align = cells(head.delimiter).map((spec: string) => {
       if (spec.startsWith(':') && spec.endsWith(':')) {
         return 'center';
       }
@@ -604,8 +595,7 @@ class BlockParser {
       }
       return spec.endsWith(':') ? 'right' : 'none';
     });
-    this.i += 2;
-    while (this.i < lines.length && !isBlankLine(lines[this.i]) && !startsMarkdownBlock(lines[this.i])) {
+    while (this.i < lines.length && continuesTable(lines[this.i])) {
       const row = cells(lines[this.i]).map((c: string) => parseInline(c));
       // Rows take the header's width
       while (row.length < b.header.length) {
@@ -622,7 +612,7 @@ class BlockParser {
     const text: string[] = [lines[this.i]];
     this.i++;
     while (this.i < lines.length && !isBlankLine(lines[this.i]) && !startsMarkdownBlock(lines[this.i])) {
-      if (this.i + 1 < lines.length && lines[this.i].includes('|') && isTableDelimiter(lines[this.i + 1])) {
+      if (this.i + 1 < lines.length && startsTable(lines[this.i], lines[this.i + 1])) {
         break;
       }
       text.push(lines[this.i]);
@@ -636,396 +626,6 @@ class BlockParser {
 
 function isBlankInline(i: MdInline): boolean {
   return i.kind === 'br' || (i.kind === 'text' && i.text.trim().length === 0);
-}
-
-export function parseInline(text: string): MdInline[] {
-  return mergeText(new InlineParser(text).parse(''));
-}
-
-/** Adjacent text runs joined into one */
-function mergeText(items: MdInline[]): MdInline[] {
-  const out: MdInline[] = [];
-  for (const item of items) {
-    const prev = out.length > 0 ? out[out.length - 1] : undefined;
-    if (item.kind === 'text' && prev !== undefined && prev.kind === 'text') {
-      out[out.length - 1] = inline('text', prev.text + item.text);
-    } else if (item.kind === 'text' && item.text.length === 0) {
-      continue;
-    } else {
-      out.push(item);
-    }
-  }
-  return out;
-}
-
-const punctuation = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
-const urlTrail = '.,:;!?)"\'*_~';
-const cjkStop = '，。；：！？、）》」』';
-
-function letterOrNumber(c: string): boolean {
-  return /[\p{L}\p{N}]/u.test(c);
-}
-
-function isSpace(c: string): boolean {
-  return /\s/.test(c);
-}
-
-class InlineParser {
-  i: number = 0;
-  private chars: string;
-
-  constructor(chars: string) {
-    this.chars = chars;
-  }
-
-  /** Parses until the closing delimiter `close` (consumed by the caller) or the end */
-  parse(close: string): MdInline[] {
-    const chars = this.chars;
-    const out: MdInline[] = [];
-    let text = '';
-    const flush = () => {
-      if (text.length > 0) {
-        out.push(inline('text', text));
-        text = '';
-      }
-    };
-    while (this.i < chars.length) {
-      if (close.length > 0 && chars.startsWith(close, this.i)) {
-        flush();
-        return out;
-      }
-      const c = chars.charAt(this.i);
-      // Escapes
-      if (c === '\\' && this.i + 1 < chars.length) {
-        const n = chars.charAt(this.i + 1);
-        if (n === '\n') {
-          flush();
-          out.push(inline('br', ''));
-          this.i += 2;
-          continue;
-        }
-        if (punctuation.includes(n)) {
-          text += n;
-          this.i += 2;
-          continue;
-        }
-      }
-      // Hard break: two trailing spaces; a soft break renders as a space
-      if (c === '\n') {
-        if (text.endsWith('  ')) {
-          text = text.slice(0, -2);
-          flush();
-          out.push(inline('br', ''));
-        } else if (text.length === 0 && out.length > 0 && out[out.length - 1].kind === 'br') {
-          // A newline right after a break starts the next line without a leading space
-        } else {
-          text = text.replace(/ +$/, '') + ' ';
-        }
-        this.i++;
-        while (this.i < chars.length && chars.charAt(this.i) === ' ') {
-          this.i++;
-        }
-        continue;
-      }
-      if (c === '`') {
-        const code = this.codeSpan();
-        if (code !== undefined) {
-          flush();
-          out.push(inline('code', code));
-          continue;
-        }
-      }
-      if (c === '!' && chars.charAt(this.i + 1) === '[') {
-        const image = this.imageAt();
-        if (image !== undefined) {
-          flush();
-          out.push(image);
-          continue;
-        }
-      }
-      if (c === '[') {
-        const link = this.linkAt();
-        if (link !== undefined) {
-          flush();
-          out.push(link);
-          continue;
-        }
-      }
-      if (c === '<') {
-        const width = this.htmlBreak();
-        if (width !== undefined) {
-          flush();
-          out.push(inline('br', ''));
-          this.i += width;
-          continue;
-        }
-        const auto = this.autolink();
-        if (auto !== undefined) {
-          flush();
-          out.push(auto);
-          continue;
-        }
-      }
-      if (c === 'h' || c === 'w') {
-        const bare = this.bareUrl();
-        if (bare !== undefined) {
-          flush();
-          out.push(bare);
-          continue;
-        }
-      }
-      if (c === '*' || c === '_' || c === '~') {
-        const s = this.delimited();
-        if (s !== undefined) {
-          flush();
-          out.push(s);
-          continue;
-        }
-        // A run that opens nothing stays literal
-        const run = this.runLength(this.i, c);
-        text += c.repeat(run);
-        this.i += run;
-        continue;
-      }
-      text += c;
-      this.i++;
-    }
-    flush();
-    return out;
-  }
-
-  private runLength(index: number, c: string): number {
-    let n = 0;
-    while (index + n < this.chars.length && this.chars.charAt(index + n) === c) {
-      n++;
-    }
-    return n;
-  }
-
-  private codeSpan(): string | undefined {
-    const chars = this.chars;
-    const run = this.runLength(this.i, '`');
-    let j = this.i + run;
-    while (j < chars.length) {
-      if (chars.charAt(j) === '`') {
-        const close = this.runLength(j, '`');
-        if (close === run) {
-          let body = chars.slice(this.i + run, j).replace(/\n/g, ' ');
-          if (body.length >= 2 && body.startsWith(' ') && body.endsWith(' ') && body.trim().length > 0) {
-            body = body.slice(1, -1);
-          }
-          this.i = j + close;
-          return body;
-        }
-        j += close;
-      } else {
-        j++;
-      }
-    }
-    return undefined;
-  }
-
-  /** `**strong**`, `*em*`, `_em_`, `__strong__`, `~~strike~~`, `***both***` */
-  private delimited(): MdInline | undefined {
-    const chars = this.chars;
-    const c = chars.charAt(this.i);
-    const run = this.runLength(this.i, c);
-    // The opener must be followed by non-space
-    if (this.i + run >= chars.length || isSpace(chars.charAt(this.i + run))) {
-      return undefined;
-    }
-    // Intraword underscores stay literal
-    if (c === '_' && this.i > 0 && letterOrNumber(chars.charAt(this.i - 1))) {
-      return undefined;
-    }
-    if (c === '~' && run !== 2) {
-      return undefined;
-    }
-    const width = c === '~' ? 2 : Math.min(run, 3);
-    const delimiter = c.repeat(width);
-    let j = this.i + width;
-    while (j < chars.length) {
-      const cj = chars.charAt(j);
-      if (cj === '`') {
-        // Skip code spans
-        const r = this.runLength(j, '`');
-        let k = j + r;
-        let closed = false;
-        while (k < chars.length) {
-          if (chars.charAt(k) === '`' && this.runLength(k, '`') === r) {
-            closed = true;
-            break;
-          }
-          k++;
-        }
-        j = closed ? k + r : j + r;
-        continue;
-      }
-      if (cj === '\\') {
-        j += 2;
-        continue;
-      }
-      if (cj === c && chars.startsWith(delimiter, j) && !isSpace(chars.charAt(j - 1))) {
-        const after = j + width;
-        const next = this.runLength(j, c);
-        // For a single delimiter, a longer run is a different (strong) closer
-        if (width === 1 && next === 2) {
-          j += 2;
-          continue;
-        }
-        if (c === '_' && after < chars.length && letterOrNumber(chars.charAt(after))) {
-          j++;
-          continue;
-        }
-        const inner = chars.slice(this.i + width, j);
-        this.i = after;
-        const content = parseInline(inner);
-        if (c === '~') {
-          return styled('strike', content);
-        }
-        if (width === 3) {
-          return styled('strong', [styled('em', content)]);
-        }
-        return width === 2 ? styled('strong', content) : styled('em', content);
-      }
-      j++;
-    }
-    return undefined;
-  }
-
-  /** `[label](url "title")` */
-  private linkAt(): MdInline | undefined {
-    const chars = this.chars;
-    let depth = 0;
-    let j = this.i;
-    while (j < chars.length) {
-      const cj = chars.charAt(j);
-      if (cj === '\\') {
-        j += 2;
-        continue;
-      }
-      if (cj === '[') {
-        depth++;
-      }
-      if (cj === ']') {
-        depth--;
-        if (depth === 0) {
-          break;
-        }
-      }
-      j++;
-    }
-    if (j + 1 >= chars.length || chars.charAt(j) !== ']' || chars.charAt(j + 1) !== '(') {
-      return undefined;
-    }
-    let k = j + 2;
-    let parens = 1;
-    while (k < chars.length) {
-      if (chars.charAt(k) === '(') {
-        parens++;
-      }
-      if (chars.charAt(k) === ')') {
-        parens--;
-        if (parens === 0) {
-          break;
-        }
-      }
-      k++;
-    }
-    if (k >= chars.length) {
-      return undefined;
-    }
-    const label = chars.slice(this.i + 1, j);
-    let target = trimSpaces(chars.slice(j + 2, k));
-    // `<a path with spaces>` keeps its spaces; otherwise a space starts the title
-    const closeAngle = target.indexOf('>');
-    if (target.startsWith('<') && closeAngle >= 0) {
-      target = target.slice(1, closeAngle);
-    } else if (target.indexOf(' ') >= 0) {
-      target = target.slice(0, target.indexOf(' '));
-    }
-    this.i = k + 1;
-    return styled('link', parseInline(label), target);
-  }
-
-  /** `![alt](src "title")`: a link's syntax after the bang; the bang stays text when no link follows */
-  private imageAt(): MdInline | undefined {
-    const start = this.i;
-    this.i++;
-    const link = this.linkAt();
-    if (link === undefined) {
-      this.i = start;
-      return undefined;
-    }
-    const image = inline('image', plainInline(link.children));
-    image.url = link.url;
-    return image;
-  }
-
-  /** The length of a `<br>`, `<br/>` or `<br />` tag at `i`, any case; other tags stay literal text */
-  private htmlBreak(): number | undefined {
-    const chars = this.chars;
-    if (this.i + 3 >= chars.length || chars.charAt(this.i + 1).toLowerCase() !== 'b' || chars.charAt(this.i + 2).toLowerCase() !== 'r') {
-      return undefined;
-    }
-    let j = this.i + 3;
-    while (j < chars.length && chars.charAt(j) === ' ') {
-      j++;
-    }
-    if (j < chars.length && chars.charAt(j) === '/') {
-      j++;
-    }
-    if (j >= chars.length || chars.charAt(j) !== '>') {
-      return undefined;
-    }
-    return j + 1 - this.i;
-  }
-
-  private autolink(): MdInline | undefined {
-    const close = this.chars.indexOf('>', this.i);
-    if (close < 0) {
-      return undefined;
-    }
-    const body = this.chars.slice(this.i + 1, close);
-    if (!autolinkRe.test(body)) {
-      return undefined;
-    }
-    this.i = close + 1;
-    return styled('link', [inline('text', body)], body);
-  }
-
-  /** GFM bare `https://…` / `www.…` links, trailing punctuation excluded */
-  private bareUrl(): MdInline | undefined {
-    const chars: string = this.chars;
-    if (!chars.startsWith('http://', this.i) && !chars.startsWith('https://', this.i) && !chars.startsWith('www.', this.i)) {
-      return undefined;
-    }
-    if (this.i > 0 && letterOrNumber(chars.charAt(this.i - 1))) return undefined;
-    const m: RegExpMatchArray | null = chars.slice(this.i).match(bareUrlRe);
-    if (m === null) {
-      return undefined;
-    }
-    let url = m[0];
-    while (url.length > 0 && urlTrail.includes(url.charAt(url.length - 1))) {
-      // Keep a closing paren that balances one inside the URL
-      if (url.endsWith(')') && url.split('(').length >= url.split(')').length) {
-        break;
-      }
-      url = url.slice(0, -1);
-    }
-    // CJK punctuation ends the URL as well
-    for (let k = 0; k < url.length; k++) {
-      if (cjkStop.includes(url.charAt(k))) {
-        url = url.slice(0, k);
-        break;
-      }
-    }
-    if (url.length === 0) {
-      return undefined;
-    }
-    this.i += url.length;
-    return styled('link', [inline('text', url)], url.startsWith('www.') ? `http://${url}` : url);
-  }
 }
 
 function hasUnclosedFence(text: string): boolean {

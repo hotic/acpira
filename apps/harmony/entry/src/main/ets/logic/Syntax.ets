@@ -570,8 +570,9 @@ function tokenizeDiff(code: string): CodeToken[] {
   return tokens.out;
 }
 
-/** The text's tokens cut into lines; an unknown language gives undefined (draw it plain) */
+/** The text's tokens cut into lines; oversized code and unknown languages stay plain. */
 export function highlight(code: string, language: string): CodeToken[][] | undefined {
+  if (code.length > CODE_CACHE_CHARS) return undefined;
   let flat: CodeToken[];
   if (language === 'json') {
     flat = tokenizeJson(code);

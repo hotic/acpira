@@ -1,7 +1,7 @@
 import {
   AccountInfo, AgentInfo, applySessionsPatch, Attachment, ComposerHostMsg,
-  defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
-  SessionsPatchMsg, SessionSummary, SessionView, SettingsView, Turn, UsageView, viewWithTurns
+  defaultSettings, HostMsg, InitState, isWireObject, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
+  SessionsPatchMsg, SessionSummary, sessionUpdateId, SessionView, SettingsView, Turn, UsageView, validSessionView, viewWithTurns
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
 import { EngineClient, EngineTransport, replayable, WebviewMsg } from '../wire/EngineClient';
@@ -440,12 +440,11 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     switch (message.type) {
       case 'init': {
         const state = message.state;
-        if (state === undefined) {
-          return;
-        }
+        if (state === undefined || !isWireObject(state) || !Array.isArray(state.agents) || !Array.isArray(state.sessions)) return;
         this.synced = true;
         this.earlierRequests.clear();
-        const active: SessionView | undefined = this.sessionViews.reset(state.active);
+        const active: SessionView | undefined = this.sessionViews.reset(
+          state.active !== undefined && validSessionView(state.active) ? state.active : undefined);
         if (active !== undefined) {
           this.openId = active.id;
           this.view = active;
@@ -478,9 +477,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       case 'sessionsPatch': {
         const rev = this.engineListRev;
-        if (rev === undefined) {
-          return;
-        }
+        if (rev === undefined) return;
         const patch = (message as Object as SessionsPatchMsg).patch;
         const list = applySessionsPatch(this.engineSummaries, rev, patch);
         if (list === undefined) {
@@ -496,7 +493,13 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       }
       case 'session': {
         const next: SessionView | undefined = message.session;
-        if (next === undefined) break;
+        if (next === undefined || !validSessionView(next)) {
+          const id: string | undefined = sessionUpdateId(next) ?? this.openId;
+          const present: boolean = id !== undefined && id === this.openId && !this.away;
+          this.sessionViews.invalidate(id, present);
+          if (present && id !== undefined && this.sessionViews.requestResync(id)) this.post({ type: 'resync' });
+          break;
+        }
         this.earlierRequests.settle(next.id);
         // A late push of the old session is not the new one made for the waiting prompt.
         const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
@@ -528,23 +531,23 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
           this.unavailable = message.reason ?? '';
         }
         break;
-      case 'sessionPatch': {
+      case 'sessionPatch':
+      case 'sessionEarlier': {
         const patch = (message as Object as SessionPatchMsg).patch;
-        const next: SessionView | string | undefined = this.sessionViews.patch(patch, patch.id === this.openId && !this.away);
-        this.sessionViews.evict(message.evicted);
+        const chunk = (message as Object as SessionEarlierMsg).chunk;
+        const isPatch: boolean = message.type === 'sessionPatch';
+        const id: string | undefined = sessionUpdateId(isPatch ? patch : chunk) ?? this.openId;
+        const present: boolean = id !== undefined && id === this.openId && !this.away;
+        if (!isPatch && id !== undefined) this.earlierRequests.settle(id);
+        const next: SessionView | string | undefined = isPatch ? this.sessionViews.patch(patch, present) :
+          this.sessionViews.earlier(chunk, present);
+        if (isPatch) this.sessionViews.evict(message.evicted);
         if (next === undefined) {
-          if (this.sessionViews.requestResync(patch.id)) this.post({ type: 'resync' });
+          if (present && id !== undefined && this.sessionViews.requestResync(id)) this.post({ type: 'resync' });
         } else if (typeof next !== 'string') {
           this.view = next;
           this.unavailable = undefined;
         }
-        break;
-      }
-      case 'sessionEarlier': {
-        const chunk = (message as Object as SessionEarlierMsg).chunk;
-        this.earlierRequests.settle(chunk.id);
-        const next: SessionView | undefined = this.sessionViews.earlier(chunk);
-        if (next !== undefined && chunk.id === this.openId && !this.away) this.view = next;
         break;
       }
       case 'usage':

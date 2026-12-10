@@ -1,4 +1,7 @@
-import { applySessionEarlier, applySessionPatch, SessionEarlier, SessionPatch, SessionSummary, SessionView } from './Wire';
+import {
+  applySessionEarlier, applySessionPatch, SessionEarlier, SessionPatch, SessionSummary, sessionUpdateId, SessionView,
+  validSessionEarlier, validSessionPatch
+} from './Wire';
 
 // packages/ui/sessionViews.ts. Keep at least the engine's SENT_VIEWS_MAX so a switch back can start with a patch.
 export const VIEW_CACHE_ENTRIES: number = 12;
@@ -19,11 +22,11 @@ export class SessionViews {
   }
 
   /** No view on screen, but the engine still holds the patch bases for recent sessions. */
-  leave(): void {
+  leave(keepResync: boolean = false): void {
     this.current = undefined;
     this.catchingUp = undefined;
     this.leaving = undefined;
-    this.resyncing = undefined;
+    if (!keepResync) this.resyncing = undefined;
   }
 
   select(id: string, summary?: SessionSummary): SessionView | undefined {
@@ -34,7 +37,7 @@ export class SessionViews {
     const state: string | undefined = summary?.state;
     if (kept === undefined || kept.running || summary?.unread === true ||
       state === 'running' || state === 'working' || state === 'waiting' || state === 'unread') {
-      this.leave();
+      this.leave(true);
       return undefined;
     }
     if (id !== this.current?.id) this.leaving = this.current?.id;
@@ -45,7 +48,7 @@ export class SessionViews {
 
   /** A whole view wins even with a lower rev: a new session epoch can start at zero or at a mirror revision. */
   whole(next: SessionView, present: boolean = true): SessionView {
-    if (this.resyncing === next.id) this.resyncing = undefined;
+    if (present || this.resyncing === next.id) this.resyncing = undefined;
     if (present) {
       this.leaving = undefined;
       this.catchingUp = undefined;
@@ -53,46 +56,54 @@ export class SessionViews {
     return this.remember(next, present);
   }
 
-  /** 'stale' leaves the screen alone; undefined means there is no usable patch base and the app must resync. */
+  /** 'stale' leaves the screen alone; undefined asks for a full snapshot of the selected session. */
   patch(p: SessionPatch, present: boolean = true): SessionView | string | undefined {
-    const onScreen: SessionView | undefined = this.current?.id === p.id ? this.current : undefined;
-    const base: SessionView | undefined = onScreen ?? this.views.get(p.id);
+    const id: string | undefined = sessionUpdateId(p);
+    if (id === undefined) return this.invalidate(id, present);
+    const onScreen: SessionView | undefined = this.current?.id === id ? this.current : undefined;
+    const base: SessionView | undefined = onScreen ?? this.views.get(id);
     const next: SessionView | undefined = applySessionPatch(base, p);
-    if (!present || (p.id === this.leaving && onScreen === undefined)) {
-      if (next !== undefined) {
-        const updated: SessionView = newer(base, next);
-        this.views.set(p.id, updated);
-        if (onScreen !== undefined) this.current = updated;
-      } else {
-        this.views.delete(p.id);
-        if (onScreen !== undefined) this.current = undefined;
-      }
+    if (!present || (id === this.leaving && onScreen === undefined)) {
+      if (next === undefined) return this.invalidate(id, false);
+      const updated: SessionView = newer(base, next);
+      this.views.set(id, updated);
+      if (onScreen !== undefined) this.current = updated;
       return 'stale';
     }
     this.leaving = undefined;
-    if (this.catchingUp === p.id) this.catchingUp = undefined;
-    if (next !== undefined) return this.remember(newer(onScreen, next), true);
+    if (next !== undefined) {
+      if (this.catchingUp === id) this.catchingUp = undefined;
+      return this.remember(newer(onScreen, next), true);
+    }
     const rev: number | undefined = onScreen?.rev;
-    if (rev !== undefined && rev >= (p.view.rev ?? 0)) return 'stale';
-    this.views.delete(p.id);
-    return undefined;
+    if (validSessionPatch(p) && rev !== undefined && rev >= (p.view.rev ?? 0)) return 'stale';
+    return this.invalidate(id, true);
   }
 
-  /** An in-flight history chunk also grows an off-screen view, without changing its LRU position. */
-  earlier(chunk: SessionEarlier): SessionView | undefined {
-    const onScreen: boolean = this.current?.id === chunk.id;
-    const next: SessionView | undefined = applySessionEarlier(onScreen ? this.current : this.views.get(chunk.id), chunk);
-    if (next === undefined) return undefined;
-    if (this.views.has(chunk.id)) this.views.set(chunk.id, next);
-    if (!onScreen) return undefined;
-    this.current = next;
-    return next;
+  /** A valid chunk for a different window is stale; malformed data invalidates the patch base. */
+  earlier(chunk: SessionEarlier, present: boolean = true): SessionView | string | undefined {
+    const id: string | undefined = sessionUpdateId(chunk);
+    if (id === undefined) return this.invalidate(id, present);
+    const onScreen: boolean = this.current?.id === id;
+    const next: SessionView | undefined = applySessionEarlier(onScreen ? this.current : this.views.get(id), chunk);
+    if (next === undefined) return validSessionEarlier(chunk) ? 'stale' : this.invalidate(id, present);
+    if (this.views.has(id)) this.views.set(id, next);
+    if (onScreen) this.current = next;
+    return present && onScreen ? next : 'stale';
+  }
+
+  invalidate(id: string | undefined, present: boolean): string | undefined {
+    if (id !== undefined) {
+      this.views.delete(id);
+      if (!present && this.current?.id === id) this.current = undefined;
+    }
+    return present ? undefined : 'stale';
   }
 
   evict(ids: string[] | undefined): void {
-    if (ids === undefined) return;
+    if (ids === undefined || !Array.isArray(ids)) return;
     for (const id of ids) {
-      if (id === this.current?.id) continue;
+      if (typeof id !== 'string' || id === this.current?.id) continue;
       this.views.delete(id);
       if (id === this.leaving) this.leaving = undefined;
     }

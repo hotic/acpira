@@ -1,6 +1,7 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { MarkdownStream, MdBlock, MdInline, parseMarkdownCached, parseMarkdownSlice, plainInline } from '../logic/Markdown';
 import { STATIC_SLICE_THRESHOLD } from '../logic/OversizedMarkdown';
+import { FenceSource } from '../logic/MarkdownLines';
 import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { CODE_CACHE_CHARS, codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
@@ -343,12 +344,17 @@ const SELECTION_SCREENSHOT = 'acpira.selection.screenshot';
 export struct CodeSurface {
   @Param text: string = '';
   @Param lang: string = '';
+  @Param fenceSource: FenceSource | undefined = undefined;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private controller = new TextController();
 
   @Computed
   get runs(): CodeRun[] {
     return codeRuns(this.text, codeLanguage(this.lang));
+  }
+
+  copyPayload(): string {
+    return this.fenceSource?.fullText() ?? this.text;
   }
 
   build() {
@@ -375,7 +381,7 @@ export struct CodeSurface {
           }
         })
         .accessibilityText(t('common.copy'))
-        .onClick(() => copyText(this.getUIContext(), this.text))
+        .onClick(() => copyText(this.getUIContext(), this.copyPayload()))
       }
       .height(WebMetrics.codeHead)
       .padding({ left: Metrics.pad, right: Metrics.s1 })
@@ -737,7 +743,7 @@ export struct ProseStack {
           .border({ width: { left: WebMetrics.quoteRail }, color: { left: $r('app.color.line_strong') } })
           .width('100%')
         } else if (b.kind === 'code') {
-          CodeSurface({ text: b.text, lang: b.lang, onScreenshot: this.onScreenshot })
+          CodeSurface({ text: b.text, lang: b.lang, fenceSource: b.fenceSource, onScreenshot: this.onScreenshot })
         } else if (b.kind === 'table') {
           ProseTable({ block: b, ink: bodyInk(this.tone), strongInk: strongInk(this.tone), onScreenshot: this.onScreenshot })
         } else if (b.kind === 'rule') {

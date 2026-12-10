@@ -1,3 +1,5 @@
+import { graphemeEnd } from './Grapheme';
+
 // The block parser and the slice planner must agree on which lines open or continue a block.
 export const headingRe: RegExp = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$/;
 export const ruleRe: RegExp = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
@@ -15,6 +17,7 @@ export class Fence {
   readonly lang: string;
   readonly indent: number;
   private closeLine: RegExp | undefined = undefined;
+  private closePrefix: RegExp | undefined = undefined;
 
   constructor(marker: string, lang: string, indent: number) {
     this.marker = marker;
@@ -24,13 +27,21 @@ export class Fence {
 
   /** The first full closing marker, optionally on the last (still mutable) line of a stream. */
   closingLine(text: string, bodyStart: number): FenceEnd | undefined {
-    this.closeLine ??= new RegExp(`(?:^|\\n)[ \\t]*${this.marker.charAt(0)}{${this.marker.length},}[ \\t]*(?:\\r?\\n|$)`, 'g');
+    this.closeLine ??= new RegExp(`(?:^|\\n) {0,3}${this.marker.charAt(0)}{${this.marker.length},}[ \\t]*(?:\\r?\\n|$)`, 'g');
     this.closeLine.lastIndex = Math.max(0, bodyStart - 1);
     const match: RegExpExecArray | null = this.closeLine.exec(text);
     if (match === null) return undefined;
     const after: number = match.index + match[0].length;
     const start: number = match.index + (match[0].startsWith('\n') ? 1 : 0);
     return new FenceEnd(start, after);
+  }
+
+  /** An unfinished last line can still grow into a closer. A final CR might be the start of CRLF. */
+  couldClose(line: string): boolean {
+    const c: string = this.marker.charAt(0);
+    const n: number = this.marker.length;
+    this.closePrefix ??= new RegExp(`^ {0,3}(?:${c}{0,${n - 1}}|${c}{${n},}[ \\t]*)\\r?$`);
+    return this.closePrefix.test(line);
   }
 }
 
@@ -72,12 +83,11 @@ export function fenceOf(line: string): Fence | undefined {
 }
 
 export function closesFence(line: string, f: Fence): boolean {
-  const trimmed: string = trimSpaces(line);
-  if (!trimmed.startsWith(f.marker)) return false;
-  for (let i: number = f.marker.length; i < trimmed.length; i++) {
-    if (trimmed.charAt(i) !== f.marker.charAt(0)) return false;
-  }
-  return true;
+  const indent: number = indentWidth(line);
+  if (indent > 3 || !line.startsWith(f.marker, indent)) return false;
+  let end: number = indent + f.marker.length;
+  while (line.charAt(end) === f.marker.charAt(0)) end++;
+  return isBlankLine(line.slice(end));
 }
 
 /** The line separator immediately before a closing fence is not part of its displayed text. */
@@ -91,6 +101,58 @@ export function fenceText(raw: string, indent: number, startsLine: boolean): str
   let text: string = raw.replace(/\r\n/g, '\n');
   if (indent > 0) text = text.replace(new RegExp(`(${startsLine ? '^|' : ''}\\n) {1,${indent}}`, 'g'), '$1');
   return text;
+}
+
+/** A page prefers a real line break, but never waits for the end of an oversized body line. */
+export function fencePageEnd(source: string, start: number, end: number, target: number): number {
+  const goal: number = start + target;
+  if (goal >= end) return end;
+  const lf: number = source.slice(start, goal).lastIndexOf('\n');
+  return lf >= 0 ? start + lf + 1 : graphemeEnd(source, goal, start);
+}
+
+/** Shared by the pages of one fence. Only Copy materializes the whole body. */
+export class FenceSource {
+  readonly fence: Fence;
+  private source: string;
+  private readonly start: number;
+  private end: number;
+
+  constructor(fence: Fence, source: string, start: number, end: number) {
+    this.fence = fence;
+    this.source = source;
+    this.start = start;
+    this.end = end;
+  }
+
+  update(source: string, end: number): void {
+    this.source = source;
+    this.end = end;
+  }
+
+  fullText(): string {
+    return fenceText(this.source.slice(this.start, this.end), this.fence.indent, true);
+  }
+}
+
+export class TableHead {
+  readonly header: string;
+  readonly delimiter: string;
+
+  constructor(header: string, delimiter: string) {
+    this.header = header;
+    this.delimiter = delimiter;
+  }
+}
+
+const tableDelimiterRe: RegExp = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+
+export function startsTable(line: string, next: string): boolean {
+  return line.includes('|') && tableDelimiterRe.test(next);
+}
+
+export function continuesTable(line: string): boolean {
+  return !isBlankLine(line) && !startsMarkdownBlock(line);
 }
 
 export function listMarkerOf(line: string): ListMarker | undefined {

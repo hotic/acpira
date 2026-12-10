@@ -2,7 +2,7 @@ import { webSocket } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { util } from '@kit.ArkTS';
-import { HostMsg, SIDECAR_PROTOCOL_VERSION, SidecarMsg } from './Wire';
+import { HostMsg, isWireObject, SIDECAR_PROTOCOL_VERSION, SidecarMsg } from './Wire';
 import { Draft, EditTurnRequest, QuestionAnswer } from './Wire';
 
 // One wire to an engine (apps/android sync/EngineClient.kt, apps/ios AcpiraSync/EngineClient.swift): hello first,
@@ -241,8 +241,11 @@ export class EngineClient {
       frame: (value: string) => {
         // Envelopes end at "\n" alone; JSON leaves U+2028 / U+2029 unescaped inside strings, so never split on them
         for (const line of value.split('\n')) {
-          if (line.trim().length > 0) {
+          if (line.trim().length === 0) continue;
+          try {
             this.receive(line);
+          } catch (e) {
+            hilog.warn(DOMAIN, TAG, 'Could not dispatch an engine envelope');
           }
         }
       },
@@ -313,6 +316,7 @@ export class EngineClient {
     } catch (e) {
       return;
     }
+    if (!isWireObject(message)) return;
     switch (message.type) {
       case 'helloOk': {
         hilog.info(DOMAIN, TAG, 'helloOk');
@@ -328,7 +332,7 @@ export class EngineClient {
         for (const m of queued) {
           this.post(m);
         }
-        this.listener.connected(message.features ?? []);
+        this.listener.connected(Array.isArray(message.features) ? message.features : []);
         break;
       }
       case 'helloReject':
@@ -337,7 +341,7 @@ export class EngineClient {
         this.transport.close();
         break;
       case 'hostMessage':
-        if (message.viewId === this.viewId && message.message !== undefined) {
+        if (message.viewId === this.viewId && isWireObject(message.message) && typeof message.message?.type === 'string') {
           this.listener.host(message.message);
         }
         break;
