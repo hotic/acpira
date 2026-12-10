@@ -125,8 +125,10 @@ private struct UsageCard: View {
       }
       if canCompact {
         Button(action: onCompact) {
-          Icon(.shrink, size: Metrics.icon, strokeWidth: 1.75)
-          Text(web: t("usage.compact"), paragraph: false)
+          HStack(spacing: Metrics.s1) {
+            Icon(.shrink, size: Metrics.icon, strokeWidth: 1.75)
+            Text(web: t("usage.compact"), paragraph: false)
+          }
         }
         .modifier(CardButton(primary: false))
         .disabled(running)
