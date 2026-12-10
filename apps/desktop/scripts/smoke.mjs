@@ -404,10 +404,11 @@ async function main() {
     // Media in the viewer, loaded from the app's /file route: a picture at its size, a byte range, script-bearing types
     // refused there (an SVG draws from its source instead), a video that loads by range and seeks
     const media = kind => `document.querySelector('[data-viewer] [data-media="${kind}"]')`;
-    // A file open in the Files tab puts the tree away; the viewer's bar brings it back
+    // The narrow panel dismisses the drawer after a pick; its off-screen rows still have a width.
+    const filesToggle = `document.querySelector('[data-panel-tabs] button[aria-label="Files"]')`;
     const pick = async path => {
       const row = `document.querySelector('[data-tree] [data-path="${path}"]')`;
-      if (!(await page.eval(`(${row})?.getBoundingClientRect().width > 0`))) await page.press('the tree toggle', `document.querySelector('[data-viewer] button[aria-label="File Tree"]')`);
+      if (await page.eval(`${filesToggle}?.getAttribute('aria-pressed') === 'false'`)) await page.press('the Files toggle', filesToggle);
       await page.press(`${path} in the tree`, row);
     };
     await pick('docs/dot.png');
