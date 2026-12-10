@@ -24,7 +24,7 @@ enum class MdAlign { None, Left, Center, Right }
 /** One block of a Markdown document */
 sealed interface MdBlock {
   data class Heading(val level: Int, val inlines: List<MdInline>) : MdBlock
-  data class Paragraph(val inlines: List<MdInline>) : MdBlock
+  data class Paragraph(val inlines: List<MdInline>, val continued: Boolean = false) : MdBlock
   /** Items are block lists; `start` is the first number of an ordered list */
   data class ListBlock(val ordered: Boolean, val start: Int, val items: List<List<MdBlock>>) : MdBlock
   data class Quote(val blocks: List<MdBlock>) : MdBlock
@@ -32,6 +32,31 @@ sealed interface MdBlock {
   data class Table(val align: List<MdAlign>, val header: List<List<MdInline>>, val rows: List<List<List<MdInline>>>) : MdBlock
   data object Rule : MdBlock
   data class Math(val tex: String) : MdBlock
+  /** A bounded part of an oversized settled reply; parsed when its page enters the composition. */
+  class Slice internal constructor(
+    private val source: String,
+    internal val start: Int,
+    internal val end: Int,
+  ) : MdBlock {
+    fun text(): String = source.substring(start, end)
+
+    fun blocks(): List<MdBlock> {
+      val slice = text()
+      val hardStart = start > 0 && source[start - 1] != '\n'
+      val hardEnd = end < source.length && source[end - 1] != '\n'
+      if (!hardStart && !hardEnd) return Markdown.parseCachedSlice(slice)
+      val newline = slice.indexOf('\n')
+      if (newline < 0) return listOf(plainParagraph(slice, continued = hardStart))
+      // Parse the complete lines, but a cut inside a line must not invent a Markdown block marker.
+      val from = if (hardStart) newline + 1 else 0
+      val until = if (hardEnd) slice.lastIndexOf('\n') + 1 else slice.length
+      return buildList {
+        if (hardStart) add(plainParagraph(slice.substring(0, from), continued = true))
+        if (from < until) addAll(Markdown.parseCachedSlice(slice.substring(from, until)))
+        if (hardEnd) add(plainParagraph(slice.substring(until), continued = false))
+      }
+    }
+  }
 }
 
 object Markdown {
@@ -40,10 +65,21 @@ object Markdown {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?) = size > CACHE_LIMIT
   }
 
+  // Keep large sources out of the content-keyed LRU. Reused text blocks keep their String identity.
+  private var oversized: Pair<String, List<MdBlock>>? = null
+
   fun parse(source: String): List<MdBlock> = BlockParser(lines(source)).blocks()
 
-  /** LRU-cached parse for settled replies so recycled LazyColumn rows never re-parse the same Markdown */
+  /** Cached AST, or bounded render pages for an oversized settled reply. */
   fun parseCached(source: String): List<MdBlock> {
+    if (source.length < STATIC_SLICE_THRESHOLD) return parseCachedSlice(source)
+    synchronized(cache) { oversized?.let { if (it.first === source) return it.second } }
+    val parsed = OversizedPlain().reveal(source, source.length) ?: sliceOversizedMarkdown(source)
+    synchronized(cache) { oversized = source to parsed }
+    return parsed
+  }
+
+  internal fun parseCachedSlice(source: String): List<MdBlock> {
     synchronized(cache) { cache[source]?.let { return it } }
     val parsed = parse(source)
     synchronized(cache) { cache[source] = parsed }
@@ -109,6 +145,12 @@ class MarkdownStream {
     starts = starts.take(keep) + parser.starts
     return blocks
   }
+
+  /** A top-level break with two complete lines on its far side. Keep its following block mutable. */
+  internal fun settledBreak(): Pair<Int, Int>? {
+    val keep = starts.indexOfLast { it > 0 && it + 2 < lines.size && BlockParser.isBlank(lines[it - 1]) }
+    return if (keep > 0) keep to starts[keep] else null
+  }
 }
 
 internal class ListMarker(val indent: Int, val ordered: Boolean, val number: Int, val content: Int)
@@ -129,16 +171,16 @@ internal class BlockParser(private val lines: List<String>) {
 
     /** A fence: its marker run and its language (the info string's first word) */
     fun fence(line: String): Pair<String, String?>? {
-      val trimmed = line.trimStart(' ')
-      if (indentWidth(line) >= 4) return null
-      for (mark in listOf("```", "~~~")) {
-        if (!trimmed.startsWith(mark)) continue
-        val run = trimmed.takeWhile { it == mark[0] }
-        val info = trimmed.drop(run.length).trim()
-        if (mark == "```" && info.contains('`')) return null
-        return run to (if (info.isEmpty()) null else info.split(' ').first())
-      }
-      return null
+      var start = 0
+      while (start < 4 && start < line.length && line[start] == ' ') start++
+      if (start == 4 || start + 2 >= line.length) return null
+      val mark = line[start]
+      if ((mark != '`' && mark != '~') || line[start + 1] != mark || line[start + 2] != mark) return null
+      var end = start + 3
+      while (end < line.length && line[end] == mark) end++
+      val info = line.substring(end).trim()
+      if (mark == '`' && info.contains('`')) return null
+      return line.substring(start, end) to info.substringBefore(' ').ifEmpty { null }
     }
 
     fun heading(line: String): Pair<Int, String>? {
@@ -331,7 +373,19 @@ internal class BlockParser(private val lines: List<String>) {
 }
 
 internal object Inline {
-  fun parse(text: String): List<MdInline> = merge(InlineParser(text).parse(null))
+  fun parse(text: String): List<MdInline> = when {
+    text.isEmpty() -> emptyList()
+    hasSyntax(text) -> merge(InlineParser(text).parse(null))
+    else -> listOf(MdInline.Text(text))
+  }
+
+  private fun hasSyntax(text: String): Boolean {
+    for (i in text.indices) when (text[i]) {
+      '\\', '\n', '`', '[', '<', '*', '_', '~' -> return true
+      'h', 'w' -> if (InlineParser.startsBareUrl(text, i)) return true
+    }
+    return false
+  }
 
   /** Adjacent text runs joined into one */
   fun merge(items: List<MdInline>): List<MdInline> {
@@ -356,6 +410,9 @@ private class InlineParser(private val chars: String) {
     const val PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
     private const val URL_TRAIL = ".,:;!?)\"'*_~"
     private const val CJK_STOP = "，。；：！？、）》」』"
+
+    fun startsBareUrl(text: String, i: Int): Boolean =
+      text.startsWith("http://", i) || text.startsWith("https://", i) || text.startsWith("www.", i)
   }
 
   private fun Char.letterOrNumber() = isLetterOrDigit() || Character.getType(this).let { it == Character.LETTER_NUMBER.toInt() || it == Character.OTHER_NUMBER.toInt() }
@@ -539,7 +596,7 @@ private class InlineParser(private val chars: String) {
 
   /** GFM bare `https://…` / `www.…` links, trailing punctuation excluded */
   private fun bareURL(): MdInline? {
-    if (i > 0 && chars[i - 1].letterOrNumber()) return null
+    if (!startsBareUrl(chars, i) || (i > 0 && chars[i - 1].letterOrNumber())) return null
     val m = Patterns.bareURL.matchAt(chars, i) ?: return null
     var url = m.value
     while (url.isNotEmpty() && URL_TRAIL.indexOf(url.last()) >= 0) {

@@ -72,3 +72,7 @@ data class ConnectionView(
   @Serializable
   data class Failure(val message: String = "")
 }
+
+/** A computer reaching this engine over SSH; older peers may omit their host name. */
+@Serializable
+data class InboundPeer(val machine: String, val name: String? = null, val address: String? = null)

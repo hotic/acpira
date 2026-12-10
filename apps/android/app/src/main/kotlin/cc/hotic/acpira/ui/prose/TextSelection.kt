@@ -315,6 +315,7 @@ object QuoteText {
     is MdBlock.Quote -> block.blocks.joinToString("\n\n", transform = ::of)
     is MdBlock.Code -> block.text
     is MdBlock.Math -> block.tex
+    is MdBlock.Slice -> block.text()
     is MdBlock.Table -> (listOf(block.header) + block.rows).joinToString("\n") { row -> row.joinToString(" | ") { Markdown.plain(it) } }
     MdBlock.Rule -> ""
   }

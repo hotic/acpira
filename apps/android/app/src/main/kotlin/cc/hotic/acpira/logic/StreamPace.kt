@@ -29,54 +29,104 @@ data class StreamPace(
 /** One step of the reveal: at `time` the visible prefix grew from `from` to `to` characters */
 data class StreamReveal(val time: Double, val from: Int, val to: Int)
 
-/** A text split into graphemes: `ends[k]` is the UTF-16 end of grapheme k */
-class Graphemes private constructor(val text: String, private val ends: IntArray) {
-  val size get() = ends.size
+/** One pacer's grapheme index. When every grapheme is one UTF-16 unit, the offsets are implicit. */
+class Graphemes private constructor() {
+  var text = ""; private set
+  var size = 0; private set
+  private var ends: IntArray? = null
+  private val breaker by lazy { BreakIterator.getCharacterInstance() }
 
   /** The UTF-16 length of the first `n` graphemes */
-  fun offset(n: Int): Int = if (n <= 0) 0 else ends[minOf(n, ends.size) - 1]
+  fun offset(n: Int): Int {
+    val count = n.coerceIn(0, size)
+    return if (count == 0) 0 else ends?.get(count - 1) ?: count
+  }
 
   fun prefix(n: Int): String = text.substring(0, offset(n))
 
   /** Grapheme k */
-  operator fun get(k: Int): String = text.substring(if (k == 0) 0 else ends[k - 1], ends[k])
+  operator fun get(k: Int): String = text.substring(offset(k), offset(k + 1))
 
   /** Grapheme k when it is one UTF-16 unit, else null */
   fun char(k: Int): Char? {
-    val start = if (k == 0) 0 else ends[k - 1]
-    return if (ends[k] - start == 1) text[start] else null
+    val start = offset(k)
+    return if (offset(k + 1) - start == 1) text[start] else null
   }
 
-  /** The graphemes of `next`, which extends this text: only the tail from the last whole grapheme is split again */
-  fun extended(next: String): Graphemes {
-    // The last grapheme may grow (a combining mark, a ZWJ sequence), so the split resumes before it
-    val keep = maxOf(0, ends.size - 1)
+  /** The caller has already checked whether [next] extends [text]. Only the tail needs segmentation. */
+  internal fun update(next: String, appended: Boolean) {
+    val keep = when {
+      !appended -> 0
+      next.length == text.length -> return
+      // A completed surrogate pair can join the cluster before a previously lone high surrogate.
+      text.lastOrNull()?.isHighSurrogate() == true -> maxOf(0, size - 2)
+      // A newly arrived combining mark, LF or ZWJ sequence can grow the last cluster.
+      else -> maxOf(0, size - 1)
+    }
     val from = offset(keep)
-    val tail = split(next, from)
-    return Graphemes(next, ends.copyOf(keep) + tail)
+    text = next
+    if (keep == 0) ends = null
+    size = keep
+    val plain = hasStandaloneUnits(next, from)
+    if (plain && ends == null) {
+      size = next.length
+      return
+    }
+    val needed = keep + next.length - from
+    val old = ends
+    val offsets = if (old != null && old.size >= needed) old else {
+      val buffer = IntArray(maxOf(needed, (old?.size ?: 16) * 2))
+      if (old != null) old.copyInto(buffer, endIndex = keep)
+      else for (i in 0 until keep) buffer[i] = i + 1
+      buffer
+    }
+    if (plain) {
+      for (end in from + 1..next.length) offsets[size++] = end
+    } else {
+      breaker.setText(next.substring(from))
+      var end = breaker.next()
+      while (end != BreakIterator.DONE) {
+        offsets[size++] = from + end
+        end = breaker.next()
+      }
+      breaker.setText("")
+    }
+    ends = offsets
   }
 
   companion object {
-    val empty = Graphemes("", IntArray(0))
-
-    fun of(text: String) = Graphemes(text, split(text, 0))
-
-    private fun split(text: String, from: Int): IntArray {
-      if (from >= text.length) return IntArray(0)
-      val it = BreakIterator.getCharacterInstance()
-      it.setText(text)
-      val out = ArrayList<Int>()
-      var end = it.following(from)
-      while (end != BreakIterator.DONE) { out += end; end = it.next() }
-      return out.toIntArray()
-    }
+    fun of(text: String) = Graphemes().apply { update(text, appended = false) }
   }
 }
 
-/** The pacer's state for one streamed text (a value: every step returns the next state) */
+private fun standaloneUnit(ch: Char) = ch < '\u0300' && ch != '\r'
+
+private fun hasStandaloneUnits(text: String, from: Int): Boolean {
+  for (i in from until text.length) if (!standaloneUnit(text[i])) return false
+  return true
+}
+
+/** First grapheme boundary at or past [cut], starting at a known boundary and with bounded lookahead. */
+internal fun graphemeEnd(text: String, cut: Int, from: Int, end: Int): Int {
+  if (cut >= end || (standaloneUnit(text[cut - 1]) && standaloneUnit(text[cut]))) return cut
+  val it = BreakIterator.getCharacterInstance()
+  var lookahead = 16
+  while (true) {
+    var hi = cut + minOf(lookahead, end - cut)
+    if (hi < end && text[hi - 1].isHighSurrogate()) hi++
+    it.setText(text.substring(from, hi))
+    val target = cut - from
+    if (it.isBoundary(target)) return cut
+    val next = from + it.following(target)
+    if (next < hi || hi == end) return next
+    lookahead *= 2
+  }
+}
+
+/** The pacer's mutable state for one streamed text. */
 class StreamPacer(text: String = "", streaming: Boolean = false, val pace: StreamPace = StreamPace.standard) {
   /** The received text, as graphemes */
-  var target: Graphemes = Graphemes.of(text); private set
+  val target: Graphemes = Graphemes.of(text)
   /** Characters on screen */
   var count = if (streaming) 0 else target.size; private set
   var streaming = streaming; private set
@@ -98,15 +148,18 @@ class StreamPacer(text: String = "", streaming: Boolean = false, val pace: Strea
    * shows at once and measures the rate from scratch on the next chunk
    */
   fun receive(text: String, streaming: Boolean, now: Double, skip: Boolean = false) {
-    val appended = text.startsWith(target.text)
-    val next = if (appended) target.extended(text) else Graphemes.of(text)
-    val added = next.size - target.size
-    target = next
+    val appended = text === target.text || text.startsWith(target.text)
+    val before = target.size
+    target.update(text, appended)
+    val added = target.size - before
     this.streaming = streaming
     if (!appended || skip) {
-      count = next.size; pos = count.toDouble(); speed = 0.0; reveals = emptyList()
+      count = target.size; pos = count.toDouble(); speed = 0.0; reveals = emptyList()
       if (skip) at = 0.0
       return
+    }
+    if (count > target.size) {
+      count = target.size; pos = count.toDouble(); reveals = emptyList()
     }
     if (added <= 0) return
     if (at == 0.0) {

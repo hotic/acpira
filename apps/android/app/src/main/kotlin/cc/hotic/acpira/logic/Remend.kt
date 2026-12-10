@@ -11,28 +11,77 @@ object Remend {
   const val INCOMPLETE_LINK = "streamdown:incomplete-link"
 
   /** The tail-repaired markdown a streaming block renders */
-  fun repair(text: String): String {
-    if (text.isEmpty()) return text
+  fun repair(text: String): String = repair(text, triggers(text))
+
+  private fun repair(text: String, mask: Int): String {
+    // A single trailing space is dropped; two are a hard break.
+    var n = if (text.endsWith(' ') && (text.length < 2 || text[text.length - 2] != ' ')) text.dropLast(1) else text
+    if (mask == 0) return n
     val run = RemendRun()
-    var n = text
-    // A single trailing space is dropped; two are a hard break
-    if (n.endsWith(" ") && !(n.length >= 2 && n[n.length - 2] == ' ')) n = n.dropLast(1)
-    n = run.singleTilde(n)
-    n = run.comparisonOperators(n)
-    n = run.htmlTags(n)
-    n = run.setextHeadings(n)
-    n = run.links(n)
+    if (mask and TILDE != 0) n = run.singleTilde(n)
+    if (mask and GT != 0) n = run.comparisonOperators(n)
+    if (mask and LT != 0) n = run.htmlTags(n)
+    if (mask and SETEXT != 0) n = run.setextHeadings(n)
+    if (mask and BRACKET != 0) n = run.links(n)
     if (n.endsWith("]($INCOMPLETE_LINK)")) return n
-    n = run.boldItalic(n)
-    n = run.bold(n)
-    n = run.italicDoubleUnderscore(n)
-    n = run.italicSingleAsterisk(n)
-    n = run.italicSingleUnderscore(n)
-    n = run.inlineCode(n)
-    n = run.strikethrough(n)
-    n = run.katex(n)
+    if (mask and STAR != 0) {
+      n = run.boldItalic(n)
+      n = run.bold(n)
+    }
+    if (mask and UNDERSCORE != 0) n = run.italicDoubleUnderscore(n)
+    if (mask and STAR != 0) n = run.italicSingleAsterisk(n)
+    if (mask and UNDERSCORE != 0) n = run.italicSingleUnderscore(n)
+    if (mask and TICK != 0) n = run.inlineCode(n)
+    if (mask and TILDE != 0) n = run.strikethrough(n)
+    if (mask and DOLLAR != 0) n = run.katex(n)
     return n
   }
+
+  /** At a proven block break, only settle a prefix whose repair state cannot carry into the tail. */
+  internal fun neutralPrefix(prefix: String): Boolean {
+    val mask = triggers(prefix)
+    if (mask == 0 && !prefix.contains("\\(")) return true
+    val run = RemendRun()
+    if (mask and TICK != 0 && (prefix.occurrences("```") % 2 != 0 || run.inCode(prefix, prefix.length) ||
+        RemendRun.singleBackticks(prefix) % 2 != 0)) return false
+    // The single-emphasis repairs inspect the first opener as well as parity. A closed earlier span can still
+    // affect an ambiguous delimiter at the end, so don't detach a prefix containing such an opener.
+    if (mask and STAR != 0 && (RemendRun.tripleStars(prefix) % 2 != 0 || RemendRun.doubleStars(prefix) % 2 != 0 ||
+        RemendRun.singleStars(prefix) % 2 != 0 || RemendRun.singleStarOpener(prefix) >= 0)) return false
+    if (mask and UNDERSCORE != 0 && (RemendRun.doubleUnderscores(prefix) % 2 != 0 ||
+        RemendRun.singleUnderscores(prefix) % 2 != 0 || RemendRun.singleUnderscoreOpener(prefix) >= 0)) return false
+    if (mask and TILDE != 0 && prefix.occurrences("~~") % 2 != 0) return false
+    if (mask and DOLLAR != 0 && prefix.occurrences("$$") % 2 != 0) return false
+    if (RemendRun.hasMath(prefix) && RemendRun.inMath(prefix, prefix.length)) return false
+    return repair(prefix, mask) == prefix
+  }
+
+  private fun triggers(text: String): Int {
+    var mask = 0
+    for (c in text) mask = mask or when (c) {
+      '~' -> TILDE
+      '>' -> GT
+      '<' -> LT
+      '-', '=' -> SETEXT
+      '[' -> BRACKET
+      '*' -> STAR
+      '_' -> UNDERSCORE
+      '`' -> TICK
+      '$' -> DOLLAR
+      else -> 0
+    }
+    return mask
+  }
+
+  private const val TILDE = 1
+  private const val GT = 1 shl 1
+  private const val LT = 1 shl 2
+  private const val SETEXT = 1 shl 3
+  private const val BRACKET = 1 shl 4
+  private const val STAR = 1 shl 5
+  private const val UNDERSCORE = 1 shl 6
+  private const val TICK = 1 shl 7
+  private const val DOLLAR = 1 shl 8
 }
 
 /** JavaScript's `\s` (Unicode white space); Java's `\s` is ASCII only */
@@ -111,10 +160,11 @@ private fun fenceAt(n: String, i: Int) = n[i] == '`' && i + 2 < n.length && n[i 
 private class RemendRun {
   /** `c`'s lookup for the last text it saw */
   private var cachedText: String? = null
-  private var cachedLookup = BooleanArray(0)
+  private var cachedLookup: BooleanArray? = null
 
   /** `kn`: for each offset, whether it sits inside inline code or a fence */
-  private fun codeLookup(n: String): BooleanArray {
+  private fun codeLookup(n: String): BooleanArray? {
+    if (n.indexOf('`') < 0) return null
     val r = BooleanArray(n.length + 1)
     var inline = false
     var fence = false
@@ -148,7 +198,7 @@ private class RemendRun {
       cachedText = n
       cachedLookup = codeLookup(n)
     }
-    return cachedLookup[minOf(r, n.length)]
+    return cachedLookup?.get(minOf(r, n.length)) ?: false
   }
 
   companion object {
@@ -169,6 +219,7 @@ private class RemendRun {
 
     /** `d`: is offset `r` strictly inside a complete inline code span */
     fun insideInlineCode(n: String, r: Int): Boolean {
+      if (n.indexOf('`') < 0) return false
       var open = false
       var fence = false
       var start = -1
@@ -374,8 +425,7 @@ private class RemendRun {
     /** `En` / `yn`: an emphasis tail that needs no closing */
     fun closedEnough(n: String, tail: String, at: Int, c: Char): Boolean {
       if (tail.isEmpty() || RP.markersOnly.containsMatchIn(tail)) return true
-      val before = n.jsSub(0, at)
-      val nl = before.lastIndexOf('\n')
+      val nl = n.lastIndexOf('\n', at - 1)
       val line = n.jsSub(if (nl == -1) 0 else nl + 1, at)
       if (RP.bareListItem.containsMatchIn(line) && tail.contains('\n')) return true
       return ruleLine(n, at, c)
@@ -420,10 +470,11 @@ private class RemendRun {
 
   /** `un`: `a~b` is not a strikethrough opener */
   fun singleTilde(n: String): String {
-    if (!n.contains('~')) return n
-    val out = StringBuilder()
+    val matches = RP.tilde.findAll(n).iterator()
+    if (!matches.hasNext()) return n
+    val out = StringBuilder(n.length)
     var last = 0
-    for (m in RP.tilde.findAll(n)) {
+    for (m in matches) {
       val g1 = m.groups[1]!!.range
       val o = g1.last + 1
       out.append(n, last, m.range.first)
@@ -436,10 +487,11 @@ private class RemendRun {
 
   /** `y`: `- >5` in a list item is not a quote */
   fun comparisonOperators(n: String): String {
-    if (!n.contains('>')) return n
-    val out = StringBuilder()
+    val matches = RP.comparison.findAll(n).iterator()
+    if (!matches.hasNext()) return n
+    val out = StringBuilder(n.length)
     var last = 0
-    for (m in RP.comparison.findAll(n)) {
+    for (m in matches) {
       out.append(n, last, m.range.first)
       if (inCode(n, m.range.first)) out.append(m.value)
       else out.append(m.groupValues[1]).append("\\>").append(m.groupValues[2])
@@ -461,11 +513,11 @@ private class RemendRun {
     val r = n.lastIndexOf('\n')
     if (r == -1) return n
     val e = n.jsSub(r + 1)
-    val before = n.jsSub(0, r)
     val o = e.jsTrim()
-    val prev = before.split('\n').last()
-    if (RP.dashes.containsMatchIn(o) && !RP.dashItem.containsMatchIn(e) && prev.jsTrim().isNotEmpty()) return n + "​"
-    if (RP.equals.containsMatchIn(o) && !RP.equalsItem.containsMatchIn(e) && prev.jsTrim().isNotEmpty()) return n + "​"
+    if ((RP.dashes.matches(o) && !RP.dashItem.matches(e)) || (RP.equals.matches(o) && !RP.equalsItem.matches(e))) {
+      val prev = n.substring(n.lastIndexOf('\n', r - 1) + 1, r)
+      if (prev.jsTrim().isNotEmpty()) return n + "​"
+    }
     return n
   }
 

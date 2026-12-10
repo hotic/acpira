@@ -1,0 +1,142 @@
+package cc.hotic.acpira.logic
+
+import cc.hotic.acpira.ui.StreamParse
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
+
+class OversizedMarkdownTest {
+  private fun text(blocks: List<MdBlock>): String = blocks.joinToString("") { Markdown.plain(assertIs<MdBlock.Paragraph>(it).inlines) }
+
+  @Test fun streamingPlainChunksAreLosslessAndKeepTheirSettledPrefix() {
+    val source = "alpha_word letters\n中文👩🏽‍💻 e\u0301 steady text. ".repeat(800)
+    val parse = StreamParse()
+    val first = parse(source, 9_000)
+    val second = parse(source, 14_000)
+    assertTrue(first.size >= 3)
+    assertSame(first.first(), second.first())
+    assertEquals(source.substring(0, 9_000), text(first))
+    assertEquals(source.substring(0, 14_000), text(second))
+    assertTrue(second.all { Markdown.plain(assertIs<MdBlock.Paragraph>(it).inlines).length <= 4_096 + 48 })
+    val whole = Graphemes.of(source)
+    val boundaries = (0..whole.size).map(whole::offset).toSet()
+    var offset = 0
+    for (block in second.dropLast(1)) {
+      offset += text(listOf(block)).length
+      assertTrue(offset in boundaries, "cut inside a grapheme at $offset")
+    }
+    val replacement = source.replaceFirst("alpha_word", "new_prefix")
+    assertEquals(replacement, text(parse(replacement)))
+    assertEquals(replacement.take(7_000), text(parse(replacement, 7_000)))
+    val markdown = "# New draft\n\n[web](https://example.com) **working**"
+    assertEquals(Markdown.parse(markdown), parse(markdown))
+  }
+
+  @Test fun syntaxArrivingAcrossARevealBoundaryRestoresMarkdown() {
+    val prefix = "word ".repeat(1800)
+    val parser = StreamParse()
+    val link = prefix + "www.example.com"
+    assertTrue(parser(link, prefix.length + 3).size > 1)
+    assertEquals(Markdown.parse(link), parser(link))
+    val underline = prefix + "thing_word"
+    parser(underline.take(prefix.length + 6))
+    assertEquals(underline, text(parser(underline)))
+    val cases = listOf(
+      "a\n\n" to "text", "a\n-" to " item", "alpha\n12" to ". item", "dash x--" to "- text",
+      "plain [^" to "note]", "see https:/" to "/example.com", "first line  " to "\nsecond",
+    )
+    for ((left, right) in cases) {
+      val document = prefix + left + right
+      val next = StreamParse()
+      next(document, prefix.length + left.length)
+      assertEquals(Markdown.parse(Remend.repair(document).trim('\n')), next(document), right)
+    }
+  }
+
+  @Test fun promotedRichMarkdownMatchesAWholeRepairedParseThroughRewrites() {
+    val section = "**Summary** and [reference](https://example.com) alongside `code_word`.\r\n\r\n" +
+      "```kt\r\nval measure = 1\r\nprintln(measure)\r\n```\r\n\r\n" +
+      "A paragraph with **emphasis** and a second line.\r\nThis part is settled.\r\n\r\n"
+    val doc = section.repeat(30) + "**partial"
+    val parse = StreamParse()
+    for (end in 1..doc.length step 47) {
+      val visible = doc.take(end)
+      assertEquals(Markdown.parse(Remend.repair(visible).trim('\n')), parse(doc, end), "offset $end")
+    }
+    assertEquals(Markdown.parse(Remend.repair(doc)), parse(doc))
+    val edited = doc.replaceFirst("Summary", "Second draft")
+    assertEquals(Markdown.parse(Remend.repair(edited)), parse(edited))
+  }
+
+  @Test fun anUnbalancedPrefixCannotChangeTailRepair() {
+    for (opening in listOf("*unclosed", "_unclosed", "\\(unclosed", "[unclosed", "\$\$\nUnclosed")) {
+      val source = opening + "\n\n" + "Paragraph with a line.\nAnd a follow-up.\n\n".repeat(70) + "Later **unfinished"
+      val parse = StreamParse()
+      for (end in 1025..source.length step 211) {
+        val visible = source.take(end)
+        assertEquals(Markdown.parse(Remend.repair(visible).trim('\n')), parse(source, end), "$opening @ $end")
+      }
+    }
+  }
+
+  @Test fun aClosedSingleEmphasisOpenerCanStillAffectRepairAtTheEnd() {
+    val prefix = "_Emphasis in the first block._\n\n" + "Complete paragraph.\nAnother line.\n\n".repeat(52)
+    val parse = StreamParse()
+    parse(prefix)
+    val source = prefix + "Ambiguous trailing delimiter_"
+    assertEquals(Markdown.parse(Remend.repair(source)), parse(source))
+  }
+
+  @Test fun giantStaticListIsPagedWithoutDroppingAnySource() {
+    val source = (1..5000).joinToString("\n\n") { "$it. A checkpoint in the earlier session." }
+    val planned = Markdown.parseCached(source).map { assertIs<MdBlock.Slice>(it) }
+    assertTrue(planned.size > 2)
+    assertEquals(source, planned.joinToString("") { it.text() })
+    assertTrue(planned.all { it.end - it.start <= 64 * 1024 })
+    assertSame(planned.first(), Markdown.parseCached(source).first())
+    val first = assertIs<MdBlock.ListBlock>(planned.first().blocks().single())
+    assertEquals(1, first.start)
+    assertTrue(first.items.size in 1..64)
+    val last = assertIs<MdBlock.ListBlock>(planned.last().blocks().single())
+    assertEquals(5000, last.start + last.items.size - 1)
+  }
+
+  @Test fun oversizedStaticPlainUsesTheSameChunksAsTheStream() {
+    val source = "Plain glyphs e\u0301 👩🏽‍💻 中文 and within_word text ".repeat(1_500)
+    val blocks = Markdown.parseCached(source)
+    assertTrue(blocks.size > 1)
+    assertEquals(source, text(blocks))
+    assertEquals(blocks, StreamParse()(source))
+  }
+
+  @Test fun boundedStaticPagesKeepShortFencesIntactAndSplitVeryLongLines() {
+    val fence = "A paragraph.\n\n```kt\nval a = 1\n\nval b = 2\n```\n\n"
+    val source = fence.repeat(1400)
+    val planned = Markdown.parseCached(source).map { assertIs<MdBlock.Slice>(it) }
+    val rendered = planned.flatMap { it.blocks() }
+    assertEquals(Markdown.parse(source), rendered)
+    val longLine = ("|long text 👩🏽‍💻 ").repeat(5_000)
+    val sliced = Markdown.parseCached(longLine).map { assertIs<MdBlock.Slice>(it) }
+    assertEquals(longLine, sliced.joinToString("") { it.text() })
+    assertEquals(longLine, text(sliced.flatMap { it.blocks() }))
+  }
+
+  @Test fun aZwjEmojiIsOneGraphemeEvenWhenReceivedAcrossChunks() {
+    val pacer = StreamPacer(streaming = true)
+    val before = "naïve\r\n中文"
+    val prefixCount = Graphemes.of(before).size
+    val emoji = "👩🏽‍💻"
+    val source = before + emoji + "e\u0301🇨🇳!"
+    for (end in 1..source.length) {
+      val chunk = source.take(end)
+      pacer.receive(chunk, streaming = true, now = end * 0.032)
+      val expected = Graphemes.of(chunk)
+      assertEquals((0..expected.size).map(expected::offset), (0..pacer.target.size).map(pacer.target::offset), "offset $end")
+    }
+    assertEquals(emoji, pacer.target[prefixCount])
+    assertEquals("e\u0301", pacer.target[prefixCount + 1])
+    assertEquals("🇨🇳", pacer.target[prefixCount + 2])
+  }
+}

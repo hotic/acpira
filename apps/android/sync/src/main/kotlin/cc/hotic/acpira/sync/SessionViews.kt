@@ -4,7 +4,10 @@ import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.HostMsg
 import cc.hotic.acpira.model.SessionEarlier
 import cc.hotic.acpira.model.SessionPatch
+import cc.hotic.acpira.model.SessionState
+import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.ViewEarlier
 
 // Session patches (packages/shared/sessionPatch.ts) and the views the page keeps (packages/ui/sessionViews.ts). The
@@ -19,20 +22,49 @@ import cc.hotic.acpira.model.ViewEarlier
 
 /**
  * The view a patch leads to, or null when [current] is not the view it was computed against (another session, another
- * rev, too few turns or blocks): the page then asks for the whole view (`resync`)
+ * rev or window, invalid turns or blocks): the page then asks for the whole view (`resync`).
  */
 fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
   if (current == null || current.id != p.id || current.rev != p.base || p.keep < 0 || current.turns.size < p.keep) return null
-  val tail = p.turns.toMutableList()
+  // Loading history changes patch indices without changing rev. Absent is distinct from explicit zero offsets.
+  if (current.earlier != p.view.earlier) return null
   val keepBlocks = p.keepBlocks
-  if (keepBlocks != null) {
-    val base = current.turns.getOrNull(p.keep) as? AgentTurn ?: return null
-    val head = tail.firstOrNull() as? AgentTurn ?: return null
-    if (keepBlocks < 0 || base.blocks.size < keepBlocks) return null
-    tail[0] = head.copy(blocks = base.blocks.subList(0, keepBlocks) + p.blocks.orEmpty())
+  val hasTextDelta = p.textAppend != null || p.textStreaming != null || p.textEndedAt != null
+  val prefix = current.turns.subList(0, p.keep)
+  if (keepBlocks == null) {
+    if (hasTextDelta) return null
+    return p.view.copy(turns = prefix + p.turns)
   }
-  return p.view.copy(turns = current.turns.subList(0, p.keep) + tail)
+  val base = current.turns.getOrNull(p.keep) as? AgentTurn ?: return null
+  val head = p.turns.firstOrNull() as? AgentTurn ?: return null
+  if (keepBlocks < 0 || base.blocks.size < keepBlocks) return null
+  val kept = base.blocks.subList(0, keepBlocks)
+  val extra = p.blocks.orEmpty()
+  val blocks = if (hasTextDelta) {
+    val prev = kept.lastOrNull() as? TextBlock ?: return null
+    val stamp = p.textEndedAt
+    if (stamp != null && (prev.endedAt != null || stamp !in -MAX_SAFE_INTEGER..MAX_SAFE_INTEGER)) return null
+    val flag = p.textStreaming
+    val next = prev.copy(
+      markdown = p.textAppend?.let { prev.markdown + it } ?: prev.markdown,
+      streaming = if (flag != null) flag.streaming else prev.streaming,
+      endedAt = stamp?.toDouble() ?: prev.endedAt,
+    )
+    buildList(keepBlocks + extra.size) {
+      addAll(kept.subList(0, keepBlocks - 1))
+      add(next)
+      addAll(extra)
+    }
+  } else kept + extra
+  val turns = buildList(prefix.size + p.turns.size) {
+    addAll(prefix)
+    add(head.copy(blocks = blocks))
+    addAll(p.turns.subList(1, p.turns.size))
+  }
+  return p.view.copy(turns = turns)
 }
+
+private const val MAX_SAFE_INTEGER = (1L shl 53) - 1
 
 /**
  * sessionWindow.ts applySessionEarlier: the view with the chunk in front, or null when the chunk was cut for another
@@ -102,10 +134,17 @@ class SessionViews {
     return active?.let { show(it) }
   }
 
-  /** Optimistically switch to a kept session on a tap; null when the session is not kept */
-  fun select(id: String): SessionView? {
+  /** Optimistically switch to a kept, settled session on a tap. */
+  fun select(id: String, summary: SessionSummary? = null): SessionView? {
     current?.let { if (it.id == id) return it }
+    // A rapid switch back wants the next patch even if this session cannot be previewed.
+    if (id == leaving) leaving = null
     val kept = views[id] ?: return null
+    // A partial or stale reply is only a patch base: previewing it would pin the shorter tail first.
+    val state = summary?.state
+    if (kept.running || state == SessionState.working || state == SessionState.waiting ||
+      state == SessionState.unread || summary?.unread == true
+    ) return null
     leaving = current?.id
     catchingUp = id
     current = kept
@@ -222,5 +261,5 @@ class SessionFeed {
   }
 
   /** A tap on a session: its kept view at once, or null to wait for the engine's */
-  fun select(id: String): SessionView? = views.select(id)
+  fun select(id: String, summary: SessionSummary? = null): SessionView? = views.select(id, summary)
 }

@@ -473,7 +473,7 @@ class AppModel(
     if (!live) return
     // A new pick is a new try
     unavailable.remove(id)
-    feed.select(id)?.let { views[id] = it }
+    feed.select(id, summary(id))?.let { views[id] = it }
     post(WebviewMsg.SelectSession(id))
   }
 
@@ -861,7 +861,7 @@ class AppModel(
     client = c
     // listPatches: the whole list is hundreds of KB and changes whenever any session starts, waits or ends. window: a
     // long session's whole view is tens of MB, more than a paired link's send queue holds, so views open on their tail
-    c.post(WebviewMsg.Ready(patches = true, listPatches = true, window = true))
+    c.post(WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true))
     scope.launch(Dispatchers.Main) { c.events.collect { receive(it) } }
     // The wire is read and decoded off the main thread (a long session's init is megabytes); pushes land on it
     c.start(CoroutineScope(scope.coroutineContext + Dispatchers.Default))

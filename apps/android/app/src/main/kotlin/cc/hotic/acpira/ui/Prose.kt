@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,9 +44,10 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Markdown
-import cc.hotic.acpira.logic.MdInline
 import cc.hotic.acpira.logic.MarkdownStream
 import cc.hotic.acpira.logic.MdBlock
+import cc.hotic.acpira.logic.MdInline
+import cc.hotic.acpira.logic.OversizedPlain
 import cc.hotic.acpira.logic.Remend
 import cc.hotic.acpira.logic.StreamFade
 import cc.hotic.acpira.logic.StreamPace
@@ -115,6 +117,7 @@ fun rememberProseStyle(tone: ProseTone, ink: Color? = null): ProseStyle {
  * limit wrote tens of thousands of paragraphs into one reply, and drawing them all froze the app
  */
 private const val PROSE_PAGE = 200
+private const val PLAIN_PROSE_PAGE = 64
 
 /**
  * A Markdown document in the transcript's prose. `streaming`: the text is still arriving, so its unfinished tail is
@@ -130,10 +133,8 @@ fun Prose(
   streaming: Boolean = false,
   onQuote: ((String) -> Unit)? = null,
 ) {
-  val blocks = remember(markdown, streaming) {
-    if (streaming) Markdown.parse(Remend.repair(markdown).trim('\n'))
-    else Markdown.parseCached(markdown.trim('\n'))
-  }
+  val parse = if (streaming) remember { StreamParse() } else null
+  val blocks = remember(markdown, parse) { parse?.invoke(markdown) ?: Markdown.parseCached(markdown.trim('\n')) }
   if (blocks.isNotEmpty()) ProseBlocks(blocks, rememberProseStyle(tone, color), modifier, top = true, onQuote = onQuote)
 }
 
@@ -206,9 +207,10 @@ fun StreamProse(
     p != null && motion -> {
       // A block mounted after its entrance settled shows its existing text on the first frame
       val resume = p.target.size == 0 && !rowEnter
-      val text = if (resume) markdown else p.visible
-      if (text.isNotBlank()) {
-        val blocks = parse(text)
+      val text = if (resume) markdown else p.target.text
+      val length = if (resume) markdown.length else p.target.offset(p.count)
+      if (length > 0) {
+        val blocks = parse(text, length)
         ProseBlocks(blocks, style, modifier, top = true, onQuote = onQuote, fade = if (resume) null else StreamFade(p.count, p.reveals))
       } else {
         // Holds the place for the first tick
@@ -225,19 +227,62 @@ fun StreamProse(
 
 private fun nowSeconds() = System.nanoTime() / 1e9
 
-/**
- * A streamed text's parse, kept by its view between pacing ticks so only the unsettled tail is parsed again. Only a
- * cache: its result is always that of a whole parse of the repaired text
- */
+/** Keeps settled blocks between reveal ticks; only the unsettled tail needs Markdown repair. */
 internal class StreamParse {
-  private val stream = MarkdownStream()
-  private var last: Pair<String, List<MdBlock>>? = null
+  private var stream = MarkdownStream()
+  private var plain = OversizedPlain()
+  private var source = ""
+  private var revealed = 0
+  private var blocks: List<MdBlock> = emptyList()
+  private var settledEnd = 0
+  private var settled: List<MdBlock> = emptyList()
+  private var nextPromotionAt = PROMOTE_AT
 
-  operator fun invoke(text: String): List<MdBlock> {
-    last?.let { if (it.first == text) return it.second }
-    val blocks = stream.parse(Remend.repair(text).trim('\n'))
-    last = text to blocks
+  operator fun invoke(text: String, length: Int = text.length): List<MdBlock> {
+    if (text === source && length == revealed) return blocks
+    if (length < revealed || (text !== source && !text.startsWith(source))) {
+      // A replacement invalidates both the Markdown prefix and the plain-text scan state.
+      stream = MarkdownStream()
+      plain = OversizedPlain()
+      settledEnd = 0
+      settled = emptyList()
+      nextPromotionAt = PROMOTE_AT
+    }
+    source = text
+    revealed = length
+    blocks = plain.reveal(text, length) ?: parseTail(text, length)
     return blocks
+  }
+
+  private fun parseTail(text: String, length: Int): List<MdBlock> {
+    val tail = text.substring(settledEnd, length)
+    val repaired = Remend.repair(tail).trimEnd('\n')
+    val parsed = stream.parse(repaired)
+    val result = if (settled.isEmpty()) parsed else settled + parsed
+    if (tail.length >= nextPromotionAt) {
+      nextPromotionAt = tail.length + MIN_PREFIX
+      promote(tail, repaired, parsed)
+    }
+    return result
+  }
+
+  private fun promote(tail: String, repaired: String, parsed: List<MdBlock>) {
+    val (keep, line) = stream.settledBreak() ?: return
+    var cut = 0
+    repeat(line) { cut = repaired.indexOf('\n', cut) + 1 }
+    if (cut < MIN_PREFIX || !tail.regionMatches(0, repaired, 0, cut)) return
+    val nextLine = tail.indexOf('\n', cut)
+    if (nextLine < 0 || tail.indexOf('\n', nextLine + 1) < 0) return
+    if (!Remend.neutralPrefix(tail.substring(0, cut))) return
+    settledEnd += cut
+    settled = settled + parsed.take(keep)
+    stream = MarkdownStream()
+    nextPromotionAt = PROMOTE_AT
+  }
+
+  private companion object {
+    const val PROMOTE_AT = 1024
+    const val MIN_PREFIX = 256
   }
 }
 
@@ -254,23 +299,40 @@ private fun ProseBlocks(
   onQuote: ((String) -> Unit)? = null,
   fade: StreamFade? = null,
 ) {
-  var shown by remember { mutableIntStateOf(PROSE_PAGE) }
-  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
-    blocks.take(shown).forEachIndexed { index, block ->
-      val tail = if (index == blocks.size - 1) fade else null
-      if (top) BlockSelection(block, onQuote) { ProseBlock(block, style, index == 0, tail) }
-      else ProseBlock(block, style, index == 0, tail)
+  val continued = (blocks.getOrNull(1) as? MdBlock.Paragraph)?.continued == true
+  val page = when {
+    blocks.firstOrNull() is MdBlock.Slice -> 1
+    continued -> PLAIN_PROSE_PAGE
+    else -> PROSE_PAGE
+  }
+  var shown by remember(page) { mutableIntStateOf(page) }
+  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (continued) Metrics.s0 else Metrics.gap)) {
+    for (index in 0 until minOf(shown, blocks.size)) {
+      key(index) {
+        val block = blocks[index]
+        val tail = if (index == blocks.lastIndex) fade else null
+        if (block is MdBlock.Slice) {
+          // Pages stay inside the same turn item, so loading history still uses ThreadWindow.holdPlace.
+          val slice = remember(block) { block.blocks() }
+          ProseBlocks(slice, style, top = top, onQuote = onQuote)
+        } else if (top) {
+          BlockSelection(block, onQuote) { ProseBlock(block, style, index == 0, tail) }
+        } else {
+          ProseBlock(block, style, index == 0, tail)
+        }
+      }
     }
-    if (blocks.size > shown) ProseMore(blocks.size - shown) { shown += PROSE_PAGE }
+    if (blocks.size > shown) ProseMore(blocks.size - shown) { shown += page }
   }
 }
 
 /** The "N more" line under a capped stack; each tap draws another page */
 @Composable
 private fun ProseMore(rest: Int, modifier: Modifier = Modifier, onClick: () -> Unit) {
+  val holdScroll = LocalHoldScroll.current
   Text(
     t("session.showMore", "n" to rest), color = Palette.fg3, fontSize = Type.text2, lineHeight = Type.text2Line,
-    modifier = modifier.clickable(onClick = onClick),
+    modifier = modifier.clickable { holdScroll(); onClick() },
   )
 }
 
@@ -313,6 +375,7 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
       Modifier.padding(vertical = Metrics.gap).fillMaxWidth().height(Metrics.hairline).background(Palette.conversationLine),
     )
     is MdBlock.Math -> MathBlock(block.tex)
+    is MdBlock.Slice -> error("Render the slice through ProseBlocks")
   }
 }
 

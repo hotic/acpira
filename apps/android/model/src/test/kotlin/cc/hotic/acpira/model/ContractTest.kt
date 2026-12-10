@@ -2,6 +2,7 @@ package cc.hotic.acpira.model
 
 import java.io.File
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -11,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -134,7 +136,9 @@ class ContractTest {
     val status = assertIs<HostMsg.ProjectStatus>(push("projectStatus"))
     assertEquals(mapOf("src/a.ts" to GitMark.modified, "new/" to GitMark.untracked), status.marks)
     assertEquals(TerminalExit(5, "SIGHUP"), assertIs<HostMsg.TerminalState>(push("terminalState")).exit)
-    assertEquals(ConnectionState.error, assertIs<HostMsg.Connections>(push("connections")).connections.single().state)
+    val ssh = assertIs<HostMsg.Connections>(push("connections"))
+    assertEquals(ConnectionState.error, ssh.connections.single().state)
+    assertEquals(listOf(InboundPeer("peer", "workstation", "203.0.113.1")), ssh.inbound)
     val controls = assertIs<HostMsg.Controls>(push("controls"))
     assertEquals("high", controls.shapes!!["opus"]!!.single().value)
     val subagent = assertIs<HostMsg.Subagent>(push("subagent"))
@@ -158,6 +162,38 @@ class ContractTest {
       """{"type":"hostMessage","viewId":"v","message":{"type":"sessionPatch","patch":{"id":"s1","base":$rev,"view":${Samples.richView},"keep":0}}}""",
     )
     assertEquals(rev, assertIs<HostMsg.Patch>(assertIs<SidecarMsg.HostMessage>(patch).message).patch.base)
+  }
+
+  @Test fun readyOptsInToTextAppends() {
+    assertEquals(JsonPrimitive(true), WebviewMsg.Ready(true, true, true, true).toJson()["textAppends"])
+    assertTrue("textAppends" !in WebviewMsg.Ready().toJson())
+  }
+
+  @Test fun textDeltasRoundTripWithTheEngineWireTypes() {
+    val id = "s1"
+    val base = -(1L shl 40)
+    val append = "続き👩‍💻\n\u0000"
+    val patch = SessionPatch(id, base, SessionView(id, rev = base + 1), 0, keepBlocks = 1)
+    val s = SessionPatch.serializer()
+    val original = WireJson.encodeToJsonElement(s, patch).jsonObject
+    assertTrue(original.keys.none { it.startsWith("text") })
+    for ((delta, wire) in listOf(
+      TextStreamingDelta.Start to JsonPrimitive(true),
+      TextStreamingDelta.Remove to JsonPrimitive(false),
+      TextStreamingDelta.Seal to JsonPrimitive("sealed"),
+    )) {
+      val updated = patch.copy(textAppend = append, textStreaming = delta, textEndedAt = 1767225603000L)
+      val json = WireJson.encodeToJsonElement(s, updated).jsonObject
+      assertEquals(JsonPrimitive(append), json["textAppend"])
+      assertEquals(wire, json["textStreaming"])
+      assertEquals(JsonPrimitive(1767225603000L), json["textEndedAt"])
+      assertEquals(updated, WireJson.decodeFromJsonElement(s, json))
+    }
+    for (bad in listOf(JsonPrimitive("false"), JsonPrimitive("unknown"), JsonPrimitive(1))) {
+      assertFailsWith<SerializationException> {
+        WireJson.decodeFromJsonElement(s, JsonObject(original + ("textStreaming" to bad)))
+      }
+    }
   }
 
   /** A windowed view says what it leaves out, and counts its turns from the session's first */
@@ -210,6 +246,7 @@ class ContractTest {
     check(SessionView.serializer(), TS.interfaceFields(transcript, "SessionView"), setOf("modelMemory", "sidekickShapes", "pluginView"))
     check(ViewEarlier.serializer(), TS.interfaceFields(transcript, "ViewEarlier"))
     check(SessionEarlier.serializer(), TS.interfaceFields(shared("sessionWindow.ts"), "SessionEarlier"))
+    check(SessionPatch.serializer(), TS.interfaceFields(shared("sessionPatch.ts"), "SessionPatch"))
     // completedAt / question feed the page's plugin style hooks; the phone has none
     check(SessionSummary.serializer(), TS.interfaceFields(transcript, "SessionSummary"), setOf("completedAt", "question"))
     check(AgentInfo.serializer(), TS.interfaceFields(transcript, "AgentInfo"))
@@ -249,6 +286,7 @@ class ContractTest {
       AccountAction.serializer() to "AccountAction",
     )) check(s, TS.interfaceFields(protocol, name))
     check(ConnectionView.serializer(), TS.interfaceFields(shared("remote.ts"), "ConnectionView"), subset = true)
+    check(InboundPeer.serializer(), TS.interfaceFields(shared("remote.ts"), "InboundPeer"))
     val usage = shared("usage.ts")
     for ((s, name) in listOf(
       UsageView.serializer() to "UsageView", UsageSession.serializer() to "UsageSession",
@@ -413,7 +451,7 @@ private object Samples {
   )
 
   val actions: List<WebviewMsg> = listOf(
-    WebviewMsg.Ready(patches = true, listPatches = true, window = true),
+    WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true),
     WebviewMsg.Resync,
     WebviewMsg.LoadEarlier("s1"),
     WebviewMsg.ResyncSessions,
@@ -549,7 +587,7 @@ private object Samples {
     """{"type":"deleteSessionResult","requestId":"d1","undo":false,"error":"busy"}""",
     """{"type":"suggestSessionTitleResult","requestId":"t1","title":"Fix the build","error":"no model"}""",
     """{"type":"appearance","appearance":{"density":"airy","motion":"none"}}""",
-    """{"type":"connections","connections":[{"alias":"example-host","disabled":false,"state":"error","error":{"message":"denied"}}]}""",
+    """{"type":"connections","connections":[{"alias":"example-host","disabled":false,"state":"error","error":{"message":"denied"}}],"inbound":[{"machine":"peer","name":"workstation","address":"203.0.113.1"}]}""",
     """{"type":"localDir","seq":31,"path":"/Users/me/code","parent":"/Users/me","entries":[{"name":"acpira","dir":true,"git":true}],"error":"slow"}""",
     """{"type":"providers","view":{"providers":[{"id":"gw","name":"Gateway","preset":"custom","format":"openai-chat","baseUrl":"https://gw.example/v1","fullUrl":false,"enabled":true,"hasKey":true,"models":[],"headers":{"X-Team":"a"}}],"families":["generic"]},"error":"locked"}""",
     """{"type":"providerProbed","id":"p1","outcome":{"kind":"failed","error":"401"}}""",

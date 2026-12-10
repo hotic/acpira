@@ -5,6 +5,7 @@ package cc.hotic.acpira.model
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
@@ -348,7 +349,8 @@ data class InitState(
 /**
  * The changes since the session view the page was sent last (sessionPatch.ts): keep `turns[0 until keep]` of the view
  * at rev `base` and append `turns`; with `keepBlocks`, `turns[0]` is the head of turn `keep` (its blocks empty) and that
- * turn's blocks are the base turn's first `keepBlocks` followed by `blocks`. `view` is the whole view but its turns
+ * turn's blocks are the base turn's first `keepBlocks` followed by `blocks`. Text deltas update the last kept block.
+ * `view` is the whole view but its turns.
  */
 @Serializable
 data class SessionPatch(
@@ -359,7 +361,31 @@ data class SessionPatch(
   val turns: List<Turn> = emptyList(),
   val keepBlocks: Int? = null,
   val blocks: List<AgentBlock>? = null,
+  val textAppend: String? = null,
+  val textStreaming: TextStreamingDelta? = null,
+  val textEndedAt: Long? = null,
 )
+
+/** True starts streaming, false removes the field, and `sealed` sets it to explicit false. */
+@Serializable(with = TextStreamingDelta.S::class)
+enum class TextStreamingDelta(val streaming: Boolean?, private val wire: JsonPrimitive) {
+  Start(true, JsonPrimitive(true)),
+  Remove(null, JsonPrimitive(false)),
+  Seal(false, JsonPrimitive("sealed"));
+
+  object S : KSerializer<TextStreamingDelta> {
+    override val descriptor = PrimitiveSerialDescriptor("TextStreamingDelta", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): TextStreamingDelta {
+      val value = (decoder as JsonDecoder).decodeJsonElement()
+      return entries.firstOrNull { it.wire == value }
+        ?: throw SerializationException("Invalid textStreaming delta")
+    }
+
+    override fun serialize(encoder: Encoder, value: TextStreamingDelta) =
+      (encoder as JsonEncoder).encodeJsonElement(value.wire)
+  }
+}
 
 /**
  * One answer to loadEarlier (sessionWindow.ts SessionEarlier): the part right ahead of what the page holds. `from` is
@@ -508,8 +534,8 @@ sealed interface HostMsg {
   data class SuggestSessionTitleResult(val requestId: String, val title: String?, val error: String?) : HostMsg
   /** The appearance axes changed (axis → value, every value a string) */
   data class Appearance(val appearance: Map<String, String>) : HostMsg
-  /** The SSH hosts, after `connections` was asked and on every change since */
-  data class Connections(val connections: List<ConnectionView>) : HostMsg
+  /** The SSH hosts and any incoming peers, after `connections` was asked and on every change since */
+  data class Connections(val connections: List<ConnectionView>, val inbound: List<InboundPeer>? = null) : HostMsg
   /** A folder of the engine's computer for the add-project picker (helloOk.features 'localDir'); `parent` absent at a root */
   data class LocalDir(val seq: Int, val path: String, val parent: String?, val entries: List<DirEntry>, val error: String?) : HostMsg
   /** The model sources (helloOk.features 'providers'), also the answer to every providerAction; `error`: that action failed */
@@ -588,7 +614,9 @@ sealed interface HostMsg {
         "deleteSessionResult" -> DeleteSessionResult(obj.string("requestId") ?: "", obj.bool("undo") ?: false, obj.string("error"))
         "suggestSessionTitleResult" -> SuggestSessionTitleResult(obj.string("requestId") ?: "", obj.string("title"), obj.string("error"))
         "appearance" -> Appearance(field("appearance", MapSerializer(String.serializer(), String.serializer())))
-        "connections" -> Connections(field("connections", ListSerializer(ConnectionView.serializer())))
+        "connections" -> Connections(
+          field("connections", ListSerializer(ConnectionView.serializer())), optional("inbound", ListSerializer(InboundPeer.serializer())),
+        )
         "localDir" -> LocalDir(seq, obj.string("path") ?: "", obj.string("parent"), list("entries", DirEntry.serializer()), obj.string("error"))
         "providers" -> Providers(ProvidersView.decode(obj["view"]), obj.string("error"))
         "providerProbed" -> ProviderProbed(obj.string("id") ?: "", ProbeOutcome.decode(obj["outcome"]))
@@ -639,9 +667,15 @@ sealed interface Draft {
 sealed interface WebviewMsg {
   /**
    * The page is mounted: the engine answers with `init`. patches: the page applies `sessionPatch`; listPatches:
-   * `sessionsPatch`; window: session views start at their tail (`SessionView.earlier`), the rest comes by [LoadEarlier]
+   * `sessionsPatch`; window: session views start at their tail, the rest comes by [LoadEarlier]; textAppends: patches
+   * can grow the last kept text block by a suffix instead of replacing the whole block.
    */
-  data class Ready(val patches: Boolean = true, val listPatches: Boolean? = null, val window: Boolean? = null) : WebviewMsg
+  data class Ready(
+    val patches: Boolean = true,
+    val listPatches: Boolean = false,
+    val window: Boolean = false,
+    val textAppends: Boolean = false,
+  ) : WebviewMsg
   /** A sessionPatch did not fit the view the page holds: the engine sends the whole view again */
   data object Resync : WebviewMsg
   /** The part of the session right ahead of what the page holds, answered with one sessionEarlier */
@@ -898,7 +932,12 @@ sealed interface WebviewMsg {
   fun toJson(): JsonObject = buildJsonObject {
     put("type", type)
     when (val m = this@WebviewMsg) {
-      is Ready -> { put("patches", m.patches); m.listPatches?.let { put("listPatches", it) }; m.window?.let { put("window", it) } }
+      is Ready -> {
+        put("patches", m.patches)
+        if (m.listPatches) put("listPatches", true)
+        if (m.window) put("window", true)
+        if (m.textAppends) put("textAppends", true)
+      }
       is LoadEarlier -> put("sessionId", m.sessionId)
       Resync, ResyncSessions, MarkAllRead, Connections, Providers, Usage -> {}
       is Send -> {
