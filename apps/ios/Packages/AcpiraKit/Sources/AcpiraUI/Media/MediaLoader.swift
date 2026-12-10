@@ -188,15 +188,11 @@ final class MediaLoader {
     return data
   })
 
-  /// The image already at hand: a kept one, or inline pixels decoded in place, so a view draws at its final size on its
-  /// first pass (and `ImageRenderer`, which runs no tasks, draws it at all)
+  /// A view's first pass only checks for decoded pixels. A cold inline image can be a large photo or animation;
+  /// decoding it here would block the loading indicator from appearing.
   func peek(_ source: MediaSource) -> DecodedImage? {
     if case .file = source { return stagedAs[source].flatMap { cache.cached($0) } }
-    if let kept = cache.cached(source) { return kept }
-    guard case .inline(let base64) = source, let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters),
-          let image = Self.decodeNow(data) else { return nil }
-    cache.keep(source, image)
-    return image
+    return cache.cached(source)
   }
 
   /// Keeps the photos the phone sends under the blob names the engine will store them as. The engine's copy of the
@@ -206,7 +202,10 @@ final class MediaLoader {
   func adopt(_ attachments: [Attachment], session: String) {
     for case .image(let blob, let mimeType, _) in attachments {
       guard case .inline(let base64)? = MediaSource.stored(blob, session: session),
-            let bytes = Data(base64Encoded: base64), let image = peek(.inline(base64)) else { continue }
+            let bytes = Data(base64Encoded: base64) else { continue }
+      let source = MediaSource.inline(base64)
+      guard let image = peek(source) ?? Self.decodeNow(bytes) else { continue }
+      cache.keep(source, image)
       cache.keep(.blob(session: session, name: Self.blobName(bytes, mimeType: mimeType)), image)
     }
   }
@@ -230,7 +229,6 @@ final class MediaLoader {
       stagedAs[source] = blob
       return try await image(blob)
     }
-    if let image = peek(source) { return image }
     let (fetch, web) = (fetch, web)
     return try await cache.load(source) {
       let data: Data
@@ -242,7 +240,7 @@ final class MediaLoader {
       case .web(let url):
         data = try await web(url)
       case .inline(let base64):
-        data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) ?? Data()
+        return try await Self.decodeInline(base64)
       }
       return try await Self.decode(data)
     }
@@ -349,6 +347,11 @@ final class MediaLoader {
       }
     }
     return blocks(Markdown.parse(markdown))
+  }
+
+  @concurrent nonisolated private static func decodeInline(_ base64: String) async throws -> DecodedImage {
+    guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { throw Failure.undecodable }
+    return try await decode(data)
   }
 
   @concurrent nonisolated static func decode(_ data: Data) async throws -> DecodedImage {

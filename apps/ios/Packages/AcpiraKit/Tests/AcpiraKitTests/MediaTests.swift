@@ -249,10 +249,13 @@ struct MediaLoaderTests {
     #expect(await calls.list == ["fetch s/a.png", "stage s /w/shot.png", "fetch s/staged.png", "stage s /w/missing.png"])
   }
 
-  @Test func inlinePixelsDecodeInPlace() {
-    let image = MediaLoader.demo.peek(.inline(dotPNG))
-    #expect(image?.width == 1)
-    #expect(MediaLoader.demo.peek(.inline("not base64 at all")) == nil)
+  @Test func inlinePixelsLoadBeforeTheyCanBePeeked() async throws {
+    let loader = MediaLoader(fetch: { _, _ in throw MediaLoader.Failure.noSource })
+    let source = MediaSource.inline(dotPNG)
+    #expect(loader.peek(source) == nil)
+    let image = try await loader.image(source)
+    #expect(image.width == 1 && loader.peek(source) == image)
+    await #expect(throws: MediaLoader.Failure.undecodable) { try await loader.image(.inline("not base64 at all")) }
   }
 
   /// The engine names a blob by its content (transcript_store.rs blob_name): the fixtures' PNGs were stored that way

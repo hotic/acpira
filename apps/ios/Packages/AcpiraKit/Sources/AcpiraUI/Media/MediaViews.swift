@@ -100,6 +100,7 @@ struct MediaImage<Content: View, Placeholder: View, Failure: View>: View {
         placeholder()
           .task(id: source) {
             let image = try? await media.loader.image(source)
+            guard !Task.isCancelled else { return }
             withAnimation(motion ? Motion.quick : nil) { loaded = (source, image) }
           }
       }
@@ -270,16 +271,15 @@ struct ImageCard<Content: View, Fill: View>: View {
   }
 }
 
-/// The card's stand-in while the pixels load, and a running image generation's (GeneratedImage.tsx without the
-/// mosaic): a square card with the image glyph
+/// Reserves the image card while the tool prepares it or the phone loads its pixels.
 struct ImagePlaceholder: View {
   var body: some View {
     ImageCard(width: Metrics.agentImage) {
-      Icon(.image, size: Metrics.iconCtl).foregroundStyle(Palette.fg3)
+      DownloadRing(fraction: nil)
+        .accessibilityLabel(Text(web: t("attach.loading")))
     } fill: {
       Palette.chip
     }
-    .accessibilityLabel(Text(web: t("common.image")))
   }
 }
 
@@ -311,7 +311,7 @@ struct ImageResults: View {
             return try await loader.text(session: session, blob: blob)
           }.id(widget.uriOrBlob)
         }
-      } else if images.isEmpty, !shown, block.status == .pending || block.status == .in_progress {
+      } else if images.isEmpty, block.status == .pending || block.status == .in_progress {
         ImagePlaceholder()
       } else if !images.isEmpty {
         VStack(alignment: .leading, spacing: Metrics.gap) {
@@ -327,7 +327,7 @@ struct ImageResults: View {
 // MARK: - Attachments
 
 /// Attachments.tsx AttachmentTag as a thumbnail: a `thumb` square on the chip fill, the picture cropped to fill it; a
-/// tap opens the whole picture in the Lightbox. The glyph stands in while it loads and when it cannot
+/// tap opens the whole picture in the Lightbox. A spinner gives way to the picture or the failure glyph.
 struct AttachmentThumbnail: View {
   var blob: String?
   var name: String?
@@ -336,9 +336,7 @@ struct AttachmentThumbnail: View {
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Metrics.rSm)
-    let glyph = shape.fill(Palette.chip)
-      .frame(width: side, height: side)
-      .overlay { Icon(.image, size: Metrics.icon).foregroundStyle(Palette.fg3) }
+    let tile = shape.fill(Palette.chip).frame(width: side, height: side)
     let source = MediaSource.stored(blob, session: media.session)
     MediaImage(source: source) { image in
       Button { media.lightbox?.open(LightboxItem(image: image, name: name, source: source)) } label: {
@@ -351,9 +349,11 @@ struct AttachmentThumbnail: View {
       .buttonStyle(.plain)
       .accessibilityLabel(Text(web: t("common.previewImage", ["name": name ?? t("common.image")])))
     } placeholder: {
-      glyph
+      tile.overlay { DownloadRing(fraction: nil, side: Metrics.icon).controlSize(.small) }
+        .accessibilityLabel(Text(web: t("attach.loading")))
     } failure: {
-      glyph
+      tile.overlay { Icon(.image, size: Metrics.icon).foregroundStyle(Palette.fg3) }
+        .accessibilityLabel(Text(web: t("attach.loadFailed", ["name": name ?? t("common.image")])))
     }
   }
 }
