@@ -119,6 +119,7 @@ struct Composer: View {
             .attachLongPastes(to: $staged) { actions.toast($0, .fileText) }
             .promptMarks(text: text, commands: markCommands, summons: markSummons)
           }
+          .clipped()
           // At rest the field takes no touches (the bar's tap focuses it) and its hint is plain text over it: a drag
           // on the bar scrolled the field's own text view, and the hint stayed cut by the one-line frame
           .allowsHitTesting(!rest)
@@ -740,14 +741,15 @@ struct PressButtonStyle: ButtonStyle {
 
 /// A vertical text field as tall as its lines up to `cap`, then scrolling inside. The field fills any finite height it
 /// is offered and reports its lines only when offered none, so it is measured unconstrained and placed at the capped
-/// height; the chat's stack no longer squeezes it to an even share, and no frame stretches it past its text
+/// height. The keyboard and a completion list can leave less than the cap above the toolbar.
 struct FieldHeight: Layout {
   var cap: CGFloat
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     guard let field = subviews.first else { return .zero }
     let lines = field.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-    return CGSize(width: proposal.width ?? lines.width, height: min(lines.height, cap))
+    let available = max(TypeScale.field.lineHeight, proposal.height ?? cap)
+    return CGSize(width: proposal.width ?? lines.width, height: min(lines.height, cap, available))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

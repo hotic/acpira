@@ -14,8 +14,14 @@ struct SuggestionList<Item, Label: View>: View {
   var pick: (Item) -> Void
   @ViewBuilder var label: (Item) -> Label
 
+  @Environment(\.room) private var room
+
   var body: some View {
     let rows = CGFloat(max(1, items.count))
+    let oneRow = Metrics.gooRow + Metrics.s1_5 * 2
+    let full = min(rows, Metrics.gooPanelRows) * Metrics.gooRow + Metrics.s1_5 * 2
+    // A chat dock asks for its ideal height even with the keyboard up. Bound that ideal too.
+    let cap = room.visible > 0 ? min(full, max(oneRow, room.visible * Metrics.dockShare)) : full
     ScrollView {
       VStack(spacing: 0) {
         if items.isEmpty, let empty {
@@ -40,7 +46,8 @@ struct SuggestionList<Item, Label: View>: View {
     }
     .scrollIndicators(.hidden)
     .scrollBounceBehavior(.basedOnSize)
-    .frame(height: min(rows, Metrics.gooPanelRows) * Metrics.gooRow + Metrics.s1_5 * 2)
+    // Scroll sooner when the keyboard and draft share a short viewport. Keep at least one tappable row.
+    .frame(minHeight: oneRow, idealHeight: cap, maxHeight: cap)
     // Text over the transcript: the regular lens, as the toast's (the clear one let the thread read through the rows)
     .glassSurface(.regular, in: RoundedRectangle(cornerRadius: Metrics.rGooPanel, style: .continuous))
     .transition(.opacity.combined(with: .scale(scale: Metrics.gooSeed, anchor: .bottomLeading)))
