@@ -67,8 +67,19 @@ public struct SessionViews: Sendable {
     return kept
   }
 
+  /// Leave the chat, retaining its view as a patch base. An in-flight push must not select it again.
+  public mutating func leave() {
+    leaving = current?.id ?? leaving
+    current = nil
+    catchingUp = nil
+  }
+
   /// A whole view, taken whatever its rev: the kept copy (on screen after an optimistic `select`, too) must not win on rev
   public mutating func whole(_ next: SessionView) -> SessionView {
+    if current == nil, leaving == next.id {
+      keep(next)
+      return next
+    }
     leaving = nil
     catchingUp = nil
     return show(next)
@@ -111,12 +122,16 @@ public struct SessionViews: Sendable {
   public var kept: [String] { order }
 
   private mutating func show(_ view: SessionView) -> SessionView {
+    keep(view)
+    current = view
+    return view
+  }
+
+  private mutating func keep(_ view: SessionView) {
     order.removeAll { $0 == view.id }
     order.append(view.id)
     views[view.id] = view
     while order.count > viewCacheEntries { views[order.removeFirst()] = nil }
-    current = view
-    return view
   }
 
   /// Drop kept views the engine evicted from its sent views: it can no longer patch them, so holding them only costs
@@ -157,13 +172,16 @@ public struct SessionFeed: Sendable {
   public mutating func receive(_ message: HostMsg) -> Outcome {
     switch message {
     case .initState(let state):
+      resyncAsked = false
       return .show(views.reset(active: state.active))
     case .session(let view, let evicted):
       resyncAsked = false
       let shown = views.whole(view)
       views.evict(evicted)
-      return .show(shown)
+      return views.current == nil ? .unchanged : .show(shown)
     case .noSession:
+      resyncAsked = false
+      views.leave()
       return .show(nil)
     case .sessionPatch(let patch, let evicted):
       let outcome = views.patch(patch)
@@ -184,6 +202,9 @@ public struct SessionFeed: Sendable {
     }
   }
 
+  /// A recognized patch or window chunk failed to decode, so it cannot advance the held view.
+  public mutating func malformedUpdate() -> Outcome { askResync() }
+
   private mutating func askResync() -> Outcome {
     if resyncAsked { return .unchanged }
     resyncAsked = true
@@ -194,4 +215,6 @@ public struct SessionFeed: Sendable {
   public mutating func select(_ id: String, summary: SessionSummary? = nil) -> SessionView? {
     views.select(id, summary: summary)
   }
+
+  public mutating func leave() { views.leave() }
 }

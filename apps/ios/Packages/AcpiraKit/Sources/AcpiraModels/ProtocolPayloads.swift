@@ -2,6 +2,46 @@ import Foundation
 
 // MARK: - Payload types
 
+/// The changes since the session view the page was sent last (sessionPatch.ts): keep `turns[0..<keep]` of the view at
+/// rev `base` and append `turns`; with `keepBlocks`, `turns[0]` is the head of turn `keep` (its blocks empty) and that
+/// turn's blocks are the base turn's first `keepBlocks` followed by `blocks`. `view` is the whole view but its turns.
+/// When the page does not hold the view at `base`, it answers with `resync`
+public struct SessionPatch: Codable, Hashable, Sendable {
+  public var id: String
+  public var base: Int
+  public var view: SessionView
+  public var keep: Int
+  public var turns: [Turn]
+  public var keepBlocks: Int?
+  public var blocks: [AgentBlock]?
+
+  public var textAppend: String?
+  public var textStreaming: TextStreamingDelta?
+  public var textEndedAt: Int?
+
+  public init(id: String, base: Int, view: SessionView, keep: Int, turns: [Turn], keepBlocks: Int? = nil,
+              blocks: [AgentBlock]? = nil, textAppend: String? = nil, textStreaming: TextStreamingDelta? = nil,
+              textEndedAt: Int? = nil) {
+    self.textAppend = textAppend; self.textStreaming = textStreaming; self.textEndedAt = textEndedAt
+    self.id = id; self.base = base; self.view = view; self.keep = keep; self.turns = turns
+    self.keepBlocks = keepBlocks; self.blocks = blocks
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    // The shared patch contract distinguishes an omitted delta from an invalid value, including JSON null.
+    func optional<T: Decodable>(_ type: T.Type, _ key: CodingKeys) throws -> T? {
+      if !c.contains(key) { return nil }
+      return try c.decode(type, forKey: key)
+    }
+    self.init(id: try c.decode(String.self, forKey: .id), base: try c.decode(Int.self, forKey: .base),
+              view: try c.decode(SessionView.self, forKey: .view), keep: try c.decode(Int.self, forKey: .keep),
+              turns: try c.decode([Turn].self, forKey: .turns), keepBlocks: try optional(Int.self, .keepBlocks),
+              blocks: try c.decodeIfPresent([AgentBlock].self, forKey: .blocks), textAppend: try optional(String.self, .textAppend),
+              textStreaming: try optional(TextStreamingDelta.self, .textStreaming), textEndedAt: try optional(Int.self, .textEndedAt))
+  }
+}
+
 /// Agent → option id → the option values hidden from its pickers (settings.ts HiddenMap)
 public typealias HiddenMap = [AgentId: [String: [String]]]
 

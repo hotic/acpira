@@ -34,10 +34,8 @@ struct OversizedPlain {
         let prev = i > 0 ? bytes[i - 1] : 0
         let prev2 = i > 1 ? bytes[i - 2] : 0
         switch b {
-        case 42, 96, 126, 35, 60, 62, 124, 36, 92, 38, 64, 13, 0: rejected = true
+        case 42, 96, 126, 35, 60, 62, 124, 36, 92, 38, 64, 91, 13, 0: rejected = true
         case 40, 58: rejected = prev == 93
-        case 94: rejected = prev == 91
-        case 91: rejected = prev == 93
         case 47: rejected = prev == 47 && prev2 == 58
         case 46: rejected = i >= 3 && (prev | 32) == 119 && (prev2 | 32) == 119 && (bytes[i - 3] | 32) == 119
         case 45, 61: rejected = prev == b && prev2 == b
@@ -72,6 +70,22 @@ struct OversizedPlain {
       return line != .marker
     }
   }
+
+  /// A late opening bracket still needs full Markdown repair, but it cannot change already frozen text if its
+  /// suffix is inline and the cut leaves a plain word at the start of the tail. A later line can reclassify the
+  /// paragraph (for example as a Setext heading), so the caller must check again on each append.
+  func keepsFrozenPrefix(endingAt offset: Int) -> Bool {
+    guard rejected, offset > 0, offset < checked else { return false }
+    var text = source
+    return text.withUTF8 { bytes in
+      guard checked < bytes.count, bytes[checked] == 91, Self.wordByte(bytes[offset]) else { return false }
+      let firstLink = bytes.baseAddress! + checked
+      return memchr(firstLink, 10, bytes.count - checked) == nil && memchr(firstLink, 13, bytes.count - checked) == nil
+        && bytes[offset..<checked].allSatisfy { Self.wordByte($0) || $0 == 32 || $0 == 10 }
+    }
+  }
+
+  private static func wordByte(_ byte: UInt8) -> Bool { byte >= 128 || alnum(byte) }
 
   private static func alnum(_ byte: UInt8) -> Bool {
     (48...57).contains(byte) || (97...122).contains(byte | 32)

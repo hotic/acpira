@@ -1,4 +1,5 @@
 import AcpiraDesign
+import AcpiraMarkdown
 import AcpiraModels
 import SwiftUI
 
@@ -25,6 +26,7 @@ struct LiveTailPayload: Equatable {
   var blockIdOffset: Int
   var oversizedPlain: Bool
   var firstListStart: Int?
+  var fence: MarkdownFence?
   var compactions: [CompactionBlock]
   var goals: [GoalBlock]
   var permissions: [PermissionBlock]
@@ -271,7 +273,7 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
     streaming: liveBlock.streaming == true, images: liveBlock.images,
     blockIdOffset: state.committedBlockCount,
     oversizedPlain: state.plain && (liveBlock.images ?? []).isEmpty && liveBlock.markdown.utf8.count >= OversizedPlain.chunkSize,
-    firstListStart: state.nextListStart,
+    firstListStart: state.nextListStart, fence: state.fence,
     compactions: split.compactions, goals: split.goals,
     permissions: split.permissions.filter { $0.planId == nil },
     settledTurn: running ? nil : turn, canTapActions: canTapActions)

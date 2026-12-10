@@ -54,6 +54,9 @@ extension AppModel {
       show(text, icon: level == "error" ? .triangleAlert : level == "warning" ? .circleAlert : .info)
     case .platform:
       break
+    case .malformedSessionUpdate(let reason):
+      EngineLink.log.error("malformed session update: \(reason, privacy: .public)")
+      if link?.feed.malformedUpdate() == .resync { post(.resync) }
     case .dropped(let reason):
       EngineLink.log.error("dropped \(reason, privacy: .public)")
       show(t("mobile.engine.dropped"), icon: .triangleAlert)
@@ -391,6 +394,7 @@ extension AppModel {
     let want = watchable
     if let was = watching, was != want {
       watching = nil
+      link.feed.leave()
       link.client.post(.deselectSession(id: was))
     }
     guard back, let want, watching == nil else { return }
@@ -433,9 +437,10 @@ extension AppModel {
       EntranceLedger.seed(kept)
       // Usually the view already shown: an equal write would still redraw the chat in the middle of its push
       if views[id] != kept { views[id] = kept }
-    } else if link.feed.views.kept.contains(id) {
-      // The feed retains the patch base while the chat waits for the current reply.
+    } else if views[id] != nil {
+      // Even a view carried from another wire is stale here. The feed retains any patch base it holds.
       views[id] = nil
+      carried.removeAll { $0 == id }
     }
     watching = id
     link.client.post(.selectSession(id: id))

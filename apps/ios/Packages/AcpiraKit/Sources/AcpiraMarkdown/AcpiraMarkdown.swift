@@ -152,18 +152,6 @@ struct BlockParser {
 
   static func isBlank(_ line: String) -> Bool { line.allSatisfy { $0 == " " || $0 == "\t" } }
 
-  static func fence(_ line: String) -> (marker: String, lang: String?)? {
-    let trimmed = line.drop { $0 == " " }
-    guard trimmed.first == "`" || trimmed.first == "~", BlockParser.indentWidth(Substring(line)) < 4 else { return nil }
-    for mark in ["```", "~~~"] where trimmed.hasPrefix(mark) {
-      let run = trimmed.prefix { $0 == mark.first! }
-      let info = trimmed.dropFirst(run.count).trimmingCharacters(in: .whitespaces)
-      if mark == "```" && info.contains("`") { return nil }
-      return (String(run), info.isEmpty ? nil : String(info.split(separator: " ").first ?? ""))
-    }
-    return nil
-  }
-
   static func heading(_ line: String) -> (Int, String)? {
     guard line.drop(while: { $0 == " " }).first == "#", let m = line.firstMatch(of: Patterns.heading) else { return nil }
     return (m.1.count, String(m.2 ?? ""))
@@ -210,7 +198,7 @@ struct BlockParser {
 
   /// Whether a line can interrupt a paragraph
   func startsBlock(_ line: String) -> Bool {
-    BlockParser.fence(line) != nil || BlockParser.heading(line) != nil || BlockParser.isRule(line)
+    MarkdownFence(line[...]) != nil || BlockParser.heading(line) != nil || BlockParser.isRule(line)
       || line.drop { $0 == " " }.hasPrefix(">") || line.trimmingCharacters(in: .whitespaces).hasPrefix("$$")
       || (BlockParser.listMarker(line).map { m in
         // An ordered list interrupts a paragraph only from 1; an empty item never does
@@ -225,7 +213,7 @@ struct BlockParser {
       if BlockParser.isBlank(line) { i += 1; continue }
       // Every branch below adds exactly one block; one that adds none takes its start back
       starts.append(i)
-      if let f = BlockParser.fence(line) { out.append(fencedCode(f)); ends.append(i); continue }
+      if let f = MarkdownFence(line[...]) { out.append(fencedCode(f)); ends.append(i); continue }
       if line.trimmingCharacters(in: .whitespaces).hasPrefix("$$") { out.append(math()); ends.append(i); continue }
       if let (level, text) = BlockParser.heading(line) { out.append(.heading(level: level, Inline.parse(text))); i += 1; ends.append(i); continue }
       if BlockParser.isRule(line) { out.append(.rule); i += 1; ends.append(i); continue }
@@ -249,21 +237,16 @@ struct BlockParser {
     return out
   }
 
-  mutating func fencedCode(_ f: (marker: String, lang: String?)) -> MDBlock {
-    let indent = BlockParser.indentWidth(Substring(lines[i]))
+  mutating func fencedCode(_ fence: MarkdownFence) -> MDBlock {
     i += 1
-    var body: [String] = []
+    var body: [Substring] = []
     while i < lines.count {
-      let line = lines[i]
-      let trimmed = line.trimmingCharacters(in: .whitespaces)
-      if trimmed.hasPrefix(f.marker) && trimmed.allSatisfy({ $0 == f.marker.first! }) { i += 1; break }
-      // Strip up to the fence's own indent
-      var drop = 0
-      for c in line where c == " " && drop < indent { drop += 1 }
-      body.append(String(line.dropFirst(drop)))
+      let line = lines[i][...]
       i += 1
+      if fence.closes(line) { break }
+      body.append(fence.stripIndent(line))
     }
-    return .code(lang: f.lang, text: body.joined(separator: "\n"))
+    return fence.code(body)
   }
 
   mutating func math() -> MDBlock {

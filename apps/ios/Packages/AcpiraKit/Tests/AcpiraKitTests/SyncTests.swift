@@ -1,5 +1,6 @@
 import AcpiraModels
 @testable import AcpiraSync
+@testable import AcpiraUI
 import Foundation
 import Testing
 
@@ -411,6 +412,55 @@ struct SessionFeedTests {
     #expect(feed.receive(.noSession) == .show(nil))
   }
 
+  @Test func leavingForTheListRetainsAPatchBaseButDoesNotPreviewAnActiveSession() throws {
+    let a = try view("a", 1, ["old"]), b = try view("b", 1, [])
+    var feed = SessionFeed()
+    _ = feed.receive(.session(session: a))
+    _ = feed.receive(.session(session: b))
+    #expect(feed.select("a") == a && feed.views.catchingUp == "a")
+    feed.leave()
+    #expect(feed.views.current == nil && feed.views.catchingUp == nil && feed.views.kept.contains("a"))
+    var late = a
+    late.running = true
+    #expect(feed.receive(.session(session: late)) == .unchanged)
+    #expect(feed.views.current == nil)
+    #expect(feed.select("a") == nil)
+    let catchUp = try patch("a", base: 1, rev: 2, keep: 1, ["new"])
+    guard case .show(let shown?) = feed.receive(.sessionPatch(patch: catchUp)) else {
+      Issue.record("Catch-up failed to use the patch base")
+      return
+    }
+    #expect(prompts(shown) == ["old", "new"])
+  }
+
+  @MainActor @Test(arguments: [false, true])
+  func openingWorkingChatHidesTheOldViewUntilCatchUp(viaList: Bool) async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { wire.close() }
+    model.path = [.chat("s1")]
+    model.open("s1")
+    if viaList {
+      model.path = []
+      model.syncWatching()
+    } else {
+      harness.push(wire, #"{"type":"session","session":{"id":"b","agent":"fake","rev":1,"turns":[]}}"#)
+      model.path = [.chat("b")]
+      model.open("b")
+      try await harness.until { model.views["b"] != nil }
+    }
+    harness.push(wire, #"{"type":"sessions","sessions":[\#(EngineModelTests.summary.dropLast()),"state":"working"}]}"#)
+    try await harness.until { model.summary("s1")?.state == .working }
+    try #require(model.views["s1"] != nil && model.summary("s1")?.state == .working)
+    model.path = [.chat("s1")]
+    model.open("s1")
+    #expect(model.views["s1"] == nil)
+    harness.push(wire, #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":{"id":"s1","agent":"fake","rev":2,"running":true},"keep":1,"turns":[]}}"#)
+    try await harness.until { model.views["s1"]?.rev == 2 }
+    #expect(model.views["s1"]?.turns.first != nil && model.views["s1"]?.running == true)
+    #expect(!wire.types.contains("webviewMessage:resync"))
+  }
+
   /// A kept view the engine evicted from its sent views is dropped; the view on screen stays
   @Test func dropsTheKeptViewsTheEngineEvicted() throws {
     var feed = SessionFeed()
@@ -495,6 +545,7 @@ struct EngineClientTests {
       case .host(let m): seen.append("host:\(m)")
       case .platform: seen.append("platform")
       case .dropped: seen.append("dropped")
+      case .malformedSessionUpdate: seen.append("malformedSessionUpdate")
       case .incompatible: seen.append("incompatible")
       case .closed(let reason): seen.append("closed:\(reason ?? "")")
       }
@@ -502,6 +553,36 @@ struct EngineClientTests {
     #expect(seen == ["connected", "host:noSession", "platform", "dropped", "closed:"])
     #expect(wire.types.contains("platformResponse"))
     #expect(wire.sent.contains { $0.contains(#""requestId":"r1""#) && $0.contains("openResolvedFile is not supported") })
+  }
+
+  @MainActor @Test(arguments: [#""keepBlocks":1,"textAppend":null"#, #""keepBlocks":1.5"#, "earlier"])
+  func malformedSessionUpdatesResyncOnceUntilTheWholeViewArrives(_ fields: String) async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { wire.close() }
+    let held = #"{"id":"s1","agent":"fake","rev":2,"turns":[{"role":"agent","blocks":[{"type":"text","markdown":"held"}]}]}"#
+    harness.push(wire, #"{"type":"session","session":\#(held)}"#)
+    try await harness.until { model.views["s1"]?.rev == 2 }
+    let update = fields == "earlier"
+      ? #"{"type":"sessionEarlier","chunk":{"id":"s1","from":{"turns":1.5,"blocks":0},"turns":[]}}"#
+      : #"{"type":"sessionPatch","patch":{"id":"s1","base":2,"view":{"id":"s1","agent":"fake","rev":3},"keep":0,"turns":[{"role":"agent","blocks":[]}],\#(fields)}}"#
+    func resyncs() -> Int { wire.types.filter { $0 == "webviewMessage:resync" }.count }
+    wire.feed.yield(#"{"type":"hostMessage","viewId":"other","message":\#(update)}"#)
+    harness.push(wire, #"{"type":"sessions","sessions":[]}"#)
+    try await harness.until { model.summaries.isEmpty }
+    #expect(resyncs() == 0)
+
+    harness.push(wire, update)
+    harness.push(wire, update)
+    harness.push(wire, #"{"type":"sessions","sessions":[\#(EngineModelTests.summary)]}"#)
+    try await harness.until { resyncs() >= 1 && !model.summaries.isEmpty }
+    #expect(resyncs() == 1 && model.views["s1"]?.rev == 2)
+
+    harness.push(wire, #"{"type":"session","session":\#(held.replacingOccurrences(of: #""rev":2"#, with: #""rev":4"#))}"#)
+    try await harness.until { model.views["s1"]?.rev == 4 }
+    harness.push(wire, update)
+    try await harness.until { resyncs() >= 2 }
+    #expect(resyncs() == 2 && model.views["s1"]?.rev == 4)
   }
 
   /// JSON leaves U+0085 and U+2028 / U+2029 unescaped inside strings (a tool's output that printed a binary): the

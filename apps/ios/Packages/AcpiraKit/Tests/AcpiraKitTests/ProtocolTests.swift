@@ -35,6 +35,16 @@ struct ProtocolTests {
     }
   }
 
+  @Test func onlyAbsentPatchDeltaFieldsDecodeAsNil() throws {
+    let head = #"{"id":"s","base":1,"view":{"id":"s","agent":"fake","rev":2},"keep":0,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1"#
+    let absent = try decode(SessionPatch.self, head + "}")
+    #expect(absent.textAppend == nil && absent.textStreaming == nil && absent.textEndedAt == nil)
+    for delta in [#""textAppend":null"#, #""textStreaming":null"#, #""textEndedAt":null"#,
+                  #""textAppend":false"#, #""textStreaming":42"#, #""textEndedAt":1.5"#] {
+      #expect(throws: DecodingError.self) { try decode(SessionPatch.self, head + "," + delta + "}") }
+    }
+  }
+
   // MARK: Actions
 
   /// rust/crates/acpira-shared/src/protocol.rs `parses_webview_messages`

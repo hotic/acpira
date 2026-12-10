@@ -298,6 +298,8 @@ enum StreamingReplySplitter {
     let nextListStart: Int?
     /// Whether the remaining tail starts inside the list that the last frozen piece ended in
     let tailInList: Bool
+    /// The remaining tail starts in this fence rather than in ordinary Markdown.
+    var nextFence: MarkdownFence? = nil
   }
 
   /// Heavy blocks (tables, fenced code, display math) are promoted as soon as a following block starts so later
@@ -314,9 +316,21 @@ enum StreamingReplySplitter {
   static func extractSettled(tail: String, settledUTF8: Int, blockIndexOffset: Int,
                              inheritedListStart: Int?, initiallyInList: Bool,
                              images: [ImageRef]?, nextPieceID: Int,
-                             budget: Int = ReplyPieces.budget, plain: Bool? = nil) -> Cut? {
-    // Cheap guard: nothing worth splitting until at least a short paragraph has settled
-    guard settledUTF8 >= 64, tail.utf8.count >= 64 else { return nil }
+                             budget: Int = ReplyPieces.budget, plain: Bool? = nil,
+                             inheritedFence: MarkdownFence? = nil) -> Cut? {
+    // Cheap guard: nothing worth splitting until at least a short paragraph has settled.
+    guard inheritedFence != nil || (settledUTF8 >= 64 && tail.utf8.count >= 64) else { return nil }
+    if plain != true, let code = FencedCodeTail(tail[...], continuing: inheritedFence) {
+      let limit = tail.utf8.index(tail.startIndex, offsetBy: min(settledUTF8, tail.utf8.count))
+      guard let prefix = code.promote(through: limit) else { return nil }
+      let pieces = prefix.blocks.enumerated().map { i, block in
+        FrozenReplyPiece(id: nextPieceID + i, segments: [.block(block, index: blockIndexOffset + i)],
+                         inList: false, images: images)
+      }
+      let consumed = tail[..<prefix.end]
+      return Cut(cutUTF8: consumed.utf8.count, cutChars: consumed.count, pieces: pieces,
+                 wholeBlocksFrozen: pieces.count, nextListStart: nil, tailInList: false, nextFence: prefix.continuation)
+    }
     var scanner = OversizedPlain()
     if (images ?? []).isEmpty && (plain ?? scanner.accepts(tail)) {
       var start = tail.startIndex, offset = 0
@@ -521,17 +535,21 @@ enum StreamingReplySplitter {
     var committedBlockCount: Int = 0
     var nextListStart: Int? = nil
     var tailInList: Bool = false
+    var fence: MarkdownFence? = nil
     var frozen: [FrozenReplyPiece] = []
     var nextPieceID: Int = 0
   }
 
   /// Incremented only when frozen rows change, triggering `Thread.body` to emit the new static `ThreadItem`s
   var revision = 0
+  @ObservationIgnored private var sessionID: String?
+  @ObservationIgnored private var window: Range<Int> = 0..<0
   @ObservationIgnored private var seenRunning: Set<Int> = []
   @ObservationIgnored private var states: [Int: TurnState] = [:]
   /// When a new frozen row is inserted directly above a turn's live tail, maps the live tail anchor id to the first
   /// inserted frozen row id so non-following scroll restoration stays pixel-stable
   @ObservationIgnored var pendingAnchorRemap: (from: String, to: String)?
+  @ObservationIgnored private var anchorTurn: Int?
   /// The rows last built for each settled turn, by its place in the session (`threadItems`)
   @ObservationIgnored private var kept: [Int: (key: TurnRowsKey, rows: [ThreadItem])] = [:]
 
@@ -547,8 +565,27 @@ enum StreamingReplySplitter {
     kept[turnIndex] = (key, rows)
   }
 
-  /// Records any currently running agent turn so it stays on the live split path through settle and fade completion
+  /// Keeps only the current session's window, with a running turn staying on the live path through its final fade.
   func note(_ session: SessionView) -> Set<Int> {
+    let range = session.turnBase..<(session.turnBase + session.turns.count)
+    if sessionID != session.id {
+      sessionID = session.id
+      seenRunning.removeAll()
+      states.removeAll()
+      kept.removeAll()
+      pendingAnchorRemap = nil
+      anchorTurn = nil
+      window = range
+    } else if window != range {
+      window = range
+      seenRunning = seenRunning.filter(range.contains)
+      states = states.filter { range.contains($0.key) }
+      kept = kept.filter { range.contains($0.key) }
+      if let anchorTurn, !range.contains(anchorTurn) {
+        pendingAnchorRemap = nil
+        self.anchorTurn = nil
+      }
+    }
     if session.running, case .agent(let turn)? = session.turns.last, turn.stop == nil {
       seenRunning.insert(session.turns.count - 1 + session.turnBase)
     }
@@ -556,6 +593,8 @@ enum StreamingReplySplitter {
   }
 
   func wasSeenRunning(_ turnIndex: Int) -> Bool { seenRunning.contains(turnIndex) }
+
+  func fence(at turnIndex: Int) -> MarkdownFence? { states[turnIndex]?.fence }
 
   /// Current split state for the last reply text of `turnIndex`, resetting cleanly if the turn rewrote or switched text
   func state(for turnIndex: Int, textIndex: Int, markdown: String,
@@ -566,7 +605,7 @@ enum StreamingReplySplitter {
     if !appended { state = TurnState(textIndex: textIndex) }
     state.plain = state.scanner.accepts(markdown, knownAppend: true)
     // New syntax can reclassify a whole paragraph (a Setext underline, for example).
-    if state.frozenPlain && !state.plain {
+    if state.frozenPlain && !state.plain && !state.scanner.keepsFrozenPrefix(endingAt: state.committedUTF8) {
       state = TurnState(textIndex: textIndex, scanner: state.scanner)
     }
     state.source = markdown
@@ -580,17 +619,20 @@ enum StreamingReplySplitter {
   /// Returns the number of grapheme characters frozen so the caller's `StreamPacer` can drop its prefix in lockstep.
   @discardableResult
   func tryFreeze(turnIndex: Int, textIndex: Int, expectedCommittedUTF8: Int, tailMarkdown: String,
-                 settledTailUTF8: Int, images: [ImageRef]?) -> Int {
-    guard var current = states[turnIndex],
+                 settledTailUTF8: Int, images: [ImageRef]?, scope: String? = nil) -> Int {
+    guard scope == nil || scope == sessionID.map({ "\($0):\(turnIndex)" }),
+          var current = states[turnIndex],
           current.textIndex == textIndex,
           current.committedUTF8 == expectedCommittedUTF8 else { return 0 }
+    // The late link is parsed within the continued paragraph, never frozen as a new Markdown block.
+    if current.frozenPlain && !current.plain { return 0 }
     if current.plain && (images ?? []).isEmpty && settledTailUTF8 < OversizedPlain.chunkSize { return 0 }
     guard current.source.utf8.count - current.committedUTF8 == tailMarkdown.utf8.count,
           startsWithBytes(current.source, tailMarkdown, at: current.committedUTF8) else { return 0 }
     guard let cut = StreamingReplySplitter.extractSettled(
       tail: tailMarkdown, settledUTF8: settledTailUTF8, blockIndexOffset: current.committedBlockCount,
       inheritedListStart: current.nextListStart, initiallyInList: current.tailInList,
-      images: images, nextPieceID: current.nextPieceID, plain: current.plain
+      images: images, nextPieceID: current.nextPieceID, plain: current.plain, inheritedFence: current.fence
     ) else { return 0 }
 
     let firstNewID = "a\(turnIndex).s\(textIndex).\(cut.pieces[0].id)"
@@ -599,10 +641,12 @@ enum StreamingReplySplitter {
     current.committedBlockCount += cut.wholeBlocksFrozen
     current.nextListStart = cut.nextListStart
     current.tailInList = cut.tailInList
+    current.fence = cut.nextFence
     current.frozen.append(contentsOf: cut.pieces)
     current.nextPieceID += cut.pieces.count
     states[turnIndex] = current
     pendingAnchorRemap = (from: "a\(turnIndex).live", to: firstNewID)
+    anchorTurn = turnIndex
     revision += 1
     return cut.cutChars
   }

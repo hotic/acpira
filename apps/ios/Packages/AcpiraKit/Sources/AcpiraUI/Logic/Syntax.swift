@@ -71,12 +71,14 @@ nonisolated final class SyntaxHighlighter: @unchecked Sendable {
   private var cache: [String: [[CodeToken]]] = [:]
   private var order: [String] = []
   private static let cacheSize = 200
+  /// Keep both JavaScript work and retained streaming snapshots bounded, even for a single huge line.
+  static let maxSourceBytes = 8 * 1024
   /// shiki's per-line `tokenizeTimeLimit` in seconds (scripts/export/ios-shiki.ts)
   private static let timeLimit: TimeInterval = 5
 
   /// One token array per source line (codeSyntax.ts tokenizeCode); `nil` without a language or a working highlighter
   func tokenize(_ code: String, language: String?, theme: CodeTheme) -> [[CodeToken]]? {
-    guard let language else { return nil }
+    guard let language, code.utf8.count <= Self.maxSourceBytes else { return nil }
     let key = "\(theme.rawValue)\u{0}\(language)\u{0}\(code)"
     lock.lock(); defer { lock.unlock() }
     if let hit = cached(code, language: language, theme: theme) { return hit }
@@ -105,7 +107,7 @@ nonisolated final class SyntaxHighlighter: @unchecked Sendable {
 
   /// A cached answer only, never tokenizing: what a view can draw at once
   func cached(_ code: String, language: String?, theme: CodeTheme) -> [[CodeToken]]? {
-    guard let language else { return nil }
+    guard let language, code.utf8.count <= Self.maxSourceBytes else { return nil }
     let key = "\(theme.rawValue)\u{0}\(language)\u{0}\(code)"
     cacheLock.lock(); defer { cacheLock.unlock() }
     return cache[key]

@@ -31,6 +31,15 @@ struct SyntaxTests {
     #expect(SyntaxHighlighter.shared.tokenize("x", language: nil, theme: .dark) == nil)
   }
 
+  @Test func oversizedStreamingCodeBypassesHighlighting() {
+    let highlighter = SyntaxHighlighter()
+    let code = String(repeating: "let n = 1;\n", count: 1_000)
+    for source in [code, code + "let next"] {
+      #expect(highlighter.tokenize(source, language: "typescript", theme: .dark) == nil)
+      #expect(highlighter.cached(source, language: "typescript", theme: .dark) == nil)
+    }
+  }
+
   @Test func cachedDiffNeverTokenizesMissingSegments() throws {
     let highlighter = SyntaxHighlighter()
     let first = [DiffLine(kind: .add, text: "+const first = 1")]

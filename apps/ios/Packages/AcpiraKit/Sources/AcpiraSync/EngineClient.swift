@@ -13,6 +13,8 @@ public enum EngineEvent: Sendable {
   /// An envelope that did not decode: a push the app now misses (an engine newer than this mirror), reported so it
   /// never vanishes silently
   case dropped(String)
+  /// A patch or history chunk for this view could not be decoded. The view needs a whole snapshot.
+  case malformedSessionUpdate(String)
   /// The engine turned the hello down for speaking another protocol version (its own here); `.closed` follows
   case incompatible(engineVersion: Int)
   /// The wire ended: a rejected hello, the engine gone, the connection lost (nil: closed from this side)
@@ -159,11 +161,26 @@ public actor EngineClient {
     byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") || byte == UInt8(ascii: "\r")
   }
 
+  private struct HostHeader: Decodable {
+    struct Message: Decodable { let type: String }
+    let type: String
+    let viewId: String
+    let message: Message
+  }
+
   private func receive(_ line: Data) async throws {
     let message: SidecarMsg
     do {
       message = try decoder.decode(SidecarMsg.self, from: line)
     } catch {
+      // Inspect only the envelope tags on failure. Valid frames still decode once.
+      if let header = try? decoder.decode(HostHeader.self, from: line), header.type == "hostMessage" {
+        guard header.viewId == viewId else { return }
+        if header.message.type == "sessionPatch" || header.message.type == "sessionEarlier" {
+          sink.yield(.malformedSessionUpdate(String(describing: error)))
+          return
+        }
+      }
       sink.yield(.dropped("\(String(decoding: line.prefix(120), as: UTF8.self)): \(error)"))
       return
     }

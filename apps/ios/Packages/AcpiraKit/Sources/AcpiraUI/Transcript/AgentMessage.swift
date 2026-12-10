@@ -81,17 +81,18 @@ struct LiveReplyTailView: View {
       hitTargets?.turnIndex = payload.index
       hitTargets?.canTapActions = payload.canTapActions && !readOnly
     }()
-    let onFreeze: ((Int) -> Int)? = splits.map { store in
-      { [index = payload.index, textIndex = payload.textIndex, committed = payload.committedUTF8,
-         tail = payload.tailMarkdown, images = payload.images] settledUTF8 in
-        store.tryFreeze(turnIndex: index, textIndex: textIndex, expectedCommittedUTF8: committed,
-                        tailMarkdown: tail, settledTailUTF8: settledUTF8, images: images)
+    let onFreeze: StreamProse.FreezePrefix? = splits.map { store in
+      { [payload] settledUTF8 in
+        let chars = store.tryFreeze(turnIndex: payload.index, textIndex: payload.textIndex,
+                                    expectedCommittedUTF8: payload.committedUTF8, tailMarkdown: payload.tailMarkdown,
+                                    settledTailUTF8: settledUTF8, images: payload.images, scope: payload.scope)
+        return chars > 0 ? (chars, store.fence(at: payload.index)) : nil
       }
     }
     VStack(alignment: .leading, spacing: Metrics.gap) {
       StreamProse(markdown: payload.tailMarkdown, streaming: payload.streaming, images: payload.images,
                   blockIdOffset: payload.blockIdOffset, firstListStart: payload.firstListStart,
-                  oversizedPlain: payload.oversizedPlain, onFreezePrefix: onFreeze)
+                  oversizedPlain: payload.oversizedPlain, continuing: payload.fence, onFreezePrefix: onFreeze)
         .id(payload.textIndex)
         .environment(\.quoteProse, quote)
         .environment(\.selectionScreenshotTurn, readOnly ? nil : payload.index)

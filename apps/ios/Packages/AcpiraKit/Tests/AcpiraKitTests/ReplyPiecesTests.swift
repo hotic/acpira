@@ -137,6 +137,38 @@ import UIKit
     #expect(completed)
   }
 
+  @Test func oversizedPlainLeavesIncompleteLinksToRemend() {
+    let prefix = String(repeating: "a", count: 4_500)
+    let markdown = prefix + " [docs"
+    var scanner = OversizedPlain()
+    let acceptedPrefix = scanner.accepts(prefix)
+    let acceptedLink = scanner.accepts(markdown)
+    #expect(acceptedPrefix && !acceptedLink)
+    let parse = StreamParse()
+    _ = parse(prefix)
+    let repaired = Markdown.parse(Remend.repair(markdown))
+    #expect(repaired != Markdown.parse(markdown))
+    #expect(parse(markdown) == repaired)
+  }
+
+  @Test func aLateIncompleteLinkRepairsOnlyTheTailOfAFrozenParagraph() throws {
+    let text = String(repeating: "a", count: 60_000), splits = LiveReplySplits()
+    _ = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: text)
+    #expect(splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: 0,
+                            tailMarkdown: text, settledTailUTF8: text.utf8.count, images: nil) > 0)
+    let incomplete = text + " [docs"
+    let repaired = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: incomplete)
+    #expect(!repaired.state.plain && repaired.state.frozenPlain && repaired.tail.utf8.count < 4096)
+    let tail = try #require(StreamParse()(repaired.tail).first)
+    guard case .paragraph(let inlines) = tail, case .link(let url, [.text("docs")])? = inlines.last else {
+      Issue.record("Expected a repaired link in the live tail")
+      return
+    }
+    #expect(url == Remend.incompleteLink)
+    let formatted = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: incomplete + "]\n---")
+    #expect(formatted.state.frozen.isEmpty && formatted.tail == incomplete + "]\n---")
+  }
+
   @Test func staticSlicesReassembleExactSourceAndKeepSmallFencesTogether() {
     let paragraph = "paragraph 👨‍👩‍👧‍👦\r\n\r\n"
     let fence = "```swift\nlet x = 1\n\nprint(x)\n```\n\n"
@@ -147,6 +179,90 @@ import UIKit
     #expect(layout.slices.allSatisfy { $0.text.components(separatedBy: "```").count % 2 == 1 })
     let emoji = String(repeating: "👩🏽‍💻", count: 5000)
     #expect(StaticReplySlices.split(emoji).allSatisfy { $0.allSatisfy { $0 == "👩🏽‍💻" } })
+  }
+
+  private static func codeText(_ blocks: [MDBlock], lang: String = "js") -> String {
+    blocks.map { block in
+      guard case .code(let actual, let text) = block else {
+        Issue.record("Expected code, got \(block)")
+        return ""
+      }
+      #expect(actual == lang)
+      return text
+    }.joined()
+  }
+
+  @Test func oversizedFenceHistoryRowsContainOnlyVerbatimCode() {
+    let line = "## inside\n\nconst answer = '⛄️';\n\nA paragraph inside the fence.\n"
+    let body = String(repeating: line, count: 110 * 1024 / line.utf8.count + 1) + "final line"
+    let source = "```js\n" + body + "\n```"
+    let rows = ReplyPieces.sliceText(TextBlock(markdown: source))
+    #expect(rows.count > 4)
+    let blocks = Self.joined(rows.flatMap(\.segments))
+    #expect(blocks.count >= rows.count)
+    #expect(Self.codeText(blocks).utf8.elementsEqual(body.utf8))
+  }
+
+  @Test func fenceContextDoesNotConsumeProseOrMistakeAShorterRunForTheCloser() throws {
+    let body = "```\r\n~~~\r\n" + String(repeating: "  ## inside\r\n\r\n  const n = 1;\r\n", count: 3_000) + "last value"
+    let source = "Before.\r\n\r\n  ````js title\r\n" + body + "\r\n`````\r\n\r\n## After"
+    let layout = ReplyParses.shared(source)
+    #expect(layout.slices.map(\.text).joined().utf8.elementsEqual(source.utf8))
+    let blocks = layout.slices.flatMap(\.blocks)
+    let original = Markdown.parse(source)
+    try #require(original.count == 3 && blocks.count > 4)
+    #expect(blocks.first == original.first)
+    #expect(blocks.last == original.last)
+    #expect([MDBlock.code(lang: "js", text: Self.codeText(Array(blocks.dropFirst().dropLast())))] == [original[1]])
+  }
+
+  @Test func aGrowingFenceKeepsCompletedCodeChunksAndClosesInStreamParse() throws {
+    let line = "## inside\n\nconst doc = '[docs';\n"
+    let body = String(repeating: line, count: 64 * 1024 / line.utf8.count + 1) + "last"
+    let source = "```js\n" + body
+    let parse = StreamParse()
+    let first = parse(source)
+    #expect(first.count > 12)
+    #expect(Self.codeText(first) == body)
+    let grown = parse(source + " line")
+    #expect(grown.dropLast() == first.dropLast())
+    let end = " line\n```\n\n## Outside"
+    let closed = parse(source + end)
+    try #require(closed.count > 2)
+    #expect(closed.last == .heading(level: 2, [.text("Outside")]))
+    #expect(Self.codeText(Array(closed.dropLast())) == body + " line")
+    #expect(parse("## Rewritten") == [.heading(level: 2, [.text("Rewritten")])])
+  }
+
+  @Test func aGrowingFenceFreezesIntoRowsAndCarriesItsContextUntilTheClose() throws {
+    let line = "## inside\n\nconst doc = '字';\n"
+    let body = String(repeating: line, count: 64 * 1024 / line.utf8.count + 1)
+    let opener = "~~~js\n", original = opener + body + "last"
+    let splits = LiveReplySplits()
+    let initial = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original)
+    let faded = original.utf8.count - 900
+    let dropped = splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: initial.state.committedUTF8,
+                                   tailMarkdown: initial.tail, settledTailUTF8: faded, images: nil)
+    let next = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original)
+    #expect(dropped > 0 && next.state.frozen.count > 12)
+    #expect(next.state.committedUTF8 <= faded && next.tail.utf8.count < 6 * 1024)
+    let fence = try #require(next.state.fence)
+    let frozen = Self.joined(next.state.frozen.flatMap(\.segments))
+    #expect(Self.codeText(frozen) + Self.codeText(StreamParse()(next.tail, continuing: fence)) == body + "last")
+
+    let closing = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original + " line\n~~~~\n\n## Outside")
+    #expect(closing.state.frozen == next.state.frozen)
+    let closed = StreamParse()(closing.tail, continuing: fence)
+    #expect(closed.last == .heading(level: 2, [.text("Outside")]))
+    #expect(Self.codeText(frozen + Array(closed.dropLast())) == body + "last line")
+    #expect(splits.tryFreeze(turnIndex: 0, textIndex: 0, expectedCommittedUTF8: closing.state.committedUTF8,
+                            tailMarkdown: closing.tail, settledTailUTF8: closing.tail.utf8.count, images: nil) > 0)
+    let done = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: original + " line\n~~~~\n\n## Outside")
+    #expect(done.state.fence == nil && done.tail == "\n## Outside")
+    #expect(Self.codeText(Self.joined(done.state.frozen.flatMap(\.segments))) == body + "last line")
+
+    let rewritten = splits.prepare(turnIndex: 0, textIndex: 0, fullMarkdown: "# Revised")
+    #expect(rewritten.state.frozen.isEmpty && rewritten.state.fence == nil && rewritten.tail == "# Revised")
   }
 
   @Test func virtualHistoryRowsRenderEveryNumberedItemInOrder() {
@@ -220,6 +336,41 @@ import UIKit
     sent.running = true
     #expect(live.note(sent).isEmpty)
     #expect(live.note(Self.session(running: true)) == [1])
+  }
+
+  @Test func liveReplyCachesFollowTheWindowAndSession() {
+    let splits = LiveReplySplits()
+    let text = String(repeating: "x", count: 5_000)
+    let key = TurnRowsKey(turn: AgentTurn(blocks: []), subagents: [], scope: "s:1", last: false,
+                          settings: nil, retry: false, actions: true, compacting: false, gap: 0,
+                          preOpen: [], exchange: 0, whole: nil, revision: nil)
+    var session = Self.session(running: true)
+    session.turns += session.turns
+    #expect(splits.note(session) == [3])
+    for i in [0, 1, 3] {
+      _ = splits.prepare(turnIndex: i, textIndex: 0, fullMarkdown: text)
+      #expect(splits.tryFreeze(turnIndex: i, textIndex: 0, expectedCommittedUTF8: 0,
+                              tailMarkdown: text, settledTailUTF8: text.utf8.count, images: nil) > 0)
+      splits.keep([], at: i, for: key)
+    }
+    session.earlier = ViewEarlier(turns: 1, blocks: 0)
+    session.turns = Array(session.turns[1..<3])
+    session.running = false
+    #expect(splits.note(session).isEmpty)
+    #expect(splits.pendingAnchorRemap == nil)
+    for i in [0, 3] {
+      #expect(splits.rows(at: i, for: key) == nil)
+      #expect(splits.prepare(turnIndex: i, textIndex: 0, fullMarkdown: text).state.frozen.isEmpty)
+    }
+    #expect(splits.rows(at: 1, for: key) != nil)
+    #expect(!splits.prepare(turnIndex: 1, textIndex: 0, fullMarkdown: text).state.frozen.isEmpty)
+
+    session.id = "other"
+    _ = splits.note(session)
+    #expect(splits.rows(at: 1, for: key) == nil)
+    #expect(splits.prepare(turnIndex: 1, textIndex: 0, fullMarkdown: text).state.frozen.isEmpty)
+    #expect(splits.tryFreeze(turnIndex: 1, textIndex: 0, expectedCommittedUTF8: 0, tailMarkdown: text,
+                            settledTailUTF8: text.utf8.count, images: nil, scope: "s:1") == 0)
   }
 
   #if canImport(UIKit)

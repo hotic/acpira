@@ -68,7 +68,22 @@ struct StaticReplySlice: Equatable, Sendable {
   let listStart: Int?
   let continuesList: Bool
 
+  private struct Code: Equatable, Sendable {
+    let fence: MarkdownFence
+    let body: Substring
+    let startsLine: Bool
+  }
+
+  private struct FenceSpan {
+    let range: Range<String.Index>
+    let body: Range<String.Index>
+    let fence: MarkdownFence
+  }
+
+  private var code: Code? = nil
+
   var blocks: [MDBlock] {
+    if let code { return [code.fence.code(code.body, startsLine: code.startsLine)] }
     var blocks = ReplyParses.shared.parseChunk(String(text)).blocks
     if let listStart, case .list(true, let raw, let items)? = blocks.first, raw != listStart {
       blocks[0] = .list(ordered: true, start: listStart, items: items)
@@ -78,7 +93,13 @@ struct StaticReplySlice: Equatable, Sendable {
 
   static func layout(_ source: String) -> [Self] {
     var out: [Self] = [], nextNumber: Int?
-    for slice in StaticReplySlices.split(source) {
+    for part in fencedSlices(source) {
+      if part.code != nil {
+        out.append(part)
+        nextNumber = nil
+        continue
+      }
+      let slice = part.text
       guard let list = numberedLines(slice) else {
         out.append(Self(text: slice, listStart: nil, continuesList: false))
         nextNumber = nil
@@ -95,6 +116,71 @@ struct StaticReplySlice: Equatable, Sendable {
       nextNumber = first + list.offsets.count
     }
     return out
+  }
+
+  /// Keep the tail-first cuts for prose. Where a cut actually crosses a fence, separate its code from any
+  /// prose in the same slice. Interior rows never parse the body as Markdown, even after a fallback cut.
+  private static func fencedSlices(_ source: String) -> [Self] {
+    let slices = StaticReplySlices.split(source)
+    let spans = crossingFences(source, slices: slices)
+    var result: [Self] = [], fenceIndex = 0
+    for slice in slices {
+      var start = slice.startIndex
+      func appendProse(_ end: String.Index) {
+        if start < end { result.append(Self(text: source[start..<end], listStart: nil, continuesList: false)) }
+      }
+      while fenceIndex < spans.count, spans[fenceIndex].range.lowerBound < slice.endIndex {
+        let span = spans[fenceIndex]
+        let lo = max(start, span.range.lowerBound), hi = min(slice.endIndex, span.range.upperBound)
+        appendProse(lo)
+        let bodyStart = max(lo, span.body.lowerBound), bodyEnd = min(hi, span.body.upperBound)
+        let code = Code(fence: span.fence, body: source[bodyStart..<max(bodyStart, bodyEnd)],
+                        startsLine: bodyStart == source.startIndex || source.utf8[source.utf8.index(before: bodyStart)] == 10)
+        result.append(Self(text: source[lo..<hi], listStart: nil, continuesList: false, code: code))
+        start = hi
+        if hi < span.range.upperBound { break }
+        fenceIndex += 1
+      }
+      appendProse(slice.endIndex)
+    }
+    return result
+  }
+
+  private static func crossingFences(_ source: String, slices: [Substring]) -> [FenceSpan] {
+    guard slices.count > 1 else { return [] }
+    var contiguous = source
+    let hasMarker = contiguous.withUTF8 { bytes in
+      memchr(bytes.baseAddress!, 96, bytes.count) != nil || memchr(bytes.baseAddress!, 126, bytes.count) != nil
+    }
+    guard hasMarker else { return [] }
+    var lines = FenceLines(source[...]), cut = 1, spans: [FenceSpan] = []
+    var open: (fence: MarkdownFence, start: String.Index, body: String.Index)?
+    var math = false
+    func close(at end: String.Index, bodyEnd: String.Index) {
+      guard let block = open else { return }
+      while cut < slices.count && slices[cut].startIndex <= block.start { cut += 1 }
+      if cut < slices.count && slices[cut].startIndex < end {
+        spans.append(FenceSpan(range: block.start..<end, body: block.body..<bodyEnd, fence: block.fence))
+      }
+      open = nil
+    }
+    while let line = lines.line(includePartial: true) {
+      if let block = open {
+        if block.fence.closes(line.text) {
+          let body = beforeFenceClose(source[block.body..<line.text.startIndex])
+          close(at: line.end, bodyEnd: body.endIndex)
+        }
+      } else if math {
+        math = !line.text.trimmingCharacters(in: .whitespaces).hasSuffix("$$")
+      } else if let fence = MarkdownFence(line.text) {
+        open = (fence, line.text.startIndex, line.end)
+      } else if line.text.drop(while: \.isWhitespace).hasPrefix("$$") {
+        let rest = line.text.trimmingCharacters(in: .whitespaces).dropFirst(2)
+        math = !rest.hasSuffix("$$")
+      }
+    }
+    close(at: source.endIndex, bodyEnd: source.endIndex)
+    return spans
   }
 
   /// Recognize only complete, unindented one-line items. Leave mixed or nested Markdown to its parser.

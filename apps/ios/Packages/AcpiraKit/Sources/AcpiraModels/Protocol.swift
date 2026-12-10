@@ -26,32 +26,6 @@ public enum TextStreamingDelta: Codable, Hashable, Sendable {
   }
 }
 
-/// The changes since the session view the page was sent last (sessionPatch.ts): keep `turns[0..<keep]` of the view at
-/// rev `base` and append `turns`; with `keepBlocks`, `turns[0]` is the head of turn `keep` (its blocks empty) and that
-/// turn's blocks are the base turn's first `keepBlocks` followed by `blocks`. `view` is the whole view but its turns.
-/// When the page does not hold the view at `base`, it answers with `resync`
-public struct SessionPatch: Codable, Hashable, Sendable {
-  public var id: String
-  public var base: Int
-  public var view: SessionView
-  public var keep: Int
-  public var turns: [Turn]
-  public var keepBlocks: Int?
-  public var blocks: [AgentBlock]?
-
-  public var textAppend: String?
-  public var textStreaming: TextStreamingDelta?
-  public var textEndedAt: Int?
-
-  public init(id: String, base: Int, view: SessionView, keep: Int, turns: [Turn], keepBlocks: Int? = nil,
-              blocks: [AgentBlock]? = nil, textAppend: String? = nil, textStreaming: TextStreamingDelta? = nil,
-              textEndedAt: Int? = nil) {
-    self.textAppend = textAppend; self.textStreaming = textStreaming; self.textEndedAt = textEndedAt
-    self.id = id; self.base = base; self.view = view; self.keep = keep; self.turns = turns
-    self.keepBlocks = keepBlocks; self.blocks = blocks
-  }
-}
-
 /// One answer to `loadEarlier` (sessionWindow.ts SessionEarlier): the part of session `id` right ahead of what the page
 /// holds. `from` is the window the chunk was cut for: the page takes it only while its view still starts there.
 /// `blocks` go ahead of the blocks of `turns[0]` of the held view (the cut turn), then `turns` ahead of its turns; the
