@@ -151,6 +151,17 @@ class ContractTest {
     assertEquals(12000L, assertIs<HostMsg.Usage>(push("usage")).view.rows.single().tokens)
   }
 
+  @Test fun compactInitDecodesLikeAReorderedOrEscapedEnvelope() {
+    val message = Samples.pushes.first { it.startsWith("{\"type\":\"init\",") }
+    val expected = HostMsg.decode(WireJson, WireJson.parseToJsonElement(message).jsonObject)
+    val compact = """{"type":"hostMessage","viewId":"v","message":$message,"future":[]} """
+    assertEquals(SidecarMsg.HostMessage("v", expected), SidecarMsg.decode(compact))
+    assertEquals(SidecarMsg.HostMessage("v", expected), SidecarMsg.decode("""{ "message": $message, "viewId": "v", "type": "hostMessage" }"""))
+    assertEquals(SidecarMsg.HostMessage("v\"2", expected), SidecarMsg.decode(compact.replace("\"v\"", "\"v\\\"2\"")))
+    // The regular dispatcher follows the last tag in a JSON object, even if its prefix resembles an init.
+    assertEquals(SidecarMsg.Unknown("future"), SidecarMsg.decode(compact.trimEnd().dropLast(1) + """, "type":"future"}"""))
+  }
+
   /** A session another engine holds is mirrored with revs counted up from -2^40 (session_manager.rs MIRROR_REV_BASE) */
   @Test fun aMirroredViewsRevIsSixtyFourBit() {
     val rev = -(1L shl 40) + 4

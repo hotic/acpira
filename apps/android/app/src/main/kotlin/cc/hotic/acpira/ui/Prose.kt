@@ -281,7 +281,7 @@ internal class StreamParse {
   }
 
   private companion object {
-    const val PROMOTE_AT = 1024
+    const val PROMOTE_AT = 768
     const val MIN_PREFIX = 256
   }
 }

@@ -81,6 +81,15 @@ class MarkdownTest {
     )
   }
 
+  @Test fun markerClassificationKeepsTheSameAsciiAndIndentRules() {
+    val list = MdBlock.ListBlock(true, 12, listOf(listOf(p(t("first"))), listOf(p(t("second")))))
+    assertEquals(listOf(list), Markdown.parse(" 000000012) first\r\n 000000013. second"))
+    for (line in listOf("1000000000. prose", "１２. prose", "1.\tprose", "-no space", "\t+ prose")) {
+      assertEquals(listOf(p(t(line))), Markdown.parse(line))
+    }
+    assertEquals(listOf("a", "", "c\r"), Markdown.lines("a\r\n\r\nc\r"))
+  }
+
   /** The streamed parse equals a whole parse at every length of a growing text, and after a rewrite */
   @Test fun streamMatchesWholeParse() {
     val docs = listOf(
@@ -118,6 +127,18 @@ class StreamPaceTest {
     assertTrue(!endsOnSyntax("ab12", 4))
     assertEquals(5, cut("hello **", 8))
     assertEquals(8, cut("hello **", 8, streaming = false))
+  }
+
+  @Test fun hanAndFullWidthPunctuationKeepExtendedGraphemeBoundaries() {
+    val prefix = "㐀中文、方案（１）字"
+    val text = prefix + "\uFE0F \u1100\u1161\u11A8 👩‍💻"
+    val pacer = StreamPacer()
+    for (snapshot in listOf(prefix, text)) {
+      pacer.receive(snapshot, streaming = false, now = 1.0, skip = true)
+      val reference = java.text.BreakIterator.getCharacterInstance().apply { setText(snapshot) }
+      val boundaries = generateSequence(reference.first()) { reference.next().takeIf { it != java.text.BreakIterator.DONE } }.toList()
+      assertEquals(boundaries, (0..pacer.target.size).map(pacer.target::offset))
+    }
   }
 
   @Test fun revealsAtMeasuredPace() {

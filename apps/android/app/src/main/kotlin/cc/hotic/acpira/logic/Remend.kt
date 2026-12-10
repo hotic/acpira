@@ -89,25 +89,10 @@ private const val WS = "\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028
 
 private object RP {
   val comparison = Regex("""^([$WS]*(?:[-*+]|\d+[.)]) +)>(=?[$WS]*[$]?\d)""", RegexOption.MULTILINE)
-  val bold = Regex("""(\*\*)([^*]*\*?)\z""")
-  val doubleUnderscore = Regex("""(__)([^_]*?)\z""")
-  val boldItalic = Regex("""(\*\*\*)([^*]*?)\z""")
-  val singleAsterisk = Regex("""(\*)([^*]*?)\z""")
-  val singleUnderscore = Regex("""(_)([^_]*?)\z""")
-  val inlineCode = Regex("""(`)([^`]*?)\z""")
-  val strike = Regex("""(~~)([^~]*?)\z""")
-  val markersOnly = Regex("""\A[${WS}_~*`]*\z""")
   val bareListItem = Regex("""\A[$WS]*[-*+][$WS]+\z""")
   val oneLineFence = Regex("\\A```[^`\\n]*```?\\z")
-  val starRule = Regex("""\A\*{4,}\z""")
-  val underscoreTail = Regex("""(__)([^_]+)_\z""")
-  val strikeTail = Regex("""(~~)([^~]+)~\z""")
   val htmlTail = Regex("""<[a-zA-Z/][^>]*\z""")
   val tilde = Regex("""([\p{L}\p{N}_])~(?!~)(?=[\p{L}\p{N}_])""")
-  val dashes = Regex("""\A-{1,2}\z""")
-  val dashItem = Regex("""\A[$WS]*-{1,2}[$WS]+\z""")
-  val equals = Regex("""\A={1,2}\z""")
-  val equalsItem = Regex("""\A[$WS]*={1,2}[$WS]+\z""")
 }
 
 /** JavaScript `substring`: clamped, swapped when reversed */
@@ -127,7 +112,14 @@ private fun jsSpace(c: Char) = when (c.code) {
 }
 
 private fun String.jsTrimEnd() = trimEnd(::jsSpace)
-private fun String.jsTrim() = trim(::jsSpace)
+
+private fun String.onlyMarkersFrom(start: Int): Boolean {
+  for (i in start until length) when (val c = this[i]) {
+    '_', '~', '*', '`' -> Unit
+    else -> if (!jsSpace(c)) return false
+  }
+  return true
+}
 
 /** Non-overlapping occurrences, as `match(/x/g).length` */
 private fun String.occurrences(needle: String): Int {
@@ -157,6 +149,23 @@ private fun word(c: Char?): Boolean {
 /** Toggles a fence at a triple backtick starting at `i` */
 private fun fenceAt(n: String, i: Int) = n[i] == '`' && i + 2 < n.length && n[i + 1] == '`' && n[i + 2] == '`'
 
+/** Visit emphasis markers, jumping over the prose and the complete or open backtick fences between them. */
+private inline fun outsideFences(n: String, marker: Char, visit: (Int) -> Int) {
+  var at = n.indexOf(marker)
+  if (at < 0) return
+  var fence = n.indexOf("```")
+  while (at >= 0) {
+    if (fence >= 0 && fence < at) {
+      val end = n.indexOf("```", fence + 3)
+      if (end < 0) return
+      fence = n.indexOf("```", end + 3)
+      if (at < end + 3) at = n.indexOf(marker, end + 3)
+    } else {
+      at = n.indexOf(marker, at + visit(at))
+    }
+  }
+}
+
 private class RemendRun {
   /** `c`'s lookup for the last text it saw */
   private var cachedText: String? = null
@@ -164,32 +173,31 @@ private class RemendRun {
 
   /** `kn`: for each offset, whether it sits inside inline code or a fence */
   private fun codeLookup(n: String): BooleanArray? {
-    if (n.indexOf('`') < 0) return null
-    val r = BooleanArray(n.length + 1)
+    var tick = n.indexOf('`')
+    if (tick < 0) return null
+    val lookup = BooleanArray(n.length + 1)
     var inline = false
     var fence = false
-    var o = 0
-    while (o < n.length) {
-      if (n[o] == '\\' && o + 1 < n.length && n[o + 1] == '`') {
-        val s = inline || fence
-        r[o + 1] = s
-        if (o + 2 < r.size) r[o + 2] = s
-        o += 2
-        continue
+    var open = -1
+    while (tick >= 0) {
+      var width = 1
+      if (n.js(tick - 1) != '\\') {
+        if (fenceAt(n, tick)) {
+          fence = !fence
+          width = 3
+        } else if (!fence) inline = !inline
+        // The state changes immediately after the marker's first character.
+        if (inline || fence) {
+          if (open < 0) open = tick + 1
+        } else if (open >= 0) {
+          java.util.Arrays.fill(lookup, open, tick + 1, true)
+          open = -1
+        }
       }
-      if (fenceAt(n, o)) {
-        fence = !fence
-        val s = inline || fence
-        val t = minOf(o + 3, n.length)
-        for (a in (o + 1)..t) r[a] = s
-        o = t
-        continue
-      }
-      if (!fence && n[o] == '`') inline = !inline
-      r[o + 1] = inline || fence
-      o++
+      tick = n.indexOf('`', tick + width)
     }
-    return r
+    if (open >= 0) java.util.Arrays.fill(lookup, open, lookup.size, true)
+    return lookup
   }
 
   /** `c`: is offset `r` inside code */
@@ -208,18 +216,17 @@ private class RemendRun {
     /** `E`: unescaped single backticks */
     fun singleBackticks(n: String): Int {
       var r = 0
-      var e = 0
-      while (e < n.length) {
-        if (n[e] == '\\' && e + 1 < n.length && n[e + 1] == '`') { e += 2; continue }
-        if (n[e] == '`' && !partOfFence(n, e)) r++
-        e++
+      var e = n.indexOf('`')
+      while (e >= 0) {
+        if (n.js(e - 1) != '\\' && !partOfFence(n, e)) r++
+        e = n.indexOf('`', e + 1)
       }
       return r
     }
 
     /** `d`: is offset `r` strictly inside a complete inline code span */
     fun insideInlineCode(n: String, r: Int): Boolean {
-      if (n.indexOf('`') < 0) return false
+      if (n.indexOf('`', r + 1) < 0) return false
       var open = false
       var fence = false
       var start = -1
@@ -332,12 +339,8 @@ private class RemendRun {
 
     private fun pairs(n: String, c: Char): Int {
       var r = 0
-      var fence = false
-      var i = 0
-      while (i < n.length) {
-        if (fenceAt(n, i)) { fence = !fence; i += 3; continue }
-        if (!fence && n[i] == c && i + 1 < n.length && n[i + 1] == c) { r++; i += 2; continue }
-        i++
+      outsideFences(n, c) { i ->
+        if (i + 1 < n.length && n[i + 1] == c) { r++; 2 } else 1
       }
       return r
     }
@@ -345,21 +348,9 @@ private class RemendRun {
     /** `$n`: runs of three asterisks outside fences */
     fun tripleStars(n: String): Int {
       var r = 0
-      var e = 0
-      var fence = false
-      var o = 0
-      while (o < n.length) {
-        if (fenceAt(n, o)) {
-          if (e >= 3) r += e / 3
-          e = 0; fence = !fence; o += 3
-          continue
-        }
-        if (!fence) {
-          if (n[o] == '*') e++ else { if (e >= 3) r += e / 3; e = 0 }
-        }
-        o++
+      outsideFences(n, '*') { i ->
+        if (i + 2 < n.length && n[i + 1] == '*' && n[i + 2] == '*') { r++; 3 } else 1
       }
-      if (e >= 3) r += e / 3
       return r
     }
 
@@ -375,7 +366,7 @@ private class RemendRun {
         if (fenceAt(n, s)) { fence = !fence; s += 3; continue }
         if (fence) { s++; continue }
         if (n[s] != '*') {
-          if (!word(n[s])) chain = false
+          if (chain && !word(n[s])) chain = false
           s++
           continue
         }
@@ -406,63 +397,50 @@ private class RemendRun {
     /** `Pn`: underscores that open or close emphasis */
     fun singleUnderscores(n: String): Int {
       var r = 0
-      var fence = false
-      var o = 0
       val math = hasMath(n)
-      while (o < n.length) {
-        if (fenceAt(n, o)) { fence = !fence; o += 3; continue }
-        if (fence || n[o] != '_') { o++; continue }
+      outsideFences(n, '_') { o ->
         val s = n.js(o - 1)
         val t = n.js(o + 1)
-        val skip = s == '\\' || (math && inMath(n, o)) || inLinkURL(n, o) || inHTMLTag(n, o) ||
-          s == '_' || t == '_' || (word(s) && word(t))
+        val skip = s == '\\' || s == '_' || t == '_' || (word(s) && word(t)) ||
+          (math && inMath(n, o)) || inLinkURL(n, o) || inHTMLTag(n, o)
         if (!skip) r++
-        o++
+        1
       }
       return r
     }
 
     /** `En` / `yn`: an emphasis tail that needs no closing */
-    fun closedEnough(n: String, tail: String, at: Int, c: Char): Boolean {
-      if (tail.isEmpty() || RP.markersOnly.containsMatchIn(tail)) return true
-      val nl = n.lastIndexOf('\n', at - 1)
-      val line = n.jsSub(if (nl == -1) 0 else nl + 1, at)
-      if (RP.bareListItem.containsMatchIn(line) && tail.contains('\n')) return true
+    fun closedEnough(n: String, tail: Int, at: Int, c: Char): Boolean {
+      if (n.onlyMarkersFrom(tail)) return true
+      if (n.indexOf('\n', tail) >= 0) {
+        val line = n.substring(n.lastIndexOf('\n', at - 1) + 1, at)
+        if (RP.bareListItem.matches(line)) return true
+      }
       return ruleLine(n, at, c)
     }
 
     /** `Nn`: the first single `*` that opens emphasis */
     fun singleStarOpener(n: String): Int {
-      var fence = false
-      var e = 0
-      while (e < n.length) {
-        if (fenceAt(n, e)) { fence = !fence; e += 3; continue }
-        if (!fence && n[e] == '*' && n.js(e - 1) != '*' && n.js(e + 1) != '*' && n.js(e - 1) != '\\' && !inMath(n, e)) {
-          val i = n.js(e - 1)
-          val o = n.js(e + 1)
-          val s = i == null || blank(i)
-          val t = o == null || blank(o)
-          if (!((s && t) || (word(i) && word(o)) || t)) return e
-        }
-        e++
+      val math = hasMath(n)
+      outsideFences(n, '*') { at ->
+        val before = n.js(at - 1)
+        val after = n.js(at + 1)
+        if (before != '*' && before != '\\' && after != '*' && after != null && !blank(after) &&
+          !(word(before) && word(after)) && (!math || !inMath(n, at))) return at
+        1
       }
       return -1
     }
 
     /** `x`: the first single `_` that opens emphasis */
     fun singleUnderscoreOpener(n: String): Int {
-      var fence = false
-      var e = 0
-      while (e < n.length) {
-        if (fenceAt(n, e)) { fence = !fence; e += 3; continue }
-        if (!fence && n[e] == '_' && n.js(e - 1) != '_' && n.js(e + 1) != '_' && n.js(e - 1) != '\\' &&
-          !inMath(n, e) && !inLinkURL(n, e)
-        ) {
-          val i = n.js(e - 1)
-          val o = n.js(e + 1)
-          if (!(word(i) && word(o))) return e
-        }
-        e++
+      val math = hasMath(n)
+      outsideFences(n, '_') { at ->
+        val before = n.js(at - 1)
+        val after = n.js(at + 1)
+        if (before != '_' && before != '\\' && after != '_' && !(word(before) && word(after)) &&
+          (!math || !inMath(n, at)) && !inLinkURL(n, at)) return at
+        1
       }
       return -1
     }
@@ -487,6 +465,8 @@ private class RemendRun {
 
   /** `y`: `- >5` in a list item is not a quote */
   fun comparisonOperators(n: String): String {
+    // Rust arrows and similar punctuation can't be the spaced comparison in a list item.
+    if (!n.contains(" >")) return n
     val matches = RP.comparison.findAll(n).iterator()
     if (!matches.hasNext()) return n
     val out = StringBuilder(n.length)
@@ -503,7 +483,7 @@ private class RemendRun {
 
   /** `rn`: a tag still being written is held back */
   fun htmlTags(n: String): String {
-    val m = RP.htmlTail.find(n) ?: return n
+    val m = RP.htmlTail.find(n, n.lastIndexOf('>') + 1) ?: return n
     if (inCode(n, m.range.first)) return n
     return n.jsSub(0, m.range.first).jsTrimEnd()
   }
@@ -511,31 +491,34 @@ private class RemendRun {
   /** `cn`: a lone `-` / `=` under a line must not turn it into a setext heading yet */
   fun setextHeadings(n: String): String {
     val r = n.lastIndexOf('\n')
-    if (r == -1) return n
-    val e = n.jsSub(r + 1)
-    val o = e.jsTrim()
-    if ((RP.dashes.matches(o) && !RP.dashItem.matches(e)) || (RP.equals.matches(o) && !RP.equalsItem.matches(e))) {
-      val prev = n.substring(n.lastIndexOf('\n', r - 1) + 1, r)
-      if (prev.jsTrim().isNotEmpty()) return n + "​"
-    }
+    if (r < 0) return n
+    var start = r + 1
+    while (start < n.length && jsSpace(n[start])) start++
+    val mark = n.js(start)
+    if (mark != '-' && mark != '=') return n
+    // A marker followed by whitespace is an item, not an unfinished underline.
+    if (start != n.lastIndex && (start != n.lastIndex - 1 || n[start + 1] != mark)) return n
+    for (i in n.lastIndexOf('\n', r - 1) + 1 until r) if (!jsSpace(n[i])) return n + '\u200B'
     return n
   }
 
   /** `B` (protocol mode): an unfinished link points at the incomplete-link href; an unfinished image is dropped */
   fun links(n: String): String {
     val e = n.lastIndexOf("](")
-    if (e != -1 && !inCode(n, e)) linkURLTail(n, e)?.let { return it }
-    var i = n.length - 1
-    while (i >= 0) {
-      if (n[i] == '[' && !inCode(n, i)) linkTextTail(n, i)?.let { return it }
-      i--
+    if (e >= 0 && n.indexOf(')', e + 2) < 0 && !inCode(n, e)) linkURLTail(n, e)?.let { return it }
+    // Count matching brackets once. Only an unmatched opener needs to check its code context.
+    var closes = 0
+    for (i in n.lastIndex downTo 0) when (n[i]) {
+      ']' -> closes++
+      '[' -> if (closes > 0) closes-- else if (!inCode(n, i)) {
+        return if (i > 0 && n[i - 1] == '!') n.substring(0, i - 1) else n + "](${Remend.INCOMPLETE_LINK})"
+      }
     }
     return n
   }
 
   /** `zn` */
   private fun linkURLTail(n: String, r: Int): String? {
-    if (n.jsSub(r + 2).contains(')')) return null
     // `Y`: the `[` matching the `]` at r
     var depth = 1
     var o = -1
@@ -551,78 +534,51 @@ private class RemendRun {
     return a + "[" + n.jsSub(o + 1, r) + "](${Remend.INCOMPLETE_LINK})"
   }
 
-  /** `Yn` */
-  private fun linkTextTail(n: String, r: Int): String? {
-    val image = r > 0 && n[r - 1] == '!'
-    val o = if (image) r - 1 else r
-    // `T`: the `]` matching the `[` at r
-    var depth = 1
-    var close = -1
-    var k = r + 1
-    while (k < n.length) {
-      if (n[k] == '[') depth++ else if (n[k] == ']') { depth--; if (depth == 0) { close = k; break } }
-      k++
-    }
-    if (!n.jsSub(r + 1).contains(']') || close == -1) {
-      return if (image) n.jsSub(0, o) else n + "](${Remend.INCOMPLETE_LINK})"
-    }
-    return null
-  }
-
   /** `en` */
   fun boldItalic(n: String): String {
-    if (RP.starRule.containsMatchIn(n)) return n
-    val r = RP.boldItalic.find(n) ?: return n
-    val e = r.groupValues[2]
     val i = n.lastIndexOf("***")
-    if (e.isEmpty() || RP.markersOnly.containsMatchIn(e) || inCode(n, i) || insideInlineCode(n, i) || ruleLine(n, i, '*')) return n
+    // The terminal match can only begin at the last full delimiter.
+    if (i < 0 || n.indexOf('*', i + 3) >= 0 || n.onlyMarkersFrom(i + 3) ||
+      inCode(n, i) || insideInlineCode(n, i) || ruleLine(n, i, '*')) return n
     if (tripleStars(n) % 2 != 1) return n
     return if (doubleStars(n) % 2 == 0 && singleStars(n) % 2 == 0) n else "$n***"
   }
 
   /** `q` */
   fun bold(n: String): String {
-    val r = RP.bold.find(n) ?: return n
-    val e = r.groupValues[2]
     val i = n.lastIndexOf("**")
-    if (inCode(n, i) || insideInlineCode(n, i) || closedEnough(n, e, i, '*')) return n
-    if (doubleStars(n) % 2 != 1) return n
-    return if (e.lastOrNull() == '*') "$n*" else "$n**"
+    if (i < 0) return n
+    val partial = n.indexOf('*', i + 2)
+    if ((partial >= 0 && partial != n.lastIndex) || closedEnough(n, i + 2, i, '*') ||
+      inCode(n, i) || insideInlineCode(n, i) || doubleStars(n) % 2 != 1) return n
+    return if (partial >= 0) "$n*" else "$n**"
   }
 
   /** `J` */
   fun italicDoubleUnderscore(n: String): String {
-    val r = RP.doubleUnderscore.find(n)
-    if (r == null) {
-      if (RP.underscoreTail.containsMatchIn(n)) {
-        val t = n.lastIndexOf("__")
-        if (!(inCode(n, t) || insideInlineCode(n, t)) && doubleUnderscores(n) % 2 == 1) return n + "_"
-      }
+    val i = n.lastIndexOf("__")
+    if (i < 0) return n
+    val partial = n.indexOf('_', i + 2)
+    if (partial >= 0) {
+      if (partial == n.lastIndex && partial > i + 2 && !inCode(n, i) && !insideInlineCode(n, i) &&
+        doubleUnderscores(n) % 2 == 1) return "${n}_"
       return n
     }
-    val e = r.groupValues[2]
-    val i = n.lastIndexOf("__")
-    if (inCode(n, i) || insideInlineCode(n, i) || closedEnough(n, e, i, '_')) return n
+    if (closedEnough(n, i + 2, i, '_') || inCode(n, i) || insideInlineCode(n, i)) return n
     return if (doubleUnderscores(n) % 2 == 1) "${n}__" else n
   }
 
   /** `V` */
   fun italicSingleAsterisk(n: String): String {
-    if (!RP.singleAsterisk.containsMatchIn(n)) return n
     val e = singleStarOpener(n)
-    if (e == -1 || inCode(n, e) || insideInlineCode(n, e)) return n
-    val i = n.jsSub(e + 1)
-    if (i.isEmpty() || RP.markersOnly.containsMatchIn(i)) return n
+    if (e < 0 || n.onlyMarkersFrom(e + 1) || inCode(n, e) || insideInlineCode(n, e)) return n
     return if (singleStars(n) % 2 == 1) "$n*" else n
   }
 
   /** `nn` */
   fun italicSingleUnderscore(n: String): String {
-    if (!RP.singleUnderscore.containsMatchIn(n)) return n
     val e = singleUnderscoreOpener(n)
-    if (e == -1) return n
-    val i = n.jsSub(e + 1)
-    if (i.isEmpty() || RP.markersOnly.containsMatchIn(i) || inCode(n, e) || insideInlineCode(n, e)) return n
+    if (e < 0 || n.onlyMarkersFrom(e + 1) || inCode(n, e) || insideInlineCode(n, e)) return n
     if (singleUnderscores(n) % 2 != 1) return n
     // `Un`: `**bold _italic**` closes the italic inside the bold
     if (n.endsWith("**")) {
@@ -641,33 +597,23 @@ private class RemendRun {
 
   /** `on` */
   fun inlineCode(n: String): String {
-    if (RP.oneLineFence.containsMatchIn(n) && !n.contains('\n')) {
+    if (n.startsWith("```") && !n.contains('\n') && RP.oneLineFence.matches(n)) {
       return if (n.endsWith("``") && !n.endsWith("```")) "$n`" else n
     }
-    val e = RP.inlineCode.find(n)
-    if (e != null && n.occurrences("```") % 2 == 0) {
-      val i = e.groupValues[2]
-      if (i.isEmpty() || RP.markersOnly.containsMatchIn(i)) return n
-      if (singleBackticks(n) % 2 == 1) return "$n`"
-    }
-    return n
+    val e = n.lastIndexOf('`')
+    if (e < 0 || n.onlyMarkersFrom(e + 1)) return n
+    return if (n.occurrences("```") % 2 == 0 && singleBackticks(n) % 2 == 1) "$n`" else n
   }
 
   /** `fn` */
   fun strikethrough(n: String): String {
-    val r = RP.strike.find(n)
-    if (r != null) {
-      val o = r.groupValues[2]
-      if (o.isEmpty() || RP.markersOnly.containsMatchIn(o)) return n
-      val s = n.lastIndexOf("~~")
-      if (inCode(n, s) || insideInlineCode(n, s)) return n
-      if (n.occurrences("~~") % 2 == 1) return "$n~~"
-    } else if (RP.strikeTail.containsMatchIn(n)) {
-      val s = n.lastIndexOf("~~")
-      if (inCode(n, s) || insideInlineCode(n, s)) return n
-      if (n.occurrences("~~") % 2 == 1) return "$n~"
-    }
-    return n
+    val s = n.lastIndexOf("~~")
+    if (s < 0) return n
+    val partial = n.indexOf('~', s + 2)
+    if (partial < 0 && n.onlyMarkersFrom(s + 2)) return n
+    if (partial >= 0 && (partial != n.lastIndex || partial == s + 2)) return n
+    if (inCode(n, s) || insideInlineCode(n, s) || n.occurrences("~~") % 2 != 1) return n
+    return if (partial < 0) "$n~~" else "$n~"
   }
 
   /** `tn`: an open `$$` block is closed */

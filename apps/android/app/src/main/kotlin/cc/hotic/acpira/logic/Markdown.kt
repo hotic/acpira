@@ -86,7 +86,20 @@ object Markdown {
     return parsed
   }
 
-  fun lines(source: String): List<String> = source.replace("\r\n", "\n").split('\n')
+  fun lines(source: String): List<String> {
+    var newline = source.indexOf('\n')
+    if (newline < 0) return listOf(source)
+    val lines = ArrayList<String>()
+    var start = 0
+    while (newline >= 0) {
+      val end = if (newline > start && source[newline - 1] == '\r') newline - 1 else newline
+      lines += source.substring(start, end)
+      start = newline + 1
+      newline = source.indexOf('\n', start)
+    }
+    lines += source.substring(start)
+    return lines
+  }
 
   /** Plain text of inline content (copy, quotes) */
   fun plain(inlines: List<MdInline>): String = buildString { for (i in inlines) plainInto(i, this) }
@@ -107,11 +120,10 @@ object Markdown {
   fun plain(inline: MdInline): String = plain(listOf(inline))
 }
 
-/** The parser's patterns, compiled once: they run on every line of a streamed reply on every pacing tick */
+/** Compile the patterns once; line classification keeps ordinary prose out of the regex engine. */
 private object Patterns {
   val heading = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
   val rule = Regex("""^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
-  val listMarker = Regex("""^( *)([-*+]|\d{1,9}[.)])( +|$)""")
   val tableDelimiter = Regex("""^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$""")
   val autolink = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$""")
   val bareURL = Regex("""(?:https?://|www\.)[^\s<]+""")
@@ -167,7 +179,19 @@ internal class BlockParser(private val lines: List<String>) {
       return n
     }
 
-    fun isBlank(line: String) = line.all { it == ' ' || it == '\t' }
+    fun isBlank(line: String, from: Int = 0): Boolean {
+      for (i in from until line.length) if (line[i] != ' ' && line[i] != '\t') return false
+      return true
+    }
+
+    private fun firstContent(line: String, tabs: Boolean = false): Int {
+      var i = 0
+      while (i < line.length && (line[i] == ' ' || (tabs && line[i] == '\t'))) i++
+      return i
+    }
+
+    private fun isMath(line: String) = line.startsWith("$$", firstContent(line, tabs = true))
+    private fun isQuote(line: String) = line.getOrNull(firstContent(line)) == '>'
 
     /** A fence: its marker run and its language (the info string's first word) */
     fun fence(line: String): Pair<String, String?>? {
@@ -184,22 +208,48 @@ internal class BlockParser(private val lines: List<String>) {
     }
 
     fun heading(line: String): Pair<Int, String>? {
+      val lead = firstContent(line)
+      if (lead > 3 || line.getOrNull(lead) != '#') return null
       val m = Patterns.heading.find(line) ?: return null
       return m.groupValues[1].length to m.groupValues[2]
     }
 
-    fun isRule(line: String) = Patterns.rule.matches(line)
-
-    fun listMarker(line: String): ListMarker? {
-      val m = Patterns.listMarker.find(line) ?: return null
-      val indent = m.groupValues[1].length
-      val marker = m.groupValues[2]
-      val ordered = marker[0].isDigit()
-      val spaces = minOf(maxOf(m.groupValues[3].length, 1), 4)
-      return ListMarker(indent, ordered, if (ordered) marker.dropLast(1).toIntOrNull() ?: 1 else 1, indent + marker.length + spaces)
+    fun isRule(line: String): Boolean {
+      val lead = firstContent(line)
+      if (lead > 3) return false
+      return when (line.getOrNull(lead)) {
+        '*', '-', '_' -> Patterns.rule.matches(line)
+        else -> false
+      }
     }
 
-    fun isTableDelimiter(line: String) = Patterns.tableDelimiter.matches(line) && line.contains('-')
+    fun listMarker(line: String): ListMarker? {
+      val indent = firstContent(line)
+      val first = line.getOrNull(indent) ?: return null
+      val ordered = first in '0'..'9'
+      var number = 1
+      var end = indent + 1
+      if (ordered) {
+        number = first - '0'
+        while (end < line.length && end - indent < 9 && line[end] in '0'..'9') {
+          number = number * 10 + (line[end] - '0')
+          end++
+        }
+        val mark = line.getOrNull(end)
+        if (mark != '.' && mark != ')') return null
+        end++
+      } else if (first != '-' && first != '*' && first != '+') return null
+      var spaces = 0
+      while (spaces < 4 && end + spaces < line.length && line[end + spaces] == ' ') spaces++
+      // Match the former regex's `$`: it also allows a final line separator after an empty item.
+      if (spaces == 0 && end != line.length && (end != line.lastIndex || line[end] !in "\r\u0085\u2028\u2029")) return null
+      return ListMarker(indent, ordered, number, end + maxOf(spaces, 1))
+    }
+
+    fun isTableDelimiter(line: String): Boolean = when (line.getOrNull(firstContent(line, tabs = true))) {
+      '|', ':', '-' -> Patterns.tableDelimiter.matches(line)
+      else -> false
+    }
 
     fun cells(line: String): List<String> {
       var s = line.trim(' ', '\t')
@@ -223,10 +273,10 @@ internal class BlockParser(private val lines: List<String>) {
   /** Whether a line can interrupt a paragraph */
   private fun startsBlock(line: String): Boolean {
     if (fence(line) != null || heading(line) != null || isRule(line)) return true
-    if (line.trimStart(' ').startsWith(">") || line.trim(' ', '\t').startsWith("$$")) return true
+    if (isQuote(line) || isMath(line)) return true
     val m = listMarker(line) ?: return false
     // An ordered list interrupts a paragraph only from 1; an empty item never does
-    return (!m.ordered || m.number == 1) && !isBlank(line.drop(minOf(m.content, line.length)))
+    return (!m.ordered || m.number == 1) && !isBlank(line, m.content)
   }
 
   fun blocks(): List<MdBlock> {
@@ -238,12 +288,13 @@ internal class BlockParser(private val lines: List<String>) {
       starts += i
       val f = fence(line)
       if (f != null) { out += fencedCode(f); continue }
-      if (line.trim(' ', '\t').startsWith("$$")) { out += math(); continue }
+      if (isMath(line)) { out += math(); continue }
       val h = heading(line)
       if (h != null) { out += MdBlock.Heading(h.first, Inline.parse(h.second)); i++; continue }
       if (isRule(line)) { out += MdBlock.Rule; i++; continue }
-      if (line.trimStart(' ').startsWith(">")) { out += quote(); continue }
-      if (listMarker(line) != null) { out += list(); continue }
+      if (isQuote(line)) { out += quote(); continue }
+      val marker = listMarker(line)
+      if (marker != null) { out += list(marker); continue }
       if (i + 1 < lines.size && line.contains('|') && isTableDelimiter(lines[i + 1])) { out += table(); continue }
       val block = paragraph()
       // A paragraph of nothing but `<br>` tags adds no block: a model stuck repeating the tag until its output limit
@@ -264,7 +315,7 @@ internal class BlockParser(private val lines: List<String>) {
       val trimmed = line.trim(' ', '\t')
       if (trimmed.startsWith(marker) && trimmed.all { it == marker[0] }) { i++; break }
       // Strip up to the fence's own indent
-      val drop = minOf(line.count { it == ' ' }, indent)
+      val drop = if (indent == 0) 0 else minOf(line.count { it == ' ' }, indent)
       body += line.drop(drop)
       i++
     }
@@ -306,11 +357,10 @@ internal class BlockParser(private val lines: List<String>) {
     return MdBlock.Quote(BlockParser(inner).blocks())
   }
 
-  private fun list(): MdBlock {
-    val first = listMarker(lines[i])!!
+  private fun list(first: ListMarker): MdBlock {
     val items = ArrayList<List<MdBlock>>()
+    var m = first
     while (i < lines.size) {
-      val m = listMarker(lines[i]) ?: break
       if (m.ordered != first.ordered || m.indent >= first.content || m.indent > first.indent + 3) break
       // The item's first line, dedented to its content column
       val body = arrayListOf(lines[i].drop(minOf(m.content, lines[i].length)))
@@ -333,7 +383,9 @@ internal class BlockParser(private val lines: List<String>) {
       var j = i
       while (j < lines.size && isBlank(lines[j])) j++
       val next = if (j < lines.size) listMarker(lines[j]) else null
-      if (next != null && next.ordered == first.ordered && next.indent < first.content) i = j else break
+      if (next == null || next.ordered != first.ordered || next.indent >= first.content) break
+      i = j
+      m = next
     }
     return MdBlock.ListBlock(first.ordered, first.number, items)
   }
@@ -362,13 +414,16 @@ internal class BlockParser(private val lines: List<String>) {
   }
 
   private fun paragraph(): MdBlock.Paragraph {
-    val text = arrayListOf(lines[i])
-    i++
-    while (i < lines.size && !isBlank(lines[i]) && !startsBlock(lines[i])) {
-      if (i + 1 < lines.size && lines[i].contains('|') && isTableDelimiter(lines[i + 1])) break
-      text += lines[i]; i++
+    val first = lines[i++].trimStart(' ')
+    var joined: StringBuilder? = null
+    while (i < lines.size) {
+      val line = lines[i]
+      if (isBlank(line) || startsBlock(line) || (i + 1 < lines.size && line.contains('|') && isTableDelimiter(lines[i + 1]))) break
+      val builder = joined ?: StringBuilder(first).also { joined = it }
+      builder.append('\n').append(line, firstContent(line), line.length)
+      i++
     }
-    return MdBlock.Paragraph(Inline.parse(text.joinToString("\n") { it.trimStart(' ') }))
+    return MdBlock.Paragraph(Inline.parse(joined?.toString() ?: first))
   }
 }
 

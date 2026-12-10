@@ -99,7 +99,13 @@ class Graphemes private constructor() {
   }
 }
 
-private fun standaloneUnit(ch: Char) = ch < '\u0300' && ch != '\r'
+// These Han and punctuation ranges contain only standalone grapheme units. Leave combining marks, Hangul Jamo,
+// variation selectors, and surrogate pairs to BreakIterator, including when one extends the last cluster.
+private fun standaloneUnit(ch: Char) = when (ch.code) {
+  in 0..0x02FF -> ch != '\r'
+  in 0x3000..0x3029, in 0x3400..0x4DBF, in 0x4E00..0x9FFF, in 0xFF01..0xFF60 -> true
+  else -> false
+}
 
 private fun hasStandaloneUnits(text: String, from: Int): Boolean {
   for (i in from until text.length) if (!standaloneUnit(text[i])) return false

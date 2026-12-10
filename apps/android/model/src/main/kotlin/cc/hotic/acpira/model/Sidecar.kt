@@ -180,8 +180,26 @@ sealed interface SidecarMsg {
     /** The `type` literals this build reads */
     val types = listOf("helloOk", "helloReject", "hostMessage", "platformRequest", "shutdownOk")
 
+    private const val HOST_HEADER = "{\"type\":\"hostMessage\",\"viewId\":\""
+    private const val INIT_HEADER = "\",\"message\":{\"type\":\"init\","
+
     /** One envelope line; throws when it is not JSON or a known envelope misses what it must carry */
     fun decode(line: String, json: Json = WireJson): SidecarMsg {
+      // The engine emits compact tagged envelopes. Decode init's large session list straight from the wire,
+      // without a JsonElement tree. Reordered or otherwise different envelopes use the usual dispatcher.
+      if (line.startsWith(HOST_HEADER)) {
+        val endOfId = line.indexOf('"', HOST_HEADER.length)
+        if (endOfId >= 0 && line.startsWith(INIT_HEADER, endOfId)) {
+          val init = try {
+            json.decodeFromString(InitEnvelope.serializer(), line)
+          } catch (_: IllegalArgumentException) {
+            null
+          }
+          if (init != null && init.type == "hostMessage" && init.message.type == "init") {
+            return HostMessage(init.viewId, HostMsg.Init(init.message.state))
+          }
+        }
+      }
       val obj = json.parseToJsonElement(line).jsonObject
       return when (val type = obj.string("type")) {
         "helloOk" -> HelloOkMsg(json.decodeFromJsonElement(HelloOk.serializer(), obj))
@@ -210,4 +228,9 @@ sealed interface SidecarMsg {
       }
     }
   }
+}
+
+@Serializable
+private data class InitEnvelope(val type: String, val viewId: String, val message: Push) {
+  @Serializable data class Push(val type: String, val state: InitState)
 }
