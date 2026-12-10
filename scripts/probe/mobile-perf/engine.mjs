@@ -305,22 +305,40 @@ export async function launchEngine({ engineBin, fakeAgentPath, seedFn, keep = fa
     if (stderr.length < 40) stderr.push(chunk.toString('utf8'));
   });
 
-  // Wait for TCP listen on enginePort.
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`acpira --ws exited early (${child.exitCode}): ${stderr.join('')}`);
+  const killAndClean = () => {
+    if (child.exitCode === null) {
+      try { child.kill('SIGKILL'); } catch {}
     }
-    const ok = await new Promise(res => {
-      const sock = createConnection({ host: '127.0.0.1', port: enginePort });
-      sock.once('connect', () => { sock.destroy(); res(true); });
-      sock.once('error', () => { sock.destroy(); res(false); });
-    });
-    if (ok) break;
-    await sleep(50);
-  }
+    if (!keep) {
+      try { rmSync(root, { recursive: true, force: true, maxRetries: 3 }); } catch {}
+    }
+  };
 
-  const proxy = await startWireProxy(enginePort);
+  let proxy;
+  try {
+    // Wait for TCP listen on enginePort.
+    const deadline = Date.now() + 15_000;
+    let listening = false;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        throw new Error(`acpira --ws exited early (${child.exitCode}): ${stderr.join('')}`);
+      }
+      const ok = await new Promise(res => {
+        const sock = createConnection({ host: '127.0.0.1', port: enginePort });
+        sock.once('connect', () => { sock.destroy(); res(true); });
+        sock.once('error', () => { sock.destroy(); res(false); });
+      });
+      if (ok) { listening = true; break; }
+      await sleep(50);
+    }
+    if (!listening) {
+      throw new Error(`acpira --ws failed to listen on port ${enginePort} within 15s: ${stderr.join('')}`);
+    }
+    proxy = await startWireProxy(enginePort);
+  } catch (err) {
+    killAndClean();
+    throw err;
+  }
 
   return {
     root,

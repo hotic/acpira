@@ -58,8 +58,9 @@ export function getMobileScenarioCases(manifest = loadSeedManifest()) {
       'pipeline.renderWorkTotalMs',
       'pipeline.renderWorkP95Ms',
       'pipeline.renderWorkMaxMs',
+      'pipeline.interactP95Ms',
     ],
-    ['finalTextHash', 'tailMarker', 'noUnexpectedResync'],
+    ['finalTextHash', 'tailMarker', 'noUnexpectedResync', 'interactionExecuted'],
   );
 
   for (const shape of manifest.scenarios['history-open'].shapes) {
@@ -75,7 +76,7 @@ export function getMobileScenarioCases(manifest = loadSeedManifest()) {
         'stage.loadEarlierP95Ms',
         'stage.renderWorkMs',
       ],
-      ['tailMarker', 'earlierWindowPresent', 'globalTurnIndex', 'noUnexpectedResync'],
+      ['tailMarker', 'earlierWindowPresent', 'globalTurnIndex', 'noUnexpectedResync', 'visibleParsed'],
     );
   }
 
@@ -189,8 +190,11 @@ export function validateCalibration(calibration, { platform, run, metrics = [] }
     return { valid: false, errors: ['Invalid or unlocked A/A calibration'] };
   }
   if ((platform && platform !== c.platform) || (run && (run.platform !== c.platform
-    || run.seedManifestHash !== c.seedManifestHash || run.envInfo?.referenceMachine !== c.referenceMachine))) {
-    errors.push('Calibration does not match platform, reference machine or fixture manifest');
+    || run.seedManifestHash !== c.seedManifestHash
+    || run.envInfo?.referenceMachine !== c.referenceMachine
+    || (c.gitCommit && run.gitCommit !== c.gitCommit)
+    || (c.engineSha256 && run.engineSha256 !== c.engineSha256)))) {
+    errors.push('Calibration does not match platform, baseline commit, engine binary, reference machine or fixture manifest');
   }
   for (const name of new Set([...metrics, ...Object.keys(c.metrics)])) {
     const t = c.metrics[name];

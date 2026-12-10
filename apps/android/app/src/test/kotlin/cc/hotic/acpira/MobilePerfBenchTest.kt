@@ -29,8 +29,10 @@ import cc.hotic.acpira.sync.SessionFeed
 import cc.hotic.acpira.sync.WebSocketTransport
 import cc.hotic.acpira.sync.applySessionPatch
 import cc.hotic.acpira.ui.StreamParse
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -261,10 +264,29 @@ class MobilePerfBenchTest {
     return (System.nanoTime() - t0) / 1_000_000.0
   }
 
-  private fun renderSettledHistory(view: SessionView): Double {
+  /** Materialize deferred static slice blocks (when present on candidate builds) so visible-page parse cost is timed. */
+  private fun materializeVisibleBlocks(blocks: List<Any>, inspectHead: Boolean): Int {
+    if (blocks.isEmpty()) return 0
+    val visible = if (inspectHead) blocks.take(2) else blocks.takeLast(2)
+    var count = 0
+    for (b in visible) {
+      if (b.javaClass.simpleName == "Slice") {
+        val m = b.javaClass.methods.firstOrNull { it.name == "blocks" && it.parameterCount == 0 }
+        val inner = (m?.invoke(b) as? List<*>) ?: emptyList<Any>()
+        count += inner.size
+      } else {
+        count += 1
+      }
+    }
+    return count
+  }
+
+  private fun renderSettledHistory(view: SessionView, inspectHead: Boolean = false): Pair<Double, Int> {
     val t0 = System.nanoTime()
-    // Render the last 6 visible turns in the viewport, matching Compose LazyColumn initial measure.
-    val visibleTurns = view.turns.takeLast(6)
+    // Render visible viewport agent turns (tail on open/warm switch, head on loadEarlier), including visible slice parsing.
+    val agentTurns = view.turns.filterIsInstance<AgentTurn>()
+    val visibleTurns = if (inspectHead) agentTurns.take(4) else agentTurns.takeLast(6)
+    var parsedVisible = 0
     for (turn in visibleTurns) {
       if (turn is AgentTurn) {
         val shown = displayTurn(turn, absorbedNotices(turn))
@@ -273,12 +295,15 @@ class MobilePerfBenchTest {
           val split = splitCodexBlocks(sec.blocks)
           groupProcess(split.process)
           for (tb in split.reply) {
-            if (tb.markdown.isNotBlank()) Markdown.parseCached(tb.markdown.trim('\n'))
+            if (tb.markdown.isNotBlank()) {
+              val blocks = Markdown.parseCached(tb.markdown.trim('\n'))
+              parsedVisible += materializeVisibleBlocks(blocks, inspectHead)
+            }
           }
         }
       }
     }
-    return (System.nanoTime() - t0) / 1_000_000.0
+    return ((System.nanoTime() - t0) / 1_000_000.0) to parsedVisible
   }
 
   private suspend fun waitUntil(label: String, timeoutMs: Long = 30_000L, cond: () -> Boolean) {
@@ -294,6 +319,7 @@ class MobilePerfBenchTest {
     val client: EngineClient,
     val spy: SpyTransport,
     val feed: SessionFeed,
+    val feedDispatcher: CoroutineDispatcher,
     val scope: CoroutineScope,
     val job: Job,
     @Volatile var synced: Boolean = false,
@@ -302,6 +328,7 @@ class MobilePerfBenchTest {
     @Volatile var summaries: List<SessionSummary> = emptyList(),
     @Volatile var engineListRev: Int? = 0,
     @Volatile var currentView: SessionView? = null,
+    @Volatile var catchingUp: String? = null,
     @Volatile var initMs: Double = 0.0,
     val eventsSeen: MutableList<String> = CopyOnWriteArrayList(),
     val listPatchTimes: MutableList<Double> = CopyOnWriteArrayList(),
@@ -313,6 +340,7 @@ class MobilePerfBenchTest {
     }
   }
 
+  @OptIn(ExperimentalCoroutinesApi::class)
   private fun startClient(
     spec: Spec,
     captureOnStart: Boolean = false,
@@ -327,7 +355,9 @@ class MobilePerfBenchTest {
     )
     val client = EngineClient(spy, hello)
     val feed = SessionFeed()
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Single-threaded dispatcher serializes every mutable SessionFeed access (receive + select).
+    val feedDispatcher = Dispatchers.Default.limitedParallelism(1)
+    val scope = CoroutineScope(SupervisorJob() + feedDispatcher)
     lateinit var holder: LiveClient
     val tStart = System.nanoTime()
     val eventsSeen = CopyOnWriteArrayList<String>()
@@ -345,6 +375,7 @@ class MobilePerfBenchTest {
                 holder.summaries = msg.state.sessions
                 holder.engineListRev = 0
                 val out = feed.receive(msg)
+                holder.catchingUp = feed.views.catchingUp
                 if (out is SessionFeed.Outcome.Show) holder.currentView = out.view
                 holder.synced = true
               }
@@ -368,7 +399,9 @@ class MobilePerfBenchTest {
                 holder.listPatchTimes.add((System.nanoTime() - t0) / 1_000_000.0)
               }
               is HostMsg.Session, is HostMsg.Patch, is HostMsg.Earlier, HostMsg.NoSession -> {
-                when (val out = feed.receive(msg)) {
+                val out = feed.receive(msg)
+                holder.catchingUp = feed.views.catchingUp
+                when (out) {
                   is SessionFeed.Outcome.Show -> {
                     holder.currentView = out.view
                     out.view?.let { onViewUpdate?.invoke(it) }
@@ -387,7 +420,7 @@ class MobilePerfBenchTest {
         eventsSeen.add("ERR:${t.javaClass.simpleName}:${t.message}")
       }
     }
-    holder = LiveClient(client, spy, feed, scope, job, eventsSeen = eventsSeen)
+    holder = LiveClient(client, spy, feed, feedDispatcher, scope, job, eventsSeen = eventsSeen)
     client.post(readyMessage(spec))
     client.start(scope)
     return holder
@@ -400,11 +433,34 @@ class MobilePerfBenchTest {
     val measuring = AtomicBoolean(false)
     val settled = AtomicBoolean(false)
     val renderSamples = CopyOnWriteArrayList<Double>()
+    val interactSamples = CopyOnWriteArrayList<Double>()
+    val pushCounter = AtomicInteger(0)
     val marker = spec.expectedMarker.orEmpty()
 
     val live = startClient(spec) { view ->
       if (!measuring.get()) return@startClient
       renderSamples.add(renderStreamPass(view, pacer, parse, simTime))
+      val n = pushCounter.incrementAndGet()
+      // For stream-interact, execute deterministic mid-stream UI interaction work (rebuild turn folding + extract plain text).
+      if (spec.scenario == "stream-interact" && n % 10 == 0) {
+        val ti0 = System.nanoTime()
+        val last = view.turns.lastOrNull() as? AgentTurn
+        if (last != null) {
+          val shown = displayTurn(last, absorbedNotices(last))
+          val sections = splitPlanSections(shown.blocks, emptySet())
+          val split = sections.lastOrNull()?.let { splitCodexBlocks(it.blocks) }
+          if (split != null) groupProcess(split.process)
+          val visible = pacer.visible
+          val blocks = if (visible.isNotBlank()) parse(visible) else emptyList()
+          var chars = 0
+          for (b in blocks.takeLast(3)) {
+            if (b is cc.hotic.acpira.logic.MdBlock.Paragraph) chars += Markdown.plain(b.inlines).length
+            else if (b is cc.hotic.acpira.logic.MdBlock.Code) chars += b.text.length
+          }
+          if (chars < 0) error("unreachable")
+        }
+        interactSamples.add((System.nanoTime() - ti0) / 1_000_000.0)
+      }
       if (!view.running && collectReplyText(view).contains(marker)) {
         settled.set(true)
       }
@@ -461,18 +517,24 @@ class MobilePerfBenchTest {
       assertions["tailMarker"] = finalText.contains(marker)
       assertions["noUnexpectedResync"] = resyncs == 0
       if (spec.scenario == "stream-append") assertions.putAll(syncUnitAssertions())
+      if (spec.scenario == "stream-interact") assertions["interactionExecuted"] = interactSamples.size >= 5
+
+      val pipeline = LinkedHashMap<String, Double>()
+      pipeline["pushCount"] = renderSamples.size.toDouble()
+      pipeline["decodeApplyTotalMs"] = decodeSamples.sum()
+      pipeline["decodeApplyP95Ms"] = quantile(decodeSamples, 0.95)
+      pipeline["renderWorkTotalMs"] = renderSamples.sum()
+      pipeline["renderWorkP95Ms"] = quantile(renderSamples, 0.95)
+      pipeline["renderWorkMaxMs"] = renderSamples.maxOrNull() ?: 0.0
+      if (spec.scenario == "stream-interact") {
+        pipeline["interactCount"] = interactSamples.size.toDouble()
+        pipeline["interactP95Ms"] = quantile(interactSamples, 0.95)
+      }
+      pipeline["resyncCount"] = resyncs.toDouble()
 
       return Output(
         wire = mapOf("downBytes" to wire.downBytes.toDouble(), "upBytes" to wire.upBytes.toDouble()),
-        pipeline = mapOf(
-          "pushCount" to renderSamples.size.toDouble(),
-          "decodeApplyTotalMs" to decodeSamples.sum(),
-          "decodeApplyP95Ms" to quantile(decodeSamples, 0.95),
-          "renderWorkTotalMs" to renderSamples.sum(),
-          "renderWorkP95Ms" to quantile(renderSamples, 0.95),
-          "renderWorkMaxMs" to (renderSamples.maxOrNull() ?: 0.0),
-          "resyncCount" to resyncs.toDouble(),
-        ),
+        pipeline = pipeline,
         correctnessAssertions = assertions,
       )
     } finally {
@@ -493,7 +555,7 @@ class MobilePerfBenchTest {
       live.client.post(WebviewMsg.SelectSession(targetId))
       waitUntil("cold open") { live.currentView?.id == targetId && live.currentView!!.turns.isNotEmpty() }
       val coldView = live.currentView!!
-      val coldRenderMs = renderSettledHistory(coldView)
+      val (coldRenderMs, coldParsed) = renderSettledHistory(coldView, inspectHead = false)
       val coldOpenMs = (System.nanoTime() - tCold0) / 1_000_000.0
       val coldWire = proxyCall(spec.controlPort, "/stats")
 
@@ -501,6 +563,7 @@ class MobilePerfBenchTest {
       val earlierPresent = coldView.earlier != null && (coldView.earlier!!.turns > 0 || coldView.earlier!!.blocks > 0)
       val lastGlobalIdx = (coldView.earlier?.turns ?: 0) + coldView.turns.size - 1
       val globalTurnIndexOk = lastGlobalIdx == (spec.expectedTurnCount ?: -1) - 1
+      var visibleParsedOk = coldParsed > 0
 
       val earlierTimes = ArrayList<Double>()
       repeat(3) {
@@ -514,21 +577,30 @@ class MobilePerfBenchTest {
           val next = live.currentView ?: return@waitUntil false
           next.turns.size > prevTurns || (next.earlier?.blocks ?: 0) < prevBlocks || next.earlier == null
         }
-        live.currentView?.let { renderSettledHistory(it) }
+        live.currentView?.let {
+          val (_, parsed) = renderSettledHistory(it, inspectHead = true)
+          if (parsed <= 0) visibleParsedOk = false
+        }
         earlierTimes.add((System.nanoTime() - t0) / 1_000_000.0)
       }
 
-      // Switch to sibling, then back to target (warm switch via SessionViews cache).
+      // Switch to sibling, then back to target (warm switch via SessionViews cache on serialized feedDispatcher).
       live.client.post(WebviewMsg.SelectSession(siblingId))
       waitUntil("open sibling") { live.currentView?.id == siblingId && live.currentView!!.turns.isNotEmpty() }
 
       proxyCall(spec.controlPort, "/reset")
       val resyncBeforeWarm = live.spy.resyncs.get()
       val tWarm0 = System.nanoTime()
-      live.feed.select(targetId)?.let { live.currentView = it }
+      withContext(live.feedDispatcher) {
+        live.feed.select(targetId)?.let { live.currentView = it }
+        live.catchingUp = live.feed.views.catchingUp
+      }
       live.client.post(WebviewMsg.SelectSession(targetId))
-      waitUntil("warm switch") { live.currentView?.id == targetId && live.feed.views.catchingUp == null }
-      live.currentView?.let { renderSettledHistory(it) }
+      waitUntil("warm switch") { live.currentView?.id == targetId && live.catchingUp == null }
+      live.currentView?.let {
+        val (_, parsed) = renderSettledHistory(it, inspectHead = false)
+        if (parsed <= 0) visibleParsedOk = false
+      }
       val warmSwitchMs = (System.nanoTime() - tWarm0) / 1_000_000.0
       val warmWire = proxyCall(spec.controlPort, "/stats")
       val totalResyncs = live.spy.resyncs.get()
@@ -546,6 +618,7 @@ class MobilePerfBenchTest {
           "tailMarker" to tailText.contains(spec.expectedMarker.orEmpty()),
           "earlierWindowPresent" to earlierPresent,
           "globalTurnIndex" to globalTurnIndexOk,
+          "visibleParsed" to visibleParsedOk,
           "noUnexpectedResync" to (totalResyncs == 0),
         ),
       )

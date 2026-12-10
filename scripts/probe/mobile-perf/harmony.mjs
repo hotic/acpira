@@ -150,20 +150,16 @@ export const TransitionEffect = { OPACITY: { animation() { return {}; } } };
 export default {};
 `;
 
-/** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM module in tempDir. */
-async function loadHarmonyModules(repoRoot) {
-  const etsRoot = join(repoRoot, 'apps/harmony/entry/src/main/ets');
-  const genAssets = join(etsRoot, 'generated/Assets.generated.ets');
-  if (!existsSync(genAssets)) {
-    mkdirSync(dirname(genAssets), { recursive: true });
-    writeFileSync(genAssets, [
-      'export const I18N: Map<string, string> = new Map<string, string>();',
-      'export const FIXTURES: Map<string, string> = new Map<string, string>();',
-      'export const DEV_ENGINE = ""; export const DEV_PROMPT = ""; export const DEV_NEARBY = "";',
-      'export const PREVIEW_FIXTURE = ""; export const PREVIEW_OPEN = false; export const PREVIEW_FRAME = 0;',
-    ].join('\n'));
-  }
+const GEN_ASSETS_STUB = [
+  'export const I18N: Map<string, string> = new Map<string, string>();',
+  'export const FIXTURES: Map<string, string> = new Map<string, string>();',
+  'export const DEV_ENGINE = ""; export const DEV_PROMPT = ""; export const DEV_NEARBY = "";',
+  'export const PREVIEW_FIXTURE = ""; export const PREVIEW_OPEN = false; export const PREVIEW_FRAME = 0;',
+].join('\n');
 
+/** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM bundle in tempDir. */
+async function buildHarmonyBundle(repoRoot) {
+  const etsRoot = join(repoRoot, 'apps/harmony/entry/src/main/ets');
   const work = mkdtempSync(join(tmpdir(), 'acpira-mperf-ohos-'));
   const entry = join(work, 'entry.ts');
   writeFileSync(entry, `
@@ -197,6 +193,12 @@ async function loadHarmonyModules(repoRoot) {
       build.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
       build.onResolve({ filter: /libacpira_mobile_ohos/ }, args => ({ path: args.path, namespace: 'ohos-kit' }));
       build.onLoad({ filter: /.*/, namespace: 'ohos-kit' }, () => ({ contents: KIT_STUB, loader: 'js' }));
+      build.onResolve({ filter: /generated\/Assets\.generated/ }, args => {
+        const real = resolve(args.resolveDir, args.path.endsWith('.ets') ? args.path : `${args.path}.ets`);
+        if (existsSync(real)) return { path: real, namespace: 'arkts' };
+        return { path: 'Assets.generated.ets', namespace: 'ohos-gen-assets' };
+      });
+      build.onLoad({ filter: /.*/, namespace: 'ohos-gen-assets' }, () => ({ contents: GEN_ASSETS_STUB, loader: 'ts' }));
       build.onResolve({ filter: /^\./ }, args => {
         const base = resolve(args.resolveDir, args.path);
         for (const ext of ['', '.ets', '.ts']) {
@@ -225,9 +227,11 @@ async function loadHarmonyModules(repoRoot) {
     logLevel: 'silent',
   });
 
-  const mod = await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`);
+  const baseUrl = pathToFileURL(outFile).href;
+  let seq = 0;
   return {
-    mod,
+    /** Load a fresh module instance per trial so module-level caches never leak across rounds. */
+    async fresh() { return import(`${baseUrl}?round=${++seq}&t=${Date.now()}`); },
     cleanup() { rmSync(work, { recursive: true, force: true }); },
   };
 }
@@ -283,33 +287,77 @@ function collectReplyText(view) {
   return (last.blocks ?? []).filter(b => b.type === 'text').map(b => b.markdown ?? '').join('');
 }
 
-function measureRenderPass(mod, model, rowSource, proseInstances, view) {
+/** Materialize a lazy slice block into rendered AST blocks when present on candidate builds. */
+function materializeBlock(mod, b) {
+  if (b && b.kind === 'slice' && typeof mod.MarkdownMod.parseMarkdownSlice === 'function') {
+    return mod.MarkdownMod.parseMarkdownSlice(b);
+  }
+  return [b];
+}
+
+function measureRenderPass(mod, model, rowSource, proseInstances, view, { parseVisible = false, inspectHead = false } = {}) {
   const t0 = performance.now();
   model.thread.follow(view);
   const rows = mod.TurnViewsMod.buildThreadRows(view, model.thread.subagents, []);
   rowSource.replace(rows, r => r.key);
-  // Render active streaming blocks (or settled unsplit blocks) through Harmony's real Prose pipeline.
-  const turns = view?.turns ?? [];
-  const lastTurn = turns[turns.length - 1];
-  if (lastTurn && lastTurn.role === 'agent') {
-    const textBlocks = (lastTurn.blocks ?? []).filter(b => b.type === 'text');
-    for (let i = 0; i < textBlocks.length; i++) {
-      const tb = textBlocks[i];
-      const key = `${view.id}:${turns.length - 1}:${i}`;
-      let prose = proseInstances.get(key);
-      if (!prose) {
-        prose = new mod.ProseMod.Prose();
-        proseInstances.set(key, prose);
-      }
-      prose.markdown = tb.markdown ?? '';
-      prose.streaming = tb.streaming === true;
-      const blocks = prose.blocks;
+  let visibleParsedCount = 0;
+
+  if (parseVisible) {
+    // Parse visible viewport agent/reply rows (tail on open/warm-switch, head when loadEarlier prepends) including lazy slices.
+    const replyRows = rows.filter(r => (r?.piece?.blocks?.length ?? 0) > 0 || r?.turn?.role === 'agent');
+    const visible = inspectHead ? replyRows.slice(0, 6) : replyRows.slice(-6);
+    for (const row of visible) {
+      const blocks = row?.piece?.blocks ?? [];
       for (const b of blocks) {
-        if (b.kind === 'code') mod.ProseMod.codeRuns(b.text, b.lang);
+        const realized = materializeBlock(mod, b);
+        visibleParsedCount += realized.length;
+        for (const rb of realized) {
+          if (rb?.kind === 'code') mod.ProseMod.codeRuns(rb.text, rb.lang);
+        }
+      }
+      if (!blocks.length && row?.turn?.role === 'agent') {
+        for (const tb of (row.turn.blocks ?? []).filter(x => x.type === 'text')) {
+          const prose = new mod.ProseMod.Prose();
+          prose.markdown = tb.markdown ?? '';
+          prose.streaming = tb.streaming === true;
+          const pBlocks = prose.blocks ?? [];
+          const pick = inspectHead ? pBlocks.slice(0, 2) : pBlocks.slice(-2);
+          for (const b of pick) {
+            const realized = materializeBlock(mod, b);
+            visibleParsedCount += realized.length;
+            for (const rb of realized) {
+              if (rb?.kind === 'code') mod.ProseMod.codeRuns(rb.text, rb.lang);
+            }
+          }
+        }
+      }
+    }
+  } else {
+    // Render active streaming blocks through Harmony's real Prose pipeline.
+    const turns = view?.turns ?? [];
+    const lastTurn = turns[turns.length - 1];
+    if (lastTurn && lastTurn.role === 'agent') {
+      const textBlocks = (lastTurn.blocks ?? []).filter(b => b.type === 'text');
+      for (let i = 0; i < textBlocks.length; i++) {
+        const tb = textBlocks[i];
+        const key = `${view.id}:${turns.length - 1}:${i}`;
+        let prose = proseInstances.get(key);
+        if (!prose) {
+          prose = new mod.ProseMod.Prose();
+          proseInstances.set(key, prose);
+        }
+        prose.markdown = tb.markdown ?? '';
+        prose.streaming = tb.streaming === true;
+        if ('streamBlock' in prose) prose.streamBlock = tb;
+        const blocks = prose.blocks;
+        visibleParsedCount += blocks.length;
+        for (const b of blocks) {
+          if (b.kind === 'code') mod.ProseMod.codeRuns(b.text, b.lang);
+        }
       }
     }
   }
-  return performance.now() - t0;
+  return { ms: performance.now() - t0, visibleParsedCount, rowCount: rows.length };
 }
 
 /** Verify 64-bit mirror rev, bad-base recovery, and window-mismatch guard on Harmony's real Wire.applySessionPatch. */
@@ -342,13 +390,14 @@ function runSyncUnitAssertions(mod) {
 }
 
 export async function runHarmonySuite({ repoRoot = REPO, engineBin, fakeAgentPath, cases, rounds, onSample }) {
-  const loaded = await loadHarmonyModules(repoRoot);
-  const { mod } = loaded;
-  const syncAssertions = runSyncUnitAssertions(mod);
+  const bundle = await buildHarmonyBundle(repoRoot);
 
   try {
     for (const spec of cases) {
       for (let r = 0; r < rounds; r++) {
+        // Fresh module instance per round so module-level caches never bleed across independent rounds.
+        const mod = await bundle.fresh();
+        const syncAssertions = runSyncUnitAssertions(mod);
         const pairId = `${spec.caseId}#r${r}`;
         const trialId = `harmony-${spec.scenario}-${spec.caseId}-r${r}-${randomUUID().slice(0, 8)}`;
 
@@ -394,31 +443,33 @@ export async function runHarmonySuite({ repoRoot = REPO, engineBin, fakeAgentPat
       }
     }
   } finally {
-    loaded.cleanup();
+    bundle.cleanup();
   }
 }
 
 function attachModel(mod, engine, onHostMessage) {
   const model = new mod.AppModelMod.AppModel();
   let lastFrameDecodeMs = 0;
-  let lastMsg = null;
+  let frameMsgs = [];
   const transport = new NodeWsTransport(engine.proxyPort, engine.token);
   const origStart = transport.start.bind(transport);
   transport.start = (handlers) => {
     const origFrame = handlers.frame;
     handlers.frame = (text) => {
       const t0 = performance.now();
-      lastMsg = null;
+      frameMsgs = [];
       origFrame(text);
       const totalMs = performance.now() - t0;
       lastFrameDecodeMs = totalMs;
-      if (lastMsg) onHostMessage?.(lastMsg, totalMs);
+      // Report every envelope decoded in the frame (sharing frame decode time across its envelopes).
+      const perMsgMs = frameMsgs.length > 0 ? totalMs / frameMsgs.length : totalMs;
+      for (const msg of frameMsgs) onHostMessage?.(msg, perMsgMs);
     };
     origStart(handlers);
   };
   const origReceive = model.receive.bind(model);
   model.receive = (msg) => {
-    lastMsg = msg;
+    frameMsgs.push(msg);
     origReceive(msg);
   };
   // Use connectPaired so AppModel executes its real EngineClient + ready() call over our NodeWsTransport.
@@ -429,10 +480,12 @@ function attachModel(mod, engine, onHostMessage) {
 async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trialId, syncAssertions }) {
   const decodeApplySamples = [];
   const renderSamples = [];
+  const interactSamples = [];
   let fullReloads = 0;
   let incrementalChanges = 0;
   let measuring = false;
   let settled = false;
+  let pushCounter = 0;
 
   const rowSource = new mod.LazyMod.LazyDataSource();
   rowSource.registerDataChangeListener({
@@ -455,7 +508,26 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
     if (msg.type === 'session' || msg.type === 'sessionPatch') {
       decodeApplySamples.push(applyMs);
       if (model.view) {
-        renderSamples.push(measureRenderPass(mod, model, rowSource, proseInstances, model.view));
+        const pass = measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+        renderSamples.push(pass.ms);
+        pushCounter++;
+        // For stream-interact, execute deterministic mid-stream UI interactions (toggle reveal + rebuild rows + plain extract).
+        if (spec.scenario === 'stream-interact' && pushCounter % 10 === 0) {
+          const ti0 = performance.now();
+          const lastIdx = Math.max(0, model.view.turns.length - 1);
+          model.thread.toggleReveal(lastIdx);
+          const interactRows = mod.TurnViewsMod.buildThreadRows(model.view, model.thread.subagents, []);
+          const lastProse = proseInstances.values().next().value;
+          const tailBlocks = lastProse?.blocks ?? [];
+          let chars = 0;
+          for (const b of tailBlocks.slice(-3)) {
+            if (b?.inlines) chars += mod.MarkdownMod.plainInline(b.inlines).length;
+            else if (b?.text) chars += b.text.length;
+          }
+          model.thread.toggleReveal(lastIdx);
+          if (interactRows.length < 0 || chars < 0) throw new Error('unreachable');
+          interactSamples.push(performance.now() - ti0);
+        }
         if (!model.view.running && collectReplyText(model.view).includes(fixture.expectedMarkers[0])) {
           settled = true;
         }
@@ -492,6 +564,7 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
       tailMarker: finalText.includes(fixture.expectedMarkers[0]),
       noUnexpectedResync: resyncs === 0,
       ...(spec.scenario === 'stream-append' ? syncAssertions : {}),
+      ...(spec.scenario === 'stream-interact' ? { interactionExecuted: interactSamples.length >= 5 } : {}),
     };
 
     const renderTotal = renderSamples.reduce((a, b) => a + b, 0);
@@ -511,6 +584,10 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
         renderWorkTotalMs: renderTotal,
         renderWorkP95Ms: quantile(renderSamples, 0.95),
         renderWorkMaxMs: renderSamples.length ? Math.max(...renderSamples) : 0,
+        ...(spec.scenario === 'stream-interact' ? {
+          interactCount: interactSamples.length,
+          interactP95Ms: quantile(interactSamples, 0.95),
+        } : {}),
         fullReloadCount: fullReloads,
         incrementalChangeCount: incrementalChanges,
         resyncCount: resyncs,
@@ -526,7 +603,15 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
   const rowSource = new mod.LazyMod.LazyDataSource();
   const proseInstances = new Map();
   let model;
-  const { model: m, transport } = attachModel(mod, engine);
+  let waitingWarmTarget = null;
+  let warmReplyReceived = false;
+  const { model: m, transport } = attachModel(mod, engine, (msg) => {
+    if (!waitingWarmTarget) return;
+    if ((msg.type === 'session' && msg.session?.id === waitingWarmTarget)
+      || (msg.type === 'sessionPatch' && msg.patch?.id === waitingWarmTarget)) {
+      warmReplyReceived = true;
+    }
+  });
   model = m;
 
   try {
@@ -534,13 +619,14 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
     const targetId = engine.seedMeta.sessionId;
     const siblingId = engine.seedMeta.siblingId;
 
-    // 1. Cold open of 10 MiB session from tail window.
+    // 1. Cold open of 10 MiB session from tail window (including visible viewport slice parsing).
     engine.proxy.reset();
     const sentBeforeCold = transport.sentMessages.length;
     const tCold0 = performance.now();
     model.open(targetId);
     await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 30_000, 'cold open tail');
-    const coldRenderMs = measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+    const coldPass = measureRenderPass(mod, model, rowSource, proseInstances, model.view, { parseVisible: true, inspectHead: false });
+    const coldRenderMs = coldPass.ms;
     const coldOpenMs = performance.now() - tCold0;
     const coldWire = engine.proxy.stats();
 
@@ -548,8 +634,9 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
     const earlierPresent = model.view.earlier !== undefined && (model.view.earlier.turns > 0 || model.view.earlier.blocks > 0);
     const lastGlobalIdx = mod.Wire.earlierTurns(model.view) + model.view.turns.length - 1;
     const globalTurnIndexOk = lastGlobalIdx === engine.seedMeta.turnCount - 1;
+    let visibleParsedOk = coldPass.visibleParsedCount > 0;
 
-    // 2. Load earlier (3 pages).
+    // 2. Load earlier (3 pages), parsing the newly revealed top slice(s) on every page.
     const earlierTimes = [];
     for (let page = 0; page < 3; page++) {
       if (model.view.earlier === undefined) break;
@@ -562,20 +649,28 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
         20_000,
         `loadEarlier page ${page}`,
       );
-      measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+      const ep = measureRenderPass(mod, model, rowSource, proseInstances, model.view, { parseVisible: true, inspectHead: true });
+      if (ep.visibleParsedCount <= 0) visibleParsedOk = false;
       earlierTimes.push(performance.now() - t0);
     }
 
-    // 3. Switch to sibling and back (warm switch: tests SessionViews cache & patch vs resync!).
+    // 3. Switch to sibling and back (warm switch: record preview time AND wait for real engine catch-up reply!).
     model.open(siblingId);
     await waitFor(() => model.view?.id === siblingId, 15_000, 'open sibling');
 
     engine.proxy.reset();
     const sentBeforeWarm = transport.sentMessages.length;
+    warmReplyReceived = false;
+    waitingWarmTarget = targetId;
     const tWarm0 = performance.now();
     model.open(targetId);
-    await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm switch back');
-    measureRenderPass(mod, model, rowSource, proseInstances, model.view);
+    await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm preview');
+    const warmPreviewMs = performance.now() - tWarm0;
+    // Wait until the engine's actual session / sessionPatch reply lands and applies before sampling wire bytes!
+    await waitFor(() => warmReplyReceived && model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm engine catch-up');
+    waitingWarmTarget = null;
+    const warmPass = measureRenderPass(mod, model, rowSource, proseInstances, model.view, { parseVisible: true, inspectHead: false });
+    if (warmPass.visibleParsedCount <= 0) visibleParsedOk = false;
     const warmSwitchMs = performance.now() - tWarm0;
     const warmWire = engine.proxy.stats();
     const coldResyncs = transport.sentMessages.slice(sentBeforeCold, sentBeforeWarm).filter(s => s.includes('"type":"resync"')).length;
@@ -592,6 +687,7 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
       stage: {
         coldOpenMs,
         renderWorkMs: coldRenderMs,
+        warmPreviewMs,
         warmSwitchMs,
         loadEarlierP95Ms: quantile(earlierTimes, 0.95),
         warmResyncCount: warmResyncs,
@@ -600,9 +696,8 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
         tailMarker: tailText.includes(engine.seedMeta.tailMarker),
         earlierWindowPresent: earlierPresent,
         globalTurnIndex: globalTurnIndexOk,
-        // Warm switch resync is tracked as a metric + assertion only on unexpected cold resyncs;
-        // note baseline Harmony lacks SessionViews cache so warmResyncCount > 0 is captured in warmSwitchBytes!
-        noUnexpectedResync: coldResyncs === 0,
+        visibleParsed: visibleParsedOk,
+        noUnexpectedResync: coldResyncs === 0 && warmResyncs === 0,
       },
     };
   } finally {

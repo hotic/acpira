@@ -135,7 +135,9 @@ function comparePlatform(platform, base, candidate, { mode, calibrationDir, sele
   let calibration;
   try {
     calibration = loadCalibration(calibrationDir, platform);
-    if (calibration !== undefined) {
+    if (calibrationDir && calibration === undefined) {
+      issues.push({ kind: 'invalid', message: `Missing locked calibration for ${platform} in ${calibrationDir}` });
+    } else if (calibration !== undefined) {
       const checked = validateCalibration(calibration, { platform, run: base?.run, metrics });
       issues.push(...checked.errors.map(message => ({ kind: 'invalid', message })));
     }
@@ -164,6 +166,9 @@ function comparePlatform(platform, base, candidate, { mode, calibrationDir, sele
       issues.push({ kind: 'invalid', message: 'A/B fixture manifests differ' });
     }
     if (mode === 'core') {
+      if (base.run.engineSha256 !== candidate.run.engineSha256) {
+        issues.push({ kind: 'invalid', message: 'A/B engine binaries differ (engineSha256 mismatch)' });
+      }
       for (const key of ['referenceMachine', 'os', 'runtime']) {
         if (base.run.envInfo?.[key] !== candidate.run.envInfo?.[key]) {
           issues.push({ kind: 'invalid', message: `Incomparable A/B environment: ${key}` });
@@ -200,9 +205,9 @@ function comparePlatform(platform, base, candidate, { mode, calibrationDir, sele
       row.metrics[metric] = measure(pairs, metric, { ...defaultTolerance(metric), ...calibration?.metrics[metric] });
     }
     row.guardrailsProven = Object.values(row.metrics).every(m => m.guardrailProven);
-    const anyImproved = Object.values(row.metrics).some(m => m.status === 'improved');
+    // A case is improved ONLY when its primary metric statistically beats noise AND all guardrails are proven.
     row.status = Object.values(row.metrics).some(m => m.status === 'regressed') ? 'regressed'
-      : row.guardrailsProven && (row.metrics[primaryMetric].status === 'improved' || anyImproved) ? 'improved' : 'noise';
+      : row.guardrailsProven && row.metrics[primaryMetric].status === 'improved' ? 'improved' : 'noise';
   }
 
   const scenarios = Object.fromEntries([...new Set(selectedCases.map(spec => spec.scenario))].map(scenario => {
@@ -233,11 +238,16 @@ export function compareRuns({ baseDir, candidateDir, calibrationDir, mode = 'cor
   const issues = [...base.globalIssues.map(i => ({ side: 'base', ...i })), ...candidate.globalIssues.map(i => ({ side: 'candidate', ...i }))];
   if (mode === 'core') {
     for (const [side, { data }] of [['base', base], ['candidate', candidate]]) {
+      const commits = new Set();
       for (const p of targetPlatforms) {
         const run = data.get(p)?.run;
         if (run && run.seedManifestHash !== manifestHash) {
           issues.push({ side, kind: 'invalid', message: `${p}: seedManifestHash does not match manifest` });
         }
+        if (run?.gitCommit) commits.add(run.gitCommit);
+      }
+      if (targetPlatforms.length > 1 && commits.size > 1) {
+        issues.push({ side, kind: 'invalid', message: `${side} mixes different gitCommit hashes across platforms` });
       }
     }
   }
@@ -251,11 +261,15 @@ export function compareRuns({ baseDir, candidateDir, calibrationDir, mode = 'cor
     ...issues.map(i => i.kind),
     ...reports.flatMap(r => [...r.issues.map(i => i.kind), ...Object.values(r.scenarios).map(s => s.status)]),
   ];
-  const anyImproved = reports.some(r => Object.values(r.scenarios).some(s => s.status === 'improved'));
+  const scenarioNames = [...new Set(selectedCases.map(spec => spec.scenario))];
+  const sharedScenarioImproved = scenarioNames.some(sc => reports.every(r => r.scenarios[sc]?.status === 'improved'));
+  const allCalibrated = reports.every(r => r.calibration === 'locked-aa');
   const proven = reports.every(r => r.cases.every(c => c.guardrailsProven === true));
   let verdict = missingPlatform ? 'missing' : severity.slice(0, 4).find(status => allStatuses.includes(status));
-  verdict ??= proven && anyImproved ? 'improved' : 'noise';
-  const recommendation = { missing: 'missing', invalid: 'invalid', fail: 'reject', regressed: 'reject', improved: 'adopt', noise: 'unproven' }[verdict];
+  verdict ??= proven && sharedScenarioImproved && (mode !== 'core' || allCalibrated) ? 'improved' : 'noise';
+  const recommendation = mode !== 'core'
+    ? ({ missing: 'missing', invalid: 'invalid', fail: 'reject', regressed: 'reject', improved: 'observe', noise: 'observe' }[verdict])
+    : ({ missing: 'missing', invalid: 'invalid', fail: 'reject', regressed: 'reject', improved: 'adopt', noise: 'unproven' }[verdict]);
   return { schemaVersion: SCHEMA_VERSION, mode, targetPlatforms, verdict, recommendation, issues, platforms };
 }
 

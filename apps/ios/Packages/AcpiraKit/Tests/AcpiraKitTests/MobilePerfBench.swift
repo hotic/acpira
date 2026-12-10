@@ -246,17 +246,31 @@ struct MobilePerfBench {
     return (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
   }
 
-  private func renderSettledView(_ view: SessionView, splits: LiveReplySplits) -> Double {
+  private func renderSettledView(_ view: SessionView, splits: LiveReplySplits, inspectHead: Bool = false) -> (ms: Double, parsedCount: Int) {
     let t0 = CFAbsoluteTimeGetCurrent()
     let items = threadItems(view, wholeTurns: [], liveSplits: splits)
-    // Exercise visible tail rows' Markdown parsing (last 6 rows, matching initial viewport).
-    for item in items.suffix(6) {
-      if case .agent(let turn, _, _, _, _, _, _, let subagents, let cut, _) = item.kind {
-        let texts = replyTexts(turn, subagents: subagents)
-        _ = replySlices(texts, cut)
+    // Exercise visible viewport agent/reply rows' Markdown parsing (tail 6 on open/warm-switch, head 4 after loadEarlier).
+    let replyItems = items.filter {
+      switch $0.kind {
+      case .agent, .replyPiece: return true
+      default: return false
       }
     }
-    return (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+    let visible = inspectHead ? Array(replyItems.prefix(4)) : Array(replyItems.suffix(6))
+    var parsedCount = 0
+    for item in visible {
+      switch item.kind {
+      case .agent(let turn, _, _, _, _, _, _, let subagents, let cut, _):
+        let texts = replyTexts(turn, subagents: subagents)
+        let slices = replySlices(texts, cut)
+        for sl in slices { parsedCount += sl.segments.count }
+      case .replyPiece(let segments, _, _, _):
+        parsedCount += segments.count
+      default:
+        break
+      }
+    }
+    return ((CFAbsoluteTimeGetCurrent() - t0) * 1000.0, parsedCount)
   }
 
   // MARK: - Scenarios
@@ -290,14 +304,41 @@ struct MobilePerfBench {
 
     var lastRev = model.views[sid]?.rev ?? -1
     var renderSamples: [Double] = []
+    var interactSamples: [Double] = []
+    var pushCounter = 0
+    var streamSettled = false
     let deadline = ContinuousClock.now + .seconds(90)
     while ContinuousClock.now < deadline {
       if let view = model.views[sid], (view.rev ?? -1) != lastRev {
         lastRev = view.rev ?? -1
         renderSamples.append(renderStreamStep(view, splits: splits, pacer: &pacer, parse: parse, simTime: &simTime))
-        if !view.running && collectReplyText(view).contains(marker) { break }
+        pushCounter += 1
+        // For stream-interact, run deterministic mid-stream UI interaction (toggle preOpen + rebuild rows + plain text).
+        if spec.scenario == "stream-interact" && pushCounter % 10 == 0 {
+          let ti0 = CFAbsoluteTimeGetCurrent()
+          let toggled = threadItems(view, preOpen: [.fold, .thought], wholeTurns: [], liveSplits: splits)
+          let visible = pacer.visible
+          let blocks = visible.isEmpty ? [] : parse(visible)
+          var chars = 0
+          for b in blocks.suffix(3) {
+            switch b {
+            case .paragraph(let inlines), .heading(_, let inlines): chars += Markdown.plain(inlines).utf8.count
+            case .code(_, let text): chars += text.utf8.count
+            default: break
+            }
+          }
+          _ = (toggled.count, chars)
+          interactSamples.append((CFAbsoluteTimeGetCurrent() - ti0) * 1000.0)
+        }
+        if !view.running && collectReplyText(view).contains(marker) {
+          streamSettled = true
+          break
+        }
       }
       try await Task.sleep(for: .milliseconds(2))
+    }
+    if !streamSettled {
+      throw NSError(domain: "MobilePerfBench", code: 3, userInfo: [NSLocalizedDescriptionKey: "Stream did not settle within 90s"])
     }
 
     // Flush final settled pass if stream finished.
@@ -312,12 +353,13 @@ struct MobilePerfBench {
     let counts = spy.counts()
 
     // Time exact JSONDecoder + SessionFeed apply cost over the real wire frames captured during the stream.
+    let decoder = JSONDecoder()
     var decodeSamples: [Double] = []
     var shadowFeed = SessionFeed()
     if let baseView { _ = shadowFeed.receive(.session(session: baseView, evicted: nil)) }
     for line in rawLines {
       let t0 = CFAbsoluteTimeGetCurrent()
-      if let envelope = try? JSONDecoder().decode(SidecarMsg.self, from: line),
+      if let envelope = try? decoder.decode(SidecarMsg.self, from: line),
          case .hostMessage(_, let host) = envelope {
         switch host {
         case .session, .sessionPatch:
@@ -336,18 +378,27 @@ struct MobilePerfBench {
     if spec.scenario == "stream-append" {
       for (k, v) in syncUnitAssertions() { assertions[k] = v }
     }
+    if spec.scenario == "stream-interact" {
+      assertions["interactionExecuted"] = interactSamples.count >= 5
+    }
+
+    var pipeline: [String: Double] = [
+      "pushCount": Double(renderSamples.count),
+      "decodeApplyTotalMs": decodeSamples.reduce(0, +),
+      "decodeApplyP95Ms": quantile(decodeSamples, 0.95),
+      "renderWorkTotalMs": renderSamples.reduce(0, +),
+      "renderWorkP95Ms": quantile(renderSamples, 0.95),
+      "renderWorkMaxMs": renderSamples.max() ?? 0,
+      "resyncCount": Double(counts.resync),
+    ]
+    if spec.scenario == "stream-interact" {
+      pipeline["interactCount"] = Double(interactSamples.count)
+      pipeline["interactP95Ms"] = quantile(interactSamples, 0.95)
+    }
 
     return Output(
       wire: ["downBytes": Double(wire.downBytes), "upBytes": Double(wire.upBytes)],
-      pipeline: [
-        "pushCount": Double(renderSamples.count),
-        "decodeApplyTotalMs": decodeSamples.reduce(0, +),
-        "decodeApplyP95Ms": quantile(decodeSamples, 0.95),
-        "renderWorkTotalMs": renderSamples.reduce(0, +),
-        "renderWorkP95Ms": quantile(renderSamples, 0.95),
-        "renderWorkMaxMs": renderSamples.max() ?? 0,
-        "resyncCount": Double(counts.resync),
-      ],
+      pipeline: pipeline,
       stage: nil,
       correctnessAssertions: assertions
     )
@@ -370,7 +421,8 @@ struct MobilePerfBench {
     model.open(targetId)
     try await waitUntil { (model.views[targetId]?.turns.count ?? 0) > 0 }
     let coldView = model.views[targetId]!
-    let coldRenderMs = renderSettledView(coldView, splits: splits)
+    let coldPass = renderSettledView(coldView, splits: splits, inspectHead: false)
+    let coldRenderMs = coldPass.ms
     let coldOpenMs = (CFAbsoluteTimeGetCurrent() - tCold0) * 1000.0
     let coldWire = try await proxyCall(spec.controlPort, "/stats")
 
@@ -378,6 +430,7 @@ struct MobilePerfBench {
     let earlierPresent = coldView.earlier.map { $0.turns > 0 || $0.blocks > 0 } ?? false
     let lastGlobalIdx = coldView.turnBase + coldView.turns.count - 1
     let globalTurnIndexOk = lastGlobalIdx == (spec.expectedTurnCount ?? -1) - 1
+    var visibleParsedOk = coldPass.parsedCount > 0
 
     var earlierTimes: [Double] = []
     for _ in 0..<3 {
@@ -391,7 +444,8 @@ struct MobilePerfBench {
         return next.turns.count > prevTurns || (next.earlier?.blocks ?? 0) < prevBlocks || next.earlier == nil
       }
       if let updated = model.views[targetId] {
-        _ = renderSettledView(updated, splits: splits)
+        let ep = renderSettledView(updated, splits: splits, inspectHead: true)
+        if ep.parsedCount <= 0 { visibleParsedOk = false }
       }
       earlierTimes.append((CFAbsoluteTimeGetCurrent() - t0) * 1000.0)
     }
@@ -407,7 +461,8 @@ struct MobilePerfBench {
     // Wait briefly for engine's catch-up patch/session reply to settle.
     try await waitUntil { model.views[targetId] != nil && link.feed.views.catchingUp == nil }
     if let warmView = model.views[targetId] {
-      _ = renderSettledView(warmView, splits: splits)
+      let wp = renderSettledView(warmView, splits: splits, inspectHead: false)
+      if wp.parsedCount <= 0 { visibleParsedOk = false }
     }
     let warmSwitchMs = (CFAbsoluteTimeGetCurrent() - tWarm0) * 1000.0
     let warmWire = try await proxyCall(spec.controlPort, "/stats")
@@ -427,6 +482,7 @@ struct MobilePerfBench {
         "tailMarker": tailText.contains(spec.expectedMarker ?? ""),
         "earlierWindowPresent": earlierPresent,
         "globalTurnIndex": globalTurnIndexOk,
+        "visibleParsed": visibleParsedOk,
         "noUnexpectedResync": totalResyncs == 0,
       ]
     )
