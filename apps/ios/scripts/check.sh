@@ -39,7 +39,8 @@ results() { [ -n "${ACPIRA_RESULTS:-}" ] && rm -rf "$ACPIRA_RESULTS/$1.xcresult"
 [ -z "${ACPIRA_RESULTS:-}" ] || mkdir -p "$ACPIRA_RESULTS"
 
 echo "== AcpiraKit on macOS"
-(cd "$ios/Packages/AcpiraKit" && swift test)
+# Isolate PairingModelTests from synchronous MainActor parsing suites so its real-clock debounce/timeout assertions stay deterministic
+(cd "$ios/Packages/AcpiraKit" && swift test --skip PairingModelTests && swift test --filter PairingModelTests)
 
 sim_acquire "$sim"
 # Boots the device when it is shut down and waits until it is ready before xcodebuild connects
@@ -49,7 +50,11 @@ echo "== AcpiraKit on $sim"
 # SwiftTerm's build-tool plugin (its version stamp) is never trusted in Xcode on a fresh checkout or machine, and
 # xcodebuild refuses an untrusted plugin; every iOS script passes this flag
 (cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
-  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation $(results package) -quiet test)
+  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
+  -skip-testing:AcpiraKitTests/PairingModelTests $(results package) -quiet test)
+(cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
+  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
+  -only-testing:AcpiraKitTests/PairingModelTests $(results package-pairing) -quiet test)
 
 echo "== Acpira app on $sim"
 # Disable simulator cloning so the hosted app tests run on the already-booted simulator instead of cold-booting a clone
