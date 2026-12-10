@@ -292,6 +292,19 @@ struct MobilePerfBench {
     var pacer = StreamPacer(streaming: true)
     let parse = StreamParse()
     var simTime = 1.0
+    var interactTurnIdx: Int? = nil
+    if spec.scenario == "stream-interact" {
+      // Seed one settled older turn (thought + text) before measuring so mid-stream interaction targets a real hidden/collapsible turn.
+      model.send(sid, text: "default", attachments: [])
+      try await waitUntil {
+        guard let v = model.views[sid], !v.running, v.turns.count >= 2 else { return false }
+        if case .agent = v.turns.last { return true }
+        return false
+      }
+      if let v = model.views[sid] {
+        interactTurnIdx = v.turnBase + v.turns.count - 1
+      }
+    }
 
     // Reset wire proxy counters right before sending the perf prompt.
     _ = try await proxyCall(spec.controlPort, "/reset")
@@ -307,28 +320,39 @@ struct MobilePerfBench {
     var interactSamples: [Double] = []
     var pushCounter = 0
     var streamSettled = false
+    let reveal = TurnReveal()
     let deadline = ContinuousClock.now + .seconds(90)
     while ContinuousClock.now < deadline {
       if let view = model.views[sid], (view.rev ?? -1) != lastRev {
         lastRev = view.rev ?? -1
         renderSamples.append(renderStreamStep(view, splits: splits, pacer: &pacer, parse: parse, simTime: &simTime))
         pushCounter += 1
-        // For stream-interact, run deterministic mid-stream UI interaction (toggle preOpen + rebuild rows + plain text).
-        if spec.scenario == "stream-interact" && pushCounter % 10 == 0 {
+        // For stream-interact, execute real product UI toggles on the older settled turn and active exchange, asserting visible change.
+        if spec.scenario == "stream-interact", let olderIdx = interactTurnIdx, pushCounter % 10 == 0,
+           (view.turnBase + view.turns.count - 1) > olderIdx,
+           olderIdx >= view.turnBase, (olderIdx - view.turnBase) < view.turns.count,
+           case .agent(let olderTurn) = view.turns[olderIdx - view.turnBase] {
           let ti0 = CFAbsoluteTimeGetCurrent()
-          let toggled = threadItems(view, preOpen: [.fold, .thought], wholeTurns: [], liveSplits: splits)
-          let visible = pacer.visible
-          let blocks = visible.isEmpty ? [] : parse(visible)
-          var chars = 0
-          for b in blocks.suffix(3) {
-            switch b {
-            case .paragraph(let inlines), .heading(_, let inlines): chars += Markdown.plain(inlines).utf8.count
-            case .code(_, let text): chars += text.utf8.count
-            default: break
-            }
+          let beforeItems = threadItems(view, preOpen: [], wholeTurns: [], liveSplits: splits)
+          let beforeTail = beforeItems.last
+          let beforeReveal = reveal.index
+          reveal.toggle(olderIdx)
+          let afterItems = threadItems(view, preOpen: [.fold, .thought], wholeTurns: [], liveSplits: splits)
+          let afterTail = afterItems.last
+          let afterReveal = reveal.index
+          let shown = displayTurn(olderTurn, absorbed: absorbedNotices(olderTurn))
+          let split = splitCodexBlocks(shown.blocks)
+          let expandedSteps = groupProcess(visibleSteps(split.process, hiding: []))
+          let collapsedSteps = groupProcess(visibleSteps(split.process, hiding: [.thought]))
+          let restoredSteps = groupProcess(visibleSteps(split.process, hiding: []))
+          reveal.toggle(olderIdx)
+          let restoredReveal = reveal.index
+          if let bt = beforeTail, let at = afterTail,
+             beforeReveal == nil, afterReveal == olderIdx, restoredReveal == nil,
+             !bt.preOpen.contains(.fold), at.preOpen.contains(.fold), bt != at,
+             !expandedSteps.isEmpty, collapsedSteps.count < expandedSteps.count, restoredSteps.count == expandedSteps.count {
+            interactSamples.append((CFAbsoluteTimeGetCurrent() - ti0) * 1000.0)
           }
-          _ = (toggled.count, chars)
-          interactSamples.append((CFAbsoluteTimeGetCurrent() - ti0) * 1000.0)
         }
         if !view.running && collectReplyText(view).contains(marker) {
           streamSettled = true

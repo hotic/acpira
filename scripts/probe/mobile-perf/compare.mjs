@@ -138,7 +138,7 @@ function comparePlatform(platform, base, candidate, { mode, calibrationDir, sele
     if (calibrationDir && calibration === undefined) {
       issues.push({ kind: 'invalid', message: `Missing locked calibration for ${platform} in ${calibrationDir}` });
     } else if (calibration !== undefined) {
-      const checked = validateCalibration(calibration, { platform, run: base?.run, metrics });
+      const checked = validateCalibration(calibration, { platform, run: base?.run, metrics, cases: selectedCases });
       issues.push(...checked.errors.map(message => ({ kind: 'invalid', message })));
     }
   } catch (error) {

@@ -2,6 +2,7 @@ package cc.hotic.acpira
 
 import cc.hotic.acpira.logic.Markdown
 import cc.hotic.acpira.logic.SessionListRows
+import cc.hotic.acpira.logic.StepKind
 import cc.hotic.acpira.logic.StreamPace
 import cc.hotic.acpira.logic.StreamPacer
 import cc.hotic.acpira.logic.absorbedNotices
@@ -9,6 +10,7 @@ import cc.hotic.acpira.logic.displayTurn
 import cc.hotic.acpira.logic.groupProcess
 import cc.hotic.acpira.logic.splitCodexBlocks
 import cc.hotic.acpira.logic.splitPlanSections
+import cc.hotic.acpira.logic.visibleSteps
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.ClientInfo
 import cc.hotic.acpira.model.Hello
@@ -435,31 +437,31 @@ class MobilePerfBenchTest {
     val renderSamples = CopyOnWriteArrayList<Double>()
     val interactSamples = CopyOnWriteArrayList<Double>()
     val pushCounter = AtomicInteger(0)
+    val interactTurnIdx = AtomicInteger(-1)
     val marker = spec.expectedMarker.orEmpty()
 
     val live = startClient(spec) { view ->
       if (!measuring.get()) return@startClient
       renderSamples.add(renderStreamPass(view, pacer, parse, simTime))
       val n = pushCounter.incrementAndGet()
-      // For stream-interact, execute deterministic mid-stream UI interaction work (rebuild turn folding + extract plain text).
-      if (spec.scenario == "stream-interact" && n % 10 == 0) {
+      // For stream-interact, toggle real step-visibility on the older settled turn and verify visible fold rows changed.
+      val olderIdx = interactTurnIdx.get()
+      if (spec.scenario == "stream-interact" && olderIdx >= 0 && n % 10 == 0 && view.turns.size - 1 > olderIdx) {
         val ti0 = System.nanoTime()
-        val last = view.turns.lastOrNull() as? AgentTurn
-        if (last != null) {
-          val shown = displayTurn(last, absorbedNotices(last))
+        val older = view.turns.getOrNull(olderIdx) as? AgentTurn
+        if (older != null) {
+          val shown = displayTurn(older, absorbedNotices(older))
           val sections = splitPlanSections(shown.blocks, emptySet())
           val split = sections.lastOrNull()?.let { splitCodexBlocks(it.blocks) }
-          if (split != null) groupProcess(split.process)
-          val visible = pacer.visible
-          val blocks = if (visible.isNotBlank()) parse(visible) else emptyList()
-          var chars = 0
-          for (b in blocks.takeLast(3)) {
-            if (b is cc.hotic.acpira.logic.MdBlock.Paragraph) chars += Markdown.plain(b.inlines).length
-            else if (b is cc.hotic.acpira.logic.MdBlock.Code) chars += b.text.length
+          if (split != null && split.process.isNotEmpty()) {
+            val expanded = groupProcess(visibleSteps(split.process, emptySet()))
+            val collapsed = groupProcess(visibleSteps(split.process, setOf(StepKind.thought)))
+            val restored = groupProcess(visibleSteps(split.process, emptySet()))
+            if (expanded.isNotEmpty() && collapsed.size < expanded.size && restored.size == expanded.size) {
+              interactSamples.add((System.nanoTime() - ti0) / 1_000_000.0)
+            }
           }
-          if (chars < 0) error("unreachable")
         }
-        interactSamples.add((System.nanoTime() - ti0) / 1_000_000.0)
       }
       if (!view.running && collectReplyText(view).contains(marker)) {
         settled.set(true)
@@ -480,6 +482,15 @@ class MobilePerfBenchTest {
       val sid = live.currentView?.id ?: live.summaries.first().id
       if (live.currentView?.id != sid) live.client.post(WebviewMsg.SelectSession(sid))
       waitUntil("session ready (status=${live.currentView?.status})") { live.currentView?.id == sid && live.currentView?.status == SessionStatus.ready }
+      if (spec.scenario == "stream-interact") {
+        // Seed one settled older turn (thought + text) before measuring so mid-stream interaction targets a real collapsible turn.
+        live.client.post(WebviewMsg.Send(sessionId = sid, text = "default"))
+        waitUntil("seed older turn settled") {
+          val v = live.currentView
+          v != null && v.id == sid && !v.running && v.turns.size >= 2 && v.turns.lastOrNull() is AgentTurn
+        }
+        interactTurnIdx.set((live.currentView?.turns?.size ?: 2) - 1)
+      }
       val baseView = live.currentView
 
       proxyCall(spec.controlPort, "/reset")

@@ -177,6 +177,7 @@ async function buildHarmonyBundle(repoRoot) {
     export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};
     export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
     export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
+    export * as FoldingMod from ${JSON.stringify(join(etsRoot, 'logic/Folding.ets'))};
     export * as ProseMod from ${JSON.stringify(join(etsRoot, 'components/Prose.ets'))};
     export * as MarkdownMod from ${JSON.stringify(join(etsRoot, 'logic/Markdown.ets'))};
     export * as ReplyPiecesMod from ${JSON.stringify(join(etsRoot, 'logic/ReplyPieces.ets'))};
@@ -495,6 +496,7 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
   let measuring = false;
   let settled = false;
   let pushCounter = 0;
+  let interactTurnIdx = -1;
 
   const rowSource = new mod.LazyMod.LazyDataSource();
   rowSource.registerDataChangeListener({
@@ -520,22 +522,34 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
         const pass = measureRenderPass(mod, model, rowSource, proseInstances, model.view);
         renderSamples.push(pass.ms);
         pushCounter++;
-        // For stream-interact, execute deterministic mid-stream UI interactions (toggle reveal + rebuild rows + plain extract).
-        if (spec.scenario === 'stream-interact' && pushCounter % 10 === 0) {
+        // For stream-interact, execute real product toggles on the older settled turn and verify visible state changed.
+        if (spec.scenario === 'stream-interact' && interactTurnIdx >= 0 && pushCounter % 10 === 0
+          && model.thread.newest > interactTurnIdx) {
           const ti0 = performance.now();
-          const lastIdx = Math.max(0, model.view.turns.length - 1);
-          model.thread.toggleReveal(lastIdx);
-          const interactRows = mod.TurnViewsMod.buildThreadRows(model.view, model.thread.subagents, []);
-          const lastProse = proseInstances.values().next().value;
-          const tailBlocks = lastProse?.blocks ?? [];
-          let chars = 0;
-          for (const b of tailBlocks.slice(-3)) {
-            if (b?.inlines) chars += mod.MarkdownMod.plainInline(b.inlines).length;
-            else if (b?.text) chars += b.text.length;
+          const olderTurn = model.view.turns[interactTurnIdx];
+          if (olderTurn && olderTurn.role === 'agent') {
+            const msgView = new mod.TurnViewsMod.AgentMessage();
+            msgView.turn = olderTurn;
+            msgView.index = interactTurnIdx;
+            msgView.thread = model.thread;
+            msgView.actions = true;
+            const revealable = msgView.revealable();
+            const beforeShown = msgView.actionsShown();
+            model.thread.toggleReveal(interactTurnIdx);
+            const afterShown = msgView.actionsShown();
+            const split = mod.FoldingMod.splitCodexBlocks((olderTurn.blocks ?? []).map(mod.FoldingMod.observed));
+            const shownSteps = mod.FoldingMod.visibleSteps(split.process, []);
+            const hiddenSteps = mod.FoldingMod.visibleSteps(split.process, ['thought']);
+            const rowsHidden = mod.TurnViewsMod.buildThreadRows(model.view, model.thread.subagents, ['thought']);
+            const rowsShown = mod.TurnViewsMod.buildThreadRows(model.view, model.thread.subagents, []);
+            model.thread.toggleReveal(interactTurnIdx);
+            const restoredShown = msgView.actionsShown();
+            if (revealable && !beforeShown && afterShown && !restoredShown
+              && shownSteps.length > 0 && hiddenSteps.length < shownSteps.length
+              && rowsHidden.length > 0 && rowsShown.length > 0) {
+              interactSamples.push(performance.now() - ti0);
+            }
           }
-          model.thread.toggleReveal(lastIdx);
-          if (interactRows.length < 0 || chars < 0) throw new Error('unreachable');
-          interactSamples.push(performance.now() - ti0);
         }
         if (!model.view.running && collectReplyText(model.view).includes(fixture.expectedMarkers[0])) {
           settled = true;
@@ -553,6 +567,17 @@ async function runHarmonyStreamTrial({ mod, engine, fixture, spec, pairId, trial
     const sessionId = model.summaries[0].id;
     model.open(sessionId);
     await waitFor(() => model.view?.id === sessionId && model.view.status === 'ready', 15_000, 'fresh session ready');
+    if (spec.scenario === 'stream-interact') {
+      // Seed one settled older turn (thought + text) before measuring so mid-stream interaction targets a real hidden/collapsible turn.
+      model.send('default');
+      await waitFor(
+        () => model.view?.id === sessionId && !model.view.running && model.view.turns.length >= 2
+          && model.view.turns[model.view.turns.length - 1]?.role === 'agent',
+        15_000,
+        'seed older turn settled',
+      );
+      interactTurnIdx = mod.Wire.earlierTurns(model.view) + model.view.turns.length - 1;
+    }
     // Seed initial render pass outside the measurement window.
     measureRenderPass(mod, model, rowSource, proseInstances, model.view);
 
@@ -613,15 +638,36 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
   const proseInstances = new Map();
   let model;
   let waitingWarmTarget = null;
-  let warmReplyReceived = false;
+  let warmReplyApplied = false;
   const { model: m, transport } = attachModel(mod, engine, (msg) => {
-    if (!waitingWarmTarget) return;
-    if ((msg.type === 'session' && msg.session?.id === waitingWarmTarget)
-      || (msg.type === 'sessionPatch' && msg.patch?.id === waitingWarmTarget)) {
-      warmReplyReceived = true;
+    // Baseline (no SessionViews): open() clears model.view, so any applied session/patch restores model.view.
+    if (!waitingWarmTarget || model.sessionViews) return;
+    if ((msg.type === 'session' && msg.session?.id === waitingWarmTarget && model.view?.id === waitingWarmTarget)
+      || (msg.type === 'sessionPatch' && msg.patch?.id === waitingWarmTarget && model.view?.id === waitingWarmTarget)) {
+      warmReplyApplied = true;
     }
   });
   model = m;
+  // Candidate (SessionViews present): complete warm catch-up ONLY when whole() or patch() actually applies (rejecting 'stale' / undefined).
+  if (model.sessionViews) {
+    const sv = model.sessionViews;
+    const origWhole = sv.whole.bind(sv);
+    const origPatch = sv.patch.bind(sv);
+    sv.whole = (next, present = true) => {
+      const res = origWhole(next, present);
+      if (waitingWarmTarget && present !== false && next?.id === waitingWarmTarget && res?.id === waitingWarmTarget) {
+        warmReplyApplied = true;
+      }
+      return res;
+    };
+    sv.patch = (p, present = true) => {
+      const res = origPatch(p, present);
+      if (waitingWarmTarget && present !== false && p?.id === waitingWarmTarget && res !== undefined && res !== 'stale') {
+        warmReplyApplied = true;
+      }
+      return res;
+    };
+  }
 
   try {
     await waitFor(() => model.synced && model.summaries.length >= 2, 15_000, 'history init');
@@ -669,14 +715,14 @@ async function runHarmonyHistoryTrial({ mod, engine, spec, pairId, trialId }) {
 
     engine.proxy.reset();
     const sentBeforeWarm = transport.sentMessages.length;
-    warmReplyReceived = false;
+    warmReplyApplied = false;
     waitingWarmTarget = targetId;
     const tWarm0 = performance.now();
     model.open(targetId);
     await waitFor(() => model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm preview');
     const warmPreviewMs = performance.now() - tWarm0;
-    // Wait until the engine's actual session / sessionPatch reply lands and applies before sampling wire bytes!
-    await waitFor(() => warmReplyReceived && model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm engine catch-up');
+    // Wait until the engine's actual session / sessionPatch reply is applied (not stale or rejected) before sampling wire bytes!
+    await waitFor(() => warmReplyApplied && model.view?.id === targetId && model.view.turns.length > 0, 20_000, 'warm engine catch-up');
     waitingWarmTarget = null;
     const warmPass = measureRenderPass(mod, model, rowSource, proseInstances, model.view, { parseVisible: true, inspectHead: false });
     if (warmPass.visibleParsedCount <= 0) visibleParsedOk = false;

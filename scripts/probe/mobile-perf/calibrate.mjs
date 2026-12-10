@@ -54,6 +54,13 @@ export function calibrateFromRuns({ runADir, runBDir, outFile, allowedBaselineAs
   if (!cases.length) throw new Error('No shared A/A cases');
   const aGroups = validateAndGroup(a, cases, allowedBaselineAssertions);
   const bGroups = validateAndGroup(b, cases, allowedBaselineAssertions);
+  if (a.run.dirty || b.run.dirty) throw new Error('A/A calibration requires clean working trees (dirty=false)');
+  const aTrialIds = new Set(a.samples.map(s => s?.trialId).filter(Boolean));
+  for (const sample of b.samples) {
+    if (sample?.trialId && aTrialIds.has(sample.trialId)) {
+      throw new Error(`A/A run A and run B share duplicate trialId: ${sample.trialId}`);
+    }
+  }
   for (const key of ['platform', 'gitCommit', 'dirty', 'engineSha256', 'seedManifestHash']) {
     if (a.run[key] !== b.run[key]) throw new Error(`A/A run metadata differs: ${key}`);
   }
@@ -85,6 +92,8 @@ export function calibrateFromRuns({ runADir, runBDir, outFile, allowedBaselineAs
     platform: a.run.platform,
     locked: true,
     referenceMachine: a.run.envInfo.referenceMachine,
+    os: a.run.envInfo.os,
+    runtime: a.run.envInfo.runtime,
     seedManifestHash: a.run.seedManifestHash,
     gitCommit: a.run.gitCommit,
     engineSha256: a.run.engineSha256,
@@ -93,7 +102,12 @@ export function calibrateFromRuns({ runADir, runBDir, outFile, allowedBaselineAs
     allowedBaselineAssertions: [...allowedBaselineAssertions],
     metrics,
   };
-  const checked = validateCalibration(calibration, { platform: a.run.platform, run: a.run, metrics: cases.flatMap(s => s.metrics) });
+  const checked = validateCalibration(calibration, {
+    platform: a.run.platform,
+    run: a.run,
+    metrics: cases.flatMap(s => s.metrics),
+    cases,
+  });
   if (!checked.valid) throw new Error(checked.errors.join('; '));
   mkdirSync(dirname(outFile), { recursive: true });
   writeFileSync(outFile, `${JSON.stringify(calibration, null, 2)}\n`, { flag: 'wx' });

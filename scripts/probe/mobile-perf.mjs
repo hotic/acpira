@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { arch, hostname, platform as osPlatform, release } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -32,10 +32,32 @@ function git(cwd, ...args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 8 << 20 }).trim();
 }
 
+const runtimeTagCache = new Map();
+
+function probeVersion(cmd, args, pattern, fallback) {
+  try {
+    const res = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const combined = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    const m = combined.match(pattern);
+    if (m?.[1]) return m[1];
+  } catch {}
+  return fallback;
+}
+
 function runtimeTag(plat) {
-  if (plat === 'ios') return 'swift-6-release-host-acpira-ws';
-  if (plat === 'android') return 'jvm-21-kotlin-okhttp-acpira-ws';
-  return 'node-22-arkts-transpiled-acpira-ws';
+  if (runtimeTagCache.has(plat)) return runtimeTagCache.get(plat);
+  let tag;
+  if (plat === 'ios') {
+    const ver = probeVersion('swift', ['--version'], /Swift version (\d+(?:\.\d+)*)/i, 'unknown');
+    tag = `swift-${ver}-release-host-acpira-ws`;
+  } else if (plat === 'android') {
+    const ver = probeVersion('java', ['-version'], /version "([^"]+)"/i, 'unknown');
+    tag = `jvm-${ver}-kotlin-okhttp-acpira-ws`;
+  } else {
+    tag = `node-${process.version.replace(/^v/, '')}-arkts-transpiled-acpira-ws`;
+  }
+  runtimeTagCache.set(plat, tag);
+  return tag;
 }
 
 function selectCases(scenario, filter) {

@@ -8,6 +8,7 @@ export const MIN_ROUNDS = 5;
 export { SEED_MANIFEST_URL, computeSeedManifestHash, loadSeedManifest };
 
 const sha = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const gitSha = (value) => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => typeof value === 'string' && value.trim().length > 0;
 const nonnegative = (value) => Number.isFinite(value) && value >= 0;
@@ -111,9 +112,11 @@ export function validateRun(run, samples, { mode = 'core', cases = getMobileScen
     add('invalid', 'Invalid run schemaVersion or platform');
   }
   if (!text(run.variant) || !['core', 'quick', 'diagnostic'].includes(run.suite) || typeof run.dirty !== 'boolean'
-    || typeof run.gitCommit !== 'string' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(run.gitCommit)
-    || !sha(run.engineSha256) || !sha(run.seedManifestHash)) {
+    || !gitSha(run.gitCommit) || !sha(run.engineSha256) || !sha(run.seedManifestHash)) {
     add('invalid', 'Missing or invalid run metadata fingerprints');
+  }
+  if (core && run.dirty) {
+    add('invalid', 'Core runs require a clean working tree (dirty=false)');
   }
   if (!object(run.envInfo) || !text(run.envInfo.referenceMachine) || !text(run.envInfo.os) || !text(run.envInfo.runtime)) {
     if (core) add('missing', 'Environment info is incomplete');
@@ -181,20 +184,37 @@ export function validateRun(run, samples, { mode = 'core', cases = getMobileScen
   return result();
 }
 
-export function validateCalibration(calibration, { platform, run, metrics = [] } = {}) {
+export function validateCalibration(calibration, { platform, run, metrics = [], cases = [] } = {}) {
   const errors = [];
   const c = calibration;
   if (!object(c) || c.schemaVersion !== SCHEMA_VERSION || !PLATFORMS.includes(c.platform) || c.locked !== true
     || !Number.isSafeInteger(c.pairCount) || c.pairCount < MIN_ROUNDS
-    || !sha(c.seedManifestHash) || !text(c.referenceMachine) || !object(c.metrics)) {
-    return { valid: false, errors: ['Invalid or unlocked A/A calibration'] };
+    || !sha(c.seedManifestHash) || !sha(c.engineSha256) || !gitSha(c.gitCommit)
+    || !text(c.referenceMachine) || !text(c.os) || !text(c.runtime)
+    || !object(c.casePairCounts) || Object.keys(c.casePairCounts).length === 0
+    || !object(c.metrics)) {
+    return { valid: false, errors: ['Invalid or incomplete locked A/A calibration'] };
   }
   if ((platform && platform !== c.platform) || (run && (run.platform !== c.platform
     || run.seedManifestHash !== c.seedManifestHash
+    || run.gitCommit !== c.gitCommit
+    || run.engineSha256 !== c.engineSha256
     || run.envInfo?.referenceMachine !== c.referenceMachine
-    || (c.gitCommit && run.gitCommit !== c.gitCommit)
-    || (c.engineSha256 && run.engineSha256 !== c.engineSha256)))) {
-    errors.push('Calibration does not match platform, baseline commit, engine binary, reference machine or fixture manifest');
+    || run.envInfo?.os !== c.os
+    || run.envInfo?.runtime !== c.runtime))) {
+    errors.push('Calibration does not match platform, baseline commit, engine binary, reference machine, os, runtime or fixture manifest');
+  }
+  for (const [key, count] of Object.entries(c.casePairCounts)) {
+    if (!Number.isSafeInteger(count) || count < MIN_ROUNDS) {
+      errors.push(`Invalid locked pair count for ${key}`);
+    }
+  }
+  for (const spec of cases) {
+    const key = caseKey(spec.scenario, spec.caseId);
+    const count = c.casePairCounts[key];
+    if (!Number.isSafeInteger(count) || count < MIN_ROUNDS) {
+      errors.push(`Calibration missing required case coverage for ${key}`);
+    }
   }
   for (const name of new Set([...metrics, ...Object.keys(c.metrics)])) {
     const t = c.metrics[name];
