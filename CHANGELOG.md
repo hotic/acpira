@@ -11,6 +11,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.1.16] - 2026-12-11
+
+### Added
+
+- Tool panel: chat now gets a shared file stage and singleton explorer (switching between Files and Source Control beside open file, diff, terminal, browser and plugin tabs), matching the Files layout.
+- Reveal in file tree from chat file links, image menus, panel tabs and Source Control.
+- MCP tool rows show the tool name before its server, display call duration, format JSON results, and add a "Show tool call input" setting to display compact JSON arguments at the top of expanded details, across desktop, IDE and mobile clients.
+- Factory Droid (1.28.0 and later): sessions compact through Droid's native worker and resume in place.
+- Computer use: `computer_act` accepts `screenshot: true` to return a screenshot after an action batch finishes or stops on an error.
+- MP4 and WebM attachments preview in the composer before sending.
+- Settings → Appearance adds "Hide disconnected icons" to show the SSH hosts and Remote Access foot buttons only while a connection is active.
+- Changing the agent on a blank draft keeps its row in place in the session list.
+- HarmonyOS: chat adds an account sheet showing the executing engine's accounts and quotas.
+
+### Changed
+
+- Streaming and long sessions do far less work across desktop, IDE and mobile clients: session patches send only appended text suffixes, desktop and IDE webviews open long sessions from the transcript tail and load older exchanges on demand, oversized replies paginate and defer Markdown parsing and highlighting, Source Control virtualizes large change lists, and iOS, Android and HarmonyOS share suffix patches, paged replies and lazy session-list layout.
+- Settings: "Open files with" moves under the default agent in General, and the redundant host list under the SSH local-agent switch is removed.
+- Balanced the Grok and Droid agent marks across all clients.
+
+### Fixed
+
+- Draft session settings (model, mode and config options) are applied before the first turn runs, on desktop, SSH hosts and phones.
+- Accounts: Grok and Kimi CLI login changes are detected automatically, and iOS, Android and HarmonyOS read logins and run quota or removal actions against the session's executing engine instead of showing another machine's accounts.
+- Remote hosts: deleted and dropped sessions stay off a host's session list until the host catches up.
+- Devin and MCP: tool discovery calls are shown as tool discovery instead of MCP tool calls.
+- Antigravity: lazy `ask_agent` calls stay anchored to their relay rows.
+- Computer use (macOS): the target overlay stays aligned with its window and skips window animations when switching targets.
+- Streamed Markdown reference links stay inert until their definitions complete and no longer replay earlier fades when a late definition arrives.
+- Scrolling back to the tail reattaches bottom follow, question card drafts survive switching between cards, cleared quote highlights repaint in WebKit, provider selections stay put until their writes settle, and switches transition colors smoothly.
+- Mobile (iOS, Android and HarmonyOS): reopening a folded project resets to its latest sessions, narrow Statistics headers keep the trend reading steady while inspecting columns, paged replies preserve code fences, inline markup, tables and ordered numbering, and malformed session updates recover cleanly.
+- iOS: retries loading paired computers after unlock instead of showing first-run setup, keeps long drafts and suggestions clear of the toolbar, holds bottom follow until a drag starts, decodes inline images off the first pass with a loading ring, presents lightbox shares and theme changes reliably on iOS 18, keeps Live Activity content clear of Dynamic Island edges, sizes host tags to their aliases, removes chip backgrounds without Liquid Glass, keeps the compact action's glyph beside its label, and fixes loop observers, chip measuring and sidekick back navigation.
+- Raised the `css-what` override to 8.1.0.
+
 ## [2.1.15] - 2026-12-09
 
 ### Added
