@@ -239,6 +239,7 @@ class ProseTestDocument extends EventTarget {
   readonly defaultView = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
   get activeElement() { return this.body; }
   createElement(name: string) { return new ProseTestElement(this, name); }
+  createElementNS(_ns: string, name: string) { return this.createElement(name); }
   createTextNode(text: string) {
     const node = this.createElement('#text');
     Object.defineProperty(node, 'nodeType', { value: 3 });
@@ -247,7 +248,8 @@ class ProseTestDocument extends EventTarget {
   }
 }
 
-function staticMount() {
+function staticMount(quiet = true) {
+  const motion = quiet ? undefined : { ...STREAM_MOTION, pace: false as const };
   const document = new ProseTestDocument();
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', document.defaultView);
@@ -266,9 +268,9 @@ function staticMount() {
     return kept ? () => landSlice(kept) : undefined;
   });
   const render = (markdown: string, streaming = false, withCapture = true) => act(() => {
-    flushSync(() => root.render(createElement(QuietEntranceContext.Provider, { value: { current: true } },
+    flushSync(() => root.render(createElement(QuietEntranceContext.Provider, { value: { current: quiet } },
       createElement(StaticProseScrollContext.Provider, { value: withCapture ? capture : undefined },
-        createElement(Prose, { block: { type: 'text', markdown, streaming } })))));
+        createElement(Prose, { block: { type: 'text', markdown, streaming }, motion })))));
   });
   const dispose = () => {
     act(() => root.unmount());
@@ -277,6 +279,82 @@ function staticMount() {
   };
   return { scroller, body, capture, render, fire, dispose };
 }
+
+function fadingText(el: ProseTestElement): ProseTestElement[] {
+  return el.attributes.get('class') === 'stream-glyph' ? [el] : el.children.flatMap(fadingText);
+}
+
+it('does not replay earlier paragraphs when a late definition needs a document-wide parse', () => {
+  const { body, render, dispose } = staticMount(false);
+  try {
+    const head = '第一段。\n\n第二段。\n\n第三段 [资料][ref]。';
+    render(head, true);
+    const merged = head + '\n\n[ref]: https://example.com/\n';
+    render(merged, true);
+    expect(body.textContent).toContain('第一段。');
+    expect(body.find('A')?.attributes.get('href')).toBe('https://example.com/');
+    expect(fadingText(body)).toHaveLength(0);
+    render(merged + '\n\n继续输出。', true);
+    expect(fadingText(body).map(el => el.textContent).join('')).toBe('继续输出。');
+  } finally { dispose(); }
+});
+
+it('keeps a streamed reference label readable and inert until its complete destination lands', () => {
+  const { body, render, dispose } = staticMount(false);
+  try {
+    const head = '完整路线见[步道地图]';
+    for (const suffix of ['[', '[m', '[ma', '[map]', '[map]。']) {
+      render(head + suffix, true);
+      expect(body.textContent).toBe('完整路线见步道地图' + (suffix.endsWith('。') ? '。' : ''));
+      expect(body.find('A')).toBeUndefined();
+    }
+    const reference = head + '[map]。\n\n';
+    const definition = '[map]: https://example.com/map';
+    for (let n = 1; n <= definition.length; n++) {
+      render(reference + definition.slice(0, n), true);
+      expect(body.textContent.trim()).toBe('完整路线见步道地图。');
+      expect(body.find('A')).toBeUndefined();
+    }
+    render(reference + definition, false);
+    expect(body.find('A')?.textContent).toBe('步道地图');
+    expect(body.find('A')?.attributes.get('href')).toBe('https://example.com/map');
+    render(reference + '[map]: javascript:example\n', true);
+    expect(body.textContent).toContain('[blocked]');
+    expect(body.find('A')).toBeUndefined();
+  } finally { dispose(); }
+});
+
+it('preserves literal brackets, code and a reference that stays undefined at rest', () => {
+  vi.useFakeTimers();
+  const { body, render, dispose } = staticMount(false);
+  try {
+    render('`[label][id]` and array[a][b] and \\[label][id]', true);
+    expect(body.textContent).toBe('[label][id] and array[a][b] and [label][id]');
+    render('看[地图][map]。\n\n```text\n[map]: https://example.com/', true);
+    expect(body.find('CODE')?.textContent).toContain('[map]: https://example.com/');
+    render('看[地图][map]。', false);
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(body.textContent).toBe('看[地图][map]。');
+  } finally { dispose(); }
+});
+
+it('keeps the age of a fading run when a list reparents it into a paragraph', () => {
+  vi.useFakeTimers();
+  const { body, render, dispose } = staticMount(false);
+  try {
+    const head = '- First item\n- Second item';
+    render(head, true);
+    vi.advanceTimersByTime(300);
+    const grown = head + ' still appearing';
+    render(grown, true);
+    const tail = () => fadingText(body).find(el => el.textContent.endsWith('appearing'))!;
+    const before = tail();
+    vi.advanceTimersByTime(90);
+    render(grown + '\n\n- Third item', true);
+    expect(tail()).not.toBe(before);
+    expect(tail().style.animationDelay).toBe('-90ms');
+  } finally { dispose(); }
+});
 
 const staticExample = (prefix: string, tail: string) => `**${prefix}**\n\n` +
   'A paragraph about the recorded progress, spanning several visual lines in the transcript. '.repeat(6).concat('\n\n').repeat(227) +

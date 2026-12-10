@@ -19,7 +19,7 @@ type HastNode = HastText | HastElement | HastOther;
 interface HastRoot { type: 'root'; children: HastNode[] }
 
 // One pass's characters [start, next run's start), first shown at `at`
-interface Run { start: number; at: number }
+interface Run { start: number; at: number; ref?: (el: HTMLElement | null) => void | (() => void) }
 
 export interface GlyphRunState {
   runs: Run[];
@@ -62,6 +62,22 @@ function safeCut(text: string, at: number) {
   return code >= 0xd800 && code <= 0xdbff ? at + 1 : at;
 }
 
+// Markdown can reparent a still-fading span (a tight list becomes loose, for example). Its new
+// element must enter at the same point in the fade. A stable ref runs only on mount, so appending
+// to the same paragraph never retimes its existing animations or reads computed styles.
+function fadeRef(run: Run) {
+  let first: number | undefined;
+  return run.ref ??= el => {
+    if (!el) return;
+    const now = Number(el.ownerDocument.timeline?.currentTime ?? performance.now());
+    first ??= now;
+    if (now > first) {
+      el.style.animationDelay = `${first - now}ms`;
+      return () => { el.style.animationDelay = ''; };
+    }
+  };
+}
+
 const fadeProps = (properties: Record<string, unknown> | undefined) => ({ ...properties, className: [...([] as unknown[]).concat(properties?.className ?? []), GLYPH_CLASS] });
 
 // Rewrites `tree` for the pass at `now`: text split at run boundaries, the runs still fading (younger than `fadeMs`)
@@ -102,7 +118,7 @@ export function applyGlyphRuns(state: GlyphRunState, tree: HastRoot, now: number
           // Finished runs stay spans without the class (see the top of the file); whitespace never fades
           out.push(whitespace(piece)
             ? { type: 'text', value: piece } as HastText
-            : { type: 'element', tagName: 'span', properties: fading(i) ? { className: [GLYPH_CLASS] } : {}, children: [{ type: 'text', value: piece }] } as HastElement);
+            : { type: 'element', tagName: 'span', properties: fading(i) ? { className: [GLYPH_CLASS], ref: fadeRef(runs[i]!) } : {}, children: [{ type: 'text', value: piece }] } as HastElement);
           from = to;
           i++;
         }

@@ -5,6 +5,7 @@ import { cn } from '../ui/cn';
 import { InlineShortcutHint } from '../ui/ShortcutHint';
 import { sessionIdOfLink } from '@acpira/shared/sessionLinks';
 import { FileMenu } from './ImageMenu';
+import { isIncompleteLink } from './streamReferences';
 import { OpenSessionContext, OpenToolFileContext, decodeSessionHref, parseCodeSessionLink, parseFileLink, parseLinkTarget, parseWrappedLink, type FileLink } from './fileLinks';
 
 // Links in agent output: the webview cannot navigate, so clicks are forwarded to the host.
@@ -26,6 +27,7 @@ function fileFromHref(href: string) {
 export function Link({ href, children, node: _node, ...rest }: ComponentProps<'a'> & ExtraProps) {
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
+  if (isIncompleteLink(href)) return <>{children}</>;
   const session = href ? (decodeSessionHref(href) ?? sessionIdOfLink(href)) : undefined;
   const file = href && !session ? fileFromHref(href) : undefined;
   const anchor = (

@@ -20,6 +20,7 @@ import { Bell } from 'lucide-react';
 import { QuietEntranceContext, Row, RowLabel, RowTarget } from '../ui/Row';
 import { TASK_NOTE_TAG, isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
 import { createOversizedPlain } from './oversizedPlain';
+import { createReferenceTail, pendingReferenceLabels } from './streamReferences';
 import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 
 // Full Markdown via streamdown: GFM + KaTeX + Mermaid, streaming-aware (remend repairs incomplete syntax mid-stream).
@@ -76,6 +77,7 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   const busy = streaming || animating;
   const wasStreamedRef = useRef(false);
   const [plainChunks] = useState(createOversizedPlain);
+  const [visibleReferenceTail] = useState(createReferenceTail);
   const showedChunks = useRef(false);
   const canSliceStatic = !busy && !wasStreamedRef.current && !block.images?.length && smooth.text.length >= STATIC_SLICE_THRESHOLD;
   // Discovering a new plain block scans from its head, including the entire revealed string for a large log or
@@ -101,7 +103,7 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   </div></div>;
   if (busy) wasStreamedRef.current = true;
   const live = wasStreamedRef.current;
-  const content = isolateTaskNotes(smooth.text);
+  const content = isolateTaskNotes(streaming && !caughtUp ? visibleReferenceTail(smooth.text, block.markdown, !!block.streaming) : smooth.text);
   // Keep the same parser, provider and plugin identities after a streamed reply finishes.
   // SettlingBlock narrows plugins per block; never-streamed replies narrow them directly here.
   const hasMath = live || needsMath(content);
@@ -342,6 +344,9 @@ export function createLiveBlocks(resume: boolean): LiveBlocksState {
       whole ||= added.includes('[^') || added.includes(']:') || added.includes('\r');
       previous = markdown;
       if (whole) {
+        // A late definition merges paragraphs already on screen into block zero. Its old glyph
+        // count only described the first paragraph; start the merged block fully visible.
+        if (state.count > 1) state.resume = true;
         state.count = 1;
         return [markdown];
       }
@@ -521,7 +526,10 @@ function SettlingBlock(props: BlockProps) {
   // in its memo comparator, so forwarding it would invalidate even unchanged blocks at settle.
   const blockProps = { ...props, shouldParseIncompleteMarkdown: false };
   const variant = useMemo(() => blockVariant(props.content), [props.content]);
-  const remarkPlugins = remarkForBlock(props.remarkPlugins, (variant & 1) !== 0);
+  const baseRemark = remarkForBlock(props.remarkPlugins, (variant & 1) !== 0);
+  const hasPair = useMemo(() => props.content.includes(']['), [props.content]);
+  const pendingRefs = props.shouldParseIncompleteMarkdown && hasPair;
+  const remarkPlugins = useMemo(() => pendingRefs ? [...(baseRemark ?? []), pendingReferenceLabels] : baseRemark, [baseRemark, pendingRefs]);
   if (inTail && animatePlugin && rehypePlugins) {
     if (usingRuns) {
       let slot = slotRef.current;
