@@ -2,7 +2,7 @@ import { cloneElement, createContext, isValidElement, memo, useContext, useEffec
 import { flushSync } from 'react-dom';
 import { Block, Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, type BlockProps, type Components, type ExtraProps } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
-import { createMathPlugin } from '@streamdown/math';
+import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
 import type { ImageRef, TextBlock } from '@acpira/shared/transcript';
 import { STREAM_DURATION_MS, STREAM_MOTION, useSmoothText, useStreamMotion, type StreamMotion } from './streamMotion';
 import { applyGlyphRuns, createGlyphRuns, seedGlyphRuns, type GlyphRunState } from './glyphRuns';
@@ -26,9 +26,9 @@ import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 // Full Markdown via streamdown: GFM + KaTeX + Mermaid, streaming-aware (remend repairs incomplete syntax mid-stream).
 // All typography lives in styles/prose.css under .acp-prose — Tailwind never scans node_modules, so streamdown's own classes don't resolve here.
 
-// singleDollarTextMath stays off: "$5 and $10" in prose must not become math.
+// Unfiltered singleDollarTextMath turns "$5 and $10" into math; createProseMathPlugin adds Pandoc-flanked `$...$` instead.
 // cjk relaxes CommonMark's flanking rules so `**…。**范围` still closes the bold run when punctuation meets a CJK letter
-const MATH_PLUGIN = createMathPlugin();
+const MATH_PLUGIN = createProseMathPlugin();
 const PLUGINS = { cjk, math: MATH_PLUGIN, mermaid: mermaidDiagram };
 const PLUGINS_NO_MATH = { cjk, mermaid: mermaidDiagram };
 // Module-level: streamdown's top-level memo compares props by reference, so every config object must be stable
@@ -44,7 +44,8 @@ const REHYPE_NO_RAW = [rewriteFileHrefs, TASK_SANITIZE, rehypeHarden, wrapListIt
 // rehype-katex renders both `$$...$$` spans and fenced/raw `language-math` blocks (```math / ~~~math).
 const FENCED_OR_RAW_MATH = /(?:`{3,}|~{3,})[ \t]*math\b|language-math\b/i;
 const needsMath = (content: string) =>
-  content.includes('$$') || ((content.includes('```') || content.includes('~~~') || content.includes('language-math')) && FENCED_OR_RAW_MATH.test(content));
+  content.includes('$$') || hasSingleDollarMath(content)
+  || ((content.includes('```') || content.includes('~~~') || content.includes('language-math')) && FENCED_OR_RAW_MATH.test(content));
 const REPLY_CLASS = 'acp-prose flex min-w-0 flex-col gap-gap text-1 text-fg-1';
 const THOUGHT_CLASS = 'acp-prose acp-thought flex min-w-0 flex-col gap-gap text-2 text-fg-2';
 // Static mode renders the whole markdown at once without splitting into blocks; passing a single-element splitter skips

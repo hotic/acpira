@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
-import { createMathPlugin } from '@streamdown/math';
+import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
 import { describe, expect, it, vi } from 'vitest';
 import { Prose, StaticProseScrollContext, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
 import { captureSliceScroll, landSlice } from '../chat/sliceScroll';
@@ -581,7 +581,7 @@ describe('fence languages', () => {
 });
 
 describe('Prose fast-path plugin parity & glyph slot pooling', () => {
-  const fullPlugins = { cjk, math: createMathPlugin() };
+  const fullPlugins = { cjk, math: createProseMathPlugin() };
   const fullRehype = [
     defaultRehypePlugins.raw!,
     rewriteFileHrefs,
@@ -609,12 +609,27 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
     ['headings', '## Section Title\n\nBody paragraph under heading.'],
     ['task lists', '- [x] finished item\n- [ ] pending item'],
     ['single dollar prose', 'Costs $5 and $10 total, not math.'],
+    ['currency ranges and shell vars', 'Ranges $5-$10 or $100/$200 and $HOME/$USER or ^foo$ and ^bar$ stay plain.'],
+    ['single dollar inline math', 'Noise $x_t = \\sqrt{\\bar{\\alpha}_t}x_0$ and CJK 步数$T=4$到$T=64$ after $5 fee.'],
     ['backslash paren/bracket', 'Keep \\(x^2\\) and \\[y^2\\] literal.'],
     ['double dollar math', 'Display math:\n\n$$\nx^2 + y^2 = z^2\n$$'],
     ['fenced math block (backticks)', '```math\nx^2 + y^2\n```'],
     ['fenced math block (tildes)', '~~~math\na + b\n~~~'],
   ])('matches full-plugin Streamdown output for %s', (_label, md) => {
     expect(prose(md)).toBe(refStatic(md));
+  });
+
+  it('keeps a backslash-heavy path with dollar prose out of KaTeX and picks up a later formula', () => {
+    const path = `Read $PATH C:${'\\dir'.repeat(20)}; costs $10.`;
+    expect(hasSingleDollarMath(path)).toBe(false);
+    expect(prose(path)).not.toContain('class="katex"');
+
+    const mixed = path + String.raw` Then compute $\$5 + x$.`;
+    expect(hasSingleDollarMath(mixed)).toBe(true);
+    for (const html of [prose(mixed), streamingProse(mixed)]) {
+      expect(html).toContain('$10');
+      expect(html.match(/class="katex"/g)).toHaveLength(1);
+    }
   });
 
   it('preserves blocked javascript: URLs, tables, fences, math, and task notifications in static and streaming modes', () => {
@@ -639,9 +654,10 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
       expect(html).toContain('const n: number = 42;');
     }
 
-    const math = 'Inline $$x^2 + 1$$ stays KaTeX.';
+    const math = 'Inline $$x^2 + 1$$ and $y_i = 2$ stay KaTeX while $5 and $10 stay prose.';
     for (const html of [prose(math), streamingProse(math)]) {
       expect(html).toContain('katex');
+      expect(html).toContain('$5 and $10');
     }
 
     const fencedMath = '```math\nx^2 + y^2\n```';
