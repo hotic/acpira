@@ -112,32 +112,8 @@ impl Want {
 
 struct Proc {
   child: parking_lot::Mutex<Option<tokio::process::Child>>,
-  #[cfg_attr(windows, expect(dead_code, reason = "kills the process group on Unix; the job object ends the tree on Windows"))]
-  pid: Option<u32>,
   #[cfg(windows)]
   job: Arc<crate::platform::windows_process::Job>,
-}
-
-impl Proc {
-  /// `shutdown` was sent: wait out the grace period, then kill what is left (the whole group on Unix)
-  async fn stop(&self) {
-    let child = self.child.lock().take();
-    let Some(mut child) = child else { return };
-    if tokio::time::timeout(STOP_GRACE, child.wait()).await.is_ok() {
-      return;
-    }
-    #[cfg(unix)]
-    if let Some(pid) = self.pid {
-      // SAFETY: kill(2) on the process group our own unreaped child leads (spawned with process_group(0))
-      unsafe {
-        libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
-      }
-    }
-    #[cfg(windows)]
-    self.job.terminate();
-    let _ = child.start_kill();
-    let _ = child.wait().await;
-  }
 }
 
 /// A running process
@@ -311,6 +287,8 @@ pub struct Runtimes {
   /// The composition root promised `host_call` (`enable_before_host`): early calls wait for it
   host_coming: AtomicBool,
   sync: tokio::sync::Mutex<()>,
+  /// Activation probes run outside apply, in isolated runtimes. Handoff joins those children too.
+  probes: tokio::sync::RwLock<()>,
   /// Wakes callers waiting for an enabled plugin's initial start to finish (`wait_plugin_settled`)
   plugin_settled: tokio::sync::Notify,
   data_root: PathBuf,
@@ -349,6 +327,7 @@ impl Runtimes {
       draining: AtomicBool::new(false),
       host_coming: AtomicBool::new(false),
       sync: Default::default(),
+      probes: Default::default(),
       plugin_settled: tokio::sync::Notify::new(),
       data_root,
       present: Default::default(),
@@ -1091,12 +1070,23 @@ impl crate::acp::session::ext::PluginRuntimePort for Runtimes {
   }
 }
 
-/// Start the process of a frozen plugin, answer `initialize`, stop it: the dynamic check before a plugin with a
-/// runtime is enabled
+impl Runtimes {
+  /// Probe in isolation: an unconfirmed process must never publish into the live runtime.
+  pub(super) async fn probe(&self, id: &str, hash: &str, dir: &Path, manifest: &crate::plugins::manifest::Manifest) -> Result<(), String> {
+    let _probe = self.probes.read().await;
+    if self.draining() {
+      return Err("the engine is draining".into());
+    }
+    probe(id, hash, dir, manifest, &self.data_root, self.log.clone()).await
+  }
+}
+
+/// Start the process of a frozen plugin, answer `initialize`, stop it: the standalone
+/// dynamic check. A machine-engine caller uses its own drain-aware probe above.
 pub async fn probe(id: &str, hash: &str, dir: &Path, manifest: &crate::plugins::manifest::Manifest, data_root: &Path, log: LogFn) -> Result<(), String> {
-  let rt = Runtimes::new(data_root.to_path_buf(), log);
+  let isolated = Runtimes::new(data_root.to_owned(), log);
   let want = Want::of(id, hash, dir, manifest).ok_or("no runtime")?;
-  let w = rt.start_as(&want, true).await?;
+  let w = isolated.start_as(&want, true).await?;
   w.stop().await;
   Ok(())
 }

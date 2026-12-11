@@ -12,8 +12,57 @@ use tokio::sync::mpsc;
 use acpira_rpc::rpc::{Connection, Inbound};
 
 use super::inbound::PluginInbound;
-use super::{INIT_TIMEOUT, PROTOCOL_VERSION, Proc, Runtimes, Want, Worker};
+use super::{INIT_TIMEOUT, PROTOCOL_VERSION, Proc, Runtimes, STOP_GRACE, Want, Worker};
 use crate::plugins::host::Active;
+
+impl Proc {
+  /// Keep the group leader unreaped until its descendants have also been signalled. A
+  /// cooperative plugin may exit on shutdown while a listener it launched is still running.
+  pub(super) async fn stop(&self) {
+    let child = self.child.lock().take();
+    let Some(mut child) = child else { return };
+    #[cfg(unix)]
+    let group = child.id().map(|pid| pid as libc::pid_t);
+    #[cfg(unix)]
+    if let Some(pid) = group {
+      let deadline = tokio::time::Instant::now() + STOP_GRACE;
+      loop {
+        // SAFETY: WNOWAIT observes only our child's exit; the zeroed buffer also covers
+        // kernels that leave siginfo untouched when WNOHANG has nothing to report.
+        let (rc, exited) = unsafe {
+          let mut info: libc::siginfo_t = std::mem::zeroed();
+          let rc = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
+          (rc, rc == 0 && info.si_pid() == pid)
+        };
+        if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
+          return;
+        }
+        if exited || tokio::time::Instant::now() >= deadline {
+          break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+      // SAFETY: the unreaped child leads the group created by process_group(0).
+      unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::time::timeout(STOP_GRACE, child.wait()).await;
+    #[cfg(windows)]
+    self.job.terminate();
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    #[cfg(unix)]
+    if let Some(pid) = group {
+      // A helper can take another tick to exit. Some container init processes retain
+      // zombies indefinitely; they own no descriptors. Never signal a reaped leader's id.
+      let deadline = tokio::time::Instant::now() + STOP_GRACE;
+      // SAFETY: signal zero checks existence only.
+      while unsafe { libc::kill(-pid, 0) } == 0 && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+      }
+    }
+  }
+}
 
 impl Runtimes {
   /// Record what should be running before `apply` runs asynchronously, so startup waiters see `wanted` at once
@@ -180,52 +229,6 @@ impl Runtimes {
     }
   }
 
-  /// No starts here, even for dependencies. Keep only workers an unfinished session might use
-  /// and the dependencies of those workers. Revoked snapshots always leave.
-  pub(crate) async fn retire_unused(&self, active: &[Arc<Active>], sessions: bool) {
-    use std::collections::BTreeSet;
-
-    let _one = self.sync.lock().await;
-    let stopped = {
-      let mut workers = self.workers.write();
-      let mut keep = BTreeSet::new();
-      let mut needed = Vec::new();
-      for a in active {
-        let c = &a.manifest.contributes;
-        if let Some(w) = workers.get(&a.id)
-          && a.hash == w.want.hash && sessions
-          && (!w.hooks.is_empty() || !w.want.tools.is_empty() || !w.want.def.events.is_empty()
-            || !w.want.def.methods.is_empty() || c.agent.is_some() || c.mcp.is_some() || !c.providers.is_empty()
-            || self.live_providers.read().contains_key(&a.id) || self.account_lists.lock().contains_key(&a.id)
-            || self.live_relays.lock().contains_key(&a.id)
-            || self.surfaces.has_rows(&a.id) || self.surfaces.has_views(&a.id)
-            || Arc::strong_count(w) > 1)
-        {
-          needed.push(a.id.clone());
-        }
-      }
-      while let Some(id) = needed.pop() {
-        if keep.insert(id.clone()) && let Some(w) = workers.get(&id)
-          && active.iter().any(|a| a.id == id && a.hash == w.want.hash)
-        {
-          needed.extend(w.want.dependencies.keys().chain(w.want.optional.keys()).cloned());
-        }
-      }
-      let mut stopped = vec![];
-      workers.retain(|id, w| {
-        let retain = keep.contains(id) && active.iter().any(|a| a.id == *id && a.hash == w.want.hash);
-        if !retain {
-          stopped.push(w.clone());
-        }
-        retain
-      });
-      stopped
-    };
-    for w in stopped {
-      w.stop().await;
-    }
-  }
-
   /// Stop every process (the engine is shutting down)
   pub async fn stop_all(&self) {
     self.begin_drain();
@@ -233,10 +236,13 @@ impl Runtimes {
     self.plugin_settled.notify_waiters();
     // After a pass under way: it would otherwise put back a worker it was starting
     let _one = self.sync.lock().await;
-    let workers: Vec<Arc<Worker>> = std::mem::take(&mut *self.workers.write()).into_values().collect();
-    for w in workers {
-      w.stop().await;
+    let workers = std::mem::take(&mut *self.workers.write());
+    let mut stops = tokio::task::JoinSet::new();
+    for w in workers.into_values() {
+      stops.spawn(async move { w.stop().await });
     }
+    while stops.join_next().await.is_some() {}
+    let _finished = self.probes.write().await;
   }
 
   async fn start(self: &Arc<Self>, want: &Want) -> Result<Arc<Worker>, String> {
@@ -272,7 +278,6 @@ impl Runtimes {
     let (mut child, job) = crate::platform::windows_process::spawn(&mut cmd).await.map_err(|e| format!("{e}"))?;
     #[cfg(not(windows))]
     let mut child = cmd.spawn().map_err(|e| format!("{e}"))?;
-    let pid = child.id();
     let stdin = child.stdin.take().ok_or("stdin is not piped")?;
     let stdout = child.stdout.take().ok_or("stdout is not piped")?;
     let stderr = child.stderr.take().ok_or("stderr is not piped")?;
@@ -283,7 +288,6 @@ impl Runtimes {
     let conn = Connection::start(stdout, stdin, Arc::new(move || inbound.clone()), Arc::new(move |l: &str| log(&format!("plugin {id}: {l}"))));
     let proc = Proc {
       child: parking_lot::Mutex::new(Some(child)),
-      pid,
       #[cfg(windows)]
       job,
     };
@@ -376,6 +380,9 @@ impl Runtimes {
     tokio::spawn(async move {
       conn.closed().await;
       let (Some(me), Some(w)) = (me.upgrade(), weak.upgrade()) else { return };
+      // Removal and reaping belong to the same pass as apply/stop_all. A closed pipe alone
+      // does not mean the worker has exited and released its listener.
+      let _one = me.sync.lock().await;
       if w.stopping.load(Ordering::Relaxed) {
         return;
       }
@@ -551,16 +558,12 @@ mod drain_tests {
     rt.schedule_restart("probe");
     rt.begin_drain();
     drop(gate);
-    // A session can still call its installed hook. Revocation or the end of that session
-    // stops it, and neither the queued apply nor the already scheduled backoff can undo it.
-    rt.retire_unused(&active, true).await;
-    assert!(rt.has_hook("prompt"));
-    rt.retire_unused(&[], true).await;
+    rt.stop_all().await;
+    assert!(!rt.has_hook("prompt"));
     queued.await.unwrap();
     rt.enable(None);
     rt.sync(&active).await;
-    let want = Want::of("probe", "next", dir.path(), &active[0].manifest).unwrap();
-    assert!(rt.start_as(&want, true).await.is_err());
+    assert!(rt.probe("probe", "next", dir.path(), &active[0].manifest).await.is_err());
     tokio::time::sleep(RESTART_FIRST + Duration::from_millis(50)).await;
     assert!(rt.running().is_empty());
     assert_eq!(std::fs::read_to_string(dir.path().join("starts")).unwrap(), "start\n");

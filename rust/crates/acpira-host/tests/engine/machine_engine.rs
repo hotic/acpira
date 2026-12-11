@@ -247,6 +247,40 @@ fn the_launcher_passes_exit_codes_and_stop_signals_through() {
   assert_eq!(launcher.wait().unwrap().code(), Some(7));
 }
 
+#[cfg(unix)]
+async fn install_listener(root: &Path) -> PathBuf {
+  let store = acpira_host::plugins::store::PluginStore::new(root.join("plugins"));
+  let src = store.source("listener");
+  std::fs::create_dir_all(&src).unwrap();
+  std::fs::write(src.join("plugin.json"), r#"{"schema":1,"id":"listener","version":"1.0.0","description":"test",
+    "contributes":{"runtime":{"command":["node","worker.cjs"],"events":["session.attention"]}}}"#).unwrap();
+  std::fs::write(src.join("worker.cjs"), r#"
+    const fs = require('node:fs'), net = require('node:net');
+    const lines = require('node:readline').createInterface({input:process.stdin});
+    let reply;
+    lines.on('close', () => process.exit(0));
+    lines.on('line', line => {
+      const m = JSON.parse(line);
+      if (m.id === 'start' && !m.method) return reply.end(JSON.stringify(m) + '\n');
+      if (m.method === 'shutdown') return process.exit(0);
+      if (m.method !== 'initialize') return;
+      const path = m.params.plugin.data + '/port';
+      const server = net.createServer(sock => sock.once('data', command => {
+        if (command.toString().trim() === 'owner') return sock.end(String(process.ppid) + '\n');
+        reply = sock;
+        console.log(JSON.stringify({jsonrpc:'2.0',id:'start',method:'session/start',params:{agent:'fake'}}));
+      }));
+      server.listen(fs.existsSync(path) ? Number(fs.readFileSync(path)) : 0, '127.0.0.1', () => {
+        fs.writeFileSync(path, String(server.address().port));
+        console.log(JSON.stringify({jsonrpc:'2.0', id:m.id, result:{protocolVersion:1}}));
+      });
+    });
+  "#).unwrap();
+  let frozen = store.freeze("listener", &|_| true).unwrap();
+  store.enable("listener", &frozen.hash, Default::default()).await.unwrap();
+  store.data_dir("listener").join("port")
+}
+
 /// A live turn crosses a real serve handover. The fake CLI can only finish after this
 /// test releases it, so a fast machine cannot accidentally finish before drain.
 #[cfg(unix)]
@@ -262,20 +296,25 @@ async fn draining_serve_preserves_a_streaming_turn_until_native_close() {
   let recover = dir.path().join("finish-turn");
   let closed = dir.path().join("closed");
   let log = dir.path().join("engine.log");
+  let native_sessions = dir.path().join("native-sessions");
+  std::fs::create_dir(&native_sessions).unwrap();
   std::fs::create_dir(&root).unwrap();
-  let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_acpira"))
+  let port_file = install_listener(&root).await;
+  let serve = |log: &Path| tokio::process::Command::new(env!("CARGO_BIN_EXE_acpira"))
     .args(["serve", "--socket"]).arg(&socket).arg("--home").arg(&root)
     .args(["--idle-grace", "60"]).env("HOME", dir.path()).env("ACPIRA_HOME", &root)
     .env("ACPIRA_CATALOG_REFRESH", "0").env("ACPIRA_LOGIN_PATH", "0")
-    .stderr(std::fs::File::create(&log).unwrap()).kill_on_drop(true).spawn().unwrap();
+    .stderr(std::fs::File::create(log).unwrap()).kill_on_drop(true).spawn().unwrap();
+  let mut child = serve(&log);
   crate::support::until(|| socket.exists(), 10_000).await;
   let stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
   let (read, mut write) = stream.into_split();
   let mut lines = BufReader::new(read).lines();
-  let agents = fake.setting(json!({ "env": { "FAKE_DROID_RECOVER": recover, "FAKE_CLOSE_LOG": closed } }));
+  let agents = fake.setting(json!({ "env": { "FAKE_DROID_RECOVER": recover, "FAKE_CLOSE_LOG": closed, "FAKE_SESSION_DIR": native_sessions } }));
+  let hello = json!({ "type": "hello", "requestId": "h", "protocolVersion": acpira_shared::sidecar::SIDECAR_PROTOCOL_VERSION,
+      "client": { "name": "drain-test" }, "env": { "cwd": dir.path() }, "settings": { "defaultAgent": "fake", "agents": agents } });
   for msg in [
-    json!({ "type": "hello", "requestId": "h", "protocolVersion": acpira_shared::sidecar::SIDECAR_PROTOCOL_VERSION,
-      "client": { "name": "drain-test" }, "env": { "cwd": dir.path() }, "settings": { "defaultAgent": "fake", "agents": agents } }),
+    hello.clone(),
     json!({ "type": "attachView", "viewId": "v", "host": "sidebar" }),
     json!({ "type": "webviewMessage", "viewId": "v", "message": { "type": "ready" } }),
   ] {
@@ -298,8 +337,46 @@ async fn draining_serve_preserves_a_streaming_turn_until_native_close() {
       }
     }
   }).await.expect("a fake turn streamed");
+  // Leave the old window looking at another, idle native process while the first turn runs.
+  let new = json!({"type":"webviewMessage","viewId":"v","message":{"type":"newSession","agent":"fake"}});
+  write.write_all(format!("{new}\n").as_bytes()).await.unwrap();
+  let idle_id = tokio::time::timeout(Duration::from_secs(10), async {
+    loop {
+      let m: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+      let view = m.pointer("/message/session").or_else(|| m.pointer("/message/state/active"));
+      if let Some(idle_id) = view.filter(|v| v["status"] == "ready").and_then(|v| v["id"].as_str()).filter(|i| *i != id) {
+        break idle_id.to_owned();
+      }
+    }
+  }).await.expect("second agent became idle");
+  crate::support::until(|| port_file.exists(), 5000).await;
+  let port: u16 = std::fs::read_to_string(&port_file).unwrap().parse().unwrap();
+  let request = |command: &'static [u8]| async move {
+    let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    tcp.write_all(command).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), BufReader::new(tcp).lines().next_line()).await.unwrap().unwrap().unwrap()
+  };
+  assert_eq!(request(b"owner\n").await, child.id().unwrap().to_string());
+  let leases = acpira_host::store::session_lease::SessionLeases::new(&root, Arc::new(|_| {}));
+  assert!(leases.held_elsewhere(&idle_id));
   write.write_all(b"{\"type\":\"drain\",\"requestId\":\"d\",\"version\":\"999.0.0\"}\n").await.unwrap();
   crate::support::until(|| !socket.exists(), 5000).await;
+  // This plugin cannot retry a failed bind. The endpoint becoming available must imply its port is free.
+  drop(tokio::net::TcpListener::bind(("127.0.0.1", port)).await.expect("old plugin held the port past endpoint handoff"));
+  // No successor has connected yet. Its port is free and the selected idle ACP has closed,
+  // even though the old wire and the other turn are still here.
+  crate::support::until(|| std::fs::read_to_string(&closed).is_ok_and(|s| s.lines().count() == 1), 5000).await;
+  // The native close pin stays held through process exit. Only the busy agent still needs its lease.
+  crate::support::until(|| !leases.held_elsewhere(&idle_id), 5000).await;
+  assert!(leases.held_elsewhere(&id));
+  let mut successor = serve(&dir.path().join("successor.log"));
+  crate::support::until(|| socket.exists(), 5000).await;
+  let mut wire = tokio::net::UnixStream::connect(&socket).await.unwrap();
+  wire.write_all(format!("{hello}\n").as_bytes()).await.unwrap();
+  crate::support::until(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok(), 5000).await;
+  assert_eq!(request(b"owner\n").await, successor.id().unwrap().to_string());
+  let started: Value = serde_json::from_str(&request(b"start\n").await).unwrap();
+  assert!(started.pointer("/result/session").and_then(Value::as_str).is_some_and(|s| s != id), "{started}");
   // Disconnect the client wire (as a shell moving to the successor does) so only the live turn holds drain open.
   drop((write, lines));
   crate::support::until(|| {
@@ -310,8 +387,15 @@ async fn draining_serve_preserves_a_streaming_turn_until_native_close() {
   std::fs::write(recover, "finish").unwrap();
   let status = tokio::time::timeout(Duration::from_secs(20), child.wait()).await.expect("drained engine exited").unwrap();
   assert!(status.success(), "{}", std::fs::read_to_string(log).unwrap());
+  let closes = std::fs::read_to_string(closed).unwrap();
+  assert_eq!(closes.lines().count(), 2);
+  stop(u64::from(successor.id().unwrap()));
+  assert!(tokio::time::timeout(Duration::from_secs(10), successor.wait()).await.unwrap().unwrap().success());
   let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_| {}), None);
   let record = store.load(&id).await.unwrap();
   assert_eq!(record.turns.last().and_then(|turn| turn.as_agent()).and_then(|a| a.stop), Some(TurnStop::EndTurn));
-  assert_eq!(std::fs::read_to_string(closed).unwrap().trim(), record.acp_session_id.unwrap());
+  assert_eq!(closes.lines().last(), record.acp_session_id.as_deref());
+  let idle = store.load(&idle_id).await.unwrap();
+  assert_ne!(idle.acp_session_id, record.acp_session_id);
+  assert_eq!(closes.lines().next(), idle.acp_session_id.as_deref());
 }

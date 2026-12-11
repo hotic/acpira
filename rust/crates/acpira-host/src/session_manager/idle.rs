@@ -79,6 +79,21 @@ impl SessionManager {
     released
   }
 
+  /// A retiring engine also gives back watched and non-restorable idle processes. A viewer
+  /// on the successor must not keep an otherwise quiet agent resident on the old engine.
+  pub(crate) async fn release_drained(self: &Arc<Self>) {
+    let mut released = false;
+    for s in self.live_sessions() {
+      if s.ready_to_drain() && self.release_session(&s, true).await {
+        released = true;
+      }
+    }
+    if released {
+      self.sync_leases();
+      self.emit_sessions();
+    }
+  }
+
   /// Reclaim idle restorable summoned child processes across all live sessions (including the visible one).
   pub async fn reclaim_idle_relays(&self, after: Duration) -> usize {
     let mut reclaimed = 0;
@@ -92,6 +107,10 @@ impl SessionManager {
   /// process has closed the native session and exited, this engine keeps the lease (no other engine resumes it) and a
   /// reopen here waits (`load_session`)
   pub(super) async fn release(self: &Arc<Self>, s: &Arc<AcpSession>) -> bool {
+    self.release_session(s, false).await
+  }
+
+  async fn release_session(self: &Arc<Self>, s: &Arc<AcpSession>, draining: bool) -> bool {
     if self.state.lock().loading.contains_key(&s.id) {
       return false;
     }
@@ -112,7 +131,7 @@ impl SessionManager {
       self.log(&format!("session {}: idle release skipped, save failed: {e}", s.id));
       return false;
     }
-    if !s.can_let_go() || (self.bus.watching(&s.id) && !self.leases.handover_requested(&s.id)) {
+    if !draining && (!s.can_let_go() || (self.bus.watching(&s.id) && !self.leases.handover_requested(&s.id))) {
       return false;
     }
     let (closed_tx, closed_rx) = tokio::sync::watch::channel(false);
@@ -120,12 +139,12 @@ impl SessionManager {
       // A viewer selecting the session sets its active id before it looks the session up here: either this check sees
       // the viewer, or the lookup finds the session gone and loads it from the record just written
       let mut core = s.core.lock();
-      if core.rev != revision || AcpSession::busy(&core) {
+      if core.rev != revision || AcpSession::busy(&core) || (draining && AcpSession::in_flight_locked(&core)) {
         return false;
       }
       let mut st = self.state.lock();
       let current = st.live.get(&s.id).is_some_and(|l| Arc::ptr_eq(l, s));
-      if st.disposed || !current || st.viewers.iter().any(|v| v.active_id().as_deref() == Some(s.id.as_str())) {
+      if st.disposed || !current || (!draining && st.viewers.iter().any(|v| v.active_id().as_deref() == Some(s.id.as_str()))) {
         return false;
       }
       // A caller already holding an Arc must see a closed session before it can stage a new turn.

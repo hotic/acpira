@@ -384,7 +384,7 @@ fn image_path(pid: libc::pid_t) -> Option<PathBuf> {
 pub trait EngineWatch: Send + Sync {
   fn draining(&self) -> bool;
   fn busy_or_in_flight(&self) -> bool;
-  fn retire(&self, reason: &str);
+  fn retire(self: std::sync::Arc<Self>, reason: &str);
 }
 
 #[cfg(target_os = "macos")]

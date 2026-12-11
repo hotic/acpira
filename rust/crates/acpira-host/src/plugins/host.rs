@@ -629,8 +629,7 @@ impl PluginHost {
     self.check_dependencies(&manifest)?;
     // A runtime must start and answer `initialize` from the frozen copy before it is enabled
     if manifest.contributes.runtime.is_some() {
-      let data_root = self.store.root().join(crate::plugins::store::DATA);
-      crate::plugins::runtime::probe(id, hash, &dir, &manifest, &data_root, self.log.clone()).await.map_err(|e| anyhow!("the check failed: the runtime {e}"))?;
+      self.runtimes.probe(id, hash, &dir, &manifest).await.map_err(|e| anyhow!("the check failed: the runtime {e}"))?;
     }
     Ok(manifest)
   }

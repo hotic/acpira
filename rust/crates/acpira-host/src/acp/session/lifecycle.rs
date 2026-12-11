@@ -686,8 +686,15 @@ impl AcpSession {
   /// card, background task, subagent or summoned round. A scheduled wakeup does not count (it may be hours away). An
   /// engine that handed the machine over ends only once none of its sessions has any
   pub fn in_flight(&self) -> bool {
-    let c = self.core.lock();
-    Self::busy(&c)
+    Self::in_flight_locked(&self.core.lock())
+  }
+
+  pub(crate) fn in_flight_locked(c: &Core) -> bool {
+    Self::work_besides_async_tasks(c) || has_live_async_task(&c.state)
+  }
+
+  fn work_besides_async_tasks(c: &Core) -> bool {
+    Self::busy(c)
       || c.building_plan
       || c.pending_prompt.is_some()
       || c.compaction.completion.is_some()
@@ -696,7 +703,34 @@ impl AcpSession {
       || !c.questions.pending.is_empty()
       || !c.relays.rounds.is_empty()
       || c.tree.any_running()
-      || has_live_async_task(&c.state)
+  }
+
+  /// Some CLIs never send a terminal event for a detached command. During handoff give it
+  /// time to report, then persist loss of observation before releasing the native process.
+  pub(crate) fn ready_to_drain(&self) -> bool {
+    const BACKGROUND_GRACE: Duration = Duration::from_secs(120);
+    let mut c = self.core.lock();
+    if Self::work_besides_async_tasks(&c) {
+      c.drain_background = None;
+      return false;
+    }
+    if !has_live_async_task(&c.state) {
+      c.drain_background = None;
+      return true;
+    }
+    let rev = c.rev;
+    let (seen, since) = c.drain_background.get_or_insert_with(|| (rev, tokio::time::Instant::now()));
+    if *seen != rev {
+      *seen = rev;
+      *since = tokio::time::Instant::now();
+    }
+    if since.elapsed() < BACKGROUND_GRACE {
+      return false;
+    }
+    self.log("draining: detached task reported no progress for 120s; ending observation");
+    disconnect_async_tasks(&mut c.state);
+    self.touch(&mut c);
+    true
   }
 
   /// Its agent process can go now: idle and restorable, or stopped on sign-in with nothing to lose
@@ -929,6 +963,42 @@ mod tests {
       ],
       "controls": { "modes": [], "options": [] }, "commands": []
     })
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn draining_expires_only_an_unobserved_background_task_after_the_turn() {
+    let (_dir, s) = make_session(hermes_record("native"));
+    let (_proc, _peer) = attach_duplex(&s, caps_init());
+    {
+      let mut c = s.core.lock();
+      c.status = SessionStatus::Ready;
+      c.state.turns[1].as_agent_mut().unwrap().blocks.push(serde_json::from_value(json!({
+        "type":"tool_call", "id":"shell", "kind":"execute", "verb":"run", "status":"in_progress",
+        "asyncTask":{"id":"task","state":"running","canStop":true}
+      })).unwrap());
+    }
+    assert!(!s.ready_to_drain());
+    tokio::time::advance(Duration::from_secs(119)).await;
+    {
+      let mut c = s.core.lock();
+      s.touch(&mut c);
+    }
+    assert!(!s.ready_to_drain());
+    tokio::time::advance(Duration::from_secs(119)).await;
+    assert!(!s.ready_to_drain(), "observed progress reset the wait");
+    s.core.lock().phase.running = true;
+    tokio::time::advance(Duration::from_secs(600)).await;
+    assert!(!s.ready_to_drain(), "a foreground turn still owns its process");
+    s.core.lock().phase.running = false;
+    assert!(!s.ready_to_drain());
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert!(s.ready_to_drain());
+    assert!(!s.in_flight());
+    let record = serde_json::to_value(s.to_record()).unwrap();
+    let row = &record["turns"][1]["blocks"][1];
+    assert_eq!(row["observation"], "unknown");
+    assert_eq!(row["asyncTask"]["state"], "running");
+    assert_eq!(row["asyncTask"]["canStop"], false);
   }
 
   fn caps_init() -> Value {

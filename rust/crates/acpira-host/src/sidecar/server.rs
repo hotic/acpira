@@ -203,8 +203,8 @@ impl crate::machine_engine::launcher::EngineWatch for Engine {
     self.busy() || self.runtime().is_some_and(|rt| rt.in_flight())
   }
 
-  fn retire(&self, reason: &str) {
-    Engine::retire(self, reason);
+  fn retire(self: Arc<Self>, reason: &str) {
+    Engine::retire(&self, reason);
   }
 }
 
@@ -379,8 +379,8 @@ impl Engine {
         rt.manager.sync_leases();
         // Sessions nobody can be shown here any more go now, so the successor opens them; running ones when they end
         if draining {
-          rt.manager.release_idle(Duration::ZERO, 0).await;
-          rt.drain_tick().await;
+          rt.manager.release_drained().await;
+          rt.drain_tick();
           let mut now = rt.manager.drain_blockers();
           now.extend(rt.connections.foreground_aliases().into_iter().map(|a| format!("ssh={a} phase=foreground")));
           if self.hosting() {
@@ -430,6 +430,14 @@ impl Engine {
     }
   }
 
+  /// A CLI may never reply, even to cancel. Allow long foreground turns, then use normal
+  /// shutdown (including final saves and native closes) if the handed-over engine is still stuck.
+  pub(crate) async fn drain_deadline(&self) {
+    let mut released = self.wires_released.subscribe();
+    let _ = released.wait_for(|done| *done).await;
+    tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+  }
+
   /// End the engine now (a signal): every session closes and its agent ends
   pub async fn stop(&self, reason: &str) -> i32 {
     self.finish(reason, 0, None, &mut HashMap::new()).await
@@ -441,8 +449,15 @@ impl Engine {
     *self.endpoint.lock() = Some(release);
   }
 
-  /// Gives up the endpoint now, if it still has it
-  pub fn release_endpoint(&self) {
+  /// Gives up the endpoint after all of this generation's plugin listeners have closed
+  pub async fn release_endpoint(&self) {
+    // Signal shutdown can arrive without an earlier drain. Fence future hellos there too.
+    self.begin_drain();
+    // A first hello may still be creating the runtime (including its plugin workers).
+    let _init = self.init.lock().await;
+    if let Some(rt) = self.runtime() {
+      rt.plugins.runtimes().stop_all().await;
+    }
     let release = self.endpoint.lock().take();
     if let Some(r) = release {
       r();
@@ -477,8 +492,8 @@ impl Engine {
   /// A newer build (`machine_engine::ensure`), or a desktop shell replacing an SSH-started engine with a locked
   /// keychain (`replace_locked`), takes the machine's endpoint over. Refused unless it is newer by the same rule the
   /// asker applied (`policy::takes_over`) or this engine actually sits on a locked SSH keychain, so a confused older
-  /// client cannot end a healthy engine. The endpoint goes at once; the wires go once the successor answers there (so a
-  /// shell reconnecting meanwhile does not start another engine), and the engine ends when its running turns have (`idle`)
+  /// client cannot end a healthy engine. Acknowledge before slow workers stop: ensure polls the endpoint until it
+  /// becomes available. The wires follow once the successor answers, and live turns keep their native pipes.
   pub async fn drain(self: &Arc<Self>, successor: &str, allow_dev: bool, replace_locked: bool) -> Result<(), String> {
     if !self.persistent {
       return Err("this engine is not the machine's".into());
@@ -496,9 +511,9 @@ impl Engine {
     } else {
       self.log("draining: handing over from SSH session with locked keychain");
     }
-    self.release_endpoint();
     let (engine, path) = (self.clone(), self.endpoint_path.lock().clone());
     tokio::spawn(async move {
+      engine.release_endpoint().await;
       // The successor starts within a second; past the wait the wires go anyway and their shells start what they carry
       let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
       while let Some(p) = &path
@@ -518,17 +533,19 @@ impl Engine {
   }
 
   /// Gives the machine up with no successor in sight (its launcher is gone, `machine_engine::launcher::watch`): the
-  /// endpoint and every wire go now, so each shell reconnects and starts a fresh engine, and this one ends once its
-  /// work has (`idle`)
-  pub fn retire(&self, reason: &str) {
+  /// endpoint and wires go together once the plugins have stopped. Each shell can then start a fresh engine.
+  pub fn retire(self: &Arc<Self>, reason: &str) {
     if !self.persistent || !self.begin_drain() {
       return;
     }
     self.log(&format!("draining: {reason}"));
     self.left_devices.store(self.hosting(), Ordering::Release);
-    self.release_endpoint();
-    self.wires_released.send_replace(true);
-    self.changed.notify_waiters();
+    let engine = self.clone();
+    tokio::spawn(async move {
+      engine.release_endpoint().await;
+      engine.wires_released.send_replace(true);
+      engine.changed.notify_waiters();
+    });
   }
 
   /// Whether `retire` took the gateway down with it: `serve` then sees to a successor, since no shell may be left to
@@ -623,7 +640,7 @@ impl Engine {
   /// starts the engine in the window's or `gui/<uid>`'s session. Called under `init`, before the wire joins.
   /// Observed 2026-10-10 on acpira 1.9.0 over Remote-SSH: an engine left by an earlier connection stayed locked while
   /// the window's terminal unlocked the keychain, and the unlock notice waited out its 5 minutes
-  async fn retires_for(&self, hello: &Hello, rt: &HostRuntime) -> bool {
+  async fn retires_for(self: &Arc<Self>, hello: &Hello, rt: &HostRuntime) -> bool {
     if !self.persistent {
       return false;
     }
@@ -1002,6 +1019,25 @@ fn shell_kind(m: &ShellMsg) -> &'static str {
 #[cfg(test)]
 mod tests {
   use super::other_login;
+
+  #[tokio::test(start_paused = true)]
+  async fn drain_deadline_only_runs_after_handoff() {
+    use super::{Engine, ServerOpts};
+    use std::{sync::Arc, time::Duration};
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Engine::persistent(ServerOpts {
+      version: "1.0.0".into(), home: dir.path().into(), log: Arc::new(|_| {}), ignore_client_agents: true, bridge_exe: None,
+    });
+    let task = tokio::spawn({ let e = engine.clone(); async move { e.drain_deadline().await } });
+    tokio::time::advance(Duration::from_secs(7 * 3600)).await;
+    assert!(!task.is_finished());
+    engine.retire("test");
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished());
+    let start = tokio::time::Instant::now();
+    task.await.unwrap();
+    assert_eq!(start.elapsed(), Duration::from_secs(6 * 3600));
+  }
 
   #[test]
   fn only_two_different_ssh_logins_count_as_another_login() {

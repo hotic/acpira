@@ -445,7 +445,7 @@ async fn two_engines_starting_a_new_version_migrate_its_data_once() {
 
 #[tokio::test]
 async fn the_check_refuses_a_runtime_that_speaks_another_protocol() {
-  let Some((root, _rt)) = setup() else { return };
+  let Some((root, rt)) = setup() else { return };
   let a = active(&root.path().join("a"), "h1", "");
   let with = |command: Option<Vec<String>>| {
     let mut m = a.manifest.clone();
@@ -454,14 +454,80 @@ async fn the_check_refuses_a_runtime_that_speaks_another_protocol() {
     }
     m
   };
-  probe("rt", "h1", &a.dir, &with(None), &root.path().join(".data"), Arc::new(|_: &str| {})).await.unwrap();
+  rt.probe("rt", "h1", &a.dir, &with(None)).await.unwrap();
   let bad = with(Some(vec!["sh".into(), "-c".into(), "PROTO=2 exec node plugin.mjs".into()]));
-  let e = probe("rt", "h1", &a.dir, &bad, &root.path().join(".data"), Arc::new(|_: &str| {})).await.unwrap_err();
+  let e = rt.probe("rt", "h1", &a.dir, &bad).await.unwrap_err();
   assert!(e.contains("protocol 2"), "{e}");
   let silent = with(Some(vec!["sleep".into(), "30".into()]));
   let t = Instant::now();
-  let e = probe("rt", "h1", &a.dir, &silent, &root.path().join(".data"), Arc::new(|_: &str| {})).await.unwrap_err();
+  let e = rt.probe("rt", "h1", &a.dir, &silent).await.unwrap_err();
   assert!(e.contains("no answer") && t.elapsed() < INIT_TIMEOUT + Duration::from_secs(4), "{e}");
+}
+
+#[tokio::test]
+async fn a_listener_reporting_addr_in_use_is_retried_after_the_port_is_released() {
+  let Some((root, rt)) = setup() else { return };
+  let a = active(&root.path().join("a"), "h1", "");
+  let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+  let port = occupied.local_addr().unwrap().port();
+  std::fs::write(a.dir.join("port"), port.to_string()).unwrap();
+  std::fs::write(a.dir.join("plugin.mjs"), r#"
+    import {createServer} from 'node:net';
+    import {readFileSync} from 'node:fs';
+    import {createInterface} from 'node:readline';
+    createInterface({input:process.stdin}).on('close', () => process.exit(0)).on('line', line => {
+      const m = JSON.parse(line);
+      if (m.method === 'shutdown') return process.exit(0);
+      if (m.method !== 'initialize') return;
+      const reply = body => console.log(JSON.stringify({jsonrpc:'2.0',id:m.id,...body}));
+      createServer(s => s.end()).on('error', e => reply({error:{code:-32000,message:e.code}}))
+        .listen(Number(readFileSync('port')), '127.0.0.1', () => reply({result:{protocolVersion:1}}));
+    });
+  "#).unwrap();
+  rt.sync(&[a]).await;
+  assert!(rt.running().is_empty());
+  assert!(rt.error("rt").unwrap().contains("EADDRINUSE"));
+  drop(occupied);
+  rt.wait_for_snapshot("rt", "h1").await.unwrap();
+  assert!(rt.error("rt").is_none());
+  tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+  rt.stop_all().await;
+}
+
+#[tokio::test]
+async fn graceful_worker_exit_also_reclaims_its_listener_helper() {
+  let Some((root, rt)) = setup() else { return };
+  let a = active(&root.path().join("a"), "h1", "");
+  std::fs::write(a.dir.join("plugin.mjs"), r#"
+    import {spawn} from 'node:child_process';
+    import {createInterface} from 'node:readline';
+    import {writeFileSync} from 'node:fs';
+    createInterface({input:process.stdin}).on('line', m => {
+      const {id, method} = JSON.parse(m);
+      if (method === 'shutdown') { writeFileSync('stopped', 'yes'); process.exit(0); }
+      if (method !== 'initialize') return;
+      const helper = spawn(process.execPath, ['-e', `
+        const s = require('node:net').createServer(sock => sock.write('ready\\n'));
+        s.listen(0, '127.0.0.1', () => console.log(s.address().port));
+        setTimeout(() => process.exit(0), 15000);
+      `], {stdio:['ignore','pipe','ignore']});
+      createInterface({input:helper.stdout}).once('line', port => {
+        writeFileSync('port', port);
+        console.log(JSON.stringify({jsonrpc:'2.0',id,result:{protocolVersion:1}}));
+      });
+    });
+  "#).unwrap();
+  rt.sync(std::slice::from_ref(&a)).await;
+  let port: u16 = std::fs::read_to_string(a.dir.join("port")).unwrap().parse().unwrap();
+  use tokio::io::AsyncBufReadExt;
+  let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+  let mut lines = tokio::io::BufReader::new(tcp).lines();
+  assert_eq!(lines.next_line().await.unwrap().as_deref(), Some("ready"));
+  rt.stop_all().await;
+  assert!(a.dir.join("stopped").exists(), "worker received graceful shutdown");
+  // This connection belongs to this exact helper. Another concurrent test may already
+  // have reclaimed its ephemeral port by the time stop_all returns.
+  assert!(tokio::time::timeout(Duration::from_secs(1), lines.next_line()).await.expect("listener helper survived the worker").unwrap().is_none());
 }
 
 const SURFACES_PLUGIN: &str = r#"

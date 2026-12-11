@@ -650,12 +650,9 @@ impl HostRuntime {
     }
   }
 
-  /// The ordinary config poll is stopped. While a turn can still need an existing plugin,
-  /// follow revocations only; startup, upgrades and scheduled jobs belong to the new engine.
-  pub(crate) async fn drain_tick(&self) {
+  pub(crate) fn drain_tick(&self) {
+    // Static contributions can still be revoked after the ordinary config poll stops.
     self.plugins.reload();
-    let active = self.plugins.loaded();
-    self.plugins.runtimes().retire_unused(&active.active, self.manager.in_flight()).await;
     if let Some(keep) = self.manager.drain_remote_aliases() {
       self.connections.retire_idle(&keep);
     }

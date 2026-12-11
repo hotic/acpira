@@ -478,10 +478,11 @@ async fn run_until_idle(engine: Arc<Engine>, grace: std::time::Duration) -> i32 
       false => format!("idle for {}s with no window connected", grace.as_secs()),
     },
     _ = shutdown_signal() => "signal".to_owned(),
+    _ = engine.drain_deadline() => "six-hour drain deadline reached".to_owned(),
   };
   // Stop taking connections before the teardown: a shell arriving now starts the next engine, which waits for this lock.
   // A drained engine gave the endpoint up already
-  engine.release_endpoint();
+  engine.release_endpoint().await;
   engine.stop(&reason).await
 }
 

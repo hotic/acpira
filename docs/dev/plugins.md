@@ -59,7 +59,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 - One process per enabled plugin, ndjson JSON-RPC 2.0; exits on stdin EOF. Events queue per process and drop with a count when full.
 - `initialize` may narrow manifest hooks, never widen. Failed/late calls count as no opinion; repeated failures pause the plugin.
-- New versions initialize before stopping the old one; failed starts keep the old version, and disabled plugins never revive. Dependency changes restart the process.
+- Within one engine a new plugin initializes before the old one stops. Failed starts keep the old version. Disabled plugins stay stopped. Dependency changes restart the process. A plugin that answers initialize after a bind error must retry the listener itself. Machine-engine upgrades stop resident plugins before giving up the endpoint, including plugins that supplied hooks to unfinished turns.
 - **SDK** (`sdk.rs`): Node/Python freeze their copy; TypeScript compiles against the engine's `@acpira/plugin`, so wire changes stay backward compatible.
 - `migrate` (skipped on first install) and `activate` run before `initialize` answers; concurrent engines serialize migration via `storage/swap`. Dynamic-check `probe` runs neither.
 
@@ -95,7 +95,7 @@ A plugin is a folder `~/.acpira/plugins/<id>/` with one `plugin.json`. Nothing i
 
 ## Workspace rows and hosted views
 
-- `plugins/surfaces.rs`, `session_manager/plugin_views.rs`, `packages/ui/plugins/WorkspaceRows.tsx`, `PluginViewGate.tsx`: memory-only, scoped to the publishing plugin's active snapshot, cleared on crash / upgrade / disable / safe mode (same lifecycle as `accounts/set`, keeping the worker alive in `retire_unused` while non-empty).
+- `plugins/surfaces.rs`, `session_manager/plugin_views.rs`, `packages/ui/plugins/WorkspaceRows.tsx`, `PluginViewGate.tsx`: memory-only, scoped to the publishing plugin's active snapshot, cleared on crash / upgrade / disable / safe mode (same lifecycle as `accounts/set`).
 - `rows/set` (`HostMsg::PluginRows`): replaces a plugin's workspace row groups (local or `ssh://alias/path`, normalized to match `SessionList` project keys; unregistered desktop projects stay hidden). Caps and lead validation: `plugins/surfaces.rs`; the `ROW_ICONS` whitelist is pinned by `test/pluginRowIcons.test.ts`, and avatar sources stay within the webview CSP (never SVG or other schemes). Clicking opens `plugin:<plugin>:<view>` or calls `rows.open` `{ id, folder }`.
 - `view/set` / `view/delete`: virtual sessions `plugin:<plugin>:<id>` (`is_session_id` refuses `:`, so they never touch `sessions.db` or disk). Strips `AgentTurn.plugin_cards` and builds `ViewParts` so `BridgeCore`/`SentViews` streams `HostMsg::SessionPatch` deltas identically to real sessions. Supports read-only `gate` (`view.action`) or interactive `composer.enabled` (`Send` -> `view.send`, `Stop` -> `view.stop`; all other session mutations ignored), plus refcounted `view.open` / `view.close` lifecycle calls.
 

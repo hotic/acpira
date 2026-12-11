@@ -339,6 +339,8 @@ pub(crate) struct Core {
   pub picks: ControlPicks,
   pub lineage: Lineage,
   pub rev: i64,
+  /// Last observed revision and time while only detached tasks hold a draining engine.
+  drain_background: Option<(i64, tokio::time::Instant)>,
   /// An automatic account switch is between the exhausted turn and its continue: prompts queue, manual switches wait
   pub switching: bool,
   /// The settled turn failed on a sign-in its process holds expired, and `switching` reserves the session to reconnect on
@@ -648,6 +650,7 @@ impl AcpSession {
           turns_dirty: DirtyTurns::ALL,
           controls_rev: 1,
           head_meta_rev: 1,
+          drain_background: None,
           last_idle_bg: false,
           head_cache: HeadCache::default(),
         }),
