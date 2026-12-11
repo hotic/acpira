@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
-import { createProseMathPlugin } from './singleDollarMath';
+import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
 import { describe, expect, it, vi } from 'vitest';
 import { Prose, StaticProseScrollContext, acquireGlyphSlot, glyphSlotPoolSize, releaseGlyphSlot } from './Prose';
 import { captureSliceScroll, landSlice } from '../chat/sliceScroll';
@@ -617,6 +617,19 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
     ['fenced math block (tildes)', '~~~math\na + b\n~~~'],
   ])('matches full-plugin Streamdown output for %s', (_label, md) => {
     expect(prose(md)).toBe(refStatic(md));
+  });
+
+  it('keeps a backslash-heavy path with dollar prose out of KaTeX and picks up a later formula', () => {
+    const path = `Read $PATH C:${'\\dir'.repeat(20)}; costs $10.`;
+    expect(hasSingleDollarMath(path)).toBe(false);
+    expect(prose(path)).not.toContain('class="katex"');
+
+    const mixed = path + String.raw` Then compute $\$5 + x$.`;
+    expect(hasSingleDollarMath(mixed)).toBe(true);
+    for (const html of [prose(mixed), streamingProse(mixed)]) {
+      expect(html).toContain('$10');
+      expect(html.match(/class="katex"/g)).toHaveLength(1);
+    }
   });
 
   it('preserves blocked javascript: URLs, tables, fences, math, and task notifications in static and streaming modes', () => {

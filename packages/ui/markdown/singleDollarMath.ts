@@ -10,6 +10,12 @@ const isHorizontalSpace = (code: number | null): boolean =>
 const isDisallowedAfterClose = (code: number | null): boolean =>
   code === 36 || code === 95 || isAsciiAlnum(code);
 
+const endsMathBody = (code: number): boolean =>
+  code < -2 || code === 10 || code === 13 || code === 96;
+
+const canStartMathBody = (code: number | null): boolean =>
+  code !== null && !endsMathBody(code) && !isHorizontalSpace(code) && code !== 36;
+
 interface MicromarkEffects {
   enter: (type: string) => unknown;
   exit: (type: string) => unknown;
@@ -50,13 +56,13 @@ const singleDollarMathText = {
     };
 
     const first: MicromarkState = code => {
-      if (code === null || code < 0 || code === 32 || code === 36 || code === 96) return nok(code);
+      if (!canStartMathBody(code)) return nok(code);
       effects.enter('mathTextData');
       return inside(code);
     };
 
     const inside: MicromarkState = code => {
-      if (code === null || code < -2 || code === 96) return nok(code);
+      if (code === null || endsMathBody(code)) return nok(code);
       if (code === 36) {
         if (escaped) {
           escaped = false;
@@ -85,12 +91,34 @@ const singleDollarMathText = {
   },
 };
 
-const SINGLE_DOLLAR_CANDIDATE =
-  /(?<![0-9A-Za-z$])\$(?![\s$`])(?:\\.|[^\s$`\r\n\\])(?:(?:\\.|[^$\r\n`])*?(?:\\.|[^\s$`\r\n\\]))?\$(?![0-9A-Za-z_$])/;
-
 export function hasSingleDollarMath(content: string): boolean {
   const first = content.indexOf('$');
-  return first >= 0 && content.indexOf('$', first + 1) >= 0 && SINGLE_DOLLAR_CANDIDATE.test(content);
+  if (first < 0) return false;
+  const last = content.lastIndexOf('$');
+  if (first === last) return false;
+
+  // This prefilter ignores Markdown context such as code spans. Between dollars, mirror the tokenizer
+  // in one pass: a rejected closing dollar can be the next opener, but its prefix never needs rescanning.
+  let hasOpen = false;
+  let prevSpace = false;
+  let escaped = false;
+  let prevEscapedDollar = false;
+  for (let i = first - 1; content.charCodeAt(i) === 92; i--) escaped = !escaped;
+  for (let i = first; i <= last; i++) {
+    const code = content.charCodeAt(i);
+    if (code === 36 && !escaped) {
+      const next = i + 1 < content.length ? content.charCodeAt(i + 1) : null;
+      if (hasOpen && !prevSpace && !isDisallowedAfterClose(next)) return true;
+      const prev = content.charCodeAt(i - 1);
+      hasOpen = !isAsciiAlnum(prev) && (prev !== 36 || prevEscapedDollar) && canStartMathBody(next);
+    } else if (endsMathBody(code)) {
+      hasOpen = false;
+    }
+    prevSpace = !escaped && isHorizontalSpace(code);
+    prevEscapedDollar = escaped && code === 36;
+    escaped = !escaped && code === 92;
+  }
+  return false;
 }
 
 export function createProseMathPlugin(): ReturnType<typeof createMathPlugin> {
