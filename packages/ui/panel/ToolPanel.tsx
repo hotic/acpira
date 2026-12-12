@@ -16,7 +16,7 @@ import { updateMainComposer } from '../chat/useComposerDraft';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { lastRead, project, sameRead, shellResizeIdleIn, type GitStatus } from './api';
 import { registerBrowserFrame } from './browserTabs';
-import { FileGlyph, absPath, dirOf, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
+import { FileGlyph, absPath, dirOf, joinFrom, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
 import { FileTree, ancestors, fileTabMenuItems, menuItem, menuRule } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
 import { heldSession } from '../plugins/heldSession';
@@ -52,17 +52,6 @@ export function projectPath(root: string, path: string): string | undefined {
   if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(parseRemoteFolder(root)?.path ?? root, path);
   const rel = path.replace(/\\/g, '/').replace(/^\.\//, '');
   return rel.startsWith('../') ? undefined : rel;
-}
-
-// `target` (as a Markdown file wrote it) joined to the file's folder, `.` and `..` resolved; undefined above the project
-function joinFrom(dir: string, target: string): string | undefined {
-  const parts: string[] = dir ? dir.split('/') : [];
-  for (const part of target.replace(/\\/g, '/').split('/')) {
-    if (part === '' || part === '.') continue;
-    if (part !== '..') parts.push(part);
-    else if (!parts.pop()) return;
-  }
-  return parts.join('/') || undefined;
 }
 
 // A link clicked in a Markdown preview. A relative one names a file from the file's folder, as Markdown does; when
@@ -717,7 +706,7 @@ function ToolPanel(p: ToolPanelProps) {
             </div>
             {scmMounted && (
               <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}>
-                <ScmTab sessionId={p.sessionId} root={p.root} running={p.running} shown={explorerVisible && scm}
+                <ScmTab key={p.root} sessionId={p.sessionId} root={p.root} running={p.running} shown={explorerVisible && scm}
                   onOpen={openFromNav} onOpenCommitFile={openCommitFileFromNav} onOpenCommitReview={openCommitReviewFromNav}
                   onMention={f.mention} openEditor={p.openEditor} onChanged={f.reload}
                   active={activeFile} activeCommit={activeCommit} review={shown === 'review'} />
@@ -935,7 +924,8 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
     );
   }
   if (!file) return null;
-  const inProject = !file.media && file.text === undefined && projectPath(root, file.path) !== undefined;
+  const rel = projectPath(root, file.path);
+  const inProject = !file.media && file.text === undefined && rel !== undefined;
   const openInEditor = file.planId && (openPlan || openEditor)
     ? (line?: number) => {
         if (line !== undefined && openEditor && /^([a-z]:)?[\\/]/i.test(file.path)) openEditor(file.path, line);
@@ -950,13 +940,14 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
   const src = kind && mediaUrl(local!);
   return (
     <FileViewer key={file.commit ? `${file.commit.hash}:${file.path}` : file.path} sessionId={f.sessionId} path={file.path} text={file.text} commit={file.commit} base={f.base} shown={shown}
+      documentRoot={inProject && local !== undefined ? root : undefined} documentPath={rel}
       media={file.media ?? (kind && src ? { kind, src } : undefined)}
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}
       onSelect={f.select} onSelectionText={f.liveSelection} onAdd={f.addRange}
       onReveal={inProject ? () => panel.revealFile(root, file.path, !!actionsSlot) : undefined}
       onOpenEditor={file.media ? undefined : openInEditor}
-      onOpenLink={(target, line) => void openMarkdownLink(f, inProject ? file.path : '', target, line, openEditor)}
+      onOpenLink={(target, line) => void openMarkdownLink(f, inProject ? rel : '', target, line, openEditor)}
       treeOpen={treeOpen} onToggleTree={onToggleTree} onClose={onClose} actionsSlot={actionsSlot} />
   );
 }

@@ -188,7 +188,13 @@ export function toFileHref(url: string): string {
 
 // Attacher: must run after rehype-raw and before sanitize/harden so file:// and session links are already hashes when those run.
 export function rewriteFileHrefs() {
-  return (tree: HastNode) => walk(tree);
+  return (tree: HastNode) => walk(tree, 'chat');
+}
+
+// A file is a document: inline images stay in their paragraph and an explicit link can name an
+// extensionless sibling (LICENSE). Agent text still uses the narrower file-reference heuristic.
+export function rewriteDocumentHrefs() {
+  return (tree: HastNode) => walk(tree, 'document');
 }
 
 interface HastNode {
@@ -198,20 +204,30 @@ interface HastNode {
   children?: HastNode[];
 }
 
-function walk(node: HastNode): void {
+function documentLinkTarget(href: string): FileLink | undefined {
+  // The viewer opens the file (and honours #L12); other URL fragments and queries aren't part of its name.
+  if (/^(?:file:|[a-z]:[\\/])/i.test(href)) return parseLinkTarget(href);
+  if (/^[a-z][a-z\d+.-]*:|^[/\\]{2}/i.test(href)) return;
+  const path = href.split(/[?#]/, 1)[0];
+  if (!path) return;
+  const line = LINE_HASH.exec(href)?.[2];
+  return line ? { path: safeDecode(path), line: Number(line) } : parseLinkTarget(path) ?? { path: safeDecode(path) };
+}
+
+function walk(node: HastNode, surface: 'chat' | 'document'): void {
   // A paragraph holding a local image renders it as a block card (AgentImage), which a <p> may not contain
-  if (node.tagName === 'p' && node.children?.some(isLocalImage)) node.tagName = 'div';
+  if (surface === 'chat' && node.tagName === 'p' && node.children?.some(isLocalImage)) node.tagName = 'div';
   if (isLocalImage(node)) node.properties!.src = `${LOCAL_IMAGE_PREFIX}${encodeURIComponent(node.properties!.src as string)}`;
   if (node.tagName === 'a' && typeof node.properties?.href === 'string') {
     const href = node.properties.href;
     const session = href.startsWith('#') ? undefined : sessionIdOfLink(href);
     if (session) node.properties.href = `${SESSION_HREF_PREFIX}${session}`;
     else if (!href.startsWith(FILE_HREF_PREFIX)) {
-      const file = parseLinkTarget(href);
+      const file = surface === 'document' ? documentLinkTarget(href) : parseLinkTarget(href);
       if (file) node.properties.href = encodeFileHref(file.path, file.line);
     }
   }
-  node.children?.forEach(walk);
+  node.children?.forEach(child => walk(child, surface));
 }
 
 function isLocalImage(node: HastNode): boolean {

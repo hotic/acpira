@@ -14,7 +14,7 @@ import { fenceLanguage } from './codeSyntax';
 import { QuietEntranceContext } from '../ui/Row';
 import { OpenSessionContext, OpenToolFileContext, rewriteFileHrefs } from './fileLinks';
 import { isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
-import { STREAM_MOTION, useStreamMotion } from './streamMotion';
+import { STREAM_MOTION, restoredStreamText, useStreamMotion } from './streamMotion';
 
 vi.mock('streamdown', async importOriginal => {
   const actual = await importOriginal<typeof import('streamdown')>();
@@ -248,8 +248,7 @@ class ProseTestDocument extends EventTarget {
   }
 }
 
-function staticMount(quiet = true) {
-  const motion = quiet ? undefined : { ...STREAM_MOTION, pace: false as const };
+function staticMount(quiet = true, motion = quiet ? STREAM_MOTION : { ...STREAM_MOTION, pace: false as const }) {
   const document = new ProseTestDocument();
   vi.stubGlobal('document', document);
   vi.stubGlobal('window', document.defaultView);
@@ -267,10 +266,11 @@ function staticMount(quiet = true) {
     const kept = captureSliceScroll(el, false);
     return kept ? () => landSlice(kept) : undefined;
   });
-  const render = (markdown: string, streaming = false, withCapture = true) => act(() => {
+  const render = (input: string | ComponentProps<typeof Prose>['block'], streaming = false, withCapture = true) => act(() => {
+    const block = typeof input === 'string' ? { type: 'text' as const, markdown: input, streaming } : input;
     flushSync(() => root.render(createElement(QuietEntranceContext.Provider, { value: { current: quiet } },
       createElement(StaticProseScrollContext.Provider, { value: withCapture ? capture : undefined },
-        createElement(Prose, { block: { type: 'text', markdown, streaming }, motion })))));
+        createElement(Prose, { block, motion })))));
   });
   const dispose = () => {
     act(() => root.unmount());
@@ -283,6 +283,25 @@ function staticMount(quiet = true) {
 function fadingText(el: ProseTestElement): ProseTestElement[] {
   return el.attributes.get('class') === 'stream-glyph' ? [el] : el.children.flatMap(fadingText);
 }
+
+it('shows the hidden backlog immediately, then paces and fades only new text', () => {
+  vi.useFakeTimers();
+  const { body, render, dispose } = staticMount(false, STREAM_MOTION);
+  try {
+    render('First', true);
+    act(() => { vi.advanceTimersByTime(100); });
+    const restored = { type: 'text', markdown: 'First and **second**.', streaming: true } as const;
+    restoredStreamText.add(restored);
+    render(restored);
+    expect(body.textContent).toBe('First and second.');
+    expect(fadingText(body)).toHaveLength(0);
+    render(restored.markdown + ' Live.', true);
+    expect(body.textContent).toBe('First and second.');
+    act(() => { vi.advanceTimersByTime(700); });
+    expect(body.textContent).toBe('First and second. Live.');
+    expect(fadingText(body).map(el => el.textContent).join('').trim()).toBe('Live.');
+  } finally { dispose(); }
+});
 
 it('does not replay earlier paragraphs when a late definition needs a document-wide parse', () => {
   const { body, render, dispose } = staticMount(false);
@@ -335,6 +354,26 @@ it('preserves literal brackets, code and a reference that stays undefined at res
     render('看[地图][map]。', false);
     act(() => { vi.advanceTimersByTime(500); });
     expect(body.textContent).toBe('看[地图][map]。');
+  } finally { dispose(); }
+});
+
+it('updates fading inline runs and retargets a link even when its label stays the same', () => {
+  vi.useFakeTimers();
+  const { body, render, dispose } = staticMount(false);
+  try {
+    const md = 'See `file.ts` and [source](https://example.com/a)';
+    render(md, true);
+    const anchor = body.find('A')!;
+    const code = body.find('CODE')!;
+    expect(fadingText(anchor)).toHaveLength(1);
+    expect(fadingText(code)).toHaveLength(1);
+    vi.advanceTimersByTime(300);
+    render(md + ' now', true);
+    expect(fadingText(anchor)).toHaveLength(0);
+    expect(fadingText(code)).toHaveLength(0);
+    render(md.replace('file.ts', 'file.tsx').replace('/a)', '/b)'), true);
+    expect(body.find('A')?.attributes.get('href')).toBe('https://example.com/b');
+    expect(body.find('CODE')?.textContent).toBe('file.tsx');
   } finally { dispose(); }
 });
 
@@ -630,6 +669,15 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
       expect(html).toContain('$10');
       expect(html.match(/class="katex"/g)).toHaveLength(1);
     }
+  });
+
+  it('keeps JSX and entities literal while a fence streams and parses real HTML after the closer', () => {
+    const body = 'const el = <span>{x || "&amp;"}</span>;\n'.repeat(20) + 'return el;';
+    const open = '```tsx\n' + body;
+    expect(streamingProse(open)).toBe(prose(open));
+    const closed = streamingProse(open + '\n```\n\n<em>After</em>');
+    expect(closed).toContain('&lt;span&gt;');
+    expect(closed).toMatch(/<em>.*After.*<\/em>/);
   });
 
   it('preserves blocked javascript: URLs, tables, fences, math, and task notifications in static and streaming modes', () => {

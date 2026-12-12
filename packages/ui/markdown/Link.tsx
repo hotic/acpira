@@ -1,4 +1,5 @@
-import { isValidElement, useContext, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { isValidElement, memo, useContext, type ComponentProps, type KeyboardEvent, type ReactNode } from 'react';
+import { useLocale } from '../i18n';
 import type { ExtraProps } from 'streamdown';
 import { vscodeApi } from '../vscodeApi';
 import { cn } from '../ui/cn';
@@ -23,8 +24,32 @@ function fileFromHref(href: string) {
   return parseLinkTarget(href);
 }
 
-// ExtraProps: streamdown passes the hast node along; unused here but part of the component contract
-export function Link({ href, children, node: _node, ...rest }: ComponentProps<'a'> & ExtraProps) {
+// Each reveal rebuilds the HAST and JSX of the active block. A file reference has a
+// whole context menu behind it. Compare only text and flat glyph spans, including the
+// fade's class and ref; richer children go through normal React reconciliation.
+function sameRun(a: ReactNode, b: ReactNode) {
+  if (a === b) return true;
+  if (!isValidElement<Record<string, unknown>>(a) || !isValidElement<Record<string, unknown>>(b)
+    || a.type !== 'span' || b.type !== 'span' || a.key !== b.key) return false;
+  const keys = Object.keys(a.props);
+  return keys.length === Object.keys(b.props).length
+    && keys.every(key => Object.hasOwn(b.props, key) && Object.is(a.props[key], b.props[key]));
+}
+
+function sameInline<T extends { children?: ReactNode }>(a: T, b: T) {
+  // Only `node` (the parser's source tree) is discarded by both renderers.
+  if (Object.keys(a).length !== Object.keys(b).length) return false;
+  for (const key in a) {
+    if (key !== 'node' && key !== 'children' && (!Object.hasOwn(b, key) || !Object.is(a[key], b[key]))) return false;
+  }
+  const x = a.children, y = b.children;
+  return Array.isArray(x) && Array.isArray(y)
+    ? x.length === y.length && x.every((run, i) => sameRun(run, y[i]))
+    : sameRun(x, y);
+}
+
+export const Link = memo(function Link({ href, children, node: _node, ...rest }: ComponentProps<'a'> & ExtraProps) {
+  useLocale();
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
   if (isIncompleteLink(href)) return <>{children}</>;
@@ -54,12 +79,13 @@ export function Link({ href, children, node: _node, ...rest }: ComponentProps<'a
     </a>
   );
   return file && openFile ? <FileMenu path={file.path} line={file.line}>{anchor}</FileMenu> : anchor;
-}
+}, sameInline);
 
 // Only a whole key chord gets the shortcut treatment, not paths or code that happen to contain a key glyph.
 const MAC_KEY_CHORD = /^[⌃⌥⇧⌘]{1,4}(?: *(?:\+ *)?(?:[a-z\d`.,;'/=[\]\\+\-↵⇥␣↑↓←→⌫⌦⎋]|F(?:[1-9]|1[0-2])))?$/i;
 
-export function InlineCode({ children, className, node: _node, ...rest }: ComponentProps<'code'> & ExtraProps) {
+export const InlineCode = memo(function InlineCode({ children, className, node: _node, ...rest }: ComponentProps<'code'> & ExtraProps) {
+  useLocale();
   const openFile = useContext(OpenToolFileContext);
   const openSession = useContext(OpenSessionContext);
   const text = textOf(children);
@@ -73,7 +99,7 @@ export function InlineCode({ children, className, node: _node, ...rest }: Compon
   return MAC_KEY_CHORD.test(text)
     ? <code className={className} {...rest} data-inline-shortcut><InlineShortcutHint value={text} /></code>
     : <code className={className} {...rest}>{children}</code>;
-}
+}, sameInline);
 
 function CodeLink({ className, title, label, open, file, rest }: { className?: string; title?: string; label: ReactNode; open: () => void; file?: FileLink; rest: ComponentProps<'code'> }) {
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {

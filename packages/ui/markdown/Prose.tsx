@@ -4,14 +4,15 @@ import { Block, Streamdown, defaultRehypePlugins, parseMarkdownIntoBlocks, type 
 import { cjk } from '@streamdown/cjk';
 import { createProseMathPlugin, hasSingleDollarMath } from './singleDollarMath';
 import type { ImageRef, TextBlock } from '@acpira/shared/transcript';
-import { STREAM_DURATION_MS, STREAM_MOTION, useSmoothText, useStreamMotion, type StreamMotion } from './streamMotion';
+import { STREAM_DURATION_MS, STREAM_MOTION, restoredStreamText, useSmoothText, useStreamMotion, type StreamMotion } from './streamMotion';
 import { applyGlyphRuns, createGlyphRuns, seedGlyphRuns, type GlyphRunState } from './glyphRuns';
 import { CodeBlock } from './CodeBlock';
 import { scrollbarRoom } from '../ui/scrollbarRoom';
 import { InlineCode, Link } from './Link';
-import { decodeLocalImageSrc, parseFileLink, rewriteFileHrefs, sameImageSource } from './fileLinks';
+import { decodeLocalImageSrc, parseFileLink, rewriteDocumentHrefs, rewriteFileHrefs, sameImageSource } from './fileLinks';
 import { imageMimeOf } from '@acpira/shared/attachments';
 import { AgentImage } from './AgentImage';
+import { DocumentImage, DocumentSource } from './DocumentImage';
 import { Lightbox } from './Lightbox';
 import { MermaidBlock } from './MermaidBlock';
 import { mermaidDiagram } from './mermaidPlugin';
@@ -21,6 +22,7 @@ import { QuietEntranceContext, Row, RowLabel, RowTarget } from '../ui/Row';
 import { TASK_NOTE_TAG, isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
 import { createOversizedPlain } from './oversizedPlain';
 import { createReferenceTail, pendingReferenceLabels } from './streamReferences';
+import { installRowParser, type RowPrefix, type RowProcessor } from './streamRows';
 import { carveTailSlice, STATIC_SLICE_THRESHOLD } from './oversizedStatic';
 
 // Full Markdown via streamdown: GFM + KaTeX + Mermaid, streaming-aware (remend repairs incomplete syntax mid-stream).
@@ -55,6 +57,50 @@ const STATIC_BLOCKS = (markdown: string) => [markdown];
 const PlainChunk = memo(function PlainChunk({ text }: { text: string }) {
   return <div className="acp-prose-chunk">{text}</div>;
 });
+
+interface ProseStreamdownProps {
+  content: string;
+  live: boolean;
+  busy: boolean;
+  animated: StreamMotion['animation'] | false;
+  hasMath: boolean;
+  hasRaw: boolean;
+  className: string;
+  images: ImageRef[] | undefined;
+  blocks: LiveBlocksState;
+}
+
+// Memoized inner renderer: incoming stream chunks that only grow `useSmoothText`'s buffer without changing the
+// currently revealed `content` bail out here instead of re-running Streamdown's Markdown pipeline.
+const ProseStreamdown = memo(function ProseStreamdown({
+  content, live, busy, animated, hasMath, hasRaw, className, images, blocks,
+}: ProseStreamdownProps) {
+  return (
+    <MarkdownImages.Provider value={images}>
+    <LiveBlocks.Provider value={blocks}>
+    <Streamdown
+      mode={live ? 'streaming' : 'static'}
+      isAnimating={busy}
+      animated={busy && animated}
+      parseIncompleteMarkdown={busy}
+      controls={false}
+      lineNumbers={false}
+      codeBlockMaxHeight={0}
+      tableMaxHeight={0}
+      linkSafety={LINK_SAFETY}
+      rehypePlugins={hasRaw ? REHYPE : REHYPE_NO_RAW}
+      plugins={hasMath ? PLUGINS : PLUGINS_NO_MATH}
+      components={COMPONENTS}
+      BlockComponent={SettlingBlock}
+      parseMarkdownIntoBlocksFn={live ? blocks.parse : STATIC_BLOCKS}
+      className={className}
+    >
+      {content}
+    </Streamdown>
+    </LiveBlocks.Provider>
+    </MarkdownImages.Provider>
+  );
+});
 // `motion` is a stable module-level config (streamdown compares props by reference); the LAB passes alternatives.
 // `onBusy` hears whether the text is still being drawn (received, paced out or fading in), for a turn that waits for
 // its reply to finish on screen before folding its process away; pass a stable function.
@@ -70,7 +116,7 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   // Text that grows in a quiet commit (switching back to a kept session, then the host's catch-up for the time away)
   // was written while the reader looked elsewhere: it shows at once instead of being paced out again. A resumed block
   // gets this too, since the catch-up lands after its mount
-  const caughtUp = quiet.current;
+  const caughtUp = quiet.current || restoredStreamText.has(block);
   const smooth = useSmoothText(block.markdown, !!block.streaming, motion.pace, resume, caughtUp);
   // Still draining counts as streaming: the renderer keeps its streaming mode until the visible text catches up
   const streaming = !!block.streaming || smooth.draining;
@@ -110,37 +156,33 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
   const hasMath = live || needsMath(content);
   const hasRaw = live || content.includes('<') || content.includes('|');
   return (
-    <MarkdownImages.Provider value={block.images}>
-    <LiveBlocks.Provider value={blocks}>
-    <Streamdown
-      mode={live ? 'streaming' : 'static'}
-      isAnimating={busy}
-      animated={busy && animated}
-      parseIncompleteMarkdown={busy}
-      controls={false}
-      lineNumbers={false}
-      codeBlockMaxHeight={0}
-      tableMaxHeight={0}
-      linkSafety={LINK_SAFETY}
-      rehypePlugins={hasRaw ? REHYPE : REHYPE_NO_RAW}
-      plugins={hasMath ? PLUGINS : PLUGINS_NO_MATH}
-      components={COMPONENTS}
-      BlockComponent={SettlingBlock}
-      parseMarkdownIntoBlocksFn={live ? blocks.parse : STATIC_BLOCKS}
+    <ProseStreamdown
+      content={content}
+      live={live}
+      busy={busy}
+      animated={animated}
+      hasMath={hasMath}
+      hasRaw={hasRaw}
       className={className}
-    >
-      {content}
-    </Streamdown>
-    </LiveBlocks.Provider>
-    </MarkdownImages.Provider>
+      images={block.images}
+      blocks={blocks}
+    />
   );
 });
 
 // A transcript can supply its fractional scroll correction and engine-specific landing watch without a Markdown → chat import.
 export const StaticProseScrollContext = createContext<((scroller: HTMLElement) => (() => void) | undefined) | undefined>(undefined);
 
-const StaticSlice = memo(function StaticSlice({ text, className }: { text: string; className: string }) {
-  const content = isolateTaskNotes(text);
+const DOCUMENT_REHYPE = [rehypeRaw, rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, wrapListItemRuns];
+const DOCUMENT_NO_RAW = [rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, wrapListItemRuns];
+
+// File previews share the static Markdown pipeline without entering the transcript's streaming / attachment lifecycle.
+export function DocumentProse({ text }: { text: string }) {
+  return <StaticSlice text={text} className={REPLY_CLASS} document />;
+}
+
+const StaticSlice = memo(function StaticSlice({ text, className, document }: { text: string; className: string; document?: boolean }) {
+  const content = document ? text : isolateTaskNotes(text);
   const hasRaw = content.includes('<') || content.includes('|');
   return (
     <Streamdown
@@ -150,9 +192,9 @@ const StaticSlice = memo(function StaticSlice({ text, className }: { text: strin
       codeBlockMaxHeight={0}
       tableMaxHeight={0}
       linkSafety={LINK_SAFETY}
-      rehypePlugins={hasRaw ? REHYPE : REHYPE_NO_RAW}
+      rehypePlugins={document ? (hasRaw ? DOCUMENT_REHYPE : DOCUMENT_NO_RAW) : (hasRaw ? REHYPE : REHYPE_NO_RAW)}
       plugins={needsMath(content) ? PLUGINS : PLUGINS_NO_MATH}
-      components={COMPONENTS}
+      components={document ? DOCUMENT_COMPONENTS : COMPONENTS}
       parseMarkdownIntoBlocksFn={STATIC_BLOCKS}
       className={`${className} [contain:layout_style]`}
     >{content}</Streamdown>
@@ -351,7 +393,10 @@ export function createLiveBlocks(resume: boolean): LiveBlocksState {
         state.count = 1;
         return [markdown];
       }
-      const tail = parseMarkdownIntoBlocks(markdown.slice(offset));
+      const rest = markdown.slice(offset);
+      // A single line starting with a letter is one paragraph. Marked also tokenizes
+      // all its inline formatting, work the Markdown renderer will do again.
+      const tail = !rest.includes('\n') && /^\p{L}/u.test(rest) ? [rest] : parseMarkdownIntoBlocks(rest);
       const blocks = !prefix.length ? tail : prefix.concat(tail);
       // Restart only at a top-level token after a blank line, with two tokens still live.
       // An unclosed fence, HTML element or math span stays inside one Streamdown block.
@@ -378,10 +423,15 @@ const LiveBlocks = createContext<LiveBlocksState | undefined>(undefined);
 
 type RehypeList = NonNullable<BlockProps['rehypePlugins']>;
 
-// Bit 0: block contains `$$` or fenced/raw math (` ```math ` / `~~~math`); bit 1: block contains `<` or `|`
-// (needs rehypeRaw + rewriteTaskNotes).
-const blockVariant = (content: string) =>
-  (needsMath(content) ? 1 : 0) | (content.includes('<') || content.includes('|') ? 2 : 0);
+// JSX and shell pipes in an open fence are literal text. Avoid running an HTML
+// parser over the whole program on every reveal. Keep the normal path as soon
+// as there could be a closer, even a marker inside a string.
+function blockVariant(content: string) {
+  const raw = content.includes('<') || content.includes('|');
+  const literal = raw && /^(?:```|~~~)[\w+-]*\n/.test(content)
+    && !content.includes(content.slice(0, 3), 3) && !/[\r\0]/.test(content);
+  return (needsMath(content) ? 1 : 0) | (raw && !literal ? 2 : 0);
+}
 
 const noMathRemark = new WeakMap<object, BlockProps['remarkPlugins']>();
 function remarkForBlock(remarkPlugins: BlockProps['remarkPlugins'], hasMath: boolean): BlockProps['remarkPlugins'] {
@@ -433,6 +483,7 @@ const RUN_FADE_MS = STREAM_DURATION_MS + 40;
 // named slots keeps concurrent live tail blocks isolated while reusing compiled processors across the session.
 interface GlyphSlot {
   state: GlyphRunState;
+  prefix?: RowPrefix;
   plugin: () => (tree: Parameters<typeof applyGlyphRuns>[1]) => void;
   inUse: boolean;
   committed: boolean;
@@ -459,6 +510,7 @@ export function acquireGlyphSlot(): GlyphSlot {
   if (glyphSlots.length >= MAX_UNCOMMITTED_POOL) {
     for (const slot of glyphSlots) {
       if (!slot.committed && now - slot.acquiredAt > STALE_UNCOMMITTED_MS) {
+        slot.prefix = undefined;
         slot.inUse = true;
         slot.acquiredAt = now;
         slot.state = createGlyphRuns();
@@ -468,7 +520,10 @@ export function acquireGlyphSlot(): GlyphSlot {
   }
   const slot: GlyphSlot = {
     state: createGlyphRuns(),
-    plugin: () => (tree: Parameters<typeof applyGlyphRuns>[1]) => applyGlyphRuns(slot.state, tree, performance.now(), RUN_FADE_MS),
+    plugin(this: RowProcessor) {
+      installRowParser(this, slot);
+      return tree => applyGlyphRuns(slot.state, tree, performance.now(), RUN_FADE_MS);
+    },
     inUse: true,
     committed: false,
     acquiredAt: now,
@@ -480,6 +535,7 @@ export function acquireGlyphSlot(): GlyphSlot {
 }
 
 export function releaseGlyphSlot(slot: GlyphSlot): void {
+  slot.prefix = undefined;
   slot.inUse = false;
   slot.committed = false;
 }
@@ -556,7 +612,7 @@ function SettlingBlock(props: BlockProps) {
 // streamdown routes fenced code through `code` and inline through `inlineCode`, telling them apart by a `data-block`
 // marker that its default `pre` cloneElements onto the code child — so the `pre` override below must replicate that
 // marker, and the `code` override must handle mermaid itself (MermaidBlock), since the plugin's renderer only runs inside the default component
-const COMPONENTS: Components = {
+const BASE_COMPONENTS: Components = {
   pre: ({ children }) => (isValidElement(children) ? cloneElement(children as ReactElement<Record<string, unknown>>, { 'data-block': 'true' }) : children),
   code: ({ className, children }) => {
     const lang = /language-(\w+)/.exec(className ?? '')?.[1];
@@ -574,6 +630,19 @@ const COMPONENTS: Components = {
   // A task notification the model wrote into its reply (`taskNotes.ts`)
   [TASK_NOTE_TAG]: TaskNote,
 } as Components;
+
+// Keep compact labels intact. A sentence (including a run of CJK without spaces) gets a readable
+// minimum instead, letting the table scroll only when those minima no longer fit the reading column.
+function readingCell(tag: 'td' | 'th') {
+  const Cell = tag;
+  return ({ node: _node, children, ...props }: ComponentProps<'td'> & ExtraProps) => {
+    const sample = textOf(children).slice(0, 17);
+    const prose = sample.length + (sample.match(/[^\x00-\x7f]/g)?.length ?? 0) > 16;
+    return <Cell {...props} data-streamdown={tag === 'th' ? 'table-header-cell' : 'table-cell'} data-reading-cell={prose ? 'prose' : 'short'}>{children}</Cell>;
+  };
+}
+const COMPONENTS: Components = { ...BASE_COMPONENTS, th: readingCell('th'), td: readingCell('td') };
+const DOCUMENT_COMPONENTS = { ...BASE_COMPONENTS, img: DocumentImage, source: DocumentSource };
 
 // One quiet row: who wrote it, the summary it claims, and the task id; the tooltip says the command row holds the real state
 function TaskNote(props: Record<string, unknown>) {

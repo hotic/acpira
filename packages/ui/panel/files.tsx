@@ -24,6 +24,28 @@ export function relPath(root: string, path: string): string | undefined {
   return inside ? p.slice(base.length + 1) : undefined;
 }
 
+// A Markdown target joined to its document's folder; a parent above the project has no target.
+export function joinFrom(dir: string, target: string): string | undefined {
+  const parts: string[] = [];
+  for (const part of `${dir}/${target}`.replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue;
+    if (part !== '..') parts.push(part);
+    else if (!parts.pop()) return;
+  }
+  return parts.join('/') || undefined;
+}
+
+// Only relative repository images load automatically. The host repeats containment after resolving symlinks.
+export function documentImageUrl(base: string, root: string, document: string, reference: string): string | undefined {
+  const raw = reference.split(/[?#]/, 1)[0];
+  if (!raw) return;
+  let path: string;
+  try { path = decodeURIComponent(raw); } catch { return; }
+  if (/[:\\\x00-\x1f]|^\/\//.test(path)) return;
+  const rel = joinFrom(path.startsWith('/') ? '' : dirOf(document), path);
+  if (rel && mediaKind(rel) === 'image') return `${base}?root=${encodeURIComponent(root)}&image=${encodeURIComponent(rel)}`;
+}
+
 const extOf = (name: string) => (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
 
 // Files the viewer shows as media rather than as text: the types the desktop shell's /file serves

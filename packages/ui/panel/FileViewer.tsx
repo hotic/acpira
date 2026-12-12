@@ -1,5 +1,6 @@
-import { Fragment, memo, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { Fragment, memo, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import { imageMimeOf } from '@acpira/shared/attachments';
 import type { ProjectBase, ProjectHunk } from '@acpira/shared/protocol';
 import { BookOpen, ChevronDown, ChevronUp, ExternalLink, FolderTree, Image as ImageIcon, MessageSquarePlus, WrapText, X } from 'lucide-react';
 import type { TextBlock } from '@acpira/shared/transcript';
@@ -12,13 +13,14 @@ import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock } from '../markdown/CodeBlock';
 import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
-import { OpenToolFileContext } from '../markdown/fileLinks';
+import { DocumentImageUrl } from '../markdown/DocumentImage';
+import { BlobUrlContext, FileStagerContext, OpenToolFileContext } from '../markdown/fileLinks';
 import { requestCodeHighlight, requestCodesHighlight } from '../markdown/diffHighlight';
 import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
 import { panel, panelState, usePanelValue, type CommitFileRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, nameOf, refreshMediaUrl, type MediaKind } from './files';
+import { FileGlyph, dirOf, documentImageUrl, nameOf, refreshMediaUrl, type MediaKind } from './files';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -167,12 +169,14 @@ export function preferMarkdownPreview() {
 
 export { MarkdownParts, StagedParts } from '../markdown/StagedParts';
 
-// The file rendered the way a reply is; links go through `onOpenLink`, relative ones from the file's folder
-function MarkdownPreview({ text, onOpenLink }: { text: string; onOpenLink?: (path: string, line?: number) => void }) {
+function MarkdownPreview({ text, documentRoot, documentPath, onOpenLink }: { text: string } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'onOpenLink'>) {
+  const base = typeof window !== 'undefined' && window.__acpira?.fileBase;
+  const resolve = useMemo(() => base && documentRoot && documentPath
+    ? (ref: string) => documentImageUrl(base, documentRoot, documentPath, ref) : undefined, [base, documentRoot, documentPath]);
   return (
     <OpenToolFileContext.Provider value={onOpenLink}>
       <div className="scroll-thin absolute inset-0 overflow-auto px-pad py-pad outline-none" data-markdown-preview tabIndex={-1}>
-        <MarkdownParts text={text} />
+        <DocumentImageUrl.Provider value={resolve}><MarkdownParts text={text} surface="document" /></DocumentImageUrl.Provider>
       </div>
     </OpenToolFileContext.Provider>
   );
@@ -241,8 +245,26 @@ function SvgPreview({ text, name }: { text: string; name: string }) {
   return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} vector /></div>;
 }
 
-// A local image, video, audio file or PDF, loaded from the shell's /file route rather than read as text. A picture or a
-// video keeps a caption line for its size from the start, so the size arriving never moves it
+// A working-tree image without a local /file URL (SSH). Like a clicked attachment it need not appear in the transcript.
+// Keep the current zoom while the host checks for a rewrite; a changed image gets a new content-addressed URL.
+function WorkspaceImage({ path, shown, refresh, onOpenDefault }: Pick<FileViewerProps, 'path' | 'shown' | 'refresh' | 'onOpenDefault'>) {
+  const load = useContext(FileStagerContext)?.loadAttachment;
+  const blobUrl = useContext(BlobUrlContext);
+  const [src, setSrc] = useState<string | null>();
+  useEffect(() => {
+    if (shown === false || !load || !blobUrl) return;
+    let live = true;
+    void load(path).catch(() => undefined).then(blob => {
+      if (live) setSrc(blob ? blobUrl(blob) : null);
+    });
+    return () => { live = false; };
+  }, [path, shown, refresh, load, blobUrl]);
+  if (!load || !blobUrl || src === null) return <Notice text={t('panel.error.media')} onOpenDefault={onOpenDefault} />;
+  if (!src) return <Notice text={t('attach.loading')} />;
+  return <MediaView key={src} kind="image" src={src} name={nameOf(path)} onOpenDefault={onOpenDefault} />;
+}
+
+// A picture or video keeps a caption line for its size from the start, so the size arriving never moves it
 function MediaView({ kind, src, name, onOpenDefault }: { kind: MediaKind; src: string; name: string; onOpenDefault?: () => void }) {
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState<string>();
@@ -293,6 +315,9 @@ export interface FileViewerProps {
   text?: string;
   // A file viewed at a git commit (diff against its first parent) instead of the working tree
   commit?: CommitFileRef;
+  // The local working tree and project-relative Markdown path; other views have no disk image resolver.
+  documentRoot?: string;
+  documentPath?: string;
   // A local image, video, audio file or PDF the shell can load: shown from `src` instead of read as text, loaded again when
   // `refresh` bumps (the file may have been written anew)
   media?: { kind: MediaKind; src: string };
@@ -422,12 +447,29 @@ export function CloseView({ onClose }: { onClose: () => void }) {
   return <IconButton size="sm" className="shrink-0" title={t('common.close')} aria-label={t('common.close')} onClick={onClose}><X strokeWidth={1.5} /></IconButton>;
 }
 
+// Give the overview ruler its own stacking context. Otherwise WebKit walks hundreds of positioned marks over
+// the code scroller on every frame of a panel slide. The same hunks also keep their elements across a toggle.
+const ChangeRuler = memo(function ChangeRuler({ hunks, total }: { hunks: ProjectHunk[]; total: number }) {
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-y-gap right-0.5 isolate w-code-ruler">
+      {hunks.map((h, i) => (
+        <Fragment key={i}>
+          {!!h.del?.length && <span className="absolute left-0 h-1 w-code-ruler-mark rounded-full bg-danger/80" style={{ top: `${(Math.min(h.at - 1, total) / total) * 100}%` }} />}
+          {h.add > 0 && <span className="absolute right-0 min-h-1 w-code-ruler-mark rounded-full bg-ok/80" style={{ top: `${((h.at - 1) / total) * 100}%`, height: `${(h.add / total) * 100}%` }} />}
+        </Fragment>
+      ))}
+    </div>
+  );
+});
+
 export function FileViewer(p: FileViewerProps) {
   const theme = useTheme();
   const light = theme === 'light';
   const commitKey = p.commit ? `${p.commit.repo}\0${p.commit.hash}\0${p.commit.file}\0${p.commit.from ?? ''}` : undefined;
   const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase; commitKey?: string }>();
   const inline = useMemo<FileRead | undefined>(() => (p.text !== undefined ? { text: p.text, hunks: [] } : undefined), [p.text]);
+  // Only a working-tree image may fall back to staging: a commit must never show today's file.
+  const hasMedia = !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
   // Against `head` the file and its diff belong to the project, not to a conversation, so switching sessions does not
@@ -438,7 +480,7 @@ export function FileViewer(p: FileViewerProps) {
   const commitRef = useRef(p.commit);
   commitRef.current = p.commit;
   useEffect(() => {
-    if (p.shown === false || p.text !== undefined || p.media) return;
+    if (p.shown === false || p.text !== undefined || hasMedia) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (sid: string) => {
@@ -469,7 +511,7 @@ export function FileViewer(p: FileViewerProps) {
     };
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, !!p.media]);
+  }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, hasMedia]);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (read?.path === p.path && read.commitKey === commitKey ? read : undefined);
   const colored = useHighlight(p.path, current, theme);
@@ -808,7 +850,6 @@ export function FileViewer(p: FileViewerProps) {
     }
     scroller.current = el;
   }, [cancelScrollX]);
-  const hasMedia = !!p.media;
   const hasError = current?.error !== undefined;
   // Track horizontal overflow via post-layout ResizeObserver (zero forced layout) so vertical scrolling skips all
   // horizontal-gutter sync work whenever the content fits, and clears sticky gutters automatically if overflow disappears.
@@ -852,7 +893,7 @@ export function FileViewer(p: FileViewerProps) {
   }, [wrap, previewing, hasMedia, hasError, p.path, cancelScrollX]);
   useEffect(() => cancelScrollX, [cancelScrollX]);
   const codeBlocks = useMemo(() => {
-    if (p.media || current?.error !== undefined || previewing) return null;
+    if (hasMedia || current?.error !== undefined || previewing) return null;
     return blocks.map((block, b) => {
       const style = blockStyles[b];
       if (!near.has(b)) return <div key={b} ref={watch} data-block={b} data-pending className="code-block" style={style} />;
@@ -864,7 +905,7 @@ export function FileViewer(p: FileViewerProps) {
         </div>
       );
     });
-  }, [p.media, current?.error, previewing, blocks, blockStyles, near, watch, selStart, selEnd, rows, colored?.after, colored?.removed, hunkStart, wrap, light, onPick]);
+  }, [hasMedia, current?.error, previewing, blocks, blockStyles, near, watch, selStart, selEnd, rows, colored?.after, colored?.removed, hunkStart, wrap, light, onPick]);
   const actions = (
     <>
       {!previewing && hunks.length > 0 && <>
@@ -872,14 +913,14 @@ export function FileViewer(p: FileViewerProps) {
         <span className="min-w-[3ch] shrink-0 text-center text-3 text-fg-2 tabular-nums @max-bar-count/viewer:hidden">{Math.min(hunk, hunks.length - 1) + 1}/{hunks.length}</span>
         <IconButton size="sm" className="shrink-0" title={t('panel.nextChange')} aria-label={t('panel.nextChange')} onClick={() => go((hunk + 1) % hunks.length)}><ChevronDown strokeWidth={1.5} /></IconButton>
       </>}
-      {!p.media && <IconButton size="sm" className="shrink-0 disabled:pointer-events-none disabled:opacity-40" title={t('panel.wrap')} aria-label={t('panel.wrap')} aria-pressed={wrap} disabled={previewing} onClick={() => setWrap(w => !w)}><WrapText strokeWidth={1.5} /></IconButton>}
+      {!hasMedia && <IconButton size="sm" className="shrink-0 disabled:pointer-events-none disabled:opacity-40" title={t('panel.wrap')} aria-label={t('panel.wrap')} aria-pressed={wrap} disabled={previewing} onClick={() => setWrap(w => !w)}><WrapText strokeWidth={1.5} /></IconButton>}
       {/* The one toggle here with a pressed fill: the view changes wholesale, so its state has to read at a glance */}
       {markdown && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.markdownPreview')} aria-label={t('panel.markdownPreview')} aria-pressed={preview} onClick={togglePreview}><BookOpen strokeWidth={1.5} /></IconButton>}
       {svg && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('panel.imagePreview')} aria-label={t('panel.imagePreview')} aria-pressed={preview} onClick={togglePreview}><ImageIcon strokeWidth={1.5} /></IconButton>}
       {p.onToggleTree && <IconButton size="sm" className="shrink-0 aria-pressed:bg-active aria-pressed:text-fg-1" title={t('settings.plugins.files')} aria-label={t('settings.plugins.files')} aria-pressed={p.treeOpen} onClick={p.onToggleTree}><FolderTree strokeWidth={1.5} /></IconButton>}
       {/* Open-in-editor stands after the view toggles, only the close button past it */}
       {/* Media goes to the system's own app instead: a code editor has nothing to show for it */}
-      {p.media && p.onOpenDefault
+      {hasMedia && p.onOpenDefault
         ? <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openDefault')} aria-label={t('panel.openDefault')} onClick={p.onOpenDefault}><ExternalLink strokeWidth={1.5} /></IconButton>
         : p.onOpenEditor && <IconButton size="sm" className="shrink-0 @max-bar-open/viewer:hidden" title={t('panel.openFile')} aria-label={t('panel.openFile')} onClick={() => p.onOpenEditor!(p.selection?.start ?? p.line)}><ExternalLink strokeWidth={1.5} /></IconButton>}
       {p.onClose && <CloseView onClose={p.onClose} />}
@@ -908,9 +949,11 @@ export function FileViewer(p: FileViewerProps) {
       <div className="relative min-h-0 flex-1">
         {p.media
           ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} onOpenDefault={p.onOpenDefault} />
+          : hasMedia
+          ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
           : current?.error !== undefined
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
-          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} onOpenLink={p.onOpenLink} />)
+          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
               style={codeZoom ? { '--code-zoom': codeZoom } as CSSProperties : undefined}
@@ -991,17 +1034,7 @@ export function FileViewer(p: FileViewerProps) {
               </div>
             </div>
           )}
-        {/* Overview ruler: where the changes sit in the whole file */}
-        {!previewing && total > 0 && (
-          <div aria-hidden className="pointer-events-none absolute inset-y-gap right-0.5 w-code-ruler">
-            {hunks.map((h, i) => (
-              <Fragment key={i}>
-                {!!h.del?.length && <span className="absolute left-0 h-1 w-code-ruler-mark rounded-full bg-danger/80" style={{ top: `${(Math.min(h.at - 1, total) / total) * 100}%` }} />}
-                {h.add > 0 && <span className="absolute right-0 min-h-1 w-code-ruler-mark rounded-full bg-ok/80" style={{ top: `${((h.at - 1) / total) * 100}%`, height: `${(h.add / total) * 100}%` }} />}
-              </Fragment>
-            ))}
-          </div>
-        )}
+        {!previewing && total > 0 && hunks.length > 0 && <ChangeRuler hunks={hunks} total={total} />}
       </div>
     </div>
   );

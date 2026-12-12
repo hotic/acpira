@@ -20,6 +20,7 @@ import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
+import { commitClock, graphOf, readGraph, type GraphPage } from './scmHistory';
 import { SECTION_ICON, TREE_ROW, stylesAt } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, markIndex, nameOf, relPath, type TreeNode } from './files';
@@ -45,7 +46,6 @@ const COMMIT_FILE_LEAD: CSSProperties = { paddingLeft: 'calc(var(--spacing) * 2 
 const COMMIT_RAIL_LEFT: CSSProperties = { left: 'calc(var(--spacing) * 2 + var(--spacing-icon) / 2)' };
 // While a turn runs the agent is changing files: the lists follow it
 const POLL_MS = 4000;
-const GRAPH_ROWS = 100;
 // Minimum spin duration for manual refresh so fast local git status still gives clear feedback
 const REFRESH_MIN_MS = 500;
 // Brief completion tick after remote / branch actions so fast pushes visibly confirm
@@ -191,19 +191,7 @@ const Chevron = ({ open, depth }: { open: boolean; depth: number }) => (
 // A pane's title, the app's own section label: its words on the leading edge of the boxes under it, its chevron after
 // them under the pointer, its actions ending on the boxes' trailing edge. Keeps one Collapsible.Section tree even when
 // `grow` toggles (e.g. folding Changes while Graph is open) so open/close transitions never drop on remount
-function Pane({ label, open, bodyOpen = open, onToggle, actions, children, grow, rows, bodyClassName }: { label: string; open: boolean; bodyOpen?: boolean; onToggle: () => void; actions?: ReactNode; children?: ReactNode; grow?: boolean; rows?: string; bodyClassName?: string }) {
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const wasOpen = useRef(bodyOpen);
-  useEffect(() => {
-    const el = bodyRef.current;
-    if (rows && bodyOpen && !wasOpen.current && el && !still(el)) {
-      el.querySelectorAll<HTMLElement>(rows).forEach((row, i) => {
-        row.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }],
-          { duration: 220, delay: Math.min(i, 10) * 18, easing: MOVE_EASE, fill: 'backwards' });
-      });
-    }
-    wasOpen.current = bodyOpen;
-  }, [bodyOpen, rows]);
+function Pane({ label, open, onToggle, actions, children, grow, bodyClassName }: { label: string; open: boolean; onToggle: () => void; actions?: ReactNode; children?: ReactNode; grow?: boolean; bodyClassName?: string }) {
   return (
     <section className={cn('@container/pane flex min-h-0 flex-col', grow && 'flex-1')}>
       <div className="group/section flex min-h-row shrink-0 items-center pl-0.5 text-3" data-section>
@@ -214,8 +202,8 @@ function Pane({ label, open, bodyOpen = open, onToggle, actions, children, grow,
         <span className="flex-1" />
         {actions && <span className="flex items-center gap-0.5">{actions}</span>}
       </div>
-      <Collapsible.Section open={bodyOpen} className={cn(grow && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
-        <div ref={bodyRef} className={cn('flex flex-col', grow && 'min-h-0 flex-1')}>{children}</div>
+      <Collapsible.Section open={open} className={cn(grow && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
+        <div className={cn('flex flex-col', grow && 'min-h-0 flex-1')}>{children}</div>
       </Collapsible.Section>
     </section>
   );
@@ -339,9 +327,8 @@ function RepoMenu({ repo, act, terminal, busy, spinning, done, narrowSpin }: { r
   );
 }
 
-// A repository: its name, then what it is on at the row's end (the branch with a star for uncommitted work, what waits
-// to come in and go out, the row's menu). Short of room the row end gives way first, down to a floor it never spills
-// past: the branch truncates, then the counts go, then the branch, and the name has the row
+// Cap the trailing group so long branch names leave room for the repository name. Only the branch and counts
+// shrink inside the group: the menu always keeps its slot on the same line as the pane's other actions.
 function RepoRow({ sessionId, repo, depth, picked, onPick, act, terminal, busyOp, doneOp }: { sessionId: string; repo: ScmRepo; depth: number; picked: boolean; onPick: () => void; act: Act; terminal: boolean; busyOp: BusyOp | null; doneOp: DoneOp | null }) {
   const Icon = repo.worktree ? Folders : BookMarked;
   const WORD = cn('inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 disabled:pointer-events-none hover:bg-active hover:text-fg-1', PRESS);
@@ -354,13 +341,13 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, terminal, busyOp
   const lead: CSSProperties | undefined = depth ? { paddingLeft: `calc(${depth} * (var(--spacing-icon) + var(--spacing-gap-half)) + var(--spacing-gap-half) + 2px)` } : undefined;
   return (
     <Row role="treeitem" aria-selected={picked} data-repo title={repo.dir} onClick={onPick} style={lead}
-      className={cn(TREE_ROW, 'pr-0 pl-2 [&>.row-content]:min-w-[6ch] [&>.row-content]:flex-[0_1_auto] [&>.row-trailing]:min-w-0 [&>.row-trailing]:shrink-[3]', picked ? 'text-fg-1' : 'hover:text-fg-1')}
+      className={cn(TREE_ROW, 'pr-0 pl-2 [&>.row-trailing]:min-w-ctl [&>.row-trailing]:max-w-1/2 [&>.row-trailing]:justify-end', picked ? 'text-fg-1' : 'hover:text-fg-1')}
       lead={<Icon strokeWidth={1.5} className="size-icon" />}
       trailing={
         <span className="flex min-w-0 items-center" onClick={e => e.stopPropagation()}>
-          <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'min-w-[calc(var(--spacing-icon)+5ch)] shrink @max-[12.5rem]/repos:hidden')} />
+          <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden @max-[12.5rem]/repos:hidden')} />
           {hasCounts && (
-            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} onClick={() => void act({ op: 'pull', repo: repo.dir }, { op: 'push', repo: repo.dir })} className={cn(WORD, 'relative shrink-0 @max-[15rem]/repos:hidden', syncing && 'bg-active text-fg-1')}>
+            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} onClick={() => void act({ op: 'pull', repo: repo.dir }, { op: 'push', repo: repo.dir })} className={cn(WORD, 'relative overflow-hidden @max-[15rem]/repos:hidden', syncing && 'bg-active text-fg-1')}>
               <span className={cn('inline-flex items-center transition-opacity', syncing && 'opacity-0')}><Counts behind={repo.behind} ahead={repo.ahead} /></span>
               {syncing && <span className="absolute inset-0 flex items-center justify-center"><Spin className="size-3" /></span>}
             </button>
@@ -522,15 +509,6 @@ function ChangeTree({ changes, staged, label, acts, both }: { changes: ScmChange
   </div>;
 }
 
-function ago(at: number, locale: string): string {
-  const s = Math.max(0, Math.round(Date.now() / 1000 - at));
-  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
-  if (s < 3600) return rtf.format(-Math.max(1, Math.floor(s / 60)), 'minute');
-  if (s < 86400) return rtf.format(-Math.floor(s / 3600), 'hour');
-  if (s < 86400 * 30) return rtf.format(-Math.floor(s / 86400), 'day');
-  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric' }).format(at * 1000);
-}
-
 // Which commits only this machine has, and which only the upstream has: walked from the two tips over the rows listed
 function sides(commits: ScmCommit[], repo: ScmRepo): { local: Set<string>; incoming: Set<string> } {
   const none = { local: new Set<string>(), incoming: new Set<string>() };
@@ -638,7 +616,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const [picked, setPicked] = useState(memory.picked);
   const cur = repos?.find(r => r.dir === picked) ?? repos?.[0];
   const [status, setStatus] = useState(() => (cur ? memory.status.get(cur.dir) : undefined));
-  const [commits, setCommits] = useState<ScmCommit[]>();
+  const [drawnGraph, setDrawnGraph] = useState<GraphPage>();
+  const [reposError, setReposError] = useState<string>();
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(() => new Set());
   const [commitFiles, setCommitFiles] = useState<Map<string, ScmChange[]>>(() => new Map(memory.commitFiles));
   const [loadingCommits, setLoadingCommits] = useState<Set<string>>(() => new Set());
@@ -662,6 +641,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fadeList = useScrollFade<HTMLDivElement>(), fadeGraph = useScrollFade<HTMLDivElement>();
   const curDir = cur?.dir;
+  // Read the cache in the opening render. Keep already drawn rows for the closing transition, but a
+  // prefetch in a folded graph need not mount any of the commit rows.
+  const graph = curDir && fold.graph ? graphOf(root, curDir).page : drawnGraph?.dir === curDir ? drawnGraph : undefined;
+  const commits = graph?.commits;
   const live = useRef({ sessionId, curDir, graph: fold.graph });
   live.current = { sessionId, curDir, graph: fold.graph };
 
@@ -676,31 +659,33 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       return out;
     });
   }, [memory]);
-  const loadLog = useCallback(async (dir: string) => {
-    const r = await project.scm(live.current.sessionId, { op: 'log', repo: dir, limit: GRAPH_ROWS });
-    if (live.current.curDir === dir) setCommits(now => (sameRead(now, r.commits) ? now : r.commits ?? []));
-  }, []);
+  const loadLog = useCallback(async (dir: string, afterWrite = false) => {
+    const id = live.current.sessionId;
+    const log = graphOf(root, dir);
+    await readGraph(log, id, dir, afterWrite);
+    if (live.current.sessionId === id && live.current.curDir === dir && live.current.graph) setDrawnGraph(log.page);
+  }, [root]);
+  const loadStatus = useCallback(async (id: string, dir: string) => {
+    const r = await project.scm(id, { op: 'status', repo: dir });
+    if (r.status && live.current.sessionId === id) take(r.status);
+  }, [take]);
   const load = useCallback(async (list = false) => {
-    const { sessionId: id } = live.current;
-    void project.changes(id).then(files => {
+    const { sessionId: id, curDir: dir, graph: open } = live.current;
+    const changes = project.changes(id).then(files => {
       if (live.current.sessionId !== id) return;
       lastRead.changes.set(id, files);
       setMine(now => (sameRead(now, files) ? now : files));
     });
-    let dir = live.current.curDir;
-    if (list || !dir) {
-      const r = await project.scm(id, { op: 'repos' });
-      // An engine from before this message, or one that went away: what is shown stays
-      if (!r.repos || live.current.sessionId !== id) return;
+    const discover = (list || !dir) && project.scm(id, { op: 'repos' }).then(r => {
+      if (live.current.sessionId !== id) return;
+      setReposError(r.repos ? undefined : r.error ?? 'timeout');
+      if (!r.repos) return;
       memory.repos = r.repos;
       setRepos(now => (sameRead(now, r.repos) ? now : r.repos));
-      dir = r.repos.find(x => x.dir === dir)?.dir ?? r.repos[0]?.dir;
-    }
-    if (!dir) return;
-    const r = await project.scm(id, { op: 'status', repo: dir });
-    if (r.status && live.current.sessionId === id) take(r.status);
-    if (live.current.graph) void loadLog(dir);
-  }, [memory, take, loadLog]);
+    });
+    // A known repo need not wait for rediscovery of every worktree. A newly discovered selection reads below.
+    await Promise.all([changes, discover, dir && loadStatus(id, dir), dir && open && loadLog(dir)]);
+  }, [memory, loadStatus, loadLog]);
 
   // Read when the tab comes on screen and the session changes, again when a turn ends and when the window takes the
   // focus back (a commit made in a terminal), and on a clock while a turn runs
@@ -709,21 +694,29 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     if (!shown) return;
     const onFocus = () => void load(true);
     window.addEventListener('focus', onFocus);
-    const timer = running ? setInterval(() => void load(), POLL_MS) : undefined;
+    let inFlight = false;
+    const timer = running ? setInterval(() => {
+      // Skip overlapping ticks while a slow remote status/changes read is still in flight
+      if (inFlight) return;
+      inFlight = true;
+      void load().finally(() => { inFlight = false; });
+    }, POLL_MS) : undefined;
     return () => { window.removeEventListener('focus', onFocus); clearInterval(timer); };
-  }, [shown, running, load]);
+  }, [shown, running, sessionId, load]);
   // Another repository picked: its last answer at once, its own message, a fresh read behind them
   const syncRepoState = (dir: string) => {
     memory.picked = dir;
     setStatus(memory.status.get(dir));
     setText(memory.drafts.get(dir) ?? '');
-    setCommits(undefined);
     setExpandedCommits(prev => (prev.size ? new Set() : prev));
   };
+  const previousDir = useRef(curDir);
   useEffect(() => {
+    const changed = previousDir.current !== curDir;
+    previousDir.current = curDir;
     if (!curDir) return;
     syncRepoState(curDir);
-    if (shown) void load();
+    if (shown && changed) void loadStatus(sessionId, curDir);
   }, [curDir]);
   const pickRepo = (dir: string) => {
     if (dir === cur?.dir) return;
@@ -731,7 +724,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     setPicked(dir);
     syncRepoState(dir);
   };
-  useEffect(() => { if (shown && fold.graph && curDir) void loadLog(curDir); }, [shown, fold.graph, curDir, loadLog]);
+  useEffect(() => {
+    if (shown && curDir && (fold.graph || !graphOf(root, curDir).page?.commits)) void loadLog(curDir);
+  }, [shown, fold.graph, curDir, root, loadLog]);
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -762,7 +757,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
         if (doneTimer.current !== undefined) clearTimeout(doneTimer.current);
         doneTimer.current = setTimeout(() => { doneTimer.current = undefined; setDoneOp(null); }, DONE_FLASH_MS);
       }
-      if (live.current.graph && 'repo' in ask) void loadLog(ask.repo);
+      if (repo && (op === 'commit' || op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) void loadLog(repo, true);
       onChanged?.();
       return true;
     } finally {
@@ -837,6 +832,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     void project.scm(live.current.sessionId, { op: 'commitFiles', repo: dir, hash }).then(r => {
       setLoadingCommits(prev => { const next = new Set(prev); next.delete(cacheKey); return next; });
       if (r.error) {
+        if (live.current.curDir !== dir) return;
         pushShellToast({ type: 'toast', level: 'error', text: r.error === 'timeout' ? t('scm.timeout') : r.error });
         setExpandedCommits(prev => { const next = new Set(prev); next.delete(hash); return next; });
         return;
@@ -950,7 +946,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const depthOf = (r: ScmRepo) => { let d = 0; for (let p = r.parent; p && d < 4; p = repos?.find(x => x.dir === p)?.parent) d++; return d; };
   const side = useMemo(() => (commits && cur ? sides(commits, { ...cur, ...status?.repo }) : undefined), [commits, cur, status]);
   const key = macOS ? '⌘⏎' : 'Ctrl+Enter';
+  const messageLabel = t('scm.messageLabel');
   const locale = getLocale();
+  const ago = useMemo(() => commitClock(locale), [locale]);
 
   return (
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
@@ -958,6 +956,11 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
         className={cn('absolute inset-0 flex flex-col pt-[var(--tree-top,var(--spacing-gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
     }>
+      {repos === undefined && <div className={SIDES}><EmptyRow>
+        {reposError ? <><span className="truncate">{reposError === 'timeout' ? t('scm.timeout') : reposError}</span>
+          <button type="button" onClick={refresh}>{t('common.retry')}</button></>
+          : <span role="status">{nameOf(root)} · {t('settings.loading')}</span>}
+      </EmptyRow></div>}
       {/* No repository here: the session's own changes are still worth the tab */}
       {repos && !repos.length && (
         <div className={cn('flex min-h-0 flex-1 flex-col', SIDES)}>
@@ -996,9 +999,11 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 same step that binds message + commit into one form (gap-chip-gap); pb-gap separates the form from the file list below. */}
             <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pt-chip-gap pb-gap">
               <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
-                <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false} placeholder={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })} aria-label={t('scm.messageLabel')}
+                {/* Keep the empty field one line at any width; only the draft can grow it. */}
+                <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false}
+                  placeholder={messageLabel} aria-label={messageLabel} title={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })}
                   onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
-                  className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder:text-fg-3 transition-opacity', generating && 'opacity-50')} />
+                  className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', generating && 'opacity-50')} />
                 <IconButton size="sm" disabled={busy || !(staged.length + changes.length)}
                   title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                   aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
@@ -1045,7 +1050,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       {cur && (
         <div className={cn('flex min-h-0 flex-col pb-gap-half', graphGrows ? 'flex-1' : 'shrink-0', SIDES)}>
           <div role="presentation" className={RULE} />
-          <Pane label={t('scm.graph')} open={fold.graph} bodyOpen={fold.graph && commits !== undefined} onToggle={() => flip('graph')} grow={graphGrows} rows="[data-commit]"
+          <Pane label={t('scm.graph')} open={fold.graph} onToggle={() => flip('graph')} grow={graphGrows}
             actions={<>
               <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => void act({ op: 'pull', repo: cur.dir })} className={cn(SECTION_ICON, PRESS, 'text-fg-3 @max-[11rem]/pane:hidden')}>
                 {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <Spin className="size-3" /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
@@ -1060,13 +1065,17 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 // Opening a commit grows its files inside the scroller, never the whole graph upwards into Changes.
                 graphGrows ? 'min-h-0 flex-1' : 'h-[calc(8*var(--row))] shrink-0',
               )}>
+              {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
+                <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
+                <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>
+              </> : <span role="status">{[cur.branch ?? cur.head, t('attach.loading')].filter(Boolean).join(' · ')}</span>}</EmptyRow>}
               {commits?.map((c, i) => {
                 const incoming = side?.incoming.has(c.hash), local = side?.local.has(c.hash);
                 const cacheKey = `${cur.dir}\0${c.hash}`;
                 const expanded = expandedCommits.has(c.hash);
-                const files = commitFiles.get(cacheKey);
+                const files = commitFiles.get(cacheKey) ?? memory.commitFiles.get(cacheKey);
                 const isLoading = loadingCommits.has(cacheKey);
-                const hasBody = expanded && files !== undefined;
+                const hasBody = expanded && (files !== undefined || isLoading);
                 const commitReviewActive = activeCommit?.repo === cur.dir && activeCommit?.hash === c.hash && activeCommit.file === undefined;
                 const isLast = i === commits.length - 1;
                 return (
@@ -1106,12 +1115,13 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                           </IconButton>
                         </span>
                       )}
-                      <span className="shrink-0 text-3 text-fg-3 tabular-nums @max-[12rem]/graph:hidden">{ago(c.time, locale)}</span>
+                      <span className="shrink-0 text-3 text-fg-3 tabular-nums @max-[12rem]/graph:hidden">{ago(c.time)}</span>
                     </div>
                     <Fold open={hasBody} rows="[data-commit-file]">
                       <div className="relative">
                         <i aria-hidden style={COMMIT_RAIL_LEFT}
                           className={cn('pointer-events-none absolute z-[1] w-px -translate-x-1/2 bg-line-strong', isLast ? 'top-0 bottom-2 opacity-60' : 'inset-y-0')} />
+                        {isLoading && <Row role="status" style={COMMIT_FILE_LEAD} className="text-3 text-fg-3">{t('attach.loading')}</Row>}
                         {files && !files.length && (
                           <div data-commit-file style={COMMIT_FILE_LEAD} className="flex min-h-row items-center pr-2 text-3 text-fg-3">
                             {t('scm.noCommitChanges')}

@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { TextBlock } from '@acpira/shared/transcript';
-import { Prose } from './Prose';
+import { DocumentProse, Prose } from './Prose';
 import { previewParts } from './previewParts';
 
 // YAML front matter (a skill's `name` / `description`) would render as a rule and a setext heading; it shows as a YAML block
@@ -45,9 +45,10 @@ export function StagedParts({ parts, render, className }: { parts: string[]; ren
 }
 
 const proseOf = (markdown: string) => <Prose block={{ type: 'text', markdown } satisfies TextBlock} />;
+const documentOf = (text: string) => <DocumentProse text={text} />;
 
-// Markdown rendered the way a reply is, in parts (previewParts.ts) for a long document
-export function MarkdownParts({ text }: { text: string }) {
+// Both surfaces mount long content in parts; only the file viewer supplies document-relative resources.
+export function MarkdownParts({ text, surface = 'chat' }: { text: string; surface?: 'chat' | 'document' }) {
   const parts = useMemo(() => previewParts(previewText(text)), [text]);
-  return <StagedParts parts={parts} render={proseOf} className="flex min-w-0 flex-col gap-gap" />;
+  return <StagedParts parts={parts} render={surface === 'document' ? documentOf : proseOf} className="flex min-w-0 flex-col gap-gap" />;
 }
