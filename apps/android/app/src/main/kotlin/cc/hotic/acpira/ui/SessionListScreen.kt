@@ -118,7 +118,7 @@ fun SessionListScreen(model: AppModel) {
   val lists = model.lists
   val query = lists.query
   val archivedOnly = lists.archivedOnly
-  // The row standing swiped open, Delete bared (SwipeToDelete.kt)
+  // The row with a swipe action open
   var swiped by remember { mutableStateOf<String?>(null) }
   // The session the rename dialog and the move menu's "Add folder" are for
   var renaming by remember { mutableStateOf<String?>(null) }
@@ -140,9 +140,7 @@ fun SessionListScreen(model: AppModel) {
         refreshing = true
         try {
           if (pairing != null) {
-            var alive = false
-            pairing.refresh(onAlive = { alive = true })
-            if (alive) model.resyncSessions()
+            pairing.refreshChecking { model.resyncSessions() }
           } else {
             model.resyncSessions()
           }
@@ -768,7 +766,8 @@ private class ListScene(
     // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
     val dragged = if (filing && s.pinned != true) ListDragItem.Session(s.id) else null
     // Deleted at once, as on the desktop: the toast's undo brings it back
-    SwipeToDelete(s.id, swiped, onSwiped, onDelete = { lists.delete(s.id) }, modifier = modifier) {
+    SessionSwipeActions(s.id, swiped, onSwiped, pinned = s.pinned == true, onPin = { lists.pin(s.id) },
+      onDelete = { lists.delete(s.id) }, modifier = modifier) {
       Box {
         SessionRow(
           s, agentName = model.agentName(s.agent), place = place, time = time, divider = divider, nested = nested,

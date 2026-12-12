@@ -87,7 +87,8 @@ fun splitPlanSections(blocks: List<AgentBlock>, placed: Set<String>? = null): Li
       sections += MutableSection(block.id, startedAt = block.resumedAt)
     } else {
       if (delegated != null) seen += delegated
-      sections.last().blocks += block
+      // Share the prose entrance between the reply and the process if later work moves it between them.
+      sections.last().blocks += if (block is TextBlock && block.id == null) block.copy(id = "prose-at:$i") else block
     }
   }
   return sections.map { PlanSection(it.key, it.blocks, it.plan, it.startedAt, it.endedAt) }

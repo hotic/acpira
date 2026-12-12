@@ -710,6 +710,31 @@ class PairingModelTest {
     advanceUntilIdle()
   }
 
+  @Test fun refreshCheckingForcesFreshDialWhenProbePassesButAppResyncFails() = runTest {
+    val service = FakeService()
+    val pairing = model(service)
+    pairing.load()
+    runCurrent()
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+    val zombie = service.wires[0]
+    assertEquals(1, service.dialCount)
+
+    var checks = 0
+    val ok = pairing.refreshChecking {
+      checks += 1
+      false
+    }
+    runCurrent()
+
+    assertTrue(ok)
+    assertEquals(1, checks)
+    assertTrue(zombie.closed, "zombie wire whose app resync timed out must be closed")
+    assertEquals(1, service.resetNodeCalls)
+    assertEquals(2, service.dialCount)
+    assertTrue(pairing.connection !== zombie)
+    assertEquals(PairLink.Online(PathKind.relay), pairing.link)
+  }
+
   private companion object {
     val MAC = PairedComputer(id = "mac-1", name = "Mac mini")
     val LINUX = PairedComputer(id = "linux-2", name = "Workstation")

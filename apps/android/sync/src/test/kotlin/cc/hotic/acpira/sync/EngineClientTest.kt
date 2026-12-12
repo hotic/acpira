@@ -119,4 +119,36 @@ class EngineClientTest {
     val written = Json.parseToJsonElement(wire.sent.last { it.contains("written") }).jsonObject["message"]!!.jsonObject
     assertEquals(written["clientId"]!!.jsonPrimitive.content, unsent[0].clientId)
   }
+
+  @Test
+  fun failedHelloOrAttachViewWriteClosesInsteadOfReportingConnected() = runTest {
+    // 1. Failing the initial hello write ends the client immediately without waiting for helloTimeoutMs.
+    val deadHello = object : EngineTransport {
+      val incoming = Channel<String>(Channel.UNLIMITED)
+      override fun frames(): Flow<String> = incoming.consumeAsFlow()
+      override fun send(text: String): Boolean = false
+      override fun close() { incoming.close() }
+    }
+    val c1 = EngineClient(deadHello, hello, helloTimeoutMs = 15_000)
+    c1.start(backgroundScope)
+    val closed1 = c1.events.first()
+    assertIs<EngineEvent.Closed>(closed1)
+    assertTrue(closed1.reason.orEmpty().contains("hello"), "${closed1.reason}")
+
+    // 2. Failing the attachView write right after helloOk fails closed instead of emitting Connected.
+    val deadAttach = object : EngineTransport {
+      val incoming = Channel<String>(Channel.UNLIMITED)
+      var writes = 0
+      override fun frames(): Flow<String> = incoming.consumeAsFlow()
+      override fun send(text: String): Boolean = ++writes == 1
+      override fun close() { incoming.close() }
+    }
+    val c2 = EngineClient(deadAttach, hello)
+    c2.start(backgroundScope)
+    deadAttach.incoming.send("""{"type":"helloOk","requestId":"h1","protocolVersion":1}""")
+    val events = c2.events.toList()
+    assertTrue(events.none { it is EngineEvent.Connected })
+    val closed2 = assertIs<EngineEvent.Closed>(events.last())
+    assertTrue(closed2.reason.orEmpty().contains("attachView"), "${closed2.reason}")
+  }
 }

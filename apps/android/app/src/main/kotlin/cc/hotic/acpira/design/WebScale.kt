@@ -44,6 +44,7 @@ object WebMetrics {
   val row = 32.dp
   val rowDense = 28.dp
   val chatRow = 30.dp
+  val tableReadingMin = WebType.text2.fontSize * 8
   val processRow = 24.dp
   val processRowGap = 2.dp
   val lead = 20.dp

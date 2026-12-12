@@ -57,6 +57,7 @@ class EngineClient(
   private val outbox = Channel<WebviewMsg>(Channel.UNLIMITED)
   private var reader: Job? = null
   private var writer: Job? = null
+  private var helloDeadline: Job? = null
   @Volatile private var helloTimedOut = false
   /** The wire ended: what is still queued goes to [unsent] instead of out */
   @Volatile private var ended = false
@@ -106,11 +107,10 @@ class EngineClient(
 
   private suspend fun run(scope: CoroutineScope) {
     var failure: String? = null
-    var deadline: Job? = null
     try {
       val frames = transport.frames()
-      write(ShellMsg.HelloMsg(hello))
-      deadline = scope.launch {
+      if (!write(ShellMsg.HelloMsg(hello))) throw IllegalStateException("Failed to send hello")
+      helloDeadline = scope.launch {
         delay(helloTimeoutMs)
         if (writer == null) {
           helloTimedOut = true
@@ -129,7 +129,8 @@ class EngineClient(
     } catch (e: Throwable) {
       failure = e.message ?: e.toString()
     }
-    deadline?.cancel()
+    helloDeadline?.cancel()
+    helloDeadline = null
     if (helloTimedOut) failure = "The engine did not answer the hello within ${helloTimeoutMs / 1000} s"
     ended = true
     outbox.close()
@@ -154,7 +155,11 @@ class EngineClient(
     when (message) {
       is SidecarMsg.HelloOkMsg -> {
         if (writer != null || helloTimedOut) return
-        write(ShellMsg.AttachView(viewId, initial = initial))
+        helloDeadline?.cancel()
+        helloDeadline = null
+        if (!write(ShellMsg.AttachView(viewId, initial = initial))) {
+          throw IllegalStateException("Failed to send attachView")
+        }
         writer = scope.launch {
           for (action in outbox) deliver(action)
         }
@@ -192,10 +197,9 @@ class EngineClient(
 
   private fun now() = System.nanoTime() / 1_000_000
 
-  /** A failed write ends nothing by itself: the reader sees the wire close */
-  private fun write(message: ShellMsg) {
+  /** Returns whether the transport accepted the frame; handshake writes fail closed when false */
+  private fun write(message: ShellMsg): Boolean =
     transport.send(WireJson.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), message.toJson()))
-  }
 
   companion object {
     /** The platform methods the app answers; hello's capabilities name exactly these */

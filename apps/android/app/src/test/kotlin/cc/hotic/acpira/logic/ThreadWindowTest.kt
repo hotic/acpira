@@ -8,6 +8,8 @@ import cc.hotic.acpira.model.ToolCallBlock
 import cc.hotic.acpira.model.ToolKind
 import cc.hotic.acpira.model.UserTurn
 import cc.hotic.acpira.model.ViewEarlier
+import cc.hotic.acpira.ui.CatchUpMode
+import cc.hotic.acpira.ui.CatchUpShape
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -174,5 +176,21 @@ class ThreadWindowTest {
     assertEquals(9, request.turnCount)
     assertEquals("u7", request.turnId)
     assertEquals("fix it properly", request.text)
+  }
+
+  @Test fun catchUpShapeAdaptsToGrowthReshapeAndHistoryReading() {
+    val start = ThreadStart(turns = 0, blocks = 0)
+    val running = CatchUpShape(start = start, turns = 2, running = true, lastBlocks = 1)
+    // Modest tail growth while following glides smoothly.
+    assertEquals(CatchUpMode.Glide, CatchUpShape.decide(running, running.copy(lastBlocks = 3), following = true))
+    assertEquals(CatchUpMode.Glide, CatchUpShape.decide(running, running.copy(turns = 3), following = true))
+    // Multi-turn jump or running-to-settled reshape crossfades cleanly.
+    assertEquals(CatchUpMode.Crossfade, CatchUpShape.decide(running, running.copy(turns = 5), following = true))
+    assertEquals(CatchUpMode.Crossfade, CatchUpShape.decide(running, running.copy(running = false), following = true))
+    // Window reset crossfades.
+    assertEquals(CatchUpMode.Crossfade, CatchUpShape.decide(running, running.copy(start = ThreadStart(4, 0)), following = true))
+    // Scrolled up reading untouched history stays still; reshape or window reset crossfades.
+    assertEquals(CatchUpMode.None, CatchUpShape.decide(running, running.copy(turns = 4), following = false))
+    assertEquals(CatchUpMode.Crossfade, CatchUpShape.decide(running, running.copy(running = false), following = false))
   }
 }

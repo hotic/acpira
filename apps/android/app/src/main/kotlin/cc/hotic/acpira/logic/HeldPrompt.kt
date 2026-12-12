@@ -16,6 +16,17 @@ import cc.hotic.acpira.model.UserTurn
 // queued rows. A prompt the phone sent that has not reached the engine yet takes the same place, so the hand-over to the
 // engine's copy moves nothing.
 
+/** The session can start running again before its next prompt lands. Either end marker closes this reply. */
+val AgentTurn.hasEnded: Boolean get() = stop != null || endedAt != null
+
+/** Keep a send from idle in the thread while the engine stages it against the same finished reply. */
+private fun showsAsSent(sent: Outgoing, session: SessionView): Boolean {
+  if (!session.running) return true
+  if (sent.steer || sent.queued.isNotEmpty() || sent.turns != session.turnCount) return false
+  val turn = session.turns.lastOrNull() ?: return true
+  return turn is AgentTurn && turn.hasEnded
+}
+
 /** The queue's head when the session itself holds it back; null while a turn runs or nothing is held */
 fun heldHead(session: SessionView): QueuedPrompt? {
   if (session.running) return null
@@ -43,7 +54,8 @@ fun heldPrompt(session: SessionView, outgoing: List<Outgoing> = emptyList()): Se
     if (engineQueued != null && steering.isNotEmpty()) {
       view = view.copy(queued = engineQueued.filter { it.id !in steering }.takeIf { it.isNotEmpty() })
     }
-    if (session.running) {
+    val sent = pending[0]
+    if (!showsAsSent(sent, session)) {
       val steers = pending.filter { it.steer }.map { SteerBlock(it.key, it.text, it.attachments.takeIf { a -> a.isNotEmpty() }) }
       view = view.copy(queued = queueing(view.queued, pending.filter { !it.steer }))
       if (steers.isEmpty()) return view
@@ -52,7 +64,6 @@ fun heldPrompt(session: SessionView, outgoing: List<Outgoing> = emptyList()): Se
       return if (last != null) view.copy(turns = view.turns.dropLast(1) + last.copy(blocks = last.blocks + steers))
       else view.copy(turns = view.turns + AgentTurn(blocks = steers))
     }
-    val sent = pending[0]
     return view.copy(
       turns = view.turns + UserTurn(text = sent.text, attachments = sent.attachments.takeIf { it.isNotEmpty() }) + AgentTurn(),
       running = true,
@@ -68,10 +79,10 @@ fun heldPrompt(session: SessionView, outgoing: List<Outgoing> = emptyList()): Se
  * then the agent starting. Null while a real turn runs (its own activity speaks) or nothing is held
  */
 fun heldStage(session: SessionView, outgoing: List<Outgoing> = emptyList(), agent: String): String? {
-  if (session.running) return null
-  val head = heldHead(session)
-  if (head == null && outgoing.pending(session).isNotEmpty()) return t("mobile.sending")
-  return if (head != null && session.status == SessionStatus.starting) t("mobile.starting", "agent" to agent) else null
+  if (heldHead(session) != null) return if (session.status == SessionStatus.starting) t("mobile.starting", "agent" to agent) else null
+  if (outgoing.isEmpty()) return null
+  val sent = outgoing.pending(session).firstOrNull() ?: return null
+  return if (showsAsSent(sent, session)) t("mobile.sending") else null
 }
 
 /**

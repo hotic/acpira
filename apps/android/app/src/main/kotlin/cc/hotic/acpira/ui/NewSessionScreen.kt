@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import cc.hotic.acpira.model.SessionSection
+import cc.hotic.acpira.store.Connection
 import cc.hotic.acpira.logic.editTurnConfig
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.setValue
@@ -103,8 +104,18 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   // The agent's new-session controls (asked again on every wire, whose answer a lost one never brings), and the ring's
   // other agents' too, so a switch finds their models in hand rather than dropping the model chip meanwhile
   LaunchedEffect(model, model.connection, agent, cwd) { model.loadControls(agent, cwd) }
-  val ringIds = agents.map { it.id }
-  LaunchedEffect(model, model.connection, ringIds, cwd) { model.prefetchControls(ringIds, cwd) }
+  val otherRingIds = agents.map { it.id }.filter { it != agent }
+  LaunchedEffect(model, model.connection, otherRingIds, cwd) { model.prefetchControls(otherRingIds, cwd) }
+  // Preserve the first prompt while newSession is in flight so a wire drop or model swap restores it instead of losing it
+  var pendingStart by remember { mutableStateOf<Triple<AppModel, String, List<Staged>>?>(null) }
+  LaunchedEffect(model, model.connection) {
+    val pending = pendingStart ?: return@LaunchedEffect
+    if (pending.first !== model || !model.live || model.connection is Connection.Closed) {
+      pendingStart = null
+      if (composer.text.isEmpty()) composer.text = pending.second
+      if (composer.staged.isEmpty()) composer.staged = pending.third
+    }
+  }
   // An agent the engine knows no models for gets one fresh probe on this wire
   val known = model.knownControls(agent, cwd)
   LaunchedEffect(model, known, agent, cwd) { model.probeUnknownControls(agent, cwd) }
@@ -151,11 +162,19 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
         goo = goo,
         motion = model.motion,
         onSend = {
-          val text = composer.text
-          val attachments = composer.staged.map { it.draft }
-          composer.text = ""
-          composer.staged = emptyList()
-          model.start(agent, cwd, text, attachments, controls)
+          if (pendingStart == null) {
+            val text = composer.text
+            val staged = composer.staged
+            val attachments = staged.map { it.draft }
+            if (model.live && model.connection is Connection.Closed) {
+              model.showToast(t("mobile.engineNeeded"))
+            } else {
+              if (model.live) pendingStart = Triple(model, text, staged)
+              composer.text = ""
+              composer.staged = emptyList()
+              model.start(agent, cwd, text, attachments, controls)
+            }
+          }
         },
         onStop = {},
         onSetMode = { picks[agent] = controls.copy(modeId = it) },

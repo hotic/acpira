@@ -52,7 +52,7 @@ port="$(lsof -nP -a -p "$pid" -i 4UDP | awk 'NR>1 { sub(/.*:/, "", $9); print $9
 
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
   step "build and install"
-  "$android/scripts/build-net.sh" --if-stale
+  PROFILE="${ACPIRA_NET_PROFILE:-dev}" "$android/scripts/build-net.sh" --if-stale
   (cd "$android" && JAVA_HOME="${JAVA_HOME:-$(/usr/libexec/java_home -v 21)}" ./gradlew :app:assembleDebug -q)
   adb install -r "$android/app/build/outputs/apk/debug/app-debug.apk" >/dev/null
 fi

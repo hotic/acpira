@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import uniffi.acpira_mobile.BlobProgress
 import uniffi.acpira_mobile.Link
 import uniffi.acpira_mobile.LinkEvent
@@ -50,6 +51,8 @@ class RemoteConnection internal constructor(
   /** Why this side ended the link (a dead probe, the app going to the background), reported instead of a clean end */
   @Volatile private var failure: ConnectionError? = null
   @Volatile private var ended = false
+  /** Only one consumer may pump events from `link.recv()`; a second `frames()` call fails without closing the link */
+  private val framesClaimed = AtomicBoolean(false)
   /** When the link last brought anything in (monotonic ms) */
   @Volatile private var heard = now()
   /** Lines in posting order: [send] cannot suspend, the link's write does */
@@ -63,14 +66,19 @@ class RemoteConnection internal constructor(
           link.send(line)
         } catch (e: CancellationException) {
           throw e
-        } catch (_: Exception) {
-          // A failed write ends nothing by itself: the reader sees the link end
+        } catch (e: Exception) {
+          fail(connectionError(e))
+          break
         }
       }
     }
   }
 
   override fun frames(): Flow<String> = callbackFlow {
+    if (!framesClaimed.compareAndSet(false, true)) {
+      close(ConnectionError.Other("connection frame stream already claimed"))
+      return@callbackFlow
+    }
     val pump = launch {
       try {
         while (true) {

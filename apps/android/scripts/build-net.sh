@@ -6,6 +6,7 @@
 #   net/stamp                                      when it was built (--if-stale compares the sources against it)
 # All of it is build output, git-ignored; app/build.gradle.kts compiles the paired-remote code only while it exists.
 # ABIS picks the ABIs (default arm64-v8a: phones and the Apple-silicon emulator; add x86_64 for Intel emulators).
+# PROFILE picks the Cargo profile (default mobile: size first with fat LTO; `dev` builds much faster for local checks).
 # Usage: apps/android/scripts/build-net.sh [--if-stale]   (--if-stale: do nothing when the output is newer than the sources)
 set -euo pipefail
 
@@ -15,21 +16,31 @@ rust="$repo/rust"
 out="$android/net"
 work="$android/build/net"
 read -r -a abis <<<"${ABIS:-arm64-v8a}"
+profile="${PROFILE:-mobile}"
+profile_dir="$profile"
+[ "$profile" = "dev" ] && profile_dir="debug"
 # The app's minSdk: the NDK's clang wrappers carry the API level in their name
 api=29
 
-# Newer than the stamp: anything the library is built from (acpira-shared's i18n tables are read by none of it)
+# Newer than the stamp, missing an ABI, or needing a release `mobile` build over a local `dev` build.
+# Watch only the acpira-shared files acpira-mobile/acpira-net import (devices.rs, sidecar.rs).
 stale() {
   [ -f "$out/stamp" ] && [ -d "$out/jniLibs" ] && [ -f "$out/kotlin/uniffi/acpira_mobile/acpira_mobile.kt" ] || return 0
+  if [ "$profile" = "mobile" ]; then
+    local built_profile
+    built_profile="$(sed -n 's/^profile=//p' "$out/meta" 2>/dev/null || echo mobile)"
+    [ "$built_profile" = "mobile" ] || return 0
+  fi
   for abi in "${abis[@]}"; do [ -f "$out/jniLibs/$abi/libacpira_mobile.so" ] || return 0; done
-  [ -n "$(find "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" "$rust/crates/acpira-shared" "$rust/patches" \
-    "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" "$android/scripts/uniffi.toml" -newer "$out/stamp" -type f \
-    -not -path '*/i18n/*' -not -path '*/target/*' -print -quit)" ]
+  [ -n "$(find "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" \
+    "$rust/crates/acpira-shared/Cargo.toml" "$rust/crates/acpira-shared/src/devices.rs" "$rust/crates/acpira-shared/src/sidecar.rs" \
+    "$rust/patches" "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" "$android/scripts/uniffi.toml" -newer "$out/stamp" -type f \
+    -not -path '*/target/*' -print -quit)" ]
 }
 
 if [ "${1:-}" = "--if-stale" ]; then
   stale || exit 0
-  echo "== acpira-mobile changed since the last build: rebuilding the Android library"
+  echo "== acpira-mobile changed since the last build: rebuilding the Android library ($profile)"
 fi
 
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
@@ -63,8 +74,8 @@ for abi in "${abis[@]}"; do
   env_t="$(tr '[:lower:]-' '[:upper:]_' <<<"$t")"
   export "CARGO_TARGET_${env_t}_LINKER=$toolchain/$t$api-clang"
   export "CC_${t//-/_}=$toolchain/$t$api-clang" "AR_${t//-/_}=$toolchain/llvm-ar"
-  echo "== cargo build acpira-mobile for $abi"
-  (cd "$rust" && cargo rustc --locked -p acpira-mobile --lib --crate-type cdylib --profile mobile --target "$t")
+  echo "== cargo build acpira-mobile ($profile) for $abi"
+  (cd "$rust" && cargo rustc --locked -p acpira-mobile --lib --crate-type cdylib --profile "$profile" --target "$t")
 done
 
 # The bindings generator must be the exact UniFFI release the library links (it checks a contract version at load)
@@ -75,7 +86,7 @@ if [ ! -x "$bindgen" ]; then
   cargo install --quiet --locked uniffi --version "=$uniffi" --features cli --bin uniffi-bindgen --root "$work/tools/$uniffi"
 fi
 
-lib() { echo "$CARGO_TARGET_DIR/$(triple "$1")/mobile/libacpira_mobile.so"; }
+lib() { echo "$CARGO_TARGET_DIR/$(triple "$1")/$profile_dir/libacpira_mobile.so"; }
 stage="$work/stage"
 rm -rf "$stage" && mkdir -p "$stage/out/jniLibs"
 # Library mode reads the exported interface from the library itself; any ABI describes the same interface
@@ -86,6 +97,7 @@ for abi in "${abis[@]}"; do
   "$toolchain/llvm-strip" --strip-all -o "$stage/out/jniLibs/$abi/libacpira_mobile.so" "$(lib "$abi")"
 done
 date -u +%Y-%m-%dT%H:%M:%SZ > "$stage/out/stamp"
+printf 'profile=%s\nabis=%s\n' "$profile" "${abis[*]}" > "$stage/out/meta"
 
 # Swapped in whole: a Gradle build running meanwhile sees the old output or the new one, never none
 rm -rf "$out.old"

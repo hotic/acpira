@@ -112,9 +112,9 @@ sealed interface Wire {
  * main thread
  */
 class AppModel(
-  private val context: Context,
+  internal val context: Context,
   val options: LaunchOptions,
-  private val scope: CoroutineScope,
+  internal val scope: CoroutineScope,
   wire: Wire = options.engine?.let(EngineAddress::parse)?.let { Wire.Engine(it) } ?: Wire.Demo,
 ) {
   private var agentList by mutableStateOf<List<AgentInfo>>(emptyList())
@@ -225,6 +225,17 @@ class AppModel(
    * its last copy at once instead of waiting for the whole transcript (apps/ios AppModel `carried`)
    */
   private var carried: List<String> = emptyList()
+  /**
+   * The on-screen chat whose view stayed visible across a foreground return or reconnect until the engine's catch-up
+   * reply lands (`syncing` stays true meanwhile instead of blanking to a spinner)
+   */
+  var returningSession by mutableStateOf<String?>(null)
+    private set
+  /**
+   * Incremented when a catch-up reply changes a preserved on-screen view, so the thread can transition smoothly
+   * instead of snapping in one frame
+   */
+  val catchUpTicks = mutableStateMapOf<String, Long>()
   /** After newSession: the next session the engine shows that is not `from` is the one it made */
   private var awaiting: Pair<String?, (String) -> Unit>? = null
   /**
@@ -234,7 +245,7 @@ class AppModel(
   private val earlierAsked = mutableStateMapOf<String, Job>()
   /** Waiters for an explicit pull-to-refresh `ResyncSessions` to land */
   private val resyncWaiters = ArrayList<CompletableDeferred<Boolean>>()
-  private var demoSeq = 0
+  internal var demoSeq = 0
 
   val live: Boolean get() = client != null
 
@@ -414,7 +425,7 @@ class AppModel(
       holdClock()
       if (connection == Connection.Live) onScreenChat()?.let(::unwatch)
     } else if (connection == Connection.Live) onScreenChat()?.let {
-      select(it)
+      select(it, preserveView = true)
       // The engine drops the observed child with its session: the inspector on screen follows it again
       subagents.renew(it)
     }
@@ -427,10 +438,11 @@ class AppModel(
   private fun onScreenChat(): String? = (path.lastOrNull { it is Screen.Chat } as Screen.Chat?)?.id
 
   /**
-   * The session's view came on this wire: a view carried over from the wire before waits for the engine to show it again
+   * The session's view came on this wire and is no longer waiting on a foreground catch-up reply: a view carried over
+   * from the wire before or preserved across a foreground return waits for the engine to show it again
    * (an observe sent before that is never answered)
    */
-  fun shown(id: String): Boolean = views[id] != null && (!live || id in feed.views.kept)
+  fun shown(id: String): Boolean = views[id] != null && returningSession != id && (!live || id in feed.views.kept)
 
   /**
    * What the screens show follows this wire: the demo, or a wire still up that is not waiting on its init after taking
@@ -469,17 +481,28 @@ class AppModel(
     earlierAsked.remove(id)?.cancel()
   }
 
-  private fun select(id: String) {
+  private fun select(id: String, preserveView: Boolean = false) {
     if (!live) return
     // A new pick is a new try
     unavailable.remove(id)
+    if (returningSession != id) returningSession = null
     val preview = feed.select(id, summary(id))
-    // The feed can retain a running view as a patch base without showing its stale reply.
-    if (preview == null) views.remove(id) else views[id] = preview
+    // Keep views already visible across a foreground return or reconnect in syncing state instead of blanking.
+    if (preview == null) {
+      if (preserveView || returningSession == id || !synced || id in carried) {
+        if (views[id] != null) returningSession = id
+      } else {
+        views.remove(id)
+      }
+    } else {
+      views[id] = preview
+      if (preserveView) returningSession = id
+    }
     post(WebviewMsg.SelectSession(id))
   }
 
   private fun unwatch(id: String) {
+    if (returningSession == id) returningSession = null
     feed.leave()
     post(WebviewMsg.DeselectSession(id))
   }
@@ -773,83 +796,7 @@ class AppModel(
     }
   }
 
-  // The demo
-
-  private fun loadDemo() {
-    val fixtures = Fixtures.sessionNames.mapNotNull { name -> Fixtures.session(context, name)?.let { name to it } }
-    val showcase = fixtures.firstOrNull { it.first == "showcase" }?.second
-    val list = Fixtures.sessions(context).toMutableList()
-    // A listed session opens the fixture with its title, or the showcase dressed as that session
-    for (s in list) {
-      val base = fixtures.firstOrNull { it.second.title == s.title }?.second ?: showcase ?: continue
-      views[s.id] = base.copy(id = s.id, title = s.title, agent = s.agent, cwd = s.cwd)
-    }
-    // Fixtures no listed session points at stay reachable by name
-    for ((name, view) in fixtures) if (list.none { it.title == view.title }) views["fx-$name"] = view.copy(id = "fx-$name")
-    // One session with background work, so the list shows every state mark
-    list.indexOfFirst { it.title == "上下文压缩" }.takeIf { it >= 0 }?.let { list[it] = list[it].copy(state = SessionState.background) }
-    summaries = list
-    agents = Fixtures.agents(context)
-    chatRoot = "/Users/dev/.acpira/chats"
-    when (options.screen) {
-      "chat" -> path.add(Screen.Chat(fixtureId(options.fixture)))
-      // The review pages over the fixture's chat; `file` opens its first changed file
-      "changes", "file" -> {
-        val id = fixtureId(options.fixture)
-        path.add(Screen.Chat(id))
-        path.add(Screen.Changes(id))
-        if (options.screen == "file") FileReads.demoChanges(views[id]).firstOrNull()?.let { path.add(Screen.File(id, it.path)) }
-      }
-      "new" -> path.add(Screen.New())
-      "settings" -> path.add(Screen.Settings)
-      "usage" -> {
-        path.add(Screen.Settings)
-        path.add(Screen.Usage)
-      }
-    }
-    subagentRoute()?.let { path.add(it) }
-  }
-
-  /** The session a fixture name opens */
-  private fun fixtureId(name: String): String {
-    val title = Fixtures.session(context, name)?.title ?: return summaries.firstOrNull()?.id.orEmpty()
-    return summaries.firstOrNull { it.title == title }?.id ?: "fx-$name"
-  }
-
-  private fun demoSend(sessionId: String, text: String) {
-    val view = views[sessionId] ?: return
-    // Behind a running turn the prompt queues; the turn's end sends it
-    if (view.running) {
-      views[sessionId] = view.copy(queued = view.queued.orEmpty() + cc.hotic.acpira.model.QueuedPrompt("q-${++demoSeq}", text))
-      return
-    }
-    val started = now().toEpochMilli().toDouble()
-    val reply = DemoReply.turn(text, view.cwd, started)
-    views[sessionId] = view.copy(turns = view.turns + UserTurn(text = text), running = true)
-    outgoing.remove(sessionId)
-    // The reply streams in: the thought, the read, then the paragraph a few words at a time
-    scope.launch {
-      val blocks = reply.blocks
-      for (n in 1 until blocks.size) {
-        delay(DEMO_STEP_MS)
-        update(sessionId) { v -> v.copy(turns = v.turns.dropLastWhile { it is AgentTurn && it.endedAt == null } + reply.copy(blocks = blocks.take(n), endedAt = null, stop = null)) }
-      }
-      val text = (blocks.last() as cc.hotic.acpira.model.TextBlock).markdown
-      val words = text.split(" ")
-      for (n in 1..words.size step 3) {
-        delay(DEMO_WORD_MS)
-        val partial = cc.hotic.acpira.model.TextBlock(markdown = words.take(n).joinToString(" "), streaming = true)
-        update(sessionId) { v -> v.copy(turns = v.turns.dropLastWhile { it is AgentTurn && it.endedAt == null } + reply.copy(blocks = blocks.dropLast(1) + partial, endedAt = null, stop = null)) }
-      }
-      update(sessionId) { v -> v.copy(running = false, turns = v.turns.dropLastWhile { it is AgentTurn && it.endedAt == null } + reply.copy(endedAt = now().toEpochMilli().toDouble())) }
-      views[sessionId]?.queued?.firstOrNull()?.let { next ->
-        update(sessionId) { v -> v.copy(queued = v.queued?.drop(1)?.takeIf { it.isNotEmpty() }) }
-        demoSend(sessionId, next.text)
-      }
-    }
-  }
-
-  private fun update(id: String, change: (SessionView) -> SessionView) {
+  internal fun update(id: String, change: (SessionView) -> SessionView) {
     views[id]?.let { views[id] = change(it) }
   }
 
@@ -928,7 +875,7 @@ class AppModel(
         present(message)
         synced = true
         settleResync(true)
-        if (resumed) reopen()
+        if (resumed) reopen() else if (!away) onScreenChat()?.takeIf { feed.views.current?.id != it }?.let(::select)
         // The launch asks: a session to open, or one to start
         options.session?.let {
           if (path.none { p -> p is Screen.Chat }) {
@@ -962,10 +909,14 @@ class AppModel(
       is HostMsg.Settings -> settings = message.settings
       is HostMsg.Controls -> {
         val key = hostControlsKey(message.agent, message.cwd)
-        if (key != null) hostControls[key] = message.controls else agentControls[message.agent] = message.controls
-        agentCommands[key ?: message.agent] = message.commands
-        val shapes = message.shapes
-        if (shapes != null) agentShapes[key ?: message.agent] = shapes else agentShapes.remove(key ?: message.agent)
+        if (key != null) {
+          if (message.controls.isNotEmpty() || hostControls[key].isNullOrEmpty()) hostControls[key] = message.controls
+        } else if (message.controls.isNotEmpty() || agentControls[message.agent].isNullOrEmpty()) {
+          agentControls[message.agent] = message.controls
+        }
+        val target = key ?: message.agent
+        if (message.commands.isNotEmpty() || agentCommands[target].isNullOrEmpty()) agentCommands[target] = message.commands
+        message.shapes?.let { agentShapes[target] = it }
       }
       is HostMsg.Files -> fileSearch.receive(message.seq, message.files)
       is HostMsg.Session -> {
@@ -984,7 +935,10 @@ class AppModel(
         present(message)
       }
       is HostMsg.Patch, HostMsg.NoSession -> present(message)
-      is HostMsg.SessionUnavailable -> if (views[message.id] == null) unavailable[message.id] = message.reason
+      is HostMsg.SessionUnavailable -> {
+        if (returningSession == message.id) returningSession = null
+        if (views[message.id] == null) unavailable[message.id] = message.reason
+      }
       is HostMsg.LocalDir -> folders.receive(message)
       is HostMsg.Providers -> sources.receive(message)
       is HostMsg.ProviderProbed -> sources.receive(message)
@@ -1002,7 +956,17 @@ class AppModel(
   private fun present(message: HostMsg) {
     when (val outcome = feed.receive(message)) {
       is SessionFeed.Outcome.Show -> {
-        val view = outcome.view ?: return
+        val view = outcome.view ?: run {
+          returningSession = null
+          return
+        }
+        val wasReturning = returningSession == view.id
+        val wasCarried = view.id in carried
+        val previous = views[view.id]
+        if (wasReturning) returningSession = null
+        if ((wasReturning || wasCarried) && previous != null && previous != view) {
+          catchUpTicks[view.id] = (catchUpTicks[view.id] ?: 0L) + 1L
+        }
         // Only the views the feed keeps stay, so a long transcript is not held past its cache bound
         val kept = feed.views.kept.toSet()
         // Views carried over from the wire before stay too, while the bound leaves them room; one this wire shows
@@ -1048,6 +1012,7 @@ class AppModel(
   fun resume(from: AppModel) {
     agents = from.agents
     settings = from.settings
+    agentControls.putAll(from.agentControls); hostControls.putAll(from.hostControls); agentShapes.putAll(from.agentShapes); agentCommands.putAll(from.agentCommands)
     summaries = from.summaries
     from.views.forEach { (id, v) -> views[id] = v }
     // Least recently shown first: what the wire before still carried itself, then its own feed's order
@@ -1074,7 +1039,7 @@ class AppModel(
    */
   private fun reopen() {
     val onScreen = path.lastOrNull { it is Screen.Chat }?.let { (it as Screen.Chat).id }
-    onScreen?.let { select(it) }
+    onScreen?.let { select(it, preserveView = true) }
     val held = replay
     replay = emptyList()
     var shown = onScreen
@@ -1098,8 +1063,6 @@ class AppModel(
     private const val EARLIER_WAIT_MS = 15_000L
     /** Upper bound on waiting for a pull-to-refresh ResyncSessions answer */
     private const val RESYNC_WAIT_MS = 2_000L
-    private const val DEMO_STEP_MS = 700L
-    private const val DEMO_WORD_MS = 60L
   }
 }
 

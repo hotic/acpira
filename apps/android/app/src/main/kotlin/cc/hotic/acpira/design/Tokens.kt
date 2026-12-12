@@ -208,7 +208,7 @@ object Metrics {
   val sheetRow = 52.dp
   /** A session's row a step in from its project's folder */
   val nest = 16.dp
-  /** How far a list row slides to bare Delete, the capsule and its margins included */
+  /** How far a list row slides to bare its swipe action, the capsule and its margins included */
   val swipeAction = 96.dp
   /** A release faster than this (per second) decides a swipe by its direction alone (apps/ios Motion.swipeFlick) */
   val swipeFlick = 300.dp

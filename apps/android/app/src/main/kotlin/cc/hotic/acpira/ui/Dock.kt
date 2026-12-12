@@ -74,6 +74,7 @@ import cc.hotic.acpira.logic.goalHeadMeta
 import cc.hotic.acpira.logic.goalRowDetail
 import cc.hotic.acpira.logic.goalSpend
 import cc.hotic.acpira.logic.goalStatusLabel
+import cc.hotic.acpira.logic.hasEnded
 import cc.hotic.acpira.logic.noticeState
 import cc.hotic.acpira.logic.openQuestion
 import cc.hotic.acpira.logic.shortStop
@@ -198,7 +199,7 @@ fun dockPlan(turns: List<Turn>, running: Boolean): List<PlanEntry>? {
     // A list written while planning is part of the plan: the dock waits until that turn's plan is built
     if (agent.blocks.any { it is PlanDocumentBlock && it.status != "approved" && it.status != "executing" }) return null
     if (entries.any { it.status != PlanStatus.completed }) return entries
-    return if (running && i == turns.size - 1) entries else null
+    return if (running && i == turns.lastIndex && !agent.hasEnded) entries else null
   }
   return null
 }

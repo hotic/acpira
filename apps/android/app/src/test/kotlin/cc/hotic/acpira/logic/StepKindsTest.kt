@@ -1,5 +1,6 @@
 package cc.hotic.acpira.logic
 
+import cc.hotic.acpira.model.AgentBlock
 import cc.hotic.acpira.model.CompactionBlock
 import cc.hotic.acpira.model.CompactionStatus
 import cc.hotic.acpira.model.GoalBlock
@@ -60,6 +61,16 @@ class StepKindsTest {
     assertEquals(listOf(done), lone.process)
     assertTrue(lone.reply.isEmpty())
     assertTrue(lone.compactions.isEmpty())
+  }
+
+  @Test fun firstWordsKeepTheirEntranceWhenTheNextThoughtMovesThemIntoTheProcess() {
+    val first = note.copy(streaming = true)
+    fun split(vararg blocks: AgentBlock) = splitCodexBlocks(splitPlanSections(blocks.toList()).single().blocks)
+    val id = split(first).reply.single().id
+    assertTrue(id != null)
+    assertEquals(id, (split(first, thought).process.first() as TextBlock).id)
+    val next = split(first.copy(phase = "commentary"), thought, note.copy(phase = "final")).reply.single()
+    assertTrue(next.id != id)
   }
 
   @Test fun stretchBoundariesCarryIndependentTiming() {

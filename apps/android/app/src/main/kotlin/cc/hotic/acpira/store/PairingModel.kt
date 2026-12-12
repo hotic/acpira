@@ -232,12 +232,13 @@ class PairingModel internal constructor(
 
   /**
    * User-triggered pull-to-refresh:
-   * - Connected wire: fast probe ([REFRESH_PROBE_MS]). If alive, invokes [onAlive] and refreshes presence; if dead,
-   *   recycles the stale node and dials immediately.
+   * - Connected wire: fast probe ([REFRESH_PROBE_MS]), then application-layer verification via [checkAlive] (e.g.
+   *   `model.resyncSessions()`). If transport probing passes but the application protocol fails to answer, recycles the
+   *   node and dials immediately instead of stranding the user on a zombie wire.
    * - Connecting / failed / idle: cancels any redial backoff, recycles the node and dials immediately.
    * Bounded so the refresh spinner never hangs indefinitely when offline
    */
-  suspend fun refresh(onAlive: () -> Unit = {}): Boolean {
+  suspend fun refreshChecking(checkAlive: suspend () -> Boolean): Boolean {
     val computer = selected ?: return false
     val wire = connection
     if (wire != null) {
@@ -250,18 +251,25 @@ class PairingModel internal constructor(
       }
       if (selected?.id != computer.id) return false
       if (alive && connection === wire) {
-        onAlive()
-        scope.launch { refreshPresence() }
-        return true
+        val healthy = checkAlive()
+        if (selected?.id != computer.id) return false
+        if (healthy || connection !== wire) {
+          scope.launch { refreshPresence() }
+          return true
+        }
       }
       // A newer healthy wire already took over while the probe was in flight: preserve it instead of resetting the node
       val current = connection
       if (current != null && current !== wire && current.endReason() == null) {
-        onAlive()
-        scope.launch { refreshPresence() }
-        return true
+        val healthy = checkAlive()
+        if (selected?.id != computer.id) return false
+        if (healthy || connection !== current) {
+          scope.launch { refreshPresence() }
+          return true
+        }
       }
-      if (connection === wire) {
+      val stale = connection
+      if (stale != null && (stale === wire || stale === current)) {
         wiredAt?.let { up ->
           reconnecting = true
           if (clock() - up >= SETTLED_MS) failures = 0
@@ -272,7 +280,7 @@ class PairingModel internal constructor(
         pathDebounce = null
         connection = null
         wiredAt = null
-        wire.close()
+        stale.close()
       }
     }
     redial?.cancel()
@@ -302,6 +310,11 @@ class PairingModel internal constructor(
     dial(quiet = false)
     withTimeoutOrNull(refreshWaitMs) { dialing?.join() }
     return connection != null
+  }
+
+  suspend fun refresh(onAlive: () -> Unit = {}): Boolean = refreshChecking {
+    onAlive()
+    true
   }
 
   /** Cancels any backoff, recycles the node and dials immediately (used by the offline page's Retry action) */
@@ -371,6 +384,7 @@ class PairingModel internal constructor(
     watching = scope.launch {
       var published: PathKind? = null
       wire.paths().collect { path ->
+        if (selected?.id != computer.id || connection !== wire) return@collect
         pathDebounce?.cancel()
         pathDebounce = null
         if (published == null || pathDebounceMs <= 0L) {
@@ -387,10 +401,10 @@ class PairingModel internal constructor(
           }
         }
       }
+      // Only the current wire: an exiting watcher from a superseded wire must not cancel the new wire's path debounce.
+      if (selected?.id != computer.id || connection !== wire) return@launch
       pathDebounce?.cancel()
       pathDebounce = null
-      // Only the current wire: the app model may have reported its end already
-      if (selected?.id != computer.id || connection !== wire) return@launch
       // The paths can end before the frames report why (a background close is not the computer going offline)
       ended(wire.endReason() ?: ConnectionError.Offline, computer.id)
     }

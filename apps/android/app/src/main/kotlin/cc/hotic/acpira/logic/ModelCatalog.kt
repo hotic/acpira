@@ -257,7 +257,7 @@ object ModelCatalog {
 
 /** composerControls.ts: reasoning levels, Fast and the split of an agent's controls, whatever the wire shape */
 object ComposerControls {
-  private val levels = listOf("None", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Ultra", "Thinking")
+  private val levels = listOf("None", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Persistent", "Ultra", "Thinking")
   const val permissionCategory = "_permission_mode"
 
   /**
@@ -368,7 +368,7 @@ object ComposerControls {
   private fun compact(value: String) =
     value.lowercase().replace(Regex("reasoning|thinking|effort|level"), "").replace(Regex("[\\s_-]"), "")
 
-  /** Presentation only: Low / Medium / High / XHigh / Max / Ultra; the wire ids stay */
+  /** Presentation only: Low / Medium / High / XHigh / Max / Persistent / Ultra; the wire ids stay */
   fun effortLabel(option: SessionOption): String {
     fun canonical(value: String): String? {
       val key = compact(value)

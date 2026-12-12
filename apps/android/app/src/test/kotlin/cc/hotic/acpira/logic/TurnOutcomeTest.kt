@@ -2,10 +2,16 @@ package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.NoticeBlock
+import cc.hotic.acpira.model.PlanBlock
 import cc.hotic.acpira.model.PlanDocumentBlock
+import cc.hotic.acpira.model.PlanEntry
+import cc.hotic.acpira.model.PlanStatus
+import cc.hotic.acpira.model.SessionView
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.TurnError
 import cc.hotic.acpira.model.TurnStop
+import cc.hotic.acpira.model.UserTurn
+import cc.hotic.acpira.ui.dockPlan
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -21,6 +27,22 @@ class TurnOutcomeTest {
   private val err1 = NoticeBlock("e1", severity = "error", title = "rate limited")
   private val err2 = NoticeBlock("e2", severity = "error", title = "gave up", details = "after 3 tries")
   private val reply = TextBlock("t", markdown = "partial")
+
+  @Test fun aFollowUpStaysInTheThreadWhileTheEngineStagesIt() {
+    val done = PlanBlock(listOf(PlanEntry("Test", PlanStatus.completed)))
+    val old = AgentTurn(blocks = listOf(done), endedAt = 1000.0)
+    val idle = SessionView("s", turns = listOf(UserTurn(text = "work"), old))
+    val sent = listOf(Outgoing.after(idle, "follow up", emptyList(), steer = false))
+    // Only the running flag has landed; the turn at the end is still the finished one.
+    val staging = idle.copy(running = true)
+    assertNull(dockPlan(staging.turns, staging.running))
+    assertEquals(heldPrompt(idle, sent), heldPrompt(staging, sent))
+    assertEquals(heldStage(idle, sent, "fake"), heldStage(staging, sent, "fake"))
+    val next = staging.copy(turns = staging.turns + UserTurn(text = "follow up") + AgentTurn())
+    assertEquals(next, heldPrompt(next, sent))
+    assertNull(heldStage(next, sent, "fake"))
+    assertEquals(done.entries, dockPlan(listOf(old.copy(endedAt = null)), running = true))
+  }
 
   @Test fun anOwnPromptErrorAbsorbsItsErrorNotices() {
     val turn = AgentTurn(blocks = listOf(warn, err1, reply, err2), stop = TurnStop.error, error = TurnError("boom"))

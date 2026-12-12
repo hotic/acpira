@@ -244,8 +244,9 @@ private val PREVIEW_LINES = ceil(WebMetrics.codeOutputMax.value / (WebType.mono.
 
 /** npm banners muted, a leading ✓ in the success colour; the first [limit] lines only when given */
 private fun terminalLines(text: String, limit: Int?, ok: Color, faint: Color): AnnotatedString {
-  var lines = text.trimEnd().split('\n')
-  if (limit != null && lines.size > limit) lines = lines.take(limit)
+  // A PTY uses CRLF and progress updates separated by bare CR. Count both before cutting the preview.
+  val rows = text.trimEnd().lineSequence()
+  val lines = (limit?.let { rows.take(it) } ?: rows).toList()
   return buildAnnotatedString {
     lines.forEachIndexed { i, line ->
       val end = if (i < lines.size - 1) "\n" else ""

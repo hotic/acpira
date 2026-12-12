@@ -1,5 +1,8 @@
 package cc.hotic.acpira.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,7 +43,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -72,6 +78,7 @@ import cc.hotic.acpira.logic.EarlierReach
 import cc.hotic.acpira.logic.ThreadItem
 import cc.hotic.acpira.logic.ThreadStart
 import cc.hotic.acpira.logic.holdPlace
+import cc.hotic.acpira.logic.hasEnded
 import cc.hotic.acpira.logic.heldPrompt
 import cc.hotic.acpira.logic.heldStage
 import cc.hotic.acpira.logic.lastTypedPrompt
@@ -244,6 +251,31 @@ fun ChatScreen(model: AppModel, id: String) {
   // Follow the end while the reader is there: a new exchange or a growing last turn keeps it in view
   var following by remember { mutableStateOf(true) }
   var foldToggles by remember { mutableIntStateOf(0) }
+  val syncing = model.syncing(id)
+  val catchUpTick = model.catchUpTicks[id] ?: 0L
+  val snapshotLayer = rememberGraphicsLayer()
+  val snapshotReady = remember(id) { booleanArrayOf(false) }
+  val catchUpOverlay = remember(id) { Animatable(0f) }
+  // Track the last seen turn shape so a foreground/reconnect catch-up can decide synchronously on the first new frame
+  // whether to dissolve from the frozen snapshot (big jump or in-place reshape) or glide smoothly to the new tail.
+  val lastCatchUpTick = remember(id) { longArrayOf(catchUpTick) }
+  val lastShape = remember(id) { arrayOf(CatchUpShape.of(held, start)) }
+  var crossfadeArmed by remember(id) { mutableStateOf(false) }
+  var glideCatchUp by remember(id) { mutableStateOf(false) }
+  val currentShape = CatchUpShape.of(held, start)
+  if (catchUpTick != lastCatchUpTick[0]) {
+    val previousShape = lastShape[0]
+    lastCatchUpTick[0] = catchUpTick
+    if (model.motion) {
+      val mode = CatchUpShape.decide(previousShape, currentShape, following)
+      if (mode == CatchUpMode.Crossfade && snapshotReady[0]) {
+        crossfadeArmed = true
+      } else if (mode == CatchUpMode.Glide) {
+        glideCatchUp = true
+      }
+    }
+  }
+  lastShape[0] = currentShape
   // Opening or closing a fold releases bottom-follow so the tapped row stays under the finger, then resumes once the
   // settled fold leaves the end in view (matches iOS `TranscriptControl.hold` / `followIfAtEndAfterFold`)
   val holdScroll = remember { { following = false; foldToggles += 1 } }
@@ -252,8 +284,20 @@ fun ChatScreen(model: AppModel, id: String) {
     delay(FOLD_SETTLE_MS)
     if (!thread.isScrollInProgress && !thread.canScrollForward) following = true
   }
+  LaunchedEffect(catchUpTick, crossfadeArmed, glideCatchUp) {
+    if (crossfadeArmed) {
+      catchUpOverlay.snapTo(1f)
+      crossfadeArmed = false
+      // Let the list settle at its new bottom before dissolving the frozen pre-catch-up layer away
+      withFrameNanos { }
+      catchUpOverlay.animateTo(0f, tween(CATCH_UP_FADE_MS, easing = FastOutSlowInEasing))
+    } else if (glideCatchUp) {
+      glideCatchUp = false
+      if (following && total > 0) thread.animateScrollToItem(total - 1, Int.MAX_VALUE / 2)
+    }
+  }
   LaunchedEffect(held?.turns, queued.size) {
-    if (following && total > 0) thread.scrollToItem(total - 1, Int.MAX_VALUE / 2)
+    if (following && total > 0 && !glideCatchUp) thread.scrollToItem(total - 1, Int.MAX_VALUE / 2)
   }
   // The last exchange can still grow after it is laid out (prose measured late, a card's actions arriving), and the dock
   // under it can too. Watch their geometry: finishing a drag is not a layout change.
@@ -465,6 +509,9 @@ fun ChatScreen(model: AppModel, id: String) {
     val clockNow = remember(model) { { model.clockNow().toEpochMilli() } }
     val summaryLookup = remember(model) { model::summary }
     val onPermission = remember(id, model) { { block: String, option: String -> model.permission(id, block, option) } }
+    val overlayAlpha = if (crossfadeArmed) 1f else catchUpOverlay.value
+    val recordSnapshot = model.motion && syncing && overlayAlpha == 0f
+    val threadBg = Palette.bg0
     CompositionLocalProvider(
       LocalChatHandlers provides handlers,
       LocalCanStopCommands provides (held.canStopCommands == true),
@@ -488,6 +535,19 @@ fun ChatScreen(model: AppModel, id: String) {
     LazyColumn(
       state = thread,
       modifier = Modifier.fillMaxSize().gooRecede(goo, model.motion).topFade({ thread.canScrollBackward }, padding.calculateTopPadding())
+        .drawWithContent {
+          if (recordSnapshot) {
+            snapshotLayer.alpha = 1f
+            snapshotLayer.record {
+              drawRect(threadBg)
+              this@drawWithContent.drawContent()
+            }
+            snapshotReady[0] = true
+            drawLayer(snapshotLayer)
+          } else {
+            drawContent()
+          }
+        }
         .nestedScroll(reaching).then(grown).onGloballyPositioned { grown.settle() }
         .threadTaps(threadTaps).testTag("chat.thread"),
       // The list stays full width so a drag beside the reading column still scrolls it
@@ -543,7 +603,8 @@ fun ChatScreen(model: AppModel, id: String) {
               (turns.getOrNull(index - 2) as? AgentTurn)?.let { showsTurnActions(it, false) } == true
             item(key = at, contentType = "agent") {
               val last = index == turns.size - 1
-              val rowFirst = (running && last) || turn.blocks.any { it !is TextBlock }
+              val turnRunning = running && last && !turn.hasEnded
+              val rowFirst = turnRunning || turn.blocks.any { it !is TextBlock }
               val pull = when {
                 afterActions -> Metrics.msgGap
                 woke == null -> 0.dp
@@ -553,7 +614,7 @@ fun ChatScreen(model: AppModel, id: String) {
               Box(Modifier.pullUp(pull)) {
                 AgentMessage(
                   turn = turn,
-                  running = running && last,
+                  running = turnRunning,
                   key = "$id:$at",
                   now = clockNow,
                   onPermission = onPermission,
@@ -586,6 +647,15 @@ fun ChatScreen(model: AppModel, id: String) {
         }
       }
     }
+    }
+    // Frozen pre-catch-up snapshot dissolving smoothly into the updated transcript while bars stay put
+    if (overlayAlpha > 0f && snapshotReady[0]) {
+      Box(
+        Modifier.fillMaxSize().drawWithContent {
+          snapshotLayer.alpha = overlayAlpha
+          drawLayer(snapshotLayer)
+        }
+      )
     }
     // The docked to-do card floats over the thread's bottom, the way back to the latest message above it
     Column(
@@ -620,6 +690,39 @@ fun ChatScreen(model: AppModel, id: String) {
 
 /** How long a launch's picker waits before opening, so a recording shows it come out */
 private const val POPUP_DELAY_MS = 1_000L
+
+/** Cross-dissolve duration when a foreground or reconnect catch-up jumps far or reshapes visible turns */
+private const val CATCH_UP_FADE_MS = 220
+
+internal enum class CatchUpMode { None, Glide, Crossfade }
+
+internal data class CatchUpShape(
+  val start: ThreadStart?,
+  val turns: Int,
+  val running: Boolean,
+  val lastBlocks: Int,
+) {
+  companion object {
+    fun of(view: SessionView?, start: ThreadStart?): CatchUpShape {
+      val lastBlocks = (view?.turns?.lastOrNull() as? AgentTurn)?.blocks?.size ?: 0
+      return CatchUpShape(start = start, turns = view?.turns?.size ?: 0, running = view?.running == true, lastBlocks = lastBlocks)
+    }
+
+    fun decide(previous: CatchUpShape, next: CatchUpShape, following: Boolean): CatchUpMode {
+      val movedWindow = previous.start != null && next.start != null && previous.start != next.start
+      val reshaped = previous.running != next.running || next.turns < previous.turns ||
+        (next.turns == previous.turns && next.lastBlocks < previous.lastBlocks)
+      if (!following) {
+        return if (movedWindow || reshaped) CatchUpMode.Crossfade else CatchUpMode.None
+      }
+      val addedTurns = next.turns - previous.turns
+      if (!movedWindow && !reshaped && addedTurns in 0..1) {
+        return CatchUpMode.Glide
+      }
+      return CatchUpMode.Crossfade
+    }
+  }
+}
 
 /** The items at the thread's start a reader counts as near it from: the lead, then a prompt and its reply */
 private const val EARLIER_REACH = 2

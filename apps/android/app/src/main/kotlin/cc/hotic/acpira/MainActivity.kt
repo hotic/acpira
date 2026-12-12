@@ -37,6 +37,8 @@ class MainActivity : ComponentActivity() {
   private var model by mutableStateOf<AppModel?>(null)
   /** Paired remote access; null for a development engine, local mode, a demo launch, or a build without acpira-mobile */
   private var pairing: PairingModel? = null
+  /** Identity of the currently adopted wire so duplicate callbacks never spawn a second client or close a shared link */
+  private var adoptedWire: PairedConnection? = null
   /** The screens follow the engine on this phone (local/LocalEngine.kt) */
   var local = false
     private set
@@ -116,6 +118,8 @@ class MainActivity : ComponentActivity() {
    */
   private fun adopt(options: LaunchOptions, computer: PairedComputer, wire: PairedConnection) {
     val pairing = pairing ?: return
+    if (adoptedWire === wire) return
+    adoptedWire = wire
     val previous = model
     val next = AppModel(applicationContext, options, lifecycleScope, Wire.Paired(computer.id, wire))
     if (previous != null && previous.computer == computer.id && (previous.synced || previous.resumed)) next.resume(previous)
@@ -123,6 +127,7 @@ class MainActivity : ComponentActivity() {
       Log.i("acpira", "paired wire ended: $reason")
       pairing.connectionEnded(wire.endReason() ?: ConnectionError.Offline, wire)
     }
+    previous?.onClosed = null
     model = next
     previous?.close()
     // A tapped notice from this computer opens its chat on the new wire; one from another computer keeps waiting

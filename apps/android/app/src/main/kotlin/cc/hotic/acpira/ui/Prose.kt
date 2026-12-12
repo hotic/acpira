@@ -177,7 +177,7 @@ fun StreamProse(
   val motion = LocalMotion.current
   val entrance = LocalEntranceScope.current
   // A block entering a live turn paces from its first glyph; one composed again, or opened mid-turn, shows its text
-  val rowEnter = remember { entrance.live && (id == null || EntranceLedger.claim("${entrance.scope}\u0000prose:$id")) }
+  val rowEnter = remember(entrance.scope, id) { entrance.live && (id == null || EntranceLedger.claim("${entrance.scope}\u0000prose:$id")) }
   // The pacer is a mutable value: each step that moves it bumps this, so its readers compose again
   var version by remember(id) { mutableIntStateOf(0) }
   val parse = remember(id) { StreamParse() }

@@ -16,9 +16,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
+import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.logic.MdAlign
 import cc.hotic.acpira.logic.MdInline
@@ -66,31 +68,44 @@ fun ProseTable(
           for (c in 0 until columns) {
             val head = r == 0
             InlineText(
-              row.getOrElse(c) { emptyList() }, WebType.text2, if (head) headInk else inks,
-              weight = if (head) FontWeight.Medium else FontWeight.Normal, softWrap = false,
+              row.getOrElse(c) { emptyList() }, WebType.text2.copy(textAlign = when (align.getOrNull(c)) {
+                MdAlign.Center -> TextAlign.Center
+                MdAlign.Right -> TextAlign.Right
+                else -> TextAlign.Left
+              }), if (head) headInk else inks,
+              weight = if (head) FontWeight.Medium else FontWeight.Normal,
               modifier = Modifier.padding(vertical = Metrics.gap, horizontal = Metrics.pad),
             )
           }
         }
       },
     ) { measurables, _ ->
-      // Every cell at its own width (fixedSize); a column takes its widest cell, a row its tallest
-      val cells = measurables.map { it.measure(Constraints()) }
-      val widths = IntArray(columns)
+      // Short labels need only their intrinsic width. Long columns wrap at a readable minimum;
+      // divide spare room among them before falling back to the horizontal scroller.
+      val floor = WebMetrics.tableReadingMin.roundToPx() + 2 * Metrics.pad.roundToPx()
+      val ideal = IntArray(columns)
+      measurables.forEachIndexed { k, cell ->
+        val c = k % columns
+        ideal[c] = maxOf(ideal[c], cell.maxIntrinsicWidth(Constraints.Infinity).coerceAtMost(maxOf(viewport, floor)))
+      }
+      val widths = IntArray(columns) { minOf(ideal[it], floor) }
+      var spare = (viewport - widths.sum()).coerceAtLeast(0)
+      val flexible = ideal.indices.any { ideal[it] > widths[it] }
+      val weights = IntArray(columns) { if (flexible) ideal[it] - widths[it] else maxOf(1, ideal[it]) }
+      var total = weights.sumOf { it.toLong() }
+      for (c in widths.indices) {
+        if (weights[c] == 0) continue
+        val add = (spare.toLong() * weights[c] / total).toInt()
+        widths[c] += add
+        spare -= add
+        total -= weights[c]
+      }
       val heights = IntArray(all.size)
       val hair = Metrics.hairline.roundToPx()
-      cells.forEachIndexed { k, p ->
-        widths[k % columns] = maxOf(widths[k % columns], p.width)
-        heights[k / columns] = maxOf(heights[k / columns], p.height + if (k / columns < all.size - 1) hair else 0)
-      }
-      // min-width: 100%: spare room goes to the columns in proportion, as a table at width: max-content stretched
-      val natural = widths.sum()
-      if (natural in 1 until viewport) {
-        var left = viewport - natural
-        for (c in 0 until columns) {
-          val add = if (c == columns - 1) left else ((viewport - natural).toLong() * widths[c] / natural).toInt()
-          widths[c] += add
-          left -= add
+      val cells = measurables.mapIndexed { k, cell ->
+        val r = k / columns
+        cell.measure(Constraints(maxWidth = widths[k % columns])).also { p ->
+          heights[r] = maxOf(heights[r], p.height + if (r < all.lastIndex) hair else 0)
         }
       }
       val width = maxOf(widths.sum(), 0)
@@ -102,12 +117,7 @@ fun ProseTable(
           var x = 0
           for (c in 0 until columns) {
             val p = cells[r * columns + c]
-            val dx = when (align.getOrElse(c) { MdAlign.None }) {
-              MdAlign.Center -> (widths[c] - p.width) / 2
-              MdAlign.Right -> widths[c] - p.width
-              else -> 0
-            }
-            p.place(x + dx, y)
+            p.place(x, y)
             x += widths[c]
           }
           y += heights[r]
