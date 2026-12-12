@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="149" viewBox="0 0 320 149">
+  <defs>
+    <linearGradient id="card" x2="0" y2="100%">
+      <stop stop-color="#2d2e33"/>
+      <stop offset="1" stop-color="#1f2024"/>
+    </linearGradient>
+  </defs>
+  <rect x=".5" y=".5" width="319" height="148" rx="8" fill="url(#card)" stroke="#45464e"/>
+  <!-- The glyph from apps/ios/AppIcon.svg, on a tile sized for the README. -->
+  <rect x="18.5" y="20.5" width="31" height="31" rx="6" fill="#37383e" stroke="#4b4c54"/>
+  <g transform="translate(24 26.7) scale(.049)" fill="#f5f5f5">
+    <path d="M88 0H266C286 0 300 14 300 36V60C300 84 285 98 261 98H145C121 98 108 111 108 135V224C108 240 114 247 132 247H164C178 247 188 257 188 272V282H150C117 282 97 302 97 332V336H78C35 336 0 302 0 260V94C0 43 41 0 88 0Z"/>
+    <path d="M316 50C370 50 407 91 407 145V299C407 344 372 380 326 380H152C127 380 113 366 113 342V332C113 311 127 298 150 298H264C285 298 298 282 298 261V168C298 151 291 145 276 145H244C229 145 222 135 222 121V114H266C297 114 316 94 316 64Z"/>
+  </g>
+  <rect x="58.5" y="26.5" width="45" height="19" rx="5" fill="#35363c" stroke="#565760"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="81" y="39.5" text-anchor="middle" fill="#e8e9ed" font-size="9" font-weight="600" letter-spacing="1">BETA</text>
+    <text x="18" y="86" fill="#f5f5f5" font-size="26" font-weight="600" letter-spacing="-.7">Acpira</text>
+    <text x="18" y="111" fill="#bcbdc6" font-size="14">iPhone via TestFlight<tspan dx="6">↗</tspan></text>
+  </g>
+  <!-- The QR modules and their quiet zone stay untouched by the card styling. -->
+  <rect x="181" y="10" width="129" height="129" rx="4" fill="#fff"/>
+  <path transform="translate(181 10) scale(3)" fill="#000" shape-rendering="crispEdges" d="
+    M5 5h7v1h-7zM13 5h1v1h-1zM15 5h2v1h-2zM18 5h2v1h-2zM21 5h2v1h-2zM24 5h1v1h-1zM27 5h2v1h-2zM31 5h7v1h-7z
+    M5 6h1v1h-1zM11 6h1v1h-1zM15 6h1v1h-1zM17 6h2v1h-2zM20 6h1v1h-1zM23 6h1v1h-1zM26 6h1v1h-1zM28 6h1v1h-1zM31 6h1v1h-1zM37 6h1v1h-1z
+    M5 7h1v1h-1zM7 7h3v1h-3zM11 7h1v1h-1zM13 7h1v1h-1zM15 7h2v1h-2zM19 7h1v1h-1zM21 7h1v1h-1zM23 7h1v1h-1zM27 7h1v1h-1zM31 7h1v1h-1zM33 7h3v1h-3zM37 7h1v1h-1z
+    M5 8h1v1h-1zM7 8h3v1h-3zM11 8h1v1h-1zM13 8h3v1h-3zM17 8h2v1h-2zM21 8h5v1h-5zM28 8h2v1h-2zM31 8h1v1h-1zM33 8h3v1h-3zM37 8h1v1h-1z
+    M5 9h1v1h-1zM7 9h3v1h-3zM11 9h1v1h-1zM14 9h1v1h-1zM16 9h2v1h-2zM20 9h1v1h-1zM23 9h6v1h-6zM31 9h1v1h-1zM33 9h3v1h-3zM37 9h1v1h-1z
+    M5 10h1v1h-1zM11 10h1v1h-1zM13 10h2v1h-2zM18 10h3v1h-3zM24 10h1v1h-1zM26 10h2v1h-2zM31 10h1v1h-1zM37 10h1v1h-1z
+    M5 11h7v1h-7zM13 11h1v1h-1zM15 11h1v1h-1zM17 11h1v1h-1zM19 11h1v1h-1zM21 11h1v1h-1zM23 11h1v1h-1zM25 11h1v1h-1zM27 11h1v1h-1zM29 11h1v1h-1zM31 11h7v1h-7z
+    M13 12h2v1h-2zM20 12h3v1h-3zM26 12h2v1h-2z
+    M6 13h1v1h-1zM8 13h1v1h-1zM10 13h4v1h-4zM16 13h1v1h-1zM25 13h2v1h-2zM29 13h4v1h-4zM34 13h2v1h-2zM37 13h1v1h-1z
+    M5 14h2v1h-2zM8 14h3v1h-3zM12 14h1v1h-1zM16 14h3v1h-3zM22 14h1v1h-1zM25 14h1v1h-1zM29 14h4v1h-4zM36 14h2v1h-2z
+    M6 15h2v1h-2zM9 15h3v1h-3zM13 15h1v1h-1zM16 15h1v1h-1zM18 15h1v1h-1zM21 15h1v1h-1zM23 15h2v1h-2zM29 15h1v1h-1zM32 15h2v1h-2zM35 15h1v1h-1zM37 15h1v1h-1z
+    M7 16h4v1h-4zM14 16h1v1h-1zM18 16h2v1h-2zM23 16h5v1h-5zM29 16h1v1h-1zM33 16h2v1h-2zM36 16h1v1h-1z
+    M6 17h6v1h-6zM14 17h2v1h-2zM18 17h3v1h-3zM23 17h1v1h-1zM25 17h3v1h-3zM29 17h3v1h-3zM34 17h1v1h-1zM36 17h1v1h-1z
+    M6 18h1v1h-1zM8 18h2v1h-2zM14 18h1v1h-1zM18 18h3v1h-3zM22 18h2v1h-2zM25 18h1v1h-1zM28 18h2v1h-2zM31 18h1v1h-1zM33 18h2v1h-2zM36 18h2v1h-2z
+    M7 19h1v1h-1zM10 19h2v1h-2zM14 19h2v1h-2zM17 19h1v1h-1zM20 19h1v1h-1zM22 19h1v1h-1zM24 19h1v1h-1zM27 19h5v1h-5zM36 19h1v1h-1z
+    M5 20h1v1h-1zM8 20h2v1h-2zM13 20h1v1h-1zM15 20h1v1h-1zM18 20h2v1h-2zM25 20h4v1h-4zM31 20h3v1h-3zM36 20h1v1h-1z
+    M5 21h3v1h-3zM9 21h3v1h-3zM14 21h3v1h-3zM19 21h5v1h-5zM25 21h4v1h-4zM31 21h1v1h-1zM33 21h1v1h-1zM36 21h1v1h-1z
+    M5 22h1v1h-1zM7 22h4v1h-4zM12 22h2v1h-2zM18 22h2v1h-2zM23 22h1v1h-1zM28 22h2v1h-2zM32 22h1v1h-1zM34 22h1v1h-1zM36 22h1v1h-1z
+    M8 23h2v1h-2zM11 23h1v1h-1zM13 23h1v1h-1zM19 23h2v1h-2zM23 23h1v1h-1zM25 23h1v1h-1zM27 23h1v1h-1zM35 23h1v1h-1zM37 23h1v1h-1z
+    M9 24h2v1h-2zM12 24h1v1h-1zM14 24h1v1h-1zM20 24h2v1h-2zM24 24h4v1h-4zM30 24h1v1h-1zM32 24h1v1h-1zM36 24h1v1h-1z
+    M6 25h3v1h-3zM11 25h2v1h-2zM14 25h2v1h-2zM17 25h1v1h-1zM19 25h1v1h-1zM22 25h3v1h-3zM28 25h1v1h-1zM30 25h1v1h-1zM36 25h1v1h-1z
+    M6 26h2v1h-2zM13 26h2v1h-2zM16 26h4v1h-4zM21 26h2v1h-2zM24 26h1v1h-1zM26 26h1v1h-1zM30 26h2v1h-2zM35 26h3v1h-3z
+    M5 27h5v1h-5zM11 27h1v1h-1zM13 27h1v1h-1zM16 27h1v1h-1zM22 27h1v1h-1zM24 27h4v1h-4zM31 27h4v1h-4zM37 27h1v1h-1z
+    M6 28h1v1h-1zM8 28h1v1h-1zM10 28h1v1h-1zM12 28h6v1h-6zM19 28h1v1h-1zM23 28h2v1h-2zM26 28h6v1h-6zM33 28h2v1h-2zM36 28h1v1h-1z
+    M5 29h1v1h-1zM9 29h1v1h-1zM11 29h1v1h-1zM14 29h2v1h-2zM17 29h3v1h-3zM21 29h2v1h-2zM25 29h2v1h-2zM28 29h6v1h-6z
+    M13 30h2v1h-2zM16 30h1v1h-1zM18 30h2v1h-2zM24 30h1v1h-1zM27 30h1v1h-1zM29 30h1v1h-1zM33 30h2v1h-2zM37 30h1v1h-1z
+    M5 31h7v1h-7zM13 31h1v1h-1zM17 31h1v1h-1zM20 31h3v1h-3zM26 31h2v1h-2zM29 31h1v1h-1zM31 31h1v1h-1zM33 31h4v1h-4z
+    M5 32h1v1h-1zM11 32h1v1h-1zM13 32h2v1h-2zM20 32h1v1h-1zM23 32h4v1h-4zM29 32h1v1h-1zM33 32h1v1h-1zM36 32h1v1h-1z
+    M5 33h1v1h-1zM7 33h3v1h-3zM11 33h1v1h-1zM15 33h1v1h-1zM17 33h1v1h-1zM19 33h2v1h-2zM24 33h2v1h-2zM27 33h1v1h-1zM29 33h6v1h-6z
+    M5 34h1v1h-1zM7 34h3v1h-3zM11 34h1v1h-1zM13 34h2v1h-2zM20 34h1v1h-1zM23 34h2v1h-2zM27 34h2v1h-2zM31 34h1v1h-1zM33 34h4v1h-4z
+    M5 35h1v1h-1zM7 35h3v1h-3zM11 35h1v1h-1zM14 35h1v1h-1zM20 35h3v1h-3zM25 35h1v1h-1zM27 35h3v1h-3zM33 35h3v1h-3zM37 35h1v1h-1z
+    M5 36h1v1h-1zM11 36h1v1h-1zM13 36h1v1h-1zM19 36h3v1h-3zM23 36h2v1h-2zM26 36h6v1h-6zM34 36h1v1h-1z
+    M5 37h7v1h-7zM16 37h1v1h-1zM19 37h1v1h-1zM23 37h1v1h-1zM25 37h2v1h-2zM28 37h2v1h-2zM31 37h1v1h-1zM33 37h2v1h-2zM36 37h1v1h-1z
+  "/>
+</svg>

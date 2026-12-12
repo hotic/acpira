@@ -79,7 +79,7 @@ The desktop app and the IDE plugins run the same engine and share sessions, acco
 | **Desktop app** | macOS on Apple silicon, Windows x64, and Linux x64 as a preview | [GitHub Releases](https://github.com/hotic/acpira/releases/latest) |
 | **VS Code and Cursor** | macOS, Linux, Alpine, and Windows on x64 and arm64 | [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira), [Open VSX](https://open-vsx.org/extension/hotic/acpira) |
 | **IntelliJ IDEA** 2026.1 and later | macOS, Linux, and Windows, including remote development | [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira) |
-| **iPhone** | iOS, paired with a computer running Acpira | In testing, not yet on the App Store |
+| **iPhone** | iOS, paired with a computer running Acpira | [Join the TestFlight beta](https://testflight.apple.com/join/8Jt98JRD) |
 | **Android** | Android 10 and later, paired with a computer running Acpira | APK on [GitHub Releases](https://github.com/hotic/acpira/releases/latest), not yet on Google Play |
 | **HarmonyOS** | HarmonyOS, paired with a computer running Acpira | In development, not yet on AppGallery |
 
@@ -190,6 +190,10 @@ Optional fields include `env`, `login`, `install`, `requires`, `subagents` and `
 
 - **Desktop app.** Download the dmg for macOS, the zip for Windows, or the deb, rpm or AppImage for Linux (x64, a preview) from the [latest release](https://github.com/hotic/acpira/releases/latest). The macOS app is signed and notarized. The Windows app is a single portable, code-signed `Acpira.exe`. The macOS and Windows apps update themselves; the Linux packages do not yet.
 - **VS Code and Cursor.** Install **Acpira** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira) or [Open VSX](https://open-vsx.org/extension/hotic/acpira). Each release also attaches platform `.vsix` packages (**Extensions: Install from VSIX…**). Open it from the Acpira icon in the **Activity Bar**; if it is hidden, right-click the Activity Bar and enable **Acpira**. The view can be dragged to the secondary sidebar.
+- **iPhone.** Open the [TestFlight invite](https://testflight.apple.com/join/8Jt98JRD) on an iPhone or scan the QR code below to install the beta. Then pair it with a computer as described in [Remote access](#remote-access).
+
+  [![Acpira iPhone beta — scan the QR code or open the TestFlight invite](media/readme/testflight-card.svg)](https://testflight.apple.com/join/8Jt98JRD)
+
 - **Android.** Download the `android.apk` from the [latest release](https://github.com/hotic/acpira/releases/latest) and install it on Android 10 or later, then pair it with your computer as described in [Remote access](#remote-access).
 - **IntelliJ IDEA.** Install the plugin from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira). The plugin carries the native backend for every supported platform and supports remote development with different client and backend operating systems. Open the **Acpira** tool window on the right; its title bar action opens a conversation as an editor tab.
 
