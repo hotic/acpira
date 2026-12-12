@@ -21,7 +21,7 @@ flate2.workspace = true
 iroh.workspace = true
 n0-future.workspace = true
 # The interface table and default route iroh already reads (tun.rs), at the version iroh links
-netwatch = "0.19"
+netwatch = "0.20.3"
 parking_lot.workspace = true
 ring.workspace = true
 serde.workspace = true

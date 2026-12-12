@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "simple-dns"
-version = "0.12.0"
+version = "0.13.1"
 authors = ["Ilson Roberto Balliego Junior <ilson.balliego@gmail.com>"]
 build = false
 autolib = false

@@ -141,7 +141,11 @@ impl<'a> Packet<'a> {
         data: &mut BytesBuffer<'a>,
         items_count: u16,
     ) -> crate::Result<Vec<T>> {
-        let mut section_items = Vec::with_capacity(items_count as usize);
+        // Prevents unnecessary memory allocation for poorly formated or empty packets trying to
+        // trigger OOM with count = u16::MAX
+        const ITEMS_INITIAL_CAPACITY: usize = 30;
+        let mut section_items =
+            Vec::with_capacity(ITEMS_INITIAL_CAPACITY.min(items_count as usize));
 
         for _ in 0..items_count {
             section_items.push(T::parse(data)?);
@@ -162,6 +166,10 @@ impl<'a> Packet<'a> {
 
     /// Creates a new [Vec`<u8>`](`Vec<T>`) and write the contents of this package in wire format
     /// with compression enabled
+    ///
+    /// Names are only compressed against byte-identical names. Names that are equal under DNS
+    /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
+    /// in full, so the casing of every name is preserved when the packet is parsed again.
     ///
     /// This call will allocate a `Vec<u8>` of 900 bytes, which is enough for a jumbo UDP packet
     pub fn build_bytes_vec_compressed(&self) -> crate::Result<Vec<u8>> {
@@ -198,6 +206,10 @@ impl<'a> Packet<'a> {
     }
 
     /// Write the contents of this package in wire format with enabled compression into the provided writer
+    ///
+    /// Names are only compressed against byte-identical names. Names that are equal under DNS
+    /// case-insensitive comparison but differ in casing (`Foo.local` and `foo.local`) are written
+    /// in full, so the casing of every name is preserved when the packet is parsed again.
     pub fn write_compressed_to<T: Write + Seek>(&self, out: &mut T) -> crate::Result<()> {
         self.write_header(out)?;
 
@@ -240,6 +252,59 @@ mod tests {
     use crate::{dns::CLASS, dns::TYPE, lib::ToString, SimpleDnsError};
 
     use super::*;
+
+    #[test]
+    fn plain_bounded_packet_writer_returns_errors_when_full() {
+        bounded_packet_writer_returns_errors_when_full(false);
+    }
+
+    #[test]
+    fn compressed_bounded_packet_writer_returns_errors_when_full() {
+        bounded_packet_writer_returns_errors_when_full(true);
+    }
+
+    fn bounded_packet_writer_returns_errors_when_full(compressed: bool) {
+        use crate::lib::{vec, Cursor};
+
+        let mut packet = Packet::new_query(17);
+        for name in ["_srv._udp.local", "_other._udp.local"] {
+            packet.questions.push(Question::new(
+                name.try_into().unwrap(),
+                TYPE::TXT.into(),
+                CLASS::IN.into(),
+                false,
+            ));
+        }
+
+        let expected = if compressed {
+            packet.build_bytes_vec_compressed().unwrap()
+        } else {
+            packet.build_bytes_vec().unwrap()
+        };
+        for capacity in [0, 12, expected.len() - 1, expected.len()] {
+            let mut output = vec![0xa5; capacity];
+            let result = if compressed {
+                packet.write_compressed_to(&mut Cursor::new(&mut output[..]))
+            } else {
+                packet.write_to(&mut output.as_mut_slice())
+            };
+            if capacity < expected.len() {
+                assert!(matches!(result, Err(SimpleDnsError::FailedToWrite)));
+                assert_eq!(output, expected[..capacity]);
+            } else {
+                result.unwrap();
+                assert_eq!(output, expected);
+                let parsed = Packet::parse(&output).unwrap();
+                assert_eq!(parsed.questions.len(), packet.questions.len());
+                for (actual, expected) in parsed.questions.iter().zip(&packet.questions) {
+                    assert_eq!(actual.qname, expected.qname);
+                    assert_eq!(actual.qtype, expected.qtype);
+                    assert_eq!(actual.qclass, expected.qclass);
+                    assert_eq!(actual.unicast_response, expected.unicast_response);
+                }
+            }
+        }
+    }
 
     #[test]
     fn parse_without_data_should_not_panic() {
