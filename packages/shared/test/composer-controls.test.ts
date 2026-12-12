@@ -230,6 +230,16 @@ describe('shared composer controls', () => {
     const custom = { ...model, id: 'custom', category: 'custom' };
     expect(composerControls([model, custom])).toEqual({ models: [model], reasoning: [], modelConfig: [], collaboration: [], permission: [], agent: [], sidekick: [], sidekickEffort: [], sidekickFast: [], other: [custom] });
   });
+  it('keeps Ultra last when Codex appends Persistent to its catalog', () => {
+    const control: ConfigControl = { id: 'reasoning_effort', name: 'Effort', value: 'persistent',
+      options: ['max', 'ultra', 'persistent'].map(id => ({ id, name: id })) };
+    const { efforts, value } = presentReasoning(control);
+    expect(efforts.map(o => o.name)).toEqual(['Max', 'Persistent', 'Ultra']);
+    expect(efforts.filter(o => isUltraLevel(o.name)).map(o => o.id)).toEqual(['ultra']);
+    expect(value).toBe('persistent');
+    expect(reasoningChip(control)).toBe('Persistent');
+  });
+
   // Claude's ultracode is the Ultra level the engine appends to the effort select: the Codex Ultra path draws it
   it('reads Claude\'s host-made Ultra level like Codex\'s, as the last segment and the chip badge', () => {
     const effort: ConfigControl = { id: 'effort', name: 'Effort', category: 'thought_level', value: 'ultra', options: [
