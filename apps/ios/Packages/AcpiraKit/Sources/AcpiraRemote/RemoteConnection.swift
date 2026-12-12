@@ -30,6 +30,9 @@ public final class RemoteConnection: PairedConnection, PairedBlobs {
     var failure: ConnectionError?
     /// When the link last brought anything in
     var heard = ContinuousClock.now
+    /// Only one consumer may pump events from `link.recv()`; a duplicate `frames()` call is rejected without closing
+    /// the shared link.
+    var framesClaimed = false
   }
 
   init(link: Link, computerId: String, hooks: Hooks) {
@@ -42,6 +45,15 @@ public final class RemoteConnection: PairedConnection, PairedBlobs {
 
   public func frames() -> AsyncThrowingStream<String, Error> {
     AsyncThrowingStream { continuation in
+      let claimed = state.withLock { s -> Bool in
+        if s.framesClaimed { return false }
+        s.framesClaimed = true
+        return true
+      }
+      guard claimed else {
+        continuation.finish(throwing: ConnectionError.other("connection frame stream already claimed"))
+        return
+      }
       let pump = Task { [self] in
         do {
           while let event = try await link.recv() {

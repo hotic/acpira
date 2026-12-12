@@ -859,4 +859,88 @@ struct EngineModelTests {
     tail.earlier = ViewEarlier(turns: 6, blocks: 0)
     #expect([sent].pending(in: tail).isEmpty)
   }
+
+  /// Reopening a view carried over from the previous wire keeps it visible while the fresh transcript is in flight
+  /// instead of blanking the chat into an indeterminate loading spinner.
+  @Test func aReconnectKeepsCarriedViewVisibleWhenReopenedBeforeFreshSessionLands() async throws {
+    let (before, _) = try await connected()
+    before.path = [.chat("s1")]
+    let wire = FakeTransport()
+    let model = AppModel(link: EngineLink(transport: wire, language: "en"), options: LaunchOptions.current(["app"]))
+    model.resume(from: before)
+    #expect(model.views["s1"] != nil && model.carried.contains("s1"))
+
+    // Opening before `init` or right after `init` (before the new wire pushes `session`) must preserve the carried copy.
+    model.open("s1")
+    #expect(model.views["s1"] != nil && !model.shown("s1"))
+
+    wire.feed.yield(EngineClientTests.helloOk)
+    push(wire, #"{"type":"init","state":{"host":"sidebar","agents":[],"accounts":[],"hidden":{},"sessions":[\#(Self.summary)],"settings":{},"locale":"en","home":"/h","cwd":"/w"}}"#)
+    try await until { model.synced && wire.types.last == "webviewMessage:selectSession" }
+    #expect(model.views["s1"] != nil && !model.shown("s1"))
+
+    push(wire, #"{"type":"session","session":{"id":"s1","agent":"fake","title":"Fresh","cwd":"/w","rev":4,"turns":[]}}"#)
+    try await until { model.shown("s1") }
+    #expect(model.views["s1"]?.title == "Fresh" && model.carried.isEmpty)
+  }
+
+  /// On a cold launch where a deep link opens a chat before an empty `init` resets the feed, `init` re-selects it.
+  @Test func coldStartDeepLinkBeforeEmptyInitReopensSelectedSession() async throws {
+    let wire = FakeTransport()
+    let model = AppModel(link: EngineLink(transport: wire, language: "en"), options: LaunchOptions.current(["app"]))
+    model.path = [.chat("s1")]
+    model.open("s1")
+    wire.feed.yield(EngineClientTests.helloOk)
+    push(wire, #"{"type":"init","state":{"host":"sidebar","agents":[],"accounts":[],"hidden":{},"sessions":[\#(Self.summary)],"settings":{},"locale":"en","home":"/h","cwd":"/w"}}"#)
+    try await until { model.synced && wire.types.filter { $0 == "webviewMessage:selectSession" }.count == 2 }
+    push(wire, #"{"type":"session","session":{"id":"s1","agent":"fake","title":"Deep","cwd":"/w","rev":1,"turns":[]}}"#)
+    try await until { model.views["s1"]?.title == "Deep" }
+    #expect(model.shown("s1"))
+  }
+
+  /// A transient empty SSH controls answer must not wipe out previously fetched non-empty options.
+  @Test func transientEmptyHostControlsDoesNotEraseKnownOptions() async throws {
+    let (model, wire) = try await connected()
+    let cwd = "ssh://example-host/work"
+    push(wire, #"{"type":"controls","agent":"acpira","cwd":"\#(cwd)","controls":[{"id":"model","name":"Model","category":"model","value":"m1","options":[{"id":"m1","name":"M1"}]}],"commands":[]}"#)
+    try await until { model.knownControls("acpira", cwd: cwd)?.count == 1 }
+    push(wire, #"{"type":"controls","agent":"acpira","cwd":"\#(cwd)","controls":[],"commands":[]}"#)
+    push(wire, #"{"type":"sessions","sessions":[]}"#)
+    try await until { model.summaries.isEmpty }
+    #expect(model.knownControls("acpira", cwd: cwd)?.first?.value == "m1")
+  }
+
+  /// Repeated `RootView` adoption (such as dismissing a `.fullScreenCover` re-firing `.onAppear`) must ignore the
+  /// already-adopted wire and only stop the previous model when a genuinely new wire replaces it.
+  @Test func wireAdoptionIgnoresSameWireAndStopsPreviousOnNewWire() async throws {
+    var adoption = WireAdoption()
+    let wire1 = FakeTransport()
+    let firstClaim = adoption.claim(wire1)
+    #expect(firstClaim)
+    let model1 = AppModel(link: EngineLink(transport: wire1, language: "en"), options: LaunchOptions.current(["app"]))
+    var closed1 = 0
+    model1.onClosed = { closed1 += 1 }
+    wire1.feed.yield(EngineClientTests.helloOk)
+    try await until { wire1.types.contains("attachView") }
+
+    // Same wire re-presented by a re-fired `.onAppear`: must be ignored without sending a second hello or closing wire1.
+    let repeatClaim = adoption.claim(wire1)
+    #expect(!repeatClaim)
+    #expect(wire1.types.filter { $0 == "hello" }.count == 1)
+    #expect(!model1.ended)
+
+    // Genuine reconnect with a new wire: claims wire2 and cleanly stops model1 without firing its stale `onClosed`.
+    let wire2 = FakeTransport()
+    let nextClaim = adoption.claim(wire2)
+    #expect(nextClaim)
+    let model2 = AppModel(link: EngineLink(transport: wire2, language: "en"), options: LaunchOptions.current(["app"]))
+    model2.resume(from: model1)
+    model1.stopLink()
+    try await until { model1.ended }
+    #expect(closed1 == 0)
+    wire2.feed.yield(EngineClientTests.helloOk)
+    try await until { wire2.types.contains("attachView") }
+    #expect(wire2.types.filter { $0 == "hello" }.count == 1)
+    model2.stopLink()
+  }
 }

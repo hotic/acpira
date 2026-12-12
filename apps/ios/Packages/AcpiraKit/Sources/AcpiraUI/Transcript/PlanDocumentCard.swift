@@ -155,7 +155,7 @@ struct PlanDocumentCard: View {
         ChipLabel(executor.label ?? t("plan.approvals"), meta: executor.meta)
       }
     }
-    .modifier(CardButton(primary: false, fixed: false))
+    .modifier(CardButton(primary: false))
     .menuStyle(.button)
     .lineLimit(1)
     .accessibilityLabel(Text(web: t("plan.approvalsAria")))

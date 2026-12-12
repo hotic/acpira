@@ -102,6 +102,11 @@ final class AppModel {
   /// They stay beside the feed's own until the cache bound needs their room, so a chat opened after a reconnect shows
   /// its last copy at once (syncing) instead of a spinner until the whole transcript arrives again
   @ObservationIgnored var carried: [String] = []
+  /// The on-screen chat whose view stayed visible across a foreground return or reconnect until the engine's catch-up
+  /// reply lands: keeps `syncing` active instead of blanking to a loading screen
+  var returningSession: String?
+  /// Incremented when a catch-up reply changes a preserved on-screen view, so the thread transitions smoothly
+  var catchUpTicks: [String: UInt64] = [:]
   /// Why a session picked on this wire never showed, by session: the engine's sentence (`sessionUnavailable`), or the
   /// app's own when the view arrived but did not decode. The chat's wait page shows it; a retry or the view clears it
   var unavailable: [String: String] = [:]

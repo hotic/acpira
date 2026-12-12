@@ -131,10 +131,7 @@ struct CardActions<Ways: View>: View {
         stacked(shortest)
       }
     } else {
-      HStack(spacing: Metrics.s2) {
-        Spacer(minLength: 0)
-        ways
-      }
+      wrappedWays
     }
   }
 
@@ -152,8 +149,15 @@ struct CardActions<Ways: View>: View {
         copyButton(label)
         Spacer(minLength: 0)
       }
-      HStack(spacing: Metrics.s2) { ways }
+      wrappedWays
     }
+  }
+
+  /// Even without a copy button, two sign-in methods can exceed the entire dock. Break between buttons first,
+  /// and offer a single oversized button the row width so its own label can wrap.
+  private var wrappedWays: some View {
+    FlowLayout(spacing: Metrics.s2, alignment: .trailing) { ways }
+      .frame(maxWidth: .infinity, alignment: .trailing)
   }
 
   private func copyButton(_ label: String) -> some View {

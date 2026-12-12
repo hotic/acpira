@@ -399,6 +399,7 @@ struct Thread: View {
                            control: control,
                            liveSplits: splits,
                            motion: motion, earlier: session.earlier,
+                           catchUpTick: model?.catchUpTicks[session.id] ?? 0,
                            loadEarlier: { [model] in model?.loadEarlier(session.id) },
                            fillEarlier: { [model] in model?.fillEarlier(session.id) }) { values in
         values.applyThread(session, quiet: quiet)
@@ -446,7 +447,7 @@ final class LiveTurns {
   func note(_ session: SessionView) -> Set<Int> {
     // The running turn is the last one (threadItems' `running`); a prompt just sent stands after a settled reply,
     // which stays cut
-    if session.running, case .agent(let turn)? = session.turns.last, turn.stop == nil {
+    if session.running, case .agent(let turn)? = session.turns.last, !turn.hasEnded {
       seen.insert(session.turns.count - 1 + session.turnBase)
     }
     return seen

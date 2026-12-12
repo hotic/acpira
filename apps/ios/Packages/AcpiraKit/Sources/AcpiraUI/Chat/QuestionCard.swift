@@ -260,15 +260,12 @@ struct CardSurface: ViewModifier {
 /// unrelated controls
 struct CardButton: ViewModifier {
   var primary: Bool
-  /// One line at its own width; off for a chip that truncates when the row is short
-  var fixed = true
   @Environment(\.isEnabled) private var enabled
   func body(content: Content) -> some View {
-    // As the web's `h-ctl` buttons: a squeezed footer truncates its chip, never wraps a button
+    // Let the parent offer less than the label's ideal width (sign-in methods can be arbitrary CLI text).
     content.textStyle(TypeScale.text2, weight: .medium)
       .glassButtonStyle()
       .foregroundStyle(!enabled ? Palette.popFg3 : primary ? Palette.fgStrong : Palette.fg2)
-      .fixedSize(horizontal: fixed, vertical: false)
   }
 }
 

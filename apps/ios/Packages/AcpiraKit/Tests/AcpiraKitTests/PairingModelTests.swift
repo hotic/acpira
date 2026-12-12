@@ -727,4 +727,24 @@ struct PairingModelTests {
     }
     #expect(pairing.connection != nil)
   }
+
+  /// When transport probing succeeds (`link:ping/pong`) but application-layer resync times out, pull-to-refresh must
+  /// force a fresh dial instead of leaving the user trapped on a zombie wire.
+  @Test func manualRefreshForcesFreshDialWhenProbePassesButAppResyncFails() async throws {
+    let service = ScriptedService([])
+    let pairing = PairingModel(service: service, remembers: false)
+    await pairing.load()
+    try await until { pairing.link == .online(.relay) }
+    #expect(service.dials == 1)
+
+    var checks = 0
+    await pairing.manualRefreshChecking {
+      checks += 1
+      return false
+    }
+    #expect(checks == 1)
+    #expect(service.resetNodeCalls.withLock { $0 } == 1)
+    #expect(service.dials == 2)
+    try await until { pairing.link == .online(.relay) }
+  }
 }

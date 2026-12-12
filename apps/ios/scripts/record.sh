@@ -20,8 +20,9 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Develope
 sim_acquire "$sim"
 
 if [ -z "${SKIP_BUILD:-}" ]; then
-  xcodebuild -project "$ios/Acpira.xcodeproj" -scheme Acpira -configuration Debug \
-    -destination "platform=iOS Simulator,name=$sim" -derivedDataPath "$derived" -skipPackagePluginValidation -quiet build
+  xcodebuild -workspace "$ios/Acpira.xcworkspace" -scheme Acpira -configuration Debug \
+    -destination "platform=iOS Simulator,name=$sim" -derivedDataPath "$derived" -skipPackagePluginValidation \
+    ENABLE_PREVIEWS=NO COMPILER_INDEX_STORE_ENABLE=NO -quiet build
 fi
 
 xcrun simctl bootstatus "$sim" -b >/dev/null

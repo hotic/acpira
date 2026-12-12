@@ -90,6 +90,8 @@ struct TranscriptCollection: UIViewRepresentable {
   /// way at a time: the rows start with a spinner, the reader's scrolling near it asks (`AppModel.loadEarlier`), and a
   /// thread too short to scroll asks by itself (`AppModel.fillEarlier`)
   var earlier: ViewEarlier?
+  /// Incremented when a foreground or reconnect catch-up changes an already-visible view (`AppModel.catchUpTicks`)
+  var catchUpTick: UInt64 = 0
   var loadEarlier: (() -> Void)?
   var fillEarlier: (() -> Void)?
   /// The thread's own environment values on top of the representable's (`applyThread`, the scroll hooks)
@@ -128,7 +130,8 @@ struct TranscriptCollection: UIViewRepresentable {
     view.loadEarlier = earlier == nil ? nil : loadEarlier
     view.fillEarlier = earlier == nil ? nil : fillEarlier
     view.motion = motion
-    context.coordinator.update(items: items, earlier: earlier, anchorRemap: liveSplits?.pendingAnchorRemap,
+    context.coordinator.update(items: items, earlier: earlier, catchUpTick: catchUpTick,
+                               anchorRemap: liveSplits?.pendingAnchorRemap,
                                environment: values, in: view)
     liveSplits?.pendingAnchorRemap = nil
   }
@@ -222,6 +225,7 @@ struct TranscriptCollection: UIViewRepresentable {
     private var lastPromptID: String?
     private var queuedCount = 0
     private var earlier: ViewEarlier?
+    private var lastCatchUpTick: UInt64 = 0
     private var lastEnvFingerprint: ThreadEnvFingerprint?
     /// Per-row block hit registries (populated on layout by `BlockStackLayout` without adding any per-block views)
     private var hitTargets: [String: RowHitTargets] = [:]
@@ -316,6 +320,7 @@ struct TranscriptCollection: UIViewRepresentable {
     /// A pass lays out new and removed rows and reconfigures the rows whose data changed, plus visible rows only when
     /// the thread-wide environment fingerprint actually changed.
     func update(items rows: [ThreadItem], earlier window: ViewEarlier? = nil,
+                catchUpTick: UInt64 = 0,
                 anchorRemap: (from: String, to: String)? = nil,
                 environment values: EnvironmentValues,
                 in view: TranscriptCollectionView) {
@@ -328,6 +333,14 @@ struct TranscriptCollection: UIViewRepresentable {
       lastEnvFingerprint = fingerprint
       let next = rows.map(\.id)
       let old = Set(ids)
+      let isCatchUp = !ids.isEmpty && catchUpTick != lastCatchUpTick
+      lastCatchUpTick = catchUpTick
+      let visibleBefore: [String] = isCatchUp
+        ? view.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+        : []
+      let previousItems: [String: ThreadItem] = isCatchUp
+        ? Dictionary(uniqueKeysWithValues: visibleBefore.compactMap { id in items[id].map { (id, $0) } })
+        : [:]
       // The view starts elsewhere than it did: an earlier part landed ahead of the rows (or the engine opened the
       // session at its tail again)
       let moved = !ids.isEmpty && window != earlier
@@ -381,6 +394,44 @@ struct TranscriptCollection: UIViewRepresentable {
         visible = TranscriptCollectionView.VisibleItem(itemID: remap.to, indexPath: v.indexPath,
                                                        minYInViewport: v.minYInViewport, maxYInViewport: v.maxYInViewport)
       }
+      // The new rows already own the frozen prefix. Measure the shortened tail in the same pass, before follow
+      // counts that prefix twice and treats the probe's later correction as a closing process.
+      func measureSplitTail() {
+        guard let remap = anchorRemap, let path = dataSource.indexPath(for: remap.from),
+              let cell = view.cellForItem(at: path) else { return }
+        cell.contentView.setNeedsLayout()
+        cell.contentView.layoutIfNeeded()
+        CellSizeProbe.remeasure(cell, in: view)
+      }
+      if isCatchUp, !view.readerMoving {
+        let wasBottom = view.maintainsBottomAnchor
+        let nextSet = Set(next)
+        let visibleRemoved = visibleBefore.contains { !nextSet.contains($0) }
+        let visibleChanged = visibleBefore.contains { refresh.contains($0) }
+        let visibleReshaped = visibleBefore.contains { id in
+          refresh.contains(id) && CatchUpTransition.reshapedInPlace(from: previousItems[id], to: items[id])
+        }
+        view.suppressAutoFollow = true
+        dataSource.apply(snapshot, animatingDifferences: false)
+        measureSplitTail()
+        if let visible { moved ? view.keepEnd(visible) : view.keepOnScreen(visible) }
+        view.layoutIfNeeded()
+        view.suppressAutoFollow = false
+        let transition = CatchUpTransition.decide(wasBottom: wasBottom, moved: moved, visibleRemoved: visibleRemoved,
+                                                  visibleReshaped: visibleReshaped, visibleChanged: visibleChanged,
+                                                  distanceToEnd: view.distanceToEnd, viewportHeight: view.bounds.height,
+                                                  hasVisibleAnchor: visible.flatMap(\.itemID).map(nextSet.contains) == true)
+        switch transition {
+        case .glide:
+          view.followBottom(animated: true)
+        case .crossfade:
+          if wasBottom { view.snapToBottomSettled() }
+          view.crossfadeCatchUp()
+        case .none:
+          break
+        }
+        return
+      }
       dataSource.apply(snapshot, animatingDifferences: false) { [weak view] in
         DispatchQueue.main.async {
           guard let view, view.maintainsBottomAnchor, !view.readerMoving else { return }
@@ -388,6 +439,7 @@ struct TranscriptCollection: UIViewRepresentable {
           view.followBottom(animated: !initial)
         }
       }
+      measureSplitTail()
       if let visible { moved ? view.keepEnd(visible) : view.keepOnScreen(visible) }
     }
 

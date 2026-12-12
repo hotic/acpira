@@ -557,6 +557,80 @@ struct SessionFeedTests {
     #expect(!wire.types.contains("webviewMessage:resync"))
   }
 
+  @MainActor @Test func returningFromBackgroundKeepsTheWorkingChatVisibleUntilCatchUp() async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { wire.close() }
+    model.path = [.chat("s1")]
+    model.open("s1")
+    // Background the app while the chat stays on screen and turns active on the computer.
+    model.setAway(true)
+    harness.push(wire, #"{"type":"sessions","sessions":[\#(EngineModelTests.summary.dropLast()),"state":"working"}]}"#)
+    try await harness.until { model.summary("s1")?.state == .working }
+    // Returning to the foreground keeps the pre-background view in syncing state instead of blanking to a spinner.
+    model.setAway(false)
+    #expect(model.views["s1"]?.rev == 1)
+    #expect(model.returningSession == "s1")
+    #expect(!model.shown("s1"))
+    #expect(model.catchUpTicks["s1"] == nil)
+    // Catch-up lands quietly over the retained patch base and records a catch-up transition tick.
+    harness.push(wire, #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":{"id":"s1","agent":"fake","rev":2,"running":true},"keep":1,"turns":[{"role":"agent","blocks":[{"type":"text","markdown":"caught up"}]}]}}"#)
+    try await harness.until { model.views["s1"]?.rev == 2 }
+    #expect(model.returningSession == nil)
+    #expect(model.shown("s1"))
+    #expect(!model.liveSessions.contains("s1"))
+    #expect(model.catchUpTicks["s1"] == 1)
+    #expect(!wire.types.contains("webviewMessage:resync"))
+    // A subsequent live chunk on the same wire resumes live streaming without another catch-up transition.
+    harness.push(wire, #"{"type":"sessionPatch","patch":{"id":"s1","base":2,"view":{"id":"s1","agent":"fake","rev":3,"running":true},"keep":1,"turns":[{"role":"agent","blocks":[{"type":"text","markdown":"caught up more"}]}]}}"#)
+    try await harness.until { model.views["s1"]?.rev == 3 }
+    #expect(model.liveSessions.contains("s1"))
+    #expect(model.catchUpTicks["s1"] == 1)
+  }
+
+  @MainActor @Test func returningFromBackgroundWithNoChangesSkipsCatchUpTransition() async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { wire.close() }
+    model.path = [.chat("s1")]
+    model.open("s1")
+    model.setAway(true)
+    model.setAway(false)
+    #expect(model.views["s1"]?.rev == 1)
+    #expect(model.returningSession == "s1")
+    harness.push(wire, #"{"type":"sessionPatch","patch":{"id":"s1","base":1,"view":{"id":"s1","agent":"fake","title":"T","cwd":"/w","rev":1},"keep":1,"turns":[]}}"#)
+    try await harness.until { model.returningSession == nil }
+    #expect(model.shown("s1"))
+    #expect(model.catchUpTicks["s1"] == nil)
+  }
+
+  @MainActor @Test func catchUpTransitionAdaptsToGrowthReshapeAndHistoryReading() {
+    // Small tail growth at the bottom glides smoothly.
+    #expect(CatchUpTransition.decide(wasBottom: true, moved: false, visibleRemoved: false, visibleReshaped: false,
+                                     visibleChanged: true, distanceToEnd: 180, viewportHeight: 800,
+                                     hasVisibleAnchor: true) == .glide)
+    // Growth beyond one screen crossfades instead of jumping or scrolling through unrendered cells.
+    #expect(CatchUpTransition.decide(wasBottom: true, moved: false, visibleRemoved: false, visibleReshaped: false,
+                                     visibleChanged: true, distanceToEnd: 1200, viewportHeight: 800,
+                                     hasVisibleAnchor: true) == .crossfade)
+    // A visible running turn collapsing into a settled reply crossfades in place.
+    #expect(CatchUpTransition.decide(wasBottom: true, moved: false, visibleRemoved: false, visibleReshaped: true,
+                                     visibleChanged: true, distanceToEnd: 120, viewportHeight: 800,
+                                     hasVisibleAnchor: true) == .crossfade)
+    // Window reset crossfades.
+    #expect(CatchUpTransition.decide(wasBottom: true, moved: true, visibleRemoved: false, visibleReshaped: false,
+                                     visibleChanged: false, distanceToEnd: 80, viewportHeight: 800,
+                                     hasVisibleAnchor: true) == .crossfade)
+    // Reading untouched history above stays completely still.
+    #expect(CatchUpTransition.decide(wasBottom: false, moved: false, visibleRemoved: false, visibleReshaped: false,
+                                     visibleChanged: false, distanceToEnd: 900, viewportHeight: 800,
+                                     hasVisibleAnchor: true) == .none)
+    // History view whose visible rows were reshaped or removed dissolves cleanly.
+    #expect(CatchUpTransition.decide(wasBottom: false, moved: false, visibleRemoved: true, visibleReshaped: false,
+                                     visibleChanged: false, distanceToEnd: 900, viewportHeight: 800,
+                                     hasVisibleAnchor: false) == .crossfade)
+  }
+
   /// A kept view the engine evicted from its sent views is dropped; the view on screen stays
   @Test func dropsTheKeptViewsTheEngineEvicted() throws {
     var feed = SessionFeed()
@@ -770,5 +844,56 @@ struct EngineClientTests {
     #expect(reason?.contains("protocol mismatch") == true)
     // The engine's version comes first, so the app can say which side to update
     #expect(engineVersion == 2)
+  }
+
+  /// A wire whose hello is dropped or unanswered times out and closes instead of stalling all queued actions forever.
+  @Test func handshakeTimeoutClosesClientWhenHelloOkNeverArrives() async throws {
+    let wire = FakeTransport()
+    let c = EngineClient(
+      transport: wire,
+      hello: Hello(requestId: "hello-1", client: ClientInfo(name: "acpira-ios", version: "0", capabilities: EngineClient.capabilities),
+                   env: ShellEnv(hostLanguage: "en")),
+      handshakeTimeout: .milliseconds(80)
+    )
+    c.post(.ready(patches: true))
+    c.post(.selectSession(id: "s1"))
+    await c.start()
+    var last: EngineEvent?
+    for await event in c.events { last = event }
+    guard case .closed(let reason) = last else { Issue.record("expected closed event"); return }
+    #expect(reason?.contains("timed out") == true)
+    #expect(wire.types == ["hello"])
+  }
+
+  /// If writing `attachView` fails right after `helloOk`, the client must fail closed rather than report `.connected`.
+  @Test func attachViewWriteFailureClosesInsteadOfReportingConnected() async throws {
+    final class FailingAttachTransport: EngineTransport, @unchecked Sendable {
+      let incoming: AsyncThrowingStream<String, Error>
+      let feed: AsyncThrowingStream<String, Error>.Continuation
+      let writes = NSLock()
+      var count = 0
+      init() { (incoming, feed) = AsyncThrowingStream.makeStream(of: String.self) }
+      func frames() -> AsyncThrowingStream<String, Error> { incoming }
+      func send(_ text: String) async throws {
+        let n = writes.withLock { count += 1; return count }
+        if n == 2 { throw CancellationError() }
+      }
+      func close() { feed.finish() }
+    }
+    let wire = FailingAttachTransport()
+    let c = EngineClient(
+      transport: wire,
+      hello: Hello(requestId: "hello-1", client: ClientInfo(name: "acpira-ios", version: "0", capabilities: EngineClient.capabilities),
+                   env: ShellEnv(hostLanguage: "en"))
+    )
+    await c.start()
+    wire.feed.yield(Self.helloOk)
+    var sawConnected = false
+    var sawClosed = false
+    for await event in c.events {
+      if case .connected = event { sawConnected = true }
+      if case .closed = event { sawClosed = true }
+    }
+    #expect(!sawConnected && sawClosed)
   }
 }

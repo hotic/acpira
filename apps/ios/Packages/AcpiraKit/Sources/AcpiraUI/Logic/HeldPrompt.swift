@@ -7,6 +7,20 @@ import AcpiraModels
 // index the real turn lands at, so nothing moves when it does. Entries behind the head stay queued rows. A prompt the
 // phone sent that has not reached the engine yet takes the same place, so the hand-over to the engine's copy moves nothing.
 
+extension AgentTurn {
+  /// The session can start running again before its next prompt lands. Either end marker closes this reply.
+  var hasEnded: Bool { stop != nil || endedAt != nil }
+}
+
+/// Keep the first send in place while the engine stages it against the same finished reply. A steer or a send
+/// behind a queued prompt already has a different place in the thread.
+private func showsAsSent(_ sent: Outgoing, in session: SessionView) -> Bool {
+  guard session.running else { return true }
+  guard !sent.steer, sent.queued.isEmpty, sent.turns == session.turnCount else { return false }
+  guard case .agent(let turn)? = session.turns.last else { return session.turns.isEmpty }
+  return turn.hasEnded
+}
+
 /// The queue's head when the session itself holds it back; nil while a turn runs or nothing is held
 func heldHead(_ session: SessionView) -> QueuedPrompt? {
   guard !session.running, let head = session.queued?.first, head.sending != true,
@@ -30,7 +44,8 @@ func heldPrompt(_ session: SessionView, outgoing: [Outgoing] = []) -> SessionVie
       let left = queued.filter { !steering.contains($0.id) }
       view.queued = left.isEmpty ? nil : left
     }
-    if session.running {
+    let sent = pending[0]
+    if !showsAsSent(sent, in: session) {
       let steers = pending.filter(\.steer).map {
         AgentBlock.steer(SteerBlock($0.key, text: $0.text, attachments: $0.attachments.isEmpty ? nil : $0.attachments))
       }
@@ -45,7 +60,6 @@ func heldPrompt(_ session: SessionView, outgoing: [Outgoing] = []) -> SessionVie
       }
       return view
     }
-    let sent = pending[0]
     view.turns += [.user(UserTurn(text: sent.text, attachments: sent.attachments.isEmpty ? nil : sent.attachments)), .agent(AgentTurn())]
     view.running = true
     view.queued = queueing(view.queued, pending.dropFirst())
@@ -64,10 +78,9 @@ func heldPrompt(_ session: SessionView, outgoing: [Outgoing] = []) -> SessionVie
 /// on its way to the engine, then the agent starting. Nil while a real turn runs (its own activity speaks) or nothing is
 /// held, so one row and one Orb carry a send from the tap to the first tool
 func heldStage(_ session: SessionView, outgoing: [Outgoing] = [], agent: String) -> String? {
-  guard !session.running else { return nil }
-  let head = heldHead(session)
-  if head == nil, !outgoing.pending(in: session).isEmpty { return t("mobile.sending") }
-  return head != nil && session.status == .starting ? t("mobile.starting", ["agent": agent]) : nil
+  if heldHead(session) != nil { return session.status == .starting ? t("mobile.starting", ["agent": agent]) : nil }
+  guard !outgoing.isEmpty, let sent = outgoing.pending(in: session).first, showsAsSent(sent, in: session) else { return nil }
+  return t("mobile.sending")
 }
 
 /// The phone's prompts still on their way as the queued rows the engine will show them as, after its own. Marked

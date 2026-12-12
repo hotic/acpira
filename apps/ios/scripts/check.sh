@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
 # The "done" check for Swift changes under apps/ios/:
 #   0. acpira-mobile's XCFramework (build-net.sh), when missing or older than its Rust sources; ACPIRA_NET=0 skips it
-#      and checks the package as a checkout without it sees it
+#      and checks the package as a checkout without it sees it. Local checks use PROFILE=dev and sim + darwin slices
+#      (release / TestFlight runs build-net.sh directly for the fat-LTO `mobile` profile and real-device slice).
 #   1. AcpiraKit's tests on the Mac (`swift test`): the fast loop, and proof every module still builds for macOS
-#   2. AcpiraKit's tests on an iOS simulator: the same suites against the iOS SDK
-#   3. The app scheme on the simulator: builds the app and runs its hosted tests
-# Usage: apps/ios/scripts/check.sh [simulator name]   (default the scripts' own "Acpira Scripts", simulator.sh)
+#   2. Unified simulator build and tests via Acpira.xcworkspace (AcpiraKitTests, AcpiraRemoteTests when net is built,
+#      and hosted AcpiraTests): builds AcpiraKit once into DerivedData, then runs test-without-building.
+# Usage: apps/ios/scripts/check.sh [--fast] [simulator name]   (--fast: macOS swift test only)
 set -euo pipefail
+
+fast="${ACPIRA_IOS_FAST:-0}"
+if [ "${1:-}" = "--fast" ]; then
+  fast=1
+  shift
+fi
 
 ios="$(cd "$(dirname "$0")/.." && pwd)"
 . "$ios/scripts/simulator.sh"
@@ -17,50 +24,72 @@ destination="platform=iOS Simulator,name=$sim"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 # acpira-mobile's XCFramework, rebuilt when its Rust sources changed (AcpiraNet and AcpiraRemote build against it).
-# SwiftPM and Xcode cache Package.swift's evaluation by environment, so the stamp of the build in the environment makes
-# them see a fresh one
-# ACPIRA_NET=0 checks the package without them, as a checkout that never built them sees it (Package.swift)
+# Package.swift only branches on whether the artifacts exist, so ACPIRA_NET_STAMP is a stable presence flag (`present`
+# or `none`) rather than a changing timestamp that would invalidate SwiftPM and Xcode manifest caches on every rebuild.
+# ACPIRA_NET=0 checks the package without them, as a checkout that never built them sees it (Package.swift).
 if [ "${ACPIRA_NET:-}" = 0 ]; then
   export ACPIRA_NET_STAMP=none
 else
-  "$ios/scripts/build-net.sh" --if-stale
-  export ACPIRA_NET_STAMP="$(cat "$ios/Packages/AcpiraKit/Artifacts/stamp" 2>/dev/null || echo none)"
+  PROFILE="${ACPIRA_NET_PROFILE:-dev}" \
+    TARGETS="${ACPIRA_NET_TARGETS:-aarch64-apple-ios-sim aarch64-apple-darwin}" \
+    "$ios/scripts/build-net.sh" --if-stale
+  if [ -f "$ios/Packages/AcpiraKit/Artifacts/AcpiraNetFFI.xcframework/Info.plist" ] \
+    && [ -f "$ios/Packages/AcpiraKit/Artifacts/AcpiraNet/acpira_mobile.swift" ]; then
+    export ACPIRA_NET_STAMP=present
+  else
+    export ACPIRA_NET_STAMP=none
+  fi
 fi
-# With more than one library product (AcpiraLive for the widget extension, AcpiraRemote) Xcode names the scheme
-# holding every test target AcpiraKit-Package
-scheme=AcpiraKit-Package
+
 # Builds without them keep their own derived data: a stale AcpiraRemote module left there by a build with them makes
 # the app's `canImport(AcpiraRemote)` true while its FFI module is gone
 dd=""
-[ "$ACPIRA_NET_STAMP" = none ] && dd="-nonet"
+scheme="AcpiraCheckNet"
+if [ "$ACPIRA_NET_STAMP" = none ]; then
+  dd="-nonet"
+  scheme="AcpiraCheck"
+fi
 # ACPIRA_RESULTS=<dir> keeps each simulator run's result bundle there: -quiet prints only failing test names, the bundle
 # holds the failed expectations (CI uploads it)
 results() { [ -n "${ACPIRA_RESULTS:-}" ] && rm -rf "$ACPIRA_RESULTS/$1.xcresult" && echo -resultBundlePath "$ACPIRA_RESULTS/$1.xcresult" || true; }
 [ -z "${ACPIRA_RESULTS:-}" ] || mkdir -p "$ACPIRA_RESULTS"
 
+boot_pid=""
+if [ "$fast" != 1 ]; then
+  sim_acquire "$sim"
+  # Overlap simulator boot with the macOS swift test run so a cold simulator adds less wall time
+  xcrun simctl bootstatus "$sim" -b >/dev/null &
+  boot_pid=$!
+fi
+
 echo "== AcpiraKit on macOS"
 # Isolate PairingModelTests from synchronous MainActor parsing suites so its real-clock debounce/timeout assertions stay deterministic
-(cd "$ios/Packages/AcpiraKit" && swift test --skip PairingModelTests && swift test --filter PairingModelTests)
+(cd "$ios/Packages/AcpiraKit" && swift test --skip PairingModelTests && swift test --skip-build --filter PairingModelTests)
 
-sim_acquire "$sim"
-# Boots the device when it is shut down and waits until it is ready before xcodebuild connects
-xcrun simctl bootstatus "$sim" -b >/dev/null
+if [ "$fast" = 1 ]; then
+  echo "== all green (fast)"
+  exit 0
+fi
 
-echo "== AcpiraKit on $sim"
+wait "$boot_pid"
+
+echo "== Acpira + AcpiraKit on $sim ($scheme)"
 # SwiftTerm's build-tool plugin (its version stamp) is never trusted in Xcode on a fresh checkout or machine, and
-# xcodebuild refuses an untrusted plugin; every iOS script passes this flag
-(cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
-  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation -quiet build-for-testing)
-(cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
-  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
-  -skip-testing:AcpiraKitTests/PairingModelTests $(results package) -quiet test-without-building)
-(cd "$ios/Packages/AcpiraKit" && xcodebuild -scheme "$scheme" -destination "$destination" \
-  -derivedDataPath "$ios/build/PackageDerivedData$dd" -skipPackagePluginValidation \
-  -only-testing:AcpiraKitTests/PairingModelTests $(results package-pairing) -quiet test-without-building)
-
-echo "== Acpira app on $sim"
-# Disable simulator cloning so the hosted app tests run on the already-booted simulator instead of cold-booting a clone
-xcodebuild -project "$ios/Acpira.xcodeproj" -scheme Acpira -destination "$destination" \
-  -derivedDataPath "$ios/build/DerivedData$dd" -skipPackagePluginValidation -parallel-testing-enabled NO $(results app) -quiet test
+# xcodebuild refuses an untrusted plugin; every iOS script passes this flag.
+# Disable previews, index-while-building, and code coverage for CLI test runs. Use `-parallel-testing-worker-count 1`
+# instead of `-parallel-testing-enabled NO`: it prevents cold-booting simulator clones while keeping Swift Testing's
+# in-process parallelism active (roughly halving simulator test wall time).
+xc_common=(
+  -workspace "$ios/Acpira.xcworkspace"
+  -scheme "$scheme"
+  -destination "$destination"
+  -derivedDataPath "$ios/build/DerivedData$dd"
+  -skipPackagePluginValidation
+  -parallel-testing-worker-count 1
+  -enableCodeCoverage NO
+)
+xcodebuild "${xc_common[@]}" ENABLE_PREVIEWS=NO COMPILER_INDEX_STORE_ENABLE=NO -quiet build-for-testing
+xcodebuild "${xc_common[@]}" -skip-testing:AcpiraKitTests/PairingModelTests $(results sim) -quiet test-without-building
+xcodebuild "${xc_common[@]}" -only-testing:AcpiraKitTests/PairingModelTests $(results sim-pairing) -quiet test-without-building
 
 echo "== all green"

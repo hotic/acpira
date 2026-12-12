@@ -36,6 +36,8 @@ public enum WebType {
 public enum WebMetrics {
   public static let row: CGFloat = 32
   public static let rowDense: CGFloat = 28
+  /// Minimum proposal for a prose column's text (8em); shorter labels use their measured width.
+  public static var tableReadingMin: CGFloat { WebType.text2.size * 8 }
   public static let chatRow: CGFloat = 30
   public static let processRow: CGFloat = 24
   public static let lead: CGFloat = 20

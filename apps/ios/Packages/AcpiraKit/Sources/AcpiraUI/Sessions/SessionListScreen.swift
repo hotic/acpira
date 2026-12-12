@@ -36,7 +36,7 @@ struct SessionListScreen: View {
   @State private var sectionName = ""
   /// The session whose move menu asked for a folder typed in
   @State private var movingTo: SessionSummary?
-  /// The row standing swiped open, Delete bared (SwipeToDelete.swift)
+  /// The row with a swipe action open
   @State private var swiped: String?
   /// Per open project, how many sessions past its latest few are out (SessionList.tsx `more`): "N more" adds a page,
   /// and once all are out it folds them away again
@@ -81,7 +81,7 @@ struct SessionListScreen: View {
   /// Pull-to-refresh: fast-probes / recycles a paired wire and awaits a real session list resync, or directly resyncs a dev engine
   private func refresh() async {
     if let pairing {
-      await pairing.manualRefresh {
+      await pairing.manualRefreshChecking {
         await model.resyncSessions()
       }
     } else if model.live {
@@ -460,7 +460,8 @@ struct SessionListScreen: View {
         addFolder: { movingTo = s }))
     }
     // Deleted at once, as on the desktop: the toast's undo brings it back
-    .modifier(SwipeToDelete(id: s.id, open: $swiped) { withAnimation(Motion.ease) { model.delete(s.id) } })
+    .modifier(SessionSwipeActions(id: s.id, open: $swiped, pinned: s.pinned == true, onPin: { model.togglePin(s.id) },
+                                  onDelete: { withAnimation(Motion.ease) { model.delete(s.id) } }))
     // By project a session drags onto another project; pinned ones stay put, as on the desktop (sessionTree.ts draggable)
     .listDrag(filing && s.pinned != true ? .session(s.id) : nil, onStart: { held = $0 }) {
       ListDragPreview(title: s.title) { VendorMark(brand: s.agent, name: model.agent(s.agent).name, size: Metrics.rowMark, fit: true) }

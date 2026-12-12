@@ -508,7 +508,7 @@
   "usage.budget": "自動圧縮 {n}",
   "usage.reported": "エージェントの最新報告です。モデル呼び出しの後にしか更新されないことがあります。",
   "usage.budgetExceedsWindow": "しきい値がモデルのウィンドウ以上です。CLI が先に圧縮することがあり、この設定でウィンドウは広がりません。",
-  "usage.unsupported": "このエージェントは /compact を提供していないため、自動圧縮は使えません。",
+  "usage.unsupported": "このセッションでは /compact が通知されていないため、Acpira からは圧縮を開始できません。エージェントが自動で圧縮する場合があります。",
   "usage.unsupportedShort": "利用不可",
   "usage.windowLimited": "ウィンドウで制限",
   "usage.pendingAfterTurn": "このターンの後",

@@ -31,6 +31,13 @@ extension AppModel {
     return true
   }
 
+  /// Detaches callbacks and stops the underlying client when another wire replaces this model.
+  func stopLink() {
+    onClosed = nil
+    settleResyncWaits(false)
+    link?.client.stop()
+  }
+
   /// Says ready (queued until the view is attached) and applies every event until the wire ends
   func connect() {
     guard let link else { return }
@@ -106,6 +113,9 @@ extension AppModel {
       if resumed {
         reopen()
         flushReplay()
+      } else if !away, let id = onScreenSession, link.feed.views.selectedId != id {
+        // Cold-start deep link or notification pushed a chat before an empty init reset feed.selectedId: re-select it.
+        open(id)
       }
     case .agents(let list):
       agents = list
@@ -128,19 +138,36 @@ extension AppModel {
     case .categories(let categories):
       follow(categories)
     case .connections(let hosts, _):
+      let wasConnected = Set(connections.filter { $0.state == .connected }.map(\.alias))
       connections = hosts
+      // When an SSH host transitions back to connected, allow a fresh controls probe for folders on that host.
+      let newlyConnected = hosts.filter { $0.state == .connected && !wasConnected.contains($0.alias) }.map(\.alias)
+      if !newlyConnected.isEmpty {
+        for alias in newlyConnected {
+          let prefix = "ssh://\(alias)/"
+          probedControls = probedControls.filter { !$0.hasPrefix(prefix) }
+        }
+      }
     case .accounts(let list):
       accounts = list
     case .settings(let next, _):
       settings = next
     case let .controls(agent, controls, shapes, commands, cwd):
       if let cwd, let key = hostControlsKey(agent, cwd) {
+        // Keep previously known non-empty options if a transient SSH hiccup returns an empty list.
+        if controls.isEmpty, let existing = hostControls[key], !existing.options.isEmpty {
+          break
+        }
         hostControls[key] = HostControls(options: controls, shapes: shapes, commands: commands)
         break
       }
-      agentControls[agent] = controls
+      if !controls.isEmpty || agentControls[agent]?.isEmpty != false {
+        agentControls[agent] = controls
+      }
       if let shapes { agentShapes[agent] = shapes }
-      agentCommands[agent] = commands
+      if !commands.isEmpty || agentCommands[agent]?.isEmpty != false {
+        agentCommands[agent] = commands
+      }
     case .accountActions(let actions):
       report(actions)
     case let .sessionHits(seq, list):
@@ -172,6 +199,7 @@ extension AppModel {
     case .sessionPatch, .noSession:
       present(message)
     case let .sessionUnavailable(id, reason):
+      if returningSession == id { returningSession = nil }
       if views[id] == nil { unavailable[id] = reason }
     case .terminalOutput, .terminalState:
       terminals.receive(message)
@@ -209,9 +237,16 @@ extension AppModel {
     let outcome = link.feed.receive(message)
     switch outcome {
     case .show(let view?):
+      let wasReturning = returningSession == view.id
+      let wasCarried = carried.contains(view.id)
+      let previousView = views[view.id]
       let isQuiet: Bool = switch message {
       case .initState: true
-      default: !known.contains(view.id) || views[view.id] == nil || catchingUp == view.id
+      default: !known.contains(view.id) || previousView == nil || catchingUp == view.id || wasReturning || wasCarried
+      }
+      if wasReturning { returningSession = nil }
+      if (wasReturning || wasCarried), let previousView, previousView != view {
+        catchUpTicks[view.id, default: 0] &+= 1
       }
       if isQuiet {
         liveSessions.remove(view.id)
@@ -260,7 +295,9 @@ extension AppModel {
       // end and no list feedback; its rows count as there all along (a running turn plays entrances for new ones)
       EntranceLedger.seed(view)
       if views[view.id] != nil { views[view.id] = view }
-    case .show(nil), .unchanged:
+    case .show(nil):
+      returningSession = nil
+    case .unchanged:
       break
     case .resync:
       link.client.post(.resync)
@@ -355,7 +392,7 @@ extension AppModel {
   /// itself on appear, which a screen carried over never repeats). In the background it waits for the way back
   private func reopen() {
     guard !away, let id = onScreenSession else { return }
-    open(id)
+    open(id, preserveView: true)
   }
 
   /// The chat the stack shows, or the nearest one under the page on top
@@ -392,11 +429,12 @@ extension AppModel {
     let want = watchable
     if let was = watching, was != want {
       watching = nil
+      if returningSession == was { returningSession = nil }
       if link.feed.views.selectedId == was { link.feed.leave() }
       link.client.post(.deselectSession(id: was))
     }
     guard back, let want, watching == nil else { return }
-    open(want)
+    open(want, preserveView: true)
     // The engine drops the observed child with its session: the inspector on screen follows it again
     if let again = subagentFeed.renewal(session: want) { link.client.post(again) }
   }
@@ -414,14 +452,16 @@ extension AppModel {
     if live, clockHeld == nil { clockHeld = Date() }
   }
 
-  /// The session's view came on this wire: a view carried over from the wire before waits for the engine to show it
-  /// again (an observe sent before that is never answered)
+  /// The session's view came on this wire and is no longer waiting on a foreground catch-up reply: a view carried over
+  /// from the wire before or preserved across a foreground return waits for the engine to show it again
   func shown(_ id: String) -> Bool {
-    views[id] != nil && (link.map { $0.feed.views.kept.contains(id) } ?? true)
+    views[id] != nil && returningSession != id && (link.map { $0.feed.views.kept.contains(id) } ?? true)
   }
 
-  /// A chat came on screen: its kept view at once, and the engine switches the view to it
-  func open(_ id: String) {
+  /// A chat came on screen: its kept view at once, and the engine switches the view to it.
+  /// `preserveView` keeps an already-visible view on screen in `syncing` state across a foreground return or reconnect
+  /// instead of blanking to a loading spinner while the catch-up reply is in flight.
+  func open(_ id: String, preserveView: Bool = false) {
     earlierFills[id] = nil
     if runs[id] == nil, let current = views[id] {
       liveSessions.remove(id)
@@ -430,15 +470,21 @@ extension AppModel {
     guard let link else { return }
     // A new pick is a new try
     if unavailable[id] != nil { unavailable[id] = nil }
+    if returningSession != id { returningSession = nil }
     if let kept = link.feed.select(id, summary: summary(id)) {
       liveSessions.remove(id)
       EntranceLedger.seed(kept)
       // Usually the view already shown: an equal write would still redraw the chat in the middle of its push
       if views[id] != kept { views[id] = kept }
+      if preserveView, views[id] != nil { returningSession = id }
     } else if views[id] != nil {
-      // Even a view carried from another wire is stale here. The feed retains any patch base it holds.
-      views[id] = nil
-      carried.removeAll { $0 == id }
+      if preserveView || returningSession == id || !synced || carried.contains(id) {
+        // Keep the on-screen view visible in syncing state until the catch-up reply lands instead of blanking.
+        returningSession = id
+      } else {
+        // Same-wire stale preview opened from the list: wait for the fresh view.
+        views[id] = nil
+      }
     }
     watching = id
     link.client.post(.selectSession(id: id))

@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// shared/pastedText.ts: only a paste is classified, never typing, dictation or a restored draft.
+/// shared/pastedText.ts: classify a single insertion, never the accumulated or restored draft.
 nonisolated enum PastedText {
   static let characters = 2000
   static let lines = 20
@@ -30,8 +30,8 @@ nonisolated enum PastedText {
       }
       if count < lines { return .inline }
     }
+    guard text.utf8.count <= maxBytes else { return .tooBig }
     let bytes = Data(text.utf8)
-    guard bytes.count <= maxBytes else { return .tooBig }
     // Like a staged photo, a local text attachment carries base64 until the engine gives it a blob name.
     return .attachment(.text(blob: bytes.base64EncodedString(), name: name))
   }
@@ -42,31 +42,47 @@ nonisolated enum PastedText {
   }
 }
 
-extension View {
-  /// Hooks the native paste event before a large payload reaches the field's text layout.
-  func attachLongPastes(to staged: Binding<[Attachment]>, notice: @escaping (String) -> Void) -> some View {
+/// The system Paste action is handled before insertion. A keyboard's clipboard shortcut can instead call
+/// insertText directly, bypassing both pasteDelegate and shouldChangeTextIn. Catch that one edit at the
+/// binding boundary, before it becomes the draft, runs suggestions or grows the field.
+struct PasteField<Content: View>: View {
+  @Binding var text: String
+  @Binding var staged: [Attachment]
+  var notice: (String) -> Void
+  @ViewBuilder var content: (Binding<String>) -> Content
+  #if canImport(UIKit)
+  @State private var keyboard = KeyboardPaste()
+  #endif
+
+  var body: some View {
     #if canImport(UIKit)
-    background(TextPasteProbe { text in
-      let name = t("attach.pastedText")
-      switch PastedText.collect(text, name: name) {
-      case .inline: return false
-      case .attachment(let attachment): staged.wrappedValue.append(attachment)
-      case .tooBig: notice(t("attach.tooBigFile", ["name": name, "mb": PastedText.maxBytes >> 20]))
-      }
-      return true
-    }.allowsHitTesting(false).accessibilityHidden(true))
+    content(Binding(get: { text }, set: { value in
+      if !keyboard.consume(value, replacing: text, take: take) { text = value }
+    }))
+    .background(TextPasteProbe(keyboard: keyboard, take: take).allowsHitTesting(false).accessibilityHidden(true))
     #else
-    self
+    content($text)
     #endif
+  }
+
+  private func take(_ value: String) -> Bool {
+    let name = t("attach.pastedText")
+    switch PastedText.collect(value, name: name) {
+    case .inline: return false
+    case .attachment(let attachment): staged.append(attachment)
+    case .tooBig: notice(t("attach.tooBigFile", ["name": name, "mb": PastedText.maxBytes >> 20]))
+    }
+    return true
   }
 }
 
 #if canImport(UIKit)
-/// Leaves SwiftUI in charge of the field, its selection and keyboard. Only its native paste delegate is wrapped.
+/// The system's paste delegate handles item providers. A keyboard can also insert its clipboard as one edit.
 private struct TextPasteProbe: UIViewRepresentable {
+  let keyboard: KeyboardPaste
   var take: (String) -> Bool
 
-  func makeUIView(context: Context) -> Finder { Finder(take: take) }
+  func makeUIView(context: Context) -> Finder { Finder(keyboard: keyboard, take: take) }
   func updateUIView(_ view: Finder, context: Context) {
     view.take = take
     view.install()
@@ -77,8 +93,10 @@ private struct TextPasteProbe: UIViewRepresentable {
     var take: (String) -> Bool
     private weak var input: (UIView & UITextPasteConfigurationSupporting)?
     private weak var previous: (any UITextPasteDelegate)?
+    private let keyboard: KeyboardPaste
 
-    init(take: @escaping (String) -> Bool) {
+    init(keyboard: KeyboardPaste, take: @escaping (String) -> Bool) {
+      self.keyboard = keyboard
       self.take = take
       super.init(frame: .zero)
     }
@@ -94,7 +112,11 @@ private struct TextPasteProbe: UIViewRepresentable {
       Task { @MainActor [weak self] in
         guard let self, window != nil else { return }
         guard let field = nearestTextInput(from: self) else { return }
-        if input !== field { detach(); input = field }
+        if input !== field {
+          detach()
+          input = field
+          keyboard.attach(field as? UITextView)
+        }
         if field.pasteDelegate !== self {
           previous = field.pasteDelegate
           field.pasteDelegate = self
@@ -103,6 +125,7 @@ private struct TextPasteProbe: UIViewRepresentable {
     }
 
     func detach() {
+      keyboard.attach(nil)
       if input?.pasteDelegate === self { input?.pasteDelegate = previous }
       input = nil
       previous = nil
@@ -133,6 +156,54 @@ private struct TextPasteProbe: UIViewRepresentable {
         item.setDefaultResult()
       }
     }
+  }
+}
+
+/// TextKit reports the exact replacement span in UTF-16, even when the paste repeats the surrounding text.
+/// Only a field write consumes it: restoring a draft writes the text storage too, but never the binding.
+private final class KeyboardPaste: NSObject {
+  private weak var editor: UITextView?
+  private var insertion: (range: NSRange, replaced: Int)?
+  private var consumed = false
+
+  func attach(_ view: UITextView?) {
+    NotificationCenter.default.removeObserver(self)
+    insertion = nil
+    consumed = false
+    editor = view
+    if let view {
+      NotificationCenter.default.addObserver(self, selector: #selector(edited),
+                                             name: NSTextStorage.didProcessEditingNotification, object: view.textStorage)
+    }
+  }
+
+  @objc private func edited() {
+    guard let storage = editor?.textStorage, storage.editedMask.contains(.editedCharacters) else { return }
+    consumed = false
+    let range = storage.editedRange
+    insertion = range.length >= PastedText.lines - 1 ? (range, range.length - storage.changeInLength) : nil
+  }
+
+  func consume(_ value: String, replacing old: String, take: (String) -> Bool) -> Bool {
+    // SwiftUI can repeat the same write after a selection change. Ignore it until the next native edit.
+    if consumed { return true }
+    guard let (range, replaced) = insertion else { return false }
+    insertion = nil
+    guard let editor, editor.markedTextRange == nil, !editor.isWritingToolsActive,
+          UITextInputContext.current()?.isDictationInputExpected != true,
+          editor.undoManager?.isUndoing != true, editor.undoManager?.isRedoing != true else { return false }
+    let after = value as NSString
+    guard range.location != NSNotFound, NSMaxRange(range) <= after.length,
+          old.utf16.count == after.length - range.length + replaced,
+          take(after.substring(with: range)) else { return false }
+    editor.text = old
+    insertion = nil
+    consumed = true
+    // The vertical field keeps its own pending edit. Without the matching change callback it puts the
+    // pasted text back into the native view on the update that adds the attachment strip.
+    editor.delegate?.textViewDidChange?(editor)
+    editor.selectedRange = NSRange(location: range.location, length: replaced)
+    return true
   }
 }
 

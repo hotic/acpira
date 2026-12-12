@@ -111,12 +111,13 @@ struct Composer: View {
           // Fewer lines where the keyboard leaves little room (landscape), so the card stays under the top bar
           FieldHeight(cap: rest ? TypeScale.field.lineHeight
                         : CGFloat(room.lines(Self.maxLines, lineHeight: TypeScale.field.lineHeight)) * TypeScale.field.lineHeight) {
-            TextField(text: fieldText, selection: fieldSelection, axis: .vertical) {
-              // The hint is drawn over the field instead, in both forms (below)
-              hintText("")
+            PasteField(text: fieldText, staged: $staged, notice: { actions.toast($0, .fileText) }) { input in
+              TextField(text: input, selection: fieldSelection, axis: .vertical) {
+                // The hint is drawn over the field instead, in both forms (below)
+                hintText("")
+              }
+              .focused($focused)
             }
-            .focused($focused)
-            .attachLongPastes(to: $staged) { actions.toast($0, .fileText) }
             .promptMarks(text: text, commands: markCommands, summons: markSummons)
           }
           .clipped()

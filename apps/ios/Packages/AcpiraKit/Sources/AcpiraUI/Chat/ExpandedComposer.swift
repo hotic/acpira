@@ -32,14 +32,14 @@ struct ExpandedComposer: View {
           StagedAttachments(items: $staged, onNavigate: onLeave)
             .padding(.horizontal, Metrics.pad)
         }
-        TextEditor(text: $text)
-          .focused($focused)
-          .attachLongPastes(to: $staged) { actions.toast($0, .fileText) }
-          .promptMarks(text: text, commands: commands, summons: summons)
-          .textStyle(TypeScale.field)
-          .foregroundStyle(Palette.fgStrong)
-          .scrollContentBackground(.hidden)
-          .padding(.horizontal, Metrics.pad)
+        PasteField(text: $text, staged: $staged, notice: { actions.toast($0, .fileText) }) { input in
+          TextEditor(text: input).focused($focused)
+        }
+        .promptMarks(text: text, commands: commands, summons: summons)
+        .textStyle(TypeScale.field)
+        .foregroundStyle(Palette.fgStrong)
+        .scrollContentBackground(.hidden)
+        .padding(.horizontal, Metrics.pad)
       }
       // Under the keyboard too, behind its rounded corners (ChatScreen)
       .background(Palette.bg0.ignoresSafeArea())

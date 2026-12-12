@@ -88,6 +88,9 @@ enum EntranceLedger {
     let placed = delegatedIds(shown.blocks, subagents)
     for section in splitPlanSections(shown.blocks, placed: placed) {
       let split = splitCodexBlocks(section.blocks.map(observedBlock))
+      for text in split.reply {
+        if let id = text.id { _ = claim("\(scope)\u{0}\(itemEntrance(id))") }
+      }
       for item in groupProcess(split.process) {
         _ = claim("\(scope)\u{0}\(itemEntrance(item.id))")
       }

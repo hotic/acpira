@@ -128,6 +128,10 @@ public struct RootView: View {
   @AppStorage(Prefs.welcomed) private var welcomed = false
   /// The first-run flow is on screen over the screens
   @State private var welcoming = false
+  /// Identity of the paired wire currently owned by `model`, preventing duplicate adoption on repeated `.onAppear`
+  @State private var wireAdoption = WireAdoption()
+  /// One-time pairing/LiveCenter hookup guard for the root view's lifetime
+  @State private var pairingBound = false
   /// The link handler, made once per app model (`Memo`): a new one on every rebuild of the root (each push, pop and
   /// toast) never compares equal and updated every selectable paragraph on screen
   @State private var openURLMemo = Memo<OpenURLAction>()
@@ -176,6 +180,7 @@ public struct RootView: View {
       .preferredColorScheme(scheme)
       #endif
       .animation(options.motion && motion ? Motion.ease : nil, value: welcoming)
+      .onAppear { bindOnce() }
       .onChange(of: pairing?.loaded, initial: true) { _, _ in startWelcome() }
     }
   }
@@ -203,40 +208,62 @@ public struct RootView: View {
     pairing?.addOpen = false
   }
 
+  /// Installs pairing callbacks and LiveCenter once on the stable root container. Even if UIKit re-fires `.onAppear`
+  /// (e.g. dismissing a `.fullScreenCover` or changing size classes), an already-adopted wire is never re-adopted.
+  private func bindOnce() {
+    if !pairingBound {
+      pairingBound = true
+      // A development engine's model is followed from here; a paired computer's from its wire (`followPairing`)
+      if !wireAdoption.hasAdopted {
+        LiveCenter.shared.follow(model, wire: nil, computerName: nil)
+      }
+      followPairing()
+    } else if let pairing, let wire = pairing.connection, let computer = pairing.selected {
+      adoptWire(computer, wire)
+    }
+  }
+
   /// A paired computer's wire becomes the app model the screens follow; its end goes back to the pairing model, whose
   /// screens say why and offer a retry. A new wire to the computer already on screen keeps the screens (`resume`)
   private func followPairing() {
     guard let pairing else { return }
-    let language = options.locale ?? Locale.preferredLanguages.first ?? "en"
-    let adopt = { [options] (computer: PairedComputer, wire: any PairedConnection) in
-      let next = AppModel(link: EngineLink(transport: wire, language: language), options: options)
-      next.computer = computer.id
-      if model.live, model.computer == computer.id { next.resume(from: model) }
-      next.onClosed = { [weak pairing] in pairing?.connectionEnded(wire.endReason() ?? .offline, of: wire) }
-      // A session link that launched the app before any wire (AppModel.openLink): its chat now that one is up
-      if let id = model.linked {
-        model.linked = nil
-        if next.path.last != .chat(id) { next.path.append(.chat(id)) }
-      }
-      // An opened notification from this computer: its chat over whatever the stack holds
-      if let open = push.opening, open.computer == computer.id {
-        push.opening = nil
-        if next.path.last != .chat(open.session) { next.path.append(.chat(open.session)) }
-      }
-      push.showing = { [weak next] computer, session in next?.computer == computer && next?.path.last == .chat(session) }
-      model = next
-      LiveCenter.shared.follow(next, wire: wire, computerName: computer.name)
-      // The first wire asks for permission, unless the first-run flow asks (or asked) in its own step; every wire tells
-      // its computer where notifications go
-      Task {
-        if welcomed || welcoming { await push.refresh() } else { await push.activate() }
-        if push.settled { await wire.registerPush(push.target) }
-      }
-    }
-    pairing.onConnection = { computer, wire in adopt(computer, wire) }
+    pairing.onConnection = { computer, wire in adoptWire(computer, wire) }
     pairing.onDemo = { enterDemo() }
     // Dialled before this view appeared
-    if let wire = pairing.connection, let computer = pairing.selected { adopt(computer, wire) }
+    if let wire = pairing.connection, let computer = pairing.selected { adoptWire(computer, wire) }
+  }
+
+  private func adoptWire(_ computer: PairedComputer, _ wire: any PairedConnection) {
+    guard let pairing else { return }
+    // Check identity before stopping the previous model: re-adopting the same wire must be a no-op and must never
+    // close the shared link or start a second EngineClient / frames() reader.
+    guard wireAdoption.claim(wire as AnyObject) else { return }
+    let language = options.locale ?? Locale.preferredLanguages.first ?? "en"
+    let previous = model
+    let next = AppModel(link: EngineLink(transport: wire, language: language), options: options)
+    next.computer = computer.id
+    if previous.live, previous.computer == computer.id { next.resume(from: previous) }
+    next.onClosed = { [weak pairing] in pairing?.connectionEnded(wire.endReason() ?? .offline, of: wire) }
+    // A session link that launched the app before any wire (AppModel.openLink): its chat now that one is up
+    if let id = previous.linked {
+      previous.linked = nil
+      if next.path.last != .chat(id) { next.path.append(.chat(id)) }
+    }
+    // An opened notification from this computer: its chat over whatever the stack holds
+    if let open = push.opening, open.computer == computer.id {
+      push.opening = nil
+      if next.path.last != .chat(open.session) { next.path.append(.chat(open.session)) }
+    }
+    push.showing = { [weak next] computer, session in next?.computer == computer && next?.path.last == .chat(session) }
+    model = next
+    previous.stopLink()
+    LiveCenter.shared.follow(next, wire: wire, computerName: computer.name)
+    // The first wire asks for permission, unless the first-run flow asks (or asked) in its own step; every wire tells
+    // its computer where notifications go
+    Task {
+      if welcomed || welcoming { await push.refresh() } else { await push.activate() }
+      if push.settled { await wire.registerPush(push.target) }
+    }
   }
 
   private func enterDemo() {
@@ -245,9 +272,11 @@ public struct RootView: View {
     demoOptions.screen = "list"
     welcomed = true
     welcoming = false
+    wireAdoption.reset()
     pairing?.onboarding = false
     pairing?.addOpen = false
     pairing = nil
+    model.stopLink()
     model = AppModel(options: demoOptions)
   }
 
@@ -375,11 +404,6 @@ public struct RootView: View {
     .environment(\.clockHeld, model.clockHeld)
     .environment(\.syncing, !model.current)
     .tint(Palette.fg1)
-    .onAppear {
-      // A development engine's model is followed from here; a paired computer's from its wire (`followPairing`)
-      LiveCenter.shared.follow(model, wire: nil, computerName: nil)
-      followPairing()
-    }
     // A chat that left the screen is no longer watched from the engine's view (its turn ending gets the unread dot).
     // Observed in a leaf view so path pushes/pops never rebuild `RootView.body` or inject a fresh `.now`
     .background { PathWatcher(model: model) }
@@ -451,6 +475,25 @@ public struct RootView: View {
     case .subagents(let session):
       SubagentTreePage(session: session)
     }
+  }
+}
+
+/// Tracks which paired wire identity the root view has adopted so repeated `.onAppear` callbacks (e.g. after dismissing
+/// a `.fullScreenCover` or changing size classes) never spawn a second `EngineClient` on the same live wire.
+struct WireAdoption {
+  private var current: ObjectIdentifier?
+
+  var hasAdopted: Bool { current != nil }
+
+  mutating func claim(_ wire: AnyObject) -> Bool {
+    let id = ObjectIdentifier(wire)
+    guard current != id else { return false }
+    current = id
+    return true
+  }
+
+  mutating func reset() {
+    current = nil
   }
 }
 

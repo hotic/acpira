@@ -500,7 +500,7 @@
   "usage.budget": "Compactación automática {n}",
   "usage.reported": "Último informe del agente; puede que solo se actualice tras una llamada al modelo.",
   "usage.budgetExceedsWindow": "El umbral alcanza o supera la ventana del modelo. El CLI puede compactar antes; este ajuste no amplía la ventana.",
-  "usage.unsupported": "Este agente no ofrece /compact. La compactación automática no está disponible.",
+  "usage.unsupported": "Esta sesión no ha anunciado /compact. Acpira no puede iniciar la compactación. El agente aún puede compactar el contexto por su cuenta.",
   "usage.unsupportedShort": "No disponible",
   "usage.windowLimited": "Limitado por la ventana",
   "usage.pendingAfterTurn": "Tras este turno",

@@ -52,6 +52,56 @@ import UIKit
     #expect(abs(view.contentInset.bottom - 200) <= 0.5)
   }
 
+  /// A split can count a paragraph twice for just one frame. The final offset alone misses the reversal.
+  @Test func promotingStreamedParagraphsNeverReversesFollow() async throws {
+    let model = AppModel(blank: .current([]))
+    var session = SessionView(id: UUID().uuidString, agent: "claude", title: "", cwd: "", status: .ready)
+    session.running = true
+    session.turns = [.user(UserTurn(text: "Hello")), .agent(AgentTurn(blocks: []))]
+    model.liveSessions.insert(session.id)
+    func page() -> some View {
+      AcpiraUI.Thread(session: session).environment(model).environment(\.motionEnabled, true)
+    }
+    let host = UIHostingController(rootView: page())
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 714))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    let view = try #require(scrollViews(in: host.view).compactMap { $0 as? TranscriptCollectionView }.first)
+    let frames = FollowFrames(view)
+    let link = CADisplayLink(target: frames, selector: #selector(FollowFrames.sample))
+    link.add(to: .main, forMode: .common)
+    defer { link.invalidate(); view.stopFollowing() }
+
+    var text = ""
+    for index in 0..<32 {
+      text += "第\(index)段，这里是持续追加的文字，保持之前的内容不变，接下来会有更多文字。\n\n"
+      session.turns[1] = .agent(AgentTurn(blocks: [.text(TextBlock(markdown: text, streaming: true))]))
+      host.rootView = page()
+      try await Task.sleep(for: .milliseconds(48))
+    }
+    #expect(view.numberOfItems(inSection: 0) > 5)
+    #expect(frames.peak > 0)
+    #expect(frames.reversal < 1)
+    #expect(view.maintainsBottomAnchor)
+  }
+
+  @MainActor private final class FollowFrames: NSObject {
+    let view: TranscriptCollectionView
+    var peak: CGFloat = -.infinity
+    var reversal: CGFloat = 0
+
+    init(_ view: TranscriptCollectionView) { self.view = view }
+
+    @objc func sample() {
+      let offset = view.layer.presentation()?.bounds.minY ?? view.contentOffset.y
+      peak = max(peak, offset)
+      reversal = max(reversal, peak - offset)
+    }
+  }
+
   /// A process closing removes height from the same visible cell. Its former offset is outside the new content,
   /// not a reading anchor to restore: UIScrollView clamps it on its next pass and used to fight the restoration.
   @Test func shrinkingFollowedRowNeverRestoresPastTheNewBottom() throws {

@@ -134,6 +134,14 @@ import UIKit
 
 /// A tool's output in the code sheet, cut into pieces short enough to draw (`textPieces`)
 @MainActor struct ToolOutputPieceTests {
+  @Test func terminalProgressStaysWithinThePreviewAndSheetLineBudgets() {
+    let progress = (1...240).map { "Writing objects: \($0)/240" }
+    let output = "Checking build\r\n\r\n" + progress.joined(separator: "\r") + "\r\ndone\n"
+    let rows = ["Checking build", ""] + progress + ["done"]
+    #expect(terminalRows(output, limit: 12).map(String.init) == Array(rows.prefix(12)))
+    #expect(terminalRows(output).map(String.init) == rows)
+  }
+
   @Test func piecesKeepTheTextInOrderWithinTheirLimitsAndEndOnText() {
     // A fetched page: short lines with blank ones between sections, then one long line (a JSON reply)
     let lines = (1...300).map { $0 % 50 == 0 ? "line \($0)\n" : "line \($0)" }.joined(separator: "\n")

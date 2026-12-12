@@ -8,4 +8,4 @@ if ! command -v node >/dev/null 2>&1; then
   echo 'error: Source-unit check requires Node.js. Install Node.js and run pnpm install in the repository root.' >&2
   exit 1
 fi
-exec node "$repo/scripts/check-source-units.mjs" "$1"
+exec node "$repo/scripts/check-source-units.mjs" "$@"

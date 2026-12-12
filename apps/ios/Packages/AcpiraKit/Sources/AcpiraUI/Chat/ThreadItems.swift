@@ -19,6 +19,7 @@ struct LiveTailPayload: Equatable {
   var retry: Bool
   var actions: Bool
   var textIndex: Int
+  var proseID: String
   var committedUTF8: Int
   var tailMarkdown: String
   var streaming: Bool
@@ -131,13 +132,13 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
       if !reports.isEmpty {
         out.append(ThreadItem(id: "r\(exchange.id + base)", kind: .returns(reports), exchange: exchange.id, top: gap, preOpen: opened))
         let first = exchange.agents.first
-        let live = first.map { session.running && $0.index == activeAgent && $0.turn.stop == nil } ?? false
+        let live = first.map { session.running && $0.index == activeAgent && !$0.turn.hasEnded } ?? false
         gap = live || (first?.turn.blocks.contains { if case .text = $0 { false } else { true } } ?? false) ? 0 : Metrics.gap
       }
     }
     for item in exchange.agents {
       let index = item.index + base
-      let running = session.running && item.index == activeAgent && item.turn.stop == nil
+      let running = session.running && item.index == activeAgent && !item.turn.hasEnded
       let isLastTurn = item.index == session.turns.count - 1
       // A child announced in a turn ahead of the view has no row until that turn is loaded
       let subagents = nodes[index] ?? []
@@ -269,7 +270,7 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
 
   let payload = LiveTailPayload(
     index: index, scope: scope, running: running, last: last, settings: settings, retry: retry, actions: actions,
-    textIndex: liveIdx, committedUTF8: state.committedUTF8, tailMarkdown: tail,
+    textIndex: liveIdx, proseID: blockItemId(.text(liveBlock), at: liveIdx), committedUTF8: state.committedUTF8, tailMarkdown: tail,
     streaming: liveBlock.streaming == true, images: liveBlock.images,
     blockIdOffset: state.committedBlockCount,
     oversizedPlain: state.plain && (liveBlock.images ?? []).isEmpty && liveBlock.markdown.utf8.count >= OversizedPlain.chunkSize,
@@ -312,7 +313,7 @@ private func isAutoCompact(_ user: UserTurn?) -> Bool {
 
 private func endsWithActions(_ exchange: Exchange, running: Bool, active: Int?) -> Bool {
   guard let last = exchange.agents.last else { return false }
-  let live = running && last.index == active && last.turn.stop == nil
+  let live = running && last.index == active && !last.turn.hasEnded
   return showsTurnActions(last.turn, running: live)
 }
 
@@ -388,5 +389,45 @@ extension EnvironmentValues {
     widgetCanSend = !subagentTranscript && (session.status == .ready || session.status == .starting)
     allSubagents = (session.subagents ?? []).map(\.linkOnly)
     sidekickModels = SidekickModels(session.controls, agent: session.agent)
+  }
+}
+
+/// How the transcript transitions when a foreground-return or reconnect catch-up replaces an already-visible view.
+enum CatchUpTransition: Equatable {
+  /// Nothing visible changed (e.g. reader scrolled up reading untouched history, or no visual change).
+  case none
+  /// Content grew modestly at the tail while following the bottom: glide smoothly with the spring display link.
+  case glide
+  /// Content jumped past a screen, reshaped visible rows in place, or reset its window: cross-dissolve in place.
+  case crossfade
+
+  static func decide(wasBottom: Bool, moved: Bool, visibleRemoved: Bool, visibleReshaped: Bool, visibleChanged: Bool,
+                     distanceToEnd: CGFloat, viewportHeight: CGFloat, hasVisibleAnchor: Bool) -> Self {
+    if wasBottom {
+      if !moved && !visibleRemoved && !visibleReshaped && distanceToEnd > 0.5 && distanceToEnd <= viewportHeight {
+        return .glide
+      }
+      if moved || visibleRemoved || visibleReshaped || visibleChanged || abs(distanceToEnd) > 0.5 {
+        return .crossfade
+      }
+      return .none
+    }
+    return visibleRemoved || visibleReshaped || (moved && !hasVisibleAnchor) ? .crossfade : .none
+  }
+
+  /// Whether a row already on screen changed its structure in place (e.g. a running turn settled/collapsed or changed
+  /// row kind) rather than simply appending more content at the tail.
+  static func reshapedInPlace(from old: ThreadItem?, to new: ThreadItem?) -> Bool {
+    guard let old, let new else { return true }
+    switch (old.kind, new.kind) {
+    case let (.agent(oTurn, _, _, oRun, _, _, _, _, oCut, _), .agent(nTurn, _, _, nRun, _, _, _, _, nCut, _)):
+      return oRun != nRun || oCut != nCut || nTurn.blocks.count < oTurn.blocks.count
+    case let (.liveTail(o), .liveTail(n)):
+      return o.running != n.running || n.tailMarkdown.utf8.count < o.tailMarkdown.utf8.count
+    case (.user, .user), (.earlier, .earlier), (.replyPiece, .replyPiece), (.returns, .returns), (.queue, .queue):
+      return false
+    default:
+      return true
+    }
   }
 }

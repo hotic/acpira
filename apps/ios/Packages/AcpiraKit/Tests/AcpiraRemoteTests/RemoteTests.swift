@@ -845,3 +845,25 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool, timeou
   #expect(restoredCount.withLock { $0 } == 1, "offline -> online must emit networkRestored")
   reader.cancel()
 }
+
+@Test func secondFramesCallIsRejectedWithoutClosingSharedLink() async throws {
+  let link = MockLink(initialPath: .direct)
+  let conn = RemoteConnection(link: link, computerId: "mac-1", hooks: .init())
+  var first = conn.frames().makeAsyncIterator()
+
+  // A duplicate frames() call must fail immediately without closing the link owned by the active consumer.
+  var duplicateFailed = false
+  do {
+    for try await _ in conn.frames() {}
+  } catch {
+    duplicateFailed = true
+  }
+  #expect(duplicateFailed)
+  #expect(!link.isClosed, "rejecting a duplicate frames() consumer must not close the shared link")
+
+  // The active consumer still receives frames cleanly.
+  link.emitEvent(.envelope(line: #"{"type":"helloOk"}"#))
+  let line = try await first.next()
+  #expect(line == #"{"type":"helloOk"}"#)
+  conn.close()
+}

@@ -586,7 +586,7 @@ enum StreamingReplySplitter {
         self.anchorTurn = nil
       }
     }
-    if session.running, case .agent(let turn)? = session.turns.last, turn.stop == nil {
+    if session.running, case .agent(let turn)? = session.turns.last, !turn.hasEnded {
       seenRunning.insert(session.turns.count - 1 + session.turnBase)
     }
     return seenRunning

@@ -448,7 +448,7 @@ public enum Metrics {
   public static let renameBusy: Double = 0.6
   /// A session in the phone's list: two lines beside the agent's mark with room above and below
   public static let sessionRow: CGFloat = 68
-  /// How far a list row slides to bare its swipe action (Delete), the capsule and its margins included
+  /// How far a list row slides to bare its swipe action, the capsule and its margins included
   public static let swipeAction: CGFloat = 96
   /// The page-colour fade over a scrolled page's top (Design/TopFade.swift): how far it reaches past the bar's
   /// buttons before it is gone
@@ -668,6 +668,8 @@ public enum Motion {
   public static let breatheLow: Double = 0.3
   public static let durOpen: Double = 0.220
   public static let durClose: Double = 0.320
+  /// Cross-dissolve duration when a foreground or reconnect catch-up jumps far or reshapes visible rows
+  public static let catchUpFade: Double = 0.220
   /// The transcript process panel grows and fades on the desktop Collapsible curves.
   public static let processOpen = Animation.timingCurve(0, 0, 0.2, 1, duration: durOpen)
   public static let processClose = Animation.timingCurve(0.4, 0, 0.2, 1, duration: durClose)

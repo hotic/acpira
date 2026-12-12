@@ -117,6 +117,24 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(permissionOption(claudeOptions[1], plan: true).label == t("permission.plan.manual"))
   }
 
+  @Test func aFollowUpStaysInTheThreadWhileTheEngineStagesIt() {
+    let done: AgentBlock = decode(#"{"type":"plan","entries":[{"title":"Test","status":"completed"}]}"#)
+    let old = AgentTurn(blocks: [done], stop: .end_turn)
+    var view = SessionView(id: "s", agent: "fake", title: "", cwd: "", turns: [.user(UserTurn(text: "work")), .agent(old)])
+    let sent = [Outgoing(text: "follow up", attachments: [], after: view)]
+    let before = heldPrompt(view, outgoing: sent)
+    let stage = heldStage(view, outgoing: sent, agent: "fake")
+    // The running flag can arrive a push before the engine appends the prompt and its reply.
+    view.running = true
+    #expect(dockPlan(view.turns, running: view.running) == nil)
+    #expect(heldPrompt(view, outgoing: sent) == before)
+    #expect(heldStage(view, outgoing: sent, agent: "fake") == stage)
+    view.turns += [.user(UserTurn(text: "follow up")), .agent(AgentTurn())]
+    #expect(heldPrompt(view, outgoing: sent) == view)
+    #expect(heldStage(view, outgoing: sent, agent: "fake") == nil)
+    #expect(dockPlan([.agent(AgentTurn(blocks: [done]))], running: true)?.count == 1)
+  }
+
   @Test func aPlanWaitingForBuildKeepsItsListOutOfTheDock() throws {
     let plan = try #require(Fixtures.session("plan"))
     #expect(dockPlan(plan.turns, running: plan.running) == nil)

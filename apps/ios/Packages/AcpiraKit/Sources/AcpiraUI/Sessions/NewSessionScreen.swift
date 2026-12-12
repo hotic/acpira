@@ -22,6 +22,8 @@ struct NewSessionScreen: View {
   @State private var composerTop = CGFloat.infinity
   /// A composer picker is out: its beans and panels rise into the hero's place, so the hero steps aside meanwhile
   @State private var picking = false
+  /// In-flight first prompt awaiting `newSession` on a live engine; restored if the wire drops before creation lands.
+  @State private var pendingStart: (text: String, attachments: [Attachment])?
   @Environment(\.motionEnabled) private var motion
   /// `-draft TEXT`: the composer pre-filled, as in a chat
   @Environment(\.initialDraft) private var initialDraft
@@ -101,9 +103,25 @@ struct NewSessionScreen: View {
     .task(id: ControlsAsk(agent: draft.agent, cwd: draft.cwd, wire: ObjectIdentifier(model))) {
       model.loadControls(draft.agent, cwd: draft.cwd)
     }
-    // The ring's other agents too, so a switch finds their models in hand rather than dropping the chip meanwhile
-    .task(id: RingAsk(agents: launchable(model.agents).map(\.id), cwd: draft.cwd, wire: ObjectIdentifier(model))) {
-      model.prefetchControls(launchable(model.agents).map(\.id), cwd: draft.cwd)
+    // The ring's other agents too, so a switch finds their models in hand rather than dropping the chip meanwhile.
+    // Skip `draft.agent` here since the task above already asks for it.
+    .task(id: RingAsk(agents: launchable(model.agents).map(\.id).filter { $0 != draft.agent }, cwd: draft.cwd, wire: ObjectIdentifier(model))) {
+      model.prefetchControls(launchable(model.agents).map(\.id).filter { $0 != draft.agent }, cwd: draft.cwd)
+    }
+    // Re-fetch SSH controls if the target host comes back online while this page is open without options yet.
+    .onChange(of: model.connections) { _, _ in
+      guard let folder = RemoteFolder.parse(draft.cwd),
+            model.connections.contains(where: { $0.alias == folder.alias && $0.state == .connected }),
+            model.knownControls(draft.agent, cwd: draft.cwd)?.isEmpty != false else { return }
+      model.loadControls(draft.agent, cwd: draft.cwd)
+    }
+    // If the wire drops or is replaced before `newSession` produces a chat, restore the first prompt and attachments.
+    .onChange(of: model.ended) { _, ended in
+      guard ended else { return }
+      restorePendingStart()
+    }
+    .onChange(of: ObjectIdentifier(model)) { _, _ in
+      restorePendingStart()
     }
     // The agent's slash commands as its newest session advertised them, so `/` opens the menu before the first prompt
     // has started the CLI (the session's own list replaces them once it runs)
@@ -190,11 +208,33 @@ struct NewSessionScreen: View {
     form.picks[draft.agent] = draft.controls
   }
 
+  private func restorePendingStart() {
+    guard let pending = pendingStart else { return }
+    pendingStart = nil
+    if form.composer.text.isEmpty { form.composer.text = pending.text }
+    if form.composer.staged.isEmpty { form.composer.staged = pending.attachments }
+  }
+
   /// The first prompt creates the session; its chat takes this screen's place in the stack
   private func start(_ prompt: String, _ attachments: [Attachment]) {
     guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty else { return }
+    // Prevent double-tap from overwriting the in-flight `awaiting` closure while the engine creates the session.
+    guard pendingStart == nil else { return }
+    if model.live {
+      if model.ended {
+        model.show(t("mobile.engineNeeded"), icon: .triangleAlert)
+        // Composer clears its bindings synchronously right after `onSend` returns; restore on the next turn.
+        Task { @MainActor in
+          if form.composer.text.isEmpty { form.composer.text = prompt }
+          if form.composer.staged.isEmpty { form.composer.staged = attachments }
+        }
+        return
+      }
+      pendingStart = (prompt, attachments)
+    }
     // With an engine the chat comes once the engine has made the session (AppModel+Engine.swift)
     guard let id = model.newSession(agent: draft.agent, cwd: draft.cwd, controls: draft.controls, text: prompt, attachments: attachments) else { return }
+    pendingStart = nil
     if model.path.isEmpty { model.path = [.chat(id)] } else { model.path[model.path.count - 1] = .chat(id) }
   }
 }

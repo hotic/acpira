@@ -73,7 +73,9 @@ echo "gateway on a temporary home ($home), log $root/gateway.log, a project at $
 echo "ACPIRA_TEST_GATEWAY=$link"
 
 if [ "${1:-}" = "--test" ]; then
-  stamp="$(cat "$ios/Packages/AcpiraKit/Artifacts/stamp" 2>/dev/null || echo none)"
+  stamp=none
+  [ -f "$ios/Packages/AcpiraKit/Artifacts/AcpiraNetFFI.xcframework/Info.plist" ] \
+    && [ -f "$ios/Packages/AcpiraKit/Artifacts/AcpiraNet/acpira_mobile.swift" ] && stamp=present
   (cd "$ios/Packages/AcpiraKit" && ACPIRA_TEST_GATEWAY="$link" ACPIRA_NET_STAMP="$stamp" swift test --filter AcpiraRemoteTests)
   exit
 fi

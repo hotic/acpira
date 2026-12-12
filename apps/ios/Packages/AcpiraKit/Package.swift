@@ -23,9 +23,9 @@ let sourceUnitGate: [Target.PluginUsage] = [.plugin(name: "SourceUnitGate")]
 // build output under Artifacts/. AcpiraNet wraps them and AcpiraRemote implements AcpiraSync's PairingService on top;
 // both exist only once the artifacts were built, so a checkout that never built them still resolves and tests.
 // Trap: SwiftPM and Xcode cache this manifest's evaluation keyed by its text and the environment, not by the files it
-// looks at. check.sh passes ACPIRA_NET_STAMP (the build's stamp) so a fresh build is seen; elsewhere a run with a cached
-// evaluation keeps the old answer until the environment or this file changes (`swift package --manifest-cache none`,
-// or Xcode's Reset Package Caches)
+// looks at. check.sh passes ACPIRA_NET_STAMP (`present` or `none`) so presence transitions are seen without busting
+// caches on every rebuild; elsewhere a run with a cached evaluation keeps the old answer until the environment or this
+// file changes (`swift package --manifest-cache none`, or Xcode's Reset Package Caches)
 // ACPIRA_NET=0 leaves them out even when built (check.sh's run without them)
 let artifacts = Context.packageDirectory + "/Artifacts"
 let net = Context.environment["ACPIRA_NET"] != "0"

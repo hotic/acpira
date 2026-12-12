@@ -508,7 +508,7 @@
   "usage.budget": "Auto-compact {n}",
   "usage.reported": "Latest agent report. It may update only after a model call.",
   "usage.budgetExceedsWindow": "Threshold reaches or exceeds the model window. The CLI may compact earlier, and this setting cannot enlarge the window.",
-  "usage.unsupported": "This agent has not advertised /compact. Automatic compaction is unavailable.",
+  "usage.unsupported": "This session has not advertised /compact. Acpira cannot trigger compaction. The agent may still compact on its own.",
   "usage.unsupportedShort": "Unavailable",
   "usage.windowLimited": "Window limited",
   "usage.pendingAfterTurn": "After this turn",

@@ -28,7 +28,9 @@ extension EnvironmentValues {
 extension View {
   /// Holds the view to the reading column (`Metrics.contentW`), centred in whatever is wider
   func readableWidth() -> some View {
-    frame(maxWidth: Metrics.contentW).frame(maxWidth: .infinity)
+    // An explicit minimum accepts the offered column width even when a child insists on more. Otherwise
+    // a single oversized safeAreaInset can widen the transcript and both docks in the navigation detail.
+    frame(minWidth: 0, maxWidth: Metrics.contentW).frame(maxWidth: .infinity)
   }
 
   /// Measures the room this view fills and hands it to everything inside (`LayoutRoom`)

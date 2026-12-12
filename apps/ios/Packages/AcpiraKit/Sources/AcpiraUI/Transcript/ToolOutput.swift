@@ -36,15 +36,16 @@ struct TerminalOutput: View {
         if let command { CommandPrompt(command: command, last: text.isEmpty) }
         if !text.isEmpty {
           OutputPane(top: command != nil ? Metrics.gapHalf : Metrics.commandY) {
+            let rows = terminalRows(text, limit: inSheet ? .max : Self.previewLines)
             if inSheet {
-              // One `Text` per piece, as `ToolOutput`'s sheet: a few hundred lines drawn as one came out empty. The
-              // lines do not wrap here, so only their count sets a piece's height
+              // One `Text` per piece: hundreds of unwrapped lines drawn as one can leave the sheet blank.
               VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(textPieces(text.trimmingTrailingWhitespace(), lines: Self.sheetLines, chars: .max).enumerated()),
-                        id: \.offset) { terminalLines($0.element) }
+                ForEach(Array(stride(from: 0, to: rows.count, by: Self.sheetLines)), id: \.self) { start in
+                  terminalLines(rows[start..<min(start + Self.sheetLines, rows.count)])
+                }
               }
             } else {
-              terminalLines(text, limit: Self.previewLines)
+              terminalLines(rows)
             }
           }
         }
@@ -57,10 +58,8 @@ struct TerminalOutput: View {
     }
   }
 
-  /// npm banners muted, a leading ✓ in the success colour; the first `limit` lines only when given
-  func terminalLines(_ text: String, limit: Int? = nil) -> Text {
-    var lines = text.trimmingTrailingWhitespace().components(separatedBy: "\n")
-    if let limit, lines.count > limit { lines.removeSubrange(limit...) }
+  /// npm banners muted, a leading ✓ in the success colour
+  private func terminalLines(_ lines: ArraySlice<Substring>) -> Text {
     var parts: [Text] = []
     for (i, line) in lines.enumerated() {
       let end = i < lines.count - 1 ? "\n" : ""
@@ -76,6 +75,12 @@ struct TerminalOutput: View {
     }
     return Text.joined(parts)
   }
+}
+
+/// Count the same breaks that text layout draws: a PTY emits CRLF and progress updates separated by bare CR.
+/// Copy still reads the original output. The preview splits only as far as it can show.
+func terminalRows(_ text: String, limit: Int = .max) -> ArraySlice<Substring> {
+  text.trimmingTrailingWhitespace().split(maxSplits: limit, omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(limit)
 }
 
 /// Text a non-command tool returned, wrapped (reports and prose, not column-aligned logs); optionally preceded by a

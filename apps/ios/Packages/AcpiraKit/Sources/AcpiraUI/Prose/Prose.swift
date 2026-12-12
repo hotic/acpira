@@ -759,95 +759,34 @@ struct ProseTable: View {
 
   private var grid: some View {
     let drawn = rows.prefix(shown)
-    let minWidth = width > 0 ? width : seededWidth
+    let viewport = width > 0 ? width : seededWidth
     return Scroller(.horizontal) {
-      // Top-align cells across each row (`vertical-align: top`) without making cells vertically flexible:
-      // `maxHeight: .infinity` on grid cells makes the whole Grid vertically flexible inside a horizontal ScrollView,
-      // which stretches rows past the cell height UICollectionView measured and overflows into the next message.
-      Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-        GridRow {
-          ForEach(Array(header.enumerated()), id: \.offset) { i, cell in
-            cellView(cell, column: i, head: true)
-          }
-        }
-        .background(Palette.hover)
-        if !drawn.isEmpty { rowRule }
+      ReadingTableLayout(columns: header.count, viewport: viewport, alignment: align) {
+        tableRow(header, head: true, last: drawn.isEmpty)
         ForEach(Array(drawn.enumerated()), id: \.offset) { r, row in
-          GridRow {
-            ForEach(Array(row.enumerated()), id: \.offset) { i, cell in
-              cellView(cell, column: i, head: false)
-            }
-          }
-          if r < drawn.count - 1 { rowRule }
+          tableRow(row, head: false, last: r == drawn.count - 1)
         }
       }
-      // min-width: 100%
-      .frame(minWidth: minWidth, alignment: .leading)
     }
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { measured in
-      if abs(measured - minWidth) > 0.5 { width = measured }
+      if abs(measured - viewport) > 0.5 { width = measured }
     }
-    // The frame's 1 px border takes room around the scrollport
     .padding(Metrics.hairline)
     .clipShape(RoundedRectangle(cornerRadius: Metrics.rLg))
     .overlay(RoundedRectangle(cornerRadius: Metrics.rLg).strokeBorder(Palette.conversationLine))
   }
 
-  /// border-bottom: 1px spanning every column without widening the grid
-  private var rowRule: some View {
-    Rectangle().fill(Palette.line).frame(height: Metrics.hairline).gridCellUnsizedAxes(.horizontal)
-  }
-
-  func cellView(_ cell: [MDInline], column: Int, head: Bool) -> some View {
-    TableCellWidth(max: Metrics.tableCellMax) {
-      InlineText(inlines: cell, style: WebType.text2, ink: head ? Palette.fg2 : style.ink, strongInk: style.strongInk,
-                 accent: style.accent, weight: head ? .medium : .regular, expand: false)
+  // Each row starts with one full-width background / bottom rule, followed by its text cells.
+  @ViewBuilder private func tableRow(_ cells: [[MDInline]], head: Bool, last: Bool) -> some View {
+    Rectangle().fill(head ? Palette.hover : Color.clear)
+      .overlay(alignment: .bottom) { if !last { Rectangle().fill(Palette.line).frame(height: Metrics.hairline) } }
+      .accessibilityHidden(true).allowsHitTesting(false)
+    ForEach(header.indices, id: \.self) { c in
+      InlineText(inlines: c < cells.count ? cells[c] : [], style: WebType.text2, ink: head ? Palette.fg2 : style.ink,
+                 strongInk: style.strongInk, accent: style.accent, weight: head ? .medium : .regular, expand: false)
+        .padding(.vertical, Metrics.gap)
+        .padding(.horizontal, Metrics.pad)
     }
-    .padding(.vertical, Metrics.gap)
-    .padding(.horizontal, Metrics.pad)
-    .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment(column).horizontal, vertical: .top))
-  }
-
-  func alignment(_ column: Int) -> Alignment {
-    switch column < align.count ? align[column] : .none {
-    case .center: .center
-    case .right: .trailing
-    default: .leading
-    }
-  }
-}
-
-/// Caps a table cell's width inside a horizontal `ScrollView` so short columns keep their tight natural width while
-/// long prose cells wrap cleanly instead of creating multi-thousand-point `Grid` backing textures.
-private struct TableCellWidth: Layout {
-  var max: CGFloat
-
-  /// Caches the two most recent clamped-width probes so `Grid`'s min/ideal/max/final sizing passes avoid repeated typesetting
-  struct Cache {
-    var widths: (CGFloat, CGFloat) = (-1, -1)
-    var sizes: (CGSize, CGSize) = (.zero, .zero)
-  }
-
-  func makeCache(subviews: Subviews) -> Cache { Cache() }
-
-  func updateCache(_ cache: inout Cache, subviews: Subviews) {
-    cache = Cache()
-  }
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
-    guard let child = subviews.first else { return .zero }
-    let width = proposal.width.map { min($0, max) } ?? max
-    if cache.widths.0 == width { return cache.sizes.0 }
-    if cache.widths.1 == width { return cache.sizes.1 }
-    let size = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
-    cache.widths = (width, cache.widths.0)
-    cache.sizes = (size, cache.sizes.0)
-    return size
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-    subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                          proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
   }
 }
 

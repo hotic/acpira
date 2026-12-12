@@ -69,6 +69,11 @@ func splitPlanSections(_ blocks: [AgentBlock], placed: Set<String> = []) -> [Pla
       sections[sections.count - 1].plan = plan
       if let ended = plan.endedAt { sections[sections.count - 1].endedAt = ended }
       sections.append(PlanSection(key: plan.id, blocks: [], startedAt: plan.resumedAt))
+    case .text(var text) where text.id == nil:
+      // A reply can become a process step once more work arrives. Both renderers must claim the same
+      // entrance even for ACP prose without a wire id. Name the display copy before splitting it.
+      text.id = "prose-at:\(i)"
+      sections[sections.count - 1].blocks.append(.text(text))
     default:
       if case .toolCall(let call) = block, let id = call.subagentId { seen.insert(id) }
       sections[sections.count - 1].blocks.append(block)

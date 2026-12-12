@@ -446,7 +446,7 @@ struct PermissionCard: View {
         FlowLayout(spacing: Metrics.gap) {
           ForEach(options) { o in
             Button(web: o.label) { choose(o) }
-              .modifier(CardButton(primary: false, fixed: false))
+              .modifier(CardButton(primary: false))
               .fixedSize(horizontal: false, vertical: true)
           }
         }
@@ -474,12 +474,12 @@ struct PermissionCard: View {
           FlowLayout(spacing: Metrics.gap, alignment: .trailing) {
             if let reject {
               Button(web: reject.label) { choose(reject) }
-                .modifier(CardButton(primary: block.defaultToNo == true, fixed: false))
+                .modifier(CardButton(primary: block.defaultToNo == true))
                 .fixedSize(horizontal: false, vertical: true)
             }
             if let allow {
               Button(web: allow.label) { choose(allow) }
-                .modifier(CardButton(primary: block.defaultToNo != true, fixed: false))
+                .modifier(CardButton(primary: block.defaultToNo != true))
                 .fixedSize(horizontal: false, vertical: true)
             }
           }

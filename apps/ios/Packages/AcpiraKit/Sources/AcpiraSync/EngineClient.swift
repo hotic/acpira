@@ -36,8 +36,11 @@ public actor EngineClient {
   private let encoder = JSONEncoder()
   private let viewId: String
   private let initial: InitialView?
+  private let handshakeTimeout: Duration
   private var reader: Task<Void, Never>?
   private var writer: Task<Void, Never>?
+  private var handshakeTimer: Task<Void, Never>?
+  private var handshakeTimedOut = false
   /// The wire ended: what is still queued goes to `unsent()` instead of out
   private var ended = false
   /// What this wire may not have delivered (`unsent()`); `post` writes it from any thread
@@ -58,17 +61,21 @@ public actor EngineClient {
   /// How long before a wire's end a written action counts as maybe lost. A link can sit dead this long before anything
   /// notices (QUIC's idle timeout, a probe's deadline); the engine claims each clientId once, so a resend costs nothing
   static let unsureWindow: Duration = .seconds(45)
+  /// How long a wire may wait for `helloOk` before closing and triggering a fresh reconnect (matches Android)
+  public static let defaultHandshakeTimeout: Duration = .seconds(15)
   /// The written actions kept for that window, at most
   static let writtenKept = 64
 
   /// initial: what the view opens on; `.empty` never starts a session by itself, which a phone opening on its list wants
-  public init(transport: any EngineTransport, hello: Hello, viewId: String = "phone", initial: InitialView? = .empty) {
+  public init(transport: any EngineTransport, hello: Hello, viewId: String = "phone", initial: InitialView? = .empty,
+              handshakeTimeout: Duration = EngineClient.defaultHandshakeTimeout) {
     (events, sink) = AsyncStream.makeStream(of: EngineEvent.self)
     (actions, outbox) = AsyncStream.makeStream(of: WebviewMsg.self)
     self.transport = transport
     self.hello = hello
     self.viewId = viewId
     self.initial = initial
+    self.handshakeTimeout = handshakeTimeout
   }
 
   /// Says hello and reads the wire until it ends; `events` then finishes after `.closed`
@@ -112,6 +119,14 @@ public actor EngineClient {
     do {
       let frames = transport.frames()
       try await transport.send(encode(.hello(hello)))
+      if handshakeTimeout > .zero {
+        let timeout = handshakeTimeout
+        handshakeTimer = Task { [weak self] in
+          try? await Task.sleep(for: timeout)
+          guard !Task.isCancelled else { return }
+          await self?.expireHandshake()
+        }
+      }
       for try await frame in frames {
         // Envelopes end at "\n" alone. JSON leaves U+0085 and U+2028 / U+2029 unescaped inside strings, and Swift's
         // isNewline counts them, so splitting on it cut a view holding one into pieces that all failed to decode
@@ -119,6 +134,11 @@ public actor EngineClient {
       }
     } catch {
       failure = (error as? EngineError)?.description ?? error.localizedDescription
+    }
+    handshakeTimer?.cancel()
+    handshakeTimer = nil
+    if handshakeTimedOut, failure == nil {
+      failure = "engine handshake timed out"
     }
     ended = true
     outbox.finish()
@@ -168,6 +188,12 @@ public actor EngineClient {
     let message: Message
   }
 
+  private func expireHandshake() {
+    guard writer == nil, !ended else { return }
+    handshakeTimedOut = true
+    transport.close()
+  }
+
   private func receive(_ line: Data) async throws {
     let message: SidecarMsg
     do {
@@ -187,7 +213,10 @@ public actor EngineClient {
     switch message {
     case .helloOk(let ok):
       guard writer == nil else { return }
-      await write(.attachView(viewId: viewId, host: .sidebar, initial: initial))
+      handshakeTimer?.cancel()
+      handshakeTimer = nil
+      // Fail the handshake if attachView cannot be written instead of reporting `.connected` over a broken stream.
+      try await transport.send(encode(.attachView(viewId: viewId, host: .sidebar, initial: initial)))
       let actions = actions
       writer = Task {
         for await action in actions { await deliver(action) }

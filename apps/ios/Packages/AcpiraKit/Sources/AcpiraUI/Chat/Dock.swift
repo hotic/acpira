@@ -156,7 +156,7 @@ func dockPlan(_ turns: [Turn], running: Bool) -> [PlanEntry]? {
     // A list written while planning is part of the plan: the dock waits until that turn's plan is built
     if agent.blocks.contains(where: { if case .planDocument(let d) = $0 { d.status != "approved" && d.status != "executing" } else { false } }) { return nil }
     if entries.contains(where: { $0.status != .completed }) { return entries }
-    return running && i == turns.count - 1 ? entries : nil
+    return running && i == turns.count - 1 && !agent.hasEnded ? entries : nil
   }
   return nil
 }

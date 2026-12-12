@@ -264,13 +264,13 @@ enum ModelCatalog {
 
 /// composerControls.ts: reasoning levels, Fast and the badges, whatever the wire shape
 enum ComposerControls {
-  private static let levels = ["None", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Ultra", "Thinking"]
+  private static let levels = ["None", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Persistent", "Ultra", "Thinking"]
 
   private static func compact(_ value: String) -> String {
     value.lowercased().replacing(CatalogPatterns.levelWords, with: "").replacing(CatalogPatterns.separators, with: "")
   }
 
-  /// Presentation only: Low / Medium / High / XHigh / Max / Ultra; the wire ids stay
+  /// Presentation only: Low / Medium / High / XHigh / Max / Persistent / Ultra; the wire ids stay
   static func effortLabel(_ option: SessionOption) -> String {
     func canonical(_ value: String) -> String? {
       let key = compact(value)

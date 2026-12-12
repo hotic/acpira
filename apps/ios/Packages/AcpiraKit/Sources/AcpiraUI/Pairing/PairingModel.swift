@@ -248,33 +248,45 @@ final class PairingModel {
     }
   }
 
-  /// User-initiated refresh (home pull-to-refresh or Retry): fast-probes a live wire and awaits `onAlive` while
-  /// triggering background presence refresh; if a newer healthy wire already replaced the probed wire mid-probe,
-  /// preserves it instead of smashing it; otherwise cancels backoff, resets the endpoint, and dials immediately while
-  /// capping the spinner wait.
-  func manualRefresh(onAlive: @escaping () async -> Void = {}) async {
+  /// User-initiated refresh (home pull-to-refresh or Retry): fast-probes a live wire and verifies application-layer
+  /// health via `checkAlive` (e.g. `model.resyncSessions()`). If transport probing passes but the application protocol
+  /// fails to respond in time, forces a fresh dial instead of stranding the user on a zombie wire.
+  func manualRefreshChecking(_ checkAlive: @escaping () async -> Bool) async {
     guard let computer = selected else { return }
     if let wire = connection, wire.endReason() == nil {
       let alive = await wire.probe(withinMs: timing.refreshProbeMs)
       guard selected?.id == computer.id else { return }
       if connection as AnyObject === wire as AnyObject {
         if alive && wire.endReason() == nil {
-          await onAlive()
-          Task { await self.refreshPresence() }
-          return
+          let healthy = await checkAlive()
+          guard selected?.id == computer.id else { return }
+          if healthy || connection as AnyObject !== wire as AnyObject {
+            Task { await self.refreshPresence() }
+            return
+          }
         }
         await forceFreshDial(preserveReconnecting: true)
         return
       }
       if let newer = connection, newer.endReason() == nil {
-        await onAlive()
-        Task { await self.refreshPresence() }
-        return
+        let healthy = await checkAlive()
+        guard selected?.id == computer.id else { return }
+        if healthy || connection as AnyObject !== newer as AnyObject {
+          Task { await self.refreshPresence() }
+          return
+        }
       }
       await forceFreshDial(preserveReconnecting: true)
       return
     }
     await forceFreshDial(preserveReconnecting: reconnecting)
+  }
+
+  func manualRefresh(onAlive: @escaping () async -> Void = {}) async {
+    await manualRefreshChecking {
+      await onAlive()
+      return true
+    }
   }
 
   private func forceFreshDial(preserveReconnecting: Bool) async {
@@ -462,11 +474,11 @@ final class PairingModel {
           }
         }
       }
+      // Only the current wire: an exiting watcher from a superseded wire must not cancel the new wire's path publish.
+      guard !Task.isCancelled, selected?.id == computer.id, let connection, connection as AnyObject === wire as AnyObject else { return }
       pathPending?.cancel()
       pathPending = nil
       publishedPath = nil
-      // Only the current wire: the app model may have reported its end already
-      guard !Task.isCancelled, selected?.id == computer.id, let connection, connection as AnyObject === wire as AnyObject else { return }
       // The paths can end before the frames report why (a background close is not the computer going offline)
       ended(wire.endReason() ?? .offline, computer.id)
     }

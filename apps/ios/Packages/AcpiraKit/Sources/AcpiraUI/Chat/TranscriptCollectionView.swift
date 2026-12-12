@@ -34,6 +34,10 @@ import WebKit
       return
     }
     lastInvalidated = height
+    Self.remeasure(cell, in: collection)
+  }
+
+  static func remeasure(_ cell: UICollectionViewCell, in collection: UICollectionView) {
     // The row's new height goes to the layout the way self-sizing hands it over, as this one row's preferred
     // attributes. `invalidateItems(at:)` made the compositional layout drop measured heights of other rows as well:
     // the content lost thousands of points in one frame, and a fling through history was thrown far from the reader's
@@ -140,6 +144,8 @@ class TranscriptCollectionView: UICollectionView {
   private var lastInsetBoundsSize = CGSize.zero
   private var lastReaderAnchor: ReaderAnchor?
   private var pendingReaderAnchor: ReaderAnchor?
+  /// Temporarily holds automatic bottom restoration during a catch-up measurement pass (`TranscriptCollection.Coordinator`)
+  var suppressAutoFollow = false
   private var isRestoringBottomAnchor = false
   private var isPerformingLayout = false
   private var needsInitialBottomPosition = true
@@ -191,6 +197,24 @@ class TranscriptCollectionView: UICollectionView {
   }
 
   func stopFollowing() { stopBottomGlide() }
+
+  /// Settles the scroll offset to the measured bottom in this layout pass, used ahead of a catch-up crossfade so the
+  /// destination frame lands at its final position without a post-fade jump.
+  func snapToBottomSettled() {
+    stopBottomGlide()
+    maintainsBottomAnchor = true
+    settleAtBottom()
+  }
+
+  /// Dissolves the transcript layer in place when a foreground or reconnect catch-up jumps far or reshapes rows.
+  func crossfadeCatchUp() {
+    guard motion, !UIAccessibility.isReduceMotionEnabled, window != nil else { return }
+    let transition = CATransition()
+    transition.type = .fade
+    transition.duration = Motion.catchUpFade
+    transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    layer.add(transition, forKey: "acpira.catchUp")
+  }
 
   private func stopBottomGlide() {
     bottomGlide?.invalidate()
@@ -361,7 +385,8 @@ class TranscriptCollectionView: UICollectionView {
       return
     }
 
-    guard let bottomY = geometry.restoredBottomOffset(after: lastLaidOutGeometry, maintainsBottomAnchor: maintainsBottomAnchor,
+    guard !suppressAutoFollow,
+          let bottomY = geometry.restoredBottomOffset(after: lastLaidOutGeometry, maintainsBottomAnchor: maintainsBottomAnchor,
                                                       isInteracting: isInteracting),
           abs(contentOffset.y - bottomY) > 0.5 else { return }
     // Viewport changes (the keyboard, a dock) land with the change itself, but for a dock moving in an animation

@@ -90,12 +90,14 @@ struct LiveReplyTailView: View {
       }
     }
     VStack(alignment: .leading, spacing: Metrics.gap) {
-      StreamProse(markdown: payload.tailMarkdown, streaming: payload.streaming, images: payload.images,
-                  blockIdOffset: payload.blockIdOffset, firstListStart: payload.firstListStart,
-                  oversizedPlain: payload.oversizedPlain, continuing: payload.fence, onFreezePrefix: onFreeze)
-        .id(payload.textIndex)
-        .environment(\.quoteProse, quote)
-        .environment(\.selectionScreenshotTurn, readOnly ? nil : payload.index)
+      EntranceOnce(id: itemEntrance(payload.proseID)) {
+        StreamProse(markdown: payload.tailMarkdown, streaming: payload.streaming, images: payload.images,
+                    blockIdOffset: payload.blockIdOffset, firstListStart: payload.firstListStart,
+                    oversizedPlain: payload.oversizedPlain, continuing: payload.fence, onFreezePrefix: onFreeze)
+      }
+      .id(payload.proseID)
+      .environment(\.quoteProse, quote)
+      .environment(\.selectionScreenshotTurn, readOnly ? nil : payload.index)
       ForEach(payload.compactions, id: \.id) { CompactionRow(block: $0) }
       ForEach(Array(payload.goals.enumerated()), id: \.offset) { _, goal in GoalRow(block: goal) }
       ForEach(payload.permissions, id: \.id) { block in
@@ -281,8 +283,10 @@ struct CodexMessage: View {
       if cut == .headOnly {
         // The reply streams in separate rows below this head row
       } else if cut == .whole {
-        ForEach(Array(split.reply.enumerated()), id: \.offset) { _, block in
-          StreamProse(block: block).environment(\.quoteProse, quote)
+        ForEach(Array(split.reply.enumerated()), id: \.offset) { i, block in
+          EntranceOnce(id: itemEntrance(blockItemId(.text(block), at: i))) { StreamProse(block: block) }
+            .id(block.id)
+            .environment(\.quoteProse, quote)
             .environment(\.selectionScreenshotTurn, screenshotTurn)
             // The reply sits under the process fold and moves with every frame of its reveal. As a group it moves as
             // one piece; without it each paragraph was recorded and its glyphs drawn again per frame (`ThreadItemView`)

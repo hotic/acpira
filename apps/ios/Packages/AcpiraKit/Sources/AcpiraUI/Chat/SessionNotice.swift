@@ -129,7 +129,6 @@ struct SessionNotice: View {
             }
             .modifier(CardButton(primary: false))
             .menuStyle(.button)
-            .fixedSize()
           }
           if let primary = state.primary {
             Button(web: primary.label) { run(primary) }.modifier(CardButton(primary: true))

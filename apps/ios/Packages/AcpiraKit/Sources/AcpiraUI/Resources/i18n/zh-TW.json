@@ -506,7 +506,7 @@
   "usage.budget": "自動壓縮 {n}",
   "usage.reported": "Agent 最近上報；可能僅在模型呼叫結束後更新。",
   "usage.budgetExceedsWindow": "閾值已達到或超過模型視窗。CLI 可能提前壓縮；此設定無法擴大視窗。",
-  "usage.unsupported": "此 agent 尚未提供 /compact，無法自動壓縮。",
+  "usage.unsupported": "目前工作階段未宣告 /compact，Acpira 無法觸發壓縮。代理程式仍可能自行壓縮。",
   "usage.unsupportedShort": "不可用",
   "usage.windowLimited": "受視窗限制",
   "usage.pendingAfterTurn": "本輪結束後",

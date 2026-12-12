@@ -1,4 +1,5 @@
 #if os(iOS)
+import AcpiraDesign
 import AcpiraModels
 import SwiftUI
 import Testing
@@ -9,6 +10,7 @@ import UIKit
   enum Scenario: String, CaseIterable {
     case subagentReturn, sessionSearch, commandReceipt, permission, flatPermission
     case searchHit, fetchHit, subagentTitle, noticeWithoutDetails, attachment, codeAndTable
+    case login, loginWithCopy, longLogin, rigidColumnChild
   }
 
   @Test(arguments: Scenario.allCases, [320.0, 402.0, 471.0, 768.0])
@@ -47,6 +49,20 @@ import UIKit
     case .noticeWithoutDetails:
       let block: NoticeBlock = try decode(["id": "notice", "severity": "warning", "title": long])
       content = AnyView(NoticeRow(block: block))
+    case .login, .loginWithCopy, .longLogin:
+      var session: SessionView = try decode([
+        "id": "login", "agent": "external", "status": "auth_required",
+        "authMethods": [["id": "browser", "name": scenario == .longLogin ? long : "用 Factory 账号登录（浏览器）"],
+                        ["id": "key", "name": "用 FACTORY_API_KEY"]],
+      ])
+      if scenario == .loginWithCopy { session.error = "Authentication required" }
+      // Measure the actual card before the column's containment, so clipping cannot pass for reflow.
+      content = AnyView(SessionNotice(session: session))
+    case .rigidColumnChild:
+      // An inset with an uncooperative child must not change the width proposed to the thread.
+      content = AnyView(Color.clear.safeAreaInset(edge: .bottom) {
+        Text(verbatim: long).fixedSize().readableWidth()
+      })
     case .attachment:
       content = AnyView(TurnAttachments(attachments: [.file(uri: "file:///tmp/\(long).txt", name: long)]))
     case .codeAndTable:
@@ -62,6 +78,41 @@ import UIKit
     try await Task.sleep(for: .milliseconds(100))
     let measured = host.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height))
     #expect(measured.width <= width + 0.5, "\(scenario): \(measured.width) exceeds \(width)")
+  }
+
+  // The old grid measured six single lines, then wrapped the last two rows during placement.
+  // The horizontal scroll view centred the taller table, cutting off both the header and the last line.
+  @Test func tableHeightIncludesWrappedRows() throws {
+    let table = Prose(markdown: """
+      | 验证项目 | 结果 |
+      | --- | --- |
+      | 文字淡入中途 | ✅ 像素差 0 |
+      | 文字淡入完成 | ✅ 像素差 0 |
+      | 向上滚动阅读历史 | ✅ 像素差 0 |
+      | 阅读历史时继续输出 | ✅ 像素差 0 |
+      | 滚动位置、内容高度 | ✅ 完全一致 |
+      """)
+    func height(at width: CGFloat) throws -> CGFloat {
+      let room = LayoutRoom(size: CGSize(width: width + 2 * (Metrics.threadInset + Metrics.pad), height: 874))
+      let host = UIHostingController(rootView: table.environment(\.room, room).fixedSize(horizontal: false, vertical: true))
+      host.safeAreaRegions = []
+      let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: room.size.height))
+      window.rootViewController = host
+      window.isHidden = false
+      defer { window.isHidden = true; window.rootViewController = nil }
+      host.view.layoutIfNeeded()
+      func scroller(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView { return scroll }
+        for child in view.subviews { if let scroll = scroller(in: child) { return scroll } }
+        return nil
+      }
+      let scroll = try #require(scroller(in: host.view))
+      #expect(scroll.contentSize.height <= scroll.bounds.height + 0.5)
+      return scroll.bounds.height
+    }
+    let wide = try height(at: 356)
+    let narrow = try height(at: 310)
+    #expect(abs(narrow - wide - 2 * WebType.text2.lineHeight) <= 0.5)
   }
 
   private func decode<T: Decodable>(_ object: [String: Any]) throws -> T {
