@@ -245,7 +245,8 @@ export function foldActivity(turn: AgentTurn): FoldActivity {
   for (let i = turn.blocks.length - 1; i >= 0; i--) {
     const b = turn.blocks[i]!;
     if (b.type === 'text' && b.streaming) return { kind: 'other', label: t('host.replying'), active: true };
-    if (b.type === 'thought' && b.streaming) return { kind: 'think', label: t('host.thinking'), active: true };
+    // An open thought may already be followed by unreported tool-argument generation.
+    if (b.type === 'thought' && b.streaming) return { kind: 'think', label: t('host.working'), active: true };
     if (b.type === 'compaction' && b.status === 'in_progress') return { kind: 'compaction', label: t('turns.compacting'), active: true };
     if (b.type !== 'tool_call' || b.background || b.subagentId !== undefined) continue;
     if (b.status === 'pending' || b.status === 'in_progress') { last = b; break; }

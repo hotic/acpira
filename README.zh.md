@@ -192,7 +192,7 @@ Agent 启动配置保存在 Agent 所在机器的 `~/.acpira/agents.json` 中，
 - **VS Code 与 Cursor。** 从 [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira) 或 [Open VSX](https://open-vsx.org/extension/hotic/acpira) 安装 **Acpira**。每个 Release 也附有各平台的 `.vsix`，可用 **从 VSIX 安装…** 安装。点击**活动栏**中的 Acpira 图标打开；若未显示，在活动栏空白处右键勾选 **Acpira**。也可把视图拖到副侧栏。
 - **iPhone。** 用 iPhone 打开 [TestFlight 邀请链接](https://testflight.apple.com/join/8Jt98JRD)，也可以扫下方二维码。安装公测版后，按[远程访问](#远程访问)里的说明与电脑配对。
 
-  [![Acpira iPhone 公测：扫码或打开 TestFlight 邀请](media/readme/testflight-card.svg)](https://testflight.apple.com/join/8Jt98JRD)
+  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="media/readme/testflight-card.png" width="320" alt="Acpira iPhone 公测：扫码或打开 TestFlight 邀请"></a>
 
 - **Android。** 从[最新 Release](https://github.com/hotic/acpira/releases/latest) 下载 `android.apk`，安装到 Android 10 及以上的手机，再按[远程访问](#远程访问)里的说明与电脑配对。
 - **IntelliJ IDEA。** 从 [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira) 安装插件。插件内置各支持平台的原生后端，并支持客户端与后端操作系统不同的远程开发。打开右侧的 **Acpira** 工具窗，标题栏按钮可把对话开成编辑器标签。

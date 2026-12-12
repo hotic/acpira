@@ -28,7 +28,7 @@ function launch(localStorage: StorageApi, sessionStorage = storage(), profile = 
     location: { protocol: 'acpira-app:', host: 'localhost' },
     navigator: { platform: 'MacIntel' },
     // The macOS touch-region watcher (init.js) only needs these to exist here
-    document: { addEventListener() {}, querySelectorAll: () => [], documentElement: {} },
+    document: { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, documentElement: {} },
     addEventListener() {},
     requestAnimationFrame: () => 0,
     ResizeObserver: class { observe() {} unobserve() {} },
@@ -137,7 +137,7 @@ describe('touch pinch window zoom', () => {
       window, localStorage: storage(), sessionStorage: storage(), TextEncoder,
       location: { protocol: 'acpira-app:', host: 'localhost' },
       navigator: { platform: 'MacIntel' },
-      document: { addEventListener() {}, querySelectorAll: () => [], documentElement: {} },
+      document: { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, documentElement: {} },
       addEventListener(type: string, fn: (e: Record<string, unknown>) => void) {
         const list = listeners.get(type) ?? [];
         list.push(fn);

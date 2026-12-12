@@ -192,7 +192,7 @@ Optional fields include `env`, `login`, `install`, `requires`, `subagents` and `
 - **VS Code and Cursor.** Install **Acpira** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=hotic.acpira) or [Open VSX](https://open-vsx.org/extension/hotic/acpira). Each release also attaches platform `.vsix` packages (**Extensions: Install from VSIX…**). Open it from the Acpira icon in the **Activity Bar**; if it is hidden, right-click the Activity Bar and enable **Acpira**. The view can be dragged to the secondary sidebar.
 - **iPhone.** Open the [TestFlight invite](https://testflight.apple.com/join/8Jt98JRD) on an iPhone or scan the QR code below to install the beta. Then pair it with a computer as described in [Remote access](#remote-access).
 
-  [![Acpira iPhone beta — scan the QR code or open the TestFlight invite](media/readme/testflight-card.svg)](https://testflight.apple.com/join/8Jt98JRD)
+  <a href="https://testflight.apple.com/join/8Jt98JRD"><img src="media/readme/testflight-card.png" width="320" alt="Acpira iPhone beta — scan the QR code or open the TestFlight invite"></a>
 
 - **Android.** Download the `android.apk` from the [latest release](https://github.com/hotic/acpira/releases/latest) and install it on Android 10 or later, then pair it with your computer as described in [Remote access](#remote-access).
 - **IntelliJ IDEA.** Install the plugin from the [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/34192-acpira). The plugin carries the native backend for every supported platform and supports remote development with different client and backend operating systems. Open the **Acpira** tool window on the right; its title bar action opens a conversation as an editor tab.
