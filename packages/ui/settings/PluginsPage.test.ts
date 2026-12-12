@@ -57,10 +57,10 @@ const plugin = (id: string, name: string, contributes: PluginInfo['contributes']
 
 describe('PluginsPage tile order', () => {
   it('merges a reordered subset back into the full list without moving unseen tiles', () => {
-    const full = ['builtin:computer', 'asgard', 'keke-bridge', 'keke-phone', 'translator'];
-    // Reorder inside the Tools filter (`builtin:computer`, `keke-bridge`, `keke-phone`)
-    expect(mergeTileOrder(full, ['keke-phone', 'builtin:computer', 'keke-bridge'], ['other-os']))
-      .toEqual(['keke-phone', 'asgard', 'builtin:computer', 'keke-bridge', 'translator', 'other-os']);
+    const full = ['builtin:computer', 'demo-theme', 'demo-bridge', 'demo-phone', 'translator'];
+    // Reorder inside the Tools filter (`builtin:computer`, `demo-bridge`, `demo-phone`)
+    expect(mergeTileOrder(full, ['demo-phone', 'builtin:computer', 'demo-bridge'], ['other-os']))
+      .toEqual(['demo-phone', 'demo-theme', 'builtin:computer', 'demo-bridge', 'translator', 'other-os']);
   });
 
   it('renders built-in computer use and user plugins in their saved display order', () => {
@@ -70,17 +70,17 @@ describe('PluginsPage tile order', () => {
       safeMode: false,
       safeModeForced: false,
       plugins: [
-        plugin('asgard', 'Asgard', ['ui']),
-        plugin('keke-bridge', 'Keke Bridge', ['tools']),
+        plugin('demo-theme', 'Demo Theme', ['ui']),
+        plugin('demo-bridge', 'Demo Bridge', ['tools']),
       ],
       toolGroups: [{ id: 'computer', on: false, tools: [] }],
       changes: [],
-      order: ['keke-bridge', 'asgard', 'builtin:computer'],
+      order: ['demo-bridge', 'demo-theme', 'builtin:computer'],
     };
     setPluginsView(view);
     const html = renderToStaticMarkup(createElement(PluginsPage, { tab: 'all', onTab: vi.fn() }));
     const ids = [...html.matchAll(/data-sortable-tile="([^"]+)"/g)].map(m => m[1]);
-    expect(ids).toEqual(['keke-bridge', 'asgard', 'builtin:computer']);
+    expect(ids).toEqual(['demo-bridge', 'demo-theme', 'builtin:computer']);
   });
 
   it('splits overlapping peers into loads-before and loads-after lists based on tile order', () => {

@@ -1,5 +1,5 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
-import { clearSelfScroll, markSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
+import { clearSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
 import { advanceDownWheel, anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, REATTACH_SETTLE_MS, SCROLL_INTENT_MS, scrollerUsable, wheelDeltaPx, type DownWheelState, type ReadingAnchor } from './promptStuck';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
@@ -65,6 +65,9 @@ const FOLD_SETTLE_MS = 400;
 const DRAG_SLOP_PX = 8;
 // Throttle reading-anchor DOM walks during active scrolling; flushed eagerly on window pointerdown or settle
 const READ_THROTTLE_MS = 64;
+// Timer-scoped programmatic pin guard: absorbs async scroll events from pin() without scheduling nested rAFs
+// on every streaming chunk (which would otherwise keep a 120-160 Hz DisplayLink awake continuously).
+const SELF_PIN_GUARD_MS = 150;
 
 export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: unknown): FollowState {
   const pinned = useRef(true);
@@ -154,9 +157,23 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       heldTop = el.scrollTop;
     };
     let lastTop = 0;
+    let selfPinTop: number | undefined;
+    let selfPinTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearSelfPin = () => {
+      selfPinTop = undefined;
+      if (selfPinTimer !== undefined) { clearTimeout(selfPinTimer); selfPinTimer = undefined; }
+    };
+    const armSelfPin = (top: number) => {
+      selfPinTop = top;
+      if (selfPinTimer !== undefined) clearTimeout(selfPinTimer);
+      selfPinTimer = setTimeout(() => {
+        selfPinTimer = undefined;
+        selfPinTop = undefined;
+      }, SELF_PIN_GUARD_MS);
+    };
     markSelfPinned.current = (top: number) => {
       lastTop = top;
-      markSelfScroll(el, top);
+      armSelfPin(top);
     };
     const pin = (usable?: boolean) => {
       const body = content.current;
@@ -166,7 +183,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       lastTop = afterTop;
       // Arm unconditionally whenever pinTranscriptBottom wrote scrollTop or marginTop: clearing marginTop
       // can briefly clamp scrollTop and queue an async scroll event even when afterTop returns to prevTop.
-      markSelfScroll(el, afterTop);
+      armSelfPin(afterTop);
       syncAnchor();
       return true;
     };
@@ -228,14 +245,15 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     const onScroll = () => {
       const user = intent();
       // Skip all async scroll events emitted by our own pin() / restoreSliceScroll() while untouched at the tail:
-      // stays active across double writes (margin clear + re-pin) for 2 rAFs and clears immediately on user input.
+      // cleared immediately on real user input.
       if (pinned.current && !user && untouched.current && !anchor) {
-        const selfTop = peekSelfScroll(el);
+        const selfTop = selfPinTop ?? peekSelfScroll(el);
         if (selfTop !== undefined) {
           lastTop = selfTop;
           return;
         }
       }
+      clearSelfPin();
       clearSelfScroll(el);
       metrics.clientHeight = el.clientHeight;
       if (metrics.clientHeight < 1 || el.clientWidth < 1) return;
@@ -275,6 +293,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     let clamping = false;
     let seenTop = el.scrollTop;
     const touched = () => {
+      clearSelfPin();
       clearSelfScroll(el);
       clearDownWheel();
       pendingWheelUp = false;
@@ -324,6 +343,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     // downward scroll. Release on upward wheel intent itself, but only when the thread takes the vertical gesture.
     // Conversely, a downward wheel whose travel reaches the bottom re-attaches even while a stream keeps growing.
     const moved = (event: WheelEvent | TouchEvent) => {
+      clearSelfPin();
       clearSelfScroll(el);
       const now = performance.now();
       intentAt = now;
@@ -403,7 +423,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       seenTop = el.scrollTop;
       if (!rewrap || pinned.current) refreshReadAfterGrowth(true);
     };
-    const touchStart = () => { clearSelfScroll(el); clearDownWheel(); };
+    const touchStart = () => { clearSelfPin(); clearSelfScroll(el); clearDownWheel(); };
     el.addEventListener('scroll', onScroll, { passive: true });
     el.addEventListener('pointerdown', pressed, { passive: true });
     el.addEventListener('keydown', typed);
@@ -427,6 +447,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     return () => {
       roObservingRef.current = false;
       markSelfPinned.current = undefined;
+      clearSelfPin();
       clearSelfScroll(el);
       clearRead();
       box.disconnect();

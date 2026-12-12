@@ -52,6 +52,17 @@ export interface SkinState {
 let state: SkinState = {};
 const set = (next: SkinState) => { state = next; emit(); };
 
+// Opaque layouts (such as Files layout) cover the fixed backdrop completely; pausing it stops invisible iframe work.
+let covered = false;
+export function setBackdropCovered(next: boolean) {
+  if (covered === next) return;
+  covered = next;
+  emit();
+}
+export function useBackdropCovered(): boolean {
+  return useSyncExternalStore(subscribe, () => covered, () => false);
+}
+
 export function useSkin(): SkinState {
   return useSyncExternalStore(subscribe, () => state);
 }

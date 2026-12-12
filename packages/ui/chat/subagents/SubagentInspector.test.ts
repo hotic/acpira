@@ -30,6 +30,28 @@ it('opens a running child snapshot without row entrances or replaying its stream
   expect(html).not.toContain('process-row-enter');
 });
 
+it('shows the selected round and its current activity while waiting, then replaces that preview with history', () => {
+  vi.stubGlobal('document', { activeElement: null });
+  const node: SubagentSummary = {
+    id: 'round-2', turnIndex: 3, visibility: 'session', state: 'running', stateSource: 'agent',
+    announcedAt: 1000, controls: { cancel: false }, peer: {}, toolCount: 2,
+    task: 'Verify the changes', activity: 'Reading the diff',
+    harness: { agent: 'codex', mode: 'consult', thread: 'review', round: 2 },
+  };
+  const props = { node, mode: 'docked' as const, onClose: () => {}, onPermission: () => {} };
+  for (const transcript of [undefined, { rev: 0, running: true, turns: [] }]) {
+    const preview = renderToStaticMarkup(createElement(SubagentInspector, { ...props, transcript }));
+    expect(preview).toContain(node.task);
+    expect(preview).toContain(node.activity);
+  }
+  const history = renderToStaticMarkup(createElement(SubagentInspector, { ...props, transcript: { rev: 2, running: true, turns: [
+    { role: 'user', text: 'First review' }, { role: 'user', text: node.task! },
+  ] } }));
+  expect(history).toContain('First review');
+  expect(history.match(/Verify the changes/g)).toHaveLength(1);
+  expect(history).not.toContain(node.activity);
+});
+
 it('uses the child command stop context instead of the parent session context', () => {
   vi.stubGlobal('document', { activeElement: null });
   const node: SubagentSummary = {

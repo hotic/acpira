@@ -22,7 +22,7 @@ import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
 import { carriesDrafts, droppedDrafts } from './pageDrag';
-import { MentionList, mentionAt, personaHits, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
+import { MentionList, mentionAt, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
 import { SlashList, commandAt, commandHint, completeCommand, isHostAction, promptMarks, useSlashHits, type HostAction, type SlashHit } from './Slash';
 import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName, type ModeIcon } from './modeIcons';
 import { ModelControl, OptionControl, ReasoningControl } from './ModelPicker';
@@ -412,11 +412,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   const span = collapsed ? mentionAt(text, caret) : undefined;
   const mentionOpen = attachmentsOn && !!span && span.start !== dismissed && !p.disabled;
   const personas = p.personas;
-  const search = useCallback(
-    async (q: string) => [...(personas ? personaHits(personas, q) : []), ...(await p.onSearchFiles(q))],
-    [personas, p.onSearchFiles],
-  );
-  const { hits, ready, active, setActive, move } = useMentionHits(mentionOpen ? span.query : undefined, search);
+  const { hits, ready, active, setActive, move } = useMentionHits(mentionOpen ? span.query : undefined, p.onSearchFiles, personas);
   // `@name ` at `at` (replacing `cut` characters there): a summon is text the agent reads, not an attachment
   const summon = (name: string, at: number, cut = 0) => {
     const before = text.slice(0, at);
@@ -429,7 +425,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     requestAnimationFrame(() => { textarea.current?.focus(); textarea.current?.setSelectionRange(end, end); });
   };
   const pick = (hit: FileHit) => {
-    if (!span) return;
+    if (!span || !ready) return;
     const persona = personaOfHit(hit, personas);
     if (persona) { summon(persona.name, span.start, caret - span.start); return; }
     const next = text.slice(0, span.start) + text.slice(caret);
@@ -529,7 +525,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
     if (mentionOpen) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); move(e.key === 'ArrowDown' ? 1 : -1); return; }
       if (e.key === 'Escape') { e.preventDefault(); setDismissed(span!.start); return; }
-      // Enter / Tab pick the active hit; while the hits for this query are still on their way, Enter waits instead of sending a half-typed @ (Shift+Enter still breaks the line)
+      // Local hits are pickable immediately. With only a pending file lookup, don't send a half-typed @.
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
         if (!ready) { e.preventDefault(); return; }
         if (hits[active]) { e.preventDefault(); pick(hits[active]!); return; }
@@ -630,7 +626,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
       {/* The hint sits under the text like a second, faint line: the agent's own wording for what to type after the command */}
       {hint && <div className="truncate px-composer-text pb-1 font-mono text-mono text-fg-3">{hint}</div>}
       {slashOpen && <SlashList anchor={fieldRef} hits={slash.hits} active={slash.active} onHover={slash.setActive} onPick={pickCommand} />}
-      {mentionOpen && <MentionList anchor={fieldRef} hits={hits} personas={personas} active={active} empty={span!.query.length > 0} onHover={setActive} onPick={pick} />}
+      {mentionOpen && <MentionList anchor={fieldRef} hits={hits} personas={personas} active={active} ready={ready} empty={span!.query.length > 0} onHover={setActive} onPick={pick} />}
       {/* The row is a container: below the sm tier (a 380 sidebar leaves ~324 here) the mode chip collapses to icon + caret so the option chips keep their room —
           the same move Cursor makes in a narrow sidebar; the editor panel is wide enough for the names */}
       {/* The row keeps a --ctl vertical floor so toolbar height stays consistent across densities and custom plugin slot

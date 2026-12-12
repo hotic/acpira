@@ -162,7 +162,7 @@ describe('Codex process folding', () => {
   it('a parked background command never reads as the current action; a wait on it names the command', () => {
     const parked: ToolCallBlock = { ...run, id: 'bg', target: 'python3 snap.py save', background: true };
     const thinking = { type: 'thought' as const, text: 'checking progress', streaming: true };
-    expect(foldActivity({ role: 'agent', blocks: [parked, thinking] })).toEqual({ kind: 'think', label: 'Working', active: true });
+    expect(foldActivity({ role: 'agent', blocks: [parked, thinking] })).toEqual({ kind: 'think', label: 'Thinking', active: true });
     expect(foldActivity({ role: 'agent', blocks: [parked, { ...thinking, streaming: false }] })).toEqual({ kind: 'other', label: 'Working', active: true });
     const wait: ToolCallBlock = { type: 'tool_call', id: 'w', kind: 'other', verb: 'Wait for background command', verbKey: 'verb.wait', target: 'python3 snap.py save', targetMono: true, status: 'in_progress' };
     expect(foldActivity({ role: 'agent', blocks: [parked, wait] })).toEqual({ kind: 'other', label: 'Wait for background command…', target: 'python3 snap.py save', mono: true, active: true });

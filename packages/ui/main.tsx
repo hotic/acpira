@@ -13,9 +13,12 @@ import { loadPluginRuntime } from './pluginSlots';
 import { fixSpacedPinyinCommits } from './ui/ime';
 import { fixStaleSelection } from './ui/selection';
 import { watchWindowFocus } from './chrome/motion';
+import { macWebKit } from './desktop';
 
 // Register custom properties before any stylesheet transition runs (avoids Chromium < 138 CVE-2025-6555 UAF)
 registerCssProperties();
+// Tag macOS desktop WKWebView so CoreAnimation/scroll paths target WebKit without affecting macOS Chromium IDE hosts
+document.documentElement.toggleAttribute('data-macos-webkit', macWebKit());
 fixSpacedPinyinCommits();
 fixStaleSelection();
 watchWindowFocus();

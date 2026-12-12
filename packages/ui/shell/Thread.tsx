@@ -139,9 +139,10 @@ function useExchangeWindow(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const land = () => {
       const scroller = scrollerRef.current;
-      // A scroll the reader has in flight would not survive the offset moving under it: look again next frame
+      // A scroll the reader has in flight would not survive the offset moving under it: wait with a coarse timer
+      // instead of spinning rAF on every high-refresh display tick while scrolling continues.
       if (scroller && readerScrolling(scroller)) {
-        frame2 = requestAnimationFrame(() => { timer = setTimeout(land, 0); });
+        timer = setTimeout(land, 60);
         return;
       }
       flushSync(() => { capture(); setStart(cur => prevExchangeSlice(slotsRef.current, cur)); });
@@ -302,9 +303,8 @@ function useEarlierReach(scroller: RefObject<HTMLDivElement | null>, headMounted
     return () => { watch.dispose(); watching.current = undefined; };
   }, [ready, scroller, rewrapping, session, onLoadEarlier, fill]);
   useEffect(() => {
-    // Only auto-fill a short opening when the first held turn was cut inside its blocks (collapsed folds);
-    // whole turns ahead of the opening window were deliberately excluded by the wire budget until the user scrolls up.
-    if (!ready || catchingUp || !session || !onLoadEarlier || !fill.remaining || !earlier?.blocks) return;
+    // The byte budget can leave just one short exchange even when the window starts on a turn boundary.
+    if (!ready || catchingUp || !session || !onLoadEarlier || !fill.remaining) return;
     const frame = requestAnimationFrame(() => {
       const el = scroller.current;
       if (el) fill.laidOut(el, () => onLoadEarlier(session));

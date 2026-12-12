@@ -4,7 +4,7 @@ import type { MsgKey } from '@acpira/shared/i18n/core';
 import { getLocale, t } from '../i18n';
 import { commandDuration } from './commandDuration';
 import { planApprovalTitle } from './permissionOptions';
-import { visibleToolContents } from './toolDetails';
+import { displayFileName, visibleToolContents } from './toolDetails';
 import { isImageResultBlock } from '@acpira/shared/imageTools';
 import type { Appearance } from '@acpira/shared/appearance';
 import { computerApp, computerNote, isComputerTool } from './computerTools';
@@ -239,31 +239,22 @@ export function foldActivity(turn: AgentTurn): FoldActivity {
   if (turn.observation === 'unknown') return { kind: 'other', label: t('observation.unknownTurn') };
   if (turn.blocks.some(b => b.type === 'permission')) return { kind: 'other', label: t('host.awaitingApproval') };
   if (turn.blocks.some(b => b.type === 'question' && !b.outcome)) return { kind: 'other', label: t('host.awaitingAnswers') };
-  // Concurrent calls can finish out of order; a newer completed call must not hide an active one.
-  // A command parked in the background keeps running on its own and is never the agent's current action.
-  for (let i = turn.blocks.length - 1; i >= 0; i--) {
-    const b = turn.blocks[i]!;
-    if (b.type === 'tool_call' && !b.background && (b.status === 'pending' || b.status === 'in_progress')) {
-      const target = toolTarget(b);
-      const mono = b.mcpServer && !b.verbKey ? (b.targetMono ?? (!!target && !target.includes(' '))) : b.targetMono;
-      return { kind: b.kind, label: toolVerb(b), target, mono, active: true };
-    }
-    if (b.type === 'compaction' && b.status === 'in_progress') return { kind: 'compaction', label: t('turns.compacting') };
-  }
-  // Read current transcript state before a cached, already-localized activity label.
-  // Completed tools stay visible between notifications without claiming they still run.
+  // Concurrent calls finish out of order. Keep the latest outcome as a fallback, but a live step wins.
+  // A later stream supersedes a call the agent left open. Background jobs and delegations run on their own.
+  let last: ToolCallBlock | undefined;
   for (let i = turn.blocks.length - 1; i >= 0; i--) {
     const b = turn.blocks[i]!;
     if (b.type === 'text' && b.streaming) return { kind: 'other', label: t('host.replying'), active: true };
-    // An open thought may already be followed by unreported tool-argument generation.
-    if (b.type === 'thought' && b.streaming) return { kind: 'think', label: t('host.working'), active: true };
-    if (b.type === 'tool_call' && !b.background) {
-      const target = toolTarget(b);
-      const mono = b.mcpServer && !b.verbKey ? (b.targetMono ?? (!!target && !target.includes(' '))) : b.targetMono;
-      return { kind: b.kind, label: toolVerb(b), target, mono };
-    }
+    if (b.type === 'thought' && b.streaming) return { kind: 'think', label: t('host.thinking'), active: true };
+    if (b.type === 'compaction' && b.status === 'in_progress') return { kind: 'compaction', label: t('turns.compacting'), active: true };
+    if (b.type !== 'tool_call' || b.background || b.subagentId !== undefined) continue;
+    if (b.status === 'pending' || b.status === 'in_progress') { last = b; break; }
+    last ??= b;
   }
-  return { kind: 'other', label: t('host.working'), active: true };
+  if (!last) return { kind: 'other', label: t('host.working'), active: true };
+  const target = toolTarget(last) || (last.kind === 'read' && last.locations?.length === 1 ? displayFileName(last.locations[0]!.path) : undefined);
+  const mono = last.mcpServer && !last.verbKey ? (last.targetMono ?? (!!target && !target.includes(' '))) : last.targetMono;
+  return { kind: last.kind, label: toolVerb(last), target, mono, active: last.status === 'pending' || last.status === 'in_progress' };
 }
 
 // Where the turn's clock starts: the first streamed output, not the send, so the wait for the agent to answer is not

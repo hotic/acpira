@@ -219,8 +219,11 @@ export function overriddenBy(heights: number[], dropped: number): number {
 // `restoreSliceScroll`, then the watch for the engine undoing it (OVERRIDE_WATCH_MS)
 export function landSlice(kept: SliceScroll) {
   const { scroller, content } = kept;
-  const { added, end: initialEnd } = restoreSliceScrollWithEnd(kept, true);
-  if (added <= 0 || typeof requestAnimationFrame !== 'function') return;
+  // The 1000ms post-land rAF watch only guards against Chromium HiDPI smooth-scroll overrides; on macOS WKWebView
+  // restoreSliceScrollWithEnd already lands cleanly, so skip the per-frame getBoundingClientRect loop.
+  const isMacWebKit = typeof document !== 'undefined' && document.documentElement.hasAttribute('data-macos-webkit');
+  const { added, end: initialEnd } = restoreSliceScrollWithEnd(kept, !isMacWebKit);
+  if (isMacWebKit || added <= 0 || typeof requestAnimationFrame !== 'function') return;
   const reader = readerOf(scroller);
   const end = () => content.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top;
   const until = performance.now() + OVERRIDE_WATCH_MS;

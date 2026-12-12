@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useState, type RefObject } from 'react';
 import { FileText, Image as ImageIcon, Users } from 'lucide-react';
 import type { FileHit } from '@acpira/shared/protocol';
 import { imageMimeOf } from '@acpira/shared/attachments';
 import { t } from '../i18n';
 import { AgentMark } from './AgentMark';
 import { CompletionList } from './Completion';
-import { personaOfHit, type MentionPersona } from './personaHits';
+import { personaHits, personaOfHit, type MentionPersona } from './personaHits';
 import { SIGIL_LEAD } from './slashCommands';
 
 export { PERSONA_SCHEME, personaHits, personaOfHit, type MentionPersona } from './personaHits';
@@ -31,25 +31,33 @@ export function mentionAt(text: string, caret: number): MentionSpan | undefined 
   return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : undefined;
 }
 
-// Fetches hits for the current query (debounced, stale replies dropped) and keeps the active row in range.
-// `ready` says the hits belong to the current query — until then the previous list is still shown but must not be picked from
-export function useMentionHits(query: string | undefined, search: (q: string) => Promise<FileHit[]>) {
-  // query is the one the list answers; undefined until the first reply, so an empty query is not mistaken for "already answered"
-  const [hits, setHits] = useState<{ query?: string; list: FileHit[] }>({ list: [] });
-  const [active, setActive] = useState(0);
-  const seq = useRef(0);
+// Personas and groups are already in the view. A bare @ with a roster needn't walk the workspace at all;
+// file-only composers and Quick Open still search on an empty query.
+export function useMentionHits(query: string | undefined, search: (q: string) => Promise<FileHit[]>, personas?: MentionPersona[]) {
+  const local = useMemo(() => query !== undefined && personas ? personaHits(personas, query) : [], [personas, query]);
+  const localOnly = query === '' && local.length > 0;
+  // Give a summon time to complete without starting a file search for each letter of the name.
+  const fileDelay = local.length ? 300 : 60;
+  const [files, setFiles] = useState<{ query: string; list: FileHit[] }>();
+  const [index, setIndex] = useState(0);
   useEffect(() => {
-    // Closing invalidates whatever is in flight, so a late reply cannot refill the list
-    const mine = ++seq.current;
-    if (query === undefined) { setHits({ list: [] }); return; }
-    const t = setTimeout(() => {
-      void search(query).then(r => { if (seq.current === mine) { setHits({ query, list: r }); setActive(0); } });
-    }, 60);
-    return () => clearTimeout(t);
-  }, [query, search]);
-  const list = hits.list;
-  const move = (dir: 1 | -1) => setActive(i => (list.length ? (i + dir + list.length) % list.length : 0));
-  return { hits: list, ready: query !== undefined && hits.query === query, active, setActive, move };
+    // Reset on typing, never when files arrive under a row already selected with the arrow keys.
+    setIndex(0);
+    if (query === undefined || localOnly) { setFiles(undefined); return; }
+    let live = true;
+    const receive = (list: FileHit[]) => { if (live) setFiles({ query, list }); };
+    const timer = setTimeout(() => { void search(query).then(receive, () => receive([])); }, fileDelay);
+    return () => { live = false; clearTimeout(timer); };
+  }, [query, search, localOnly, fileDelay]);
+
+  // File-only results can stay on screen while typing, but only current files may join a pickable local list.
+  const answered = !localOnly && files !== undefined && files.query === query;
+  const hits = !local.length ? files?.list ?? local : answered ? local.concat(files.list) : local;
+  const ready = local.length > 0 || answered;
+  const active = index < hits.length ? index : 0;
+  const setActive = (i: number) => { if (ready) setIndex(i); };
+  const move = (dir: 1 | -1) => { if (hits.length) setActive((active + dir + hits.length) % hits.length); };
+  return { hits, ready, active, setActive, move };
 }
 
 interface MentionListProps {
@@ -58,13 +66,15 @@ interface MentionListProps {
   personas?: MentionPersona[];
   active: number;
   empty: boolean;
+  ready: boolean;
   onHover: (index: number) => void;
   onPick: (hit: FileHit) => void;
 }
 
 // The file list floating over the composer: one row per hit (name bright, directory faint) in the shared completion shell
-export function MentionList({ anchor, hits, personas, active, empty, onHover, onPick }: MentionListProps) {
-  return <CompletionList anchor={anchor} items={hits} active={active} keyOf={h => h.uri} empty={empty ? t('mention.noFiles') : undefined} onHover={onHover} onPick={onPick}>
+export function MentionList({ anchor, hits, personas, active, empty, ready, onHover, onPick }: MentionListProps) {
+  const placeholder = !ready ? t('settings.loading') : empty ? t('mention.noFiles') : undefined;
+  return <CompletionList anchor={anchor} items={hits} active={active} keyOf={h => h.uri} empty={placeholder} onHover={onHover} onPick={onPick}>
     {h => {
       const persona = personaOfHit(h, personas);
       if (persona) return <>

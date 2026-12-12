@@ -35,7 +35,7 @@ import { QuestionRecord } from './Questions';
 import { BlobUrlContext, OpenToolFileContext, WorkflowProgressContext, parseFileLink } from '../markdown/fileLinks';
 import { PlanDocument } from './PlanDocument';
 import { attachmentsPillLead, TurnAttachments } from './Attachments';
-import { clockStart, elapsedDuration, splitCodexBlocks, visibleSteps } from './folding';
+import { clockStart, elapsedDuration, foldActivity, splitCodexBlocks, visibleSteps } from './folding';
 import { GoalRow } from './Goal';
 import { rememberFold, rememberedFold } from './foldMemory';
 import { ProcessHistory } from './ProcessHistory';
@@ -483,11 +483,11 @@ function Outcome({ turn }: { turn: AgentTurn }) {
   );
 }
 
-// Turn-level activity is independent of the latest tool and the fold's expansion state.
-// A pending user decision suspends the animation until the turn can continue.
-// Live compaction is a row at its transcript position, like a running tool; the activity stays generic
-// (a heading label read as belonging to an earlier, finished compaction row further up).
-function liveActivity(turn: AgentTurn): { label: string; title?: string; active: boolean; quiet?: boolean; lead: ReactNode } {
+// A pending user decision suspends the animation until the turn can continue. Only a closed process
+// names the step it hides; the open and flat layouts show that step on its own row.
+function liveActivity(turn: AgentTurn, folded?: { blocks: AgentBlock[]; replying: boolean }): {
+  label: string; title?: string; target?: string; mono?: boolean; active: boolean; quiet?: boolean; lead: ReactNode;
+} {
   if (turn.blocks.some(b => b.type === 'permission' && !b.planId)) {
     return { label: t('host.awaitingApproval'), active: false, lead: <Hand className="size-icon" strokeWidth={1.5} /> };
   }
@@ -502,10 +502,16 @@ function liveActivity(turn: AgentTurn): { label: string; title?: string; active:
   const lead = <Orb kind="think" />;
   // A provider retry (network blip, overload) relabels the working row, unless the turn's retry row already says so
   const retry = turn.retry;
-  if (retry && !turn.blocks.some(b => b.type === 'notice' && b.retry?.status === 'in_progress')) {
+  if (retry && (folded || !turn.blocks.some(b => b.type === 'notice' && b.retry?.status === 'in_progress'))) {
     const label = retry.attempt !== undefined && retry.max !== undefined
       ? t('turns.retryingAttempt', { attempt: retry.attempt, max: retry.max }) : t('turns.retrying');
     return { label, title: retry.detail, active: true, lead };
+  }
+  if (folded) {
+    // The reply streams outside the process and supersedes any tool the agent left pending.
+    if (folded.replying) return { label: t('host.replying'), active: true, lead };
+    const step = foldActivity({ ...turn, blocks: folded.blocks });
+    if (step.active) return { ...step, active: true, lead, title: step.target && `${step.label} ${step.target}` };
   }
   return { label: t('host.working'), active: true, lead };
 }
@@ -660,7 +666,7 @@ function CursorFold({ blocks }: { blocks: ToolCallBlock[] }) {
 function CodexMessage({ turn, running, working = running, onPermission, memoryKey, subagents, allSubagents, onInspect }: { turn: AgentTurn; running: boolean; working?: boolean; onPermission: OnPermission; memoryKey?: string } & SubagentSlots) {
   const { process, reply, permissions, notices, goalsLead, goals, compactions } = useMemo(() => splitCodexBlocks(turn.blocks, running), [turn.blocks, running]);
   const appearance = useAppearance();
-  // The kinds of step the reader left out (Appearance `show*`) drop out before grouping; the head still names them live
+  // Steps hidden in Appearance drop out before grouping and never surface in the folded head.
   const stableProcess = useStableList(useMemo(() => visibleSteps(process, appearance), [process, appearance]));
   const hasTools = useMemo(() => turn.blocks.some(block => block.type === 'tool_call'), [turn.blocks]);
   // The process folds away only once the reply has finished drawing, not when its last chunk arrived
@@ -668,7 +674,7 @@ function CodexMessage({ turn, running, working = running, onPermission, memoryKe
   return (
     <div className="flex min-w-0 flex-col gap-gap">
       {goalsLead.map((b, i) => <GoalRow key={`goal${i}`} block={b} />)}
-      <CodexFold turn={turn} blocks={stableProcess} running={working} replyBusy={replyBusy && reply.length > 0} hasTools={hasTools} memoryKey={memoryKey} />
+      <CodexFold turn={turn} blocks={stableProcess} running={working} replying={!!reply.at(-1)?.streaming} replyBusy={replyBusy && reply.length > 0} hasTools={hasTools} memoryKey={memoryKey} />
       {notices.map(b => <NoticeRow key={b.id} block={b} />)}
       {subagents !== undefined && subagents.length > 0 && onInspect !== undefined && (
         <>
@@ -709,7 +715,7 @@ function waitState(turn: AgentTurn): number {
 // both are done, however the turn was mounted (a live session opened mid-turn shows what it is doing). A reader
 // scrolled away from the bottom holds every automatic close until they return. A manual toggle always wins; it is
 // written to fold memory under `memoryKey`, so a rebuilt message (or a reloaded webview) keeps what the reader chose.
-const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, hasTools, memoryKey }: { turn: AgentTurn; blocks: AgentBlock[]; running: boolean; replyBusy: boolean; hasTools: boolean; memoryKey?: string }) {
+const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, replyBusy, hasTools, memoryKey }: { turn: AgentTurn; blocks: AgentBlock[]; running: boolean; replying: boolean; replyBusy: boolean; hasTools: boolean; memoryKey?: string }) {
   useLocale();
   const recall = (key: string | undefined) => ({ key, manual: key ? rememberedFold(key) : undefined });
   const [choice, setChoice] = useState(() => recall(memoryKey));
@@ -744,7 +750,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
   }, [activeProcess, blocks]);
   const continuing = continuingToolItem(items, running && turn.blocks.at(-1) === blocks.at(-1));
   const store = useProcessFolds(items, manual === undefined && keepProcess === 'off', live, following, memoryKey);
-  const activity = liveActivity(turn);
+  const activity = liveActivity(turn, running && !open && blocks.length ? { blocks, replying } : undefined);
   const since = clockStart(turn);
   const CompletionIcon = turn.stop === 'cancelled' ? X : outcomeOf(turn) ? TriangleAlert : Check;
   // A plain-reply head retires straight from its Working look without flashing a Done check while the reply drains or fades.
@@ -781,6 +787,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
   const head = (
     <Collapsible.Trigger render={<Row as="button" interactive lead={leadIcon} title={(showWorking && activity.title) || label} className={showWorking ? surfaceVariants({ tone: 'status' }) : undefined} />}>
       <RowLabel shimmer={(running || (emptyProcess && live)) && activity.active}>{retired ? t('host.working') : label}</RowLabel>
+      {activity.target && <RowTarget mono={activity.mono}>{activity.target}</RowTarget>}
       {elapsed && !retired && <span className="min-w-0 truncate text-fg-3" title={elapsed}>{elapsed}</span>}
       {/* The clock stops while the plan card waits on the user */}
       {running && !activity.quiet && since !== undefined && <LiveElapsed since={since} />}
@@ -846,6 +853,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
 }, (prev, next) =>
   prev.blocks === next.blocks
   && prev.running === next.running
+  && prev.replying === next.replying
   && prev.replyBusy === next.replyBusy
   // A trailing reply/approval seals the last tool phase without changing the process list itself.
   && (prev.turn.blocks.at(-1) === prev.blocks.at(-1)) === (next.turn.blocks.at(-1) === next.blocks.at(-1))
@@ -855,6 +863,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replyBusy, ha
   && prev.turn.startedAt === next.turn.startedAt
   && prev.turn.stop === next.turn.stop
   && prev.turn.endedAt === next.turn.endedAt
+  && prev.turn.observation === next.turn.observation
   && prev.turn.retry === next.turn.retry
   && prev.turn.error === next.turn.error
   && waitState(prev.turn) === waitState(next.turn));

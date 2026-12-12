@@ -336,7 +336,7 @@ describe('open_browser from a session that is not on screen', () => {
 describe('browser tab SSH host binding', () => {
   it('pins each browser tab to its own SSH folder so switching to a local session does not retarget it', () => {
     panel.setScope('project');
-    const remoteRoot = 'ssh://asgard-gen1/work/gleip';
+    const remoteRoot = 'ssh://example-host/work/demo';
     panel.setContext('s-remote', remoteRoot);
     const remoteTab = panel.openBrowser('http://127.0.0.1:4268/');
     expect(panelState().tabs.find(t => t.id === remoteTab)).toMatchObject({ kind: 'browser', folder: remoteRoot });

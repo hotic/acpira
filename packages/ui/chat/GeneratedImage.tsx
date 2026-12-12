@@ -2,6 +2,7 @@ import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useS
 import type { ImageRef, ToolCallBlock } from '@acpira/shared/transcript';
 import { isShowImageTool, toolImages } from '@acpira/shared/imageTools';
 import { useAppearance } from '../appearance';
+import { useReducedMotion } from '../chrome/motion';
 import { useTheme } from '../look';
 import { t, useLocale } from '../i18n';
 import { PixelMosaic } from '../effects/PixelMosaic';
@@ -17,7 +18,6 @@ const REVEAL_TIMEOUT_MS = 6000;
 // The card takes the image's shape (the --dur-open width transition) before the dissolve starts on the final crop
 const SHAPE_MS = 260;
 
-const reducedMotion = () => typeof window !== 'undefined' && !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 const idle = (fn: () => void) => {
   if (typeof requestIdleCallback === 'function') { const id = requestIdleCallback(fn, { timeout: 300 }); return () => cancelIdleCallback(id); }
   const id = setTimeout(fn, 0);
@@ -55,14 +55,28 @@ type Phase = 'loading' | 'shaping' | 'revealing' | 'done';
 function GenerationCard({ image }: { image?: ImageRef }) {
   const blobUrl = useContext(BlobUrlContext);
   const { motion } = useAppearance();
-  const [animate] = useState(() => motion !== 'none' && hasWebGL2() && !reducedMotion());
+  const reduced = useReducedMotion();
+  const [gl] = useState(hasWebGL2);
+  // Reactive to live motion toggles so switching to motion=none immediately halts the 30 fps WebGL mosaic loader.
+  const animate = motion !== 'none' && gl && !reduced;
   const src = image?.blob && blobUrl ? blobUrl(image.blob) : undefined;
   const [img, setImg] = useState<HTMLImageElement>();
   const [phase, setPhase] = useState<Phase>('loading');
-  const finish = useCallback(() => setPhase('done'), []);
+  const settledRef = useRef(false);
+  const finish = useCallback(() => {
+    settledRef.current = true;
+    setPhase('done');
+  }, []);
+
+  useLayoutEffect(() => {
+    if (image && !animate) {
+      settledRef.current = true;
+      if (phase !== 'done') setPhase('done');
+    }
+  }, [image, animate, phase]);
 
   useEffect(() => {
-    if (!src || !animate) return;
+    if (!src || !animate || settledRef.current) return;
     let alive = true;
     const el = new Image();
     el.src = src;

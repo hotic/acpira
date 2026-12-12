@@ -14,7 +14,7 @@ import { HistoryContext } from '../HistoryMessage';
 import { TurnActionsContext } from '../TurnActions';
 import { FollowContext, useBottomFollow } from '../useBottomFollow';
 import { CommandStopContext, DiffSourceContext } from '../../markdown/fileLinks';
-import { receiptOnly, resumedAgent, subagentTitle } from './subagentState';
+import { receiptOnly, resumedAgent, secondLine, subagentTitle } from './subagentState';
 import { macOS, useDesktop } from '../../desktop';
 
 interface InspectorProps {
@@ -161,30 +161,25 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
     };
   }, [follow]);
   const lastAgent = transcript ? transcript.turns.reduce((at, turn, i) => (turn.role === 'agent' ? i : at), -1) : -1;
-  // A summoned round's transcript is its whole thread, each round led by its task: the card would repeat the last one
-  // (and, before the push lands, sit above earlier rounds of a later round). A resumed Claude run reads the same way
+  // Until the snapshot arrives the summary is the only prompt on screen. Once a summoned or resumed thread
+  // supplies its own user turns, those replace the preview in the right round order.
   const threaded = node.harness !== undefined || resumedAgent(node) !== undefined;
-  const taskInTurns = threaded
-    && (transcript !== undefined ? transcript.turns[0]?.role === 'user' : node.harness === undefined || node.harness.round > 1);
+  const taskInTurns = threaded && transcript?.turns[0]?.role === 'user';
   // Keep Prose's block prop stable across transcript/status updates while the result text is unchanged.
   const resultBlock = useMemo(() => node.result !== undefined ? textOf(node.result) : undefined, [node.result]);
+  const receipt = receiptOnly(node);
+  const result = receipt || node.visibility === 'nested' ? resultBlock : undefined;
+  const hasHistory = !receipt && !!transcript?.turns.length;
   return (
     <QuietEntranceContext.Provider value={opening}>
       {/* The main thread's column: share its dock margins, scrollbar gutter, row keylines and prompt spacing */}
       <div ref={scroll} data-subagent-thread className="pane-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter [overflow-anchor:none]">
         <div ref={body} className={cn('pt-(--pad-y) flex w-full shrink-0 min-w-0 flex-col gap-msg pb-msg', wide ? 'thread-column' : 'mx-auto')}>
           {node.task !== undefined && !taskInTurns && <TaskCard task={node.task} />}
-          {/* A delegation without a process of its own keeps only what the parent received */}
-          {receiptOnly(node) ? (
-            resultBlock !== undefined && (
-              <section className="flex min-w-0 flex-col gap-1 px-pad">
-                <div className="text-3 text-fg-3">{t('subagents.result')}</div>
-                <Prose block={resultBlock} />
-              </section>
-            )
-          ) : transcript === undefined ? (
-            <Row className="px-pad text-fg-3"><Shimmer active>{t('subagents.loading')}</Shimmer></Row>
-          ) : (
+          {!hasHistory && !result && (!receipt || !node.task) && node.state !== 'disconnected' && (
+            <SummaryRow node={node} pending={!receipt && !transcript} />
+          )}
+          {hasHistory && (
             // No action context: the reply row under a settled child turn offers copy and stats, never fork
             <TurnActionsContext.Provider value={undefined}>
               <HistoryContext.Provider value={undefined}>
@@ -208,15 +203,14 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
                         <UserMessage turn={turn} index={ti} blobUrl={blobUrl} />
                       </div>
                     ))}
-                  {transcript.turns.length === 0 && <Row className="px-pad text-fg-3"><Shimmer active>{t('subagents.loading')}</Shimmer></Row>}
                 </FollowContext.Provider>
               </HistoryContext.Provider>
             </TurnActionsContext.Provider>
           )}
-          {node.visibility === 'nested' && resultBlock !== undefined && (
+          {result && (
             <section className="flex min-w-0 flex-col gap-1 px-pad">
               <div className="text-3 text-fg-3">{t('subagents.result')}</div>
-              <Prose block={resultBlock} />
+              <Prose block={result} />
             </section>
           )}
           {node.state === 'disconnected' && (
@@ -230,6 +224,13 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
     </QuietEntranceContext.Provider>
   );
 });
+
+// The parent already knows what the child is doing. Prefer that to a loading label, including across a slow link.
+function SummaryRow({ node, pending }: { node: SubagentSummary; pending?: boolean }) {
+  const loading = pending && node.state === 'running' && !node.activity && !node.idle && !node.question && !node.permissions?.length;
+  return <Row className="px-pad text-fg-3">{loading ? <Shimmer>{t('subagents.loading')}</Shimmer>
+    : <span className="truncate">{secondLine(node, t)}</span>}</Row>;
+}
 
 let inspectorPaintChannel: MessageChannel | undefined;
 const inspectorPaintQueue: (() => void)[] = [];

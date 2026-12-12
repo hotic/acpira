@@ -1,25 +1,40 @@
 import { useEffect, useState } from 'react';
 import { durationText } from './folding';
 
-// Running time of a live turn, next to its Working label, the bare duration like the finished head (35 分钟 12 秒). A leaf
-// with its own one-second tick, so only this span re-renders; the memoized turn above it keeps the stream's render
-// budget. Tabular digits keep the width steady between ticks (it only grows when a unit is added). Nothing shows during
-// the first second (a bare "0s" next to Working says nothing); ticks land on whole seconds after `since`, so "1s"
-// appears exactly when one second has passed
-export function LiveElapsed({ since }: { since: number }) {
+// Subscribe only live rows: a visibility change must not render the entire tool history.
+// Host timestamps survive a hidden window; read the wall clock once on return, never replay missed ticks.
+export function useLiveClock(since: number | undefined, rowId?: string) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = () => {
-      const at = Date.now();
-      setNow(at);
-      // Delay to the next whole second since `since` (a clock behind `since` waits for the first one)
-      const delay = 1000 - (Math.max(0, at - since) % 1000);
-      timer = setTimeout(tick, delay);
+    if (since === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      // Anchor each tick so a late callback never shifts all subsequent ticks. Tool and subagent rows
+      // tick from mount; the turn label ticks on whole seconds since the first response.
+      const anchor = rowId === undefined ? since : Date.now();
+      const tick = () => {
+        const at = Date.now();
+        setNow(at);
+        timer = setTimeout(tick, 1000 - (Math.max(0, at - anchor) % 1000));
+      };
+      tick();
     };
-    tick();
-    return () => clearTimeout(timer);
-  }, [since]);
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', sync);
+    };
+  }, [since, rowId]);
+  return now;
+}
+
+// Running time of a live turn, next to its Working label. A leaf with its own one-second tick, so only this span
+// re-renders; the memoized turn above it keeps the stream's render budget. Hide a bare "0s" during the first second.
+export function LiveElapsed({ since }: { since: number }) {
+  const now = useLiveClock(since);
   if (now - since < 1000) return null;
   return <span className="min-w-0 shrink-0 truncate font-normal text-fg-3 tabular-nums">{durationText(now - since)}</span>;
 }

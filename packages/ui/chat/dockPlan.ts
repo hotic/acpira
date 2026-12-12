@@ -42,9 +42,10 @@ export function dockPlan(turns: Turn[], running: boolean): PlanEntry[] | undefin
   // A list written while planning is part of the plan, not work under way: the dock waits until that turn's plan is
   // built (approved / executing), as Cursor's to-dos appear with Build. A drafted, pending or revised plan keeps it hidden
   const turn = turns[found.index];
-  if (turn?.role === 'agent' && summarizeTurnPlan(turn).unbuiltPlanDoc) return undefined;
+  if (turn?.role !== 'agent' || summarizeTurnPlan(turn).unbuiltPlanDoc) return undefined;
   if (found.entries.some(entry => entry.status !== 'completed')) return found.entries;
-  if (running && found.index === turns.length - 1) return found.entries;
+  // The session starts running while the next prompt is staged, before it replaces the settled tail.
+  if (running && found.index === turns.length - 1 && !turn.stop && turn.endedAt === undefined) return found.entries;
   return undefined;
 }
 

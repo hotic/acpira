@@ -5,6 +5,7 @@ import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { AgentTurn, ToolCallBlock } from '@acpira/shared/transcript';
 import { AppearanceContext, BASE_APPEARANCE } from '../appearance';
 import { setLocale } from '../i18n';
+import { rememberFold, resetFoldMemory } from './foldMemory';
 import { ToolCall } from './ToolCall';
 import { AgentMessage } from './Turns';
 
@@ -53,6 +54,35 @@ describe('a turn that summons subagents', () => {
     expect(html.indexOf('title="Done"')).toBeLessThan(html.indexOf('Review the diff'));
     expect(html.indexOf('Test edge cases')).toBeLessThan(html.indexOf('Both agree.'));
   });
+});
+
+it('names the current step only on the closed live head, keeping the turn clock across toggles', () => {
+  const run: ToolCallBlock = { type: 'tool_call', id: 'cmd', kind: 'execute', verb: 'Run', target: 'pnpm test', targetMono: true, status: 'in_progress' };
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const startedAt = Date.now() - 56_000;
+  const head = (open: boolean, ...blocks: AgentTurn['blocks']) => {
+    rememberFold('live', open);
+    const html = renderToStaticMarkup(createElement(AgentMessage, {
+      turn: { role: 'agent', startedAt, blocks }, memoryKey: 'live', index: 1, running: true, onPermission: () => {}, turnIndex: 1, last: true,
+    }));
+    return html.split('</button>')[0]!;
+  };
+  try {
+    const closed = head(false, run);
+    expect(closed).toContain('>Run…<');
+    expect(closed).toContain('>pnpm test<');
+    expect(closed).toContain('>56s<');
+    const open = head(true, run);
+    expect(open).toContain('>Working<');
+    expect(open).toContain('>56s<');
+    expect(open).not.toContain('pnpm test');
+    expect(head(false, run, { type: 'text', markdown: 'Reporting', streaming: true })).toContain('>Replying<');
+    expect(head(false, { ...run, status: 'completed' })).toContain('>Working<');
+    expect(head(false, run, { type: 'permission', id: 'p', title: 'Approve?', options: [] })).toContain('>Awaiting approval<');
+  } finally {
+    vi.useRealTimers();
+    resetFoldMemory();
+  }
 });
 
 describe('plain-reply CodexFold attributes', () => {

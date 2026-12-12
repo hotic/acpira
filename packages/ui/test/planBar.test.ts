@@ -43,6 +43,18 @@ describe('PlanBar dock visibility', () => {
     expect(dockPlan(planning('approved'), true)).toBe(open.entries);
   });
 
+  it('keeps a finished list hidden while the next prompt is staging against the old tail', () => {
+    const turns: Turn[] = [
+      { role: 'user', text: 'do the work' },
+      { role: 'agent', blocks: [todoRow(done.entries)], stop: 'end_turn', endedAt: 1000 },
+    ];
+    expect(dockPlan(turns, false)).toBeUndefined();
+    expect(dockPlan(turns, true)).toBeUndefined();
+    expect(dockPlan([{ role: 'agent', blocks: [done], stop: 'cancelled' }], true)).toBeUndefined();
+    // Older transcripts can have an end time without a stop reason.
+    expect(dockPlan([{ role: 'agent', blocks: [done], endedAt: 1000 }], true)).toBeUndefined();
+  });
+
   it('does not resurrect a finished list when a later prompt starts running', () => {
     const turns: Turn[] = [
       { role: 'user', text: 'do the work' },
@@ -57,7 +69,7 @@ describe('PlanBar dock visibility', () => {
   it('keeps an unfinished list in the dock across a new prompt', () => {
     const turns: Turn[] = [
       { role: 'user', text: 'do the work' },
-      { role: 'agent', blocks: [open] },
+      { role: 'agent', blocks: [open], stop: 'end_turn', endedAt: 1000 },
       { role: 'user', text: 'keep going' },
       { role: 'agent', blocks: [] },
     ];

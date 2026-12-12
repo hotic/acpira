@@ -55,6 +55,8 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   // The explorer holds the project's tree or its source control, as an editor's side bar does: the conversation layout's
   // two panel tabs, here on a row of their own at the column's top
   const scm = s.files && s.explorerTab === 'scm';
+  const [scmMounted, setScmMounted] = useState(scm);
+  if (scm && !scmMounted) setScmMounted(true);
   const aside = useRef<HTMLElement>(null);
   const [actionsSlot, setActionsSlot] = useState<HTMLDivElement | null>(null);
   const hidden = s.explorerHidden;
@@ -180,7 +182,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
               expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
               onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
           </div>
-          {scm && <div className="relative min-h-0 flex-1"><ScmTab sessionId={p.sessionId} root={root} running={p.running} shown={!hidden} explorer onOpen={f.open}
+          {s.files && scmMounted && <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}><ScmTab key={root} sessionId={p.sessionId} root={root} running={p.running} shown={active && !hidden && scm} explorer onOpen={f.open}
             onOpenCommitFile={(path, commit) => panel.openCommitFile(root, path, commit)}
             onOpenCommitReview={commit => panel.openCommitReview(root, commit)}
             onMention={f.mention} openEditor={p.openEditor}
