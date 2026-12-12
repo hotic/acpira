@@ -212,7 +212,7 @@ function launchEnv({ root, platform, homeDir, dataHome, userDir, enginePath, pro
   return env;
 }
 
-function preseed({ root, bin, engine, fakeAgentPath, dataHome, userDir, platform, env }) {
+function preseed({ root, bin, engine, fakeAgentPath, dataHome, userDir, platform, env, extraSettings }) {
   const probe = engine ?? bundledEngine(bin, platform);
   if (!probe) throw new Error('Cannot locate the bundled engine for agents --json; use --engine');
   const raw = execFileSync(probe, ['agents', '--json'], { encoding: 'utf8', windowsHide: true,
@@ -223,6 +223,7 @@ function preseed({ root, bin, engine, fakeAgentPath, dataHome, userDir, platform
   writeFileSync(join(userDir, 'settings.json'), `${JSON.stringify({
     sessionListPosition: 'left', sessionScope: 'all', language: 'en', defaultAgent: 'fake', agentOrder: ['fake'],
     disabledAgents: builtins, agents: { fake: { name: 'Fake', command: process.execPath, args: [fakeAgentPath] } },
+    ...extraSettings,
   }, null, 2)}\n`);
 }
 
@@ -381,9 +382,12 @@ export async function launchSession(opts) {
 
   try {
     for (const dir of [homeDir, userDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (preseedSettings) preseed({ root, bin, engine, fakeAgentPath, dataHome, userDir, platform, env });
+    if (preseedSettings) preseed({ root, bin, engine, fakeAgentPath, dataHome, userDir, platform, env, extraSettings: opts.extraSettings });
     existingFakeAgents = new Set(fakeAgentPids(fakeAgentPath));
-    app = spawn(bin, [], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const [spawnCmd, spawnArgs] = opts.spawnWrapper
+      ? [opts.spawnWrapper[0], [...opts.spawnWrapper.slice(1), bin]]
+      : [bin, []];
+    app = spawn(spawnCmd, spawnArgs, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     app.once('spawn', () => { spawned = true; });
     app.once('error', error => { spawnError = error; if (!spawned) appExit = { code: null, signal: null }; });
     app.once('exit', (code, signal) => { appExit = { code, signal }; });
@@ -398,6 +402,7 @@ export async function launchSession(opts) {
     hook = await Hook.connect(env.ACPIRA_DESKTOP_HOOK, callExit);
     inputHook = await Hook.connect(env.ACPIRA_DESKTOP_HOOK, callExit);
     const session = {
+      pid: app.pid,
       root, dataHome, userDir, homeDir, hook, inputHook, rawEnvInfo: null, envInfo: null, clockCalibration: null,
       appLog, quit,
       call: cmd => hook.call(cmd),
