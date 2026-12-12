@@ -89,9 +89,10 @@ Model steps take seconds against ms of tool time, so tools batch work.
 
 ## Model discovery
 
-- `llm/discover.rs`: metadata the endpoint omits is `estimated`, never a limit. A gateway's `default_reasoning_level` is ignored; the family's level wins.
-- `ProviderModel::offered_efforts` governs composer, sidekick, roster and settings. An entry in the model select's `_meta["acpira/modelParams"]`, even empty, supersedes remembered parameters.
-- A reasoning model with no known levels gets `DEFAULT_EFFORTS`, else thinking stays `auto` (`gemini-4-argon` on a gateway Responses route ran on 0 reasoning tokens).
+- `estimated` limits never go out. Family defaults beat `default_reasoning_level`.
+- Even empty `_meta["acpira/modelParams"]` entries supersede memory.
+- Gateways list aliases (DeepSeek `xhigh` = `high`). Never mark a narrowed list estimated: it widens on reload. Older files lack `effortsManual` to distinguish hand edits.
+- Without `DEFAULT_EFFORTS`, uncatalogued `gemini-4-argon` on gateway Responses ran on 0 reasoning tokens.
 - Ollama's `/api/show` context is the trained window, not the served `num_ctx` (always estimated); LM Studio's loaded window wins.
 
 ## Windows

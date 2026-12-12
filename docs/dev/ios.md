@@ -51,8 +51,8 @@
 - In the background the wire survives a grace, then closes as `ConnectionError.suspended`, not failure.
 - `PairingModel` redials a lost wire; the offline page shows only once dials run out. Removal or a protocol-version mismatch is never redialed.
 - `ConnectionError` alone decides redials; `ConnectionDiagnosis` (from `Node.dial_report`) only picks the failure page's sentence and report.
-- A network change probes every wire with the relay's deadline; one that brought anything meanwhile counts as alive (the pong queues behind gateway traffic). A network gone entirely ends wires only once it stays away — QUIC outlives a short gap.
-- A presence probe never dials the followed computer while it is dialed or connected: the gateway keeps one connection per device, so a second replaced the app's wire.
+- A network change probes each wire with the relay deadline. Traffic counts as life: without `probe` in `Welcome.features`, pongs queue behind views. QUIC outlives short outages; a path switch preserves patch bases.
+- Only the stream kind and codec may go in replayable 0-RTT. `hello` waits for `Welcome`: it replaces the device's live wire. Presence stops before `hello`.
 - Blobs: a paired wire fetches over its own link (`PairedBlobs`); the computer's blob route is loopback only. A device stages only a shown path (`imageBlob` with `shown`) or a project file (`stageFile`). Videos and downloads stream into `<blob>.partial`, resuming from its length (`offset`; old gateways send all); only a stall ends one — a whole-file deadline failed big videos on a relay. A sent photo is aliased under the blob name the engine will store (`MediaLoader.adopt` mirrors `transcript_store.rs` `blob_name` / `ext_of_mime`), else the thumbnail shows its placeholder. A blob name always holds a dot; base64 never does.
 - Notifications (`Pairing/PushCenter.swift`; gateway side in host-architecture.md): every wire sends `registerPush`, nil while notifications are off, nothing while permission or token is pending (a nil would stop them). The APNs environment comes from the embedded provisioning profile; TestFlight and App Store builds carry none, use production. The team id reaches the app as `AcpiraTeamID` in the Info.plist. Unverified: Live Activity pushes on a device.
 - A process can outlive a pre-unlock launch after a reboot: the protected computer list is unknown until a successful read. Only a missing file means a fresh install; unlock or foreground retries before first-run UI or a dial.
@@ -64,7 +64,7 @@
 
 ## Commands
 
-- `scripts/check.sh [simulator]` is the done check (`apps/ios/build/`). `engine.sh` / `gateway.sh` serve fake-agent dev wires (sessions from another connection reopen read-only; start live ones with `-start`).
+- `scripts/check.sh [--fast] [simulator]` is the done check (`apps/ios/build/`, using `PROFILE=dev` + sim/darwin slices for `build-net.sh`). `engine.sh` / `gateway.sh` serve fake-agent dev wires (sessions from another connection reopen read-only; start live ones with `-start`).
 - Launch arguments and `-popup` names: `LaunchOptions` in `AcpiraUI/RootView.swift` (debug `menu:X,Y` uses private `_presentMenuAtLocation:`).
 - `simctl` takes no taps and XCTest waits for idle (stalls on streaming): take frame timings from the app.
 - CI (`.github/workflows/ios.yml`, `xcode-27`) runs `check.sh` with `ACPIRA_NET=0`. TestFlight is local (`scripts/testflight-upload.sh`, `testflight-public.mjs`).
@@ -85,7 +85,7 @@
 
 Observed: Xcode 27 / iOS 27 simulator.
 
-- A package test target referenced from the project's scheme is not run (`-only-testing` fails; scheme "not configured for the test action"); from the package directory `-scheme AcpiraKit-Package` runs them.
+- A package test target referenced from `Acpira.xcodeproj` alone fails ("not a member of the specified test plan or scheme"); building through `Acpira.xcworkspace` (`AcpiraCheck` / `AcpiraCheckNet`) compiles `AcpiraKit` once into `DerivedData` and runs package and hosted tests together.
 - SwiftTerm: the iOS view draws its ground from the layer colour `nativeBackgroundColor` sets; setting `backgroundColor` too clears it and the ground draws black.
 - iPhone Duo puts every bar on the side in every pose; `verticalBarEdge` is read by selector so pre-27.1 SDKs still build.
 

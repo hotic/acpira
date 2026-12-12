@@ -4,10 +4,10 @@ A chat shell for VS Code / Cursor, IntelliJ, desktop and mobile that drives offi
 
 ## Working rules
 
-- Run checks scoped to the change: `pnpm check --changed` runs repo/doc invariant tests plus the checks for modified paths (`--print` lists them). Reserve full workspace runs (`pnpm test`, `cargo test --workspace`, workspace clippy) for release validation unless asked; check visual changes in `pnpm harness` or LAB when a browser is available, else say they were not.
+- Scope checks to the change: iterate narrowly (`swift test --filter`, `:app:compileDebugKotlin`, `pnpm check --changed --fast`), then run `pnpm check --changed` once to finish (parallel across areas; `--print` / `--serial`; never `--rerun-tasks`, `clean`, or extra `DerivedData*`). Reserve full workspace runs (`pnpm test`, `cargo test --workspace`, workspace clippy) for release validation unless asked; check visual changes in `pnpm harness` or LAB when a browser is available, else say they were not.
 - Keep going while the next step needs no decision. Stop and ask before: deleting files this task did not create, force-pushing or rewriting history, deleting/rewriting data outside the repo (`~/.acpira`, CLI stores), or sending real prompts to a CLI (probe scripts, evals — they spend model calls).
 - Read the area's doc from the table below before changing it; recorded wire behaviour outranks the ACP spec and memory of it.
-- `docs/dev/` is published and records only what the source cannot give back: observed CLI wire behaviour (with version), cross-file invariants, non-obvious why, traps, open questions. A typical change adds nothing there; never restate code or describe UI appearance, and edit existing entries in place. Local scratch goes in untracked files under `docs/`; long multi-part work keeps its checklist in `docs/TASKS.md`.
+- `docs/dev/` is published and records only what source cannot: observed CLI wire behaviour (with version), cross-file invariants, non-obvious why, traps, open questions. Typical changes add nothing; never restate code or UI appearance, edit in place. Local scratch goes in untracked `docs/`; long work uses `docs/TASKS.md`.
 - Close a run that changed files with: any decision still needed first, what changed, commands actually run, and what was left unverified (and why).
 
 ## Commands & traps
@@ -20,7 +20,7 @@ A chat shell for VS Code / Cursor, IntelliJ, desktop and mobile that drives offi
 
 ## Architecture invariants
 
-Automated checks in `test/repo-rules.test.ts`, `test/docs-rules.test.ts`, `test/architecture-layers.test.ts` and `test/file-size.test.ts` enforce import boundaries, mirrored Rust/TS contracts, stdout cleanliness, memoized stream components, CSS/Windows traps, English comments, no raw UI lengths, doc budgets and file length caps. Remaining rules not caught statically:
+Automated checks (`test/repo-rules.test.ts`, `test/docs-rules.test.ts`, `test/architecture-layers.test.ts`, `test/file-size.test.ts`) enforce import boundaries, Rust/TS mirrors, stdout cleanliness, memoized stream views, CSS/Windows traps, English comments, no raw UI lengths, doc budgets and file caps. Remaining rules:
 
 - Engine behaviour lives in `rust/` (`HostRuntime::create` in `rust/crates/acpira-host/src/runtime.rs` is the single composition root); shells under `apps/` stay thin.
 - `packages/shared/{transcript,protocol,sidecar}.ts` are the only host ↔ webview and sidecar contracts.

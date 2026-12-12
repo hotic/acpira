@@ -15,6 +15,7 @@ How a session view reaches a page: `acpira-shared/src/session_patch.rs` (patches
 ## Windowed views
 
 - A page that posts `ready` with `window` (the phone apps and desktop/IDE webviews) is sent views that start at their tail, `SessionView.earlier` naming what is left out, and pulls the rest with `loadEarlier`. Nothing sent to it grows with the transcript: a paired link's send queue is bounded, and a whole long view never got through it.
+- A paired wire's window budget follows the selected QUIC path (64–512 KiB before compression). It constrains the next tail or `loadEarlier` chunk; changing paths never truncates a window already on screen. Local wires keep the full budget. One indivisible block can exceed it.
 - The engine's record of where a page's copy starts (`SentViews`) and the page's `earlier` move only together: windows, patches and chunks are computed and posted under `sent`, and the page applies them in stream order. A chunk names the window it was cut for; one that no longer fits is dropped, never repaired.
 - Patch indices count inside the page's window (the engine moves them), so the page's patch code knows nothing of windows. Every other turn index stays session-wide (`editTurn`, `forkSession`, `SubagentSummary.turnIndex`, search hits): a new message that carries one needs the offset on the page.
 - A change ahead of the window, or a patch larger than a window, is sent as a fresh window: the page loses what it had loaded above it.
