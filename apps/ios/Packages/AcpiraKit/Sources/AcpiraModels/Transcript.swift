@@ -849,6 +849,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var model: Model?
   /// Only beside `.working` and `.waiting`: the turn in flight, for the Live Activity outside the app
   public var live: Live?
+  /// True when the session lives on a connected SSH host's engine rather than this engine
+  public var remoteRun: Bool? = nil
 
   /// `since`: when the turn began (epoch ms)
   public struct Live: Codable, Hashable, Sendable {
@@ -1127,6 +1129,8 @@ public struct SessionView: Codable, Hashable, Sendable, Identifiable {
   /// Delegated children announced during this session
   public var subagents: [SubagentSummary]?
   public var forkedFrom: ForkOrigin?
+  /// True on a standby copy of a session owned by another machine
+  public var standbyCopy: Bool?
   public var createdAt: String
   public var updatedAt: String
 
@@ -1157,6 +1161,7 @@ public struct SessionView: Codable, Hashable, Sendable, Identifiable {
     goalActions = try c.decodeIfPresent([GoalAction].self, forKey: .goalActions)
     subagents = try c.decodeIfPresent([SubagentSummary].self, forKey: .subagents)
     forkedFrom = try c.decodeIfPresent(ForkOrigin.self, forKey: .forkedFrom)
+    standbyCopy = try c.decodeIfPresent(Bool.self, forKey: .standbyCopy)
     createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
     updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
   }

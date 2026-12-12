@@ -684,6 +684,8 @@ data class SessionSummary(
   val wakeAt: Double? = null,
   /** Only beside `working` and `waiting`: the turn in flight, for the notification outside the app */
   val live: Live? = null,
+  /** True when the session lives on a connected SSH host's engine rather than this engine */
+  val remoteRun: Boolean? = null,
 ) {
   /** The model a session last ran: the wire id is its identity, the name its label */
   @Serializable
@@ -875,6 +877,8 @@ data class SessionView(
   val modelShapes: ModelShapes? = null,
   /** The goal controls the running agent advertises; absent without goal support (or no process yet) */
   val goalActions: List<GoalAction>? = null,
+  /** True on a standby copy of a session owned by another machine */
+  val standbyCopy: Boolean? = null,
 ) {
   /**
    * The session's turns ahead of `turns[0]`. Turn indices in protocol messages (editTurn, forkSession,

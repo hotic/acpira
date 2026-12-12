@@ -531,7 +531,7 @@ private object Samples {
     WebviewMsg.RefreshQuota("claude", "s1", manual = true),
     WebviewMsg.Compact("s1"),
     WebviewMsg.Retry("s1"),
-    WebviewMsg.TakeOverSession("s1"),
+    WebviewMsg.TakeOverSession("s1", local = true),
     WebviewMsg.Dequeue("s1", "q1"),
     WebviewMsg.SendQueued("s1", "q1"),
     WebviewMsg.SteerQueued("s1", "q1", "c5"),

@@ -106,8 +106,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   case compact(sessionId: String?)
   case retry(sessionId: String?)
   /// SessionView.canTakeOver: end the agent another engine left holding the session, or ask the engine that has this
-  /// read-only copy open to hand it over
-  case takeOverSession(sessionId: String?)
+  /// read-only copy open to hand it over. `local`: take a host-run SSH session over onto this computer with the same id
+  case takeOverSession(sessionId: String?, local: Bool? = nil)
   /// Queued prompts: drop one, send it now, steer it into the running turn, or replace it in place (kept attachments
   /// by index, new drafts alongside)
   case dequeue(sessionId: String, id: String)
@@ -294,7 +294,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case type, patches, listPatches, window, textAppends, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
     case value, agent, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, turnIndex, retainedAttachments, clientId
     case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
-    case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual
+    case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local
   }
 
   public init(from decoder: Decoder) throws {
@@ -352,7 +352,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
       self = .refreshQuota(agent: try str(.agent), sessionId: try opt(.sessionId), manual: try c.decodeIfPresent(Bool.self, forKey: .manual))
     case "compact": self = .compact(sessionId: try opt(.sessionId))
     case "retry": self = .retry(sessionId: try opt(.sessionId))
-    case "takeOverSession": self = .takeOverSession(sessionId: try opt(.sessionId))
+    case "takeOverSession": self = .takeOverSession(sessionId: try opt(.sessionId), local: try c.decodeIfPresent(Bool.self, forKey: .local))
     case "dequeue": self = .dequeue(sessionId: try str(.sessionId), id: try str(.id))
     case "sendQueued": self = .sendQueued(sessionId: try str(.sessionId), id: try str(.id))
     case "steerQueued": self = .steerQueued(sessionId: try str(.sessionId), id: try str(.id), clientId: try opt(.clientId))
@@ -429,9 +429,12 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     case let .stop(sessionId, clientId):
       try c.encodeIfPresent(sessionId, forKey: .sessionId)
       try c.encodeIfPresent(clientId, forKey: .clientId)
-    case .compact(let sessionId), .retry(let sessionId), .takeOverSession(let sessionId), .reconnect(let sessionId),
+    case .compact(let sessionId), .retry(let sessionId), .reconnect(let sessionId),
          .retryTurn(let sessionId):
       try c.encodeIfPresent(sessionId, forKey: .sessionId)
+    case let .takeOverSession(sessionId, local):
+      try c.encodeIfPresent(sessionId, forKey: .sessionId)
+      try c.encodeIfPresent(local, forKey: .local)
     case let .permission(sessionId, blockId, optionId, clientId):
       try c.encode(sessionId, forKey: .sessionId)
       try c.encode(blockId, forKey: .blockId)

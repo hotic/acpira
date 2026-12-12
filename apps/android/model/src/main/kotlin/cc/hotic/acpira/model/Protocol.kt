@@ -628,9 +628,9 @@ sealed interface WebviewMsg {
   data class Compact(val sessionId: String?) : WebviewMsg
   /**
    * SessionView.canTakeOver: end the agent another engine left holding the session, or ask the engine that has this
-   * read-only copy open to hand it over
+   * read-only copy open to hand it over. [local]: take a host-run SSH session over onto this computer with the same id
    */
-  data class TakeOverSession(val sessionId: String?) : WebviewMsg
+  data class TakeOverSession(val sessionId: String?, val local: Boolean? = null) : WebviewMsg
   data class Dequeue(val sessionId: String, val id: String) : WebviewMsg
   data class SendQueued(val sessionId: String, val id: String) : WebviewMsg
   /** Steer a queued prompt into the running turn */
@@ -874,7 +874,7 @@ sealed interface WebviewMsg {
       is SelectAccount -> { opt("sessionId", m.sessionId); put("id", m.id) }
       is RefreshQuota -> { put("agent", m.agent); opt("sessionId", m.sessionId); m.manual?.let { put("manual", it) } }
       is Compact -> opt("sessionId", m.sessionId)
-      is TakeOverSession -> opt("sessionId", m.sessionId)
+      is TakeOverSession -> { opt("sessionId", m.sessionId); m.local?.let { put("local", it) } }
       is Dequeue -> { put("sessionId", m.sessionId); put("id", m.id) }
       is SendQueued -> { put("sessionId", m.sessionId); put("id", m.id) }
       is SteerQueued -> { put("sessionId", m.sessionId); put("id", m.id); opt("clientId", m.clientId) }
