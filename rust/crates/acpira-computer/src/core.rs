@@ -124,10 +124,9 @@ pub trait Platform {
   fn settle(&self, app: &App, mark: u64, step: &Step) -> Settled;
   /// Carries out one step. Never a `Wait`.
   fn step(&mut self, scene: &Scene<Self::Elem>, step: &Step) -> Result<(), String>;
-  /// Gives the front back to the user's app when the target brought itself forward on the step just run; `true`
-  /// when it had to. A driver never asks for the front itself.
-  fn keep_front(&mut self, _app: &App) -> bool {
-    false
+  /// If the target became frontmost, end the batch and say how the driver handled the switch.
+  fn keep_front(&mut self, _app: &App) -> Option<&'static str> {
+    None
   }
   fn picture(&mut self, window: &Window<Self::Elem>) -> Result<Shot, String>;
   /// Requests beyond the four, for test benches. `scene` is there when the request names an app. `None` for a request
@@ -359,11 +358,11 @@ impl<P: Platform> Driver<P> {
     let (mut failure, mut restless) = (None, false);
     // The first step on which the app came to the front by itself
     let mut forward = None;
-    // Named from the outline the steps were written against, before they change it
-    let did = did_line(scene(&self.known, &target).rows, &steps);
+    let mut attempted = 0;
     // The batch's last step that lands somewhere is the agent's own pointer's; the ones before it are clones'.
     let last_placed = steps.iter().rposition(placed);
     for (index, step) in steps.iter().enumerate() {
+      attempted = index + 1;
       let at = Instant::now();
       if let Step::Wait { ms } = step {
         sleep(Duration::from_millis(*ms));
@@ -385,8 +384,12 @@ impl<P: Platform> Driver<P> {
         events += settled.events;
         restless |= settled.timed_out;
       }
-      if self.platform.keep_front(&target.app) {
-        forward.get_or_insert(index + 1);
+      if let Some(note) = self.platform.keep_front(&target.app) {
+        forward = Some((index + 1, note));
+        if attempted < steps.len() {
+          failure.get_or_insert_with(|| "remaining steps skipped to avoid taking the front again".into());
+        }
+        break;
       }
       if failure.is_some() {
         break;
@@ -394,13 +397,14 @@ impl<P: Platform> Driver<P> {
     }
 
     let at = Instant::now();
+    let did = did_line(scene(&self.known, &target).rows, &steps[..attempted]);
     self.refresh(&mut target);
     let mut text = format!("# {done}/{} steps, {:.0} ms\n{did}", steps.len(), ms(started.elapsed()));
     if let Some(error) = &failure {
       text.push_str(&format!("! {error}\n"));
     }
-    if let Some(step) = forward {
-      text.push_str(&format!("! {} brought itself to the front on step {step}; the front was given back to the app the user works in. Reach the goal without that step when there is another way\n", target.app.name));
+    if let Some((step, note)) = forward {
+      text.push_str(&format!("! {} came to the front on step {step}; {note}. Do not repeat that step; use a background action instead\n", target.app.name));
     }
     if restless {
       text.push_str("! the app was still changing when this was read; observe again for the final state\n");

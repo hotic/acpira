@@ -5,7 +5,9 @@
 //! of one per attribute, which is what keeps a window read in the tens of
 //! milliseconds.
 
-use core_foundation::base::TCFType;
+use core_foundation::base::{CFType, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation_sys::base::CFRange;
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation_sys::array::{
   CFArrayCreate, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex, CFArrayRef,
@@ -52,6 +54,7 @@ pub struct CGSize {
 
 const AX_VALUE_POINT: u32 = 1;
 const AX_VALUE_SIZE: u32 = 2;
+const AX_VALUE_RANGE: u32 = 4;
 const AX_VALUE_ERROR: u32 = 5;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -61,6 +64,7 @@ unsafe extern "C" {
   static kAXTrustedCheckOptionPrompt: CFStringRef;
   fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
   fn AXUIElementGetTypeID() -> CFTypeID;
+  fn AXUIElementCopyElementAtPosition(app: AXUIElementRef, x: f32, y: f32, elem: *mut AXUIElementRef) -> AXError;
   fn AXUIElementCopyMultipleAttributeValues(
     element: AXUIElementRef,
     attributes: CFArrayRef,
@@ -72,6 +76,8 @@ unsafe extern "C" {
     attribute: CFStringRef,
     value: *mut CFTypeRef,
   ) -> AXError;
+  fn AXUIElementCopyParameterizedAttributeValue(element: AXUIElementRef, name: CFStringRef, parameter: CFTypeRef, result: *mut CFTypeRef) -> AXError;
+  fn AXValueCreate(kind: u32, value: *const c_void) -> AXValueRef;
   fn AXUIElementSetAttributeValue(
     element: AXUIElementRef,
     attribute: CFStringRef,
@@ -99,13 +105,14 @@ unsafe extern "C" {
   fn _AXUIElementGetWindow(element: AXUIElementRef, window: *mut u32) -> AXError;
 }
 
-/// Whether this process may use the accessibility API. With `prompt`, macOS
-/// shows its own dialog naming the responsible app when it may not.
-pub fn trusted(prompt: bool) -> bool {
-  if !prompt {
-    // SAFETY: a plain query with no arguments.
-    return unsafe { AXIsProcessTrusted() } != 0;
-  }
+/// Passive check for all driver requests, including the first one in a fresh process.
+pub fn trusted() -> bool {
+  // SAFETY: a plain query with no arguments.
+  unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Only the explicit setup command should ask macOS to display its permission dialog.
+pub fn request_access() -> bool {
   // SAFETY: the key is a framework constant; the dictionary lives for the call.
   unsafe {
     let key = CFString::wrap_under_get_rule(kAXTrustedCheckOptionPrompt);
@@ -162,6 +169,7 @@ pub enum Value {
   Elems(Vec<Elem>),
   Point(CGPoint),
   Size(CGSize),
+  Range(CFRange),
   Other,
 }
 
@@ -228,6 +236,31 @@ impl Elem {
     }
   }
 
+  /// WebKit edits this element's range and dispatches the page's input event in one call, without posted keys.
+  pub fn replace_text(&self, range: CFRange, text: &str) -> Result<(), String> {
+    // SAFETY: AXValueCreate copies the CFRange; the result follows the create rule.
+    let range = unsafe { AXValueCreate(AX_VALUE_RANGE, (&raw const range).cast()) };
+    if range.is_null() {
+      return Err("could not create the text range".into());
+    }
+    // SAFETY: the non-null AXValue is a +1 CF object; the wrapper releases it.
+    let range = unsafe { CFType::wrap_under_create_rule(range.cast()) };
+    let parameter = CFDictionary::from_CFType_pairs(&[
+      (CFString::from_static_string("AXReplacementRange"), range),
+      (CFString::from_static_string("AXReplacementText"), CFString::new(text).as_CFType()),
+    ]);
+    let name = CFString::from_static_string("AXReplaceRangeWithText");
+    let mut result = std::ptr::null();
+    // SAFETY: the parameters live for the call; any returned value is +1.
+    let status = unsafe { AXUIElementCopyParameterizedAttributeValue(self.0, name.as_concrete_TypeRef(), parameter.as_CFTypeRef(), &mut result) };
+    let accepted = matches!(decode(result), Some(Value::Bool(true)));
+    if !result.is_null() {
+      // SAFETY: balances CopyParameterizedAttributeValue after decoding the borrowed result.
+      unsafe { CFRelease(result) };
+    }
+    if status == AX_OK && accepted { Ok(()) } else { Err(format!("the field did not confirm a background text edit (AX {status}); observe before trying another action")) }
+  }
+
   pub fn set_bool(&self, attribute: &CFString, on: bool) -> AXError {
     let value = if on {
       core_foundation::boolean::CFBoolean::true_value()
@@ -243,6 +276,18 @@ impl Elem {
   pub fn perform(&self, action: &CFString) -> AXError {
     // SAFETY: live element and action name.
     unsafe { AXUIElementPerformAction(self.0, action.as_concrete_TypeRef()) }
+  }
+
+  /// Hit-test only this app, not the user's covering window. A sibling window of the app can still win the hit.
+  pub fn at(&self, x: f64, y: f64) -> Option<Elem> {
+    let mut elem = std::ptr::null();
+    // SAFETY: a live application and an out-pointer; the Copy call gives the returned Elem its retain.
+    let status = unsafe { AXUIElementCopyElementAtPosition(self.0, x as f32, y as f32, &mut elem) };
+    (status == AX_OK && !elem.is_null()).then(|| Elem(elem))
+  }
+
+  pub fn in_window(&self, window: &Elem) -> bool {
+    self == window || matches!(self.get(&CFString::from_static_string("AXWindow")), Some(Value::Elems(found)) if found.first() == Some(window))
   }
 
   /// The WindowServer window id of this element's window.
@@ -294,6 +339,10 @@ fn decode(item: CFTypeRef) -> Option<Value> {
     if kind == AXValueGetTypeID() {
       return match AXValueGetType(item.cast()) {
         AX_VALUE_ERROR => None,
+        AX_VALUE_RANGE => {
+          let mut range = CFRange::init(0, 0);
+          (AXValueGetValue(item.cast(), AX_VALUE_RANGE, (&raw mut range).cast()) != 0).then_some(Value::Range(range))
+        },
         AX_VALUE_POINT => {
           let mut point = CGPoint::default();
           AXValueGetValue(item.cast(), AX_VALUE_POINT, (&raw mut point).cast());

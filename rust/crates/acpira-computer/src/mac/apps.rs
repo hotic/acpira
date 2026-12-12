@@ -63,23 +63,34 @@ pub fn activate(pid: i32) {
 /// Chromium and Electron apps insert typed text only into the window AppKit considers key, and publish their web
 /// content to accessibility only when asked.
 pub fn is_chromium(app: &App) -> bool {
-  const KNOWN: &[&str] = &["com.google.chrome", "org.chromium.", "com.microsoft.edgemac", "com.brave.browser", "company.thebrowser.browser", "com.vivaldi.", "com.operasoftware."];
-  let bundle = app.bundle.to_lowercase();
-  if KNOWN.iter().any(|known| bundle.starts_with(known)) {
+  if is_chromium_browser(app) {
     return true;
   }
   let frameworks = std::path::Path::new(&app.path).join("Contents/Frameworks");
   frameworks.join("Electron Framework.framework").exists() || frameworks.join("Chromium Embedded Framework.framework").exists()
 }
 
+pub fn is_chromium_browser(app: &App) -> bool {
+  const KNOWN: &[&str] = &["com.google.chrome", "org.chromium.", "com.microsoft.edgemac", "com.brave.browser", "company.thebrowser.browser", "com.vivaldi.", "com.operasoftware."];
+  let bundle = app.bundle.to_lowercase();
+  KNOWN.iter().any(|known| bundle.starts_with(known))
+}
+
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
   fn CGSessionCopyCurrentDictionary() -> *const c_void;
+  fn CGEventSourceCounterForEventType(state: i32, kind: u32) -> u32;
   fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut AnyObject;
   fn CGRectMakeWithDictionaryRepresentation(dict: *mut AnyObject, rect: *mut super::overlay::Rect) -> bool;
   static kCGWindowBounds: *mut AnyObject;
   static kCGWindowIsOnscreen: *mut AnyObject;
   fn CGWindowListCreate(option: u32, relative_to: u32) -> *const c_void;
+}
+
+/// HID event counts only, never keys or positions. Input during a step may be the user intentionally switching apps.
+pub fn input_stamp() -> [u32; 6] {
+  // SAFETY: query kCGEventSourceStateHIDSystemState for left/right/other mouse down, key down, flags and scroll.
+  [1, 3, 25, 10, 12, 22].map(|kind| unsafe { CGEventSourceCounterForEventType(1, kind) })
 }
 
 /// Live WindowServer bounds, including a covered window but excluding hidden, minimized and off-Space windows.

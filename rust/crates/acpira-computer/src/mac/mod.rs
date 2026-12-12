@@ -8,6 +8,7 @@ mod input;
 mod menu;
 mod overlay;
 mod private;
+mod safari;
 mod settle;
 mod tree;
 
@@ -15,9 +16,9 @@ use serde_json::json;
 
 pub fn run(args: &[String]) -> i32 {
   match args.first().map(String::as_str) {
-    Some("check") => println!("{}", json!({"accessibility": ax::trusted(false), "screen_recording": capture::allowed(false)})),
+    Some("check") => println!("{}", json!({"accessibility": ax::trusted(), "screen_recording": capture::allowed(false)})),
     // macOS shows its dialog naming the app this process is attributed to.
-    Some("prompt") => println!("{}", json!({"accessibility": ax::trusted(true)})),
+    Some("prompt") => println!("{}", json!({"accessibility": ax::request_access()})),
     Some("prompt-screen") => println!("{}", json!({"screen_recording": capture::allowed(true)})),
     Some("serve") => {
       if args.iter().any(|arg| arg == "--no-overlay") {

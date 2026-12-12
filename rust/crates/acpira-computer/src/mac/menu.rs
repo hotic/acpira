@@ -70,6 +70,23 @@ fn matches(shortcut: &Shortcut, combo: &Combo) -> bool {
   }
 }
 
+pub fn refused_key(combo: &Combo, background_browser: bool) -> Option<&'static str> {
+  refused_item(&Shortcut { character: combo.character, virtual_key: Some(combo.code), flags: combo.flags & !input::FUNCTION }, background_browser)
+}
+
+fn refused_item(shortcut: &Shortcut, background_browser: bool) -> Option<&'static str> {
+  // Menu titles are localized. Some apps supply only the ANSI virtual key instead of a shortcut character.
+  let key = shortcut.character.map(|c| c.to_ascii_lowercase()).or_else(|| match shortcut.virtual_key? {
+    0x04 => Some('h'), 0x11 => Some('t'), 0x2D => Some('n'), 0x1F => Some('o'), 0x23 => Some('p'), 0x01 => Some('s'), _ => None,
+  });
+  if shortcut.flags == (input::CMD | input::ALT) && key == Some('h') {
+    return Some("Hide Others would hide windows outside the target app");
+  }
+  let new_surface = matches!(key, Some('t' | 'n')) && matches!(shortcut.flags & !input::SHIFT, input::CMD);
+  let dialog = shortcut.flags == input::CMD && matches!(key, Some('o' | 'p' | 's'));
+  (background_browser && (new_surface || dialog)).then_some("this browser command can bring a window or dialog forward; use the existing page in the background")
+}
+
 /// Why a menu item was not pressed. A background app reports the items that act on its key window (Undo, Select
 /// All) as disabled: the caller tries those again once the app believes it is active.
 #[derive(Debug, PartialEq)]
@@ -147,17 +164,17 @@ impl Menus {
       return Err("the app has no menu bar".into());
     };
     let bar = bars.first().and_then(|bar| self.item(bar)).ok_or("the app's menu bar could not be read")?;
-    Ok(bar.children.iter().filter_map(|child| self.item(child)).collect())
+    // The first entry is the system's Apple menu. Exclude it from execution as well as from the displayed titles.
+    Ok(bar.children.iter().skip(1).filter_map(|child| self.item(child)).collect())
   }
 
   /// The titles of the menu bar, for an app that shows no window.
   pub fn titles(&self, app: &Elem) -> Vec<String> {
-    // The first entry is the Apple menu, which belongs to the system.
-    self.bar(app).map(|items| items.into_iter().skip(1).map(|item| item.title).filter(|title| !title.is_empty()).collect()).unwrap_or_default()
+    self.bar(app).map(|items| items.into_iter().map(|item| item.title).filter(|title| !title.is_empty()).collect()).unwrap_or_default()
   }
 
   /// Presses the item at `path` (`File > Save As…`). An unknown segment answers with what that level offers.
-  pub fn press_path(&self, app: &Elem, path: &str) -> Result<(), Refusal> {
+  pub fn press_path(&self, app: &Elem, path: &str, background_browser: bool) -> Result<(), Refusal> {
     let segments = path_segments(path);
     if segments.is_empty() {
       return Err("menu needs a path such as \"File > Save\"".into());
@@ -181,6 +198,9 @@ impl Menus {
       found = Some(item);
     }
     let item = found.ok_or("menu needs a path")?;
+    if let Some(reason) = item.shortcut.as_ref().and_then(|s| refused_item(s, background_browser)) {
+      return Err(reason.into());
+    }
     self.press_item(&item)
   }
 
@@ -240,6 +260,17 @@ mod tests {
     let back = Shortcut { character: None, virtual_key: Some(0x7B), flags: input::CMD };
     assert!(matches(&back, &input::parse_combo("cmd+left")?));
     assert!(!matches(&back, &input::parse_combo("cmd+right")?));
+    Ok(())
+  }
+
+  #[test]
+  fn browser_open_commands_match_keys_and_localized_menu_shortcuts() -> Result<(), String> {
+    for (keys, expected) in [("cmd+t", true), ("cmd+shift+n", true), ("cmd+s", true), ("cmd+o", true), ("cmd+p", true), ("cmd+r", false), ("alt+cmd+h", true), ("ctrl+t", false), ("cmd+alt+t", false)] {
+      let combo = input::parse_combo(keys)?;
+      assert_eq!(refused_key(&combo, true).is_some(), expected);
+      assert_eq!(refused_key(&combo, false).is_some(), keys == "alt+cmd+h");
+      assert_eq!(refused_item(&Shortcut { character: None, virtual_key: Some(combo.code), flags: combo.flags }, true).is_some(), expected);
+    }
     Ok(())
   }
 

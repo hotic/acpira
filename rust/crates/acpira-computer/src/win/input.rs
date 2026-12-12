@@ -4,25 +4,20 @@
 //! Posted messages are what Windows offers for this and not every toolkit reads them: classic controls, Chromium,
 //! Qt and WPF take them; WinUI and packaged apps take their input another way and ignore them. The elements' own
 //! actions (`uia.rs`) come first for that reason.
-//!
-//! The one exception is keys for the window the user is already in: those go through the input stream, where every
-//! toolkit takes them.
 
-use super::apps::{children, class_of, handle, owner_of};
+use super::apps::{children, class_of, front_window, handle, owner_of};
 use crate::steps::Button;
 use std::thread::sleep;
 use std::time::Duration;
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{MapWindowPoints, ScreenToClient};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, SetKeyboardState, VIRTUAL_KEY};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetKeyboardState, MAPVK_VK_TO_VSC, MapVirtualKeyW, SetKeyboardState};
 use windows::Win32::UI::WindowsAndMessaging::{
   CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GUITHREADINFO, GWL_STYLE, GetDlgCtrlID, GetGUIThreadInfo, GetParent, GetWindowLongPtrW, IsChild, IsWindowVisible, IsZoomed, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_RESTORE, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_CHAR, WM_COMMAND, WM_KEYDOWN,
   WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_DISABLED,
 };
 
-/// ASCII "ACPR": lets input monitors tell the driver's keys from the user's.
-const MARKER: usize = 0x4143_5052;
 const BETWEEN_CLICKS: Duration = Duration::from_millis(16);
 const BETWEEN_SCROLLS: Duration = Duration::from_millis(8);
 /// How long modifiers read as held after a shortcut is posted: the app takes the keys on a later pass of its loop.
@@ -241,10 +236,13 @@ pub fn wheel(top: isize, at: (i32, i32), down: i32, right: i32) -> Result<(), St
 /// in another of its windows, where posted keys would land instead.
 pub fn focus_of(top: isize) -> Option<(isize, u32)> {
   let (_, thread) = owner_of(top);
+  if thread == 0 {
+    return None; // GetGUIThreadInfo(0) would query the user's foreground thread.
+  }
   let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
   // SAFETY: the struct carries its size and outlives the call.
   if unsafe { GetGUIThreadInfo(thread, &raw mut info) }.is_err() {
-    return Some((top, thread));
+    return None;
   }
   let (active, focus) = (info.hwndActive.0 as isize, info.hwndFocus.0 as isize);
   if active != 0 && active != top {
@@ -304,12 +302,20 @@ fn with_modifiers(thread: u32, held: &[u16], send: impl FnOnce() -> Result<(), S
   if held.is_empty() && !user_holds {
     return send();
   }
+  if owner_of(front_window()).1 == thread {
+    return Err("cannot override the foreground thread's keyboard state; use the control or a menu item instead".into());
+  }
   // SAFETY: plain calls; the keyboard state is a 256-byte table, restored before the threads part again.
   unsafe {
     let own = GetCurrentThreadId();
-    let joined = thread != 0 && thread != own && AttachThreadInput(own, thread, true).as_bool();
+    if thread == 0 || thread == own || !AttachThreadInput(own, thread, true).as_bool() {
+      return Err("cannot isolate modifiers for the target thread; no keys posted".into());
+    }
     let mut saved = [0u8; 256];
-    let read = GetKeyboardState(&mut saved).is_ok();
+    if GetKeyboardState(&mut saved).is_err() {
+      let _ = AttachThreadInput(own, thread, false);
+      return Err("cannot read the target thread's keyboard state; no keys posted".into());
+    }
     let mut state = saved;
     for key in MODIFIERS {
       state[usize::from(key)] &= !0x80;
@@ -317,18 +323,16 @@ fn with_modifiers(thread: u32, held: &[u16], send: impl FnOnce() -> Result<(), S
     for key in held {
       state[usize::from(*key)] |= 0x80;
     }
-    if read {
-      let _ = SetKeyboardState(&state);
-    }
-    let sent = send();
-    // The app reads the keys on a later pass of its loop.
-    sleep(HELD);
-    if read {
+    let sent = if SetKeyboardState(&state).is_ok() {
+      let sent = send();
+      // The app reads the keys on a later pass of its loop.
+      sleep(HELD);
       let _ = SetKeyboardState(&saved);
-    }
-    if joined {
-      let _ = AttachThreadInput(own, thread, false);
-    }
+      sent
+    } else {
+      Err("cannot isolate modifiers for the target thread; no keys posted".into())
+    };
+    let _ = AttachThreadInput(own, thread, false);
     sent
   }
 }
@@ -431,58 +435,6 @@ pub fn press_button(button: isize) -> bool {
   }
   // BN_CLICKED is 0, so the word above the control's id stays empty.
   post(parent.0 as isize, WM_COMMAND, id as u16 as usize, LPARAM(button)).is_ok()
-}
-
-fn key_input(key: u16, unit: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
-  INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(key), wScan: unit, dwFlags: flags, time: 0, dwExtraInfo: MARKER } } }
-}
-
-fn send(inputs: &[INPUT]) -> Result<(), String> {
-  // One call per batch: the system inserts a batch whole, so the user's own keys cannot fall into the middle of it.
-  for batch in inputs.chunks(256) {
-    // SAFETY: the slice outlives the call and each entry has the size passed.
-    if unsafe { SendInput(batch, size_of::<INPUT>() as i32) } as usize != batch.len() {
-      return Err("the system did not take the keys (another program is blocking input)".into());
-    }
-  }
-  Ok(())
-}
-
-/// Presses a key combination in the window the user is in.
-pub fn send_keys(combo: &Combo, repeat: u16) -> Result<(), String> {
-  let held: Vec<u16> = [(combo.ctrl, VK_CONTROL), (combo.shift, VK_SHIFT), (combo.alt, VK_ALT)].into_iter().filter(|(on, _)| *on).map(|(_, key)| key).collect();
-  let flags = if combo.extended { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
-  let mut inputs: Vec<INPUT> = held.iter().map(|key| key_input(*key, 0, KEYBD_EVENT_FLAGS(0))).collect();
-  for _ in 0..repeat.max(1) {
-    inputs.push(key_input(combo.key, 0, flags));
-    inputs.push(key_input(combo.key, 0, flags | KEYEVENTF_KEYUP));
-  }
-  inputs.extend(held.iter().rev().map(|key| key_input(*key, 0, KEYEVENTF_KEYUP)));
-  send(&inputs)
-}
-
-/// Types text in the window the user is in, as the characters themselves.
-pub fn send_text(text: &str) -> Result<(), String> {
-  let mut inputs = Vec::new();
-  for c in text.chars() {
-    let key = match c {
-      '\r' => continue,
-      '\n' => Some(VK_RETURN),
-      '\t' => Some(VK_TAB),
-      _ => None,
-    };
-    if let Some(key) = key {
-      inputs.push(key_input(key, 0, KEYBD_EVENT_FLAGS(0)));
-      inputs.push(key_input(key, 0, KEYEVENTF_KEYUP));
-    } else {
-      let mut units = [0u16; 2];
-      for unit in c.encode_utf16(&mut units) {
-        inputs.push(key_input(0, *unit, KEYEVENTF_UNICODE));
-        inputs.push(key_input(0, *unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-      }
-    }
-  }
-  send(&inputs)
 }
 
 #[cfg(test)]

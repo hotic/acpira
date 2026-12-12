@@ -83,6 +83,7 @@ pub fn set_window_location(event: *mut c_void, x: f64, y: f64) -> Result<(), Str
 /// While this lives, the target app believes it is active with `window` as its key window. The window server's front
 /// app, the z-order and the Space do not change, and the user's app never resigns key or active.
 pub struct SyntheticFocus {
+  pid: i32,
   psn: [u8; 8],
   window: u32,
 }
@@ -96,7 +97,10 @@ impl SyntheticFocus {
     if status != 0 {
       return Err(format!("the window server does not know process {pid} ({status})"));
     }
-    let focus = SyntheticFocus { psn, window };
+    if front_pid().is_none_or(|front| front == pid) {
+      return Err("cannot give a window background focus while it may be in front".into());
+    }
+    let focus = SyntheticFocus { pid, psn, window };
     focus.post(&activation(window, true))?;
     Ok(focus)
   }
@@ -127,8 +131,10 @@ impl SyntheticFocus {
 
 impl Drop for SyntheticFocus {
   fn drop(&mut self) {
-    // The app must never be left believing it is active.
-    let _ = self.post(&activation(self.window, false));
+    // A real activation during the step supersedes the synthetic one. Do not tell the user's app it lost focus.
+    if front_pid() != Some(self.pid) {
+      let _ = self.post(&activation(self.window, false));
+    }
   }
 }
 

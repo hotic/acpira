@@ -5,11 +5,11 @@
 
 use super::ax::{self, Attrs, Elem, Value};
 use super::input;
-use super::menu::Menus;
+use super::menu::{self, Menus};
 use super::private::{self, SyntheticFocus};
 use super::settle::Watch;
 use super::tree::Ax;
-use super::{apps, capture, overlay};
+use super::{apps, capture, overlay, safari};
 use crate::apps::{App, identity};
 use crate::core::{Platform, Scene, Target, Window};
 use crate::picture::Shot;
@@ -83,7 +83,19 @@ pub struct Mac {
   menus: Menus,
   apps: HashMap<i32, AppState>,
   /// The app in front when the step under way began, when that is not the target: who gets the front back.
-  user_front: Option<i32>,
+  user_front: Option<(i32, [u32; 6])>,
+}
+
+/// AppKit's isActive snapshot at request start is not authority to post input after a wait or window switch.
+fn check_front(app: &App, front: Option<i32>) -> Result<(), String> {
+  match front {
+    Some(pid) if (pid == app.pid) == app.frontmost => Ok(()),
+    _ => Err("the foreground changed or could not be verified; observe the target before continuing".into()),
+  }
+}
+
+fn background_browser(app: &App) -> bool {
+  !app.frontmost && (safari::is_safari(app) || apps::is_chromium_browser(app))
 }
 
 impl Mac {
@@ -225,8 +237,52 @@ impl Mac {
     Ok((input::Target { pid: target.app.pid, window: id, origin: (window.frame.x, window.frame.y), frontmost: target.app.frontmost }, window.frame))
   }
 
+  /// Background browser clicks by position require a live hit in the page. Native buttons such as New Tab can
+  /// activate the browser even via AXPress. Other native refs (e.g. items in a select popup) keep their AX action.
+  fn browser_click(&self, scene: &MacScene, place: &Place, point: Option<(f64, f64)>) -> Result<bool, String> {
+    if !background_browser(&scene.target.app) {
+      return Ok(true);
+    }
+    let window = scene.target.window().ok_or("a browser click needs a window")?;
+    let elem = match place {
+      Place::Ref(reference) => scene.elem(reference)?.clone(),
+      Place::At(..) => {
+        let (x, y) = point.ok_or("no point in the browser window")?;
+        if self.frame_of(&window.elem) != Some(window.frame) {
+          return Err("the browser window moved; take another picture before clicking".into());
+        }
+        self.app_elem(scene.target.app.pid)?.at(x, y).ok_or("cannot identify the target under this point; use a page element's ref")?
+      }
+    };
+    if !elem.in_window(&window.elem) {
+      return Err("the browser element could not be located in the requested window".into());
+    }
+    let role = CFString::from_static_string("AXRole");
+    let parent = CFString::from_static_string("AXParent");
+    let mut node = elem;
+    let mut button = false;
+    for _ in 0..64 {
+      let Some(Value::Text(name)) = node.get(&role) else { break };
+      if name == WEB_AREA {
+        return Ok(true);
+      }
+      button |= matches!(name.as_str(), "AXButton" | "AXMenuButton" | "AXPopUpButton");
+      if node == window.elem {
+        if !button && matches!(place, Place::Ref(_)) {
+          return Ok(false); // Semantic action only; no raw event on the browser frame.
+        }
+        break;
+      }
+      let Some(Value::Elems(parents)) = node.get(&parent) else { break };
+      let Some(next) = parents.into_iter().next() else { break };
+      node = next;
+    }
+    Err("a background browser click must not press an unidentified target or native browser button; use a page element instead".into())
+  }
+
   fn click(&mut self, scene: &MacScene, place: &Place, button: Button, count: u8) -> Result<(), String> {
     let point = self.screen_point(scene, place);
+    let may_post = self.browser_click(scene, place, point.as_ref().ok().copied())?;
     self.point_out(scene, point.as_ref().ok().copied(), true);
     if let Place::Ref(reference) = place
       && count <= 1
@@ -244,6 +300,9 @@ impl Mac {
       if button == Button::Left && reference.starts_with('t') && elem.set_bool(&self.names.focused, true) == ax::AX_OK {
         return Ok(());
       }
+    }
+    if !may_post {
+      return Err("this browser control has no suitable background action; no pointer event posted".into());
     }
     let (x, y) = point?;
     let (pointer, frame) = self.pointer_target(scene.target, "a click")?;
@@ -264,6 +323,7 @@ impl Mac {
     if target.app.hidden {
       return Err(format!("{} is hidden, so {what} cannot reach it: show it first", target.app.name));
     }
+    check_front(&target.app, private::front_pid())?;
     let focus = SyntheticFocus::begin(target.app.pid, id)?;
     focus.make_key()?;
     // The app takes the records on a later pass of its event loop; its own focused window is the proof. A key that
@@ -275,6 +335,7 @@ impl Mac {
       }
       sleep(Duration::from_millis(4));
     }
+    check_front(&target.app, private::front_pid())?;
     let out = run();
     // Keys are taken asynchronously: the app must still believe it has focus when it reads them.
     sleep(Duration::from_millis(30));
@@ -293,24 +354,33 @@ impl Mac {
   /// Runs `send`, which posts key events to the app, so that the events are used and land in the target window.
   /// AppKit takes posted keys in the background as it is, in its key window. Chromium and Electron insert typed text
   /// only while they believe they are active, and so do the commands a shortcut stands for (`active`).
-  fn with_keys(&self, target: &MacTarget, active: bool, send: impl FnOnce()) -> Result<(), String> {
-    if target.window().is_none() {
-      send();
-      return Ok(());
-    }
-    let lands = target.windows.len() == 1 || self.is_key(target);
+  fn with_keys(&self, target: &MacTarget, active: bool, field: Option<&Elem>, post: impl FnOnce()) -> Result<(), String> {
+    let window = target.window().ok_or("cannot post keys without a target window")?;
+    let app = self.app_elem(target.app.pid)?;
+    let lands = || match app.get(&self.names.focused_window) {
+      Some(Value::Elems(found)) if !found.is_empty() => found.first() == Some(&window.elem),
+      // In the background some apps name no key window. Check the live list, not the one from the start of the batch.
+      _ => !target.app.frontmost && self.window_elems(&app).as_slice() == std::slice::from_ref(&window.elem),
+    };
+    let send = || {
+      if !lands() || field.is_some_and(|elem| !matches!(elem.get(&self.names.focused), Some(Value::Bool(true)))) {
+        return Err("the requested window or field does not have the app's keyboard focus; no keys posted".into());
+      }
+      check_front(&target.app, private::front_pid())?;
+      post();
+      Ok(())
+    };
+    let lands = lands();
     if target.app.frontmost {
       if !lands {
         return Err(format!("{} is the app the user is working in, in another window: keys would land there. Ask the user, or use elements' own actions", target.app.name));
       }
-      send();
-      return Ok(());
+      return send();
     }
     if lands && !self.chromium(target.app.pid) && !active {
-      send();
-      return Ok(());
+      return send();
     }
-    self.focused(target, "typing", send)
+    self.focused(target, "typing", send)?
   }
 
   fn value_text(&self, elem: &Elem) -> Option<String> {
@@ -322,19 +392,22 @@ impl Mac {
 
   fn type_text(&mut self, scene: &MacScene, on: Option<&str>, text: &str) -> Result<(), String> {
     let target = scene.target;
-    if let Some(reference) = on {
-      let elem = scene.elem(reference)?;
+    let field = on.map(|reference| scene.elem(reference)).transpose()?;
+    if let Some(elem) = field {
+      if !target.window().is_some_and(|window| elem.in_window(&window.elem)) {
+        return Err("the field is not in the requested window; observe it again".into());
+      }
       self.point_out(scene, self.frame_of(elem).map(|frame| frame.center()), false);
-      if elem.set_bool(&self.names.focused, true) == ax::AX_INVALID_ELEMENT {
-        return Err(format!("{reference} no longer exists; observe the window again"));
+      if !matches!(elem.get(&self.names.focused), Some(Value::Bool(true))) && elem.set_bool(&self.names.focused, true) != ax::AX_OK {
+        return Err("the requested field did not take focus; use its set action instead".into());
       }
       // Inserting at the caret through accessibility needs no focus at all. Chromium accepts the write and ignores it.
       if !self.chromium(target.app.pid) {
         let before = self.value_text(elem);
         if elem.set_text(&self.names.selected_text, text) == ax::AX_OK {
-          // A view that reports the same text after the write ignored it; one that reports none cannot be checked.
+          // An unchanged echo can also mean an asynchronous edit, or replacement by identical text: never replay it.
           match (before, self.value_text(elem)) {
-            (Some(before), Some(after)) if before == after && !text.is_empty() => {}
+            (Some(before), Some(after)) if before == after && !text.is_empty() => return Err("the field accepted the edit but its value did not change; observe before typing again".into()),
             _ => return Ok(()),
           }
         }
@@ -343,12 +416,15 @@ impl Mac {
       self.point_out(scene, None, false);
     }
     let pid = target.app.pid;
-    self.with_keys(target, false, || input::type_text(pid, text))
+    self.with_keys(target, false, field, || input::type_text(pid, text))
   }
 
   fn key(&mut self, scene: &MacScene, keys: &str, repeat: u16) -> Result<(), String> {
     let target = scene.target;
     let combo = input::parse_combo(keys)?;
+    if let Some(reason) = menu::refused_key(&combo, background_browser(&target.app)) {
+      return Err(reason.into());
+    }
     self.point_out(scene, None, false);
     // A command shortcut reaches the menus only of the front app: for any other app the menu item is pressed.
     let pid = target.app.pid;
@@ -374,9 +450,9 @@ impl Mac {
       if pressed == repeat {
         return Ok(());
       }
-      return self.with_keys(target, true, || input::press(pid, combo, repeat - pressed));
+      return self.with_keys(target, true, None, || input::press(pid, combo, repeat - pressed));
     }
-    self.with_keys(target, false, || input::press(pid, combo, repeat))
+    self.with_keys(target, false, None, || input::press(pid, combo, repeat))
   }
 
   fn scroll(&mut self, scene: &MacScene, place: Option<&Place>, down: i32, right: i32) -> Result<(), String> {
@@ -409,7 +485,7 @@ impl Platform for Mac {
   fn status(&self) -> Json {
     json!({
       "ok": true,
-      "accessibility": ax::trusted(false),
+      "accessibility": ax::trusted(),
       "screen_recording": capture::allowed(false),
       "locked": apps::screen_locked(),
       "macos": private::macos_major(),
@@ -418,12 +494,7 @@ impl Platform for Mac {
   }
 
   fn ready(&self) -> Result<(), String> {
-    if !ax::trusted(false) {
-      // The first refusal makes macOS show its own dialog, which names the app to allow and opens the right pane.
-      static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-      if !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-        ax::trusted(true);
-      }
+    if !ax::trusted() {
       return Err("Accessibility is not granted to the app that runs the agent. Ask the user to allow it in System Settings > Privacy & Security > Accessibility, then call again".into());
     }
     if apps::screen_locked() {
@@ -477,7 +548,7 @@ impl Platform for Mac {
   /// none at all.
   fn remark(&self, app: &App, rows: &[Row]) -> Option<&'static str> {
     (self.chromium(app.pid) && !rows.iter().any(|row| row.role == WEB_AREA))
-      .then_some("! the page's content is not in this outline: the app publishes none, or its window is fully covered and not being drawn. A picture (see) and clicks `at` a point still work")
+      .then_some("! the app publishes no page here, or its window is fully covered and not being drawn. Use a picture (see); a background browser click by position requires an identifiable page target")
   }
 
   fn windowless(&mut self, app: &App) -> String {
@@ -503,10 +574,13 @@ impl Platform for Mac {
 
   /// Some commands bring their app forward whatever delivers them: Chromium's New Tab asks to show its window. The
   /// driver cannot stop that, only undo it.
-  fn keep_front(&mut self, app: &App) -> bool {
-    let Some(user) = self.user_front.take() else { return false };
+  fn keep_front(&mut self, app: &App) -> Option<&'static str> {
+    let (user, stamp) = self.user_front.take()?;
     if private::front_pid() != Some(app.pid) {
-      return false;
+      return None;
+    }
+    if stamp != apps::input_stamp() {
+      return Some("input occurred during the step, so the foreground was left alone");
     }
     apps::activate(user);
     // The next step must not start while the target still is in front
@@ -514,12 +588,30 @@ impl Platform for Mac {
     while private::front_pid() == Some(app.pid) && started.elapsed() < HAND_BACK {
       sleep(Duration::from_millis(2));
     }
-    true
+    Some("asked the system to restore the previous app")
   }
 
   fn step(&mut self, scene: &MacScene, step: &Step) -> Result<(), String> {
     let target = scene.target;
-    self.user_front = private::front_pid().filter(|front| *front != target.app.pid);
+    let front = private::front_pid();
+    self.user_front = None;
+    check_front(&target.app, front)?;
+    if target.window().is_none() && background_browser(&target.app) && matches!(step, Step::Key { .. } | Step::Menu { .. }) {
+      return Err("this background browser has no target window; a menu or shortcut could open one in front".into());
+    }
+    self.user_front = front.filter(|front| *front != target.app.pid).map(|pid| (pid, apps::input_stamp()));
+    if !target.app.frontmost && safari::is_safari(&target.app) {
+      let edit = match step {
+        Step::Type { on, text } => Some((on.as_deref(), text, false)),
+        Step::Set { on, value } if on.starts_with('t') => Some((Some(on.as_str()), value, true)),
+        _ => None,
+      };
+      if let Some((on, text, whole)) = edit {
+        let field = safari::field(scene, &self.app_elem(target.app.pid)?, on)?;
+        self.point_out(scene, self.frame_of(&field).map(|frame| frame.center()), false);
+        return safari::edit(&field, text, whole);
+      }
+    }
     match step {
       Step::Click { place, button, count } => self.click(scene, place, *button, *count),
       Step::Type { on, text } => self.type_text(scene, on.as_deref(), text),
@@ -538,11 +630,11 @@ impl Platform for Mac {
         self.point_out(scene, None, false);
         let app = self.app_elem(target.app.pid)?;
         if self.commands_need_key(target) {
-          return self.focused(target, "this menu item", || self.menus.press_path(&app, path))?.map_err(|refusal| refusal.text);
+          return self.focused(target, "this menu item", || self.menus.press_path(&app, path, background_browser(&target.app)))?.map_err(|refusal| refusal.text);
         }
-        match self.menus.press_path(&app, path) {
+        match self.menus.press_path(&app, path, background_browser(&target.app)) {
           Err(refusal) if refusal.disabled && !target.app.frontmost && target.window().is_some() => {
-            self.focused(target, "this menu item", || self.menus.press_path(&app, path))?.map_err(|refusal| refusal.text)
+            self.focused(target, "this menu item", || self.menus.press_path(&app, path, background_browser(&target.app)))?.map_err(|refusal| refusal.text)
           }
           other => other.map_err(|refusal| refusal.text),
         }
@@ -581,5 +673,20 @@ impl Platform for Mac {
       ("frame" | "pointer" | "clone" | "hide", _) => Some(Ok(Self::overlay_op(request))),
       _ => None,
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_batch_must_not_reuse_its_old_foreground_route_after_a_switch() {
+    let mut app = App { pid: 10, name: "Test".into(), bundle: "example.test".into(), path: String::new(), frontmost: false, hidden: false, regular: true };
+    assert!(check_front(&app, Some(20)).is_ok());
+    assert!(check_front(&app, Some(10)).is_err());
+    app.frontmost = true;
+    assert!(check_front(&app, Some(20)).is_err());
+    assert!(check_front(&app, None).is_err());
   }
 }

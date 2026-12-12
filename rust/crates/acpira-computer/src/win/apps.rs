@@ -111,6 +111,16 @@ pub fn children(top: isize) -> Vec<isize> {
   handles
 }
 
+pub fn app_owner(hwnd: isize, class: &str) -> (u32, u32) {
+  if class == PACKAGED_FRAME {
+    // SAFETY: plain query with a static class name.
+    if let Ok(core) = unsafe { FindWindowExW(Some(handle(hwnd)), None, w!("Windows.UI.Core.CoreWindow"), PCWSTR::null()) } {
+      return owner_of(core.0 as isize);
+    }
+  }
+  owner_of(hwnd)
+}
+
 /// Every top-level window on screen, front to back.
 pub fn tops() -> Vec<Top> {
   let mut handles: Vec<isize> = Vec::new();
@@ -124,16 +134,10 @@ pub fn tops() -> Vec<Top> {
     if !visible || cloaked(hwnd) {
       continue;
     }
-    let (mut pid, mut thread) = owner_of(hwnd);
+    let class = class_of(hwnd);
+    let (pid, thread) = app_owner(hwnd, &class);
     if pid == own {
       continue;
-    }
-    let class = class_of(hwnd);
-    if class == PACKAGED_FRAME {
-      // SAFETY: plain query with a static class name.
-      if let Ok(core) = unsafe { FindWindowExW(Some(handle(hwnd)), None, w!("Windows.UI.Core.CoreWindow"), PCWSTR::null()) } {
-        (pid, thread) = owner_of(core.0 as isize);
-      }
     }
     let mut buffer = [0u16; 512];
     // SAFETY: the buffer outlives the call. For another process's window this reads the stored caption and sends

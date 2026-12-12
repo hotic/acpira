@@ -1,8 +1,7 @@
 //! Windows as a `Platform`.
 //!
 //! Reading and most acting go through UI Automation addressed to the target window; clicks by position, the wheel and
-//! keys are messages posted to it. None of it moves the user's pointer or changes the window they work in. Only keys
-//! for the window the user is already in go through the system's input.
+//! keys are messages posted to it. There is no fallback to the user's system-wide input stream.
 
 use super::apps::{self, Names, Top};
 use super::input::{self, Combo};
@@ -64,11 +63,12 @@ pub struct Win {
   /// The windows as last listed, front to back.
   tops: Vec<Top>,
   apps: HashMap<i32, State>,
+  background_step: bool,
 }
 
 impl Win {
   pub fn new(overlay: bool) -> Result<Win, String> {
-    Ok(Win { overlay, uia: Uia::new()?, watcher: Watcher::start(), names: Names::default(), tops: Vec::new(), apps: HashMap::new() })
+    Ok(Win { overlay, uia: Uia::new()?, watcher: Watcher::start(), names: Names::default(), tops: Vec::new(), apps: HashMap::new(), background_step: false })
   }
 
   /// The state kept for an app, built on first use.
@@ -176,15 +176,11 @@ impl Win {
     input::click(Self::surface_at(top, (x, y)), (x.round() as i32, y.round() as i32), button, count)
   }
 
-  /// Sends keys so that they land in the target window: through the system's input when the user is in that window,
-  /// which every toolkit reads, and as posted messages otherwise.
-  fn with_keys(&self, target: &WinTarget, post: impl FnOnce(isize, u32) -> Result<(), String>, send: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+  /// Send to a window handle even in the foreground. A check followed by SendInput races a window switch.
+  fn with_keys(&self, target: &WinTarget, post: impl FnOnce(isize, u32) -> Result<(), String>) -> Result<(), String> {
     let top = Self::on_screen(target, "typing")?;
-    let front = apps::front_window();
-    // A menu or a list of the window, open in front of it, is still the window as far as keys go.
-    let surface = front != 0 && !self.tops.iter().any(|other| other.hwnd == front && other.listed) && apps::owner_of(front).1 == apps::owner_of(top).1;
-    if front == top || surface {
-      return send();
+    if apps::app_owner(top, &apps::class_of(top)).0 != target.app.pid as u32 {
+      return Err("the window no longer belongs to the target".into());
     }
     match input::focus_of(top) {
       Some((window, thread)) => post(window, thread),
@@ -199,9 +195,8 @@ impl Win {
       // A classic edit control takes text at its caret by message, with neither focus nor keys.
       if let Some((edit, class)) = self.uia.native(elem)
         && input::is_edit(&class)
-        && input::replace_selection(edit, text)
       {
-        return Ok(());
+        return input::replace_selection(edit, text).then_some(()).ok_or_else(|| "the edit control did not confirm insertion; observe before retrying".into());
       }
       // Other fields offer only their whole value: the text goes to its end, where a caret usually is.
       if let Some(held) = self.uia.writable(elem) {
@@ -210,10 +205,13 @@ impl Win {
       // Anything else has to be clicked for the focus, then typed into.
       self.click(scene, &Place::Ref(reference.to_string()), Button::Left, 1)?;
       sleep(FOCUS);
+      if !self.uia.focused(elem) {
+        return Err("the requested field did not take keyboard focus; no text posted".into());
+      }
     } else {
       self.point_out(scene, None, false);
     }
-    self.with_keys(scene.target, |window, thread| input::post_text(window, thread, text), || input::send_text(text))
+    self.with_keys(scene.target, |window, thread| input::post_text(window, thread, text))
   }
 
   fn key(&mut self, scene: &WinScene, keys: &str, repeat: u16) -> Result<(), String> {
@@ -224,7 +222,6 @@ impl Win {
     // modifiers have to be faked.
     if combo.modified()
       && let Some(window) = scene.target.window()
-      && hwnd_of(window) != apps::front_window()
     {
       while repeat > 0 && menu::press_shortcut(hwnd_of(window), &combo)? {
         repeat -= 1;
@@ -233,7 +230,7 @@ impl Win {
         return Ok(());
       }
     }
-    self.with_keys(scene.target, |window, thread| input::post_keys(window, thread, &combo, repeat), || input::send_keys(&combo, repeat))
+    self.with_keys(scene.target, |window, thread| input::post_keys(window, thread, &combo, repeat))
   }
 
   fn scroll(&mut self, scene: &WinScene, place: Option<&Place>, down: i32, right: i32) -> Result<(), String> {
@@ -326,8 +323,16 @@ impl Platform for Win {
     state.stamp.settle(mark, QUIET, if state.chromium || posted { FIRST_ASYNC } else { FIRST }, MAX)
   }
 
+  fn keep_front(&mut self, app: &App) -> Option<&'static str> {
+    let front = apps::front_window();
+    (std::mem::take(&mut self.background_step) && front != 0 && apps::app_owner(front, &apps::class_of(front)).0 == app.pid as u32)
+      .then_some("the foreground was left alone")
+  }
+
   fn step(&mut self, scene: &WinScene, step: &Step) -> Result<(), String> {
     let target = scene.target;
+    let front = apps::front_window();
+    self.background_step = front != 0 && apps::app_owner(front, &apps::class_of(front)).0 != target.app.pid as u32;
     if self.out_of_reach(&target.app) {
       return Err(format!("{} runs as administrator and the agent's own app does not, so Windows drops what is sent to it. Ask the user to do this step", target.app.name));
     }
@@ -340,9 +345,8 @@ impl Platform for Win {
         // A classic edit control by message: its value pattern focuses it first and the window comes to the front.
         if let Some((edit, class)) = self.uia.native(elem)
           && input::is_edit(&class)
-          && input::replace_all(edit, value)
         {
-          return Ok(());
+          return input::replace_all(edit, value).then_some(()).ok_or_else(|| "the edit control did not confirm replacement; observe before retrying".into());
         }
         self.uia.set(elem, on, value)
       }

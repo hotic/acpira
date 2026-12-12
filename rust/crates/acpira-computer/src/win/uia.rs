@@ -297,6 +297,12 @@ impl Uia {
     rect_of(unsafe { element.CurrentBoundingRectangle() }.ok()?)
   }
 
+  pub fn focused(&self, elem: &Elem) -> bool {
+    let Ok(element) = self.live(elem) else { return false };
+    // SAFETY: query on the live element, not the cached outline from before the click.
+    unsafe { element.CurrentHasKeyboardFocus() }.is_ok_and(|focused| focused.as_bool())
+  }
+
   /// The element's own window, when it is a control with one (a classic edit box, a list), and that window's class.
   pub fn native(&self, elem: &Elem) -> Option<(isize, String)> {
     let element = self.live(elem).ok()?;
