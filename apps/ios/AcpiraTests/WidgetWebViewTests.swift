@@ -6,7 +6,7 @@ import WebKit
 
 // Real WKWebView integration tests run hosted inside Acpira.app so WebKit has a foreground UIWindowScene and an
 // attached UIWindow; running a detached WKWebView inside hostless SwiftPM xctest starved WebContent under CI load
-@Suite @MainActor struct WidgetWebViewTests {
+@Suite(.serialized) @MainActor struct WidgetWebViewTests {
   /// Forwards navigation callbacks to the real coordinator while surfacing load errors and transient WebContent exits
   @MainActor private final class NavigationProbe: NSObject, WKNavigationDelegate {
     let coordinator: WidgetWebView.Coordinator
@@ -142,7 +142,8 @@ import WebKit
 
     web.loadHTMLString(html, baseURL: nil)
     let deadline = ContinuousClock.now + .seconds(30)
-    while !fit.scaled, probe.failure == nil, ContinuousClock.now < deadline {
+    // Wait for both the fit state and the following height IPC message before asserting
+    while !(fit.scaled && reported > 0), probe.failure == nil, ContinuousClock.now < deadline {
       try? await Task.sleep(for: .milliseconds(50))
     }
 
