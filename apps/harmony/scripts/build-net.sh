@@ -32,13 +32,20 @@ triple() {
   esac
 }
 
-# Newer than the stamp: anything the library is built from (acpira-shared's i18n tables are read by none of it)
+# Newer than the stamp, missing an ABI, or needing a release `mobile` build over a local `dev` build.
+# Watch only the acpira-shared files acpira-mobile/acpira-net import (devices.rs, sidecar.rs).
 stale() {
   [ -f "$out/stamp" ] || return 0
+  if [ "$profile" = "mobile" ]; then
+    local built_profile
+    built_profile="$(sed -n 's/^profile=//p' "$out/meta" 2>/dev/null || echo mobile)"
+    [ "$built_profile" = "mobile" ] || return 0
+  fi
   for abi in "${abis[@]}"; do [ -f "$out/$abi/libacpira_mobile_ohos.so" ] || return 0; done
   [ -n "$(find "$rust/crates/acpira-mobile-ohos" "$rust/crates/acpira-mobile" "$rust/crates/acpira-net" \
-    "$rust/crates/acpira-shared" "$rust/patches" "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" -newer "$out/stamp" -type f \
-    -not -path '*/i18n/*' -not -path '*/target/*' -print -quit)" ]
+    "$rust/crates/acpira-shared/Cargo.toml" "$rust/crates/acpira-shared/src/devices.rs" "$rust/crates/acpira-shared/src/sidecar.rs" \
+    "$rust/patches" "$rust/Cargo.toml" "$rust/Cargo.lock" "$0" -newer "$out/stamp" -type f \
+    -not -path '*/target/*' -print -quit)" ]
 }
 
 mode="${1:-}"
@@ -83,6 +90,7 @@ for abi in "${abis[@]}"; do
     "$CARGO_TARGET_DIR/$(triple "$abi")/$dir/libacpira_mobile_ohos.so"
 done
 date -u +%Y-%m-%dT%H:%M:%SZ > "$stage/libs/stamp"
+printf 'profile=%s\nabis=%s\n' "$profile" "${abis[*]}" > "$stage/libs/meta"
 
 # Swapped in whole: a hvigor build running meanwhile sees the old output or the new one, never none
 rm -rf "$out.old"

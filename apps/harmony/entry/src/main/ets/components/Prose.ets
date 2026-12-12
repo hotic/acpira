@@ -197,6 +197,7 @@ export struct InlineText {
   @Param ink: ResourceColor = $r('app.color.fg1');
   @Param strongInk: ResourceColor = $r('app.color.fg_strong');
   @Param oneLine: boolean = false;
+  @Param textAlign: TextAlign = TextAlign.Start;
   @Param excerpt: ProseSelection | undefined = undefined;
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private controller: TextController = new TextController();
@@ -291,6 +292,7 @@ export struct InlineText {
     .fontWeight(this.weight)
     .fontColor(this.ink)
     .maxLines(this.oneLine ? 1 : WebMetrics.allLines)
+    .textAlign(this.textAlign)
     .fontFamily(this.excerpt?.mono === true ? 'monospace' : undefined)
     .copyOption(this.excerpt === undefined ? CopyOptions.LocalDevice : CopyOptions.None)
     .width(this.oneLine ? undefined : '100%')
@@ -438,9 +440,8 @@ export struct CodeSurface {
 }
 
 /**
- * A table (prose.css): the header on --hover, text-2 cells padded gap × pad on one line each, a hairline under every row
- * but the last, the frame rounded and ringed, at least the column's width and scrolling sideways when wider. Laid out by
- * column, each cell one line tall, so the rows line up across the columns
+ * Rows take their tallest wrapped cell. Short columns use their natural width; the whole table scrolls
+ * sideways once the prose columns reach the readable minimum (prose.css and the native phone clients).
  */
 @ComponentV2
 export struct ProseTable {
@@ -449,9 +450,11 @@ export struct ProseTable {
   @Param strongInk: ResourceColor = $r('app.color.fg_strong');
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
 
-  columnAlign(c: number): HorizontalAlign {
+  @Local viewport: number = 0;
+
+  columnAlign(c: number): TextAlign {
     const a = c < this.block.align.length ? this.block.align[c] : 'none';
-    return a === 'center' ? HorizontalAlign.Center : a === 'right' ? HorizontalAlign.End : HorizontalAlign.Start;
+    return a === 'center' ? TextAlign.Center : a === 'right' ? TextAlign.End : TextAlign.Start;
   }
 
   cell(r: number, c: number): MdInline[] {
@@ -505,36 +508,41 @@ export struct ProseTable {
     return c < this.measuredWidths.length ? this.measuredWidths[c] : 0;
   }
 
+  @Computed
+  get readingWidths(): number[] {
+    const floor = WebMetrics.tableReadingMin + Metrics.pad * 2;
+    const ideal = this.block.header.map((_: MdInline[], c: number): number =>
+      Math.min(this.columnWidth(c), Math.max(floor, this.viewport)));
+    const base = ideal.map((w: number): number => Math.min(w, floor));
+    const spare = Math.max(0, this.viewport - base.reduce((sum: number, w: number): number => sum + w, 0));
+    const flex = ideal.some((w: number): boolean => w > floor);
+    const weights = ideal.map((w: number, c: number): number => flex ? w - base[c] : Math.max(w, 1));
+    const total = weights.reduce((sum: number, w: number): number => sum + w, 0);
+    return base.map((w: number, c: number): number => w + spare * weights[c] / total);
+  }
+
   build() {
     Scroll() {
-      Row() {
-        ForEach(this.block.header, (h: MdInline[], c: number) => {
-          Column() {
-            ForEach(this.rowIndices, (r: number) => {
+      Column() {
+        ForEach(this.rowIndices, (r: number) => {
+          Row() {
+            ForEach(this.block.header, (h: MdInline[], c: number) => {
               Column() {
                 InlineText({
                   inlines: this.cell(r, c), fontSize: WebType.text2, lineHeight: WebType.text2Line,
                   weight: r === 0 ? FontWeight.Medium : FontWeight.Normal, ink: r === 0 ? $r('app.color.fg2') : this.ink,
-                  strongInk: this.strongInk, oneLine: true, onScreenshot: this.onScreenshot
+                  strongInk: this.strongInk, textAlign: this.columnAlign(c), onScreenshot: this.onScreenshot
                 })
               }
-              .alignItems(this.columnAlign(c))
-              .justifyContent(FlexAlign.Center)
-              .padding({ left: Metrics.pad, right: Metrics.pad })
-              .height(WebType.text2Line + Metrics.gap * 2)
-              .width('100%')
-              .backgroundColor(r === 0 ? $r('app.color.hover') : Color.Transparent)
-              .border({
-                width: { bottom: r < this.block.rows.length ? Metrics.hairline : 0 },
-                color: { bottom: $r('app.color.line') }
-              })
-            }, (r: number) => `${r}`)
+              .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.gap, bottom: Metrics.gap })
+              .width(this.readingWidths[c])
+            }, (h: MdInline[], c: number) => `${c}:${plainInline(h)}`)
           }
-          .width(this.columnWidth(c))
-          .flexGrow(1)
-        }, (h: MdInline[], c: number) => `${c}:${plainInline(h)}`)
+          .alignItems(VerticalAlign.Top)
+          .backgroundColor(r === 0 ? $r('app.color.hover') : Color.Transparent)
+          .border({ width: { bottom: r < this.block.rows.length ? Metrics.hairline : 0 }, color: $r('app.color.line') })
+        }, (r: number) => `${r}`)
       }
-      .constraintSize({ minWidth: '100%' })
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
@@ -544,6 +552,7 @@ export struct ProseTable {
     .border({ width: Metrics.hairline, color: $r('app.color.conversation_line') })
     .clip(true)
     .width('100%')
+    .onAreaChange((_: Area, area: Area) => { this.viewport = Math.max(0, Number(area.width) - Metrics.hairline * 2); })
   }
 }
 

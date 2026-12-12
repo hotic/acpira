@@ -4,7 +4,7 @@ import {
   SessionsPatchMsg, SessionSummary, sessionUpdateId, SessionView, SettingsView, Turn, UsageView, validSessionView, viewWithTurns
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
-import { EngineClient, EngineTransport, replayable, WebviewMsg } from '../wire/EngineClient';
+import { EngineClient, EngineTransport, replayable, ResyncWaiters, WebviewMsg } from '../wire/EngineClient';
 import { EarlierRequests, SessionViews } from '../wire/SessionViews';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
@@ -13,7 +13,6 @@ import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { arrangeAgents, isUnread, newestSummaries, projectName } from './SessionLogic';
-import { draftsOf } from '../logic/Composing';
 import { ChatActions, ChatActionsHost } from './ChatActions';
 import { ComposerHost, ComposerState } from './ComposerState';
 import { PairingModel } from './PairingModel';
@@ -62,6 +61,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** A prompt to start a session with once the engine's first list lands (a development run's DEV_PROMPT) */
   startOnConnect: string | undefined = undefined;
   private client: EngineClient | undefined = undefined;
+  private activeTransport: EngineTransport | undefined = undefined;
+  private readonly resyncWaiters: ResyncWaiters = new ResyncWaiters();
   /** The list exactly as the engine sent it, and its revision: what the next `sessionsPatch` applies to */
   private engineSummaries: SessionSummary[] = [];
   private engineListRev: number | undefined = 0;
@@ -101,6 +102,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   /** Dials the development engine `acpira --ws` at `address` (`host:port`) with its token */
   connect(address: string, token: string, language: string): void {
+    this.activeTransport = undefined;
     this.client?.stop();
     this.sessionViews.reset(undefined);
     // A lost wire's answer never comes: a new wire asks again
@@ -114,6 +116,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
       host: (message: HostMsg) => this.receive(message),
       closed: (reason: string | undefined) => {
         this.connection = Connection.Closed;
+        this.composer.outgoing.clear();
         if (reason !== undefined) {
           this.toast = reason;
         }
@@ -159,6 +162,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     };
     pairing.onEmpty = () => {
       // The last computer went: back to the demo, as before the first pairing
+      this.activeTransport = undefined;
       this.client?.stop();
       this.client = undefined;
       this.computer = undefined;
@@ -183,8 +187,13 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
    * computer already on screen keeps the screens and selects the open chat again; another computer starts empty
    */
   connectPaired(computer: string, transport: EngineTransport, language: string): void {
+    // Re-adopting the active transport must be a no-op so we never close a shared link or spawn a second client
+    if (this.activeTransport === transport) return;
+    this.activeTransport = transport;
     const previous = this.client;
     previous?.stop();
+    this.resyncWaiters.settle(false);
+    this.restorePendingStart();
     this.sessionViews.reset(undefined);
     const resumed = this.computer === computer;
     if (resumed) {
@@ -223,6 +232,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         if (this.client === client) {
           this.connection = Connection.Closed;
           this.synced = false;
+          this.resyncWaiters.settle(false);
+          this.restorePendingStart();
         }
       }
     }, transport);
@@ -327,12 +338,13 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     // A new pick is a new try
     this.unavailable = undefined;
     if (this.live) {
-      // A refused preview clears the previous chat while the selected session catches up.
-      this.view = this.sessionViews.select(id, this.summary(id));
-      // A paired wire not synced yet selects it with its init
-      if (!this.holding) {
-        this.post({ type: 'selectSession', id: id });
-      }
+      // Keep the carried view visible while a reconnecting wire waits for init instead of blanking to a spinner
+      const preview = this.sessionViews.select(id, this.summary(id));
+      if (preview !== undefined) {
+        this.composer.outgoing.accept(preview);
+        this.view = preview;
+      } else if (!this.holding || this.view?.id !== id) this.view = undefined;
+      if (!this.holding) this.post({ type: 'selectSession', id: id });
     } else {
       this.view = demoView(id, this.summary(id)?.title ?? '');
     }
@@ -349,18 +361,20 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     }
   }
 
+  /** Only the paired wire can read a stored attachment from the computer. */
+  async attachmentBytes(blob: string): Promise<Uint8Array> {
+    const wire = this.activeTransport;
+    const session = this.view?.id;
+    if (!(wire instanceof PairedTransport) || !session) throw new Error('No session');
+    return wire.blob(session, blob);
+  }
+
   send(text: string, attachments: Attachment[] = []): void {
     const body = text.trim();
     const view = this.view;
-    if ((body.length === 0 && attachments.length === 0) || view === undefined) {
-      return;
-    }
+    if ((body.length === 0 && attachments.length === 0) || view === undefined) return;
     if (this.live) {
-      const drafts = draftsOf(attachments);
-      this.post({
-        type: 'send', sessionId: view.id, text: body, attachments: drafts.length > 0 ? drafts : undefined,
-        steer: this.composer.steering() ? true : undefined
-      });
+      this.post(this.composer.outgoing.send(view, body, attachments, this.composer.steering()));
       return;
     }
     // The demo answers in place
@@ -447,6 +461,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
           state.active !== undefined && validSessionView(state.active) ? state.active : undefined);
         if (active !== undefined) {
           this.openId = active.id;
+          this.composer.outgoing.accept(active);
           this.view = active;
         }
         this.agents = state.agents;
@@ -505,6 +520,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
         const present: boolean = (next.id === this.openId && !this.away) || prompt !== undefined;
         const view: SessionView = this.sessionViews.whole(next, present);
+        this.composer.outgoing.accept(view);
         this.sessionViews.evict(message.evicted);
         if (!present) break;
         this.windows++;
@@ -520,6 +536,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         break;
       }
       case 'noSession':
+        if (this.openId !== undefined) this.composer.outgoing.clear(this.openId);
         this.sessionViews.leave();
         this.earlierRequests.clear();
         this.openId = undefined;
@@ -545,6 +562,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         if (next === undefined) {
           if (present && id !== undefined && this.sessionViews.requestResync(id)) this.post({ type: 'resync' });
         } else if (typeof next !== 'string') {
+          this.composer.outgoing.accept(next);
           this.view = next;
           this.unavailable = undefined;
         }
@@ -805,7 +823,9 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** A new session of `agent` in `cwd` (undefined: a chat); `text` goes as its first prompt */
   startIn(agent: string, cwd: string | undefined, text: string): void {
     if (this.live) {
-      // What the page prepared stays with the composer until the session shows
+      // Ignore double taps while a newSession request is already in flight
+      if (this.awaiting !== undefined) return;
+      if (this.connection === Connection.Closed) { this.composer.restoreFailedStart(text.trim()); return; }
       this.awaiting = text.trim();
       this.awaitingFrom = this.openId ?? this.view?.id;
       this.openId = undefined;
@@ -982,10 +1002,26 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     });
   }
 
+  /** Pull-to-refresh list resync with bounded wait so zombie wires trigger a fresh dial */
+  resyncSessions(withinMs: number = 3000): Promise<boolean> {
+    if (!this.live || this.connection === Connection.Closed) return Promise.resolve(false);
+    const waiting = this.resyncWaiters.wait(withinMs);
+    this.postLive({ type: 'resyncSessions' });
+    return waiting;
+  }
+
+  private restorePendingStart(): void {
+    if (this.awaiting === undefined) return;
+    this.composer.restoreFailedStart(this.awaiting);
+    this.awaiting = undefined;
+    this.awaitingFrom = undefined;
+  }
+
   private takeList(list: SessionSummary[]): void {
     this.engineSummaries = list;
     this.engineListRev = 0;
     this.summaries = list;
+    this.resyncWaiters.settle(true);
   }
 
   /** "Continue in a new session": the root opens the new-session page */

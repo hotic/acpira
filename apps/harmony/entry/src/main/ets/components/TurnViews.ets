@@ -7,6 +7,7 @@ import {
   processParts, splitCodexBlocks, splitPlanSections, turnOutcome, visibleSteps
 } from '../logic/Folding';
 import { delegatedIds, Placement, placeNodes, SidekickModels, sidekickModels } from '../logic/Subagents';
+import { liveTail } from '../logic/Composing';
 import { t } from '../store/L10n';
 import { processLook } from '../store/Prefs';
 import { ThreadContext } from '../store/Thread';
@@ -489,6 +490,7 @@ export class ThreadRow {
   turnAt: number = -1;
   pullInner: boolean = false;
   turn: Turn | undefined = undefined;
+  queued?: QueuedPrompt[];
   split: CodexSplit | undefined = undefined;
   piece: ReplyPiece | undefined = undefined;
   markdown: string = '';
@@ -543,7 +545,7 @@ function wholeTurnRow(turn: Turn, at: number, key: string): ThreadRow {
 }
 
 /** Flattens a SessionView into LazyForEach rows, reusing the rows of each unchanged settled turn. */
-export function buildThreadRows(view: SessionView | undefined, allSubagents: SubagentSummary[], hidden: string[]): ThreadRow[] {
+export function buildThreadRows(view: SessionView | undefined, allSubagents: SubagentSummary[], hidden: string[], wireTurns: number): ThreadRow[] {
   const out: ThreadRow[] = [];
   if (view === undefined) {
     return out;
@@ -563,7 +565,14 @@ export function buildThreadRows(view: SessionView | undefined, allSubagents: Sub
     const turn: Turn = turns[i];
     const at: number = ahead + i;
     const isAgent: boolean = turn.role === 'agent';
-    if (isAgent && ((view.running && i === turns.length - 1) || (i === 0 && cutBlocks > 0))) {
+    // A held prompt and its working row have no engine turn to fork or edit yet.
+    if (i >= wireTurns) {
+      const held = wholeTurnRow(turn, at, turnKey(turn, at));
+      held.kind = 'held';
+      out.push(held);
+      continue;
+    }
+    if (isAgent && ((i === turns.length - 1 && liveTail(turns, view.running)) || (i === 0 && cutBlocks > 0))) {
       out.push(wholeTurnRow(turn, at, turnKey(turn, at)));
       continue;
     }
@@ -582,7 +591,8 @@ export function buildThreadRows(view: SessionView | undefined, allSubagents: Sub
   if (queued.length > 0) {
     const q: ThreadRow = new ThreadRow();
     q.kind = 'queue';
-    q.key = `queue:${queued.map((item: QueuedPrompt): string => `${item.id}:${item.sending === true}`).join(',')}`;
+    q.queued = queued;
+    q.key = `queue:${view.id}:${queued.map((item: QueuedPrompt): string => `${item.id}:${item.sending === true}`).join(',')}`;
     q.turnAt = -2;
     out.push(q);
   }

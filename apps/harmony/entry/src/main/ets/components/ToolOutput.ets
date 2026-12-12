@@ -232,10 +232,8 @@ class OutputRun {
 }
 
 function outputRuns(text: string, limit: number): OutputRun[] {
-  let lines = text.trimEnd().split('\n');
-  if (limit > 0 && lines.length > limit) {
-    lines = lines.slice(0, limit);
-  }
+  // Count CRLF and bare CR progress updates before cutting the preview, as in the other phone clients.
+  const lines = text.trimEnd().split(/\r\n|[\r\n]/, limit > 0 ? limit : undefined);
   const out: OutputRun[] = [];
   const push = (s: string, ink: string) => {
     const r = new OutputRun();

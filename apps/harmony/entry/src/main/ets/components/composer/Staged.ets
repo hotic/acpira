@@ -1,4 +1,5 @@
 import { pasteboard } from '@kit.BasicServicesKit';
+import { util } from '@kit.ArkTS';
 import { Attachment } from '../../wire/Wire';
 import { Cmp, Metrics, Type } from '../../design/Tokens';
 import { PastedText } from '../../logic/Composing';
@@ -119,7 +120,8 @@ export struct StagedStrip {
               RemoveBadge({ label: t('common.remove'), onTap: () => this.remove(i) })
             }
           } else if (a.kind === 'text') {
-            TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText'), removable: true,
+            // Removing one paste can leave another at the same index with the same name and ForEach key.
+            TextAttachmentChip({ blob: this.draft.staged[i]?.blob, name: a.name ?? t('attach.pastedText'), removable: true,
               onRemove: () => this.remove(i) })
           } else if (a.kind === 'file') {
             AttachmentPill({ name: a.name ?? '', icon: 'fileText', removable: true, onRemove: () => this.remove(i) })
@@ -282,6 +284,8 @@ export struct TextAttachmentChip {
   @Param removable: boolean = false;
   @Event onRemove: () => void = () => {};
   @Local open: boolean = false;
+  @Consumer('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
+    (): Promise<Uint8Array> => Promise.reject(new Error('No session'));
 
   build() {
     AttachmentPill({ name: this.name, icon: 'fileText', removable: this.removable, onOpen: () => {
@@ -299,11 +303,38 @@ export struct TextAttachmentChip {
       })
   }
 
-  /** The original contents (a text still held as base64; one the engine stored is not loaded here) */
   @Builder
   sheet() {
+    TextAttachmentBody({ blob: this.blob, name: this.name, readBytes: this.attachmentBytes })
+  }
+}
+
+/** Only an open sheet decodes the draft or asks the paired computer for the stored text. */
+@ComponentV2
+struct TextAttachmentBody {
+  @Param blob: string | undefined = undefined;
+  @Param name: string = '';
+  @Require @Param readBytes: (blob: string) => Promise<Uint8Array>;
+  @Local contents: string | undefined = undefined;
+  @Local failed: boolean = false;
+
+  async aboutToAppear(): Promise<void> {
+    try {
+      const blob = this.blob;
+      if (blob !== undefined && blob.includes('.')) {
+        this.contents = new util.TextDecoder('utf-8').decodeToString(await this.readBytes(blob));
+      } else {
+        this.contents = PastedText.inline(blob);
+      }
+      this.failed = this.contents === undefined;
+    } catch {
+      this.failed = true;
+    }
+  }
+
+  build() {
     Column({ space: Metrics.s2 }) {
-      if (PastedText.inline(this.blob) !== undefined) {
+      if (this.contents !== undefined) {
         Row() {
           Blank()
           Row({ space: Metrics.s1 }) {
@@ -313,13 +344,13 @@ export struct TextAttachmentChip {
               .fontColor($r('app.color.fg2'))
           }
           .onClick(() => {
-            const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, PastedText.inline(this.blob) ?? '');
+            const data = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.contents ?? '');
             pasteboard.getSystemPasteboard().setDataSync(data);
           })
         }
         .width('100%')
         Scroll() {
-          Text(PastedText.inline(this.blob) ?? '')
+          Text(this.contents ?? '')
             .fontSize(Type.body)
             .lineHeight(Type.bodyLine)
             .fontColor($r('app.color.fg_strong'))
@@ -330,7 +361,7 @@ export struct TextAttachmentChip {
         .layoutWeight(1)
         .align(Alignment.Top)
       } else {
-        Text(t('attach.loadFailed', new Map<string, string>([['name', this.name]])))
+        Text(this.failed ? t('attach.loadFailed', new Map<string, string>([['name', this.name]])) : t('attach.loading'))
           .fontSize(Type.text2)
           .fontColor($r('app.color.fg3'))
       }

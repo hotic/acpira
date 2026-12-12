@@ -121,7 +121,7 @@ export class ListMetrics {
   static readonly stateOrbit: number = 4.5;
   static readonly stateInner: number = 6;
   static readonly hostAlias: number = 120;
-  /** The swiped row's Delete capsule */
+  /** The swiped row's action capsule */
   static readonly swipeAction: number = 96;
   /** The bars' floating controls and their shadow */
   static readonly barShadow: number = 6;
@@ -443,6 +443,7 @@ export class WebMetrics {
   static readonly row: number = 32;
   static readonly rowDense: number = 28;
   static readonly chatRow: number = 30;
+  static get tableReadingMin(): number { return WebType.text2 * 8; }
   static readonly processRow: number = 24;
   static readonly processRowGap: number = 2;
   static readonly processProseGap: number = 12;

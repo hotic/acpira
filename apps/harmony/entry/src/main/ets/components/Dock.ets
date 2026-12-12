@@ -6,6 +6,7 @@ import { firstLine, goalHeadMeta, goalStatusLabel, isContextLengthError } from '
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
 import { CardButton, CardCorner, DOCK_CARD } from './composer/ComposerBits';
+import { TextAttachmentChip } from './composer/Staged';
 
 // chat/Shell.tsx's DockStack at phone width (apps/ios Chat/Dock.swift, Chat/QuestionCard.swift, Chat/AlertCard.swift,
 // Chat/PromptEdit.swift; apps/android ui/Dock.kt, ui/Cards.kt): the surfaces under the thread share one --dock-gap
@@ -724,18 +725,22 @@ export struct QueueBubble {
       if ((this.item.attachments ?? []).length > 0) {
         Flex({ justifyContent: FlexAlign.End, wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(Metrics.s1), cross: LengthMetrics.vp(Metrics.s1) } }) {
           ForEach(this.item.attachments ?? [], (a: Attachment) => {
-            Row({ space: Metrics.s1 }) {
-              Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
-              Text(a.kind === 'quote' ? t('quote.chipOne') : a.name ?? '')
-                .fontSize(Type.text3)
-                .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.fg2'))
-                .maxLines(1)
+            if (a.kind === 'text') {
+              TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
+            } else {
+              Row({ space: Metrics.s1 }) {
+                Lucide({ name: a.kind === 'image' ? 'image' : 'fileText', tint: $r('app.color.fg3'), extent: Cmp.webIcon })
+                Text(a.kind === 'quote' ? t('quote.chipOne') : a.name ?? '')
+                  .fontSize(Type.text3)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor($r('app.color.fg2'))
+                  .maxLines(1)
+              }
+              .height(Cmp.webCtlSm)
+              .padding({ left: Metrics.s2, right: Metrics.s2 })
+              .borderRadius(Metrics.rSm)
+              .backgroundColor($r('app.color.chip'))
             }
-            .height(Cmp.webCtlSm)
-            .padding({ left: Metrics.s2, right: Metrics.s2 })
-            .borderRadius(Metrics.rSm)
-            .backgroundColor($r('app.color.chip'))
           }, (a: Attachment, i: number) => `${i}`)
         }
       }

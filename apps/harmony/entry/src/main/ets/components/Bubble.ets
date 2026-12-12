@@ -4,6 +4,7 @@ import { Attachment } from '../wire/Blocks';
 import { PromptRun, promptRuns } from '../logic/PromptMarks';
 import { t } from '../store/L10n';
 import { Lucide } from './Glyphs';
+import { TextAttachmentChip } from './composer/Staged';
 
 // The sent prompt (apps/ios Transcript/Cards.swift UserMessageCard + TurnAttachments, apps/android ui/Transcript.kt
 // UserBubble, MediaViews.kt TurnAttachments): a right-aligned bubble on the bubble fill that always leaves `bubbleInset`
@@ -55,6 +56,8 @@ export struct TurnAttachments {
           .backgroundColor($r('app.color.chip'))
           .borderRadius(Metrics.rSm)
           .accessibilityText(a.name ?? t('common.image'))
+        } else if (a.kind === 'text') {
+          TextAttachmentChip({ blob: a.blob, name: a.name ?? t('attach.pastedText') })
         } else {
           Row({ space: Metrics.s1 }) {
             Lucide({ name: pillIcon(a), tint: $r('app.color.fg3'), extent: WebMetrics.icon, weight: WebMetrics.strokeIcon })

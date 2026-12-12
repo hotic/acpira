@@ -409,7 +409,7 @@ export class ModelCatalog {
 }
 
 /** Presentation of an agent's controls whatever the wire shape (composerControls.ts) */
-const EFFORT_LABELS: string[] = ['None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra', 'Thinking'];
+const EFFORT_LABELS: string[] = ['None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Persistent', 'Ultra', 'Thinking'];
 
 export interface Reasoning {
   efforts: SessionOption[];
@@ -635,7 +635,7 @@ export class ComposerControls {
     return value.toLowerCase().replace(/reasoning|thinking|effort|level/g, '').replace(/[\s_-]/g, '');
   }
 
-  /** Low / Medium / High / XHigh / Max / Ultra; the wire ids stay */
+  /** Low / Medium / High / XHigh / Max / Persistent / Ultra; the wire ids stay */
   static effortLabel(option: SessionOption): string {
     const canonical = (value: string): string | undefined => {
       const key = ComposerControls.compact(value);

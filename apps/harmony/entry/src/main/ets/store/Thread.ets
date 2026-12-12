@@ -1,6 +1,6 @@
 import { ConfigControl, earlierTurns, SessionControls, SessionOption, SessionView, SlashCommand, Turn } from '../wire/Wire';
 import { asView, SubagentHarness, SubagentSummary } from '../wire/Blocks';
-import { isContextLengthError, shortStop } from '../logic/Composing';
+import { isContextLengthError, liveTail, shortStop } from '../logic/Composing';
 import { accessibility } from '@kit.AccessibilityKit';
 
 // What the chat's rows read from the view beyond their own turn (apps/ios Chat/ThreadItems.swift passes it per item).
@@ -122,7 +122,7 @@ export class ThreadContext {
     this.agent = view?.agent ?? '';
     this.title = view?.title ?? '';
     const last: number = view !== undefined ? earlierTurns(view) + view.turns.length - 1 : -1;
-    this.live = view !== undefined && view.running ? last : -1;
+    this.live = view !== undefined && liveTail(view.turns, view.running) ? last : -1;
     this.retry = view !== undefined && retryable(view) ? last : -1;
     this.newest = last;
     const now: number = Date.now();

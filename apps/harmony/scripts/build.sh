@@ -43,12 +43,22 @@ lines.append(f"export const DEV_NEARBY: string = {json.dumps(os.environ.get('DEV
 lines.append(f"export const PREVIEW_FIXTURE: string = {json.dumps(os.environ.get('PREVIEW_FIXTURE', ''))};")
 lines.append(f"export const PREVIEW_OPEN: boolean = {'true' if os.environ.get('PREVIEW_OPEN') == '1' else 'false'};")
 lines.append(f"export const PREVIEW_FRAME: number = {int(os.environ.get('PREVIEW_FRAME') or 0)};")
-open(out, 'w', encoding='utf-8').write('\n'.join(lines) + '\n')
+content = '\n'.join(lines) + '\n'
+if not os.path.exists(out) or open(out, encoding='utf-8').read() != content:
+    open(out, 'w', encoding='utf-8').write(content)
 PY
 
-printf 'sdk.dir=%s\n' "$sdk" > "$here/local.properties"
+props="sdk.dir=$sdk"
+if [ ! -f "$here/local.properties" ] || [ "$(cat "$here/local.properties")" != "$props" ]; then
+  printf '%s\n' "$props" > "$here/local.properties"
+fi
 # hvigorfile.ts imports the plugin by name: resolve it from the hvigor install
 ln -sfn "$hvigor/node_modules" "$here/node_modules"
 cd "$here"
+# Reuse the hvigor daemon locally to avoid cold-starting Node/ArkTS on every build; CI and HVIGOR_DAEMON=0 opt out
+daemon_flag=()
+if [ "${HVIGOR_DAEMON:-}" = 0 ] || [ -n "${CI:-}" ]; then
+  daemon_flag=(--no-daemon)
+fi
 OHOS_BASE_SDK_HOME="$sdk" node "$hvigor/node_modules/@ohos/hvigor/bin/hvigor.js" "${@:-assembleHap}" \
-  --mode module -p product=default -p buildMode=debug --no-daemon
+  --mode module -p product=default -p buildMode=debug ${daemon_flag[@]+"${daemon_flag[@]}"}

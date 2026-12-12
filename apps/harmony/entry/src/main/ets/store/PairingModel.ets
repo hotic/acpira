@@ -186,10 +186,11 @@ export class PairingModel {
   }
 
   /**
-   * User-triggered pull-to-refresh: probes a live wire first (preserving a newer healthy wire if one swapped in),
-   * otherwise cancels any backoff, recycles the node and dials immediately. Bounded so the spinner never hangs
+   * User-triggered pull-to-refresh: probes a live wire first and verifies application-layer health via `onAlive`
+   * (returning `false` forces a fresh dial instead of staying on a zombie wire), preserving a newer healthy wire if one
+   * swapped in; otherwise cancels any backoff, recycles the node and dials immediately. Bounded so the spinner never hangs
    */
-  async refresh(onAlive?: () => void): Promise<boolean> {
+  async refresh(onAlive?: () => boolean | Promise<boolean> | void): Promise<boolean> {
     const computer = this.selected;
     if (computer === undefined) {
       return false;
@@ -204,18 +205,29 @@ export class PairingModel {
         return false;
       }
       if (alive && this.connection === wire) {
-        onAlive?.();
-        this.refreshPresence();
-        return true;
+        const appOk = onAlive !== undefined ? await Promise.resolve(onAlive()) : true;
+        if (this.selected?.id !== computer.id) {
+          return false;
+        }
+        if (appOk !== false || this.connection !== wire) {
+          this.refreshPresence();
+          return true;
+        }
       }
       // A newer healthy wire already took over while the probe was in flight: preserve it instead of resetting the node
       const current = this.connection;
       if (current !== undefined && current !== wire && current.endReason() === undefined) {
-        onAlive?.();
-        this.refreshPresence();
-        return true;
+        const appOk = onAlive !== undefined ? await Promise.resolve(onAlive()) : true;
+        if (this.selected?.id !== computer.id) {
+          return false;
+        }
+        if (appOk !== false || this.connection !== current) {
+          this.refreshPresence();
+          return true;
+        }
       }
-      if (this.connection === wire) {
+      const stale = this.connection;
+      if (stale !== undefined && (stale === wire || stale === current)) {
         const up = this.wiredAt;
         if (up !== undefined) {
           this.reconnecting = true;
@@ -225,7 +237,7 @@ export class PairingModel {
         }
         this.connection = undefined;
         this.wiredAt = undefined;
-        wire.close();
+        stale.close();
       }
     }
     this.cancelRedial();

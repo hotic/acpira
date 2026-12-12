@@ -2,7 +2,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import {
   AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
 } from '../wire/Wire';
-import { Cmp, ListMetrics, Metrics, Type } from '../design/Tokens';
+import { Cmp, ListMetrics, Metrics, Type, WebMetrics } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { t } from '../store/L10n';
 import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanReview, shortStop } from '../logic/Composing';
@@ -13,6 +13,8 @@ import {
   AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
 } from '../components/TurnViews';
 import { LazyDataSource } from '../store/LazyDataSource';
+import { heldStage } from '../store/Outgoing';
+import { AcpRow, RowSpec } from '../components/Rows';
 import { processLook } from '../store/Prefs';
 import { CodexSplit } from '../logic/Folding';
 import { Composer } from '../components/Composer';
@@ -58,6 +60,8 @@ function shownOf(view: SessionView | undefined): Shown {
 @ComponentV2
 export struct ChatPage {
   @Require @Param model: AppModel;
+  @Provider('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
+    (blob: string): Promise<Uint8Array> => this.model.attachmentBytes(blob);
   /** False at the detail column's root beside an open sidebar: nothing to go back to */
   @Param showBack: boolean = true;
   /** Screenshots (`-popup` on iOS): focus, context, quotes, edit, expand */
@@ -88,30 +92,36 @@ export struct ChatPage {
   private rowSource: LazyDataSource<ThreadRow> = new LazyDataSource<ThreadRow>();
 
   aboutToAppear(): void {
-    this.model.thread.follow(this.model.view);
-    this.shown = shownOf(this.model.view);
+    const view = this.threadView;
+    this.shown = shownOf(view);
     this.windows = this.model.windows;
     this.fill = Metrics.earlierFill;
-    this.syncRows();
+    this.syncRows(view);
   }
 
-  private syncRows(): ThreadRow[] {
-    const next = buildThreadRows(this.model.view, this.model.thread.subagents, processLook.hidden);
+  @Computed
+  get threadView(): SessionView | undefined {
+    const view = this.model.view;
+    return view === undefined ? undefined : this.model.composer.outgoing.thread(view);
+  }
+
+  private syncRows(view: SessionView | undefined): ThreadRow[] {
+    this.model.thread.follow(view);
+    const next = buildThreadRows(view, this.model.thread.subagents, processLook.hidden, this.model.view?.turns.length ?? 0);
     this.rowSource.replace(next, (r: ThreadRow) => r.key);
     return next;
   }
 
-  @Monitor('model.view')
+  @Monitor('threadView')
   onView(): void {
-    const view = this.model.view;
-    this.model.thread.follow(view);
+    const view = this.threadView;
     // Capture the previously laid-out rows before updating the LazyForEach source
     const held: Shown = this.shown;
     this.shown = shownOf(view);
     const moved: boolean = view !== undefined && held.id === view.id && (held.ahead !== this.shown.ahead || held.cut !== this.shown.cut);
     // onDataAdd shifts the list's held indices. Read the old geometry before it receives the patch.
     const anchor: HistoryAnchor | undefined = moved && !this.atEnd ? this.historyAnchor(held) : undefined;
-    const nextRows: ThreadRow[] = this.syncRows();
+    const nextRows: ThreadRow[] = this.syncRows(view);
     // A whole view from the engine, not a patch or a part in front: a fresh window may be filled again
     const fresh = this.windows !== this.model.windows;
     if (fresh) {
@@ -397,7 +407,10 @@ export struct ChatPage {
             files: this.model.composer.files,
             goo: this.model.composer.goo,
             popup: this.popup,
-            onSend: (text: string, staged: Attachment[]) => this.model.composer.send(text, staged),
+            onSend: (text: string, staged: Attachment[]) => {
+              this.atEnd = true;
+              this.model.composer.send(text, staged);
+            },
             onStop: () => this.model.chat.stop(),
             onCompact: () => this.model.chat.compact(),
             onSetMode: (mode: string) => this.model.composer.setMode(mode)
@@ -437,6 +450,16 @@ export struct ChatPage {
     })
   }
 
+  private heldRow(): RowSpec {
+    const spec = new RowSpec();
+    const view = this.model.view;
+    spec.height = WebMetrics.chatRow;
+    spec.lead = 'orb';
+    spec.shimmer = true;
+    spec.label = view === undefined ? '' : heldStage(view, this.model.agentName(view.agent));
+    return spec;
+  }
+
   @Builder
   thread() {
     // A chat opens at its end, as the other apps do; LazyForEach virtualizes turns and sliced long replies
@@ -452,6 +475,16 @@ export struct ChatPage {
           }
           .id('chat.earlier')
           .height(Metrics.lead)
+        } else if (row.kind === 'held' && row.turn !== undefined) {
+          ListItem() {
+            if (row.turn.role === 'user') {
+              UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
+            } else {
+              AcpRow({ spec: this.heldRow() })
+            }
+          }
+          .constraintSize({ maxWidth: Metrics.contentW })
+          .width('100%')
         } else if (row.kind === 'user' && row.turn !== undefined) {
           ListItem() {
             UserBubble({ text: row.turn.text ?? '', turn: row.turn, thread: this.model.thread })
@@ -528,13 +561,13 @@ export struct ChatPage {
         } else if (row.kind === 'queue') {
           ListItem() {
             Column({ space: Metrics.s2 }) {
-              ForEach(this.model.view?.queued ?? [], (item: QueuedPrompt) => {
+              ForEach(row.queued ?? [], (item: QueuedPrompt) => {
                 QueueBubble({
                   item: item, steer: this.model.composer.steering(),
                   onSend: () => this.model.composer.sendQueued(item.id),
                   onEdit: () => this.model.composer.editQueued(item.id),
                   onRemove: () => this.model.composer.removeQueued(item.id)
-                })
+                }).enabled(!this.model.live || this.model.synced)
               }, (item: QueuedPrompt) => `${item.id}:${item.sending === true}`)
             }
           }
@@ -628,7 +661,7 @@ export struct ChatPage {
   @Builder
   promptMenu(index: number, turn: Turn) {
     Menu() {
-      if (this.model.view !== undefined && canEditPrompts(this.model.view) && turn.auto !== true) {
+      if (this.threadView !== undefined && canEditPrompts(this.threadView) && turn.auto !== true) {
         MenuItem({ content: t('history.edit') })
           .onClick(() => this.model.composer.beginEdit(index))
       }

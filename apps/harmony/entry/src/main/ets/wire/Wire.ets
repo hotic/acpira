@@ -433,13 +433,18 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
       textLineages.set(next, textLineage(prev));
       blocks[keep - 1] = next;
     }
-    const patchedHead: Turn = copyOf(head) as Object as Turn;
-    patchedHead.blocks = blocks.concat(p.blocks ?? []);
-    tail[0] = patchedHead;
+    tail[0] = turnWithBlocks(head, blocks.concat(p.blocks ?? []));
   }
   const view: SessionView = copyOf(p.view) as Object as SessionView;
   view.turns = current.turns.slice(0, p.keep).concat(tail);
   return view;
+}
+
+/** Keep all the turn's wire fields and the original patch base when adding blocks, including a local steer. */
+export function turnWithBlocks(turn: Turn, blocks: AgentBlock[]): Turn {
+  const next = copyOf(turn) as Object as Turn;
+  next.blocks = blocks;
+  return next;
 }
 
 /** Turns the view leaves out ahead of its first: what a row's index adds to count from the session's first turn */

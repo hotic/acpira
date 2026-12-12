@@ -77,6 +77,8 @@ const REPLAYABLE: string[] = STAMPED.concat(['sendQueued', 'setMode', 'setConfig
 /** How long before a wire's end a written action may still have been lost with it */
 const UNSURE_WINDOW_MS = 45000;
 const WRITTEN_KEPT = 64;
+/** How long helloOk may take before the wire is closed so pairing can dial afresh (matches Android & iOS) */
+export const HELLO_TIMEOUT_MS = 15000;
 
 export function replayable(message: WebviewMsg): boolean {
   return REPLAYABLE.includes(message.type);
@@ -151,7 +153,7 @@ export interface TransportHandlers {
  */
 export interface EngineTransport {
   start(handlers: TransportHandlers): void;
-  send(text: string): void;
+  send(text: string): boolean;
   close(): void;
 }
 
@@ -197,12 +199,14 @@ export class WebSocketTransport implements EngineTransport {
     });
   }
 
-  send(text: string): void {
+  send(text: string): boolean {
     try {
       this.ws.send(text);
+      return true;
     } catch (e) {
       // A socket already gone: its close event reports the end
       hilog.warn(DOMAIN, TAG, 'send failed %{public}s', `${e}`);
+      return false;
     }
   }
 
@@ -215,12 +219,51 @@ export class WebSocketTransport implements EngineTransport {
   }
 }
 
+/** Coordinates pull-to-refresh `resyncSessions` waiters with a bounded timeout. */
+export class ResyncWaiters {
+  private waiters: ((ok: boolean) => void)[] = [];
+
+  wait(withinMs: number): Promise<boolean> {
+    return new Promise<boolean>((resolve: (ok: boolean) => void) => {
+      let settled = false;
+      const done = (ok: boolean): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        const idx = this.waiters.indexOf(done);
+        if (idx >= 0) {
+          this.waiters.splice(idx, 1);
+        }
+        resolve(ok);
+      };
+      const timer = setTimeout(() => done(false), withinMs);
+      this.waiters.push(done);
+    });
+  }
+
+  settle(ok: boolean): void {
+    if (this.waiters.length === 0) {
+      return;
+    }
+    const pending = this.waiters.slice();
+    this.waiters = [];
+    for (const done of pending) {
+      done(ok);
+    }
+  }
+}
+
 export class EngineClient {
   private transport: EngineTransport;
   private readonly viewId: string = 'harmony';
+  private started: boolean = false;
   private attached: boolean = false;
   private outbox: WebviewMsg[] = [];
   private ended: boolean = false;
+  private helloTimer: number | undefined = undefined;
+  private readonly helloTimeoutMs: number;
   /** What this wire may not have delivered (`unsent`): stamped actions written lately, and actions posted after its end */
   private written: Written[] = [];
   private late: WebviewMsg[] = [];
@@ -229,15 +272,38 @@ export class EngineClient {
   private listener: EngineListener;
 
   /** `transport`: a wire other than the development WebSocket to `address` with `token` (a paired computer's link) */
-  constructor(address: string, token: string, language: string, listener: EngineListener, transport?: EngineTransport) {
+  constructor(address: string, token: string, language: string, listener: EngineListener, transport?: EngineTransport,
+    helloTimeoutMs: number = HELLO_TIMEOUT_MS) {
     this.transport = transport ?? new WebSocketTransport(address, token);
     this.language = language;
     this.listener = listener;
+    this.helloTimeoutMs = helloTimeoutMs;
   }
 
   start(): void {
+    if (this.started) {
+      return;
+    }
+    this.started = true;
     this.transport.start({
-      opened: () => this.write(this.hello()),
+      opened: () => {
+        if (!this.write(this.hello())) {
+          this.end('Failed to send hello');
+          this.transport.close();
+          return;
+        }
+        if (this.helloTimeoutMs > 0) {
+          this.clearHelloTimer();
+          this.helloTimer = setTimeout(() => {
+            this.helloTimer = undefined;
+            if (!this.attached && !this.ended) {
+              hilog.warn(DOMAIN, TAG, 'helloOk timed out after %{public}d ms', this.helloTimeoutMs);
+              this.end(`The engine did not answer the hello within ${Math.round(this.helloTimeoutMs / 1000)} s`);
+              this.transport.close();
+            }
+          }, this.helloTimeoutMs);
+        }
+      },
       frame: (value: string) => {
         // Envelopes end at "\n" alone; JSON leaves U+2028 / U+2029 unescaped inside strings, so never split on them
         for (const line of value.split('\n')) {
@@ -282,6 +348,7 @@ export class EngineClient {
   }
 
   stop(): void {
+    this.clearHelloTimer();
     this.markEnded();
     this.transport.close();
   }
@@ -320,12 +387,17 @@ export class EngineClient {
     switch (message.type) {
       case 'helloOk': {
         hilog.info(DOMAIN, TAG, 'helloOk');
-        if (this.attached) {
+        if (this.attached || this.ended) {
           return;
         }
+        this.clearHelloTimer();
         // A phone opens on its list: nothing is selected until a chat is
         const attach: AttachEnvelope = { type: 'attachView', viewId: this.viewId, host: 'sidebar', initial: { empty: true } };
-        this.write(attach);
+        if (!this.write(attach)) {
+          this.end('Failed to send attachView');
+          this.transport.close();
+          return;
+        }
         this.attached = true;
         const queued = this.outbox;
         this.outbox = [];
@@ -350,11 +422,19 @@ export class EngineClient {
     }
   }
 
-  private write(envelope: HelloEnvelope | AttachEnvelope | MessageEnvelope): void {
-    this.transport.send(JSON.stringify(envelope));
+  private write(envelope: HelloEnvelope | AttachEnvelope | MessageEnvelope): boolean {
+    return this.transport.send(JSON.stringify(envelope));
+  }
+
+  private clearHelloTimer(): void {
+    if (this.helloTimer !== undefined) {
+      clearTimeout(this.helloTimer);
+      this.helloTimer = undefined;
+    }
   }
 
   private end(reason: string | undefined): void {
+    this.clearHelloTimer();
     if (this.ended && reason === undefined) {
       return;
     }

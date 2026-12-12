@@ -4,12 +4,14 @@ import {
   SettingsView, SlashCommand, viewWithTurns
 } from '../wire/Wire';
 import {
-  canEditPrompts, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
+  base64, canEditPrompts, editTurnConfig, editTurnRequest, isModelControl, openTurnControls, pendingPlanReview, TurnEdit
 } from '../logic/Composing';
 import { MentionPersona, personasOf } from '../logic/SlashCommands';
 import { ChatHost } from './ChatActions';
 import { ComposerDraft, FileSearch, Goo } from './Composing';
 import { fixtureView } from './Demo';
+import { Outgoing } from './Outgoing';
+import { t } from './L10n';
 
 /** The new-session page's attachments and picks for the session it starts */
 export interface StartExtras {
@@ -24,6 +26,8 @@ const BUILTIN_AGENT = 'acpira';
 export interface ComposerHost extends ChatHost {
   readonly settings: SettingsView;
   readonly agents: AgentInfo[];
+  readonly synced: boolean;
+  attachmentBytes(blob: string): Promise<Uint8Array>;
   toast: string | undefined;
 }
 
@@ -33,6 +37,8 @@ export class ComposerState {
   private readonly host: ComposerHost;
   private drafts: Map<string, ComposerDraft> = new Map<string, ComposerDraft>();
   private queueSeq: number = 0;
+  private readingQueued: Set<string> = new Set<string>();
+  readonly outgoing: Outgoing = new Outgoing();
   /** The `@` list's file search (`searchFiles` → `files`) */
   readonly files: FileSearch = new FileSearch((query: string, seq: number) => {
     if (!this.host.live) {
@@ -157,6 +163,17 @@ export class ComposerState {
     return extras;
   }
 
+  /** Restores an unsent new-session draft if the wire closes before the engine creates the session */
+  restoreFailedStart(text: string): void {
+    const extras = this.takeStartExtras();
+    if (this.newDraft.text.length === 0 && text.length > 0) {
+      this.newDraft.text = text;
+    }
+    if (this.newDraft.staged.length === 0 && extras !== undefined && extras.attachments.length > 0) {
+      this.newDraft.staged = extras.attachments;
+    }
+  }
+
   /** The page's picks where they differ from what the engine started the session with (AppModel+Engine apply) */
   applyPicks(id: string, picked: SessionControls | undefined, made: SessionControls | undefined): void {
     if (picked === undefined || made === undefined) {
@@ -183,6 +200,7 @@ export class ComposerState {
   }
 
   forgetNewSessionState(): void {
+    this.outgoing.clear();
     this.forgetControlRequests();
     this.agentControls = new Map<string, ConfigControl[]>();
     this.agentCommands = new Map<string, SlashCommand[]>();
@@ -307,10 +325,15 @@ export class ComposerState {
 
   // Queue
 
+  /** Only a real, unclaimed row can be acted on. A menu may still be open when the engine starts sending it. */
+  private queued(item: string): QueuedPrompt | undefined {
+    return this.host.view?.queued?.find((q: QueuedPrompt) => q.id === item && q.sending !== true);
+  }
+
   /** Send now: the running turn stops and the queued prompt goes at once; with steering on it joins the turn instead */
   sendQueued(item: string): void {
     const view = this.host.view;
-    if (view === undefined) {
+    if (view === undefined || this.queued(item) === undefined) {
       return;
     }
     if (this.host.live) {
@@ -328,17 +351,40 @@ export class ComposerState {
     this.host.send(prompt.text, prompt.attachments ?? []);
   }
 
-  /** Edit: takes a prompt out of the queue into the composer (its stored attachments stay behind as links) */
-  editQueued(item: string): void {
+  /** A resend needs local bytes. Leave the prompt queued until every photo and pasted text can be put back. */
+  async editQueued(item: string): Promise<void> {
     const view = this.host.view;
-    const prompt = this.takeQueued(item);
-    if (view === undefined || prompt === undefined) {
-      return;
+    const prompt = this.queued(item);
+    if (view === undefined || prompt === undefined || this.readingQueued.has(item)) return;
+    this.readingQueued.add(item);
+    const staged: Attachment[] = [];
+    try {
+      for (const a of prompt.attachments ?? []) {
+        if ((a.kind !== 'image' && a.kind !== 'text') || !a.blob?.includes('.')) {
+          staged.push(a);
+          continue;
+        }
+        if (this.host.view?.id !== view.id) return;
+        try {
+          const bytes = await this.host.attachmentBytes(a.blob);
+          staged.push({ kind: a.kind, blob: base64(bytes), name: a.name, mimeType: a.mimeType, context: a.context });
+        } catch (e) {
+          const name = a.name ?? t(a.kind === 'image' ? 'common.image' : 'attach.pastedText');
+          if (this.host.view?.id === view.id) this.host.toast = t('attach.loadFailed', new Map<string, string>([['name', name]]));
+          return;
+        }
+      }
+      // The queue may have drained or the chat changed during a read. Keep what was typed in the meantime.
+      const draft = this.draftFor(view.id);
+      if (this.host.view?.id !== view.id || draft.edit !== undefined || this.takeQueued(item) === undefined) return;
+      if (prompt.text.length > 0) {
+        draft.text = draft.text.trim().length === 0 ? prompt.text : `${prompt.text}\n\n${draft.text}`;
+      }
+      draft.staged = staged.concat(draft.staged);
+      draft.focusKey++;
+    } finally {
+      this.readingQueued.delete(item);
     }
-    const draft = this.draftFor(view.id);
-    draft.text = prompt.text;
-    draft.staged = (prompt.attachments ?? []).filter((a: Attachment) => a.kind === 'file' || a.kind === 'quote');
-    draft.focusKey++;
   }
 
   removeQueued(item: string): void {
@@ -347,10 +393,9 @@ export class ComposerState {
 
   private takeQueued(item: string): QueuedPrompt | undefined {
     const view = this.host.view;
-    if (view === undefined) {
-      return undefined;
-    }
-    const prompt = (view.queued ?? []).find((q: QueuedPrompt) => q.id === item);
+    const prompt = this.queued(item);
+    // Dequeue is not a replayable action on a disconnected wire.
+    if (view === undefined || prompt === undefined || (this.host.live && !this.host.synced)) return undefined;
     if (this.host.live) {
       this.host.post({ type: 'dequeue', sessionId: view.id, id: item });
       return prompt;
@@ -446,12 +491,20 @@ export class ComposerState {
     } else if (message.type === 'editTurnResult') {
       this.editAnswered(message.requestId ?? '', message.error);
     } else if (message.type === 'controls' && message.agent !== undefined && message.cwd === undefined) {
-      const controls = new Map<string, ConfigControl[]>(this.agentControls);
-      controls.set(message.agent, message.controls ?? []);
-      this.agentControls = controls;
-      const commands = new Map<string, SlashCommand[]>(this.agentCommands);
-      commands.set(message.agent, message.commands ?? []);
-      this.agentCommands = commands;
+      const nextControls = message.controls ?? [];
+      const prevControls = this.agentControls.get(message.agent);
+      if (nextControls.length > 0 || prevControls === undefined || prevControls.length === 0) {
+        const controls = new Map<string, ConfigControl[]>(this.agentControls);
+        controls.set(message.agent, nextControls);
+        this.agentControls = controls;
+      }
+      const nextCommands = message.commands ?? [];
+      const prevCommands = this.agentCommands.get(message.agent);
+      if (nextCommands.length > 0 || prevCommands === undefined || prevCommands.length === 0) {
+        const commands = new Map<string, SlashCommand[]>(this.agentCommands);
+        commands.set(message.agent, nextCommands);
+        this.agentCommands = commands;
+      }
     }
   }
 

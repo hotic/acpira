@@ -74,6 +74,8 @@ export class PairedTransport implements EngineTransport {
   private failure: ConnectionError | undefined = undefined;
   private ended: boolean = false;
   private closedHere: boolean = false;
+  /** Only one consumer may pump events from `link.recv()`; duplicate `start()` calls fail without closing the link */
+  private started: boolean = false;
   /** When the link last brought anything in */
   private heard: number = now();
   /** Writes in posting order: each waits for the one before it */
@@ -91,16 +93,25 @@ export class PairedTransport implements EngineTransport {
 
   /** The link is greeted already: the client's hello goes at once */
   start(handlers: TransportHandlers): void {
+    if (this.started) {
+      handlers.closed('connection frame stream already claimed');
+      return;
+    }
+    this.started = true;
     handlers.opened();
     this.pump(handlers);
   }
 
-  send(text: string): void {
+  send(text: string): boolean {
     if (this.ended) {
-      return;
+      return false;
     }
-    // A failed write ends nothing by itself: the reader sees the link end
-    this.sending = this.sending.then(() => this.link.send(text)).catch(() => {});
+    this.sending = this.sending.then(() => this.link.send(text)).catch((e: Object) => {
+      if (!this.ended && !this.closedHere) {
+        this.fail(connectionError(e));
+      }
+    });
+    return true;
   }
 
   close(): void {

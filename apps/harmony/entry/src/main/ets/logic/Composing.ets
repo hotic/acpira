@@ -259,6 +259,12 @@ export function editTurnRequest(sessionId: string, edit: TurnEdit, text: string,
 
 // What the dock shows
 
+/** The engine can mark the session running before it appends the next prompt. Keep the last reply folded until then. */
+export function liveTail(turns: Turn[], running: boolean): boolean {
+  const last = turns[turns.length - 1];
+  return running && last !== undefined && last.role === 'agent' && last.stop === undefined && last.endedAt === undefined;
+}
+
 /** The question waiting for an answer in the latest agent turn */
 export function openQuestion(view: SessionView): AgentBlock | undefined {
   const last = view.turns[view.turns.length - 1];
@@ -323,7 +329,7 @@ export function dockPlan(turns: Turn[], running: boolean): PlanEntry[] | undefin
     if (entries.some((e: PlanEntry) => e.status !== 'completed')) {
       return entries;
     }
-    return running && i === turns.length - 1 ? entries : undefined;
+    return i === turns.length - 1 && liveTail(turns, running) ? entries : undefined;
   }
   return undefined;
 }

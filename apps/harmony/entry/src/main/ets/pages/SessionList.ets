@@ -488,16 +488,14 @@ export struct SessionList {
     };
     const pairing = this.model.pairing;
     if (this.model.paired && pairing !== undefined) {
-      pairing.refresh(() => {
-        this.model.postLive({ type: 'resyncSessions' });
-      }).then(done).catch(done);
+      pairing.refresh(() => this.model.resyncSessions()).then(done).catch(done);
     } else {
       if (this.model.connection === Connection.Closed) {
         this.model.reconnect();
+        setTimeout(done, 300);
       } else {
-        this.model.postLive({ type: 'resyncSessions' });
+        this.model.resyncSessions().then(done).catch(done);
       }
-      setTimeout(done, 300);
     }
   }
 
@@ -548,7 +546,11 @@ export struct SessionList {
                       onOpen: (id: string) => this.onOpen(id)
                     })
                   }
-                  .swipeAction({ end: { builder: () => { this.deleteAction(e.session?.id ?? ''); } }, edgeEffect: SwipeEdgeEffect.Spring })
+                  .swipeAction({
+                    start: { builder: () => { this.swipeButton(e.session, true); } },
+                    end: { builder: () => { this.swipeButton(e.session, false); } },
+                    edgeEffect: SwipeEdgeEffect.Spring
+                  })
                 } else {
                   ListItem() {
                     this.entry(e)
@@ -827,25 +829,34 @@ export struct SessionList {
     .onClick(() => this.more(e.cwd, e.moreSummary?.count ?? 0))
   }
 
-  /** The bared room behind a swiped row: the system's red Delete */
+  /** A swipe reveals the button; only its tap changes the session. */
   @Builder
-  deleteAction(id: string) {
-    Row() {
-      Text(t('common.delete'))
-        .fontSize(Type.text2)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(Color.White)
-        .maxLines(1)
+  swipeButton(session: SessionSummary | undefined, remove: boolean) {
+    if (session !== undefined) {
+      Row() {
+        Text(t(remove ? 'common.delete' : session.pinned === true ? 'common.unpin' : 'common.pin'))
+          .fontSize(Type.text2)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(remove ? Color.White : $r('app.color.btn1_fg'))
+          .maxLines(1)
+      }
+      .id(`session.${remove ? 'delete' : 'pin'}:${session.id}`)
+      .justifyContent(FlexAlign.Center)
+      .width(ListMetrics.swipeAction)
+      .height('100%')
+      .padding({ top: Metrics.s2, bottom: Metrics.s2 })
+      .margin({ left: remove ? Metrics.pad : Metrics.s2, right: remove ? Metrics.s2 : Metrics.pad })
+      .borderRadius(ListMetrics.sheetRow / 2)
+      .backgroundColor(remove ? $r('app.color.swipe_delete') : $r('app.color.btn1_bg'))
+      .onClick(() => {
+        this.listScroller.closeAllSwipeActions();
+        if (remove) {
+          this.model.lists.delete(session.id);
+        } else {
+          this.model.lists.pin(session.id);
+        }
+      })
     }
-    .id(`session.delete:${id}`)
-    .justifyContent(FlexAlign.Center)
-    .width(ListMetrics.swipeAction)
-    .height('100%')
-    .padding({ top: Metrics.s2, bottom: Metrics.s2 })
-    .margin({ right: Metrics.pad, left: Metrics.s2 })
-    .borderRadius(ListMetrics.sheetRow / 2)
-    .backgroundColor($r('app.color.swipe_delete'))
-    .onClick(() => this.model.lists.delete(id))
   }
 
   @Builder
