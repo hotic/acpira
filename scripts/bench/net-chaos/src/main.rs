@@ -1,5 +1,5 @@
 //! Real-network connection chaos benchmark for Acpira's paired mobile stack
-//! (`acpira-net`, `acpira-gateway`, `acpira-mobile`, `iroh 1.4.1`).
+//! (`acpira-net`, `acpira-gateway`, `acpira-mobile`, and the locked iroh stack).
 
 mod client_role;
 mod gateway_role;

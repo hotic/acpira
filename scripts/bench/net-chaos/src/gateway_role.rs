@@ -20,7 +20,7 @@ use crate::protocol::{GatewayCmd, GatewayReply};
 /// Minimal mock engine that answers `hello` with `helloOk` and keeps the wire open
 /// so `acpira-gateway`'s real `bridge::run` serves `Control::Ping`/`Pong` and envelopes.
 fn mock_engine() -> acpira_gateway::engine::Link {
-  Arc::new(|| {
+  Arc::new(|_| {
     let (to_tx, mut to_rx) = mpsc::unbounded_channel::<String>();
     let (from_tx, from_rx) = mpsc::unbounded_channel::<String>();
     tokio::spawn(async move {
@@ -77,6 +77,7 @@ pub async fn run(home: PathBuf, relay_url: String) -> Result<()> {
     home,
     engine: mock_engine(),
     relays: Some(relays),
+    plugin_relays: vec![],
     bind: None,
     ssh: None,
     log: Arc::new(move |msg: &str| {
