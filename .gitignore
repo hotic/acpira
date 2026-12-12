@@ -4,6 +4,9 @@ node_modules/
 # Build
 dist/
 rust/.build/
+# Local Cargo source override and the stamp watched by the three native library builds
+/.cargo/config.toml
+/rust/patches/.iroh-source
 *.vsix
 # Left by a `tsc -b` run; `pnpm typecheck` writes none
 *.tsbuildinfo
@@ -34,6 +37,9 @@ docs/*
 
 # Eval tasks kept local (docs/dev/evals.md, Ledger build)
 scripts/eval/tasks/ledger-*/
+
+# Local plugin patches
+/scripts/patches/*.patch
 
 # Local agent skills and workspace hooks
 .agents/
