@@ -853,7 +853,8 @@ mod tests {
     let server = std::thread::spawn(move || run_io(ChannelIn { rx: in_rx, buf: vec![], pos: 0 }, ChannelOut::new(out_tx), "1.0.0", Some(relay)));
 
     in_tx.send(json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "Read", "arguments": { "file_path": "a.txt" } } }).to_string()).unwrap();
-    let reply = out_rx.recv_timeout(std::time::Duration::from_secs(3)).expect("connect failure must return an error reply");
+    // Windows takes ~2s per refused loopback TCP connect, and this call probes the before-hook and remote-tool sockets
+    let reply = out_rx.recv_timeout(std::time::Duration::from_secs(10)).expect("connect failure must return an error reply");
     assert_eq!(reply["id"], 42);
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     assert!(reply["result"]["content"][0]["text"].as_str().unwrap_or("").contains("Acpira could not be reached"), "{reply}");

@@ -38,8 +38,8 @@ let netTargets: [Target] = !net ? [] : [
     name: "AcpiraNet",
     dependencies: ["AcpiraNetFFI"],
     path: "Artifacts/AcpiraNet",
-    // What the Rust side calls into: interface and route lookups (netdev, netwatch)
-    linkerSettings: ["CoreFoundation", "Network", "SystemConfiguration"].map { .linkedFramework($0) }
+    // What the Rust side calls into: interface, route and resolver lookups (netdev, netwatch)
+    linkerSettings: ["CoreFoundation", "Network", "SystemConfiguration"].map { .linkedFramework($0) } + [.linkedLibrary("resolv")]
   ),
   .target(name: "AcpiraRemote", dependencies: ["AcpiraModels", "AcpiraSync", "AcpiraNet"], swiftSettings: dialect),
   .testTarget(name: "AcpiraRemoteTests", dependencies: ["AcpiraModels", "AcpiraSync", "AcpiraNet", "AcpiraRemote"], swiftSettings: dialect),
