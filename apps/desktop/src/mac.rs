@@ -206,8 +206,9 @@ mod wheel {
   const DURATION: f64 = 0.2;
   /// WebKit's Scrollbar::pixelsPerLineStep: what one line of a non-precise wheel delta scrolls
   const LINE_PX: f64 = 40.0;
-  /// The tick: above any display's rate, so every frame gets its share
-  const TICK: f64 = 1.0 / 240.0;
+  /// Fallback refresh rate and CLOCK_UPTIME_RAW (matches CGEvent timestamps without dummy allocations)
+  const FALLBACK_HZ: f64 = 60.0;
+  const CLOCK_UPTIME_RAW: i32 = 8;
   // NSEventModifierFlagControl | Option | Command
   const MODIFIERS: u64 = (1 << 18) | (1 << 19) | (1 << 20);
   // kCGScrollWheelEventDeltaAxis1/2, …FixedPtDeltaAxis1/2, …PointDeltaAxis1/2, …IsContinuous
@@ -217,9 +218,7 @@ mod wheel {
   const CONTINUOUS: u32 = 88;
 
   #[repr(C)]
-  pub struct CGEvent {
-    _private: [u8; 0],
-  }
+  pub struct CGEvent { _private: [u8; 0] }
   // SAFETY: CGEventRef is a pointer to the opaque struct __CGEvent, which is how AppKit's method signatures encode it
   unsafe impl RefEncode for CGEvent {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("__CGEvent", &[]));
@@ -227,16 +226,24 @@ mod wheel {
 
   #[link(name = "CoreGraphics", kind = "framework")]
   unsafe extern "C" {
-    fn CGEventCreate(source: *const c_void) -> *mut CGEvent;
     fn CGEventCreateCopy(event: *const CGEvent) -> *mut CGEvent;
-    fn CGEventGetTimestamp(event: *const CGEvent) -> u64;
     fn CGEventSetTimestamp(event: *mut CGEvent, timestamp: u64);
     fn CGEventSetIntegerValueField(event: *mut CGEvent, field: u32, value: i64);
     fn CGEventSetDoubleValueField(event: *mut CGEvent, field: u32, value: f64);
   }
   #[link(name = "CoreFoundation", kind = "framework")]
-  unsafe extern "C" {
-    fn CFRelease(cf: *const c_void);
+  unsafe extern "C" { fn CFRelease(cf: *const c_void); }
+  unsafe extern "C" { fn clock_gettime_nsec_np(clock_id: i32) -> u64; }
+
+  /// Target display refresh interval matching the window's screen without capping high-refresh displays.
+  unsafe fn tick_interval_for(window: *mut AnyObject) -> f64 {
+    // SAFETY: documented NSWindow/NSScreen selectors on main thread; screen is null-checked
+    let hz = unsafe {
+      let screen: *mut AnyObject = msg_send![window, screen];
+      let fps: isize = if screen.is_null() { 0 } else { msg_send![screen, maximumFramesPerSecond] };
+      if fps > 0 { (fps as f64).clamp(60.0, 480.0) } else { FALLBACK_HZ }
+    };
+    1.0 / hz
   }
 
   /// The pixels still on their way to one window, eased from where the last notch found them to the target
@@ -317,7 +324,9 @@ mod wheel {
       }
       let Some(g) = glide.as_mut() else { return };
       if g.timer.is_none() {
-        g.timer = start_timer();
+        // SAFETY: `g.window` is the live retained NSWindow on the main thread
+        let interval = unsafe { tick_interval_for(Retained::as_ptr(&g.window) as *mut AnyObject) };
+        g.timer = start_timer(interval);
       }
       // No timer (the class went missing): everything lands at once rather than never
       if g.timer.is_none() {
@@ -373,11 +382,7 @@ mod wheel {
           CGEventSetDoubleValueField(cg, FIXED[axis], px[axis] as f64 / 10.0);
           CGEventSetIntegerValueField(cg, POINT[axis], px[axis]);
         }
-        let clock = CGEventCreate(std::ptr::null());
-        if !clock.is_null() {
-          CGEventSetTimestamp(cg, CGEventGetTimestamp(clock));
-          CFRelease(clock as *const c_void);
-        }
+        CGEventSetTimestamp(cg, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
         let event: *mut AnyObject = msg_send![cls, eventWithCGEvent: cg];
         if !event.is_null() {
           let _: () = msg_send![&*self.window, sendEvent: event];
@@ -395,7 +400,7 @@ mod wheel {
   }
 
   /// A repeating timer in the run loop's common modes, so the glide goes on during a menu or a window drag
-  fn start_timer() -> Option<Retained<AnyObject>> {
+  fn start_timer(interval: f64) -> Option<Retained<AnyObject>> {
     let tick = block2::RcBlock::new(|_timer: *mut AnyObject| {
       GLIDE.with_borrow_mut(|glide| {
         let Some(g) = glide.as_mut() else { return };
@@ -410,7 +415,7 @@ mod wheel {
     let modes = objc2_foundation::NSString::from_str("kCFRunLoopCommonModes");
     // SAFETY: documented NSTimer / NSRunLoop calls on the main thread; the timer is returned +0 and retained here
     unsafe {
-      let timer: *mut AnyObject = msg_send![timer_cls, timerWithTimeInterval: TICK, repeats: Bool::YES, block: &*tick];
+      let timer: *mut AnyObject = msg_send![timer_cls, timerWithTimeInterval: interval, repeats: Bool::YES, block: &*tick];
       let timer = Retained::retain(timer)?;
       let run_loop: *mut AnyObject = msg_send![loop_cls, mainRunLoop];
       let _: () = msg_send![run_loop, addTimer: &*timer, forMode: &*modes];

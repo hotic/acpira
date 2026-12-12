@@ -230,6 +230,13 @@
   // Each region: its element and rectangle (a data-drag-top sheet's region is its top title-bar band)
   const regionsNow = () => {
     const out = [];
+    // The panel and sheet headers move together. Hit-testing both grids on every resize can take longer than
+    // a frame in a large WebKit document. Yield touches to the page until the controls land: stale holes could
+    // steal a tap. Check the transition itself since data-moving also covers reduced motion and a settling delay.
+    for (const el of watched) {
+      const dock = el.closest('[data-tool-panel-wrap][data-moving]');
+      if (dock?.getAnimations().some(a => a.transitionProperty === 'width')) return [];
+    }
     for (const el of watched) {
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height) continue;
@@ -298,40 +305,82 @@
   const sized = new ResizeObserver(schedule);
   let regionsDirty = true;
   let watched = new Set();
+  let observedChrome = new Set();
+  const onRegionMut = () => {
+    regionsDirty = true;
+    schedule();
+  };
+  // Observe body portals, #root screen swaps, shallow non-transcript chrome containers, and matched drag regions.
+  // Transcript, session-list, composer and terminal subtrees are excluded so streaming never wakes this observer.
+  const bodyObserver = new MutationObserver(onRegionMut);
+  const chromeObserver = new MutationObserver(onRegionMut);
+  const regionObserver = new MutationObserver(onRegionMut);
+  const CHROME_OPTS = { childList: true, attributes: true, attributeFilter: ['data-drag-region', 'data-drag-top', 'data-layout', 'data-column', 'data-narrow', 'data-drawer-open', 'data-moving', 'hidden', 'class', 'style'] };
+  const skipChromeSubtree = el =>
+    el.hasAttribute('data-thread')
+    || el.hasAttribute('data-composer')
+    || el.hasAttribute('data-session')
+    || el.classList.contains('xterm')
+    || el.classList.contains('bb')
+    || el.tagName === 'TEXTAREA'
+    || el.tagName === 'CANVAS'
+    || el.tagName === 'SVG';
+  const collectChromeContainers = () => {
+    const out = new Set();
+    const root = document.getElementById('root');
+    if (root) {
+      out.add(root);
+      const walk = (el, depth) => {
+        if (depth >= 5) return;
+        for (let child = el.firstElementChild; child; child = child.nextElementSibling) {
+          if (skipChromeSubtree(child)) continue;
+          // Session list items live inside a listbox/list; stop before entering per-row lists.
+          const role = child.getAttribute('role');
+          if (role === 'listbox' || role === 'list') continue;
+          out.add(child);
+          walk(child, depth + 1);
+        }
+      };
+      walk(root, 0);
+    }
+    for (const el of document.querySelectorAll('.acp-shell, [data-tool-panel-wrap]')) out.add(el);
+    return out;
+  };
+  const sameSet = (a, b) => {
+    if (a.size !== b.size) return false;
+    for (const el of a) if (!b.has(el)) return false;
+    return true;
+  };
   const watch = () => {
     regionsDirty = false;
+    const chrome = collectChromeContainers();
+    if (!sameSet(chrome, observedChrome)) {
+      chromeObserver.disconnect();
+      for (const el of chrome) chromeObserver.observe(el, CHROME_OPTS);
+      observedChrome = chrome;
+    }
     const now = new Set(document.querySelectorAll('[data-drag-region], [data-drag-top]'));
+    const changed = !sameSet(now, watched);
     for (const el of watched) if (!now.has(el)) sized.unobserve(el);
     for (const el of now) if (!watched.has(el)) sized.observe(el);
-    watched = now;
-  };
-  const insideRegion = target => {
-    for (const el of watched) if (el.contains(target)) return true;
-    return false;
-  };
-  const marksRegion = el => el.hasAttribute('data-drag-region') || el.hasAttribute('data-drag-top');
-  const hasRegion = nodes => {
-    for (let i = 0; i < nodes.length; i++) {
-      const node = nodes[i];
-      // Streaming glyphs are leaves, so they only need their own markers checked.
-      if (node instanceof Element && (marksRegion(node) || (node.firstElementChild && node.querySelector('[data-drag-region], [data-drag-top]')))) return true;
-    }
-    return false;
-  };
-  new MutationObserver(records => {
-    for (const rec of records) {
-      const t = rec.target;
-      if (t === document.body || t.parentElement === document.body || insideRegion(t)
-        || (rec.type === 'attributes' ? t instanceof Element && marksRegion(t) : hasRegion(rec.addedNodes) || hasRegion(rec.removedNodes))) {
-        regionsDirty = true;
-        schedule();
-        return;
+    if (changed) {
+      regionObserver.disconnect();
+      for (const el of now) {
+        regionObserver.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-drag-region', 'data-drag-top', 'class', 'style', 'hidden'] });
       }
     }
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-drag-region', 'data-drag-top', 'class', 'style', 'hidden'] });
+    watched = now;
+  };
+  const startObservers = () => {
+    if (document.body) bodyObserver.observe(document.body, { childList: true });
+    regionsDirty = true;
+    watch();
+    schedule();
+  };
   addEventListener('resize', schedule);
+  addEventListener('acpira:drag-regions', onRegionMut);
   addEventListener('transitionend', near, true);
   addEventListener('animationend', near, true);
-  addEventListener('DOMContentLoaded', () => { regionsDirty = true; schedule(); });
-  schedule();
+  if (document.readyState === 'loading') addEventListener('DOMContentLoaded', startObservers, { once: true });
+  else startObservers();
 })();
