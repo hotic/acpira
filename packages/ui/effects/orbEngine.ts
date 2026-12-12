@@ -317,10 +317,10 @@ function draw(i: Inst, now: number) {
 const running = (i: Inst) => i.visible && !i.paused && !reduced;
 
 // Pace redraws with setTimeout -> single rAF instead of waking rAF on every display vsync: on high-refresh displays, an
-// empty rAF callback still schedules BeginMainFrame every vsync. 30 fps reads smoothly on a 20 px icon; unfocused
-// windows drop to 10 fps so the orb still reads as alive without burning GPU/IPC behind other apps, and hidden pages stop
-const FOCUSED_FRAME_MS = 33;
-const BLURRED_FRAME_MS = 100;
+// empty rAF callback still schedules BeginMainFrame every vsync. 20 fps reads smoothly on a 20 px icon; unfocused
+// windows drop to 4 fps so the orb still reads as alive without burning GPU/IPC behind other apps, and hidden pages stop
+const FOCUSED_FRAME_MS = 50;
+const BLURRED_FRAME_MS = 250;
 let drawnAt = -Infinity;
 
 function hasRunning(): boolean {
@@ -356,8 +356,20 @@ function tick() {
   if (!canRun()) return;
   const now = performance.now();
   drawnAt = now;
+  // Share one rendered canvas per (kind, dark, dpr) within a tick when multiple orbs are visible simultaneously.
+  const painted = new Map<string, HTMLCanvasElement>();
   for (const i of insts) {
-    if (running(i)) draw(i, now);
+    if (!running(i)) continue;
+    const key = `${i.kind}|${i.dark ? 1 : 0}|${i.dpr}`;
+    const src = painted.get(key);
+    if (src) {
+      i.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      i.ctx.clearRect(0, 0, i.canvas.width, i.canvas.height);
+      i.ctx.drawImage(src, 0, 0);
+    } else {
+      draw(i, now);
+      painted.set(key, i.canvas);
+    }
   }
   scheduleNext();
 }

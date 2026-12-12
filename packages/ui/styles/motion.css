@@ -239,12 +239,10 @@
 @keyframes acp-row-flash { from { background-color: var(--active); } }
 @keyframes acp-fade-in { from { opacity: 0; } }
 
-/* acpira.appearance.motion = none: the same kill switch as the OS preference. Two live-status signals
-   survive it: the Orb (a canvas, simply unaffected) and the session list's working ring below. */
+/* acpira.appearance.motion = none: the same kill switch as the OS preference. Running rows still keep their distinct
+   static status badges (LoaderCircle arc in StateMark, static Orb frame, Stop button), without continuous clocks. */
 [data-motion="none"] * { transition: none !important; animation: none !important; }
 [data-motion="none"] *::before, [data-motion="none"] *::after, [data-motion="none"] *::marker { transition: none !important; animation: none !important; }
-/* The working ring is the list's only "still running" signal (a list item has no verb to shimmer), so it keeps turning. */
-[data-motion="none"] .live-spin { animation: var(--animate-spin) !important; animation-timing-function: steps(24, end) !important; }
 [data-motion="none"] .shimmer { color: var(--fg-2); }
 [data-motion="none"] .shimmer-clip { display: none; }
 /* Pause continuous ambient animations while the window is unfocused (plugins/motion.ts watchWindowFocus): Windows WebView2
@@ -260,6 +258,30 @@ html[data-window-blurred] :is(
   .animate-pulse, .animate-spin:not(.live-spin)
 ) { animation-play-state: paused !important; }
 html[data-window-blurred] .live-spin { animation-timing-function: steps(12, end) !important; }
+/* macOS desktop WKWebView cannot offload steps() keyframes to CoreAnimation, forcing main-thread style resolution,
+   compositing layer walks and RemoteLayerTreeTransaction IPC every frame. Use smooth timing functions on WKWebView
+   so transform/opacity loops run natively on CoreAnimation, and pause blurred spinners. */
+html[data-macos-webkit] .live-spin { animation-timing-function: linear; }
+html[data-macos-webkit][data-window-blurred] .live-spin { animation-play-state: paused !important; }
+html[data-macos-webkit] .shimmer-band,
+html[data-macos-webkit] .shimmer-copy,
+html[data-macos-webkit] .bg-orbit { animation-timing-function: linear; }
+html[data-macos-webkit] .waiting-pulse,
+html[data-macos-webkit] .remote-breathe { animation-timing-function: ease-in-out; }
+html[data-macos-webkit] .unread-halo::after { animation-timing-function: ease-out; }
+/* One error dot with steps(6) wakes WebKit every vsync even during the long hold.
+   Spell out the same two flashes as linear opacity plateaus for CoreAnimation.
+   Each step is 1% of 3 s (30 ms); the edge between plateaus takes 3 microseconds. */
+html[data-macos-webkit] .error-blink { animation-name: acp-error-flash; animation-timing-function: linear; }
+@keyframes acp-error-flash {
+  0%, 64.9999%, 76%, 76.9999%, 88%, 100% { opacity: 1; }
+  65%, 65.9999%, 75%, 75.9999%, 77%, 77.9999%, 87%, 87.9999% { opacity: .866667; }
+  66%, 66.9999%, 74%, 74.9999%, 78%, 78.9999%, 86%, 86.9999% { opacity: .733333; }
+  67%, 67.9999%, 73%, 73.9999%, 79%, 79.9999%, 85%, 85.9999% { opacity: .6; }
+  68%, 68.9999%, 72%, 72.9999%, 80%, 80.9999%, 84%, 84.9999% { opacity: .466667; }
+  69%, 69.9999%, 71%, 71.9999%, 81%, 81.9999%, 83%, 83.9999% { opacity: .333333; }
+  70%, 70.9999%, 82%, 82.9999% { opacity: .2; }
+}
 @media (prefers-reduced-motion: reduce) {
   .acp-shell *, .acp-shell *::before, .acp-shell *::after, .acp-shell *::marker { animation: none !important; transition: none !important; }
   .acp-shell .shimmer { color: var(--fg-2); }

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { useAttended } from './attention';
 import { cn } from '../ui/cn';
-import { BASE_H, BASE_W, clock, createRing, destroyRing, sample, updateRing, type MetalTheme, type Ring, type RingGeometry } from './metalPaint';
+import { BASE_H, BASE_W, createRing, destroyRing, paintedClock, sample, updateRing, type MetalTheme, type Ring, type RingGeometry } from './metalPaint';
 
 export interface MetalRingProps {
   theme?: MetalTheme;
@@ -383,7 +383,7 @@ function stepGlow(ring: Ring, st: GlowState, a: GlowAssets, target: HTMLCanvasEl
   const S = perimeter(geo.w, geo.h, geo.r) / REF_PERIM;
   if (now - st.sampledAt >= 1500) {
     st.sampledAt = now;
-    st.sampleT = clock(now);
+    st.sampleT = paintedClock(now);
     const len = perimeter(geo.w, geo.h, geo.r);
     for (let i = 0; i < SAMPLES; i++) {
       st.arcs[i] = (i / SAMPLES) * len;

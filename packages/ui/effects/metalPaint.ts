@@ -75,7 +75,13 @@ const GL_SIDE = 96;
 // Button-variant geometry: crop of a 140 x 40 baseline at shader scale 1.6, 1 px ring
 export const BASE_W = 140, BASE_H = 40;
 const SHADER_SCALE = 1.6;
-const FRAME_MS = 66;
+// 12 fps with a 24-frame ping-pong frame cache keeps the shimmer visually continuous while eliminating
+// repeated 5-octave CPU simplex-noise evaluations and clipping path passes after the first cycle.
+// 10 fps is plenty for a slow 28px metallic sheen drift and reduces per-frame dual-canvas WebKit.GPU flushes.
+const FRAME_MS = 100;
+const LOOP_FRAMES = 24;
+const LOOP_PERIOD = (LOOP_FRAMES - 1) * 2;
+const LOOP_STEP_T = (FRAME_MS / 1000) * SPEED;
 // Cells evaluated per CSS px, and how far past the ring the band reaches (for the bilinear stretch)
 const DENSITY = 1;
 const BAND_PAD = 1;
@@ -174,6 +180,8 @@ export interface Ring {
   img: ImageData | null;
   cells: Int32Array;
   uv: Float64Array;
+  frameCacheKey: string;
+  frameCache: (HTMLCanvasElement | undefined)[];
 }
 
 const rings = new Set<Ring>();
@@ -181,6 +189,12 @@ let start = 0, raf = 0, timer: ReturnType<typeof setTimeout> | undefined, last =
 let unsubFocus: (() => void) | undefined;
 
 export const clock = (now = performance.now()) => ((now - start) / 1000) * SPEED;
+const loopSlot = (t: number) => {
+  const step = Math.floor(Math.max(0, t) / LOOP_STEP_T) % LOOP_PERIOD;
+  return step < LOOP_FRAMES ? step : LOOP_PERIOD - step;
+};
+// Exact shader time of the cached ping-pong ring frame currently drawn, shared with MetalRing's specular highlight.
+export const paintedClock = (now = performance.now()) => loopSlot(clock(now)) * LOOP_STEP_T;
 const glRes = () => GL_SIDE * Math.min(2, window.devicePixelRatio || 1);
 
 // Crop the button samples from the field: centred, its size over the scaled baseline, y up
@@ -252,14 +266,13 @@ function layout(ring: Ring) {
   ring.uv = entry.uv;
 }
 
-function paint(ring: Ring, t: number) {
-  const ctx = ring.canvas.getContext('2d');
+function paintRaw(ring: Ring, t: number, target: HTMLCanvasElement, ctx: CanvasRenderingContext2D) {
   const { img, fieldCtx, cells, uv, dpr, geo } = ring;
-  if (!ctx || !img || !fieldCtx) return;
+  if (!img || !fieldCtx) return;
   const mode = SILVER[ring.theme], res = glRes();
   for (let c = 0; c < cells.length; c++) shade(uv[c * 2]!, uv[c * 2 + 1]!, t, mode, res, img.data, cells[c]!);
   fieldCtx.putImageData(img, 0, 0);
-  const { width: W, height: H } = ring.canvas, rp = ringPx(ring) * dpr, r = geo.r * dpr;
+  const { width: W, height: H } = target, rp = ringPx(ring) * dpr, r = geo.r * dpr;
   ctx.save();
   ctx.clearRect(0, 0, W, H);
   ctx.imageSmoothingEnabled = true;
@@ -276,6 +289,45 @@ function paint(ring: Ring, t: number) {
   const hl = ctx.lineWidth / 2;
   ctx.beginPath(); ctx.roundRect(hl, hl, W - 2 * hl, H - 2 * hl, Math.max(0, r - hl)); ctx.stroke();
   ctx.restore();
+}
+
+function clearFrameCache(ring: Ring) {
+  for (const frame of ring.frameCache) {
+    if (frame) frame.width = frame.height = 0;
+  }
+  ring.frameCache.length = 0;
+  ring.frameCacheKey = '';
+}
+
+function paint(ring: Ring, t: number) {
+  const ctx = ring.canvas.getContext('2d');
+  if (!ctx || !ring.img || !ring.fieldCtx) return;
+  const { width: W, height: H } = ring.canvas;
+  const cacheKey = `${ring.theme}|${W}|${H}|${ring.geo.r}|${ring.scale}|${ring.dpr}`;
+  if (ring.frameCacheKey !== cacheKey) {
+    clearFrameCache(ring);
+    ring.frameCacheKey = cacheKey;
+  }
+  // Map continuous animation clock onto a seamless ping-pong frame index (0..23..1) so after one 2 s cycle
+  // each tick only blits a tiny cached offscreen canvas instead of re-evaluating 5-octave simplex FBM noise.
+  const slot = loopSlot(t);
+  let cached = ring.frameCache[slot];
+  if (!cached) {
+    cached = document.createElement('canvas');
+    cached.width = W;
+    cached.height = H;
+    const cctx = cached.getContext('2d');
+    if (cctx) {
+      paintRaw(ring, slot * LOOP_STEP_T, cached, cctx);
+      ring.frameCache[slot] = cached;
+    } else {
+      paintRaw(ring, t, ring.canvas, ctx);
+      ring.painted = true;
+      return;
+    }
+  }
+  ctx.clearRect(0, 0, W, H);
+  ctx.drawImage(cached, 0, 0);
   ring.painted = true;
 }
 
@@ -335,6 +387,7 @@ export function createRing(canvas: HTMLCanvasElement, geo: RingGeometry, theme: 
   const ring: Ring = {
     canvas, geo, theme, scale, paused, visible: true, painted: false,
     dpr: 1, field: document.createElement('canvas'), fieldCtx: null, img: null, cells: new Int32Array(0), uv: new Float64Array(0),
+    frameCacheKey: '', frameCache: [],
   };
   layout(ring);
   // Paint now so the ring is there on the first frame, paused or not
@@ -356,6 +409,7 @@ export function updateRing(ring: Ring, patch: Partial<Pick<Ring, 'geo' | 'theme'
 
 export function destroyRing(ring: Ring) {
   rings.delete(ring);
+  clearFrameCache(ring);
   ring.field.width = ring.field.height = 0;
   if (!rings.size) {
     stopLoop();

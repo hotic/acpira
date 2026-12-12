@@ -14,10 +14,31 @@
   .bb-fx, .bb-osc { position: absolute; inset: 0; pointer-events: none; }
   .bb-fx[data-state="on"] { --bb-fade: 1; animation: bb-in 0.6s ease; }
   .bb-fx[data-state="off"] { --bb-fade: 0; animation: bb-out 0.5s ease; }
-  /* The turn steps thirty times a second: each step repaints three masked layers and has WebKit walk the layer tree, and
-     a faster display would pay for every frame in between for as long as the composer has the focus */
-  .bb[data-bb="md"] .bb-fx[data-state="on"] { animation: bb-spin 1.96s steps(60) infinite, bb-in 0.6s ease; }
-  .bb[data-bb="md"] .bb-fx[data-state="off"] { animation: bb-spin 1.96s steps(60) infinite, bb-out 0.5s ease; }
+  /* Monochrome md uses compositor-only opacity fade and GPU-rotated .bb-rotor elements inside static masks (no @property repaint).
+     Keep --bb-fade: 1 during fade-out so child layer opacity stays steady while outer .bb-fx fades smoothly on CoreAnimation. */
+  .bb[data-bb="md"][data-bb-mono] .bb-fx[data-state="on"] { --bb-fade: 1; animation: bb-fade-in 0.6s ease; }
+  .bb[data-bb="md"][data-bb-mono] .bb-fx[data-state="off"] { --bb-fade: 1; opacity: 0; animation: bb-fade-out 0.5s ease; }
+  .bb[data-bb="md"][data-bb-mono] .bb-rotor {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    /* Diagonal square (--bb-diag measured by ResizeObserver) covers every corner at every angle without excess backing */
+    width: var(--bb-diag, 150%);
+    height: var(--bb-diag, auto);
+    max-width: none;
+    aspect-ratio: 1;
+    pointer-events: none;
+    will-change: transform;
+    transform: translate(-50%, -50%) rotate(0deg);
+    animation: bb-rotor-spin 1.96s steps(60, end) infinite;
+  }
+  html[data-macos-webkit] .bb[data-bb="md"][data-bb-mono] .bb-rotor { animation-timing-function: linear; }
+  html[data-window-blurred] .bb[data-bb="md"][data-bb-mono] .bb-rotor { animation-play-state: paused !important; }
+  /* Colored md (ocean / colorful) preserves the fixed perimeter colour blobs and hue swing; pause infinite loops when unfocused while letting one-shot bb-in/bb-out complete smoothly. */
+  .bb[data-bb="md"]:not([data-bb-mono]) .bb-fx[data-state="on"] { animation: bb-spin 1.96s steps(60) infinite, bb-in 0.6s ease; }
+  .bb[data-bb="md"]:not([data-bb-mono]) .bb-fx[data-state="off"] { animation: bb-spin 1.96s steps(60) infinite, bb-out 0.5s ease; }
+  html[data-window-blurred] .bb[data-bb="md"]:not([data-bb-mono]) .bb-fx { animation-play-state: paused, running !important; }
+  html[data-window-blurred] .bb[data-bb="md"]:not([data-bb-mono]) :is(.bb-stroke, .bb-glow) { animation-play-state: paused !important; }
   .bb[data-bb="line"] .bb-fx[data-state="on"] {
     animation: bb-travel 3.1s steps(9, end) infinite, bb-edge 3.1s steps(18, end) infinite, bb-breathe 4s steps(24, end) infinite,
       bb-spike 4.1s steps(24, end) infinite, bb-spike2 5.3s steps(30, end) infinite, bb-in 0.6s ease;
@@ -35,15 +56,47 @@
   .bb-stroke { z-index: 2; border-radius: var(--bb-r-in); padding: 1px; }
   .bb-bloom { z-index: 3; border-radius: var(--bb-r-in); padding: 1px; }
   /* The stroke and bloom rings: content-box punched out of the padding (1px) */
-  :is(.bb[data-bb="pulse-inner"] .bb-stroke, .bb[data-bb="md"] .bb-bloom, .bb[data-bb="pulse-inner"] .bb-bloom) {
+  :is(.bb[data-bb="pulse-inner"] .bb-stroke, .bb[data-bb="md"]:not([data-bb-mono]) .bb-bloom, .bb[data-bb="pulse-inner"] .bb-bloom) {
     -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     -webkit-mask-composite: xor;
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
   }
 
-  /* md: a conic window turning around the ring, over the stroke and the inner glow (28px from each edge) */
-  .bb[data-bb="md"] .bb-stroke {
+  /* Monochrome md: static ring / edge masks clipping the GPU-rotated conic rotors; no per-frame blur or @property invalidation */
+  .bb[data-bb="md"][data-bb-mono] .bb-stroke {
+    overflow: hidden;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+  }
+  .bb[data-bb="md"][data-bb-mono] .bb-glow {
+    overflow: hidden;
+    box-shadow: inset 0 0 9px 1px var(--bb-shadow);
+    -webkit-mask-image:
+      linear-gradient(white, transparent 28px, transparent calc(100% - 28px), white),
+      linear-gradient(to right, white, transparent 28px, transparent calc(100% - 28px), white);
+    -webkit-mask-composite: source-over;
+    mask-image:
+      linear-gradient(white, transparent 28px, transparent calc(100% - 28px), white),
+      linear-gradient(to right, white, transparent 28px, transparent calc(100% - 28px), white);
+    mask-composite: add;
+  }
+  .bb[data-bb="md"][data-bb-mono] .bb-bloom {
+    overflow: hidden;
+    padding: 0;
+    -webkit-mask-image:
+      linear-gradient(white, rgba(255, 255, 255, 0.42) 3px, transparent 12px, transparent calc(100% - 12px), rgba(255, 255, 255, 0.42) calc(100% - 3px), white),
+      linear-gradient(to right, white, rgba(255, 255, 255, 0.42) 3px, transparent 12px, transparent calc(100% - 12px), rgba(255, 255, 255, 0.42) calc(100% - 3px), white);
+    -webkit-mask-composite: source-over;
+    mask-image:
+      linear-gradient(white, rgba(255, 255, 255, 0.42) 3px, transparent 12px, transparent calc(100% - 12px), rgba(255, 255, 255, 0.42) calc(100% - 3px), white),
+      linear-gradient(to right, white, rgba(255, 255, 255, 0.42) 3px, transparent 12px, transparent calc(100% - 12px), rgba(255, 255, 255, 0.42) calc(100% - 3px), white);
+    mask-composite: add;
+  }
+  /* Colored md: conic window turning over fixed perimeter colour blobs plus slow hue swing */
+  .bb[data-bb="md"]:not([data-bb-mono]) .bb-stroke {
     -webkit-mask:
       conic-gradient(from var(--bb-angle), transparent 0%, transparent 30%, rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%, white 52%, white 80%, rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%, transparent 95%, transparent 100%),
       linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
@@ -53,7 +106,7 @@
       linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: intersect, exclude;
   }
-  .bb[data-bb="md"] .bb-glow {
+  .bb[data-bb="md"]:not([data-bb-mono]) .bb-glow {
     box-shadow: inset 0 0 9px 1px var(--bb-shadow);
     -webkit-mask-image:
       conic-gradient(from var(--bb-angle), transparent 0%, transparent 30%, rgba(255, 255, 255, 0.1) 36%, rgba(255, 255, 255, 0.35) 44%, white 52%, white 80%, rgba(255, 255, 255, 0.35) 86%, rgba(255, 255, 255, 0.1) 92%, transparent 95%, transparent 100%),
@@ -66,9 +119,8 @@
       linear-gradient(to right, white, transparent 28px, transparent calc(100% - 28px), white);
     mask-composite: intersect, add;
   }
-  .bb[data-bb="md"] .bb-bloom { filter: blur(8px) brightness(var(--bb-bri)) saturate(var(--bb-sat)); }
-  /* Step slow hue-rotate drift at 10 fps (60 steps per 6 s half-cycle) so non-composited filters never repaint at 120/240 Hz */
-  .bb[data-bb="md"]:not([data-bb-still]) :is(.bb-stroke, .bb-glow) {
+  .bb[data-bb="md"]:not([data-bb-mono]) .bb-bloom { filter: blur(8px) brightness(var(--bb-bri)) saturate(var(--bb-sat)); }
+  .bb[data-bb="md"]:not([data-bb-mono]):not([data-bb-still]) :is(.bb-stroke, .bb-glow) {
     animation: bb-swing 12s steps(60, end) infinite;
     filter: hue-rotate(calc(var(--bb-swing) * 30deg)) brightness(var(--bb-bri)) saturate(var(--bb-sat));
   }
@@ -130,6 +182,9 @@
 
 @keyframes bb-in { from { --bb-fade: 0; } }
 @keyframes bb-out { from { --bb-fade: 1; } }
+@keyframes bb-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes bb-fade-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes bb-rotor-spin { from { transform: translate(-50%, -50%) rotate(0deg); } to { transform: translate(-50%, -50%) rotate(360deg); } }
 @keyframes bb-spin { to { --bb-angle: 360deg; } }
 @keyframes bb-swing { 0%, 100% { --bb-swing: -1; } 50% { --bb-swing: 1; } }
 @keyframes bb-travel {

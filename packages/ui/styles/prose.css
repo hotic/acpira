@@ -72,7 +72,10 @@
 .acp-prose a:is(:hover, :focus-visible):has(> code) { text-decoration: underline; }
 /* streamdown renders **bold** as <span data-streamdown="strong">, not <strong>; raw HTML <strong> still matches the tag */
 .acp-prose :is(strong, [data-streamdown="strong"]) { color: var(--fg-strong); font-weight: 600; }
-.acp-prose table { width: max-content; min-width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--text-2); line-height: var(--text-2-lh); }
+.acp-prose table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--text-2); line-height: var(--text-2-lh); }
+/* Eight ideographs per prose column before switching to horizontal scrolling. Short cells keep their natural width. */
+.acp-prose [data-reading-cell="prose"] { min-width: calc(8em + var(--pad) * 2); white-space: normal; overflow-wrap: anywhere; }
+.acp-prose [data-reading-cell="short"] { white-space: nowrap; }
 .acp-prose th, .acp-prose td { padding: var(--gap) var(--pad); border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .acp-prose th { background: var(--hover); color: var(--fg-2); font-weight: 500; }
 .acp-prose tbody tr:last-child td { border-bottom: 0; }

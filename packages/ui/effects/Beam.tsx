@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type AnimationEvent, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type AnimationEvent, type CSSProperties, type ReactNode } from 'react';
 
 // Credit: ported from border-beam 1.3.0 by Jakub Antalik (https://beam.jakubantalik.com), MIT License, Copyright (c) 2026 Jakub Antalik.
 // Full notice in THIRD_PARTY_NOTICES.md.
@@ -145,7 +145,7 @@ const scaleAlpha = (c: string, k: number) => `rgba(${rgbOf(c)}, ${(alphaOf(c) * 
 const off = (n: number) => (n === 0 ? '' : n > 0 ? ` + ${n}px` : ` - ${-n}px`);
 const join = (layers: string[]) => layers.join(', ');
 
-// The rotating highlight drawn over the md stroke
+// The rotating highlight drawn over colored `md` strokes and blooms (preserves fixed perimeter blobs + hue swing).
 const MD_SHEEN = {
   dark: 'conic-gradient(from var(--bb-angle), transparent 0%, transparent 54%, rgba(255, 255, 255, 0.1) 57%, rgba(255, 255, 255, 0.3) 60%, rgba(255, 255, 255, 0.6) 63%, rgba(255, 255, 255, 0.75) 66%, rgba(255, 255, 255, 0.6) 69%, rgba(255, 255, 255, 0.3) 72%, rgba(255, 255, 255, 0.1) 75%, transparent 78%, transparent 100%)',
   light: 'conic-gradient(from var(--bb-angle), transparent 0%, transparent 54%, rgba(0, 0, 0, 0.08) 57%, rgba(0, 0, 0, 0.2) 60%, rgba(0, 0, 0, 0.4) 63%, rgba(0, 0, 0, 0.55) 66%, rgba(0, 0, 0, 0.4) 69%, rgba(0, 0, 0, 0.2) 72%, rgba(0, 0, 0, 0.08) 75%, transparent 78%, transparent 100%)',
@@ -155,16 +155,78 @@ const MD_BLOOM = {
   light: 'conic-gradient(from var(--bb-angle), transparent 0%, transparent 58%, rgba(0, 0, 0, 0.02) 62%, rgba(0, 0, 0, 0.08) 65%, rgba(0, 0, 0, 0.2) 67%, rgba(0, 0, 0, 0.4) 69%, rgba(0, 0, 0, 0.6) 70%, rgba(0, 0, 0, 0.6) 70.5%, rgba(0, 0, 0, 0.4) 71.5%, rgba(0, 0, 0, 0.2) 73%, rgba(0, 0, 0, 0.08) 75%, rgba(0, 0, 0, 0.02) 78%, transparent 82%)',
 };
 
-interface Layers { glow: string; stroke: string; bloom: string }
+// Static conic-gradient rotors for monochrome `md` (the default composer beam): pre-rendered once into tiny 128x128
+// cached PNG images and rotated via GPU transform inside static masks, avoiding @property repaints and live blur.
+type ConicStop = readonly [number, string];
+const MD_MONO_STROKE_STOPS: Record<BeamTheme, readonly ConicStop[]> = {
+  dark: [[0, 'transparent'], [0.3, 'transparent'], [0.38, 'rgba(165, 165, 165, 0.14)'], [0.48, 'rgba(190, 190, 190, 0.4)'], [0.56, 'rgba(220, 220, 220, 0.65)'], [0.66, 'rgba(255, 255, 255, 0.92)'], [0.74, 'rgba(220, 220, 220, 0.65)'], [0.84, 'rgba(175, 175, 175, 0.35)'], [0.91, 'rgba(155, 155, 155, 0.1)'], [0.96, 'transparent'], [1, 'transparent']],
+  light: [[0, 'transparent'], [0.3, 'transparent'], [0.38, 'rgba(110, 110, 110, 0.12)'], [0.48, 'rgba(90, 90, 90, 0.34)'], [0.56, 'rgba(65, 65, 65, 0.55)'], [0.66, 'rgba(20, 20, 20, 0.8)'], [0.74, 'rgba(65, 65, 65, 0.55)'], [0.84, 'rgba(95, 95, 95, 0.3)'], [0.91, 'rgba(120, 120, 120, 0.1)'], [0.96, 'transparent'], [1, 'transparent']],
+};
+const MD_MONO_GLOW_STOPS: Record<BeamTheme, readonly ConicStop[]> = {
+  dark: [[0, 'transparent'], [0.3, 'transparent'], [0.4, 'rgba(160, 160, 160, 0.08)'], [0.54, 'rgba(185, 185, 185, 0.28)'], [0.66, 'rgba(205, 205, 205, 0.38)'], [0.78, 'rgba(180, 180, 180, 0.26)'], [0.9, 'rgba(155, 155, 155, 0.08)'], [0.96, 'transparent'], [1, 'transparent']],
+  light: [[0, 'transparent'], [0.3, 'transparent'], [0.4, 'rgba(100, 100, 100, 0.08)'], [0.54, 'rgba(90, 90, 90, 0.24)'], [0.66, 'rgba(70, 70, 70, 0.34)'], [0.78, 'rgba(90, 90, 90, 0.22)'], [0.9, 'rgba(110, 110, 110, 0.08)'], [0.96, 'transparent'], [1, 'transparent']],
+};
+const MD_MONO_BLOOM_STOPS: Record<BeamTheme, readonly ConicStop[]> = {
+  dark: [[0, 'transparent'], [0.56, 'transparent'], [0.61, 'rgba(255, 255, 255, 0.04)'], [0.66, 'rgba(255, 255, 255, 0.16)'], [0.7, 'rgba(255, 255, 255, 0.55)'], [0.71, 'rgba(255, 255, 255, 0.55)'], [0.75, 'rgba(255, 255, 255, 0.18)'], [0.8, 'rgba(255, 255, 255, 0.04)'], [0.85, 'transparent'], [1, 'transparent']],
+  light: [[0, 'transparent'], [0.56, 'transparent'], [0.61, 'rgba(0, 0, 0, 0.03)'], [0.66, 'rgba(0, 0, 0, 0.14)'], [0.7, 'rgba(0, 0, 0, 0.42)'], [0.71, 'rgba(0, 0, 0, 0.42)'], [0.75, 'rgba(0, 0, 0, 0.14)'], [0.8, 'rgba(0, 0, 0, 0.03)'], [0.85, 'transparent'], [1, 'transparent']],
+};
+
+const ROTOR_TEX_SIZE = 128;
+const rotorImageCache = new Map<string, string | null>();
+
+function toConicCss(stops: readonly ConicStop[]): string {
+  return `conic-gradient(from 0deg, ${stops.map(([p, c]) => `${c} ${Math.round(p * 100)}%`).join(', ')})`;
+}
+
+// Bake a 128x128 conic texture once so WebKit CoreAnimation composites an <img> directly (64 KB GPU texture)
+// instead of allocating a full-diagonal Retina RemoteLayerBackingStore per layer.
+function rotorImageFor(key: string, stops: readonly ConicStop[]): string | null {
+  if (rotorImageCache.has(key)) return rotorImageCache.get(key) ?? null;
+  if (typeof document === 'undefined') return null;
+  let url: string | null = null;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = ROTOR_TEX_SIZE;
+    canvas.height = ROTOR_TEX_SIZE;
+    const ctx = canvas.getContext('2d');
+    if (ctx && typeof ctx.createConicGradient === 'function') {
+      const half = ROTOR_TEX_SIZE / 2;
+      // CSS conic-gradient(from 0deg) starts at 12 o'clock (-pi/2 radians in Canvas2D) and sweeps clockwise.
+      const grad = ctx.createConicGradient(-Math.PI / 2, half, half);
+      for (const [offset, color] of stops) grad.addColorStop(offset, color);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, ROTOR_TEX_SIZE, ROTOR_TEX_SIZE);
+      url = canvas.toDataURL('image/png');
+    }
+  } catch {
+    url = null;
+  }
+  rotorImageCache.set(key, url);
+  return url;
+}
+
+interface Layers { glow: string; stroke: string; bloom: string; glowImg?: string | null; strokeImg?: string | null; bloomImg?: string | null }
 
 function mdLayers(color: BeamColor, theme: BeamTheme): Layers {
+  if (color === 'mono') {
+    const glowStops = MD_MONO_GLOW_STOPS[theme];
+    const strokeStops = MD_MONO_STROKE_STOPS[theme];
+    const bloomStops = MD_MONO_BLOOM_STOPS[theme];
+    return {
+      stroke: toConicCss(strokeStops),
+      glow: toConicCss(glowStops),
+      bloom: toConicCss(bloomStops),
+      strokeImg: rotorImageFor(`stroke|mono|${theme}`, strokeStops),
+      glowImg: rotorImageFor(`glow|mono|${theme}`, glowStops),
+      bloomImg: rotorImageFor(`bloom|${theme}`, bloomStops),
+    };
+  }
   const blobs = BORDER[color].border;
-  const glowAlpha = color === 'mono' ? 0.225 : 0.45;
   return {
     stroke: join([MD_SHEEN[theme], ...blobs.map(b => `radial-gradient(ellipse ${b.size} at ${b.pos}, ${b.color}, transparent)`)]),
     glow: join(blobs.map(b => {
       const size = b.size.split(' ').map(s => `${Math.round(parseInt(s) * 0.9)}px`).join(' ');
-      return `radial-gradient(ellipse ${size} at ${b.pos}, ${withAlpha(b.color, glowAlpha)}, transparent)`;
+      return `radial-gradient(ellipse ${size} at ${b.pos}, ${withAlpha(b.color, 0.45)}, transparent)`;
     })),
     bloom: MD_BLOOM[theme],
   };
@@ -312,6 +374,7 @@ function layersFor(size: BeamSize, color: BeamColor, theme: BeamTheme): Layers {
 const FADE_OUT_FALLBACK_MS = 650;
 
 export function Beam({ children, size = 'md', colorVariant = 'colorful', staticColors = false, theme = 'dark', borderRadius = 16, active = true, strength = 1, className, 'data-part': part }: BeamProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
   // Same state machine as the library: a fade-out always completes before the next fade-in
   const [shown, setShown] = useState(active);
   const [fading, setFading] = useState(false);
@@ -329,6 +392,31 @@ export function Beam({ children, size = 'md', colorVariant = 'colorful', staticC
   }, [fading]);
 
   const mono = colorVariant === 'mono';
+  const mdRotor = size === 'md' && mono;
+  // Size the monochrome md rotor square to the exact box diagonal (+2px) so tall narrow composers never expose corners
+  // and wide composers do not allocate oversized rotor backing textures.
+  useLayoutEffect(() => {
+    if (!mdRotor || !shown) return;
+    const el = rootRef.current;
+    if (!el) return;
+    let last = -1;
+    const update = (w: number, h: number) => {
+      if (w <= 0 || h <= 0) return;
+      const diag = Math.ceil(Math.hypot(w, h)) + 2;
+      if (diag === last) return;
+      last = diag;
+      el.style.setProperty('--bb-diag', `${diag}px`);
+    };
+    update(el.offsetWidth, el.offsetHeight);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(entries => {
+      const box = entries[0]?.borderBoxSize?.[0];
+      update(box?.inlineSize ?? el.offsetWidth, box?.blockSize ?? el.offsetHeight);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mdRotor, shown]);
+
   const still = mono || staticColors;
   const tune = TUNE[size][theme];
   const dim = mono && size !== 'line' ? 0.5 : 1;
@@ -342,9 +430,26 @@ export function Beam({ children, size = 'md', colorVariant = 'colorful', staticC
   } as CSSProperties;
 
   const onEnd = (e: AnimationEvent<HTMLDivElement>) => {
-    if (e.target === e.currentTarget && e.animationName === 'bb-out') settle();
+    if (e.target === e.currentTarget && (e.animationName === 'bb-out' || e.animationName === 'bb-fade-out')) settle();
   };
-  const body = (
+  const rotor = (img: string | null | undefined, bg: string) => (
+    img
+      ? <img className="bb-rotor" src={img} alt="" aria-hidden="true" draggable={false} decoding="sync" />
+      : <div className="bb-rotor" style={{ background: bg }} />
+  );
+  const body = mdRotor ? (
+    <>
+      <div className="bb-glow" style={{ '--bb-k': tune.inner * dim } as CSSProperties}>
+        {rotor(layers.glowImg, layers.glow)}
+      </div>
+      <div className="bb-stroke" style={{ '--bb-k': tune.stroke * dim } as CSSProperties}>
+        {rotor(layers.strokeImg, layers.stroke)}
+      </div>
+      <div className="bb-bloom" style={{ '--bb-k': tune.bloom * dim } as CSSProperties}>
+        {rotor(layers.bloomImg, layers.bloom)}
+      </div>
+    </>
+  ) : (
     <>
       <div className="bb-glow" style={{ background: layers.glow, '--bb-k': tune.inner * dim } as CSSProperties} />
       <div className="bb-stroke" style={{ background: layers.stroke, '--bb-k': tune.stroke * dim } as CSSProperties} />
@@ -352,7 +457,7 @@ export function Beam({ children, size = 'md', colorVariant = 'colorful', staticC
     </>
   );
   return (
-    <div className={className ? `bb ${className}` : 'bb'} data-part={part} data-bb={size} data-bb-still={still ? '' : undefined} data-bb-mono={mono ? '' : undefined} style={rootStyle}>
+    <div ref={rootRef} className={className ? `bb ${className}` : 'bb'} data-part={part} data-bb={size} data-bb-still={still ? '' : undefined} data-bb-mono={mono ? '' : undefined} style={rootStyle}>
       {children}
       {shown && (
         <div className="bb-fx" data-state={fading ? 'off' : 'on'} onAnimationEnd={onEnd}>

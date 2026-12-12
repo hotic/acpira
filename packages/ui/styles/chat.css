@@ -311,7 +311,7 @@
 
   /* Tool output (ToolOutput in Terminal.tsx) wraps; each line is its own block so a wrapped continuation hangs under the
      line's start and a long `key: value` report stays scannable */
-  .tool-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .tool-output { white-space: pre-wrap; overflow-wrap: anywhere; font-kerning: none; font-variant-ligatures: none; }
   .tool-output-line {
     display: block;
     padding-inline-start: var(--command-prompt-indent);

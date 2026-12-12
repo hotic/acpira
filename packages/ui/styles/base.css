@@ -65,6 +65,10 @@
   transition: --scrollbar-thumb var(--dur-close) var(--ease-close), --scrollbar-inset var(--dur-close) var(--ease-close);
 }
 .acp-shell [data-scrollbar-anim]:is([data-scrolling], [data-scrollbar-hover]) { transition-duration: var(--dur); transition-timing-function: ease-out; }
+/* On macOS WKWebView, @property transitions repaint ::-webkit-scrollbar on CPU every vsync (up to 160 Hz);
+   stepping the hairline thumb fade at ~31-35 fps keeps it visually smooth while cutting Scrollbar::paint 5x. */
+html[data-macos-webkit] .acp-shell [data-scrollbar-anim] { transition-timing-function: steps(10, end); }
+html[data-macos-webkit] .acp-shell [data-scrollbar-anim]:is([data-scrolling], [data-scrollbar-hover]) { transition-timing-function: steps(5, end); }
 /* A dragged thumb stays lit and wide even when the pointer leaves the gutter mid-drag */
 .acp-shell ::-webkit-scrollbar-thumb:active { --scrollbar-thumb: var(--line-strong); --scrollbar-inset: 2px; }
 .acp-shell ::-webkit-scrollbar-track { background-color: transparent; }
