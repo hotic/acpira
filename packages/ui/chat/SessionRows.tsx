@@ -68,6 +68,8 @@ interface ItemProps {
   // Native drag: the row may be filed by dragging (not pinned); every row still drags into a composer
   drag?: boolean;
   dragging?: boolean;
+  // Offer "Take over on this computer" in the context menu (host-run SSH session whose agent can run here)
+  takeOverLocal?: boolean;
   // The "move to category" submenu over `categories` (the session's own project's) and "new category…"
   fileable?: boolean;
   categories?: SessionCategory[];
@@ -87,6 +89,7 @@ export interface RowActions {
   move: (s: SessionSummary, to?: MoveTarget) => void;
   export: (s: SessionSummary, format: ExportFormat) => void;
   copy: (s: SessionSummary, what: SessionCopyKind) => void;
+  takeOverLocal?: (s: SessionSummary) => void;
   file: (s: SessionSummary, category: string | null) => void;
   newCategory: (s: SessionSummary) => void;
   // `movable`: the row may also be filed or moved; any row drags into a composer as an attachment
@@ -103,7 +106,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -122,6 +125,7 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
   const act = 'inline-flex size-lead items-center justify-center rounded-sm text-fg-3 transition-colors hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1';
   const menu: SessionMenuItemsProps = {
     session: s,
+    onTakeOverLocal: takeOverLocal ? () => actions.current.takeOverLocal?.(s) : undefined,
     onRename: () => actions.current.edit(s),
     onPin: () => actions.current.pin(s),
     onUnread: markable ? unread => actions.current.unread(s, unread) : undefined,
@@ -153,8 +157,9 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       {...tap}
       onKeyDown={onKey}
       className={cn(
+        // A reordered session (especially the focused row on pin) must not pull the sidebar's scroll anchor with it.
         // The row whose context menu is open keeps the hover fill: the popup under the pointer ends the row's :hover
-        'group flex min-h-row cursor-pointer items-center gap-gap rounded-md px-2 text-2 text-fg-2 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover data-[menu-open]:bg-hover data-[menu-open]:text-fg-1',
+        'group flex min-h-row cursor-pointer items-center gap-gap rounded-md px-2 text-2 text-fg-2 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover data-[menu-open]:bg-hover data-[menu-open]:text-fg-1 [overflow-anchor:none]',
         indent && ROW_INDENT_CLASS[indent],
         snippet && !editing && 'py-1',
         // Renaming keeps the fill too: the menu that started it has closed and the focused input is not the row's focus-visible

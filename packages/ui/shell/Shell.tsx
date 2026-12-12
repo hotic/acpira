@@ -49,6 +49,7 @@ import { OpenToolFileContext, AsyncTaskStopContext, CommandStopContext, BlobUrlC
 import { skillDescriptions } from '../chat/slashCommands';
 import { TurnActionsContext } from '../chat/TurnActions';
 import { InspectorSplitter } from '../chat/subagents/InspectorSplitter';
+import { SubagentInspector } from '../chat/subagents/SubagentInspector';
 import { panel, panelState } from '../panel/store';
 import { terminalView } from '../panel/terminals';
 import { useChatPanel } from '../panel/chat';
@@ -57,7 +58,7 @@ import { SidekickModelsContext, isSidekick, type SidekickModels } from '../chat/
 import { breadcrumb, subagentTitle } from '../chat/subagents/subagentState';
 import { ComposerAbove } from '../plugins/ComposerAbove';
 import { PluginViewGate } from '../plugins/PluginViewGate';
-import { backdropsShown, useSkin } from '../plugins/skin';
+import { backdropsShown, setBackdropCovered, useSkin } from '../plugins/skin';
 import { SessionRail, SlotPieces } from '../plugins/Pieces';
 import { Thread } from './Thread';
 import { useShellKeys } from './useShellKeys';
@@ -84,15 +85,14 @@ interface ToastState {
 
 const EMPTY_SUBAGENTS: SubagentSummary[] = [];
 const EMPTY_SESSIONS: SessionSummary[] = [];
-// Cold desktop panels, inspectors, and modals split out of the initial chat chunk; desktop preloads its active panel eagerly.
-const loadSubagentInspector = () => import('../chat/subagents/SubagentInspector');
+// Panels, the graph and modals split out of the chat chunk. The inspector shares the thread's renderers
+// and opens in the click commit: even a preloaded dynamic import would suspend on the first open.
 const loadSubagentGraph = () => import('../chat/subagents/SubagentGraph');
 // Kick off the desktop panel chunk at module init so it loads in parallel with engine init (no 1-frame suspense flash).
 if (desktopShell()) void loadToolPanel();
 
 const LazyToolPanelDock = lazy(() => loadToolPanel().then(m => ({ default: m.ToolPanelDock })));
 const LazyFilesLayout = lazy(() => loadFilesLayout().then(m => ({ default: m.FilesLayout })));
-const LazySubagentInspector = lazy(() => loadSubagentInspector().then(m => ({ default: m.SubagentInspector })));
 const LazySubagentGraph = lazy(() => loadSubagentGraph().then(m => ({ default: m.SubagentGraph })));
 const LazySharePreviewDialog = lazy(() => import('../chat/SharePreview').then(m => ({ default: m.SharePreviewDialog })));
 
@@ -146,24 +146,23 @@ export const Shell = memo(function Shell(p: ShellProps) {
   useEffect(() => setInspect(undefined), [p.activeSessionId]);
   // A summoned thread is one conversation: whichever round's row was clicked, the inspector shows its newest round,
   // whose transcript carries every earlier round, and follows a round started while it is open
-  const requestedNode = useMemo(() => {
+  const inspectNode = useMemo(() => {
     if (inspect === undefined || inspect.sessionId !== p.activeSessionId) return undefined;
     const picked = p.subagents?.find(n => n.id === inspect.id);
     const thread = picked?.harness?.thread;
     if (thread === undefined) return picked;
     return p.subagents!.reduce((latest, n) => n.harness?.thread === thread && n.harness.round > latest.harness!.round ? n : latest, picked!);
   }, [inspect, p.subagents, p.activeSessionId]);
-  const { node: inspectNode, transcript: inspectTranscript } = useObservedSubagent(p.activeSessionId, requestedNode,
-    requestedNode && p.subagentTranscripts?.[`${p.activeSessionId}:${requestedNode.id}`], on) ?? {};
+  useObservedSubagent(p.activeSessionId, inspectNode?.id, on);
+  const inspectTranscript = inspectNode && p.subagentTranscripts?.[`${p.activeSessionId}:${inspectNode.id}`];
   // Summoned helpers (the graph and its entry: sidekick rounds live in the transcript alone) and whether the lead's
   // sidekick holds the baton right now
   const summoned = useMemo(() => p.subagents?.filter(s => !isSidekick(s)) ?? EMPTY_SUBAGENTS, [p.subagents]);
   const helpers = summoned.length;
   const hasSubagents = !!p.subagents?.length;
-  // Preload subagent chunks in the background once a session actually spawns subagents so opening is instant.
+  // Preload the graph only for a session with children.
   useEffect(() => {
     if (!hasSubagents) return;
-    void loadSubagentInspector();
     void loadSubagentGraph();
   }, [hasSubagents]);
   const graphMounted = useRef(false);
@@ -191,7 +190,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // panel.css: a :has() over the pane's presence kept matching in the desktop app's WKWebView after the pane was
   // removed, which left the header without the pinned panel toggle's room
   const dockedInspect = inspectNode !== undefined && dockInspector && p.activeSessionId !== undefined;
-  useEffect(() => { if (inspect !== undefined && requestedNode === undefined) setInspect(undefined); }, [inspect, requestedNode]);
+  useEffect(() => { if (inspect !== undefined && inspectNode === undefined) setInspect(undefined); }, [inspect, inspectNode]);
   const onInspect = useCallback((id: string) => setInspect({ sessionId: p.activeSessionId, id }), [p.activeSessionId]);
   // Only this request's completion can offer undo: another engine's list change is not a deletion receipt.
   // Refused deletions show the host's error instead. Refused attachments share this stack.
@@ -322,24 +321,17 @@ export const Shell = memo(function Shell(p: ShellProps) {
     pickFolderAgent(p.agents, p.agent.id, dir ?? p.cwd, p.cwd, p.hostAgents, localFor(dir ?? p.cwd), offersFor(dir ?? p.cwd))
   ), [p.agents, p.agent.id, p.cwd, p.hostAgents, localFor, offersFor]);
   const remoteHost = p.remoteAuth && p.cwd ? parseRemoteFolder(p.cwd)?.alias : undefined;
-  // A session running in an SSH host's engine whose agent can run on this machine (`canRunHere`): offer to run it here
-  // instead, even when `sshLocalAgents` is already on for new sessions. Scan turns lazily on click instead of per chunk.
-  const transcriptRef = useRef({ turns: p.turns, turnOffset });
-  transcriptRef.current = { turns: p.turns, turnOffset };
-  const canOfferRunHere = Boolean(on.runHere && p.remoteAuth && p.cwd && parseRemoteFolder(p.cwd) && p.agents.some(a => a.id === p.agent.id && canRunHere(a)));
+  // A session running in an SSH host's engine whose agent can run on this machine (`canRunHere`): offer to take it over
+  // locally with the same id, even when `sshLocalAgents` is already on for new sessions.
+  const localCapableHere = Boolean(p.remoteAuth && p.cwd && parseRemoteFolder(p.cwd) && p.agents.some(a => a.id === p.agent.id && canRunHere(a)));
+  const canOfferRunHere = Boolean(on.runHere && localCapableHere);
+  const canTakeOverLocal = Boolean(on.takeOverLocal && localCapableHere && p.activeSessionId);
   const runHere = useMemo(() => {
     if (!canOfferRunHere || !on.runHere || !p.cwd) return undefined;
     const cwd = p.cwd;
     const agentId = p.agent.id;
     const sid = p.activeSessionId;
-    return () => {
-      let lastReply = -1;
-      const { turns, turnOffset } = transcriptRef.current;
-      for (let i = turns.length - 1; i >= 0; i--) {
-        if (turns[i]?.role === 'agent') { lastReply = turnOffset + i; break; }
-      }
-      on.runHere!(agentId, cwd, sid && lastReply >= 0 ? { sessionId: sid, turnIndex: lastReply } : undefined);
-    };
+    return () => on.runHere!(agentId, cwd, sid);
   }, [canOfferRunHere, on.runHere, p.cwd, p.agent.id, p.activeSessionId]);
   const installHere = useMemo(() => on.installAgent ? (installNode?: boolean) => on.installAgent!(p.agent.id, installNode) : undefined, [on.installAgent, p.agent.id]);
   const cancelInstallHere = useMemo(() => on.cancelInstall ? () => on.cancelInstall!(p.agent.id) : undefined, [on.cancelInstall, p.agent.id]);
@@ -502,7 +494,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       sessions: p.sessions, categories: p.categories, activeSessionId: p.activeSessionId, pendingSessionId: p.pendingSessionId,
       workspace: p.workspace, sessionScope: p.sessionScope, chats: p.chats,
       running: p.running, stoppable, turns: p.turns, subagents: p.subagents, hasQuestion: !!question,
-      dismissInspector: overlayInspect || requestedNode?.id !== inspectNode?.id, chatFindOpen: !!chatFind,
+      dismissInspector: overlayInspect, chatFindOpen: !!chatFind,
       selectSession: (id: string) => { on.selectSession(id); closeDrawer(); },
       archiveSession: handlers.archiveSession,
       stop: on.stop, permission: on.permission, openChatFind, focusSearch, openSettings,
@@ -543,6 +535,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       onMove={handlers.moveSession}
       onExport={on.exportSession}
       onCopy={handlers.copySession}
+      onTakeOverLocal={on.takeOverLocal}
       activeAgent={p.agent.id}
       nativeSessions={p.nativeSessions}
       onListNative={on.listNativeSessions}
@@ -579,6 +572,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
   } = useShellFiles(p, {
     desktop, sessionCwd: activeSummary?.cwd || p.cwd, anyPanelModule, files, filesOn, viewActive, closeDrawer, blobUrl, copied, plans, permissions,
   });
+  useEffect(() => {
+    setBackdropCovered(files);
+    return () => setBackdropCovered(false);
+  }, [files]);
   // The panel's context tab: the threshold for its bar, the home folder for its paths, the figure that marks a new request
   const usedTokens = p.usage?.used;
   const contextTab = useMemo(() => ({ compactAt: p.compactAt, home: p.home, used: usedTokens }), [p.compactAt, p.home, usedTokens]);
@@ -812,6 +809,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               accounts={p.accounts}
               accountId={p.accountId}
               remoteAuth={p.remoteAuth}
+              canTakeOverLocal={canTakeOverLocal}
               activeSessionId={p.activeSessionId}
               workspace={p.workspace}
               sessionScope={desktop ? 'all' : p.sessionScope}
@@ -946,8 +944,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               <div data-subagent-panel="overlay" className="absolute inset-0 z-20 flex flex-col bg-bg-0">
                 {/* Outside the thread's providers: file references in the child's rows open like the thread's own */}
                 <OpenToolFileContext.Provider value={openToolFile}>
-                <Suspense fallback={null}>
-                <LazySubagentInspector
+                <SubagentInspector
                   mode="overlay"
                   node={inspectNode}
                   transcript={inspectTranscript}
@@ -962,7 +959,6 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   diffSource={fetchSubagentDiffSource}
                   stopCommand={stopSubagentCommand}
                 />
-                </Suspense>
                 </OpenToolFileContext.Provider>
               </div>
             )}
@@ -976,8 +972,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               <InspectorSplitter width={paneWidth} bounds={paneBounds} onStart={holdTools}
                 onDrag={dragPane} onCommit={setPreferredPane} onReset={resetPane} onCancel={cancelPane} />
               <OpenToolFileContext.Provider value={openToolFile}>
-              <Suspense fallback={null}>
-              <LazySubagentInspector
+              <SubagentInspector
                 mode="docked"
                 node={inspectNode}
                 transcript={inspectTranscript}
@@ -989,7 +984,6 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 diffSource={fetchSubagentDiffSource}
                 stopCommand={stopSubagentCommand}
               />
-              </Suspense>
               </OpenToolFileContext.Provider>
             </aside>
           )}

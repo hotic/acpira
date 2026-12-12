@@ -1,6 +1,6 @@
 import { cloneElement, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, Inbox, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, Puzzle, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
+import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, Inbox, Laptop, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, Puzzle, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import type { SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import { t } from '../i18n';
@@ -28,6 +28,8 @@ export interface SessionMenuItemsProps {
   session: SessionSummary;
   // Header only: open the session in an editor tab
   onOpenInEditor?: () => void;
+  // SSH host session whose agent can run locally: move it onto this computer with the same id
+  onTakeOverLocal?: () => void;
   // Row only: starts the inline RenameInput
   onRename?: () => void;
   onPin: () => void;
@@ -90,11 +92,14 @@ export const isUnread = (s: SessionSummary) => s.state === 'unread' || !!s.unrea
 // header and by the row's right-click menu; Base UI's context menu is built from the same Menu parts, so the rows are one set.
 // An item only renders when its handler exists; a separator only between two non-empty groups
 // `inWindow`: the desktop app, where "open in editor" opens the session in a window of its own
-function sessionMenuItems({ session, onOpenInEditor, onRename, onPin, onUnread, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
+function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
   const subSide = inWindow ? 'inline-end' : 'inline-start';
   const top: ReactElement[] = [];
   if (onOpenInEditor) {
     top.push(<DropdownMenu.Item key="editor" onClick={onOpenInEditor}><OptionContent icon={inWindow ? <AppWindow strokeWidth={1.5} /> : <SquareArrowOutUpRight strokeWidth={1.5} />}>{t(inWindow ? 'session.openInWindow' : 'session.openInEditor')}</OptionContent></DropdownMenu.Item>);
+  }
+  if (onTakeOverLocal) {
+    top.push(<DropdownMenu.Item key="takeOverLocal" onClick={onTakeOverLocal}><OptionContent icon={<Laptop strokeWidth={1.5} />}>{t('session.takeOverLocal')}</OptionContent></DropdownMenu.Item>);
   }
   if (onRename) top.push(<DropdownMenu.Item key="rename" onClick={onRename}><OptionContent icon={<Pencil strokeWidth={1.5} />}>{t('common.rename')}</OptionContent></DropdownMenu.Item>);
   top.push(<DropdownMenu.Item key="pin" onClick={onPin}><OptionContent icon={session.pinned ? <PinOff strokeWidth={1.5} /> : <Pin strokeWidth={1.5} />}>{session.pinned ? t('common.unpin') : t('common.pin')}</OptionContent></DropdownMenu.Item>);

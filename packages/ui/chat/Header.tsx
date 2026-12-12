@@ -1,15 +1,16 @@
 import { memo, useState, type ReactElement, type ReactNode } from 'react';
-import { Ellipsis, History, LockKeyhole, LogIn, PanelLeft, PanelRight, Plus, Settings2, UserRound } from 'lucide-react';
+import { Ellipsis, History, Laptop, LockKeyhole, LogIn, PanelLeft, PanelRight, Plus, Server, Settings2, UserRound } from 'lucide-react';
 import type { AccountInfo, AgentInfo, SessionCategories, SessionSummary } from '@acpira/shared/transcript';
 import type { PluginSessionView } from '@acpira/shared/plugins';
 import type { NativeSessionsState } from '@acpira/shared/protocol';
 import type { SessionScope } from '@acpira/shared/settings';
 import { launchable } from '@acpira/shared/agentOrder';
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { Popover } from '../ui/Popover';
 import { DropdownMenu } from '../ui/DropdownMenu';
-import { OptionContent } from '../ui/Panel';
+import { OptionContent, PanelHeader } from '../ui/Panel';
 import { quotaSummary } from '../ui/QuotaBars';
 import { AgentMark } from './AgentMark';
 import { planName } from '../ui/AccountLabel';
@@ -36,12 +37,14 @@ export interface HeaderProps {
   accountId?: string;
   activeSessionId?: string;
   remoteAuth?: boolean;
+  // Active SSH host session whose agent can run locally: offers "Take over on this computer" in the header pill and "…" menu
+  canTakeOverLocal?: boolean;
   // This window's workspace folder and the list scope, handed on to the session list (see SessionListProps)
   workspace?: string;
   sessionScope?: SessionScope;
   // The import popover's current listing, handed on to the session list
   nativeSessions?: NativeSessionsState;
-  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'suggestSessionTitle' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead'>;
+  on: Pick<ShellHandlers, 'selectSession' | 'newSession' | 'renameSession' | 'suggestSessionTitle' | 'deleteSession' | 'pinSession' | 'archiveSession' | 'setSessionUnread' | 'moveSession' | 'exportSession' | 'copySession' | 'openInEditor' | 'selectAccount' | 'addAccount' | 'removeAccount' | 'refreshQuota' | 'unlockCredentials' | 'listNativeSessions' | 'importNativeSession' | 'searchSessions' | 'setSessionCategory' | 'categoryOp' | 'markAllRead' | 'takeOverLocal'>;
   onToggleDrawer?: () => void;
   drawerOpen?: boolean;
   sessionPanel?: 'hidden' | 'left' | 'right';
@@ -72,7 +75,7 @@ export interface HeaderProps {
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, canTakeOverLocal, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
@@ -153,6 +156,45 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
     return rows;
   };
   const activeSummary = activeSession ?? (activeSessionId ? sessions.find(s => s.id === activeSessionId) : undefined);
+  // SSH sessions show where the engine runs ("This computer" vs the host alias), matching the settings scope badge
+  const remoteHost = cwd ? parseRemoteFolder(cwd)?.alias : undefined;
+  const takeOverHere = canTakeOverLocal && activeSessionId && on.takeOverLocal
+    ? () => on.takeOverLocal!(activeSessionId)
+    : undefined;
+  const pillClass = 'inline-flex shrink-0 items-center gap-1 self-center rounded-sm border border-line bg-bg-1 px-1.5 py-0.5 text-3 font-medium text-fg-2';
+  const locationBadge = !pluginView && !projectPick && activeSessionId && remoteHost ? (
+    remoteAuth ? (
+      takeOverHere ? (
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger
+            render={
+              <button type="button" data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
+                className={cn(pillClass, 'cursor-pointer transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1')}>
+                <Server className="size-3 shrink-0" strokeWidth={1.5} />
+                <span>{remoteHost}</span>
+              </button>
+            }
+          />
+          <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="start" width="md"><DropdownMenu.Popup>
+            <PanelHeader>{t('session.runLocation.remoteHint', { host: remoteHost })}</PanelHeader>
+            <DropdownMenu.Item onClick={takeOverHere}>
+              <OptionContent icon={<Laptop strokeWidth={1.5} />}>{t('session.takeOverLocal')}</OptionContent>
+            </DropdownMenu.Item>
+          </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
+        </DropdownMenu.Root>
+      ) : (
+        <span data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })} className={pillClass}>
+          <Server className="size-3 shrink-0" strokeWidth={1.5} />
+          <span>{remoteHost}</span>
+        </span>
+      )
+    ) : (
+      <span data-run-location="local" title={t('session.runLocation.localHint', { host: remoteHost })} className={pillClass}>
+        <Laptop className="size-3 shrink-0" strokeWidth={1.5} />
+        <span>{t('session.runLocation.local')}</span>
+      </span>
+    )
+  ) : null;
   const viewLead = pluginView && (pluginView.lead || pluginView.subtitle) ? (
     <span className="flex shrink-0 items-center gap-gap self-center">
       {pluginView.lead && <PluginLead lead={pluginView.lead} />}
@@ -183,10 +225,12 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick ?? <span key={cwd} className="swap-in shrink-0 text-2 text-fg-3" title={cwd}>{placeName ?? projectName(cwd)}</span>}
+          {locationBadge}
         </span>
         : <span className="flex min-w-0 flex-1 items-baseline gap-gap">
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
+          {locationBadge}
         </span>}
       {/* The icon is 6px smaller than the button box; the negative margin makes the right edge of the last icon bite into the page-margin line.
           Desktop: the last button's box ends on the cards' trailing edge instead, as the tool panel's toggle does on the panel's (desktop.css --sheet-trail) */}
@@ -210,7 +254,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
           <Popover.Portal><Popover.Positioner side="bottom" align="end" width="xl"><Popover.Popup initialFocus={interaction => interaction === 'keyboard'}>
             <SessionList sessions={sessions} agents={agents} activeId={activeSessionId} workspace={workspace} scope={sessionScope}
               onSelect={id => { on.selectSession(id); setHistoryOpen(false); }}
-              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession}
+              onRename={on.renameSession} onSuggestTitle={on.suggestSessionTitle} onDelete={on.deleteSession} onPin={on.pinSession} onArchive={on.archiveSession} onUnread={on.setSessionUnread} onMove={on.moveSession} onExport={on.exportSession} onCopy={on.copySession} onTakeOverLocal={on.takeOverLocal}
               activeAgent={agent.id} nativeSessions={nativeSessions} onListNative={on.listNativeSessions} onImportNative={on.importNativeSession}
               onSearch={on.searchSessions}
               categories={categories} onFile={on.setSessionCategory} onCategoryOp={on.categoryOp} onMarkAllRead={on.markAllRead}
@@ -226,6 +270,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
             lead={narrowDesk ? menuLead() : undefined}
             trigger={<IconButton data-part="header-more" title={t('session.more')} aria-label={t('session.more')}><Ellipsis strokeWidth={1.5} /></IconButton>}
             onOpenInEditor={on.openInEditor ? () => on.openInEditor!(activeSessionId) : undefined}
+            onTakeOverLocal={takeOverHere}
             onPin={() => on.pinSession(activeSessionId, !(activeSummary?.pinned))}
             onUnread={on.setSessionUnread ? unread => on.setSessionUnread!(activeSessionId, unread) : undefined}
             onArchive={on.archiveSession ? archived => on.archiveSession!(activeSessionId, archived) : undefined}

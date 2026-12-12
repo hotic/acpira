@@ -10,7 +10,8 @@ import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuse, reuseById } from '@acpira/shared/reuse';
 import { applySessionsPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
-import { EarlierRequests, SessionViews } from './sessionViews';
+import { EarlierRequests, isPureTextStreamPatch, SessionViews } from './sessionViews';
+import { restoredStreamText } from './markdown/streamMotion';
 import type { BeforeHistoryPrepend } from './shell/ShellProps';
 import { BASE_APPEARANCE, type Appearance } from './appearance';
 import { LocaleContext, setLocale, t, whenLocale } from './i18n';
@@ -199,6 +200,10 @@ function syncPanelScope(incoming: SettingsView): SettingsView {
 // The settings page is a local view swap over the chat (Codex-style), not a separate webview
 // How long a picked session's row stays selected with no view of it landing
 const PENDING_MS = 20_000;
+// Pure live streaming text appends are trailing-coalesced to match Prose's reveal cadence (66 ms motion-on, 100 ms
+// motion-off) so incoming 30-35 ms bridge patches do not force throwaway full-shell React renders between reveals.
+const STREAM_COMMIT_ON_MS = 66;
+const STREAM_COMMIT_OFF_MS = 100;
 
 export function App() {
   // Only the environment fields of `init` are kept: holding the whole message would pin its `active` session view (and
@@ -218,7 +223,66 @@ export function App() {
   // Marks agents bring themselves (a plugin's agent) reach every AgentMark from here
   useEffect(() => setAgentMarks(agents), [agents]);
   const [hidden, setHidden] = useState<HiddenMap>({});
+  const [view, setView] = useState<'chat' | 'settings'>('chat');
+  const lastView = useRef(view);
   const [session, setSession] = useState<SessionView>();
+  const committedSessionRef = useRef<SessionView | undefined>(undefined);
+  const pendingStreamViewRef = useRef<SessionView | undefined>(undefined);
+  const streamCommitTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastStreamCommitRef = useRef(0);
+  const motionRef = useRef(appearance.motion);
+  motionRef.current = appearance.motion;
+  const cancelStreamTimer = useCallback(() => {
+    clearTimeout(streamCommitTimerRef.current);
+    streamCommitTimerRef.current = undefined;
+  }, []);
+  const chatCovered = useCallback(() => document.hidden || lastView.current !== 'chat', []);
+  const commitSessionNow = useCallback((next: SessionView | undefined, restoring = false) => {
+    cancelStreamTimer();
+    // A tool or turn end can seal the buffered text before the reader comes back. Show that
+    // snapshot in place too, even if the text is no longer the last block in the turn.
+    const pending = pendingStreamViewRef.current;
+    if (pending && next && pending.id === next.id && (restoring || chatCovered())) {
+      const tail = pending.turns.at(-1);
+      const turn = next.turns[pending.turns.length - 1];
+      if (tail?.role === 'agent' && turn?.role === 'agent') {
+        const buffered = tail.blocks.at(-1);
+        const block = turn.blocks[tail.blocks.length - 1];
+        // A replacement window or rewrite can put unrelated text at the same index.
+        if (buffered?.type === 'text' && block?.type === 'text'
+          && (block === buffered || block.markdown.startsWith(buffered.markdown))) restoredStreamText.add(block);
+      }
+    }
+    pendingStreamViewRef.current = undefined;
+    committedSessionRef.current = next;
+    lastStreamCommitRef.current = performance.now();
+    setSession(next);
+  }, [cancelStreamTimer, chatCovered]);
+  const flushStreamCommit = useCallback((restoring = false) => {
+    const latest = pendingStreamViewRef.current;
+    if (!latest) return;
+    if (chatCovered()) cancelStreamTimer();
+    else commitSessionNow(latest, restoring);
+  }, [cancelStreamTimer, chatCovered, commitSessionNow]);
+  const scheduleStreamCommit = useCallback((next: SessionView) => {
+    // Keep applying every patch to SessionViews. Only the pure-text paint waits for visibility;
+    // a switch, tool, permission or turn end supersedes it immediately via commitSessionNow.
+    pendingStreamViewRef.current = next;
+    if (chatCovered()) return;
+    const benchNoPace = (globalThis as { __acpiraStreamBench?: unknown }).__acpiraStreamBench === 'nopace';
+    const interval = benchNoPace ? 0 : (motionRef.current === 'none' ? STREAM_COMMIT_OFF_MS : STREAM_COMMIT_ON_MS);
+    const elapsed = performance.now() - lastStreamCommitRef.current;
+    if (elapsed >= interval) { commitSessionNow(next); return; }
+    streamCommitTimerRef.current ??= setTimeout(flushStreamCommit, interval - elapsed);
+  }, [chatCovered, commitSessionNow, flushStreamCommit]);
+  useEffect(() => {
+    const onVisibility = () => flushStreamCommit(true);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      cancelStreamTimer();
+    };
+  }, [flushStreamCommit, cancelStreamTimer]);
   // `views.catchingUp` mirrored into state: a catch-up reply that brings nothing new hands back the view already on
   // screen, so `setSession` renders nothing, and a flag read off the cache during render stayed set. The thread then
   // kept treating every commit as restored history (no fold transitions, no entrances) until the next real change
@@ -260,19 +324,20 @@ export function App() {
   }, [views, earlierRequests]);
   const selectSession = useCallback((id: string) => {
     const kept = views.select(id, wireSessionsRef.current.find(s => s.id === id));
-    if (kept) { setNoProject(false); setSession(kept); }
+    if (kept) { setNoProject(false); commitSessionNow(kept); }
     setCatchingUp(views.catchingUp);
     setPending(kept ? undefined : id);
     post({ type: 'selectSession', id });
-  }, [views]);
+  }, [views, commitSessionNow]);
   activeId.current = session?.id;
   // Where an editor range pinned by "Add to chat" is labeled relative to
   const cwdRef = useRef<string>('');
-  const [view, setView] = useState<'chat' | 'settings'>('chat');
-  // The view the last render showed: Shell, mounted fresh on the way back from settings, eases the desktop frame from there
-  const lastView = useRef(view);
+  // Settings covers the mounted chat. Catch up before painting it again.
   const fromSettings = view === 'chat' && lastView.current === 'settings';
-  useEffect(() => { lastView.current = view; }, [view]);
+  useLayoutEffect(() => {
+    lastView.current = view;
+    flushStreamCommit(true);
+  }, [view, flushStreamCommit]);
   const [settings, setSettings] = useState<SettingsView>();
   // The arrival whoosh follows the chime's switch
   const notifySound = settings?.notifySound;
@@ -364,6 +429,7 @@ export function App() {
       // `window` nor `window.parent` (browser/BrowserPanel.tsx)
       if (isOwnFrame(e.source)) return;
       const m = e.data;
+      const previousCatchUp = views.catchingUp;
       switch (m.type) {
         case 'editTurnResult': {
           const wait = editWaits.get(m.requestId);
@@ -402,7 +468,7 @@ export function App() {
           setAccountActions(s.accountActions ?? []);
           setAgentInstalls(s.agentInstalls ?? []);
           setHidden(s.hidden);
-          setSession(views.init(s.active));
+          commitSessionNow(views.init(s.active));
           setNoProject(!s.active);
           whenLocale(s.locale, () => { setSettings(syncPanelScope(s.settings)); setLocale(s.locale); setLoc(s.locale); });
           terminalsConnected(s.home);
@@ -441,7 +507,7 @@ export function App() {
           earlierRequests.settle(m.session.id);
           resyncAsked.current = false;
           setNoProject(false);
-          setSession(views.whole(m.session));
+          commitSessionNow(views.whole(m.session));
           views.evict(m.evicted);
           break;
         case 'sessionEarlier': {
@@ -449,12 +515,12 @@ export function App() {
           const next = views.earlier(m.chunk);
           if (next !== 'stale') flushSync(() => {
             beforePrepend.current?.(m.chunk);
-            setSession(next);
+            commitSessionNow(next);
           });
           break;
         }
         case 'sessionUnavailable': setPending(cur => (cur === m.id ? undefined : cur)); break;
-        case 'noSession': setNoProject(true); setSession(undefined); break;
+        case 'noSession': setNoProject(true); commitSessionNow(undefined); break;
         case 'pickedFolder': { const settle = folderPick.current; folderPick.current = undefined; settle?.(m.path); break; }
         case 'pickedFile': { const settle = filePick.current; filePick.current = undefined; settle?.(m.path); break; }
         case 'toast': pushShellToast(m); break;
@@ -502,10 +568,15 @@ export function App() {
         // Switching back to a recently shown session is a patch against the view kept from then (sessionViews.ts).
         // A patch that does not fit the held view asks for the whole view (once, until it lands); a stale one is dropped
         case 'sessionPatch': {
+          const patchBase = views.current;
           const next = views.patch(m.patch);
           views.evict(m.evicted);
           if (next === 'stale') break;
-          if (next) { setSession(next); break; }
+          if (next) {
+            if (isPureTextStreamPatch(patchBase, next, m.patch, committedSessionRef.current?.id, !!previousCatchUp)) scheduleStreamCommit(next);
+            else commitSessionNow(next);
+            break;
+          }
           if (!resyncAsked.current) { resyncAsked.current = true; queueMicrotask(() => post({ type: 'resync' })); }
           break;
         }
@@ -604,8 +675,8 @@ export function App() {
           break;
         }
       }
-      // Any message above may have moved it (init, a whole view, a patch, a switch); unchanged is a bail-out
-      setCatchingUp(views.catchingUp);
+      // Even a same-value dispatch after a session commit can run App again on the next chunk.
+      if (previousCatchUp !== views.catchingUp) setCatchingUp(views.catchingUp);
     };
     window.addEventListener('message', onMsg);
     post({ type: 'ready', patches: true, listPatches: true, textAppends: true, window: true });
@@ -657,14 +728,12 @@ export function App() {
     const alias = parseRemoteFolder(cwd)?.alias;
     return alias ? { alias, say: getConnections()?.find(c => c.alias === alias)?.localAgents } : undefined;
   };
-  // "Use this machine's agent" on a host session carries the conversation on: a fork up to its last reply, which the
-  // engine starts on this machine once the agent runs here (`host_action`). A blank session only when nothing was said
-  type RunHere = { agent: string; cwd: string; from?: { sessionId: string; turnIndex: number } };
+  // "Use this machine's agent" on a host session updates local-run routing and takes over that session in place with
+  // the same id (`takeOverSession` with `local: true`). A blank session only when no session id is present
+  type RunHere = { agent: string; cwd: string };
   const startHere = (want: RunHere) => {
-    if (!want.from) beginSwap();
-    post(want.from
-      ? { type: 'forkSession', sessionId: want.from.sessionId, turnIndex: want.from.turnIndex }
-      : { type: 'newSession', agent: want.agent, cwd: want.cwd });
+    beginSwap();
+    post({ type: 'newSession', agent: want.agent, cwd: want.cwd });
   };
   const runHerePending = useRef<RunHere>(undefined);
   const settingsRef = useRef(settings);
@@ -731,20 +800,27 @@ export function App() {
     removeAccount: id => post({ type: 'removeAccount', sessionId: activeId.current, id }),
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', sessionId: activeId.current, agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', sessionId: activeId.current, agent }),
-    runHere: (agent, cwd, from) => {
+    runHere: (agent, cwd, sessionId) => {
       const info = agentsRef.current.find(a => a.id === agent) ?? { id: agent };
       const host = hostSay(cwd);
-      // Already routed locally for new sessions: start here in this folder right away
-      if (runsHereOnSsh(info, sshLocal.current, host?.say)) {
-        startHere({ agent, cwd, from });
+      const alreadyLocal = runsHereOnSsh(info, sshLocal.current, host?.say);
+      if (!alreadyLocal) {
+        // A host that keeps this agent on itself outranks the agent's own setting: its say is the one to change, and
+        // the agent's setting stays as it is for every other host
+        if (host?.say && Object.hasOwn(host.say, agent)) connectionOp({ op: 'setLocalAgent', alias: host.alias, agent, on: true });
+        else post({ type: 'setSetting', key: 'sshLocalAgents', value: setSshLocal(sshLocal.current, info, true) });
+      }
+      if (sessionId) {
+        post({ type: 'takeOverSession', sessionId, local: true });
         return;
       }
-      runHerePending.current = { agent, cwd, from };
-      // A host that keeps this agent on itself outranks the agent's own setting: its say is the one to change, and
-      // the agent's setting stays as it is for every other host
-      if (host?.say && Object.hasOwn(host.say, agent)) connectionOp({ op: 'setLocalAgent', alias: host.alias, agent, on: true });
-      else post({ type: 'setSetting', key: 'sshLocalAgents', value: setSshLocal(sshLocal.current, info, true) });
+      if (alreadyLocal) {
+        startHere({ agent, cwd });
+        return;
+      }
+      runHerePending.current = { agent, cwd };
     },
+    takeOverLocal: id => post({ type: 'takeOverSession', sessionId: id, local: true }),
     compact: () => post({ type: 'compact', sessionId: activeId.current }),
     login: methodId => post({ type: 'login', sessionId: activeId.current, methodId }),
     installAgent: (agent, installNode) => post({ type: 'installAgent', sessionId: activeId.current, agent, ...(installNode ? { installNode: true } : {}) }),

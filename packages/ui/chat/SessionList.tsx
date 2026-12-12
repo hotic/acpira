@@ -5,7 +5,7 @@ import type { ExportFormat, NativeSessionsState, SessionHit } from '@acpira/shar
 import { inWorkspace, type SessionScope } from '@acpira/shared/settings';
 import { launchable } from '@acpira/shared/agentOrder';
 import { reuse } from '@acpira/shared/reuse';
-import { parseRemoteFolder } from '@acpira/shared/remote';
+import { canRunHere, parseRemoteFolder } from '@acpira/shared/remote';
 import { cn } from '../ui/cn';
 import { LazyPanelContext } from '../ui/Collapsible';
 import { DropdownMenu } from '../ui/DropdownMenu';
@@ -105,6 +105,8 @@ export interface SessionListProps {
   // Writes the session as Markdown or JSON under exports/ (absent only where the host does not offer it)
   onExport?: (id: string, format: ExportFormat) => void;
   onCopy?: (id: string, what: SessionCopyKind) => void;
+  // Take over a host-run SSH session onto this computer with the same id
+  onTakeOverLocal?: (id: string) => void;
   // Searches the saved conversations too; content hits join the title matches with a snippet under their title
   onSearch?: (query: string) => Promise<SessionHit[]>;
   // User categories (shared by every window through the host). With onFile + onCategoryOp the list shows them, files
@@ -211,9 +213,10 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onTakeOverLocal, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
+  const localCapable = useMemo(() => new Set(agents.filter(canRunHere).map(a => a.id)), [agents]);
   const projectMarks = useAppearance().projectMarks === 'on';
   // The SSH hosts the add menu offers folders on; undefined until the engine answered for them
   const remoteHosts = useRemoteHostTargets(!!onAddRemote);
@@ -616,6 +619,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     move: (s, to) => onMove?.(s.id, to),
     export: (s, format) => onExport?.(s.id, format),
     copy: (s, what) => onCopy?.(s.id, what),
+    takeOverLocal: onTakeOverLocal ? s => onTakeOverLocal(s.id) : undefined,
     file: (s, category) => onFile?.(s.id, category),
     newCategory: s => createCategory(projectOf(s.cwd), s.id),
     // Every row carries its link for a composer and is held for plugin drops (heldSession.ts); a movable one is also
@@ -663,6 +667,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         archivable={!!onArchive}
         suggestible={!!onSuggestTitle}
         markable={!!onUnread}
+        takeOverLocal={!!onTakeOverLocal && !!s.remoteRun && !!parseRemoteFolder(s.cwd) && localCapable.has(s.agent)}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}
         categories={categoriesIn(cwd)}

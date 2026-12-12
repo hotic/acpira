@@ -195,3 +195,72 @@ function reuseBlockTail(base: AgentTurn, next: AgentTurn, keep: number): AgentTu
   turn.blocks = blocks;
   return turn;
 }
+
+// True only for an in-place text append on an already-running, already-non-empty tail text block with no block
+// additions/removals, no turn header or metadata changes, and no top-level session field changes.
+export function isPureTextStreamPatch(
+  base: SessionView | undefined,
+  next: SessionView,
+  p: SessionPatch,
+  committedId?: string,
+  wasCatchingUp = false,
+): boolean {
+  if (wasCatchingUp || !base || base.id !== next.id || base.id !== p.id) return false;
+  if (committedId !== undefined && committedId !== next.id) return false;
+  if (base.rev !== p.base || !base.running || !next.running) return false;
+  if (!p.textAppend || p.textStreaming !== undefined || p.textEndedAt !== undefined) return false;
+  if (p.blocks?.length || p.turns.length !== 1) return false;
+  const lastTurnIdx = base.turns.length - 1;
+  if (lastTurnIdx < 0 || p.keep !== lastTurnIdx || next.turns.length !== base.turns.length) return false;
+  const prevTurn = base.turns[lastTurnIdx];
+  const nextTurn = next.turns[lastTurnIdx];
+  if (prevTurn?.role !== 'agent' || nextTurn?.role !== 'agent') return false;
+  // Require exact block count preservation so removing a trailing permission, question or tool block flushes immediately.
+  if (p.keepBlocks !== prevTurn.blocks.length || p.keepBlocks < 1 || nextTurn.blocks.length !== prevTurn.blocks.length) return false;
+  const prevBlock = prevTurn.blocks[p.keepBlocks - 1];
+  const nextBlock = nextTurn.blocks[p.keepBlocks - 1];
+  // First visible text into an empty or whitespace-only block commits immediately (Prose hides whitespace-only text).
+  if (prevBlock?.type !== 'text' || nextBlock?.type !== 'text' || !/\S/.test(prevBlock.markdown)) return false;
+  if (prevBlock.streaming !== nextBlock.streaming || prevBlock.endedAt !== nextBlock.endedAt || prevBlock.images !== nextBlock.images) return false;
+  if (
+    prevTurn.observation !== nextTurn.observation
+    || prevTurn.usage !== nextTurn.usage
+    || prevTurn.startedAt !== nextTurn.startedAt
+    || prevTurn.respondedAt !== nextTurn.respondedAt
+    || prevTurn.endedAt !== nextTurn.endedAt
+    || prevTurn.idleMs !== nextTurn.idleMs
+    || prevTurn.activity !== nextTurn.activity
+    || prevTurn.stop !== nextTurn.stop
+    || prevTurn.error !== nextTurn.error
+    || prevTurn.command !== nextTurn.command
+    || prevTurn.retry !== nextTurn.retry
+    || prevTurn.pluginCards !== nextTurn.pluginCards
+  ) return false;
+  return base.remoteAuth === next.remoteAuth
+    && base.agent === next.agent
+    && base.accountId === next.accountId
+    && base.title === next.title
+    && base.cwd === next.cwd
+    && base.status === next.status
+    && base.error === next.error
+    && base.canTakeOver === next.canTakeOver
+    && base.authMethods === next.authMethods
+    && base.earlier === next.earlier
+    && base.controls === next.controls
+    && base.modelShapes === next.modelShapes
+    && base.sidekickShapes === next.sidekickShapes
+    && base.modelMemory === next.modelMemory
+    && base.usage === next.usage
+    && base.commands === next.commands
+    && base.queued === next.queued
+    && base.canSteer === next.canSteer
+    && base.canStopCommands === next.canStopCommands
+    && base.goal === next.goal
+    && base.goalActions === next.goalActions
+    && base.subagents === next.subagents
+    && base.forkedFrom === next.forkedFrom
+    && base.pluginView === next.pluginView
+    && base.standbyCopy === next.standbyCopy
+    && base.createdAt === next.createdAt
+    && base.updatedAt === next.updatedAt;
+}

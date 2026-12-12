@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentBlock, AgentTurn, SessionSummary, SessionView, Turn } from '@acpira/shared/transcript';
 import type { SessionPatch } from '@acpira/shared/sessionPatch';
 import type { SessionEarlier } from '@acpira/shared/sessionWindow';
-import { EarlierRequests, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
+import { EarlierRequests, isPureTextStreamPatch, SessionViews, VIEW_CACHE_ENTRIES } from '../sessionViews';
 
 const user = (id: string): Turn => ({ role: 'user', id, text: id });
 function view(id: string, rev: number, turns: Turn[]): SessionView {
@@ -338,5 +338,103 @@ describe('loadEarlier requests', () => {
       expect(send).toHaveBeenCalledTimes(2);
       asks.clear();
     } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('isPureTextStreamPatch', () => {
+  const runningBase = (blocks: AgentBlock[], turnExtra: Partial<AgentTurn> = {}): SessionView => ({
+    ...view('s', 10, [user('u1'), { role: 'agent', blocks, ...turnExtra }]),
+    running: true,
+  });
+
+  const makeTextPatch = (
+    baseRev: number,
+    keepBlocks: number,
+    textAppend: string,
+    turnHead: Partial<AgentTurn> = {},
+    viewExtra: Partial<SessionView> = {},
+    patchExtra: Partial<SessionPatch> = {},
+  ): SessionPatch => ({
+    id: 's',
+    base: baseRev,
+    view: { ...view('s', baseRev + 1, []), running: true, ...viewExtra },
+    keep: 1,
+    turns: [{ role: 'agent', blocks: [], ...turnHead }],
+    keepBlocks,
+    textAppend,
+    ...patchExtra,
+  });
+
+  it('accepts a pure in-place append on an already non-empty tail text block', () => {
+    const views = new SessionViews();
+    const base = views.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const p = makeTextPatch(10, 1, ' world');
+    const next = views.patch(p) as SessionView;
+    expect(isPureTextStreamPatch(base, next, p, 's', false)).toBe(true);
+  });
+
+  it('rejects patches that drop a trailing permission card while appending text', () => {
+    const views = new SessionViews();
+    const perm: AgentBlock = { type: 'permission', id: 'perm-1', title: 'Run?', options: [] };
+    const base = views.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }, perm]));
+    const p = makeTextPatch(10, 1, ' world');
+    const next = views.patch(p) as SessionView;
+    expect((next.turns[1] as AgentTurn).blocks).toHaveLength(1);
+    expect(isPureTextStreamPatch(base, next, p, 's', false)).toBe(false);
+  });
+
+  it('rejects patches that alter turn header metadata or append into an empty text block', () => {
+    const views = new SessionViews();
+    const base = views.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const headerPatch = makeTextPatch(10, 1, ' world', { activity: { kind: 'read', label: 'Reading' } });
+    const nextHeader = views.patch(headerPatch) as SessionView;
+    expect(isPureTextStreamPatch(base, nextHeader, headerPatch, 's', false)).toBe(false);
+
+    const views2 = new SessionViews();
+    const emptyBase = views2.whole(runningBase([{ type: 'text', markdown: '', streaming: true }]));
+    const firstChunk = makeTextPatch(10, 1, 'H');
+    const nextFirst = views2.patch(firstChunk) as SessionView;
+    expect(isPureTextStreamPatch(emptyBase, nextFirst, firstChunk, 's', false)).toBe(false);
+
+    // Whitespace-only previous block has no visible content yet (Prose hides it), so first visible text commits immediately.
+    const viewsWs = new SessionViews();
+    const wsBase = viewsWs.whole(runningBase([{ type: 'text', markdown: ' \n', streaming: true }]));
+    const firstVisible = makeTextPatch(10, 1, 'Hi');
+    const nextWs = viewsWs.patch(firstVisible) as SessionView;
+    expect(isPureTextStreamPatch(wsBase, nextWs, firstVisible, 's', false)).toBe(false);
+
+    // Top-level updatedAt or standbyCopy change alongside text append must flush immediately.
+    const viewsUpd = new SessionViews();
+    const updBase = viewsUpd.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const updPatch = makeTextPatch(10, 1, ' world', {}, { updatedAt: 'c' });
+    const nextUpd = viewsUpd.patch(updPatch) as SessionView;
+    expect(isPureTextStreamPatch(updBase, nextUpd, updPatch, 's', false)).toBe(false);
+
+    const viewsStandby = new SessionViews();
+    const sbBase = viewsStandby.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const sbPatch = makeTextPatch(10, 1, ' world', {}, { standbyCopy: true });
+    const nextSb = viewsStandby.patch(sbPatch) as SessionView;
+    expect(isPureTextStreamPatch(sbBase, nextSb, sbPatch, 's', false)).toBe(false);
+  });
+
+  it('rejects block additions, turn completion, catch-up replies, and session identity mismatches', () => {
+    const views = new SessionViews();
+    const base = views.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const addBlock = makeTextPatch(10, 1, '!', {}, {}, { blocks: [{ type: 'permission', id: 'perm-2', title: 'Approve?', options: [] }] });
+    const nextAdd = views.patch(addBlock) as SessionView;
+    expect(isPureTextStreamPatch(base, nextAdd, addBlock, 's', false)).toBe(false);
+
+    const views2 = new SessionViews();
+    const base2 = views2.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const endTurn = makeTextPatch(10, 1, '!', {}, { running: false });
+    const nextEnd = views2.patch(endTurn) as SessionView;
+    expect(isPureTextStreamPatch(base2, nextEnd, endTurn, 's', false)).toBe(false);
+
+    const views3 = new SessionViews();
+    const base3 = views3.whole(runningBase([{ type: 'text', markdown: 'hello', streaming: true }]));
+    const p = makeTextPatch(10, 1, '!');
+    const next3 = views3.patch(p) as SessionView;
+    expect(isPureTextStreamPatch(base3, next3, p, 's', true)).toBe(false);
+    expect(isPureTextStreamPatch(base3, next3, p, 'other', false)).toBe(false);
   });
 });

@@ -65,9 +65,11 @@ export interface ShellHandlers {
   // AgentInfo.credentialsLocked: unlock the credential store in a host terminal
   unlockCredentials?: (agent: AgentInfo['id']) => void;
   // Run the agent on this machine from now on, in folders on SSH hosts (`sshLocalAgents`) or, where the host of `cwd`
-  // keeps it on itself, on that host only (`ConnectionView.localAgents`), and start a session here in `cwd`. `from`:
-  // the conversation to carry on here, up to that reply, as a fork of it started on this machine
-  runHere?: (agent: AgentInfo['id'], cwd: string, from?: { sessionId: string; turnIndex: number }) => void;
+  // keeps it on itself, on that host only (`ConnectionView.localAgents`), and take over `sessionId` locally with the
+  // same id (or start a fresh session here in `cwd` when no session id is given)
+  runHere?: (agent: AgentInfo['id'], cwd: string, sessionId?: string) => void;
+  // Take over a host-run SSH session onto this computer with the same id without changing global local-run settings
+  takeOverLocal?: (sessionId: string) => void;
   installAgent?: (agent: AgentInfo['id'], installNode?: boolean) => void;
   cancelInstall?: (agent: AgentInfo['id']) => void;
   installInTerminal?: (agent: AgentInfo['id']) => void;
