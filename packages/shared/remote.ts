@@ -9,7 +9,7 @@ export const REMOTE_SCHEME = 'ssh://';
 
 /** The agents an engine from before `AgentInfo.sshLocal` lets run on this machine in a folder on an SSH host. A newer
  * engine says it per agent, from each definition's way there (rust acp/local_run) */
-export const SSH_LOCAL_AGENTS: readonly string[] = ['acpira', 'claude', 'antigravity', 'codex'];
+export const SSH_LOCAL_AGENTS: readonly string[] = ['acpira', 'claude', 'antigravity', 'codex', 'astracode'];
 
 /** Whether an agent of this machine can run here in a folder on an SSH host, only its tools there */
 export const canRunHere = (a: { id: string; sshLocal?: boolean }): boolean => a.sshLocal ?? SSH_LOCAL_AGENTS.includes(a.id);
