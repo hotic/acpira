@@ -11,6 +11,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.0] - 2026-12-12
+
+### Changed
+
+- Broad performance and power improvements across the desktop app, IDE webviews and engine:
+  - Streaming replies now splice growing Markdown lists and tables at settled row boundaries so only the active block re-parses, with checkpointed reveal pacing and linear-time inline math scanning.
+  - Lower idle and streaming CPU and GPU load in the webview: the monochrome beam rotor pre-renders once to a cached PNG rotated on the GPU instead of per-frame `@property` repaints and live blur, status orbs share a single canvas per kind, theme and DPR and slow down when unfocused, turn and tool clocks subscribe only to live rows without re-rendering tool history on visibility changes, transcript bottom-follow uses a coarse timer and skips post-land rect loops on WKWebView, and fixed plugin backdrops pause when covered by an opaque layout.
+  - Faster session switching and Source Control browsing: recent sessions keep cached views so returning to a kept session applies a patch instead of resending the full transcript, and Source Control shares a bounded commit history cache with a per-locale date formatter.
+  - Smoother macOS desktop scrolling and touch input: synthetic smooth wheel ticks pace against `CLOCK_UPTIME_RAW` at each window's display refresh rate instead of a fixed 240 Hz cap, and touch input yields to the page until controls settle to avoid blank holes in large WebKit documents.
+  - Engine and transport efficiency: host MCP relay calls run on worker threads, and remote networking upgrades to iroh 1.7 (pinning `tls-ring` for a compact ClientHello) and `simple-dns` 0.13.1 with replayable streams and improved path selection.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Added
+
+- Public iOS TestFlight beta: Acpira for iPhone is now open for public testing at https://testflight.apple.com/join/8Jt98JRD (pair it with a computer running Acpira via Remote Access).
+- Take over SSH host sessions locally: a session on an SSH host whose agent can run on this computer shows a run-location pill and a "Take over on this computer" action in the header and session menu, transferring ownership as a standby copy without promoting on the remote host.
+- Single-dollar inline math: webview Markdown renders currency-safe `$...$` inline math expressions.
+- Mobile (iOS, Android and HarmonyOS): session list rows support swipe actions, wide Markdown tables format cleanly at phone width, and pending outgoing prompts stay held across the composer.
+- Codex Persistent reasoning tier and effort controls: supports the Persistent effort tier across desktop, IDE and mobile clients, and preserves manual effort overrides instead of freezing inferred effort scales.
+- Working-tree images render in the file viewer and document Markdown over SSH without requiring a local `/file` URL.
+- Computer use: macOS Safari supports typing into background web form fields and live AX hit lookups for browser clicks; Windows sends keys as addressed window messages with a UIA fallback.
+
+### Fixed
+
+- Engine handoff now stops resident plugin trees, joins activation probes before yielding the endpoint, closes idle agents under their leases, and bounds unobserved background tasks and stalled turns.
+- Built-in agent goal runs detect no-progress continuations, background jobs add wait and kill actions, and sidekick model sources read the sender's built-in model settings.
+- Localized the session takeover and run-location copy across all nine locales, and clarified the compaction notice to note that Acpira cannot trigger compaction while the agent may still compact on its own.
+
 ## [2.1.16] - 2026-12-11
 
 ### Added
