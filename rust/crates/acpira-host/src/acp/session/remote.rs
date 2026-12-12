@@ -362,10 +362,14 @@ impl AcpSession {
     }
     // The host's folder is the session's, whatever the agent sent
     a["cwd"] = json!(folder.path);
+    a["chunkResult"] = json!(true);
     let (sid, call_id) = (req.get("sessionId").cloned().unwrap_or(Value::Null), req.get("callId").cloned().unwrap_or(Value::Null));
     let mut call = client.request("tool".into(), a);
     let mut progress: Vec<u8> = vec![];
     let mut spills: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    const MAX_CHUNKED_RESULT: usize = 32 * 1024 * 1024;
+    let mut chunked_result: Vec<u8> = vec![];
+    let mut chunked_overflow = false;
     loop {
       let ev = tokio::select! {
         ev = call.next_event() => ev,
@@ -382,12 +386,26 @@ impl AcpSession {
             }
           }
         }
+        Some(Event::Chunk { stream, bytes }) if stream == "result" => {
+          if chunked_result.len().saturating_add(bytes.len()) <= MAX_CHUNKED_RESULT {
+            chunked_result.extend_from_slice(&bytes);
+          } else {
+            chunked_overflow = true;
+          }
+        }
         Some(Event::Chunk { stream, bytes }) => {
           if let Some(name) = stream.strip_prefix("spill:") {
             spills.entry(name.to_owned()).or_default().extend_from_slice(&bytes);
           }
         }
         Some(Event::Done(Ok(mut value))) => {
+          if value.get("chunked").and_then(Value::as_bool) == Some(true) {
+            if chunked_overflow {
+              return Err(RpcError::new(-32603, format!("the host's tool result exceeded {} MiB", MAX_CHUNKED_RESULT >> 20)));
+            }
+            value = serde_json::from_slice(&chunked_result)
+              .map_err(|e| RpcError::new(-32603, format!("the host's chunked tool result could not be decoded: {e}")))?;
+          }
           // Only an object (or nothing) can take the key; the host's answer is not trusted to be one
           if !spills.is_empty() && (value.is_object() || value.is_null()) {
             value["spills"] = spills.iter().map(|(name, b)| json!({ "name": name, "text": String::from_utf8_lossy(b) })).collect();

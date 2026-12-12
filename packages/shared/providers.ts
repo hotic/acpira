@@ -29,6 +29,8 @@ export interface ProviderModel {
   thinking: Thinking;
   // Reasoning levels offered as the effort select (empty = no select)
   efforts: string[];
+  // Only an edit to the scale itself overrides automatic matching, including an explicit empty scale.
+  effortsManual?: boolean;
   // The prompt / request family pinned for this model; null matches automatically
   family?: string | null;
   // Whether sessions offer the Fast switch (the provider's premium speed tier); absent decides from the endpoint's
@@ -225,6 +227,14 @@ export function orderModels(models: ProviderModel[], ids: readonly string[]): Pr
   return ordered;
 }
 
+// Saving an unrelated field used to freeze a guessed scale as if the levels had been picked by hand.
+export function editedEfforts(model: ProviderModel, thinking: Thinking, levels: string[]) {
+  if (thinking === 'off') return { efforts: [], effortsManual: undefined, estimated: [] };
+  const changed = levels.length !== model.efforts.length || levels.some((level, i) => level !== model.efforts[i]);
+  const effortsManual = changed || model.effortsManual;
+  return { efforts: levels, effortsManual, estimated: effortsManual ? [] : model.estimated.filter(field => field === 'efforts') };
+}
+
 // Refresh listed fast tiers and replace guessed effort levels / input modalities with what the endpoint confirms.
 // Saved / manual values and thinking-off stay intact; undefined when nothing moved.
 export function syncListedModels(models: ProviderModel[], listed?: ProviderModel[]): ProviderModel[] | undefined {
@@ -235,7 +245,7 @@ export function syncListedModels(models: ProviderModel[], listed?: ProviderModel
     const fresh = byId.get(m.id);
     if (!fresh) return m;
     const fastListed = fresh.fastListed ?? undefined;
-    const efforts = m.thinking !== 'off' && m.estimated.includes('efforts')
+    const efforts = !m.effortsManual && m.thinking !== 'off' && m.estimated.includes('efforts')
       && fresh.efforts.length > 0 && !fresh.estimated.includes('efforts');
     const input = m.estimated.includes('input') && !fresh.estimated.includes('input');
     if ((m.fastListed ?? undefined) === fastListed && !efforts && !input) return m;

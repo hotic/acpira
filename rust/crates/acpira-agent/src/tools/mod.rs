@@ -73,7 +73,15 @@ pub enum Action {
   /// `background`: start it as a job and return at once; `interactive`: that job runs in a terminal and takes input
   Bash { command: String, workdir: PathBuf, timeout_ms: u64, background: bool, interactive: bool },
   /// Check (or stop) a background job, typing `input` into an interactive one first
-  Job { id: String, wait_s: u64, kill: bool, input: Option<String> },
+  Job {
+    id: String,
+    wait_s: u64,
+    kill: bool,
+    input: Option<String>,
+    /// Wait through ongoing logs until the job exits (or `wait_s` elapses) instead of returning on first new output
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wait_exit: bool,
+  },
   /// `context`: lines shown around each match
   Grep { pattern: String, path: PathBuf, include: Option<String>, context: usize },
   Glob { pattern: String, path: PathBuf },
@@ -329,11 +337,12 @@ impl Action {
         }
       }
       Action::Bash { command, .. } => Presentation { title: command.clone(), kind: "execute", locations: vec![], content: vec![] },
-      Action::Job { id, wait_s, kill, input } => {
+      Action::Job { id, wait_s, kill, input, wait_exit } => {
         let title = match input {
           // What is typed, escapes visible (`\n` is Enter), cut to a title's length
           Some(text) if !*kill => format!("Type into job {id}: {}", crate::budget::cut(text.escape_debug().to_string().as_str(), 80)),
           _ if *kill => format!("Stop job {id}"),
+          _ if *wait_s > 0 && *wait_exit => format!("Wait for job {id} to exit ({wait_s}s)"),
           _ if *wait_s > 0 => format!("Check job {id} (wait {wait_s}s)"),
           _ => format!("Check job {id}"),
         };
@@ -388,17 +397,61 @@ impl Action {
   }
 
   pub async fn run(self, ctx: Ctx) -> Output {
+    struct CancelOnDrop {
+      flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+      armed: bool,
+    }
+    impl Drop for CancelOnDrop {
+      fn drop(&mut self) {
+        if self.armed {
+          self.flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+      }
+    }
+    // Bound concurrent filesystem searches so parallel calls cannot starve the blocking pool or helper I/O
+    static SEARCH_SLOTS: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| {
+      let slots = std::thread::available_parallelism().map(|p| p.get()).unwrap_or(4).clamp(2, 6);
+      std::sync::Arc::new(tokio::sync::Semaphore::new(slots))
+    });
     match self {
       // Off the runtime's workers: a PDF can take seconds to parse
       Action::Read { files, images } => tokio::task::spawn_blocking(move || read::run(&files, images, &ctx)).await.unwrap_or_else(|e| Output::error(format!("The tool crashed: {e}"))),
-      Action::Write { files } => edit::run(files, &ctx),
+      Action::Write { files } => {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut guard = CancelOnDrop { flag: cancel.clone(), armed: true };
+        let out = tokio::task::spawn_blocking(move || edit::run_cancellable(files, &ctx, &cancel))
+          .await
+          .unwrap_or_else(|e| Output::error(format!("The tool crashed: {e}")));
+        guard.armed = false;
+        out
+      }
       Action::Bash { command, workdir, background: true, interactive, .. } => ctx.jobs.clone().start(&command, &workdir, interactive, &ctx).await,
       Action::Bash { command, workdir, timeout_ms, .. } => bash::run(&command, &workdir, timeout_ms, &ctx).await,
-      Action::Job { id, wait_s, kill, input } => ctx.jobs.clone().check(&id, wait_s, kill, input.as_deref(), &ctx).await,
+      Action::Job { id, wait_s, kill, input, wait_exit } => ctx.jobs.clone().check(&id, wait_s, kill, input.as_deref(), wait_exit, &ctx).await,
       // Network calls block for up to two minutes: off the runtime's workers (an approved local fetch comes this way)
       Action::Mcp { server, tool, args, images, .. } => mcp::run(&server, &tool, args, images, &ctx).await,
       web @ (Action::Fetch { .. } | Action::Search { .. }) => {
         tokio::task::spawn_blocking(move || web.run_sync(ctx)).await.unwrap_or_else(|e| Output::error(format!("The tool crashed: {e}")))
+      }
+      fs_search @ (Action::Grep { .. } | Action::Glob { .. } | Action::List { .. }) => {
+        let Ok(permit) = SEARCH_SLOTS.clone().acquire_owned().await else {
+          return Output::error("Search pool closed");
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut guard = CancelOnDrop { flag: cancel.clone(), armed: true };
+        let out = tokio::task::spawn_blocking(move || {
+          let _permit = permit;
+          match fs_search {
+            Action::Grep { pattern, path, include, context } => search::grep_cancellable(&pattern, &path, include.as_deref(), context, &ctx, &cancel),
+            Action::Glob { pattern, path } => search::glob_cancellable(&pattern, &path, &ctx, &cancel),
+            Action::List { path, ignore } => search::list_cancellable(&path, &ignore, &ctx, &cancel),
+            other => other.run_sync(ctx),
+          }
+        })
+        .await
+        .unwrap_or_else(|e| Output::error(format!("The tool crashed: {e}")));
+        guard.armed = false;
+        out
       }
       read_only => read_only.run_sync(ctx),
     }

@@ -365,7 +365,7 @@ async fn antigravity_runs_in_its_stand_in_and_routes_mcp_tools_to_the_host() {
 
   // Copying a binary artifact from the CLI's local data dir lands verbatim on the host without base64 in model text,
   // using inline `write` under 2 MiB and streaming `writeStream` above it; arbitrary local paths are rejected
-  let local_dir = r.h.dir.path().join("plugins/.data/asgard-gateway");
+  let local_dir = r.h.dir.path().join("plugins/.data/demo-gateway");
   std::fs::create_dir_all(&local_dir).unwrap();
   let small_png = local_dir.join("icon.png");
   let small_bytes: Vec<u8> = [0x89u8, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe, 0x80].repeat(64);

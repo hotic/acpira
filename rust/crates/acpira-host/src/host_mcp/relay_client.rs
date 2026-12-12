@@ -100,6 +100,11 @@ impl Relay {
     })
   }
 
+  #[cfg(test)]
+  pub(super) fn for_test(addr: String, token: String) -> Relay {
+    Relay { addr, token, wait_secs: Arc::new(SHORT_WAIT.into()), watch: Default::default() }
+  }
+
   pub(super) fn note_client(&self, params: Option<&Value>) {
     let name = params.and_then(|p| p.get("clientInfo")).and_then(|c| c.get("name")).and_then(Value::as_str).unwrap_or("");
     let lower = name.to_lowercase();

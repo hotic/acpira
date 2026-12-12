@@ -92,7 +92,8 @@ async fn a_guessed_scale_takes_the_catalogues_and_a_saved_one_is_kept() {
     "http://127.0.0.1:1",
     json!([
       { "id": "k3-gw", "name": "Kimi K3", "efforts": ["low", "medium", "high"], "estimated": ["efforts"] },
-      { "id": "kimi-k3", "efforts": ["low", "medium", "high"] },
+      { "id": "kimi-k3", "efforts": ["low", "medium", "high"], "effortsManual": true },
+      { "id": "deepseek-v4.1-flash", "efforts": ["low", "medium", "high", "xhigh", "max"] },
     ]),
   );
   let levels = |r: &serde_json::Value| -> Vec<String> {
@@ -108,4 +109,10 @@ async fn a_guessed_scale_takes_the_catalogues_and_a_saved_one_is_kept() {
   let r = h.conn.request("session/set_config_option", json!({ "sessionId": sid, "configId": "model", "value": "mock/kimi-k3" })).await.unwrap();
   assert_eq!(levels(&r), ["low", "medium", "high"]);
   assert_eq!(preview, &r["configOptions"][1]);
+  // An old gateway scale loses compatibility levels in both the preview and the live select.
+  let preview = &r["configOptions"][0]["_meta"]["acpira/modelParams"]["mock/deepseek-v4.1-flash"][0];
+  let r = h.conn.request("session/set_config_option", json!({ "sessionId": sid, "configId": "model", "value": "mock/deepseek-v4.1-flash" })).await.unwrap();
+  assert_eq!(levels(&r), ["low", "high", "max"]);
+  assert_eq!(preview, &r["configOptions"][1]);
+  assert!(h.conn.request("session/set_config_option", json!({ "sessionId": sid, "configId": "effort", "value": "xhigh" })).await.is_err());
 }

@@ -406,6 +406,12 @@ impl HostRuntime {
     }));
     let weak = Arc::downgrade(&runtime.manager);
     runtime.host_mirror.set_busy_hook(Arc::new(move |id: &str| weak.upgrade().is_some_and(|m| m.live_session(id).is_some_and(|s| s.in_flight()))));
+    let mirror = Arc::downgrade(&runtime.host_mirror);
+    runtime.manager.set_reclaim_copy_hook(Arc::new(move |id: &str| {
+      if let Some(m) = mirror.upgrade() {
+        m.reclaim(id);
+      }
+    }));
     runtime.host_mirror.start();
     runtime.model_mirror.start();
     let ra = runtime.remote_access.clone();
@@ -433,7 +439,7 @@ impl HostRuntime {
       rt.connections.kick();
       // Back from a terminal where a CLI was installed, or from another window sharing ~/.acpira
       tokio::spawn(async move {
-        let _ = rt.reload_agent_config().await;
+        let _ = rt.reload_agent_config(false).await;
         rt.manager.reprobe().await;
         rt.manager.refresh_index().await;
         rt.accounts.reload().await;
@@ -458,14 +464,13 @@ impl HostRuntime {
     let watch_config = async move {
       let mut last_error = None;
       let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+      tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
       loop {
         tick.tick().await;
         let Some(rt) = weak.upgrade() else { break };
         // Another engine (another window, the desktop app) or a hand edit changed the shared settings
         rt.platform.reload_shared();
-        // Or the plugin state (an engine off the bus, a hand edit): one metadata call when nothing changed
-        rt.plugins.reload();
-        match rt.reload_agent_config().await {
+        match rt.reload_agent_config(true).await {
           Ok(()) => last_error = None,
           Err(e) => {
             let error = format!("{}: {e}", rt.agent_config.path().display());
@@ -517,10 +522,12 @@ impl HostRuntime {
     }
   }
 
-  async fn reload_agent_config(&self) -> Result<()> {
-    let changed = self.agent_config.reload().await?;
+  async fn reload_agent_config(&self, polling: bool) -> Result<()> {
+    // Plugin changes also reach their listeners while agents.json is missing or being edited.
+    self.plugins.reload();
+    let changed = if polling { self.agent_config.poll().await? } else { self.agent_config.reload().await? };
     // The plugins' agents follow the same path: a plugin enabled or switched off rebuilds the registry
-    let plugin_agents = self.plugins.agent_entries();
+    let plugin_agents = self.plugins.loaded_agent_entries();
     let plugins_changed = *self.plugin_agents.lock() != plugin_agents;
     if changed || plugins_changed {
       self.manager.set_registry(Arc::new(registry_of(&self.agent_config.snapshot(), self.self_agent.as_ref(), &plugin_agents)));

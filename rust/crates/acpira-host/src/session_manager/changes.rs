@@ -36,13 +36,6 @@ impl SessionManager {
       s.mark_owned();
       snap = s.change_snapshot();
     }
-    let list_sig = SessionListSig {
-      summary: snap.summary.clone(),
-      marks: snap.list_marks,
-      live: snap.live.clone(),
-      wake_at: snap.wake_at,
-      completed_at: snap.summary.completed_at,
-    };
     let live_state = self.deps.live.as_ref().and_then(|_| self.live_state(&s, &snap));
     let (need_learn, index_changed, is_pending_copy, start_edge, idle_edge, first_change, list_changed, need_pool, live_note) = {
       let mut st = self.state.lock();
@@ -113,9 +106,11 @@ impl SessionManager {
       if need_learn {
         memo.learned_controls_rev = Some(snap.controls_rev);
       }
-      let list_changed = index_changed || promoted || memo.list_sig.as_ref() != Some(&list_sig);
+      let list_changed = index_changed || promoted || memo.list_sig.as_ref().is_none_or(|sig| {
+        sig.summary != snap.summary || sig.marks != snap.list_marks || sig.live != snap.live || sig.wake_at != snap.wake_at
+      });
       if list_changed {
-        memo.list_sig = Some(list_sig);
+        memo.list_sig = Some(SessionListSig { summary: snap.summary.clone(), marks: snap.list_marks, live: snap.live.clone(), wake_at: snap.wake_at });
       }
       let need_pool = ready && (memo.pool_ensured.as_ref() != Some(&snap.account_id) || idle_edge);
       if need_pool {
@@ -387,11 +382,11 @@ impl SessionPolicy for ManagerPolicy {
     self.me.upgrade().and_then(|m| m.model_memory_arc(agent))
   }
 
-  fn sidekick_sources(&self) -> crate::acp::transport::rpc::BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
+  fn sidekick_sources(&self, from: Option<String>) -> crate::acp::transport::rpc::BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
     let me = self.me.clone();
     Box::pin(async move {
       match me.upgrade() {
-        Some(m) => m.sidekick_sources().await,
+        Some(m) => m.sidekick_sources(from.as_deref()).await,
         None => vec![],
       }
     })

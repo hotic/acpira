@@ -36,6 +36,7 @@ pub struct Who {
   pub version: String,
   /// An APNs key is here: `link::FEATURE_LIVE` goes into the welcome
   pub live: bool,
+  pub window_budget: crate::engine::WindowBudget,
   /// Where the device finds this computer next time (`Gateway::addresses`), sent right after the welcome
   pub addresses: Option<Control>,
   /// Live updates to `addresses` while the link stays open, pushed as `Control::Addresses` frames
@@ -75,7 +76,7 @@ pub async fn run(
     name: who.computer.clone(),
     version: who.version.clone(),
     protocol: SIDECAR_PROTOCOL_VERSION,
-    features: std::iter::once(acpira_net::tunnel::FEATURE).chain(who.live.then_some(link::FEATURE_LIVE)).map(str::to_owned).collect(),
+    features: [acpira_net::tunnel::FEATURE, link::FEATURE_PROBE].into_iter().chain(who.live.then_some(link::FEATURE_LIVE)).map(str::to_owned).collect(),
   };
   if tx.send(FrameKind::Control, &link::control(&welcome)).await.is_err() {
     return Ended::Device;
@@ -108,13 +109,14 @@ pub async fn run(
   on_hello();
   // What the gateway itself tells the device is in the device's language
   let locale = acpira_shared::i18n::resolve_locale(None, hello["env"]["hostLanguage"].as_str().unwrap_or("en"));
+  let skip_plugin_ui = !device_wants_plugin_ui(&hello, who.kind);
   let hello = peer_hello(&hello, who);
   // Stable across reconnects, disjoint from desktop tabs and other devices even when their client ids coincide.
   let terminal_prefix = format!("device:{}:", who.id);
 
   // To the engine: fed by the device loop and by the refusals of platform requests; the wire ends once every sender
   // is gone
-  let (to_engine, mut from_engine) = engine();
+  let (to_engine, mut from_engine) = engine(who.window_budget.clone());
   let _ = to_engine.send(hello.to_string());
   // Replacing an envelope stream aborts this future; its children must not retain the old engine wire and viewers.
   let mut tasks = tokio::task::JoinSet::new();
@@ -123,6 +125,7 @@ pub async fn run(
   let queued = Arc::new(AtomicUsize::new(0));
   let (to_device, mut device_frames) = mpsc::unbounded_channel::<(FrameKind, Vec<u8>)>();
   let (behind_tx, behind) = oneshot::channel::<()>();
+  let (write_end_tx, write_end) = oneshot::channel::<()>();
   {
     let (queued, stats) = (queued.clone(), stats.clone());
     tasks.spawn(async move {
@@ -135,6 +138,7 @@ pub async fn run(
         }
         queued.fetch_sub(n, Ordering::Relaxed);
         if !ok {
+          let _ = write_end_tx.send(());
           break;
         }
       }
@@ -185,7 +189,7 @@ pub async fn run(
           }
           continue;
         }
-        engine_line(line, &*push, &to_engine, &sessions_dir, &terminal_prefix);
+        engine_line(line, &*push, &to_engine, &sessions_dir, &terminal_prefix, skip_plugin_ui);
       }
       let _ = engine_end_tx.send("the engine closed the connection".to_owned());
     })
@@ -198,10 +202,14 @@ pub async fn run(
         Ok(Some((FrameKind::Control, body))) => match serde_json::from_slice(&body) {
           Ok(Control::Ping { n }) => push(FrameKind::Control, link::control(&Control::Pong { n })),
           Ok(Control::Push { target }) => on_push(None, target),
-        Ok(Control::Live { session, target }) => on_push(Some(session), target),
+          Ok(Control::Live { session, target }) => on_push(Some(session), target),
           _ => {}
         },
-        Ok(Some((FrameKind::Envelope, body))) => from_device(&body, &*push, &to_engine, log, &terminal_prefix),
+        Ok(Some((FrameKind::Envelope, body))) => {
+          if !from_device(&body, &*push, &to_engine, log, &who.device, &terminal_prefix) {
+            return;
+          }
+        }
         _ => return,
       }
     }
@@ -211,6 +219,7 @@ pub async fn run(
     () = device_loop => Ended::Device,
     why = engine_end => Ended::Engine(why.unwrap_or_default()),
     _ = behind => Ended::Behind,
+    _ = write_end => Ended::Device,
   };
   engine_reader.abort();
   // The engine's wire ends with the last sender, not after the wait below
@@ -269,16 +278,37 @@ fn oversized(line: &str, locale: acpira_shared::i18n::Locale) -> Option<Vec<u8>>
   Some(format!("{envelope},\"message\":{message}}}").into_bytes())
 }
 
+/// Native phone and tablet apps do not render plugin webviews; skip plugin UI pushes unless a client opts in.
+fn device_wants_plugin_ui(device: &Value, kind: DeviceKind) -> bool {
+  if !matches!(kind, DeviceKind::Phone | DeviceKind::Tablet) {
+    return true;
+  }
+  device["client"]["capabilities"].as_array().is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("pluginUi")))
+}
+
+fn host_message_type(line: &str) -> Option<&str> {
+  let (_, rest) = line.split_once(",\"message\":{\"type\":\"")?;
+  rest.split_once('"').map(|(ty, _)| ty)
+}
+
+fn is_plugin_ui_message(line: &str) -> bool {
+  matches!(host_message_type(line), Some("pluginUi" | "pluginTheme" | "pluginPost" | "pluginRows"))
+}
+
 fn engine_line(
   line: String,
   push: &dyn Fn(FrameKind, Vec<u8>),
   to_engine: &mpsc::UnboundedSender<String>,
   sessions_dir: &parking_lot::Mutex<Option<PathBuf>>,
   terminal_prefix: &str,
+  skip_plugin_ui: bool,
 ) {
+  if skip_plugin_ui && is_plugin_ui_message(&line) {
+    return;
+  }
   // Views and patches are nearly all of it, and can be megabytes: passed on without parsing
   // SidecarMsg serializes the message's tag first. Only terminal pushes need their ids translated back.
-  let terminal = line.split_once(",\"message\":{\"type\":\"").is_some_and(|(_, message)| message.starts_with("terminal"));
+  let terminal = host_message_type(&line).is_some_and(|ty| ty.starts_with("terminal"));
   if line.starts_with(r#"{"type":"hostMessage""#) && !terminal {
     push(FrameKind::Envelope, line.into_bytes());
     return;
@@ -309,14 +339,16 @@ fn engine_line(
   }
 }
 
+/// Returns `false` when the envelope stream itself is broken (e.g. a duplicate `hello`) and must close.
 fn from_device(
   body: &[u8],
   push: &dyn Fn(FrameKind, Vec<u8>),
   to_engine: &mpsc::UnboundedSender<String>,
   log: &Log,
+  device: &str,
   terminal_prefix: &str,
-) {
-  let Ok(mut v) = serde_json::from_slice::<Value>(body) else { return };
+) -> bool {
+  let Ok(mut v) = serde_json::from_slice::<Value>(body) else { return true };
   let ty = v["type"].as_str().unwrap_or("");
   match ty {
     "attachView" | "detachView" | "platformResponse" => {
@@ -333,7 +365,7 @@ fn from_device(
             && (id.is_empty() || cwd.as_deref().is_none_or(str::is_empty))
           {
             denied(&v, &what, "a paired terminal needs an id and a working directory", push);
-            return;
+            return true;
           }
           let id = match &m {
             W::TerminalOpen { id, .. }
@@ -352,9 +384,16 @@ fn from_device(
         _ => denied(&v, &what, "not available on a paired device", push),
       }
     }
-    // A second hello, settings and focus events, preview panels, shutting the engine down: not a device's to send
+    // A duplicate hello on an established stream indicates a second client sharing the wire; close so the peer redials
+    // cleanly instead of stalling forever waiting for a helloOk that will never come.
+    "hello" => {
+      log(&format!("{device}: dropped duplicate hello; closing stream"));
+      return false;
+    }
+    // Settings and focus events, preview panels, shutting the engine down: not a device's to send
     _ => log(&format!("dropped a device's {ty}")),
   }
+  true
 }
 
 fn denied(v: &Value, what: &str, error: &str, push: &dyn Fn(FrameKind, Vec<u8>)) {
@@ -384,7 +423,7 @@ mod tests {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let log: Log = Arc::new(|_: &str| {});
     let envelope = json!({ "type": "webviewMessage", "viewId": "V", "message": message });
-    from_device(&serde_json::to_vec(&envelope).unwrap(), &push, &tx, &log, prefix);
+    assert!(from_device(&serde_json::to_vec(&envelope).unwrap(), &push, &tx, &log, "iPhone", prefix));
     (rx.try_recv().ok().map(|s| serde_json::from_str(&s).unwrap()), frames.into_inner())
   }
 
@@ -445,7 +484,7 @@ mod tests {
         let push = |kind, body: Vec<u8>| frames.lock().push((kind, serde_json::from_slice::<Value>(&body).unwrap()));
         let (tx, _rx) = mpsc::unbounded_channel();
         let line = serde_json::to_string(&SidecarMsg::HostMessage { view_id: "V".into(), message }).unwrap();
-        engine_line(line.clone(), &push, &tx, &Default::default(), "device:a:");
+        engine_line(line.clone(), &push, &tx, &Default::default(), "device:a:", false);
         let frames = frames.into_inner();
         if id.starts_with("device:a:") {
           let mut expected: Value = serde_json::from_str(&line).unwrap();
@@ -478,5 +517,59 @@ mod tests {
     let (forwarded, frames) = device(json!({ "type": "setSetting", "key": "proxy", "value": "http://x" }), "device:a:");
     assert!(forwarded.is_none());
     assert_eq!(frames, [(FrameKind::Control, json!({ "type": "denied", "what": "setSetting" }))]);
+  }
+
+  #[test]
+  fn duplicate_hello_closes_the_stream() {
+    let frames = parking_lot::Mutex::new(Vec::new());
+    let push = |kind, body: Vec<u8>| frames.lock().push((kind, body));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let logged = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let logged2 = logged.clone();
+    let log: Log = Arc::new(move |s: &str| logged2.lock().push(s.to_owned()));
+    let hello = json!({ "type": "hello", "protocolVersion": 1, "requestId": "h2" });
+    assert!(!from_device(&serde_json::to_vec(&hello).unwrap(), &push, &tx, &log, "iPhone", "device:a:"));
+    assert!(rx.try_recv().is_err());
+    assert!(frames.into_inner().is_empty());
+    assert!(logged.lock().iter().any(|l| l.contains("duplicate hello")));
+  }
+
+  #[test]
+  fn native_mobile_devices_skip_plugin_ui_pushes_unless_opted_in() {
+    let basic_hello = json!({ "type": "hello", "client": { "capabilities": ["toast", "notify"] } });
+    assert!(!device_wants_plugin_ui(&basic_hello, DeviceKind::Phone));
+    assert!(!device_wants_plugin_ui(&basic_hello, DeviceKind::Tablet));
+    assert!(device_wants_plugin_ui(&basic_hello, DeviceKind::Computer));
+    let opted_in = json!({ "type": "hello", "client": { "capabilities": ["toast", "pluginUi"] } });
+    assert!(device_wants_plugin_ui(&opted_in, DeviceKind::Phone));
+
+    let skipped = [
+      HostMsg::PluginUi { slots: vec![] },
+      HostMsg::PluginTheme { css: "body{}".into(), skin: None, generation: 1 },
+      HostMsg::PluginPost { plugin: "p".into(), message: json!({}) },
+      HostMsg::PluginRows { groups: vec![] },
+    ];
+    for message in skipped {
+      let frames = parking_lot::Mutex::new(Vec::new());
+      let push = |kind, body: Vec<u8>| frames.lock().push((kind, body));
+      let (tx, _rx) = mpsc::unbounded_channel();
+      let line = serde_json::to_string(&SidecarMsg::HostMessage { view_id: "V".into(), message }).unwrap();
+      engine_line(line.clone(), &push, &tx, &Default::default(), "device:a:", true);
+      assert!(frames.lock().is_empty(), "mobile peer should skip {line}");
+      engine_line(line, &push, &tx, &Default::default(), "device:a:", false);
+      assert_eq!(frames.lock().len(), 1);
+    }
+
+    // Provider marks and normal host messages are still delivered to phones.
+    let frames = parking_lot::Mutex::new(Vec::new());
+    let push = |kind, body: Vec<u8>| frames.lock().push((kind, body));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let marks = serde_json::to_string(&SidecarMsg::HostMessage {
+      view_id: "V".into(),
+      message: HostMsg::ProviderMarks { marks: Default::default() },
+    })
+    .unwrap();
+    engine_line(marks, &push, &tx, &Default::default(), "device:a:", true);
+    assert_eq!(frames.lock().len(), 1);
   }
 }

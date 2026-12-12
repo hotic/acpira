@@ -149,6 +149,7 @@ impl AcpSession {
   pub(crate) fn drain_terminal(&self, c: &mut Core) {
     let ids = std::mem::take(&mut c.tree.terminal_events);
     for id in ids {
+      c.list_history = None;
       self.cancel_permissions_for(c, &id);
       self.cancel_questions_for(c, &id);
     }

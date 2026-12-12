@@ -134,7 +134,13 @@ impl Workspace {
     match self {
       Workspace::Local(root) => project_files::session_changes(root, bases).await,
       Workspace::Remote { client, path } => {
-        Self::call(client.as_ref(), path, "sessionChanges", json!({ "bases": bases })).await.map(|v| Self::field(&v, "files")).unwrap_or_default()
+        let mut files = Vec::new();
+        for batch in batch_session_bases(bases, SESSION_CHANGES_BATCH_BYTES) {
+          if let Ok(v) = Self::call(client.as_ref(), path, "sessionChanges", json!({ "bases": batch })).await {
+            files.extend(Self::field::<Vec<ProjectChange>>(&v, "files"));
+          }
+        }
+        files
       }
     }
   }
@@ -220,6 +226,35 @@ impl Workspace {
   }
 }
 
+/// Target serialized JSON size per remote `sessionChanges` batch: stays well under `wire::MAX_LINE` (4 MiB)
+const SESSION_CHANGES_BATCH_BYTES: usize = 1024 * 1024;
+
+/// Split `sessionChanges` `(path, base)` pairs into batches whose serialized JSON fits comfortably inside `max_batch_bytes`.
+/// A single base exceeding the batch cap drops its base text (matching `project_files::session_changes` fallback for oversized bases)
+fn batch_session_bases(bases: Vec<(String, Option<String>)>, max_batch_bytes: usize) -> Vec<Vec<(String, Option<String>)>> {
+  let mut batches: Vec<Vec<(String, Option<String>)>> = Vec::new();
+  let mut cur: Vec<(String, Option<String>)> = Vec::new();
+  let mut cur_bytes = 0usize;
+  for (path, base) in bases {
+    let mut item = (path, base);
+    let mut item_bytes = serde_json::to_string(&item).map(|s| s.len()).unwrap_or(usize::MAX);
+    if item_bytes > max_batch_bytes && item.1.is_some() {
+      item.1 = None;
+      item_bytes = serde_json::to_string(&item).map(|s| s.len()).unwrap_or(0);
+    }
+    if !cur.is_empty() && cur_bytes.saturating_add(item_bytes) > max_batch_bytes {
+      batches.push(std::mem::take(&mut cur));
+      cur_bytes = 0;
+    }
+    cur_bytes = cur_bytes.saturating_add(item_bytes);
+    cur.push(item);
+  }
+  if !cur.is_empty() {
+    batches.push(cur);
+  }
+  batches
+}
+
 #[cfg(test)]
 mod tests {
   use std::path::Path;
@@ -287,5 +322,42 @@ mod tests {
     assert!(ws.reachable().await);
     assert!(ws.file_stamp(&dir.path().join("gone.bin")).await.is_none());
     assert!(ws.copy_file_to(&src, bytes.len() as u64 + 1, &dest).await.is_err());
+  }
+
+  #[test]
+  fn session_change_bases_batch_under_budget_and_drop_single_oversized_base() {
+    assert!(super::batch_session_bases(vec![], 1024).is_empty());
+    let small_a = ("a.txt".to_owned(), Some("a".repeat(400)));
+    let small_b = ("b.txt".to_owned(), Some("b".repeat(400)));
+    let huge = ("huge.txt".to_owned(), Some("h".repeat(1500)));
+    let small_c = ("c.txt".to_owned(), Some("c".repeat(400)));
+    let batches = super::batch_session_bases(vec![small_a, small_b, huge, small_c], 1000);
+    assert_eq!(batches.len(), 2);
+    // `huge`'s base is dropped to None (~17 bytes), so it fits alongside `small_a` and `small_b` in batch 0
+    assert_eq!(batches[0].len(), 3);
+    assert_eq!(batches[0][2], ("huge.txt".to_owned(), None));
+    assert_eq!(batches[1].len(), 1);
+    assert_eq!(batches[1][0].0, "c.txt");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn remote_session_changes_handles_large_combined_bases_without_dropping_the_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut bases = Vec::new();
+    // 6 files x 900 KiB each (~5.4 MiB total, exceeding wire::MAX_LINE if sent in one request)
+    for i in 0..6 {
+      let file = dir.path().join(format!("f{i}.txt"));
+      let base = format!("{}\n", "a".repeat(900 * 1024));
+      let now = format!("{}\nextra\n", "a".repeat(900 * 1024));
+      std::fs::write(&file, &now).unwrap();
+      bases.push((file.to_string_lossy().into_owned(), Some(base)));
+    }
+    let (client, _) = crate::remote::client::test_channel(64 * 1024, std::time::Duration::ZERO).await;
+    let ws = super::Workspace::Remote { client: std::sync::Arc::new(client), path: dir.path().to_path_buf() };
+    let changes = ws.session_changes(bases).await;
+    assert_eq!(changes.len(), 6);
+    assert!(changes.iter().all(|c| c.add == 1 && c.del == 0), "{changes:?}");
+    assert!(ws.reachable().await, "channel stayed healthy across batched sessionChanges");
   }
 }

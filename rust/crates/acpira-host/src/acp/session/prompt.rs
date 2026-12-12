@@ -22,7 +22,7 @@ use crate::acp::session::{AcpSession, Core};
 use crate::acp::transcript::normalize::{activity_of, apply_goal};
 use crate::acp::transport::process::AgentProcess;
 use crate::acp::transport::rpc::{BoxFuture, RpcError};
-use crate::acp::vendors::{Vendor, antigravity, droid_usage};
+use crate::acp::vendors::{Vendor, antigravity, codex_persistent, droid_usage};
 use crate::i18n::{t, tp};
 use crate::limits::TITLE_MAX;
 use crate::util::{now_ms, random_uuid};
@@ -195,6 +195,7 @@ impl AcpSession {
         biased;
         () = &mut stopped => None,
         s = async {
+          self.sync_host_sidekick_sources().await;
           let staging = self.stage_turn(&text, &drafts, staged, origin).await;
           // The workspace hooks: `beforePrompt` may block the prompt or add context behind it, the snapshot is taken
           // before anything reaches the agent, and a first prompt carries the context files in front
@@ -351,6 +352,14 @@ impl AcpSession {
   /// of its own that answers the one before it at once and owns the rest of the turn (`steer_by_prompt`): the turn
   /// follows them to the last one's answer, which carries the usage every earlier answer reported
   async fn send_prompt(&self, p: &Arc<AgentProcess>, params: Value) -> Result<Value, RpcError> {
+    if self.vendor == Vendor::Codex {
+      let c = self.core.lock();
+      let options = &c.state.controls.options;
+      let selected = options.iter().any(|o| o.id == codex_persistent::EFFORT && o.value.as_deref() == Some(codex_persistent::LEVEL));
+      if (selected || c.picks.persistent_required) && !codex_persistent::confirmed(options) {
+        return Err(RpcError::internal(codex_persistent::unavailable()));
+      }
+    }
     if self.vendor.batches_prompts(&p.init) {
       return self.send_droid_batch(p, params).await;
     }

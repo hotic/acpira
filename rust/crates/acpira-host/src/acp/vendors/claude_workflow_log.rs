@@ -608,7 +608,7 @@ mod tests {
 
   #[test]
   fn the_fixture_becomes_thoughts_tool_calls_results_and_the_reply() {
-    let mut cursor = LogCursor::new("/Volumes/Work/Projects/acpira");
+    let mut cursor = LogCursor::new("/Users/dev/projects/demo");
     let updates = cursor.feed(FIXTURE.as_bytes());
     assert_eq!(
       kinds(&updates),
@@ -628,14 +628,14 @@ mod tests {
     );
     // The task prompt (a string user line), the attachment and the unknown `progress` line add nothing
     let bash = &updates[1];
-    assert_eq!(bash["toolCallId"], "toolu_018HXFqz5mwbZVxd931JXxaA");
+    assert_eq!(bash["toolCallId"], "toolu_fixture_status");
     assert_eq!(bash["kind"], "execute");
     assert_eq!(bash["_meta"]["claudeCode"]["toolName"], "Bash");
     assert!(bash["title"].as_str().unwrap().starts_with("git status --short"));
-    assert_eq!(bash["rawInput"]["description"], "Check repo status and doc sections");
+    assert_eq!(bash["rawInput"]["description"], "Check the example workspace");
     let out = &updates[2];
     assert_eq!(out["status"], "completed");
-    assert!(out["_meta"]["terminal_output_delta"]["data"].as_str().unwrap().starts_with("39392d4"));
+    assert!(out["_meta"]["terminal_output_delta"]["data"].as_str().unwrap().starts_with(" M README.md"));
     assert_eq!(out["_meta"]["terminal_exit"]["exit_code"], 0);
     // A failed Read: fenced error text, the row fails
     let read = &updates[8];
@@ -644,7 +644,7 @@ mod tests {
     assert_eq!(read["locations"][0]["line"], 3);
     expect_text(&updates[9], "```\nFile does not exist.\n```");
     assert_eq!(updates[9]["status"], "failed");
-    assert_eq!(updates[10]["content"]["text"], "The ultra toggle is wired end to end.");
+    assert_eq!(updates[10]["content"]["text"], "The example has one modified file.");
   }
 
   fn expect_text(u: &Value, text: &str) {
@@ -730,7 +730,7 @@ mod tests {
 
   #[test]
   fn the_project_directory_follows_the_sdk_sanitizer() {
-    assert_eq!(project_dir_name("/Volumes/Work/Projects/acpira"), "-Volumes-Work-Projects-acpira");
+    assert_eq!(project_dir_name("/Users/dev/projects/demo"), "-Users-dev-projects-demo");
     assert_eq!(project_dir_name("C:\\Users\\me\\my.repo"), "C--Users-me-my-repo");
     // One dash per UTF-16 unit: a CJK character is one, an emoji two
     assert_eq!(project_dir_name("/tmp/项目"), "-tmp---");

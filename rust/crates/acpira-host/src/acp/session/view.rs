@@ -18,6 +18,14 @@ use crate::acp::transcript::normalize::has_live_async_task;
 use crate::acp::session::{AcpSession, Core, StartOutcome};
 use crate::store::record::{ForkedFrom, ImportedFrom, RecordParts, RecordSource, SessionRecord, TurnPart};
 
+/// Only facts derived from transcript blocks. Gates in child nodes, clocks, leases and phase are read live.
+#[derive(Default)]
+pub(super) struct ListHistory {
+  cards: Option<(bool, bool)>,
+  async_task: Option<bool>,
+  live: Option<SessionLive>,
+}
+
 /// Single-lock snapshot of every session metadata field `SessionManager::process_change` inspects.
 pub struct ChangeSnapshot {
   pub status: SessionStatus,
@@ -78,6 +86,7 @@ impl AcpSession {
       completed_at: completed_at(visible_turns(c)),
       model: session_model(&c.state.controls),
       live: None,
+      remote_run: None,
     }
   }
 
@@ -96,43 +105,39 @@ impl AcpSession {
   /// `list_state`, and beside `Waiting` whether only questions wait (`SessionSummary::question`)
   pub fn list_marks(&self) -> (Option<SummaryState>, bool) {
     let c = self.core.lock();
-    Self::list_marks_of(&c, now_ms()).0
+    Self::list_marks_of(&c, now_ms(), &mut ListHistory::default()).0
   }
 
   /// Single-pass computation of `list_marks`, `wake_at`, and `background_running` under an already-held `Core` lock.
-  fn list_marks_of(c: &Core, now: i64) -> ((Option<SummaryState>, bool), Option<i64>, bool) {
+  fn list_marks_of(c: &Core, now: i64, history: &mut ListHistory) -> ((Option<SummaryState>, bool), Option<i64>, bool) {
     let wake_at = c.wake.pending(now);
-    let mut permission = c.perms.pending.iter().any(|p| p.node_id.is_some());
-    let mut question = !permission && c.questions.pending.iter().any(|q| q.node_id.is_some() && !c.questions.callers.contains(&q.block_id));
-    if !permission {
-      'turns: for t in visible_turns(c) {
-        if let Some(a) = t.as_agent() {
-          for b in &a.blocks {
-            match b {
-              AgentBlock::Permission(_) => {
-                permission = true;
-                break 'turns;
-              }
-              AgentBlock::Question(q) if q.outcome.is_none() => question = true,
-              _ => {}
-            }
-          }
+    let background_running = wake_at.is_some() || Self::relay_background(c) || *history.async_task.get_or_insert_with(|| has_live_async_task(&c.state));
+    if c.perms.pending.iter().any(|p| p.node_id.is_some()) {
+      return ((Some(SummaryState::Waiting), false), wake_at, background_running);
+    }
+    let (permission, root_question) = *history.cards.get_or_insert_with(|| {
+      let mut question = false;
+      for block in visible_turns(c).filter_map(Turn::as_agent).flat_map(|a| &a.blocks) {
+        match block {
+          AgentBlock::Permission(_) => return (true, false),
+          AgentBlock::Question(q) if q.outcome.is_none() => question = true,
+          _ => {}
         }
       }
-    }
-    let bg = |c: &Core, wake_at: Option<i64>| wake_at.is_some() || Self::relay_background(c) || has_live_async_task(&c.state);
+      (false, question)
+    });
+    let question = root_question || c.questions.pending.iter().any(|q| q.node_id.is_some() && !c.questions.callers.contains(&q.block_id));
     if permission || question {
-      return ((Some(SummaryState::Waiting), !permission), wake_at, bg(c, wake_at));
+      return ((Some(SummaryState::Waiting), !permission), wake_at, background_running);
     }
     if c.phase.running
       || c.pending_prompt.is_some()
       || c.hooks.gating
       || (matches!(c.status, SessionStatus::Starting | SessionStatus::Ready) && !c.queue.entries.is_empty())
     {
-      return ((Some(SummaryState::Working), false), wake_at, bg(c, wake_at));
+      return ((Some(SummaryState::Working), false), wake_at, background_running);
     }
-    let background_running = bg(c, wake_at);
-    let state = match visible_turns(c).last() {
+    let state = match visible_turns(c).next_back() {
       // A process crash / lost connection settles the running turn as Cancelled with SessionStatus::Error (matching `lost_connection`)
       Some(Turn::Agent(a)) if a.stop == Some(TurnStop::Error) || (a.stop == Some(TurnStop::Cancelled) && c.status == SessionStatus::Error) => {
         Some(SummaryState::Error)
@@ -144,19 +149,22 @@ impl AcpSession {
   }
 
   /// `SessionSummary::live` beside the list state it belongs to: only a turn that runs or waits has one
-  fn live_for(c: &Core, state: Option<SummaryState>) -> Option<SessionLive> {
-    matches!(state, Some(SummaryState::Working | SummaryState::Waiting)).then(|| live_of(visible_turns(c)))
+  fn live_for(c: &Core, state: Option<SummaryState>, history: &mut ListHistory) -> Option<SessionLive> {
+    matches!(state, Some(SummaryState::Working | SummaryState::Waiting)).then(|| history.live.get_or_insert_with(|| live_of(visible_turns(c))).clone())
   }
 
   /// Single-lock snapshot for `SessionManager::process_change` so streaming ticks avoid repeated lock acquisitions and
   /// redundant full-transcript scans.
   pub fn change_snapshot(&self) -> ChangeSnapshot {
-    let c = self.core.lock();
-    let now = now_ms();
+    let mut c = self.core.lock();
+    // Only reuse across published pure appends. A second explicit snapshot at the same revision may follow a
+    // direct edit under the core lock before its caller publishes the change.
+    let mut history = c.list_history.take().filter(|(rev, _)| *rev < c.rev).map(|(_, h)| h).unwrap_or_default();
     let summary = self.summary_of(&c);
-    let (list_marks, wake_at, background_running) = Self::list_marks_of(&c, now);
-    let live = Self::live_for(&c, list_marks.0);
-    let last_stop = match visible_turns(&c).last() {
+    let (list_marks, wake_at, background_running) = Self::list_marks_of(&c, now_ms(), &mut history);
+    let live = Self::live_for(&c, list_marks.0, &mut history);
+    c.list_history = Some((c.rev, history));
+    let last_stop = match visible_turns(&c).next_back() {
       Some(Turn::Agent(a)) => a.stop,
       _ => None,
     };
@@ -182,16 +190,18 @@ impl AcpSession {
   /// Single-lock metadata for `SessionManager::sessions`
   pub fn list_row_snapshot(&self) -> ListRow {
     let c = self.core.lock();
-    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
-    ListRow { marks, wake_at, completed_at: completed_at(visible_turns(&c)), live: Self::live_for(&c, marks.0) }
+    let mut history = ListHistory::default();
+    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms(), &mut history);
+    ListRow { marks, wake_at, completed_at: completed_at(visible_turns(&c)), live: Self::live_for(&c, marks.0, &mut history) }
   }
 
   /// Single-lock metadata for `SessionManager::own_live`: `(summary, (state, question), wake_at)`.
   pub fn bus_live_snapshot(&self) -> (SessionSummary, (Option<SummaryState>, bool), Option<i64>) {
     let c = self.core.lock();
     let mut summary = self.summary_of(&c);
-    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms());
-    summary.live = Self::live_for(&c, marks.0);
+    let mut history = ListHistory::default();
+    let (marks, wake_at, _) = Self::list_marks_of(&c, now_ms(), &mut history);
+    summary.live = Self::live_for(&c, marks.0, &mut history);
     (summary, marks, wake_at)
   }
 
@@ -410,6 +420,7 @@ impl AcpSession {
         turn_index: f.turn_index,
         agent: f.agent.clone(),
       }),
+      standby_copy: c.standby_copy,
       created_at: &self.created_at,
       updated_at: &c.updated_at,
     };
@@ -603,6 +614,8 @@ struct ViewRef<'a> {
   subagents: Option<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
   forked_from: Option<ForkOrigin>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  standby_copy: bool,
   created_at: &'a str,
   updated_at: &'a str,
 }
@@ -813,6 +826,71 @@ mod attention_tests {
     }
     // Same cancelled turn after process crash / lost connection shows the error dot
     assert_eq!(s.list_marks(), (Some(SummaryState::Error), false));
+  }
+
+  #[tokio::test]
+  async fn text_appends_reuse_history_until_a_plan_question_or_turn_edge() {
+    use super::*;
+    use serde_json::json;
+
+    let (_dir, s) = test_session(json!({
+      "id":"s", "agent":"claude", "cwd":"/w", "title":"test", "updatedAt":"b", "turns":[
+        {"role":"user","text":"go"}, {"role":"agent","startedAt":42,"blocks":[]}
+      ]
+    }));
+    {
+      let mut c = s.core.lock();
+      c.phase.running = true;
+      c.status = SessionStatus::Ready;
+      c.acp_session_id = Some("peer".into());
+      c.state.turns.last_mut().unwrap().as_agent_mut().unwrap().stop = None;
+    }
+    let send = |u| s.on_update(json!({"sessionId":"peer", "update":u}));
+    let append = |text| send(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}));
+    append("first");
+    let before = s.change_snapshot();
+    assert_eq!(before.list_marks, (Some(SummaryState::Working), false));
+    for _ in 0..4 {
+      append(" more");
+      {
+        let c = s.core.lock();
+        let (rev, history) = c.list_history.as_ref().expect("pure append retains the prior snapshot");
+        assert!(*rev < c.rev && history.live.is_some() && history.cards.is_some() && history.async_task.is_some());
+      }
+      let next = s.change_snapshot();
+      assert_eq!(next.live, before.live);
+      assert_eq!(next.summary, before.summary);
+    }
+
+    send(json!({"sessionUpdate":"plan","entries":[{"content":"Ship","status":"in_progress","priority":"medium"}]}));
+    assert!(s.core.lock().list_history.is_none());
+    assert_eq!(s.change_snapshot().live.unwrap().todo.unwrap().current.as_deref(), Some("Ship"));
+
+    let ask = s.host_ask(vec![], Some("Ready?".into()), std::time::Duration::from_secs(30));
+    tokio::pin!(ask);
+    tokio::select! { biased; _ = &mut ask => panic!("question already settled"), _ = std::future::ready(()) => {} }
+    assert_eq!(s.change_snapshot().list_marks, (Some(SummaryState::Waiting), true));
+    s.answer_questions("q-1", &Default::default(), true);
+    assert!(ask.await.is_some());
+    assert_eq!(s.change_snapshot().list_marks, (Some(SummaryState::Working), false));
+
+    // A clock can expire between pure appends without a transcript mutation.
+    s.core.lock().wake.at = Some(now_ms() + 1_000);
+    append(" after question");
+    assert!(s.change_snapshot().wake_at.is_some());
+    s.core.lock().wake.at = Some(0);
+    append(" more");
+    assert_eq!(s.change_snapshot().wake_at, None);
+
+    let mut c = s.core.lock();
+    let a = c.state.turns.last_mut().unwrap().as_agent_mut().unwrap();
+    a.stop = Some(TurnStop::EndTurn);
+    a.ended_at = Some(123);
+    c.phase.running = false;
+    s.touch(&mut c);
+    drop(c);
+    let done = s.change_snapshot();
+    assert_eq!((done.live, done.last_stop, done.summary.completed_at), (None, Some(TurnStop::EndTurn), Some(123)));
   }
 
   #[test]

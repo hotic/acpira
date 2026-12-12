@@ -44,7 +44,7 @@ pub const GOAL_CONTINUE: &str = "/goal continue";
 pub const GOAL_GET: &str = "get_goal";
 pub const GOAL_CREATE: &str = "create_goal";
 pub const GOAL_UPDATE: &str = "update_goal";
-/// Continuation turns in a row that called no tool, after which the goal is blocked (Codex: three empty turns)
+/// Consecutive continuations without a work tool before a goal blocks (goal and to-do updates do not count)
 pub const GOAL_IDLE_TURNS: u32 = 3;
 
 /// What a steered message's note closes with (`steer.rs`)

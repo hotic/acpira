@@ -66,6 +66,8 @@ struct WireFacts {
   peer: bool,
   /// A peer's machine id, as its hello named it
   machine: Option<String>,
+  /// Paired mobile apps do not consume plugin webview UI pushes
+  skip_plugin_ui: bool,
   facts: ShellFacts,
 }
 
@@ -227,7 +229,16 @@ impl SidecarPlatform {
 
   /// A peer wire joined: its capabilities serve the requests its views cause, and nothing else changes
   pub fn add_peer(&self, wire: u64, hello: &Hello) {
-    self.shells.write().wires.insert(wire, WireFacts { peer: true, machine: hello.client.machine.clone().filter(|m| !m.is_empty()), facts: ShellFacts::of(hello) });
+    let machine = hello.client.machine.clone().filter(|m| !m.is_empty());
+    let paired_mobile = machine.is_none()
+      && (hello.client.name.ends_with("(phone, paired)") || hello.client.name.ends_with("(tablet, paired)"));
+    let skip_plugin_ui = paired_mobile && !hello.client.capabilities.iter().any(|c| c == "pluginUi");
+    self.shells.write().wires.insert(wire, WireFacts { peer: true, machine, skip_plugin_ui, facts: ShellFacts::of(hello) });
+  }
+
+  /// Paired phone and tablet peers do not render plugin webviews, themes, posts or rows unless they opt in
+  pub fn skips_plugin_ui(&self, wire: Option<u64>) -> bool {
+    wire.and_then(|w| self.shells.read().wires.get(&w).map(|f| f.skip_plugin_ui)).unwrap_or(false)
   }
 
   /// The machine a peer wire comes from; None for a window, or a peer that did not say
@@ -238,7 +249,7 @@ impl SidecarPlatform {
   /// A window wire joined: its facts are kept apart from every other window's, and serve engine-global reads once the
   /// server makes it active (`set_active`)
   pub fn add_window(&self, wire: u64, hello: &Hello) {
-    self.shells.write().wires.insert(wire, WireFacts { peer: false, machine: None, facts: ShellFacts::of(hello) });
+    self.shells.write().wires.insert(wire, WireFacts { peer: false, machine: None, skip_plugin_ui: false, facts: ShellFacts::of(hello) });
     // The engine started for a peer: the first window's snapshot is the one to create the shared file from
     if !self.window_seen.swap(true, std::sync::atomic::Ordering::AcqRel)
       && let Some(store) = self.shared.read().clone()

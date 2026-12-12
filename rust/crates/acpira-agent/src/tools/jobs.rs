@@ -44,14 +44,16 @@ pub fn spec() -> ToolSpec {
     name: super::JOB.into(),
     description: "Check a background command started with bash and background: true. Returns what it printed since the last check and \
                   whether it is still running. wait: seconds to wait for more output or for the command to end (at most 120). \
-                  kill: stop it. input (a job started with interactive: true): text typed into it first, then what it printed \
-                  in answer; end a line with \\n to press Enter (Ctrl-C is \\u0003, the down arrow \\u001b[B)."
+                  wait_for: 'output' (default) returns on new output or exit; 'exit' waits through ongoing logs until the command exits \
+                  or wait seconds elapse. kill: stop it. input (a job started with interactive: true): text typed into it first, then \
+                  what it printed in answer; end a line with \\n to press Enter (Ctrl-C is \\u0003, the down arrow \\u001b[B)."
       .into(),
     parameters: json!({
       "type": "object",
       "properties": {
         "id": { "type": "string", "description": "The job id bash returned" },
         "wait": { "type": "integer", "description": "Seconds to wait for new output or the end (default 0)" },
+        "wait_for": { "type": "string", "enum": ["output", "exit"], "description": "With wait > 0: 'output' (default) returns on new output or exit; 'exit' waits through ongoing logs until exit or wait seconds elapse" },
         "kill": { "type": "boolean", "description": "Stop the command" },
         "input": { "type": "string", "description": "Text to type into an interactive job, \\n for Enter" },
       },
@@ -66,9 +68,14 @@ pub fn prepare(args: &Value) -> Result<Action, String> {
     _ => str_arg(args, "id")?.trim().to_owned(),
   };
   let wait_s = num_arg(args, "wait").unwrap_or(0).min(MAX_WAIT_S);
+  let wait_exit = match args.get("wait_for").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    None | Some("output") => false,
+    Some("exit") => true,
+    Some(other) => return Err(format!("wait_for must be \"output\" or \"exit\", got \"{other}\"")),
+  };
   let kill = args.get("kill").and_then(Value::as_bool).unwrap_or(false);
   let input = args.get("input").or_else(|| args.get("chars")).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_owned);
-  Ok(Action::Job { id, wait_s, kill, input })
+  Ok(Action::Job { id, wait_s, kill, input, wait_exit })
 }
 
 #[derive(Default)]
@@ -102,10 +109,51 @@ struct Tty {
   _master: Box<dyn portable_pty::MasterPty + Send>,
 }
 
+#[derive(Default)]
+struct Table {
+  jobs: BTreeMap<String, Job>,
+  /// In-flight launches reserved under the same lock so concurrent starts cannot exceed `MAX_RUNNING`
+  starting: usize,
+}
+
+/// Reserves one running-job slot until the spawned job is inserted or the launch fails/cancels
+struct StartSlot<'a> {
+  table: &'a Mutex<Table>,
+  active: bool,
+}
+
+impl<'a> StartSlot<'a> {
+  fn acquire(table: &'a Mutex<Table>) -> Result<StartSlot<'a>, usize> {
+    let mut t = table.lock();
+    let running = t.jobs.values().filter(|j| j.buf.lock().exit.is_none()).count() + t.starting;
+    if running >= MAX_RUNNING {
+      return Err(running);
+    }
+    t.starting += 1;
+    Ok(StartSlot { table, active: true })
+  }
+
+  fn commit(mut self, id: String, job: Job) {
+    let mut t = self.table.lock();
+    t.starting = t.starting.saturating_sub(1);
+    t.jobs.insert(id, job);
+    self.active = false;
+  }
+}
+
+impl Drop for StartSlot<'_> {
+  fn drop(&mut self) {
+    if self.active {
+      let mut t = self.table.lock();
+      t.starting = t.starting.saturating_sub(1);
+    }
+  }
+}
+
 /// A session's background commands
 #[derive(Default)]
 pub struct Jobs {
-  jobs: Mutex<BTreeMap<String, Job>>,
+  table: Mutex<Table>,
   seq: AtomicU64,
 }
 
@@ -113,12 +161,12 @@ impl Jobs {
   /// Start a command in the background, in a terminal when `interactive`; answers after it printed for a moment or
   /// ended
   pub async fn start(&self, command_line: &str, workdir: &Path, interactive: bool, ctx: &Ctx) -> Output {
-    let running = self.jobs.lock().values().filter(|j| j.buf.lock().exit.is_none()).count();
-    if running >= MAX_RUNNING {
-      return Output::error(format!("{running} background jobs are already running; stop one with job and kill first"));
-    }
+    let slot = match StartSlot::acquire(&self.table) {
+      Ok(slot) => slot,
+      Err(running) => return Output::error(format!("{running} background jobs are already running; stop one with job and kill first")),
+    };
     if interactive {
-      return self.start_tty(command_line, workdir, ctx).await;
+      return self.start_tty(command_line, workdir, ctx, slot).await;
     }
     let mut cmd = command(command_line, workdir);
     ctx.command_env(|k, v| {
@@ -165,10 +213,13 @@ impl Jobs {
         changed.notify_waiters();
       });
     }
-    self.jobs.lock().insert(id.clone(), Job { command: command_line.to_owned(), pid, buf: buf.clone(), changed: changed.clone(), tty: None });
+    slot.commit(id.clone(), Job { command: command_line.to_owned(), pid, buf: buf.clone(), changed: changed.clone(), tty: None });
     let _ = tokio::time::timeout(START_WAIT, wait_for_end(&buf, &changed)).await;
     let mut out = self.report(&id, ctx).unwrap_or_else(|| Output::error("the job vanished"));
-    out.model = format!("Started background job {id}. Check it with job (id \"{id}\"), with wait to wait for more output.\n{}", out.model);
+    out.model = format!(
+      "Started background job {id}. Check it with job (id \"{id}\", wait; pass wait_for \"exit\" to wait through ongoing logs until it exits).\n{}",
+      out.model
+    );
     // The host names later checks of this id after the command (`rawOutput.job`)
     out.raw_output = Some(json!({ "job": id }));
     out
@@ -176,7 +227,7 @@ impl Jobs {
 
   /// `start` for an interactive job: the command under the shell in a pseudo terminal, its output read and its exit
   /// waited for on threads of its own (portable-pty's ends are blocking)
-  async fn start_tty(&self, command_line: &str, workdir: &Path, ctx: &Ctx) -> Output {
+  async fn start_tty(&self, command_line: &str, workdir: &Path, ctx: &Ctx, slot: StartSlot<'_>) -> Output {
     let spawned = (|| -> anyhow::Result<_> {
       let (cols, rows) = TTY_SIZE;
       let pair = portable_pty::native_pty_system().openpty(portable_pty::PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
@@ -243,7 +294,7 @@ impl Jobs {
       });
     }
     let tty = Tty { input, _master: master };
-    self.jobs.lock().insert(id.clone(), Job { command: command_line.to_owned(), pid, buf: buf.clone(), changed: changed.clone(), tty: Some(tty) });
+    slot.commit(id.clone(), Job { command: command_line.to_owned(), pid, buf: buf.clone(), changed: changed.clone(), tty: Some(tty) });
     let _ = tokio::time::timeout(START_WAIT, wait_for_end(&buf, &changed)).await;
     let mut out = self.report(&id, ctx).unwrap_or_else(|| Output::error("the job vanished"));
     out.model = format!(
@@ -256,10 +307,10 @@ impl Jobs {
 
   /// New output since the last check and the status, after typing `input` into it, waiting up to `wait_s` for more (or
   /// the end), or stopping it
-  pub async fn check(&self, id: &str, wait_s: u64, kill: bool, input: Option<&str>, ctx: &Ctx) -> Output {
-    let found = self.jobs.lock().get(id).map(|j| (j.buf.clone(), j.changed.clone(), j.pid, j.tty.as_ref().map(|t| t.input.clone())));
+  pub async fn check(&self, id: &str, wait_s: u64, kill: bool, input: Option<&str>, wait_exit: bool, ctx: &Ctx) -> Output {
+    let found = self.table.lock().jobs.get(id).map(|j| (j.buf.clone(), j.changed.clone(), j.pid, j.tty.as_ref().map(|t| t.input.clone())));
     let Some((buf, changed, pid, tty)) = found else {
-      let known: Vec<String> = self.jobs.lock().keys().cloned().collect();
+      let known: Vec<String> = self.table.lock().jobs.keys().cloned().collect();
       return Output::error(if known.is_empty() { format!("No job {id}: no background job was started") } else { format!("No job {id}; jobs: {}", known.join(", ")) });
     };
     if let Some(text) = input.filter(|_| !kill) {
@@ -288,11 +339,9 @@ impl Jobs {
         let _ = tokio::time::timeout(Duration::from_secs(5), wait_for_end(&buf, &changed)).await;
       }
     } else if wait_s > 0 {
-      let unread = {
-        let b = buf.lock();
-        b.read < b.dropped + b.text.len()
-      };
-      if !unread {
+      if wait_exit {
+        let _ = tokio::time::timeout(Duration::from_secs(wait_s), wait_for_end(&buf, &changed)).await;
+      } else {
         let _ = tokio::time::timeout(Duration::from_secs(wait_s), wait_for_change(&buf, &changed)).await;
       }
     }
@@ -300,8 +349,8 @@ impl Jobs {
   }
 
   fn report(&self, id: &str, ctx: &Ctx) -> Option<Output> {
-    let jobs = self.jobs.lock();
-    let job = jobs.get(id)?;
+    let table = self.table.lock();
+    let job = table.jobs.get(id)?;
     let mut b = job.buf.lock();
     let start = b.read.max(b.dropped) - b.dropped;
     let skipped = b.dropped.saturating_sub(b.read);
@@ -344,9 +393,9 @@ impl Jobs {
   pub fn drain_completed(&self) -> Option<String> {
     const PER_JOB_MAX_BYTES: usize = 4096;
     const PER_JOB_MAX_LINES: usize = 80;
-    let jobs = self.jobs.lock();
+    let table = self.table.lock();
     let mut parts: Vec<String> = vec![];
-    for (id, job) in jobs.iter() {
+    for (id, job) in table.jobs.iter() {
       let mut b = job.buf.lock();
       if b.exit.is_none() || b.delivered_end {
         continue;
@@ -384,14 +433,15 @@ impl Jobs {
 
   /// Whether any background job in this session is still running
   pub fn has_running(&self) -> bool {
-    self.jobs.lock().values().any(|j| j.buf.lock().exit.is_none())
+    let table = self.table.lock();
+    table.starting > 0 || table.jobs.values().any(|j| j.buf.lock().exit.is_none())
   }
 
   /// Void any completed-but-undelivered job completions (called on turn cancel or history rewind) so stale
   /// completions are never injected into a later unrelated turn
   pub fn discard_pending_deliveries(&self) {
-    let jobs = self.jobs.lock();
-    for job in jobs.values() {
+    let table = self.table.lock();
+    for job in table.jobs.values() {
       let mut b = job.buf.lock();
       if b.exit.is_some() && !b.delivered_end {
         b.read = b.dropped + b.text.len();
@@ -404,7 +454,7 @@ impl Jobs {
 impl Jobs {
   /// Kill every job still running (the agent is shutting down)
   pub fn stop_all(&self) {
-    for job in self.jobs.lock().values() {
+    for job in self.table.lock().jobs.values() {
       let mut b = job.buf.lock();
       if b.exit.is_none()
         && let Some(pid) = job.pid
@@ -545,6 +595,9 @@ fn overstrike(text: &str) -> String {
 async fn wait_for_end(buf: &Mutex<Buf>, changed: &Notify) {
   loop {
     let notified = changed.notified();
+    tokio::pin!(notified);
+    // Register with `Notify` before inspecting `buf` so an exit between check and `.await` cannot be lost
+    notified.as_mut().enable();
     if buf.lock().exit.is_some() {
       return;
     }
@@ -558,6 +611,8 @@ async fn wait_for_quiet(buf: &Mutex<Buf>, changed: &Notify, cap: Duration) {
   let until = tokio::time::Instant::now() + cap;
   loop {
     let notified = changed.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
     if buf.lock().exit.is_some() {
       return;
     }
@@ -570,12 +625,18 @@ async fn wait_for_quiet(buf: &Mutex<Buf>, changed: &Notify, cap: Duration) {
 
 async fn wait_for_change(buf: &Mutex<Buf>, changed: &Notify) {
   let notified = changed.notified();
-  if buf.lock().exit.is_some() {
-    return;
+  tokio::pin!(notified);
+  // Register before checking unread bytes or exit so output arriving in between never misses the wakeup
+  notified.as_mut().enable();
+  {
+    let b = buf.lock();
+    if b.exit.is_some() || b.read < b.dropped + b.text.len() {
+      return;
+    }
   }
   notified.await;
-  // Let a burst of output arrive together
-  tokio::time::sleep(Duration::from_millis(100)).await;
+  // Let a burst of output arrive together, unless the command exits right away
+  let _ = tokio::time::timeout(Duration::from_millis(100), wait_for_end(buf, changed)).await;
 }
 
 #[cfg(all(test, unix))]
@@ -593,22 +654,22 @@ mod tests {
     let jobs = Jobs::default();
     let out = jobs.start("echo first; sleep 2; echo second", dir.path(), false, &c).await;
     assert!(out.model.contains("Started background job 1") && out.model.contains("first"), "{}", out.model);
-    let out = jobs.check("1", 5, false, None, &c).await;
+    let out = jobs.check("1", 5, false, None, false, &c).await;
     assert!(out.model.contains("second") && !out.model.contains("first"), "only what is new: {}", out.model);
-    let out = jobs.check("1", 5, false, None, &c).await;
+    let out = jobs.check("1", 5, false, None, false, &c).await;
     assert!(out.model.contains("exited with code 0"), "{}", out.model);
 
     let marker = dir.path().join("marker");
     let out = jobs.start(&format!("sleep 30 && touch {}", marker.display()), dir.path(), false, &c).await;
     assert!(out.model.contains("still running"), "{}", out.model);
-    let out = jobs.check("2", 0, true, None, &c).await;
+    let out = jobs.check("2", 0, true, None, false, &c).await;
     assert!(out.model.contains("was stopped"), "{}", out.model);
-    assert!(jobs.check("9", 0, false, None, &c).await.model.contains("jobs: 1, 2"));
+    assert!(jobs.check("9", 0, false, None, false, &c).await.model.contains("jobs: 1, 2"));
 
     // Dropping the table stops what still runs
     let jobs = Jobs::default();
     jobs.start("sleep 30", dir.path(), false, &c).await;
-    let pid = jobs.jobs.lock()["1"].pid.unwrap();
+    let pid = jobs.table.lock().jobs["1"].pid.unwrap();
     drop(jobs);
     tokio::time::sleep(Duration::from_millis(200)).await;
     // SAFETY: signal 0 only checks that the process group exists
@@ -627,23 +688,23 @@ mod tests {
     let first = printed(&out);
     assert!(first.starts_with("Started interactive job 1") && first.contains("on a terminal") && first.ends_with("Name?"), "{}", out.model);
     assert!(first.contains("\nready\n") && !first.contains('\u{1b}') && !first.contains("[0m"), "escapes are stripped: {first:?}");
-    let out = jobs.check("1", 0, false, Some("Ada\n"), &c).await;
+    let out = jobs.check("1", 0, false, Some("Ada\n"), false, &c).await;
     let answer = printed(&out);
     assert!(answer.contains("hello Ada") && answer.contains("Again? [y/n]") && !answer.contains("Name?"), "{}", out.model);
-    let out = jobs.check("1", 0, false, Some("y\n"), &c).await;
+    let out = jobs.check("1", 0, false, Some("y\n"), false, &c).await;
     assert!(out.model.contains("answer=y") && out.model.contains("exited with code 0"), "{}", out.model);
-    let out = jobs.check("1", 0, false, Some("more\n"), &c).await;
+    let out = jobs.check("1", 0, false, Some("more\n"), false, &c).await;
     assert!(out.is_error && out.model.contains("has ended"), "{}", out.model);
 
     // Ctrl-C reaches the foreground program through the terminal
     jobs.start("sleep 30", dir.path(), true, &c).await;
-    let out = jobs.check("2", 5, false, Some("\u{3}"), &c).await;
-    let out = if out.model.contains("still running") { jobs.check("2", 5, false, None, &c).await } else { out };
+    let out = jobs.check("2", 5, false, Some("\u{3}"), false, &c).await;
+    let out = if out.model.contains("still running") { jobs.check("2", 5, false, None, false, &c).await } else { out };
     assert!(out.model.contains("ended by a signal") || out.model.contains("exited with code 130"), "{}", out.model);
 
     // A plain background job takes no input
     jobs.start("sleep 30", dir.path(), false, &c).await;
-    let out = jobs.check("3", 0, false, Some("x\n"), &c).await;
+    let out = jobs.check("3", 0, false, Some("x\n"), false, &c).await;
     assert!(out.is_error && out.model.contains("interactive: true"), "{}", out.model);
   }
 
@@ -679,7 +740,7 @@ mod tests {
         let body = batch.split_once('\n').map_or("", |(_, b)| b);
         assert!(body.contains("tail-line") && !body.contains("head"), "shared cursor excludes already-read head: {batch}");
         assert!(jobs.drain_completed().is_none(), "second drain returns nothing");
-        let after = jobs.check("2", 0, false, None, &c).await;
+        let after = jobs.check("2", 0, false, None, false, &c).await;
         assert!(after.model.contains("(no new output)") && after.model.contains("exited with code 0"), "{}", after.model);
         break;
       }
@@ -689,12 +750,60 @@ mod tests {
     // 3. Discarding pending deliveries (cancel/rewind) voids completed undelivered jobs
     jobs.start("sleep 2; echo stale-output", dir.path(), false, &c).await;
     for _ in 0..30 {
-      if jobs.jobs.lock()["3"].buf.lock().exit.is_some() {
+      if jobs.table.lock().jobs["3"].buf.lock().exit.is_some() {
         break;
       }
       tokio::time::sleep(Duration::from_millis(150)).await;
     }
     jobs.discard_pending_deliveries();
     assert!(jobs.drain_completed().is_none(), "discarded completion must not leak into later turns");
+  }
+
+  #[tokio::test]
+  async fn wait_for_exit_waits_through_ongoing_logs_and_concurrent_starts_respect_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = ctx(dir.path());
+    let jobs = Arc::new(Jobs::default());
+
+    assert!(matches!(prepare(&json!({ "id": "1", "wait": 30, "wait_for": "exit" })), Ok(Action::Job { wait_exit: true, wait_s: 30, .. })));
+    assert!(matches!(prepare(&json!({ "id": "1", "wait": 30 })), Ok(Action::Job { wait_exit: false, .. })));
+    assert!(prepare(&json!({ "id": "1", "wait_for": "bogus" })).is_err());
+
+    // Continuous ticks every 150 ms for ~2.1 s: wait_for="exit" must not wake early on intermediate ticks
+    let start = jobs.start("for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do echo tick-$i; sleep 0.15; done; echo all-done", dir.path(), false, &c).await;
+    assert!(start.model.contains("still running"), "{}", start.model);
+    let waited = jobs.check("1", 5, false, None, true, &c).await;
+    assert!(waited.model.contains("all-done") && waited.model.contains("exited with code 0"), "should wait until exit: {}", waited.model);
+
+    // Budget expires before a longer noisy command ends: returns running with the logs printed so far
+    let long = jobs.start("for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo step-$i; sleep 0.2; done", dir.path(), false, &c).await;
+    assert!(long.model.contains("still running"), "{}", long.model);
+    let mid = jobs.check("2", 1, false, None, true, &c).await;
+    assert!(mid.model.contains("still running") && mid.model.contains("step-"), "{}", mid.model);
+    let _ = jobs.check("2", 0, true, None, false, &c).await;
+
+    // Concurrent launches cannot bypass MAX_RUNNING
+    let jobs2 = Arc::new(Jobs::default());
+    let mut handles = Vec::new();
+    for _ in 0..(MAX_RUNNING + 4) {
+      let j = jobs2.clone();
+      let path = dir.path().to_path_buf();
+      let c2 = ctx(dir.path());
+      handles.push(tokio::spawn(async move { j.start("sleep 30", &path, false, &c2).await }));
+    }
+    let mut started = 0usize;
+    let mut rejected = 0usize;
+    for h in handles {
+      let out = h.await.unwrap();
+      if out.is_error {
+        assert!(out.model.contains("already running"), "{}", out.model);
+        rejected += 1;
+      } else {
+        started += 1;
+      }
+    }
+    assert_eq!(started, MAX_RUNNING);
+    assert_eq!(rejected, 4);
+    jobs2.stop_all();
   }
 }

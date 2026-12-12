@@ -247,6 +247,9 @@ impl AcpSession {
         spawn_agent(&def, &bin, &dir, handlers, env.as_ref(), None).await.inspect_err(|_| drop(self.exec_tunnel.lock().take()))?
       }
     };
+    if let Some(engine) = &proc.codex {
+      self.log(&format!("Codex app-server {}", engine.version));
+    }
     let info = proc.init.get("agentInfo");
     let info_note = match info {
       Some(i) if i.is_object() => format!(
@@ -406,6 +409,7 @@ impl AcpSession {
               Self::note_startup_banner(&mut c, r.get("_meta"));
               if method == "session/load" && c.lineage.import_pending {
                 seal_replay(&mut c.state);
+                c.invalidate_view_caches();
               }
               self.apply_controls(&mut c, r.get("modes"), r.get("configOptions"));
               c.status = SessionStatus::Ready;
@@ -527,7 +531,13 @@ impl AcpSession {
   /// session fails, and its retry starts a fresh process
   async fn request_open(&self, proc: &AgentProcess, method: &str, req: Value) -> Result<Result<(Value, Handoff), RpcError>> {
     match tokio::time::timeout(SESSION_OPEN_WAIT, proc.request_ordered(method, req)).await {
-      Ok(answer) => Ok(answer),
+      Ok(answer) => {
+        if answer.is_ok() && self.vendor == Vendor::Codex {
+          let catalog = crate::acp::vendors::codex_persistent::Catalog::read(proc.codex.as_ref()).await;
+          self.core.lock().model_facts.persistent = catalog;
+        }
+        Ok(answer)
+      }
       Err(_) => {
         self.log(&format!("{method}: no answer within {} s", SESSION_OPEN_WAIT.as_secs()));
         // agy answers session/new only after Google's endpoints answer (loadCodeAssist, fetchAvailableModels), retrying
@@ -871,10 +881,11 @@ impl AcpSession {
 
   async fn reopen(self: &Arc<Self>) {
     let settings = acpira_shared::turn_settings::capture_turn_settings(&self.core.lock().state.controls);
-    self.start().await;
-    if self.status() == SessionStatus::Ready {
-      self.adopt_controls(settings).await;
+    if self.vendor == Vendor::Codex {
+      self.hold_settings(&settings);
     }
+    self.start().await;
+    self.adopt_controls(settings).await;
   }
 
   pub fn dispose(self: &Arc<Self>) {

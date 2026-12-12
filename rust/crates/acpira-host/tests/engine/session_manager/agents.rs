@@ -71,6 +71,28 @@ async fn probing_binaries_marks_the_fake_agent_available_and_an_uninstalled_one_
   m2.dispose().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sidekick_models_use_the_senders_provider_ids_and_parameters() {
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path().join("lease-home");
+  let client = root.join("remote/clients/laptop");
+  std::fs::create_dir_all(&client).unwrap();
+  for (folder, source) in [(&root, "host-pc"), (&client, "pc")] {
+    let file = json!({ "version": 1, "providers": [
+      { "id": source, "format": "openai-chat", "baseUrl": "https://example.com", "models": [{ "id": "qwen" }] },
+    ] });
+    std::fs::write(folder.join("providers.json"), file.to_string()).unwrap();
+  }
+  let m = Mgr::new(dir.path(), Opts::with_agents(json!({ "acpira": { "command": env!("CARGO_BIN_EXE_acpira") } }), "acpira"));
+  for (sender, pick) in [(None, "host-pc/qwen"), (Some("laptop"), "pc/qwen"), (Some("unknown"), "host-pc/qwen")] {
+    let sources = m.m.sidekick_sources(sender).await;
+    let source = sources.iter().find(|s| s.agent == "acpira").unwrap();
+    assert_eq!(source.model.options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), [pick]);
+    assert!(source.shapes.as_ref().is_some_and(|s| s.contains_key(pick)));
+  }
+  m.dispose().await;
+}
+
 // A fresh machine without the configured CLI: new sessions take the first installed agent instead of an error card,
 // while an explicit pick of the missing one still opens it (its Retry / install path)
 #[tokio::test(flavor = "multi_thread")]
@@ -177,20 +199,28 @@ async fn the_builtin_agents_known_controls_follow_its_settings_and_a_save_pushes
   let m = Mgr::new(dir.path(), Opts::with_agents(Value::Null, "fake"));
   let home = dir.path().join("lease-home");
   std::fs::create_dir_all(&home).unwrap();
-  let write = |models: &[&str]| {
-    let models: Vec<Value> = models.iter().map(|id| json!({ "id": id, "name": id })).collect();
+  let write = |models: Value| {
     let file = json!({ "version": 1, "providers": [{ "id": "p", "name": "P", "baseUrl": "http://127.0.0.1:9", "models": models }] });
     std::fs::write(home.join("providers.json"), file.to_string()).unwrap();
   };
-  write(&["a"]);
+  let plain = json!({ "id": "a", "thinking": "off" });
+  write(json!([plain]));
   assert_eq!(model_ids(&m.m.known_controls("acpira").await), ["p/a"]);
-  write(&["a", "b"]);
+  write(json!([plain, { "id": "b", "efforts": ["low", "high", "max"], "fast": true }]));
   assert_eq!(model_ids(&m.m.known_controls("acpira").await), ["p/a", "p/b"]);
   m.m.builtin_settings_saved();
   let pushed = |e: &Value| {
     e["type"] == "controls" && e["agent"] == "acpira" && e["controls"].as_array().is_some_and(|cs| cs.iter().any(|c| c["id"] == "model" && c["options"].as_array().is_some_and(|o| o.len() == 2)))
   };
   until(|| m.events.lock().unwrap().iter().any(pushed), 5000).await;
+  // Neither model has ever run. The persona picker needs b's own scale and an explicit empty shape for a.
+  let reply = m.events.lock().unwrap().iter().find(|e| pushed(e)).cloned().unwrap();
+  assert_eq!(reply["controls"][0]["value"], "p/a");
+  assert_eq!(reply["shapes"]["p/a"], json!([]));
+  let params = &reply["shapes"]["p/b"];
+  assert_eq!(params[0]["id"], "effort");
+  assert_eq!(params[0]["options"].as_array().unwrap().iter().map(|o| o["id"].as_str().unwrap()).collect::<Vec<_>>(), ["low", "high", "max"]);
+  assert_eq!(params[1]["id"], "fast");
   m.dispose().await;
 }
 

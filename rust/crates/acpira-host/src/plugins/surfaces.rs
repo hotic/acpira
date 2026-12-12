@@ -493,6 +493,7 @@ impl PluginSurfaces {
           subagents: None,
           forked_from: None,
           plugin_view: None,
+          standby_copy: false,
           created_at: now.clone(),
           updated_at: now.clone(),
         };

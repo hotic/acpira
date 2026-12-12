@@ -145,7 +145,7 @@ pub trait SessionPolicy: Send + Sync {
     self.model_memory(agent).map(Arc::new)
   }
   /// The CLIs a host-owned sidekick can run in, with the models each last offered (`host_sidekick.rs`)
-  fn sidekick_sources(&self) -> BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
+  fn sidekick_sources(&self, _from: Option<String>) -> BoxFuture<Vec<crate::acp::session::host_sidekick::SidekickSource>> {
     Box::pin(async { vec![] })
   }
   /// Option families hidden from the composer menus (`acpira.hiddenOptions`)
@@ -296,6 +296,9 @@ pub(crate) struct Core {
   pub lease_pin: Option<u64>,
   /// A read-only copy of a session another Acpira engine has open: `takeOverSession` asks that engine to let go
   pub elsewhere: bool,
+  /// A standby copy of a session owned by another machine (`AcpSession::standby`): emitted so peers whose agent runs
+  /// locally can take it over on send instead of promoting it on this host
+  pub standby_copy: bool,
   /// MCP server names the last session request carried, and those the agent could not start (left out from then on)
   pub mcp_sent: Vec<String>,
   pub mcp_skip: Vec<String>,
@@ -390,6 +393,8 @@ pub(crate) struct Core {
   pub last_idle_bg: bool,
   /// Cached pre-serialized JSON fragments for unchanged static `ViewRef` fields
   pub head_cache: HeadCache,
+  // History facts from the last change snapshot, valid across pure appends on the same running turn.
+  list_history: Option<(i64, view::ListHistory)>,
 }
 
 impl Core {
@@ -399,6 +404,7 @@ impl Core {
     self.head_meta_rev += 1;
     self.turns_dirty.mark_all();
     self.cached_view = None;
+    self.list_history = None;
   }
 }
 
@@ -492,6 +498,7 @@ impl AcpSession {
       }
       None => c.status = SessionStatus::Ready,
     }
+    c.standby_copy = true;
     c.rev = rev;
     drop(c);
     s
@@ -532,6 +539,7 @@ impl AcpSession {
       let mut controls = record.controls;
       vendor.tidy_modes(&mut controls.modes);
       vendor.tidy_controls(&mut controls.options);
+      crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut controls.options);
       // A reopened session whose effort shows Ultra asks for ultracode from its first request
       let ultracode = crate::acp::session::ultracode::UltracodeState {
         on: crate::acp::vendors::claude_ultracode::shown_on(&controls.options),
@@ -579,6 +587,7 @@ impl AcpSession {
           proc_gen: 0,
           lease_pin: None,
           elsewhere: false,
+          standby_copy: false,
           task_peer: HashMap::new(),
           wake: Default::default(),
           late: Default::default(),
@@ -653,6 +662,7 @@ impl AcpSession {
           drain_background: None,
           last_idle_bg: false,
           head_cache: HeadCache::default(),
+          list_history: None,
         }),
         deps,
         me: me.clone(),
@@ -806,18 +816,18 @@ impl AcpSession {
       c.last_idle_bg = bg;
     }
     self.refine_controls(c);
-    c.controls_rev += 1;
-    c.head_meta_rev += 1;
-    c.turns_dirty.mark_all();
+    c.invalidate_view_caches();
     c.rev += 1;
-    c.cached_view = None;
     (self.deps.on_change)(&self.id, c.phase.running);
   }
 
   /// Fast publish path for hot streaming updates (`agent_message_chunk`, `agent_thought_chunk`, `tool_call`,
   /// `tool_call_update`) that leave controls, commands, and non-dirty turns untouched: skips `refine_controls`, skips
   /// redundant `sync_idle` when `apply_update` just ran `idle::tick` with the same `bg`, and preserves `DirtyTurns`.
-  pub(crate) fn touch_stream(&self, c: &mut Core, mut dirty: DirtyTurns) {
+  pub(crate) fn touch_stream(&self, c: &mut Core, mut dirty: DirtyTurns, pure_append: bool) {
+    if !pure_append {
+      c.list_history = None;
+    }
     if !c.replaying {
       let bg = c.tree.any_running() || Self::relay_background(c) || c.wake.pending(crate::util::now_ms()).is_some();
       if bg != c.last_idle_bg {

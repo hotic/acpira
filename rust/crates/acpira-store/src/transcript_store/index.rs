@@ -253,5 +253,5 @@ impl TranscriptStore {
 /// A summary as the catalogue keeps it: what a session is, without the marks of what it is doing right now (those
 /// belong to the engine driving it, and would rewrite the row on every state change)
 fn stored_form(summary: &SessionSummary) -> SessionSummary {
-  SessionSummary { state: None, unread: None, question: None, wake_at: None, live: None, ..summary.clone() }
+  SessionSummary { state: None, unread: None, question: None, wake_at: None, live: None, remote_run: None, ..summary.clone() }
 }

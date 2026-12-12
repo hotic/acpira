@@ -24,7 +24,7 @@ use crate::store::transcript_store::LogFn;
 pub trait GatewayEngine: Send + Sync {
   fn draining(&self) -> bool;
   fn set_hosting(&self, on: bool);
-  fn link(self: Arc<Self>) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>);
+  fn link(self: Arc<Self>, budget: acpira_gateway::engine::WindowBudget) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>);
   fn connections(&self) -> Option<Arc<crate::remote::connections::Connections>>;
   /// In-memory relay overlays contributed by active plugins (`relays/set`)
   fn plugin_relays(&self) -> Vec<PluginRelays> {
@@ -159,9 +159,9 @@ impl Host {
       }
     };
     let engine = self.engine.clone();
-    let link: acpira_gateway::engine::Link = Arc::new(move || match engine.upgrade() {
-      Some(e) => e.link(),
-      None => (acpira_gateway::engine::none())(),
+    let link: acpira_gateway::engine::Link = Arc::new(move |budget| match engine.upgrade() {
+      Some(e) => e.link(budget),
+      None => (acpira_gateway::engine::none())(budget),
     });
     let engine = self.engine.clone();
     let ssh = super::tunnel::SshHosts::new(move || engine.upgrade().and_then(|e| e.connections()));

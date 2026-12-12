@@ -222,17 +222,25 @@ pub fn run_host_stdio() -> i32 {
   }
 }
 
-/// Serve MCP on stdin / stdout until stdin closes. `ask_agent` calls run on threads of their own (an agent may summon
-/// several children at once) and share stdout through a lock; everything else answers inline
-/// The server's stdout, and the calls whose results the plugins' `tool.after` hooks see before the client does
+/// Lifecycle of one remote project tool call keyed by its JSON-RPC id
+enum RemoteSlot {
+  /// Registered on the stdin loop before its hub socket is attached
+  Starting,
+  /// Hub socket attached; a cancel shuts it down to abort the run on the host
+  Running(std::net::TcpStream),
+  /// Cancelled while starting or running; any late result is dropped
+  Cancelled,
+}
+
+/// Serve MCP on stdin / stdout until stdin closes. Relayed tool calls run on worker threads so hooks and slow tools
+/// never stall later calls or `notifications/cancelled`; stdout is shared through a lock
 struct Out {
-  stdout: parking_lot::Mutex<std::io::Stdout>,
+  stdout: parking_lot::Mutex<Box<dyn Write + Send>>,
   /// By the call's JSON-RPC id: the tool and its arguments
   after: parking_lot::Mutex<std::collections::HashMap<String, (String, Value)>>,
   relay: Option<Relay>,
-  /// The hub sockets of the project tool calls running on an SSH host, by the call's JSON-RPC id: the client's cancel
-  /// shuts one down, which cancels the run there
-  running: parking_lot::Mutex<std::collections::HashMap<String, std::net::TcpStream>>,
+  /// Project tool calls in flight on an SSH host, by JSON-RPC id
+  running: parking_lot::Mutex<std::collections::HashMap<String, RemoteSlot>>,
 }
 
 impl Out {
@@ -247,49 +255,137 @@ impl Out {
     next["result"] = result.clone();
     Some(next)
   }
+
+  fn write(&self, v: &Value) -> bool {
+    let reviewed = self.reviewed(v);
+    let v = reviewed.as_ref().unwrap_or(v);
+    let mut o = self.stdout.lock();
+    writeln!(o, "{v}").and_then(|_| o.flush()).is_ok()
+  }
+
+  fn is_cancelled(&self, key: &str) -> bool {
+    matches!(self.running.lock().get(key), Some(RemoteSlot::Cancelled))
+  }
+
+  /// Finalize a call reply; cancelled remote calls drop their result as MCP expects
+  fn finish_call(&self, key: &str, is_remote: bool, reply: Value) {
+    if is_remote && matches!(self.running.lock().remove(key), Some(RemoteSlot::Cancelled)) {
+      self.after.lock().remove(key);
+      return;
+    }
+    self.write(&reply);
+  }
+}
+
+/// Run `tool.before` hooks on a worker thread, updating `params.arguments` and marking `tool.after` when requested
+fn apply_before_hook(relay: &Relay, out: &Out, key: &str, name: &str, params: &mut Value) -> Result<(), Value> {
+  let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+  let hook = relay.tool_hook("before", name, &arguments, None);
+  if let Some(reason) = hook.get("block").and_then(Value::as_str) {
+    return Err(tool_error(reason.to_owned()));
+  }
+  let arguments = match hook.get("arguments").filter(|a| a.is_object() && **a != arguments) {
+    Some(next) => {
+      if let Some(obj) = params.as_object_mut() {
+        obj.insert("arguments".into(), next.clone());
+      }
+      next.clone()
+    }
+    None => arguments,
+  };
+  if hook.get("after") == Some(&Value::Bool(true)) {
+    out.after.lock().insert(key.to_owned(), (name.to_owned(), arguments));
+  }
+  Ok(())
+}
+
+/// Dispatch one relayed `tools/call` on its own worker thread, keeping `before -> tool -> after` order
+fn run_relayed_call(relay: Relay, out: Arc<Out>, mut msg: Value, id: Value, name: String, is_remote: bool, version: String) {
+  let key = id.to_string();
+  let mut params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
+  if is_remote && out.is_cancelled(&key) {
+    out.running.lock().remove(&key);
+    out.after.lock().remove(&key);
+    return;
+  }
+  if let Err(blocked) = apply_before_hook(&relay, &out, &key, &name, &mut params) {
+    out.finish_call(&key, is_remote, json!({ "jsonrpc": "2.0", "id": id, "result": blocked }));
+    return;
+  }
+  if is_remote && out.is_cancelled(&key) {
+    out.running.lock().remove(&key);
+    out.after.lock().remove(&key);
+    return;
+  }
+  // A tool of a group switched off since the client listed: refused, as the list no longer has it
+  if let Some(group) = acpira_shared::host_tools::group_of(&name)
+    && relay.plugins().is_some_and(|(_, off)| off.iter().any(|o| o == group))
+  {
+    let result = tool_error(format!("`{name}` was switched off on Acpira's plugin page."));
+    out.finish_call(&key, is_remote, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    return;
+  }
+  if is_remote {
+    let result = relay.remote_tool(&params, |sock| {
+      let mut map = out.running.lock();
+      match map.get_mut(&key) {
+        Some(RemoteSlot::Cancelled) => {
+          drop(map);
+          let _ = sock.shutdown(std::net::Shutdown::Both);
+        }
+        Some(slot @ RemoteSlot::Starting) => {
+          if let Ok(cloned) = sock.try_clone() {
+            *slot = RemoteSlot::Running(cloned);
+          }
+        }
+        _ => {}
+      }
+    });
+    out.finish_call(&key, true, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+    return;
+  }
+  let result = if name == PLUGIN_GUIDE || name == PLUGIN_ACTIVATE || !acpira_shared::host_tools::is_engine_tool(&name) {
+    let mut progress = |progress: Value| {
+      out.write(&progress);
+    };
+    match name.as_str() {
+      PLUGIN_GUIDE => relay.answer(crate::relay::wire::HubOp::PluginGuide),
+      PLUGIN_ACTIVATE => relay.plugin_activate(&params, &mut progress),
+      _ => relay.answer(crate::relay::wire::HubOp::PluginCall { name: name.clone(), arguments: params.get("arguments").cloned().unwrap_or_else(|| json!({})) }),
+    }
+  } else if matches!(name.as_str(), ASK_TOOL | CALLER_TOOL) {
+    let mut progress = |progress: Value| {
+      out.write(&progress);
+    };
+    if name == CALLER_TOOL { relay.ask_caller(&params, &mut progress) } else { relay.ask(&params, &mut progress) }
+  } else if matches!(name.as_str(), SEARCH_SESSIONS_TOOL | READ_SESSION_TOOL) {
+    relay.session_tool(&params)
+  } else if matches!(name.as_str(), TOOL_NAME | VIDEO_TOOL | WIDGET_TOOL | HOOKS_TOOL) && relay.features().remote {
+    relay.show_on_host(&params)
+  } else if acpira_shared::host_tools::COMPUTER.contains(&name.as_str()) {
+    relay.computer(&params)
+  } else if name == BROWSER_TOOL {
+    relay.open_browser(&params)
+  } else {
+    msg["params"] = params;
+    if let Some(reply) = handle_line(&msg.to_string(), &version) {
+      out.write(&reply);
+    }
+    return;
+  };
+  out.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
 }
 
 pub fn run(version: &str) -> i32 {
-  let relay = Relay::from_env();
-  let out = Arc::new(Out { stdout: parking_lot::Mutex::new(std::io::stdout()), after: Default::default(), relay: relay.clone(), running: Default::default() });
-  let write = |out: &Out, v: &Value| {
-    let reviewed = out.reviewed(v);
-    let v = reviewed.as_ref().unwrap_or(v);
-    let mut o = out.stdout.lock();
-    writeln!(o, "{v}").and_then(|_| o.flush()).is_ok()
-  };
-  for line in std::io::stdin().lock().lines() {
-    let Ok(mut line) = line else { break };
+  run_io(std::io::stdin().lock(), std::io::stdout(), version, Relay::from_env())
+}
+
+fn run_io<R: BufRead, W: Write + Send + 'static>(input: R, output: W, version: &str, relay: Option<Relay>) -> i32 {
+  let out = Arc::new(Out { stdout: parking_lot::Mutex::new(Box::new(output)), after: Default::default(), relay: relay.clone(), running: Default::default() });
+  for line in input.lines() {
+    let Ok(line) = line else { break };
     if line.trim().is_empty() {
       continue;
-    }
-    // The plugins' `tool.before` hooks may refuse a call or change its arguments; a `tool.after` hook marks the call
-    // for its result
-    if let Some(relay) = &relay
-      && let Ok(mut msg) = serde_json::from_str::<Value>(&line)
-      && msg.get("method").and_then(Value::as_str) == Some("tools/call")
-      && let Some(id) = msg.get("id").cloned()
-      && let Some(name) = msg.pointer("/params/name").and_then(Value::as_str).map(str::to_owned)
-    {
-      let arguments = msg.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
-      let hook = relay.tool_hook("before", &name, &arguments, None);
-      if let Some(reason) = hook.get("block").and_then(Value::as_str) {
-        if !write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": tool_error(reason.to_owned()) })) {
-          break;
-        }
-        continue;
-      }
-      let arguments = match hook.get("arguments").filter(|a| a.is_object() && **a != arguments) {
-        Some(next) => {
-          msg["params"]["arguments"] = next.clone();
-          line = msg.to_string();
-          next.clone()
-        }
-        None => arguments,
-      };
-      if hook.get("after") == Some(&Value::Bool(true)) {
-        out.after.lock().insert(id.to_string(), (name, arguments));
-      }
     }
     let mut initialize = false;
     let mut features = crate::relay::wire::HostFeatures::default();
@@ -297,6 +393,25 @@ pub fn run(version: &str) -> i32 {
       && let Ok(msg) = serde_json::from_str::<Value>(&line)
     {
       let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+      if method == "notifications/cancelled" {
+        if let Some(key) = msg.pointer("/params/requestId").map(Value::to_string) {
+          let sock = {
+            let mut map = out.running.lock();
+            match map.get_mut(&key) {
+              Some(slot) => match std::mem::replace(slot, RemoteSlot::Cancelled) {
+                RemoteSlot::Running(s) => Some(s),
+                _ => None,
+              },
+              None => None,
+            }
+          };
+          out.after.lock().remove(&key);
+          if let Some(sock) = sock {
+            let _ = sock.shutdown(std::net::Shutdown::Both);
+          }
+        }
+        continue;
+      }
       if method == "initialize" {
         relay.note_client(msg.get("params"));
         initialize = true;
@@ -310,7 +425,7 @@ pub fn run(version: &str) -> i32 {
         let plugins = relay.plugins();
         let features = relay.features();
         relay.served(listing_print(roster.as_ref(), plugins.as_ref(), features.browser));
-        tools.extend(roster.and_then(|(personas, groups)| (!personas.is_empty()).then(|| ask_tool_def(&personas, &groups))));
+        tools.extend(roster.and_then(|(personas, groups)| (!personas.is_empty()).then(|| ask_tool_def(&personas, &groups, !features.summoned))));
         if features.summoned {
           tools.push(caller_tool_def());
         }
@@ -331,131 +446,22 @@ pub fn run(version: &str) -> i32 {
         tools.retain(|t| t["name"].as_str().and_then(acpira_shared::host_tools::group_of).is_none_or(|g| !off.iter().any(|o| o == g)));
         tools.extend([plugin_guide_def(), plugin_activate_def()]);
         tools.extend(plugin_tools.into_iter().filter(|t| t["name"].as_str().is_some_and(|n| !acpira_shared::host_tools::is_engine_tool(n))));
-        if !write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } })) {
+        if !out.write(&json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools } })) {
           break;
         }
         continue;
       }
-      // A tool of a group switched off since the client listed: refused, as the list no longer has it
       if method == "tools/call"
-        && let Some(name) = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str)
-        && let Some(group) = acpira_shared::host_tools::group_of(name)
-        && let Some(id) = msg.get("id").cloned()
-        && relay.plugins().is_some_and(|(_, off)| off.iter().any(|o| o == group))
+        && let Some(id) = msg.get("id").cloned().filter(|i| !i.is_null())
+        && let Some(name) = msg.pointer("/params/name").and_then(Value::as_str).map(str::to_owned)
       {
-        let result = tool_error(format!("`{name}` was switched off on Acpira's plugin page."));
-        if !write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result })) {
-          break;
+        let is_remote = acpira_shared::host_tools::REMOTE.contains(&name.as_str());
+        if is_remote {
+          // Register before spawning so a cancel arriving before hub connect is never missed, and a connect error is never swallowed
+          out.running.lock().insert(id.to_string(), RemoteSlot::Starting);
         }
-        continue;
-      }
-      // The plugin tools of the server itself, and every name that is not the engine's: a plugin's script tool
-      if method == "tools/call"
-        && let Some(name) = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str)
-        && (name == PLUGIN_GUIDE || name == PLUGIN_ACTIVATE || !acpira_shared::host_tools::is_engine_tool(name))
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params, name) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null), name.to_owned());
-        std::thread::spawn(move || {
-          let mut progress = |progress: Value| {
-            write(&out, &progress);
-          };
-          let result = match name.as_str() {
-            PLUGIN_GUIDE => relay.answer(crate::relay::wire::HubOp::PluginGuide),
-            PLUGIN_ACTIVATE => relay.plugin_activate(&params, &mut progress),
-            _ => relay.answer(crate::relay::wire::HubOp::PluginCall { name, arguments: params.get("arguments").cloned().unwrap_or(json!({})) }),
-          };
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
-        continue;
-      }
-      if method == "tools/call"
-        && let Some(name @ (ASK_TOOL | CALLER_TOOL)) = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str)
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null));
-        let caller = name == CALLER_TOOL;
-        std::thread::spawn(move || {
-          let mut progress = |progress: Value| {
-            write(&out, &progress);
-          };
-          let result = if caller { relay.ask_caller(&params, &mut progress) } else { relay.ask(&params, &mut progress) };
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
-        continue;
-      }
-      // Session reads answer from the sidecar's warm caches, but each still gets its own thread (a model reads several at once)
-      let name = msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str);
-      // A project tool of a Claude Code session on an SSH host: run there through the hub, each on a thread of its own (the
-      // model reads several files at once). A cancelled call gets no answer, as MCP asks
-      if method == "tools/call"
-        && name.is_some_and(|n| acpira_shared::host_tools::REMOTE.contains(&n))
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params, key) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null), id.to_string());
-        std::thread::spawn(move || {
-          let result = relay.remote_tool(&params, |sock| {
-            if let Ok(s) = sock.try_clone() {
-              out.running.lock().insert(key.clone(), s);
-            }
-          });
-          if out.running.lock().remove(&key).is_some() {
-            write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-          }
-        });
-        continue;
-      }
-      if method == "notifications/cancelled" {
-        if let Some(sock) = msg.pointer("/params/requestId").and_then(|id| out.running.lock().remove(&id.to_string())) {
-          let _ = sock.shutdown(std::net::Shutdown::Both);
-        }
-        continue;
-      }
-      if method == "tools/call"
-        && matches!(name, Some(SEARCH_SESSIONS_TOOL | READ_SESSION_TOOL))
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null));
-        std::thread::spawn(move || {
-          let result = relay.session_tool(&params);
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
-        continue;
-      }
-      // A session folder on an SSH host: the files are checked and read there, through the hub
-      if method == "tools/call"
-        && matches!(name, Some(TOOL_NAME | VIDEO_TOOL | WIDGET_TOOL | HOOKS_TOOL))
-        && let Some(id) = msg.get("id").cloned()
-        && relay.features().remote
-      {
-        let (relay, out, params) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null));
-        std::thread::spawn(move || {
-          let result = relay.show_on_host(&params);
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
-        continue;
-      }
-      // A computer-use call waits on the user's answer about the app and on the app itself, on a thread of its own
-      if method == "tools/call"
-        && name.is_some_and(|n| acpira_shared::host_tools::COMPUTER.contains(&n))
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null));
-        std::thread::spawn(move || {
-          let result = relay.computer(&params);
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
-        continue;
-      }
-      if method == "tools/call"
-        && msg.get("params").and_then(|p| p.get("name")).and_then(Value::as_str) == Some(BROWSER_TOOL)
-        && let Some(id) = msg.get("id").cloned()
-      {
-        let (relay, out, params) = (relay.clone(), out.clone(), msg.get("params").cloned().unwrap_or(Value::Null));
-        std::thread::spawn(move || {
-          let result = relay.open_browser(&params);
-          write(&out, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
-        });
+        let (relay, out, version) = (relay.clone(), out.clone(), version.to_owned());
+        std::thread::spawn(move || run_relayed_call(relay, out, msg, id, name, is_remote, version));
         continue;
       }
     }
@@ -467,12 +473,12 @@ pub fn run(version: &str) -> i32 {
       // ask_agent's agents follow the roster while the session runs (see `Relay::watch`)
       result["capabilities"]["tools"]["listChanged"] = json!(true);
     }
-    if !write(&out, &reply) {
+    if !out.write(&reply) {
       break;
     }
     if initialize && let Some(relay) = &relay {
       let out = out.clone();
-      relay.watch(move |v| write(&out, v));
+      relay.watch(move |v| out.write(v));
     }
   }
   0
@@ -543,7 +549,7 @@ mod tests {
     // would leave a name a plugin could not take
     let persona: acpira_shared::subagents::SubagentPersona =
       serde_json::from_value(json!({ "id": "son-1", "name": "Son", "agent": "codex", "mode": "work" })).unwrap();
-    let mut tools = vec![tool_def(), video_tool_def(), widget_tool_def(), hooks_tool_def(), ask_tool_def(std::slice::from_ref(&persona), &[]), caller_tool_def(), browser_tool_def(), plugin_guide_def(), plugin_activate_def()];
+    let mut tools = vec![tool_def(), video_tool_def(), widget_tool_def(), hooks_tool_def(), ask_tool_def(std::slice::from_ref(&persona), &[], true), caller_tool_def(), browser_tool_def(), plugin_guide_def(), plugin_activate_def()];
     tools.extend(session_tool_defs());
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
@@ -676,7 +682,7 @@ mod tests {
   fn ask_agent_runs_concurrently_and_stays_loaded_in_claude_code() {
     let persona: acpira_shared::subagents::SubagentPersona =
       serde_json::from_value(json!({ "id": "son-1", "name": "Son", "agent": "codex", "mode": "work" })).unwrap();
-    let def = ask_tool_def(std::slice::from_ref(&persona), &[]);
+    let def = ask_tool_def(std::slice::from_ref(&persona), &[], true);
     assert_eq!(def["name"], ASK_TOOL);
     assert_eq!(def["annotations"]["readOnlyHint"], true);
     // Kept out of ToolSearch, so a summon is one step
@@ -685,22 +691,22 @@ mod tests {
     // A duty is named on the persona's line, so the caller knows which ones keep their conversation
     let scout: acpira_shared::subagents::SubagentPersona =
       serde_json::from_value(json!({ "id": "look", "name": "Look", "agent": "kimi", "mode": "consult", "duty": "scout" })).unwrap();
-    let def = ask_tool_def(std::slice::from_ref(&scout), &[]);
+    let def = ask_tool_def(std::slice::from_ref(&scout), &[], true);
     assert!(def["description"].as_str().unwrap().contains("- look (@Look) [scout · kimi · read-only]"), "{}", def["description"]);
     // The effort is named apart from the model id, which may carry a level of its own
     let devin: acpira_shared::subagents::SubagentPersona = serde_json::from_value(
       json!({ "id": "gem", "name": "Gem", "agent": "devin", "model": "gemini-4-argon-medium", "effort": "high", "mode": "work" }),
     )
     .unwrap();
-    let def = ask_tool_def(std::slice::from_ref(&devin), &[]);
+    let def = ask_tool_def(std::slice::from_ref(&devin), &[], true);
     assert!(def["description"].as_str().unwrap().contains("[devin · gemini-4-argon-medium · high effort]"), "{}", def["description"]);
     assert_eq!(def["inputSchema"]["properties"]["new_thread"]["type"], "boolean");
     assert!(!def["description"].as_str().unwrap().contains("Groups:"));
     // A group is one more value of `agent`, listed with its members under the agents
     let group: acpira_shared::subagents::SubagentGroup =
       serde_json::from_value(json!({ "id": "pair", "name": "Pair", "members": ["son-1", "look"], "when": "two views at once" })).unwrap();
-    let def = ask_tool_def(&[persona, scout], &[group]);
-    assert_eq!(def["inputSchema"]["properties"]["agent"]["enum"], json!(["son-1", "look", "pair"]));
+    let def = ask_tool_def(&[persona, scout], &[group], true);
+    assert_eq!(def["inputSchema"]["properties"]["agent"]["enum"], json!(["son-1", "look", "pair", "sidekick"]));
     let text = def["description"].as_str().unwrap();
     assert!(text.contains("\n\nGroups: one call naming a group") && text.ends_with("- pair (@Pair): two views at once [group: son-1, look]"), "{text}");
   }
@@ -771,5 +777,157 @@ mod tests {
     assert!(!push_entry(&mut plain, Some(server_entry("/bin/acpira"))) && plain.len() == 2);
     let mut refused = vec![user];
     assert!(!push_entry(&mut refused, None) && refused.len() == 1);
+  }
+
+  /// A line-buffered `Write` backed by a channel so tests receive each complete JSON-RPC line (`writeln!` writes piecewise)
+  struct ChannelOut {
+    tx: std::sync::mpsc::Sender<Value>,
+    partial: Vec<u8>,
+  }
+  impl ChannelOut {
+    fn new(tx: std::sync::mpsc::Sender<Value>) -> Self {
+      Self { tx, partial: Vec::new() }
+    }
+  }
+  impl Write for ChannelOut {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+      self.partial.extend_from_slice(buf);
+      while let Some(nl) = self.partial.iter().position(|b| *b == b'\n') {
+        let line: Vec<u8> = self.partial.drain(..=nl).collect();
+        let text = String::from_utf8_lossy(&line);
+        if !text.trim().is_empty()
+          && let Ok(v) = serde_json::from_str::<Value>(text.trim())
+        {
+          let _ = self.tx.send(v);
+        }
+      }
+      Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+      Ok(())
+    }
+  }
+
+  /// A `BufRead` fed line-by-line from a channel so tests control exact timing of calls and cancels
+  struct ChannelIn {
+    rx: std::sync::mpsc::Receiver<String>,
+    buf: Vec<u8>,
+    pos: usize,
+  }
+  impl std::io::Read for ChannelIn {
+    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
+      let avail = self.fill_buf()?;
+      let n = avail.len().min(dst.len());
+      dst[..n].copy_from_slice(&avail[..n]);
+      self.consume(n);
+      Ok(n)
+    }
+  }
+  impl BufRead for ChannelIn {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+      if self.pos >= self.buf.len() {
+        self.buf.clear();
+        self.pos = 0;
+        if let Ok(line) = self.rx.recv() {
+          self.buf.extend_from_slice(line.as_bytes());
+          self.buf.push(b'\n');
+        }
+      }
+      Ok(&self.buf[self.pos..])
+    }
+    fn consume(&mut self, amt: usize) {
+      self.pos = (self.pos + amt).min(self.buf.len());
+    }
+  }
+
+  #[test]
+  fn remote_tool_connect_failure_replies_immediately_instead_of_swallowing_error() {
+    // Bind and immediately drop a loopback listener to obtain a closed port
+    let dead_addr = {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+      listener.local_addr().unwrap().to_string()
+    };
+    let (in_tx, in_rx) = std::sync::mpsc::channel();
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let relay = Relay::for_test(dead_addr, "tok".into());
+    let server = std::thread::spawn(move || run_io(ChannelIn { rx: in_rx, buf: vec![], pos: 0 }, ChannelOut::new(out_tx), "1.0.0", Some(relay)));
+
+    in_tx.send(json!({ "jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": { "name": "Read", "arguments": { "file_path": "a.txt" } } }).to_string()).unwrap();
+    let reply = out_rx.recv_timeout(std::time::Duration::from_secs(3)).expect("connect failure must return an error reply");
+    assert_eq!(reply["id"], 42);
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(reply["result"]["content"][0]["text"].as_str().unwrap_or("").contains("Acpira could not be reached"), "{reply}");
+    drop(in_tx);
+    server.join().unwrap();
+  }
+
+  #[test]
+  fn slow_before_hook_does_not_block_other_calls_or_cancellation() {
+    use crate::relay::wire::{HubOp, HubReply, HubRequest};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(parking_lot::Mutex::new(release_rx));
+    let (slow_hook_entered_tx, slow_hook_entered_rx) = std::sync::mpsc::channel::<()>();
+    let slow_remote_hits = Arc::new(AtomicUsize::new(0));
+    let slow_hits = slow_remote_hits.clone();
+    std::thread::spawn(move || {
+      for stream in listener.incoming().flatten() {
+        let release_rx = release_rx.clone();
+        let entered_tx = slow_hook_entered_tx.clone();
+        let slow_hits = slow_hits.clone();
+        std::thread::spawn(move || {
+          let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+          let mut line = String::new();
+          if reader.read_line(&mut line).ok().filter(|n| *n > 0).is_none() {
+            return;
+          }
+          let Ok(req) = serde_json::from_str::<HubRequest>(&line) else { return };
+          let reply = match req.op {
+            HubOp::ToolHook { arguments, .. } => {
+              let path = arguments.get("file_path").and_then(Value::as_str).unwrap_or("");
+              if path == "slow.txt" {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().recv();
+              }
+              HubReply::Done("{}".into())
+            }
+            HubOp::RemoteTool { arguments, .. } => {
+              let path = arguments.get("file_path").and_then(Value::as_str).unwrap_or("");
+              if path == "slow.txt" {
+                slow_hits.fetch_add(1, Ordering::Relaxed);
+              }
+              HubReply::Tool(json!({ "content": [{ "type": "text", "text": format!("read:{path}") }], "isError": false }))
+            }
+            _ => HubReply::Done("{}".into()),
+          };
+          let mut w = stream;
+          let _ = writeln!(w, "{}", serde_json::to_string(&reply).unwrap());
+        });
+      }
+    });
+
+    let (in_tx, in_rx) = std::sync::mpsc::channel();
+    let (out_tx, out_rx) = std::sync::mpsc::channel();
+    let relay = Relay::for_test(addr, "tok".into());
+    let server = std::thread::spawn(move || run_io(ChannelIn { rx: in_rx, buf: vec![], pos: 0 }, ChannelOut::new(out_tx), "1.0.0", Some(relay)));
+
+    // Call 1 blocks inside `tool.before`; call 2 must still complete immediately while call 1 is stuck
+    in_tx.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "Read", "arguments": { "file_path": "slow.txt" } } }).to_string()).unwrap();
+    slow_hook_entered_rx.recv_timeout(std::time::Duration::from_secs(3)).expect("call 1 entered before hook");
+    in_tx.send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "Read", "arguments": { "file_path": "fast.txt" } } }).to_string()).unwrap();
+    let fast_reply = out_rx.recv_timeout(std::time::Duration::from_secs(3)).expect("call 2 must not wait behind call 1's before hook");
+    assert_eq!(fast_reply["id"], 2);
+    assert_eq!(fast_reply["result"]["content"][0]["text"], "read:fast.txt");
+
+    // Cancel call 1 while it is still blocked before hub connect, then unblock the hook: no remoteTool hit and no reply
+    in_tx.send(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 1 } }).to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let _ = release_tx.send(());
+    assert!(out_rx.recv_timeout(std::time::Duration::from_millis(250)).is_err(), "cancelled call must emit no reply");
+    assert_eq!(slow_remote_hits.load(Ordering::Relaxed), 0, "cancelled call must never dispatch remoteTool");
+    drop(in_tx);
+    server.join().unwrap();
   }
 }

@@ -104,9 +104,11 @@ async fn ultrafast_model_offers_three_tier_select_and_sends_ultrafast_service_ti
   let h = Harness::start().await;
   h.conn.request("initialize", json!({ "protocolVersion": 1, "clientCapabilities": { "session": { "configOptions": { "boolean": {} } } } })).await.unwrap();
   let server = MockModel::start();
-  h.providers(&server.base_url(), json!([{ "id": "gpt-6.2-astra" }, { "id": "gpt-5.6-sol" }]));
+  h.providers(&server.base_url(), json!([{ "id": "gpt-6.2-astra", "efforts": ["high", "max", "ultra"] }, { "id": "gpt-5.6-sol" }]));
   let s = h.new_session().await;
   let sid = s["sessionId"].as_str().unwrap().to_owned();
+  // A gateway advertising both cannot turn Codex's Ultra orchestration into a built-in effort.
+  assert!(set(&h, &sid, "effort", json!("ultra")).await.is_err());
   // Even for boolean-capable clients, a 3-tier model emits a select with Off / Fast / Ultra Fast
   let fast = option(&s, "fast").expect("gpt-6.2-astra has fast & ultrafast tiers");
   assert_eq!((fast["type"].as_str(), fast["currentValue"].as_str()), (Some("select"), Some("standard")));

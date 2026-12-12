@@ -16,6 +16,7 @@ use acpira_shared::model_shapes::{is_model_control, offered_model};
 use acpira_shared::turn_settings::capture_turn_settings;
 
 use crate::acp::transport::process::AgentProcess;
+use crate::acp::vendors::codex_persistent;
 use crate::acp::session::attachments::{PromptCaps, prepare_prompt, restore_drafts};
 use crate::acp::transcript::normalize::{apply_config_options, apply_goal, config_option_set_value};
 use crate::acp::session::access::{self, AccessState};
@@ -202,9 +203,16 @@ impl AcpSession {
     selections.sort_by_key(|(id, _)| !Self::is_model_id(controls, id));
     let mut settled: HashSet<String> = HashSet::new();
     for (config_id, value) in &selections {
+      let persistent = codex_persistent::requested(self.vendor, config_id, value);
+      if persistent {
+        self.core.lock().model_facts.persistent.restrict(&mut controls.options);
+      }
       let ctl = match controls.options.iter().find(|c| &c.id == config_id).cloned() {
         Some(ctl) if ctl.options.iter().any(|o| &o.id == value) => ctl,
         ctl => {
+          if persistent {
+            return Err(anyhow!(codex_persistent::unavailable()));
+          }
           if Self::is_model_id(controls, config_id) {
             return Err(anyhow!(tp("history.optionUnavailable", &[("name", config_id)])));
           }
@@ -489,6 +497,7 @@ impl AcpSession {
         let notes = {
           let mut c = self.core.lock();
           self.settle_edit_lifecycle(&mut c);
+          c.picks.persistent_required = codex_persistent::confirmed(&controls.options);
           c.state.controls = controls;
           if rewind_to.is_some() {
             // The context shrank with the history; the next call reports it again
@@ -576,6 +585,7 @@ impl AcpSession {
           || c.wake.pending(crate::util::now_ms()).is_some();
         let replaced = c.acp_session_id.replace(fresh_id.clone()).filter(|id| !keep && id != &fresh_id);
         c.unprompted = true;
+        c.picks.persistent_required = codex_persistent::confirmed(&controls.options);
         c.state.controls = controls;
         c.state.turns.truncate(idx);
         c.lineage.truncated(idx);

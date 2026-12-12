@@ -880,7 +880,7 @@ async fn a_workflow_agent_gains_the_process_its_sidechain_log_holds() {
   let h = Harness::new(&fake, json!({ "env": { "CLAUDE_CONFIG_DIR": config.path().to_string_lossy() } }));
   let s = session(&h).await;
   let sid = s.to_record().acp_session_id.expect("session id");
-  // alpha (agentId ag-1) wrote the trimmed real log; beta (ag-2) wrote none
+  // alpha (agentId ag-1) wrote the synthetic log; beta (ag-2) wrote none
   let run = config.path().join("projects").join(project_dir_name("/tmp")).join(&sid).join("subagents").join("workflows").join("wf_1");
   std::fs::create_dir_all(&run).unwrap();
   let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../test/fixtures/claude-workflow-agent.jsonl");
@@ -894,9 +894,9 @@ async fn a_workflow_agent_gains_the_process_its_sidechain_log_holds() {
   let kinds: Vec<&str> = blocks.iter().map(|b| b["type"].as_str().unwrap()).collect();
   assert_eq!(kinds, ["thought", "tool_call", "thought", "tool_call", "tool_call", "tool_call", "text"], "{blocks:#?}");
   expect_match(blocks[1].clone(), json!({ "kind": "execute", "status": "completed" }));
-  assert!(blocks[1]["content"]["text"].as_str().unwrap().starts_with("39392d4"));
+  assert!(blocks[1]["content"]["text"].as_str().unwrap().starts_with(" M README.md"));
   expect_match(blocks[5].clone(), json!({ "kind": "read", "status": "failed" }));
-  expect_match(blocks[6].clone(), json!({ "markdown": "The ultra toggle is wired end to end." }));
+  expect_match(blocks[6].clone(), json!({ "markdown": "The example has one modified file." }));
   assert!(blocks.iter().all(|b| b["streaming"] != true), "a finished node streams nothing");
   assert!(alpha["toolCount"].as_u64().unwrap() >= 4);
   // No log: beta keeps the receipt only

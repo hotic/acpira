@@ -168,6 +168,9 @@ pub const SUMMONED_META: &str = "acpira/summoned";
 /// Taken when a turn starts, so a running turn never switches (`Server::follow_settings`)
 pub const CLIENT_SETTINGS_META: &str = "acpira/clientSettings";
 
+/// A Sidekick prompt can require the exact provider/model pick, rather than allow reconciliation onto a default.
+pub const REQUIRED_MODEL_META: &str = "acpira/requiredModel";
+
 /// Notification from the engine: the settings were saved, so open sessions get their changed controls now rather than
 /// at the next once-a-second look (`Server::watch_controls`), which stays for edits the engine does not make
 pub const SETTINGS_CHANGED: &str = "_acpira/settingsChanged";

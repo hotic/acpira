@@ -206,6 +206,8 @@ impl SessionManager {
         | WebviewMsg::DeselectSession { .. }
         | WebviewMsg::NewSession { .. }
         | WebviewMsg::DeleteSession { .. }
+        | WebviewMsg::ForkSession { .. }
+        | WebviewMsg::TakeOverSession { .. }
     );
     // A stale picker (including an older SSH client) must not start an agent switched off on this machine.
     // Guard new requests only: selecting an existing session still opens its history.
@@ -617,7 +619,10 @@ impl SessionManager {
           s.reconnect().await?;
         }
       }
-      W::TakeOverSession { session_id } => {
+      W::TakeOverSession { session_id, local } => {
+        if local == Some(true) {
+          return Ok(());
+        }
         let id = session_id.clone().or_else(|| v.active_id());
         if let Some(id) = id.filter(|id| self.mirror_of(id).is_some_and(|m| m.can_take_over_elsewhere())) {
           self.take_over_elsewhere(&id).await?;

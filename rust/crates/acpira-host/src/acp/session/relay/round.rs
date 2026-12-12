@@ -123,8 +123,13 @@ impl AcpSession {
       return Ok("cancelled".into());
     }
     let mut params = json!({ "sessionId": sid, "prompt": blocks });
-    // A child reads the settings its caller reads now
-    self.with_client_settings(&mut params, &r.persona.agent);
+    // Keep the settings the round selected its model against, even if another sender has started a lead turn.
+    if r.persona.agent == crate::acp::agents::registry::SELF_AGENT_ID {
+      params["_meta"][acpira_agent::acp::CLIENT_SETTINGS_META] = json!(r.settings_from);
+      if r.persona.id == acpira_shared::subagents::SIDEKICK_ID {
+        params["_meta"][acpira_agent::acp::REQUIRED_MODEL_META] = json!(r.persona.model);
+      }
+    }
     let baseline = match &proc.droid_sessions {
       Some(dir) => {
         let baseline = droid_usage::Baseline::capture(dir.clone(), sid.to_owned()).await;
@@ -282,8 +287,8 @@ impl AcpSession {
     // A live thread keeps its process and session; a persona whose model / effort / Fast changed since is applied again, and
     // the mode follows the round
     if let Some((proc, sid, mut opened, start_mode, last, applied, wire)) = live {
-      if applied != wanted {
-        relay_controls(&proc, &sid, &mut opened, &r.persona, notes).await;
+      if applied != wanted || r.persona.id == acpira_shared::subagents::SIDEKICK_ID {
+        relay_controls(&proc, &sid, &mut opened, r, notes).await?;
       }
       relay_approval(&proc, &sid, &mut opened, r.approval.as_deref(), notes).await;
       let mode = if last == Some(r.mode) || relay_mode(&proc, &sid, &mut opened, start_mode.as_deref(), wire, self.deps.registry.protocol_id(&r.persona.agent), notes).await { Some(r.mode) } else { None };
@@ -459,7 +464,10 @@ impl AcpSession {
   /// is put in it, `HostRun::wire_mode`). Answers the session id, what it offers, the mode it opened in and whether the
   /// round's mode took
   async fn relay_open_session(&self, proc: &AgentProcess, r: &Round, wire: RelayMode, quiet: &AtomicBool, notes: &mut Vec<String>) -> Result<(String, Value, Option<String>, bool)> {
-    let req = self.relay_session_request(proc, &r.persona.agent, &r.thread, r.depth + 1).await;
+    let mut req = self.relay_session_request(proc, &r.persona.agent, &r.thread, r.depth + 1).await;
+    if r.persona.agent == crate::acp::agents::registry::SELF_AGENT_ID {
+      req["_meta"][acpira_agent::acp::CLIENT_SETTINGS_META] = json!(r.settings_from);
+    }
     let (sid, mut opened) = match &r.peer {
       Some(peer) => self.relay_restore(proc, req, peer, &r.thread, quiet).await?,
       None => {
@@ -471,7 +479,7 @@ impl AcpSession {
       return Err(anyhow!("{} answered session/new without a session id", r.persona.agent));
     }
     let start_mode = current_mode(&opened);
-    relay_controls(proc, &sid, &mut opened, &r.persona, notes).await;
+    relay_controls(proc, &sid, &mut opened, r, notes).await?;
     relay_approval(proc, &sid, &mut opened, r.approval.as_deref(), notes).await;
     let mode_ok = relay_mode(proc, &sid, &mut opened, start_mode.as_deref(), wire, self.deps.registry.protocol_id(&r.persona.agent), notes).await;
     // A CLI that starts in full access and cannot leave it gets no prompt for a round that wants approvals

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { moveModel, orderModels, syncListedModels, type ProviderModel } from '../providers';
+import { editedEfforts, moveModel, orderModels, syncListedModels, type ProviderModel } from '../providers';
 
 // Refresh endpoint metadata without replacing explicit model settings.
 describe('syncListedModels', () => {
@@ -38,6 +38,17 @@ describe('syncListedModels', () => {
     expect(guessed.efforts).toEqual(['low', 'medium', 'high']);
     expect(guessed.estimated).toEqual(['context', 'efforts']);
     expect(syncListedModels(next, listed)).toBeUndefined();
+  });
+
+  it('keeps a guess live through unrelated edits and respects an explicit empty scale on refresh', () => {
+    const guessed = { ...model('gw'), efforts: ['low', 'medium', 'high'], estimated: ['context', 'efforts'] };
+    const fresh = { ...model('gw'), efforts: ['low', 'high', 'max'] };
+    const renamed = { ...guessed, name: 'Renamed', ...editedEfforts(guessed, 'auto', [...guessed.efforts]) };
+    expect(renamed.estimated).toEqual(['efforts']);
+    expect(syncListedModels([renamed], [fresh])?.[0]?.efforts).toEqual(fresh.efforts);
+    const cleared = { ...guessed, ...editedEfforts(guessed, 'auto', []) };
+    expect(cleared.effortsManual).toBe(true);
+    expect(syncListedModels([cleared], [fresh])).toBeUndefined();
   });
 
   it('confirms an unchanged scale too', () => {

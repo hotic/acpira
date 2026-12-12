@@ -727,6 +727,8 @@ export interface SessionSummary {
   // Only beside `working` and `waiting`: the turn in flight for a surface outside the transcript (a phone's lock
   // screen), built by the engine (`live_of`). The step under way is not in it: the list goes to every page whole
   live?: SessionLive;
+  // True when the session lives on a connected SSH host's engine rather than this engine (`host_summaries`); never stored
+  remoteRun?: boolean;
 }
 
 export interface SessionLive {

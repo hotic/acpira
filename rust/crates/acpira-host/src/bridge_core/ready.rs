@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use acpira_shared::protocol::{HostMsg, InitState};
 use acpira_shared::session_patch::Delivery;
-use acpira_shared::session_window::VIEW_WINDOW_BYTES;
 
 use super::{BridgeCore, HOST_VIEW_WAIT, spawn_on};
 
@@ -65,7 +64,7 @@ impl BridgeCore {
     if let Some(parts) = active_parts.as_ref().filter(|_| self.patches.load(std::sync::atomic::Ordering::Acquire)) {
       if !self.window.load(std::sync::atomic::Ordering::Acquire) {
         sent.deliver(Some(parts));
-      } else if let Delivery::Window(view) = sent.deliver_window(parts, VIEW_WINDOW_BYTES) {
+      } else if let Delivery::Window(view) = sent.deliver_window(parts, self.window_bytes()) {
         active = Some(view);
       }
     }
@@ -99,13 +98,17 @@ impl BridgeCore {
     // unchanged list: the batch gets the current one, ordered against every other list push
     manager.sessions_in_order(&self.viewer);
     // A reloaded page lost its theme layer: it goes again after every init (a task of its own: `sent`'s guard above
-    // keeps this future from crossing an await)
+    // keeps this future from crossing an await). Paired mobile apps do not consume plugin webview slots, themes, posts
+    // or rows, so skip building and subscribing them while still delivering provider marks.
+    let skip_plugin_ui = self.platform.skips_plugin_ui(self.wire);
     *self.theme.lock() = None;
     *self.ui.lock() = None;
     let me = self.clone();
     spawn_on(self.wire, async move {
-      me.push_theme().await;
-      me.push_ui().await;
+      if !skip_plugin_ui {
+        me.push_theme().await;
+        me.push_ui().await;
+      }
       me.push_provider_marks().await;
     });
     let mut sub = self.theme_sub.lock();
@@ -114,8 +117,10 @@ impl BridgeCore {
       *sub = Some(self.plugins.subscribe(Arc::new(move || {
         if let Some(c) = weak.upgrade() {
           spawn_on(c.wire, async move {
-            c.push_theme().await;
-            c.push_ui().await;
+            if !skip_plugin_ui {
+              c.push_theme().await;
+              c.push_ui().await;
+            }
             // A plugin's model source carries its own logo: its start or stop moves the chat surface's marks
             c.push_provider_marks().await;
           });
@@ -123,19 +128,21 @@ impl BridgeCore {
       })));
     }
     drop(sub);
-    let mut pages = self.pages_sub.lock();
-    if pages.is_none() {
-      let weak = self.me.clone();
-      *pages = Some(self.plugins.runtimes().subscribe_pages(Arc::new(move |msg| {
-        if let Some(c) = weak.upgrade() {
-          c.post_now(msg);
-        }
-      })));
-    }
-    drop(pages);
-    let rows = self.plugins.runtimes().plugin_rows();
-    if !rows.is_empty() {
-      self.post_now(HostMsg::PluginRows { groups: rows });
+    if !skip_plugin_ui {
+      let mut pages = self.pages_sub.lock();
+      if pages.is_none() {
+        let weak = self.me.clone();
+        *pages = Some(self.plugins.runtimes().subscribe_pages(Arc::new(move |msg| {
+          if let Some(c) = weak.upgrade() {
+            c.post_now(msg);
+          }
+        })));
+      }
+      drop(pages);
+      let rows = self.plugins.runtimes().plugin_rows();
+      if !rows.is_empty() {
+        self.post_now(HostMsg::PluginRows { groups: rows });
+      }
     }
     Ok(())
   }
@@ -181,5 +188,41 @@ impl BridgeCore {
       *last = Some(slots.clone());
     }
     self.post_now(HostMsg::PluginUi { slots });
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use acpira_shared::sidecar::Hello;
+  use serde_json::json;
+
+  use crate::sidecar_platform::SidecarPlatform;
+
+  #[test]
+  fn paired_mobile_peers_skip_plugin_ui_while_ssh_peers_and_windows_do_not() {
+    let hello = |client| -> Hello {
+      serde_json::from_value(json!({ "protocolVersion": 1, "requestId": "h", "client": client, "env": {}, "settings": {} })).unwrap()
+    };
+    let desktop = hello(json!({ "name": "desktop", "capabilities": ["toast"] }));
+    let phone = hello(json!({ "name": "iPhone (phone, paired)", "role": "peer", "capabilities": ["toast"] }));
+    let tablet = hello(json!({ "name": "iPad (tablet, paired)", "role": "peer", "capabilities": ["toast"] }));
+    let phone_opt_in = hello(json!({ "name": "iPhone (phone, paired)", "role": "peer", "capabilities": ["toast", "pluginUi"] }));
+    let computer = hello(json!({ "name": "Mac (computer, paired)", "role": "peer", "capabilities": ["toast"] }));
+    let ssh_peer = hello(json!({ "name": "acpira-peer", "role": "peer", "machine": "m1", "capabilities": ["toast"] }));
+    let p = SidecarPlatform::routed(Arc::new(|_| Some(0)), &desktop, Arc::new(|_| {}), false);
+    p.add_window(1, &desktop);
+    p.add_peer(2, &phone);
+    p.add_peer(3, &tablet);
+    p.add_peer(4, &phone_opt_in);
+    p.add_peer(5, &computer);
+    p.add_peer(6, &ssh_peer);
+    assert!(!p.skips_plugin_ui(Some(1)));
+    assert!(p.skips_plugin_ui(Some(2)));
+    assert!(p.skips_plugin_ui(Some(3)));
+    assert!(!p.skips_plugin_ui(Some(4)));
+    assert!(!p.skips_plugin_ui(Some(5)));
+    assert!(!p.skips_plugin_ui(Some(6)));
   }
 }

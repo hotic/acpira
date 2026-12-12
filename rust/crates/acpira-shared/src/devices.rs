@@ -163,7 +163,8 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     | W::ListNativeSessions { .. }
     | W::ImportNativeSession { .. }
     | W::RemoteAccess
-    | W::RemoteAccessOp { .. } => false,
+    | W::RemoteAccessOp { .. }
+    | W::HandOverSession { .. } => false,
   }
 }
 

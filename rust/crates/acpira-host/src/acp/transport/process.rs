@@ -128,7 +128,15 @@ enum Life {
   Exited,
 }
 
+/// The engine behind codex-acp, fixed at spawn even when a warm process changes hands.
+#[derive(Clone)]
+pub(crate) struct CodexRuntime {
+  pub version: semver::Version,
+  pub home: PathBuf,
+}
+
 pub struct AgentProcess {
+  pub(crate) codex: Option<CodexRuntime>,
   pub conn: Connection,
   /// The initialize response as the agent sent it
   pub init: Value,
@@ -189,7 +197,7 @@ impl AgentProcess {
   }
 
   /// Spawn an agent subprocess from a fully resolved `SpawnSpec` and run the ACP `initialize` handshake.
-  pub async fn spawn_spec(spec: SpawnSpec, h: Arc<dyn ClientHandlers>) -> Result<Arc<AgentProcess>> {
+  pub(crate) async fn spawn_spec(spec: SpawnSpec, h: Arc<dyn ClientHandlers>, codex: Option<CodexRuntime>) -> Result<Arc<AgentProcess>> {
     let box_: HandlerBox = Arc::new(parking_lot::RwLock::new(h));
     let mut cmd = launch::command(&spec.binary, &spec.args);
     cmd.current_dir(&spec.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
@@ -275,6 +283,7 @@ impl AgentProcess {
     };
     match outcome {
       Ok(init) => Ok(Arc::new(AgentProcess {
+        codex,
         conn,
         init,
         pid,
@@ -334,6 +343,7 @@ impl AgentProcess {
       let _ = life_tx.send(Life::Exited);
     });
     let proc = Arc::new(AgentProcess {
+      codex: None,
       conn,
       init,
       pid: None,

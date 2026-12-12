@@ -572,11 +572,17 @@ impl PluginHost {
   /// `PROFILE_KEY` instead of a command
   pub fn agent_entries(&self) -> serde_json::Map<String, Value> {
     self.reload();
-    let builtin: Vec<String> = crate::acp::agents::registry::builtin_agents().into_iter().map(|d| d.id).collect();
+    self.loaded_agent_entries()
+  }
+
+  /// Derive entries from the current snapshot after the config watcher has checked its stamp.
+  pub(crate) fn loaded_agent_entries(&self) -> serde_json::Map<String, Value> {
+    static BUILTIN_IDS: std::sync::LazyLock<Vec<String>> =
+      std::sync::LazyLock::new(|| crate::acp::agents::registry::builtin_agents().into_iter().map(|d| d.id).collect());
     let mut out = serde_json::Map::new();
     for a in &self.loaded().active {
       let Some(spec) = a.manifest.contributes.agent.as_ref().and_then(Value::as_object) else { continue };
-      if builtin.contains(&a.id) || a.id == crate::acp::agents::registry::SELF_AGENT_ID {
+      if BUILTIN_IDS.contains(&a.id) || a.id == crate::acp::agents::registry::SELF_AGENT_ID {
         continue;
       }
       // A specialised agent: the engine launches its own loop with the frozen copy as the profile (`runtime.rs`

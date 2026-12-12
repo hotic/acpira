@@ -22,7 +22,9 @@ pub fn note(stand: &Stand, places: Option<&Value>, instructions: &[(String, Stri
      the project is one. The project tools {prefix}Read, {prefix}Write, {prefix}Edit, {prefix}MultiEdit, {prefix}Bash, {prefix}Grep, \
      {prefix}Glob and {prefix}LS run on {alias}: a relative path resolves against {host}, a path under the stand-in means the same \
      file there, and commands (git, builds, tests) run there; one started with run_in_background keeps running there, read with \
-     {prefix}BashOutput and stopped with {prefix}KillShell. Write paths as {host}/… To copy one of your own files on this machine \
+     {prefix}BashOutput and stopped with {prefix}KillShell. For long builds, test suites, renders or watchers that may exceed an \
+     MCP tool call timeout, pass run_in_background: true to {prefix}Bash and wait in chunks with {prefix}BashOutput (wait + \
+     wait_for: \"exit\"). Write paths as {host}/… To copy one of your own files on this machine \
      (such as a generated image or binary artifact) onto {alias}, call {prefix}Write with file_path and source_local_path instead \
      of encoding its bytes in text. {own}",
     alias = stand.alias,

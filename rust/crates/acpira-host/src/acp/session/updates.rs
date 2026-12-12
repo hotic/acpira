@@ -319,6 +319,7 @@ impl AcpSession {
     let mode_before = (kind == "tool_call_update" && self.vendor.plan_exit_in_tool_output()).then(|| c.state.controls.mode_id.clone());
     // Claude's task-notification followups stream with no prompt on the wire: show them running only after routing
     // child updates. A nested tool from a detached child can look like ordinary content, but it must not reopen the root.
+    let was_running = c.phase.running;
     self.open_autonomous(&mut c, &kind);
     let title_before = (kind == "session_info_update").then(|| c.state.title.clone());
     // Droid moving the session onto a Droid Core model on its own once Standard usage ran out: refused before it shows
@@ -502,7 +503,8 @@ impl AcpSession {
         d.mark_live_head();
         d
       };
-      self.touch_stream(&mut c, dirty);
+      // Only a growing text/thought block on the same running turn leaves every list fact intact.
+      self.touch_stream(&mut c, dirty, pure_tail_chunk && was_running && !tree_changed);
     } else {
       self.touch(&mut c);
     }

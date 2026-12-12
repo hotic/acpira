@@ -58,7 +58,7 @@ fn pairs_and_talks_to_the_engine_through_the_binding() {
     let e = engine.clone();
     let g = Gateway::start(Opts {
       home: home.path().to_path_buf(),
-      engine: Arc::new(move || e.link()),
+      engine: Arc::new(move |budget| e.link(budget)),
       relays: Some(GatewayRelays::Off),
       bind: Some("127.0.0.1:0".parse().unwrap()),
       ssh: None,

@@ -104,8 +104,9 @@ answer. Follow up with one member through the `thread` its reply named.\n{}",
 /// `ask_agent`: the personas (and groups) are the enum of `agent`, and their "when" lines are the menu the model picks from. The
 /// description is also where the caller learns to brief (goal, constraints, done, leads, what to return), to keep a
 /// review independent of its own account, and to weigh a reply against the code before acting on it
-pub(super) fn ask_tool_def(personas: &[acpira_shared::subagents::SubagentPersona], groups: &[acpira_shared::subagents::SubagentGroup]) -> Value {
-  use acpira_shared::subagents::{RelayMode, SubagentDuty};
+pub(super) fn ask_tool_def(personas: &[acpira_shared::subagents::SubagentPersona], groups: &[acpira_shared::subagents::SubagentGroup], root: bool) -> Value {
+  use acpira_shared::subagents::{RelayMode, SIDEKICK_ID, SubagentDuty};
+  let named = || personas.iter().filter(|p| p.id != SIDEKICK_ID);
   let lines: Vec<String> = personas
     .iter()
     .map(|p| {
@@ -119,8 +120,7 @@ pub(super) fn ask_tool_def(personas: &[acpira_shared::subagents::SubagentPersona
       // The effort is its own field: a model id may carry an unrelated level (Devin's `gemini-4-argon-medium` runs at `high`)
       let effort = p.effort.as_deref().map(|e| format!(" · {e} effort")).unwrap_or_default();
       let mode = match p.mode {
-        // The sidekick takes the caller's access whatever `mode` says, so it is not marked as one that takes a mode
-        _ if p.id == acpira_shared::subagents::SIDEKICK_ID => " · your own access",
+        _ if p.id == SIDEKICK_ID => " · your own access",
         RelayMode::Consult => " · read-only",
         RelayMode::Work => "",
         RelayMode::Bypass => " · edits without approval",
@@ -130,6 +130,8 @@ pub(super) fn ask_tool_def(personas: &[acpira_shared::subagents::SubagentPersona
       format!("- {} (@{}){when} [{duty}{}{model}{effort}{mode}]", p.id, p.name, p.agent)
     })
     .collect();
+  // A cached definition must accept `sidekick` even if the pick first appears in a later turn's note.
+  let sidekick = if root { "\n\nIf the session has a configured sidekick, use `agent: \"sidekick\"` to summon it with your own access. The latest sidekick note supersedes the list below." } else { "" };
   let description = format!(
     "Summon another coding agent that runs in its own CLI on this same repository, and answer with its reply. \
 Call it when the user names one with @name (those names are these agents, not your own subagents, so call this tool \
@@ -151,11 +153,11 @@ continues its idle conversation in this session even without `thread` (set `new_
 fresh on every call without `thread`, which keeps it independent.\n\n\
 Set `changes` to hand the agent your uncommitted changes as a pack (their diff and the small changed files in full), so it \
 starts from them instead of reading its way there; a later round of the same thread is told only what moved since. Agents \
-whose user switched this on get it without asking.\n\nAgents:\n{}{}",
+whose user switched this on get it without asking.{sidekick}\n\nAgents:\n{}{}",
     lines.join("\n"),
     group_lines(groups)
   );
-  let ids: Vec<&str> = personas.iter().map(|p| p.id.as_str()).chain(groups.iter().map(|g| g.id.as_str())).collect();
+  let ids: Vec<&str> = named().map(|p| p.id.as_str()).chain(groups.iter().map(|g| g.id.as_str())).chain(root.then_some(SIDEKICK_ID)).collect();
   json!({
     "name": ASK_TOOL,
     "title": "Ask another agent",

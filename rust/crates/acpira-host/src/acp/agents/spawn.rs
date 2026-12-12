@@ -11,7 +11,7 @@ use serde_json::Value;
 use acpira_shared::transcript::StrMap;
 
 use crate::acp::agents::registry::AgentDef;
-use crate::acp::transport::process::{AgentProcess, ClientHandlers, SpawnSpec, initialize_request_caps};
+use crate::acp::transport::process::{AgentProcess, ClientHandlers, CodexRuntime, SpawnSpec, initialize_request_caps};
 use crate::acp::vendors::{Vendor, antigravity, claude_auth, claude_workflow, droid_usage};
 
 /// The initialize request advertised for an agent definition.
@@ -92,7 +92,27 @@ pub async fn spawn_agent(
   extra_env: Option<&StrMap>,
   init_timeout: Option<Duration>,
 ) -> Result<Arc<AgentProcess>> {
-  AgentProcess::spawn_spec(spawn_spec(def, binary, cwd, extra_env, init_timeout), h).await
+  let spec = spawn_spec(def, binary, cwd, extra_env, init_timeout);
+  let codex = codex_runtime(def, &spec).await;
+  AgentProcess::spawn_spec(spec, h, codex).await
+}
+
+/// `initialize` reports the adapter version. The app-server is its npm dependency unless CODEX_PATH wins.
+async fn codex_runtime(def: &AgentDef, spec: &SpawnSpec) -> Option<CodexRuntime> {
+  if Vendor::of(def.protocol_id()) != Vendor::Codex {
+    return None;
+  }
+  let var = |key: &str| spec.env_set.get(key).cloned().or_else(|| std::env::var(key).ok()).filter(|s| !s.is_empty());
+  let cwd = std::path::Path::new(&spec.cwd);
+  let version = if let Some(path) = var("CODEX_PATH") {
+    let mut child = def.clone();
+    child.env = Some(spec.env_set.clone());
+    super::version::run_version(&path, &child, "codex-cli", cwd).await?
+  } else {
+    super::adapter_info::read_adapter_info(&spec.binary, def).await?.engine?.version?
+  };
+  let home = var("CODEX_HOME").map(|s| cwd.join(s)).unwrap_or_else(|| crate::store::data_dir::home_dir().join(".codex"));
+  Some(CodexRuntime { version: semver::Version::parse(&version).ok()?, home })
 }
 
 #[cfg(test)]

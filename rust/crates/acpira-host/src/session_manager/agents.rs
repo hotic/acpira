@@ -170,7 +170,9 @@ impl SessionManager {
       // A session still starting defers its picks (`defer_pick`): the parameter joins them, checked when they replay
       let apply = s.status() != SessionStatus::Ready
         || s.agent_controls().options.iter().any(|c| c.id == id && c.value.as_deref() != Some(wanted.as_str()) && c.options.iter().any(|o| o.id == wanted));
-      if apply && let Err(e) = s.select_config(id.clone(), wanted.clone()).await {
+      if crate::acp::vendors::codex_persistent::requested(crate::acp::vendors::Vendor::of(self.registry().protocol_id(&s.agent)), &id, &wanted) {
+        s.select_config(id, wanted).await?;
+      } else if apply && let Err(e) = s.select_config(id.clone(), wanted.clone()).await {
         self.log(&format!("setConfig {id}={wanted} after {config_id} failed: {e}"));
       }
     }
@@ -373,9 +375,7 @@ impl SessionManager {
     }
     let Some(me) = self.me.upgrade() else { return };
     tokio::spawn(async move {
-      let agent = SELF_AGENT_ID.to_owned();
-      let commands = me.known_commands(&agent).await;
-      me.emit(HostMsg::Controls { controls: me.builtin_controls(None), shapes: me.model_shapes(&agent), commands, agent, cwd: None });
+      me.emit(me.page_controls(SELF_AGENT_ID, false, None).await);
       for s in me.live_sessions() {
         if s.agent != SELF_AGENT_ID {
           s.refresh_host_sidekick().await;
@@ -387,9 +387,11 @@ impl SessionManager {
   /// The built-in agent's configOptions as a new session of it gets them. They follow from its settings
   /// (`providers.json`), so they are worked out from the file rather than remembered from a session or probe that read
   /// an older one: a model added or switched off shows everywhere at once
-  fn builtin_controls(&self, settings: Option<&TurnSettings>) -> Vec<ConfigControl> {
+  fn builtin_controls(&self, settings: Option<&TurnSettings>, from: Option<&str>) -> SessionControls {
     use acpira_agent::acp::{Offers, SessionState, config_options};
-    let config = acpira_agent::config::ConfigCache::new(self.data_root()).get();
+    use acpira_agent::config::ConfigCache;
+    let root = self.data_root();
+    let config = from.and_then(|m| ConfigCache::of_client(root.clone(), m)).unwrap_or_else(|| ConfigCache::new(root)).get();
     // Preview the picked model's speed control: the provider default can offer boolean Fast or no speed at all.
     let st = SessionState { model: settings.and_then(|s| s.config.get("model")).cloned(), approval: config.approval(), ..Default::default() };
     // The capabilities the engine's initialize declares (`transport/process.rs`), so the preview has the live shape
@@ -397,13 +399,32 @@ impl SessionManager {
     let mut controls = SessionControls::default();
     crate::acp::transcript::normalize::apply_config_options(&mut controls, &options);
     acpira_shared::model_sources::apply_model_sources(SELF_AGENT_ID, &mut controls.options, &Default::default());
-    controls.options
+    controls
+  }
+
+  /// A settings read and a provider-save push must give the persona picker the same model list and parameters.
+  pub(crate) async fn page_controls(self: &Arc<Self>, agent: &str, fresh: bool, cwd: Option<String>) -> HostMsg {
+    // A manual refresh also probes the CLI for the inventory's version and health.
+    let probed = if fresh { Some(self.probe_controls(agent).await) } else { None };
+    let commands = self.known_commands(agent).await;
+    let (controls, shapes) = if agent == SELF_AGENT_ID {
+      // One provider snapshot covers every model, even a never-used one or one whose levels were switched off.
+      let c = self.builtin_controls(None, None);
+      (c.options, Some(c.model_params))
+    } else {
+      let options = match probed {
+        Some(options) => options,
+        None => self.known_controls(agent).await,
+      };
+      (options, self.model_shapes(agent))
+    };
+    HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
   }
 
   /// The configOptions an agent offered most recently
   pub async fn known_controls(&self, agent: &str) -> Vec<ConfigControl> {
     if agent == SELF_AGENT_ID {
-      return self.builtin_controls(None);
+      return self.builtin_controls(None, None).options;
     }
     if let Some(p) = self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()) {
       return p.options.clone();
@@ -414,7 +435,9 @@ impl SessionManager {
         Some(l) => l.agent_controls().options,
         None => self.deps.store.load_controls(&s.id).await.map(|c| c.options).unwrap_or_default(),
       };
-      crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent)).tidy_controls(&mut options);
+      let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
+      vendor.tidy_controls(&mut options);
+      crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
       if !options.is_empty() {
         return options;
       }
@@ -424,7 +447,7 @@ impl SessionManager {
 
   /// The CLIs a host-owned sidekick can run in (`acp/session/host_sidekick.rs`): every agent that is on and found, with
   /// the model select its probe, a live session or one of its newest records showed
-  pub async fn sidekick_sources(&self) -> Vec<crate::acp::session::host_sidekick::SidekickSource> {
+  pub async fn sidekick_sources(&self, from: Option<&str>) -> Vec<crate::acp::session::host_sidekick::SidekickSource> {
     // Records to open per agent before giving up on it: older ones are not worth the reads
     const RECORDS: usize = 3;
     let index = self.state.lock().index.clone();
@@ -433,14 +456,16 @@ impl SessionManager {
       if a.disabled == Some(true) || a.available == Some(false) {
         continue;
       }
-      // The built-in agent's list comes from its settings, never from an older record
-      let builtin = a.id == SELF_AGENT_ID;
-      let mut options = if builtin {
-        self.builtin_controls(None)
-      } else {
-        self.state.lock().probed.get(&a.id).map(|p| p.options.clone()).unwrap_or_default()
-      };
-      for s in index.iter().filter(|s| s.agent == a.id && !builtin).take(RECORDS) {
+      // The built-in agent's models and parameters come from the sender's settings, not from a previous session.
+      if a.id == SELF_AGENT_ID {
+        let controls = self.builtin_controls(None, from);
+        if let Some(model) = controls.options.into_iter().find(|o| is_model_control(o) && !o.options.is_empty()) {
+          out.push(crate::acp::session::host_sidekick::SidekickSource { shapes: Some(controls.model_params), agent: a.id, name: a.name, model });
+        }
+        continue;
+      }
+      let mut options = self.state.lock().probed.get(&a.id).map(|p| p.options.clone()).unwrap_or_default();
+      for s in index.iter().filter(|s| s.agent == a.id).take(RECORDS) {
         if options.iter().any(is_model_control) {
           break;
         }
@@ -485,6 +510,7 @@ impl SessionManager {
     let vendor = crate::acp::vendors::Vendor::of(st.registry.protocol_id(agent));
     for opts in shapes.values_mut() {
       vendor.tidy_controls(opts);
+      crate::acp::vendors::codex_persistent::hide_cached(vendor, opts);
     }
     let arc = Arc::new(shapes);
     st.shapes_cache.insert(agent.to_owned(), arc.clone());
@@ -511,7 +537,7 @@ impl SessionManager {
   /// agent's from its settings), and the modes a stored session showed (protocol modes are never probed)
   pub(super) async fn known_start_controls(&self, agent: &str, settings: Option<&TurnSettings>) -> SessionControls {
     let probed = if agent == SELF_AGENT_ID {
-      Some(self.builtin_controls(settings))
+      Some(self.builtin_controls(settings, None).options)
     } else {
       self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()).map(|p| p.options.clone())
     };
@@ -541,6 +567,7 @@ impl SessionManager {
     let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
     vendor.tidy_modes(&mut out.modes);
     vendor.tidy_controls(&mut out.options);
+    crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut out.options);
     out
   }
 

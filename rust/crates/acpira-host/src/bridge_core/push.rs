@@ -2,7 +2,6 @@
 
 use acpira_shared::protocol::HostMsg;
 use acpira_shared::session_patch::{Delivery, DiffOptions};
-use acpira_shared::session_window::VIEW_WINDOW_BYTES;
 
 use super::{BATCH_WINDOW, BridgeCore};
 
@@ -58,7 +57,7 @@ impl BridgeCore {
     let next = parts.as_ref().filter(|_| self.patches.load(std::sync::atomic::Ordering::Acquire));
     let options = DiffOptions { text_appends: self.text_appends.load(std::sync::atomic::Ordering::Acquire) };
     let delivery = match next {
-      Some(next) if self.window.load(std::sync::atomic::Ordering::Acquire) => sent.deliver_window_with_options(next, VIEW_WINDOW_BYTES, options),
+      Some(next) if self.window.load(std::sync::atomic::Ordering::Acquire) => sent.deliver_window_with_options(next, self.window_bytes(), options),
       next => sent.deliver_with_options(next, options),
     };
     let evicted = sent.take_evicted();

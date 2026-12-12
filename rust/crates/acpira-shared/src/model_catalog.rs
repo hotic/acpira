@@ -175,6 +175,19 @@ impl CatalogFile {
   }
 }
 
+/// Decode only the first-party providers from the HTTP response. The other provider trees, including
+/// reseller copies of the same models, can be much larger than the catalogue the engine keeps.
+pub fn parse_models_dev(text: &str, fetched_at: &str, etag: Option<String>) -> serde_json::Result<CatalogFile> {
+  let providers: HashMap<String, &serde_json::value::RawValue> = serde_json::from_str(text)?;
+  let mut selected = serde_json::Map::new();
+  for &vendor in VENDORS {
+    if let Some(raw) = providers.get(vendor) {
+      selected.insert(vendor.to_owned(), serde_json::from_str(raw.get())?);
+    }
+  }
+  Ok(trim_models_dev(&Value::Object(selected), fetched_at, etag))
+}
+
 /// The catalogue subset of models.dev's `api.json`: first-party vendors, reasoning options, limits, tool calling, image
 /// input and list prices
 pub fn trim_models_dev(api: &Value, fetched_at: &str, etag: Option<String>) -> CatalogFile {
@@ -349,6 +362,16 @@ mod tests {
       "openrouter": { "models": { "gemini-3.8-flash": { "name": "x", "reasoning_options": [{ "type": "effort", "values": ["max"] }] } } }
     });
     Catalog::new(trim_models_dev(&api, "2026-09-26T00:00:00Z", None))
+  }
+
+  #[test]
+  fn decoding_a_download_preserves_vendor_priority_and_checks_the_whole_document() {
+    let raw = r#"{"unlisted":{"models":{"r":{}}},"openai":{"models":{"z":{"name":"Z"},"x":{}}},
+      "anthropic":null,"deepseek":{"models":{"x":{"tool_call":true,"cost":{"input":0,"output":1}}}}}"#;
+    let etag = Some("tag".to_owned());
+    let expected = trim_models_dev(&serde_json::from_str(raw).unwrap(), "now", etag.clone());
+    assert_eq!(parse_models_dev(raw, "now", etag).unwrap(), expected);
+    assert!(parse_models_dev(r#"{"openai":{"models":{}},"ignored":[1,]}"#, "now", None).is_err());
   }
 
   #[test]

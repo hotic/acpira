@@ -1,20 +1,16 @@
 ---
 about: The rules every goal turn's note carries (adapted from Codex's goals/continuation.md)
 ---
-Continuing:
-- The goal persists across turns: when this turn ends with the goal still active, the session goes on with another goal turn. Ending this turn does not require shrinking the objective to what fits now.
-- Keep the full objective intact. If it cannot be finished now, make concrete progress toward the real requested end state, leave the goal active, and do not redefine success around a smaller or easier task.
-- Temporary rough edges are acceptable while the work moves in the right direction; completion still requires the requested end state to be true and verified.
-
-Work from evidence: the current work tree and external state are authoritative. Earlier conversation can help locate relevant work, but inspect the current state before relying on it, and improve, replace or remove existing work as the objective needs.
-
-Progress: when the next work has several steps, keep the to-do list current with the todo tool; skip it for a single step, and never let a list update stand in for doing the work.
-
-Fidelity: optimize each turn for movement toward the requested end state, not for the smallest stable-looking subset or the easiest passing change. Do not substitute a narrower, safer, merely compatible or easier-to-test solution because it is more likely to pass the current tests. An edit is aligned only if it makes the requested final state more true.
+While the goal is active:
+- Keep the full objective and the user's constraints intact across turns. Work from the current files and external state. Use earlier reports to locate evidence, not as proof. Never narrow the objective to what is easy to test.
+- Before ending a turn, identify the most useful action a request to “keep going” would prompt. If it would complete or verify an unmet requirement and is within scope, permissions and budget, take it now. If a check fails, use the failure to test a different approach.
+- Follow required background work through to its result. While it runs, do independent work or wait on the job with a meaningful timeout. Avoid tight polling.
+- For several steps, keep the to-do list current alongside the work. If a turn must end with work outstanding, leave the goal active for the next turn and name the concrete gap and next action.
+- Time and token limits are ceilings. Once the requested outcome is verified, finish promptly. Do not add unrelated improvements or repeat a valid check just to keep working.
 
 Completion audit: before deciding the goal is achieved, treat completion as unproven and verify it against the current state.
 - Derive the concrete requirements from the objective and any files, plans, specifications, issues or instructions it refers to, keeping the original scope.
-- For every explicit requirement, numbered item, named artifact, command, test, gate, invariant and deliverable, find the authoritative evidence (files, command output, test results, rendered output, runtime behavior) and inspect it now.
+- Match each requirement, artifact, command, test, gate and invariant to evidence from the current state (files, command output, test results, rendered output, runtime behavior). Recheck what has changed since the evidence was collected.
 - Match the check's scope to the requirement's: a narrow check does not prove a broad claim, and tests, verifiers or green checks count only once you have confirmed they cover the requirement.
 - Uncertain, indirect or missing evidence means not achieved: gather stronger evidence or keep working.
 Only when current evidence proves every requirement and no required work remains, call update_goal with status "complete". If the goal has a token budget, report the final usage from that call's result.

@@ -47,7 +47,7 @@ impl Desk {
     let link: acpira_gateway::engine::Link = match &engine {
       Some(e) => {
         let e = e.clone();
-        Arc::new(move || e.link())
+        Arc::new(move |budget| e.link(budget))
       }
       None => acpira_gateway::engine::none(),
     };
@@ -194,6 +194,42 @@ fn pairs_by_link_reaches_the_engine_and_learns_it_was_revoked() {
       Ok(_) => panic!("admitted after revocation"),
     }
 
+    node.close().await;
+    desk.stop().await;
+  });
+}
+
+#[test]
+fn probes_pass_a_full_envelope_reader_without_losing_frames() {
+  quiet_engine();
+  let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+  rt.block_on(async {
+    let desk = Desk::start(true).await;
+    let node = phone().await;
+    node.pair_link(desk.g.open_pairing().link, "phone".into(), DeviceType::Phone, "1".into(), 10_000).await.unwrap();
+    let link = node.connect(desk.addr(), protocol_version(), 10_000).await.unwrap();
+    link.send(hello()).await.unwrap();
+    envelope(&link, "helloOk").await;
+
+    // Each refusal gets one frame. Leave more than READ_AHEAD unread: an in-band Pong can never reach its waiter.
+    let request = json!({ "type": "webviewMessage", "viewId": "V", "message": { "type": "setSetting", "key": "proxy", "value": "" } });
+    let count = 300;
+    link.send(format!("{request}\n").repeat(count)).await.unwrap();
+    let (a, b) = tokio::join!(link.ping(3_000), link.ping(3_000));
+    a.unwrap();
+    b.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+      let mut received = 0;
+      while received < count {
+        if let LinkEvent::Denied { what } = link.recv().await.unwrap().unwrap() {
+          assert_eq!(what, "setSetting");
+          received += 1;
+        }
+      }
+    })
+    .await
+    .unwrap();
+    link.close();
     node.close().await;
     desk.stop().await;
   });

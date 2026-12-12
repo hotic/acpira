@@ -60,7 +60,7 @@ fn fake_agent() -> Option<PathBuf> {
 /// The gateway's way into `engine`, as acpira-host's `devices::host` gives it
 fn link(engine: &Arc<Engine>) -> Link {
   let e = engine.clone();
-  Arc::new(move || e.link())
+  Arc::new(move |budget| e.link(budget))
 }
 
 /// The phone's view of the link: envelopes in, kept in order, plus the control frames

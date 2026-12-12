@@ -16,7 +16,7 @@
 //! - What stops the continuing: the model's update_goal (complete, blocked, or paused at the user's request), the
 //!   user's stop or a turn that ended waiting for the user (paused: an action rejected, the questions closed), a turn
 //!   that ends outside Agent mode (paused: Plan mode waits for its approval, Raw mode has no tools), [`IDLE_TURNS`]
-//!   continuations in a row without a tool call (blocked: Codex's empty-turn rule), the budget (budget-limited), and a
+//!   continuations in a row without a tool beyond goal or to-do bookkeeping (blocked), the budget (budget-limited), and a
 //!   reopen in a new process (an active goal comes back paused: its run ended with the process). A failed or refused
 //!   turn leaves the goal active: the engine continues only after a turn that ended on its own, so no loop of failing
 //!   turns starts (Codex blocks the goal for that), and a Retry carries the goal on.
@@ -274,8 +274,8 @@ pub fn prepare(name: &str, args: &Value) -> Result<Action, String> {
   crate::goal_data::prepare_call(name, args).map(Action::Goal)
 }
 
-/// What the goal tools answer: Codex's shape (the goal, the tokens left, and on completion the usage to report)
-fn response(g: Option<&Goal>, report: Option<&str>) -> String {
+/// State shared by the goal tools. Only creation and completion add instructions.
+fn response(g: Option<&Goal>) -> Value {
   let goal = g.map(|g| {
     let mut v = json!({ "objective": g.objective, "status": g.status.wire(), "tokensUsed": g.tokens_used, "timeUsedSeconds": g.time_used_ms / 1000 });
     if let Some(b) = g.token_budget {
@@ -283,20 +283,16 @@ fn response(g: Option<&Goal>, report: Option<&str>) -> String {
     }
     v
   });
-  let mut v = json!({ "goal": goal, "remainingTokens": g.and_then(Goal::remaining) });
-  if let Some(r) = report {
-    v["completionBudgetReport"] = json!(r);
-  }
-  v.to_string()
+  json!({ "goal": goal, "remainingTokens": g.and_then(Goal::remaining) })
 }
 
-fn answered(model: String) -> Output {
-  Output { model, is_error: false, content: vec![], raw_output: None }
+fn answered(result: Value) -> Output {
+  Output { model: result.to_string(), is_error: false, content: vec![], raw_output: None }
 }
 
 pub fn run_tool(server: &Server, session: &Session, call: &Call) -> Output {
   match call {
-    Call::Get => answered(response(session.state.lock().goal.as_ref(), None)),
+    Call::Get => answered(response(session.state.lock().goal.as_ref())),
     Call::Create { objective, budget } => change(server, session, false, |st| {
       if let Some(g) = st.goal.as_ref().filter(|g| g.status != Status::Complete) {
         return Output::error(format!(
@@ -306,17 +302,21 @@ pub fn run_tool(server: &Server, session: &Session, call: &Call) -> Output {
       }
       tick(st);
       st.goal = Some(Goal::new(objective, *budget));
-      answered(response(st.goal.as_ref(), None))
+      // A goal created mid-turn has no opening /goal note. Give it the same rules before its first step.
+      let mut result = response(st.goal.as_ref());
+      result["instructions"] = Value::String(session.prompts.text("goal/rules", &st.prompt.variant));
+      answered(result)
     }),
     Call::Update { status } => change(server, session, false, |st| {
       tick(st);
       let Some(g) = st.goal.as_mut() else { return Output::error("Cannot update the goal: this session has no goal.") };
       g.status = *status;
       g.idle_turns = 0;
-      let report = (*status == Status::Complete && (g.token_budget.is_some() || g.time_used_ms >= 1000)).then_some(
-        "Goal achieved. Report the final usage to the user from this result: the tokens used, against the budget when there is one, and the time spent, briefly.",
-      );
-      answered(response(Some(g), report))
+      let mut result = response(Some(g));
+      if *status == Status::Complete && (g.token_budget.is_some() || g.time_used_ms >= 1000) {
+        result["completionBudgetReport"] = json!("Goal achieved. Report the final usage to the user from this result: the tokens used, against the budget when there is one, and the time spent, briefly.");
+      }
+      answered(result)
     }),
   }
 }
@@ -437,7 +437,7 @@ pub enum Outcome {
 }
 
 /// A turn that ran the model ended: its time counts, and an active goal takes the status the end leaves (module doc).
-/// `kind` is the goal command the turn ran, `worked` how many tools other than the goal's it called
+/// `kind` is the goal command the turn ran, `worked` counts tool calls beyond goal and to-do bookkeeping
 pub fn end_turn(server: &Server, session: &Session, kind: Option<Kind>, outcome: Outcome, worked: u64) {
   change(server, session, true, |st| {
     tick(st);

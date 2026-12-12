@@ -959,7 +959,7 @@ mod tests {
     let home = Path::new(me);
     let data = home.join(".acpira");
     let agy = Stand::new(profile("antigravity"), "example-host", "/home/u/proj", &data);
-    let media = format!("{me}/.acpira/plugins/.data/asgard-gateway/agy-sessions/s1/.gemini/antigravity-cli/brain/b1/.system_generated/steps/114/media_0.png");
+    let media = format!("{me}/.acpira/plugins/.data/demo-gateway/agy-sessions/s1/.gemini/antigravity-cli/brain/b1/.system_generated/steps/114/media_0.png");
     let expected = crate::store::data_dir::normalize(Path::new(&media));
     assert_eq!(local_own_path(&agy, &media, home, &data), Some(expected.clone()));
     #[cfg(windows)]

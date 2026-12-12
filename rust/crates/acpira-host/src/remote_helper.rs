@@ -147,9 +147,33 @@ impl Out {
       Ok(v) => Frame::Res { id, ok: Some(v), err: None },
       Err(e) => Frame::Res { id, ok: None, err: Some(e) },
     };
-    if self.chunked.lock().remove(&id)
-      && let Ok(line) = serde_json::to_string(&f)
-    {
+    let line = match serde_json::to_string(&f) {
+      Ok(line) if line.len() <= wire::MAX_LINE => line,
+      Ok(line) => {
+        // Never emit a line over MAX_LINE: the client reader would drop the channel and fail every other session on this host
+        let fallback = Frame::Res {
+          id,
+          ok: None,
+          err: Some(WireError::new(
+            "tooLarge",
+            format!(
+              "response for request {id} is {} bytes, over the {} byte wire limit; if this call modified the host, check host state before retrying",
+              line.len(),
+              wire::MAX_LINE
+            ),
+          )),
+        };
+        serde_json::to_string(&fallback).unwrap_or_default()
+      }
+      Err(e) => {
+        let fallback = Frame::Res { id, ok: None, err: Some(WireError::new("io", format!("response could not be serialized: {e}"))) };
+        serde_json::to_string(&fallback).unwrap_or_default()
+      }
+    };
+    if line.is_empty() {
+      return;
+    }
+    if self.chunked.lock().remove(&id) {
       // Behind the chunks; a full queue cannot block here (this may run on the reader), so it waits on a task
       let bulk = self.bulk.clone();
       tokio::spawn(async move {
@@ -157,7 +181,7 @@ impl Out {
       });
       return;
     }
-    self.frame(&f);
+    let _ = self.ctrl.send(line);
   }
 
   /// Queue bytes as chunks of request `id`; waits while the bulk queue is full (that is the backpressure)

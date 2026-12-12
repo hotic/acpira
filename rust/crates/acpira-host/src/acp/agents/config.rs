@@ -1,7 +1,9 @@
 //! Machine-local agent launch definitions. IDE settings are a one-time migration source only;
 //! every shell on this host subsequently reads the same agents.json.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, bail};
 use serde_json::{Map, Value};
@@ -11,15 +13,50 @@ use crate::acp::agents::registry::{CustomAgentSetting, builtin_def, same_launche
 use crate::platform::command::Os;
 use crate::store::file_lock::{with_file_lock, write_atomic};
 
+// Coarse timestamps and network metadata caches can hide same-size edits.
+const CONTENT_RECHECK: Duration = Duration::from_secs(30);
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+  modified: SystemTime,
+  len: u64,
+  #[cfg(unix)]
+  identity: (u64, u64, i64, i64),
+  #[cfg(windows)]
+  created: Option<SystemTime>,
+}
+
+impl Stamp {
+  fn of(meta: std::fs::Metadata) -> Option<Self> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(Self {
+      modified: meta.modified().ok()?,
+      len: meta.len(),
+      #[cfg(unix)]
+      identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+      #[cfg(windows)]
+      created: meta.created().ok(),
+    })
+  }
+}
+
+struct Verified {
+  stamp: Stamp,
+  at: Instant,
+  // Only parse/schema errors are cached. I/O failures are retried on the next poll.
+  error: Option<String>,
+}
+
 pub struct AgentConfig {
   path: PathBuf,
   value: parking_lot::RwLock<Value>,
-  reload: tokio::sync::Mutex<()>,
+  verified: tokio::sync::Mutex<Option<Verified>>,
 }
 
 impl AgentConfig {
   pub fn new(root: &Path) -> Self {
-    Self { path: root.join("agents.json"), value: parking_lot::RwLock::new(Value::Object(Map::new())), reload: Default::default() }
+    Self { path: root.join("agents.json"), value: parking_lot::RwLock::new(Value::Object(Map::new())), verified: Default::default() }
   }
 
   pub fn path(&self) -> &Path {
@@ -57,8 +94,44 @@ impl AgentConfig {
 
   /// Only a complete, valid replacement changes the registry. Partial editor saves retain the last good definitions.
   pub async fn reload(&self) -> Result<bool> {
-    let _guard = self.reload.lock().await;
-    let value = read(&self.path).await?;
+    self.load(false).await
+  }
+
+  pub(crate) async fn poll(&self) -> Result<bool> {
+    self.load(true).await
+  }
+
+  async fn load(&self, polling: bool) -> Result<bool> {
+    let mut verified = self.verified.lock().await;
+    if polling
+      && let Some(last) = verified.as_ref()
+      && last.at.elapsed() < CONTENT_RECHECK
+      && fs::metadata(&self.path).await.ok().and_then(Stamp::of).as_ref() == Some(&last.stamp)
+    {
+      return match &last.error {
+        Some(error) => Err(anyhow::Error::msg(error.clone())),
+        None => Ok(false),
+      };
+    }
+    *verified = None;
+    let path = self.path.clone();
+    let (stamp, parsed) = tokio::task::spawn_blocking(move || {
+      for _ in 0..2 {
+        // Both stats describe the open file even if an editor renames a replacement over the path mid-read.
+        let mut file = std::fs::File::open(&path)?;
+        let before = file.metadata().ok().and_then(Stamp::of);
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let after = file.metadata().ok().and_then(Stamp::of);
+        if before.is_some() && after.is_some() && before != after {
+          continue;
+        }
+        return Ok((after.filter(|s| before.as_ref() == Some(s)), parse(&bytes)));
+      }
+      bail!("agent definitions changed while being read")
+    }).await??;
+    *verified = stamp.map(|stamp| Verified { stamp, at: Instant::now(), error: parsed.as_ref().err().map(ToString::to_string) });
+    let value = parsed?;
     let mut current = self.value.write();
     if *current == value {
       return Ok(false);
@@ -80,7 +153,7 @@ impl AgentConfig {
 
   /// Set or clear an agent's executable path in agents.json (`None` / empty resets a built-in agent to default discovery)
   pub async fn set_command(&self, agent: &str, command: Option<&str>) -> Result<()> {
-    let _guard = self.reload.lock().await;
+    let mut verified = self.verified.lock().await;
     let trimmed = command.map(str::trim).filter(|s| !s.is_empty());
     let builtin = builtin_def(agent);
     if trimmed.is_none() && builtin.is_none() {
@@ -140,15 +213,19 @@ impl AgentConfig {
       Ok(value)
     })
     .await?;
+    *verified = None;
     *self.value.write() = next;
     Ok(())
   }
 }
 
 pub async fn read(path: &Path) -> Result<Value> {
-  let bytes = fs::read(path).await?;
+  parse(&fs::read(path).await?)
+}
+
+fn parse(bytes: &[u8]) -> Result<Value> {
   let value: Value =
-    serde_json::from_slice(&bytes).map_err(|e| anyhow::anyhow!("invalid JSON at line {}, column {}", e.line(), e.column()))?;
+    serde_json::from_slice(bytes).map_err(|e| anyhow::anyhow!("invalid JSON at line {}, column {}", e.line(), e.column()))?;
   let Some(entries) = value.as_object() else { bail!("expected an object of agent definitions") };
   for (id, raw) in entries {
     // Do not include serde's value-bearing error: an env value may contain a credential.
@@ -208,6 +285,56 @@ mod tests {
     y.unwrap();
     b.initialize(Some(json!({"devin": {"command": "wrong"}}))).await.unwrap();
     assert_eq!(b.snapshot(), json!({}));
+  }
+
+  #[tokio::test]
+  async fn poll_skips_verified_reads_and_recovers_after_missing_or_invalid_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = AgentConfig::new(dir.path());
+    cfg.initialize(None).await.unwrap();
+    let original = Instant::now() - Duration::from_secs(1);
+    cfg.verified.lock().await.as_mut().unwrap().at = original;
+    assert!(!cfg.poll().await.unwrap());
+    assert_eq!(cfg.verified.lock().await.as_ref().unwrap().at, original);
+
+    fs::remove_file(cfg.path()).await.unwrap();
+    assert!(cfg.poll().await.is_err());
+    assert!(cfg.verified.lock().await.is_none());
+    fs::write(cfg.path(), br#"{"x":{"command":"one"}}"#).await.unwrap();
+    assert!(cfg.poll().await.unwrap());
+    fs::write(cfg.path(), b"{broken").await.unwrap();
+    let error = cfg.poll().await.unwrap_err().to_string();
+    cfg.verified.lock().await.as_mut().unwrap().at = original;
+    assert_eq!(cfg.poll().await.unwrap_err().to_string(), error);
+    assert_eq!(cfg.verified.lock().await.as_ref().unwrap().at, original);
+    assert_eq!(cfg.snapshot()["x"]["command"], "one");
+    fs::write(cfg.path(), br#"{"x":{"command":"two"}}"#).await.unwrap();
+    assert!(cfg.poll().await.unwrap());
+
+    // Simulate storage returning the same metadata for different bytes until a content recheck.
+    fs::write(cfg.path(), br#"{"x":{"command":"six"}}"#).await.unwrap();
+    let stale = Stamp::of(fs::metadata(cfg.path()).await.unwrap()).unwrap();
+    *cfg.verified.lock().await = Some(Verified { stamp: stale, at: original, error: None });
+    assert!(!cfg.poll().await.unwrap());
+    cfg.verified.lock().await.as_mut().unwrap().at = Instant::now() - CONTENT_RECHECK;
+    assert!(cfg.poll().await.unwrap());
+    assert_eq!(cfg.snapshot()["x"]["command"], "six");
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn poll_sees_same_mtime_and_length_atomic_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = AgentConfig::new(dir.path());
+    fs::write(cfg.path(), br#"{"x":{"command":"one"}}"#).await.unwrap();
+    assert!(cfg.poll().await.unwrap());
+    let modified = fs::metadata(cfg.path()).await.unwrap().modified().unwrap();
+    let next = dir.path().join("next");
+    fs::write(&next, br#"{"x":{"command":"two"}}"#).await.unwrap();
+    std::fs::File::open(&next).unwrap().set_modified(modified).unwrap();
+    fs::rename(next, cfg.path()).await.unwrap();
+    assert!(cfg.poll().await.unwrap());
+    assert_eq!(cfg.snapshot()["x"]["command"], "two");
   }
 
   #[test]

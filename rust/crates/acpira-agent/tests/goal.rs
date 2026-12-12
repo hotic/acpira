@@ -173,6 +173,25 @@ async fn continuations_without_a_tool_call_block_the_goal() {
 }
 
 #[tokio::test]
+async fn a_checklist_alone_cannot_keep_a_goal_running() {
+  let (h, server, sid) = setup().await;
+  control(&h, &sid, "set", Some("inspect the file")).await.unwrap();
+  let todos = json!([{ "content": "Inspect a.txt", "status": "in_progress" }]);
+  // Two idle turns, then real work with a to-do rider resets the count. Only the final three are consecutive.
+  let calls = ["todo", "get_goal", "read", "todo", "get_goal", "functions.todo"];
+  for (i, name) in calls.into_iter().enumerate() {
+    let args = match name {
+      "read" => json!({ "path": "a.txt", "todos": todos }),
+      "get_goal" => json!({}),
+      _ => json!({ "todos": todos }),
+    };
+    server.push(mock::tools(&[(&format!("c{i}"), name, args)])).push(mock::text("Checking."));
+    prompt(&h, &sid, "/goal continue").await;
+    assert_eq!(last_status(&h), if i + 1 == calls.len() { "blocked" } else { "active" }, "after {name} at {i}");
+  }
+}
+
+#[tokio::test]
 async fn a_stop_pauses_the_goal_and_a_rejected_action_too() {
   let (h, server, sid) = setup().await;
   server.push(Reply::Hang);
@@ -208,6 +227,9 @@ async fn a_spent_budget_limits_the_goal_and_tells_the_turn_to_wrap_up() {
   let created = messages(&server, 1);
   let created: Value = serde_json::from_str(created.last().unwrap()["content"].as_str().unwrap()).unwrap();
   assert_eq!((created["goal"]["status"].as_str(), created["remainingTokens"].as_u64()), (Some("active"), Some(150)), "{created}");
+  // Even a goal that runs out of budget in its first turn sees the audits before any continuation.
+  let rules = created["instructions"].as_str().unwrap();
+  assert!(rules.contains("Completion audit") && rules.contains("Blocked audit"));
   // Two calls later the budget is spent: the next call is told to wrap up, behind the round's results
   let msgs = messages(&server, 3);
   let n = msgs.len();
@@ -244,7 +266,9 @@ async fn a_goal_met_in_the_call_that_spent_its_budget_is_not_told_to_wrap_up() {
   let msgs = messages(&server, 2);
   let last = msgs.last().unwrap();
   assert_eq!(last["role"], "tool", "{last}");
-  assert!(last["content"].as_str().unwrap().contains("\"status\":\"complete\""), "{last}");
+  let result: Value = serde_json::from_str(last["content"].as_str().unwrap()).unwrap();
+  assert_eq!(result["goal"]["status"], "complete");
+  assert!(result["completionBudgetReport"].is_string() && result.get("instructions").is_none());
   assert!(!msgs.iter().any(|m| m["content"].as_str().is_some_and(|c| c.contains("reached its token budget"))));
   assert_eq!(last_status(&h), "complete");
 }

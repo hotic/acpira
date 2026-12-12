@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use acpira_shared::composer_controls::{is_model_config_control, is_reasoning_select};
 use acpira_shared::model_catalog::parse_level;
-use acpira_shared::subagents::{RelayMode, SubagentPersona};
+use acpira_shared::subagents::{RelayMode, SIDEKICK_ID, SubagentPersona};
 use acpira_shared::transcript::{ConfigControl, ControlType, SessionControls};
 
 use super::{BYPASS_MODES, MODE_KEYS, MODEL_KEYS, READ_ONLY_MODES};
@@ -216,25 +216,58 @@ pub(super) fn running_controls(opened: &Value) -> (Option<String>, Option<String
   (current_name(opened.get("configOptions"), &MODEL_KEYS), find_effort(opened.get("configOptions")).and_then(value_name))
 }
 
-/// Set the model first, then effort and speed against the new model's options. An unavailable or refused pick is noted.
-pub(super) async fn relay_controls(proc: &AgentProcess, sid: &str, opened: &mut Value, persona: &SubagentPersona, notes: &mut Vec<String>) {
+/// A sidekick pick is a model id, including its source. Neither a matching name nor the current model can stand in.
+async fn set_sidekick_model(proc: &AgentProcess, sid: &str, opened: &mut Value, persona: &SubagentPersona, pick: &str, from: Option<&str>) -> anyhow::Result<()> {
+  let context = || format!("Sidekick could not use model {pick:?} in {}. No replacement model was run. Pick a model from this session's sources.", persona.agent);
+  let model = find_option(opened.get("configOptions"), &MODEL_KEYS).ok_or_else(|| anyhow::anyhow!("{} The CLI did not offer a model picker.", context()))?;
+  let builtin = persona.agent == crate::acp::agents::registry::SELF_AGENT_ID;
+  // An external CLI can echo an unknown config value without using it. Require an exact advertised option.
+  if !builtin && !option_values(model).iter().any(|(id, _)| id == pick) {
+    anyhow::bail!("{} The CLI does not offer this model.", context());
+  }
+  // A reused built-in child can still hold the previous sender's settings. Its setter validates the exact id.
+  if builtin || model["currentValue"].as_str() != Some(pick) {
+    let mut params = json!({ "sessionId": sid, "configId": model["id"], "value": pick });
+    if builtin {
+      params["_meta"][acpira_agent::acp::CLIENT_SETTINGS_META] = json!(from);
+    }
+    let result = proc.request("session/set_config_option", params).await.map_err(|e| anyhow::anyhow!("{} {e}", context()))?;
+    let confirmed = find_option(result.get("configOptions"), &MODEL_KEYS).and_then(|o| o["currentValue"].as_str());
+    if confirmed != Some(pick) {
+      anyhow::bail!("{} The CLI did not confirm the requested model.", context());
+    }
+    opened["configOptions"] = result["configOptions"].clone();
+  }
+  Ok(())
+}
+
+/// Set the model first, then effort and speed against its options. Only a session-selected model is a strict pick.
+pub(super) async fn relay_controls(proc: &AgentProcess, sid: &str, opened: &mut Value, round: &super::Round, notes: &mut Vec<String>) -> anyhow::Result<()> {
+  let persona = &round.persona;
+  // Persistent budgets are per root turn. Never reinterpret a stale persona pick as ordinary effort.
+  if persona.agent == "codex" && persona.effort.as_deref().is_some_and(|e| e.trim().eq_ignore_ascii_case("persistent")) {
+    anyhow::bail!(crate::acp::vendors::codex_persistent::unavailable());
+  }
   if let Some(m) = &persona.model {
-    match pick_option(opened.get("configOptions"), &MODEL_KEYS, m) {
-      Some((id, value)) => {
-        if let Err(e) = set_config(proc, sid, opened, &id, &value).await {
-          notes.push(format!("model {m:?} was refused ({e}); the CLI's default model runs"));
+    if persona.id == SIDEKICK_ID {
+      set_sidekick_model(proc, sid, opened, persona, m, round.settings_from.as_deref()).await?;
+    } else {
+      match pick_option(opened.get("configOptions"), &MODEL_KEYS, m) {
+        Some((id, value)) => {
+          if let Err(e) = set_config(proc, sid, opened, &id, &value).await {
+            notes.push(format!("model {m:?} was refused ({e}); the CLI's default model runs"));
+          }
         }
-      }
-      // The list is the one the session last answered with: a model added to the CLI since (a provider edited while
-      // the thread lives) is not on it yet, so the stored value is tried as it is before giving up on it
-      None => {
-        let select = find_option(opened.get("configOptions"), &MODEL_KEYS).and_then(|o| o.get("id").and_then(Value::as_str)).map(str::to_owned);
-        let set = match select {
-          Some(id) => set_config(proc, sid, opened, &id, m).await.is_ok(),
-          None => false,
-        };
-        if !set {
-          notes.push(format!("{} offers no model matching {m:?}; the model it was on runs", persona.agent));
+        // A model added while the thread lives may be absent from the last list; try its stored value directly.
+        None => {
+          let select = find_option(opened.get("configOptions"), &MODEL_KEYS).and_then(|o| o.get("id").and_then(Value::as_str)).map(str::to_owned);
+          let set = match select {
+            Some(id) => set_config(proc, sid, opened, &id, m).await.is_ok(),
+            None => false,
+          };
+          if !set {
+            notes.push(format!("{} offers no model matching {m:?}; the model it was on runs", persona.agent));
+          }
         }
       }
     }
@@ -266,6 +299,7 @@ pub(super) async fn relay_controls(proc: &AgentProcess, sid: &str, opened: &mut 
       None => {}
     }
   }
+  Ok(())
 }
 
 /// A sidekick round's approval level: the caller's, set on the child's own `approval` select (both are the built-in

@@ -5,9 +5,12 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use regex::RegexBuilder;
 use serde_json::{Value, json};
+
+static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
 
 use super::files::{self, Glob};
 use super::{Action, Ctx, Output, budgeted, num_arg, resolve, shown, str_arg};
@@ -121,6 +124,13 @@ fn missing(path: &Path) -> Option<Output> {
 }
 
 pub fn grep(pattern: &str, path: &Path, include: Option<&str>, context: usize, ctx: &Ctx) -> Output {
+  grep_cancellable(pattern, path, include, context, ctx, &NEVER_CANCEL)
+}
+
+pub fn grep_cancellable(pattern: &str, path: &Path, include: Option<&str>, context: usize, ctx: &Ctx, cancel: &AtomicBool) -> Output {
+  if cancel.load(Ordering::Relaxed) {
+    return Output::error("Cancelled.");
+  }
   if let Some(e) = missing(path) {
     return e;
   }
@@ -137,12 +147,17 @@ pub fn grep(pattern: &str, path: &Path, include: Option<&str>, context: usize, c
   let (base, files, cut) = if path.is_file() {
     (path.parent().unwrap_or(path).to_path_buf(), vec![path.file_name().unwrap_or_default().to_string_lossy().into_owned()], false)
   } else {
-    let (f, cut) = files::list(path, MAX_FILES);
+    let Some((f, cut)) = files::list_cancellable(path, MAX_FILES, cancel) else {
+      return Output::error("Cancelled.");
+    };
     (path.to_path_buf(), f, cut)
   };
   let mut out = String::new();
   let (mut count, mut in_files, mut more) = (0usize, 0usize, false);
   'files: for rel in &files {
+    if cancel.load(Ordering::Relaxed) {
+      return Output::error("Cancelled.");
+    }
     if include.as_ref().is_some_and(|g| !g.matches(rel)) {
       continue;
     }
@@ -222,6 +237,13 @@ fn around(out: &mut String, lines: &[&str], hits: &[usize], context: usize) {
 }
 
 pub fn glob(pattern: &str, path: &Path, ctx: &Ctx) -> Output {
+  glob_cancellable(pattern, path, ctx, &NEVER_CANCEL)
+}
+
+pub fn glob_cancellable(pattern: &str, path: &Path, ctx: &Ctx, cancel: &AtomicBool) -> Output {
+  if cancel.load(Ordering::Relaxed) {
+    return Output::error("Cancelled.");
+  }
   if let Some(e) = missing(path) {
     return e;
   }
@@ -230,15 +252,17 @@ pub fn glob(pattern: &str, path: &Path, ctx: &Ctx) -> Output {
     Ok(g) => g,
     Err(e) => return Output::error(e),
   };
-  let (files, _) = files::list(path, MAX_FILES);
-  let mut hits: Vec<(std::time::SystemTime, String)> = files
-    .iter()
-    .filter(|f| g.matches(f))
-    .map(|f| {
-      let abs = path.join(f);
-      (std::fs::metadata(&abs).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), shown(&abs, &ctx.cwd))
-    })
-    .collect();
+  let Some((files, _)) = files::list_cancellable(path, MAX_FILES, cancel) else {
+    return Output::error("Cancelled.");
+  };
+  let mut hits: Vec<(std::time::SystemTime, String)> = Vec::new();
+  for (i, f) in files.iter().filter(|f| g.matches(f)).enumerate() {
+    if i & 31 == 0 && cancel.load(Ordering::Relaxed) {
+      return Output::error("Cancelled.");
+    }
+    let abs = path.join(f);
+    hits.push((std::fs::metadata(&abs).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), shown(&abs, &ctx.cwd)));
+  }
   if hits.is_empty() {
     return Output { model: "No files found.".into(), is_error: false, content: vec![], raw_output: Some(json!({ "files": 0 })) };
   }
@@ -253,6 +277,13 @@ pub fn glob(pattern: &str, path: &Path, ctx: &Ctx) -> Output {
 }
 
 pub fn list(path: &Path, ignore: &[String], ctx: &Ctx) -> Output {
+  list_cancellable(path, ignore, ctx, &NEVER_CANCEL)
+}
+
+pub fn list_cancellable(path: &Path, ignore: &[String], ctx: &Ctx, cancel: &AtomicBool) -> Output {
+  if cancel.load(Ordering::Relaxed) {
+    return Output::error("Cancelled.");
+  }
   if let Some(e) = missing(path) {
     return e;
   }
@@ -260,7 +291,9 @@ pub fn list(path: &Path, ignore: &[String], ctx: &Ctx) -> Output {
     return Output::error(format!("{} is a file; read it with the read tool", path.display()));
   }
   let ignore: Vec<Glob> = ignore.iter().filter_map(|g| Glob::new(g).ok()).collect();
-  let (files, _) = files::list(path, MAX_FILES);
+  let Some((files, _)) = files::list_cancellable(path, MAX_FILES, cancel) else {
+    return Output::error("Cancelled.");
+  };
   let files: Vec<&String> = files.iter().filter(|f| !ignore.iter().any(|g| g.matches(f))).collect();
   let mut model = format!("{}/\n", shown(path, &ctx.cwd).trim_end_matches('/'));
   // Print each folder the first time a file under it comes up; `files` is sorted, so siblings stay together
@@ -349,5 +382,20 @@ mod tests {
     assert!(g.contains("src/util/b.rs"));
     let l = list(dir.path(), &["*.dat".into()], &c).model;
     assert!(l.contains("  src/\n    a.rs\n    util/\n      b.rs\n") && l.contains("  README.md") && !l.contains("bin.dat"), "{l}");
+  }
+
+  #[tokio::test]
+  async fn search_tools_stop_early_when_cancelled_and_run_via_blocking_pool() {
+    let dir = tempfile::tempdir().unwrap();
+    tree(dir.path());
+    let c = ctx(dir.path());
+    let cancelled = AtomicBool::new(true);
+    assert!(grep_cancellable("todo", dir.path(), None, 0, &c, &cancelled).is_error);
+    assert!(glob_cancellable("**/*.rs", dir.path(), &c, &cancelled).is_error);
+    assert!(list_cancellable(dir.path(), &[], &c, &cancelled).is_error);
+    assert!(files::list_cancellable(dir.path(), 100, &cancelled).is_none());
+
+    let out = Action::Grep { pattern: "(?i)todo".into(), path: dir.path().to_path_buf(), include: None, context: 0 }.run(c).await;
+    assert!(!out.is_error && out.model.starts_with("3 matches in 3 files"), "{}", out.model);
   }
 }

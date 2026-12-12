@@ -238,7 +238,7 @@ impl SessionPolicy for TestPolicy {
     self.claim.as_ref().map(|f| f(session))
   }
 
-  fn sidekick_sources(&self) -> acpira_host::acp::transport::rpc::BoxFuture<Vec<acpira_host::acp::session::host_sidekick::SidekickSource>> {
+  fn sidekick_sources(&self, _from: Option<String>) -> acpira_host::acp::transport::rpc::BoxFuture<Vec<acpira_host::acp::session::host_sidekick::SidekickSource>> {
     let sources = self.sidekick.clone();
     Box::pin(async move { sources })
   }

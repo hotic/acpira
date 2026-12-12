@@ -149,12 +149,12 @@ impl Engine {
 
   /// A wire inside this process (the gateway's devices, `acpira_gateway::engine::Link`): lines to the engine and lines
   /// back, the way back ended by an empty line once the wire is over (a running turn's view may outlive it with a sender)
-  pub fn link(self: &Arc<Self>) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>) {
+  pub fn link(self: &Arc<Self>, budget: acpira_gateway::engine::WindowBudget) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>) {
     let (line_tx, line_rx) = mpsc::unbounded_channel();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     let (engine, end) = (self.clone(), out_tx.clone());
     tokio::spawn(async move {
-      engine.serve(out_tx, line_rx).await;
+      engine.serve_wire(out_tx, line_rx, None, Some(budget)).await;
       let _ = end.send(String::new());
     });
     (line_tx, out_rx)
@@ -217,8 +217,8 @@ impl crate::devices::host::GatewayEngine for Engine {
     Engine::set_hosting(self, on);
   }
 
-  fn link(self: Arc<Self>) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>) {
-    Engine::link(&self)
+  fn link(self: Arc<Self>, budget: acpira_gateway::engine::WindowBudget) -> (mpsc::UnboundedSender<String>, mpsc::UnboundedReceiver<String>) {
+    Engine::link(&self, budget)
   }
 
   fn connections(&self) -> Option<Arc<crate::remote::connections::Connections>> {
@@ -282,9 +282,16 @@ impl Engine {
 
   /// `serve` for a connection to the engine's socket, `from` the process at its other end: a peer's helper, whose SSH
   /// login says where that machine reaches this one from
-  pub async fn serve_from(self: &Arc<Self>, out: mpsc::UnboundedSender<String>, mut lines: mpsc::UnboundedReceiver<String>, from: Option<u32>) -> i32 {
+  pub async fn serve_from(self: &Arc<Self>, out: mpsc::UnboundedSender<String>, lines: mpsc::UnboundedReceiver<String>, from: Option<u32>) -> i32 {
+    self.serve_wire(out, lines, from, None).await
+  }
+
+  async fn serve_wire(
+    self: &Arc<Self>, out: mpsc::UnboundedSender<String>, mut lines: mpsc::UnboundedReceiver<String>, from: Option<u32>,
+    budget: Option<acpira_gateway::engine::WindowBudget>,
+  ) -> i32 {
     let id = self.next_wire.fetch_add(1, Ordering::Relaxed);
-    let mut wire = Wire { id, peer: false, from, engine: self.clone(), me: WireOut { out, closed: Default::default() }, views: HashMap::new() };
+    let mut wire = Wire { id, peer: false, from, budget, engine: self.clone(), me: WireOut { out, closed: Default::default() }, views: HashMap::new() };
     let mut released = self.wires_released.subscribe();
     let code = loop {
       let next = tokio::select! {
@@ -682,6 +689,8 @@ impl Engine {
         "suggestTitle".into(),
         // The built-in agent's sessions a peer drives read the settings that peer keeps here (`remote/host_models.rs`)
         crate::remote::host_models::SET_FEATURE.into(),
+        // A peer can take over a session with the same id (`handOverSession`), carrying queued prompts across
+        crate::session_manager::hosts::HANDOVER_FEATURE.into(),
       ],
       safe_mode: rt.plugins.loaded().safe_mode,
     }
@@ -694,6 +703,7 @@ struct Wire {
   peer: bool,
   /// The process at the other end, where the connection tells (`Engine::serve_from`)
   from: Option<u32>,
+  budget: Option<acpira_gateway::engine::WindowBudget>,
   engine: Arc<Engine>,
   me: WireOut,
   views: HashMap<String, Arc<BridgeCore>>,
@@ -791,6 +801,9 @@ impl Wire {
         let post = Arc::new(move |message: HostMsg| send(SidecarMsg::HostMessage { view_id: vid.clone(), message }));
         // The view reads its own window's facts (workspace, project mode, session scope, blob base)
         let core = runtime.attach_view(host, initial, blob_base.or_else(|| platform.blob_base_of(Some(self.id))), post, Some(self.id));
+        if let Some(budget) = &self.budget {
+          let _ = core.window_budget.set(budget.clone());
+        }
         self.views.insert(view_id, core);
       }
       ShellMsg::DetachView { view_id } => {

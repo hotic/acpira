@@ -1,7 +1,7 @@
 import type { ContextContent, ContextRaw, ContextReport } from './context';
 import type { RemoteAccessOp, RemoteAccessView } from './devices';
 import type { ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost } from './remote';
-import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
+import type { AccountAction, AccountActionVia, AccountInfo, AddAccountVia, AgentId, AgentInfo, AgentInstallProgress, CategoryOp, ConfigControl, Draft, FullDiffSource, GoalAction, ImageDraft, NativeSessionInfo, QuestionAnswers, QueuedPrompt, SessionCategories, SessionSummary, SlashCommand, Turn, TurnSettings } from './transcriptCore';
 import type { SessionView } from './transcript';
 export type { AddAccountVia, AccountActionVia, AccountAction, AgentInstallProgress } from './transcriptCore';
 import type { Appearance, AxisKey } from './appearance';
@@ -452,6 +452,9 @@ export type HostMsg =
   | { type: 'stagedFile'; seq: number; blob?: string; size?: number; error?: ProjectError | string }
   // Reply to sessionMarkdown: the session as Markdown, or why it could not be read
   | { type: 'sessionMarkdown'; seq: number; markdown?: string; error?: string }
+  // Reply to handOverSession: the session's record JSON and any queued prompts, `skipped` when `onlyCopy` found a
+  // host-owned session, or `error` when handover was refused
+  | { type: 'sessionHandOver'; seq: number; record?: string; queued?: QueuedPrompt[]; skipped?: boolean; error?: string }
   // Replies to the desktop tool panel's reads, each echoing its request's seq
   | { type: 'projectDir'; seq: number; entries: ProjectEntry[]; error?: ProjectError | string }
   | { type: 'projectStatus'; seq: number; root?: string; marks: Record<string, GitMark> }
@@ -646,6 +649,8 @@ export type WebviewMsg =
   // "Copy as Markdown": the export's Markdown as text, nothing written; answered with a `sessionMarkdown` message echoing seq.
   // `format` asks for another export's content instead (a device saves it itself); an older engine answers Markdown
   | { type: 'sessionMarkdown'; id: string; seq: number; format?: ExportFormat }
+  // Peer request to a host engine: hand this session's ownership to the asking machine as a standby copy (`copyOf`)
+  | { type: 'handOverSession'; id: string; seq: number; machine: string; name: string; force?: boolean; onlyCopy?: boolean }
   // Rebind the session to this account (also becomes the agent's default account)
   | { type: 'selectAccount'; sessionId?: string; id: string }
   // A session id routes chat account actions to its owning SSH engine; settings omit it and stay local.
@@ -673,8 +678,9 @@ export type WebviewMsg =
   // Drop the agent process and resume the same native session instead (prompts keep failing on the live connection)
   | { type: 'reconnect'; sessionId?: string }
   // SessionView.canTakeOver: end the other sidecar's agent that holds the native session lock, then start over like retry; on a
-  // read-only copy of a session another engine has open, ask that engine to hand it over and open it here
-  | { type: 'takeOverSession'; sessionId?: string }
+  // read-only copy of a session another engine has open, ask that engine to hand it over and open it here. `local`: take a
+  // host-run SSH session over onto this computer with the same id
+  | { type: 'takeOverSession'; sessionId?: string; local?: boolean }
   // Follow / stop following one subagent's transcript (the `subagent` message stream); per viewer, one at a time
   | { type: 'observeSubagent'; sessionId: string; subagentId: string }
   | { type: 'unobserveSubagent'; sessionId: string; subagentId: string }

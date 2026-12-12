@@ -12,7 +12,7 @@ mod changes;
 mod dispatch;
 mod export;
 mod fork;
-mod hosts;
+pub(crate) mod hosts;
 mod idle;
 mod leases;
 mod library;
@@ -273,13 +273,11 @@ struct Trash {
 }
 
 /// Summary and live list-dot metadata for one session, used to skip redundant `emit_sessions` / `own_live` rebuilds.
-#[derive(PartialEq)]
 struct SessionListSig {
   summary: SessionSummary,
   marks: (Option<SummaryState>, bool),
   live: Option<SessionLive>,
   wake_at: Option<i64>,
-  completed_at: Option<i64>,
 }
 
 /// Last observed per-session metadata from `process_change`, so streaming chunks that leave summary, controls,
@@ -817,7 +815,7 @@ fn session_id_of(m: &WebviewMsg) -> Option<String> {
     | W::Retry { session_id }
     | W::RetryTurn { session_id }
     | W::Reconnect { session_id }
-    | W::TakeOverSession { session_id }
+    | W::TakeOverSession { session_id, .. }
     | W::OpenInEditor { session_id } => session_id.clone(),
     W::Permission { session_id, .. }
     | W::Answer { session_id, .. }

@@ -2,9 +2,8 @@ import type { ConfigControl, SessionOption } from './transcriptCore';
 import type { ModelFamily, ModelVariant } from './models';
 import { groupModels } from './models';
 
-// Ultra is the tier past Max: Codex's real reasoning_effort value ("maximum reasoning with automatic task delegation"), and
-// on Claude the host's level for ultracode (xhigh + dynamic workflow orchestration), appended by the engine
-const LEVELS = ['None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Ultra', 'Thinking'];
+// Display Codex's long-task mode before Ultra (automatic delegation). Claude's host-made Ultra uses the same slot.
+const LEVELS = ['None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Persistent', 'Ultra', 'Thinking'];
 const REASONING_IDS = /^(reasoning_effort|thought_level|thinking|thinking_level)$/;
 
 function compact(value: string): string {

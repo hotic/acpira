@@ -538,6 +538,12 @@ impl HostMirror {
     *self.busy.write() = Some(hook);
   }
 
+  /// Clear retirement suppression when this machine explicitly reclaims an id it previously handed off
+  pub fn reclaim(&self, id: &str) {
+    self.retiring.lock().remove(id);
+    self.state.lock().synced.retain(|(_, sid), _| sid != id);
+  }
+
   fn is_busy(&self, id: &str) -> bool {
     let hook = self.busy.read().clone();
     hook.is_some_and(|f| f(id))

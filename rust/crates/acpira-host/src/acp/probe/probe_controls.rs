@@ -69,7 +69,9 @@ pub async fn probe_agent_controls(
     let mut controls = SessionControls::default();
     init_controls(&mut controls, r.get("modes"), r.get("configOptions"));
     crate::acp::vendors::Vendor::of(def.protocol_id()).tidy_modes(&mut controls.modes);
-    refine_controls(def.protocol_id(), &mut controls.options, &read_model_facts(def, cwd).await);
+    let mut facts = read_model_facts(def, cwd).await;
+    facts.persistent = crate::acp::vendors::codex_persistent::Catalog::read(proc.codex.as_ref()).await;
+    refine_controls(def.protocol_id(), &mut controls.options, &facts);
     let summary: Vec<String> = controls.options.iter().map(|o| format!("{}({})", o.id, o.options.len())).collect();
     log(&format!("probe {}: session/new ok · options {}", def.command, if summary.is_empty() { "-".into() } else { summary.join(" ") }));
     Ok::<_, anyhow::Error>(ProbeResult { options: controls.options, runtime: runtime_info_of(&proc.init) })

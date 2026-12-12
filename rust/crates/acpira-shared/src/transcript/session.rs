@@ -64,6 +64,9 @@ pub struct SessionSummary {
   /// Only beside `Working` and `Waiting`: the turn in flight for a surface outside the transcript (`live_of`)
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub live: Option<SessionLive>,
+  /// True when the session lives on a connected SSH host's engine rather than this engine (`host_summaries`); never stored
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub remote_run: Option<bool>,
 }
 
 /// A turn in flight as a surface outside the transcript shows it (a phone's lock screen or status bar): how long it
@@ -448,6 +451,10 @@ pub struct SessionView {
   /// Set when this virtual session view is supplied by a plugin runtime (`view/set`), never persisted
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub plugin_view: Option<crate::plugins::PluginSessionView>,
+  /// True on a standby copy of a session owned by another machine (`AcpSession::standby`): a peer whose agent runs
+  /// locally takes it over here on send instead of promoting it on the SSH host
+  #[serde(default, skip_serializing_if = "is_false")]
+  pub standby_copy: bool,
   pub created_at: String,
   pub updated_at: String,
 }

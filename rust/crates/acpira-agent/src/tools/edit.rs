@@ -259,8 +259,18 @@ fn unique_trimmed_match(content: &str, old: &str) -> Option<(usize, usize)> {
 /// Write every change. A file that changed while the card waited gets its edits again, applied to what it holds now;
 /// nothing is written unless every file still takes them, and a write that fails puts back the files written before it
 pub fn run(files: Vec<Change>, ctx: &Ctx) -> Output {
+  static NEVER_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+  run_cancellable(files, ctx, &NEVER_CANCEL)
+}
+
+/// Like `run`, checking `cancel` before committing any file to disk; once writing begins, every file finishes or rolls back
+pub fn run_cancellable(files: Vec<Change>, ctx: &Ctx, cancel: &std::sync::atomic::AtomicBool) -> Output {
+  use std::sync::atomic::Ordering;
   let mut ready: Vec<Change> = vec![];
   for c in files {
+    if cancel.load(Ordering::Relaxed) {
+      return Output::error("Cancelled before writing; no file was changed.");
+    }
     let current = match read_text(&c.path) {
       Ok(x) => x,
       Err(e) => return Output::error(e),
@@ -275,6 +285,9 @@ pub fn run(files: Vec<Change>, ctx: &Ctx) -> Output {
       now => (now.or(c.before), c.after),
     };
     ready.push(Change { path: c.path, before, after, edits: c.edits, protected: false });
+  }
+  if cancel.load(Ordering::Relaxed) {
+    return Output::error("Cancelled before writing; no file was changed.");
   }
   for (k, c) in ready.iter().enumerate() {
     let failed = match c.path.parent().map(std::fs::create_dir_all) {

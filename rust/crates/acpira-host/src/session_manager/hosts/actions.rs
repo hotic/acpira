@@ -81,7 +81,10 @@ impl SessionManager {
     }
     let mut best: std::collections::HashMap<String, (SummaryRank, SessionHit)> = std::collections::HashMap::new();
     while let Some(Ok((alias, up, found))) = tasks.join_next().await {
-      for hit in found.into_iter().filter(|h| !self.locally_owned(&h.id)) {
+      for mut hit in found.into_iter().filter(|h| !self.locally_owned(&h.id)) {
+        if let Some(s) = &mut hit.summary {
+          s.remote_run = Some(true);
+        }
         let rank = hit.summary.as_ref().map_or_else(|| fallback_rank(up, &alias), |s| summary_rank(s, up, &alias));
         match best.entry(hit.id.clone()) {
           std::collections::hash_map::Entry::Vacant(e) => {
@@ -176,6 +179,7 @@ impl SessionManager {
     best
       .into_values()
       .map(|(_, mut s)| {
+        s.remote_run = Some(true);
         if s.pinned != Some(true)
           && let Some(cid) = cats.host_filed.get(&s.id)
           && cats.categories.iter().any(|c| &c.id == cid && c.cwd == cats.project_of(&s.cwd))
@@ -266,7 +270,7 @@ impl SessionManager {
     }
     let run = self.hosts.runs.lock().get(&folder.alias).cloned()?;
     let reply = if *run.up.borrow() {
-      // Keyed by agent: a second ask for the same agent replaces the first, which falls back to the last answer
+      // Keyed by agent: concurrent asks for the same agent share the reply without evicting each other's waiters
       let message = json!({ "type": "controls", "agent": agent, "fresh": fresh.then_some(true) });
       run
         .request(format!("controls-{agent}"), || {
@@ -412,11 +416,79 @@ impl SessionManager {
     if let W::ForkSession { session_id, turn_index, agent } = m
       && let Some(run) = self.host_of(session_id)
     {
-      let listed = run.items.lock().iter().find(|s| &s.id == session_id).map(|s| s.agent.clone());
-      if let Some(target) = agent.clone().or(listed)
+      let target = match agent.clone() {
+        Some(a) => Some(a),
+        None => self.host_agent(&run, session_id).await,
+      };
+      if let Some(target) = target
         && self.runs_here_on_ssh(&target, &run.alias).await
       {
         return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone()).await);
+      }
+    }
+    // Same-id local takeover:
+    // - Explicit (`local: true`): move this host session onto this machine with the same id (falling back to a local
+    //   fork / new session only for older host engines without `sessionHandOver`).
+    // - Implicit (`local` unset) on a standby copy (`standbyCopy`) whose agent runs here: take over here instead of
+    //   promoting onto the SSH host (which may not have a login for that CLI).
+    if let W::TakeOverSession { session_id, local } = m
+      && let Some(target) = session_id.clone().or_else(|| v.active_id())
+    {
+      let run = match self.host_of(&target) {
+        Some(run) => Some(run),
+        None if *local == Some(true) && !v.has_list_scope() => self.find_host(&target).await,
+        None => None,
+      };
+      if let Some(run) = run {
+        if *local == Some(true) {
+          return Some(self.take_over_host_session(v, &run, &target, None, true, false).await.map(|_| ()));
+        }
+        if self.host_is_standby_copy(&run, &target)
+          && run.has_feature(super::HANDOVER_FEATURE)
+          && let Some(agent) = self.host_agent(&run, &target).await
+          && self.runs_here_on_ssh(&agent, &run.alias).await
+        {
+          match self.take_over_host_session(v, &run, &target, None, true, true).await {
+            Ok(super::TakeOverOutcome::Skipped) => {}
+            Ok(_) => return Some(Ok(())),
+            Err(e) => return Some(Err(e)),
+          }
+        }
+      }
+    }
+    // Sending on a standby copy (`copyOf` from another machine) whose agent runs locally on this computer: take it over
+    // here with the same id instead of asking the SSH host to promote and sign in for that CLI. Host-owned sessions stay
+    // on the host so their native session and login keep running there.
+    if let W::Send { session_id, text, attachments, client_id, .. } = m
+      && let Some(target) = session_id.clone().or_else(|| v.active_id())
+      && let Some(run) = self.host_of(&target)
+      && self.host_is_standby_copy(&run, &target)
+      && run.has_feature(super::HANDOVER_FEATURE)
+      && let Some(agent) = self.host_agent(&run, &target).await
+      && self.runs_here_on_ssh(&agent, &run.alias).await
+    {
+      let initial = super::super::open::PromotePrompt {
+        text: text.clone(),
+        attachments: attachments.clone(),
+        client_id: client_id.clone(),
+        from: v.sent_from(),
+        wire: v.wire(),
+      };
+      match self.take_over_host_session(v, &run, &target, Some(initial), false, true).await {
+        Ok(super::TakeOverOutcome::RunPrompt(s, entry)) => {
+          s.prompt(
+            entry.text,
+            vec![],
+            false,
+            Some(crate::acp::session::prompt::Staged { prepared: entry.prepared, edited: false, id: Some(entry.id), from_edit: false }),
+            None,
+          )
+          .await;
+          return Some(Ok(()));
+        }
+        Ok(super::TakeOverOutcome::Done) => return Some(Ok(())),
+        Ok(super::TakeOverOutcome::Skipped) => {}
+        Err(e) => return Some(Err(e)),
       }
     }
     let explicit = session_id_of(m).or_else(|| list_target(m));

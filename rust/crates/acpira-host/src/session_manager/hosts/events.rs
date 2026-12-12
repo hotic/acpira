@@ -25,6 +25,7 @@ impl SessionManager {
           Some("sessionHits") => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("search-{seq}")),
           Some("controls") if view_id == LIST_VIEW => msg.get("agent").and_then(Value::as_str).map(|a| format!("controls-{a}")),
           Some("sessionMarkdown") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("record-{seq}")),
+          Some("sessionHandOver") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("handover-{seq}")),
           Some("sessionContext") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("context-{seq}")),
           Some("sessionContextItem") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("context-item-{seq}")),
           Some("sessionContextRaw") if view_id == LIST_VIEW => msg.get("seq").and_then(Value::as_u64).map(|seq| format!("context-raw-{seq}")),
@@ -32,9 +33,7 @@ impl SessionManager {
           _ => None,
         };
         if let Some(key) = key {
-          if let Some(tx) = run.requests.lock().remove(&key) {
-            let _ = tx.send(msg);
-          }
+          run.resolve_request(&key, msg);
           return;
         }
         if view_id == LIST_VIEW && let Some(c) = &self.deps.remote {
@@ -333,6 +332,37 @@ impl SessionManager {
       self.on_host_subagent(run, view_id, msg);
       return;
     }
+    if msg.get("type").and_then(Value::as_str) == Some("sessionUnavailable") {
+      let id = msg
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| run.shown.lock().iter().find(|(_, s)| s.view_id == view_id).map(|(id, _)| id.clone()));
+      let Some(id) = id else { return };
+      let reason = msg
+        .get("reason")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::i18n::tp("host.remoteUnreachable", &[("host", &run.alias)]));
+      // Drop an empty shown slot so a subsequent retry opens a fresh view on the host.
+      let cleared = {
+        let mut shown = run.shown.lock();
+        if shown.get(&id).is_some_and(|s| s.view_id == view_id && s.msg.is_none()) {
+          shown.remove(&id);
+          true
+        } else {
+          false
+        }
+      };
+      if cleared {
+        run.send(json!({ "type": "detachView", "viewId": view_id }));
+      }
+      for v in self.viewers_on(&id, None) {
+        v.emit(HostMsg::SessionUnavailable { id: id.clone(), reason: reason.clone() });
+      }
+      return;
+    }
     let (whole, patch) = match msg.get("type").and_then(Value::as_str) {
       Some("init") => (msg.pointer("/state/active").filter(|a| !a.is_null()), None),
       Some("session") => (msg.get("session"), None),
@@ -607,4 +637,60 @@ fn remote_auth(auth: &Value, agent: &str) -> Value {
     out["install"] = install.clone();
   }
   out
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use serde_json::json;
+
+  use super::super::HostRun;
+
+  fn dummy_run() -> HostRun {
+    HostRun {
+      alias: "example-host".into(),
+      out: Default::default(),
+      up: tokio::sync::watch::Sender::new(true),
+      items: Default::default(),
+      folders: Default::default(),
+      requests: Default::default(),
+      shown: Default::default(),
+      asked: Default::default(),
+      deletions: Default::default(),
+      deleted: Default::default(),
+      leaving: Default::default(),
+      pid: Default::default(),
+      seq: Default::default(),
+      task: Default::default(),
+      blobs: Default::default(),
+      slots: Arc::new(tokio::sync::Semaphore::new(1)),
+      settling: Default::default(),
+      auth: Default::default(),
+      controls: Default::default(),
+      features: Default::default(),
+    }
+  }
+
+  #[tokio::test]
+  async fn concurrent_host_requests_with_same_key_coalesce_and_cancel_independently() {
+    let run = dummy_run();
+    let (tx1, rx1) = tokio::sync::oneshot::channel();
+    let (tx2, rx2) = tokio::sync::oneshot::channel();
+    let (tx3, rx3) = tokio::sync::oneshot::channel();
+    let t1 = run.register_request("controls-acpira", tx1);
+    let t2 = run.register_request("controls-acpira", tx2);
+    let _t3 = run.register_request("controls-acpira", tx3);
+
+    // Cancelling the first waiter must not evict the remaining waiters sharing the same key.
+    assert!(!run.remove_request("controls-acpira", t1));
+    assert!(rx1.await.is_err());
+
+    let reply = json!({ "type": "controls", "agent": "acpira", "controls": [{ "id": "model", "value": "m1" }] });
+    run.resolve_request("controls-acpira", reply.clone());
+    assert_eq!(rx2.await.unwrap(), reply);
+    assert_eq!(rx3.await.unwrap(), reply);
+    // Dropping a resolved waiter afterwards is a harmless no-op.
+    assert!(!run.remove_request("controls-acpira", t2));
+  }
 }

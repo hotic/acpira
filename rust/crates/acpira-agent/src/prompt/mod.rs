@@ -491,6 +491,15 @@ mod tests {
     let c = compose(&pl, &lib, Some((&p, &m)));
     assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt", "1"));
     assert!(c.text.contains("## Execution\n- Bias toward action"));
+    assert!(c.text.contains("Skip preemptive disclaimers"));
+    let (p, m) = target("custom", "gw/gpt-6.3-astra");
+    let c = compose(&pl, &lib, Some((&p, &m)));
+    assert_eq!((c.variant.as_str(), c.version.as_str()), ("gpt-6.3", "1"));
+    assert!(c.text.contains("## Execution\n- Bias toward action"));
+    assert!(c.text.contains("## Judgment\n- Distinguish questions asking why"));
+    assert!(c.text.contains("## Style\n- Avoid contrastive framing"));
+    let (p, m) = target("custom", "gw/gpt-6-3-sol");
+    assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), "gpt-6.3");
     let (p, mut m) = target("custom", "gw/Claude-Opus-5-5");
     assert_eq!(variant_name(&pl, &lib, Some((&p, &m))), "claude");
     m.family = Some("deepseek".into());

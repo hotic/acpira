@@ -12,7 +12,7 @@ use tokio::fs;
 
 use acpira_agent::llm::discover;
 use acpira_shared::providers::{
-  APPROVAL_LEVELS, EFFORTS_FIELD, LocalSource, PROVIDERS_FILE, Thinking, PROVIDERS_VERSION, ProbeOutcome, Provider, ProviderAction, ProviderProbe, ProviderView, ProvidersFile,
+  APPROVAL_LEVELS, LocalSource, PROVIDERS_FILE, PROVIDERS_VERSION, ProbeOutcome, Provider, ProviderAction, ProviderProbe, ProviderView, ProvidersFile,
   COMPACTION_STRATEGIES, FAST_MODEL_OFF, ProvidersView, SCRATCH_PLACES, WEB_SEARCH_BACKENDS, model_pick, provider_secret_key, web_secret_key,
   SYNCED_FROM_FIELD,
 };
@@ -61,17 +61,9 @@ impl ProviderStore {
     let catalog = crate::model_catalog::current();
     let mut providers = Vec::with_capacity(file.providers.len());
     for mut provider in file.providers.iter().cloned() {
-      // Guessed metadata shows as the agent sees it against the current catalogue, so the settings rows and editor
-      // match what a turn will offer; each field stays marked as a guess until the dialog saves it
+      // Resolve against the same catalogue as the composer without rewriting the stored source.
       for m in &mut provider.models {
-        if m.thinking != Thinking::Off
-          && let Some(levels) = m.catalogue_efforts(&catalog)
-        {
-          m.efforts = levels.to_vec();
-          if !m.efforts_guessed() {
-            m.estimated.push(EFFORTS_FIELD.into());
-          }
-        }
+        m.refresh_efforts(&catalog);
         if let Some(images) = m.catalogue_images(&catalog) {
           m.set_takes_images(images);
         }
@@ -424,8 +416,10 @@ mod tests {
     let file = json!({ "providers": [{ "id": "gw", "baseUrl": "https://gw.test/v1", "models": [
       { "id": "k3-gw", "name": "Kimi K3", "efforts": ["low", "medium", "high"], "estimated": ["efforts"] },
       { "id": "kimi-k3" },
-      { "id": "kimi-k3-saved", "name": "Kimi K3", "efforts": ["low", "medium", "high"] },
+      { "id": "kimi-k3-saved", "name": "Kimi K3", "efforts": ["low", "medium", "high"], "effortsManual": true },
+      { "id": "deepseek-v4.1-flash", "efforts": ["low", "medium", "high", "xhigh", "max"] },
       { "id": "kimi-k3-off", "name": "Kimi K3", "thinking": "off" },
+      { "id": "claude-opus-5-5", "thinking": "off", "efforts": ["high", "ultra"] },
     ] }] });
     std::fs::write(dir.path().join(PROVIDERS_FILE), file.to_string()).unwrap();
     let v = store(dir.path()).view().await;
@@ -434,7 +428,9 @@ mod tests {
       ("low high max".to_owned(), true),
       ("low high max".to_owned(), true),
       ("low medium high".to_owned(), false),
+      ("low high max".to_owned(), false),
       (String::new(), false),
+      ("high".to_owned(), false),
     ]);
   }
 

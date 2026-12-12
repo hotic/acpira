@@ -28,6 +28,9 @@ fn safe_name(s: &str) -> String {
   s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
+/// Stream a `tool` JSON response over `result` chunks once it approaches `wire::MAX_LINE` (e.g. a 5 MiB image Read or a large diff)
+const CHUNK_RESULT_AT: usize = crate::remote::wire::MAX_LINE - 256 * 1024;
+
 /// A tool call of the built-in agent, the same code it runs on its own machine (docs/dev/remote.md, "Built-in agent").
 /// `prepare` validates the call against this host's files (an edit's resulting text, so the card shows the real
 /// diff) and marks the files this host's guard protects; `run` carries it out. Output over the budget is written to a
@@ -36,6 +39,19 @@ fn safe_name(s: &str) -> String {
 /// (a stand-in CLI's calls, `acp/local_run`) the spilled outputs stay in that folder for the model to read on this host
 /// instead. `close` stops a session's background jobs and drops its kept outputs
 pub(super) async fn tool(a: &Value, id: u64, out: &Out) -> Result<Value, WireError> {
+  let chunk_result = a.get("chunkResult").and_then(Value::as_bool).unwrap_or(false);
+  let value = tool_inner(a, id, out).await?;
+  if chunk_result
+    && let Ok(bytes) = serde_json::to_vec(&value)
+    && bytes.len() > CHUNK_RESULT_AT
+  {
+    out.chunks(id, "result", &bytes).await;
+    return Ok(json!({ "chunked": true }));
+  }
+  Ok(value)
+}
+
+async fn tool_inner(a: &Value, id: u64, out: &Out) -> Result<Value, WireError> {
   use acpira_agent::tools::{self, Action, Ctx};
   let session = a.get("sessionId").and_then(Value::as_str).unwrap_or("").to_owned();
   match a.get("phase").and_then(Value::as_str).unwrap_or("") {
@@ -97,10 +113,13 @@ pub(super) async fn tool(a: &Value, id: u64, out: &Out) -> Result<Value, WireErr
       let jobs = JOBS.lock().entry(session.clone()).or_default().clone();
       let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
       // The host's own skills (the user's and the project's) put their `bin` folders on a command's PATH, as the
-      // engine does for a local session (`acpira_agent::skills::bin_dirs`)
-      let path = matches!(action, Action::Bash { .. })
-        .then(|| acpira_agent::skills::path_with(&acpira_agent::skills::bin_dirs(&acpira_agent::prompt::Places::new(&cwd, Some(&home)))))
-        .flatten();
+      // engine does for a local session (`acpira_agent::skills::bin_dirs`); run on the blocking pool so disk scans never stall async workers
+      let path = if matches!(action, Action::Bash { .. }) {
+        let (cwd_for_path, home_for_path) = (cwd.clone(), home.clone());
+        blocking(move || Ok(acpira_agent::skills::path_with(&acpira_agent::skills::bin_dirs(&acpira_agent::prompt::Places::new(&cwd_for_path, Some(&home_for_path)))))).await?
+      } else {
+        None
+      };
       let ctx = Ctx {
         cwd,
         outputs: dir.clone(),

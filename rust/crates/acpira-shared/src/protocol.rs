@@ -13,6 +13,7 @@ use crate::providers::{ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe
 use crate::remote::{ConnectionOp, ConnectionView, InboundPeer, RemoteDirEntry, SshHost};
 use crate::settings::{HiddenMap, SettingsView};
 use crate::shared_config::{SharedAction, SharedView};
+use crate::transcript::QueuedPrompt;
 use crate::storage::{StorageAction, StorageDetail, StorageOutcome, StorageView};
 use crate::usage::UsageView;
 use crate::transcript::{
@@ -689,6 +690,19 @@ pub enum HostMsg {
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
   },
+  /// Reply to handOverSession: the session's record JSON and any queued prompts, `skipped` when `only_copy` found a
+  /// host-owned session (caller should keep it on the host), or `error` when handover was refused
+  SessionHandOver {
+    seq: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    record: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queued: Option<Vec<QueuedPrompt>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+  },
   /// Reply to projectDir: a folder of the session's project, folders first; `error` (`noProject`, `outside`, `missing`,
   /// or the system's message) when it could not be listed
   ProjectDir {
@@ -881,6 +895,7 @@ impl HostMsg {
       HostMsg::ImageBlob { .. } => "imageBlob",
       HostMsg::StagedFile { .. } => "stagedFile",
       HostMsg::SessionMarkdown { .. } => "sessionMarkdown",
+      HostMsg::SessionHandOver { .. } => "sessionHandOver",
       HostMsg::ProjectDir { .. } => "projectDir",
       HostMsg::ProjectStatus { .. } => "projectStatus",
       HostMsg::ProjectFile { .. } => "projectFile",
@@ -1347,6 +1362,19 @@ pub enum WebviewMsg {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<ExportFormat>,
   },
+  /// Peer request to a host engine: hand this session's ownership to the asking machine as a standby copy (`copyOf`),
+  /// returning its record JSON and any queued prompts. `only_copy` skips when the host owns the session itself
+  HandOverSession {
+    id: String,
+    #[serde(deserialize_with = "crate::num::lenient_i64")]
+    seq: i64,
+    machine: String,
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    force: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    only_copy: Option<bool>,
+  },
   SelectAccount {
     session_id: Option<String>,
     id: String,
@@ -1419,6 +1447,9 @@ pub enum WebviewMsg {
   },
   TakeOverSession {
     session_id: Option<String>,
+    /// Take over a host-run SSH session onto this computer with the same id (using the local agent)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<bool>,
   },
   ObserveSubagent {
     session_id: String,

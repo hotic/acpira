@@ -46,7 +46,7 @@ pub struct Goal {
   pub created_at: u64,
   #[serde(default)]
   pub updated_at: u64,
-  /// Continuation turns in a row that called no tool other than the goal's own
+  /// Consecutive continuations without a tool beyond goal and to-do bookkeeping
   #[serde(default)]
   pub idle_turns: u32,
 }

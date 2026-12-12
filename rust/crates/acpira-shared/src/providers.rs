@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::model_catalog::Catalog;
+use crate::model_catalog::{Catalog, Level, parse_level};
 
 pub const PROVIDERS_FILE: &str = "providers.json";
 pub const PROVIDERS_VERSION: u32 = 1;
@@ -285,6 +285,9 @@ pub struct ProviderModel {
   /// Reasoning levels offered as the effort select (empty = no select)
   #[serde(default)]
   pub efforts: Vec<String>,
+  /// The editor changed the scale itself, including explicitly clearing every level.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub efforts_manual: bool,
   /// The prompt / request family pinned for this model; None matches automatically
   #[serde(default)]
   pub family: Option<String>,
@@ -339,6 +342,7 @@ impl ProviderModel {
       input: text_only(),
       thinking: Thinking::Auto,
       efforts: vec![],
+      efforts_manual: false,
       family: None,
       fast: None,
       fast_listed: None,
@@ -381,30 +385,61 @@ impl ProviderModel {
     self.input_guessed().then(|| catalog.lookup(&self.id, self.name.as_deref()).map(|c| c.images)).flatten()
   }
 
-  /// Whether the levels are still a guess (catalogue or defaults) rather than reported by the endpoint or saved in the
-  /// settings dialog, which clears `estimated`
+  /// Whether the levels came from the catalogue or defaults.
   pub fn efforts_guessed(&self) -> bool {
     self.estimated.iter().any(|e| e == EFFORTS_FIELD)
   }
 
-  /// The levels the effort select offers. This is the one rule the composer, the sidekick, the summon roster and the
-  /// settings dialog all follow, so they always show the same scale. None while thinking is off. A list reported by the
-  /// endpoint or saved in the dialog stays as it is. A guessed list, or none at all (a model added by id, a plugin's
-  /// source, a hand-written file), takes the catalogue's levels when the catalogue knows the model (by id, then name):
-  /// without levels no thinking switch is sent, and Claude added by id ran without thinking
-  pub fn offered_efforts(&self, catalog: &Catalog) -> Vec<String> {
-    if self.thinking == Thinking::Off {
-      return vec![];
-    }
-    match self.catalogue_efforts(catalog) {
-      Some(levels) => levels.to_vec(),
-      None => self.efforts.clone(),
+  /// Apply the same rule to a discovery result and a settings view as to live controls. A narrowed endpoint list
+  /// remains endpoint data: marking it estimated would widen it on the next read.
+  pub fn refresh_efforts(&mut self, catalog: &Catalog) {
+    let (levels, guessed) = self.resolved_efforts(catalog);
+    self.efforts = levels;
+    if guessed && !self.efforts_guessed() {
+      self.estimated.push(EFFORTS_FIELD.into());
     }
   }
 
-  /// The catalogue's levels where they stand in for this model's own (`offered_efforts`)
-  pub fn catalogue_efforts<'a>(&self, catalog: &'a Catalog) -> Option<&'a [String]> {
-    (self.efforts.is_empty() || self.efforts_guessed()).then(|| catalog.efforts(&self.id, self.name.as_deref())).flatten()
+  /// The composer, sidekick, summon roster and turn validation all use this scale.
+  pub fn offered_efforts(&self, catalog: &Catalog) -> Vec<String> {
+    if self.thinking == Thinking::Off { vec![] } else { self.resolved_efforts(catalog).0 }
+  }
+
+  fn resolved_efforts(&self, catalog: &Catalog) -> (Vec<String>, bool) {
+    let mut guessed = self.efforts_guessed();
+    let mut levels = self.efforts.clone();
+    if self.thinking != Thinking::Off && !self.efforts_manual
+      && let Some(entry) = catalog.lookup(&self.id, self.name.as_deref()).filter(|c| c.reasoning)
+    {
+      if entry.toggle && entry.efforts.is_empty() {
+        // A thinking switch alone is not evidence for the generic low / medium / high scale.
+        if guessed || levels == ["low", "medium", "high"] {
+          levels.clear();
+        }
+      } else if !entry.efforts.is_empty() && (guessed || levels.is_empty()) {
+        let off = levels.into_iter().find(|e| parse_level(e) == Some(Level::Off));
+        levels = entry.efforts.clone();
+        if entry.toggle
+          && let Some(off) = off
+          && !levels.iter().any(|e| parse_level(e) == Some(Level::Off))
+        {
+          levels.insert(0, off);
+        }
+        guessed = true;
+      } else if let Some(allowed) = entry.levels() {
+        // Gateways often report the entire compatibility enum. Keep route-specific subsets and opaque wire ids.
+        // A disjoint list can be a different wire dialect. Emptying it would offer the whole catalogue on reread.
+        if levels.iter().filter_map(|e| parse_level(e)).any(|l| allowed.contains(&l)) {
+          levels.retain(|e| match parse_level(e) {
+            Some(Level::Off) | None => true,
+            Some(l) => allowed.contains(&l),
+          });
+        }
+      }
+    }
+    // The built-in agent sends effort directly to the API. CLI orchestration modes have no wire equivalent here.
+    levels.retain(|e| !e.trim().eq_ignore_ascii_case("ultra") && !e.trim().eq_ignore_ascii_case("persistent"));
+    (levels, guessed)
   }
 }
 
@@ -697,9 +732,17 @@ mod tests {
     // Guessed defaults on a gateway id the catalogue knows by name: the catalogue's scale
     let guessed = model(json!({ "id": "k3.1-pro", "name": "Kimi K3.1 Pro", "efforts": ["low", "medium", "high"], "estimated": ["efforts"] }));
     assert_eq!(guessed.offered_efforts(&catalog), ["low", "high", "max"]);
-    // Saved in the dialog (or reported by the endpoint): as it is
-    let saved = model(json!({ "id": "kimi-k3.1-pro", "efforts": ["low", "medium", "high"] }));
+    // Only a deliberate edit of the scale can override the catalogue, even to request no level.
+    let saved = model(json!({ "id": "kimi-k3.1-pro", "efforts": ["low", "medium", "high"], "effortsManual": true }));
     assert_eq!(saved.offered_efforts(&catalog), ["low", "medium", "high"]);
+    assert!(model(json!({ "id": "kimi-k3.1-pro", "effortsManual": true })).offered_efforts(&catalog).is_empty());
+    let route = model(json!({ "id": "k3", "name": "Kimi K3.1 Pro", "efforts": ["low", "medium", "high", "xhigh"] }));
+    assert_eq!(route.offered_efforts(&catalog), ["low", "high"]);
+    // An endpoint listing or a manual scale saved by an older build cannot enable CLI orchestration.
+    let gpt = model(json!({ "id": "gpt-6.3-astra", "efforts": ["high", "max", "persistent", "ultra"] }));
+    assert_eq!(gpt.offered_efforts(&catalog), ["high", "max"]);
+    let claude = model(json!({ "id": "claude-opus-5-5", "effortsManual": true, "efforts": ["medium", "max", "Ultra"] }));
+    assert_eq!(claude.offered_efforts(&catalog), ["medium", "max"]);
     // None at all: the catalogue's; unknown to it: none
     assert_eq!(model(json!({ "id": "kimi-k3.1-pro" })).offered_efforts(&catalog), ["low", "high", "max"]);
     assert!(model(json!({ "id": "mystery" })).offered_efforts(&catalog).is_empty());

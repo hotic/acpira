@@ -404,8 +404,22 @@ impl RemoteClient {
     if let Some(why) = self.closed_reason() {
       let _ = tx.send(Event::Done(Err(RemoteError::Disconnected(why))));
     } else {
-      self.inner.pending.lock().insert(id, tx);
-      send(&self.inner, &Frame::Req { id, op: op.to_owned(), a });
+      let frame = Frame::Req { id, op: op.to_owned(), a };
+      match serde_json::to_string(&frame) {
+        Ok(line) if line.len() <= wire::MAX_LINE => {
+          self.inner.pending.lock().insert(id, tx);
+          let _ = self.inner.ctrl.send((line, 0));
+        }
+        Ok(line) => {
+          // Reject before putting the frame on the wire: an oversized line exits the helper and drops every call on the host
+          let err = WireError::new("tooLarge", format!("request `{op}` is {} bytes, over the {} byte wire limit", line.len(), wire::MAX_LINE));
+          let _ = tx.send(Event::Done(Err(RemoteError::Wire(err))));
+        }
+        Err(e) => {
+          let err = WireError::new("invalid", format!("request `{op}` could not be serialized: {e}"));
+          let _ = tx.send(Event::Done(Err(RemoteError::Wire(err))));
+        }
+      }
     }
     Call { id, rx, client: self.clone(), done: AtomicBool::new(false) }
   }
@@ -748,6 +762,46 @@ mod tests {
     assert_eq!(reply.value["size"], payload.len());
     assert_eq!(reply.value["created"], true);
     assert_eq!(std::fs::read(&target).unwrap(), payload);
+    client.close();
+  }
+
+  #[cfg(unix)]
+  #[tokio::test]
+  async fn oversized_frames_fail_isolated_and_chunked_tool_results_succeed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client, _) = test_channel(64 * 1024, Duration::ZERO).await;
+
+    // 1. Oversized client -> helper request fails locally with `tooLarge` without killing the channel
+    let huge_arg = "a".repeat(wire::MAX_LINE + 1024);
+    let err = client.call("info", json!({ "blob": huge_arg })).await.unwrap_err();
+    assert!(matches!(err, RemoteError::Wire(ref w) if w.code == "tooLarge"), "got {err:?}");
+    assert!(client.call("info", json!({})).await.is_ok(), "channel must survive an oversized request");
+
+    // 2. Oversized helper -> client response (without chunkResult) fails isolated with `tooLarge`
+    let big_file = dir.path().join("big.txt");
+    let big_body = "x".repeat(wire::MAX_LINE + 128 * 1024);
+    std::fs::write(&big_file, &big_body).unwrap();
+    let err = client
+      .call("tool", json!({ "sessionId": "s1", "phase": "files", "paths": [big_file] }))
+      .await
+      .unwrap_err();
+    assert!(matches!(err, RemoteError::Wire(ref w) if w.code == "tooLarge"), "got {err:?}");
+    assert!(client.call("info", json!({})).await.is_ok(), "channel must survive an oversized response");
+
+    // 3. The same >4 MiB tool response with `chunkResult: true` streams over `result` chunks cleanly
+    let mut call = client.request("tool", json!({ "sessionId": "s1", "phase": "files", "paths": [big_file], "chunkResult": true }));
+    let mut result_bytes = Vec::new();
+    let done = loop {
+      match call.next().await.expect("event") {
+        Event::Chunk { stream, bytes } if stream == "result" => result_bytes.extend_from_slice(&bytes),
+        Event::Chunk { .. } => {}
+        Event::Done(r) => break r.unwrap(),
+      }
+    };
+    assert_eq!(done["chunked"], true);
+    let decoded: Value = serde_json::from_slice(&result_bytes).unwrap();
+    assert_eq!(decoded["files"][0]["text"].as_str().map(str::len), Some(big_body.len()));
+    assert!(client.call("info", json!({})).await.is_ok(), "channel stays healthy after chunked tool result");
     client.close();
   }
 }

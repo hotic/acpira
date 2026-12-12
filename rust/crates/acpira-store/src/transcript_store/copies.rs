@@ -80,6 +80,36 @@ impl TranscriptStore {
     Ok(CopyPut::Written)
   }
 
+  /// Persist a standby copy handed over to a peer machine (`SessionManager::hand_over_to_copy`). Caller must already
+  /// hold this session's lease; unlike `put_copy`, this intentionally transfers ownership from the host or another machine.
+  pub async fn write_standby_copy(&self, record: &SessionRecord) -> Result<()> {
+    let id = &record.id;
+    if !is_session_id(id) {
+      return Err(anyhow!("{id} is not a session id"));
+    }
+    self.ensure().await?;
+    self.state.lock().pending.remove(id);
+    let chain = self.chain(id);
+    let _g = chain.lock().await;
+    self.state.lock().pending.remove(id);
+    let Some(path) = confined(&self.dir, &format!("{id}.json")).await else { return Err(anyhow!("{id}: outside the store")) };
+    let bytes = serde_json::to_vec(record)?;
+    let summary = record.summary();
+    if self.database().is_some() {
+      self.write_whole(id, &bytes, summary).await?;
+    } else {
+      write_atomic(&path, &bytes, None).await?;
+      let mut index = self.read_index().await;
+      match index.iter_mut().find(|s| s.id == *id) {
+        Some(entry) => *entry = summary,
+        None => index.push(summary),
+      }
+      sort_index(&mut index);
+      write_atomic(&self.dir.join("index.json"), serde_json::to_string_pretty(&index)?.as_bytes(), None).await?;
+    }
+    Ok(())
+  }
+
   /// A stored record's `updatedAt` without building it: the head row of a database body, else the file with its
   /// transcript skipped over
   async fn stamp_of(&self, id: &str) -> Option<Stamped> {

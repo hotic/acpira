@@ -503,7 +503,7 @@
   "usage.budget": "Auto-Komprimierung {n}",
   "usage.reported": "Letzter Bericht des Agenten; wird eventuell erst nach einem Modellaufruf aktualisiert.",
   "usage.budgetExceedsWindow": "Der Schwellenwert erreicht oder überschreitet das Modellfenster. Das CLI komprimiert eventuell früher; diese Einstellung vergrößert das Fenster nicht.",
-  "usage.unsupported": "Dieser Agent bietet kein /compact an. Automatisches Komprimieren ist nicht verfügbar.",
+  "usage.unsupported": "Diese Sitzung hat /compact nicht gemeldet. Acpira kann die Komprimierung nicht auslösen. Der Agent kann weiterhin selbst komprimieren.",
   "usage.unsupportedShort": "Nicht verfügbar",
   "usage.windowLimited": "Durch Fenster begrenzt",
   "usage.pendingAfterTurn": "Nach diesem Durchlauf",

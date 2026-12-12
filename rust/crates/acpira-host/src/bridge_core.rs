@@ -73,6 +73,8 @@ pub struct BridgeCore {
   text_appends: std::sync::atomic::AtomicBool,
   /// The page takes session views that start at their tail and asks for the rest (`ready` with `window`; a paired phone)
   window: std::sync::atomic::AtomicBool,
+  /// Installed on paired wires before ready. Local and SSH views keep the normal budget.
+  pub(crate) window_budget: std::sync::OnceLock<acpira_gateway::engine::WindowBudget>,
   /// The session views this page holds as far as patches go: the one on screen and the last one sent of each recent
   /// session, what the next patch of that session is computed against (`SentViews`)
   sent: parking_lot::Mutex<SentViews>,
@@ -114,6 +116,10 @@ pub struct BridgeCore {
 }
 
 impl BridgeCore {
+  fn window_bytes(&self) -> usize {
+    self.window_budget.get().map_or(VIEW_WINDOW_BYTES, |budget| budget())
+  }
+
   #[allow(clippy::too_many_arguments, reason = "one argument per engine part the bridge wires together")]
   pub fn new(
     manager: Arc<SessionManager>,
@@ -161,6 +167,7 @@ impl BridgeCore {
       patches: Default::default(),
       text_appends: Default::default(),
       window: Default::default(),
+      window_budget: Default::default(),
       list_patches: Default::default(),
       listed: Default::default(),
       order: Default::default(),
@@ -233,7 +240,7 @@ impl BridgeCore {
       // the engine has no such view for gets the session again, opened at its tail
       W::LoadEarlier { session_id } => {
         let mut sent = self.sent.lock();
-        match sent.earlier(&session_id, VIEW_WINDOW_BYTES) {
+        match sent.earlier(&session_id, self.window_bytes()) {
           Some(chunk) => self.emit(HostMsg::SessionEarlier { chunk }),
           None if !sent.holds(&session_id) => {
             drop(sent);
@@ -511,6 +518,20 @@ impl BridgeCore {
           Err(e) => (None, Some(e.to_string())),
         };
         self.post_now(HostMsg::SessionMarkdown { seq, markdown, error });
+      }
+      W::HandOverSession { id, seq, machine, name, force, only_copy } => {
+        let msg = match manager.hand_over_to_copy(&id, &machine, &name, force == Some(true), only_copy == Some(true)).await {
+          crate::session_manager::hosts::HandOverOutcome::Done { record, queued } => {
+            HostMsg::SessionHandOver { seq, record: Some(record), queued: (!queued.is_empty()).then_some(queued), skipped: None, error: None }
+          }
+          crate::session_manager::hosts::HandOverOutcome::Skipped => {
+            HostMsg::SessionHandOver { seq, record: None, queued: None, skipped: Some(true), error: None }
+          }
+          crate::session_manager::hosts::HandOverOutcome::Error(e) => {
+            HostMsg::SessionHandOver { seq, record: None, queued: None, skipped: None, error: Some(e) }
+          }
+        };
+        self.post_now(msg);
       }
       // The file is not opened on its own: the toast names it and offers Open and a reveal in the OS file manager. A
       // repeated export of an unchanged transcript names the same file (SessionManager::export_session)

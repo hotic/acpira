@@ -35,6 +35,7 @@ mod remote_codex;
 mod remote_connections;
 mod remote_peer;
 mod remote_peer_lists;
+mod remote_takeover;
 mod remote_workspace;
 mod remote_helper;
 mod remote_models;

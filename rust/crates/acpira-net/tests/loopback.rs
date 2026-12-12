@@ -76,6 +76,42 @@ async fn ep(alpns: Vec<Vec<u8>>) -> acpira_net::Endpoint {
   endpoint::bind(Options { secret: SecretKey::generate(), relays: Relays::Off, alpns, bind: Some("127.0.0.1:0".parse().unwrap()), port: None, bypass: None }).await.unwrap()
 }
 
+/// A warm reconnect can send only the envelope preface early. Restarting the same gateway loses its TLS tickets:
+/// the device must still exchange one greeting on the first dial, without opening a second connection.
+#[tokio::test]
+async fn device_reuses_the_preface_and_survives_a_gateway_restart() {
+  let phone = ep(vec![]).await;
+  let secret = SecretKey::generate();
+  let bind = || endpoint::bind(Options { secret: secret.clone(), relays: Relays::Off, alpns: vec![ALPN_LINK.to_vec()], bind: Some("127.0.0.1:0".parse().unwrap()), port: None, bypass: None });
+  let mut gateway = bind().await.unwrap();
+  for (step, resumed) in [("cold", false), ("warm", true), ("restart", false)] {
+    if step == "restart" {
+      gateway.close().await;
+      gateway = bind().await.unwrap();
+    }
+    let addr = EndpointAddr::from_parts(gateway.id(), gateway.bound_sockets().into_iter().map(iroh::TransportAddr::Ip));
+    let serve = async {
+      let conn = gateway.accept().await.unwrap().await.unwrap();
+      let Incoming::Envelopes(mut tx, _rx) = link::accept(&conn).await.unwrap() else { panic!("missing preface") };
+      tx.send(FrameKind::Control, step.as_bytes()).await.unwrap();
+      conn.closed().await;
+    };
+    let dial = async {
+      let (conn, early) = link::dial_device(&phone, addr).await.unwrap();
+      assert_eq!(early.is_some(), resumed, "{step}");
+      let (_tx, mut rx) = match early {
+        Some((tx, recv)) => (tx, link::EnvelopeRx::start(recv).await.unwrap()),
+        None => link::open_envelopes(&conn).await.unwrap(),
+      };
+      assert_eq!(rx.next().await.unwrap().unwrap(), (FrameKind::Control, step.as_bytes().to_vec()));
+      conn.close(0u32.into(), b"done");
+    };
+    tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(serve, dial) }).await.unwrap();
+  }
+  gateway.close().await;
+  phone.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_pairs_once_then_talks_over_the_link() {
   let computer = ep(vec![ALPN_PAIR.to_vec(), ALPN_LINK.to_vec()]).await;
@@ -129,7 +165,7 @@ async fn a_device_pairs_once_then_talks_over_the_link() {
                 let offset = if req.name == "old.mp4" { None } else { req.offset };
                 link::send_blob(send, data, offset).await.unwrap();
               }
-              Ok(Incoming::Tcp(..) | Incoming::Unknown(_)) => {}
+              Ok(Incoming::Probe(_) | Incoming::Tcp(..) | Incoming::Unknown(_)) => {}
               Err(_) => return,
             }
           }

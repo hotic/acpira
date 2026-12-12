@@ -56,19 +56,19 @@ pub(crate) async fn installed_version(binary: &str, def: &AgentDef) -> Option<St
   {
     return hit.version.clone();
   }
-  let version = run_version(binary, def, prefix).await;
+  let version = run_version(binary, def, prefix, &crate::store::data_dir::home_dir()).await;
   if let Some(s) = stamp {
     CACHE.lock().insert(def.id.clone(), CachedVersion { stamp: s, at: Instant::now(), version: version.clone() });
   }
   version
 }
 
-async fn run_version(binary: &str, def: &AgentDef, prefix: &str) -> Option<String> {
+pub(super) async fn run_version(binary: &str, def: &AgentDef, prefix: &str, cwd: &std::path::Path) -> Option<String> {
   // The coding agent and the JSON viewer both print a bare semver. Only the coding agent lists an ACP command.
   let fx = def.is_fx_launcher();
   let flag = if fx { "--help" } else { "--version" };
   let mut cmd = launch::command(binary, &[flag.into()]);
-  cmd.current_dir(crate::store::data_dir::home_dir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+  cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
   cmd.envs(def.env.iter().flatten());
   #[cfg(unix)]
   cmd.process_group(0);

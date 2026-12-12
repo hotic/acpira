@@ -1,26 +1,23 @@
 import { Fragment, memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { Ban, Brain, Check, ChevronRight, Plus, Zap } from 'lucide-react';
+import { Ban, Check, ChevronRight, Plus, Zap } from 'lucide-react';
 import type { ConfigControl } from '@acpira/shared/transcript';
 import { shapeFor, type ModelMemory, type ModelShapes } from '@acpira/shared/modelShapes';
 import { findFusionVariant, findVariant, fusionLabel, fusionSidekick, groupModels, modelBrand, optionBrand, parseModelName, visibleOptions, type ModelFamily, type ModelVariant } from '@acpira/shared/models';
-import { chipTags, composerControls, fastOn, fastValue, findSidekickFamily, isFastControl, isFastToggle, isUltraLevel, levelShort, NO_SIDEKICK, presentReasoning, reasoningChip, reasoningVisible, sidekickClis, sidekickFamilies, speedTier, type SidekickCli } from '@acpira/shared/composerControls';
+import { chipTags, composerControls, fastOn, fastValue, findSidekickFamily, isFastControl, isFastToggle, isUltraLevel, levelShort, NO_SIDEKICK, presentReasoning, reasoningChip, reasoningVisible, sidekickClis, sidekickFamilies, type SidekickCli } from '@acpira/shared/composerControls';
 import { t, useLocale } from '../i18n';
-import { Chip, ChipTag, CORNER_CHIP } from '../ui/Button';
-import { SegmentScale, SelectRow, SwitchRow } from '../ui/Field';
+import { Chip, CORNER_CHIP } from '../ui/Button';
+import { SelectRow, SwitchRow } from '../ui/Field';
 import { cn } from '../ui/cn';
 import { Popover } from '../ui/Popover';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { Command, SEARCH_FROM } from '../ui/Command';
 import { RadioGroup } from '../ui/RadioGroup';
 import { OptionContent } from '../ui/Panel';
-import { optionClass } from '../ui/DropdownMenu';
 import { AgentMark } from './AgentMark';
 import { ModelMark } from './ModelMark';
 import { PairSwitch, PairViews, type PairRole } from './SidekickPair';
 import { brandStyle } from './subagents/SidekickRelay';
 import { useFitStage, type SqueezeLevel } from './useFitStage';
-import { Collapsible } from '../ui/Collapsible';
-import { cssTimeVar } from '../ui/cssTime';
 import { useScrollFade } from '../ui/useScrollFade';
 
 
@@ -54,11 +51,10 @@ export function ModelOptions({ control, hidden, onSelect, close, params }: {
   const cur = families.find(f => f.variants.some(v => v.id === control.value));
   const curVar = cur?.variants.find(v => v.id === control.value);
   return <LeadPanel families={families} cur={cur} curVar={curVar} onSelect={onSelect} close={close}
-    model={params && control} searchable={params ? families.length > 1 : undefined} {...params} />;
+    model={params && control} searchable={params ? families.length > 1 : families.length >= SEARCH_FROM} {...params} />;
 }
 
-// Every ACP uses the Devin-style model chip and panel. Native reasoning and model
-// parameters join the footer, while embedded variants retain their wire IDs.
+// Each model row owns its parameters, whether they come from native controls or embedded variant IDs.
 export const ModelControl = memo(function ModelControl({ control, hidden, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, sidekickLive, sidekickShapes, hiddenConfig, onSetConfig, memory, shapes, onSqueeze, onOpenChange, onConfigure, toggleRef }: OptionMenuProps & {
   hidden?: string[];
   reasoning?: ConfigControl[];
@@ -146,8 +142,8 @@ export const ModelControl = memo(function ModelControl({ control, hidden, reason
   return (<>
     <Popover.Root open={open} onOpenChange={setOpen} onOpenLifecycle={onOpenChange}>
       <Popover.Trigger render={at(fit.stage, fit.item)} />
-      <Popover.Portal><Popover.Positioner side="top" align="end" width="lg"><Popover.Popup palette="menu">
-        <ModelPanel families={families} cur={cur} curVar={curVar} onSelect={(value, also) => onSetConfig(c.id, value, also)} close={() => setOpen(false)} fold addFor={addFor}
+      <Popover.Portal><Popover.Positioner side="top" align="end" width="lg"><Popover.Popup palette="menu" aria-label={t('settings.agentTab.models')}>
+        <ModelPanel families={families} cur={cur} curVar={curVar} onSelect={(value, also) => onSetConfig(c.id, value, also)} close={() => setOpen(false)} addFor={addFor}
           model={c} memory={memory} shapes={shapes}
           reasoning={reasoning} modelConfig={modelConfig} sidekick={sk} sidekickEffort={sidekickEffort} sidekickFast={sidekickFast} sidekickShapes={sidekickShapes} hiddenConfig={hiddenConfig} onSetConfig={onSetConfig} />
       </Popover.Popup></Popover.Positioner></Popover.Portal>
@@ -232,22 +228,16 @@ export const ReasoningControl = memo(function ReasoningControl({ control: c, onS
   useLocale();
   // Shows the live level, also while the panel is open, like the model chip
   if (!reasoningVisible(c)) return null;
-  const pick = (v: string) => (onSelect ? onSelect(v) : onSetConfig?.(c.id, v));
+  const pick = (id: string, value: string) => (onSelect ? onSelect(value) : onSetConfig?.(id, value));
   return <Popover.Root onOpenLifecycle={onOpenChange}>
     <Popover.Trigger render={<Chip narrow="text" title={t('composer.effort')}>
       {reasoningChip(c) ?? t('composer.effort')}
     </Chip>} />
-    <Popover.Portal><Popover.Positioner side="top" align="end" width="lg"><Popover.Popup palette="menu">
-      <ReasoningParams control={c} onChange={pick} />
+    <Popover.Portal><Popover.Positioner side="top" align="end" width="sm"><Popover.Popup palette="menu" initialFocus aria-label={t('composer.effort')}>
+      <ParamList {...reasoningRows([c], pick)} />
     </Popover.Popup></Popover.Positioner></Popover.Portal>
   </Popover.Root>;
 });
-
-// The composer's panel always offers the model search once there is a choice to make, so its add button keeps one place;
-// other model lists search from SEARCH_FROM like any menu
-function modelSearch(families: ModelFamily[], fold?: boolean) {
-  return fold ? families.length > 1 : families.length >= SEARCH_FROM;
-}
 
 interface ModelPanelProps {
   families: ModelFamily[];
@@ -272,49 +262,32 @@ interface ModelPanelProps {
   onSetConfig?: (id: string, value: string, also?: Record<string, string>) => void;
   // In settings, effort can be left to the CLI instead of forcing a specific value.
   defaultLabel?: string;
-  // The composer's panel, where a lone model offers no sidekick and its effort fits one row (a plan's Build menu keeps the
-  // stacked form)
-  fold?: boolean;
 }
 
 // One Fast toggle per panel, whatever its source: an embedded model-name variant, a Fusion pair, or a native model_config control
 interface FastState { on: boolean; disabled: boolean; set: (on: boolean) => void }
 
-// Fast as a switch row under the effort scale: the lead's, and the sidekick's in the same place on its side. Its bolt
-// sits in the rows' icon column and lights with the switch
-function FastRow({ fast }: { fast: FastState }) {
-  return <SwitchRow label="Fast" icon={<Zap className={cn(fast.on && 'fill-current text-fast')} strokeWidth={1.75} aria-hidden />}
-    checked={fast.on} disabled={fast.disabled} onChange={fast.set} />;
-}
-
-// Multi-tier speed (or Devin's Off / Ultrafast) as a plain SelectRow; `withIcon` aligns it under a lone model row
-function SpeedRow({ control, hidden, withIcon, onChange }: {
-  control: ConfigControl; hidden?: string[]; withIcon?: boolean; onChange: (value: string) => void;
+// Multi-tier speed (or Devin's Off / Ultrafast) as a plain SelectRow
+function SpeedRow({ control, hidden, onChange }: {
+  control: ConfigControl; hidden?: string[]; onChange: (value: string) => void;
 }) {
   const options = visibleOptions(control.options, hidden, control.value);
-  const tier = speedTier(control);
-  const icon = withIcon
-    ? (tier === 'ultrafast'
-      ? <DoubleZap className="text-fast" />
-      : <Zap className={cn(tier === 'fast' && 'fill-current text-fast')} strokeWidth={1.75} aria-hidden />)
-    : undefined;
   const optionLabel = (o: ConfigControl['options'][number]) => {
     if (o.id === 'ultrafast') return 'Ultra Fast';
     if (o.id === 'standard' || o.id === 'default') return 'Off';
     return o.name;
   };
-  return <SelectRow label="Fast" icon={icon} value={control.value ?? ''} onChange={onChange}
+  return <SelectRow label="Fast" value={control.value ?? ''} onChange={onChange}
     options={options.map(o => ({ value: o.id, label: optionLabel(o) }))} />;
 }
-const thinkingIcon = <Brain strokeWidth={1.75} aria-hidden />;
 
 function ModelPanel(props: ModelPanelProps) {
-  const { cur, curVar, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, onSetConfig, onSelect, fold } = props;
+  const { cur, curVar, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, onSetConfig, onSelect } = props;
   // Every open starts on the lead
   const [role, setRole] = useState<PairRole>('lead');
   // A Fusion pair in the composer switches between its own two sides: the model list, and the sidekicks Devin pairs with
   // the lead in use
-  const fusion = fold && curVar ? fusionSidekick(curVar) : undefined;
+  const fusion = curVar && fusionSidekick(curVar);
   if (fusion && cur?.fusion && curVar?.lead) {
     const sidekicks = cur.fusion.sidekicks.filter(s => cur.variants.some(v => v.lead === curVar.lead && v.sidekick === s));
     const leadLevel = chipTags(cur, curVar, reasoning, modelConfig, t('composer.standard')).find(tag => !tag.fast)?.label;
@@ -328,9 +301,8 @@ function ModelPanel(props: ModelPanelProps) {
   }
   if (!sidekick) return <LeadPanel {...props} />;
   const picked = findSidekickFamily(sidekick.options, sidekick.value);
-  // A lone model offers no sidekick: the panel is its parameters alone. One still picked from a longer list keeps the pair,
-  // so it can be switched off
-  if (isLone(props) && !picked) return <LeadPanel {...props} />;
+  // Keep an already picked sidekick reachable even when only one lead remains, so it can be switched off.
+  if (!picked && props.families.length === 1 && cur && viewHasParams(cur, familyView(cur, props))) return <LeadPanel {...props} />;
   const leadLevel = chipTags(cur, curVar, reasoning, modelConfig, t('composer.standard')).find(tag => !tag.fast)?.label;
   const skLevel = picked
     ? chipTags(picked.family, picked.variant, sidekickEffort ? [sidekickEffort] : [], sidekickFast ? [sidekickFast] : [], t('composer.standard')).find(tag => !tag.fast)?.label
@@ -348,12 +320,6 @@ function ModelPanel(props: ModelPanelProps) {
       lead={{ name: cur?.name, brand: cur?.brand, level: leadLevel }}
       sidekick={{ name: picked?.family.name, brand: picked?.family.brand, level: skLevel }} />
   </>;
-}
-
-// One model with something to set, in the composer's panel
-function isLone({ families, cur, curVar, reasoning = [], modelConfig = [], fold }: ModelPanelProps) {
-  const params = !!(cur && curVar && cur.variants.length > 1) || reasoning.some(reasoningVisible) || modelConfig.length > 0;
-  return !!fold && params && families.length === 1 && families[0] === cur;
 }
 
 // What a model row stands for: the variant a click on it picks and the parameters it would run with. The current model
@@ -383,7 +349,9 @@ function familyView(f: ModelFamily, { cur, curVar, reasoning = [], modelConfig =
   return { variant, reasoning: kept.reasoning.filter(visible), modelConfig: kept.modelConfig, live: false, recent: !!recent, picks };
 }
 
-const viewHasParams = (f: ModelFamily, v: FamilyView) => f.variants.length > 1 || v.reasoning.length > 0 || v.modelConfig.length > 0;
+// A 1M suffix alone has no editable row in the menu.
+const viewHasParams = (f: ModelFamily, v: FamilyView) => v.reasoning.length > 0 || v.modelConfig.length > 0
+  || (f.variants.length > 1 && (!!f.fusion || f.efforts.length > 1 || f.hasFast));
 
 // A row's parameters after its name, read as one phrase with it: the level faint on the name's baseline, Fast as its bolt
 function RowParams({ family: f, view }: { family: ModelFamily; view: FamilyView }) {
@@ -430,9 +398,11 @@ function ParamsMenu({ anchor, onClose, children }: { anchor: HTMLElement; onClos
           (Floating UI's hide middleware sets data-anchor-hidden), back when the row scrolls into view again */}
       <Popover.Portal><Popover.Positioner anchor={anchor} side="right" align="end" width="sm" className="data-[anchor-hidden]:invisible">
         <Popover.Popup palette="menu" initialFocus aria-label={t('composer.effort')}
-          onKeyDown={e => {
+          onKeyDownCapture={e => {
+            // Handle Back before the radio group can interpret it as a change to the previous level.
             if (e.key !== 'ArrowLeft' || (e.target as HTMLElement).closest('input, [role="menu"], [role="listbox"]')) return;
             e.preventDefault();
+            e.stopPropagation();
             onClose();
           }}>
           {children}
@@ -457,12 +427,51 @@ function LevelList({ options, value, onChange, pickModel }: {
   );
 }
 
+// Native controls use the same rows in a model menu and behind a standalone effort chip.
+type SetParam = (id: string, value: string) => void;
+function reasoningRows(controls: ConfigControl[], setParam: SetParam, pickModel = false, defaultLabel?: string) {
+  const levels: ReactNode[] = [];
+  const switches: ReactNode[] = [];
+  for (const control of controls) {
+    const p = presentReasoning(control);
+    const efforts = p.efforts.map(o => ({ value: o.id, label: o.name, ultra: isUltraLevel(o.name) }));
+    const pick = (value: string) => setParam(control.id, value);
+    if (defaultLabel) {
+      const toggles = control.options.filter(o => o.id === p.onId || o.id === p.offId).map(o => ({ value: o.id, label: o.name }));
+      levels.push(<LevelList key={control.id} options={[{ value: '', label: defaultLabel }, ...efforts.filter(o => o.value !== ''), ...toggles]}
+        value={control.value ?? ''} onChange={pick} pickModel={pickModel} />);
+      continue;
+    }
+    if (efforts.length > 1) {
+      levels.push(<LevelList key={control.id} options={efforts} value={p.off ? '' : (p.value ?? '')} onChange={pick} pickModel={pickModel} />);
+    }
+    const { offId } = p;
+    if (offId) {
+      const turnOn = p.efforts.find(o => o.id === 'high')?.id ?? p.efforts[0]?.id ?? p.onId;
+      switches.push(<SwitchRow key={control.id} label="Thinking" checked={!p.off} onChange={on => {
+        const value = on ? turnOn : offId;
+        if (value !== undefined) pick(value);
+      }} />);
+    }
+  }
+  return { levels, switches };
+}
+
+// Let the levels scroll first so Fast stays in reach, then the whole menu if even the switches cannot fit.
+function ParamList({ levels, switches }: { levels: ReactNode[]; switches: ReactNode[] }) {
+  const fade = useScrollFade<HTMLDivElement>();
+  return <div className="scroll-none flex min-h-0 flex-col overflow-y-auto">
+    {levels.length > 0 && <div ref={fade} className="scroll-none scroll-fade flex min-h-row flex-col overflow-y-auto">{levels}</div>}
+    {switches.length > 0 && <div className={cn('flex shrink-0 flex-col', levels.length > 0 && 'mt-1 border-t border-line pt-1')}>{switches}</div>}
+  </div>;
+}
+
 // What a row's menu holds, for the current model or any other: an embedded family's levels (a Fusion pair as its lead,
 // level and sidekick), the native reasoning levels, then Fast and the model's other parameters. `setParam` sets a native
 // parameter of this row's model, `onSelect` picks one of its variants
 function FamilyParams({ family: f, view, hidden, defaultLabel, onSelect, setParam }: {
   family: ModelFamily; view: FamilyView; hidden?: Record<string, string[]>; defaultLabel?: string;
-  onSelect: (id: string, also?: Record<string, string>) => void; setParam: (id: string, value: string) => void;
+  onSelect: (id: string, also?: Record<string, string>) => void; setParam: SetParam;
 }) {
   const v = view.variant;
   const embedded = f.variants.length > 1;
@@ -475,45 +484,21 @@ function FamilyParams({ family: f, view, hidden, defaultLabel, onSelect, setPara
   const speedSelect = !fast ? nativeSpeed : undefined;
   const rest = view.modelConfig.filter(control => control !== usedNative && control !== speedSelect);
   const pickEffort = (e: string) => { const hit = findVariant(f, e, v.fast, false); if (hit) onSelect(hit.id); };
-  const levelItems: ReactNode[] = [];
-  if (embedded && f.fusion) levelItems.push(<FusionParams key="fusion" family={f} variant={v} onSelect={onSelect} />);
-  if (embedded && !f.fusion && variantScale(f)) {
-    levelItems.push(<LevelList key="embedded" options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} pickModel={!view.live} />);
-  }
-  for (const control of view.reasoning) {
-    const p = presentReasoning(control);
-    const efforts = p.efforts.map(o => ({ value: o.id, label: o.name, ultra: isUltraLevel(o.name) }));
-    if (defaultLabel) {
-      const toggles = control.options.filter(o => o.id === p.onId || o.id === p.offId).map(o => ({ value: o.id, label: o.name }));
-      levelItems.push(<LevelList key={control.id} options={[{ value: '', label: defaultLabel }, ...efforts.filter(o => o.value !== ''), ...toggles]}
-        value={control.value ?? ''} onChange={value => setParam(control.id, value)} pickModel={!view.live} />);
-    } else if (efforts.length > 1) {
-      levelItems.push(<LevelList key={control.id} options={efforts}
-        value={p.off ? '' : (p.value ?? '')} onChange={value => setParam(control.id, value)} pickModel={!view.live} />);
-    }
-  }
-  const switchItems: ReactNode[] = [];
-  if (embedded && !f.fusion && thinkingOnly(f)) {
-    switchItems.push(<SwitchRow key="thinking" label="Thinking" checked={v.effort === 'Thinking'}
+  const { levels, switches } = reasoningRows(view.reasoning, setParam, !view.live, defaultLabel);
+  if (embedded && f.fusion) {
+    levels.unshift(<FusionParams key="fusion" family={f} variant={v} onSelect={onSelect} />);
+  } else if (embedded && thinkingOnly(f)) {
+    switches.unshift(<SwitchRow key="thinking" label="Thinking" checked={v.effort === 'Thinking'}
       disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false)} onChange={on => pickEffort(on ? 'Thinking' : '')} />);
+  } else if (embedded && f.efforts.length > 1) {
+    levels.unshift(<LevelList key="embedded" options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} pickModel={!view.live} />);
   }
-  for (const control of defaultLabel ? [] : view.reasoning) {
-    const p = presentReasoning(control);
-    const turnOn = p.efforts.find(o => o.id === 'high')?.id ?? p.efforts[0]?.id ?? p.onId;
-    if (p.offId) {
-      switchItems.push(<SwitchRow key={control.id} label="Thinking" checked={!p.off} onChange={on => { if (on) { if (turnOn) setParam(control.id, turnOn); } else setParam(control.id, p.offId!); }} />);
-    }
-  }
-  if (fast) switchItems.push(<SwitchRow key="fast" label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />);
-  if (speedSelect) switchItems.push(<SpeedRow key="speed" control={speedSelect} hidden={hidden?.[speedSelect.id]} onChange={value => setParam(speedSelect.id, value)} />);
+  if (fast) switches.push(<SwitchRow key="fast" label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />);
+  if (speedSelect) switches.push(<SpeedRow key="speed" control={speedSelect} hidden={hidden?.[speedSelect.id]} onChange={value => setParam(speedSelect.id, value)} />);
   for (const control of rest) {
-    switchItems.push(<ModelConfigParams key={control.id} control={control} hidden={hidden?.[control.id]} onChange={value => setParam(control.id, value)} />);
+    switches.push(<ModelConfigParams key={control.id} control={control} hidden={hidden?.[control.id]} onChange={value => setParam(control.id, value)} />);
   }
-  // The hairline only stands between the two groups (rendered conditionally in TSX instead of a CSS `div+div:not(:empty)` sibling rule).
-  return <div className="flex flex-col">
-    {levelItems.length > 0 && <div className="flex flex-col">{levelItems}</div>}
-    {switchItems.length > 0 && <div className={cn('flex flex-col', levelItems.length > 0 && 'mt-1 border-t border-line pt-1')}>{switchItems}</div>}
-  </div>;
+  return <ParamList levels={levels} switches={switches} />;
 }
 
 // Rows filed under their source like files under a folder, in first-seen order; rows without one lead, unlabelled.
@@ -546,7 +531,7 @@ const familySource = (f: ModelFamily) => (f.source && !f.variants.some(v => v.id
 
 // Shared row-params menu state and keyboard navigation (ArrowRight opens the highlighted row's parameters,
 // Escape / ArrowLeft returns focus to the search input or list) for both LeadPanel and SidekickPanel.
-function useParamsMenu(disabled?: boolean) {
+function useParamsMenu() {
   const [menu, setMenu] = useState<{ key: string; row: HTMLElement }>();
   const list = useRef<HTMLDivElement>(null);
   const closeMenu = () => {
@@ -557,7 +542,7 @@ function useParamsMenu(disabled?: boolean) {
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     // The right arrow steps into the highlighted row's parameters, unless it is moving the caret through a query
     const input = e.target instanceof HTMLInputElement ? e.target : undefined;
-    if (e.key !== 'ArrowRight' || disabled || (input && input.selectionStart !== input.value.length)) return;
+    if (e.key !== 'ArrowRight' || (input && input.selectionStart !== input.value.length)) return;
     const row = list.current?.querySelector<HTMLElement>('[data-highlighted][data-family][data-has-params]');
     if (!row) return;
     e.preventDefault();
@@ -568,41 +553,36 @@ function useParamsMenu(disabled?: boolean) {
 }
 
 // One model family row, shared by LeadPanel and SidekickPanel: mark, name, live/remembered params, and check / params-menu trigger
-function ModelFamilyRow<T>({ family: f, value, view, checked, showParams = true, params, paramsOpen, twoLine, onPick, onToggleParams }: {
+function ModelFamilyRow<T>({ family: f, value, view, checked, paramsOpen, twoLine, onPick, onToggleParams }: {
   family: ModelFamily;
   value: T;
   view: FamilyView;
   checked: boolean;
-  showParams?: boolean;
-  params: boolean;
   paramsOpen: boolean;
   twoLine?: boolean;
-  onPick: () => void;
+  onPick: (row: HTMLElement) => void;
   onToggleParams?: (row: HTMLElement) => void;
 }) {
-  return <Command.Item key={f.key} value={value} title={f.description} data-family={f.key} data-has-params={params ? '' : undefined}
-    data-params={paramsOpen ? '' : undefined} className={cn('group/row', twoLine && 'min-h-0 py-1.5')} onClick={onPick}>
+  return <Command.Item key={f.key} value={value} title={f.description} data-family={f.key} data-has-params={onToggleParams ? '' : undefined}
+    data-params={paramsOpen ? '' : undefined} className={cn('group/row', twoLine && 'min-h-0 py-1.5')} onClick={e => onPick(e.currentTarget)}>
     <OptionContent icon={<ModelMark family={f.name} brand={f.brand} />} description={familySource(f) ? undefined : f.source}
-      trail={<RowTrail checked={checked} label={params ? t('composer.modelParams', { model: f.name }) : undefined}
-        onOpen={params ? onToggleParams : undefined} />}>
+      trail={<RowTrail checked={checked} label={onToggleParams ? t('composer.modelParams', { model: f.name }) : undefined} onOpen={onToggleParams} />}>
       <span className="flex min-w-0 items-baseline gap-1">
         <span className={f.fusion ? 'shrink-0' : 'truncate'}>{f.name}</span>
-        {showParams && <RowParams family={f} view={view} />}
+        <RowParams family={f} view={view} />
       </span>
     </OptionContent>
   </Command.Item>;
 }
 
 // The model list: the whole panel, or the lead's side of PairSwitch (which sets the panel's height). Every row carries
-// the level and Fast its model runs with; a row with parameters opens them in a menu beside it. A lone model keeps
-// them under its row instead (`isLone`): a list of one has nothing to switch between
+// the level and Fast its model runs with; a row with parameters opens them in a menu beside it.
 function LeadPanel(props: ModelPanelProps & { searchable?: boolean }) {
-  const { families, cur, curVar, onSelect, close, reasoning = [], modelConfig = [], hiddenConfig, onSetConfig, fold, addFor, defaultLabel } = props;
+  const { families, cur, curVar, onSelect, close, reasoning = [], modelConfig = [], hiddenConfig, onSetConfig, addFor, defaultLabel } = props;
   const groups = useMemo(() => bySource(families, familySource), [families]);
   const twoLine = families.some(f => f.source && !familySource(f));
-  const lone = isLone(props);
-  const { menu, list, closeMenu, onKeyDown, toggleMenu } = useParamsMenu(lone);
-  const searchable = props.searchable ?? modelSearch(families, fold);
+  const { menu, list, closeMenu, onKeyDown, toggleMenu } = useParamsMenu();
+  const searchable = props.searchable ?? families.length > 1;
   const add = addFor?.();
   const views = useMemo(() => new Map(families.map(f => [f.key, familyView(f, props)])),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -624,11 +604,12 @@ function LeadPanel(props: ModelPanelProps & { searchable?: boolean }) {
           <Command.List searchable={searchable} aria-label={props.model?.name || t('settings.agentTab.models')}>
             {grouped(groups, (f: ModelFamily) => {
               const view = views.get(f.key)!;
-              const params = !lone && viewHasParams(f, view);
-              return <ModelFamilyRow key={f.key} family={f} value={f} view={view} checked={f === cur} showParams={!lone}
-                params={params} paramsOpen={menu?.key === f.key} twoLine={twoLine}
-                onPick={() => { onSelect(view.variant.id); close(); }}
-                onToggleParams={row => toggleMenu(f.key, row)} />;
+              const toggle = viewHasParams(f, view) ? (row: HTMLElement) => toggleMenu(f.key, row) : undefined;
+              // With only the current model to pick, the whole row opens its parameters instead of reselecting it.
+              const only = families.length === 1 && view.live && !defaultLabel;
+              return <ModelFamilyRow key={f.key} family={f} value={f} view={view} checked={f === cur}
+                paramsOpen={menu?.key === f.key} twoLine={twoLine} onToggleParams={toggle}
+                onPick={only && toggle ? toggle : () => { onSelect(view.variant.id); close(); }} />;
             })}
           </Command.List>
         </Command.Root>
@@ -639,34 +620,7 @@ function LeadPanel(props: ModelPanelProps & { searchable?: boolean }) {
           onSelect={onSelect}
           setParam={(id, value) => (openedView.live ? onSetConfig?.(id, value) : onSelect(openedView.variant.id, { ...openedView.picks, [id]: value }))} />
       </ParamsMenu>}
-      {lone && <LoneParams {...props} />}
     </>
-  );
-}
-
-// A lone model's parameters, under its row: a short effort scale fits on one row
-function LoneParams({ cur, curVar, onSelect, reasoning = [], modelConfig = [], hiddenConfig, onSetConfig }: ModelPanelProps) {
-  const shown = reasoning.filter(reasoningVisible);
-  const showParams = !!(cur && curVar && cur.variants.length > 1);
-  const nativeToggle = modelConfig.find(isFastToggle);
-  const nativeSpeed = !nativeToggle ? modelConfig.find(isFastControl) : undefined;
-  const fast: FastState | undefined = showParams && cur!.hasFast
-    ? (cur!.fusion ? fusionFast(cur!, curVar!, onSelect) : variantFast(cur!, curVar!, onSelect, shown))
-    : nativeToggle && nativeFastState(nativeToggle, hiddenConfig?.[nativeToggle.id], value => onSetConfig?.(nativeToggle.id, value));
-  const usedNative = fast && !(showParams && cur!.hasFast) ? nativeToggle : undefined;
-  const speedSelect = !fast ? nativeSpeed : undefined;
-  const rest = modelConfig.filter(control => control !== usedNative && control !== speedSelect);
-  const inline = (showParams ? 1 : 0) + shown.length + rest.length + (fast || speedSelect ? 1 : 0) === 1;
-  return (
-    <div className="mt-1 flex flex-col gap-0.5 border-t border-line pt-1.5">
-      {showParams && (cur!.fusion
-        ? <FusionParams family={cur!} variant={curVar!} onSelect={onSelect} />
-        : <ModelParams family={cur!} variant={curVar!} onSelect={onSelect} inline={inline} />)}
-      {shown.map(control => <ReasoningParams key={control.id} control={control} onChange={value => onSetConfig?.(control.id, value)} inline={inline} />)}
-      {fast && <FastRow fast={fast} />}
-      {speedSelect && <SpeedRow control={speedSelect} hidden={hiddenConfig?.[speedSelect.id]} withIcon onChange={value => onSetConfig?.(speedSelect.id, value)} />}
-      {rest.map(control => <ModelConfigParams key={control.id} control={control} hidden={hiddenConfig?.[control.id]} onChange={value => onSetConfig?.(control.id, value)} />)}
-    </div>
   );
 }
 
@@ -681,7 +635,7 @@ function FusionSidekicks({ family: f, variant: v, sidekicks, onSelect, add }: { 
     <Command.Root<string> items={sidekicks} value={v.sidekick ?? null}>
       <Command.Input action={add} />
       <Command.Empty />
-      <Command.List searchable fill>
+      <Command.List searchable fill aria-label={t('composer.sidekick')}>
         {(s: string) => {
           const p = parseModelName(s);
           return <Command.Item key={s} value={s} onClick={() => pick(s)}>
@@ -722,9 +676,8 @@ function fusionFast(f: ModelFamily, v: ModelVariant, onSelect: (id: string) => v
   } };
 }
 
-// A family whose only levels are Standard / Thinking gets a Thinking switch instead of two segments (what Cursor does)
+// A family whose only levels are Standard / Thinking gets a Thinking switch.
 const thinkingOnly = (f: ModelFamily) => f.efforts.length === 2 && f.efforts.includes('') && f.efforts.includes('Thinking');
-const variantScale = (f: ModelFamily) => f.efforts.length > 1 && !thinkingOnly(f);
 const fusionEfforts = (f: ModelFamily, v: ModelVariant) => {
   const lead = v.lead ?? f.fusion?.leads[0] ?? '';
   return f.efforts.filter(e => f.variants.some(x => x.lead === lead && x.effort === e));
@@ -736,7 +689,7 @@ function ModelConfigParams({ control, hidden, onChange }: { control: ConfigContr
   const options = visibleOptions(control.options, hidden, control.value);
   if (isFastToggle(control)) {
     const fast = nativeFastState(control, hidden, onChange);
-    return <FastRow fast={fast} />;
+    return <SwitchRow label="Fast" checked={fast.on} disabled={fast.disabled} onChange={fast.set} />;
   }
   if (isFastControl(control)) {
     return <SpeedRow control={control} hidden={hidden} onChange={onChange} />;
@@ -885,14 +838,13 @@ function SidekickPanel({ control, effort, fast: fastControl, shapes, onSetConfig
       </Command.Item>;
     }
     const view = views.get(item.key)!;
-    const params = viewHasParams(item.family, view);
     return <ModelFamilyRow key={item.key} family={item.family} value={item} view={view} checked={item === cur}
-      params={params} paramsOpen={menu?.key === item.key} twoLine={twoLine}
+      paramsOpen={menu?.key === item.key} twoLine={twoLine}
       // A pick found by a query lands the list on its CLI
       onPick={() => { onSetConfig(control.id, view.variant.id); if (searching && item.cli) openOn(item.cli.id); }}
-      onToggleParams={el => toggleMenu(item.key, el)} />;
+      onToggleParams={viewHasParams(item.family, view) ? el => toggleMenu(item.key, el) : undefined} />;
   };
-  const body = <Command.List searchable fill>
+  const body = <Command.List searchable fill aria-label={t('composer.sidekick')}>
     {searching ? searchGroup(row) : grouped(isGroups(items) ? items : undefined, row)}
   </Command.List>;
   const add = addFor?.(railed && !searching ? open?.id : undefined);
@@ -963,51 +915,6 @@ function searchGroup(row: (item: SidekickItem) => ReactNode) {
       <Command.Collection>{row}</Command.Collection>
     </Command.Group>
   );
-}
-
-// Params of the current family as a small form under the list: reasoning levels as one segmented scale (every level spelled out, one click),
-// Fast as a switch row below it. A lone Standard / Thinking pair is a Thinking switch. Every change applies immediately; 1M variants are
-// not offered (a level change keeps the standard context), and a Fast the current level lacks is disabled rather than hidden
-function ModelParams({ family: f, variant: v, onSelect, inline }: { family: ModelFamily; variant: ModelVariant; onSelect: (id: string) => void; inline?: boolean }) {
-  const pickEffort = (e: string) => { const hit = findVariant(f, e, v.fast, false); if (hit) onSelect(hit.id); };
-  return (
-    <div className="flex flex-col">
-      {variantScale(f) && (
-        <EffortField options={f.efforts.map(e => ({ value: e, label: e || t('composer.standard') }))} value={v.effort} onChange={pickEffort} inline={inline && fitsRow(f.efforts.length)} />
-      )}
-      {thinkingOnly(f) && (
-        <SwitchRow label="Thinking" icon={thinkingIcon} checked={v.effort === 'Thinking'} disabled={!findVariant(f, v.effort === 'Thinking' ? '' : 'Thinking', v.fast, false)} onChange={on => pickEffort(on ? 'Thinking' : '')} />
-      )}
-    </div>
-  );
-}
-
-// Native thought_level: effort segments (Codex's Ultra tinted as the last one), plus a Thinking switch when the agent can turn it off.
-function ReasoningParams({ control, onChange, inline }: { control: ConfigControl; onChange: (value: string) => void; inline?: boolean }) {
-  const p = presentReasoning(control);
-  const turnOn = p.efforts.find(o => o.id === 'high')?.id ?? p.efforts[0]?.id ?? p.onId;
-  return (
-    <div className="flex flex-col">
-      {p.offId && <SwitchRow label="Thinking" icon={thinkingIcon} checked={!p.off} onChange={on => { if (on) { if (turnOn) onChange(turnOn); } else onChange(p.offId!); }} />}
-      {p.efforts.length > 1 && (
-        <EffortField options={p.efforts.map(o => ({ value: o.id, label: o.name, ultra: isUltraLevel(o.name) }))} value={p.off ? '' : (p.value ?? '')} onChange={onChange} inline={inline && !p.offId && fitsRow(p.efforts.length)} />
-      )}
-    </div>
-  );
-}
-
-// One row holds the label and four segments at the panel's width; a longer scale stands alone, unlabelled
-const fitsRow = (levels: number) => levels <= 4;
-
-// Shared ordinal field for embedded variants, Fusion leads and native thought_level: one segmented scale for any level count.
-// Under a lone model's row the levels name themselves, so the scale carries no label unless it shares a row with it (`inline`)
-function EffortField({ options, value, onChange, inline }: {
-  options: { value: string; label: string; ultra?: boolean }[];
-  value: string;
-  onChange: (value: string) => void;
-  inline?: boolean;
-}) {
-  return <SegmentScale label={t('composer.effort')} options={options} value={value} onChange={onChange} inline={inline} bare={!inline} />;
 }
 
 // Flat configOption menu; long lists are searchable. Vendor marks only appear when at least one option has a known brand

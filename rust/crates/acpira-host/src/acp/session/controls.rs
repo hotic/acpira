@@ -20,7 +20,7 @@ use crate::acp::transport::rpc::BoxFuture;
 use crate::acp::session::ultracode::UltraPick;
 use crate::acp::session::{AcpSession, Core};
 use crate::acp::transport::process::AgentProcess;
-use crate::acp::vendors::claude_ultracode;
+use crate::acp::vendors::{Vendor, claude_ultracode, codex_persistent};
 use crate::i18n::{t, t_or, tp};
 
 /// Bound control switches (`session/set_config_option`, `session/set_model`, `session/set_mode`): agents like Hermes
@@ -265,8 +265,15 @@ impl AcpSession {
         me.touch(&mut c);
         return Ok(());
       }
+      let persistent = codex_persistent::requested(me.vendor, &config_id, &value);
       let (proc, sid, control, reasoning) = {
-        let c = me.core.lock();
+        let mut c = me.core.lock();
+        if persistent {
+          c.picks.persistent_required = true;
+          if !c.state.controls.options.iter().any(|o| o.id == config_id && o.options.iter().any(|o| o.id == value)) {
+            return Err(anyhow!(codex_persistent::unavailable()));
+          }
+        }
         let opts = &c.state.controls.options;
         let Some(control) = opts.iter().find(|o| o.id == config_id).cloned() else { return Ok(()) };
         // A queued click may name a level from the previous model's menu. Validate at execution, after the model's
@@ -315,6 +322,16 @@ impl AcpSession {
         c.droid_core.own_picks = c.droid_core.own_picks.saturating_sub(1);
       }
       answer?;
+      if me.vendor == Vendor::Codex && (model_pick || config_id == codex_persistent::EFFORT) {
+        let mut c = me.core.lock();
+        let confirmed = codex_persistent::confirmed(&c.state.controls.options);
+        if persistent && !confirmed {
+          return Err(anyhow!(codex_persistent::unavailable()));
+        }
+        if !c.picks.adopting && c.state.controls.options.iter().any(|o| o.id == config_id && o.value.as_ref() == Some(&value)) {
+          c.picks.persistent_required = confirmed;
+        }
+      }
       for (id, prev) in reasoning {
         let Some(prev) = prev else { continue };
         let restore = {
@@ -473,7 +490,9 @@ impl AcpSession {
     let ids: Vec<String> = self.core.lock().state.controls.options.iter().map(|o| o.id.clone()).collect();
     let mut result = Ok(());
     for id in ids {
-      let next = self.core.lock().state.controls.options.iter().find(|o| o.id == id).and_then(thought_correction);
+      let next = self.core.lock().state.controls.options.iter().find(|o| o.id == id)
+        .filter(|o| !codex_persistent::requested(self.vendor, &id, o.value.as_deref().unwrap_or_default()))
+        .and_then(thought_correction);
       if let Some(next) = next
         && let Err(e) = self.set_config_wire(id, next).await
       {
@@ -637,6 +656,14 @@ impl AcpSession {
       self.adopt_ultracode(&settings).await;
     }
     self.replay_settings(&settings, |key| self.superseded(key)).await;
+    if self.vendor == Vendor::Codex && !self.superseded(codex_persistent::EFFORT) {
+      let mut c = self.core.lock();
+      c.picks.persistent_required = settings.config.get(codex_persistent::EFFORT).is_some_and(|v| v == codex_persistent::LEVEL);
+      if c.picks.persistent_required && !codex_persistent::confirmed(&c.state.controls.options) {
+        drop(c);
+        self.notify(&codex_persistent::unavailable());
+      }
+    }
     self.core.lock().picks.adopting = false;
     drop(serial);
     if release {
@@ -717,6 +744,8 @@ pub(crate) struct ControlPicks {
   pub adopt_pending: bool,
   /// `sync_thought` is correcting the effort: the set_config calls it makes do not start another correction
   pub syncing_thought: bool,
+  /// A stale menu, a rejected set or a resume without this level must never send a turn at ordinary effort.
+  pub persistent_required: bool,
   /// The controls a rebuild found on screen (`rebuild_ultracode`). The recreated query reports the adapter's defaults
   /// until the replay sets them again, and a control only the shown model has (Claude's Fast on Opus) is missing
   /// meanwhile; while its hold lasts it stays in place instead of blinking out
@@ -798,6 +827,7 @@ impl AcpSession {
     }
     let mut next = known.options.clone();
     self.vendor.tidy_controls(&mut next);
+    codex_persistent::hide_cached(self.vendor, &mut next);
     for ctl in &mut next {
       if let Some(v) = settings.and_then(|s| s.config.get(&ctl.id))
         && ctl.options.iter().any(|o| &o.id == v)

@@ -78,6 +78,9 @@ export interface SessionView {
   forkedFrom?: ForkOrigin;
   // Set when this virtual session view is supplied by a plugin runtime (`view/set`), never persisted
   pluginView?: PluginSessionView;
+  // True on a standby copy of a session owned by another machine (`AcpSession::standby`): a peer whose agent runs
+  // locally takes it over here on send instead of promoting it on the SSH host
+  standbyCopy?: boolean;
   createdAt: string;
   updatedAt: string;
 }

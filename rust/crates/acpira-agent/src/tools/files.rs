@@ -3,10 +3,14 @@
 //! relative to the search root with `/`
 
 use std::collections::VecDeque;
+use std::io::Read as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use regex::Regex;
+
+static NEVER_CANCEL: AtomicBool = AtomicBool::new(false);
 
 /// Never descended into by the fallback walk (`.acpira`: sessions' scratch folders, `scratch.rs`)
 const SKIP_DIRS: &[&str] =
@@ -14,38 +18,100 @@ const SKIP_DIRS: &[&str] =
 
 /// Files under `root`, sorted; the flag says the list was cut at `cap`
 pub fn list(root: &Path, cap: usize) -> (Vec<String>, bool) {
-  let mut files = git_files(root).unwrap_or_else(|| walk(root, cap + 1));
+  list_cancellable(root, cap, &NEVER_CANCEL).unwrap_or_default()
+}
+
+/// Like `list`, returning `None` early when `cancel` is set while scanning
+pub fn list_cancellable(root: &Path, cap: usize, cancel: &AtomicBool) -> Option<(Vec<String>, bool)> {
+  let mut files = match git_files(root, cancel) {
+    Ok(Some(f)) => f,
+    Ok(None) => walk(root, cap + 1, cancel)?,
+    Err(()) => return None,
+  };
+  if cancel.load(Ordering::Relaxed) {
+    return None;
+  }
   files.sort();
   let cut = files.len() > cap;
   files.truncate(cap);
-  (files, cut)
+  Some((files, cut))
 }
 
-fn git_files(root: &Path) -> Option<Vec<String>> {
+/// `Err(())` signals cancellation; `Ok(None)` signals git is unavailable or `root` is not a git work tree
+fn git_files(root: &Path, cancel: &AtomicBool) -> Result<Option<Vec<String>>, ()> {
+  if cancel.load(Ordering::Relaxed) {
+    return Err(());
+  }
   let mut cmd = Command::new("git");
   cmd.arg("-C").arg(root).args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
-  cmd.stdin(Stdio::null()).stderr(Stdio::null());
+  cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
   #[cfg(windows)]
   {
     use std::os::windows::process::CommandExt;
     cmd.creation_flags(0x0800_0000);
   }
-  let out = cmd.output().ok().filter(|o| o.status.success())?;
-  let text = String::from_utf8_lossy(&out.stdout);
+  let Ok(mut child) = cmd.spawn() else { return Ok(None) };
+  let mut stdout = match child.stdout.take() {
+    Some(s) => s,
+    None => {
+      let _ = child.kill();
+      let _ = child.wait();
+      return Ok(None);
+    }
+  };
+  let mut raw = Vec::new();
+  let mut chunk = [0u8; 32 * 1024];
+  loop {
+    if cancel.load(Ordering::Relaxed) {
+      let _ = child.kill();
+      let _ = child.wait();
+      return Err(());
+    }
+    match stdout.read(&mut chunk) {
+      Ok(0) => break,
+      Ok(n) => raw.extend_from_slice(&chunk[..n]),
+      Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+      Err(_) => {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(None);
+      }
+    }
+  }
+  let Ok(status) = child.wait() else { return Ok(None) };
+  if !status.success() {
+    return Ok(None);
+  }
+  let text = String::from_utf8_lossy(&raw);
   // A tracked file deleted in the work tree is still listed by --cached
-  Some(text.split('\0').filter(|p| !p.is_empty() && root.join(p).is_file()).map(str::to_owned).collect())
+  let mut out = Vec::new();
+  for (i, p) in text.split('\0').enumerate() {
+    if i & 63 == 0 && cancel.load(Ordering::Relaxed) {
+      return Err(());
+    }
+    if !p.is_empty() && root.join(p).is_file() {
+      out.push(p.to_owned());
+    }
+  }
+  Ok(Some(out))
 }
 
-fn walk(root: &Path, cap: usize) -> Vec<String> {
+fn walk(root: &Path, cap: usize, cancel: &AtomicBool) -> Option<Vec<String>> {
   let mut files = vec![];
   let mut queue = VecDeque::from([root.to_path_buf()]);
   while let Some(dir) = queue.pop_front() {
+    if cancel.load(Ordering::Relaxed) {
+      return None;
+    }
     let Ok(rd) = std::fs::read_dir(&dir) else { continue };
     let mut entries: Vec<_> = rd.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
-    for e in entries {
+    for (i, e) in entries.into_iter().enumerate() {
+      if i & 63 == 0 && cancel.load(Ordering::Relaxed) {
+        return None;
+      }
       if files.len() >= cap {
-        return files;
+        return Some(files);
       }
       let Ok(ft) = e.file_type() else { continue };
       let name = e.file_name().to_string_lossy().into_owned();
@@ -60,7 +126,7 @@ fn walk(root: &Path, cap: usize) -> Vec<String> {
       }
     }
   }
-  files
+  Some(files)
 }
 
 /// A compiled glob: `**` crosses folders, `*` and `?` stay inside one, `{a,b}` alternates, `[...]` is a class. A pattern

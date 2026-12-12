@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { Brain, ChevronDown, LoaderCircle } from 'lucide-react';
 import { effortLabel } from '@acpira/shared/composerControls';
-import type { ProbeOutcome, ProviderModel, Thinking } from '@acpira/shared/providers';
+import { editedEfforts, type ProbeOutcome, type ProviderModel, type Thinking } from '@acpira/shared/providers';
 import { Button, IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
@@ -108,7 +108,7 @@ function TokenField({ value, onChange, quick, label }: { value: string; onChange
 }
 
 // The levels every family spells this way, in rising order; a model's own other spellings go around them, its off
-// level (`none`, which OpenAI lists) first and anything past Max (`ultra`) last
+// level (`none`, which OpenAI lists) first and other provider-specific levels last
 const LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const OFF_LEVELS = ['none', 'off'];
 
@@ -136,7 +136,7 @@ function ThinkingLevels({ levels, onChange }: { levels: string[]; onChange: (lev
 // rows for thinking (its levels under it), image input, Fast and Test. Only what a source commonly gets wrong is here;
 // the rarer settings (family, sampling, tool rounds) stay in providers.json and are kept as they are. Values the
 // endpoint did not report (catalogue or defaults) are named in a note at the top, so they can be checked against the
-// provider's docs; saving clears that list. The footer holds Remove apart from Cancel and Save
+// provider's docs. The footer holds Remove apart from Cancel and Save
 export function ModelEditor({ model, title, onSave, onCancel, onRemove, onTest, test }: {
   model: ProviderModel;
   title: string;
@@ -163,11 +163,10 @@ export function ModelEditor({ model, title, onSave, onCancel, onRemove, onTest, 
     output: parseTokens(output),
     input: images ? ['text', 'image'] : ['text'],
     thinking,
-    efforts: thinking === 'off' ? [] : levels,
+    ...editedEfforts(model, thinking, levels),
     // Automatic leaves both fields out, so the endpoint listing / known list decides
     fast: fast === 'auto' ? undefined : fast !== 'off',
     ultrafast: fast === 'ultrafast' ? true : fast === 'on' ? false : undefined,
-    estimated: [],
   });
   // Enter in a text field saves; a list or a button keeps its own Enter, and Escape is the dialog's close
   const keys = (e: KeyboardEvent) => { if (e.key === 'Enter' && ok && e.target instanceof HTMLInputElement) onSave(draft()); };

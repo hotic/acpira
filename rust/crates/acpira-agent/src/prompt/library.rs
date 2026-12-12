@@ -24,6 +24,8 @@ const BUILTIN: &[(&str, &str)] = &[
   ("system", include_str!("builtin/system.md")),
   ("system@claude", include_str!("builtin/system@claude.md")),
   ("system@deepseek", include_str!("builtin/system@deepseek.md")),
+  // Narrower GPT-6.3 variant precedes the broader GPT-6 fallback because family selection takes the first match
+  ("system@gpt-6.3", include_str!("builtin/system@gpt-6.3.md")),
   ("system@gpt", include_str!("builtin/system@gpt.md")),
   ("mode/agent", include_str!("builtin/mode/agent.md")),
   ("mode/plan", include_str!("builtin/mode/plan.md")),

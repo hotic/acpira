@@ -77,17 +77,11 @@ impl BridgeCore {
       None => None,
     } {
       self.post_now(HostMsg::Controls { agent, controls: c.controls, shapes: c.shapes, commands: c.commands, cwd });
-    } else if fresh != Some(true) {
-      let controls = manager.known_controls(&agent).await;
-      let shapes = manager.model_shapes(&agent);
-      let commands = manager.known_commands(&agent).await;
-      self.post_now(HostMsg::Controls { agent, controls, shapes, commands, cwd });
-    } else {
+      return Ok(());
+    }
+    self.post_now(manager.page_controls(&agent, fresh == Some(true), cwd).await);
+    if fresh == Some(true) {
       // The probe's initialize brings the version back too; a fresh inventory keeps the facts card in step
-      let controls = manager.probe_controls(&agent).await;
-      let shapes = manager.model_shapes(&agent);
-      let commands = manager.known_commands(&agent).await;
-      self.post_now(HostMsg::Controls { agent: agent.clone(), controls, shapes, commands, cwd });
       let inventory = self.settings.inventory(&agent, &self.folder()).await;
       self.post_now(HostMsg::Inventory { agent, inventory });
     }

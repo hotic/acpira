@@ -24,6 +24,58 @@ use serde::Deserialize;
 
 use crate::engine::Log;
 
+/// Sample at most twice a second, on demand. A view can outlive its transport, so hold only a weak connection.
+/// The budget is for raw JSON, before compression, and applies to the next window, never to bytes already sent.
+pub(crate) fn window_budget(conn: &Connection) -> crate::engine::WindowBudget {
+  let weak = conn.weak_handle();
+  let cache = parking_lot::Mutex::new(None::<(Instant, usize)>);
+  Arc::new(move || {
+    let mut cache = cache.lock();
+    if let Some((sampled, budget)) = *cache
+      && sampled.elapsed() < Duration::from_millis(500)
+    {
+      return budget;
+    }
+    let budget = weak.upgrade().and_then(|conn| {
+      let paths = conn.paths();
+      let path = paths.iter().find(|p| p.is_selected())?;
+      let s = path.stats();
+      Some(view_bytes(s.rtt, s.cwnd, s.bandwidth_estimate, path.is_relay()))
+    }).unwrap_or(64 << 10);
+    *cache = Some((Instant::now(), budget));
+    budget
+  })
+}
+
+/// A congestion window per RTT bounds goodput when the controller exposes no rate. Start relayed and high RTT
+/// links conservatively; a controller estimate can reduce the budget further. A large indivisible block still fits.
+fn view_bytes(rtt: Duration, cwnd: u64, bps: Option<u64>, relay: bool) -> usize {
+  use acpira_shared::session_window::VIEW_WINDOW_BYTES;
+  let ms = rtt.as_millis().max(1);
+  let ceiling = if cwnd == 0 { u128::MAX } else { u128::from(cwnd) * 8_000 / ms };
+  let rate = bps.map_or(ceiling, |rate| ceiling.min(u128::from(rate)));
+  if rate < 512_000 || ms >= 450 {
+    64 << 10
+  } else if rate < 1_500_000 || ms >= 200 {
+    128 << 10
+  } else if rate < 4_000_000 || ms >= 100 || relay {
+    256 << 10
+  } else {
+    VIEW_WINDOW_BYTES
+  }
+}
+
+#[test]
+fn window_tracks_rate_rtt_and_recovery() {
+  let budget = |ms, cwnd, bps, relay| view_bytes(Duration::from_millis(ms), cwnd, bps, relay);
+  assert_eq!(budget(5, 14_000, None, false), 512 << 10);
+  assert_eq!(budget(80, 100_000, Some(128_000), false), 64 << 10);
+  assert_eq!(budget(180, 12_000, None, true), 128 << 10);
+  assert_eq!(budget(20, 100_000, None, true), 256 << 10);
+  assert_eq!(budget(600, u64::MAX, None, false), 64 << 10);
+  assert_eq!(budget(0, 0, Some(10_000_000), false), 512 << 10);
+}
+
 /// How often a wire that moved anything logs what it moved
 const EVERY: Duration = Duration::from_secs(60);
 /// Types listed per direction, the most bytes first

@@ -1,11 +1,12 @@
 //! The link between a paired device and a computer's gateway (ALPN `acpira/link/1`). The device opens one envelope
 //! stream for the sidecar envelopes plus the link's own control frames, one short stream per blob, so an image never
-//! holds up a patch, and one per tunnelled connection (`tunnel.rs`). Every stream starts with a byte naming its kind.
+//! holds up a patch, and one per tunnelled connection (`tunnel.rs`) or probe. Each stream starts with its kind byte.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{ConnectOptions, Connection, ConnectionState, RecvStream, SendStream, ZeroRttStatus};
+use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
@@ -13,6 +14,13 @@ use crate::frame::{Codec, FrameKind, FrameReader, FrameWriter};
 
 pub const STREAM_ENVELOPES: u8 = b'E';
 pub const STREAM_BLOB: u8 = b'B';
+const STREAM_PROBE: u8 = b'P';
+// Keep the ordered interactive stream ahead of blob bodies and tunnel traffic (priority 0). Only probes can
+// preempt both. Never reorder messages within a stream: a patch depends on the entire preceding view.
+const INTERACTIVE: i32 = 1;
+const LIVENESS: i32 = 2;
+/// Only open probe streams when advertised: old gateways need `Control::Ping` on the envelope stream.
+pub const FEATURE_PROBE: &str = "probe";
 /// A connection to a loopback port on a project folder's machine (`tunnel.rs`); only gateways that list
 /// `tunnel::FEATURE` in `Welcome` take it
 pub const STREAM_TCP: u8 = b'T';
@@ -38,7 +46,7 @@ pub enum Control {
     name: String,
     version: String,
     protocol: i64,
-    /// What this gateway takes beyond the envelope and blob streams (`tunnel::FEATURE`); none from one that predates it
+    /// What this gateway takes beyond the envelope and blob streams; none from one that predates features
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     features: Vec<String>,
   },
@@ -97,18 +105,40 @@ pub fn close_code(e: &iroh::endpoint::ConnectionError) -> Option<u32> {
 pub type EnvelopeTx = FrameWriter<SendStream>;
 pub type EnvelopeRx = FrameReader<RecvStream>;
 
-/// Device side: open the envelope stream. The gateway answers with its codec byte, then `Welcome`
-pub async fn open_envelopes(conn: &Connection) -> Result<(EnvelopeTx, EnvelopeRx)> {
+async fn preface<S: ConnectionState>(conn: &Connection<S>) -> Result<(EnvelopeTx, RecvStream)> {
   let (mut send, recv) = conn.open_bi().await.context("open stream")?;
+  send.set_priority(INTERACTIVE)?;
   send.write_all(&[STREAM_ENVELOPES]).await?;
-  let tx = FrameWriter::start(send, Codec::Deflate).await?;
-  let rx = FrameReader::start(recv).await?;
-  Ok((tx, rx))
+  Ok((FrameWriter::start(send, Codec::Deflate).await?, recv))
+}
+
+/// Device side: open the envelope stream. The gateway answers with its codec byte, then `Welcome`.
+pub async fn open_envelopes(conn: &Connection) -> Result<(EnvelopeTx, EnvelopeRx)> {
+  let (tx, recv) = preface(conn).await?;
+  Ok((tx, FrameReader::start(recv).await?))
+}
+
+/// On repeat dials only the two public preface bytes can go in replayable early data. The server still admits
+/// the peer after authentication. No pairing, hello, command or credential can be sent until this returns.
+pub async fn dial_device(ep: &iroh::Endpoint, addr: iroh::EndpointAddr) -> Result<(Connection, Option<(EnvelopeTx, RecvStream)>)> {
+  let dialing = ep.connect_with_opts(addr, crate::endpoint::ALPN_LINK, ConnectOptions::new()).await?;
+  let early = match dialing.into_0rtt() {
+    Ok(early) => early,
+    Err(normal) => return Ok((normal.await?, None)),
+  };
+  let stream = preface(&early).await;
+  match early.handshake_completed().await? {
+    ZeroRttStatus::Accepted(conn) => Ok((conn, Some(stream?))),
+    // For example after a gateway restart: discard the rejected stream and open one on this same connection.
+    ZeroRttStatus::Rejected(conn) => Ok((conn, None)),
+  }
 }
 
 pub enum Incoming {
   Envelopes(EnvelopeTx, EnvelopeRx),
   Blob(BlobRequest, SendStream),
+  /// A probe needs only its kind byte. Reply with `send_probe` on this same stream.
+  Probe(SendStream),
   /// A tunnel stream, its request still unread (`tunnel::read_request`)
   Tcp(SendStream, RecvStream),
   /// A kind this build does not know: the stream is dropped, the link goes on
@@ -144,6 +174,7 @@ pub async fn accept(conn: &Connection) -> Result<Incoming> {
   let (send, mut recv) = conn.accept_bi().await.context("accept stream")?;
   match recv.read_u8().await? {
     STREAM_ENVELOPES => {
+      send.set_priority(INTERACTIVE)?;
       let rx = FrameReader::start(recv).await?;
       let tx = FrameWriter::start(send, Codec::Deflate).await?;
       Ok(Incoming::Envelopes(tx, rx))
@@ -153,9 +184,82 @@ pub async fn accept(conn: &Connection) -> Result<Incoming> {
       let (_, payload) = rx.next().await?.ok_or_else(|| anyhow!("blob stream without a request"))?;
       Ok(Incoming::Blob(serde_json::from_slice(&payload)?, send))
     }
+    STREAM_PROBE => Ok(Incoming::Probe(send)),
     STREAM_TCP => Ok(Incoming::Tcp(send, recv)),
     k => Ok(Incoming::Unknown(k)),
   }
+}
+
+/// A single byte in each direction. The QUIC stream id matches the reply, even for concurrent probes. Set priority
+/// before the first write: a probe should pass buffered views and downloads on both sides.
+pub async fn send_probe(mut send: SendStream) -> Result<()> {
+  write_probe(&mut send).await
+}
+
+async fn write_probe(send: &mut SendStream) -> Result<()> {
+  send.set_priority(LIVENESS)?;
+  send.write_all(&[STREAM_PROBE]).await?;
+  send.finish()?;
+  Ok(())
+}
+
+/// A lost kind byte can stall the gateway's ordered accept loop even when the next stream gets through.
+/// Reset the abandoned request on migration or cancellation so the peer can accept the next one immediately.
+struct PendingProbe {
+  send: SendStream,
+  answered: bool,
+}
+
+impl Drop for PendingProbe {
+  fn drop(&mut self) {
+    if !self.answered {
+      let _ = self.send.reset(0u32.into());
+    }
+  }
+}
+
+/// Subscribe before opening so a path switch during the first write cannot be missed. A probe owns no
+/// application state; all attempts share the caller's original deadline.
+pub async fn probe(conn: &Connection) -> Result<()> {
+  let mut events = conn.path_events();
+  let selected = || conn.paths().iter().find(|p| p.is_selected()).map(|p| p.id());
+  let original = selected();
+  let switched = async {
+    while events.next().await.is_some() {
+      if selected().is_some_and(|id| Some(id) != original) {
+        return true;
+      }
+    }
+    false
+  };
+  tokio::select! {
+    result = probe_once(conn) => return result,
+    changed = switched => if !changed { bail!("link closed during probe"); },
+  }
+  // The gateway can still be sending replies down the old route. Keep listening for this one while giving its
+  // return path one more chance after the switch. Only a migration can cause the extra one-byte probes.
+  let fresh = probe_once(conn);
+  tokio::pin!(fresh);
+  tokio::select! {
+    result = &mut fresh => result,
+    _ = tokio::time::sleep(Duration::from_millis(450)) => {
+      tokio::select! {
+        result = fresh => result,
+        result = probe_once(conn) => result,
+      }
+    }
+  }
+}
+
+async fn probe_once(conn: &Connection) -> Result<()> {
+  let (send, mut recv) = conn.open_bi().await?;
+  let mut request = PendingProbe { send, answered: false };
+  write_probe(&mut request.send).await?;
+  if recv.read_u8().await? != STREAM_PROBE {
+    bail!("invalid probe reply");
+  }
+  request.answered = true;
+  Ok(())
 }
 
 /// Gateway side: answer a blob request with its bytes from `offset` on (the whole blob without one), or why not

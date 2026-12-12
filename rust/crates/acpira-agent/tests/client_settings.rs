@@ -96,3 +96,26 @@ async fn a_turn_takes_the_settings_of_the_machine_that_sent_it() {
   assert_eq!(server.requests()[1].body["model"], "h1");
   assert_eq!(pushed(&h, &sid).unwrap(), ["mock/h1"]);
 }
+
+#[tokio::test]
+async fn a_reused_sidekick_validates_the_model_in_the_senders_scope_without_falling_back() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers(&server.base_url(), json!([{ "id": "qwen" }]));
+  bring(&h, "mac", &server.base_url(), &["sol", "qwen"], json!({}));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  let set = |pick: &str| h.conn.request("session/set_config_option", json!({ "sessionId": sid, "configId": "model", "value": pick, "_meta": { META: "mac" } }));
+  assert!(set("mock/qwen").await.is_err(), "the host's provider id is not valid in the client's scope");
+  set("cs/qwen").await.unwrap();
+  let send = || h.conn.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }],
+    "_meta": { META: "mac", acpira_agent::acp::REQUIRED_MODEL_META: "cs/qwen" },
+  }));
+  server.push(mock::text("one"));
+  assert_eq!(send().await.unwrap()["stopReason"], "end_turn");
+  assert_eq!(server.requests()[0].body["model"], "qwen");
+
+  // Settings can change after the host confirms the pick and before the prompt reaches the child.
+  bring(&h, "mac", &server.base_url(), &["sol"], json!({}));
+  assert!(send().await.is_err());
+  assert_eq!(server.requests().len(), 1, "no request went to the replacement model");
+}

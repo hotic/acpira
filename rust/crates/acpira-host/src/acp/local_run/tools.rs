@@ -128,6 +128,7 @@ pub fn builtin_call(name: &str, args: &Value, stand: &Stand, here: bool) -> Resu
         out.insert("kill".into(), json!(true));
       } else {
         copy(&mut out, "wait", "wait");
+        copy(&mut out, "wait_for", "wait_for");
       }
       tools::JOB
     }
@@ -167,7 +168,7 @@ pub fn name_job_tools(out: &mut acpira_agent::tools::Output, prefix: &str) {
   let Some(id) = out.raw_output.as_ref().and_then(|r| r.get("job")).map(|v| v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string())) else { return };
   let rest = out.model.split_once('\n').map(|(_, rest)| rest).unwrap_or("");
   out.model = format!(
-    "Started background job {id}. Read its output with {prefix}BashOutput (bash_id \"{id}\", with wait to wait for more), stop it with {prefix}KillShell (shell_id \"{id}\").\n{rest}"
+    "Started background job {id}. Read its output with {prefix}BashOutput (bash_id \"{id}\", wait up to 120; pass wait_for \"exit\" to wait through ongoing logs until it exits), stop it with {prefix}KillShell (shell_id \"{id}\").\n{rest}"
   );
 }
 
@@ -246,13 +247,14 @@ pub fn tool_defs(alias: &str) -> Vec<Value> {
       "Bash",
       format!(
         "Run a shell command on the SSH host {alias} in the project folder and return its output (stdout and stderr together) and \
-         exit code. Each call starts a fresh shell, so a cd does not carry over. Commands get no input. Default timeout 120000 ms, \
-         at most 600000; for a dev server, a watcher or a long build, set run_in_background: the call returns at once with a job \
-         id, BashOutput reads what the command prints and KillShell stops it."
+         exit code. Each call starts a fresh shell, so a cd does not carry over. Commands get no input. Default command timeout \
+         120000 ms, at most 600000, though your MCP client may cancel a single foreground call sooner (often 60-180 s). For a long \
+         build, test suite, render, dev server or watcher, set run_in_background: true to get a job id immediately, then wait with \
+         BashOutput (wait + wait_for: \"exit\") and stop with KillShell."
       ),
       json!({
         "command": { "type": "string", "description": "The command line" },
-        "timeout": { "type": "integer", "description": "Timeout in milliseconds" },
+        "timeout": { "type": "integer", "description": "Foreground command timeout on the host in milliseconds (default 120000, max 600000; your MCP client may time out a foreground call earlier)" },
         "description": { "type": "string", "description": "What the command does, in a few words" },
         "run_in_background": { "type": "boolean", "description": "Start it in the background on the host and return a job id" },
       }),
@@ -263,11 +265,13 @@ pub fn tool_defs(alias: &str) -> Vec<Value> {
       "BashOutput",
       format!(
         "Read what a background command on the SSH host {alias} (Bash with run_in_background) printed since the last check, and \
-         whether it is still running."
+         whether it is still running. Pass wait (up to 120 s) with wait_for: \"exit\" for noisy builds or renders so it waits until \
+         exit or the wait budget instead of waking on every log line."
       ),
       json!({
         "bash_id": { "type": "string", "description": "The job id Bash returned" },
         "wait": { "type": "integer", "description": "Seconds to wait for new output or for the command to end (default 0, at most 120)" },
+        "wait_for": { "type": "string", "enum": ["output", "exit"], "description": "With wait > 0: 'output' (default) returns on new output or exit; 'exit' waits through ongoing logs until exit or wait seconds elapse" },
       }),
       &["bash_id"],
       true,
@@ -541,6 +545,8 @@ mod tests {
     assert_eq!((tool, a), ("bash", json!({ "command": "pnpm dev", "background": true })));
     let (tool, a) = builtin_call("BashOutput", &json!({ "bash_id": "2", "wait": 5 }), &s, false).unwrap();
     assert_eq!((tool, a), ("job", json!({ "id": "2", "wait": 5 })));
+    let (tool, a) = builtin_call("BashOutput", &json!({ "bash_id": "2", "wait": 60, "wait_for": "exit" }), &s, false).unwrap();
+    assert_eq!((tool, a), ("job", json!({ "id": "2", "wait": 60, "wait_for": "exit" })));
     let (tool, a) = builtin_call("KillShell", &json!({ "shell_id": "2" }), &s, false).unwrap();
     assert_eq!((tool, a), ("job", json!({ "id": "2", "kill": true })));
     assert!(builtin_call("BashOutput", &json!({}), &s, false).is_err());
@@ -550,6 +556,10 @@ mod tests {
       assert!(defs.iter().any(|d| d["name"] == *name), "{name} has no definition");
     }
     assert_eq!(defs.len(), acpira_shared::host_tools::REMOTE.len());
+    let bash_out = defs.iter().find(|d| d["name"] == "BashOutput").unwrap();
+    assert_eq!(bash_out["inputSchema"]["properties"]["wait_for"]["enum"], json!(["output", "exit"]));
+    let bash_def = defs.iter().find(|d| d["name"] == "Bash").unwrap();
+    assert!(bash_def["description"].as_str().unwrap().contains("wait_for"));
   }
 
   #[test]
@@ -560,6 +570,7 @@ mod tests {
     out.raw_output = Some(json!({ "job": "3" }));
     name_job_tools(&mut out, "mcp__acpira__");
     assert!(out.model.starts_with("Started background job 3. Read its output with mcp__acpira__BashOutput (bash_id \"3\""), "{}", out.model);
+    assert!(out.model.contains("wait_for \"exit\""), "{}", out.model);
     assert!(out.model.ends_with("\nlistening on :3000") && !out.model.contains("with job ("), "{}", out.model);
     // A foreground command's output is left as it is
     let mut plain = acpira_agent::tools::Output::error("boom");

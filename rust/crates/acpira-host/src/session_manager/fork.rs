@@ -42,28 +42,20 @@ fn fork_model_label(source: &SessionRecord, idx: usize) -> Option<String> {
 
 /// Every blob reference in a transcript: prompt and steer attachments, agent image blocks, images a reply's markdown
 /// embeds, and image results of tool calls
-fn blob_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut Option<String>>) {
+pub(super) fn blob_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut Option<String>>) {
   fn image(c: &mut ToolContent) -> Option<&mut Option<String>> {
     match c {
       ToolContent::Image(r) => Some(&mut r.blob),
       _ => None,
     }
   }
-  fn attachments<'a>(list: &'a mut Option<Vec<Attachment>>, out: &mut Vec<&'a mut Option<String>>) {
-    for a in list.iter_mut().flatten() {
-      match a {
-        Attachment::Image { blob, .. } | Attachment::Text { blob, .. } | Attachment::Selection { blob, .. } => out.push(blob),
-        Attachment::File { .. } | Attachment::Quote { .. } => {}
-      }
-    }
-  }
   for turn in turns {
     match turn {
-      Turn::User(u) => attachments(&mut u.attachments, out),
+      Turn::User(u) => attachment_blob_slots(&mut u.attachments, out),
       Turn::Agent(a) => {
         for b in &mut a.blocks {
           match b {
-            AgentBlock::Steer(s) => attachments(&mut s.attachments, out),
+            AgentBlock::Steer(s) => attachment_blob_slots(&mut s.attachments, out),
             AgentBlock::Image(i) => out.push(&mut i.blob),
             AgentBlock::Text(t) => out.extend(t.images.iter_mut().flatten().map(|r| &mut r.blob)),
             AgentBlock::Question(q) => out.extend(q.answer_images.iter_mut().flat_map(|m| m.values_mut()).flatten().map(|r| &mut r.blob)),
@@ -79,8 +71,17 @@ fn blob_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut Option<String>>) 
   }
 }
 
+pub(super) fn attachment_blob_slots<'a>(list: &'a mut Option<Vec<Attachment>>, out: &mut Vec<&'a mut Option<String>>) {
+  for a in list.iter_mut().flatten() {
+    match a {
+      Attachment::Image { blob, .. } | Attachment::Text { blob, .. } | Attachment::Selection { blob, .. } => out.push(blob),
+      Attachment::File { .. } | Attachment::Quote { .. } => {}
+    }
+  }
+}
+
 /// Every diff source in `turns` whose texts the record keeps as blobs (`store::diff_texts`)
-fn diff_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut DiffSource>) {
+pub(super) fn diff_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut DiffSource>) {
   for turn in turns {
     let Turn::Agent(a) = turn else { continue };
     for b in &mut a.blocks {

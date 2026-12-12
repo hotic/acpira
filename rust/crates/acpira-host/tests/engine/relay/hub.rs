@@ -178,6 +178,13 @@ async fn a_cli_without_a_sidekick_select_gets_the_hosts_whose_pick_names_the_cli
   assert!(ok, "{text}");
   expect_match(&nodes(&s)[0], json!({ "role": "Sidekick", "model": "Model 2", "harness": { "agent": "fake", "persona": "sidekick", "round": 1 } }));
 
+  // A remembered pick can vanish (e.g. the client drives the session with a different source catalog).
+  // Its idle thread must not send the task on the last model it used.
+  s.0.set_config("host_sidekick".into(), "fake/missing-source/m2".into()).await.unwrap();
+  let (ok, text) = last_text(&run(&s, &roster, 0, ask("sidekick", "relay: must not be sent")).await);
+  assert!(!ok && text.contains("missing-source/m2") && !text.contains("reply to relay"), "{text}");
+  expect_match(&nodes(&s)[1], json!({ "state": "failed", "toolCount": 0 }));
+
   s.0.set_config("host_sidekick".into(), "none".into()).await.unwrap();
   let (ok, text) = last_text(&run(&s, &roster, 0, ask("sidekick", "relay: more")).await);
   assert!(!ok && text.contains("No subagent named"), "{text}");
@@ -349,7 +356,7 @@ async fn a_running_sessions_ask_agent_follows_the_roster_through_list_changed() 
   mcp.send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "claude-code" } } }));
   let init = mcp.next(10, |v| v["id"] == 1).expect("initialize answered");
   assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true, "{init}");
-  assert_eq!(mcp.agents(2), ["fake-review", "fake-worker"]);
+  assert_eq!(mcp.agents(2), ["fake-review", "fake-worker", "sidekick"]);
 
   // Nothing changed: no notification
   assert!(mcp.next(3, list_changed).is_none());
@@ -360,10 +367,10 @@ async fn a_running_sessions_ask_agent_follows_the_roster_through_list_changed() 
   roster.save(&json!({ "base": base, "personas": personas })).await.unwrap();
   assert!(mcp.next(6, list_changed).is_some(), "no list_changed after a persona was added");
   assert!(mcp.next(3, list_changed).is_none(), "told twice of one change");
-  assert_eq!(mcp.agents(3), ["fake-review", "fake-worker", "fresh"]);
+  assert_eq!(mcp.agents(3), ["fake-review", "fake-worker", "fresh", "sidekick"]);
   // Removing it again is a change too, back to the first roster
   let now = serde_json::to_value(roster.list()).unwrap();
   roster.save(&json!({ "base": now, "personas": base })).await.unwrap();
   assert!(mcp.next(6, list_changed).is_some(), "no list_changed after a persona was removed");
-  assert_eq!(mcp.agents(4), ["fake-review", "fake-worker"]);
+  assert_eq!(mcp.agents(4), ["fake-review", "fake-worker", "sidekick"]);
 }

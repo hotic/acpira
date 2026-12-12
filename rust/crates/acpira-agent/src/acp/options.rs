@@ -69,6 +69,10 @@ impl Server {
     if config_id != FAST && config_id != SIDEKICK_FAST && !raw.is_string() {
       return Err(RpcError::new(-32602, "value must be a string"));
     }
+    // A summoned child can resume in a different sender's scope. An explicit null means this engine's own settings.
+    if params.get("_meta").and_then(|m| m.get(super::CLIENT_SETTINGS_META)).is_some() {
+      self.follow_settings(&session, params);
+    }
     let config = session.config();
     let catalog = self.catalog.get();
     let mut st = session.state.lock();

@@ -24,6 +24,7 @@ use crate::store::data_dir::home_dir;
 pub struct ModelFacts {
   pub sources: ModelSources,
   pub native: NativeLevels,
+  pub(crate) persistent: crate::acp::vendors::codex_persistent::Catalog,
 }
 
 fn custom(id: &str, name: &str) -> OptionSource {
@@ -125,7 +126,7 @@ pub fn pi_facts(agent_dir: &Path) -> ModelFacts {
     }
   }
   let levels = defs.iter().map(|(k, m)| (k.clone(), pi_levels(m))).collect();
-  ModelFacts { sources, native: NativeLevels { levels, catalog_fallback: true } }
+  ModelFacts { sources, native: NativeLevels { levels, catalog_fallback: true }, ..Default::default() }
 }
 
 pub fn opencode_sources(configs: &[Value]) -> ModelSources {
@@ -195,7 +196,7 @@ fn facts(agent: &str, env: &HashMap<String, String>, cwd: &Path) -> ModelFacts {
     }
     _ => ModelSources::new(),
   };
-  ModelFacts { sources, native: NativeLevels::default() }
+  ModelFacts { sources, ..Default::default() }
 }
 
 /// Label the model options by source, then narrow the reasoning selects to what the current model takes; idempotent, so
@@ -203,7 +204,11 @@ fn facts(agent: &str, env: &HashMap<String, String>, cwd: &Path) -> ModelFacts {
 /// (`ProviderModel::offered_efforts`, which already takes the catalogue's levels for a guessed list), and cutting it
 /// again hid levels the page shows lit (a Medium saved for a model the catalogue lists as low / high / max)
 pub fn refine_controls(agent: &str, options: &mut Vec<ConfigControl>, facts: &ModelFacts) {
-  crate::acp::vendors::Vendor::of(agent).tidy_controls(options);
+  let vendor = crate::acp::vendors::Vendor::of(agent);
+  vendor.tidy_controls(options);
+  if vendor == crate::acp::vendors::Vendor::Codex {
+    facts.persistent.restrict(options);
+  }
   apply_model_sources(agent, options, &facts.sources);
   if agent != SELF_AGENT_ID {
     clip_efforts(options, &crate::model_catalog::current(), &facts.native);

@@ -93,9 +93,49 @@ impl AddrHistory {
 #[derive(Debug, Default)]
 struct FlapState {
   addrs: HashMap<SocketAddr, AddrHistory>,
+  loss: HashMap<FourTuple, LossSample>,
+}
+
+/// QUIC exports counters since path creation. Score recent non-MTU traffic so a long clean history cannot
+/// hide a new outage. A quiet backup gets a chance to recover even if it never sends another full sample.
+#[derive(Debug)]
+struct LossSample {
+  sent: u64,
+  lost: u64,
+  sampled: Instant,
+  degraded: bool,
+}
+
+impl LossSample {
+  fn update(&mut self, sent: u64, lost: u64, now: Instant) -> bool {
+    let reset = sent < self.sent || lost < self.lost;
+    let delta_sent = if reset { sent } else { sent - self.sent };
+    let delta_lost = if reset { lost } else { lost - self.lost };
+    if delta_sent >= DEGRADED_LOSS_MIN_PACKETS || reset || now.saturating_duration_since(self.sampled) >= Duration::from_secs(10) {
+      self.degraded = delta_sent >= DEGRADED_LOSS_MIN_PACKETS && delta_lost.saturating_mul(5) > delta_sent;
+      self.sent = sent;
+      self.lost = lost;
+      self.sampled = now;
+    }
+    self.degraded
+  }
 }
 
 impl FlapState {
+  fn lossy(&mut self, path: &FourTuple, stats: &PathStats, now: Instant) -> bool {
+    if self.loss.len() >= MAX_TRACKED_ADDRS && !self.loss.contains_key(path)
+      && let Some(oldest) = self.loss.iter().min_by_key(|(_, s)| s.sampled).map(|(k, _)| k.clone())
+    {
+      self.loss.remove(&oldest);
+    }
+    let sample = self.loss.entry(path.clone()).or_insert(LossSample { sent: 0, lost: 0, sampled: now, degraded: false });
+    sample.update(
+      stats.sent_packets.saturating_sub(stats.sent_plpmtud_probes),
+      stats.lost_packets.saturating_sub(stats.lost_plpmtud_probes),
+      now,
+    )
+  }
+
   fn record_abandon(&mut self, addr: SocketAddr, now: Instant) {
     self.prune_if_needed(now);
     let entry = self.addrs.entry(addr).or_insert_with(|| AddrHistory::new(now));
@@ -157,6 +197,7 @@ impl StablePathSelector {
     if let Some(cur @ FourTuple::Ip { remote, .. }) = current
       && !candidates.iter().any(|(p, _)| *p == cur)
     {
+      state.loss.remove(cur);
       state.record_abandon(*remote, now);
     }
 
@@ -208,26 +249,11 @@ fn score_candidate(state: &mut FlapState, now: Instant, path: &FourTuple, stats:
         let penalty = MULTI_IP_PENALTY.as_nanos() as i128 * (recent_abandons as i128);
         biased = biased.saturating_add(penalty);
       }
-      let tier = if in_cooldown || is_degraded_direct(stats, best_relay_rtt) { Tier::DemotedDirect } else { Tier::Primary };
+      let slow = stats.rtt > DEGRADED_DIRECT_MIN_RTT && best_relay_rtt.is_some_and(|rtt| rtt.saturating_mul(3) < stats.rtt);
+      let tier = if state.lossy(path, stats, now) || in_cooldown || slow { Tier::DemotedDirect } else { Tier::Primary };
       (tier, biased)
     }
   }
-}
-
-fn is_degraded_direct(stats: &PathStats, best_relay_rtt: Option<Duration>) -> bool {
-  // Exclude PLPMTUD probes so routine MTU discovery drops do not count as path packet loss
-  let sent = stats.sent_packets.saturating_sub(stats.sent_plpmtud_probes);
-  let lost = stats.lost_packets.saturating_sub(stats.lost_plpmtud_probes);
-  if sent >= DEGRADED_LOSS_MIN_PACKETS && lost.saturating_mul(5) > sent {
-    return true;
-  }
-  if let Some(relay_rtt) = best_relay_rtt
-    && stats.rtt > DEGRADED_DIRECT_MIN_RTT
-    && relay_rtt.saturating_mul(3) < stats.rtt
-  {
-    return true;
-  }
-  false
 }
 
 impl PathSelector for StablePathSelector {
@@ -382,6 +408,19 @@ mod tests {
     probe_loss.lost_plpmtud_probes = 6;
     let healthy_with_probes = vec![(a.clone(), probe_loss), (r.clone(), stats(40))];
     assert_eq!(pick(&sel, t0, Some(&r), &healthy_with_probes), Some(&a));
+  }
+
+  #[test]
+  fn fresh_loss_after_a_long_clean_run_demotes_then_recovers() {
+    let sel = StablePathSelector::new();
+    let now = Instant::now();
+    let (direct, relay) = (v4(1), relay(1));
+    let routes = |sent, lost| [(direct.clone(), stats_loss(12, sent, lost)), (relay.clone(), stats(75))];
+    assert_eq!(pick(&sel, now, Some(&direct), &routes(50_000, 0)), None);
+    let loss = routes(50_020, 7);
+    assert_eq!(pick(&sel, now + Duration::from_secs(2), Some(&direct), &loss), Some(&relay));
+    assert_eq!(pick(&sel, now + Duration::from_secs(4), Some(&relay), &loss), None);
+    assert_eq!(pick(&sel, now + Duration::from_secs(12), Some(&relay), &loss), Some(&direct));
   }
 
   #[test]

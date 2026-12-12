@@ -489,6 +489,8 @@ struct Round {
   mode: RelayMode,
   /// The caller's approval level a sidekick round copies onto its session; None for any other round
   approval: Option<String>,
+  /// The sender's model settings, fixed for this child round.
+  settings_from: Option<String>,
   /// The thread's native session from its earlier rounds, to resume
   peer: Option<String>,
   depth: u32,

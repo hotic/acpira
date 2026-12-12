@@ -160,6 +160,7 @@ impl SessionRecord {
       completed_at: completed_at(self.turns.iter()),
       model: session_model(&self.controls),
       live: None,
+      remote_run: None,
     }
   }
 }

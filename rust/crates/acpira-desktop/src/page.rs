@@ -369,14 +369,15 @@ pub fn unpack_bytes(bytes: &[u8]) -> std::io::Result<Vec<u8>> {
 /// `path` and `query` of an acpira-app URL; `webview` holds the bundle, `blobs` the engine's sessions directory (where
 /// attachment blobs live) once the engine said where it is
 pub fn route(path: &str, query: Option<&str>, webview: &Path, blobs: Option<&Path>) -> Route {
-  let param = |name: &str| {
-    query
-      .unwrap_or("")
-      .split('&')
-      .find_map(|kv| kv.strip_prefix(name).and_then(|r| r.strip_prefix('=')))
-      .and_then(crate::confine::percent_decode)
-  };
+  let raw = |name: &str| query.unwrap_or("").split('&').find_map(|kv| kv.strip_prefix(name).and_then(|r| r.strip_prefix('=')));
+  let param = |name: &str| raw(name).and_then(crate::confine::percent_decode);
   if path == "/file" {
+    // Inline document images load without a click. Resolve symlinks before checking the project boundary and type.
+    if let Some(image) = raw("image") {
+      let root = param("root").map(PathBuf::from).filter(|r| r.is_absolute());
+      let file = root.and_then(|r| crate::confine::confine(&r, image)).filter(|f| f.is_file());
+      return file.and_then(|file| media_mime(&file).filter(|m| m.starts_with("image/")).map(|mime| Route::Media { file, mime })).unwrap_or(Route::NotFound);
+    }
     // Any absolute path, but only types a page shows inert: HTML or SVG would run their scripts with the app's origin
     let file = param("path").map(PathBuf::from).filter(|f| f.is_absolute() && f.is_file());
     return file.and_then(|file| media_mime(&file).map(|mime| Route::Media { file, mime })).unwrap_or(Route::NotFound);
@@ -600,6 +601,11 @@ mod tests {
     assert!(matches!(ask("a b.png"), Route::Media { mime: "image/png", .. }));
     for refused in ["x.svg", "page.html", "notes.txt", "gone.mp4"] {
       assert_eq!(ask(refused), Route::NotFound, "{refused}");
+    }
+    let image = |name| route("/file", Some(&format!("root={}&image={name}", d.path().display())), &web, None);
+    assert!(matches!(image("a%20b.png"), Route::Media { mime: "image/png", .. }));
+    for name in ["x.svg", "clip.MP4", "doc.pdf", "missing.gif"] {
+      assert_eq!(image(name), Route::NotFound);
     }
     assert_eq!(route("/file", Some("path=clip.MP4"), &web, None), Route::NotFound);
     assert_eq!(route("/file", None, &web, None), Route::NotFound);

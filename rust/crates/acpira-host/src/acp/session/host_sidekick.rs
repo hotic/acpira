@@ -42,6 +42,8 @@ pub(crate) struct HostSidekick {
   pub effort: Option<String>,
   /// The CLIs to pick from, read at each connection
   pub sources: Vec<SidekickSource>,
+  /// The sender whose built-in model sources were loaded.
+  pub sources_from: Option<String>,
   /// Per-CLI hidden model families (`acpira.hiddenOptions`), applied per source before building `controls`
   pub hidden: HiddenMap,
   /// The selects as last built; empty until a connection read the sources
@@ -300,8 +302,8 @@ impl AcpSession {
 
   /// The CLIs a sidekick can run in for this session: in a folder on an SSH host, only those that can work there from
   /// this machine (`local_run_of`), since a pick of any other would be refused at its first round (`relay/round.rs`)
-  async fn sidekick_sources(&self) -> Vec<SidekickSource> {
-    let mut sources = self.deps.policy.sidekick_sources().await;
+  async fn sidekick_sources(&self, from: Option<String>) -> Vec<SidekickSource> {
+    let mut sources = self.deps.policy.sidekick_sources(from).await;
     if self.remote_folder().is_some() {
       sources.retain(|s| self.local_run_of(&s.agent).is_some());
     }
@@ -311,11 +313,13 @@ impl AcpSession {
   /// A connection is being made: read the CLIs a sidekick can run in and build the selects over them
   pub(crate) async fn load_host_sidekick(&self) {
     let offered = self.host_sidekick_fits();
-    let sources = if offered { self.sidekick_sources().await } else { vec![] };
+    let from = self.settings_from();
+    let sources = if offered { self.sidekick_sources(from.clone()).await } else { vec![] };
     let hidden = if offered { self.deps.policy.hidden_options() } else { HiddenMap::new() };
     let mut c = self.core.lock();
     c.sidekick.offered = offered;
     c.sidekick.sources = sources;
+    c.sidekick.sources_from = from;
     c.sidekick.hidden = hidden;
     self.rebuild_host_sidekick(&mut c);
   }
@@ -336,14 +340,30 @@ impl AcpSession {
     if !self.host_sidekick_fits() {
       return;
     }
-    let sources = self.sidekick_sources().await;
+    let from = self.settings_from();
+    let sources = self.sidekick_sources(from.clone()).await;
     let hidden = self.deps.policy.hidden_options();
     let mut c = self.core.lock();
+    if self.settings_from() != from {
+      return;
+    }
     c.sidekick.offered = true;
     c.sidekick.sources = sources;
+    c.sidekick.sources_from = from;
     c.sidekick.hidden = hidden;
     self.rebuild_host_sidekick(&mut c);
     self.touch(&mut c);
+  }
+
+  /// The turn adopted a sender before staging. Refresh before telling the lead about its sidekick.
+  pub(crate) async fn sync_host_sidekick_sources(&self) {
+    let changed = {
+      let c = self.core.lock();
+      c.sidekick.offered && c.sidekick.sources_from != self.settings_from()
+    };
+    if changed {
+      self.refresh_host_sidekick().await;
+    }
   }
 
   fn rebuild_host_sidekick(&self, c: &mut Core) {

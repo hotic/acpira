@@ -525,7 +525,7 @@ Wait for some of them first: call ask_agent with their thread and an empty promp
       (node, thread, starting, input)
     };
     let me = self.clone();
-    let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, peer, depth, prompt: prompt.clone(), handoff, cancel };
+    let round = Round { thread: thread.clone(), node, persona: persona.clone(), mode, approval, settings_from: self.settings_from(), peer, depth, prompt: prompt.clone(), handoff, cancel };
     tokio::spawn(async move {
       let end = me.clone().relay_round(&round, starting, input).await;
       let reply = {

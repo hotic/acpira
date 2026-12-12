@@ -33,6 +33,13 @@ use crate::remote::peer::{PeerHello, PeerLink};
 mod actions;
 mod blobs;
 mod events;
+mod takeover;
+
+pub(crate) use self::takeover::HandOverOutcome;
+use self::takeover::TakeOverOutcome;
+
+/// Feature name advertised by `helloOk` when the host engine supports same-id peer handover (`handOverSession`)
+pub const HANDOVER_FEATURE: &str = "sessionHandOver";
 
 use self::blobs::without_blobs;
 
@@ -67,11 +74,16 @@ const QUERY_WAIT: Duration = Duration::from_secs(15);
 /// How long an empty session the host was asked to drop stays off the list while the host's list still names it
 const LEAVE_WAIT: Duration = Duration::from_secs(10);
 
+type ReclaimCopyHook = Arc<dyn Fn(&str) + Send + Sync>;
+type RequestWaiters = Vec<(u64, tokio::sync::oneshot::Sender<Value>)>;
+
 #[derive(Default)]
 pub(super) struct Hosts {
   stopped: std::sync::atomic::AtomicBool,
   runs: parking_lot::Mutex<HashMap<String, Arc<HostRun>>>,
   sub: parking_lot::Mutex<Option<u64>>,
+  /// Clears `HostMirror`'s retirement suppression when this machine explicitly reclaims an id it previously handed off
+  reclaim_copy: parking_lot::RwLock<Option<ReclaimCopyHook>>,
 }
 
 pub(super) struct HostRun {
@@ -83,8 +95,9 @@ pub(super) struct HostRun {
   /// The host's list as this engine shows it (folders as `ssh://` forms, no categories of the host's)
   items: parking_lot::Mutex<Vec<SessionSummary>>,
   folders: parking_lot::Mutex<Option<Vec<String>>>,
-  /// One-shot search / id lookups. Their results never join the persistent project list.
-  requests: parking_lot::Mutex<HashMap<String, tokio::sync::oneshot::Sender<Value>>>,
+  /// Pending request waiters by key; each entry carries its own registration token so concurrent requests sharing a
+  /// key (such as `controls-{agent}`) coalesce their replies and cancelling one never drops another's waiter.
+  requests: parking_lot::Mutex<HashMap<String, RequestWaiters>>,
   /// Host sessions shown here, each through a view of its own on the host, by session id
   shown: parking_lot::Mutex<HashMap<String, Shown>>,
   /// Views that asked the host for a new session, by view id: the viewer to put on it once it shows,
@@ -110,6 +123,8 @@ pub(super) struct HostRun {
   auth: parking_lot::Mutex<Value>,
   /// The host engine's last `controls` answer per agent, for a new session page while the host is away
   controls: parking_lot::Mutex<HashMap<String, Value>>,
+  /// Features advertised in the host engine's `helloOk`
+  features: parking_lot::Mutex<HashSet<String>>,
 }
 
 /// A host engine's answer to `controls`
@@ -172,26 +187,61 @@ impl Shown {
   }
 }
 
-/// Cancellation drops pending replies and closes temporary lookup views as well as timeouts do.
+/// Cancellation drops only this waiter's registration token and closes temporary lookup views once no waiter remains.
 struct HostRequest<'a> {
   run: &'a HostRun,
   key: String,
+  token: u64,
 }
 
 impl Drop for HostRequest<'_> {
   fn drop(&mut self) {
-    self.run.requests.lock().remove(&self.key);
-    if self.key.starts_with("lookup-") {
+    let emptied = self.run.remove_request(&self.key, self.token);
+    if emptied && self.key.starts_with("lookup-") {
       self.run.send(json!({ "type": "detachView", "viewId": self.key }));
     }
   }
 }
 
 impl HostRun {
+  pub(super) fn has_feature(&self, name: &str) -> bool {
+    self.features.lock().contains(name)
+  }
+
+  pub(super) fn register_request(&self, key: &str, tx: tokio::sync::oneshot::Sender<Value>) -> u64 {
+    let token = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+    self.requests.lock().entry(key.to_owned()).or_default().push((token, tx));
+    token
+  }
+
+  pub(super) fn remove_request(&self, key: &str, token: u64) -> bool {
+    let mut requests = self.requests.lock();
+    let Some(waiters) = requests.get_mut(key) else { return false };
+    waiters.retain(|(t, _)| *t != token);
+    if waiters.is_empty() {
+      requests.remove(key);
+      return true;
+    }
+    false
+  }
+
+  pub(super) fn resolve_request(&self, key: &str, msg: Value) {
+    let Some(waiters) = self.requests.lock().remove(key) else { return };
+    let last = waiters.len().saturating_sub(1);
+    for (i, (_, tx)) in waiters.into_iter().enumerate() {
+      if i < last {
+        let _ = tx.send(msg.clone());
+      } else {
+        let _ = tx.send(msg);
+        break;
+      }
+    }
+  }
+
   async fn request(&self, key: String, send: impl FnOnce()) -> Option<Value> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    self.requests.lock().insert(key.clone(), tx);
-    let _pending = HostRequest { run: self, key };
+    let token = self.register_request(&key, tx);
+    let _pending = HostRequest { run: self, key, token };
     send();
     tokio::time::timeout(QUERY_WAIT, rx).await.ok().and_then(Result::ok)
   }
@@ -202,16 +252,18 @@ impl HostRun {
       return None;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let _pending = HostRequest { run: self, key: key.clone() };
+    let token;
     {
       // Register under `out.lock()` so a concurrent disconnect clears it instead of stranding the waiter.
       let out = self.out.lock();
       let out = out.as_ref()?;
-      self.requests.lock().insert(key.clone(), tx);
+      token = self.register_request(&key, tx);
       if out.send(json!({ "type": "webviewMessage", "viewId": LIST_VIEW, "message": message })).is_err() {
+        self.remove_request(&key, token);
         return None;
       }
     }
+    let _pending = HostRequest { run: self, key, token };
     tokio::time::timeout(QUERY_WAIT, rx).await.ok().and_then(Result::ok)
   }
 
@@ -258,19 +310,20 @@ impl HostRun {
   async fn edit(&self, edit: EditTurnRequest) -> Result<()> {
     let key = format!("edit-{}", self.next_view_id());
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let _pending = HostRequest { run: self, key: key.clone() };
     let unreachable = || anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &self.alias)]));
+    let token;
     {
       // Register before sending, while the driver cannot clear the connection and its pending requests.
       let out = self.out.lock();
       let Some(out) = out.as_ref() else { return Err(unreachable()) };
-      self.requests.lock().insert(key.clone(), tx);
+      token = self.register_request(&key, tx);
       let msg = json!({ "type": "editTurn", "requestId": key, "edit": edit });
       if out.send(json!({ "type": "webviewMessage", "viewId": LIST_VIEW, "message": msg })).is_err() {
-        self.requests.lock().remove(&key);
+        self.remove_request(&key, token);
         return Err(unreachable());
       }
     }
+    let _pending = HostRequest { run: self, key, token };
     let msg = rx.await.map_err(|_| anyhow!("{}: {}", self.alias, crate::i18n::t("subagents.disconnectedNote")))?;
     match msg.get("error") {
       None | Some(Value::Null) => Ok(()),
@@ -525,6 +578,7 @@ impl SessionManager {
           settling: Default::default(),
           auth: parking_lot::Mutex::new(json!({ "agents": [], "accounts": [], "actions": [] })),
           controls: Default::default(),
+          features: Default::default(),
         });
         *run.task.lock() = Some(tokio::spawn(drive(Arc::downgrade(self), run.clone())));
         runs.insert(alias.to_owned(), run);
@@ -534,6 +588,11 @@ impl SessionManager {
     if changed {
       self.emit_sessions();
     }
+  }
+
+  /// Wire `HostMirror::reclaim` so explicitly reclaiming a previously retired session id resumes syncing it
+  pub fn set_reclaim_copy_hook(&self, hook: ReclaimCopyHook) {
+    *self.hosts.reclaim_copy.write() = Some(hook);
   }
 
   /// A copy of a session this engine drove left a host (`remote::host_store`). With its id, as it is deleted here: the
@@ -718,8 +777,9 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
         retry = RETRY_FIRST;
         *run.pid.lock() = link.hello_ok.pointer("/sidecar/pid").and_then(Value::as_u64).map(|p| p as u32);
         // What the host's engine takes decides how this machine's settings go there (`remote/host_models.rs`)
-        let features = link.hello_ok.get("features").and_then(Value::as_array).map(|f| f.iter().filter_map(Value::as_str).map(str::to_owned).collect());
-        connections.set_engine_features(&run.alias, &client, features.unwrap_or_default());
+        let features: Vec<String> = link.hello_ok.get("features").and_then(Value::as_array).map(|f| f.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
+        *run.features.lock() = features.iter().cloned().collect();
+        connections.set_engine_features(&run.alias, &client, features);
         drop(client);
         let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
         *run.out.lock() = Some(tx);
@@ -758,6 +818,7 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
         *run.out.lock() = None;
         run.requests.lock().clear();
         *run.pid.lock() = None;
+        run.features.lock().clear();
         connections.forget_engine_features(&run.alias);
         if let Some(m) = weak.upgrade() {
           m.log(&format!("remote run: lost {}'s engine", run.alias));

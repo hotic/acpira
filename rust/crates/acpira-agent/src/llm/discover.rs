@@ -297,20 +297,12 @@ pub fn complete(listed: &Listed, catalog: &Catalog) -> ProviderModel {
   if images {
     m.input.push("image".into());
   }
-  // Effort levels the endpoint lists are taken as they are (unless a gateway only filled the generic 3-level default on
-  // an Anthropic model whose catalogue entry lists more levels); else the catalogue's, as a guess
   if let Some(levels) = &listed.efforts {
-    if levels.as_slice() == DEFAULT_EFFORTS
-      && let Some(c) = entry.filter(|c| c.provider == "anthropic" && c.reasoning && c.efforts.len() > levels.len())
-    {
-      m.efforts = c.efforts.clone();
+    m.efforts.clone_from(levels);
+    // Some gateways fill the generic three levels even on adaptive Claude routes.
+    if levels.as_slice() == DEFAULT_EFFORTS && entry.is_some_and(|c| c.provider == "anthropic" && c.reasoning && c.efforts.len() > levels.len()) {
       estimated.push(EFFORTS_FIELD);
-    } else {
-      m.efforts = levels.clone();
     }
-  } else if let Some(c) = entry.filter(|c| c.reasoning && !c.efforts.is_empty()) {
-    m.efforts = c.efforts.clone();
-    estimated.push(EFFORTS_FIELD);
   }
   if m.name.is_none() {
     m.name = entry.map(|c| c.name.clone()).filter(|n| n != &listed.id);
@@ -318,6 +310,7 @@ pub fn complete(listed: &Listed, catalog: &Catalog) -> ProviderModel {
   m.fast_listed = listed.fast;
   m.ultrafast_listed = listed.ultrafast;
   m.estimated = estimated.into_iter().map(str::to_owned).collect();
+  m.refresh_efforts(catalog);
   m
 }
 
@@ -333,7 +326,9 @@ pub const CLAUDE_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// would never think
 pub fn complete_for(provider: &Provider, listed: &Listed, catalog: &Catalog) -> ProviderModel {
   let mut m = complete(listed, catalog);
-  if listed.reasoning == Some(true) && m.efforts.is_empty() {
+  if listed.reasoning == Some(true) && listed.efforts.is_none() && m.efforts.is_empty()
+    && !catalog.lookup(&m.id, m.name.as_deref()).is_some_and(|c| c.toggle)
+  {
     let family = super::family::resolve(provider, &m);
     let takes_level = matches!(provider.api_format(), Some(ApiFormat::OpenaiResponses | ApiFormat::Anthropic))
       || matches!(family.thinking, ThinkingParam::ReasoningEffort | ThinkingParam::ThinkingType | ThinkingParam::OpenRouter);

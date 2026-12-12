@@ -155,9 +155,11 @@ fn levels_the_endpoint_lists_are_taken_as_reported() {
   let m = discover::complete_for(&responses, &l, &catalog());
   assert_eq!(m.efforts, ["low", "high", "max"]);
   assert!(!m.estimated.iter().any(|e| e == "efforts"), "{:?}", m.estimated);
-  // Codex's shape on its own flags the model as reasoning, and levels outside the usual scale stay
+  // The raw listing includes Codex orchestration. The built-in model keeps only the API effort.
   let codex = listed(json!({ "id": "gpt-x", "supported_reasoning_levels": [{ "effort": "low" }, { "effort": "ULTRA" }] }));
-  assert_eq!((codex.efforts, codex.reasoning), (Some(vec!["low".to_owned(), "ultra".into()]), Some(true)));
+  assert_eq!(codex.reasoning, Some(true));
+  assert_eq!(codex.efforts.as_ref().unwrap(), &["low", "ultra"]);
+  assert_eq!(discover::complete_for(&responses, &codex, &catalog()).efforts, ["low"]);
   // The endpoint wins over the catalogue's low / high / max
   let ds = listed(json!({ "id": "deepseek-v4-flash", "capabilities": { "reasoning": { "effort": ["high", "max"] } } }));
   assert_eq!(discover::complete(&ds, &catalog()).efforts, ["high", "max"]);
@@ -174,6 +176,22 @@ fn levels_the_endpoint_lists_are_taken_as_reported() {
   assert_eq!(discover::complete_for(&chat, &claude_next, &catalog()).efforts, discover::CLAUDE_EFFORTS);
   // An empty list is no list
   assert_eq!(listed(json!({ "id": "y", "supported_reasoning_levels": [] })).efforts, None);
+}
+
+#[test]
+fn gateway_compatibility_levels_do_not_become_independent_choices() {
+  let m = model(json!({ "id": "gw/deepseek-v4-flash",
+    "supported_reasoning_levels": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] }));
+  assert_eq!(m.efforts, ["none", "low", "high", "max"]);
+  assert_eq!(m.offered_efforts(&catalog()), m.efforts);
+  assert!(!m.efforts_guessed());
+
+  let c = Catalog::new(trim_models_dev(&json!({ "zhipuai": { "models": {
+    "glm-5": { "reasoning": true, "reasoning_options": [{ "type": "toggle" }] }
+  } } }), "now", None));
+  let responses = provider("openai-responses", "https://gw.example/v1", "custom");
+  let switch = listed(json!({ "id": "glm-5", "reasoning": true }));
+  assert!(discover::complete_for(&responses, &switch, &c).efforts.is_empty());
 }
 
 #[test]

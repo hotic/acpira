@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Result, anyhow};
 use parking_lot::RwLock;
 
-use acpira_shared::model_catalog::{Catalog, CatalogFile, FORMAT, MODELS_DEV_URL, trim_models_dev};
+use acpira_shared::model_catalog::{Catalog, CatalogFile, FORMAT, MODELS_DEV_URL, parse_models_dev};
 
 use crate::store::transcript_store::LogFn;
 use crate::util::now_iso;
@@ -54,7 +54,7 @@ pub async fn fetch(etag: Option<String>) -> Result<Option<CatalogFile>> {
     }
     let tag = res.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_owned);
     let text = res.body_mut().with_config().limit(64 * 1024 * 1024).read_to_string()?;
-    let file = trim_models_dev(&serde_json::from_str(&text)?, &now_iso(), tag);
+    let file = parse_models_dev(&text, &now_iso(), tag)?;
     if file.models.is_empty() {
       return Err(anyhow!("models.dev listed none of the catalogue vendors"));
     }

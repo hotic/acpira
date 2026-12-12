@@ -86,7 +86,7 @@ struct Stats {
   pick: Option<String>,
   /// (variant, version, digest) of the last call's system prompt
   prompt: Option<(String, String, String)>,
-  /// Tool calls run, the goal's own left out (`goal::end_turn`)
+  /// Tool calls other than goal and to-do bookkeeping (`goal::end_turn`)
   tools: u64,
   /// Time the successful calls spent streaming, each from its first event to its end: the decode time the client's
   /// output speed divides by (`_meta.usage.decodeMs`)
@@ -137,7 +137,7 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
   }
   // The first prompt also names the session, beside the turn and outside its cancel: a goal set by its objective; a
   // /compact and the other goal commands name nothing
-  if first && !compacting {
+  if first && !compacting && params.get("_meta").and_then(|m| m.get(crate::acp::REQUIRED_MODEL_META)).and_then(Value::as_str).is_none() {
     let source = match (&command, kind) {
       (None, _) => Some(prompt.clone()),
       (Some(goal::Command::Set(objective)), Some(goal::Kind::Set)) => Some(json!([{ "type": "text", "text": objective }])),
@@ -601,7 +601,12 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     let (flow, stopped) = match stop {
       _ if !reply.tool_calls.is_empty() && stop != StopReason::MaxTokens => {
         let names = s.names();
-        stats.lock().tools += reply.tool_calls.iter().filter(|c| !hidden(&c.name, &names)).count() as u64;
+        // A checklist alone must not reset the goal's idle counter. A read carrying a checklist still counts.
+        let work = reply.tool_calls.iter().filter(|c| match tools::names::resolve(&c.name, &names) {
+          tools::names::Resolved::Exact(n) | tools::names::Resolved::Corrected(n) => n != tools::TODO && !goal::is_tool(n),
+          tools::names::Resolved::Unknown(_) => false,
+        }).count();
+        stats.lock().tools += work as u64;
         let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections).await;
         let stopped = matches!(flow, Flow::Stop);
         (flow, stopped)
