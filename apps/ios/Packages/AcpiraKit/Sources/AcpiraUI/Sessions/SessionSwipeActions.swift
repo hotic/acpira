@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 #endif
 
-/// The session list's lazy stack has no native swipe actions. Slide left for Pin/Unpin or right for Delete;
+/// The session list's lazy stack has no native swipe actions. Slide left for Delete or right for Pin/Unpin;
 /// only a tap on the revealed button acts. The shared `open` id lets a tap, scroll or another swipe close the row.
 struct SessionSwipeActions: ViewModifier {
   let id: String
@@ -13,7 +13,7 @@ struct SessionSwipeActions: ViewModifier {
   var onPin: () -> Void
   var onDelete: () -> Void
   private var pinLabel: String { t(pinned ? "common.unpin" : "common.pin") }
-  /// Negative reveals Pin on the right, positive reveals Delete on the left
+  /// Negative reveals Delete on the right, positive reveals Pin/Unpin on the left
   @State private var offset: CGFloat = 0
   /// The offset the current drag started from
   @State private var origin: CGFloat = 0
@@ -27,7 +27,7 @@ struct SessionSwipeActions: ViewModifier {
       // The overlay keeps the row's own frame, so it covers exactly the room the slide bared. At rest there is none:
       // an empty button left at the row's end could still take a tap meant for the row
       .overlay(alignment: offset > 0 ? .leading : .trailing) {
-        if offset != 0 { action(delete: offset > 0) }
+        if offset != 0 { action(leading: offset > 0) }
       }
       .gesture(SwipePan(began: began, changed: changed, ended: ended))
       .onChange(of: open) { _, now in
@@ -40,7 +40,8 @@ struct SessionSwipeActions: ViewModifier {
     #endif
   }
 
-  private func action(delete: Bool) -> some View {
+  private func action(leading: Bool) -> some View {
+    let delete = !leading
     let width = abs(offset)
     return Button {
       open = nil
@@ -57,8 +58,8 @@ struct SessionSwipeActions: ViewModifier {
         }
         .clipShape(Capsule())
         .padding(.vertical, Metrics.s2)
-        .padding(.leading, delete ? Metrics.pad : Metrics.s2)
-        .padding(.trailing, delete ? Metrics.s2 : Metrics.pad)
+        .padding(.leading, leading ? Metrics.pad : Metrics.s2)
+        .padding(.trailing, leading ? Metrics.s2 : Metrics.pad)
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

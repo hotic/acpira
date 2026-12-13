@@ -547,8 +547,8 @@ export struct SessionList {
                     })
                   }
                   .swipeAction({
-                    start: { builder: () => { this.swipeButton(e.session, true); } },
-                    end: { builder: () => { this.swipeButton(e.session, false); } },
+                    start: { builder: () => { this.swipeButton(e.session, false); } },
+                    end: { builder: () => { this.swipeButton(e.session, true); } },
                     edgeEffect: SwipeEdgeEffect.Spring
                   })
                 } else {
@@ -845,7 +845,7 @@ export struct SessionList {
       .width(ListMetrics.swipeAction)
       .height('100%')
       .padding({ top: Metrics.s2, bottom: Metrics.s2 })
-      .margin({ left: remove ? Metrics.pad : Metrics.s2, right: remove ? Metrics.s2 : Metrics.pad })
+      .margin({ left: remove ? Metrics.s2 : Metrics.pad, right: remove ? Metrics.pad : Metrics.s2 })
       .borderRadius(ListMetrics.sheetRow / 2)
       .backgroundColor(remove ? $r('app.color.swipe_delete') : $r('app.color.btn1_bg'))
       .onClick(() => {

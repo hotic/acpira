@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.sign
 import kotlin.math.roundToInt
 
-/** Slide left for Pin/Unpin or right for Delete; only tapping the revealed button acts (iOS SessionSwipeActions). */
+/** Slide left for Delete or right for Pin/Unpin; only tapping the revealed button acts (iOS SessionSwipeActions). */
 @Composable
 fun SessionSwipeActions(
   id: String,
@@ -113,15 +113,16 @@ fun SessionSwipeActions(
     Box(Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }) { content() }
     // The bared room; at rest there is none, so no empty button at the row's end takes a tap meant for the row
     if (offset.value != 0f) {
-      val delete = offset.value > 0f
+      val revealsStart = offset.value > 0f
+      val delete = !revealsStart
       val width = abs(offset.value)
-      Box(Modifier.matchParentSize(), contentAlignment = if (delete) Alignment.CenterStart else Alignment.CenterEnd) {
+      Box(Modifier.matchParentSize(), contentAlignment = if (revealsStart) Alignment.CenterStart else Alignment.CenterEnd) {
         Box(
           Modifier
             .width(with(density) { width.toDp() })
             .fillMaxHeight()
             .padding(vertical = Metrics.s2)
-            .padding(start = if (delete) Metrics.pad else Metrics.s2, end = if (delete) Metrics.s2 else Metrics.pad)
+            .padding(start = if (revealsStart) Metrics.pad else Metrics.s2, end = if (revealsStart) Metrics.s2 else Metrics.pad)
             .clip(RoundedCornerShape(percent = 50))
             .background(if (delete) Palette.swipeDelete else Palette.btn1Bg)
             .clickable {
