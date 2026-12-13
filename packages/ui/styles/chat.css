@@ -66,6 +66,17 @@
   &[data-more-below] { --fade-bottom: var(--scroll-fade-size); }
 }
 
+/* Horizontal counterpart for single-line strips (panel tabs): masks only an overflowing inline edge. */
+@utility scroll-fade-x {
+  --fade-left: 0px;
+  --fade-right: 0px;
+  &[data-more-left], &[data-more-right] {
+    mask-image: linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent);
+  }
+  &[data-more-left] { --fade-left: var(--scroll-fade-size); }
+  &[data-more-right] { --fade-right: var(--scroll-fade-size); }
+}
+
 /* Opaque surfaces paint the two edge strips directly as sticky overlays instead of masking the whole scroller.
    Each pseudo-element holds a real non-zero height cancelled by an equal negative block margin: live macOS WKWebView
    composited scrolling skips height-0 sticky layers that paint only through border-image-outset. Negative inline

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ArrowLeft, ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -16,7 +16,7 @@ import { updateMainComposer } from '../chat/useComposerDraft';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { lastRead, project, sameRead, shellResizeIdleIn, type GitStatus } from './api';
 import { registerBrowserFrame } from './browserTabs';
-import { FileGlyph, absPath, dirOf, joinFrom, markIndex, mediaKind, mediaUrl, nameOf, relPath } from './files';
+import { FileGlyph, absPath, dirOf, joinFrom, markIndex, mediaKind, mediaUrl, nameOf, projectPath, relPath } from './files';
 import { FileTree, ancestors, fileTabMenuItems, menuItem, menuRule } from './FileTree';
 import { RowContextMenu } from '../chat/SessionMenu';
 import { heldSession } from '../plugins/heldSession';
@@ -45,14 +45,7 @@ export const TOGGLE_KEY = macOS ? '⌥⌘B' : 'Ctrl+Alt+B';
 // The open and close ease, as long as the session column's fold (desktop.css)
 export const MOVE_MS = 400;
 
-// A path a tool call names, relative to the project when inside it (undefined outside). A folder on an SSH host is named
-// by its path there, as the agent's tools name its files
-export function projectPath(root: string, path: string): string | undefined {
-  if (path === '~' || /^~[\\/]/.test(path)) return undefined;
-  if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(parseRemoteFolder(root)?.path ?? root, path);
-  const rel = path.replace(/\\/g, '/').replace(/^\.\//, '');
-  return rel.startsWith('../') ? undefined : rel;
-}
+export { projectPath } from './files';
 
 // A link clicked in a Markdown preview. A relative one names a file from the file's folder, as Markdown does; when
 // nothing is there it is taken from the project folder, where docs often name paths from (`src/a.ts` in inline code)
@@ -270,68 +263,51 @@ export const tabTitle = (tab: PanelTab) => (tab.kind === 'terminal' ? `${tabLabe
 // An end that holds a glyph (the icon, the close button) is padded so the glyph sits in a square cap (pl-tab-cap): the
 // close button's hover box is then as far from the tab's side as from its top and bottom. The width cap is a plain length:
 // a percentage in it (min(cap, 100%)) is dropped when the tab list sizes itself to its tabs, so a long title widened the
-// list to the whole name while the tab stopped at the cap, leaving a gap before "+". A narrow list still shrinks the tab
+// list to the whole name while the tab stopped at the cap, leaving a gap before "+". Tabs never shrink below their natural
+// width (up to the cap), matching VS Code / Zed: crowded strips scroll horizontally with edge fades instead of hiding labels
 // A tab held in a drag (`data-dragging`, panel/tabDrag.ts) lies over the tabs it passes, its title at full strength
-const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors data-dragging:z-10 data-dragging:text-fg-1';
+const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink-0 items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors data-dragging:z-10 data-dragging:text-fg-1';
 
-// Both desktop layouts shrink tab titles before scrolling. Keep the selected tab whole when
-// its container resizes, without scrollIntoView moving any of the shell's ancestor scrollports.
-// `onMove`: its tabs drag along it to reorder (panel/tabDrag.ts), `split` keeping the tabs before that index apart from the rest
+// Editor-style tab strip: tabs keep their natural width up to --panel-tab-max and overflow scrolls horizontally with
+// masked edge fades, wheel-to-horizontal scrolling, and automatic reveal of the selected tab without moving any ancestor
+// scrollport. `onMove`: its tabs drag along it to reorder (panel/tabDrag.ts), `split` keeping the tabs before that index
+// apart from the rest
 export function PanelTabList({ children, onMove, split }: { children: ReactNode; onMove?: (from: number, to: number) => void; split?: number }) {
   // Arrows move the focus only: a tab here can hold a terminal or a page, so Enter / Space opens it
   const { ref, onKeyDown } = useRoving<HTMLDivElement>();
   const drag = useTabDrag(ref, onMove, split);
   const { font, density } = useAppearance();
   const locale = useLocale();
+  const syncFade = useCallback(() => {
+    const list = ref.current;
+    if (!list) return;
+    const overflow = list.scrollWidth - list.clientWidth;
+    const left = overflow > 1 && list.scrollLeft > 1;
+    const right = overflow > 1 && overflow - list.scrollLeft > 1;
+    if (list.hasAttribute('data-more-left') !== left) list.toggleAttribute('data-more-left', left);
+    if (list.hasAttribute('data-more-right') !== right) list.toggleAttribute('data-more-right', right);
+  }, [ref]);
   const reveal = useCallback(() => {
     const list = ref.current;
     if (!list) return;
-    // Compare fractional boxes: at 110% page zoom WebKit reports scrollWidth 26 and clientWidth 25 for a whole "文件".
-    const text = document.createRange();
-    const textWidth = (label: HTMLElement) => {
-      text.selectNodeContents(label);
-      return text.getBoundingClientRect().width;
-    };
     const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
-    // Cap the selected tab's floor at its natural width, so a short title neither gains blank room nor squeezes its neighbours.
-    // Set it before measuring which labels actually need to hide below.
-    const label = active?.querySelector<HTMLElement>('[data-tab-label]');
-    const last = active?.lastElementChild;
-    if (active && label && last) {
-      const end = last.getBoundingClientRect().right + parseFloat(getComputedStyle(last).marginRight) + parseFloat(getComputedStyle(active).paddingRight);
-      const fit = end - active.getBoundingClientRect().left - label.getBoundingClientRect().width + textWidth(label);
-      const floor = `${fit}px`;
-      if (active.style.getPropertyValue('--tab-fit') !== floor) active.style.setProperty('--tab-fit', floor);
-    }
-    // Hide only truly clipped titles with less than two letters' room. Opacity keeps their measured width unchanged.
-    // Batch all layout/style reads before any opacity writes (all tab labels share the same font size).
-    const titles = list.querySelectorAll<HTMLElement>('[data-tab-label]');
-    if (titles.length) {
-      const minWidth = 2 * parseFloat(getComputedStyle(titles[0]!).fontSize);
-      const opacities = new Array<string>(titles.length);
-      for (let i = 0; i < titles.length; i++) {
-        const title = titles[i]!;
-        const width = title.getBoundingClientRect().width;
-        const squeezed = width < minWidth && textWidth(title) - width > 0.5;
-        opacities[i] = squeezed ? '0' : '';
-      }
-      for (let i = 0; i < titles.length; i++) {
-        const title = titles[i]!;
-        const opacity = opacities[i]!;
-        if (title.style.opacity !== opacity) title.style.opacity = opacity;
-      }
-    }
     if (active) revealInline(list, active);
-  }, [ref]);
+    syncFade();
+  }, [ref, syncFade]);
   useLayoutEffect(reveal, [reveal, font, density, locale]);
   useLayoutEffect(() => {
     const list = ref.current;
     if (!list) return;
     const observer = new ResizeObserver(reveal);
     observer.observe(list);
-    // Watch the tab DOM, not every parent commit. Excluding style also excludes our own fit and opacity writes.
-    const tabs = new MutationObserver(reveal);
-    tabs.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-selected', 'class'] });
+    // Watch the tab DOM for added/removed/selected/renamed tabs without reacting to our own fade attributes.
+    const tabs = new MutationObserver(records => {
+      const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+      const revealNeeded = records.some(r => r.type === 'childList' || r.type === 'attributes' || (active && active.contains(r.target)));
+      if (revealNeeded) reveal();
+      else syncFade();
+    });
+    tabs.observe(list, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['aria-selected'] });
     const shell = list.closest<HTMLElement>('.acp-shell');
     let size = shell?.style.getPropertyValue('--ui-font-size');
     const sizes = new MutationObserver(() => {
@@ -339,15 +315,37 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
       if (size !== next) { size = next; reveal(); }
     });
     if (shell) sizes.observe(shell, { attributes: true, attributeFilter: ['style'] });
+    // Map vertical mouse wheel over the tab strip to horizontal scrolling; keep trackpad horizontal gestures native.
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || !e.deltaY || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      const max = list.scrollWidth - list.clientWidth;
+      if (max <= 1) return;
+      const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * list.clientWidth : e.deltaY;
+      const next = Math.max(0, Math.min(max, list.scrollLeft + delta));
+      if (next !== list.scrollLeft) {
+        e.preventDefault();
+        list.scrollLeft = next;
+        syncFade();
+      }
+    };
+    list.addEventListener('scroll', syncFade, { passive: true });
+    list.addEventListener('wheel', onWheel, { passive: false });
     document.fonts?.addEventListener('loadingdone', reveal);
     return () => {
       observer.disconnect();
       tabs.disconnect();
       sizes.disconnect();
+      list.removeEventListener('scroll', syncFade);
+      list.removeEventListener('wheel', onWheel);
       document.fonts?.removeEventListener('loadingdone', reveal);
     };
-  }, [reveal]);
-  return <div ref={ref} role="tablist" aria-label={t('panel.label')} onKeyDown={onKeyDown} {...drag} className={cn('flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]', onMove && 'select-none')}>{children}</div>;
+  }, [reveal, syncFade]);
+  return (
+    <div ref={ref} role="tablist" aria-label={t('panel.label')} onKeyDown={onKeyDown} {...drag}
+      className={cn('scroll-none scroll-fade-x flex min-w-0 items-center gap-1 overflow-x-auto overscroll-x-contain [--scroll-fade-size:var(--panel-tab-fade)]', onMove && 'select-none')}>
+      {children}
+    </div>
+  );
 }
 
 // A tab "+" just made sits under the pointer, its icon where the close button would show: it keeps the icon until the
@@ -417,7 +415,7 @@ export function TabButton({ label, title, icon, on, closable, guard, closeAt = m
       onDragEnter={springOver} onDragOver={springOver}
       onAuxClick={e => { if (closable && e.button === 1) onClose(); }}
       onPointerLeave={guard?.leave} onPointerMove={guard?.move}
-      className={cn(TAB, atEnd ? 'pr-tab-cap' : 'pr-2', on ? 'min-w-[min(var(--panel-tab-on-min),var(--tab-fit,var(--panel-tab-on-min)),100%)] bg-active text-fg-1' : 'min-w-[min(var(--panel-tab-min),100%)] text-fg-2 hover:bg-hover hover:text-fg-1')}>
+      className={cn(TAB, atEnd ? 'pr-tab-cap' : 'pr-2', on ? 'bg-active text-fg-1' : 'text-fg-2 hover:bg-hover hover:text-fg-1')}>
       <span className="relative flex size-icon shrink-0 items-center justify-center">
         {icon(cn('size-icon transition-opacity', atStart && !guard && 'group-hover/tab:opacity-0'))}
         {atStart && close('group-hover/tab:opacity-100')}
@@ -500,23 +498,21 @@ interface ToolPanelProps {
   context?: ContextTabInfo;
 }
 
-// Below this panel width the right-side explorer opens as an overlay drawer so code keeps readable room
-const SPLIT_MIN = 540;
-const DEFAULT_PANEL_W = 560;
-
 function ToolPanel(p: ToolPanelProps) {
   panel.setContext(p.sessionId, p.root);
   const s = usePanel();
   const fresh = useFreshTab();
   const bodyRef = useRef<HTMLDivElement>(null);
-  const [panelW, setPanelW] = useState(() => s.width ?? DEFAULT_PANEL_W);
-  useEffect(() => {
+  const [canSplit, setCanSplit] = useState(false);
+  useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(entries => {
-      const w = entries[0]?.contentRect.width ?? 0;
-      if (w > 0) setPanelW(Math.round(w));
-    });
+    // The same minima bound the splitter. Only crossing their sum needs to render the panel.
+    const css = getComputedStyle(el);
+    const min = parseFloat(css.getPropertyValue('--tree-min')) + parseFloat(css.getPropertyValue('--viewer-min'));
+    const measure = (width: number) => { if (width > 0) setCanSplit(width >= min); };
+    measure(el.clientWidth);
+    const ro = new ResizeObserver(([entry]) => { if (entry) measure(entry.contentRect.width); });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -552,17 +548,23 @@ function ToolPanel(p: ToolPanelProps) {
     panel.moveTab(page.id, pages[to - views.length]!.id);
     panel.select(page.id);
   };
-  const canSplit = panelW >= SPLIT_MIN;
-  const fullNav = s.files && !hasContent;
-  const sideNavShown = s.files && !fullNav && s.treeOpen;
-  const splitNav = sideNavShown && canSplit;
-  const overlayNav = s.files && !fullNav && !canSplit;
-  const explorerVisible = p.panelShown && (fullNav || sideNavShown);
+  // With no content, the explorer is already visible. Keep it docked when its first file opens.
+  const navOnly = s.files && !hasContent;
+  useEffect(() => {
+    if (p.panelShown && navOnly && !s.treeOpen) panel.toggleTree(true);
+  }, [p.panelShown, navOnly, s.treeOpen]);
+  const splitNav = s.files && hasContent && s.treeOpen && canSplit;
+  const fullNav = navOnly || (s.files && s.treeOpen && !canSplit && s.navPage);
+  const navShown = fullNav || splitNav;
+  const explorerVisible = p.panelShown && navShown;
+  const stageVisible = p.panelShown && !fullNav;
   const scm = s.explorerTab === 'scm';
   const [scmMounted, setScmMounted] = useState(scm);
   if (scm && !scmMounted) setScmMounted(true);
-  const filesLit = (fullNav || sideNavShown) && !scm;
-  const scmLit = (fullNav || sideNavShown) && scm;
+  const filesLit = navShown && !scm;
+  const scmLit = navShown && scm;
+  const backToNav = s.files && s.treeOpen && !canSplit && !fullNav;
+  const backLabel = `${t('common.back')} · ${t(scm ? 'panel.scm' : 'panel.files')}`;
   const activeFile = isFileView(shown) && shown.text === undefined && !shown.commit ? shown.path : undefined;
   const activeCommit = isFileView(shown) && shown.commit
     ? { repo: shown.commit.repo, hash: shown.commit.hash, file: shown.commit.file }
@@ -578,47 +580,39 @@ function ToolPanel(p: ToolPanelProps) {
     const room = element.clientWidth;
     return { min: px('--tree-min'), max: room - px('--viewer-min'), initial: clamp(room * px('--tree-share') / 100, px('--tree-min'), px('--tree-max')) };
   }, []);
-  // Picking a file in overlay mode auto-dismisses the drawer so code immediately takes full width
-  const openFromNav = (path: string) => {
-    f.open(path);
-    if (!canSplit) panel.toggleTree(false);
-  };
-  const openCommitFileFromNav = (path: string, commit: Parameters<typeof panel.openCommitFile>[2]) => {
-    panel.openCommitFile(p.root, path, commit);
-    if (!canSplit) panel.toggleTree(false);
-  };
-  const openCommitReviewFromNav = (commit: Parameters<typeof panel.openCommitReview>[1]) => {
-    panel.openCommitReview(p.root, commit);
-    if (!canSplit) panel.toggleTree(false);
-  };
   return (
     <div className="flex min-h-0 flex-1 flex-col pt-[var(--title-top)]" data-tool-panel data-split-nav={splitNav || undefined}>
       {/* The tabs on the window's title line: open file views and pages on the left, singleton explorer toggles on the right
           directly above the right-edge explorer, separated by a hairline from the pinned outer panel toggle */}
       <div data-drag-region data-panel-tabs data-has-nav={s.files || undefined}
         className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-(--panel-tabs-trail) pl-[var(--tabs-lead,var(--start-x))]">
+        {backToNav && (
+          <IconButton data-panel-nav-back title={backLabel} aria-label={backLabel} onClick={() => panel.toggleTree(true)}>
+            <ArrowLeft strokeWidth={1.5} />
+          </IconButton>
+        )}
         <PanelTabList onMove={moveTab} split={views.length}>
           {views.map((v, index) => (v === 'review'
-            ? <TabButton key="review" label={t('panel.allChanges')} on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+            ? <TabButton key="review" label={t('panel.allChanges')} on={!fullNav && !!shown && sameView(shown, v)} closable group={groupAt(index)}
                 icon={className => <Layers strokeWidth={1.5} className={className} />}
                 onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />
             : isCommitReview(v)
               ? <TabButton key={`commit:${v.commitReview.repo}:${v.commitReview.hash}`}
                   label={`${v.commitReview.short} ${v.commitReview.subject}`} title={`${v.commitReview.short} ${v.commitReview.subject}`}
-                  on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                  on={!fullNav && !!shown && sameView(shown, v)} closable group={groupAt(index)}
                   icon={className => <GitCommitHorizontal strokeWidth={1.5} className={className} />}
                   onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />
               : <TabButton key={`file:${v.commit ? `${v.commit.hash}:` : ''}${v.path}`}
                   label={v.commit ? `${nameOf(v.path)} (${v.commit.short})` : nameOf(v.path)}
                   title={v.commit ? `${v.path} @ ${v.commit.short}${v.commit.subject ? ` — ${v.commit.subject}` : ''}` : v.path}
-                  on={!!shown && sameView(shown, v)} closable group={groupAt(index)}
+                  on={!fullNav && !!shown && sameView(shown, v)} closable group={groupAt(index)}
                   icon={className => <FileGlyph name={v.path} className={className} />}
                   menu={fileTabMenu(v, p.root, p.openEditor, s.terminal, p.sessionId)}
                   onSelect={() => panel.showView(r, v)} onClose={() => panel.closeView(p.root, v)} />))}
           {pages.map((tab, index) => {
             const Icon = TAB_ICON[tab.kind];
             return (
-              <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={groupAt(views.length + index)}
+              <TabButton key={tab.id} label={tabLabel(tab)} title={tabTitle(tab)} on={!fullNav && tab.id === s.tab} closable guard={fresh.guard(tab.id)} group={groupAt(views.length + index)}
                 spring={tab.kind === 'plugin' && !!pluginPiece(tab.plugin, tab.piece)?.drop}
                 icon={className => <Icon strokeWidth={1.5} className={className} />}
                 onSelect={() => panel.select(tab.id)} onClose={() => panel.close(tab.id)} />
@@ -631,11 +625,11 @@ function ToolPanel(p: ToolPanelProps) {
         {s.files && (
           <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
             <IconButton title={t('panel.files')} aria-label={t('panel.files')} aria-pressed={filesLit}
-              className={cn(filesLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('files', hasContent)}>
+              className={cn(filesLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('files', hasContent && navShown)}>
               <Folder strokeWidth={1.5} />
             </IconButton>
             <IconButton title={t('panel.scm')} aria-label={t('panel.scm')} aria-pressed={scmLit}
-              className={cn(scmLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('scm', hasContent)}>
+              className={cn(scmLit && 'bg-active text-fg-1')} onClick={() => panel.toggleNav('scm', hasContent && navShown)}>
               <GitBranch strokeWidth={1.5} />
             </IconButton>
             <span aria-hidden className="mx-1 h-4 w-px shrink-0 bg-line" />
@@ -646,54 +640,30 @@ function ToolPanel(p: ToolPanelProps) {
         {/* Stage surface: stays mounted in place so live browser/terminal/plugin frames never reload */}
         <div className={cn('relative flex min-h-0 min-w-0 flex-1 flex-col', fullNav && 'hidden')}>
           {s.files && onFiles && shown && (
-            <ViewPane f={f} shown={p.panelShown && onFiles} openEditor={p.openEditor} openPlan={p.openPlan} />
+            <ViewPane f={f} shown={stageVisible} openEditor={p.openEditor} openPlan={p.openPlan} />
           )}
           {pages.map(tab => {
             if (tab.kind === 'new' && tab.id === s.tab) {
               return <NewTab key={tab.id} onPick={choice => pickNewTab(tab.id, choice, p.root)} />;
             }
             if (tab.kind === 'context') {
-              return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={p.panelShown && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(root, rel) => panel.openFile(root, rel)} />;
+              return <ContextTab key={tab.id} sessionId={p.sessionId} root={p.root} running={p.running} shown={stageVisible && s.tab === tab.id} info={p.context ?? NO_INFO} onOpenProjectFile={(root, rel) => panel.openFile(root, rel)} />;
             }
             return null;
           })}
           {livePages.map(tab => {
-            const active = p.panelShown && pages.some(t => t.id === tab.id) && s.tab === tab.id;
+            const active = stageVisible && pages.some(t => t.id === tab.id) && s.tab === tab.id;
             if (tab.kind === 'browser') return s.browser ? <BrowserFrame key={tab.id} tab={tab} shown={active} /> : null;
             if (tab.kind === 'terminal') return s.terminal ? <TerminalFrame key={tab.id} tab={tab} shown={active} openPath={terminalPathOpener(p.root, p.openEditor, f.reveal)} /> : null;
             if (tab.kind === 'plugin') return <PluginFrame key={tab.id} plugin={tab.plugin} piece={tab.piece} shown={active} />;
             return null;
           })}
         </div>
-        {/* Overlay backdrop scrim when panel is narrower than SPLIT_MIN */}
-        {overlayNav && (
-          <div data-panel-nav-scrim aria-hidden onClick={() => panel.toggleTree(false)}
-            className={cn('absolute inset-0 z-20 bg-scrim/30', sideNavShown ? 'opacity-100' : 'pointer-events-none opacity-0')} />
-        )}
-        {/* Singleton shared explorer (FileTree + ScmTab): one mounted container across full-width, split and overlay modes */}
+        {/* Both pages stay mounted across resizes and Back, preserving the filter, scroll and SCM drafts. */}
         {s.files && (
           <aside aria-label={scm ? t('panel.scm') : t('panel.files')}
-            data-panel-nav-overlay={overlayNav || undefined}
-            data-closed={overlayNav && !sideNavShown ? '' : undefined}
-            className={cn(
-              'flex min-h-0 flex-col',
-              fullNav
-                ? 'relative w-full'
-                : splitNav
-                  ? 'relative shrink-0 border-l border-line'
-                  : overlayNav
-                    ? 'absolute inset-y-0 right-0 z-30 border-l border-line-strong shadow-pop'
-                    : 'hidden',
-            )}
-            style={
-              fullNav
-                ? undefined
-                : splitNav
-                  ? { width: treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))' }
-                  : overlayNav
-                    ? { width: 'clamp(var(--tree-min), var(--tree-overlay-w), var(--tree-overlay-max))' }
-                    : undefined
-            }>
+            className={cn('relative flex min-h-0 flex-col', fullNav ? 'w-full' : splitNav ? 'shrink-0 border-l border-line' : 'hidden')}
+            style={splitNav ? { width: treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))' } : undefined}>
             {splitNav && (
               <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
                 onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
@@ -701,13 +671,14 @@ function ToolPanel(p: ToolPanelProps) {
             <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')} data-files-tab>
               <FileTree key={p.root} sessionId={p.sessionId} root={p.root} shown={explorerVisible && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
                 reveal={s.treeReveal?.root === p.root ? s.treeReveal : undefined}
-                expanded={f.expanded} setExpanded={f.setExpanded} onOpen={openFromNav} onMention={f.mention} search={p.searchFiles}
+                expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open} onMention={f.mention} search={p.searchFiles}
                 onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />
             </div>
             {scmMounted && (
               <div className={cn('relative min-h-0 flex-1', !scm && 'hidden')}>
                 <ScmTab key={p.root} sessionId={p.sessionId} root={p.root} running={p.running} shown={explorerVisible && scm}
-                  onOpen={openFromNav} onOpenCommitFile={openCommitFileFromNav} onOpenCommitReview={openCommitReviewFromNav}
+                  onOpen={f.open} onOpenCommitFile={(path, commit) => panel.openCommitFile(p.root, path, commit)}
+                  onOpenCommitReview={commit => panel.openCommitReview(p.root, commit)}
                   onMention={f.mention} openEditor={p.openEditor} onChanged={f.reload}
                   active={activeFile} activeCommit={activeCommit} review={shown === 'review'} />
               </div>

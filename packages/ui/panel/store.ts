@@ -139,6 +139,8 @@ export interface PanelState {
   width?: number;
   treeW?: number;
   treeOpen: boolean;
+  // In a narrow panel the last explicit navigation wins. Picking a tab does not undock the explorer.
+  navPage: boolean;
   // Per Files tab and project folder (`viewKey`); null: the viewer was closed by hand, so the tree takes the tab even where the session's review
   // would show by default
   views: Record<string, PanelView | null | undefined>;
@@ -309,6 +311,7 @@ function restore(): PanelState {
     ...(typeof saved?.width === 'number' ? { width: saved.width } : {}),
     ...(typeof saved?.treeW === 'number' ? { treeW: saved.treeW } : {}),
     treeOpen: false,
+    navPage: false,
     views: {},
     expanded: {},
     opened: {},
@@ -359,6 +362,9 @@ function persist(s: PanelState) {
 function update(next: Partial<PanelState>) {
   const prev = current();
   const merged: PanelState = { ...prev, ...next };
+  // Explorer commands can also replace a transient new-tab page, so their destination takes priority.
+  if (next.treeOpen !== undefined) merged.navPage = next.treeOpen;
+  else if (next.tab !== undefined) merged.navPage = false;
   // Keep the active slot's record in step whenever `tabs` or `tab` changes
   if (next.tabs !== undefined || next.tab !== undefined) {
     const key = slotKeyOf(merged.scope, merged.sessionId, merged.root);
@@ -816,15 +822,11 @@ export const panel = {
   openScm(replace?: string): string {
     return openExplorer('scm', replace);
   },
-  // Toggles or switches the tool panel's shared explorer (`files` / `scm`); with no content tabs open, stays full-width and switches modes
-  toggleNav(explorerTab: 'files' | 'scm', hasContent: boolean) {
+  // Only a visible explorer with a content tab to return to can be manually collapsed.
+  toggleNav(explorerTab: 'files' | 'scm', canCollapse: boolean) {
     const s = current();
     if (!s.files) return;
-    if (!hasContent) {
-      update({ open: true, explorerTab, treeOpen: true });
-      return;
-    }
-    if (s.treeOpen && s.explorerTab === explorerTab) {
+    if (canCollapse && s.treeOpen && s.explorerTab === explorerTab) {
       update({ treeOpen: false });
     } else {
       update({ open: true, explorerTab, treeOpen: true });

@@ -6,6 +6,8 @@ import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
 import { hitShortcut } from '../keybindings';
 import { TitleSpace } from './DesktopFrame';
+import { useRoving } from '../ui/roving';
+import { NAV_LEAD, NAV_ROW, NavDivider } from '../chat/NavRows';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { FileTree } from '../panel/FileTree';
 import { ScmTab } from '../panel/Scm';
@@ -52,8 +54,8 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const s = usePanel();
   const onFiles = s.tabs.find(tab => tab.id === s.tab)?.kind === 'files';
   const f = useProjectFiles({ sessionId: p.sessionId, root, running: p.running, shareSelection: p.shareSelection, shown: !s.explorerHidden || onFiles, reviewByDefault: false });
-  // The explorer holds the project's tree or its source control, as an editor's side bar does: the conversation layout's
-  // two panel tabs, here on a row of their own at the column's top
+  // The explorer shares the session column's two navigation rows. Selecting source control starts its first read.
+  const nav = useRoving<HTMLDivElement>();
   const scm = s.files && s.explorerTab === 'scm';
   const [scmMounted, setScmMounted] = useState(scm);
   if (scm && !scmMounted) setScmMounted(true);
@@ -163,21 +165,30 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           <InspectorSplitter side="left" width={width} bounds={bounds} onDrag={dragExplorer}
             onCommit={commitExplorer} onReset={resetExplorer} onCancel={cancelExplorer} />
         )}
-        <div className="flex min-h-0 flex-1 flex-col">
+        <div className="flex min-h-0 flex-1 flex-col [--tree-top:0px]">
           <TitleSpace />
-          {/* One tree per project: its listings and filter belong to that root (the tree caches folders it was asked for, so
-              a session in another project kept the last project's tree). A switch paints the project's cached tree */}
           {s.files && (
-            // The tabs' fills stand on the column's edge line, as the rows under them do
-            <div data-explorer-tabs className="flex shrink-0 items-center pr-[var(--tree-trail,var(--spacing-gap-half))] pl-[var(--tree-lead,var(--spacing-gap-half))]">
-              <PanelTabList>
-                <TabButton label={t('panel.files')} on={!scm} closable={false} icon={className => <Folder strokeWidth={1.5} className={className} />} onSelect={() => panel.setExplorerTab('files')} onClose={() => {}} />
-                <TabButton label={t('panel.scm')} on={scm} closable={false} icon={className => <GitBranch strokeWidth={1.5} className={className} />} onSelect={() => panel.setExplorerTab('scm')} onClose={() => {}} />
-              </PanelTabList>
+            <div className="shrink-0 px-column-pad pt-gap-half">
+              <div data-explorer-tabs role="tablist" aria-orientation="vertical" aria-label={t('panel.label')} {...nav}>
+                {(['files', 'scm'] as const).map(tab => {
+                  const Icon = tab === 'files' ? Folder : GitBranch;
+                  const selected = s.explorerTab === tab;
+                  const label = t(`panel.${tab}`);
+                  return (
+                    <button type="button" role="tab" key={tab} aria-selected={selected} title={label} onClick={() => panel.setExplorerTab(tab)}
+                      className={cn(NAV_ROW, selected ? 'bg-active font-medium hover:bg-active focus-visible:bg-active' : 'text-fg-2 hover:text-fg-1')}>
+                      <span className={NAV_LEAD}><Icon className="size-icon" strokeWidth={1.5} /></span>
+                      <span className="min-w-0 truncate">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <NavDivider />
             </div>
           )}
+          {/* The tree caches directory listings and the filter by project. */}
           <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')}>
-            <FileTree key={root} sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
+            <FileTree key={root} explorer sessionId={p.sessionId} root={root} shown={!hidden && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
               reveal={s.treeReveal?.root === root ? s.treeReveal : undefined}
               expanded={f.expanded} setExpanded={f.setExpanded} onOpen={f.open}
               onMention={f.mention} search={p.searchFiles} onChanged={f.reload} openEditor={p.openEditor} terminal={s.terminal} />

@@ -19,10 +19,11 @@ import { contextMenuCollision } from '../chat/SessionMenu';
 import { macOS, pushShellToast, windowsOS } from '../desktop';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead, shellResizeIdleIn, type DirListing } from './api';
-import { FileGlyph, MARK_DOT, MARK_TEXT, absPath, buildTree, dirOf, nameOf, type MarkLookup, type TreeNode } from './files';
+import { FileGlyph, MARK_DOT, MARK_TEXT, absPath, buildTree, dirOf, nameOf, projectPath, type MarkLookup, type TreeNode } from './files';
 import { panel } from './store';
 import { useNearBlocks } from './nearBlocks';
 import { isChatRoot } from './chat';
+import { NAV_ROW } from '../chat/NavRows';
 
 // The Files tab's tree (picked in the LAB, 2026-10-23): a filter over the project's folders, open folders sticking under
 // their ancestors, git marks at rest and an @ on hover. What changed is the source control tab's (Scm.tsx): the tree is
@@ -132,8 +133,8 @@ interface BranchCtx {
   active?: string;
   query: string;
   actions: RowActions;
-  // The root is a chat's own hidden folder (panel/chat.ts): an empty root says so in the chat's terms
-  chat: boolean;
+  // An empty chat offers its first file in the explorer and explains the empty folder in the tool panel.
+  emptyChat?: 'explorer' | 'panel';
   // The row whose menu is open keeps its hover fill, as does one whose name is being typed
   menu?: string;
   editing?: Editing;
@@ -260,25 +261,25 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
   const rename = ctx.editing?.kind === 'rename' ? ctx.editing.path : undefined;
   const renameBlock = rename === undefined ? undefined : fileBlockAt.get(rename);
   const menuBlock = ctx.menu === undefined ? undefined : fileBlockAt.get(ctx.menu);
-  // A new entry's name is typed in a row of its own, over the folder's rows
+  // The first action and its input follow the navigation rows above the divider, without a disclosure gutter.
+  const solo = ctx.emptyChat === 'explorer';
+  const createRow = solo ? `${NAV_ROW} tree-row cursor-pointer [&>.row-lead]:-mr-gap-half` : TREE_ROW;
+  const createStyle = solo ? undefined : stylesAt(depth).row;
   const creating = ctx.editing?.kind === 'create' && ctx.editing.parent === dir
-    ? <Row role="treeitem" data-menu-open="" className={cn(TREE_ROW, 'text-fg-1')} style={stylesAt(depth).row} lead={ctx.editing.dir ? FOLDER_CLOSED : <FileGlyph name="" />}>
+    ? <Row role="treeitem" data-menu-open="" className={cn(createRow, 'text-fg-1')} style={createStyle} lead={ctx.editing.dir ? FOLDER_CLOSED : <FileGlyph name="" />}>
         <NameInput initial="" file={!ctx.editing.dir} onDone={ctx.actions.commit} />
       </Row>
     : null;
   if (!listing || (listing.failedSession !== undefined && listing.failedSession !== ctx.sessionId)) return creating;
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
-    // An empty project's only row is the way to its first file, as an empty project's is in the session list
-    // (SessionListSections.tsx EmptyProjectRow): a muted plus and its words, a row of the tree, so the name typed after
-    // a click starts where the words stood
-    if (!dir && !listing.error && !ctx.chat) return (
-      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(TREE_ROW, 'text-fg-3 hover:text-fg-1 [&>.row-lead]:text-inherit')} style={stylesAt(depth).row}
+    if (!dir && !listing.error && ctx.emptyChat !== 'panel') return (
+      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(createRow, solo ? 'text-fg-2' : 'text-fg-3', 'hover:text-fg-1 [&>.row-lead]:text-inherit')} style={createStyle}
         lead={<Plus strokeWidth={1.5} className="size-icon" />}>
         <span className="truncate">{t('panel.menu.newFile')}</span>
       </Row>
     );
-    // A failed read is a row too, as the empty project's above: what went wrong beside the glyph that reads it again. The
+    // A failed read is a row too: what went wrong beside the glyph that reads it again. The
     // engine's own message can outrun the column, so the title carries all of it
     if (listing.error) {
       const why = listError(listing.error);
@@ -294,7 +295,7 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
     return (
       <div className={cn('flex min-h-row items-center gap-1.5 text-3 text-fg-3', !dir && 'pl-0.5')} style={dir ? stylesAt(depth).row : undefined}>
         {dir && <span aria-hidden className="w-icon shrink-0" />}
-        {t(ctx.chat && !dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}
+        {t(!dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}
       </div>
     );
   }
@@ -360,6 +361,7 @@ export const SECTION_ICON = '[&_svg]:size-3';
 const SECTION = 'group/section flex min-h-row shrink-0 items-center gap-gap pr-2 pl-0.5 text-3 text-fg-3';
 
 export interface FileTreeProps {
+  explorer?: boolean;
   sessionId: string;
   root: string;
   shown?: boolean;
@@ -409,10 +411,9 @@ export interface FileTabMenu {
 export function fileTabMenuItems(m: FileTabMenu): ReactNode[] {
   const host = parseRemoteFolder(m.root);
   const base = host?.path ?? m.root;
-  const outside = /^([a-z]:)?[\\/]/i.test(m.path);
-  const rel = outside ? undefined : m.path;
+  const rel = projectPath(m.root, m.path);
   const abs = absPath(base, m.path);
-  const folder = dirOf(m.path);
+  const folder = rel !== undefined ? dirOf(rel) : dirOf(abs);
   // The tree's cwd for a project folder; a folder outside the project only on this computer
   const cwd = rel !== undefined ? (folder ? absPath(m.root, folder) : m.root) : host ? undefined : folder;
   const top: ReactNode[] = [
@@ -744,15 +745,18 @@ export function FileTree(p: FileTreeProps) {
     create: () => latest.current.create(),
     retry: dir => latest.current.retry(dir),
   }));
-  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: revealed ?? p.active, query: q, actions, chat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
   const matches = useMemo(() => (hits ? buildTree(hits) : undefined), [hits]);
-  // Nothing to filter, find or fold in a folder that holds nothing or was not read: the filter and the section's actions
-  // wait for a row
-  const bare = !!dirs[''] && !dirs[''].entries.length && !query;
+  // Keep the heading and filter out of the explorer until the first read, too, so they don't flash over the action.
+  const root = dirs[''];
+  const bare = !query && (root ? !root.entries.length : chat && p.explorer);
+  const emptyChat = chat && bare && !root?.error ? (p.explorer ? 'explorer' : 'panel') : undefined;
+  const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: revealed ?? p.active, query: q, actions, emptyChat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
 
   return (
     <ContextMenu.Root open={menuOpen} onOpenChange={setMenuOpen}>
-    <ContextMenu.Trigger render={<div className="flex min-h-0 flex-1 flex-col [--row:var(--row-dense)]" data-tree onContextMenuCapture={target} />}>
+    <ContextMenu.Trigger render={<div className={cn('flex min-h-0 flex-1 flex-col', emptyChat === 'explorer'
+      ? '[--tree-lead:var(--column-pad,var(--spacing-gap-half))] [--tree-trail:var(--tree-lead)]'
+      : '[--row:var(--row-dense)]')} data-tree onContextMenuCapture={target} />}>
       {/* The side insets are the tool panel's when the tree sits in it (panel.css --tree-lead / --tree-trail): the filter, the
           sections and the rows share its edge lines, and the filter starts at the tab's top there (--tree-top). No rule under it, a stuck folder
           draws its own edge once the tree scrolls */}
@@ -767,7 +771,7 @@ export function FileTree(p: FileTreeProps) {
         </label>}
       </div>
       {/* Its actions end on the fills' edge: the last one stands over the rows' marks */}
-      <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))] pr-0')}>
+      {emptyChat !== 'explorer' && <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))] pr-0')}>
         {/* Titled for what it holds: the folder's own name is the window's, the project row's and the tab's business, and
             a chat's is a date and random */}
         <span className="truncate">{t(chat ? 'panel.chatFiles' : 'panel.tree')}</span>
@@ -777,7 +781,7 @@ export function FileTree(p: FileTreeProps) {
             onClick={locate} className={SECTION_ICON}><Crosshair strokeWidth={1.5} /></IconButton>}
           <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])} className={SECTION_ICON}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
         </span>}
-      </div>
+      </div>}
       <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="list-fade scroll-thin scroll-stable relative min-h-0 flex-1 overflow-x-hidden pr-(--edge-right) pb-gap pl-(--edge-left)">
         {matches
           ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>

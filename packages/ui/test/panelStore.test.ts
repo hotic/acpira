@@ -260,9 +260,36 @@ describe('file viewer tab close and tree toggle', () => {
     expect(allLiveTabs().some(t => t.id === away)).toBe(true);
   });
 
+  it('returns to the selected explorer without losing the split when a narrow panel shows content', () => {
+    const root = '/proj-nav-pages';
+    panel.setContext('s-nav-pages', root);
+    panel.openFiles();
+    panel.showView(root, { path: 'notes.md' });
+    expect(panelState()).toMatchObject({ treeOpen: true, navPage: false });
+
+    panel.toggleTree(true);
+    expect(panelState()).toMatchObject({ navPage: true, explorerTab: 'files' });
+    panel.toggleNav('scm', true);
+    panel.openReview(root);
+    expect(panelState()).toMatchObject({ treeOpen: true, navPage: false, explorerTab: 'scm' });
+    panel.toggleTree(true);
+    expect(panelState()).toMatchObject({ navPage: true, explorerTab: 'scm' });
+    panel.toggleNav('scm', true);
+    expect(panelState()).toMatchObject({ treeOpen: false, navPage: false });
+
+    panel.openScm(panel.newTab());
+    expect(panelState()).toMatchObject({ treeOpen: true, navPage: true });
+    panel.showView(root, { path: 'notes.md' });
+    panel.revealFile(root, 'notes.md', false);
+    expect(panelState()).toMatchObject({ treeOpen: true, navPage: true, explorerTab: 'files' });
+  });
+
   it('opens a file without the tree by default, toggles the tree on demand, and closes the panel when the last tab closes', () => {
     expect(projectPath('/proj', '~/.agents/plans/test.plan.md')).toBeUndefined();
     expect(projectPath('/proj', '/proj/src/a.ts')).toBe('src/a.ts');
+    expect(projectPath('/proj', '/proj/src/../../tmp/rep.py')).toBeUndefined();
+    expect(projectPath('/proj', 'src/../../tmp/rep.py')).toBeUndefined();
+    expect(projectPath('/proj', '../proj/src/a.ts')).toBe('src/a.ts');
 
     panel.setContext('s-close', '/proj-close');
     panel.toggle(false);

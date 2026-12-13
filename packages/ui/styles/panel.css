@@ -11,9 +11,6 @@
   --tree-min: 180px;
   --tree-max: 264px;
   --tree-share: 38%;
-  /* Overlay drawer width when the tool panel is narrower than the split threshold */
-  --tree-overlay-w: 248px;
-  --tree-overlay-max: 72%;
   /* What the viewer keeps for code when the tree is dragged wider */
   --viewer-min: 280px;
   /* One tree level; the disclosure chevron's slot (its glyph and the breath before the row's own) */
@@ -27,11 +24,10 @@
   /* The new-tab page's column, its file list (fixed, so results arriving never move it); a tab's widest title */
   --new-tab-w: 480px;
   --new-tab-list: calc(var(--row) * 10);
-  /* A crowded tab shrinks down to its icon (TAB's px-2 on both sides) before the list scrolls: a scrolled list cut a
-     tab in half at its edge. The selected tab keeps room for a few letters of its title */
-  --panel-tab-min: calc(var(--icon) + 1rem);
-  --panel-tab-on-min: 96px;
-  --panel-tab-max: 224px;
+  /* Editor-style tabs (VS Code / Zed): each tab keeps its natural width up to the cap and never collapses to a bare icon;
+     overflowing strips scroll horizontally with a masked fade on any edge that still hides tabs */
+  --panel-tab-max: 180px;
+  --panel-tab-fade: 20px;
   /* The files layout (FilesLayout.tsx): the explorer's default, narrowest and widest width, the chat's beside the stage,
      what the stage keeps, and the narrowest window that takes the layout: its four columns at their narrowest. A narrower
      one keeps the conversation layout */
@@ -163,13 +159,6 @@
   /* The last tab closed: the empty list still takes the row's gap, so "+" steps back over it and its fill's inset, and its
      fill stands where the first tab's would */
   :is([data-stage-tabs], [data-panel-tabs]) > [role="tablist"]:empty + [data-part="tab-new"] { margin-inline-start: calc(-1 * (var(--spacing) + var(--icon-fill-inset))); }
-  /* Overlay explorer drawer when the tool panel is narrower than SPLIT_MIN */
-  [data-panel-nav-overlay] { background: var(--panel-bg); transition: transform 200ms var(--start-ease), opacity 160ms ease-out; }
-  [data-panel-nav-overlay][data-closed] { opacity: 0; pointer-events: none; transform: translateX(12px); }
-  [data-panel-nav-scrim] { transition: opacity 160ms ease-out; }
-  @media (prefers-reduced-motion: reduce) {
-    [data-panel-nav-overlay], [data-panel-nav-scrim] { transition: none; transform: none; }
-  }
 
   /* Every tree row: a tint (hover, selected) over a base. Plain file rows use background-color directly; sticky open
      folders composite the tint over the opaque canvas base so rows scrolling under them stay hidden, while only --tint
