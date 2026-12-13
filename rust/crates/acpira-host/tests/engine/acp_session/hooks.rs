@@ -293,6 +293,36 @@ async fn an_edit_the_hook_denies_is_rejected_and_its_reason_goes_back_to_the_age
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_broken_edit_hook_warns_inline_before_the_edit_and_at_the_end_during_audit() {
+  let fake = fake_or_skip!();
+  if !git_or_skip() {
+    return;
+  }
+  let p = Project::new(json!({ "beforeEdit": "broken.cjs" }));
+  std::fs::write(p.root.join(".agents/broken.cjs"), "require('fs').readFileSync(0); process.exit(1);").unwrap();
+  let h = Harness::new(&fake, json!({}));
+  let s = started(&h, &p.cwd()).await;
+  let guarded = p.file("guarded.txt");
+  let pending = spawn_prompt(&s, &format!("hook-perm-write:{guarded}"));
+  until(|| has_block(&s, "permission"), 20_000).await;
+  let vw = view(&s);
+  let n = notices(&vw);
+  assert_eq!(n.len(), 1, "{n:?}");
+  expect_match(&n[0], json!({ "category": "unknown", "severity": "warning", "actions": [] }));
+
+  let perm = find_block(&vw, "permission").unwrap();
+  s.resolve_permission(perm["id"].as_str().unwrap(), "allow");
+  pending.await.unwrap();
+  decisions(&h, 1).await;
+  assert_eq!(std::fs::read_to_string(&guarded).unwrap(), "bad\n");
+  let vw = view(&s);
+  let blocks = agent_blocks(&vw);
+  let categories: Vec<_> = blocks.iter().filter(|b| b["type"] == "notice").map(|b| b["category"].as_str().unwrap()).collect();
+  assert_eq!(categories, ["unknown", "request"], "{blocks:?}");
+  assert_eq!(blocks.last().unwrap()["category"], "request", "{blocks:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_edit_made_without_asking_is_checked_when_the_turn_ends() {
   let fake = fake_or_skip!();
   if !git_or_skip() {

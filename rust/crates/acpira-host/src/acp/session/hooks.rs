@@ -245,11 +245,11 @@ fn same_file(host: &HookHost, a: &Path, b: &Path) -> bool {
       && matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y))
 }
 
-fn notice(severity: Severity, title: String, details: Option<String>) -> AgentBlock {
+fn notice(category: FailureCategory, severity: Severity, title: String, details: Option<String>) -> AgentBlock {
   AgentBlock::Notice(NoticeBlock {
     id: format!("hooks:{}", random_uuid()),
     revision: acpira_shared::num::Num(1.0),
-    category: FailureCategory::Request,
+    category,
     severity,
     info: false,
     title,
@@ -509,7 +509,7 @@ impl AcpSession {
       let shown = c.state.turns.iter().any(|t| matches!(t, Turn::Agent(_)));
       if shown {
         let details = if text.trim().is_empty() { reason.to_owned() } else { format!("{reason}\n\n{text}") };
-        push_notice(&mut c, notice(Severity::Warning, title.clone(), Some(details)));
+        push_notice(&mut c, notice(FailureCategory::Request, Severity::Warning, title.clone(), Some(details)));
       }
       self.touch(&mut c);
       shown
@@ -579,7 +579,8 @@ impl AcpSession {
         Verdict::Pass => {}
         Verdict::Broken(e) => {
           all_passed = false;
-          self.hook_broken(hook, &e);
+          // Like an edit denial, a warning from the live check stays where it happened in the process.
+          self.hook_broken(hook, &e, FailureCategory::Unknown);
         }
       }
     }
@@ -593,7 +594,8 @@ impl AcpSession {
     self.log(&format!("hooks: edit of {file} rejected"));
     let mut c = self.core.lock();
     c.hooks.denied.push(tp("host.gateDeniedEdit", &[("file", &file), ("reason", &reason)]));
-    push_notice(&mut c, notice(Severity::Warning, tp("host.hookEditDenied", &[("file", &file)]), Some(reason.clone())));
+    // Clients keep an advisory (an uncategorized warning with no actions) at its spot in the process.
+    push_notice(&mut c, notice(FailureCategory::Unknown, Severity::Warning, tp("host.hookEditDenied", &[("file", &file)]), Some(reason.clone())));
     self.touch(&mut c);
     Some(reason)
   }
@@ -632,10 +634,10 @@ impl AcpSession {
     self.run_source(host, cfg, src, hook, &payload).await
   }
 
-  fn hook_broken(&self, hook: &Hook, error: &str) {
+  fn hook_broken(&self, hook: &Hook, error: &str, category: FailureCategory) {
     self.log(&format!("hooks: `{}` broken: {error}", hook.run));
     let mut c = self.core.lock();
-    push_notice(&mut c, notice(Severity::Warning, tp("host.hookBroken", &[("hook", &hook.run)]), Some(error.to_owned())));
+    push_notice(&mut c, notice(category, Severity::Warning, tp("host.hookBroken", &[("hook", &hook.run)]), Some(error.to_owned())));
     self.touch(&mut c);
   }
 
@@ -709,7 +711,7 @@ impl AcpSession {
     let Some(host) = self.hook_host().await else {
       // The host went away since the turn started: no hook can run there now; say so instead of passing in silence
       if let Some(hook) = cfg.sources().find_map(|s| s.before_edit.as_ref().or(s.after_turn.as_ref())) {
-        self.hook_broken(hook, "the SSH host could not be reached, so the gate did not run");
+        self.hook_broken(hook, "the SSH host could not be reached, so the gate did not run", FailureCategory::Request);
       }
       let reasons = std::mem::take(&mut self.core.lock().hooks.denied);
       self.gate_decided(&cfg, reasons).await;
@@ -767,7 +769,7 @@ impl AcpSession {
       match self.run_before_edit(&host, &cfg, src, hook, ToolKind::Edit, &audit, None, "audit", extra).await {
         Verdict::Block(r) => reasons.push(r),
         Verdict::Pass => {}
-        Verdict::Broken(e) => self.hook_broken(hook, &e),
+        Verdict::Broken(e) => self.hook_broken(hook, &e, FailureCategory::Request),
       }
     }
     if cfg.sources().any(|s| s.after_turn.is_some()) {
@@ -788,7 +790,7 @@ impl AcpSession {
         match self.run_source(&host, &cfg, src, hook, &payload).await {
           Verdict::Block(r) => reasons.push(r),
           Verdict::Pass => {}
-          Verdict::Broken(e) => self.hook_broken(hook, &e),
+          Verdict::Broken(e) => self.hook_broken(hook, &e, FailureCategory::Request),
         }
       }
     }
@@ -838,11 +840,11 @@ impl AcpSession {
         c.hooks.round += 1;
         let round = c.hooks.round.to_string();
         let details = reasons.join("\n\n");
-        push_notice(&mut c, notice(Severity::Warning, tp("host.gateFailed", &[("round", &round), ("rounds", &rounds)]), Some(details.clone())));
+        push_notice(&mut c, notice(FailureCategory::Request, Severity::Warning, tp("host.gateFailed", &[("round", &round), ("rounds", &rounds)]), Some(details.clone())));
         Next::FollowUp(tp("host.gatePrompt", &[("reason", &details)]))
       } else {
         self.log("hooks: gate gave up");
-        push_notice(&mut c, notice(Severity::Error, tp("host.gateGaveUp", &[("rounds", &rounds)]), Some(reasons.join("\n\n"))));
+        push_notice(&mut c, notice(FailureCategory::Request, Severity::Error, tp("host.gateGaveUp", &[("rounds", &rounds)]), Some(reasons.join("\n\n"))));
         pause_goal = Self::end_goal_run(&mut c);
         Next::Flush
       };

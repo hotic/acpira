@@ -96,6 +96,13 @@ async fn the_hosts_hooks_gate_every_write_there() {
   until(|| r.env.server.requests().len() == 4 && !s.is_running(), 15_000).await;
   assert!(!work.join("secret.txt").exists(), "beforeEdit kept the write off the host");
   assert_eq!(std::fs::read_to_string(work.join("ok.txt")).unwrap(), "fine");
+  let vw = view(&s);
+  let blocks = vw["turns"][1]["blocks"].as_array().unwrap();
+  let denied = blocks.iter().position(|b| b["type"] == "notice" && b["details"] == "secrets stay out").unwrap();
+  let next_edit = blocks.iter().position(|b| b["kind"] == "edit" && b["status"] == "completed").unwrap();
+  // Inline advisories stay in the process at their recorded position, before the next edit.
+  expect_match(&blocks[denied], json!({ "category": "unknown", "severity": "warning", "actions": [] }));
+  assert!(denied < next_edit, "{blocks:?}");
   let reqs = r.env.server.requests();
   assert!(reqs[1].body["messages"].to_string().contains("secrets stay out"), "the model got the hook's reason");
   assert!(work.join(".after-ran").exists(), "afterTurn ran in the host's project folder");
