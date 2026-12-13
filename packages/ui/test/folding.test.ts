@@ -204,6 +204,16 @@ describe('Codex process folding', () => {
     expect(elapsedDuration({ ...turn, endedAt: 287000 }, true)).toBe('4m 46s');
   });
 
+  it('switches from minutes and seconds to hours and minutes on both the fold and stats card', () => {
+    const turn: AgentTurn = { role: 'agent', blocks: [run], startedAt: 0, endedAt: 3_600_000 };
+    expect(elapsedDuration({ ...turn, endedAt: 3_599_000 }, true)).toBe('59m 59s');
+    expect(elapsedDuration(turn, true)).toBe('1h');
+    setLocale('zh-CN');
+    const long = { ...turn, endedAt: (220 * 60 + 57) * 1000 };
+    expect(elapsedDuration(long)).toBe('3 小时 40 分钟');
+    expect(elapsedDuration(long, true)).toBe('3 小时 40 分钟');
+  });
+
   it('follows the locale: zh-CN renders the same labels in Chinese', () => {
     setLocale('zh-CN');
     const turn: AgentTurn = { role: 'agent', blocks: [run], startedAt: 1000, endedAt: 287000 };

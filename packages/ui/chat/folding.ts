@@ -273,13 +273,15 @@ export function elapsedDuration(turn: AgentTurn, precise = false): string {
   const from = clockStart(turn);
   if (from === undefined || turn.endedAt === undefined) return '';
   const ms = turn.endedAt - from;
-  return precise ? commandDuration(ms) : durationText(ms);
+  return precise && ms < 10_000 ? commandDuration(ms) : durationText(ms);
 }
 
-// "5m 35s" for a span in ms; shared by the finished label and the live counter on a running turn's head
+// Keep at most two units on the live clock, finished fold and stats tile: "5m 35s", then "1h 5m".
 export function durationText(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
-  const minutes = Math.floor(seconds / 60);
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  if (hours) return minutes ? t('schedule.hm', { h: hours, m: minutes }) : t('schedule.h', { h: hours });
   const rest = seconds % 60;
   return minutes
     ? (rest ? t('turns.elapsed.ms', { m: minutes, s: rest }) : t('turns.elapsed.m', { m: minutes }))
