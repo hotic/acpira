@@ -4,17 +4,10 @@ import { parseRemoteFolder } from '@acpira/shared/remote';
 import type { PermissionBlock, PlanDocumentBlock } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 import { resolveSessionPath, type ToolFileActions } from '../markdown/fileLinks';
-import { mediaKind, relPath } from '../panel/files';
+import { mediaKind, projectPath } from '../panel/files';
 import { panel } from '../panel/store';
 import { registerPanelTabOpener } from '../pluginSlots';
 import type { ShellProps } from './ShellProps';
-
-function projectPath(root: string, path: string): string | undefined {
-  if (path === '~' || /^~[\\/]/.test(path)) return undefined;
-  if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(parseRemoteFolder(root)?.path ?? root, path);
-  const rel = path.replace(/\\/g, '/').replace(/^\.\//, '');
-  return rel === '..' || rel.startsWith('../') ? undefined : rel;
-}
 
 export const loadToolPanel = () => import('../panel/ToolPanel');
 export const loadFileViewer = () => import('../panel/FileViewer');
@@ -115,7 +108,8 @@ export function useShellFiles(p: FileProps, {
         previewImage(path);
         return;
       }
-      const resolved = resolveSessionPath(path, undefined, p.home);
+      const panelBase = filePanelRoot ? parseRemoteFolder(filePanelRoot)?.path ?? filePanelRoot : undefined;
+      const resolved = resolveSessionPath(path, panelBase, p.home);
       const staged = stagedFileBlob(resolved, sid);
       const kind = staged && mediaKind(staged);
       if (filePanelRoot && staged && kind && blobUrl) {
@@ -154,7 +148,8 @@ export function useShellFiles(p: FileProps, {
     if (!sid) return undefined;
     const revealInTree = filePanelRoot
       ? (path: string) => {
-          const resolved = resolveSessionPath(path, undefined, homeRef.current);
+          const panelBase = parseRemoteFolder(filePanelRoot)?.path ?? filePanelRoot;
+          const resolved = resolveSessionPath(path, panelBase, homeRef.current);
           const rel = projectPath(filePanelRoot, resolved)?.replace(/\/+$/, '');
           if (!rel || rel === '.') return undefined;
           return () => panel.revealFile(filePanelRoot, rel, files);

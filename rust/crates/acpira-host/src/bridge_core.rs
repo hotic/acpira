@@ -778,4 +778,25 @@ mod tests {
     assert_eq!(super::spawn_on(Some(7), async { tokio::task::yield_now().await; origin() }).await.ok(), Some(Some(7)));
     assert_eq!(super::spawn_on(None, async { origin() }).await.ok(), Some(None));
   }
+
+  #[cfg(unix)]
+  #[test]
+  fn project_file_paths_fold_parent_segments_for_local_and_remote_sessions() {
+    use super::files::{resolve_local_project_path, resolve_remote_project_path};
+    let root = "/Users/dev/.acpira/chats/s1";
+    let others = vec!["/Users/dev/other-proj".to_string()];
+    // Relative climbing out of a chat folder resolves to an explicit absolute path readable by the viewer
+    assert_eq!(resolve_local_project_path(root, &others, "../../tmp/run/rep.py"), (None, "/Users/dev/.acpira/tmp/run/rep.py".into()));
+    // Relative climbing out and back in stays relative to the project
+    assert_eq!(resolve_local_project_path(root, &others, "../s1/notes.txt"), (None, "notes.txt".into()));
+    // Relative landing in another folder of the same project switches to that folder
+    assert_eq!(resolve_local_project_path(root, &others, "../../../other-proj/src/a.rs"), (Some("/Users/dev/other-proj".into()), "src/a.rs".into()));
+    // Absolute path with `..` folds cleanly before reaching `resolve_read`
+    assert_eq!(resolve_local_project_path(root, &others, "/Users/dev/.acpira/chats/s1/../../tmp/rep.py"), (None, "/Users/dev/.acpira/tmp/rep.py".into()));
+
+    let data = Path::new("/data");
+    assert_eq!(resolve_remote_project_path("h", "/home/dev/.acpira/chats/s1", data, "../../tmp/rep.py"), "/home/dev/.acpira/tmp/rep.py");
+    assert_eq!(resolve_remote_project_path("h", "/home/dev/work", data, "../work/src/a.rs"), "src/a.rs");
+    assert_eq!(resolve_remote_project_path("h", "/home/dev/work", data, "~/notes.md"), "~/notes.md");
+  }
 }

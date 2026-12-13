@@ -28,6 +28,8 @@ async fn the_tool_panel_reads_a_folder_on_the_host() {
   git(&["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"]);
   std::fs::write(work.join("README.md"), "new\n").unwrap();
   std::fs::write(work.join("notes.txt"), "x\n").unwrap();
+  std::fs::create_dir_all(real.join("tmp")).unwrap();
+  std::fs::write(real.join("tmp/rep.py"), "print(1)\n").unwrap();
   lab.map_root(VIRT, &real);
   let connections = lab.engine("engine");
   connections.op(ConnectionOp::Add { alias: "example-host".into() }).await.unwrap();
@@ -38,6 +40,7 @@ async fn the_tool_panel_reads_a_folder_on_the_host() {
   let names: Vec<(String, bool)> = ws.list_dir("").await.unwrap().into_iter().map(|e| (e.name, e.dir)).collect();
   assert_eq!(names, [("src".to_owned(), true), ("notes.txt".into(), false), ("README.md".into(), false)]);
   assert_eq!(ws.read_text("src/a.rs").await.unwrap(), "fn a() {}\n");
+  assert_eq!(ws.read_text(&format!("{VIRT}/tmp/rep.py")).await.unwrap(), "print(1)\n");
   assert_eq!(ws.read_text("../escape").await.err(), Some(ProjectError::Outside));
   assert_eq!(ws.read_text("gone.rs").await.err(), Some(ProjectError::Missing));
   assert_eq!(ws.head_text("README.md").await.as_deref(), Some("old\n"));

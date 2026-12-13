@@ -163,43 +163,50 @@ impl BridgeCore {
     let manager = &self.manager;
     let (core, mut root) = (self.clone(), manager.session_cwd(&session_id));
     let mut local_cli = false;
-    // A `~` / `~/…` path on a local workspace resolves against the user's home, and an absolute path inside `root`
-    // shortens to its relative path so git marks and HEAD lookups apply. A local-run CLI's own file in an SSH session
-    // reads from this machine rather than the host
+    // Resolve file URLs, `~` and relative `..` segments against the session's folder so a file outside the project
+    // reaches `resolve_read` as a clean absolute path, while a path inside `root` (or another project folder) shortens
+    // to its relative path so git marks and HEAD lookups apply. A local-run CLI's own file in an SSH session reads
+    // from this machine rather than the host
     let path = match root.clone() {
       Some(r) if crate::workspace::is_remote(&r) => {
-        let named = if crate::platform::file_url::is_file_url(&path) { file_url_to_path(&path) } else { Some(path.clone()) };
-        if let Some(local) = named.as_deref().and_then(|p| manager.local_cli_path(&session_id, &r, p)) {
-          local_cli = true;
-          local.to_string_lossy().into_owned()
+        let named = if crate::platform::file_url::is_file_url(&path) {
+          match file_url_to_path(&path) {
+            Some(p) => p,
+            None => {
+              core.post_now(HostMsg::ProjectFile { seq, text: None, hunks: vec![], error: Some(project_files::ProjectError::Outside.code()) });
+              return Ok(());
+            }
+          }
         } else {
           path
+        };
+        if let Some(local) = manager.local_cli_path(&session_id, &r, &named) {
+          local_cli = true;
+          local.to_string_lossy().into_owned()
+        } else if let Some(f) = acpira_shared::remote::parse_remote_folder(&r) {
+          resolve_remote_project_path(&f.alias, &f.path, &manager.data_root(), &named)
+        } else {
+          named
         }
       }
       Some(r) => {
-        let expanded = if path == "~" {
-          home_dir().to_string_lossy().into_owned()
-        } else if let Some(rest) = path.strip_prefix("~/").or_else(|| if cfg!(windows) { path.strip_prefix("~\\") } else { None }) {
-          home_dir().join(rest).to_string_lossy().into_owned()
-        } else {
-          crate::acp::local_run::stand::located_path(&path).to_owned()
-        };
-        let root_path = crate::workspace::folder_path(&r);
-        match Path::new(&expanded).strip_prefix(&root_path) {
-          Ok(rel) if !rel.as_os_str().is_empty() => project_files::relative(&root_path, &expanded),
-          // A file in another folder of the session's project reads from that folder, its own git marks and HEAD
-          _ => {
-            let other = manager.categories().other_folders(&r).into_iter().find(|f| !crate::workspace::is_remote(f) && Path::new(&expanded).starts_with(crate::workspace::folder_path(f)));
-            match other {
-              Some(f) => {
-                let rel = project_files::relative(&crate::workspace::folder_path(&f), &expanded);
-                root = Some(f);
-                rel
-              }
-              None => expanded,
+        let named = if crate::platform::file_url::is_file_url(&path) {
+          match file_url_to_path(&path) {
+            Some(p) => p,
+            None => {
+              core.post_now(HostMsg::ProjectFile { seq, text: None, hunks: vec![], error: Some(project_files::ProjectError::Outside.code()) });
+              return Ok(());
             }
           }
+        } else {
+          path
+        };
+        let others = manager.categories().other_folders(&r);
+        let (other_root, resolved) = resolve_local_project_path(&r, &others, &named);
+        if let Some(f) = other_root {
+          root = Some(f);
         }
+        resolved
       }
       None => path,
     };
@@ -445,6 +452,66 @@ fn resolve_open_path(cwd: &str, path: &str) -> std::path::PathBuf {
     return home_dir().join(rest);
   }
   Path::new(cwd).join(path)
+}
+
+/// Resolves a viewer path for a local session: `~` and relative `..` segments fold against `root` so a path inside
+/// `root` (or another local folder of the project) shortens to a relative path for git marks and HEAD diffs, while a
+/// path outside stays an explicit normalized absolute path for `project_files::resolve_read`
+pub(super) fn resolve_local_project_path(root: &str, others: &[String], path: &str) -> (Option<String>, String) {
+  let root_path = normalize(&crate::workspace::folder_path(root));
+  let resolved = normalize(&resolve_open_path(&root_path.to_string_lossy(), path));
+  let expanded = resolved.to_string_lossy().into_owned();
+  match resolved.strip_prefix(&root_path) {
+    Ok(rel) if !rel.as_os_str().is_empty() => (None, project_files::relative(&root_path, &expanded)),
+    _ => {
+      let other = others.iter().find_map(|f| {
+        if crate::workspace::is_remote(f) {
+          return None;
+        }
+        let fp = normalize(&crate::workspace::folder_path(f));
+        resolved.strip_prefix(&fp).ok().filter(|rel| !rel.as_os_str().is_empty()).map(|_| (f.clone(), fp))
+      });
+      match other {
+        Some((f, fp)) => (Some(f), project_files::relative(&fp, &expanded)),
+        None => (None, expanded),
+      }
+    }
+  }
+}
+
+/// Folds `.` and `..` segments in an absolute POSIX path without rejecting `..` (unlike `normalize_remote_path`,
+/// which guards SSH folder identifiers). Control characters and relative paths are refused
+fn fold_posix_path(path: &str) -> Option<String> {
+  if !path.starts_with('/') || path.chars().any(char::is_control) {
+    return None;
+  }
+  let mut parts = Vec::new();
+  for seg in path.split('/') {
+    match seg {
+      "" | "." => {}
+      ".." => {
+        parts.pop();
+      }
+      s => parts.push(s),
+    }
+  }
+  Some(format!("/{}", parts.join("/")))
+}
+
+/// Resolves a viewer path for an SSH session: stand-in paths and relative `..` segments fold against the host folder,
+/// shortening back to a relative path when inside it (for `HEAD` diffs) and staying absolute when outside
+pub(super) fn resolve_remote_project_path(alias: &str, host_folder: &str, data_root: &Path, path: &str) -> String {
+  if path == "~" || path.starts_with("~/") {
+    return path.to_owned();
+  }
+  let joined = crate::acp::local_run::stand::resolve_host_path(alias, host_folder, data_root, path);
+  let Some(folded) = fold_posix_path(&joined) else { return path.to_owned() };
+  let base = host_folder.trim_end_matches('/');
+  let prefix = if base.is_empty() { "/".to_owned() } else { format!("{base}/") };
+  match folded.strip_prefix(&prefix) {
+    Some(rel) if !rel.is_empty() => rel.to_owned(),
+    _ => folded,
+  }
 }
 
 /// Where else a relative name may live, in order: under each other folder of the project, then under each folder above

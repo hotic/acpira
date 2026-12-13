@@ -1,27 +1,41 @@
 import type { GitMark } from '@acpira/shared/protocol';
+import { parseRemoteFolder } from '@acpira/shared/remote';
 import { File, FileCode2, FileJson, FileMusic, FileText, FileVideo, Image as ImageIcon } from 'lucide-react';
+import { normalizeAbsolutePath } from '../markdown/fileLinks';
 import { cn } from '../ui/cn';
 
 // Small pieces the tree, the viewer and the review share
 
-export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1);
-export const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+export const nameOf = (path: string) => path.slice(Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+export const dirOf = (path: string) => {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  return cut >= 0 ? path.slice(0, cut) : '';
+};
 
 // The absolute path of `rel` under the project folder, in the folder's own separators
 export function absPath(root: string, rel: string): string {
-  if (/^([a-z]:)?[\\/]/i.test(rel)) return rel;
+  if (/^([a-z]:)?[\\/]/i.test(rel)) return normalizeAbsolutePath(rel);
   const sep = root.includes('\\') && !root.includes('/') ? '\\' : '/';
-  return `${root.replace(/[\\/]+$/, '')}${sep}${sep === '\\' ? rel.replace(/\//g, '\\') : rel}`;
+  return normalizeAbsolutePath(`${root.replace(/[\\/]+$/, '')}${sep}${sep === '\\' ? rel.replace(/\//g, '\\') : rel}`);
 }
 
 // `path` (absolute, as a tool call names it) relative to the project folder, undefined when outside it
 export function relPath(root: string, path: string): string | undefined {
-  const slashed = (p: string) => p.replace(/\\/g, '/');
+  const slashed = (p: string) => normalizeAbsolutePath(p).replace(/\\/g, '/');
   const base = slashed(root).replace(/\/+$/, '');
   const p = slashed(path);
   const windows = /^[a-z]:/i.test(base);
   const inside = windows ? p.toLowerCase().startsWith(`${base.toLowerCase()}/`) : p.startsWith(`${base}/`);
-  return inside ? p.slice(base.length + 1) : undefined;
+  return inside ? p.slice(base.length + 1) || undefined : undefined;
+}
+
+// A path a tool call names, relative to the project when inside it (undefined outside). A folder on an SSH host is named
+// by its path there, as the agent's tools name its files
+export function projectPath(root: string, path: string): string | undefined {
+  if (path === '~' || /^~[\\/]/.test(path)) return undefined;
+  const base = parseRemoteFolder(root)?.path ?? root;
+  if (/^([a-z]:)?[\\/]/i.test(path)) return relPath(base, path);
+  return relPath(base, absPath(base, path));
 }
 
 // A Markdown target joined to its document's folder; a parent above the project has no target.

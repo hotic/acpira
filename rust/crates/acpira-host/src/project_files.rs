@@ -83,15 +83,27 @@ pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, ProjectError> {
   }
 }
 
-/// The file the viewer reads for `rel`: a path inside the project as `resolve` takes it, or an explicit absolute path
-/// without `..` (a plan or a session-edited file outside the project) as written. Local folders and SSH hosts share it,
-/// so a file the session edited elsewhere opens on either
+/// The file the viewer reads for `rel`: an explicit absolute path without `..` (a plan or a file outside the project),
+/// or a clean relative path under `root` (symlinks inside the project may point outside it, since the viewer already
+/// reads explicit paths outside the project; `resolve` still confines tree listings and edits). Local folders and SSH
+/// hosts share it, so a file outside the project opens on either
 pub fn resolve_read(root: &Path, rel: &str) -> Result<PathBuf, ProjectError> {
   let p = Path::new(rel);
-  if p.is_absolute() && !p.components().any(|c| matches!(c, Component::ParentDir)) {
+  if p.components().any(|c| matches!(c, Component::ParentDir)) {
+    return Err(ProjectError::Outside);
+  }
+  if p.is_absolute() {
     return Ok(p.to_path_buf());
   }
-  resolve(root, rel)
+  let mut joined = root.to_path_buf();
+  for part in p.components() {
+    match part {
+      Component::Normal(seg) => joined.push(seg),
+      Component::CurDir => {}
+      _ => return Err(ProjectError::Outside),
+    }
+  }
+  Ok(joined)
 }
 
 /// The entry `rel` names, for a change: its folder as `resolve` takes it, the entry itself as written, so a symlink is
@@ -471,10 +483,13 @@ mod tests {
     let secret = tmp.path().join("secret");
     assert_eq!(resolve_read(&root, &secret.to_string_lossy()), Ok(secret));
     assert_eq!(resolve_read(&root, "../secret"), Err(ProjectError::Outside));
+    assert_eq!(resolve_read(&root, &format!("{}/../secret", root.display())), Err(ProjectError::Outside));
     #[cfg(unix)]
     {
       std::os::unix::fs::symlink(tmp.path().join("secret"), root.join("link")).unwrap();
       assert_eq!(resolve(&root, "link"), Err(ProjectError::Outside));
+      // Viewer reads follow symlinks inside the project while `resolve` still confines tree listings and edits
+      assert_eq!(resolve_read(&root, "link"), Ok(root.join("link")));
     }
   }
 

@@ -23,16 +23,45 @@ export interface ToolFileActions {
 
 export const ToolFileActionsContext = createContext<ToolFileActions | undefined>(undefined);
 
+// Collapse `.` and `..` segments in an absolute POSIX, Windows drive, or UNC path without crossing its root.
+export function normalizeAbsolutePath(path: string): string {
+  const fold = (rest: string, sep: '/' | '\\', pattern: RegExp) => {
+    const parts: string[] = [];
+    for (const seg of rest.split(pattern)) {
+      if (!seg || seg === '.') continue;
+      if (seg === '..') parts.pop();
+      else parts.push(seg);
+    }
+    return parts.join(sep);
+  };
+  const unc = /^(\\\\|\/\/)([^\\/]+)[\\/]([^\\/]+)(.*)$/.exec(path);
+  if (unc) {
+    const sep = unc[1] === '\\\\' ? '\\' : '/';
+    const tail = fold(unc[4]!, sep, /[\\/]+/);
+    const base = `${unc[1]}${unc[2]}${sep}${unc[3]}`;
+    return tail ? `${base}${sep}${tail}` : base;
+  }
+  const drive = /^([A-Za-z]:)([\\/])(.*)$/.exec(path);
+  if (drive) {
+    const sep = drive[2] === '\\' ? '\\' : '/';
+    return `${drive[1]}${sep}${fold(drive[3]!, sep, /[\\/]+/)}`;
+  }
+  if (path.startsWith('/')) return `/${fold(path.slice(1), '/', /\/+/)}`;
+  return path;
+}
+
 // Resolve a file reference against the session's folder (and `~` to the user's home), matching `resolve_open_path` in `bridge_core.rs`
 export function resolveSessionPath(path: string, cwd?: string, home?: string): string {
-  if (/^file:/i.test(path)) return parseFileLink(path)?.path ?? path;
+  if (/^file:/i.test(path)) path = parseFileLink(path)?.path ?? path;
   if (home && (path === '~' || path.startsWith('~/') || path.startsWith('~\\'))) {
-    return path === '~' ? home : `${home.replace(/[\\/]+$/, '')}/${path.slice(2)}`;
+    if (path === '~') return normalizeAbsolutePath(home);
+    const sep = home.includes('\\') && !home.includes('/') ? '\\' : '/';
+    return normalizeAbsolutePath(`${home.replace(/[\\/]+$/, '')}${sep}${path.slice(2)}`);
   }
-  if (!cwd || /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)) return path;
+  if (/^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)) return normalizeAbsolutePath(path);
+  if (!cwd) return path;
   const sep = cwd.includes('\\') && !cwd.includes('/') ? '\\' : '/';
-  const clean = path.replace(/^\.[\\/]/, '');
-  return `${cwd.replace(/[\\/]+$/, '')}${sep}${clean}`;
+  return normalizeAbsolutePath(`${cwd.replace(/[\\/]+$/, '')}${sep}${path}`);
 }
 
 // The whole files behind the `nth` diff of a tool call on the session on screen: page views carry diff sources without

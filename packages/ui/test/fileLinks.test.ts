@@ -153,6 +153,9 @@ describe('session links in replies', () => {
     expect(resolveSessionPath('./src/a.ts', '/repo/', '/Users/dev')).toBe('/repo/src/a.ts');
     expect(resolveSessionPath('~/.agents/plans/p.md', '/repo', '/Users/dev')).toBe('/Users/dev/.agents/plans/p.md');
     expect(resolveSessionPath('/tmp/abs.png', '/repo', '/Users/dev')).toBe('/tmp/abs.png');
+    expect(resolveSessionPath('../../tmp/run/rep.py', '/Users/dev/.acpira/chats/s1', '/Users/dev')).toBe('/Users/dev/.acpira/tmp/run/rep.py');
+    expect(resolveSessionPath('file:///Users/dev/.acpira/chats/s1/../../tmp/rep.py', '/Users/dev/.acpira/chats/s1', '/Users/dev')).toBe('/Users/dev/.acpira/tmp/rep.py');
+    expect(resolveSessionPath('..\\..\\tmp\\rep.py', 'C:\\Users\\dev\\proj', 'C:\\Users\\dev')).toBe('C:\\Users\\tmp\\rep.py');
   });
 });
 

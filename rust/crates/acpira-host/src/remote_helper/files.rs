@@ -205,10 +205,17 @@ pub(super) async fn project(a: &Value) -> Result<Value, WireError> {
   let out = match a.get("op").and_then(Value::as_str).unwrap_or("") {
     "listDir" => pf::list_dir(&root, &rel).await.map_or_else(failed, |entries| json!({ "entries": entries })),
     "gitMarks" => json!({ "marks": pf::git_marks(&root).await }),
-    "readText" => match pf::resolve_read(&root, &rel) {
-      Ok(file) => pf::read_text(&file).await.map_or_else(failed, |text| json!({ "text": text })),
-      Err(e) => failed(e),
-    },
+    "readText" => {
+      let target = if rel.starts_with('/') {
+        host_path(&rel).map_err(|_| pf::ProjectError::Outside).and_then(|p| pf::resolve_read(&root, &p.to_string_lossy()))
+      } else {
+        pf::resolve_read(&root, &rel)
+      };
+      match target {
+        Ok(file) => pf::read_text(&file).await.map_or_else(failed, |text| json!({ "text": text })),
+        Err(e) => failed(e),
+      }
+    }
     "headText" => json!({ "text": pf::head_text(&root, &rel).await }),
     "edit" => match serde_json::from_value::<acpira_shared::protocol::ProjectEditOp>(a.get("edit").cloned().unwrap_or(Value::Null)) {
       Ok(edit) => pf::edit(&root, &edit, false).await.map_or_else(failed, |()| json!({})),
