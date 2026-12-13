@@ -1,4 +1,5 @@
 #if os(iOS)
+import AcpiraDesign
 import AcpiraModels
 import SwiftUI
 import Testing
@@ -31,9 +32,8 @@ import UIKit
     let strip = CGRect(x: 0, y: head.frame.maxY, width: view.bounds.width, height: 34)
     var text = TextBlock(markdown: "Checking the project.", streaming: true)
     host.rootView = page([.text(text)])
-    try await Task.sleep(for: .seconds(1))
-    let before = ink(in: strip, of: view)
-    try #require(before > 0)
+    let baseline = try await settledInk(in: strip, of: view)
+    let before = try #require(baseline, "The live reply never painted a settled first line")
 
     if latePhase { text.phase = .commentary }
     let thought = AgentBlock.thought(ThoughtBlock(text: "Next step.", startedAt: 1))
@@ -43,6 +43,26 @@ import UIKit
       #expect(ink(in: strip, of: view) >= before / 2)
       try await Task.sleep(for: .milliseconds(16))
     }
+  }
+
+  /// Await actual glyphs before the handoff. A busy simulator can spend the old fixed sleep laying out
+  /// the new cell, before the pacing task has drawn anything. Keep the frame-by-frame assertions after the handoff.
+  private func settledInk(in strip: CGRect, of view: UIView) async throws -> Int? {
+    let deadline = ContinuousClock.now + .seconds(8)
+    var last = 0
+    var changed = ContinuousClock.now
+    while ContinuousClock.now < deadline {
+      let current = ink(in: strip, of: view)
+      let now = ContinuousClock.now
+      if current != last {
+        last = current
+        changed = now
+      } else if current > 0, now - changed >= .seconds(Motion.streamChar) {
+        return current
+      }
+      try await Task.sleep(for: .milliseconds(16))
+    }
+    return nil
   }
 
   /// Sum the ink in the first line's band; it includes both reply and process insets but excludes the head.
