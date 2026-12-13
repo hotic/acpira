@@ -33,7 +33,7 @@ public struct LiveState: Codable, Hashable, Sendable {
   public var isWaiting: Bool { status != nil }
 
   /// To-do progress `(done, total)`: reads structured fields first, falling back to a `d/t` pair inside `count`
-  /// so older gateways still render the progress bar and ring
+  /// so older gateways still render progress on the card and in the island
   public var progress: (done: Int, total: Int)? {
     if let done, let total, total > 0 {
       return (min(max(done, 0), total), total)

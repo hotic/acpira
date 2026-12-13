@@ -49,16 +49,14 @@ public struct LiveWidget: Widget {
       let display = context.attributes.display
       let state = context.state
       return DynamicIsland {
-        // Flanking the camera cutout: a concentric circular badge on the left (carrying the progress ring) and a quiet
-        // status/count badge on the right, hiding the hardware cutout naturally in the dark centre
+        // Keep identity and status on the same sides of the camera when the island expands.
         DynamicIslandExpandedRegion(.leading) {
-          LiveIslandOrb(display: display, state: state)
+          LiveIslandMark(display: display, expanded: true)
         }
         .contentMargins(.leading, LiveMetrics.islandMarginX)
         .contentMargins(.top, LiveMetrics.islandMarginTop)
         DynamicIslandExpandedRegion(.trailing) {
-          LiveIslandTrailing(state: state)
-            .frame(height: LiveMetrics.orbSize, alignment: .center)
+          LiveIslandTrailing(state: state, expanded: true)
         }
         .contentMargins(.trailing, LiveMetrics.islandMarginX)
         .contentMargins(.top, LiveMetrics.islandMarginTop)
@@ -70,13 +68,14 @@ public struct LiveWidget: Widget {
         .contentMargins(.horizontal, LiveMetrics.islandMarginX)
         .contentMargins(.bottom, LiveMetrics.islandMarginBottom)
       } compactLeading: {
-        LiveRingMark(display: display, state: state, compactLeading: true)
+        LiveIslandMark(display: display, expanded: false)
       } compactTrailing: {
-        LiveCompactTrailing(state: state)
+        LiveIslandTrailing(state: state, expanded: false)
       } minimal: {
-        LiveRingMark(display: display, state: state)
+        // The detached island keeps the same mark, with the current reading available to VoiceOver.
+        LiveIslandMark(display: display, expanded: false)
+          .accessibilityValue(Text(verbatim: state.status ?? state.progressBadge ?? state.title))
       }
-      .keylineTint(state.isWaiting ? Palette.warn : nil)
       .widgetURL(LiveLink.url(session: context.attributes.session, computer: context.attributes.computer))
     }
     .supplementalActivityFamilies([.small])
@@ -133,32 +132,27 @@ enum LiveMetrics {
   static let mark: CGFloat = 20
   static let smallTile: CGFloat = 26
   static let smallMark: CGFloat = 14
-  /// Dynamic Island expanded concentric orb & aligned margins (orb radius 22 + margin 20 ≈ 42pt island corner)
-  static let orbSize: CGFloat = 44
-  static let orbStroke: CGFloat = 2.5
-  static let orbGlyph: CGFloat = 20
+  /// Expanded header: align both ends with the text below the camera
+  static let islandHeader: CGFloat = 32
+  static let islandMark: CGFloat = 24
   static let islandMarginX: CGFloat = 20
   static let islandMarginTop: CGFloat = 18
   static let islandMarginBottom: CGFloat = 18
   static let islandTextInset: CGFloat = 8
-  /// Compact / minimal ring around the mark when a to-do list is active
-  static let ringSize: CGFloat = 20
-  static let compactLeadingRingSize: CGFloat = 18
-  static let ringStroke: CGFloat = 1.8
-  static let ringGlyph: CGFloat = 10
+  static let islandReading = Font.system(size: 19, weight: .medium, design: .rounded)
+  static let compactReading = Font.system(size: 14, weight: .medium, design: .rounded)
+  static let compactSlot: CGFloat = 20
   static let compactMark: CGFloat = 16
-  static let compactGlyph = Font.system(size: 12, weight: .semibold)
-  /// Hairline progress bar inside the lock screen card's right column
+  /// A third minute digit can appear without a new update to lay out the timer
+  static let timerMinScale: CGFloat = 0.8
+  /// Hairline progress bar on the lock screen and Smart Stack cards
   static let barHeight: CGFloat = 2.5
   static let barTopPad: CGFloat = 4
   /// Opacities
   static let tileNeutralOpacity: Double = 0.11
   static let tileTintOpacity: Double = 0.16
-  static let orbIdleStroke: CGFloat = 1
-  static let orbIdleStrokeOpacity: Double = 0.28
   static let barTrackOpacity: Double = 0.14
   static let barFillOpacity: Double = 0.78
-  static let ringTrackOpacity: Double = 0.22
   static let waitingLineOpacity: Double = 0.9
 }
 
@@ -207,52 +201,83 @@ public struct LiveCard: View {
   }
 }
 
-/// Dynamic Island expanded leading orb: concentric with the island's top-left corner and always keeps the vendor's true colour
-public struct LiveIslandOrb: View {
+/// Leave room for the optical correction even in the compact slot next to the camera.
+struct LiveIslandMark: View {
   let display: LiveDisplay
-  let state: LiveState
+  let expanded: Bool
 
-  public init(display: LiveDisplay, state: LiveState) {
-    self.display = display; self.state = state
-  }
-
-  public var body: some View {
-    let accent = brandAccent(agent: display.agent)
-    let fill = accent.map { $0.opacity(LiveMetrics.tileTintOpacity) } ?? Color.primary.opacity(LiveMetrics.tileNeutralOpacity)
-
-    ZStack {
-      Circle().fill(fill)
-      if let progress = state.progress, !state.isWaiting {
-        let ratio = Double(progress.done) / Double(progress.total)
-        let stroke = accent ?? .primary
-        Circle()
-          .stroke(.primary.opacity(LiveMetrics.ringTrackOpacity), lineWidth: LiveMetrics.orbStroke)
-        Circle()
-          .trim(from: 0, to: max(ratio, 0.06))
-          .stroke(stroke, style: StrokeStyle(lineWidth: LiveMetrics.orbStroke, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-      } else {
-        let stroke = accent.map { AnyShapeStyle($0.opacity(LiveMetrics.orbIdleStrokeOpacity)) }
-          ?? AnyShapeStyle(.primary.opacity(LiveMetrics.ringTrackOpacity))
-        Circle()
-          .stroke(stroke, lineWidth: LiveMetrics.orbIdleStroke)
-      }
-      LiveGlyph(display: display, size: LiveMetrics.orbGlyph)
-    }
-    .frame(width: LiveMetrics.orbSize, height: LiveMetrics.orbSize)
+  var body: some View {
+    LiveGlyph(display: display, size: expanded ? LiveMetrics.islandMark : LiveMetrics.compactMark)
+      .frame(width: expanded ? LiveMetrics.islandMark : LiveMetrics.compactSlot,
+             height: expanded ? LiveMetrics.islandHeader : LiveMetrics.compactSlot)
+      .padding(.leading, expanded ? LiveMetrics.islandTextInset : 0)
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(Text(verbatim: display.agentName))
   }
 }
 
-/// Dynamic Island expanded trailing slot flanking the camera: quiet ratio or amber waiting label
-public struct LiveIslandTrailing: View {
+/// Show one reading alongside the mark. In narrow presentations a small graphic replaces the full reading.
+struct LiveIslandTrailing: View {
   let state: LiveState
+  let expanded: Bool
 
-  public init(state: LiveState) {
-    self.state = state
-  }
-
-  public var body: some View {
-    LiveMetaBadge(state: state, font: state.isWaiting ? .caption.weight(.medium) : .subheadline.weight(.medium))
+  var body: some View {
+    Group {
+      if let status = state.status {
+        if expanded {
+          Text(verbatim: status)
+            .font(LiveMetrics.compactReading)
+            .multilineTextAlignment(.trailing)
+            .lineLimit(2)
+            .foregroundStyle(Palette.warn)
+        } else {
+          Image(systemName: "ellipsis.bubble.fill")
+            .foregroundStyle(Palette.warn)
+            .accessibilityLabel(Text(verbatim: status))
+        }
+      } else if let progress = state.progress {
+        // A checked list means the to-dos are done. The turn itself can still be running.
+        let checked = progress.done == progress.total
+        ViewThatFits(in: .horizontal) {
+          if expanded || !checked {
+            HStack(spacing: 0) {
+              Text(verbatim: String(progress.done))
+                .contentTransition(.numericText(value: Double(progress.done)))
+              Text(verbatim: "/\(progress.total)").foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+          }
+          Image(systemName: checked ? "checklist.checked" : "checklist")
+            .foregroundStyle(checked ? Palette.ok : Color.primary)
+            .contentTransition(.symbolEffect(.replace))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: state.count ?? "\(progress.done)/\(progress.total)"))
+      } else if let count = state.count {
+        ViewThatFits(in: .horizontal) {
+          Text(verbatim: count).lineLimit(1)
+          Image(systemName: "checklist").accessibilityLabel(Text(verbatim: count))
+        }
+      } else {
+        ViewThatFits(in: .horizontal) {
+          if let since = state.since, since > 0, since <= Date.now.timeIntervalSince1970 * 1000 {
+            let start = Date(timeIntervalSince1970: since / 1000)
+            // Timer text takes all offered space. Reserve the width of the digits instead.
+            Text(verbatim: "00:00").hidden().overlay(alignment: .trailing) {
+              Text(timerInterval: start...Date.distantFuture, countsDown: false, showsHours: false)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .minimumScaleFactor(LiveMetrics.timerMinScale)
+            }
+          }
+          Image(systemName: "hourglass").foregroundStyle(.secondary)
+        }
+      }
+    }
+    .font(expanded ? LiveMetrics.islandReading : LiveMetrics.compactReading)
+    .monospacedDigit()
+    .frame(minHeight: expanded ? LiveMetrics.islandHeader : LiveMetrics.compactSlot)
+    .padding(.trailing, expanded ? LiveMetrics.islandTextInset : 0)
   }
 }
 
@@ -291,9 +316,12 @@ public struct LiveIslandBottom: View {
   public var body: some View {
     VStack(alignment: .leading, spacing: LiveMetrics.rowGap) {
       Text(verbatim: state.title)
-        .font(.subheadline.weight(.semibold))
+        .font(.headline)
         .lineLimit(1)
-      LiveBodyLine(display: display, state: state)
+      // Only the cards use the agent and computer as a fallback. Let the island shrink without a step or request.
+      if let line = state.line, line.contains(where: { !$0.isWhitespace }) {
+        LiveBodyLine(display: display, state: state)
+      }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -373,65 +401,6 @@ public struct LiveTile: View {
   }
 }
 
-/// Compact / minimal Dynamic Island badge: wraps the vendor mark in a thin circular progress ring whenever a to-do list runs
-public struct LiveRingMark: View {
-  let display: LiveDisplay
-  let state: LiveState
-  let compactLeading: Bool
-
-  public init(display: LiveDisplay, state: LiveState, compactLeading: Bool = false) {
-    self.display = display; self.state = state; self.compactLeading = compactLeading
-  }
-
-  public var body: some View {
-    if let progress = state.progress, !state.isWaiting {
-      let ratio = Double(progress.done) / Double(progress.total)
-      let stroke = brandAccent(agent: display.agent) ?? .primary
-      let size = compactLeading ? LiveMetrics.compactLeadingRingSize : LiveMetrics.ringSize
-      // Keep the compact slot's footprint, but keep all ink inside its leading side, clear of the camera.
-      let ring = Circle().inset(by: compactLeading ? LiveMetrics.ringStroke / 2 : 0)
-      ZStack {
-        ring.stroke(.primary.opacity(LiveMetrics.ringTrackOpacity), lineWidth: LiveMetrics.ringStroke)
-        ring.trim(from: 0, to: max(ratio, 0.06))
-          .stroke(stroke, style: StrokeStyle(lineWidth: LiveMetrics.ringStroke, lineCap: .round))
-          .rotationEffect(.degrees(-90))
-        LiveGlyph(display: display, size: LiveMetrics.ringGlyph)
-      }
-      .frame(width: size, height: size)
-      .frame(width: LiveMetrics.ringSize, height: LiveMetrics.ringSize, alignment: compactLeading ? .leading : .center)
-    } else {
-      LiveGlyph(display: display, size: LiveMetrics.compactMark)
-    }
-  }
-}
-
-/// Quiet trailing indicator on the compact Dynamic Island: ratio when tracking to-dos, subtle mark when waiting or idle
-public struct LiveCompactTrailing: View {
-  let state: LiveState
-
-  public init(state: LiveState) {
-    self.state = state
-  }
-
-  public var body: some View {
-    if state.isWaiting {
-      Image(systemName: "exclamationmark")
-        .font(LiveMetrics.compactGlyph)
-        .foregroundStyle(Palette.warn)
-    } else if let badge = state.progressBadge {
-      Text(verbatim: badge)
-        .font(.caption.weight(.medium))
-        .monospacedDigit()
-        .foregroundStyle(.secondary)
-        .contentTransition(.numericText())
-    } else {
-      Image(systemName: "ellipsis")
-        .font(LiveMetrics.compactGlyph)
-        .foregroundStyle(.secondary)
-    }
-  }
-}
-
 /// Draws the vendor mark in its own official brand colour (or neutral ink when monochrome)
 public struct LiveGlyph: View {
   let display: LiveDisplay
@@ -451,7 +420,7 @@ public struct LiveGlyph: View {
   }
 }
 
-/// Quiet hairline progress bar for the lock screen card
+/// Continuous progress on the lock screen and Smart Stack cards
 public struct LiveProgressBar: View {
   let done: Int
   let total: Int
@@ -466,9 +435,11 @@ public struct LiveProgressBar: View {
       let ratio = CGFloat(done) / CGFloat(max(total, 1))
       ZStack(alignment: .leading) {
         Capsule().fill(.primary.opacity(LiveMetrics.barTrackOpacity))
-        Capsule()
-          .fill(accent.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary.opacity(LiveMetrics.barFillOpacity)))
-          .frame(width: max(LiveMetrics.barHeight, geo.size.width * ratio))
+        if done > 0 {
+          Capsule()
+            .fill(accent.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary.opacity(LiveMetrics.barFillOpacity)))
+            .frame(width: max(LiveMetrics.barHeight, geo.size.width * ratio))
+        }
       }
     }
     .frame(height: LiveMetrics.barHeight)
