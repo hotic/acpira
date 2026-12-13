@@ -161,7 +161,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
   const takeOverHere = canTakeOverLocal && activeSessionId && on.takeOverLocal
     ? () => on.takeOverLocal!(activeSessionId)
     : undefined;
-  const pillClass = 'inline-flex shrink-0 items-center gap-1 self-center rounded-sm border border-line bg-bg-1 px-1.5 py-0.5 text-3 font-medium text-fg-2';
+  const pillClass = 'inline-flex shrink-0 items-center gap-1 rounded-sm border border-line bg-bg-1 px-1.5 py-0.5 text-3 font-medium text-fg-2';
   const locationBadge = !pluginView && !projectPick && activeSessionId && remoteHost ? (
     remoteAuth ? (
       takeOverHere ? (
@@ -196,7 +196,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
     )
   ) : null;
   const viewLead = pluginView && (pluginView.lead || pluginView.subtitle) ? (
-    <span className="flex shrink-0 items-center gap-gap self-center">
+    <span className="flex shrink-0 items-center gap-gap">
       {pluginView.lead && <PluginLead lead={pluginView.lead} />}
       {pluginView.subtitle && <span className="text-2 font-medium text-fg-strong">{pluginView.subtitle}</span>}
     </span>
@@ -215,19 +215,19 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
         // A narrow window: one line, centred in the room between the pinned title row and the buttons. The title alone,
         // with the start page's project dropdown after it as in a wide window. The agent and the project of a session
         // stay off it (the composer and the list page name them): a second line under the title crowded the bar
-        ? <span className="flex min-w-0 flex-1 items-baseline justify-center gap-gap">
+        ? <span className="flex min-w-0 flex-1 items-center justify-center gap-gap">
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick}
         </span>
         : desktop && cwd
-        ? <span className="flex min-w-0 flex-1 items-baseline gap-gap">
+        ? <span className="flex min-w-0 flex-1 items-center gap-gap">
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick ?? <span key={cwd} className="swap-in shrink-0 text-2 text-fg-3" title={cwd}>{placeName ?? projectName(cwd)}</span>}
           {locationBadge}
         </span>
-        : <span className="flex min-w-0 flex-1 items-baseline gap-gap">
+        : <span className="flex min-w-0 flex-1 items-center gap-gap">
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {locationBadge}

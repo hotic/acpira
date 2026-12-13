@@ -177,9 +177,9 @@ function StatsCard({ turn, model }: { turn: AgentTurn; model?: string }) {
         {model && <span className="min-w-0 truncate text-3 text-fg-3" title={model}>{model}</span>}
       </div>
       {tiles.length > 0 && (
-        <div className="mx-1.5 grid grid-flow-col auto-cols-fr gap-px overflow-hidden rounded-md bg-line">
+        <div className="mx-1.5 grid grid-flow-col auto-cols-[1fr] gap-px overflow-hidden rounded-md bg-line">
           {tiles.map(tile => (
-            <div key={tile.label} className="flex min-w-0 flex-col gap-0.5 bg-bg-2 px-2 py-1.5">
+            <div key={tile.label} className="flex flex-col gap-0.5 bg-bg-2 px-2 py-1.5">
               <span className="whitespace-nowrap text-2 font-semibold text-fg-1"><Figure text={tile.value} /></span>
               <span className="truncate text-4 text-fg-3/60" title={tile.label}>{tile.label}</span>
             </div>
