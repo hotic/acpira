@@ -63,7 +63,7 @@ function layoutOf(tree: SessionTree, folded: string[], more: Map<string, number>
     ...tree.projects.map(p => `${live(p.loose)};${p.categories.map(n => live(n.sessions)).join(',')}`),
     active,
     ids(tree.pinned),
-    `chats>${more.get(CHATS) ?? 0}>${ids(tree.chats)}`,
+    `chats>${more.get(CHATS) ?? 0}>${ids(tree.chats.filter(s => s.pinned))}>${ids(tree.chats.filter(s => !s.pinned))}`,
     ...tree.projects.map(p =>
       `${p.cwd}>${p.open}${more.get(p.cwd) ?? 0}>${ids(p.pinned)}>${ids(p.loose)}>${p.categories.map(n => `${n.category.id}${n.open}${more.get(`cat:${n.category.id}`) ?? 0}:${ids(n.sessions)}`).join(';')}`),
   ].join('|');
@@ -951,6 +951,17 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     // Desktop: the chats under their own label, which folds them and carries the pen for a new one; empty, the section is
     // that action's row. A search or filter that leaves no chat hides it
     const chatOpen = !!q || !folded.includes('chats');
+    // As in a project's body: the pinned chats lead outside the "more" cut and end at the same rule, in one keyed list
+    // with the rest so a chat pinned in place keeps its element
+    const chatRows = () => {
+      const pins = tree.chats.filter(s => s.pinned);
+      const loose = tree.chats.filter(s => !s.pinned);
+      return [
+        ...pins.map(s => renderItem(s)),
+        <PinDivider key="pin-divider" on={pins.length > 0 && loose.length > 0} />,
+        ...cutRows(CHATS, loose),
+      ];
+    };
     const chatSection = desktop && !!chats && !flat && (tree.chats.length > 0 || !filtering) && (
       <div className="flex flex-col" role="group" aria-label={t('session.group.chats')}>
         <SectionLabel open={chatOpen} onToggle={() => { if (!chatOpen) resetMore(CHATS); flip('chats'); }} quiet actions={onNewChat && (
@@ -961,7 +972,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           {t('session.group.chats')}
         </SectionLabel>
         <Fold open={chatOpen}>
-          {tree.chats.length ? cutRows(CHATS, tree.chats) : <EmptyProjectRow flush label={t('session.chat.new')} onNew={onNewChat} />}
+          {tree.chats.length ? chatRows() : <EmptyProjectRow flush label={t('session.chat.new')} onNew={onNewChat} />}
         </Fold>
       </div>
     );

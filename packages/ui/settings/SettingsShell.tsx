@@ -11,6 +11,7 @@ import type { Locale } from '@acpira/shared/i18n/core';
 import { AppearanceContext, appearanceDataAttrs, type Appearance, type AxisKey } from '../appearance';
 import { lookAttrs, ThemeContext, type ShellLook, type Theme } from '../look';
 import { IconButton } from '../ui/Button';
+import { QuietBadge } from '../ui/QuietBadge';
 import { cn } from '../ui/cn';
 import { ShellLayerContext } from '../ui/Popover';
 import { useScrollReveal } from '../ui/useScrollReveal';
@@ -514,12 +515,7 @@ function buildPageScope(page: SettingsPage, syncedHosts: number, onConnections: 
   }
   return {
     kind,
-    badge: (
-      <span data-page-scope={kind} className="inline-flex shrink-0 items-center gap-1 rounded-sm border border-(--settings-card-line) bg-(--settings-card) px-1.5 py-0.5 text-3 font-medium text-fg-2">
-        {icon}
-        <span>{label}</span>
-      </span>
-    ),
+    badge: <QuietBadge data-page-scope={kind} icon={icon}>{label}</QuietBadge>,
     sub: (
       <p className="m-0 text-3 text-fg-3 [overflow-wrap:anywhere]">
         {desc}

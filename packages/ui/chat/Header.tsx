@@ -8,6 +8,7 @@ import { launchable } from '@acpira/shared/agentOrder';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
+import { QuietBadge, QuietBadgeButton } from '../ui/QuietBadge';
 import { Popover } from '../ui/Popover';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent, PanelHeader } from '../ui/Panel';
@@ -161,18 +162,17 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
   const takeOverHere = canTakeOverLocal && activeSessionId && on.takeOverLocal
     ? () => on.takeOverLocal!(activeSessionId)
     : undefined;
-  const pillClass = 'inline-flex shrink-0 items-center gap-1 rounded-sm border border-line bg-bg-1 px-1.5 py-0.5 text-3 font-medium text-fg-2';
   const locationBadge = !pluginView && !projectPick && activeSessionId && remoteHost ? (
     remoteAuth ? (
       takeOverHere ? (
         <DropdownMenu.Root>
           <DropdownMenu.Trigger
             render={
-              <button type="button" data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
-                className={cn(pillClass, 'cursor-pointer transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1')}>
-                <Server className="size-3 shrink-0" strokeWidth={1.5} />
-                <span>{remoteHost}</span>
-              </button>
+              <QuietBadgeButton data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
+                icon={<Server className="size-3 shrink-0" strokeWidth={1.5} />}
+                className="cursor-pointer transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1">
+                {remoteHost}
+              </QuietBadgeButton>
             }
           />
           <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="start" width="md"><DropdownMenu.Popup>
@@ -183,16 +183,16 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
           </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
         </DropdownMenu.Root>
       ) : (
-        <span data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })} className={pillClass}>
-          <Server className="size-3 shrink-0" strokeWidth={1.5} />
-          <span>{remoteHost}</span>
-        </span>
+        <QuietBadge data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
+          icon={<Server className="size-3 shrink-0" strokeWidth={1.5} />}>
+          {remoteHost}
+        </QuietBadge>
       )
     ) : (
-      <span data-run-location="local" title={t('session.runLocation.localHint', { host: remoteHost })} className={pillClass}>
-        <Laptop className="size-3 shrink-0" strokeWidth={1.5} />
-        <span>{t('session.runLocation.local')}</span>
-      </span>
+      <QuietBadge data-run-location="local" title={t('session.runLocation.localHint', { host: remoteHost })}
+        icon={<Laptop className="size-3 shrink-0" strokeWidth={1.5} />}>
+        {t('session.runLocation.local')}
+      </QuietBadge>
     )
   ) : null;
   const viewLead = pluginView && (pluginView.lead || pluginView.subtitle) ? (

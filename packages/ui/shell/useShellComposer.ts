@@ -74,5 +74,6 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
         p.onOpenSettings!({ kind: 'agent', id, tab: id === BUILTIN_AGENT_ID ? 'sources' : 'models' });
       }
       : undefined,
+    canAddModel: p.agent.id === BUILTIN_AGENT_ID,
   }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, p.commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
 }

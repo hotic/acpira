@@ -5,7 +5,7 @@ import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { Popover } from '../ui/Popover';
-import { OptionContent, PanelFooter } from '../ui/Panel';
+import { OptionContent } from '../ui/Panel';
 import { useCopied } from '../ui/useCopied';
 import { TurnActionsContext } from '../chrome/turnActions';
 import { AgentMark } from './AgentMark';
@@ -148,8 +148,6 @@ function StatsCard({ turn, model }: { turn: AgentTurn; model?: string }) {
   const fmt = (n: number) => numberFormatter.format(n);
   // Floored, so a 99.6% hit never reads as a full 100%
   const pct = (part: number, whole: number) => percentFormatter.format(Math.floor(part / whole * 100) / 100);
-  const requestId = usage?.requestId;
-  const copied = useCopied(requestId ?? '');
 
   const tiles: { label: string; value: string }[] = [];
   if (turn.startedAt !== undefined && turn.endedAt !== undefined) tiles.push({ label: t('stats.duration'), value: elapsedDuration(turn, true) });
@@ -195,14 +193,6 @@ function StatsCard({ turn, model }: { turn: AgentTurn; model?: string }) {
               value={<>{fmt(context.used)}<span className="text-fg-3"> / {fmt(context.size)}</span></>} />
           </>}
         </div>
-      )}
-      {requestId && (
-        <>
-          <PanelFooter action={{ label: copied.state === 'copied' ? t('stats.requestIdCopied') : t('stats.copyRequestId'), icon: copied.state === 'copied' ? <Check strokeWidth={1.5} /> : <Copy strokeWidth={1.5} />, onClick: () => void copied.copy() }}>
-            <span className="text-3 text-fg-3">{requestId}</span>
-          </PanelFooter>
-          <span className="sr-only" role="status">{copied.state === 'idle' ? '' : copied.state === 'copied' ? t('stats.requestIdCopied') : t('code.copyFailed')}</span>
-        </>
       )}
     </div>
   );

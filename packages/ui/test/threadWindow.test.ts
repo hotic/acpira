@@ -91,6 +91,30 @@ describe('windowed transcript consumers', () => {
     expect(renderToStaticMarkup(createElement(Count, { turns: [user('prompt'), reply('grown')] }))).toBe('2');
   });
 
+  it('offers the empty-composer add-model shortcut only for the built-in agent', () => {
+    type Inputs = Parameters<typeof useShellComposer>[0];
+    const on = {} as Inputs['on'];
+    let got: { canAddModel?: boolean; hasOnAddModel: boolean } | undefined;
+    const Probe = ({ id }: { id: string }) => {
+      const props = useShellComposer({
+        on,
+        onOpenSettings: () => {},
+        turns: [],
+        agent: { id, name: id },
+        controls,
+        status: 'ready',
+        running: false,
+        theme: 'light',
+      }, false, () => {});
+      got = { canAddModel: props.canAddModel, hasOnAddModel: !!props.onAddModel };
+      return null;
+    };
+    renderToStaticMarkup(createElement(Probe, { id: 'acpira' }));
+    expect(got).toEqual({ canAddModel: true, hasOnAddModel: true });
+    renderToStaticMarkup(createElement(Probe, { id: 'antigravity' }));
+    expect(got).toEqual({ canAddModel: false, hasOnAddModel: true });
+  });
+
   it('publishes global outline positions and preserves stats of the unchanged suffix', () => {
     const turns = [user('one'), { role: 'agent' as const, blocks: [tool('run', 'execute')] }, user('two'), { role: 'agent' as const, blocks: [tool('read', 'read')] }];
     const starts = [20, 22];

@@ -98,6 +98,9 @@ export interface ComposerProps {
   toolbarStart?: ReactNode;
   // Opens an agent's model settings (defaults to this session's agent; the sidekick CLI rail passes the open CLI)
   onAddModel?: (agentId?: string) => void;
+  // Whether the empty-composer "+ Add model" shortcut shows when no model control is present (only the built-in agent
+  // takes user-added model sources; external CLIs only use `onAddModel` from the open model picker's header).
+  canAddModel?: boolean;
   // The session's own composer (not an inline editor): it takes drafts pushed from outside (editor "Add to chat", transcript quotes)
   // and, with `shareSelection`, offers the editor's live selection as a toolbar chip that goes out with the next prompt
   main?: boolean;
@@ -675,6 +678,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
         onCompact={p.onCompact}
         onOpenReport={p.onOpenReport}
         onAddModel={p.onAddModel}
+        canAddModel={p.canAddModel}
         onNotice={p.onNotice}
         onStop={p.onStop}
         onSendClick={onSendButton}
@@ -739,6 +743,7 @@ interface ComposerToolbarProps {
   onCompact: () => void;
   onOpenReport?: () => void;
   onAddModel?: (agentId?: string) => void;
+  canAddModel?: boolean;
   onNotice: (text: string) => void;
   onStop: () => void;
   onSendClick: () => void;
@@ -829,7 +834,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
             memory={i === 0 ? p.modelMemory : undefined} shapes={i === 0 ? p.pickerShapes : undefined} sidekickShapes={i === 0 ? p.sidekickShapes : undefined}
             onSetConfig={p.onSetConfig} onOpenChange={p.onOpenChange} />
         ))}
-        {p.onAddModel && p.main && !p.edit && !p.controlsLocked && !models.length && (
+        {p.onAddModel && p.canAddModel !== false && p.main && !p.edit && !p.controlsLocked && !models.length && (
           <Chip caret={false} className="shrink-0" icon={<Plus strokeWidth={1.75} />} onClick={() => p.onAddModel!()}>{t('settings.providers.addModel')}</Chip>
         )}
         {!models.length && reasoning.map(c => (
