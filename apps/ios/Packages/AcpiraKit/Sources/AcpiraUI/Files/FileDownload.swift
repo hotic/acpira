@@ -1,13 +1,15 @@
 import AcpiraDesign
 import AcpiraModels
+import AVFoundation
 import PDFKit
 import QuickLook
 import SwiftUI
 
 // A file the page cannot show as text: a video, a picture, a sound, a document, a binary, or one over the text limit.
-// The engine stages it into the session's blob store (`stageFile`), the phone downloads it with its progress
-// (VideoCache, resumable over a paired link) and opens it in Quick Look, which plays, zooms, reads or shares it. A PDF
-// is read in the page itself, as the desktop's FileViewer shows it.
+// The engine stages it into the session's blob store (`stageFile`) and the phone downloads it with its progress
+// (VideoCache, resumable over a paired link). Directly viewable files (images, videos, audio, PDFs and office documents)
+// render inline inside the file page so navigating back returns directly to the previous screen without an intermediate
+// placeholder page. Unpreviewable binaries and oversized files stay on the download prompt and open via Quick Look.
 
 /// What staging a file answered: its blob and size, or why not
 enum StagedFile: Equatable {
@@ -21,24 +23,45 @@ let stagedFileMaxMB = 64
 struct FileDownload: View {
   let sessionId: String
   let path: String
-  /// Why the page shows no text; nil for a file of a `Kind`, which downloads as the page opens
+  /// Why the page shows no text; nil for a file of a `Kind`, which downloads and renders inline as the page opens
   var reason: String?
   @Environment(AppModel.self) private var model
   /// The staged blob once the engine answered
   @State private var source: VideoSource?
-  @State private var staging = false
-  /// Why the last try failed, as the page words it
-  @State private var failure: String?
-  /// The download stopped part way, so the next try resumes it
-  @State private var stopped = false
   /// The file on the phone once it came over: opening it again needs no download
   @State private var file: URL?
+  /// Modal Quick Look fallback used only for non-inlineable files (e.g. binaries or archives)
   @State private var preview: URL?
-  /// A PDF once it came over, read in the page instead of in Quick Look
-  @State private var pdf: PDFDocument?
+  @State private var phase: Phase
+  @State private var activeTask: Task<Void, Never>?
 
-  /// What Quick Look plays, zooms or reads, told by the name
-  enum Kind { case video, image, audio, document }
+  init(sessionId: String, path: String, reason: String? = nil) {
+    self.sessionId = sessionId
+    self.path = path
+    self.reason = reason
+    // Direct files start in loading on frame 1 so the download/open placeholder never flashes before `.task` runs
+    _phase = State(initialValue: reason == nil ? .loading : .idle)
+  }
+
+  /// Directly openable file categories, told by the file name
+  enum Kind: Equatable, Sendable { case video, image, audio, document }
+
+  /// What renders inline inside FileScreen once downloaded
+  private enum InlineContent {
+    case image(DecodedImage)
+    case pdf(PDFDocument)
+    case video(URL)
+    case audio(URL)
+    case document(URL)
+  }
+
+  private enum Phase {
+    case idle
+    case loading
+    case ready(InlineContent)
+    case external(URL)
+    case failed(message: String, stopped: Bool)
+  }
 
   static func kind(_ path: String) -> Kind? {
     let name = fileName(path)
@@ -68,17 +91,25 @@ struct FileDownload: View {
     }
   }
 
+  private var isReady: Bool {
+    if case .ready = phase { return true }
+    return false
+  }
+
   var body: some View {
     Group {
-      #if canImport(UIKit)
-      if let pdf { PDFPage(document: pdf).ignoresSafeArea() } else { download }
-      #else
-      download
-      #endif
+      switch phase {
+      case .ready(let content):
+        inlineView(content)
+      case .loading:
+        loadingView
+      case .idle, .external, .failed:
+        promptView
+      }
     }
     .quickLookPreview($preview)
     .toolbar {
-      if pdf != nil, let file {
+      if isReady, let file {
         ToolbarItem(placement: .primaryAction) {
           ShareLink(item: file) {
             Label { Text(web: t("mobile.share")) } icon: { Image(systemName: "square.and.arrow.up") }
@@ -88,28 +119,58 @@ struct FileDownload: View {
         }
       }
     }
-    .task {
-      if reason == nil { start() }
+    .task(id: path) {
+      if reason == nil { await load() }
+    }
+    .onDisappear {
+      activeTask?.cancel()
+      activeTask = nil
     }
   }
 
-  /// The file's glyph, why there is no text, and the button that downloads and opens it; a ring while it comes over
-  private var download: some View {
+  @ViewBuilder
+  private func inlineView(_ content: InlineContent) -> some View {
+    switch content {
+    case .image(let image):
+      InlineImagePage(image: image)
+    case .pdf(let document):
+      PDFPage(document: document).ignoresSafeArea()
+    case .video(let url):
+      VideoPage(url: url)
+    case .audio(let url):
+      AudioPage(url: url)
+    case .document(let url):
+      QuickLookPage(url: url).ignoresSafeArea(edges: .bottom)
+    }
+  }
+
+  private var loadingView: some View {
     let transfer = source.flatMap { VideoCache.shared.transfers[$0] }
     return VStack(spacing: Metrics.gap) {
-      if staging || transfer != nil {
-        DownloadRing(fraction: transfer?.fraction)
-        Text(web: transfer.flatMap(downloadLine) ?? " ", paragraph: false)
-          .monospacedDigit()
-      } else {
-        Icon(icon, size: Metrics.iconCtl)
-        if let line = failure ?? reason {
-          Text(web: line, paragraph: false).multilineTextAlignment(.center)
-        }
-        Button(file != nil ? t("common.open") : stopped ? t("mobile.download.resume") : t("mobile.download.open"), action: start)
-          .buttonStyle(AcpButtonStyle(.primary))
-          .padding(.top, Metrics.gapHalf)
+      DownloadRing(fraction: transfer?.fraction)
+      Text(web: transfer.flatMap(downloadLine) ?? " ", paragraph: false)
+        .monospacedDigit()
+    }
+    .textStyle(WebType.text3)
+    .foregroundStyle(Palette.fg3)
+    .padding(Metrics.pad)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+
+  /// Shown for non-direct files (binaries, oversized files), unpreviewable fallbacks, or download errors
+  private var promptView: some View {
+    let (failure, stopped): (String?, Bool) = {
+      if case let .failed(msg, wasStopped) = phase { return (msg, wasStopped) }
+      return (nil, false)
+    }()
+    return VStack(spacing: Metrics.gap) {
+      Icon(icon, size: Metrics.iconCtl)
+      if let line = failure ?? reason {
+        Text(web: line, paragraph: false).multilineTextAlignment(.center)
       }
+      Button(file != nil ? t("common.open") : stopped ? t("mobile.download.resume") : t("mobile.download.open"), action: start)
+        .buttonStyle(AcpButtonStyle(.primary))
+        .padding(.top, Metrics.gapHalf)
     }
     .textStyle(WebType.text3)
     .foregroundStyle(Palette.fg3)
@@ -118,45 +179,81 @@ struct FileDownload: View {
   }
 
   private func start() {
-    if let file {
-      show(file)
+    if case .external(let url) = phase {
+      preview = url
       return
     }
-    guard !staging, source.flatMap({ VideoCache.shared.transfers[$0] }) == nil else { return }
-    failure = nil
-    stopped = false
-    staging = true
-    Task {
-      defer { staging = false }
-      // Staged again on every try: the file may have changed, and the engine answers an unchanged one from its index
-      switch await model.stageFile(sessionId, path: path) {
-      case .failed(let error):
-        failure = Self.message(error)
-      case .staged(let blob, _):
-        let source = VideoSource.blob(session: sessionId, name: blob)
-        self.source = source
-        staging = false
-        do {
-          let url = Self.named(try await VideoCache.shared.file(source, loader: model.media), as: fileName(path))
-          file = url
-          show(url)
-        } catch {
-          failure = VideoCache.message(error)
-          stopped = (error as? VideoCache.Failure) == .interrupted
-        }
+    guard activeTask == nil else { return }
+    activeTask = Task {
+      await load()
+      activeTask = nil
+    }
+  }
+
+  private func load() async {
+    if let existing = file {
+      await present(existing)
+      return
+    }
+    phase = .loading
+    // Staged again on every try: the file may have changed, and the engine answers an unchanged one from its index
+    switch await model.stageFile(sessionId, path: path) {
+    case .failed(let error):
+      guard !Task.isCancelled else { return }
+      phase = .failed(message: Self.message(error), stopped: false)
+    case .staged(let blob, _):
+      guard !Task.isCancelled else { return }
+      let stagedSource = VideoSource.blob(session: sessionId, name: blob)
+      source = stagedSource
+      do {
+        let cached = try await VideoCache.shared.file(stagedSource, loader: model.media)
+        guard !Task.isCancelled else { return }
+        let url = Self.named(cached, as: fileName(path))
+        file = url
+        await present(url)
+      } catch {
+        guard !Task.isCancelled else { return }
+        phase = .failed(message: VideoCache.message(error), stopped: (error as? VideoCache.Failure) == .interrupted)
       }
     }
   }
 
-  /// The downloaded file: a PDF in the page, anything else, and a PDF that does not parse, in Quick Look
-  private func show(_ url: URL) {
-    #if canImport(UIKit)
-    if Self.isPDF(path), let document = PDFDocument(url: url) {
-      pdf = document
+  /// Prepares an inline viewer for directly openable types; only non-inlineable files fall back to modal Quick Look
+  private func present(_ url: URL) async {
+    if let content = await Self.prepareInline(url: url, path: path) {
+      guard !Task.isCancelled else { return }
+      phase = .ready(content)
       return
     }
-    #endif
+    guard !Task.isCancelled else { return }
+    phase = .external(url)
     preview = url
+  }
+
+  private static func prepareInline(url: URL, path: String) async -> InlineContent? {
+    guard let kind = Self.kind(path) else { return nil }
+    switch kind {
+    case .image:
+      let decoded = await Task.detached(priority: .userInitiated) { () -> DecodedImage? in
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return MediaLoader.decodeNow(data)
+      }.value
+      if let decoded { return .image(decoded) }
+    case .video:
+      if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .video(url) }
+    case .audio:
+      if (try? await AVURLAsset(url: url).load(.isPlayable)) == true { return .audio(url) }
+    case .document:
+      if Self.isPDF(path), let doc = PDFDocument(url: url) { return .pdf(doc) }
+      #if canImport(UIKit)
+      if QLPreviewController.canPreview(url as NSURL) { return .document(url) }
+      #endif
+      return nil
+    }
+    #if canImport(UIKit)
+    if QLPreviewController.canPreview(url as NSURL) { return .document(url) }
+    #endif
+    return nil
   }
 
   private static func message(_ error: ProjectError) -> String {
@@ -168,8 +265,9 @@ struct FileDownload: View {
     }
   }
 
-  /// The downloaded blob under the file's own name, which Quick Look shows as its title: a hard link (a copy where that
-  /// fails) in a folder named by the blob, whose name is a hash of the bytes, so one link serves every later open
+  /// The downloaded blob under the file's own name, which Quick Look and ShareLink show as its title: a hard link (a
+  /// copy where that fails) in a folder named by the blob, whose name is a hash of the bytes, so one link serves every
+  /// later open
   nonisolated static func named(_ url: URL, as name: String) -> URL {
     let fm = FileManager.default
     let dir = fm.temporaryDirectory.appendingPathComponent("open", isDirectory: true)
@@ -185,25 +283,3 @@ struct FileDownload: View {
     }
   }
 }
-
-#if canImport(UIKit)
-/// A PDF's pages down one column at the page's width, pinch to zoom; the page's own background shows around them
-private struct PDFPage: UIViewRepresentable {
-  let document: PDFDocument
-
-  func makeUIView(context: Context) -> PDFView {
-    let view = PDFView()
-    view.displayMode = .singlePageContinuous
-    view.displayDirection = .vertical
-    view.backgroundColor = .clear
-    view.document = document
-    // After the document: the fit is worked out from its pages
-    view.autoScales = true
-    return view
-  }
-
-  func updateUIView(_ view: PDFView, context: Context) {
-    if view.document !== document { view.document = document }
-  }
-}
-#endif

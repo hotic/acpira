@@ -280,7 +280,7 @@ final class MediaLoader {
     for source in Self.sources(in: view) { _ = try? await image(source) }
   }
 
-  /// The image sources of a session in reading order: prompt attachments, agent images, tool images, Markdown images
+  /// The image sources in reading order: prompt attachments, agent images, tool images, Markdown images, then the queue
   static func sources(in view: SessionView) -> [MediaSource] {
     entries(in: view).map(\.source)
   }
@@ -321,11 +321,14 @@ final class MediaLoader {
         }
       }
     }
+    for prompt in view.queued ?? [] { attachments(prompt.attachments) }
     return out
   }
 
   /// The `![alt](src)` images of a Markdown text, as the parser reads them
   static func markdownImages(_ markdown: String) -> [(src: String, alt: String)] {
+    // Looking for the next picture in a long chat should not parse every text-only reply.
+    guard markdown.contains("![") else { return [] }
     func walk(_ inlines: [MDInline]) -> [(src: String, alt: String)] {
       inlines.flatMap { inline -> [(src: String, alt: String)] in
         switch inline {

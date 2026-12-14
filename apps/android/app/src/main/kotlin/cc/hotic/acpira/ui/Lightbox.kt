@@ -303,7 +303,7 @@ private fun LightboxPageView(
  * pager
  */
 @Composable
-private fun ZoomPage(
+internal fun ZoomPage(
   image: DecodedImage,
   framed: Boolean,
   motion: Boolean,
@@ -311,6 +311,7 @@ private fun ZoomPage(
   onPull: (Float) -> Unit,
   onClose: () -> Unit,
   onTap: () -> Unit,
+  dismissible: Boolean = true,
 ) {
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
@@ -411,8 +412,8 @@ private fun ZoomPage(
                   mode == Gesture.Undecided -> {
                     drag += delta
                     if (drag.getDistance() > viewConfiguration.touchSlop) {
-                      // The pull only starts at rest and downward, so a sideways drag turns the page
-                      mode = if (drag.y > abs(drag.x)) Gesture.Pull else Gesture.Pass
+                      // The pull only starts at rest and downward when dismissible, so a sideways drag turns the page
+                      mode = if (dismissible && drag.y > abs(drag.x)) Gesture.Pull else Gesture.Pass
                       if (mode == Gesture.Pull) {
                         tracker.addPosition(change.uptimeMillis, change.position)
                         change.consume()

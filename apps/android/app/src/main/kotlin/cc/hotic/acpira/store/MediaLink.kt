@@ -124,8 +124,9 @@ class MediaLink(context: Context, wire: Wire, private val post: (WebviewMsg) -> 
 fun isVideoName(name: String): Boolean {
   val ext = name.substringAfterLast('.', "").lowercase()
   if (ext.isEmpty() || ext == "ts" || ext == "mts") return false
-  val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
-  return mime?.startsWith("video/") == true || ext in VIDEO_EXTENSIONS
+  if (ext in VIDEO_EXTENSIONS) return true
+  val mime = runCatching { android.webkit.MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext) }.getOrNull()
+  return mime?.startsWith("video/") == true
 }
 
 private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "webm", "mkv", "3gp", "avi")

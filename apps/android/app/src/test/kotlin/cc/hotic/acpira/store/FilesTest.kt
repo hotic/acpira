@@ -62,4 +62,23 @@ class FilesTest {
     assertEquals(refs[1], cc.hotic.acpira.ui.rowImage(mixed[3], 3, mixed, refs))
     assertEquals(MediaSource.HostFile("s", "/w/b.png", shown = false), cc.hotic.acpira.ui.fileRowImage("/w/b.png", null, "s", canStage = true))
   }
+
+  @Test fun directFileKindsAndMediaTime() {
+    assertEquals(cc.hotic.acpira.ui.FileKind.IMAGE, cc.hotic.acpira.ui.fileKind("shot.png"))
+    assertEquals(cc.hotic.acpira.ui.FileKind.IMAGE, cc.hotic.acpira.ui.fileKind("dir/photo.HEIC"))
+    assertEquals(cc.hotic.acpira.ui.FileKind.VIDEO, cc.hotic.acpira.ui.fileKind("promo/demo.mp4"))
+    assertEquals(cc.hotic.acpira.ui.FileKind.AUDIO, cc.hotic.acpira.ui.fileKind("clip.m4a"))
+    assertEquals(cc.hotic.acpira.ui.FileKind.PDF, cc.hotic.acpira.ui.fileKind("docs/report.pdf"))
+    // Source files, SVG (rendered with source toggle) and unsupported archives stay off direct inline preview
+    assertNull(cc.hotic.acpira.ui.fileKind("src/index.ts"))
+    assertNull(cc.hotic.acpira.ui.fileKind("src/mod.mts"))
+    assertNull(cc.hotic.acpira.ui.fileKind("logo.svg"))
+    assertNull(cc.hotic.acpira.ui.fileKind("archive.zip"))
+    assertTrue(cc.hotic.acpira.ui.opensDirectly("image.png"))
+    assertTrue(!cc.hotic.acpira.ui.opensDirectly("archive.zip"))
+    assertEquals("0:00", cc.hotic.acpira.ui.formatMediaTime(0L))
+    assertEquals("0:00", cc.hotic.acpira.ui.formatMediaTime(-1000L))
+    assertEquals("1:05", cc.hotic.acpira.ui.formatMediaTime(65_900L))
+    assertEquals("1:01:01", cc.hotic.acpira.ui.formatMediaTime(3_661_000L))
+  }
 }

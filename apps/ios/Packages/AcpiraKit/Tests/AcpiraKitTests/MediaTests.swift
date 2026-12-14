@@ -400,6 +400,48 @@ struct LightboxLayoutTests {
 /// The store's side: imageBlob requests answered by seq, the blob base InitState names
 @MainActor
 struct EngineMediaTests {
+  @Test func lightboxCrossesAnImageFreeWindowAndKeepsTheTappedPicture() async throws {
+    let engine = EngineModelTests()
+    let (model, wire) = try await engine.connected()
+    model.open("s2")
+    engine.push(wire, #"{"type":"session","session":{"id":"s2","agent":"fake","rev":2,"earlier":{"turns":2,"blocks":0},"turns":[{"role":"user","text":"now","attachments":[{"kind":"image","blob":"now.png","mimeType":"image/png"}]}]}}"#)
+    try await engine.until { model.views["s2"] != nil }
+    let thread = LightboxThread(model: model, session: "s2")
+    let image = try #require(MediaLoader.decodeNow(Data(base64Encoded: dotPNG)!))
+    let source = MediaSource.blob(session: "s2", name: "now.png")
+    let item = LightboxItem(image: image, source: source)
+    #expect(item.gallery(in: thread.view).pages.count == 1)
+    // A forward swipe must not pull history. A backward swipe joins the thread's outstanding request.
+    #expect(await thread.neighbour(of: source, step: 1, item: item) == nil)
+    #expect(model.loadEarlier("s2"))
+    let back = Task { await thread.neighbour(of: source, step: -1, item: item) }
+    engine.push(wire, #"{"type":"sessionEarlier","chunk":{"id":"s2","from":{"turns":2,"blocks":0},"turns":[{"role":"agent","blocks":[]}],"earlier":{"turns":1,"blocks":0}}}"#)
+    try await engine.until { wire.types.filter { $0 == "webviewMessage:loadEarlier" }.count == 2 }
+    engine.push(wire, #"{"type":"sessionEarlier","chunk":{"id":"s2","from":{"turns":1,"blocks":0},"turns":[{"role":"user","text":"then","attachments":[{"kind":"image","blob":"then.png","mimeType":"image/png"}]}]}}"#)
+    let previous = try #require(await back.value)
+    #expect(previous.index == 0 && previous.pages[0].source == .blob(session: "s2", name: "then.png"))
+    #expect(previous.pages[1].image == image)
+  }
+
+  @Test func lightboxFindsNewImagesOnlyInTheOpenTranscript() async throws {
+    let engine = EngineModelTests()
+    let (model, _) = try await engine.connected()
+    let thread = LightboxThread(model: model, session: "s1")
+    let image = try #require(MediaLoader.decodeNow(Data(base64Encoded: dotPNG)!))
+    let source = MediaSource.blob(session: "s1", name: "first.png")
+    let item = LightboxItem(image: image, source: source)
+    let first = Turn.user(UserTurn(text: "first", attachments: [.image(blob: "first.png", mimeType: "image/png", name: nil)]))
+    model.views["s1"]?.turns = [first]
+    #expect(item.gallery(in: thread.view).pages.count == 1)
+    model.views["s1"]?.queued = [QueuedPrompt(id: "q", text: "next", attachments: [.image(blob: "next.png", mimeType: "image/png", name: nil)])]
+    let next = try #require(await thread.neighbour(of: source, step: 1, item: item))
+    #expect(next.pages[next.index].source == .blob(session: "s1", name: "next.png"))
+    let other = Turn.user(UserTurn(text: "child", attachments: [.image(blob: "child.png", mimeType: "image/png", name: nil)]))
+    model.subagentFeed.receive(session: "s1", id: "child", transcript: SubagentTranscript(rev: 1, running: false, turns: [first, other]))
+    let child = LightboxThread(model: model, session: "s1", subagent: "child")
+    #expect(item.gallery(in: child.view).pages.map(\.source) == [source, .blob(session: "s1", name: "child.png")])
+  }
+
   @Test func imageBlobRequestsAreAnswered() async throws {
     let engine = EngineModelTests()
     let (model, wire) = try await engine.connected()

@@ -3,7 +3,6 @@ package cc.hotic.acpira.ui
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.webkit.MimeTypeMap
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,27 +40,60 @@ import cc.hotic.acpira.design.readableWidth
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.ProjectError
 import cc.hotic.acpira.store.AppModel
+import cc.hotic.acpira.store.DecodedImage
 import cc.hotic.acpira.store.MediaLoader
 import cc.hotic.acpira.store.StagedFile
-import cc.hotic.acpira.store.imageMimeOf
+import cc.hotic.acpira.store.fileName
 import cc.hotic.acpira.store.isVideoName
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-// apps/ios Files/FileDownload.swift: a file the phone cannot show as text (a video, a picture, a binary, one over the
-// text limit). The engine stages it into the session's blob store (`stageFile`), the phone downloads it with its progress
-// (VideoCache, resumable over a paired link) and opens it: a picture in the Lightbox, a video in the phone's player,
-// anything else in the app the system picks for it (iOS hands every kind to Quick Look).
+// apps/ios Files/FileDownload.swift: a file the phone cannot show as text (a video, a picture, a sound, a PDF, a
+// binary, or one over the text limit). The engine stages it into the session's blob store (`stageFile`), the phone
+// downloads it with its progress (VideoCache, resumable over a paired link), and directly viewable types render inline
+// inside the file page so back returns straight to the previous screen without an intermediate placeholder page.
 
 /** The largest file the engine stages for the phone (limits.rs `MAX_STAGED_FILE_BYTES`, the link's blob limit), in MB */
 const val STAGED_FILE_MAX_MB = 64
 
-/** Opened by the page straight away, without first asking for the text: what the phone plays or zooms */
-fun opensDirectly(path: String): Boolean {
-  val name = path.substringAfterLast('/')
-  return isVideoName(name) || imageMimeOf(name) != null
+/** Directly viewable file categories rendered inline inside the file page */
+enum class FileKind { IMAGE, VIDEO, AUDIO, PDF }
+
+private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif")
+private val AUDIO_EXTENSIONS = setOf("mp3", "wav", "m4a", "aac", "flac", "ogg", "oga", "opus")
+
+/** Categorizes a path into an inline-viewable [FileKind], or null for files that need text reading or external apps */
+fun fileKind(path: String): FileKind? {
+  val name = fileName(path)
+  if (isVideoName(name)) return FileKind.VIDEO
+  val ext = name.substringAfterLast('.', "").lowercase()
+  return when {
+    ext in IMAGE_EXTENSIONS -> FileKind.IMAGE
+    ext in AUDIO_EXTENSIONS -> FileKind.AUDIO
+    ext == "pdf" -> FileKind.PDF
+    else -> null
+  }
+}
+
+/** Opened by the page straight away, without first asking for the text */
+fun opensDirectly(path: String): Boolean = fileKind(path) != null
+
+private sealed interface InlineContent {
+  data class Image(val image: DecodedImage) : InlineContent
+  data class Video(val file: File) : InlineContent
+  data class Audio(val file: File) : InlineContent
+  data class Pdf(val file: File) : InlineContent
+}
+
+private sealed interface DownloadPhase {
+  data object Idle : DownloadPhase
+  data object Loading : DownloadPhase
+  data class Ready(val file: File, val content: InlineContent) : DownloadPhase
+  data class External(val file: File) : DownloadPhase
+  data class Failed(val message: String, val stopped: Boolean) : DownloadPhase
 }
 
 /**
@@ -71,116 +103,155 @@ fun opensDirectly(path: String): Boolean {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DownloadScreen(model: AppModel, sessionId: String, path: String) {
+  val name = fileName(path)
+  var readyFile by remember(sessionId, path) { mutableStateOf<File?>(null) }
   Scaffold(
     containerColor = Palette.bg0,
     topBar = {
       TopAppBar(
         title = {
-          Text(path.substringAfterLast('/'), maxLines = 1, overflow = TextOverflow.MiddleEllipsis, fontSize = Type.text1, fontWeight = FontWeight.SemiBold)
+          Text(name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, fontSize = Type.text1, fontWeight = FontWeight.SemiBold)
         },
         navigationIcon = { LeadButton("download.back") { model.pop() } },
+        actions = { readyFile?.let { FileMediaActions(it, name, fileKind(path)) } },
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Palette.bg0, scrolledContainerColor = Palette.bg0),
       )
     },
   ) { padding ->
-    MediaLayer(sessionId, model) {
-      Box(Modifier.fillMaxSize().padding(padding).navigationBarsPadding().readableWidth()) {
-        FileDownload(model, sessionId, path, reason = null)
-      }
+    Box(Modifier.fillMaxSize().padding(padding)) {
+      FileDownload(model, sessionId, path, reason = null, onReadyFile = { readyFile = it })
     }
   }
 }
 
 /**
- * The download itself: the file's glyph, why there is no text ([reason]; null for a video or picture, which downloads as
- * the page opens), and the button that downloads and opens it; while it comes over, a ring and the bytes so far. A
- * download that stopped part way resumes on the next try, and a file already on the phone opens again without one
+ * Downloads and shows a non-text project file. Direct media/PDF files ([reason] == null) begin loading on the first
+ * frame and transition straight into an inline viewer without flashing a placeholder page; non-direct files and errors
+ * show the file glyph, explanation and action button.
  */
 @Composable
-fun FileDownload(model: AppModel, sessionId: String, path: String, reason: String?) {
+fun FileDownload(
+  model: AppModel,
+  sessionId: String,
+  path: String,
+  reason: String?,
+  onReadyFile: (File?) -> Unit = {},
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val media = LocalMedia.current
-  val name = path.substringAfterLast('/')
+  val name = fileName(path)
+  val kind = remember(path) { fileKind(path) }
   /** The staged blob once the engine answered */
   var source by remember(path) { mutableStateOf<VideoSource?>(null) }
-  var staging by remember(path) { mutableStateOf(false) }
-  var failure by remember(path) { mutableStateOf<String?>(null) }
-  /** The download stopped part way, so the next try resumes it */
-  var stopped by remember(path) { mutableStateOf(false) }
   /** The file on the phone once it came over: opening it again needs no download */
   var file by remember(path) { mutableStateOf<File?>(null) }
-  var playing by remember { mutableStateOf<File?>(null) }
+  var phase by remember(path, reason) { mutableStateOf<DownloadPhase>(if (reason == null) DownloadPhase.Loading else DownloadPhase.Idle) }
+  var job by remember(path) { mutableStateOf<Job?>(null) }
   val transfer = source?.let { VideoCache.transfers[it] }
-  val icon = when {
-    isVideoName(name) -> "fileVideo"
-    imageMimeOf(name) != null -> "image"
-    else -> "file"
+  val icon = when (kind) {
+    FileKind.VIDEO -> "fileVideo"
+    FileKind.IMAGE -> "image"
+    FileKind.AUDIO -> "fileMusic"
+    FileKind.PDF -> "fileText"
+    null -> "file"
   }
 
-  fun open(f: File) {
-    when {
-      isVideoName(name) -> playing = f
-      imageMimeOf(name) != null -> scope.launch {
-        val image = withContext(Dispatchers.Default) { MediaLoader.decodeNow(f.readBytes()) }
-        if (image != null && media.lightbox != null) media.lightbox.open(LightboxItem(image, name, null)) else viewExternally(context, f, name, model)
+  LaunchedEffect(phase) { onReadyFile((phase as? DownloadPhase.Ready)?.file) }
+
+  suspend fun present(got: File) {
+    val content: InlineContent? = when (kind) {
+      FileKind.IMAGE -> withContext(Dispatchers.Default) { MediaLoader.decodeNow(got.readBytes()) }?.let { InlineContent.Image(it) }
+      FileKind.VIDEO -> InlineContent.Video(got)
+      FileKind.AUDIO -> InlineContent.Audio(got)
+      FileKind.PDF -> InlineContent.Pdf(got)
+      null -> null
+    }
+    if (content != null) {
+      phase = DownloadPhase.Ready(got, content)
+    } else {
+      phase = DownloadPhase.External(got)
+      viewExternally(context, got, name, model)
+    }
+  }
+
+  suspend fun load() {
+    file?.let { present(it); return }
+    phase = DownloadPhase.Loading
+    // Staged again on every try: the file may have changed, and the engine answers an unchanged one from its index
+    when (val staged = model.media.stageFile(sessionId, path)) {
+      is StagedFile.Failed -> {
+        phase = DownloadPhase.Failed(message(staged.error), stopped = false)
       }
-      else -> viewExternally(context, f, name, model)
+      is StagedFile.Staged -> {
+        val s = VideoSource.Blob(sessionId, staged.blob)
+        source = s
+        try {
+          val got = named(context, VideoCache.file(context, s, model.media.loader), name)
+          file = got
+          present(got)
+        } catch (e: Exception) {
+          phase = DownloadPhase.Failed(VideoCache.message(e), stopped = e is VideoCache.Failure.Interrupted)
+        }
+      }
     }
   }
 
   fun start() {
-    file?.let { open(it); return }
-    if (staging || transfer != null) return
-    failure = null
-    stopped = false
-    staging = true
-    scope.launch {
-      // Staged again on every try: the file may have changed, and the engine answers an unchanged one from its index
-      when (val staged = model.media.stageFile(sessionId, path)) {
-        is StagedFile.Failed -> {
-          failure = message(staged.error)
-          staging = false
-        }
-        is StagedFile.Staged -> {
-          val s = VideoSource.Blob(sessionId, staged.blob)
-          source = s
-          staging = false
-          try {
-            val got = named(context, VideoCache.file(context, s, model.media.loader), name)
-            file = got
-            open(got)
-          } catch (e: Exception) {
-            failure = VideoCache.message(e)
-            stopped = e is VideoCache.Failure.Interrupted
-          }
-        }
-      }
+    val current = phase
+    if (current is DownloadPhase.External) {
+      viewExternally(context, current.file, name, model)
+      return
     }
+    if (job?.isActive == true) return
+    job = scope.launch { load() }
   }
 
-  LaunchedEffect(path) { if (reason == null) start() }
-  Column(
-    Modifier.fillMaxSize().padding(Metrics.pad).testTag("download"),
-    horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(Metrics.gap, Alignment.CenterVertically),
-  ) {
-    if (staging || transfer != null) {
+  fun fallbackExternal(got: File) {
+    phase = DownloadPhase.External(got)
+    viewExternally(context, got, name, model)
+  }
+
+  LaunchedEffect(path, reason) { if (reason == null) load() }
+
+  when (val current = phase) {
+    is DownloadPhase.Ready -> when (val content = current.content) {
+      is InlineContent.Image -> InlineImageView(content.image, model.motion)
+      is InlineContent.Video -> InlineVideoView(content.file) { fallbackExternal(current.file) }
+      is InlineContent.Audio -> InlineAudioView(content.file) { fallbackExternal(current.file) }
+      is InlineContent.Pdf -> InlinePdfView(content.file) { fallbackExternal(current.file) }
+    }
+    DownloadPhase.Loading -> Column(
+      Modifier.fillMaxSize().navigationBarsPadding().readableWidth().padding(Metrics.pad).testTag("download"),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(Metrics.gap, Alignment.CenterVertically),
+    ) {
       DownloadRing(transfer?.fraction)
       Text(transfer?.let { downloadLine(context, it) } ?: " ", style = WebType.text3.copy(fontFeatureSettings = TABULAR), color = Palette.fg3)
-    } else {
-      Lucide(icon, Palette.fg3, size = Metrics.iconCtl)
-      (failure ?: reason)?.let { Text(it, style = WebType.text3, color = Palette.fg3, textAlign = TextAlign.Center) }
-      Button(
-        onClick = ::start,
-        colors = ButtonDefaults.buttonColors(containerColor = Palette.btn1Bg, contentColor = Palette.btn1Fg),
-        modifier = Modifier.padding(top = Metrics.gapHalf).testTag("download.start"),
+    }
+    DownloadPhase.Idle, is DownloadPhase.External, is DownloadPhase.Failed -> {
+      val failed = current as? DownloadPhase.Failed
+      Column(
+        Modifier.fillMaxSize().navigationBarsPadding().readableWidth().padding(Metrics.pad).testTag("download"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Metrics.gap, Alignment.CenterVertically),
       ) {
-        Text(t(if (file != null) "common.open" else if (stopped) "mobile.download.resume" else "mobile.download.open"), fontSize = Type.text3)
+        Lucide(icon, Palette.fg3, size = Metrics.iconCtl)
+        (failed?.message ?: reason)?.let { Text(it, style = WebType.text3, color = Palette.fg3, textAlign = TextAlign.Center) }
+        Button(
+          onClick = ::start,
+          colors = ButtonDefaults.buttonColors(containerColor = Palette.btn1Bg, contentColor = Palette.btn1Fg),
+          modifier = Modifier.padding(top = Metrics.gapHalf).testTag("download.start"),
+        ) {
+          val label = when {
+            current is DownloadPhase.External -> "common.open"
+            failed?.stopped == true -> "mobile.download.resume"
+            else -> "mobile.download.open"
+          }
+          Text(t(label), fontSize = Type.text3)
+        }
       }
     }
   }
-  playing?.let { VideoPlayer(it, name) { playing = null } }
 }
 
 private fun message(error: ProjectError): String = when (error) {
@@ -207,8 +278,7 @@ private suspend fun named(context: Context, file: File, name: String): File = wi
 
 /** Hands the file to the app the system picks for its type; a toast when there is none */
 private fun viewExternally(context: Context, file: File, name: String, model: AppModel) {
-  val ext = name.substringAfterLast('.', "").lowercase()
-  val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+  val mime = mimeOf(name)
   val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
   val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
   try {

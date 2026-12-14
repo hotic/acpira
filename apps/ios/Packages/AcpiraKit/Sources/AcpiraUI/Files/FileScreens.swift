@@ -82,8 +82,9 @@ struct DiffCounts: View {
 @MainActor private var previewMarkdown = true
 
 /// One project file, read-only, its changes marked; opens at `line` or else at the first change. A Markdown file
-/// opens rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. What
-/// Quick Look shows (`FileDownload.Kind`), and a file that is binary or over the text limit, offers its download instead
+/// opens rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. Media
+/// and documents (`FileDownload.Kind`) download and render inline directly inside the page; binaries and oversized
+/// files offer their download instead
 struct FileScreen: View {
   let sessionId: String
   let path: String

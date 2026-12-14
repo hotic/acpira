@@ -443,10 +443,10 @@ struct MarkdownImage: View {
 /// The chat's media: the scope its image views read and the Lightbox they open over the whole screen.
 /// `-popup lightbox` opens the session's first image on launch (screenshots)
 struct MediaLayer: ViewModifier {
-  /// The session's id rather than its view, so a streamed chunk does not rebuild the layer; `-popup lightbox` reads the
-  /// view from the app model when it opens
+  /// Carry ids rather than the view, so a streamed chunk does not rebuild the layer.
   let session: String
   let loader: MediaLoader
+  var subagent: String?
   @State private var lightbox = LightboxPresenter()
   @Environment(\.initialPopup) private var initialPopup
   @Environment(AppModel.self) private var model: AppModel?
@@ -462,7 +462,7 @@ struct MediaLayer: ViewModifier {
       .task {
         guard initialPopup == "lightbox", !LightboxProbe.claimed else { return }
         LightboxProbe.claimed = true
-        guard let session = model?.views[session] else { return }
+        guard let session = thread.view else { return }
         await loader.preload(session)
         if let first = MediaLoader.sources(in: session).lazy.compactMap({ s in loader.peek(s).map { (s, $0) } }).first {
           lightbox.open(LightboxItem(image: first.1, source: first.0))
@@ -470,10 +470,10 @@ struct MediaLayer: ViewModifier {
       }
   }
 
-  /// The session's view is read once the Lightbox opens, not here: reading it in the cover's builder would rebuild the
-  /// Lightbox on every streamed chunk
+  private var thread: LightboxThread { LightboxThread(model: model, session: session, subagent: subagent) }
+
   private func lightboxView(_ item: LightboxItem) -> Lightbox {
-    Lightbox(item: item, loader: loader, session: { [model, session] in model?.views[session] }) { lightbox.close() }
+    Lightbox(item: item, loader: loader, thread: thread) { lightbox.close() }
   }
 }
 
@@ -502,8 +502,6 @@ struct LightboxHost: ViewModifier {
   }
 
   private func lightboxView(_ item: LightboxItem) -> Lightbox {
-    Lightbox(item: item, loader: media.loader, session: { [model, session = media.session] in session.flatMap { model?.views[$0] } }) {
-      lightbox.close()
-    }
+    Lightbox(item: item, loader: media.loader, thread: LightboxThread(model: model, session: media.session)) { lightbox.close() }
   }
 }

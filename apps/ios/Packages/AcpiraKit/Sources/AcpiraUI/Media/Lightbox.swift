@@ -93,24 +93,64 @@ struct LightboxPage: Equatable {
 }
 
 extension LightboxItem {
-  /// The pages the Lightbox swipes through: the session's images in reading order, opened at this one, which keeps the
-  /// pixels and name its view gave it (a file row names its path). One not among them (no source or session, a photo
-  /// not yet sent) stands alone
+  var tapped: LightboxPage { LightboxPage(source: source, name: name, image: image, framed: framed) }
+
+  /// The tapped picture keeps the pixels and name its view gave it (a file row names its path).
+  func pages(in view: SessionView) -> [LightboxPage] {
+    MediaLoader.entries(in: view).map { $0.source == source ? tapped : LightboxPage(source: $0.source, name: $0.name) }
+  }
+
+  /// A picture outside the transcript (a rendered card or a photo not yet sent) stands alone.
   func gallery(in view: SessionView?) -> (pages: [LightboxPage], start: Int) {
-    let tapped = LightboxPage(source: source, name: name, image: image, framed: framed)
     guard let source, let view else { return ([tapped], 0) }
-    var pages = MediaLoader.entries(in: view).map { LightboxPage(source: $0.source, name: $0.name) }
+    let pages = pages(in: view)
     guard let start = pages.firstIndex(where: { $0.source == source }) else { return ([tapped], 0) }
-    pages[start] = tapped
     return (pages, start)
+  }
+}
+
+/// Read on open and on a swipe past an end, never in the cover's body: a streamed chunk must not reparse the chat.
+struct LightboxThread {
+  let model: AppModel?
+  let session: String?
+  var subagent: String?
+
+  var view: SessionView? {
+    guard let model, let session, var view = model.views[session] else { return nil }
+    guard let subagent else { return heldPrompt(view, outgoing: model.outgoing[session] ?? []) }
+    // The inspector has its own turns, but their blobs belong to the enclosing session.
+    guard let child = model.subagentTranscript(session, subagent) else { return nil }
+    view.turns = child.turns
+    view.queued = nil
+    view.earlier = nil
+    return view
+  }
+
+  /// A new picture may have arrived while reading, or the previous one may be outside the phone's window. Keep
+  /// the same source as the anchor as older turns land. As for a short chat, bound the work across image-free parts.
+  func neighbour(of source: MediaSource, step: Int, item: LightboxItem) async -> (pages: [LightboxPage], index: Int)? {
+    guard let model, var snapshot = view else { return nil }
+    var remaining = AppModel.earlierFillLimit
+    while !Task.isCancelled {
+      let pages = item.pages(in: snapshot)
+      guard let anchor = pages.firstIndex(where: { $0.source == source }) else { return nil }
+      if pages.indices.contains(anchor + step) { return (pages, anchor + step) }
+      guard step < 0, remaining > 0, let earlier = snapshot.earlier else { return nil }
+      remaining -= 1
+      model.loadEarlier(snapshot.id)
+      guard let pending = model.loadingEarlier[snapshot.id] else { return nil }
+      await pending.value
+      guard let updated = view, updated.earlier != earlier else { return nil }
+      snapshot = updated
+    }
+    return nil
   }
 }
 
 struct Lightbox: View {
   let item: LightboxItem
   let loader: MediaLoader
-  /// The chat's session as it is now, read once when the Lightbox appears
-  var session: () -> SessionView?
+  let thread: LightboxThread
   var onClose: () -> Void
   @Environment(\.motionEnabled) private var motion
   /// Faded in once on screen, out before the cover goes
@@ -125,26 +165,30 @@ struct Lightbox: View {
   /// The tapped picture alone until the session's other images join it on appear
   @State private var pages: [LightboxPage]
   @State private var index = 0
+  /// A swipe beyond the pages in hand, cancelled on a turn back into them.
+  @State private var beyond: Int?
   /// The pixels of the page in view, nil while they load (no share button then)
   @State private var current: DecodedImage?
 
-  init(item: LightboxItem, loader: MediaLoader, session: @escaping () -> SessionView?, onClose: @escaping () -> Void) {
+  init(item: LightboxItem, loader: MediaLoader, thread: LightboxThread, onClose: @escaping () -> Void) {
     self.item = item
     self.loader = loader
-    self.session = session
+    self.thread = thread
     self.onClose = onClose
-    _pages = State(initialValue: [LightboxPage(source: item.source, name: item.name, image: item.image, framed: item.framed)])
+    _pages = State(initialValue: [item.tapped])
     _current = State(initialValue: item.image)
   }
 
   var body: some View {
     let name = pages[min(index, pages.count - 1)].name
+    let position = pages.count > 1 ? "\(index + 1) / \(pages.count)" : nil
     NavigationStack {
       pager
+        .overlay { if beyond != nil { ProgressView().allowsHitTesting(false) } }
         .ignoresSafeArea()
         .opacity(shown ? 1 : 0)
         .background { Color.black.opacity(shown ? 1 - pull : 0).ignoresSafeArea() }
-        .navigationTitle(Text(web: name ?? ""))
+        .navigationTitle(Text(web: [position, name].compactMap { $0 }.joined(separator: " · ")))
         .navigationBarTitleDisplayModeInline()
         .toolbar {
           ToolbarItem(placement: .cancellationAction) {
@@ -179,8 +223,18 @@ struct Lightbox: View {
     .environment(\.colorScheme, .dark)
     .presentationBackground(.clear)
     .allowsHitTesting(!closing)
+    .task(id: beyond) {
+      guard let step = beyond else { return }
+      defer { if !Task.isCancelled { beyond = nil } }
+      guard let source = pages[index].source, let next = await thread.neighbour(of: source, step: step, item: item),
+            !Task.isCancelled, !closing, pages[index].source == source else { return }
+      pages = next.pages
+      index = next.index
+      current = pages[index].image ?? pages[index].source.flatMap { loader.peek($0) }
+    }
     .onAppear {
-      let gallery = item.gallery(in: session())
+      guard !shown else { return }
+      let gallery = item.gallery(in: thread.view)
       pages = gallery.pages
       index = gallery.start
       // Wait until black is opaque before exposing the preview's glass controls.
@@ -197,8 +251,11 @@ struct Lightbox: View {
 
   @ViewBuilder private var pager: some View {
     #if canImport(UIKit)
-    LightboxPager(pages: pages, index: index, loader: loader, onPage: { index = $0; current = $1 },
-                  onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
+    LightboxPager(pages: pages, index: index, loader: loader, onPage: { page, image in
+      if page != index { beyond = nil }
+      index = page
+      current = image
+    }, onEdge: { beyond = $0 }, onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
     #else
     ZoomableImage(image: item.image, onPull: { pull = $0 }, onClose: close, onTap: toggleBars)
     #endif
@@ -232,6 +289,7 @@ struct LightboxPager: UIViewRepresentable {
   let loader: MediaLoader
   /// The page now in view and its pixels, nil while they load
   var onPage: (Int, DecodedImage?) -> Void
+  var onEdge: (Int) -> Void
   var onPull: (CGFloat) -> Void
   var onClose: () -> Void
   var onTap: () -> Void
@@ -244,6 +302,7 @@ struct LightboxPager: UIViewRepresentable {
 
   func updateUIView(_ view: PagerView, context: Context) {
     view.onPage = onPage
+    view.onEdge = onEdge
     view.onPull = onPull
     view.onClose = onClose
     view.onTap = onTap
@@ -254,6 +313,7 @@ struct LightboxPager: UIViewRepresentable {
 
 final class PagerView: UIView, UIScrollViewDelegate {
   var onPage: (Int, DecodedImage?) -> Void = { _, _ in }
+  var onEdge: (Int) -> Void = { _ in }
   var onPull: (CGFloat) -> Void = { _ in }
   var onClose: () -> Void = {}
   var onTap: () -> Void = {}
@@ -296,10 +356,15 @@ final class PagerView: UIView, UIScrollViewDelegate {
   /// Shows these pages from `index`; the same pages again change nothing, so the page the reader turned to stays
   func show(_ pages: [LightboxPage], at index: Int) {
     guard pages != self.pages else { return }
+    // A neighbour can arrive during the spring back from the old end. Its remaining travel would leave the new
+    // page partway off screen even after layout sets the new offset.
+    scroll.stopScrollingAndZooming()
     loads.values.forEach { $0.cancel() }
     slots.values.forEach { $0.removeFromSuperview() }
     (loads, slots, held, failed) = ([:], [:], [:], [])
     self.pages = pages
+    // Even a window with just one image can have neighbours outside it. A rendered share card has no source.
+    scroll.alwaysBounceHorizontal = pages.first?.source != nil
     self.index = max(0, min(index, pages.count - 1))
     arranged = .zero
     setNeedsLayout()
@@ -321,13 +386,21 @@ final class PagerView: UIView, UIScrollViewDelegate {
   }
 
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    guard !arranging, bounds.width > 0, !pages.isEmpty else { return }
+    guard !arranging, arranged.width > 0, !pages.isEmpty else { return }
     let turned = Int((scroll.contentOffset.x / (bounds.width + Self.gap)).rounded())
     let i = max(0, min(pages.count - 1, turned))
     guard i != index else { return }
     index = i
     fill()
     report()
+  }
+
+  /// Only a deliberate drag past an end asks for more, never a layout pass or the bounce after a fling.
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    let x = scrollView.contentOffset.x
+    let end = scrollView.contentSize.width - scrollView.bounds.width
+    if index == 0, x < -Self.gap { onEdge(-1) }
+    if index == pages.count - 1, x > end + Self.gap { onEdge(1) }
   }
 
   private func report() {
@@ -464,6 +537,19 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
   var onClose: () -> Void = {}
   var onTap: () -> Void = {}
   var motion = true
+  /// False when embedded inside a pushed file page: disables pull-to-dismiss while keeping zoom, pan and back-swipe
+  var dismissible = true {
+    didSet { pan.isEnabled = dismissible }
+  }
+  /// Explicit resting insets when embedded full-bleed inside a pushed file page (navigation bar, home indicator)
+  var restingInsets: UIEdgeInsets = .zero {
+    didSet {
+      if restingInsets != oldValue {
+        fitted = .zero
+        setNeedsLayout()
+      }
+    }
+  }
   let framed: Bool
   /// A streamed animation's bytes, played while the view is in a window
   var stream: Data?
@@ -520,12 +606,14 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
   }
 
   private var stageInsets: UIEdgeInsets {
-    guard framed else { return .zero }
-    let safe = window?.safeAreaInsets ?? safeAreaInsets
-    return UIEdgeInsets(top: safe.top + Metrics.navBar + Metrics.gap,
-                        left: safe.left + Metrics.pad,
-                        bottom: max(safe.bottom, Metrics.pad) + Metrics.gap,
-                        right: safe.right + Metrics.pad)
+    if framed {
+      let safe = window?.safeAreaInsets ?? safeAreaInsets
+      return UIEdgeInsets(top: safe.top + Metrics.navBar + Metrics.gap,
+                          left: safe.left + Metrics.pad,
+                          bottom: max(safe.bottom, Metrics.pad) + Metrics.gap,
+                          right: safe.right + Metrics.pad)
+    }
+    return restingInsets
   }
 
   override func safeAreaInsetsDidChange() {
@@ -569,6 +657,7 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
   /// The pull only starts at rest and downward, so a zoomed picture pans and a sideways drag turns the page
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
     guard recognizer === pan else { return super.gestureRecognizerShouldBegin(recognizer) }
+    guard dismissible else { return false }
     let velocity = pan.velocity(in: self)
     return scroll.zoomScale <= scroll.minimumZoomScale && velocity.y > abs(velocity.x)
   }

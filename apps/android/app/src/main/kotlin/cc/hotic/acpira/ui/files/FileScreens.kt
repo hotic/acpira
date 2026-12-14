@@ -78,13 +78,15 @@ import cc.hotic.acpira.store.joinPath
 import cc.hotic.acpira.store.markdownPreviewText
 import cc.hotic.acpira.ui.DiffStatText
 import cc.hotic.acpira.ui.FileDownload
-import cc.hotic.acpira.ui.MediaLayer
+import cc.hotic.acpira.ui.FileMediaActions
 import cc.hotic.acpira.ui.Prose
 import cc.hotic.acpira.ui.ToolPageBar
+import cc.hotic.acpira.ui.fileKind
 import cc.hotic.acpira.ui.opensDirectly
 import cc.hotic.acpira.ui.prose.codeRuns
 import cc.hotic.acpira.ui.prose.rememberDiffTokens
 import kotlinx.coroutines.launch
+import java.io.File
 
 // Ported from apps/ios Files/FileScreens.swift: the review on the phone (panel/FileTree.tsx's changes,
 // panel/FileViewer.tsx), read-only. The files the session changed with their counts, and one file as it is now with
@@ -170,13 +172,14 @@ private var previewMarkdown = true
 
 /**
  * One project file, read-only, its changes marked; opens at [line] or else at the first change. A Markdown file opens
- * rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. A video or a
- * picture, and a file that is binary or over the text limit, offers its download instead (FileDownload)
+ * rendered and an SVG drawn unless a link named its line, with a bar toggle back to the marked source. Media and PDFs
+ * download and render inline directly inside the page; binaries and oversized files offer their download instead
  */
 @Composable
 fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
   val direct = remember(path) { opensDirectly(path) }
   var content by remember(session, path) { mutableStateOf<FileContent?>(null) }
+  var readyFile by remember(session, path) { mutableStateOf<File?>(null) }
   // A linked line can only be placed in the source
   val svg = remember(path) { isSvgPath(path) }
   // An SVG opens drawn, whatever Markdown was last left in
@@ -216,15 +219,16 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
             )
           }
         }
+        readyFile?.let { FileMediaActions(it, fileName(path), fileKind(path)) }
       }
     },
   ) { padding ->
     Box(Modifier.fillMaxSize().padding(padding)) {
       val c = content
       when {
-        direct -> Download(model, session, path, null)
+        direct -> FileDownload(model, session, path, reason = null, onReadyFile = { readyFile = it })
         c is FileContent.Failed && (c.error == ProjectError.Binary || c.error == ProjectError.TooLarge) ->
-          Download(model, session, path, message(c.error))
+          FileDownload(model, session, path, reason = message(c.error), onReadyFile = { readyFile = it })
         c is FileContent.Lines && preview && svg -> SvgPreview(c.lines)
         c is FileContent.Lines && preview -> MarkdownPreview(model, session, path, c.lines)
         c is FileContent.Lines -> SourceRows(c.lines, path, line, starts, listState)
@@ -235,13 +239,6 @@ fun FileScreen(model: AppModel, session: String, path: String, line: Int?) {
         else -> Spinner()
       }
     }
-  }
-}
-
-@Composable
-private fun Download(model: AppModel, session: String, path: String, reason: String?) {
-  MediaLayer(session, model) {
-    Box(Modifier.fillMaxSize().navigationBarsPadding().readableWidth()) { FileDownload(model, session, path, reason) }
   }
 }
 

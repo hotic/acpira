@@ -76,6 +76,31 @@ import Testing
     #expect(joinPath("", "../a.md") == nil)
     #expect(joinPath("docs", "/abs/a.md") == nil)
   }
+
+  @Test @MainActor func directFileKinds() {
+    #expect(FileDownload.kind("shot.png") == .image)
+    #expect(FileDownload.kind("dir/photo.HEIC") == .image)
+    #expect(FileDownload.kind("promo/demo.mp4") == .video)
+    #expect(FileDownload.kind("clip.m4a") == .audio)
+    #expect(FileDownload.kind("docs/report.pdf") == .document)
+    #expect(FileDownload.kind("docs/deck.pptx") == .document)
+    // Source files, SVG (rendered with source toggle), PEM keys and archives do not bypass text/download handling
+    #expect(FileDownload.kind("src/index.ts") == nil)
+    #expect(FileDownload.kind("src/mod.mts") == nil)
+    #expect(FileDownload.kind("certs/server.key") == nil)
+    #expect(FileDownload.kind("logo.svg") == nil)
+    #expect(FileDownload.kind("archive.zip") == nil)
+    #expect(FileDownload.opensDirectly("image.png"))
+    #expect(!FileDownload.opensDirectly("archive.zip"))
+  }
+
+  @Test func mediaTimeFormatting() {
+    #expect(formatMediaTime(0) == "0:00")
+    #expect(formatMediaTime(-5) == "0:00")
+    #expect(formatMediaTime(.nan) == "0:00")
+    #expect(formatMediaTime(65.9) == "1:05")
+    #expect(formatMediaTime(3661) == "1:01:01")
+  }
 }
 
 @Suite @MainActor struct PluralTests {
