@@ -61,6 +61,9 @@
   --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--gap) + var(--caps-w, 0px));
 }
 .acp-shell[data-desktop] [data-tool-panel][data-split-nav] { --viewer-trail: var(--start-x); }
+/* Windows caption buttons sit inside the tool panel's tab row (--caps-w), so keep enough panel width for an active tab
+   and its trailing close button to fit beside the explorer toggles without clipping behind "+". */
+.acp-shell[data-desktop][data-caption] { --tool-panel-min: 428px; }
 .acp-shell[data-desktop] [data-panel-tabs][data-has-nav] { --panel-tabs-trail: calc(var(--sheet-inset) + var(--line-end) + var(--ctl) + var(--caps-w, 0px) + var(--line-step)); }
 /* Narrow window: the panel covers the whole window, so its leading edge mirrors its trailing edge on the cards' line
    directly under the macOS traffic lights (which stay anchored there). Tabs start after the lights with half a gap's
