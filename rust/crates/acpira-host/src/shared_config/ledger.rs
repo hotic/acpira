@@ -15,6 +15,8 @@ pub enum EntryKind {
   Link,
   /// An `@<target>` import line at the top of the file at `path`
   Import,
+  /// An entry in an agent's global `skills.json` manifest at `path` naming the shared skills folder `target`
+  SkillsManifest,
   /// Overwrite moved an agent's own skill folder (`target`) into the shared skills folder (`path`); undone by moving
   /// it back
   Adopted,

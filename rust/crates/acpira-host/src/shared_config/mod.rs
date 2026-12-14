@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod links;
 pub mod mcp;
 pub mod pi_trust;
+pub mod skills_json;
 pub mod view;
 
 pub use actions::{Outcome, SharedConfig};

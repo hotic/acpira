@@ -17,6 +17,7 @@ use acpira_shared::shared_config::{Choice, Keep, Pick, ReachState, SharedAction,
 
 use super::ledger::{Entry, EntryKind, Ledger, LedgerFile};
 use super::links::{self, Spot};
+use super::skills_json::{self, ManifestState};
 use super::view::{self, CLAUDE_GLOBAL_IMPORT, CLAUDE_PROJECT_IMPORT, Wire, WireKind};
 use super::{AGENTS, Places, mcp, pi_trust, scope_of_template};
 use crate::agent_ext::{RuleWire, agent_ext};
@@ -58,6 +59,7 @@ impl SharedConfig {
   /// user level when "auto" is on, skipped points excepted; project level for the given project and every project
   /// that got links before, unless project linking is off. Nothing that exists is replaced here
   pub async fn maintain(&self, places: &Places, agents: &[String]) -> Result<()> {
+    self.migrate_manifest_links(places, agents).await?;
     let ledger = self.ledger.read().await;
     if ledger.overwrite {
       self.force_global(places, agents).await?;
@@ -84,6 +86,100 @@ impl SharedConfig {
       }
     }
     self.prune().await
+  }
+
+  /// Migrate agents that switched from per-skill symlinks to a global `skills.json` manifest (Antigravity, `agy` 1.5.29+):
+  /// remove legacy symlinks under `~/.gemini/config/skills/` so they cannot shadow `skills.json` and hit the hardcoded
+  /// `<gemini_dir>` deny, keep any backed-up private skill as `Aside` so undo still restores it, and wire `skills.json`
+  /// when legacy links were active
+  async fn migrate_manifest_links(&self, places: &Places, agents: &[String]) -> Result<()> {
+    let Some(shared_dir) = places.skills_dir(SharedScope::Global) else { return Ok(()) };
+    let ledger = self.ledger.read().await;
+    for id in AGENTS {
+      let Some(ext) = agent_ext(id) else { continue };
+      let Some(manifest_tpl) = ext.shared.global_skills_manifest else { continue };
+      let Some(manifest_path) = places.expand(manifest_tpl) else { continue };
+      let own_dirs: Vec<PathBuf> = ext
+        .shared
+        .own_skills
+        .iter()
+        .filter(|t| scope_of_template(t) == SharedScope::Global)
+        .filter_map(|t| places.expand(t))
+        .collect();
+      let legacy: Vec<Entry> = ledger
+        .entries
+        .iter()
+        .filter(|e| {
+          e.kind == EntryKind::Link
+            && e.project_root().is_none()
+            && e.agent.as_deref().is_none_or(|a| a == id)
+            && own_dirs.iter().any(|d| Path::new(&e.path).parent() == Some(d.as_path()))
+            && Path::new(&e.target).parent() == Some(shared_dir.as_path())
+        })
+        .cloned()
+        .collect();
+      let any_overwrite = ledger.overwrite || legacy.iter().any(|e| e.overwrite);
+      let active = agents.iter().any(|a| a == id);
+      let (p, sd, mp, ods, leg, b, log) =
+        (places.clone(), shared_dir.clone(), manifest_path.clone(), own_dirs, legacy.clone(), self.backups(), self.log.clone());
+      let added: Option<Entry> = blocking(move || {
+        if leg.is_empty() {
+          if skills_json::inspect(&mp, &sd) == ManifestState::Present {
+            for d in &ods {
+              skills_json::clean_shadowing_links(d, &sd);
+            }
+          }
+          return Ok(None);
+        }
+        for e in &leg {
+          let path = Path::new(&e.path);
+          if links::inspect(path, Path::new(&e.target)) == Spot::Linked
+            || (links::is_link(path) && std::fs::metadata(path).is_err())
+          {
+            let _ = links::remove_link(path);
+          }
+        }
+        for d in &ods {
+          skills_json::clean_shadowing_links(d, &sd);
+        }
+        if !active || !sd.exists() {
+          return Ok(None);
+        }
+        let state = skills_json::inspect(&mp, &sd);
+        if state == ManifestState::Missing || (state == ManifestState::Conflict && any_overwrite) {
+          let w = Wire { agent: id, scope: SharedScope::Global, target: sd, at: mp, kind: WireKind::SkillsManifest, skill: None };
+          match wire(&w, &p, None, &b, false) {
+            Ok(mut e) => {
+              e.overwrite = any_overwrite;
+              return Ok(Some(e));
+            }
+            Err(e) => log(&format!("shared config: migrating {id} to skills.json failed: {e:#}")),
+          }
+        }
+        Ok(None)
+      })
+      .await?;
+      if !legacy.is_empty() || added.is_some() {
+        self
+          .ledger
+          .update(move |l| {
+            for e in &legacy {
+              if e.backup.is_some() {
+                if let Some(slot) = l.entries.iter_mut().find(|x| Path::new(&x.path) == Path::new(&e.path)) {
+                  slot.kind = EntryKind::Aside;
+                }
+              } else {
+                l.drop_path(Path::new(&e.path));
+              }
+            }
+            if let Some(e) = added {
+              l.put(e);
+            }
+          })
+          .await?;
+      }
+    }
+    Ok(())
   }
 
   /// Agents turned off in the settings lose the links / imports made for them (backups go back in place); turned on
@@ -127,9 +223,12 @@ impl SharedConfig {
   async fn link_missing(&self, places: &Places, agents: &[String], scope: SharedScope, ledger: &Ledger) -> Result<()> {
     let (p, a) = (places.clone(), agents.to_vec());
     let skipped = ledger.skipped.clone();
-    let free = move |w: &Wire| {
-      std::fs::symlink_metadata(&w.at).is_err()
-        || (scope == SharedScope::Global && w.kind == WireKind::Link && links::inspect(&w.at, &w.target) == Spot::Same)
+    let free = move |w: &Wire| match w.kind {
+      WireKind::SkillsManifest => w.state() == ReachState::Missing,
+      _ => {
+        std::fs::symlink_metadata(&w.at).is_err()
+          || (scope == SharedScope::Global && w.kind == WireKind::Link && links::inspect(&w.at, &w.target) == Spot::Same)
+      }
     };
     let todo: Vec<Wire> = blocking(move || {
       Ok(
@@ -145,12 +244,12 @@ impl SharedConfig {
       return Ok(());
     }
     let exclude = places.root.as_ref().is_none_or(|r| !ledger.is_shared_project(r));
-    let (root, b, log) = (places.root.clone(), self.backups(), self.log.clone());
+    let (p, root, b, log) = (places.clone(), places.root.clone(), self.backups(), self.log.clone());
     let made: Vec<Entry> = blocking(move || {
       Ok(
         todo
           .iter()
-          .filter_map(|w| wire(w, root.as_deref(), &b, exclude).map_err(|e| log(&format!("shared config: {e:#}"))).ok())
+          .filter_map(|w| wire(w, &p, root.as_deref(), &b, exclude).map_err(|e| log(&format!("shared config: {e:#}"))).ok())
           .collect(),
       )
     })
@@ -187,7 +286,7 @@ impl SharedConfig {
         let r = (|| -> Result<Entry> {
           // A mixed import file goes aside whole; the import line is then written on its own
           let aside = if w.mixed_import() { Some(links::move_aside(&w.at, &b)?) } else { None };
-          let mut e = wire(&w, None, &b, false).inspect_err(|_| {
+          let mut e = wire(&w, &p, None, &b, false).inspect_err(|_| {
             if let Some(a) = &aside {
               let _ = links::move_to(a, &w.at);
             }
@@ -239,19 +338,28 @@ impl SharedConfig {
           let Some(w) = view::wires(&p, &a).into_iter().find(|w| w.scope == SharedScope::Global && w.at == at) else {
             bail!("{} is not a link point any more", at.display())
           };
-          match (pick.choice, &w.skill) {
-            (Choice::Skip, _) => Ok(None),
-            (Choice::Link, _) => {
+          match (pick.choice, w.kind, &w.skill) {
+            (Choice::Skip, _, _) => Ok(None),
+            (Choice::Link, _, _) => {
               if w.state() == ReachState::Conflict {
                 bail!("{} holds content of its own; pick which version to keep", at.display());
               }
               if !w.target.exists() {
                 bail!("{} does not exist yet", w.target.display());
               }
-              wire(&w, None, &b, false).map(Some)
+              wire(&w, &p, None, &b, false).map(Some)
             }
-            (choice, Some(_)) => resolve_skill(&p, &a, &at, keep_of(choice), &b, false),
-            (choice, None) => resolve_prompt(&p, &a, &at, keep_of(choice), &b).map(Some),
+            (Choice::KeepShared, WireKind::SkillsManifest, _) => {
+              if !w.target.exists() {
+                bail!("{} does not exist yet", w.target.display());
+              }
+              wire(&w, &p, None, &b, false).map(Some)
+            }
+            (Choice::KeepPrivate, WireKind::SkillsManifest, _) => {
+              bail!("{} cannot become the shared skills folder", at.display())
+            }
+            (choice, _, Some(_)) => resolve_skill(&p, &a, &at, keep_of(choice), &b, false),
+            (choice, _, None) => resolve_prompt(&p, &a, &at, keep_of(choice), &b).map(Some),
           }
         })();
         match r {
@@ -542,7 +650,7 @@ async fn locked_edit<T: Send + 'static>(file: PathBuf, f: impl FnOnce(&Path) -> 
 
 /// Put one wire in place; whatever sits there (an identical copy, or on an explicit resolve anything) is moved aside first.
 /// `exclude`: a project link also goes into the repository's `info/exclude` (not for a project shared with the team)
-fn wire(w: &Wire, root: Option<&Path>, backups: &Path, exclude: bool) -> Result<Entry> {
+fn wire(w: &Wire, places: &Places, root: Option<&Path>, backups: &Path, exclude: bool) -> Result<Entry> {
   let mut backup = None;
   // Whatever was moved aside goes back in place when the link / import line cannot be written after all
   let undo_aside = |backup: &Option<PathBuf>| {
@@ -573,6 +681,21 @@ fn wire(w: &Wire, root: Option<&Path>, backups: &Path, exclude: bool) -> Result<
       }
       links::add_import(&w.at, CLAUDE_GLOBAL_IMPORT).inspect_err(|_| undo_aside(&backup))?;
     }
+    WireKind::SkillsManifest => {
+      if std::fs::symlink_metadata(&w.at).is_ok() && skills_json::inspect(&w.at, &w.target) == ManifestState::Conflict {
+        backup = Some(links::move_aside(&w.at, backups).with_context(|| format!("moving {} aside", w.at.display()))?);
+      }
+      skills_json::add(&w.at, &w.target)
+        .with_context(|| format!("updating {}", w.at.display()))
+        .inspect_err(|_| undo_aside(&backup))?;
+      if let Some(ext) = agent_ext(w.agent) {
+        for tpl in ext.shared.own_skills.iter().filter(|t| scope_of_template(t) == SharedScope::Global) {
+          if let Some(own) = places.expand(tpl) {
+            skills_json::clean_shadowing_links(&own, &w.target);
+          }
+        }
+      }
+    }
   }
   let e = entry(w, backup.as_deref(), root);
   if let Some(repo) = &e.repo
@@ -597,7 +720,11 @@ fn entry(w: &Wire, backup: Option<&Path>, root: Option<&Path>) -> Entry {
   Entry {
     path: s(&w.at),
     target: s(&w.target),
-    kind: if w.kind == WireKind::Import { EntryKind::Import } else { EntryKind::Link },
+    kind: match w.kind {
+      WireKind::Link => EntryKind::Link,
+      WireKind::Import => EntryKind::Import,
+      WireKind::SkillsManifest => EntryKind::SkillsManifest,
+    },
     backup: backup.map(s),
     repo: project.clone(),
     project,
@@ -613,7 +740,7 @@ fn merge_prompts(places: &Places, agents: &[String], file: &Path, merge: &[Strin
   let before = read_text(file)?;
   let mut text = before.clone().unwrap_or_default();
   let forms = view::import_forms(file);
-  let points: Vec<Wire> = view::wires(places, agents).into_iter().filter(|w| w.skill.is_none()).collect();
+  let points: Vec<Wire> = view::wires(places, agents).into_iter().filter(|w| w.is_prompt()).collect();
   for path in merge {
     let Some(w) = points.iter().find(|w| w.at == Path::new(path)) else { bail!("{path} is not an agent's global instruction file") };
     let Ok(own) = std::fs::read_to_string(&w.at) else { continue };
@@ -720,6 +847,9 @@ fn unlink(entries: &[Entry], log: &LogFn) -> Vec<Entry> {
           };
           links::remove_import(path, line)?;
         }
+        EntryKind::SkillsManifest => {
+          skills_json::remove(path, Path::new(&e.target))?;
+        }
       }
       if let Some(b) = &e.backup
         && Path::new(b).exists()
@@ -776,16 +906,27 @@ fn resolve_skill(places: &Places, agents: &[String], path: &Path, keep: Keep, ba
       private_backup = Some(links::move_aside(path, backups)?);
     }
   }
-  // An agent that cannot read .agents gets its skill back as a link; one reading this scope itself (Antigravity in a
-  // project) needs none, and a link would show it the skill twice
+  // An agent that cannot read .agents gets its skill back via its manifest or a link; one reading this scope itself
+  // (Antigravity in a project) needs none, and a link would show it the skill twice
   let ext = agent_ext(agent);
   if ext.is_some_and(|e| e.reads_shared_skills(scope == SharedScope::Global)) {
     return Ok(None);
   }
+  if scope == SharedScope::Global
+    && let Some(manifest) = ext.and_then(|e| e.shared.global_skills_manifest)
+  {
+    let at = places.expand(manifest).ok_or_else(|| anyhow!("no home"))?;
+    let target = places.skills_dir(SharedScope::Global).ok_or_else(|| anyhow!("no home"))?;
+    let w = Wire { agent, scope, target, at, kind: WireKind::SkillsManifest, skill: None };
+    if w.state() == ReachState::Linked {
+      return Ok(None);
+    }
+    return wire(&w, places, None, backups, false).map(Some);
+  }
   let Some((user, project)) = ext.and_then(|e| e.shared.skill_links) else { return Ok(None) };
   let base = places.expand(if scope == SharedScope::Global { user } else { project }).ok_or_else(|| anyhow!("no project"))?;
   let w = Wire { agent, scope, target: shared, at: base.join(&name), kind: WireKind::Link, skill: Some(name.to_string_lossy().into_owned()) };
-  let mut e = wire(&w, places.root.as_deref(), backups, exclude)?;
+  let mut e = wire(&w, places, places.root.as_deref(), backups, exclude)?;
   // The private copy set aside for the shared one comes back when this link is undone
   if e.backup.is_none()
     && w.at == path
@@ -814,7 +955,7 @@ fn resolve_prompt(places: &Places, agents: &[String], path: &Path, keep: Keep, b
   let shared = places.prompt_file(SharedScope::Global).ok_or_else(|| anyhow!("no home"))?;
   let w = view::wires(places, agents)
     .into_iter()
-    .find(|w| w.skill.is_none() && w.at == path)
+    .find(|w| w.is_prompt() && w.at == path)
     .ok_or_else(|| anyhow!("{} is not an agent's global instruction file", path.display()))?;
   match keep {
     Keep::Private => {
@@ -839,11 +980,11 @@ fn resolve_prompt(places: &Places, agents: &[String], path: &Path, keep: Keep, b
   // The file itself: out of the way, then wired
   if std::fs::symlink_metadata(path).is_ok() && links::inspect(path, &shared) != Spot::Linked {
     let b = links::move_aside(path, backups)?;
-    let mut e = wire(&w, None, backups, false)?;
+    let mut e = wire(&w, places, None, backups, false)?;
     e.backup = Some(s(&b));
     return Ok(e);
   }
-  wire(&w, None, backups, false)
+  wire(&w, places, None, backups, false)
 }
 
 #[cfg(test)]

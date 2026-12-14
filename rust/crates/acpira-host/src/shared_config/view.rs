@@ -11,6 +11,7 @@ use acpira_shared::shared_config::*;
 use super::ledger::Ledger;
 use super::links::{Spot, has_import, inspect, same_content};
 use super::mcp::{all_servers, native_names};
+use super::skills_json::{self, ManifestState};
 use super::{AGENTS, Places, pi_trust, preview, scope_of_template};
 use crate::agent_ext::{RuleWire, agent_ext};
 use crate::inventory::parse_frontmatter;
@@ -21,10 +22,11 @@ pub const CLAUDE_GLOBAL_IMPORT: &str = "@~/.agents/AGENTS.md";
 /// The import line a project CLAUDE.md gets
 pub const CLAUDE_PROJECT_IMPORT: &str = "@AGENTS.md";
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WireKind {
   Link,
   Import,
+  SkillsManifest,
 }
 
 /// One place where a shared resource has to show up for one agent
@@ -32,12 +34,12 @@ pub enum WireKind {
 pub struct Wire {
   pub agent: &'static str,
   pub scope: SharedScope,
-  /// The shared skill directory or prompt file
+  /// The shared skill directory (or global skills folder for `SkillsManifest`) or prompt file
   pub target: PathBuf,
-  /// Where the link / import goes
+  /// Where the link / import / manifest goes
   pub at: PathBuf,
   pub kind: WireKind,
-  /// The skill name; None for the prompt
+  /// The skill name for a per-skill link; None for a prompt or a skills manifest covering every global skill
   pub skill: Option<String>,
 }
 
@@ -45,6 +47,16 @@ impl Wire {
   /// Project links are relative and kept out of git status
   pub fn relative(&self) -> bool {
     self.scope == SharedScope::Project
+  }
+
+  /// Whether this wire targets an agent's global instruction file rather than skills
+  pub fn is_prompt(&self) -> bool {
+    self.kind != WireKind::SkillsManifest && self.skill.is_none()
+  }
+
+  /// Whether this wire reaches the skill `name` in `scope`
+  pub fn covers_skill(&self, scope: SharedScope, name: &str) -> bool {
+    self.scope == scope && (self.kind == WireKind::SkillsManifest || self.skill.as_deref() == Some(name))
   }
 
   /// An import file that carries the shared prompt's import line and instructions of its own besides
@@ -80,6 +92,11 @@ impl Wire {
           ReachState::Conflict
         }
       }
+      WireKind::SkillsManifest => match skills_json::inspect(&self.at, &self.target) {
+        ManifestState::Present => ReachState::Linked,
+        ManifestState::Missing => ReachState::Missing,
+        ManifestState::Conflict => ReachState::Conflict,
+      },
     }
   }
 }
@@ -118,7 +135,8 @@ pub fn wires(places: &Places, agents: &[String]) -> Vec<Wire> {
   let mut out = vec![];
   for scope in [SharedScope::Project, SharedScope::Global] {
     let Some(dir) = places.skills_dir(scope) else { continue };
-    for (name, path, _) in skill_dirs(&dir) {
+    let skills = skill_dirs(&dir);
+    for (name, path, _) in &skills {
       for a in agents {
         let Some((id, ext)) = ext_of(a) else { continue };
         if ext.reads_shared_skills(scope == SharedScope::Global) {
@@ -126,7 +144,18 @@ pub fn wires(places: &Places, agents: &[String]) -> Vec<Wire> {
         }
         let Some((user, project)) = ext.shared.skill_links else { continue };
         let Some(base) = places.expand(if scope == SharedScope::Global { user } else { project }) else { continue };
-        out.push(Wire { agent: id, scope, target: path.clone(), at: base.join(&name), kind: WireKind::Link, skill: Some(name.clone()) });
+        out.push(Wire { agent: id, scope, target: path.clone(), at: base.join(name), kind: WireKind::Link, skill: Some(name.clone()) });
+      }
+    }
+    if scope == SharedScope::Global && !skills.is_empty() {
+      for a in agents {
+        let Some((id, ext)) = ext_of(a) else { continue };
+        if ext.reads_shared_skills(true) {
+          continue;
+        }
+        let Some(tpl) = ext.shared.global_skills_manifest else { continue };
+        let Some(at) = places.expand(tpl) else { continue };
+        out.push(Wire { agent: id, scope, target: dir.clone(), at, kind: WireKind::SkillsManifest, skill: None });
       }
     }
   }
@@ -178,9 +207,12 @@ fn plan(all_wires: &[Wire], ledger: &Ledger) -> Vec<PlanItem> {
       if !matches!(state, ReachState::Missing | ReachState::Conflict) {
         return None;
       }
-      let (kind, name) = match &w.skill {
-        Some(name) => (PlanKind::Skill, name.clone()),
-        None => (PlanKind::Prompt, w.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+      let (kind, name) = if w.kind == WireKind::SkillsManifest {
+        (PlanKind::Skill, w.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+      } else if let Some(name) = &w.skill {
+        (PlanKind::Skill, name.clone())
+      } else {
+        (PlanKind::Prompt, w.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
       };
       Some(PlanItem {
         at: wire_path(&w.at),
@@ -239,7 +271,7 @@ pub fn unique_lines(text: &str, base: &str, imports: &[String]) -> String {
 fn takeover(all_wires: &[Wire]) -> Vec<Takeover> {
   all_wires
     .iter()
-    .filter(|w| w.skill.is_none() && w.overwrite_state() == ReachState::Conflict)
+    .filter(|w| w.is_prompt() && w.overwrite_state() == ReachState::Conflict)
     .filter_map(|w| {
       let text = std::fs::read_to_string(&w.at).ok()?;
       let base = std::fs::read_to_string(&w.target).unwrap_or_default();
@@ -298,7 +330,7 @@ pub fn build(places: &Places, agents: &[String], caps: &dyn Fn(&str) -> Option<M
     let Some(dir) = places.skills_dir(scope) else { continue };
     for (name, path, description) in skill_dirs(&dir) {
       let mut reach = native_reach(agents, scope == SharedScope::Global, pi_untrusted);
-      reach.extend(all_wires.iter().filter(|w| w.scope == scope && w.skill.as_deref() == Some(&name)).map(reach_of));
+      reach.extend(all_wires.iter().filter(|w| w.covers_skill(scope, &name)).map(reach_of));
       shared_dirs.push((scope, name.clone(), path.clone()));
       skills.push(SharedSkill { name, description, path: wire_path(&path), scope, reach });
     }
@@ -359,7 +391,7 @@ pub fn build(places: &Places, agents: &[String], caps: &dyn Fn(&str) -> Option<M
     let mut reach = vec![];
     for a in agents {
       let Some((id, ext)) = ext_of(a) else { continue };
-      match all_wires.iter().find(|w| w.skill.is_none() && w.agent == id) {
+      match all_wires.iter().find(|w| w.is_prompt() && w.agent == id) {
         Some(w) => {
           if text.is_some() {
             reach.push(Reach { agent: id.into(), state: w.state(), path: Some(wire_path(&w.at)) });

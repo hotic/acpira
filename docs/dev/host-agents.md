@@ -64,7 +64,7 @@ Rounds, threads, duties and delivery: `transcript-pipeline.md` (Cross-harness su
 ## Shared config
 
 - `shared_config/`: one set of skills, MCP servers and prompts in open files (`~/.agents/`, `<root>/.agents/`, `.mcp.json`, `AGENTS.md`), never a copy inside Acpira. Root = nearest `.git` ancestor; home is never a project root.
-- Per-agent wiring (`agent_ext.rs`): Claude reads no `.agents/skills`, so it gets per-skill symlinks and an `@~/.agents/AGENTS.md` import; Antigravity reads a project's `.agents/skills` but not `~/.agents/skills`. `view.rs` `wires` is the one list of link points, so what the page calls missing is exactly what an action creates.
+- Per-agent wiring (`agent_ext.rs`): Claude reads no `.agents/skills`, so it gets per-skill symlinks and an `@~/.agents/AGENTS.md` import; Antigravity reads a project's `.agents/skills` natively and wires `~/.agents/skills` through `~/.gemini/config/skills.json` (`skills_json.rs`, cleaning legacy symlinks under `~/.gemini/config/skills/` that `agy` 1.5.29+ rejects under its hardcoded `<gemini_dir>` deny). `view.rs` `wires` is the one list of link points, so what the page calls missing is exactly what an action creates.
 - Project links are automatic, relative and in `info/exclude` unless shared; user level waits for the link panel. Overwrite entries carry `overwrite: true` so turning it off undoes exactly those.
 - Link safety: only an absent path or an identical copy is replaced (backed up); a non-UTF-8 file is never written over; inside a project a copy is never replaced (it may be committed). `unlink` removes only links still resolving to the recorded target.
 - The prompt editor writes in place, not tmp + rename, so symlinks and hard links stay valid; refused when the file no longer holds `base`.

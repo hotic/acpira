@@ -234,9 +234,10 @@ function LinkDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
     const who = names([p.agent]);
     const conflict = p.state === 'conflict';
     const sep = t('common.metaSep');
+    const isManifest = p.kind === 'skill' && p.at.toLowerCase().endsWith('.json');
     // A conflict's path is a link to the agent's own copy, which the editor can compare with the shared one
     const path = conflict
-      ? <PathText path={p.at} env={env} onOpen={() => ctx.open(p.kind === 'skill' ? `${p.at}/SKILL.md` : p.at)} />
+      ? <PathText path={p.at} env={env} onOpen={() => ctx.open(p.kind === 'skill' && !isManifest ? `${p.at}/SKILL.md` : p.at)} />
       : shortPath(p.at, env);
     const c = effective(p);
     // A prompt row is titled by its agent already; a conflict's line says what the current pick will do
@@ -250,7 +251,7 @@ function LinkDialog({ ctx, onClose }: { ctx: Ctx; onClose: () => void }) {
         trailing={conflict
           ? <Select<Choice> label={t('settings.shared.plan.choose', { name: p.name, agent: who })} value={c} onChange={next => choose(p, next)} options={[
             { value: 'keep_shared', label: t('settings.shared.plan.useShared'), disabled: blocked },
-            { value: 'keep_private', label: t('settings.shared.plan.useThis', { agent: who }) },
+            { value: 'keep_private', label: t('settings.shared.plan.useThis', { agent: who }), disabled: isManifest },
             { value: 'skip', label: t('settings.shared.plan.skip') },
           ]} />
           : <Switch checked={c === 'link'} disabled={blocked} label={t('settings.shared.plan.toggle', { name: p.name, agent: who })}

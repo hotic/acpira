@@ -171,10 +171,11 @@ async fn resolves_private_skills_and_prompts() {
   assert_eq!(std::fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap(), "# claude rules\n");
 }
 
-// Antigravity reads a project's .agents/skills but not ~/.agents/skills: adopting its project skill leaves no link
-// behind in .gemini/skills, adopting a global one links it back into ~/.gemini/config/skills
+// Antigravity reads a project's .agents/skills natively, and reaches global ~/.agents/skills via ~/.gemini/config/skills.json:
+// adopting a project skill leaves no link in .gemini/skills, and adopting a global one moves it to ~/.agents/skills and
+// registers ~/.agents/skills in skills.json without leaving a symlink inside ~/.gemini/config/skills
 #[tokio::test]
-async fn an_adopted_antigravity_skill_is_linked_back_only_where_it_does_not_read_agents() {
+async fn an_adopted_antigravity_skill_uses_skills_json_globally_and_leaves_no_symlinks() {
   let (_t, p, cfg, _) = setup();
   let agents = vec!["antigravity".to_owned()];
   let (home, root) = (p.home.clone(), p.root.clone().unwrap());
@@ -187,7 +188,113 @@ async fn an_adopted_antigravity_skill_is_linked_back_only_where_it_does_not_read
   assert!(std::fs::symlink_metadata(root.join(".gemini/skills/lint")).is_err());
   cfg.apply(SharedAction::ResolveSkill { path: s(&home.join(".gemini/config/skills/notes")), keep: Keep::Private }, &p, &agents).await.unwrap();
   assert!(home.join(".agents/skills/notes/SKILL.md").exists());
-  assert!(wired(&home.join(".gemini/config/skills/notes"), &home.join(".agents/skills/notes")));
+  assert!(std::fs::symlink_metadata(home.join(".gemini/config/skills/notes")).is_err());
+  assert_eq!(skills_json::inspect(&home.join(".gemini/config/skills.json"), &home.join(".agents/skills")), ManifestState::Present);
+}
+
+#[tokio::test]
+async fn antigravity_global_skills_wire_through_skills_json_and_migrate_legacy_symlinks() {
+  let (t, p, cfg, _) = setup();
+  let agents = vec!["antigravity".to_owned()];
+  let home = p.home.clone();
+  let shared_skills = home.join(".agents/skills");
+  let agy_skills = home.join(".gemini/config/skills");
+  let manifest = home.join(".gemini/config/skills.json");
+  let backup_dir = t.path().join("data/backups/shared/old/notes");
+  std::fs::create_dir_all(shared_skills.join("notes")).unwrap();
+  std::fs::write(shared_skills.join("notes/SKILL.md"), "---\nname: notes\n---\n").unwrap();
+  std::fs::create_dir_all(&backup_dir).unwrap();
+  std::fs::write(backup_dir.join("SKILL.md"), "original-private-notes").unwrap();
+  // Real private skill and custom external symlink must survive migration untouched
+  std::fs::create_dir_all(agy_skills.join("private-only")).unwrap();
+  std::fs::write(agy_skills.join("private-only/SKILL.md"), "private").unwrap();
+  let external = home.join("my-custom-skill");
+  std::fs::create_dir_all(&external).unwrap();
+  std::fs::write(external.join("SKILL.md"), "ext").unwrap();
+  links::make_link(&agy_skills.join("custom"), &external, false).unwrap();
+
+  // Simulate legacy Acpira state: per-skill symlinks in ~/.gemini/config/skills/ recorded in ledger under overwrite
+  links::make_link(&agy_skills.join("dig"), &shared_skills.join("dig"), false).unwrap();
+  links::make_link(&agy_skills.join("notes"), &shared_skills.join("notes"), false).unwrap();
+  // Also preserve an existing user entry inside skills.json
+  std::fs::write(&manifest, r#"{ "entries": [{ "path": "~/extra-skills" }] }"#).unwrap();
+  cfg
+    .ledger
+    .update(|l| {
+      l.overwrite = true;
+      l.put(Entry {
+        path: s(&agy_skills.join("dig")),
+        target: s(&shared_skills.join("dig")),
+        kind: EntryKind::Link,
+        backup: None,
+        repo: None,
+        project: None,
+        agent: Some("antigravity".into()),
+        overwrite: true,
+      });
+      l.put(Entry {
+        path: s(&agy_skills.join("notes")),
+        target: s(&shared_skills.join("notes")),
+        kind: EntryKind::Link,
+        backup: Some(s(&backup_dir)),
+        repo: None,
+        project: None,
+        agent: Some("antigravity".into()),
+        overwrite: true,
+      });
+    })
+    .await
+    .unwrap();
+
+  let v = cfg.view(p.clone(), agents.clone(), caps()).await;
+  // Legacy symlinks are removed, user's private skill and custom external symlink remain
+  assert!(std::fs::symlink_metadata(agy_skills.join("dig")).is_err());
+  assert!(std::fs::symlink_metadata(agy_skills.join("notes")).is_err());
+  assert!(wired(&agy_skills.join("custom"), &external));
+  // private-only was adopted by overwrite into ~/.agents/skills/private-only
+  assert!(shared_skills.join("private-only/SKILL.md").exists());
+  // skills.json now includes ~/.agents/skills while keeping ~/extra-skills
+  assert_eq!(skills_json::inspect(&manifest, &shared_skills), ManifestState::Present);
+  let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+  assert_eq!(raw["entries"], serde_json::json!([{ "path": "~/extra-skills" }, { "path": "~/.agents/skills" }]));
+  // Every global shared skill reports Antigravity as linked via skills.json, with no pending skill plan items
+  assert!(!v.plan.iter().any(|x| x.kind == acpira_shared::shared_config::PlanKind::Skill));
+  for name in ["dig", "notes", "private-only"] {
+    let skill = v.skills.iter().find(|x| x.name == name && x.scope == SharedScope::Global).unwrap();
+    assert!(skill.reach.iter().any(|r| r.agent == "antigravity" && r.state == ReachState::Linked));
+  }
+
+  // Turning overwrite off removes only Acpira's entry from skills.json and restores the backed-up private skill
+  cfg.apply(SharedAction::Overwrite { on: false, merge: vec![] }, &p, &agents).await.unwrap();
+  assert_eq!(skills_json::inspect(&manifest, &shared_skills), ManifestState::Missing);
+  let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+  assert_eq!(after["entries"], serde_json::json!([{ "path": "~/extra-skills" }]));
+  assert_eq!(std::fs::read_to_string(agy_skills.join("notes/SKILL.md")).unwrap(), "original-private-notes");
+  assert_eq!(std::fs::read_to_string(agy_skills.join("private-only/SKILL.md")).unwrap(), "private");
+  assert!(!shared_skills.join("private-only").exists());
+}
+
+#[tokio::test]
+async fn antigravity_skills_json_panel_conflict_and_retire() {
+  let (_t, p, cfg, _) = setup();
+  let agents = vec!["antigravity".to_owned()];
+  let home = p.home.clone();
+  let shared_skills = home.join(".agents/skills");
+  let manifest = home.join(".gemini/config/skills.json");
+  std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+  std::fs::write(&manifest, "{ corrupt json").unwrap();
+
+  let v = cfg.view(p.clone(), agents.clone(), caps()).await;
+  let item = v.plan.iter().find(|x| x.agent == "antigravity" && x.kind == acpira_shared::shared_config::PlanKind::Skill).unwrap();
+  assert_eq!((item.name.as_str(), item.state), ("skills.json", ReachState::Conflict));
+  // KeepPrivate is rejected for a manifest; KeepShared backs up the corrupt file and writes a clean manifest
+  assert!(cfg.apply(SharedAction::Link { picks: vec![pick(&manifest, Choice::KeepPrivate)], auto: false }, &p, &agents).await.is_err());
+  cfg.apply(SharedAction::Link { picks: vec![pick(&manifest, Choice::KeepShared)], auto: true }, &p, &agents).await.unwrap();
+  assert_eq!(skills_json::inspect(&manifest, &shared_skills), ManifestState::Present);
+
+  // Turning Antigravity off removes the manifest entry and restores the backed-up file
+  cfg.retire(&["antigravity".into()]).await;
+  assert_eq!(std::fs::read_to_string(&manifest).unwrap(), "{ corrupt json");
 }
 
 #[tokio::test]

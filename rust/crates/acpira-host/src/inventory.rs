@@ -74,6 +74,13 @@ pub async fn scan_inventory(input: ScanInput, env: &ScanEnv) -> AgentInventory {
       }
     }
   }
+  if let Some(manifest) = ext.shared.global_skills_manifest {
+    for s in read_skills_manifest(manifest, env).await {
+      if seen.insert(s.path.clone()) {
+        out.skills.push(s);
+      }
+    }
+  }
   let mut seen = HashSet::new();
   for (p, dir) in ext.rules {
     for r in read_rules(p, *dir, env).await {
@@ -345,22 +352,102 @@ pub fn parse_json_loose(text: &str) -> Option<Value> {
   serde_json::from_str(&TRAILING_COMMA.replace_all(&out, "$1")).ok()
 }
 
+/// One directory entry parsed from a `skills.json` manifest (Antigravity's `~/.gemini/config/skills.json`)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillsManifestEntry {
+  pub dir: PathBuf,
+  pub include_only: Vec<String>,
+  pub exclude: Vec<String>,
+}
+
+/// Expand a `skills.json` entry path (`~/`, absolute, or relative to `base`)
+pub fn expand_manifest_path(raw: &str, home: &Path, base: Option<&Path>) -> Option<PathBuf> {
+  let trimmed = raw.trim().trim_end_matches(['/', '\\']);
+  if trimmed.is_empty() {
+    return None;
+  }
+  if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+    return Some(home.join(native_tail(rest)));
+  }
+  if trimmed == "~" {
+    return Some(home.to_path_buf());
+  }
+  let p = Path::new(trimmed);
+  if p.is_absolute() { Some(p.to_path_buf()) } else { base.map(|b| b.join(native_tail(trimmed))) }
+}
+
+fn manifest_string_list(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+  obj
+    .get(key)
+    .and_then(Value::as_array)
+    .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect())
+    .unwrap_or_default()
+}
+
+/// Parse directory entries from a `skills.json` manifest's text
+pub fn parse_skills_manifest(text: &str, base: Option<&Path>, home: &Path) -> Vec<SkillsManifestEntry> {
+  let trimmed = text.trim_start_matches('\u{feff}').trim();
+  let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(trimmed) else { return vec![] };
+  let Some(entries) = obj.get("entries").and_then(Value::as_array) else { return vec![] };
+  entries
+    .iter()
+    .filter_map(Value::as_object)
+    .filter_map(|e| {
+      let raw = e.get("path").and_then(Value::as_str)?;
+      let dir = expand_manifest_path(raw, home, base)?;
+      Some(SkillsManifestEntry { dir, include_only: manifest_string_list(e, "include_only"), exclude: manifest_string_list(e, "exclude") })
+    })
+    .collect()
+}
+
+/// Whether `name` (a skill folder directly under an entry directory) passes `entry`'s `include_only` / `exclude`
+pub fn manifest_allows_skill(entry: &SkillsManifestEntry, name: &str, full_dir: &Path) -> bool {
+  let norm = full_dir.to_string_lossy().replace('\\', "/");
+  if !entry.include_only.is_empty() && !entry.include_only.iter().any(|p| p == name) {
+    return false;
+  }
+  if entry.exclude.iter().any(|p| if p.contains('/') { norm.ends_with(p) } else { p == name }) {
+    return false;
+  }
+  true
+}
+
 async fn read_skills(template: &str, env: &ScanEnv) -> Vec<InventorySkill> {
   let dir = expand_path(template, env);
-  let Ok(mut rd) = tokio::fs::read_dir(&dir).await else { return vec![] };
+  read_skills_dir(Path::new(&dir), scope_of(template), None).await
+}
+
+async fn read_skills_manifest(template: &str, env: &ScanEnv) -> Vec<InventorySkill> {
+  let path = expand_path(template, env);
+  let Ok(text) = tokio::fs::read_to_string(&path).await else { return vec![] };
   let scope = scope_of(template);
+  let entries = parse_skills_manifest(&text, Path::new(&path).parent(), Path::new(&env.home));
+  let mut found = vec![];
+  for entry in entries {
+    found.extend(read_skills_dir(&entry.dir, scope, Some(&entry)).await);
+  }
+  found.sort_by(|a, b| locale_compare(&a.name, &b.name));
+  found
+}
+
+async fn read_skills_dir(dir: &Path, scope: InventoryScope, filter: Option<&SkillsManifestEntry>) -> Vec<InventorySkill> {
+  let Ok(mut rd) = tokio::fs::read_dir(dir).await else { return vec![] };
   let mut found = vec![];
   while let Ok(Some(d)) = rd.next_entry().await {
     let name = d.file_name().to_string_lossy().into_owned();
     let Ok(ft) = d.file_type().await else { continue };
     if ft.is_dir() || ft.is_symlink() {
-      let path = wire_path(&Path::new(&dir).join(&name).join("SKILL.md"));
+      let folder = dir.join(&name);
+      if filter.is_some_and(|e| !manifest_allows_skill(e, &name, &folder)) {
+        continue;
+      }
+      let path = wire_path(&folder.join("SKILL.md"));
       if let Ok(text) = tokio::fs::read_to_string(&path).await {
         let fm = parse_frontmatter(&text);
         found.push(InventorySkill { name: fm.0.unwrap_or(name), description: fm.1, path, scope });
       }
-    } else if ft.is_file() && name.to_lowercase().ends_with(".md") {
-      let path = wire_path(&Path::new(&dir).join(&name));
+    } else if filter.is_none() && ft.is_file() && name.to_lowercase().ends_with(".md") {
+      let path = wire_path(&dir.join(&name));
       if let Ok(text) = tokio::fs::read_to_string(&path).await {
         let fm = parse_frontmatter(&text);
         if let Some(n) = fm.0 {
@@ -451,5 +538,41 @@ mod tests {
     let j = parse_json_mcp("{ // c\n \"mcpServers\": { \"a\": { \"url\": \"u\", \"type\": \"sse\" }, } }");
     assert_eq!(j[0].transport, McpTransport::Sse);
     assert_eq!(parse_frontmatter("---\nname: x\ndescription: >\n  a\n  b\n---\n"), (Some("x".into()), Some("a b".into())));
+  }
+
+  #[tokio::test]
+  async fn antigravity_inventory_includes_skills_json_entries() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home");
+    let cwd = t.path().join("repo");
+    std::fs::create_dir_all(home.join(".agents/skills/astra-pro")).unwrap();
+    std::fs::write(home.join(".agents/skills/astra-pro/SKILL.md"), "---\nname: astra-pro\ndescription: review\n---\n").unwrap();
+    std::fs::create_dir_all(home.join(".agents/skills/skip-me")).unwrap();
+    std::fs::write(home.join(".agents/skills/skip-me/SKILL.md"), "---\nname: skip-me\n---\n").unwrap();
+    std::fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    std::fs::write(
+      home.join(".gemini/config/skills.json"),
+      r#"{ "entries": [{ "path": "~/.agents/skills", "exclude": ["skip-me"] }] }"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let env = ScanEnv::new(home.to_string_lossy().into_owned(), cwd.to_string_lossy().into_owned());
+    let inv = scan_inventory(
+      ScanInput {
+        agent: "antigravity".into(),
+        ext: crate::agent_ext::agent_ext("antigravity"),
+        binary: None,
+        custom_binary: None,
+        cli_version: None,
+        runtime: None,
+        adapter: None,
+        health: None,
+      },
+      &env,
+    )
+    .await;
+    assert_eq!(inv.skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["astra-pro"]);
+    assert_eq!(inv.skills[0].scope, InventoryScope::User);
   }
 }
