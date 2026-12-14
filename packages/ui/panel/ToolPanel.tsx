@@ -266,7 +266,7 @@ export const tabTitle = (tab: PanelTab) => (tab.kind === 'terminal' ? `${tabLabe
 // list to the whole name while the tab stopped at the cap, leaving a gap before "+". Tabs never shrink below their natural
 // width (up to the cap), matching VS Code / Zed: crowded strips scroll horizontally with edge fades instead of hiding labels
 // A tab held in a drag (`data-dragging`, panel/tabDrag.ts) lies over the tabs it passes, its title at full strength
-const TAB = 'group/tab inline-flex h-ctl-fill max-w-(--panel-tab-max) shrink-0 items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors data-dragging:z-10 data-dragging:text-fg-1';
+const TAB = 'group/tab inline-flex h-ctl-fill max-w-[min(var(--panel-tab-max),var(--panel-tab-fit,var(--panel-tab-max)))] shrink-0 items-center gap-1.5 rounded-ctl-fill pl-tab-cap text-2 transition-colors data-dragging:z-10 data-dragging:text-fg-1';
 
 // Editor-style tab strip: tabs keep their natural width up to --panel-tab-max and overflow scrolls horizontally with
 // masked edge fades, wheel-to-horizontal scrolling, and automatic reveal of the selected tab without moving any ancestor
@@ -281,7 +281,22 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
   const syncFade = useCallback(() => {
     const list = ref.current;
     if (!list) return;
-    const overflow = list.scrollWidth - list.clientWidth;
+    // Cap tab width to the visible strip when the strip itself is narrower than --panel-tab-max, so an active tab's
+    // trailing close button stays clickable inside the strip instead of clipping behind the trailing controls.
+    let overflow = list.scrollWidth - list.clientWidth;
+    if (overflow > 1 && list.clientWidth > 0) {
+      const next = `${Math.floor(list.clientWidth)}px`;
+      if (list.style.getPropertyValue('--panel-tab-fit') !== next) {
+        list.style.setProperty('--panel-tab-fit', next);
+        overflow = list.scrollWidth - list.clientWidth;
+      }
+    } else if (list.style.getPropertyValue('--panel-tab-fit')) {
+      const cur = parseFloat(list.style.getPropertyValue('--panel-tab-fit'));
+      if (list.clientWidth > cur + 1) {
+        list.style.removeProperty('--panel-tab-fit');
+        overflow = list.scrollWidth - list.clientWidth;
+      }
+    }
     const left = overflow > 1 && list.scrollLeft > 1;
     const right = overflow > 1 && overflow - list.scrollLeft > 1;
     if (list.hasAttribute('data-more-left') !== left) list.toggleAttribute('data-more-left', left);
@@ -290,6 +305,7 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
   const reveal = useCallback(() => {
     const list = ref.current;
     if (!list) return;
+    syncFade();
     const active = list.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
     if (active) revealInline(list, active);
     syncFade();
