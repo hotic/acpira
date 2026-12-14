@@ -73,7 +73,8 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
   } else {
     for (let i = 0; i < tailLen; i++) turns[p.keep + i] = p.turns[i]!;
   }
-  return { ...p.view, turns };
+  // Same start, checked above: keep the held `earlier`, whose lead prompt only came with the window (ViewEarlier.prompt)
+  return current.earlier ? { ...p.view, earlier: current.earlier, turns } : { ...p.view, turns };
 }
 
 // The list patch fields from protocol.ts, which already depends on this module.

@@ -61,8 +61,10 @@ export function peekSelfScroll(scroller: HTMLElement): number | undefined {
 
 function restoreSliceScrollWithEnd({ scroller, content, contentHeight, contentBottom, top, bottom, atBottom }: SliceScroll, needEnd: boolean): { added: number; end: number | undefined } {
   const rect = content.getBoundingClientRect();
-  const portTop = scroller.getBoundingClientRect().top;
   const added = rect.height - contentHeight;
+  // Earlier tools can land entirely inside a closed fold. Even writing the same offset interrupts a wheel.
+  if (!added && !bottom) return { added, end: undefined };
+  const portTop = scroller.getBoundingClientRect().top;
   const margin = Number.parseFloat(content.style.marginTop) || 0;
   // Read scrollTop and natural scrollHeight before any margin write to avoid an intermediate forced layout.
   const prevTop = scroller.scrollTop;
@@ -207,6 +209,8 @@ export function overriddenBy(heights: number[], dropped: number): number {
     let sum = 0;
     for (let to = from; to < heights.length; to++) {
       sum += heights[to]!;
+      // One restored prompt can be shorter than a normal wheel step. That movement is ambiguous, so let it stand.
+      if (sum <= OVERRIDE_SLACK_PX) continue;
       if (dropped - sum > -OVERRIDE_ROUNDING_PX && dropped - sum < OVERRIDE_SLACK_PX) {
         heights.splice(from, to - from + 1);
         return sum;

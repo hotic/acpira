@@ -79,6 +79,14 @@ describe('history slice scroll anchoring', () => {
     }
   }
 
+  it('does not interrupt a wheel when earlier tools land entirely inside a closed fold', () => {
+    const view = transcript(1, false);
+    const kept = captureSliceScroll(view.scroller)!;
+    const write = vi.spyOn(view.scroller, 'scrollTop', 'set');
+    restoreSliceScroll(kept);
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it('pins a short transcript gaining overflow instead of preserving its old short edge', () => {
     const view = transcript(1, true, 250.25);
     const kept = captureSliceScroll(view.scroller)!;
@@ -178,6 +186,10 @@ describe('history slices and the reader\'s own scroll', () => {
     scrollTop = 0;
     handlers.get('scroll')!();
     expect(readerScrolling(scroller)).toBe(false);
+  });
+
+  it('does not undo a wheel step just because the previous slice added one prompt of similar height', () => {
+    expect(overriddenBy([56], 60)).toBe(0);
   });
 
   it('tells a drop by a landed slice\'s height from the reader\'s scroll', () => {

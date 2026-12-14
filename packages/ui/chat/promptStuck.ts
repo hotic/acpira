@@ -1,8 +1,17 @@
+import type { UserTurn } from '@acpira/shared/transcript';
+
 // A hidden sidebar webview collapses the thread to no box. Scroll listeners must
 // ignore the empty viewport and re-check once the thread has a box again.
 
 export function scrollerUsable(el: { clientHeight: number; clientWidth: number }): boolean {
   return el.clientHeight >= 1 && el.clientWidth >= 1;
+}
+
+// A cut hiding or restoring the prompt is not a send. Automatic compaction has a user turn too (older records
+// omit autoReason), but is only upkeep. A queued prompt shown as sent can be rebuilt with the same id.
+export function bringsToTail(previous: UserTurn | undefined, next: UserTurn | undefined): boolean {
+  if (!previous || !next || (next.auto && (next.autoReason ?? 'compact') === 'compact')) return false;
+  return (previous.id ?? previous) !== (next.id ?? next);
 }
 
 // Bottom-follow verdict for a scroll event. Only an upward scroll can release the follow: scroll events are dispatched a frame

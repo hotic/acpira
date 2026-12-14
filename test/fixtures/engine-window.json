@@ -157,7 +157,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    },
    "view": {
@@ -222,7 +230,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -328,7 +344,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -364,7 +388,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 2
+     "blocks": 2,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    },
    "view": {
@@ -449,7 +481,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 2
+     "blocks": 2,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -571,7 +611,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    },
    "view": {
@@ -636,7 +684,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -742,7 +798,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 7
+     "blocks": 7,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -778,7 +842,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 2
+     "blocks": 2,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    },
    "view": {
@@ -863,7 +935,15 @@
     ],
     "earlier": {
      "turns": 3,
-     "blocks": 2
+     "blocks": 2,
+     "prompt": {
+      "index": 2,
+      "turn": {
+       "role": "user",
+       "id": "u2",
+       "text": "u2"
+      }
+     }
     }
    }
   },
@@ -1031,7 +1111,15 @@
     ],
     "earlier": {
      "turns": 1,
-     "blocks": 1
+     "blocks": 1,
+     "prompt": {
+      "index": 0,
+      "turn": {
+       "role": "user",
+       "id": "u1",
+       "text": "u1"
+      }
+     }
     }
    },
    "view": {
@@ -1154,7 +1242,15 @@
     ],
     "earlier": {
      "turns": 1,
-     "blocks": 1
+     "blocks": 1,
+     "prompt": {
+      "index": 0,
+      "turn": {
+       "role": "user",
+       "id": "u1",
+       "text": "u1"
+      }
+     }
     }
    }
   },

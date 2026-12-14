@@ -226,7 +226,7 @@ struct ContractTests {
     try checkStruct(try need(view.usage), try need(TS.interface(transcript, "Usage")))
     try checkStruct(try need(view.goal), try need(TS.interface(transcript, "SessionGoal")))
     try checkStruct(try need(view.forkedFrom), try need(TS.interface(transcript, "ForkOrigin")))
-    try checkStruct(try need(view.earlier), try need(TS.interface(transcript, "ViewEarlier")))
+    try checkStruct(try need(view.earlier), try need(TS.interface(transcript, "ViewEarlier")), leftOut: ["prompt"])
 
     let summary = try need(view.subagents?.first), summaryFields = try need(TS.interface(subagents, "SubagentSummary"))
     try checkStruct(summary, summaryFields)

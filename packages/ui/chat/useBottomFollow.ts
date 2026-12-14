@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type DependencyList, type RefObject } from 'react';
+import type { UserTurn } from '@acpira/shared/transcript';
 import { clearSelfScroll, peekSelfScroll, pinTranscriptBottom } from './sliceScroll';
-import { advanceDownWheel, anchorOffset, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, REATTACH_SETTLE_MS, SCROLL_INTENT_MS, scrollerUsable, wheelDeltaPx, type DownWheelState, type ReadingAnchor } from './promptStuck';
+import { advanceDownWheel, anchorOffset, bringsToTail, followsBottom, overflowYOf, pressAnchorNode, readingAnchor, readingOffset, REATTACH_SETTLE_MS, SCROLL_INTENT_MS, scrollerUsable, wheelDeltaPx, type DownWheelState, type ReadingAnchor } from './promptStuck';
 
 // How long after a width change, or after `FollowState.rewrap`, a height change still belongs to the re-wrap
 const REWRAP_SETTLE_MS = 100;
@@ -69,7 +70,7 @@ const READ_THROTTLE_MS = 64;
 // on every streaming chunk (which would otherwise keep a 120-160 Hz DisplayLink awake continuously).
 const SELF_PIN_GUARD_MS = 150;
 
-export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: unknown): FollowState {
+export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, content: RefObject<HTMLDivElement | null>, resetKey: unknown, changes: DependencyList, prompt?: UserTurn): FollowState {
   const pinned = useRef(true);
   const untouched = useRef(true);
   const holding = useRef(-Infinity);
@@ -467,15 +468,13 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
   // The refs are stable; `resetKey` names the transcript whose content element is mounted
   }, [resetKey]);
   // A new prompt (sent here or from another window) brings the reader back to the tail, even after a scroll away or a
-  // click in the thread (a plugin card's Apply) released the follow; `prompt` is the last user turn, whose reference
-  // stays the same across stream chunks and history slices (shared/reuse.ts)
+  // click in the thread (a plugin card's Apply) released the follow.
   const lastPrompt = useRef(prompt);
   useLayoutEffect(() => {
-    if (lastPrompt.current === prompt) return;
-    const had = lastPrompt.current !== undefined;
+    const previous = lastPrompt.current;
     lastPrompt.current = prompt;
     const el = scroller.current;
-    if (!had || !el || !scrollerUsable(el)) return;
+    if (!bringsToTail(previous, prompt) || !el || !scrollerUsable(el)) return;
     pinned.current = true;
     untouched.current = true;
     holding.current = -Infinity;

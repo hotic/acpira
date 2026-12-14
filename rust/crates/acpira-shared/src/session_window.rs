@@ -117,14 +117,64 @@ pub fn open<'a>(parts: impl Into<PartsRef<'a>>, budget: usize) -> Earlier {
   Earlier { turns: i, blocks: 0 }
 }
 
-/// `head` naming what the view leaves out; unchanged for a whole view
-fn stamp(head: &RawValue, at: Earlier) -> Cow<'_, RawValue> {
+/// Whether a turn is a prompt the user typed: the head of an exchange on every page (automatic turns and plan executions
+/// stay in the exchange before them)
+fn typed_prompt(turn: &RawValue) -> bool {
+  #[derive(Deserialize)]
+  #[serde(rename_all = "camelCase")]
+  struct Who {
+    role: String,
+    #[serde(default)]
+    auto: Option<bool>,
+    #[serde(default)]
+    plan_id: Option<String>,
+  }
+  // `Turn` is internally tagged, so its role comes first: a reply, often the largest turn, is skipped unparsed
+  if turn.get().starts_with(r#"{"role":"agent""#) {
+    return false;
+  }
+  serde_json::from_str::<Who>(turn.get()).is_ok_and(|w| w.role == "user" && w.auto != Some(true) && w.plan_id.is_none())
+}
+
+/// The typed prompt heading the first exchange a window holds, when the window leaves it out: a reply cut inside its
+/// blocks, or turns held after their prompt. Pages show it as that exchange's head, so the sticky prompt of the exchange
+/// on screen is there before `loadEarlier` reaches it
+fn lead_prompt(parts: PartsRef<'_>, at: Earlier) -> Option<usize> {
+  if at.is_whole() || (at.blocks == 0 && at.turns < parts.len() && typed_prompt(parts.turn(at.turns))) {
+    return None;
+  }
+  (0..at.turns).rev().find(|&i| typed_prompt(parts.turn(i)))
+}
+
+/// `ViewEarlier` as pages read it: the window's start, and its lead prompt with that turn's session index
+#[derive(Serialize)]
+struct EarlierRef<'a> {
+  turns: usize,
+  blocks: usize,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  prompt: Option<PromptRef<'a>>,
+}
+
+#[derive(Serialize)]
+struct PromptRef<'a> {
+  index: usize,
+  turn: &'a RawValue,
+}
+
+fn earlier_ref(at: Earlier, prompt: Option<(usize, &RawValue)>) -> EarlierRef<'_> {
+  EarlierRef { turns: at.turns, blocks: at.blocks, prompt: prompt.map(|(index, turn)| PromptRef { index, turn }) }
+}
+
+/// `head` naming what the view leaves out; unchanged for a whole view. Only a window carries the lead prompt: a patch
+/// keeps the window's start, and the page keeps the prompt it was sent with it
+fn stamp<'a>(head: &'a RawValue, at: Earlier, prompt: Option<(usize, &RawValue)>) -> Cow<'a, RawValue> {
   if at.is_whole() {
     return Cow::Borrowed(head);
   }
-  let stamped = head.get().strip_prefix('{').map(|rest| {
+  let earlier = serde_json::to_string(&earlier_ref(at, prompt)).ok();
+  let stamped = head.get().strip_prefix('{').zip(earlier).map(|(rest, earlier)| {
     let comma = if rest.trim_start().starts_with('}') { "" } else { "," };
-    format!("{{\"earlier\":{{\"turns\":{},\"blocks\":{}}}{comma}{rest}", at.turns, at.blocks)
+    format!("{{\"earlier\":{earlier}{comma}{rest}")
   });
   match stamped.and_then(|s| RawValue::from_string(s).ok()) {
     Some(s) => Cow::Owned(s),
@@ -145,7 +195,8 @@ fn cut_turn(parts: PartsRef<'_>, at: Earlier) -> Option<Box<RawValue>> {
 pub fn window_view<'a>(parts: impl Into<PartsRef<'a>>, at: Earlier) -> Option<RawJson> {
   let parts = parts.into();
   let cut = if at.blocks > 0 { Some(cut_turn(parts, at)?) } else { None };
-  parts.view_range(&stamp(parts.head, at), at.turns, cut.as_deref()).map(|v| RawJson(v.into()))
+  let prompt = lead_prompt(parts, at).map(|i| (i, parts.turn(i)));
+  parts.view_range(&stamp(parts.head, at, prompt), at.turns, cut.as_deref()).map(|v| RawJson(v.into()))
 }
 
 /// The patch from `prev` to `next` for a page that holds `prev` from `at` on, its indices counted inside the window.
@@ -156,7 +207,7 @@ pub fn window_patch<'a>(prev: impl Into<PartsRef<'a>>, next: impl Into<PartsRef<
 }
 
 pub(crate) fn window_patch_with_options(prev: PartsRef<'_>, next: PartsRef<'_>, at: Earlier, budget: usize, options: DiffOptions) -> Option<RawJson> {
-  let head = stamp(next.head, at);
+  let head = stamp(next.head, at, None);
   let mut p = diff_with_options(prev, next, options)?;
   if p.keep < at.turns {
     return None;
@@ -187,11 +238,19 @@ pub struct Chunk {
   pub turns: Vec<Box<RawValue>>,
   /// What is still left out after this chunk
   pub earlier: Earlier,
+  /// The lead prompt of the window after this chunk (`lead_prompt`), with its session index
+  pub prompt: Option<(usize, Box<RawValue>)>,
 }
 
 /// None when `from` does not fit `parts` (the page and the engine's record of it disagree)
 pub fn earlier_chunk<'a>(parts: impl Into<PartsRef<'a>>, from: Earlier, budget: usize) -> Option<Chunk> {
   let parts = parts.into();
+  let mut chunk = chunk_ahead(parts, from, budget)?;
+  chunk.prompt = lead_prompt(parts, chunk.earlier).map(|i| (i, parts.turn(i).to_owned()));
+  Some(chunk)
+}
+
+fn chunk_ahead(parts: PartsRef<'_>, from: Earlier, budget: usize) -> Option<Chunk> {
   if from.turns > parts.len() {
     return None;
   }
@@ -210,7 +269,7 @@ pub fn earlier_chunk<'a>(parts: impl Into<PartsRef<'a>>, from: Earlier, budget: 
     left = left.saturating_sub(blocks.iter().map(|b| b.get().len()).sum());
     at = Earlier { turns: from.turns, blocks: start };
     if start > 0 {
-      return Some(Chunk { blocks, turns: Vec::new(), earlier: at });
+      return Some(Chunk { blocks, turns: Vec::new(), earlier: at, prompt: None });
     }
     took = true;
   }
@@ -238,7 +297,7 @@ pub fn earlier_chunk<'a>(parts: impl Into<PartsRef<'a>>, from: Earlier, budget: 
         && let Some(cut) = cut_turn(parts, piece)
       {
         turns.push(cut);
-        return Some(Chunk { blocks, turns, earlier: piece });
+        return Some(Chunk { blocks, turns, earlier: piece, prompt: None });
       }
       turns.push(parts.turn(i - 1).to_owned());
       i -= 1;
@@ -246,7 +305,7 @@ pub fn earlier_chunk<'a>(parts: impl Into<PartsRef<'a>>, from: Earlier, budget: 
     break;
   }
   turns.reverse();
-  Some(Chunk { blocks, turns, earlier: Earlier { turns: i, blocks: 0 } })
+  Some(Chunk { blocks, turns, earlier: Earlier { turns: i, blocks: 0 }, prompt: None })
 }
 
 #[derive(Serialize)]
@@ -258,7 +317,7 @@ struct ChunkRef<'a> {
   #[serde(skip_serializing_if = "Vec::is_empty")]
   blocks: Vec<&'a RawValue>,
   #[serde(skip_serializing_if = "Option::is_none")]
-  earlier: Option<Earlier>,
+  earlier: Option<EarlierRef<'a>>,
 }
 
 /// A chunk as `sessionEarlier` carries it: the page applies it only while its view of `id` still starts at `from`
@@ -268,7 +327,7 @@ pub fn chunk_json(id: &str, from: Earlier, chunk: &Chunk) -> RawJson {
     from,
     turns: chunk.turns.iter().map(|t| &**t).collect(),
     blocks: chunk.blocks.iter().map(|b| &**b).collect(),
-    earlier: (!chunk.earlier.is_whole()).then_some(chunk.earlier),
+    earlier: (!chunk.earlier.is_whole()).then(|| earlier_ref(chunk.earlier, chunk.prompt.as_ref().map(|(i, t)| (*i, &**t)))),
   })
 }
 
@@ -304,7 +363,8 @@ mod tests {
 
   /// What a page does with a chunk (sessionWindow.ts applySessionEarlier)
   fn apply_chunk(view: &mut Value, chunk: &Value) {
-    assert_eq!(view.get("earlier").cloned().unwrap_or(json!({ "turns": 0, "blocks": 0 })), chunk["from"]);
+    let at = view.get("earlier").map_or(json!({ "turns": 0, "blocks": 0 }), |e| json!({ "turns": e["turns"], "blocks": e["blocks"] }));
+    assert_eq!(at, chunk["from"]);
     let held = view["turns"].as_array_mut().unwrap();
     if let Some(blocks) = chunk.get("blocks").and_then(Value::as_array) {
       let first = held[0]["blocks"].as_array_mut().unwrap();
@@ -350,7 +410,7 @@ mod tests {
     let at = open(&p, 400);
     assert!(at.turns > 0 && at.turns < 40 && at.blocks == 0);
     let v = value(&window_view(&p, at).unwrap());
-    assert_eq!(v["earlier"], json!({ "turns": at.turns, "blocks": 0 }));
+    assert_eq!((v["earlier"]["turns"].clone(), v["earlier"]["blocks"].clone()), (json!(at.turns), json!(0)));
     assert_eq!(v["turns"].as_array().unwrap().len(), 40 - at.turns);
     assert_eq!(v["turns"].as_array().unwrap().last().unwrap()["role"], "agent");
     assert!(loads_back_to(&p, 400) > 3);
@@ -387,6 +447,40 @@ mod tests {
     let p = parts(1, vec![user("u"), agent(&["a", &huge])]);
     assert_eq!(open(&p, 100), Earlier { turns: 1, blocks: 1 });
     loads_back_to(&p, 100);
+  }
+
+  #[test]
+  fn a_window_that_leaves_out_its_first_prompt_carries_it() {
+    let big: Vec<String> = (0..30).map(|i| format!("{i}:{}", "y".repeat(60))).collect();
+    let big: Vec<&str> = big.iter().map(String::as_str).collect();
+    let prompt = |v: &Value| v["earlier"].get("prompt").cloned();
+    // The last reply is cut inside its blocks: its prompt rides along with its session index
+    let p = parts(1, vec![user("u1"), agent(&["a"]), user("u2"), agent(&big)]);
+    let at = open(&p, 300);
+    assert_eq!(at.turns, 3);
+    let v = value(&window_view(&p, at).unwrap());
+    assert_eq!(prompt(&v), Some(json!({ "index": 2, "turn": { "role": "user", "id": "u2", "text": "u2" } })));
+    // Each chunk that still leaves it out carries it again; the one that holds it carries none
+    let mut at = at;
+    while at.turns == 3 {
+      let chunk = earlier_chunk(&p, at, 300).unwrap();
+      let c = value(&chunk_json("s", at, &chunk));
+      at = chunk.earlier;
+      assert_eq!(c["earlier"].get("prompt").is_some(), at.turns == 3, "{c}");
+    }
+    // Automatic turns stay in the exchange before them: the prompt is the typed one ahead of them
+    let auto: Turn = serde_json::from_value(json!({ "role": "user", "text": "/compact", "auto": true })).unwrap();
+    let p = parts(1, vec![user("u1"), agent(&["a"]), auto, agent(&big)]);
+    assert_eq!(prompt(&value(&window_view(&p, open(&p, 300)).unwrap())).unwrap()["index"], 0);
+    // A window starting on a typed prompt holds its own head
+    let p = parts(1, vec![user("u1"), agent(&big), user("u2"), agent(&["end"])]);
+    let at = Earlier { turns: 2, blocks: 0 };
+    assert_eq!(prompt(&value(&window_view(&p, at).unwrap())), None);
+    // Patches never carry it: the page keeps the one its window came with
+    let next = parts(2, vec![user("u1"), agent(&big), user("u2"), agent(&["end", "more"])]);
+    let cut = Earlier { turns: 3, blocks: 0 };
+    let patch = value(&window_patch(&p, &next, cut, 1 << 20).unwrap());
+    assert_eq!(patch["view"]["earlier"], json!({ "turns": 3, "blocks": 0 }));
   }
 
   #[test]

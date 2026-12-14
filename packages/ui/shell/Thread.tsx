@@ -1,6 +1,6 @@
 import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
-import type { AgentId, AgentInfo, AgentTurn, ForkOrigin, FailureAction, SlashCommand, Turn, UserTurn } from '@acpira/shared/transcript';
+import type { AgentId, AgentInfo, AgentTurn, ForkOrigin, FailureAction, SlashCommand, Turn, UserTurn, ViewEarlier } from '@acpira/shared/transcript';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import { useAppearance } from '../appearance';
 import { useLocale } from '../i18n';
@@ -166,7 +166,8 @@ function useExchangeWindow(
     before.current = undefined;
     if (!kept) return;
     landSlice(kept);
-    markSelfScroll(kept.scroller, kept.scroller.scrollTop);
+    const top = kept.scroller.scrollTop;
+    if (top !== kept.top) markSelfScroll(kept.scroller, top);
   });
 
   const effectiveStart = start > 0 ? Math.min(start, Math.max(0, slots.length - MIN_INITIAL_EXCHANGES)) : 0;
@@ -269,8 +270,20 @@ export function watchEarlierScroll(el: HTMLElement, load: () => void, rewrapping
 }
 
 // A short opening may fill itself. Finished steps can stay folded as more blocks land, so cap even fills adding no height.
+const OPENING_PARTS = 2;
 export class OpeningHistoryFill {
-  remaining = 2;
+  remaining = OPENING_PARTS;
+  private earlier: ThreadProps['earlier'];
+
+  // A large change can replace a running transcript with a shorter tail in the same session (sometimes just
+  // the automatic /compact). Only a cut moving forward gets a fresh budget, never a prepend into a closed fold.
+  windowMoved(earlier: ThreadProps['earlier']) {
+    const prev = this.earlier;
+    this.earlier = earlier;
+    if (earlier && (!prev || earlier.turns > prev.turns || (earlier.turns === prev.turns && earlier.blocks > prev.blocks))) {
+      this.remaining = OPENING_PARTS;
+    }
+  }
 
   stop() { this.remaining = 0; }
 
@@ -291,6 +304,7 @@ function useEarlierReach(scroller: RefObject<HTMLDivElement | null>, headMounted
   const [fill] = useState(() => new OpeningHistoryFill());
   const watching = useRef<ReturnType<typeof watchEarlierScroll>>(undefined);
   const ready = !!session && !!earlier && !!onLoadEarlier && headMounted;
+  useLayoutEffect(() => { fill.windowMoved(earlier); }, [fill, earlier]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (!ready || !el || !session || !onLoadEarlier) return;
@@ -355,8 +369,7 @@ function ThreadContent(props: ThreadProps) {
   const lastPrompt = useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i--) {
       const turn = turns[i]!;
-      // A queued prompt shown as sent is rebuilt when the held turns change, but its id stays the same.
-      if (turn.role === 'user') return turn.id ?? turn;
+      if (turn.role === 'user') return turn;
     }
     return undefined;
   }, [turns]);
@@ -527,11 +540,15 @@ function ThreadContent(props: ThreadProps) {
   const boundary = useMemo(() => forkedFrom && <ForkBoundary origin={forkedFrom} agents={agents} agentId={agentId} />,
     [forkedFrom, agents, agentId]);
   const tailEndsWithActions = lastExchange !== forkAfter && endsWithTurnActions(exchangeSlots[lastExchange], activeTurn, canFork);
+  // A window that leaves out its first exchange's prompt carries it (ViewEarlier.prompt): that exchange shows it as its
+  // head, so the prompt sticks over a reply cut at the tail before loadEarlier reaches it
+  const firstTurn = exchangeSlots[0]?.items[0]?.turn;
+  const lead = earlier?.prompt && !(firstTurn?.role === 'user' && !firstTurn.auto) ? earlier.prompt : undefined;
   const renderedExchanges: ReactNode[] = [];
   for (let k = window.start; k < exchangeSlots.length; k++) {
     const slot = exchangeSlots[k]!;
     const recycledHeight = recycler.recycled.get(slot.key);
-    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} exchangeRef={exchangeRef} watchExchange={recycler.watch}
+    renderedExchanges.push(<ExchangeSection key={slot.key} slot={slot} lead={k === 0 ? lead : undefined} exchangeRef={exchangeRef} watchExchange={recycler.watch}
       recycledHeight={recycledHeight} remounted={recycledHeight === undefined && recycler.wasRecycled(slot.key)}
       session={session} replayKey={replayKey}
       blobUrl={blobUrl} commands={commands} summons={summons} activeTurn={k === activeExchange ? activeTurn : -1}
@@ -638,6 +655,8 @@ type ExchangeSubagents = ReadonlyMap<number, { nodes: SubagentSummary[]; all: Su
 
 interface ExchangeSectionProps extends Pick<ThreadProps, 'session' | 'replayKey' | 'blobUrl' | 'commands' | 'summons' | 'onInspect' | 'onPermission' | 'onFailureAction'> {
   slot: ExchangeSlot;
+  // The typed prompt the window left out ahead of this exchange, shown as its head
+  lead?: ViewEarlier['prompt'];
   activeTurn: number;
   lastTurn: number;
   canFork: boolean;
@@ -657,7 +676,7 @@ function QuietRemount({ active, children }: { active: boolean; children: ReactNo
   return <QuietEntranceContext.Provider value={quiet}>{children}</QuietEntranceContext.Provider>;
 }
 
-const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
+const ExchangeSection = memo(function ExchangeSection({ slot, lead, exchangeRef, watchExchange, recycledHeight, remounted, session, replayKey, blobUrl, commands, summons,
   activeTurn, lastTurn, canFork, subagents, onInspect, onPermission, onFailureAction, boundary }: ExchangeSectionProps) {
   const recycled = recycledHeight !== undefined;
   const sectionEl = useRef<HTMLElement | null>(null);
@@ -678,6 +697,10 @@ const ExchangeSection = memo(function ExchangeSection({ slot, exchangeRef, watch
   }, [recycled, exchangeRef]);
   const messages: ReactNode[] = [];
   let endsWithActions = false;
+  if (lead && !recycled) {
+    messages.push(<HistoryMessage key={lead.index} turn={lead.turn} turnIndex={lead.index} index={0} blobUrl={blobUrl} commands={commands} summons={summons} />);
+    messages.push(<PromptActions key={`actions${lead.index}`} session={session} turn={lead.index} text={lead.turn.text} />);
+  }
   for (const { ti, index, turn, previous, next } of slot.items) {
     if (turn.role === 'user') {
       if (clearsActions(turn)) endsWithActions = false;

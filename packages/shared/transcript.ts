@@ -3,7 +3,7 @@
 import type { SubagentSummary } from './subagents';
 import type { ModelMemory, ModelShapes } from './modelShapes';
 import type { PluginSessionView } from './plugins';
-import type { AccountAction, AccountInfo, AgentId, AgentInfo, AgentInstallProgress, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionControls, SessionGoal, SessionStatus, SlashCommand, Turn, Usage } from './transcriptCore';
+import type { AccountAction, AccountInfo, AgentId, AgentInfo, AgentInstallProgress, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionControls, SessionGoal, SessionStatus, SlashCommand, Turn, Usage, UserTurn } from './transcriptCore';
 
 export type * from './transcriptCore';
 
@@ -23,6 +23,10 @@ export interface RemoteAuth {
 export interface ViewEarlier {
   turns: number;
   blocks: number;
+  // The typed prompt heading the first exchange held, when the window leaves it out (a reply cut inside its blocks, or
+  // turns held after their prompt), with its session index: the page shows it as that exchange's head. Only windows and
+  // chunks carry it; a patch keeps the window's start and the page keeps the prompt (sessionPatch.ts)
+  prompt?: { index: number; turn: UserTurn };
 }
 
 export interface SessionView {

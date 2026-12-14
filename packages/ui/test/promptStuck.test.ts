@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { advanceDownWheel, anchorOffset, DOWN_WHEEL_MS, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable, wheelDeltaPx } from '../chat/promptStuck';
+import { advanceDownWheel, anchorOffset, bringsToTail, DOWN_WHEEL_MS, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable, wheelDeltaPx } from '../chat/promptStuck';
+
+describe('following a sent prompt', () => {
+  const prompt = { role: 'user', id: 'first', text: 'test' } as const;
+  const auto = { role: 'user', auto: true, text: '/compact' } as const;
+
+  it('leaves readers alone during automatic compaction, but follows the next send and manual /compact', () => {
+    expect(bringsToTail(prompt, auto)).toBe(false);
+    expect(bringsToTail(auto, { ...auto, autoReason: 'compact' })).toBe(false);
+    expect(bringsToTail(auto, prompt)).toBe(true);
+    expect(bringsToTail(prompt, { role: 'user', text: '/compact' })).toBe(true);
+  });
+
+  it('does not follow a prompt lost or regained through windowing, or rebuilt with the same id', () => {
+    expect(bringsToTail(prompt, undefined)).toBe(false);
+    expect(bringsToTail(undefined, prompt)).toBe(false);
+    expect(bringsToTail(prompt, { ...prompt })).toBe(false);
+  });
+});
 
 describe('followsBottom', () => {
   it('keeps following when a late scroll event reads a gap left by a second viewport shrink', () => {

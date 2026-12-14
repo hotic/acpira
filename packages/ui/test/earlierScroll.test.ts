@@ -35,6 +35,27 @@ describe('opening a thread too short to scroll', () => {
     expect(load).toHaveBeenCalledTimes(3); // Two posted, one already in flight.
   });
 
+  it('fills a replacement tail showing just auto-compaction, without rearming on each history chunk', () => {
+    const fill = new OpeningHistoryFill();
+    const load = vi.fn(() => true);
+    const fit = { clientHeight: 400, clientWidth: 300, scrollHeight: 400 };
+    fill.windowMoved({ turns: 18, blocks: 0 });
+    fill.laidOut({ ...fit, scrollHeight: 900 }, load);
+    // The previous agent turn no longer fits beside /compact when the host reopens at the tail.
+    fill.windowMoved({ turns: 20, blocks: 0 });
+    fill.laidOut(fit, load);
+    expect(load).toHaveBeenCalledOnce();
+    for (const blocks of [8, 4, 0]) {
+      fill.windowMoved({ turns: 19, blocks });
+      fill.laidOut(fit, load);
+    }
+    expect(load).toHaveBeenCalledTimes(2);
+    // A fresh window can cut further into the very same turn.
+    fill.windowMoved({ turns: 19, blocks: 12 });
+    fill.laidOut(fit, load);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
   it('does not fill when hidden, and stops once the thread overflows or the reader pulls', () => {
     const load = vi.fn(() => true);
     const fit = { clientHeight: 400, clientWidth: 300, scrollHeight: 400 };

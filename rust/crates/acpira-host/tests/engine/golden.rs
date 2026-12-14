@@ -143,9 +143,14 @@ fn session_patches_match_the_recorded_fixtures() {
   }
 }
 
-/// A whole view as a page that holds it from `at` on has it
+/// A whole view as a page that holds it from `at` on has it, with the lead prompt of its first exchange when it leaves
+/// that prompt out (the page keeps it across patches)
 fn windowed(whole: &Value, at: Earlier) -> Value {
   let mut v = whole.clone();
+  let all = whole["turns"].as_array().unwrap();
+  let typed = |t: &Value| t["role"] == "user" && t.get("auto") != Some(&json!(true)) && t.get("planId").is_none();
+  let holds_head = at.blocks == 0 && all.get(at.turns).is_some_and(typed);
+  let lead = (!holds_head).then(|| (0..at.turns).rev().find(|&i| typed(&all[i]))).flatten();
   let turns = v["turns"].as_array_mut().unwrap();
   turns.drain(..at.turns);
   if at.blocks > 0 {
@@ -153,6 +158,9 @@ fn windowed(whole: &Value, at: Earlier) -> Value {
   }
   if !at.is_whole() {
     v["earlier"] = json!({ "turns": at.turns, "blocks": at.blocks });
+    if let Some(i) = lead {
+      v["earlier"]["prompt"] = json!({ "index": i, "turn": all[i] });
+    }
   }
   v
 }
