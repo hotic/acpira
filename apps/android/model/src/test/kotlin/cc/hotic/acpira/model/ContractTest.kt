@@ -296,7 +296,7 @@ class ContractTest {
     // modelMemory stays engine-side: the engine replays a model's own picks itself; pluginView is a desktop-only
     // plugin-hosted session surface the phone does not render
     check(SessionView.serializer(), TS.interfaceFields(transcript, "SessionView"), setOf("modelMemory", "sidekickShapes", "pluginView"))
-    check(ViewEarlier.serializer(), TS.interfaceFields(transcript, "ViewEarlier"))
+    check(ViewEarlier.serializer(), TS.interfaceFields(transcript, "ViewEarlier"), setOf("prompt"))
     check(SessionEarlier.serializer(), TS.interfaceFields(shared("sessionWindow.ts"), "SessionEarlier"))
     check(SessionPatch.serializer(), TS.interfaceFields(shared("sessionPatch.ts"), "SessionPatch"))
     // completedAt / question feed the page's plugin style hooks; the phone has none

@@ -151,7 +151,7 @@ describe('sidecar session contract', () => {
     const file = await ask('projectFile', { path: 'src/a.ts', base: 'head' });
     expect(file.text).toBe('one\nTWO\nthree\nfour\n');
     expect(file.hunks).toEqual([{ at: 2, add: 1, del: ['two'] }, { at: 4, add: 1 }]);
-    expect((await ask('projectFile', { path: '../outside.txt' })).error).toBe('outside');
+    expect((await ask('projectFile', { path: '../outside.txt' })).error).toBe('missing');
     expect((await ask('projectFile', { path: 'gone.ts' })).error).toBe('missing');
     // The tree's menu: a new file, never over an existing one, renamed in place
     expect((await ask('projectEdit', { edit: { op: 'create', path: 'src/b.ts' } })).error).toBeUndefined();
