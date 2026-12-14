@@ -146,6 +146,11 @@ export function isWaiting(n: SubagentSummary): boolean {
   return (n.permissions ?? []).length > 0 || n.question !== undefined;
 }
 
+/** isIdle: an alive child parked on its board, unless it is waiting for a decision of its own */
+export function isIdle(n: SubagentSummary): boolean {
+  return n.state === 'running' && n.idle === true && !isWaiting(n);
+}
+
 export function subagentTitle(n: SubagentSummary): string {
   return n.title ?? n.role ?? t('subagents.untitled');
 }

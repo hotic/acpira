@@ -249,6 +249,8 @@ export interface SubagentSummary {
   task?: string;
   role?: string;
   state: string;
+  /** Alive child parked waiting for work; pending cards take precedence in the client */
+  idle?: boolean;
   announcedAt: number;
   endedAt?: number;
   model?: string;

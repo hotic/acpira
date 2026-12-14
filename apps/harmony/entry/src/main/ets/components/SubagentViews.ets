@@ -1,7 +1,7 @@
 import { Metrics, WebMetrics, WebType } from '../design/Tokens';
 import { Block, SubagentSummary } from '../wire/Blocks';
 import {
-  isSidekick, isWaiting, rootRows, secondLine, SidekickModels, statusLabel, subagentElapsed, subagentMeta, subagentTitle
+  isIdle, isSidekick, isWaiting, rootRows, secondLine, SidekickModels, statusLabel, subagentElapsed, subagentMeta, subagentTitle
 } from '../logic/Subagents';
 import { tp } from '../logic/Folding';
 import { Lucide } from './Glyphs';
@@ -24,14 +24,29 @@ function statusInk(n: SubagentSummary): ResourceColor {
 /** A node's identity for a ForEach key: what its row (or a sidekick's relay) would show differently */
 function nodeSig(n: SubagentSummary): string {
   const steps = (n.steps ?? []).map((b: Block) => `${b.id ?? ''}.${b.status ?? ''}.${b.endedAt ?? ''}`).join(',');
-  return `${n.id}:${n.state}:${n.endedAt ?? ''}:${(n.activity ?? '').length}:${(n.result ?? '').length}:` +
+  return `${n.id}:${n.state}:${n.idle === true}:${n.endedAt ?? ''}:${(n.activity ?? '').length}:${(n.result ?? '').length}:` +
     `${(n.permissions ?? []).length}:${n.question !== undefined}:${n.model ?? ''}:${(n.title ?? '').length}:` +
     `${n.toolCount ?? 0}:${n.harness?.round ?? ''}:${steps}`;
 }
 
+/** The quiet three-centre-bead mark for a running child parked on its board */
+@ComponentV2
+struct SubagentIdleMark {
+  build() {
+    Row({ space: WebMetrics.subagentIdleGap }) {
+      Circle().width(WebMetrics.subagentIdleDot).height(WebMetrics.subagentIdleDot).fill($r('app.color.fg3'))
+      Circle().width(WebMetrics.subagentIdleDot).height(WebMetrics.subagentIdleDot).fill($r('app.color.fg3'))
+      Circle().width(WebMetrics.subagentIdleDot).height(WebMetrics.subagentIdleDot).fill($r('app.color.fg3'))
+    }
+    .width(WebMetrics.lead)
+    .height(WebMetrics.lead)
+    .justifyContent(FlexAlign.Center)
+  }
+}
+
 /**
  * icons.tsx stateIcon: a pending card outranks the state, as that is what the child is blocked on; a running child
- * shows the working ring
+ * shows the working ring unless it is parked on its board
  */
 @ComponentV2
 struct SubagentStateIcon {
@@ -44,7 +59,11 @@ struct SubagentStateIcon {
       } else if (this.node.question !== undefined) {
         Lucide({ name: 'messageCircleQuestion', tint: $r('app.color.warn'), extent: WebMetrics.icon, weight: WebMetrics.strokeIcon })
       } else if (this.node.state === 'running') {
-        Orb()
+        if (isIdle(this.node)) {
+          SubagentIdleMark()
+        } else {
+          Orb()
+        }
       } else if (this.node.state === 'completed') {
         Lucide({ name: 'check', tint: $r('app.color.fg2'), extent: WebMetrics.icon, weight: WebMetrics.strokeIcon })
       } else if (this.node.state === 'failed') {
@@ -119,13 +138,15 @@ export struct SubagentRow {
             .fontColor(statusInk(this.node))
             .maxLines(1)
             .flexShrink(0)
-          Text(this.elapsed())
-            .fontSize(WebType.text3)
-            .lineHeight(WebType.text3Line)
-            .fontColor($r('app.color.fg3'))
-            .fontFeature('"tnum" on')
-            .maxLines(1)
-            .flexShrink(0)
+          if (!isIdle(this.node)) {
+            Text(this.elapsed())
+              .fontSize(WebType.text3)
+              .lineHeight(WebType.text3Line)
+              .fontColor($r('app.color.fg3'))
+              .fontFeature('"tnum" on')
+              .maxLines(1)
+              .flexShrink(0)
+          }
         }
         .width('100%')
         if (this.detail().length > 0) {

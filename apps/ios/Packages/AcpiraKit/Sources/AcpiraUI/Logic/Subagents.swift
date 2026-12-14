@@ -180,11 +180,15 @@ private enum PlainLinePatterns {
 /// isWaiting: the child is blocked on a card of its own
 func isWaiting(_ node: SubagentSummary) -> Bool { !(node.permissions ?? []).isEmpty || node.question != nil }
 
-/// countsLabel: tallies like "2 running, 1 waiting, 3 done"; a node waiting on a card counts in both buckets. Joined
-/// with the locale's list separator rather than the web's " · "
+/// isIdle: an alive child parked on its board, unless it is waiting for a decision of its own
+func isIdle(_ node: SubagentSummary) -> Bool { node.state == .running && node.idle == true && !isWaiting(node) }
+
+/// countsLabel: tallies like "2 running, 1 standby, 1 waiting, 3 done"; a node waiting on a card counts in both
+/// buckets. Joined with the locale's list separator rather than the web's " · "
 func countsLabel(_ nodes: [SubagentSummary]) -> String {
   let buckets: [(String, Int)] = [
-    ("subagents.running", nodes.filter { $0.state == .running }.count),
+    ("subagents.running", nodes.filter { $0.state == .running && !isIdle($0) }.count),
+    ("subagents.idle", nodes.filter(isIdle).count),
     ("subagents.waiting", nodes.filter(isWaiting).count),
     ("subagents.completed", nodes.filter { $0.state == .completed }.count),
     ("subagents.failed", nodes.filter { $0.state == .failed }.count),

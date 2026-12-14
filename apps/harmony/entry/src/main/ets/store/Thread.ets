@@ -47,7 +47,7 @@ function sameHarness(a: SubagentHarness | undefined, b: SubagentHarness | undefi
 function sameSubagent(a: SubagentSummary, b: SubagentSummary): boolean {
   // Structured card payloads are opaque here. A new payload must reach the row even when the summary is unchanged.
   return a === b || (a.id === b.id && a.parentId === b.parentId && a.turnIndex === b.turnIndex && a.title === b.title &&
-    a.task === b.task && a.role === b.role && a.state === b.state && a.announcedAt === b.announcedAt &&
+    a.task === b.task && a.role === b.role && a.state === b.state && a.idle === b.idle && a.announcedAt === b.announcedAt &&
     a.endedAt === b.endedAt && a.model === b.model && a.activity === b.activity && a.result === b.result &&
     a.toolCount === b.toolCount && a.permissions === b.permissions && a.question === b.question && a.steps === b.steps &&
     sameHarness(a.harness, b.harness));

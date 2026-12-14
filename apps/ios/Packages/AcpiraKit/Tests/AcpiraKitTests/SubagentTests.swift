@@ -99,6 +99,14 @@ private let permission = #","permissions":[{"type":"permission","id":"p1","title
     #expect(countsLabel([]) == "")
   }
 
+  @Test func parkedChildrenHaveTheirOwnBucketAndWaitingWins() {
+    let idle = node("idle", #","idle":true"#)
+    let waiting = node("waiting", permission + #","idle":true"#)
+    #expect(isIdle(idle))
+    #expect(!isIdle(waiting))
+    #expect(countsLabel([idle, waiting]) == "1 运行中、1 待命、1 待处理")
+  }
+
   @Test func aPendingCardBeatsTheState() {
     #expect(statusLabel(node("a", permission)) == "等待批准")
     #expect(statusLabel(node("a", #","question":{"type":"question","id":"q1","questions":[]}"#)) == "等待你的回答")

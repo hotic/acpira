@@ -58,6 +58,7 @@ import cc.hotic.acpira.logic.breadcrumb
 import cc.hotic.acpira.logic.commandDuration
 import cc.hotic.acpira.logic.descendantCount
 import cc.hotic.acpira.logic.elapsedText
+import cc.hotic.acpira.logic.isIdle
 import cc.hotic.acpira.logic.isSidekick
 import cc.hotic.acpira.logic.isWaiting
 import cc.hotic.acpira.logic.rootRows
@@ -158,7 +159,9 @@ fun SubagentRow(node: SubagentSummary, descendants: Boolean = true, modifier: Mo
         TitleLine(title, metaParts(node, title, below), Modifier.weight(1f).alignByBaseline())
         Row(Modifier.alignByBaseline(), horizontalArrangement = Arrangement.spacedBy(Metrics.s2)) {
           Meta(status, statusInk(node), Modifier.alignByBaseline())
-          SubagentElapsed(node, Modifier.alignByBaseline())
+          if (!isIdle(node)) {
+            SubagentElapsed(node, Modifier.alignByBaseline())
+          }
         }
       }
       detail?.let { Text(it, style = WebType.text3, color = Palette.fg3, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -353,7 +356,8 @@ fun SubagentStateIcon(node: SubagentSummary, modifier: Modifier = Modifier) {
     when {
       !node.permissions.isNullOrEmpty() -> Glyph("hand", Palette.warn)
       node.question != null -> Glyph("messageCircleQuestion", Palette.warn)
-      node.state == SubagentState.running || node.state == SubagentState.completed -> SubagentMark(node.state == SubagentState.completed)
+      node.state == SubagentState.running || node.state == SubagentState.completed ->
+        SubagentMark(done = node.state == SubagentState.completed, idle = node.idle == true)
       node.state == SubagentState.failed -> Glyph("triangleAlert", Palette.danger)
       node.state == SubagentState.cancelled -> Glyph("x", ink)
       else -> Glyph("unplug", ink)
@@ -368,17 +372,24 @@ fun SubagentStateIcon(node: SubagentSummary, modifier: Modifier = Modifier) {
  * stand still, every bead shown
  */
 @Composable
-fun SubagentMark(done: Boolean) {
+fun SubagentMark(done: Boolean, idle: Boolean = false) {
   val motion = LocalMotion.current
   val ink = LocalContentColor.current
   val fg = Palette.fg1
+  val idleInk = Palette.fg3
   // When the child completed in front of the reader (frame seconds); null: no finish to play
   var finishedAt by remember { mutableStateOf<Double?>(null) }
   var was by remember { mutableStateOf(done) }
+  var wasIdle by remember { mutableStateOf(idle) }
+  var finishedFromIdle by remember { mutableStateOf(false) }
   if (was != done) {
-    if (!was && done && motion) finishedAt = System.nanoTime() / NANOS
+    if (!was && done && motion) {
+      finishedFromIdle = wasIdle
+      finishedAt = System.nanoTime() / NANOS
+    }
     was = done
   }
+  if (wasIdle != idle) wasIdle = idle
   LaunchedEffect(finishedAt) {
     if (finishedAt == null) return@LaunchedEffect
     delay((SubagentMotion.finish * 1000).toLong())
@@ -390,13 +401,19 @@ fun SubagentMark(done: Boolean) {
     Glyph("check", ink)
     return
   }
-  val time = rememberFrameSeconds(paused = !motion)
-  Canvas(Modifier.size(SubagentMetrics.mark)) {
-    val now = time.value
-    when {
-      started != null -> MarkPainter.finish(this, now - started, started, fg, ink)
-      motion -> MarkPainter.bars(this, now, fg)
-      else -> MarkPainter.bars(this, null, fg)
+  if (idle && !done) {
+    Canvas(Modifier.size(SubagentMetrics.mark)) {
+      MarkPainter.bars(this, null, idleInk, idle = true)
+    }
+  } else {
+    val time = rememberFrameSeconds(paused = !motion)
+    Canvas(Modifier.size(SubagentMetrics.mark)) {
+      val now = time.value
+      when {
+        started != null -> MarkPainter.finish(this, now - started, started, fg, ink, fromIdle = finishedFromIdle)
+        motion -> MarkPainter.bars(this, now, fg)
+        else -> MarkPainter.bars(this, null, fg)
+      }
     }
   }
 }
@@ -422,11 +439,12 @@ private object MarkPainter {
   /** Bar i's place in the loop at [time]: each bar runs a third of a loop ahead of the one before it */
   fun phase(i: Int, time: Double): Double = ((time + i * SubagentMotion.barStagger) / SubagentMotion.loop).mod(1.0)
 
-  /** The running bars at [time]; null stands them still with every bead shown */
-  fun bars(scope: DrawScope, time: Double?, ink: Color) = with(scope) {
+  /** The running bars at [time]; null stands them still with every bead shown. An idle mark keeps only the centres. */
+  fun bars(scope: DrawScope, time: Double?, ink: Color, idle: Boolean = false) = with(scope) {
     val s = size.width / 24f
     barX.forEachIndexed { i, x ->
       for (k in beads) {
+        if (idle && k != 0) continue
         val o = time?.let { opacity(abs(k), phase(i, it)) } ?: 1f
         val r = SubagentMetrics.beadR * (if (k == 0) 1f else 0.4f + 0.6f * o) * s
         drawCircle(ink.copy(alpha = ink.alpha * o), r, Offset(x * s, (12 + k * pitch) * s))
@@ -435,7 +453,7 @@ private object MarkPainter {
   }
 
   /** The finish, [e] seconds in; the loop is frozen where it stood at [startedAt] */
-  fun finish(scope: DrawScope, e: Double, startedAt: Double, ink: Color, rest: Color) = with(scope) {
+  fun finish(scope: DrawScope, e: Double, startedAt: Double, ink: Color, rest: Color, fromIdle: Boolean = false) = with(scope) {
     val s = size.width / 24f
     val scale = SubagentMetrics.checkScale
     val vertex = check.map { (12 + (it.first - 12) * scale) to (12 + (it.second - 12) * scale) }
@@ -452,7 +470,7 @@ private object MarkPainter {
         val cx = x + (vertex[i].first - x) * moved
         val cy = 12 + (vertex[i].second - 12) * moved
         for (k in beads) {
-          val start = opacity(abs(k), phase(i, startedAt))
+          val start = if (fromIdle) 0f else opacity(abs(k), phase(i, startedAt))
           // Outer beads slide into the centre and vanish; the centre bead is the point that lands on the vertex
           val o = ((if (k == 0) 1f else start * (1 - pulled)) * barsAlpha).coerceIn(0f, 1f)
           val r = SubagentMetrics.beadR * (if (k == 0) 1f else (0.4f + 0.6f * start) * (1 - pulled) + 0.4f * pulled) * s

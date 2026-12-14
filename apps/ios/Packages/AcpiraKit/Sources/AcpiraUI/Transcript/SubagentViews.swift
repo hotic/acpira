@@ -104,7 +104,9 @@ struct SubagentRow: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           HStack(alignment: .firstTextBaseline, spacing: Metrics.s2) {
             Meta(status, ink: statusInk(node))
-            SubagentElapsed(node: node)
+            if !isIdle(node) {
+              SubagentElapsed(node: node)
+            }
           }
           .fixedSize()
         }
@@ -291,7 +293,7 @@ struct SubagentStateIcon: View {
     } else if node.question != nil {
       Icon(.messageCircleQuestion, size: WebMetrics.icon).foregroundStyle(Palette.warn)
     } else if node.state == .running || node.state == .completed {
-      SubagentMark(done: node.state == .completed)
+      SubagentMark(done: node.state == .completed, idle: node.idle == true)
     } else if node.state == .failed {
       Icon(.triangleAlert, size: WebMetrics.icon).foregroundStyle(Palette.danger)
     } else if node.state == .cancelled {
@@ -308,10 +310,12 @@ struct SubagentStateIcon: View {
 /// off the bars stand still, every bead shown, as the web's kill switch leaves them
 struct SubagentMark: View {
   let done: Bool
+  var idle = false
   @Environment(\.motionEnabled) private var motion
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// When the child completed in front of the reader; nil: no finish to play
   @State private var finishedAt: Date?
+  @State private var finishedFromIdle = false
 
   var body: some View {
     let animate = motion && !reduceMotion
@@ -319,6 +323,9 @@ struct SubagentMark: View {
       if done && finishedAt == nil {
         // The settled ✓ at --icon in the slot, in the row's quiet ink like every other Check
         Icon(.check, size: WebMetrics.icon)
+      } else if idle && !done {
+        // A parked worker rests on the three centre beads, in quiet ink and without a clock.
+        Canvas { ctx, size in MarkPainter.bars(&ctx, size: size, at: nil, ink: Palette.fg3, idle: true) }
       } else if !animate {
         Canvas { ctx, size in MarkPainter.bars(&ctx, size: size, at: nil) }
       } else {
@@ -327,7 +334,7 @@ struct SubagentMark: View {
             let now = context.date.timeIntervalSinceReferenceDate
             if let finishedAt {
               MarkPainter.finish(&ctx, size: size, elapsed: context.date.timeIntervalSince(finishedAt),
-                                 startedAt: finishedAt.timeIntervalSinceReferenceDate)
+                                 startedAt: finishedAt.timeIntervalSinceReferenceDate, fromIdle: finishedFromIdle)
             } else {
               MarkPainter.bars(&ctx, size: size, at: now)
             }
@@ -338,7 +345,10 @@ struct SubagentMark: View {
     .frame(width: WebMetrics.subagentMark, height: WebMetrics.subagentMark)
     .accessibilityHidden(true)
     .onChange(of: done) { was, now in
-      if !was && now && animate { finishedAt = .now }
+      if !was && now && animate {
+        finishedFromIdle = idle
+        finishedAt = .now
+      }
     }
     .task(id: finishedAt) {
       guard finishedAt != nil else { return }
@@ -374,22 +384,23 @@ private enum MarkPainter {
     ((time + Double(i) * Motion.subagentBarStagger) / Motion.subagentLoop).truncatingRemainder(dividingBy: 1)
   }
 
-  /// The running bars at `time`; nil stands them still with every bead shown
-  static func bars(_ ctx: inout GraphicsContext, size: CGSize, at time: Double?) {
+  /// The running bars at `time`; nil stands them still with every bead shown. An idle mark keeps only the centres.
+  static func bars(_ ctx: inout GraphicsContext, size: CGSize, at time: Double?, ink: Color = Palette.fg1, idle: Bool = false) {
     let s = size.width / 24
     for (i, x) in barX.enumerated() {
       for k in beads {
+        if idle && k != 0 { continue }
         let o = time.map { opacity(ring: abs(k), phase: phase(i, $0)) } ?? 1
         let r = beadR * (k == 0 ? 1 : 0.4 + 0.6 * o) * s
         let c = CGPoint(x: x * s, y: (12 + Double(k) * pitch) * s)
         ctx.fill(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
-                 with: .color(Palette.fg1.opacity(o)))
+                 with: .color(ink.opacity(o)))
       }
     }
   }
 
   /// The finish, `elapsed` seconds in; the loop is frozen where it stood at `startedAt`
-  static func finish(_ ctx: inout GraphicsContext, size: CGSize, elapsed e: Double, startedAt: Double) {
+  static func finish(_ ctx: inout GraphicsContext, size: CGSize, elapsed e: Double, startedAt: Double, fromIdle: Bool = false) {
     let s = size.width / 24
     let scale = Double(WebMetrics.subagentCheckScale)
     let vertex = check.map { (12 + ($0.0 - 12) * scale, 12 + ($0.1 - 12) * scale) }
@@ -406,7 +417,7 @@ private enum MarkPainter {
       let moved = easeOut(clamp((e - Double(i) * lag) / gather))
       let cx = x + (vertex[i].0 - x) * moved, cy = 12 + (vertex[i].1 - 12) * moved
       for k in beads {
-        let start = opacity(ring: abs(k), phase: phase(i, startedAt))
+        let start = fromIdle ? 0 : opacity(ring: abs(k), phase: phase(i, startedAt))
         // Outer beads slide into the centre and vanish; the centre bead is the point that lands on the vertex
         let o = (k == 0 ? 1 : start * (1 - pulled)) * barsAlpha
         let r = beadR * (k == 0 ? 1 : (0.4 + 0.6 * start) * (1 - pulled) + 0.4 * pulled) * s

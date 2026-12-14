@@ -462,6 +462,8 @@ export class WebMetrics {
   static readonly indent: number = WebMetrics.icon + WebMetrics.rowGap;
   /** A summoned child's mark slot, the CLI badge on its corner and how far the badge sits outside the slot (subagents.css) */
   static readonly subagentMark: number = 20;
+  static readonly subagentIdleDot: number = 2;
+  static readonly subagentIdleGap: number = 4;
   static readonly subagentBadge: number = 11;
   static readonly subagentBadgeInset: number = -3;
   /** Rows a sidekick relay's step window holds (the engine sends as many steps) and the fade over its top on overflow */

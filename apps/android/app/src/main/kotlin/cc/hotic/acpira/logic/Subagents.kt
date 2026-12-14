@@ -192,13 +192,17 @@ private object PlainLine {
 /** isWaiting: the child is blocked on a card of its own */
 fun isWaiting(node: SubagentSummary): Boolean = !node.permissions.isNullOrEmpty() || node.question != null
 
+/** isIdle: an alive child parked on its board, unless it is waiting for a decision of its own */
+fun isIdle(node: SubagentSummary): Boolean = node.state == SubagentState.running && node.idle == true && !isWaiting(node)
+
 /**
- * countsLabel: tallies like "2 running, 1 waiting, 3 done"; a node waiting on a card counts in both buckets. Joined with
- * the locale's list separator rather than the web's " · "
+ * countsLabel: tallies like "2 running, 1 standby, 1 waiting, 3 done"; a node waiting on a card counts in both buckets.
+ * Joined with the locale's list separator rather than the web's " · "
  */
 fun countsLabel(nodes: List<SubagentSummary>): String {
   val buckets = listOf(
-    "subagents.running" to nodes.count { it.state == SubagentState.running },
+    "subagents.running" to nodes.count { it.state == SubagentState.running && !isIdle(it) },
+    "subagents.idle" to nodes.count(::isIdle),
     "subagents.waiting" to nodes.count(::isWaiting),
     "subagents.completed" to nodes.count { it.state == SubagentState.completed },
     "subagents.failed" to nodes.count { it.state == SubagentState.failed },

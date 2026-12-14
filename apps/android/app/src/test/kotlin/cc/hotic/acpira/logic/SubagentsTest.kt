@@ -18,11 +18,11 @@ import kotlin.test.assertTrue
  * which only the app's assets carry)
  */
 class SubagentsTest {
-  private fun node(id: String, parent: String? = null, turn: Int = 1, state: String = "running"): SubagentSummary {
+  private fun node(id: String, parent: String? = null, turn: Int = 1, state: String = "running", extra: String = ""): SubagentSummary {
     val p = parent?.let { ""","parentId":"$it"""" } ?: ""
     return WireJson.decodeFromString(
       SubagentSummary.serializer(),
-      """{"id":"$id"$p,"turnIndex":$turn,"visibility":"session","state":"$state","stateSource":"agent","announcedAt":1000}""",
+      """{"id":"$id"$p,"turnIndex":$turn,"visibility":"session","state":"$state","stateSource":"agent","announcedAt":1000$extra}""",
     )
   }
 
@@ -75,6 +75,11 @@ class SubagentsTest {
     val flat = flattenTree(all)
     assertEquals(listOf("a", "b", "c", "o", "x", "y"), flat.map { it.first.id })
     assertEquals(listOf(0, 1, 2, 0, 0, 1), flat.map { it.second })
+  }
+
+  @Test fun parkedChildIsIdleOnlyWhileRunning() {
+    assertTrue(isIdle(node("idle", extra = ""","idle":true""")))
+    assertTrue(!isIdle(node("done", state = "completed", extra = ""","idle":true""")))
   }
 
   @Test fun followingAnotherChildEndsThePreviousOneFirst() {
