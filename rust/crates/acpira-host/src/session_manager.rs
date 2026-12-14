@@ -320,6 +320,8 @@ struct State {
   was_waiting: HashSet<String>,
   settle_seq: HashMap<String, u64>,
   prefs: SessionPrefs,
+  // Local edits awaiting the file lock, in the order they were applied here.
+  prefs_edits: Vec<agents::PrefsEdit>,
   /// Pre-tidied `Arc<ModelShapes>` per agent, invalidated whenever `prefs.model_shapes` changes.
   shapes_cache: HashMap<String, Arc<acpira_shared::model_shapes::ModelShapes>>,
   /// Shared `Arc<ModelMemory>` per agent, invalidated whenever `prefs.model_memory` changes.
@@ -490,6 +492,7 @@ impl SessionManager {
           was_waiting: HashSet::new(),
           settle_seq: HashMap::new(),
           prefs: SessionPrefs::default(),
+          prefs_edits: Vec::new(),
           shapes_cache: HashMap::new(),
           memory_cache: HashMap::new(),
           change_memo: HashMap::new(),

@@ -134,6 +134,7 @@ impl BusPeer for SessionManager {
     tokio::spawn(async move {
       match what.as_str() {
         "unread" => me.reload_unread().await,
+        "prefs" => me.sync_prefs().await,
         "categories" => me.sync_categories().await,
         "index" => me.sync_index().await,
         other => {

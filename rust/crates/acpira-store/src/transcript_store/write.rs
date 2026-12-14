@@ -128,9 +128,10 @@ impl TranscriptStore {
     if let Some(chain) = chain {
       let guard = chain.lock().await;
       let rows = self.saves.lock().remove(id);
+      let file_hash = self.file_hashes.lock().remove(id);
       let names = self.texts.lock().remove(id);
       drop(guard);
-      drop((rows, names));
+      drop((rows, file_hash, names));
     }
   }
 
@@ -168,12 +169,12 @@ impl TranscriptStore {
       (self.log)(&format!("session {id}: deleted by another window, not written back"));
       return Ok(());
     }
-    match self.database().filter(|_| !Self::files_mode()) {
+    let wrote = match self.database().filter(|_| !Self::files_mode()) {
       Some(db) => self.write_rows(db, &id, &path, on_disk, &source, full).await?,
-      None => self.write_file(&id, &path, on_disk.is_some(), &source).await?,
-    }
+      None => self.write_file(&id, &path, on_disk, &source).await?,
+    };
     self.state.lock().known.insert(id.clone());
-    if self.on_change.read().is_some() {
+    if wrote && self.on_change.read().is_some() {
       self.changed(&id, RecordChange::Written { cwd: &source.record_cwd() });
     }
     Ok(())
@@ -194,13 +195,14 @@ impl TranscriptStore {
     Ok(())
   }
 
-  /// The whole record as one file: the backend of a store without a database, and of `ACPIRA_STORE=files`
-  async fn write_file(&self, id: &str, path: &Path, exists: bool, source: &Arc<dyn RecordSource>) -> Result<()> {
+  /// The whole record as one file: the backend of a store without a database, and of `ACPIRA_STORE=files`.
+  /// Returns whether any disk write occurred.
+  async fn write_file(&self, id: &str, path: &Path, on_disk: Option<FileStamp>, source: &Arc<dyn RecordSource>) -> Result<bool> {
     if self.state.lock().stale.contains(id) {
       return Err(anyhow!("session {id}: its transcript is kept in {}, which could not be opened; not written, so the newer transcript there is not replaced", crate::db::DB_FILE));
     }
     // A stub this store never loaded (a record handed in from elsewhere) has its body in the database too
-    if exists && self.database().is_none() && !self.db.lock().quarantined && !self.state.lock().plain.contains(id) {
+    if on_disk.is_some() && self.database().is_none() && !self.db.lock().quarantined && !self.state.lock().plain.contains(id) {
       if fs::read(path).await.is_ok_and(|raw| migration::is_stub(&raw)) {
         return Err(anyhow!("session {id}: its transcript is kept in {}, which could not be opened; not written", crate::db::DB_FILE));
       }
@@ -208,31 +210,48 @@ impl TranscriptStore {
     }
     let known = self.texts.lock().entry(id.to_owned()).or_default().clone();
     let (bytes, texts) = collect_text_blobs(diff_texts::sink(known.clone(), self.dir.join(id)), || source.record_json());
+    let stored_texts = !texts.is_empty();
     self.store_texts(id, &known, texts).await?;
+    let hash = crate::record::row_hash(&bytes);
     // `ACPIRA_STORE=files` with the database open: a body it holds moves back to its file with this write
     let key = id.to_owned();
     if self.db_call(move |db| db.body_location(&key)).await?.flatten() == Some(BodyLocation::Database) {
       let summary = serde_json::from_slice::<SessionRecord>(&bytes)?.summary();
-      return self.write_whole(id, &bytes, summary).await;
+      self.write_whole(id, &bytes, summary).await?;
+      if let Some(stamp) = file_stamp(path).await {
+        self.file_hashes.lock().insert(id.to_owned(), (hash, stamp));
+      }
+      return Ok(true);
     }
-    write_atomic(path, &bytes, None).await
+    if let Some(disk_stamp) = on_disk
+      && self.file_hashes.lock().get(id).is_some_and(|&(prev_hash, prev_stamp)| prev_hash == hash && prev_stamp == disk_stamp)
+    {
+      return Ok(stored_texts);
+    }
+    write_atomic(path, &bytes, None).await?;
+    if let Some(stamp) = file_stamp(path).await {
+      self.file_hashes.lock().insert(id.to_owned(), (hash, stamp));
+    }
+    Ok(true)
   }
 
   /// A database save: the pieces that changed go to their rows in one transaction, then the compatibility stub follows
   /// when it is due. The body is committed first, so a failure afterwards leaves a complete file or a stale stub, both
-  /// of which the next save repairs
-  async fn write_rows(&self, db: Arc<SessionDb>, id: &str, path: &Path, on_disk: Option<FileStamp>, source: &Arc<dyn RecordSource>, full: bool) -> Result<()> {
+  /// of which the next save repairs. Returns whether any disk write occurred.
+  async fn write_rows(&self, db: Arc<SessionDb>, id: &str, path: &Path, on_disk: Option<FileStamp>, source: &Arc<dyn RecordSource>, full: bool) -> Result<bool> {
     let known = self.texts.lock().entry(id.to_owned()).or_default().clone();
     // Out of its slot while the save runs: a failure leaves the slot empty, and the next save reads the stored hashes again
     let mut cache = self.saves.lock().insert(id.to_owned(), None).flatten().unwrap_or_default();
     let mut full = full;
-    let parts = loop {
+    let mut stored_texts = false;
+    let (parts, stats) = loop {
       let skip = if full { HashMap::new() } else { cache.known() };
       let (source_bg, known_bg, dir_bg) = (source.clone(), known.clone(), self.dir.join(id));
       let (parts, texts) = tokio::task::spawn_blocking(move || {
         collect_text_blobs(diff_texts::sink(known_bg, dir_bg), || source_bg.record_parts(&skip, full))
       })
       .await?;
+      stored_texts |= !texts.is_empty();
       self.store_texts(id, &known, texts).await?;
       let (saving, key) = (db.clone(), id.to_owned());
       let (saved, parts, back) = tokio::task::spawn_blocking(move || {
@@ -242,7 +261,7 @@ impl TranscriptStore {
       .await?;
       cache = back;
       match saved? {
-        Saved::Done(_) => break parts,
+        Saved::Done(stats) => break (parts, stats),
         Saved::NeedsFull if !full => full = true,
         Saved::NeedsFull => return Err(anyhow!("session {id}: the row store asked for more than the whole record")),
       }
@@ -253,13 +272,15 @@ impl TranscriptStore {
     }
     self.state.lock().stale.remove(id);
     let grown = self.stub_stale.lock().remove(id);
+    let db_changed = stats.changed > 0 || stats.deleted > 0 || stats.summary_changed;
     if db.stubless() {
       // No compatibility file in this store: a whole record that was there (an older engine's, a revert, a copy) is in
       // the rows just committed
       if on_disk.is_some() {
         rm_confined(&self.dir, &format!("{id}.json"), false).await;
+        return Ok(true);
       }
-      return Ok(());
+      return Ok(db_changed || stored_texts);
     }
     let due = match self.stubs.lock().get(id) {
       None => true,
@@ -270,8 +291,9 @@ impl TranscriptStore {
         // Whatever the stub had to tell is still owed
         self.stubs.lock().remove(id);
       })?;
+      return Ok(true);
     }
-    Ok(())
+    Ok(db_changed || stored_texts)
   }
 
   /// The small record an older engine reads in place of a database body (`migration::stub`). One written over a whole

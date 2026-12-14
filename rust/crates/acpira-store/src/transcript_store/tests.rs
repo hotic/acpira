@@ -769,3 +769,58 @@ async fn a_list_edit_an_older_engine_made_on_the_stub_is_kept() {
   assert_eq!(s.database().unwrap().load_record("renamed").unwrap().unwrap().title, "renamed by an old engine");
   assert!(!migration::rewritten(&std::fs::read(&path).unwrap()));
 }
+
+#[tokio::test]
+async fn unchanged_saves_skip_redundant_file_rewrites_and_change_hooks() {
+  // 1. SQLite backend: saving identical content skips redundant `RecordChange::Written` hooks
+  let db_dir = tempfile::tempdir().unwrap();
+  let db_store = store(db_dir.path());
+  let db_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let w = db_writes.clone();
+  db_store.set_change_hook(Arc::new(move |_, change| {
+    if matches!(change, RecordChange::Written { .. }) {
+      w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+  }));
+  let mut rec = record("same-db", "2026-01-01T00:00:00.000Z");
+  db_store.flush(Arc::new(rec.clone())).await.unwrap();
+  db_store.flush(Arc::new(rec.clone())).await.unwrap();
+  assert_eq!(db_writes.load(std::sync::atomic::Ordering::SeqCst), 1, "unchanged SQLite save should not re-emit Written");
+  rec.title = "updated".into();
+  db_store.flush(Arc::new(rec)).await.unwrap();
+  assert_eq!(db_writes.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+  // 2. File fallback backend: saving identical bytes skips `write_atomic` (preserves inode/mtime) and `Written`
+  let file_dir = tempfile::tempdir().unwrap();
+  std::fs::create_dir(file_dir.path().join(crate::db::DB_FILE)).unwrap();
+  let file_store = store(file_dir.path());
+  assert!(file_store.database().is_none());
+  let file_writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let w = file_writes.clone();
+  file_store.set_change_hook(Arc::new(move |_, change| {
+    if matches!(change, RecordChange::Written { .. }) {
+      w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+  }));
+  let mut frec = record("same-file", "2026-01-01T00:00:00.000Z");
+  let path = file_dir.path().join("same-file.json");
+  file_store.flush(Arc::new(frec.clone())).await.unwrap();
+  let first_meta = std::fs::metadata(&path).unwrap();
+  file_store.flush(Arc::new(frec.clone())).await.unwrap();
+  let second_meta = std::fs::metadata(&path).unwrap();
+  assert_eq!(file_writes.load(std::sync::atomic::Ordering::SeqCst), 1, "unchanged file save must skip atomic rewrite");
+  assert_eq!(first_meta.modified().ok(), second_meta.modified().ok());
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(first_meta.ino(), second_meta.ino(), "atomic rename must not run for identical bytes");
+  }
+  // External edit invalidates the cached stamp even if the next save writes the original bytes back
+  std::fs::write(&path, b"{\"id\":\"same-file\",\"other\":true}").unwrap();
+  file_store.flush(Arc::new(frec.clone())).await.unwrap();
+  assert_eq!(file_writes.load(std::sync::atomic::Ordering::SeqCst), 2);
+  assert_eq!(file_store.load("same-file").await.unwrap(), frec);
+  frec.title = "changed".into();
+  file_store.flush(Arc::new(frec)).await.unwrap();
+  assert_eq!(file_writes.load(std::sync::atomic::Ordering::SeqCst), 3);
+}

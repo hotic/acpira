@@ -301,3 +301,50 @@ async fn store_remove_purges_synced_builtin_agent_log() {
   assert!(!log_file.exists(), "storeRemove must purge the synced built-in agent log");
   assert!(!agent_dir.join("native-purge").exists(), "storeRemove must purge the built-in agent session dir");
 }
+
+#[tokio::test]
+async fn streaming_running_sessions_throttle_mid_turn_and_flush_promptly_when_idle() {
+  assert_eq!(stream_cooldown(Duration::from_secs(5), 512 * 1024), Duration::from_secs(30));
+  assert_eq!(stream_cooldown(Duration::from_secs(5), 2 * 1024 * 1024), Duration::from_secs(60));
+  assert_eq!(stream_cooldown(Duration::from_secs(5), 12 * 1024 * 1024), Duration::from_secs(120));
+
+  let dir = tempfile::tempdir().unwrap();
+  let root = dir.path();
+  let connections = Connections::new(root, root, Arc::new(|_| {}), None, Default::default());
+  let store = TranscriptStore::new(root.join("sessions"), Arc::new(|_| {}), None);
+  let mirror = HostMirror::with_batch(connections, store, root, Arc::new(|_| {}), Duration::from_secs(5));
+  let now = tokio::time::Instant::now();
+  let key = ("example-host".to_owned(), "s-stream".to_owned());
+  {
+    let mut st = mirror.state.lock();
+    st.synced.insert(
+      key.clone(),
+      Synced { helper_pid: 42, record_sha256: [1; 32], log_len: None, blobs: BTreeSet::new(), running: true },
+    );
+    st.stream_pushed.insert(key.clone(), (now, 2 * 1024 * 1024));
+  }
+  {
+    let st = mirror.state.lock();
+    let defer = mirror.stream_defer_until(&st, "example-host", "s-stream", Some(42), now + Duration::from_secs(10));
+    assert!(defer.is_some(), "mid-turn streaming upload should defer during cooldown");
+    assert!(
+      mirror.stream_defer_until(&st, "example-host", "s-stream", Some(42), now + Duration::from_secs(61)).is_none(),
+      "cooldown expiry should allow the next streaming snapshot"
+    );
+    assert!(
+      mirror.stream_defer_until(&st, "example-host", "s-stream", Some(99), now + Duration::from_secs(10)).is_none(),
+      "a reconnected helper pid must not stay deferred"
+    );
+  }
+  // Once `running` is false on the last synced copy (a new turn starting), start edge must not defer
+  mirror.state.lock().synced.get_mut(&key).unwrap().running = false;
+  assert!(mirror.stream_defer_until(&mirror.state.lock(), "example-host", "s-stream", Some(42), now + Duration::from_secs(1)).is_none());
+
+  // Calling `schedule_at` with an earlier instant pulls `due` forward (e.g. turn ends during streaming cooldown)
+  mirror.schedule_at(now + Duration::from_secs(60));
+  let initial_due = mirror.state.lock().due.unwrap();
+  mirror.schedule_at(now + Duration::from_secs(5));
+  let pulled_due = mirror.state.lock().due.unwrap();
+  assert!(pulled_due < initial_due, "an idle/end-of-turn schedule must pull the timer forward");
+  mirror.stop();
+}

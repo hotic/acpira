@@ -20,10 +20,7 @@ impl TranscriptStore {
 
   /// prefs.json is shared by every host: re-read under its lock and replace only the given agents' entries
   pub async fn save_prefs(&self, prefs: &SessionPrefs, agents: &[AgentId]) -> Result<SessionPrefs> {
-    self.ensure().await?;
-    let file = self.dir.join("prefs.json");
-    with_file_lock(&file, || async {
-      let mut disk = self.load_prefs().await;
+    self.update_prefs(|disk| {
       for agent in agents {
         if let Some(v) = prefs.last_settings.get(agent) {
           disk.last_settings.insert(agent.clone(), v.clone());
@@ -44,6 +41,16 @@ impl TranscriptStore {
           disk.model_memory.insert(agent.clone(), next);
         }
       }
+    }).await
+  }
+
+  /// Apply only the picks made here to the shared copy, preserving concurrent edits to the same agent.
+  pub async fn update_prefs(&self, edit: impl FnOnce(&mut SessionPrefs)) -> Result<SessionPrefs> {
+    self.ensure().await?;
+    let file = self.dir.join("prefs.json");
+    with_file_lock(&file, || async {
+      let mut disk = self.load_prefs().await;
+      edit(&mut disk);
       write_atomic(&file, serde_json::to_string_pretty(&disk)?.as_bytes(), None).await?;
       Ok(disk)
     })

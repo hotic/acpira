@@ -88,6 +88,7 @@ impl TranscriptStore {
       state.quarantined = true;
     }
     self.saves.lock().clear();
+    self.file_hashes.lock().clear();
     self.stubs.lock().clear();
     let stamp = timestamp_ms(SystemTime::now()).unwrap_or_default();
     let mut kept = vec![];

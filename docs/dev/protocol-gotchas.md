@@ -75,7 +75,7 @@ Cross-agent ACP behaviour the host depends on and its invariants; trust it over 
 
 ## Prefs and account binding
 
-- `sessions/prefs.json` remembers only the user's own mode / config picks; a mode the agent switches itself (Devin's bypass answer, Kimi leaving plan) never touches it.
+- `sessions/prefs.json` remembers only the user's own mode / config picks per agent across projects. Apply just the pick under the file lock: saving a whole session on an approval change or a whole agent on learning a shape put an older model back. A mode the agent switches itself (Devin's bypass answer, Kimi leaving plan) never touches it.
 - New sessions replay remembered values (model before effort) and hold prompts until done: a first prompt never runs on defaults. They hold even with nothing remembered, so a pick made during start (iOS) defers, never drops.
 - Model memory (`modelMemory`): per model, the user's picks of its own parameters only (reasoning level, `model_config`), never approval, sidekick or modes. A model pick replays it once the switch has landed, effort carry-over included; a failed replay never fails the switch.
 - A model picked with its level is one `setConfig` with `also` (it wins over the memory): view messages run concurrently, so two could land in either order.

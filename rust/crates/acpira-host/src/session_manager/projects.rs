@@ -196,7 +196,7 @@ impl SessionManager {
   pub async fn refresh_index(self: &Arc<Self>) {
     self.state.lock().sync_due = None;
     self.sync_index().await;
-    self.sync_shapes().await;
+    self.sync_prefs().await;
     self.sync_categories().await;
     // Engines off the bus (Windows, older ones) change them too: picked up here as the rest of the list is
     self.reload_unread().await;

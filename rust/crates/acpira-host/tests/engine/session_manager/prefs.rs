@@ -248,6 +248,96 @@ async fn remembered_choices_show_from_the_first_frame_and_a_prompt_waits_for_the
   m.dispose().await;
 }
 
+// A window whose engine was already running takes the last pick from the other one, even for a model it knew.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_engine_picks_up_the_model_for_its_next_session() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let a = Mgr::new(dir.path(), Opts::fake(&fake));
+  let b = Mgr::new(dir.path(), Opts::fake(&fake));
+  a.init().await;
+  b.init().await;
+  until(|| a.m.bus_connected() && b.m.bus_connected(), 3000).await;
+  a.new_session(None).await;
+  a.handle(json!({ "type": "setConfig", "configId": "model", "value": "m2" })).await;
+  a.handle(json!({ "type": "setConfig", "configId": "model", "value": "m1" })).await;
+  until(|| b.m.last_settings("fake").is_some_and(|p| p.config["model"] == "m1"), 3000).await;
+  a.handle(json!({ "type": "setConfig", "configId": "model", "value": "m2", "also": { "effort": "low" } })).await;
+  a.dispose().await;
+  b.m.refresh_index().await;
+  b.new_session(None).await;
+  let view = b.active().unwrap();
+  assert_eq!(option_values(&view), [json!("m2"), json!("low")]);
+  assert_eq!(view["modelMemory"]["recent"][0], "m2");
+  assert_eq!(view["modelMemory"]["picks"]["m2"]["effort"], "low");
+  b.dispose().await;
+}
+
+// A stale engine (no push bus) changing the effort of an old chat must not restore that model on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_models_effort_pick_does_not_change_the_default_model() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let a = Mgr::new(dir.path(), Opts::fake(&fake).no_bus());
+  let b = Mgr::new(dir.path(), Opts::fake(&fake).no_bus());
+  a.init().await;
+  b.init().await;
+  a.new_session(None).await;
+  b.new_session(None).await;
+  a.handle(json!({ "type": "setConfig", "configId": "model", "value": "m2" })).await;
+  a.dispose().await;
+  b.handle(json!({ "type": "setConfig", "configId": "effort", "value": "low" })).await;
+  b.dispose().await;
+  let prefs = b.store.load_prefs().await;
+  assert_eq!(v(&prefs.last_settings["fake"].config), json!({ "model": "m2", "effort": "high" }));
+  assert_eq!(prefs.model_memory["fake"].picks["m1"]["effort"], "low");
+}
+
+// The built-in agent starts on the first listed model. An older chat keeps that model, but a change to its
+// approval level must not pick it again for new chats in this or another project.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_builtin_model_pick_survives_projects_windows_and_reopening_an_older_chat() {
+  let root = tempfile::tempdir().unwrap();
+  let home = root.path().join("lease-home");
+  let (a, b) = (root.path().join("a"), root.path().join("b"));
+  for dir in [&home, &a, &b] { std::fs::create_dir_all(dir).unwrap(); }
+  let server = acpira_agent::mock::MockModel::start();
+  std::fs::write(home.join("providers.json"), json!({ "version": 1, "fastModel": "off", "providers": [{
+    "id": "mock", "format": "openai-chat", "baseUrl": server.base_url(), "models": [{ "id": "deepseek-v4.1-flash" }, { "id": "gpt-6.2-astra" }]
+  }] }).to_string()).unwrap();
+  std::fs::write(home.join("secrets.json"), json!({ "acpira.provider.mock": "test" }).to_string()).unwrap();
+  let opts = Opts::with_agents(json!({ "acpira": { "name": "Acpira", "command": env!("CARGO_BIN_EXE_acpira"), "args": ["agent", "--home", home] } }), "acpira").projects();
+  let m = Mgr::new(root.path(), opts.clone());
+  m.init().await;
+  m.handle(json!({ "type": "newSession", "cwd": a })).await;
+  let old = m.active_id().unwrap();
+  server.push(acpira_agent::mock::text("done"));
+  m.handle(json!({ "type": "send", "text": "hello" })).await;
+  m.handle(json!({ "type": "newSession", "cwd": a })).await;
+  m.handle(json!({ "type": "setConfig", "configId": "model", "value": "mock/gpt-6.2-astra", "also": { "fast": "ultrafast" } })).await;
+  let window = m.m.attach(None);
+  m.handle_on(&window, json!({ "type": "newSession", "cwd": b })).await;
+  assert_eq!(option_value(&m.active_of(&window).unwrap(), "model"), "mock/gpt-6.2-astra");
+  m.dispose().await;
+
+  let next = Mgr::new(root.path(), opts);
+  next.init().await;
+  next.handle(json!({ "type": "selectSession", "id": old })).await;
+  assert_eq!(option_value(&next.active().unwrap(), "model"), "mock/deepseek-v4.1-flash");
+  assert_eq!(next.m.last_settings("acpira").unwrap().config["model"], "mock/gpt-6.2-astra");
+  next.handle(json!({ "type": "setConfig", "configId": "approval", "value": "auto-edit" })).await;
+  next.handle(json!({ "type": "newSession", "cwd": b })).await;
+  let view = next.active().unwrap();
+  assert_eq!(option_value(&view, "approval"), "auto-edit");
+  assert_eq!(option_value(&view, "model"), "mock/gpt-6.2-astra");
+  assert_eq!(option_value(&view, "fast"), "ultrafast");
+  assert_eq!(view["modelMemory"]["recent"][0], "mock/gpt-6.2-astra");
+  server.push(acpira_agent::mock::text("done"));
+  next.handle(json!({ "type": "send", "text": "hello" })).await;
+  assert_eq!(server.requests().last().unwrap().body["model"], "gpt-6.2-astra");
+  next.dispose().await;
+}
+
 // The provider default has no speed control. Neither it nor the previous session's Fast may leak into the
 // first frames or the first model request of a mobile draft that picked Ultra Fast.
 #[tokio::test(flavor = "multi_thread")]

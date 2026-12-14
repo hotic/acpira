@@ -6,19 +6,21 @@ use std::sync::Arc;
 
 use acpira_shared::agent_order::arrange_agents;
 use acpira_shared::inventory::{AgentHealth, AgentHealthStage, AgentRuntimeInfo, HealthSource};
-use acpira_shared::model_shapes::{ModelMemory, ModelShapes, is_model_control, learn_shape};
+use acpira_shared::model_shapes::{ModelMemory, ModelShapes, is_model_control, learn_shape, model_params};
 use acpira_shared::protocol::HostMsg;
 use acpira_shared::settings::HiddenMap;
 use acpira_shared::transcript::*;
-use acpira_shared::turn_settings::capture_turn_settings;
 
-use super::{LOGIN_PATH_REFRESH, PROBE_INTERVAL, SessionManager};
+use super::{LOGIN_PATH_REFRESH, PROBE_INTERVAL, SessionManager, SessionPrefs};
 use crate::acp::agents::login_path;
 use crate::acp::probe::probe_controls::probe_agent_controls;
 use crate::acp::agents::registry::{AgentRegistry, SELF_AGENT_ID};
 use crate::acp::session::AcpSession;
 use crate::acp::transport::rpc::BoxFuture;
 use crate::util::now_iso;
+
+/// Applied immediately in memory and in the same order to the shared copy under its file lock.
+pub(super) type PrefsEdit = Box<dyn Fn(&mut SessionPrefs) + Send + Sync>;
 
 impl SessionManager {
   /// Resolves once the first probe pass has run: `init` may return before it (see there)
@@ -110,43 +112,68 @@ impl SessionManager {
     self.state.lock().prefs.last_settings.get(agent).cloned()
   }
 
-  pub(super) fn remember(&self, s: &AcpSession) {
-    let config = capture_turn_settings(&s.agent_controls()).config;
+  /// Only a confirmed model pick changes the model inherited by new sessions. An older session may still be
+  /// on a different model when its approval, sidekick or reasoning level is changed.
+  fn remember(&self, s: &AcpSession, picked: &BTreeMap<String, String>) {
+    let mut controls = s.agent_controls();
+    let mut config: BTreeMap<_, _> = controls.options.iter().filter_map(|c| {
+      let value = c.value.as_ref()?;
+      (picked.get(&c.id) == Some(value)).then(|| (c.id.clone(), value.clone()))
+    }).collect();
+    if config.is_empty() {
+      return;
+    }
+    let params = model_params(&controls);
+    let model = controls.options.iter().find(|c| is_model_control(c)).and_then(|c| Some((c.id.clone(), c.value.clone()?)));
+    let model = model.filter(|(id, _)| config.contains_key(id) || params.keys().any(|key| config.contains_key(key)));
+    // The queued edit needs only the model and parameter values, never the menu of every available model.
+    controls.options.retain(|c| is_model_control(c) || params.contains_key(&c.id));
+    controls.model_params.clear();
+    for c in &mut controls.options { c.options.clear(); }
     // Once a split-access agent remembers its approval select, drop any stale pre-split level mode (`auto`, `bypassPermissions`, …)
-    let levels = config
-      .contains_key(crate::acp::session::access::APPROVAL)
-      .then(|| self.registry().get(&s.agent).ok().and_then(|d| d.access.clone()))
-      .flatten();
-    {
-      let mut st = self.state.lock();
-      let cur = st.prefs.last_settings.entry(s.agent.clone()).or_default();
-      cur.config = config;
+    let levels = config.contains_key(crate::acp::session::access::APPROVAL)
+      .then(|| self.registry().get(&s.agent).ok().and_then(|d| d.access.clone())).flatten();
+    // Some agents offer a reasoning control without a model select. Keep such a pick as an ordinary setting.
+    let picked_model = model.as_ref().is_some_and(|(id, _)| config.contains_key(id));
+    if let Some((id, _)) = &model {
+      config.remove(id);
+      config.retain(|key, _| !params.contains_key(key));
+    }
+    let agent = s.agent.clone();
+    let edit: PrefsEdit = Box::new(move |prefs| {
+      let cur = prefs.last_settings.entry(agent.clone()).or_default();
+      if let Some((id, value)) = &model {
+        let memory = prefs.model_memory.entry(agent.clone()).or_default();
+        let previous = cur.config.get(id);
+        if picked_model || previous.is_none_or(|prev| prev == value) {
+          // A model's parameters travel with it, including when the new one has fewer controls.
+          if let Some(old) = previous.and_then(|prev| memory.picks.get(prev)) {
+            cur.config.retain(|key, _| !old.contains_key(key));
+          }
+          cur.config.insert(id.clone(), value.clone());
+          cur.config.extend(params.clone());
+        }
+        memory.note(&controls);
+      }
+      cur.config.extend(config.clone());
       if let Some(levels) = levels.as_deref()
         && cur.mode_id.as_deref().is_some_and(|m| crate::acp::session::access::is_level_mode(levels, m))
       {
         cur.mode_id = None;
       }
-    }
-    self.remember_model(s);
-    self.save_prefs(&s.agent);
-  }
-
-  /// The model a pick left the session on, with its own parameters as they stand, becomes the agent's newest (the
-  /// picker shows each model with what it last ran with, and a switch back restores it). Every open session of the
-  /// agent shows the memory, so each is pushed again
-  fn remember_model(&self, s: &AcpSession) {
-    let controls = s.agent_controls();
-    {
+    });
+    let changed = {
       let mut st = self.state.lock();
-      let mut memory = st.prefs.model_memory.get(&s.agent).cloned().unwrap_or_default();
-      if !memory.note(&controls) {
-        return;
-      }
-      st.prefs.model_memory.insert(s.agent.clone(), memory);
-      st.memory_cache.remove(&s.agent);
-    }
-    for other in self.live_sessions() {
-      if other.agent == s.agent {
+      let before = st.prefs.model_memory.get(&s.agent).cloned();
+      edit(&mut st.prefs);
+      st.prefs_edits.push(edit);
+      let changed = before.as_ref() != st.prefs.model_memory.get(&s.agent);
+      if changed { st.memory_cache.remove(&s.agent); }
+      changed
+    };
+    self.save_prefs();
+    if changed {
+      for other in self.live_sessions().into_iter().filter(|other| other.agent == s.agent) {
         other.republish();
       }
     }
@@ -166,24 +193,28 @@ impl SessionManager {
       None if model && landed => self.state.lock().prefs.model_memory.get(&s.agent).and_then(|m| m.picks.get(&value).cloned()),
       None => None,
     };
-    for (id, wanted) in params.into_iter().flatten() {
+    let mut picked = params.unwrap_or_default();
+    for (id, wanted) in &picked {
       // A session still starting defers its picks (`defer_pick`): the parameter joins them, checked when they replay
       let apply = s.status() != SessionStatus::Ready
-        || s.agent_controls().options.iter().any(|c| c.id == id && c.value.as_deref() != Some(wanted.as_str()) && c.options.iter().any(|o| o.id == wanted));
-      if crate::acp::vendors::codex_persistent::requested(crate::acp::vendors::Vendor::of(self.registry().protocol_id(&s.agent)), &id, &wanted) {
-        s.select_config(id, wanted).await?;
+        || s.agent_controls().options.iter().any(|c| &c.id == id && c.value.as_deref() != Some(wanted.as_str()) && c.options.iter().any(|o| &o.id == wanted));
+      if crate::acp::vendors::codex_persistent::requested(crate::acp::vendors::Vendor::of(self.registry().protocol_id(&s.agent)), id, wanted) {
+        s.select_config(id.clone(), wanted.clone()).await?;
       } else if apply && let Err(e) = s.select_config(id.clone(), wanted.clone()).await {
         self.log(&format!("setConfig {id}={wanted} after {config_id} failed: {e}"));
       }
     }
-    self.remember(s);
+    picked.insert(config_id, value);
+    if s.status() == SessionStatus::Ready {
+      self.remember(s, &picked);
+    }
     Ok(())
   }
 
   /// What a session took over its remembered values while it started (`adopt_controls`) is remembered like a pick
   pub(super) fn remember_picked(&self, s: &AcpSession, picked: &TurnSettings) {
     if !picked.config.is_empty() {
-      self.remember(s);
+      self.remember(s, &picked.config);
     }
     if let Some(mode) = picked.mode_id.as_deref().filter(|m| s.agent_controls().mode_id.as_deref() == Some(*m)) {
       self.remember_mode(&s.agent, mode);
@@ -193,13 +224,15 @@ impl SessionManager {
   pub(super) fn remember_mode(&self, agent: &str, mode: &str) {
     {
       let mut st = self.state.lock();
-      let cur = st.prefs.last_settings.entry(agent.to_owned()).or_default();
-      if cur.mode_id.as_deref() == Some(mode) {
+      if st.prefs.last_settings.get(agent).and_then(|s| s.mode_id.as_deref()) == Some(mode) {
         return;
       }
-      cur.mode_id = Some(mode.to_owned());
+      let (agent, mode) = (agent.to_owned(), mode.to_owned());
+      let edit: PrefsEdit = Box::new(move |prefs| prefs.last_settings.entry(agent.clone()).or_default().mode_id = Some(mode.clone()));
+      edit(&mut st.prefs);
+      st.prefs_edits.push(edit);
     }
-    self.save_prefs(agent);
+    self.save_prefs();
   }
 
   /// A ready session's agent truth tells which parameters its current model comes with
@@ -210,68 +243,75 @@ impl SessionManager {
     let mut controls = s.agent_controls();
     // The host's sidekick selects list other CLIs' models: the session's, not a parameter this model came with
     controls.options.retain(|o| !crate::acp::session::host_sidekick::ours(o));
-    let next = {
-      let st = self.state.lock();
-      learn_shape(st.prefs.model_shapes.as_ref().and_then(|m| m.get(&s.agent)), &controls)
-    };
-    let Some(next) = next else { return };
+    let Some(model) = controls.options.iter().find(|c| is_model_control(c)).and_then(|c| c.value.clone()) else { return };
     {
       let mut st = self.state.lock();
-      st.prefs.model_shapes.get_or_insert_with(Default::default).insert(s.agent.clone(), next);
+      let Some(mut next) = learn_shape(st.prefs.model_shapes.as_ref().and_then(|m| m.get(&s.agent)), &controls) else { return };
+      let Some(shape) = next.remove(&model) else { return };
+      // Learning a shape is never a pick. Writing the whole agent here could put another window's old model back.
+      let agent = s.agent.clone();
+      let edit: PrefsEdit = Box::new(move |prefs| {
+        prefs.model_shapes.get_or_insert_with(Default::default).entry(agent.clone()).or_default().insert(model.clone(), shape.clone());
+      });
+      edit(&mut st.prefs);
+      st.prefs_edits.push(edit);
       st.shapes_cache.remove(&s.agent);
     }
-    self.save_prefs(&s.agent);
+    self.save_prefs();
   }
 
-  fn save_prefs(&self, agent: &str) {
+  fn save_prefs(&self) {
     let Some(me) = self.me.upgrade() else { return };
-    let agent = agent.to_owned();
-    let task = tokio::spawn(async move {
-      // Each write takes the newest prefs when its turn comes, so a late one can never put back an older snapshot
-      let _turn = me.prefs_writer.lock().await;
-      let prefs = me.state.lock().prefs.clone();
-      if let Err(e) = me.deps.store.save_prefs(&prefs, &[agent]).await {
-        me.log(&format!("prefs save failed: {e}"));
-      }
-    });
     let mut saves = self.prefs_saves.lock();
     saves.retain(|h| !h.is_finished());
-    saves.push(task);
-  }
-
-  /// Model shapes another window learned reach this one's history editor, and the models only another engine ran
-  /// join this one's memory
-  pub(super) async fn sync_shapes(&self) {
-    let prefs = self.deps.store.load_prefs().await;
-    let disk = prefs.model_shapes.unwrap_or_default();
-    let changed: Vec<String> = {
-      let mut st = self.state.lock();
-      let mine = st.prefs.model_shapes.clone().unwrap_or_default();
-      let mut changed: Vec<String> = disk
-        .iter()
-        .filter(|(agent, models)| models.iter().any(|(model, shape)| mine.get(*agent).and_then(|m| m.get(model)) != Some(shape)))
-        .map(|(a, _)| a.clone())
-        .collect();
-      if !changed.is_empty() {
-        let shapes = st.prefs.model_shapes.get_or_insert_with(Default::default);
-        for agent in &changed {
-          let entry = shapes.entry(agent.clone()).or_default();
-          for (k, v) in &disk[agent] {
-            entry.insert(k.clone(), v.clone());
-          }
+    saves.push(tokio::spawn(async move {
+      let _turn = me.prefs_writer.lock().await;
+      let mut edits = std::mem::take(&mut me.state.lock().prefs_edits);
+      if edits.is_empty() { return; }
+      match me.deps.store.update_prefs(|prefs| edits.iter().for_each(|edit| edit(prefs))).await {
+        Ok(prefs) => {
+          me.adopt_prefs(prefs);
+          me.bus.touch("prefs");
         }
-        for agent in &changed {
-          st.shapes_cache.remove(agent);
+        Err(e) => {
+          // Retry with the next edit, ahead of anything picked while this write was in flight.
+          let mut st = me.state.lock();
+          edits.append(&mut st.prefs_edits);
+          st.prefs_edits = edits;
+          drop(st);
+          me.log(&format!("prefs save failed: {e}"));
         }
       }
-      for (agent, theirs) in &prefs.model_memory {
-        let mut memory = st.prefs.model_memory.get(agent).cloned().unwrap_or_default();
-        memory.absorb(theirs);
-        if st.prefs.model_memory.get(agent) != Some(&memory) && !memory.recent.is_empty() {
+    }));
+  }
+
+  /// A refresh or another engine's completed write. Never race a local write with a read of the previous file.
+  pub(super) async fn sync_prefs(&self) {
+    let _turn = self.prefs_writer.lock().await;
+    self.adopt_prefs(self.deps.store.load_prefs().await);
+  }
+
+  fn adopt_prefs(&self, mut prefs: SessionPrefs) {
+    let changed: Vec<String> = {
+      let mut st = self.state.lock();
+      // Local clicks are visible immediately, even when their disk write is still queued.
+      for edit in &st.prefs_edits { edit(&mut prefs); }
+      st.prefs.last_settings.extend(prefs.last_settings);
+      let mut changed = Vec::new();
+      for (agent, shapes) in prefs.model_shapes.unwrap_or_default() {
+        let mine = st.prefs.model_shapes.get_or_insert_with(Default::default).entry(agent.clone()).or_default();
+        if shapes.iter().any(|(id, shape)| mine.get(id) != Some(shape)) {
+          mine.extend(shapes);
+          st.shapes_cache.remove(&agent);
+          changed.push(agent);
+        }
+      }
+      for (agent, memory) in prefs.model_memory {
+        if st.prefs.model_memory.get(&agent) != Some(&memory) {
           st.prefs.model_memory.insert(agent.clone(), memory);
-          st.memory_cache.remove(agent);
-          if !changed.contains(agent) {
-            changed.push(agent.clone());
+          st.memory_cache.remove(&agent);
+          if !changed.contains(&agent) {
+            changed.push(agent);
           }
         }
       }
@@ -421,7 +461,8 @@ impl SessionManager {
     HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
   }
 
-  /// The configOptions an agent offered most recently
+  /// The configOptions an agent offered most recently. Prefer a session that actually carries a model select over a
+  /// newer degraded one (e.g. an Antigravity restore whose model catalog failed transiently) that only has `approval`.
   pub async fn known_controls(&self, agent: &str) -> Vec<ConfigControl> {
     if agent == SELF_AGENT_ID {
       return self.builtin_controls(None, None).options;
@@ -430,19 +471,30 @@ impl SessionManager {
       return p.options.clone();
     }
     let index = self.state.lock().index.clone();
+    let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
+    let mut fallback: Option<Vec<ConfigControl>> = None;
+    let mut without_model = 0usize;
     for s in index.iter().filter(|s| s.agent == agent) {
       let mut options = match self.live(&s.id) {
         Some(l) => l.agent_controls().options,
         None => self.deps.store.load_controls(&s.id).await.map(|c| c.options).unwrap_or_default(),
       };
-      let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
       vendor.tidy_controls(&mut options);
       crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
-      if !options.is_empty() {
+      if crate::acp::session::controls::has_model_control(&options) {
         return options;
       }
+      if !options.is_empty() {
+        if fallback.is_none() {
+          fallback = Some(options);
+        }
+        without_model += 1;
+        if without_model >= 5 {
+          break;
+        }
+      }
     }
-    vec![]
+    fallback.unwrap_or_default()
   }
 
   /// The CLIs a host-owned sidekick can run in (`acp/session/host_sidekick.rs`): every agent that is on and found, with
@@ -543,6 +595,8 @@ impl SessionManager {
     };
     let index = self.state.lock().index.clone();
     let mut out = SessionControls::default();
+    let mut fallback: Option<Vec<ConfigControl>> = None;
+    let mut without_model = 0usize;
     for s in index.iter().filter(|s| s.agent == agent) {
       let controls = match self.live(&s.id) {
         Some(l) => l.agent_controls(),
@@ -552,16 +606,26 @@ impl SessionManager {
         out.modes = controls.modes;
         out.mode_config_id = controls.mode_config_id;
       }
-      if !controls.options.is_empty() && probed.is_none() {
-        out.options = controls.options;
+      if probed.is_some() {
+        // The probe has the options: the newest session's modes are enough, older records are not worth loading
         break;
       }
-      // The probe has the options: the newest session's modes are enough, older records are not worth loading
-      if probed.is_some() {
+      if crate::acp::session::controls::has_model_control(&controls.options) {
+        out.options = controls.options;
+        fallback = None;
         break;
+      }
+      if !controls.options.is_empty() {
+        if fallback.is_none() {
+          fallback = Some(controls.options);
+        }
+        without_model += 1;
+        if without_model >= 5 {
+          break;
+        }
       }
     }
-    if let Some(options) = probed {
+    if let Some(options) = probed.or(fallback) {
       out.options = options;
     }
     let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
@@ -595,6 +659,12 @@ impl SessionManager {
     let cwd = crate::workspace::process_folder(self.folder_for(None, None).unwrap_or_else(|| (self.deps.cwd)()));
     match probe_agent_controls(&def, &bin, &cwd, env.as_ref(), self.deps.log.clone(), None).await {
       Ok(r) => {
+        let vendor = crate::acp::vendors::Vendor::of(def.protocol_id());
+        if vendor == crate::acp::vendors::Vendor::Antigravity && !crate::acp::session::controls::has_model_control(&r.options) {
+          self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
+          self.warm(agent, acc);
+          return self.known_controls(agent).await;
+        }
         let options = r.options.clone();
         {
           let mut st = self.state.lock();
@@ -616,5 +686,93 @@ impl SessionManager {
         self.known_controls(agent).await
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use acpira_shared::agent_order::AgentPrefs;
+  use serde_json::json;
+
+  use super::*;
+  use crate::acp::session::CompactionPolicy;
+  use crate::session_manager::ManagerDeps;
+  use crate::store::record::SessionRecord;
+  use crate::store::transcript_store::TranscriptStore;
+
+  fn test_manager(dir: &std::path::Path) -> Arc<SessionManager> {
+    let store = TranscriptStore::new(dir.join("sessions"), Arc::new(|_| {}), None);
+    let registry = Arc::new(AgentRegistry::new(&serde_json::Value::Null));
+    SessionManager::new(
+      registry,
+      ManagerDeps {
+        store,
+        log: Arc::new(|_| {}),
+        cwd: Arc::new(|| "/w".into()),
+        projects: Arc::new(|| false),
+        default_agent: Arc::new(|| "antigravity".into()),
+        agent_prefs: Arc::new(AgentPrefs::default),
+        run_in_terminal: Arc::new(|_, _, _, _| {}),
+        toast: Arc::new(|_, _| {}),
+        accounts: None,
+        local_accounts: None,
+        compaction: Arc::new(|| CompactionPolicy { at_tokens: 0.0, auto: false }),
+        auto_title: Arc::new(|| false),
+        plan_auto_approve: Arc::new(Vec::new),
+        ssh_local_agents: Arc::new(Default::default),
+        hidden: Arc::new(Default::default),
+        scope: Arc::new(|| "all".into()),
+        shared_mcp: None,
+        plugin_hooks: None,
+        plugin_prompts: None,
+        plugin_runtime: None,
+        host_mcp: None,
+        lease_root: dir.to_path_buf(),
+        bus: false,
+        attention: None,
+        live: None,
+        remote: None,
+        browser: None,
+      },
+    )
+  }
+
+  fn record(id: &str, updated_at: &str, options: serde_json::Value) -> SessionRecord {
+    serde_json::from_value(json!({
+      "id": id, "agent": "antigravity", "cwd": "/w", "title": id,
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": updated_at,
+      "turns": [], "controls": { "modes": [{ "id": "default", "name": "Default" }], "modeId": "default", "options": options },
+      "commands": []
+    }))
+    .unwrap()
+  }
+
+  #[tokio::test]
+  async fn known_controls_skips_degraded_model_less_session_for_healthy_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = test_manager(dir.path());
+    let approval_only = json!([{
+      "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "full",
+      "options": [{ "id": "ask", "name": "Default" }, { "id": "full", "name": "Full access" }]
+    }]);
+    let healthy = json!([
+      { "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "full",
+        "options": [{ "id": "ask", "name": "Default" }, { "id": "full", "name": "Full access" }] },
+      { "id": "model", "name": "Model", "category": "model", "value": "gemini-4-neon",
+        "options": [{ "id": "gemini-4-neon", "name": "Gemini 4 Neon" }] }
+    ]);
+    let newer = record("s-degraded", "2026-01-02T00:00:00.000Z", approval_only);
+    let older = record("s-healthy", "2026-01-01T00:00:00.000Z", healthy);
+    std::fs::create_dir_all(dir.path().join("sessions")).unwrap();
+    std::fs::write(dir.path().join("sessions/s-degraded.json"), serde_json::to_vec(&newer).unwrap()).unwrap();
+    std::fs::write(dir.path().join("sessions/s-healthy.json"), serde_json::to_vec(&older).unwrap()).unwrap();
+    {
+      let mut st = m.state.lock();
+      st.index = vec![newer.summary(), older.summary()];
+    }
+    let known = m.known_controls("antigravity").await;
+    assert!(crate::acp::session::controls::has_model_control(&known), "known_controls must skip the approval-only record: {known:?}");
+    let start = m.known_start_controls("antigravity", None).await;
+    assert!(crate::acp::session::controls::has_model_control(&start.options), "known_start_controls must skip the approval-only record: {:?}", start.options);
   }
 }

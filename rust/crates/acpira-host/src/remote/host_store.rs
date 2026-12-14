@@ -32,6 +32,24 @@ use crate::store::transcript_store::{ChangeHook, CopyStamp, LogFn, RecordChange,
 
 /// Changes are gathered this long before they go to the host: a streaming turn rewrites its record every few seconds
 const BATCH: Duration = Duration::from_secs(5);
+/// Size thresholds for throttling mid-turn full-record uploads while `copyOf.running` is already set on the host.
+/// Start edges, idle saves, and deletions still go on `BATCH`; only ongoing streaming refreshes back off.
+const STREAM_MEDIUM_BYTES: usize = 1024 * 1024;
+const STREAM_LARGE_BYTES: usize = 10 * 1024 * 1024;
+const STREAM_SMALL_FACTOR: u32 = 6;
+const STREAM_MEDIUM_FACTOR: u32 = 12;
+const STREAM_LARGE_FACTOR: u32 = 24;
+
+fn stream_cooldown(batch: Duration, raw_len: usize) -> Duration {
+  let factor = if raw_len >= STREAM_LARGE_BYTES {
+    STREAM_LARGE_FACTOR
+  } else if raw_len >= STREAM_MEDIUM_BYTES {
+    STREAM_MEDIUM_FACTOR
+  } else {
+    STREAM_SMALL_FACTOR
+  };
+  batch.saturating_mul(factor)
+}
 
 /// This machine as copies name it: its id (`remote::machine_id`) and its name, read once
 pub fn this_machine() -> &'static (String, String) {
@@ -412,6 +430,7 @@ struct Synced {
   record_sha256: [u8; 32],
   log_len: Option<u64>,
   blobs: BTreeSet<String>,
+  running: bool,
 }
 
 #[derive(Default)]
@@ -421,13 +440,21 @@ struct State {
   /// Last state confirmed on each connected host `(alias, id)`, so `compare` / `flush` overlaps and local-only edits
   /// (`category`) do not re-upload an unchanged record
   synced: HashMap<(String, String), Synced>,
+  /// Last time and serialized byte size of an in-flight (`running: true`) record push, used to throttle ongoing
+  /// streaming uploads without delaying start/end edges or idle edits
+  stream_pushed: HashMap<(String, String), (tokio::time::Instant, usize)>,
   /// Deletions and restores in the order they happened (alias, session, deleted), for the one task that files them
   edits: Option<mpsc::UnboundedSender<(String, String, bool)>>,
   /// A timer is waiting to start the next flush
   batching: bool,
+  /// When the active timer should fire next; an earlier schedule pulls this forward via `wake`
+  due: Option<tokio::time::Instant>,
   /// A flush is running now; any schedule during it sets `again` instead of starting a second flush
   flushing: bool,
   again: bool,
+  /// Earliest target time requested while a flush was running
+  again_at: Option<tokio::time::Instant>,
+  stopped: bool,
   /// Hosts whose channel is up and was compared since
   up: HashSet<String>,
   sub: Option<u64>,
@@ -463,6 +490,7 @@ pub struct HostMirror {
   log: LogFn,
   batch: Duration,
   state: parking_lot::Mutex<State>,
+  wake: Arc<tokio::sync::Notify>,
   on_gone: parking_lot::RwLock<Option<GoneHook>>,
   me: Weak<HostMirror>,
 }
@@ -476,13 +504,17 @@ impl HostMirror {
   /// `new` gathering changes for `batch` (tests)
   pub fn with_batch(connections: Arc<Connections>, store: Arc<TranscriptStore>, root: &Path, log: LogFn, batch: Duration) -> Arc<HostMirror> {
     let gone_file = root.join("run").join("remote").join("gone.json");
-    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), busy: Default::default(), retiring: Default::default(), sync_lock: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), on_gone: Default::default(), me: me.clone() })
+    Arc::new_cyclic(|me| HostMirror { connections, store, root: root.to_path_buf(), retire: Default::default(), busy: Default::default(), retiring: Default::default(), sync_lock: Default::default(), reconcile_lock: Default::default(), gone_file, log, batch, state: Default::default(), wake: Arc::new(tokio::sync::Notify::new()), on_gone: Default::default(), me: me.clone() })
   }
 
   /// Follow the store's changes and the hosts' connections
   pub fn start(self: &Arc<Self>) {
     let (tx, mut rx) = mpsc::unbounded_channel::<(String, String, bool)>();
-    self.state.lock().edits = Some(tx);
+    {
+      let mut st = self.state.lock();
+      st.stopped = false;
+      st.edits = Some(tx);
+    }
     let weak = self.me.clone();
     tokio::spawn(async move {
       while let Some((alias, id, gone)) = rx.recv().await {
@@ -523,11 +555,18 @@ impl HostMirror {
 
   pub fn stop(&self) {
     let mut st = self.state.lock();
+    st.stopped = true;
     st.edits = None;
     st.watched.clear();
+    st.due = None;
+    st.batching = false;
+    st.again = false;
+    st.again_at = None;
     if let Some(sub) = st.sub.take() {
       self.connections.unsubscribe(sub);
     }
+    drop(st);
+    self.wake.notify_one();
   }
 
   pub fn set_retire_hook(&self, hook: RetireHook) {
@@ -541,7 +580,9 @@ impl HostMirror {
   /// Clear retirement suppression when this machine explicitly reclaims an id it previously handed off
   pub fn reclaim(&self, id: &str) {
     self.retiring.lock().remove(id);
-    self.state.lock().synced.retain(|(_, sid), _| sid != id);
+    let mut st = self.state.lock();
+    st.synced.retain(|(_, sid), _| sid != id);
+    st.stream_pushed.retain(|(_, sid), _| sid != id);
   }
 
   fn is_busy(&self, id: &str) -> bool {
@@ -621,7 +662,9 @@ impl HostMirror {
     };
     let Some(alias) = parse_remote_folder(cwd).map(|f| f.alias) else { return };
     let gone = matches!(change, RecordChange::Gone { .. });
-    {
+    // Read busy outside `self.state` to preserve lock ordering with `SessionManager`
+    let busy = !gone && self.is_busy(id);
+    let delay = {
       let mut st = self.state.lock();
       if gone {
         if let Some(d) = st.dirty.get_mut(&alias) {
@@ -631,7 +674,9 @@ impl HostMirror {
         st.dirty.entry(alias.clone()).or_default().insert(id.to_owned());
       }
       if gone || matches!(change, RecordChange::Restored { .. }) {
-        st.synced.remove(&(alias.clone(), id.to_owned()));
+        let key = (alias.clone(), id.to_owned());
+        st.synced.remove(&key);
+        st.stream_pushed.remove(&key);
       }
       // Only a restore takes a filed deletion back; a write after it is copied again once the removal is done
       if (gone || matches!(change, RecordChange::Restored { .. }))
@@ -639,56 +684,155 @@ impl HostMirror {
       {
         let _ = tx.send((alias.clone(), id.to_owned(), gone));
       }
-    }
+      if busy {
+        let now = tokio::time::Instant::now();
+        self.stream_defer_until(&st, &alias, id, None, now).map_or(self.batch, |until| until.saturating_duration_since(now).max(self.batch))
+      } else {
+        self.batch
+      }
+    };
     if gone {
       let hook = self.on_gone.read().clone();
       if let Some(f) = hook {
         f(&alias, Some(id));
       }
     } else {
-      self.schedule();
+      self.schedule_in(delay);
     }
   }
 
+  /// When `id` is already marked `running` on `alias` and still streaming, return the instant its next periodic
+  /// upload is due so mid-turn saves do not rewrite the whole remote `<id>.json` every `BATCH`.
+  fn stream_defer_until(
+    &self,
+    st: &State,
+    alias: &str,
+    id: &str,
+    helper_pid: Option<u32>,
+    now: tokio::time::Instant,
+  ) -> Option<tokio::time::Instant> {
+    let key = (alias.to_owned(), id.to_owned());
+    let synced = st.synced.get(&key)?;
+    if !synced.running || helper_pid.is_some_and(|pid| synced.helper_pid != pid) {
+      return None;
+    }
+    let &(pushed_at, raw_len) = st.stream_pushed.get(&key)?;
+    let until = pushed_at + stream_cooldown(self.batch, raw_len);
+    (until > now).then_some(until)
+  }
+
   fn schedule(&self) {
-    {
+    self.schedule_in(self.batch);
+  }
+
+  fn schedule_in(&self, delay: Duration) {
+    self.schedule_at(tokio::time::Instant::now() + delay);
+  }
+
+  fn schedule_at(&self, target: tokio::time::Instant) {
+    let (spawn, wake) = {
       let mut st = self.state.lock();
-      if st.batching {
+      if st.stopped {
         return;
       }
       if st.flushing {
         st.again = true;
+        st.again_at = Some(st.again_at.map_or(target, |prev| prev.min(target)));
         return;
       }
-      st.batching = true;
-    }
-    let (weak, m_batch) = (self.me.clone(), self.batch);
-    tokio::spawn(async move {
-      tokio::time::sleep(m_batch).await;
-      let Some(m) = weak.upgrade() else { return };
-      {
-        let mut st = m.state.lock();
-        st.batching = false;
-        if st.flushing {
-          st.again = true;
-          return;
+      if st.batching {
+        let pulled = st.due.is_none_or(|prev| target < prev);
+        if pulled {
+          st.due = Some(target);
         }
-        st.flushing = true;
+        (false, pulled)
+      } else {
+        st.batching = true;
+        st.due = Some(target);
+        (true, false)
       }
-      m.flush().await;
-      let again = {
-        let mut st = m.state.lock();
-        st.flushing = false;
-        std::mem::take(&mut st.again)
-      };
-      if again {
-        m.schedule();
+    };
+    if wake {
+      self.wake.notify_one();
+      return;
+    }
+    if !spawn {
+      return;
+    }
+    let weak = self.me.clone();
+    tokio::spawn(async move {
+      loop {
+        let Some(m) = weak.upgrade() else { return };
+        let due = {
+          let mut st = m.state.lock();
+          if st.stopped {
+            st.batching = false;
+            st.due = None;
+            return;
+          }
+          match st.due {
+            Some(d) => d,
+            None => {
+              st.batching = false;
+              return;
+            }
+          }
+        };
+        let now = tokio::time::Instant::now();
+        if due > now {
+          let notified = m.wake.notified();
+          tokio::pin!(notified);
+          notified.as_mut().enable();
+          if m.state.lock().due != Some(due) {
+            continue;
+          }
+          tokio::select! {
+            () = tokio::time::sleep_until(due) => {}
+            () = notified => {}
+          }
+          continue;
+        }
+        {
+          let mut st = m.state.lock();
+          st.batching = false;
+          st.due = None;
+          if st.stopped {
+            return;
+          }
+          if st.flushing {
+            st.again = true;
+            st.again_at = Some(st.again_at.map_or(due, |prev| prev.min(due)));
+            return;
+          }
+          st.flushing = true;
+        }
+        let deferred = m.flush().await;
+        let next = {
+          let mut st = m.state.lock();
+          st.flushing = false;
+          let again = std::mem::take(&mut st.again);
+          let again_at = st.again_at.take();
+          if st.stopped {
+            None
+          } else {
+            let from_again = again.then(|| again_at.unwrap_or_else(|| tokio::time::Instant::now() + m.batch));
+            match (from_again, deferred) {
+              (Some(a), Some(b)) => Some(a.min(b)),
+              (a, b) => a.or(b),
+            }
+          }
+        };
+        if let Some(target) = next {
+          m.schedule_at(target);
+        }
+        return;
       }
     });
   }
 
-  /// Send every pending change to the hosts that are up; the rest wait for their host's next connection
-  async fn flush(&self) {
+  /// Send every pending change to the hosts that are up; the rest wait for their host's next connection.
+  /// Returns the earliest retry instant if any running sessions were deferred by streaming cooldown.
+  async fn flush(&self) -> Option<tokio::time::Instant> {
     let _sync = self.sync_lock.lock().await;
     let (up, dirty) = {
       let mut st = self.state.lock();
@@ -743,19 +887,36 @@ impl HostMirror {
         f(&alias, None);
       }
     }
+    let mut next_deferred: Option<tokio::time::Instant> = None;
     for (alias, ids) in dirty {
       let Some(client) = self.connections.client(&alias) else {
         self.requeue(&alias, ids);
         continue;
       };
+      let helper_pid = client.hello().pid;
+      let mut deferred = HashSet::new();
       for id in ids {
+        let busy = self.is_busy(&id);
+        if busy {
+          let now = tokio::time::Instant::now();
+          let defer = self.stream_defer_until(&self.state.lock(), &alias, &id, Some(helper_pid), now);
+          if let Some(until) = defer {
+            next_deferred = Some(next_deferred.map_or(until, |prev| prev.min(until)));
+            deferred.insert(id);
+            continue;
+          }
+        }
         if let Err(e) = self.push(&client, &alias, &id).await {
           (self.log)(&format!("host store: {alias}: {id} not copied: {e:#}"));
           self.requeue(&alias, [id].into());
           self.schedule();
         }
       }
+      if !deferred.is_empty() {
+        self.requeue(&alias, deferred);
+      }
     }
+    next_deferred
   }
 
   fn requeue(&self, alias: &str, ids: HashSet<String>) {
@@ -769,6 +930,7 @@ impl HostMirror {
       let connected: HashSet<String> = views.iter().filter(|v| v.state == ConnectionState::Connected).map(|v| v.alias.clone()).collect();
       st.up.retain(|a| connected.contains(a));
       st.synced.retain(|(a, _), _| connected.contains(a));
+      st.stream_pushed.retain(|(a, _), _| connected.contains(a));
       let came: Vec<String> = connected.into_iter().filter(|a| !st.up.contains(a)).collect();
       st.up.extend(came.iter().cloned());
       came
@@ -877,7 +1039,9 @@ impl HostMirror {
     {
       let mut st = self.state.lock();
       if let Some(ids) = st.dirty.get_mut(alias) { ids.remove(id); }
-      st.synced.remove(&(alias.to_owned(), id.to_owned()));
+      let key = (alias.to_owned(), id.to_owned());
+      st.synced.remove(&key);
+      st.stream_pushed.remove(&key);
     }
     edit_tombs(&self.gone_file, |t| {
       if let Some(ids) = t.get_mut(alias) { ids.remove(id); }
@@ -906,12 +1070,14 @@ impl HostMirror {
     obj.remove("category");
     let (machine, name) = this_machine();
     let mut owner = json!({ "machine": machine, "name": name });
-    if self.is_busy(id) {
+    let running = self.is_busy(id);
+    if running {
       owner["running"] = json!(true);
       self.watch(alias, id);
     }
     obj.insert("copyOf".into(), owner);
     let raw = serde_json::to_vec(&record)?;
+    let raw_len = raw.len();
     let record_sha256: [u8; 32] = {
       use sha2::Digest;
       sha2::Sha256::digest(&raw).into()
@@ -928,7 +1094,7 @@ impl HostMirror {
     };
     let helper_pid = client.hello().pid;
     let key = (alias.to_owned(), id.to_owned());
-    let candidate = Synced { helper_pid, record_sha256, log_len: current_log_len, blobs: local_blobs.clone() };
+    let candidate = Synced { helper_pid, record_sha256, log_len: current_log_len, blobs: local_blobs.clone(), running };
     if self.state.lock().synced.get(&key) == Some(&candidate) {
       return Ok(());
     }
@@ -996,7 +1162,13 @@ impl HostMirror {
       let bytes = self.store.read_blob(id, name).await?;
       call_with_body(client, "storeBlob", with_home(json!({ "id": id, "name": name })), &bytes).await?;
     }
-    self.state.lock().synced.insert(key, Synced { helper_pid, record_sha256, log_len: uploaded_log_len, blobs: local_blobs });
+    let mut st = self.state.lock();
+    st.synced.insert(key.clone(), Synced { helper_pid, record_sha256, log_len: uploaded_log_len, blobs: local_blobs, running });
+    if running {
+      st.stream_pushed.insert(key, (tokio::time::Instant::now(), raw_len));
+    } else {
+      st.stream_pushed.remove(&key);
+    }
     Ok(())
   }
 }

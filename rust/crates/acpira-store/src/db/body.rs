@@ -41,6 +41,7 @@ pub struct SaveStats {
   pub changed: u64,
   pub deleted: u64,
   pub payload_bytes: u64,
+  pub summary_changed: bool,
 }
 
 /// What one store remembers of a session's rows between saves, so a save reads nothing back. Dropped whenever the rows
@@ -116,7 +117,7 @@ pub(super) fn save(connection: &mut Connection, id: &str, parts: &RecordParts, c
       params![id, summary],
     )?;
   }
-  let mut stats = SaveStats::default();
+  let mut stats = SaveStats { summary_changed, ..Default::default() };
   let mut written: Vec<(ItemKey, RowHash)> = vec![];
   {
     let mut upsert = None;

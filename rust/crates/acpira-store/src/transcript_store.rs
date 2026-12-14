@@ -20,7 +20,7 @@ use acpira_shared::model_shapes::{ModelMemory, ModelShapes};
 use acpira_shared::transcript::{AgentId, SessionModel, SessionSummary, TurnSettings};
 
 use super::db::{BodyLocation, CatalogEntry, SaveCache, SessionDb};
-use super::record::{CopyOf, RecordSource, SessionRecord};
+use super::record::{CopyOf, RecordSource, RowHash, SessionRecord};
 use acpira_shared::host_tools::SELF_AGENT_ID;
 
 mod blobs;
@@ -239,6 +239,8 @@ pub struct TranscriptStore {
   /// Per session, what the row store was last handed (`db::SaveCache`). A save takes it out (leaving None) and puts it
   /// back only if the entry is still there: `forget_saved` in between means the rows changed behind that save
   saves: parking_lot::Mutex<HashMap<String, Option<SaveCache>>>,
+  /// Last whole-file hash and file stamp written by the file backend, to skip redundant atomic rewrites
+  file_hashes: parking_lot::Mutex<HashMap<String, (RowHash, FileStamp)>>,
   stubs: parking_lot::Mutex<HashMap<String, StubState>>,
   /// Sessions whose folder gained a blob since their stub was written: the next save names it there
   stub_stale: parking_lot::Mutex<HashSet<String>>,
@@ -366,6 +368,7 @@ impl TranscriptStore {
       texts: Default::default(),
       db: Default::default(),
       saves: Default::default(),
+      file_hashes: Default::default(),
       stubs: Default::default(),
       stub_stale: Default::default(),
       me: me.clone(),
@@ -398,6 +401,7 @@ impl TranscriptStore {
   /// Forget what this store remembers of a session's rows and stub: they changed behind the save path
   fn forget_saved(&self, id: &str) {
     self.saves.lock().remove(id);
+    self.file_hashes.lock().remove(id);
     self.stubs.lock().remove(id);
   }
 
