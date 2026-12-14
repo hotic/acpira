@@ -11,6 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.1] - 2026-12-14
+
+### Added
+
+- Source Control: commit graph with branch lanes and merge parents, diverged-branch and merge-conflict dialogs with "Ask Agent" and "Resolve with Agent" handoff prompts, and fixed-width commit dates.
+- Image lightbox and file viewer: display mode menu (Linear / Nearest) with an offscreen sharp-pixel overlay when zooming in, localized across all nine locales.
+- Model picker: folds Devin paid `Priority` variants into their base families with a `Priority` toggle across desktop, IDE and mobile clients.
+- Mobile (iOS, Android and HarmonyOS): turn fork menu, explicit manual quota refresh, idle subagent state indicator, and embedded inline media viewers (images, video, audio, PDF and documents) on iOS and Android.
+
+### Changed
+
+- Explorer navigation and tool panel tab overflow, unified `QuietBadge` metadata pills across the chat header and settings shell, pinned chats separated from regular chats in the sidebar, and turn durations showing hours on long runs.
+- Simplified iOS Dynamic Island status presentation, and placed Delete on the trailing session swipe across mobile clients.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Shared config: wires Antigravity user-global skills through `~/.gemini/config/skills.json` and removes legacy symlinks that `agy` 1.5.29 and later reject under its `<gemini_dir>` protection rule.
+- Antigravity and Droid: recovers missing Antigravity model controls after transient startup catalog failures, ignores post-cancel `user_message_chunk` flushes, sniffs real image MIME headers on pasted and attached images, corrects Droid context window sizing, and parses Droid JSON glob and grep hit arrays.
+- Engine and storage: preserves concurrent `prefs.json` updates under the file lock, skips redundant transcript rewrites when content is unchanged, throttles mid-turn remote host uploads, bounds spilled bash output to 16 MiB, keeps hook edit advisories inline, and resolves parent (`..`) segments in file viewer paths.
+- Transcript windowing and scrolling: carries the lead prompt in `earlier.prompt` so sticky prompts stay visible in windowed views, avoids interrupting wheel scrolls when earlier tools land inside closed folds, and excludes auto-compaction turns from bottom-follow triggers.
+- UI and mobile: aligns header content and equalizes stats tiles, restricts the empty-composer "+ Add model" shortcut to the built-in agent, preserves iOS IME composition across empty init frames, keeps native text rendering for wide terminal output on iOS, and refines mobile lightbox paging across image-free transcript windows.
+
 ## [2.2.0] - 2026-12-12
 
 ### Changed
