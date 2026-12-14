@@ -166,6 +166,16 @@ export function modelBeans(c: ModelChoices, goo: Goo, act: ModelActions): Bean[]
   if (c.speed !== undefined) {
     out.push(speedBean(c.speed, 'speed', act, fold));
   }
+  const priority = c.priority;
+  if (priority !== undefined) {
+    const b = bean('priority', 'Priority', 'Priority', lucideGlyph('sparkles', priority.on ? 'fg1' : 'fg3'), [], -1);
+    b.tap = () => {
+      if (!priority.disabled) {
+        priority.set(!priority.on);
+      }
+    };
+    out.push(b);
+  }
   const work = c.collaboration;
   if (work !== undefined) {
     const current = work.options.find((o: SessionOption) => o.id === work.value) ?? work.options[0];

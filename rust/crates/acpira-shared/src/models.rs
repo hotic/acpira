@@ -18,6 +18,7 @@ pub struct ParsedModel {
   pub effort: String,
   pub fast: bool,
   pub long: bool,
+  pub priority: bool,
   pub lead: Option<String>,
   pub sidekick: Option<String>,
 }
@@ -32,6 +33,7 @@ pub fn parse_fusion_name(name: &str) -> Option<ParsedModel> {
     effort: lead.effort,
     fast: lead.fast || sk.fast,
     long: lead.long,
+    priority: false,
     lead: Some(lead.family),
     sidekick: Some(sidekick),
   })
@@ -86,7 +88,7 @@ fn parse_effort_tokens<'a>(tokens: &[&'a str]) -> (Vec<&'a str>, String) {
   (w, effort)
 }
 
-fn strip_trailing_flags(t: &mut Vec<&str>, fast: &mut bool, long: &mut bool) {
+fn strip_trailing_flags(t: &mut Vec<&str>, fast: &mut bool, long: &mut bool, priority: &mut bool) {
   loop {
     let last = t.last().map(|s| s.to_lowercase()).unwrap_or_default();
     if t.len() > 1 && last == "fast" && !t[t.len() - 2].eq_ignore_ascii_case("ultra") {
@@ -99,6 +101,9 @@ fn strip_trailing_flags(t: &mut Vec<&str>, fast: &mut bool, long: &mut bool) {
       t.truncate(t.len() - 2);
     } else if t.len() > 1 && last == "1m" {
       *long = true;
+      t.pop();
+    } else if t.len() > 1 && last == "priority" {
+      *priority = true;
       t.pop();
     } else {
       break;
@@ -114,8 +119,8 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
   if t.is_empty() {
     t.push("");
   }
-  let (mut fast, mut long, mut effort) = (false, false, String::new());
-  strip_trailing_flags(&mut t, &mut fast, &mut long);
+  let (mut fast, mut long, mut priority, mut effort) = (false, false, false, String::new());
+  strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
   if t.len() > 1 && t.last().is_some_and(|s| s.ends_with(')')) {
     let mut open = None;
     for i in (1..t.len()).rev() {
@@ -138,7 +143,7 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
         if !parsed_effort.is_empty() && rest.is_empty() {
           effort = parsed_effort;
           t.truncate(idx);
-          strip_trailing_flags(&mut t, &mut fast, &mut long);
+          strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
         }
       }
     }
@@ -149,10 +154,10 @@ pub fn parse_model_name(name: &str) -> ParsedModel {
       effort = parsed_effort;
       t.truncate(1);
       t.extend(rest);
-      strip_trailing_flags(&mut t, &mut fast, &mut long);
+      strip_trailing_flags(&mut t, &mut fast, &mut long, &mut priority);
     }
   }
-  ParsedModel { family: t.join(" "), effort, fast, long, lead: None, sidekick: None }
+  ParsedModel { family: t.join(" "), effort, fast, long, priority, lead: None, sidekick: None }
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +167,7 @@ pub struct ModelVariant {
   pub effort: String,
   pub fast: bool,
   pub long: bool,
+  pub priority: bool,
   pub lead: Option<String>,
   pub sidekick: Option<String>,
 }
@@ -186,7 +192,7 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
   for o in options {
     let p = parse_model_name(&o.name);
     let base = json!([ns(o), p.family]).to_string();
-    let tuple = json!([base, p.effort, p.fast, p.long, p.lead, p.sidekick]).to_string();
+    let tuple = json!([base, p.effort, p.fast, p.long, p.priority, p.lead, p.sidekick]).to_string();
     if !tuples.insert(tuple) {
       ambiguous.insert(base);
     }
@@ -232,6 +238,7 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
       effort: p.effort,
       fast: p.fast,
       long: p.long,
+      priority: p.priority,
       lead: p.lead.clone(),
       sidekick: p.lead.as_ref().and(p.sidekick),
     });
@@ -250,6 +257,7 @@ pub fn group_models(options: &[SessionOption]) -> Vec<ModelFamily> {
       f.variants.sort_by(|a, b| {
         idx(fu.map(|x| &x.0), &a.lead)
           .cmp(&idx(fu.map(|x| &x.0), &b.lead))
+          .then(a.priority.cmp(&b.priority))
           .then(rank(&a.effort).cmp(&rank(&b.effort)))
           .then(idx(fu.map(|x| &x.1), &a.sidekick).cmp(&idx(fu.map(|x| &x.1), &b.sidekick)))
           .then(a.fast.cmp(&b.fast))
@@ -360,6 +368,9 @@ mod tests {
     assert_eq!(parse_model_name("Claude Haiku 4.5 (latest)"), ParsedModel { family: "Claude Haiku 4.5 (latest)".into(), ..Default::default() });
     assert_eq!(parse_model_name("GPT-6.2 Sol Fast Mode"), ParsedModel { family: "GPT-6.2 Sol".into(), fast: true, ..Default::default() });
     assert_eq!(parse_model_name("GPT-6.2 Sol Ultra Fast"), ParsedModel { family: "GPT-6.2 Sol Ultra Fast".into(), ..Default::default() });
+    assert_eq!(parse_model_name("SWE-2.1 Priority"), ParsedModel { family: "SWE-2.1".into(), priority: true, ..Default::default() });
+    assert_eq!(parse_model_name("SWE-2 Medium Priority"), ParsedModel { family: "SWE-2".into(), effort: "Medium".into(), priority: true, ..Default::default() });
+    assert_eq!(parse_model_name("SWE-2 Flash Medium Priority"), ParsedModel { family: "SWE-2 Flash".into(), effort: "Medium".into(), priority: true, ..Default::default() });
     let f = parse_fusion_name("Fusion (GPT-6 Astra High Thinking Fast + GPT-5.6 Luna High Thinking Fast)").unwrap();
     assert_eq!(f.lead.as_deref(), Some("GPT-6 Astra"));
     assert_eq!(f.sidekick.as_deref(), Some("GPT-5.6 Luna High"));

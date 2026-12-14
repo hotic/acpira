@@ -61,6 +61,7 @@ import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
+import cc.hotic.acpira.logic.ComposerControls
 import cc.hotic.acpira.logic.ModelSettings
 import cc.hotic.acpira.logic.ModelVisibility
 import cc.hotic.acpira.model.AccountQuota
@@ -369,7 +370,9 @@ fun ModelsSettingsScreen(model: AppModel, id: String) {
   var query by remember { mutableStateOf("") }
   LaunchedEffect(id) { model.loadControls(id) }
   val hidden = model.settings.hiddenOptions[id].orEmpty()
-  val catalogs = ModelSettings.catalogs(model.agentControls[id])
+  val rawControls = model.agentControls[id]
+  val nativeReasoning = rawControls?.any { ComposerControls.isReasoning(it) } == true
+  val catalogs = ModelSettings.catalogs(rawControls)
   FormPage(
     model, t("settings.models.selection"),
     // The desktop's refresh: the engine asks the agent again (a fresh probe)
@@ -408,7 +411,7 @@ fun ModelsSettingsScreen(model: AppModel, id: String) {
                 val off = hidden[g.control.id].orEmpty()
                 SwitchRow(
                   f.name, !ModelVisibility.hidden(f, off), tag = "models.family:${f.key}",
-                  hint = ModelSettings.summary(f) ?: f.source,
+                  hint = ModelSettings.summary(f, nativeReasoning) ?: f.source,
                 ) { on ->
                   val now = model.settings.hiddenOptions[id]?.get(g.control.id).orEmpty()
                   model.setHidden(id, g.control.id, ModelVisibility.setVisible(g.control.options, now, f.key, on))

@@ -21,6 +21,7 @@ data class ModelVariant(
   val effort: String,
   val fast: Boolean,
   val long: Boolean,
+  val priority: Boolean = false,
   val lead: String? = null,
   val sidekick: String? = null,
 )
@@ -38,6 +39,7 @@ data class ModelFamily(
   val efforts: List<String>,
   val hasFast: Boolean,
   val hasLong: Boolean = false,
+  val hasPriority: Boolean = false,
   /** The provider the family comes from, when the options name one */
   val source: String? = null,
   /** `official` / `custom`, from the agent adapter's source metadata */
@@ -61,6 +63,7 @@ object ModelCatalog {
     val effort: String,
     val fast: Boolean,
     val long: Boolean,
+    val priority: Boolean = false,
     val lead: String? = null,
     val sidekick: String? = null,
   )
@@ -102,8 +105,9 @@ object ModelCatalog {
     val t = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.toMutableList()
     var fast = false
     var long = false
+    var priority = false
     var effort = ""
-    // Fast and 1M may both trail, in either order
+    // Fast, 1M and Priority may trail, in any order
     fun stripTrailingFlags() {
       while (t.size > 1) {
         val last = t.last().lowercase()
@@ -115,6 +119,7 @@ object ModelCatalog {
             fast = true; t.removeAt(t.lastIndex); t.removeAt(t.lastIndex)
           }
           last == "1m" -> { long = true; t.removeAt(t.lastIndex) }
+          last == "priority" -> { priority = true; t.removeAt(t.lastIndex) }
           else -> return
         }
       }
@@ -146,13 +151,13 @@ object ModelCatalog {
         stripTrailingFlags()
       }
     }
-    return Parsed(t.joinToString(" "), effort, fast, long)
+    return Parsed(t.joinToString(" "), effort, fast, long, priority)
   }
 
   /** Options grouped into families in first-seen order, variants sorted by effort, Fast, 1M */
   fun group(options: List<SessionOption>, brandOf: (SessionOption) -> String?): List<ModelFamily> {
     data class Tuple(
-      val ns: String?, val family: String, val effort: String, val fast: Boolean, val long: Boolean, val lead: String?, val sidekick: String?,
+      val ns: String?, val family: String, val effort: String, val fast: Boolean, val long: Boolean, val priority: Boolean, val lead: String?, val sidekick: String?,
     )
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     val tuples = HashSet<Tuple>()
@@ -160,7 +165,7 @@ object ModelCatalog {
     for (o in options) {
       val p = parse(o.name)
       val ns = o.source?.id ?: o.group?.id
-      val tuple = Tuple(ns, p.family, p.effort, p.fast, p.long, p.lead, p.sidekick)
+      val tuple = Tuple(ns, p.family, p.effort, p.fast, p.long, p.priority, p.lead, p.sidekick)
       if (!tuples.add(tuple)) ambiguous.add(ns to p.family)
     }
     val order = mutableListOf<String>()
@@ -190,15 +195,15 @@ object ModelCatalog {
         val ss = sidekicks.getOrPut(key) { mutableListOf() }
         p.sidekick?.let { if (it !in ss) ss.add(it) }
       }
-      variants.getValue(key).add(ModelVariant(o.id, o.name, p.effort, p.fast, p.long, p.lead, if (p.lead != null) p.sidekick else null))
+      variants.getValue(key).add(ModelVariant(o.id, o.name, p.effort, p.fast, p.long, p.priority, p.lead, if (p.lead != null) p.sidekick else null))
     }
     return order.map { key ->
       val fusion = leads[key]?.let { Fusion(it, sidekicks[key].orEmpty()) }
-      // Pairs sort by lead, effort, sidekick, then Fast and 1M
+      // Pairs sort by lead, standard before paid Priority, effort, sidekick, then Fast and 1M
       val leadRank = { v: ModelVariant -> fusion?.leads?.indexOf(v.lead.orEmpty())?.coerceAtLeast(0) ?: 0 }
       val skRank = { v: ModelVariant -> fusion?.sidekicks?.indexOf(v.sidekick.orEmpty())?.coerceAtLeast(0) ?: 0 }
       val vs = variants.getValue(key).sortedWith(
-        compareBy<ModelVariant> { leadRank(it) }.thenBy { rank(it.effort) }.thenBy { skRank(it) }.thenBy { it.fast }.thenBy { it.long },
+        compareBy<ModelVariant> { leadRank(it) }.thenBy { it.priority }.thenBy { rank(it.effort) }.thenBy { skRank(it) }.thenBy { it.fast }.thenBy { it.long },
       )
       ModelFamily(
         key = key,
@@ -208,6 +213,7 @@ object ModelCatalog {
         efforts = vs.map { it.effort }.distinct().sortedBy { rank(it) },
         hasFast = vs.any { it.fast },
         hasLong = vs.any { it.long },
+        hasPriority = vs.any { it.priority },
         source = sources[key]?.first,
         sourceKind = sources[key]?.second,
         fusion = fusion,
@@ -218,10 +224,26 @@ object ModelCatalog {
   /** `JSON.stringify` of a short array of strings and nulls, as models.ts builds a family's key */
   fun jsonKey(parts: List<String?>): String = JsonArray(parts.map { it?.let(::JsonPrimitive) ?: JsonNull }).toString()
 
-  /** Exact effort / Fast / 1M first, then dropping 1M, Fast, both; finally any variant at that effort */
-  fun findVariant(f: ModelFamily, effort: String, fast: Boolean, long: Boolean): ModelVariant? {
-    fun hit(fa: Boolean, lo: Boolean) = f.variants.firstOrNull { it.effort == effort && it.fast == fa && it.long == lo }
-    return hit(fast, long) ?: hit(fast, false) ?: hit(false, long) ?: hit(false, false) ?: f.variants.firstOrNull { it.effort == effort }
+  /** True when the family offers multiple effort choices on the same (fast, long, priority) tier */
+  fun hasEmbeddedEfforts(f: ModelFamily): Boolean {
+    if (f.efforts.size <= 1) return false
+    val byTier = HashMap<Int, MutableSet<String>>()
+    for (v in f.variants) {
+      val key = (if (v.fast) 4 else 0) or (if (v.long) 2 else 0) or (if (v.priority) 1 else 0)
+      val set = byTier.getOrPut(key) { HashSet() }
+      set.add(v.effort)
+      if (set.size > 1) return true
+    }
+    return false
+  }
+
+  /** Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority) */
+  fun findVariant(f: ModelFamily, effort: String, fast: Boolean, long: Boolean, priority: Boolean = false): ModelVariant? {
+    fun search(pool: List<ModelVariant>): ModelVariant? {
+      fun hit(fa: Boolean, lo: Boolean) = pool.firstOrNull { it.effort == effort && it.fast == fa && it.long == lo }
+      return hit(fast, long) ?: hit(fast, false) ?: hit(false, long) ?: hit(false, false) ?: pool.firstOrNull { it.effort == effort }
+    }
+    return search(f.variants.filter { it.priority == priority }) ?: if (priority) search(f.variants) else null
   }
 
   /** The offered Fusion pair nearest to lead × effort × sidekick × fast */
@@ -251,8 +273,8 @@ object ModelCatalog {
   }
 
   /** A Standard / Thinking pair is a Thinking switch rather than two levels */
-  fun thinkingOnly(f: ModelFamily) = f.efforts.size == 2 && "" in f.efforts && "Thinking" in f.efforts
-  fun variantScale(f: ModelFamily) = f.efforts.size > 1 && !thinkingOnly(f)
+  fun thinkingOnly(f: ModelFamily) = hasEmbeddedEfforts(f) && f.efforts.size == 2 && "" in f.efforts && "Thinking" in f.efforts
+  fun variantScale(f: ModelFamily) = hasEmbeddedEfforts(f) && !thinkingOnly(f)
 }
 
 /** composerControls.ts: reasoning levels, Fast and the split of an agent's controls, whatever the wire shape */
@@ -519,6 +541,7 @@ class ModelChoices(
   val sidekickEffortScale: Effort?
   val sidekickFast: Toggle?
   val speed: ConfigControl?
+  val priority: Toggle?
   val sidekickSpeed: ConfigControl?
   private val nativeFast: Toggle?
 
@@ -530,6 +553,7 @@ class ModelChoices(
     curVar = cur?.variants?.firstOrNull { it.id == model?.value }
     modelId = model?.id
     speed = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Tiers }
+    priority = if (cur != null && curVar != null && modelId != null) variantPriority(cur, curVar, modelId) else null
     nativeFast = split.modelConfig.firstOrNull { ComposerControls.fastKind(it) == ComposerControls.FastControlKind.Toggle }?.let { nativeToggle(it) }
     effort = effortOf(split, standard)
     mode = controls.modes.firstOrNull { it.id == controls.modeId } ?: controls.modes.firstOrNull()
@@ -558,9 +582,19 @@ class ModelChoices(
 
   private fun variantFast(f: ModelFamily, v: ModelVariant, controlId: String): Toggle? {
     if (f.fusion != null || !f.hasFast) return null
-    fun at(long: Boolean) = f.variants.firstOrNull { it.effort == v.effort && it.fast == !v.fast && it.long == long }
+    fun at(long: Boolean) = f.variants.firstOrNull { it.effort == v.effort && it.fast == !v.fast && it.long == long && it.priority == v.priority }
     val hit = at(false) ?: at(v.long)
     return Toggle(v.fast, hit == null) { hit?.let { onSetConfig(controlId, it.id) } }
+  }
+
+  private fun variantPriority(f: ModelFamily, v: ModelVariant, controlId: String): Toggle? {
+    if (f.fusion != null || !f.hasPriority) return null
+    val pool = f.variants.filter { it.priority == !v.priority }
+    val hit = pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && !it.long }
+      ?: pool.firstOrNull { it.effort == v.effort && it.fast == v.fast && it.long == v.long }
+      ?: pool.firstOrNull { it.fast == v.fast && !it.long }
+      ?: pool.firstOrNull()
+    return Toggle(v.priority, hit == null) { hit?.let { onSetConfig(controlId, it.id) } }
   }
 
   private fun effortOf(split: ComposerControls.Split, standard: String): Effort? {

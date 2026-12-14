@@ -39,6 +39,7 @@ export class ModelChoices {
   sidekickEffortScale: Effort | undefined = undefined;
   sidekickFast: Toggle | undefined = undefined;
   speed: ConfigControl | undefined = undefined;
+  priority: Toggle | undefined = undefined;
   sidekickSpeed: ConfigControl | undefined = undefined;
   private nativeFast: Toggle | undefined = undefined;
   private onSetConfig: (id: string, value: string) => void;
@@ -59,6 +60,8 @@ export class ModelChoices {
     this.curVar = this.cur?.variants.find((v: ModelVariant) => v.id === model?.value);
     this.modelId = model?.id;
     this.speed = split.modelConfig.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Tiers);
+    this.priority = this.cur !== undefined && this.curVar !== undefined && this.modelId !== undefined
+      ? this.variantPriority(this.cur, this.curVar, this.modelId) : undefined;
     const fastControl = split.modelConfig.find((c: ConfigControl) => ComposerControls.fastKind(c) === FastControlKind.Toggle);
     this.nativeFast = fastControl !== undefined ? nativeToggle(fastControl, onSetConfig) : undefined;
     this.effort = this.effortOf(split);
@@ -118,7 +121,7 @@ export class ModelChoices {
 
   /** Any bean at all: the chip shows only for an agent that offers something to pick */
   get any(): boolean {
-    return this.hasModel || this.hasEffort || this.fast !== undefined || this.speed !== undefined || this.collaboration !== undefined ||
+    return this.hasModel || this.hasEffort || this.fast !== undefined || this.speed !== undefined || this.priority !== undefined || this.collaboration !== undefined ||
       this.modes.length > 0 || this.access !== undefined || this.agent !== undefined || this.sidekick !== undefined;
   }
 
@@ -166,10 +169,27 @@ export class ModelChoices {
       return undefined;
     }
     const at = (long: boolean): ModelVariant | undefined =>
-      f.variants.find((x: ModelVariant) => x.effort === v.effort && x.fast === !v.fast && x.long === long);
+      f.variants.find((x: ModelVariant) => x.effort === v.effort && x.fast === !v.fast && x.long === long && x.priority === v.priority);
     const hit = at(false) ?? at(v.long);
     const set = this.onSetConfig;
     return new Toggle(v.fast, hit === undefined, () => {
+      if (hit !== undefined) {
+        set(controlId, hit.id);
+      }
+    });
+  }
+
+  private variantPriority(f: ModelFamily, v: ModelVariant, controlId: string): Toggle | undefined {
+    if (f.fusion !== undefined || !f.hasPriority) {
+      return undefined;
+    }
+    const pool = f.variants.filter((x: ModelVariant) => x.priority === !v.priority);
+    const hit = pool.find((x: ModelVariant) => x.effort === v.effort && x.fast === v.fast && !x.long)
+      ?? pool.find((x: ModelVariant) => x.effort === v.effort && x.fast === v.fast && x.long === v.long)
+      ?? pool.find((x: ModelVariant) => x.fast === v.fast && !x.long)
+      ?? pool[0];
+    const set = this.onSetConfig;
+    return new Toggle(v.priority, hit === undefined, () => {
       if (hit !== undefined) {
         set(controlId, hit.id);
       }

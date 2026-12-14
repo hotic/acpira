@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyModelSources } from '../modelSources';
 import type { SessionOption } from '../transcript';
-import { agentBrand, familyHidden, findFusionVariant, findVariant, fusionLabel, groupModels, modelBrand, optionBrand, parseFusionName, parseModelName, setFamilyVisible, setProviderBrands, variantLabel, visibleOptions } from '../models';
+import { agentBrand, familyHidden, findFusionVariant, findVariant, fusionLabel, groupModels, hasEmbeddedEfforts, modelBrand, optionBrand, parseFusionName, parseModelName, setFamilyVisible, setProviderBrands, variantLabel, visibleOptions } from '../models';
 
 // Real name samples issued by Devin (measured via pnpm probe devin), covering all suffix combinations
 const DEVIN = [
@@ -68,6 +68,11 @@ describe('model name parsing', () => {
     // Droid: Fast spelled as a two-word suffix; compound "Ultra Fast" stays its own family instead of "... Ultra" + Fast
     expect(parseModelName('Opus 5.5 Fast Mode')).toEqual({ family: 'Opus 5.5', effort: '', fast: true, long: false });
     expect(parseModelName('GPT-6.2 Sol Ultra Fast')).toEqual({ family: 'GPT-6.2 Sol Ultra Fast', effort: '', fast: false, long: false });
+    // Trailing Priority tier folds into the base family as a priority flag (Devin SWE-2 Priority beside Free base)
+    expect(parseModelName('SWE-2.1 Priority')).toEqual({ family: 'SWE-2.1', effort: '', fast: false, long: false, priority: true });
+    expect(parseModelName('SWE-2 Medium Priority')).toEqual({ family: 'SWE-2', effort: 'Medium', fast: false, long: false, priority: true });
+    expect(parseModelName('SWE-2 Flash Medium Priority')).toEqual({ family: 'SWE-2 Flash', effort: 'Medium', fast: false, long: false, priority: true });
+    expect(parseModelName('SWE-2.1 High Priority')).toEqual({ family: 'SWE-2.1', effort: 'High', fast: false, long: false, priority: true });
     // a single-word name must not be split away as pure suffix
     expect(parseModelName('Adaptive')).toEqual({ family: 'Adaptive', effort: '', fast: false, long: false });
     expect(parseModelName('Max')).toEqual({ family: 'Max', effort: '', fast: false, long: false });
@@ -166,6 +171,26 @@ describe('model name parsing', () => {
     expect(visibleOptions(all, ['Claude Opus 5'], 'claude-opus-5-max').filter(o => o.name.startsWith('Claude Opus 5 ')).map(o => o.name)).toEqual(['Claude Opus 5 Max']);
     expect(visibleOptions(all, groupModels(all).map(f => f.name))).toBe(all);
     expect(visibleOptions(all, undefined)).toBe(all);
+    // Devin SWE-2 free + paid Priority variants merge into one family with the free default first, no fake effort scale,
+    // and switching into the family defaults to the free tier rather than matching Priority on empty effort
+    const sweOpts = [
+      { id: 'swe-2-1-medium', name: 'SWE-2.1 Medium' },
+      { id: 'swe-2-1-priority', name: 'SWE-2.1 Priority' },
+      { id: 'swe-2-high', name: 'SWE-2 High' },
+      { id: 'swe-2-medium-priority', name: 'SWE-2 Medium Priority' },
+      { id: 'swe-2-flash-medium', name: 'SWE-2 Flash Medium' },
+      { id: 'swe-2-flash-medium-priority', name: 'SWE-2 Flash Medium Priority' },
+    ];
+    const [swe21, swe2, sweFlash] = groupModels(sweOpts);
+    expect([swe21?.name, swe2?.name, sweFlash?.name]).toEqual(['SWE-2.1', 'SWE-2', 'SWE-2 Flash']);
+    expect([swe21?.variants[0]?.id, swe2?.variants[0]?.id, sweFlash?.variants[0]?.id]).toEqual(['swe-2-1-medium', 'swe-2-high', 'swe-2-flash-medium']);
+    expect([swe21?.hasPriority, swe2?.hasPriority, sweFlash?.hasPriority]).toEqual([true, true, true]);
+    expect([hasEmbeddedEfforts(swe21!), hasEmbeddedEfforts(swe2!), hasEmbeddedEfforts(sweFlash!)]).toEqual([false, false, false]);
+    expect(findVariant(swe21!, '', false, false)).toBeUndefined();
+    expect(findVariant(swe21!, '', false, false, true)?.id).toBe('swe-2-1-priority');
+    // Hiding only the old separate Priority entry does not hide the merged free family
+    expect(familyHidden(swe21!, ['SWE-2.1 Priority'])).toBe(false);
+    expect(familyHidden(swe2!, ['SWE-2'])).toBe(true);
   });
 });
 

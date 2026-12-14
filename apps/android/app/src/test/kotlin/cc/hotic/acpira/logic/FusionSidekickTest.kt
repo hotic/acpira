@@ -214,6 +214,15 @@ class FusionSidekickTest {
     assertEquals("GPT-6.2 Sol Ultra Fast", ultra.family)
     assertEquals(false, ultra.fast)
 
+    assertEquals(Triple("SWE-2.1", "", true), ModelCatalog.parse("SWE-2.1 Priority").let { Triple(it.family, it.effort, it.priority) })
+    assertEquals(Triple("SWE-2", "Medium", true), ModelCatalog.parse("SWE-2 Medium Priority").let { Triple(it.family, it.effort, it.priority) })
+    assertEquals(Triple("SWE-2 Flash", "Medium", true), ModelCatalog.parse("SWE-2 Flash Medium Priority").let { Triple(it.family, it.effort, it.priority) })
+    val merged = ModelCatalog.group(options("swe-2-1-medium" to "SWE-2.1 Medium", "swe-2-1-priority" to "SWE-2.1 Priority")) { null }
+    assertEquals(1, merged.size)
+    assertTrue(merged[0].hasPriority)
+    assertFalse(ModelCatalog.hasEmbeddedEfforts(merged[0]))
+    assertEquals("swe-2-1-medium", merged[0].variants[0].id)
+
     val model = ConfigControl("model", "Model", "model", options = options("opus" to "Opus 5.5"), value = "opus")
     val fast = ConfigControl("fast", "Fast mode", "speed", type = "boolean", options = options("false" to "Off", "true" to "On"), value = "true")
     val approval = ConfigControl("approval", "Approval", "_permission_mode", options = options("ask" to "Manual", "full" to "Bypass"), value = "full")

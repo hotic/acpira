@@ -263,13 +263,24 @@ describe('shared composer controls', () => {
     expect(chipTags(cur, curVar, [{ ...effort, value: 'high' }], [{ ...fast, value: 'false' }], 'Standard')).toEqual([{ label: 'High', short: 'H', ultra: false }]);
   });
 
-  it('reads a Fusion pair at its thought_level, not the level baked into its id', () => {
+  it('reads a Fusion pair or plain model at its thought_level, not the level baked into its id', () => {
     // Devin 3000.12.57: `fusion-claude-fable-5-2-medium-sidekick-swe-2-medium` plus its own thought_level select
     const [cur] = groupModels([{ id: 'fusion-claude-fable-5-2-medium-sidekick-swe-2-medium', name: 'Fusion (Claude Fable 5.2 Medium + SWE-2 Medium)' }]);
     const thought: ConfigControl = { id: 'thought_level', name: 'Thought level', category: 'thought_level', value: 'xhigh',
       options: ['low', 'medium', 'high', 'xhigh', 'max'].map(id => ({ id, name: id[0]!.toUpperCase() + id.slice(1) })) };
     expect(chipTags(cur, cur?.variants[0], [thought], [], 'Standard').map(tag => tag.label)).toEqual(['XHigh']);
     expect(chipTags(cur, cur?.variants[0], [], [], 'Standard').map(tag => tag.label)).toEqual(['Medium']);
+
+    // Devin 3000.17.16: SWE-2 free + paid Priority variants merge into one family alongside native thought_level;
+    // the native select wins (no double effort), and Priority renders as its own badge when active
+    const [swe] = groupModels([
+      { id: 'swe-2-1-medium', name: 'SWE-2.1 Medium' },
+      { id: 'swe-2-1-priority', name: 'SWE-2.1 Priority' },
+    ]);
+    expect(chipTags(swe, swe?.variants[0], [thought], [], 'Standard').map(tag => tag.label)).toEqual(['XHigh']);
+    expect(chipTags(swe, swe?.variants[1], [thought], [], 'Standard').map(tag => tag.label)).toEqual(['XHigh', 'Priority']);
+    expect(chipTags(swe, swe?.variants[0], [], [], 'Standard').map(tag => tag.label)).toEqual(['Medium']);
+    expect(chipTags(swe, swe?.variants[1], [], [], 'Standard').map(tag => tag.label)).toEqual(['Priority']);
   });
 
   it('orders effort before Fast and 1M even when Fast or 1M comes from the model name', () => {

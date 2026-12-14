@@ -15,6 +15,8 @@ struct ModelVariant: Hashable, Sendable {
   var fast: Bool
   /// The 1M context variant
   var long: Bool
+  /// Paid priority-queue variant (Devin SWE-2 Priority beside Free base)
+  var priority = false
   /// Fusion only: the lead family (effort / fast describe it) and the sidekick label ("SWE-2 High")
   var lead: String?
   var sidekick: String?
@@ -36,6 +38,7 @@ struct ModelFamily: Hashable, Sendable {
   var efforts: [String] = []
   var hasFast = false
   var hasLong = false
+  var hasPriority = false
   /// Fusion only: lead families and sidekick labels in first-seen order
   var fusion: (leads: [String], sidekicks: [String])?
 
@@ -67,6 +70,7 @@ enum ModelCatalog {
     var effort: String
     var fast: Bool
     var long: Bool
+    var priority = false
     var lead: String?
     var sidekick: String?
   }
@@ -101,8 +105,8 @@ enum ModelCatalog {
   static func parse(_ name: String) -> Parsed {
     if let fusion = parseFusion(name) { return fusion }
     var t = name.trimmingCharacters(in: .whitespaces).split(whereSeparator: \.isWhitespace).map(String.init)
-    var fast = false, long = false, effort = ""
-    // Fast and 1M may both trail, in either order
+    var fast = false, long = false, priority = false, effort = ""
+    // Fast, 1M and Priority may trail, in any order
     func stripTrailingFlags() {
       while t.count > 1 {
         let last = t[t.count - 1].lowercased()
@@ -111,6 +115,7 @@ enum ModelCatalog {
         // Droid / Factory spells it "Opus 5.5 Fast Mode"
         else if t.count > 2, last == "mode", t[t.count - 2].lowercased() == "fast" { fast = true; t.removeLast(2) }
         else if last == "1m" { long = true; t.removeLast() }
+        else if last == "priority" { priority = true; t.removeLast() }
         else { break }
       }
     }
@@ -143,7 +148,7 @@ enum ModelCatalog {
         stripTrailingFlags()
       }
     }
-    return Parsed(family: t.joined(separator: " "), effort: effort, fast: fast, long: long)
+    return Parsed(family: t.joined(separator: " "), effort: effort, fast: fast, long: long, priority: priority)
   }
 
   /// `group` for the composer's model chip, which reads the same list on every redraw (a keystroke redraws it): the
@@ -158,13 +163,13 @@ enum ModelCatalog {
 
   static func group(_ options: [SessionOption]) -> [ModelFamily] {
     struct Base: Hashable { var namespace: String?; var family: String }
-    struct Tuple: Hashable { var base: Base; var effort: String; var fast: Bool; var long: Bool; var lead: String?; var sidekick: String? }
+    struct Tuple: Hashable { var base: Base; var effort: String; var fast: Bool; var long: Bool; var priority: Bool; var lead: String?; var sidekick: String? }
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     var tuples = Set<Tuple>(), ambiguous = Set<Base>()
     for o in options {
       let p = parse(o.name)
       let base = Base(namespace: o.source?.id ?? o.group?.id, family: p.family)
-      let tuple = Tuple(base: base, effort: p.effort, fast: p.fast, long: p.long, lead: p.lead, sidekick: p.sidekick)
+      let tuple = Tuple(base: base, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead, sidekick: p.sidekick)
       if tuples.contains(tuple) { ambiguous.insert(base) }
       tuples.insert(tuple)
     }
@@ -191,7 +196,7 @@ enum ModelCatalog {
         if let sk = p.sidekick, !fu.sidekicks.contains(sk) { fu.sidekicks.append(sk) }
         f.fusion = fu
       }
-      f.variants.append(ModelVariant(id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, lead: p.lead, sidekick: p.lead != nil ? p.sidekick : nil))
+      f.variants.append(ModelVariant(id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead, sidekick: p.lead != nil ? p.sidekick : nil))
       map[key] = f
     }
     return order.map { key in
@@ -201,14 +206,15 @@ enum ModelCatalog {
       let leadRank = { (v: ModelVariant) in fusion?.leads.firstIndex(of: v.lead ?? "") ?? 0 }
       let skRank = { (v: ModelVariant) in fusion?.sidekicks.firstIndex(of: v.sidekick ?? "") ?? 0 }
       f.variants.sort { a, b in
-        let keys = [leadRank(a) - leadRank(b), rank(a.effort) - rank(b.effort), skRank(a) - skRank(b),
-                    (a.fast ? 1 : 0) - (b.fast ? 1 : 0), (a.long ? 1 : 0) - (b.long ? 1 : 0)]
+        let keys = [leadRank(a) - leadRank(b), (a.priority ? 1 : 0) - (b.priority ? 1 : 0), rank(a.effort) - rank(b.effort),
+                    skRank(a) - skRank(b), (a.fast ? 1 : 0) - (b.fast ? 1 : 0), (a.long ? 1 : 0) - (b.long ? 1 : 0)]
         return (keys.first { $0 != 0 } ?? 0) < 0
       }
       var seen = Set<String>()
       f.efforts = f.variants.map(\.effort).filter { seen.insert($0).inserted }.sorted { rank($0) < rank($1) }
       f.hasFast = f.variants.contains(where: \.fast)
       f.hasLong = f.variants.contains(where: \.long)
+      f.hasPriority = f.variants.contains(where: \.priority)
       return f
     }
   }
@@ -219,10 +225,25 @@ enum ModelCatalog {
     return data.flatMap { String(data: $0, encoding: .utf8) } ?? parts.map { $0 ?? "" }.joined(separator: "/")
   }
 
-  /// Exact effort / Fast / 1M first, then dropping 1M, Fast, both; finally any variant at that effort
-  static func findVariant(_ f: ModelFamily, effort: String, fast: Bool, long: Bool) -> ModelVariant? {
-    func hit(_ fa: Bool, _ lo: Bool) -> ModelVariant? { f.variants.first { $0.effort == effort && $0.fast == fa && $0.long == lo } }
-    return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? f.variants.first { $0.effort == effort }
+  /// True when the family offers multiple effort choices on the same (fast, long, priority) tier
+  static func hasEmbeddedEfforts(_ f: ModelFamily) -> Bool {
+    guard f.efforts.count > 1 else { return false }
+    var byTier: [Int: Set<String>] = [:]
+    for v in f.variants {
+      let key = (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0)
+      byTier[key, default: []].insert(v.effort)
+      if byTier[key]!.count > 1 { return true }
+    }
+    return false
+  }
+
+  /// Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority)
+  static func findVariant(_ f: ModelFamily, effort: String, fast: Bool, long: Bool, priority: Bool = false) -> ModelVariant? {
+    func search(_ pool: [ModelVariant]) -> ModelVariant? {
+      func hit(_ fa: Bool, _ lo: Bool) -> ModelVariant? { pool.first { $0.effort == effort && $0.fast == fa && $0.long == lo } }
+      return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? pool.first { $0.effort == effort }
+    }
+    return search(f.variants.filter { $0.priority == priority }) ?? (priority ? search(f.variants) : nil)
   }
 
   /// The offered Fusion pair nearest to lead × effort × sidekick × fast
@@ -252,8 +273,8 @@ enum ModelCatalog {
   static func optionBrand(_ o: SessionOption) -> String? { VendorBrand.of(o.id) ?? VendorBrand.of(o.name) }
 
   /// A Standard / Thinking pair is a Thinking switch rather than two segments
-  static func thinkingOnly(_ f: ModelFamily) -> Bool { f.efforts.count == 2 && f.efforts.contains("") && f.efforts.contains("Thinking") }
-  static func variantScale(_ f: ModelFamily) -> Bool { f.efforts.count > 1 && !thinkingOnly(f) }
+  static func thinkingOnly(_ f: ModelFamily) -> Bool { hasEmbeddedEfforts(f) && f.efforts.count == 2 && f.efforts.contains("") && f.efforts.contains("Thinking") }
+  static func variantScale(_ f: ModelFamily) -> Bool { hasEmbeddedEfforts(f) && !thinkingOnly(f) }
   static func fusionEfforts(_ f: ModelFamily, _ v: ModelVariant) -> [String] {
     let lead = v.lead ?? f.fusion?.leads.first ?? ""
     return f.efforts.filter { e in f.variants.contains { $0.lead == lead && $0.effort == e } }
@@ -392,12 +413,11 @@ enum ComposerControls {
   static func chipTags(_ cur: ModelFamily?, _ v: ModelVariant?, reasoning: [ConfigControl], modelConfig: [ConfigControl], standard: String) -> [Tag] {
     var efforts: [Tag] = [], speeds: [Tag] = [], rest: [Tag] = []
     let nativeLevel = reasoning.contains { reasoningChip($0) != nil }
-    if let cur, let v, v.lead != nil || cur.efforts.count > 1 || !v.effort.isEmpty || v.fast || v.long {
-      let effort = !v.effort.isEmpty && !(v.lead != nil && nativeLevel)
-        ? v.effort
-        : (v.lead == nil && cur.efforts.count > 1 ? standard : "")
+    if let cur, let v, v.lead != nil || ModelCatalog.hasEmbeddedEfforts(cur) || !v.effort.isEmpty || v.fast || v.long || v.priority {
+      let effort = nativeLevel ? "" : !v.effort.isEmpty ? v.effort : (v.lead == nil && ModelCatalog.hasEmbeddedEfforts(cur) ? standard : "")
       if !effort.isEmpty { efforts.append(Tag(label: effort)) }
       if v.fast { speeds.append(Tag(label: "Fast", fast: true)) }
+      if v.priority { rest.append(Tag(label: "Priority")) }
       if v.long { rest.append(Tag(label: "1M")) }
     }
     for c in reasoning { if let level = reasoningChip(c) { efforts.append(Tag(label: level, ultra: isUltra(level))) } }

@@ -14,6 +14,7 @@ export interface ModelVariant {
   effort: string;
   fast: boolean;
   long: boolean;
+  priority: boolean;
   /** Fusion only: the lead family (effort / fast describe it) and the sidekick label ("SWE-2 High") */
   lead?: string;
   sidekick?: string;
@@ -37,6 +38,7 @@ export interface ModelFamily {
   efforts: string[];
   hasFast: boolean;
   hasLong: boolean;
+  hasPriority: boolean;
   fusion?: FusionSides;
 }
 
@@ -45,6 +47,7 @@ interface Parsed {
   effort: string;
   fast: boolean;
   long: boolean;
+  priority: boolean;
   lead?: string;
   sidekick?: string;
 }
@@ -136,7 +139,7 @@ export class ModelCatalog {
     const lead = ModelCatalog.parse(m[1]);
     const sk = ModelCatalog.parse(m[2]);
     const parsed: Parsed = {
-      family: 'Fusion', effort: lead.effort, fast: lead.fast || sk.fast, long: lead.long, lead: lead.family,
+      family: 'Fusion', effort: lead.effort, fast: lead.fast || sk.fast, long: lead.long, priority: false, lead: lead.family,
       sidekick: [sk.family, sk.effort].filter((s: string) => s.length > 0).join(' ')
     };
     return parsed;
@@ -179,8 +182,9 @@ export class ModelCatalog {
     let tk: string[] = name.trim().split(/\s+/).filter((s: string) => s.length > 0);
     let fast = false;
     let long = false;
+    let priority = false;
     let effort = '';
-    // Fast and 1M may both trail, in either order
+    // Fast, 1M and Priority may trail, in any order
     const stripFlags = () => {
       while (tk.length > 1) {
         const last = tk[tk.length - 1].toLowerCase();
@@ -195,6 +199,9 @@ export class ModelCatalog {
           tk.pop();
         } else if (last === '1m') {
           long = true;
+          tk.pop();
+        } else if (last === 'priority') {
+          priority = true;
           tk.pop();
         } else {
           break;
@@ -233,7 +240,7 @@ export class ModelCatalog {
         stripFlags();
       }
     }
-    const out: Parsed = { family: tk.join(' '), effort: effort, fast: fast, long: long };
+    const out: Parsed = { family: tk.join(' '), effort: effort, fast: fast, long: long, priority: priority };
     return out;
   }
 
@@ -265,7 +272,7 @@ export class ModelCatalog {
     options.forEach((o: SessionOption, i: number) => {
       const p = parsed[i];
       const base = JSON.stringify([o.source?.id ?? o.group?.id ?? null, p.family]);
-      const tuple = JSON.stringify([base, p.effort, p.fast, p.long, p.lead ?? null, p.sidekick ?? null]);
+      const tuple = JSON.stringify([base, p.effort, p.fast, p.long, p.priority, p.lead ?? null, p.sidekick ?? null]);
       if (tuples.has(tuple)) {
         ambiguous.add(base);
       }
@@ -285,7 +292,7 @@ export class ModelCatalog {
         order.push(key);
         const made: ModelFamily = {
           key: key, name: p.family, source: source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false,
-          hasLong: false
+          hasLong: false, hasPriority: false
         };
         f = made;
         map.set(key, made);
@@ -305,7 +312,7 @@ export class ModelCatalog {
         f.fusion = fu;
       }
       const v: ModelVariant = {
-        id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, lead: p.lead,
+        id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, priority: p.priority, lead: p.lead,
         sidekick: p.lead !== undefined ? p.sidekick : undefined
       };
       f.variants.push(v);
@@ -316,7 +323,8 @@ export class ModelCatalog {
       const leadRank = (v: ModelVariant): number => Math.max(0, fusion?.leads.indexOf(v.lead ?? '') ?? 0);
       const skRank = (v: ModelVariant): number => Math.max(0, fusion?.sidekicks.indexOf(v.sidekick ?? '') ?? 0);
       f.variants.sort((a: ModelVariant, b: ModelVariant): number => {
-        const keys: number[] = [leadRank(a) - leadRank(b), ModelCatalog.rank(a.effort) - ModelCatalog.rank(b.effort),
+        const keys: number[] = [leadRank(a) - leadRank(b), (a.priority ? 1 : 0) - (b.priority ? 1 : 0),
+          ModelCatalog.rank(a.effort) - ModelCatalog.rank(b.effort),
           skRank(a) - skRank(b), (a.fast ? 1 : 0) - (b.fast ? 1 : 0), (a.long ? 1 : 0) - (b.long ? 1 : 0)];
         return keys.find((k: number) => k !== 0) ?? 0;
       });
@@ -330,16 +338,41 @@ export class ModelCatalog {
       }).sort((a: string, b: string) => ModelCatalog.rank(a) - ModelCatalog.rank(b));
       f.hasFast = f.variants.some((v: ModelVariant) => v.fast);
       f.hasLong = f.variants.some((v: ModelVariant) => v.long);
+      f.hasPriority = f.variants.some((v: ModelVariant) => v.priority);
       return f;
     });
   }
 
-  /** Exact effort / Fast / 1M first, then dropping 1M, Fast, both; finally any variant at that effort */
-  static findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean): ModelVariant | undefined {
-    const hit = (fa: boolean, lo: boolean): ModelVariant | undefined =>
-      f.variants.find((v: ModelVariant) => v.effort === effort && v.fast === fa && v.long === lo);
-    return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ??
-      f.variants.find((v: ModelVariant) => v.effort === effort);
+  /** True when the family offers multiple effort choices on the same (fast, long, priority) tier */
+  static hasEmbeddedEfforts(f: ModelFamily): boolean {
+    if (f.efforts.length <= 1) {
+      return false;
+    }
+    const byTier: Map<number, Set<string>> = new Map<number, Set<string>>();
+    for (const v of f.variants) {
+      const key = (v.fast ? 4 : 0) | (v.long ? 2 : 0) | (v.priority ? 1 : 0);
+      let set = byTier.get(key);
+      if (set === undefined) {
+        set = new Set<string>();
+        byTier.set(key, set);
+      }
+      set.add(v.effort);
+      if (set.size > 1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Exact effort / Fast / 1M first on the requested priority tier (defaulting to standard / non-priority) */
+  static findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false): ModelVariant | undefined {
+    const search = (pool: ModelVariant[]): ModelVariant | undefined => {
+      const hit = (fa: boolean, lo: boolean): ModelVariant | undefined =>
+        pool.find((v: ModelVariant) => v.effort === effort && v.fast === fa && v.long === lo);
+      return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ??
+        pool.find((v: ModelVariant) => v.effort === effort);
+    };
+    return search(f.variants.filter((v: ModelVariant) => v.priority === priority)) ?? (priority ? search(f.variants) : undefined);
   }
 
   /** The offered Fusion pair nearest to lead × effort × sidekick × fast */
@@ -378,11 +411,11 @@ export class ModelCatalog {
 
   /** A Standard / Thinking pair is a Thinking switch rather than two levels */
   static thinkingOnly(f: ModelFamily): boolean {
-    return f.efforts.length === 2 && f.efforts.includes('') && f.efforts.includes('Thinking');
+    return ModelCatalog.hasEmbeddedEfforts(f) && f.efforts.length === 2 && f.efforts.includes('') && f.efforts.includes('Thinking');
   }
 
   static variantScale(f: ModelFamily): boolean {
-    return f.efforts.length > 1 && !ModelCatalog.thinkingOnly(f);
+    return ModelCatalog.hasEmbeddedEfforts(f) && !ModelCatalog.thinkingOnly(f);
   }
 
   static fusionEfforts(f: ModelFamily, v: ModelVariant): string[] {
@@ -398,7 +431,7 @@ export class ModelCatalog {
     const off: Set<string> = new Set<string>();
     for (const f of ModelCatalog.group(options)) {
       const legacy: string[] = f.source !== undefined ? [f.name, `${f.source}/${f.name}`] : [f.name];
-      const allNamed = f.variants.length > 1 && f.variants.every((v: ModelVariant) => hidden.includes(v.name));
+      const allNamed = f.variants.length > 0 && f.variants.every((v: ModelVariant) => hidden.includes(v.name));
       if (hidden.includes(f.key) || legacy.some((k: string) => hidden.includes(k)) || allNamed) {
         f.variants.forEach((v: ModelVariant) => off.add(v.id));
       }
@@ -550,7 +583,7 @@ export class ComposerControls {
       const copy: ModelFamily = {
         key: `${cliId}\0${f.key}`, name: f.name, brand: f.brand, source: f.source,
         sourceKind: f.sourceKind, variants: f.variants, efforts: f.efforts, hasFast: f.hasFast, hasLong: f.hasLong,
-        fusion: f.fusion
+        hasPriority: f.hasPriority, fusion: f.fusion
       };
       return copy;
     });

@@ -17,6 +17,8 @@ export interface ModelVariant {
   fast: boolean;
   // 1M context variant
   long: boolean;
+  // Paid priority-queue variant (Devin SWE-2 Priority beside Free base)
+  priority?: boolean;
   // Fusion only: the lead model family (effort / fast above describe the lead) and the sidekick label ("SWE-2 High")
   lead?: string;
   sidekick?: string;
@@ -37,6 +39,7 @@ export interface ModelFamily {
   efforts: string[];
   hasFast: boolean;
   hasLong: boolean;
+  hasPriority: boolean;
   // Fusion only: lead families and sidekick labels in first-seen order
   fusion?: { leads: string[]; sidekicks: string[] };
 }
@@ -79,8 +82,8 @@ export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> 
   const fusion = parseFusionName(name);
   if (fusion) return fusion;
   const t = name.trim().split(/\s+/);
-  let fast = false, long = false, effort = '';
-  // Strip suffixes first: Fast / 1M may both be present, in either order
+  let fast = false, long = false, priority = false, effort = '';
+  // Strip suffixes first: Fast / 1M / Priority may appear at the tail, in any order
   const stripTrailingFlags = () => {
     for (;;) {
       const last = t[t.length - 1]?.toLowerCase();
@@ -88,6 +91,7 @@ export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> 
       // Droid spells it "Opus 5.5 Fast Mode"; keep compound "Ultra Fast" tiers ("GPT-6.2 Sol Ultra Fast") intact as their own family
       else if (t.length > 2 && last === 'mode' && t[t.length - 2]!.toLowerCase() === 'fast') { fast = true; t.splice(-2); }
       else if (t.length > 1 && last === '1m') { long = true; t.pop(); }
+      else if (t.length > 1 && last === 'priority') { priority = true; t.pop(); }
       else break;
     }
   };
@@ -123,7 +127,7 @@ export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> 
       stripTrailingFlags();
     }
   }
-  return { family: t.join(' '), effort, fast, long };
+  return { family: t.join(' '), effort, fast, long, ...(priority ? { priority: true } : {}) };
 }
 
 export function groupModels(options: SessionOption[]): ModelFamily[] {
@@ -134,7 +138,7 @@ export function groupModels(options: SessionOption[]): ModelFamily[] {
   for (const o of options) {
     const p = parseModelName(o.name);
     const base = JSON.stringify([o.source?.id ?? o.group?.id, p.family]);
-    const tuple = JSON.stringify([base, p.effort, p.fast, p.long, p.lead, p.sidekick]);
+    const tuple = JSON.stringify([base, p.effort, p.fast, p.long, !!p.priority, p.lead, p.sidekick]);
     if (tuples.has(tuple)) ambiguous.add(base);
     tuples.add(tuple);
   }
@@ -145,7 +149,7 @@ export function groupModels(options: SessionOption[]): ModelFamily[] {
     const source = o.source?.name ?? o.group?.name ?? (separate ? o.id : undefined);
     const key = separate ? JSON.stringify([namespace ?? null, p.family, o.id]) : namespace ? JSON.stringify([namespace, p.family]) : p.family;
     let f = map.get(key);
-    if (!f) { f = { key, name: p.family, description: o.description, source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false, hasLong: false }; map.set(key, f); }
+    if (!f) { f = { key, name: p.family, description: o.description, source, sourceKind: o.source?.kind, variants: [], efforts: [], hasFast: false, hasLong: false, hasPriority: false }; map.set(key, f); }
     // Fusion ids start with the lead's vendor ("fusion-claude-…"); the pair is Devin's own routing, like Adaptive
     f.brand ??= p.lead ? 'devin' : optionBrand(o);
     if (f.description !== o.description) f.description = undefined;
@@ -154,16 +158,18 @@ export function groupModels(options: SessionOption[]): ModelFamily[] {
       if (!f.fusion.leads.includes(p.lead)) f.fusion.leads.push(p.lead);
       if (p.sidekick && !f.fusion.sidekicks.includes(p.sidekick)) f.fusion.sidekicks.push(p.sidekick);
     }
-    f.variants.push({ id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, ...(p.lead ? { lead: p.lead, sidekick: p.sidekick } : {}) });
+    f.variants.push({ id: o.id, name: o.name, effort: p.effort, fast: p.fast, long: p.long, ...(p.priority ? { priority: true } : {}), ...(p.lead ? { lead: p.lead, sidekick: p.sidekick } : {}) });
   }
   const rank = (e: string) => { const i = EFFORT_ORDER.indexOf(e); return i < 0 ? EFFORT_ORDER.length : i; };
   for (const f of map.values()) {
     const leadRank = (v: ModelVariant) => f.fusion?.leads.indexOf(v.lead ?? '') ?? 0;
     const skRank = (v: ModelVariant) => f.fusion?.sidekicks.indexOf(v.sidekick ?? '') ?? 0;
-    f.variants.sort((a, b) => leadRank(a) - leadRank(b) || rank(a.effort) - rank(b.effort) || skRank(a) - skRank(b) || Number(a.fast) - Number(b.fast) || Number(a.long) - Number(b.long));
+    // Standard (non-priority) variants sort ahead of paid Priority variants so the free default stays variants[0]
+    f.variants.sort((a, b) => leadRank(a) - leadRank(b) || Number(!!a.priority) - Number(!!b.priority) || rank(a.effort) - rank(b.effort) || skRank(a) - skRank(b) || Number(a.fast) - Number(b.fast) || Number(a.long) - Number(b.long));
     f.efforts = [...new Set(f.variants.map(v => v.effort))].sort((a, b) => rank(a) - rank(b));
     f.hasFast = f.variants.some(v => v.fast);
     f.hasLong = f.variants.some(v => v.long);
+    f.hasPriority = f.variants.some(v => !!v.priority);
   }
   return [...map.values()];
 }
@@ -214,7 +220,7 @@ const nameLegacyKeys = (f: ModelFamily, name: string): string[] => {
 const legacyKeys = (f: ModelFamily): string[] => nameLegacyKeys(f, f.name);
 
 const allVariantsHidden = (f: ModelFamily, hidden: string[]): boolean =>
-  f.variants.length > 1 && f.variants.every(v => nameLegacyKeys(f, v.name).some(k => hidden.includes(k)));
+  f.variants.length > 0 && f.variants.every(v => nameLegacyKeys(f, v.name).some(k => hidden.includes(k)));
 
 export const familyHidden = (f: ModelFamily, hidden: string[]): boolean =>
   hidden.includes(f.key) || legacyKeys(f).some(k => hidden.includes(k)) || allVariantsHidden(f, hidden);
@@ -226,9 +232,7 @@ export function setFamilyVisible(options: SessionOption[], hidden: string[], key
   for (const f of families) {
     const wasHidden = familyHidden(f, hidden);
     for (const k of legacyKeys(f)) if (hidden.includes(k)) next.delete(k);
-    if (f.variants.length > 1) {
-      for (const v of f.variants) for (const k of nameLegacyKeys(f, v.name)) next.delete(k);
-    }
+    for (const v of f.variants) for (const k of nameLegacyKeys(f, v.name)) next.delete(k);
     if (wasHidden) next.add(f.key);
   }
   if (show) next.delete(key); else next.add(key);
@@ -243,18 +247,40 @@ export function visibleOptions(options: SessionOption[], hidden: string[] | unde
   return kept.length ? kept : options;
 }
 
-// Find a variant: exact match first; otherwise drop 1M → Fast → both in turn, finally fall back to the first variant at that effort
-export function findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean): ModelVariant | undefined {
-  const hit = (fa: boolean, lo: boolean) => f.variants.find(v => v.effort === effort && v.fast === fa && v.long === lo);
-  return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? f.variants.find(v => v.effort === effort);
+// True when the family offers multiple effort variants on the same (fast, long, priority) tier — distinct from Devin
+// emitting a free base ("SWE-2 High") beside a paid Priority variant ("SWE-2 Medium Priority"), where each tier has
+// only one baked default effort and real effort comes from the native thought_level control.
+export function hasEmbeddedEfforts(f: ModelFamily): boolean {
+  if (f.efforts.length <= 1) return false;
+  const byTier = new Map<string, Set<string>>();
+  for (const v of f.variants) {
+    const k = `${Number(v.fast)}${Number(v.long)}${Number(!!v.priority)}`;
+    let set = byTier.get(k);
+    if (!set) { set = new Set(); byTier.set(k, set); }
+    set.add(v.effort);
+    if (set.size > 1) return true;
+  }
+  return false;
 }
 
-// Text on the params chip: "Max Fast 1M"; when the family has an effort dimension but this variant has no effort word, call it Standard; also Standard when there's nothing at all.
+// Find a variant on the requested priority tier (defaulting to standard / non-priority so switching families never
+// accidentally jumps onto a paid Priority variant): exact match first; drop 1M → Fast → both, else any variant at that effort
+export function findVariant(f: ModelFamily, effort: string, fast: boolean, long: boolean, priority = false): ModelVariant | undefined {
+  const pool = f.variants.filter(v => !!v.priority === priority);
+  const search = (list: ModelVariant[]) => {
+    const hit = (fa: boolean, lo: boolean) => list.find(v => v.effort === effort && v.fast === fa && v.long === lo);
+    return hit(fast, long) ?? hit(fast, false) ?? hit(false, long) ?? hit(false, false) ?? list.find(v => v.effort === effort);
+  };
+  return search(pool) ?? (priority ? search(f.variants) : undefined);
+}
+
+// Text on the params chip: "Max Fast Priority 1M"; when the family has an embedded effort scale but this variant has no
+// effort word, call it Standard; also Standard when there's nothing at all.
 // Callers that show this in the UI pass a translated `standard`; tests and host-side labels keep the English default
 export function variantLabel(v: ModelVariant, f: ModelFamily, labels?: { standard: string }): string {
   if (v.lead) return fusionLabel(v);
   const standard = labels?.standard ?? 'Standard';
-  const parts = [v.effort || (f.efforts.length > 1 ? standard : ''), v.fast && 'Fast', v.long && '1M'].filter(Boolean);
+  const parts = [v.effort || (hasEmbeddedEfforts(f) ? standard : ''), v.fast && 'Fast', v.priority && 'Priority', v.long && '1M'].filter(Boolean);
   return parts.join(' ') || standard;
 }
 

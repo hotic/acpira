@@ -490,7 +490,7 @@ internal fun brandOf(context: Context, o: SessionOption): String? = IconStore.br
 
 private fun hasModelBeans(c: ModelChoices): Boolean =
   (c.hasModel && c.cur != null) || c.fusion != null || (c.hasEffort && c.effort != null) ||
-    c.fast != null || c.speed != null || c.collaboration != null || c.modes.isNotEmpty() ||
+    c.fast != null || c.speed != null || c.priority != null || c.collaboration != null || c.modes.isNotEmpty() ||
     c.access != null || c.agent != null || c.sidekick != null
 
 /**
@@ -551,6 +551,11 @@ private fun modelBeans(c: ModelChoices, onSetMode: (String) -> Unit, onSetConfig
     })
   }
   c.speed?.let { out += speedBean(it, "speed", onSetConfig, fold) }
+  c.priority?.let { priority ->
+    out += Bean("priority", "Priority", "Priority", glyph = { Lucide("sparkles", if (priority.on) Palette.fg1 else Palette.fg3, size = Metrics.barIcon) }, tap = {
+      if (!priority.disabled) { haptics.play(Haptic.Pick); priority.set(!priority.on) }
+    })
+  }
   c.collaboration?.let { work ->
     val current = work.options.firstOrNull { it.id == work.value } ?: work.options.firstOrNull()
     out += Bean(

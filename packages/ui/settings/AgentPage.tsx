@@ -7,7 +7,7 @@ import type { MsgKey } from '@acpira/shared/i18n/core';
 import { PLAN_AUTO_APPROVE_AGENTS, type SettingsView } from '@acpira/shared/settings';
 import { canRunHere, runsHereOnSsh, setSshLocal } from '@acpira/shared/remote';
 import { familyLabel, isFastControl, isReasoningControl, SIDEKICK_CATEGORY, SIDEKICK_EFFORT_CATEGORY, SIDEKICK_FAST_CATEGORY } from '@acpira/shared/composerControls';
-import { familyHidden, groupModels, optionBrand, setFamilyVisible, variantLabel, type ModelFamily } from '@acpira/shared/models';
+import { familyHidden, groupModels, hasEmbeddedEfforts, optionBrand, setFamilyVisible, variantLabel, type ModelFamily } from '@acpira/shared/models';
 import { filterModels, MODEL_PREVIEW_LIMIT, prioritizeModels, setModelsVisible } from '@acpira/shared/modelCatalog';
 import { Button, IconButton } from '../ui/Button';
 import { AccountLabel } from '../ui/AccountLabel';
@@ -164,7 +164,7 @@ export function AgentSettings({ agent, accounts, install, installingAgent, accou
       <SshHostSection agent={agent} settings={settings} on={on} />
       <ConfigSection files={inventory?.config} env={env} on={on} />
     </>;
-    case 'models': return <ModelsSection agent={agent} controls={modelControlsOf(controls)} probing={busy} settings={settings} on={on} />;
+    case 'models': return <ModelsSection agent={agent} controls={modelControlsOf(controls)} nativeReasoning={!!controls?.some(isReasoningControl)} probing={busy} settings={settings} on={on} />;
     case 'accounts': return <AccountsTab agent={agent} accounts={accounts} action={accountAction} on={on} />;
     case 'prompts': return <PromptsTab {...sources} />;
     case 'skills': return <SkillsTab {...sources} />;
@@ -804,7 +804,7 @@ function hostOf(url: string): string {
 // the master switch on top, then one block per group, rows with what the family spans. An adapter that classifies its
 // sources gets one block per source (official or custom as the second line), so one provider's models switch together;
 // every block head carries a switch over all its models, the search aside
-function ModelsSection({ agent, controls, probing, settings, on }: { agent: AgentInfo; controls?: ConfigControl[]; probing?: boolean; settings: SettingsView; on: SettingsHandlers }) {
+function ModelsSection({ agent, controls, nativeReasoning, probing, settings, on }: { agent: AgentInfo; controls?: ConfigControl[]; nativeReasoning?: boolean; probing?: boolean; settings: SettingsView; on: SettingsHandlers }) {
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
   const catalogs = (controls ?? []).map(control => ({ control, families: prioritizeModels(groupModels(control.options)) }));
@@ -838,13 +838,19 @@ function ModelsSection({ agent, controls, probing, settings, on }: { agent: Agen
     return { ...catalog, all: catalog.families, families, found };
   });
   const sep = t('common.metaSep');
-  // What the family spans in words — its effort levels, Fast / 1M — the row's second line
+  // What the family spans in words — its effort levels, Fast / Priority / 1M — the row's second line.
+  // When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults
   const summary = (f: ModelFamily) => {
-    if (f.variants.length === 1) return f.variants[0]!.name === f.name ? undefined : variantLabel(f.variants[0]!, f, { standard: t('composer.standard') });
+    if (f.variants.length === 1) {
+      const v = f.variants[0]!;
+      if (v.name === f.name) return undefined;
+      if (nativeReasoning && !v.lead) return [v.fast && 'Fast', v.priority && 'Priority', v.long && '1M'].filter(Boolean).join(' ') || undefined;
+      return variantLabel(v, f, { standard: t('composer.standard') });
+    }
     // Fusion is one row for all 210 pairs: the switch hides the whole feature, so the line says what it spans
     const fusion = f.fusion && t('composer.fusionSummary', { leads: f.fusion.leads.length, sidekicks: f.fusion.sidekicks.length });
-    const levels = f.efforts.filter(Boolean);
-    const parts = [fusion, levels.length > 0 && `${t('settings.providers.model.thinking')} ${levels.join(' / ')}`, f.hasFast && 'Fast', f.hasLong && t('settings.providers.model.ctx', { n: '1M' })].filter(Boolean);
+    const levels = !f.fusion && !hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority) ? [] : f.efforts.filter(Boolean);
+    const parts = [fusion, levels.length > 0 && `${t('settings.providers.model.thinking')} ${levels.join(' / ')}`, f.hasFast && 'Fast', f.hasPriority && 'Priority', f.hasLong && t('settings.providers.model.ctx', { n: '1M' })].filter(Boolean);
     return parts.join(sep);
   };
   // An empty list under a probe in flight (the first one an unused agent gets on opening) loads rather than says none

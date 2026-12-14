@@ -447,8 +447,8 @@ private func opts(_ names: [String]) -> [SessionOption] {
 
 private func control(_ json: String) -> ConfigControl { decode(json) }
 
-private func parsed(_ family: String, _ effort: String = "", fast: Bool = false, long: Bool = false) -> ModelCatalog.Parsed {
-  ModelCatalog.Parsed(family: family, effort: effort, fast: fast, long: long)
+private func parsed(_ family: String, _ effort: String = "", fast: Bool = false, long: Bool = false, priority: Bool = false) -> ModelCatalog.Parsed {
+  ModelCatalog.Parsed(family: family, effort: effort, fast: fast, long: long, priority: priority)
 }
 
 /// Real Fusion samples from Devin 3000.10.21: Fast is one pair-level switch, marked on whichever side supports it
@@ -477,6 +477,9 @@ private let fusionOptions: [SessionOption] = [
     #expect(ModelCatalog.parse("SWE-1.6 Fast") == parsed("SWE-1.6", fast: true))
     #expect(ModelCatalog.parse("Opus 5.5 Fast Mode") == parsed("Opus 5.5", fast: true))
     #expect(ModelCatalog.parse("GPT-6.2 Sol Ultra Fast") == parsed("GPT-6.2 Sol Ultra Fast"))
+    #expect(ModelCatalog.parse("SWE-2.1 Priority") == parsed("SWE-2.1", priority: true))
+    #expect(ModelCatalog.parse("SWE-2 Medium Priority") == parsed("SWE-2", "Medium", priority: true))
+    #expect(ModelCatalog.parse("SWE-2 Flash Medium Priority") == parsed("SWE-2 Flash", "Medium", priority: true))
     #expect(ModelCatalog.parse("Adaptive") == parsed("Adaptive"))
     #expect(ModelCatalog.parse("Max") == parsed("Max"))
   }
@@ -562,6 +565,13 @@ private let fusionOptions: [SessionOption] = [
     let mixed = ComposerControls.chipTags(droid, droidFast, reasoning: [medium], modelConfig: [], standard: "标准")
     #expect(mixed.map(\.label) == ["Medium", "Fast"])
     #expect(mixed[1].fast)
+
+    // Plain model carrying a baked default effort + merged Priority variant beside a native reasoning control
+    let swe = ModelCatalog.group(opts(["SWE-2.1 Medium", "SWE-2.1 Priority"]))
+    let high = control(#"{"id":"thought_level","name":"Thought level","category":"thought_level","value":"high","options":[{"id":"medium","name":"Medium"},{"id":"high","name":"High"}]}"#)
+    #expect(swe.count == 1 && swe[0].hasPriority && !ModelCatalog.hasEmbeddedEfforts(swe[0]))
+    #expect(ComposerControls.chipTags(swe[0], swe[0].variants[0], reasoning: [high], modelConfig: [], standard: "标准").map(\.label) == ["High"])
+    #expect(ComposerControls.chipTags(swe[0], swe[0].variants[1], reasoning: [high], modelConfig: [], standard: "标准").map(\.label) == ["High", "Priority"])
   }
 
   @Test func fastOffersSwitchesOrSpeedTiers() {

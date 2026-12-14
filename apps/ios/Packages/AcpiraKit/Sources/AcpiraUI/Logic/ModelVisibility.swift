@@ -21,7 +21,7 @@ extension ModelCatalog {
   static func legacyKeys(_ f: ModelFamily) -> [String] { nameLegacyKeys(f, f.name) }
 
   private static func allVariantsHidden(_ f: ModelFamily, in hidden: [String]) -> Bool {
-    f.variants.count > 1 && f.variants.allSatisfy { v in nameLegacyKeys(f, v.name).contains(where: hidden.contains) }
+    !f.variants.isEmpty && f.variants.allSatisfy { v in nameLegacyKeys(f, v.name).contains(where: hidden.contains) }
   }
 
   static func hidden(_ f: ModelFamily, in hidden: [String]) -> Bool {
@@ -36,11 +36,9 @@ extension ModelCatalog {
       for k in legacyKeys(f) where hidden.contains(k) {
         next.removeAll { $0 == k }
       }
-      if f.variants.count > 1 {
-        for v in f.variants {
-          for k in nameLegacyKeys(f, v.name) {
-            next.removeAll { $0 == k }
-          }
+      for v in f.variants {
+        for k in nameLegacyKeys(f, v.name) {
+          next.removeAll { $0 == k }
         }
       }
       if wasHidden && !next.contains(f.key) { next.append(f.key) }

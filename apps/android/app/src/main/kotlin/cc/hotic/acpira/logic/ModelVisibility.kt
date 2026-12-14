@@ -30,7 +30,7 @@ object ModelVisibility {
   private fun legacyKeys(f: ModelFamily) = nameLegacyKeys(f, f.name)
 
   private fun allVariantsHidden(f: ModelFamily, hidden: List<String>) =
-    f.variants.size > 1 && f.variants.all { v -> nameLegacyKeys(f, v.name).any { it in hidden } }
+    f.variants.isNotEmpty() && f.variants.all { v -> nameLegacyKeys(f, v.name).any { it in hidden } }
 
   fun hidden(f: ModelFamily, hidden: List<String>): Boolean =
     f.key in hidden || legacyKeys(f).any { it in hidden } || allVariantsHidden(f, hidden)
@@ -41,7 +41,7 @@ object ModelVisibility {
     for (f in ModelCatalog.group(options, noBrand)) {
       val wasHidden = hidden(f, hidden)
       for (k in legacyKeys(f)) if (k in hidden) next.removeAll { it == k }
-      if (f.variants.size > 1) for (v in f.variants) for (k in nameLegacyKeys(f, v.name)) next.removeAll { it == k }
+      for (v in f.variants) for (k in nameLegacyKeys(f, v.name)) next.removeAll { it == k }
       if (wasHidden && f.key !in next) next.add(f.key)
     }
     next.removeAll { it == key }
@@ -157,21 +157,27 @@ object ModelSettings {
     }
   }
 
-  /** What a family spans, its row's second line: its effort levels, Fast, 1M; a single variant names itself */
-  fun summary(f: ModelFamily): String? {
+  /** What a family spans, its row's second line: its effort levels, Fast, Priority, 1M; a single variant names itself.
+   *  When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults */
+  fun summary(f: ModelFamily, nativeReasoning: Boolean = false): String? {
     if (f.variants.size == 1) {
       val v = f.variants.first()
       if (v.name == f.name) return null
       if (v.lead != null) return ModelCatalog.fusionLabel(v)
-      val parts = listOf(v.effort, if (v.fast) "Fast" else "", if (v.long) "1M" else "").filter { it.isNotEmpty() }
+      if (nativeReasoning) {
+        val parts = listOf(if (v.fast) "Fast" else "", if (v.priority) "Priority" else "", if (v.long) "1M" else "").filter { it.isNotEmpty() }
+        return if (parts.isEmpty()) null else parts.joinToString(" ")
+      }
+      val parts = listOf(v.effort, if (v.fast) "Fast" else "", if (v.priority) "Priority" else "", if (v.long) "1M" else "").filter { it.isNotEmpty() }
       return if (parts.isEmpty()) t("composer.standard") else parts.joinToString(" ")
     }
     val fusion = f.fusion?.let { t("composer.fusionSummary", "leads" to it.leads.size, "sidekicks" to it.sidekicks.size) }
-    val levels = f.efforts.filter { it.isNotEmpty() }
+    val levels = if (f.fusion == null && !ModelCatalog.hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority)) emptyList() else f.efforts.filter { it.isNotEmpty() }
     val parts = listOfNotNull(
       fusion,
       if (levels.isEmpty()) null else "${t("settings.providers.model.thinking")} ${levels.joinToString(" / ")}",
       if (f.hasFast) "Fast" else null,
+      if (f.hasPriority) "Priority" else null,
       if (f.hasLong) t("settings.providers.model.ctx", "n" to "1M") else null,
     )
     return if (parts.isEmpty()) null else parts.joinToString(t("common.metaSep"))

@@ -300,7 +300,9 @@ struct ModelsSettingsPage: View {
 
   var body: some View {
     let hidden = model.settings?.hiddenOptions[id] ?? [:]
-    let catalogs = ModelSettings.catalogs(model.agentControls[id])
+    let rawControls = model.agentControls[id]
+    let nativeReasoning = rawControls?.contains(where: ComposerControls.isReasoning) ?? false
+    let catalogs = ModelSettings.catalogs(rawControls)
     Form {
       if let catalogs {
         if catalogs.isEmpty {
@@ -332,7 +334,7 @@ struct ModelsSettingsPage: View {
                                   ModelCatalog.setVisible(g.control.options, hidden: model.settings?.hiddenOptions[id]?[g.control.id] ?? [],
                                                           key: f.key, show: on))
                 })) {
-                  SettingLabel(title: f.name, hint: ModelSettings.summary(f) ?? f.source)
+                  SettingLabel(title: f.name, hint: ModelSettings.summary(f, nativeReasoning: nativeReasoning) ?? f.source)
                 }
                 .tint(.green)
               }
@@ -413,18 +415,23 @@ enum ModelSettings {
     }
   }
 
-  /// What a family spans, its row's second line: its effort levels, Fast, 1M; a single variant names itself
-  static func summary(_ f: ModelFamily) -> String? {
+  /// What a family spans, its row's second line: its effort levels, Fast, Priority, 1M; a single variant names itself.
+  /// When the agent has a native reasoning control (or efforts only differ across free vs Priority defaults), omit baked defaults
+  static func summary(_ f: ModelFamily, nativeReasoning: Bool = false) -> String? {
     if f.variants.count == 1, let v = f.variants.first {
       if v.name == f.name { return nil }
       if v.lead != nil { return ModelCatalog.fusionLabel(v) }
-      let parts = [v.effort, v.fast ? "Fast" : "", v.long ? "1M" : ""].filter { !$0.isEmpty }
+      if nativeReasoning {
+        let parts = [v.fast ? "Fast" : "", v.priority ? "Priority" : "", v.long ? "1M" : ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+      }
+      let parts = [v.effort, v.fast ? "Fast" : "", v.priority ? "Priority" : "", v.long ? "1M" : ""].filter { !$0.isEmpty }
       return parts.isEmpty ? t("composer.standard") : parts.joined(separator: " ")
     }
     let fusion = f.fusion.map { t("composer.fusionSummary", ["leads": $0.leads.count, "sidekicks": $0.sidekicks.count]) }
-    let levels = f.efforts.filter { !$0.isEmpty }
+    let levels = f.fusion == nil && !ModelCatalog.hasEmbeddedEfforts(f) && (nativeReasoning || f.hasPriority) ? [] : f.efforts.filter { !$0.isEmpty }
     let parts = [fusion, levels.isEmpty ? nil : "\(t("settings.providers.model.thinking")) \(levels.joined(separator: " / "))",
-                 f.hasFast ? "Fast" : nil, f.hasLong ? t("settings.providers.model.ctx", ["n": "1M"]) : nil].compactMap { $0 }
+                 f.hasFast ? "Fast" : nil, f.hasPriority ? "Priority" : nil, f.hasLong ? t("settings.providers.model.ctx", ["n": "1M"]) : nil].compactMap { $0 }
     return parts.isEmpty ? nil : parts.joined(separator: t("common.metaSep"))
   }
 }

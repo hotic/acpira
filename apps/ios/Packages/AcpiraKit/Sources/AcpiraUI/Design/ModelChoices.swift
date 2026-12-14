@@ -117,6 +117,7 @@ struct ModelChoices {
   let sidekickEffortScale: Effort?
   let sidekickFast: FastState?
   let speed: ConfigControl?
+  let priority: FastState?
   let sidekickSpeed: ConfigControl?
   private let nativeFast: FastState?
   private let onSetConfig: (String, String) -> Void
@@ -133,6 +134,11 @@ struct ModelChoices {
     self.curVar = curVar
     self.modelId = model?.id
     self.speed = split.modelConfig.first { ComposerControls.fastKind($0) == .tiers }
+    self.priority = if let cur, let curVar, let id = model?.id {
+      Self.variantPriority(family: cur, variant: curVar, controlId: id, onSetConfig: onSetConfig)
+    } else {
+      nil
+    }
     let nativeFast = split.modelConfig.first { ComposerControls.fastKind($0) == .toggle }.map { c in nativeFastState(c) { onSetConfig(c.id, $0) } }
     self.nativeFast = nativeFast
     self.effort = Self.effort(split: split, cur: cur, curVar: curVar, modelId: model?.id, nativeFast: nativeFast, onSetConfig: onSetConfig)
@@ -203,9 +209,20 @@ struct ModelChoices {
   private static func variantFast(family f: ModelFamily, variant v: ModelVariant, controlId: String,
                                   onSetConfig: @escaping (String, String) -> Void) -> FastState? {
     guard f.fusion == nil, f.hasFast else { return nil }
-    func at(_ long: Bool) -> ModelVariant? { f.variants.first { $0.effort == v.effort && $0.fast == !v.fast && $0.long == long } }
+    func at(_ long: Bool) -> ModelVariant? { f.variants.first { $0.effort == v.effort && $0.fast == !v.fast && $0.long == long && $0.priority == v.priority } }
     let hit = at(false) ?? at(v.long)
     return FastState(on: v.fast, disabled: hit == nil) { _ in if let hit { onSetConfig(controlId, hit.id) } }
+  }
+
+  private static func variantPriority(family f: ModelFamily, variant v: ModelVariant, controlId: String,
+                                      onSetConfig: @escaping (String, String) -> Void) -> FastState? {
+    guard f.fusion == nil, f.hasPriority else { return nil }
+    let pool = f.variants.filter { $0.priority == !v.priority }
+    let hit = pool.first { $0.effort == v.effort && $0.fast == v.fast && !$0.long }
+      ?? pool.first { $0.effort == v.effort && $0.fast == v.fast && $0.long == v.long }
+      ?? pool.first { $0.fast == v.fast && !$0.long }
+      ?? pool.first
+    return FastState(on: v.priority, disabled: hit == nil) { _ in if let hit { onSetConfig(controlId, hit.id) } }
   }
 
   private static func effort(split: ComposerControls.Split, cur: ModelFamily?, curVar: ModelVariant?, modelId: String?, nativeFast: FastState?,

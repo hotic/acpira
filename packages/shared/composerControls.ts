@@ -1,6 +1,6 @@
 import type { ConfigControl, SessionOption } from './transcriptCore';
 import type { ModelFamily, ModelVariant } from './models';
-import { groupModels } from './models';
+import { groupModels, hasEmbeddedEfforts } from './models';
 
 // Display Codex's long-task mode before Ultra (automatic delegation). Claude's host-made Ultra uses the same slot.
 const LEVELS = ['None', 'Minimal', 'Low', 'Medium', 'High', 'XHigh', 'Max', 'Persistent', 'Ultra', 'Thinking'];
@@ -179,14 +179,17 @@ export function chipTags(cur: ModelFamily | undefined, curVar: ModelVariant | un
   const rest: ChipTagItem[] = [];
   const fast: ChipTagItem = { label: 'Fast', short: '', fast: true };
   const ultraFast: ChipTagItem = { label: 'Ultra Fast', short: '', fast: true, ultraFast: true };
-  // Devin 3000.12 bakes one lead level into each Fusion id ("Claude Fable 5.2 Medium + …") next to its own thought_level
-  // select: the select is the effort that runs, so the baked level stays in the pair's tooltip, not on the chip
+  // Native reasoning controls (Devin's thought_level, etc.) carry the effort that actually runs: when present, any
+  // default level baked into the model or Fusion name ("SWE-2.1 Medium", "Claude Fable 5.2 Medium + …") yields to it
   const nativeLevel = reasoning.some(control => !!reasoningChip(control));
-  if (cur && curVar && (curVar.lead || cur.efforts.length > 1 || curVar.effort || curVar.fast || curVar.long)) {
-    if (curVar.effort && !(curVar.lead && nativeLevel)) efforts.push(levelTag(curVar.effort));
-    // The localized Standard shortens to its first character (S, 标)
-    else if (!curVar.lead && cur.efforts.length > 1) efforts.push({ label: standard, short: Array.from(standard)[0] ?? '' });
+  if (cur && curVar && (curVar.lead || hasEmbeddedEfforts(cur) || curVar.effort || curVar.fast || curVar.long || curVar.priority)) {
+    if (!nativeLevel) {
+      if (curVar.effort) efforts.push(levelTag(curVar.effort));
+      // The localized Standard shortens to its first character (S, 标)
+      else if (!curVar.lead && hasEmbeddedEfforts(cur)) efforts.push({ label: standard, short: Array.from(standard)[0] ?? '' });
+    }
     if (curVar.fast) speeds.push(fast);
+    if (curVar.priority) rest.push({ label: 'Priority' });
     if (curVar.long) rest.push({ label: '1M' });
   }
   // Codex's real `ultra` effort and Claude's host-made Ultra level (ultracode) read the same: an Ultra badge

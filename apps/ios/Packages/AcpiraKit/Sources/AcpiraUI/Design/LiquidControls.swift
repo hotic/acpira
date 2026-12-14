@@ -226,6 +226,13 @@ struct LiquidControls: View {
                          tap: { if !fast.disabled { Haptics.play(.pick); withAnimation(motion ? Motion.quick : nil) { fast.set(!fast.on) } } }))
     }
     if let speed = c.speed { out.append(speedBean(speed, key: "speed")) }
+    if let priority = c.priority {
+      out.append(GooBean(key: "priority", title: "Priority",
+                         glyph: AnyView(Icon(.sparkles, size: Metrics.barIcon, strokeWidth: 1.75)
+                           .foregroundStyle(priority.on ? Palette.fg1 : Palette.fg3)),
+                         caption: AnyView(GooCaption(text: "Priority")),
+                         tap: { if !priority.disabled { Haptics.play(.pick); withAnimation(motion ? Motion.quick : nil) { priority.set(!priority.on) } } }))
+    }
     if let work = c.collaboration {
       let current = work.options.first { $0.id == work.value } ?? work.options.first
       out.append(GooBean(key: "work", title: work.name,
