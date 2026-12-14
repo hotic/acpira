@@ -362,12 +362,17 @@ impl AcpSession {
       let list: Vec<AnswerImage> = drafts
         .iter()
         .filter_map(|d| match d {
-          Draft::Image { mime_type, data, .. } if mime_type.starts_with("image/") => Some((mime_type, data)),
+          Draft::Image { mime_type, data, .. } if mime_type.starts_with("image/") => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).ok()?;
+            (bytes.len() <= acpira_shared::attachments::MAX_IMAGE_BYTES).then(|| {
+              let mime = acpira_shared::attachments::sniff_image_mime(&bytes).unwrap_or(mime_type.as_str()).to_owned();
+              (mime, data)
+            })
+          }
           _ => None,
         })
-        .filter(|(_, data)| base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).is_ok_and(|b| b.len() <= acpira_shared::attachments::MAX_IMAGE_BYTES))
         .take(MAX_ANSWER_IMAGES)
-        .map(|(mime, data)| AnswerImage { blob: save(data, mime), mime: mime.clone(), data: data.clone() })
+        .map(|(mime, data)| AnswerImage { blob: save(data, &mime), mime, data: data.clone() })
         .collect();
       if !list.is_empty() {
         out.push((q.id.clone(), list));

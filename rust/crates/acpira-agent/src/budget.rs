@@ -3,10 +3,13 @@
 //! the rest from. Only the model's copy is cut; the reader sees the whole output on the tool card. Limits follow
 //! OpenCode (`tool/truncate.ts`: 2000 lines, 50 KB)
 
+use std::borrow::Cow;
 use std::path::Path;
 
 pub const MAX_LINES: usize = 2000;
 pub const MAX_BYTES: usize = 50 * 1024;
+/// Maximum bytes written to a single spilled tool output file (head + tail kept when exceeded)
+pub const MAX_SPILL_BYTES: usize = 16 * 1024 * 1024;
 
 /// What a preview keeps
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,12 +21,33 @@ pub enum Keep {
 }
 
 /// Save full tool output to `<dir>/<safe_name>.txt`; callers that compress or truncate must check this succeeded
-/// before claiming the full output is readable from disk
+/// before claiming the full output is readable from disk. Oversized payloads keep head + tail within `MAX_SPILL_BYTES`.
 pub fn spill(text: &str, dir: &Path, name: &str) -> std::io::Result<std::path::PathBuf> {
   std::fs::create_dir_all(dir)?;
   let file = dir.join(format!("{}.txt", safe_name(name)));
-  std::fs::write(&file, text)?;
+  let bounded = cap_spill(text, MAX_SPILL_BYTES);
+  std::fs::write(&file, bounded.as_bytes())?;
   Ok(file)
+}
+
+fn cap_spill(text: &str, max_bytes: usize) -> Cow<'_, str> {
+  if text.len() <= max_bytes {
+    return Cow::Borrowed(text);
+  }
+  // Reserve headroom for the omission banner when the cap is large enough so the spilled file stays within `max_bytes`
+  let payload_cap = if max_bytes > 256 { max_bytes - 128 } else { max_bytes };
+  let half = payload_cap / 2;
+  let head = cut(text, half);
+  let mut tail_start = text.len().saturating_sub(half).max(head.len());
+  while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+    tail_start += 1;
+  }
+  let tail = text.get(tail_start..).unwrap_or_default();
+  let omitted = text.len().saturating_sub(head.len() + tail.len());
+  if omitted == 0 {
+    return Cow::Borrowed(text);
+  }
+  Cow::Owned(format!("{head}\n[... {omitted} bytes omitted (spill cap reached) ...]\n{tail}"))
 }
 
 /// The text fitted to the budget; `name` names the spill file (a tool call id)
@@ -43,6 +67,12 @@ pub fn fit(text: &str, keep: Keep, dir: &Path, name: &str) -> String {
     }
   };
   let note = match saved {
+    Some(file) if text.len() > MAX_SPILL_BYTES => format!(
+      "[Output truncated: {lines} lines, {} bytes in total. Head and tail (capped at {} MiB) were saved to {}; read it with the read tool (offset / limit) instead of re-running the command.]",
+      text.len(),
+      MAX_SPILL_BYTES / (1024 * 1024),
+      file.display()
+    ),
     Some(file) => format!(
       "[Output truncated: {lines} lines, {} bytes in total. The full output is in {}; read it with the read tool (offset / limit) instead of re-running the command.]",
       text.len(),
@@ -144,5 +174,21 @@ mod tests {
     let one = "é".repeat(60_000);
     let out = fit(&one, Keep::HeadTail, dir.path(), "z");
     assert!(out.len() < MAX_BYTES + 500 && out.starts_with('é'));
+  }
+
+  #[test]
+  fn oversized_spill_keeps_head_and_tail_on_utf8_boundaries() {
+    let small = "hello world";
+    assert!(matches!(cap_spill(small, 64), Cow::Borrowed("hello world")));
+    let big = format!("{}MIDDLE{}", "测".repeat(20), "试".repeat(20));
+    let capped = cap_spill(&big, 32);
+    assert!(capped.starts_with("测") && capped.ends_with("试"));
+    assert!(capped.contains("bytes omitted (spill cap reached)"), "{capped}");
+    assert!(capped.len() < big.len());
+    // Realistic caps strictly bound the resulting spilled payload size
+    let medium = format!("{}X{}", "a".repeat(300), "b".repeat(300));
+    let strict = cap_spill(&medium, 400);
+    assert!(strict.len() <= 400, "strict len was {}", strict.len());
+    assert!(strict.starts_with('a') && strict.ends_with('b'));
   }
 }

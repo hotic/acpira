@@ -4,7 +4,7 @@ use base64::Engine;
 use serde_json::{Value, json};
 
 use acpira_shared::session_links::{session_id_of_link, session_link};
-use acpira_shared::attachments::{MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, base64_bytes, ext_of_mime, ext_of_name, image_mime_of};
+use acpira_shared::attachments::{MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_TEXT_BYTES, base64_bytes, ext_of_mime, ext_of_name, image_mime_of, sniff_image_mime};
 use acpira_shared::transcript::{Attachment, Draft, TextContext, line_range_label};
 
 use crate::acp::agents::registry::AgentDef;
@@ -95,9 +95,11 @@ pub async fn prepare_prompt(
           continue;
         }
         let bytes = B64.decode(data.as_bytes()).unwrap_or_default();
-        let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime_type), &bytes, &label).await;
-        push_image(&mut out, mime_type, bytes, Some(data), &label, saved.as_ref().map(|s| s.1.as_str())).await;
-        out.attachments.push(Attachment::Image { blob: saved.map(|s| s.0), mime_type: mime_type.clone(), name: name.clone() });
+        // Sniff actual magic bytes so a JPEG pasted or named `.png` goes out with its true MIME type
+        let mime = sniff_image_mime(&bytes).unwrap_or(mime_type.as_str());
+        let saved = stage(&mut out, blobs, session_id, ext_of_mime(mime), &bytes, &label).await;
+        push_image(&mut out, mime, bytes, Some(data), &label, saved.as_ref().map(|s| s.1.as_str())).await;
+        out.attachments.push(Attachment::Image { blob: saved.map(|s| s.0), mime_type: mime.to_owned(), name: name.clone() });
       }
       Draft::Text { name, text, context } => {
         if text.len() > MAX_TEXT_BYTES {
@@ -270,12 +272,14 @@ pub async fn restore_drafts(session_id: &str, attachments: &[Attachment], blobs:
 }
 
 async fn read_image_file(uri: &str, files: &FileReader) -> Option<(&'static str, Vec<u8>)> {
-  let mime = image_mime_of(uri)?;
+  let declared = image_mime_of(uri)?;
   if !uri.starts_with("file:") {
     return None;
   }
   let path = file_url_to_path(uri)?;
-  Some((mime, files.read(std::path::Path::new(&path), MAX_IMAGE_BYTES as u64).await?))
+  let bytes = files.read(std::path::Path::new(&path), MAX_IMAGE_BYTES as u64).await?;
+  let mime = sniff_image_mime(&bytes).unwrap_or(declared);
+  Some((mime, bytes))
 }
 
 /// One-line description of what a prompt carried
@@ -364,5 +368,43 @@ mod tests {
     let out = prepare_prompt("s", "look at this", &[draft], &blobs, &FileReader::Local, None).await;
     assert_eq!(out.blocks[1], json!({ "type": "text", "text": "[Acpira session: Plugin skins] acpira://session/abc-1" }));
     assert_eq!(out.attachments, vec![Attachment::File { uri: "acpira://session/abc-1".into(), name: "Plugin skins".into() }]);
+  }
+
+  #[tokio::test]
+  async fn image_mime_is_corrected_from_magic_bytes_on_paste_file_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+    let jpeg = [0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00];
+    let b64 = B64.encode(jpeg);
+
+    // 1. Inline draft mislabelled as image/png (e.g. JPEG pasted as image.png)
+    let pasted = Draft::Image { mime_type: "image/png".into(), data: b64.clone(), name: Some("photo.png".into()) };
+    let out = prepare_prompt("s", "check", &[pasted], &blobs, &FileReader::Local, None).await;
+    assert_eq!(out.blocks[1]["type"], "image");
+    assert_eq!(out.blocks[1]["mimeType"], "image/jpeg");
+    match &out.attachments[0] {
+      Attachment::Image { blob: Some(blob), mime_type, name } => {
+        assert!(blob.ends_with(".jpg"), "{blob}");
+        assert_eq!(mime_type, "image/jpeg");
+        assert_eq!(name.as_deref(), Some("photo.png"));
+      }
+      other => panic!("unexpected attachment: {other:?}"),
+    }
+
+    // 2. Local .png file holding JPEG bytes
+    let file_path = dir.path().join("renamed.png");
+    std::fs::write(&file_path, jpeg).unwrap();
+    let file_draft = Draft::File { uri: path_to_file_url(&file_path.to_string_lossy()), name: "renamed.png".into(), data: None };
+    let out = prepare_prompt("s", "", &[file_draft], &blobs, &FileReader::Local, None).await;
+    assert_eq!(out.blocks[0]["mimeType"], "image/jpeg");
+    assert!(matches!(&out.attachments[0], Attachment::Image { blob: Some(b), mime_type, .. } if b.ends_with(".jpg") && mime_type == "image/jpeg"));
+
+    // 3. Legacy persisted turn whose blob was stored as .png / image/png repairs on retry or edit
+    let (legacy_blob, _) = blobs.save_blob("s", ".png", &jpeg).await.unwrap();
+    let legacy = vec![Attachment::Image { blob: Some(legacy_blob), mime_type: "image/png".into(), name: None }];
+    let restored = restore_drafts("s", &legacy, &blobs).await.unwrap();
+    let retried = prepare_prompt("s", "retry", &restored, &blobs, &FileReader::Local, None).await;
+    assert_eq!(retried.blocks[1]["mimeType"], "image/jpeg");
+    assert!(matches!(&retried.attachments[0], Attachment::Image { mime_type, .. } if mime_type == "image/jpeg"));
   }
 }

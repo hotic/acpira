@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use acpira_shared::attachments::sniff_image_mime as image_mime;
 use base64::Engine as _;
 use serde_json::{Value, json};
 
@@ -320,21 +321,6 @@ fn pdf_view(path: &Path, bytes: &[u8], s: &Slice) -> Result<View, Box<Output>> {
     return Err(Box::new(Output { model, is_error: false, content: vec![], raw_output: None }));
   }
   Ok(View { path: path.to_owned(), offset: s.offset, total: pages.total, rows: pages.rows, pdf: true })
-}
-
-/// The image formats every provider takes, known by their signatures
-fn image_mime(b: &[u8]) -> Option<&'static str> {
-  if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-    Some("image/png")
-  } else if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
-    Some("image/jpeg")
-  } else if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-    Some("image/gif")
-  } else if b.len() >= 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" {
-    Some("image/webp")
-  } else {
-    None
-  }
 }
 
 /// Width and height in pixels, from the file's header; None when the header is not where the format puts it

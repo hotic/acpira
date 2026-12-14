@@ -19,6 +19,15 @@ pub const MAX_TIMEOUT_MS: u64 = 600_000;
 /// After the command exits, how long output still held by its background children is waited for
 const DRAIN_GRACE: Duration = Duration::from_millis(200);
 const FLUSH_EVERY: Duration = Duration::from_millis(50);
+/// Bounded pipe channel between reader tasks and the command loop (64 * 16 KiB = 1 MiB in flight)
+const PIPE_CHANNEL_CAP: usize = 64;
+/// Maximum live terminal output streamed over ACP progress notifications; covers both the host's 20k UTF-16 display
+/// cap (even for 4-byte UTF-8 chars) and `store::REPLAY_OUTPUT_MAX` without flooding IPC on runaway output
+const STREAM_CAP_BYTES: usize = 128 * 1024;
+/// Head + tail bytes retained in memory for a foreground command before omitting the middle.
+/// Leaves room for the omission banner so `budget::spill` writes the captured text verbatim without re-truncating it.
+const CAPTURE_HEAD_BYTES: usize = crate::budget::MAX_SPILL_BYTES / 2 - 4096;
+const CAPTURE_TAIL_BYTES: usize = crate::budget::MAX_SPILL_BYTES / 2 - 4096;
 
 pub use crate::defs::shell;
 
@@ -166,6 +175,108 @@ pub(crate) fn command(command: &str, workdir: &Path) -> tokio::process::Command 
   cmd
 }
 
+/// Bounded head + rolling tail capture buffer for a foreground command: exact when total output stays within
+/// `head_cap + tail_cap`, and drops the middle once exceeded so runaway commands cannot exhaust RAM or spill gigabytes
+struct CaptureBuf {
+  head_cap: usize,
+  tail_cap: usize,
+  head_full: bool,
+  head: String,
+  tail: String,
+  omitted: usize,
+}
+
+impl CaptureBuf {
+  fn new(head_cap: usize, tail_cap: usize) -> Self {
+    Self { head_cap, tail_cap, head_full: false, head: String::new(), tail: String::new(), omitted: 0 }
+  }
+
+  fn push(&mut self, text: &str) {
+    if text.is_empty() {
+      return;
+    }
+    if !self.head_full {
+      if self.head.len() + text.len() <= self.head_cap {
+        self.head.push_str(text);
+        return;
+      }
+      let take = crate::budget::cut(text, self.head_cap.saturating_sub(self.head.len()));
+      self.head.push_str(take);
+      self.head_full = true;
+      self.push_tail(text.get(take.len()..).unwrap_or_default());
+      return;
+    }
+    self.push_tail(text);
+  }
+
+  fn push_tail(&mut self, rest: &str) {
+    if rest.is_empty() {
+      return;
+    }
+    if self.tail_cap == 0 {
+      self.omitted += rest.len();
+      return;
+    }
+    if rest.len() >= self.tail_cap {
+      self.omitted += self.tail.len();
+      self.tail.clear();
+      let mut start = rest.len() - self.tail_cap;
+      while start < rest.len() && !rest.is_char_boundary(start) {
+        start += 1;
+      }
+      self.omitted += start;
+      self.tail.push_str(rest.get(start..).unwrap_or_default());
+      return;
+    }
+    self.tail.push_str(rest);
+    // Amortize front drains: trim once 25% over the cap instead of shifting on every small chunk
+    let slack = (self.tail_cap / 4).max(1);
+    if self.tail.len() > self.tail_cap.saturating_add(slack) {
+      self.trim_tail();
+    }
+  }
+
+  fn trim_tail(&mut self) {
+    if self.tail.len() <= self.tail_cap {
+      return;
+    }
+    let mut cut = self.tail.len() - self.tail_cap;
+    while cut < self.tail.len() && !self.tail.is_char_boundary(cut) {
+      cut += 1;
+    }
+    self.tail.drain(..cut);
+    self.omitted += cut;
+  }
+
+  fn into_string(mut self) -> String {
+    self.trim_tail();
+    if self.omitted == 0 {
+      self.head.push_str(&self.tail);
+      return self.head;
+    }
+    format!("{}\n[... {} bytes of command output omitted (capture cap reached) ...]\n{}", self.head, self.omitted, self.tail)
+  }
+
+  fn omitted_bytes(&mut self) -> usize {
+    self.trim_tail();
+    self.omitted
+  }
+}
+
+fn push_stream_chunk(pending: &mut String, streamed: &mut usize, text: &str, cap: usize) {
+  if *streamed >= cap || text.is_empty() {
+    return;
+  }
+  let slice = crate::budget::cut(text, cap - *streamed);
+  pending.push_str(slice);
+  if slice.len() < text.len() {
+    // This chunk hit the cap (or left fewer bytes than the leading UTF-8 char): seal so later chunks never skip across the cut
+    *streamed = cap;
+  } else {
+    *streamed += slice.len();
+  }
+}
+
 pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx) -> Output {
   let mut cmd = command(command_line, workdir);
   ctx.command_env(|k, v| {
@@ -176,7 +287,7 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
     Err(e) => return Output::error(format!("Cannot start {}: {e}", shell().0)),
   };
   let mut group = Group(child.id());
-  let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
+  let (tx, mut rx) = mpsc::channel::<Vec<u8>>(PIPE_CHANNEL_CAP);
   for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), child.stderr.take().map(|p| Box::new(p) as _)]
     .into_iter()
     .flatten()
@@ -186,7 +297,7 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
       let mut pipe = pipe;
       let mut buf = vec![0u8; 16 * 1024];
       while let Ok(n) = pipe.read(&mut buf).await {
-        if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+        if n == 0 || tx.send(buf[..n].to_vec()).await.is_err() {
           break;
         }
       }
@@ -194,9 +305,10 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
   }
   drop(tx);
 
-  let mut all = String::new();
+  let mut all = CaptureBuf::new(CAPTURE_HEAD_BYTES, CAPTURE_TAIL_BYTES);
   let mut decode = Utf8Tail::default();
   let mut pending = String::new();
+  let mut streamed = 0usize;
   let flush = |pending: &mut String| {
     if !pending.is_empty() {
       (ctx.progress)(json!({ "_meta": { "terminal_output_delta": { "data": std::mem::take(pending) } } }));
@@ -213,8 +325,8 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
       chunk = rx.recv(), if pipes_open => match chunk {
         Some(bytes) => {
           let text = decode.push(&bytes);
-          all.push_str(&text);
-          pending.push_str(&text);
+          all.push(&text);
+          push_stream_chunk(&mut pending, &mut streamed, &text, STREAM_CAP_BYTES);
         }
         None => pipes_open = false,
       },
@@ -239,8 +351,8 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
       chunk = rx.recv() => match chunk {
         Some(bytes) => {
           let text = decode.push(&bytes);
-          all.push_str(&text);
-          pending.push_str(&text);
+          all.push(&text);
+          push_stream_chunk(&mut pending, &mut streamed, &text, STREAM_CAP_BYTES);
         }
         None => pipes_open = false,
       },
@@ -248,8 +360,8 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
     }
   }
   let rest = decode.finish();
-  all.push_str(&rest);
-  pending.push_str(&rest);
+  all.push(&rest);
+  push_stream_chunk(&mut pending, &mut streamed, &rest, STREAM_CAP_BYTES);
   flush(&mut pending);
   // A command that exited by itself keeps its background children (a dev server it started)
   if !timed_out {
@@ -257,7 +369,12 @@ pub async fn run(command_line: &str, workdir: &Path, timeout_ms: u64, ctx: &Ctx)
   }
 
   let code = status.and_then(|s| s.ok()).and_then(|s| s.code());
-  let mut model = if all.trim().is_empty() { "(no output)".to_owned() } else { format_model_output(command_line, all.trim_end(), ctx) };
+  let omitted = all.omitted_bytes();
+  let captured = all.into_string();
+  let mut model = if captured.trim().is_empty() { "(no output)".to_owned() } else { format_model_output(command_line, captured.trim_end(), ctx) };
+  if omitted > 0 {
+    model.push_str(&format!("\n[command output exceeded capture cap; {omitted} bytes in the middle were omitted]"));
+  }
   if timed_out {
     model.push_str(&format!("\n[timed out after {}s; the command was killed]", timeout_ms / 1000));
   } else {
@@ -567,6 +684,44 @@ mod tests {
     let bytes = "中文".as_bytes();
     assert_eq!(d.push(&bytes[..2]), "");
     assert_eq!(d.push(&bytes[2..]), "中文");
+  }
+
+  #[test]
+  fn capture_buf_keeps_exact_small_output_and_head_tail_when_oversized() {
+    // Within head_cap + tail_cap: preserved verbatim
+    let mut exact = CaptureBuf::new(16, 16);
+    exact.push("head-part-");
+    exact.push("and-tail-part");
+    assert_eq!(exact.into_string(), "head-part-and-tail-part");
+
+    // Exceeding the cap with multi-byte UTF-8 and both small and oversized chunks
+    let mut capped = CaptureBuf::new(10, 10);
+    capped.push("开始1234");
+    for _ in 0..10 {
+      capped.push("中间噪音payload");
+    }
+    capped.push("结尾ok");
+    let out = capped.into_string();
+    assert!(out.starts_with("开始1234"), "{out}");
+    assert!(out.ends_with("结尾ok"), "{out}");
+    assert!(out.contains("bytes of command output omitted (capture cap reached)"), "{out}");
+
+    // Single chunk larger than tail_cap preserves UTF-8 boundaries at tail
+    let mut huge_chunk = CaptureBuf::new(6, 6);
+    huge_chunk.push("ab");
+    huge_chunk.push(&"测".repeat(20));
+    let out = huge_chunk.into_string();
+    assert!(out.starts_with("ab测"), "{out}");
+    assert!(out.ends_with("测测"), "{out}");
+    assert!(out.contains("omitted"), "{out}");
+
+    // Streaming progress cap stops forwarding past the limit without splitting UTF-8
+    let mut pending = String::new();
+    let mut streamed = 0;
+    push_stream_chunk(&mut pending, &mut streamed, "日志日志日志", 10);
+    push_stream_chunk(&mut pending, &mut streamed, "more", 10);
+    assert_eq!(pending, "日志日");
+    assert_eq!(streamed, 10);
   }
 }
 
