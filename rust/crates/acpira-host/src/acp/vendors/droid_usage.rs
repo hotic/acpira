@@ -4,11 +4,37 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use acpira_shared::model_catalog::{Catalog, model_key};
+use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::num::Num;
-use acpira_shared::transcript::TurnUsage;
+use acpira_shared::transcript::{SessionControls, SourceKind, TurnUsage};
 use serde::Deserialize;
 
 use crate::store::data_dir::home_dir;
+
+/// Droid 1.33.0 reports its compaction limit (`getCompactionTokenLimitForModel`, defaulting to 250k for every model with
+/// a larger window) in `usage_update.size` instead of the model's context window.
+pub(crate) const DEFAULT_COMPACTION_LIMIT: f64 = 250_000.0;
+
+/// Replace Droid's default 250k compaction cap with the model's real window from the catalogue when the selected official
+/// model is known to hold more, so 1M models do not saturate the ring at 250k or mark a 400k budget as over-window.
+pub(crate) fn correct_window(controls: &SessionControls, size: f64, catalog: &Catalog) -> Option<f64> {
+  if size != DEFAULT_COMPACTION_LIMIT {
+    return None;
+  }
+  let model = controls.options.iter().find(|c| is_model_control(c))?;
+  let value = model.value.as_ref()?;
+  let option = model.options.iter().find(|o| &o.id == value)?;
+  if option.source.as_ref().is_some_and(|s| s.kind == SourceKind::Custom) {
+    return None;
+  }
+  let window = catalog
+    .resolve(option)
+    .or_else(|| catalog.get(&format!("claude-{}", model_key(&option.name))))
+    .and_then(|m| m.context)
+    .map(|c| c as f64)?;
+  (window > size).then_some(window)
+}
 
 const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 
@@ -138,4 +164,42 @@ fn read(path: &Path) -> Option<Counters> {
     return None;
   }
   Some(serde_json::from_slice::<Settings>(&bytes).ok()?.token_usage)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use acpira_shared::model_catalog::CatalogFile;
+  use acpira_shared::transcript::OptionSource;
+  use serde_json::json;
+
+  fn catalog() -> Catalog {
+    Catalog::new(
+      serde_json::from_value::<CatalogFile>(json!({ "source": "", "fetchedAt": "", "models": [
+        { "provider": "anthropic", "id": "claude-opus-5-5", "name": "Claude Opus 5.5", "context": 1_000_000 },
+        { "provider": "anthropic", "id": "claude-haiku-4-5", "name": "Claude Haiku 4.5", "context": 200_000 },
+        { "provider": "openai", "id": "gpt-6-sol", "name": "GPT-6 Sol", "context": 1_050_000 }
+      ] }))
+      .unwrap(),
+    )
+  }
+
+  fn controls(id: &str, name: &str, custom: bool) -> SessionControls {
+    let source = custom.then(|| OptionSource { id: "gw".into(), name: "gw".into(), kind: SourceKind::Custom });
+    serde_json::from_value(json!({ "options": [{ "id": "model", "name": "Model", "category": "model", "value": id,
+      "options": [{ "id": id, "name": name, "source": source }] }] }))
+    .unwrap()
+  }
+
+  #[test]
+  fn default_compaction_cap_is_replaced_with_catalogue_window_for_official_models() {
+    let c = catalog();
+    assert_eq!(correct_window(&controls("claude-opus-5-5", "Opus 5.5", false), DEFAULT_COMPACTION_LIMIT, &c), Some(1_000_000.0));
+    assert_eq!(correct_window(&controls("claude-opus-5-5-fast", "Opus 5.5 Fast Mode", false), DEFAULT_COMPACTION_LIMIT, &c), Some(1_000_000.0));
+    assert_eq!(correct_window(&controls("gpt-6-sol", "GPT-6 Sol", false), DEFAULT_COMPACTION_LIMIT, &c), Some(1_050_000.0));
+    // Smaller models, custom endpoints and explicit non-default compaction limits stay untouched.
+    assert_eq!(correct_window(&controls("claude-haiku-4-5", "Haiku 4.5", false), DEFAULT_COMPACTION_LIMIT, &c), None);
+    assert_eq!(correct_window(&controls("claude-opus-5-5", "Opus 5.5", true), DEFAULT_COMPACTION_LIMIT, &c), None);
+    assert_eq!(correct_window(&controls("claude-opus-5-5", "Opus 5.5", false), 500_000.0, &c), None);
+  }
 }

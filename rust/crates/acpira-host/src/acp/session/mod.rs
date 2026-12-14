@@ -556,11 +556,18 @@ impl AcpSession {
       )
       .then(|| record.usage.map(|u| u.used.0))
       .flatten();
+      let mut usage = record.usage;
+      if vendor == Vendor::Droid
+        && let Some(u) = usage.as_mut()
+        && let Some(w) = crate::acp::vendors::droid_usage::correct_window(&controls, u.size.0, &crate::model_catalog::current())
+      {
+        u.size = num(w);
+      }
       let has_turns = !turns.is_empty();
       let state = NormalizeState {
         turns,
         controls,
-        usage: record.usage,
+        usage,
         commands: record.commands,
         title: Some(record.title).filter(|t| !t.is_empty()),
         ctx: ctx.clone(),

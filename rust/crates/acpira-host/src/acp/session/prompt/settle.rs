@@ -298,15 +298,23 @@ impl AcpSession {
   /// reach the gate leaves its span to the next one that does (`hooks.rs`)
   pub(super) fn finish_turn(self: &Arc<Self>, turn: &OpenTurn, auto: bool, compacting: bool, settled: Settled) {
     self.watch_late_replies();
-    let context_error = {
+    let (context_error, refresh_gen) = {
       let mut c = self.core.lock();
       if auto || compacting {
         c.compaction.at = Some(c.state.usage.map(|u| u.used.0).unwrap_or(0.0));
       }
       c.compaction.auto_eligible = !auto && !compacting && settled.stop == TurnStop::EndTurn;
       self.touch(&mut c);
-      agent_turn_mut(&mut c, turn.agent_idx, turn.started_at).is_some_and(|t| is_context_length_error(t.error.as_ref()))
+      let ctx_err = agent_turn_mut(&mut c, turn.agent_idx, turn.started_at).is_some_and(|t| is_context_length_error(t.error.as_ref()));
+      let refresh = (c.picks.controls_missing && c.status == SessionStatus::Ready).then_some(c.proc_gen);
+      (ctx_err, refresh)
     };
+    if let Some(gen_id) = refresh_gen {
+      let me = self.clone();
+      tokio::spawn(async move {
+        me.refresh_missing_controls(gen_id).await;
+      });
+    }
     // Queued messages stay parked until the context is compacted or the input changes
     if context_error {
       return;

@@ -51,6 +51,8 @@ impl AcpSession {
     self.mcp_bridge.lock().take();
     c.adapter_stale = false;
     c.credential_stale = false;
+    c.picks.controls_missing = false;
+    c.picks.pending_adopt = None;
     let proc = c.proc.take()?;
     let native_exit = c.compaction.native_exit.take();
     if let Some(comp) = &mut c.compaction.completion { comp.native_stop.take(); }
@@ -192,6 +194,8 @@ impl AcpSession {
       c.ultracode.workflows = None;
       c.compaction.auto_eligible = false;
       c.proc_turn_seen = false;
+      c.picks.controls_missing = false;
+      c.picks.pending_adopt = None;
       (c.proc_gen, c.account_id.clone())
     };
     let facts = read_model_facts(&def, &dir).await;
@@ -414,9 +418,21 @@ impl AcpSession {
               self.apply_controls(&mut c, r.get("modes"), r.get("configOptions"));
               c.status = SessionStatus::Ready;
               c.unprompted = false;
+              let missing = c.picks.controls_missing;
+              let gen_id = c.proc_gen;
+              let opts: Vec<String> = c.state.controls.options.iter().map(|o| format!("{}({})", o.id, o.options.len())).collect();
+              let suffix = if missing { " (no model options; will refresh)" } else { "" };
+              let line = format!(
+                "{method} ok · modes {} · options {}{suffix}",
+                c.state.controls.modes.len(),
+                if opts.is_empty() { "-".into() } else { opts.join(" ") }
+              );
               drop(c);
               drop(handoff);
-              self.log(&format!("{method} ok"));
+              self.log(&line);
+              if missing {
+                self.schedule_controls_refresh(gen_id);
+              }
               return Ok(true);
             }
             Err(e) => {
@@ -513,15 +529,21 @@ impl AcpSession {
     Self::note_startup_banner(&mut c, r.get("_meta"));
     self.apply_controls(&mut c, r.get("modes"), r.get("configOptions"));
     c.status = SessionStatus::Ready;
+    let missing = c.picks.controls_missing;
+    let gen_id = c.proc_gen;
     let opts: Vec<String> = c.state.controls.options.iter().map(|o| format!("{}({})", o.id, o.options.len())).collect();
+    let suffix = if missing { " (no model options; will refresh)" } else { "" };
     let line = format!(
-      "session/new ok: {sid} · modes {} · options {}",
+      "session/new ok: {sid} · modes {} · options {}{suffix}",
       c.state.controls.modes.len(),
       if opts.is_empty() { "-".into() } else { opts.join(" ") }
     );
     drop(c);
     drop(handoff);
     self.log(&line);
+    if missing {
+      self.schedule_controls_refresh(gen_id);
+    }
     Ok(())
   }
 

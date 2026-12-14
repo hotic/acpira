@@ -28,6 +28,34 @@ use crate::i18n::{t, t_or, tp};
 /// / `adopt_pending` forever and park every subsequent prompt in Working.
 const CONTROL_WAIT: Duration = Duration::from_secs(45);
 
+/// Retry delays for refreshing Antigravity controls after a transient startup model-catalog failure (`agy acp` 1.5.30
+/// caches a failed `loadCodeAssist` / `fetchAvailableModels` for ~10 s and never pushes `config_option_update` once it
+/// recovers).
+const MISSING_CONTROLS_RETRY: [Duration; 4] = [
+  Duration::from_secs(12),
+  Duration::from_secs(20),
+  Duration::from_secs(30),
+  Duration::from_secs(60),
+];
+
+/// Whether `options` holds a model select with at least one model choice.
+pub(crate) fn has_model_control(options: &[ConfigControl]) -> bool {
+  options.iter().any(|c| is_model_control(c) && !c.options.is_empty())
+}
+
+/// Whether raw ACP `configOptions` carries a non-empty model select (`category == "model"` or uncategorized `id == "model"`).
+pub(crate) fn wire_has_model_option(config_options: Option<&Value>) -> bool {
+  config_options.and_then(Value::as_array).is_some_and(|opts| {
+    opts.iter().any(|o| {
+      let select = o.get("type").and_then(Value::as_str) == Some("select");
+      let cat = o.get("category").and_then(Value::as_str);
+      let is_model = cat == Some("model") || (cat.is_none() && o.get("id").and_then(Value::as_str) == Some("model"));
+      let has_choices = o.get("options").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+      select && is_model && has_choices
+    })
+  })
+}
+
 /// A foreign copy's promotion that stopped before Ready (sign-in, a missing CLI): what its standby keeps showing, and
 /// the prompts the next promotion sends (`SessionManager::promote_copy_with`)
 #[derive(Clone)]
@@ -139,10 +167,21 @@ impl AcpSession {
   }
 
   /// A set_config_option answer is the full configOptions set; it is narrowed at once, so the effort restore and
-  /// `sync_thought` below only ever pick values the view will offer
+  /// `sync_thought` below only ever pick values the view will offer. On Antigravity, an answer missing the model select
+  /// means `agy`'s model catalog failed transiently and must not wipe existing model controls.
   fn adopt_config_response(&self, r: &Value) {
     let mut c = self.core.lock();
-    apply_config_options(&mut c.state.controls, r.get("configOptions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
+    let opts = r.get("configOptions");
+    let has_model = wire_has_model_option(opts);
+    if self.vendor == Vendor::Antigravity && !has_model {
+      c.picks.controls_missing = true;
+      if has_model_control(&c.state.controls.options) {
+        return;
+      }
+    } else if has_model {
+      c.picks.controls_missing = false;
+    }
+    apply_config_options(&mut c.state.controls, opts.and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]));
     self.refine_controls(&mut c);
     c.controls_rev += 1;
     c.head_meta_rev += 1;
@@ -316,6 +355,12 @@ impl AcpSession {
       let answer = me.request_control(&proc, "session/set_config_option", params).await;
       if let Ok(r) = &answer {
         me.adopt_config_response(r);
+        if model_pick {
+          let mut c = me.core.lock();
+          if !c.picks.adopting && !c.picks.controls_missing {
+            c.picks.pending_adopt = None;
+          }
+        }
       }
       if model_pick {
         let mut c = me.core.lock();
@@ -651,6 +696,9 @@ impl AcpSession {
     }
     let serial = self.pick_lock.lock().await;
     let (settings, picked) = self.held_settings(settings);
+    if self.core.lock().picks.controls_missing {
+      self.core.lock().picks.pending_adopt = Some(settings.clone());
+    }
     let effort = self.core.lock().state.controls.options.iter().find(|o| acpira_shared::composer_controls::is_reasoning_control(o)).map(|o| o.id.clone());
     if !effort.is_some_and(|id| self.superseded(&id)) {
       self.adopt_ultracode(&settings).await;
@@ -750,6 +798,12 @@ pub(crate) struct ControlPicks {
   /// until the replay sets them again, and a control only the shown model has (Claude's Fast on Opus) is missing
   /// meanwhile; while its hold lasts it stays in place instead of blinking out
   pub shapes: Vec<ConfigControl>,
+  /// Antigravity opened or updated this session without a model select (`loadCodeAssist` / `fetchAvailableModels` failed
+  /// transiently); cleared once a full `configOptions` arrives or `refresh_missing_controls` succeeds
+  pub controls_missing: bool,
+  /// Settings `adopt_controls` could not apply while `controls_missing` was true; replayed on an unprompted session
+  /// once model controls recover
+  pub pending_adopt: Option<TurnSettings>,
 }
 
 impl AcpSession {
@@ -775,10 +829,20 @@ impl AcpSession {
     })
   }
 
-  /// Every session/new / resume / load response: synthetic modes fill in, a resumed session keeps its persisted mode
+  /// Every session/new / resume / load response: synthetic modes fill in, a resumed session keeps its persisted mode.
+  /// On Antigravity, an answer missing the model select preserves any existing model options so a transient startup
+  /// catalog outage never wipes the session's controls.
   pub(crate) fn apply_controls(&self, c: &mut Core, modes: Option<&Value>, config_options: Option<&Value>) {
     let wanted = c.state.controls.mode_id.clone();
-    if self.protocol_controls(&mut c.state.controls, modes, config_options) {
+    let missing_model = self.vendor == Vendor::Antigravity && !wire_has_model_option(config_options);
+    if self.vendor == Vendor::Antigravity {
+      c.picks.controls_missing = missing_model;
+      if !missing_model {
+        c.picks.pending_adopt = None;
+      }
+    }
+    let effective_config = if missing_model && has_model_control(&c.state.controls.options) { None } else { config_options };
+    if self.protocol_controls(&mut c.state.controls, modes, effective_config) {
       return;
     }
     {
@@ -836,6 +900,93 @@ impl AcpSession {
       }
     }
     c.state.controls.options = next;
+  }
+
+  /// Background backoff refresh for an Antigravity session that opened without a model select (`controls_missing`).
+  pub(crate) fn schedule_controls_refresh(&self, gen_id: u64) {
+    let weak = self.me.clone();
+    tokio::spawn(async move {
+      for delay in MISSING_CONTROLS_RETRY {
+        tokio::time::sleep(delay).await;
+        let Some(me) = weak.upgrade() else { return };
+        if me.refresh_missing_controls(gen_id).await {
+          return;
+        }
+      }
+    });
+  }
+
+  /// Ask `agy acp` to rebuild and re-send `configOptions` (plus commands and usage) via an idempotent
+  /// `session/set_config_option` for `"mode"` with the current wire mode. Returns `true` when retrying should stop
+  /// (controls recovered, process changed, or session closed).
+  pub(crate) async fn refresh_missing_controls(self: &Arc<Self>, gen_id: u64) -> bool {
+    if self.vendor != Vendor::Antigravity {
+      return true;
+    }
+    {
+      let c = self.core.lock();
+      if !c.picks.controls_missing || c.proc_gen != gen_id || c.status == SessionStatus::Closed || c.proc.is_none() {
+        return true;
+      }
+      if c.status != SessionStatus::Ready || c.phase.editing {
+        return false;
+      }
+    }
+    let _serial = self.pick_lock.lock().await;
+    let (proc, sid, wire_mode) = {
+      let c = self.core.lock();
+      if !c.picks.controls_missing || c.proc_gen != gen_id || c.status == SessionStatus::Closed {
+        return true;
+      }
+      if c.status != SessionStatus::Ready || c.phase.editing {
+        return false;
+      }
+      let (Some(proc), Some(sid)) = (c.proc.clone(), c.acp_session_id.clone()) else { return true };
+      let mode = c
+        .access
+        .wire
+        .clone()
+        .or_else(|| c.state.controls.mode_id.clone())
+        .unwrap_or_else(|| crate::acp::session::access::REST.to_owned());
+      (proc, sid, mode)
+    };
+    let params = json!({ "sessionId": sid, "configId": "mode", "value": wire_mode });
+    let r = match self.request_control(&proc, "session/set_config_option", params).await {
+      Ok(r) => r,
+      Err(e) => {
+        self.log(&format!("controls refresh failed: {e}"));
+        return false;
+      }
+    };
+    if !wire_has_model_option(r.get("configOptions")) {
+      return false;
+    }
+    {
+      let c = self.core.lock();
+      if c.proc_gen != gen_id || c.status != SessionStatus::Ready {
+        return true;
+      }
+    }
+    self.adopt_config_response(&r);
+    let deferred = {
+      let mut c = self.core.lock();
+      let pending = c.picks.pending_adopt.take();
+      pending.filter(|_| c.unprompted && !c.phase.running)
+    };
+    if let Some(settings) = deferred {
+      self.replay_settings(&settings, |key| self.superseded(key)).await;
+    }
+    if let Err(e) = self.sync_thought().await {
+      self.log(&format!("effort correction refused: {e}"));
+    }
+    {
+      let mut c = self.core.lock();
+      if c.proc_gen == gen_id {
+        self.touch(&mut c);
+      }
+    }
+    self.log("recovered missing model controls");
+    true
   }
 }
 
@@ -915,5 +1066,208 @@ mod tests {
     let c = s.core.lock();
     assert!(c.picks.values.is_empty(), "optimistic pick must clear after timeout");
     assert_eq!(c.state.controls.options[0].value.as_deref(), Some("m1"));
+  }
+
+  fn agy_modes() -> Value {
+    json!({
+      "availableModes": [
+        { "id": "default", "name": "Default" },
+        { "id": "accept-edits", "name": "Accept edits" },
+        { "id": "auto", "name": "Auto" },
+        { "id": "plan", "name": "Plan" }
+      ],
+      "currentModeId": "default"
+    })
+  }
+
+  fn agy_mode_only_config() -> Value {
+    json!([{
+      "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+      "options": [{ "value": "default", "name": "Default" }, { "value": "accept-edits", "name": "Accept edits" }]
+    }])
+  }
+
+  fn agy_full_config(model: &str, effort: &str) -> Value {
+    json!([
+      {
+        "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": model,
+        "options": [
+          { "value": "gemini-4-neon", "name": "Gemini 4 Neon" },
+          { "value": "claude-opus-5-5", "name": "Claude Opus 5.5" }
+        ]
+      },
+      {
+        "id": "thought_level", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": effort,
+        "options": [
+          { "value": "medium", "name": "Medium" },
+          { "value": "high", "name": "High" }
+        ]
+      },
+      {
+        "id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "accept-edits",
+        "options": [{ "value": "default", "name": "Default" }, { "value": "accept-edits", "name": "Accept edits" }]
+      }
+    ])
+  }
+
+  fn agy_record(options: Value) -> Value {
+    json!({
+      "id": "s-agy", "agent": "antigravity", "acpSessionId": "sid-agy", "cwd": "/tmp", "title": "t",
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+      "turns": [], "controls": { "modes": [], "options": options }, "commands": []
+    })
+  }
+
+  #[test]
+  fn antigravity_preserves_saved_models_across_model_less_resume_and_update() {
+    let saved = json!([
+      { "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "full",
+        "options": [{ "id": "ask", "name": "Default" }, { "id": "full", "name": "Full access" }] },
+      { "id": "model", "name": "Model", "category": "model", "value": "gemini-4-neon",
+        "options": [{ "id": "gemini-4-neon", "name": "Gemini 4 Neon" }] },
+      { "id": "thought_level", "name": "Effort", "category": "thought_level", "value": "high",
+        "options": [{ "id": "high", "name": "High" }] }
+    ]);
+    let (_dir, s) = make_session(agy_record(saved));
+    {
+      let mut c = s.core.lock();
+      s.apply_controls(&mut c, Some(&agy_modes()), Some(&agy_mode_only_config()));
+      assert!(c.picks.controls_missing);
+      assert!(has_model_control(&c.state.controls.options));
+      assert!(c.state.controls.options.iter().any(|o| o.id == "approval"));
+      assert!(c.state.controls.options.iter().any(|o| o.id == "thought_level"));
+    }
+    // A model-less config_option_update (as agy emits after session/set_mode) must not wipe them either.
+    s.on_update(json!({
+      "sessionId": "sid-agy",
+      "update": { "sessionUpdate": "config_option_update", "configOptions": agy_mode_only_config() }
+    }));
+    let c = s.core.lock();
+    assert!(c.picks.controls_missing);
+    assert!(has_model_control(&c.state.controls.options));
+    assert_eq!(
+      c.state.controls.options.iter().find(|o| o.id == "model").and_then(|o| o.value.as_deref()),
+      Some("gemini-4-neon")
+    );
+  }
+
+  #[tokio::test]
+  async fn antigravity_recovers_missing_model_controls_via_mode_config_option() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (_dir, s) = make_session(agy_record(json!([])));
+    let (_proc, peer) = attach_duplex(&s, json!({ "protocolVersion": 1 }));
+    let gen_id = {
+      let mut c = s.core.lock();
+      s.apply_controls(&mut c, Some(&agy_modes()), Some(&agy_mode_only_config()));
+      c.access.wire = Some("accept-edits".into());
+      c.access.level = Some("full".into());
+      c.status = SessionStatus::Ready;
+      assert!(c.picks.controls_missing);
+      assert!(!has_model_control(&c.state.controls.options));
+      c.proc_gen
+    };
+    let server = tokio::spawn(async move {
+      let (r, mut w) = tokio::io::split(peer);
+      let mut lines = BufReader::new(r).lines();
+      let mut seen = vec![];
+      let mut calls = 0usize;
+      while let Ok(Some(line)) = lines.next_line().await {
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let id = req["id"].clone();
+        seen.push(req["params"].clone());
+        calls += 1;
+        let opts = if calls == 1 { agy_mode_only_config() } else { agy_full_config("gemini-4-neon", "high") };
+        let resp = json!({ "jsonrpc": "2.0", "id": id, "result": { "configOptions": opts } });
+        w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        if calls == 2 {
+          break;
+        }
+      }
+      seen
+    });
+    // First refresh still sees a degraded response -> keeps retrying.
+    assert!(!s.refresh_missing_controls(gen_id).await);
+    assert!(s.core.lock().picks.controls_missing);
+    // Second refresh gets the full catalog -> restores model + effort and stops retrying.
+    assert!(s.refresh_missing_controls(gen_id).await);
+    let seen = server.await.unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], json!({ "sessionId": "sid-agy", "configId": "mode", "value": "accept-edits" }));
+    let c = s.core.lock();
+    assert!(!c.picks.controls_missing);
+    assert_eq!(
+      c.state.controls.options.iter().find(|o| o.id == "model").and_then(|o| o.value.as_deref()),
+      Some("gemini-4-neon")
+    );
+    assert_eq!(
+      c.state.controls.options.iter().find(|o| o.id == "thought_level").and_then(|o| o.value.as_deref()),
+      Some("high")
+    );
+  }
+
+  #[tokio::test]
+  async fn antigravity_replays_pending_adopt_on_unprompted_session_once_controls_recover() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (_dir, s) = make_session(agy_record(json!([])));
+    let (_proc, peer) = attach_duplex(&s, json!({ "protocolVersion": 1 }));
+    let gen_id = {
+      let mut c = s.core.lock();
+      s.apply_controls(&mut c, Some(&agy_modes()), Some(&agy_mode_only_config()));
+      c.unprompted = true;
+      c.status = SessionStatus::Ready;
+      let mut wanted = TurnSettings::default();
+      wanted.config.insert("model".into(), "claude-opus-5-5".into());
+      wanted.config.insert("thought_level".into(), "medium".into());
+      c.picks.pending_adopt = Some(wanted);
+      c.proc_gen
+    };
+    let server = tokio::spawn(async move {
+      let (r, mut w) = tokio::io::split(peer);
+      let mut lines = BufReader::new(r).lines();
+      let mut model = "gemini-4-neon".to_owned();
+      let mut effort = "high".to_owned();
+      let mut picked = vec![];
+      while let Ok(Some(line)) = lines.next_line().await {
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let id = req["id"].clone();
+        let cid = req["params"]["configId"].as_str().unwrap_or("");
+        let val = req["params"]["value"].as_str().unwrap_or("");
+        picked.push((cid.to_owned(), val.to_owned()));
+        if cid == "model" {
+          model = val.to_owned();
+        } else if cid == "thought_level" {
+          effort = val.to_owned();
+        }
+        let resp = json!({ "jsonrpc": "2.0", "id": id, "result": { "configOptions": agy_full_config(&model, &effort) } });
+        w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        if picked.len() == 3 {
+          break;
+        }
+      }
+      picked
+    });
+    assert!(s.refresh_missing_controls(gen_id).await);
+    let picked = server.await.unwrap();
+    assert_eq!(
+      picked,
+      vec![
+        ("mode".into(), "default".into()),
+        ("model".into(), "claude-opus-5-5".into()),
+        ("thought_level".into(), "medium".into()),
+      ]
+    );
+    let c = s.core.lock();
+    assert!(!c.picks.controls_missing);
+    assert!(c.picks.pending_adopt.is_none());
+    assert_eq!(
+      c.state.controls.options.iter().find(|o| o.id == "model").and_then(|o| o.value.as_deref()),
+      Some("claude-opus-5-5")
+    );
+    assert_eq!(
+      c.state.controls.options.iter().find(|o| o.id == "thought_level").and_then(|o| o.value.as_deref()),
+      Some("medium")
+    );
   }
 }

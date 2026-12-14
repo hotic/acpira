@@ -366,6 +366,92 @@ pub(super) fn mcp_raw_output(raw: &Value, ctx: Option<&ToolCtx>, pretty_json: bo
   None
 }
 
+/// Cap extracted JSON search hits so an enormous grep never bloats the stored transcript
+const MAX_SEARCH_HITS: usize = 500;
+
+fn looks_like_path(s: &str) -> bool {
+  let s = s.trim();
+  if s.is_empty() || s.contains('\n') {
+    return false;
+  }
+  if s.starts_with('/') || s.starts_with("./") || s.starts_with("../") || s.starts_with("file://") {
+    return true;
+  }
+  let bytes = s.as_bytes();
+  if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\') {
+    return true;
+  }
+  !s.chars().any(char::is_whitespace) && (s.contains('/') || s.contains('\\') || s.contains('.'))
+}
+
+/// Raw untruncated text from a single-text `content` array or `rawOutput` (`string` / `{ text }`)
+fn search_result_text(u: &Value) -> Option<&str> {
+  if let Some(items) = u.get("content").and_then(Value::as_array)
+    && items.len() == 1
+    && str_of(&items[0], "type") == Some("content")
+    && let Some(inner) = items[0].get("content")
+    && str_of(inner, "type") == Some("text")
+    && let Some(text) = str_of(inner, "text")
+  {
+    return Some(text);
+  }
+  match u.get("rawOutput")? {
+    Value::String(s) => Some(s.as_str()),
+    Value::Object(o) => o.get("text").and_then(Value::as_str),
+    _ => None,
+  }
+}
+
+/// Parse Droid 1.33.0's compact JSON array search output before `TOOL_OUTPUT_MAX` truncation:
+/// `Glob` returns `["/path/a.ts", ...]`; `Grep` returns `[{"path":"/path/a.ts","line":38,"kind":"match",...}, ...]`
+/// or `[]`. Returns `None` for plain text or unrelated JSON arrays so ordinary search output stays untouched.
+pub(super) fn search_json_hits(u: &Value) -> Option<Vec<String>> {
+  let text = search_result_text(u)?.trim();
+  if !text.starts_with('[') || !text.ends_with(']') {
+    return None;
+  }
+  let Value::Array(arr) = serde_json::from_str::<Value>(text).ok()? else { return None };
+  if arr.is_empty() {
+    return Some(vec![]);
+  }
+  let mut out = Vec::new();
+  let mut seen = HashSet::new();
+  if arr.iter().all(|v| v.as_str().is_some_and(looks_like_path)) {
+    for v in &arr {
+      let Some(path) = v.as_str().map(str::trim) else { continue };
+      if seen.insert(path.to_owned()) {
+        out.push(path.to_owned());
+        if out.len() >= MAX_SEARCH_HITS {
+          break;
+        }
+      }
+    }
+    return Some(out);
+  }
+  if arr.iter().all(|v| v.as_object().and_then(|o| o.get("path")).and_then(Value::as_str).is_some_and(looks_like_path)) {
+    for v in &arr {
+      let Some(o) = v.as_object() else { continue };
+      if o.get("kind").and_then(Value::as_str).is_some_and(|k| k != "match") {
+        continue;
+      }
+      let Some(path) = o.get("path").and_then(Value::as_str).map(str::trim) else { continue };
+      let line = o.get("line").and_then(Value::as_u64).filter(|n| *n > 0);
+      let entry = match line {
+        Some(n) => format!("{path}:{n}"),
+        None => path.to_owned(),
+      };
+      if seen.insert(entry.clone()) {
+        out.push(entry);
+        if out.len() >= MAX_SEARCH_HITS {
+          break;
+        }
+      }
+    }
+    return Some(out);
+  }
+  None
+}
+
 /// Every renderable content item, in wire order
 pub(super) fn tool_contents(items: &[Value], ctx: Option<&ToolCtx>, pretty_json: bool) -> Vec<ToolContent> {
   let mut out: Vec<ToolContent> = vec![];

@@ -348,3 +348,89 @@ fn a_mixed_read_attaches_image_locations_to_uri_less_image_results() {
     ]
   }));
 }
+
+#[test]
+fn droid_glob_and_grep_parse_json_hits_drop_scope_locations_and_name_glob_patterns() {
+  let mut s = state();
+  // Droid 1.33.0 Glob: `patterns` array, trailing-slash scope folder in `locations`, JSON string array in `content`.
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "g1", "name": "Glob", "kind": "search",
+    "title": "Find i18n/**/*.ts, i18n/**/*.json in packages/shared/", "status": "in_progress",
+    "rawInput": { "patterns": ["i18n/**/*.ts", "i18n/**/*.json"], "folder": "/repo/packages/shared/" },
+    "locations": [{ "path": "/repo/packages/shared/" }]
+  }));
+  expect_match(block(&s, 0, 0), json!({ "kind": "search", "target": "i18n/**/*.ts, i18n/**/*.json", "targetMono": true }));
+  expect_absent(block(&s, 0, 0), "locations");
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call_update", "toolCallId": "g1", "name": "Glob", "status": "completed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": "[\"/repo/packages/shared/i18n/en.ts\",\"/repo/packages/shared/i18n/ja.ts\"]" } }]
+  }));
+  expect_match(block(&s, 0, 0), json!({
+    "target": "i18n/**/*.ts, i18n/**/*.json",
+    "content": { "type": "list", "items": ["/repo/packages/shared/i18n/en.ts", "/repo/packages/shared/i18n/ja.ts"] }
+  }));
+  expect_absent(block(&s, 0, 0), "locations");
+
+  // Droid 1.33.0 Grep: scope folder in `locations`, JSON match objects in `content` (context lines skipped).
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "r1", "name": "Grep", "kind": "search",
+    "title": "Search \"devices\" in packages/shared/i18n", "status": "in_progress",
+    "rawInput": { "pattern": "devices", "path": "/repo/packages/shared/i18n" },
+    "locations": [{ "path": "/repo/packages/shared/i18n" }]
+  }));
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call_update", "toolCallId": "r1", "name": "Grep", "status": "completed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": "[{\"path\":\"/repo/packages/shared/i18n/en.ts\",\"line\":12,\"text\":\"a\",\"kind\":\"match\"},{\"path\":\"/repo/packages/shared/i18n/en.ts\",\"line\":13,\"text\":\"b\",\"kind\":\"context\"},{\"path\":\"/repo/packages/shared/i18n/ja.ts\",\"line\":22,\"text\":\"c\",\"kind\":\"match\"}]" } }]
+  }));
+  expect_match(block(&s, 0, 1), json!({
+    "target": "devices",
+    "content": { "type": "list", "items": ["/repo/packages/shared/i18n/en.ts:12", "/repo/packages/shared/i18n/ja.ts:22"] }
+  }));
+  expect_absent(block(&s, 0, 1), "locations");
+
+  // Empty JSON result `[]` and failed search leave no phantom scope row.
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "r2", "name": "Grep", "kind": "search",
+    "rawInput": { "pattern": "missing", "path": "/repo/packages/shared" },
+    "locations": [{ "path": "/repo/packages/shared" }]
+  }));
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call_update", "toolCallId": "r2", "name": "Grep", "status": "completed",
+    "rawOutput": { "text": "[]" }
+  }));
+  expect_match(block(&s, 0, 2), json!({ "content": { "type": "list", "items": [] } }));
+  expect_absent(block(&s, 0, 2), "locations");
+
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "r3", "name": "Grep", "kind": "search",
+    "rawInput": { "pattern": "x", "path": "/repo/missing.ts" },
+    "locations": [{ "path": "/repo/missing.ts" }]
+  }));
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call_update", "toolCallId": "r3", "name": "Grep", "status": "failed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": "Path does not exist: /repo/missing.ts" } }]
+  }));
+  expect_match(block(&s, 0, 3), json!({ "status": "failed", "content": { "type": "text", "text": "Path does not exist: /repo/missing.ts" } }));
+  expect_absent(block(&s, 0, 3), "locations");
+
+  // Large JSON match payload past TOOL_OUTPUT_MAX (20k) still parses every hit before truncation.
+  let pad = "x".repeat(300);
+  let many: Vec<Value> = (1..=80).map(|n| json!({ "path": format!("/repo/f{n}.ts"), "line": n, "text": pad, "kind": "match" })).collect();
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "r4", "kind": "search", "rawInput": { "pattern": "x" },
+    "locations": [{ "path": "/repo/src" }]
+  }));
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call_update", "toolCallId": "r4", "status": "completed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": serde_json::to_string(&many).unwrap() } }]
+  }));
+  assert_eq!(block(&s, 0, 4)["content"]["items"].as_array().unwrap().len(), 80);
+  expect_absent(block(&s, 0, 4), "locations");
+
+  // Non-Droid searches that report matched files directly in `locations` keep them untouched.
+  apply(&mut s, json!({
+    "sessionUpdate": "tool_call", "toolCallId": "r5", "kind": "search", "rawInput": { "pattern": "foo" },
+    "locations": [{ "path": "/repo/a.ts" }, { "path": "/repo/b.ts" }]
+  }));
+  expect_match(block(&s, 0, 5), json!({ "locations": [{ "path": "/repo/a.ts" }, { "path": "/repo/b.ts" }] }));
+}

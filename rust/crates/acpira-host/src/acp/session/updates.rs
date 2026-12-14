@@ -16,7 +16,7 @@ use crate::acp::transcript::normalize::{WAKEUP_VERBS, activity_of, apply_async_t
 use crate::acp::transcript::plans::{capture_plan, plan_documents};
 use crate::acp::transcript::subagent_tree::{Route, RouteCtx, native_sidekick_call};
 use crate::acp::transport::wire::{ExtensionUpdate, extension_of};
-use crate::acp::vendors::{Vendor, antigravity, claude_autonomous, claude_wakeup, claude_window, codex_notices, droid_core, goal, hermes, omp, steering};
+use crate::acp::vendors::{Vendor, antigravity, claude_autonomous, claude_wakeup, claude_window, codex_notices, droid_core, droid_usage, goal, hermes, omp, steering};
 use crate::util::now_ms;
 
 const RUNNING_KINDS: [&str; 6] =
@@ -155,8 +155,10 @@ impl AcpSession {
       let me = self.clone();
       tokio::spawn(async move { me.steer_held().await });
     }
-    // A user_message_chunk echoed mid-turn is the one just sent
-    if c.phase.running && kind == "user_message_chunk" {
+    // Only an initial native-session import (`session/load` while starting) populates user turns from
+    // `user_message_chunk`. Any live echo — mid-turn or arriving late after `session/prompt` settles (e.g.
+    // `agy acp` flushing a cancelled prompt's echo after returning `cancelled`) — belongs to a turn the host owns.
+    if kind == "user_message_chunk" && !(c.lineage.import_pending && c.status == SessionStatus::Starting) {
       return;
     }
     if kind == "session_info_update"
@@ -184,6 +186,13 @@ impl AcpSession {
       if let Some(w) = claude_window::correct(c.account_id.as_deref(), &c.state.controls, size, &crate::model_catalog::current()) {
         u["size"] = w.into();
       }
+    }
+    if self.vendor == Vendor::Droid
+      && kind == "usage_update"
+      && let Some(size) = u.get("size").and_then(Value::as_f64)
+      && let Some(w) = droid_usage::correct_window(&c.state.controls, size, &crate::model_catalog::current())
+    {
+      u["size"] = w.into();
     }
     if self.vendor.command_receipt() && matches!(kind.as_str(), "tool_call" | "tool_call_update") {
       antigravity::tidy_command(&mut u);
@@ -332,8 +341,30 @@ impl AcpSession {
       self.refuse_core_swap(&mut c, swap);
       return;
     }
+    // Antigravity sends model-less config_option_update notifications (e.g. after session/set_mode) while its model
+    // catalog is transiently unavailable: keep existing model controls instead of wiping them, and clear the missing
+    // flag once a full list arrives.
+    if kind == "config_option_update" && self.vendor == Vendor::Antigravity {
+      if !crate::acp::session::controls::wire_has_model_option(u.get("configOptions")) {
+        c.picks.controls_missing = true;
+        if crate::acp::session::controls::has_model_control(&c.state.controls.options) {
+          return;
+        }
+      } else {
+        c.picks.controls_missing = false;
+      }
+    }
     if !apply_update(&mut c.state, &u) {
       return;
+    }
+    // If Droid emitted its 250k compaction cap before advertising the model select, correct it once the model is known.
+    if self.vendor == Vendor::Droid
+      && kind == "config_option_update"
+      && let Some(size) = c.state.usage.map(|u| u.size.0)
+      && let Some(w) = droid_usage::correct_window(&c.state.controls, size, &crate::model_catalog::current())
+      && let Some(usage) = c.state.usage.as_mut()
+    {
+      usage.size = crate::acp::session::num(w);
     }
     // A split agent's mode report: a level's mode becomes the approval level (`access.rs`)
     if kind == "current_mode_update" {
@@ -1186,5 +1217,89 @@ mod tests {
       })
       .collect();
     assert_eq!(claude_notices, ["Configuration warning"]);
+  }
+
+  #[test]
+  fn late_user_message_chunk_after_settled_turn_is_ignored_while_import_keeps_it() {
+    let (s, _notices, _dir) = codex_session();
+    {
+      let mut c = s.core.lock();
+      c.state.turns.push(Turn::User(UserTurn { text: "edited prompt".into(), ..Default::default() }));
+      c.state.turns.push(Turn::Agent(AgentTurn { stop: Some(TurnStop::Cancelled), ..Default::default() }));
+      c.phase.running = false;
+      c.status = SessionStatus::Ready;
+    }
+    // Late echo arriving after `session/prompt` already settled as cancelled (e.g. agy flushing its step stream)
+    s.on_update(json!({
+      "sessionId": "codex-thread-1",
+      "update": { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "edited prompt" } }
+    }));
+    s.on_update(json!({
+      "sessionId": "codex-thread-1",
+      "update": { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Attachments from earlier user message: prior" } }
+    }));
+    assert_eq!(s.core.lock().state.turns.len(), 2, "late user_message_chunk must not append a phantom user turn");
+
+    // Initial native-session import (`import_pending` while `Starting`) still populates turns from `user_message_chunk`
+    {
+      let mut c = s.core.lock();
+      c.state.turns.clear();
+      c.status = SessionStatus::Starting;
+      c.lineage.import_pending = true;
+    }
+    s.on_update(json!({
+      "sessionId": "codex-thread-1",
+      "update": { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "imported prompt" } }
+    }));
+    let c = s.core.lock();
+    assert_eq!(c.state.turns.len(), 1);
+    assert!(matches!(&c.state.turns[0], Turn::User(u) if u.text == "imported prompt"));
+  }
+
+  #[test]
+  fn droid_default_compaction_cap_is_corrected_on_usage_and_config_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let deps = SessionDeps {
+      registry: Arc::new(AgentRegistry::new(&json!({}))),
+      log: Arc::new(|_| {}),
+      on_change: Arc::new(|_, _| {}),
+      blobs: TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_| {}), None),
+      notify: None,
+      accounts: None,
+      policy: Arc::new(InertPolicy),
+      pool: None,
+      shared_mcp: None,
+      plugin_hooks: None,
+      plugin_prompts: None,
+      data_home: None,
+      plugin_runtime: None,
+      host_mcp: None,
+      remote: None,
+    };
+    let s = AcpSession::fresh("droid", &dir.path().to_string_lossy(), deps, None);
+    {
+      let mut c = s.core.lock();
+      c.acp_session_id = Some("droid-1".into());
+      c.status = SessionStatus::Ready;
+    }
+    // Usage arriving before model controls starts at 250k, then corrects once the model option lands.
+    s.on_update(json!({ "sessionId": "droid-1", "update": { "sessionUpdate": "usage_update", "used": 237_489, "size": 250_000 } }));
+    assert_eq!(s.core.lock().state.usage.map(|u| u.size.0), Some(250_000.0));
+    s.on_update(json!({
+      "sessionId": "droid-1",
+      "update": {
+        "sessionUpdate": "config_option_update",
+        "configOptions": [{
+          "id": "model", "name": "Model", "type": "select", "category": "model", "currentValue": "claude-opus-5-5",
+          "options": [{ "value": "claude-opus-5-5", "name": "Opus 5.5" }]
+        }]
+      }
+    }));
+    assert_eq!(s.core.lock().state.usage.map(|u| (u.used.0, u.size.0)), Some((237_489.0, 1_000_000.0)));
+    // Subsequent usage updates replace 250k immediately while preserving smaller windows.
+    s.on_update(json!({ "sessionId": "droid-1", "update": { "sessionUpdate": "usage_update", "used": 256_235, "size": 250_000 } }));
+    assert_eq!(s.core.lock().state.usage.map(|u| (u.used.0, u.size.0)), Some((256_235.0, 1_000_000.0)));
+    s.on_update(json!({ "sessionId": "droid-1", "update": { "sessionUpdate": "usage_update", "used": 12_000, "size": 200_000 } }));
+    assert_eq!(s.core.lock().state.usage.map(|u| (u.used.0, u.size.0)), Some((12_000.0, 200_000.0)));
   }
 }

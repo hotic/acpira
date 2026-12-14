@@ -404,7 +404,9 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       let loc = match find_tool(&s.turns, &id) {
         Some(loc) => {
           let NormalizeState { turns, ctx, .. } = s;
-          merge_tool(tool_at(turns, loc), u, Some(ctx));
+          if !merge_tool(tool_at(turns, loc), u, Some(ctx)) {
+            return false;
+          }
           loc
         }
         None => {

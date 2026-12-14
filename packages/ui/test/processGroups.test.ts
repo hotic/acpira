@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentBlock, DiffLine, ToolCallBlock } from '@acpira/shared/transcript';
 import { DWELL_MS, chunkItems, continuingToolItem, editEntries, editReference, editSpan, foldStates, groupNames, groupProcess, itemRows, itemSettled, processParts, type FoldInput } from '../chat/processGroups';
-import { displayFileName, rowImage, splitHit } from '../chat/toolDetails';
+import { displayFileName, rowImage, splitHit, toolFiles } from '../chat/toolDetails';
 
 const read = (id: string, path: string, status: ToolCallBlock['status'] = 'completed'): ToolCallBlock => ({
   type: 'tool_call', id, kind: 'read', verb: 'Read', status, target: path.split('/').pop(), locations: [{ path }],
@@ -98,6 +98,48 @@ describe('process groups', () => {
     const imgA = { blob: 'a.png', mimeType: 'image/png', uri: a };
     const imgB = { blob: 'b.png', mimeType: 'image/png', uri: b };
     expect(rowImage(b, 1, [a, b], [imgA, imgB])).toBe(imgB);
+  });
+
+  it('names trailing-slash folders instead of blanking them and extracts persisted Droid JSON search hits', () => {
+    expect(displayFileName('/repo/packages/shared/')).toBe('shared');
+    expect(displayFileName('C:\\repo\\shared\\')).toBe('shared');
+    expect(displayFileName('/')).toBe('/');
+    expect(splitHit('/repo/packages/shared/')).toEqual({ main: 'shared' });
+
+    const glob: ToolCallBlock = {
+      type: 'tool_call', id: 'g1', kind: 'search', verb: 'Search', status: 'completed', target: 'shared',
+      locations: [{ path: '/repo/packages/shared/' }],
+      content: { type: 'text', text: '["/repo/packages/shared/i18n/en.ts","/repo/packages/shared/i18n/ja.ts"]' },
+    };
+    expect(toolFiles(glob)).toEqual(['/repo/packages/shared/i18n/en.ts', '/repo/packages/shared/i18n/ja.ts']);
+
+    const grep: ToolCallBlock = {
+      type: 'tool_call', id: 'r1', kind: 'search', verb: 'Search', status: 'completed', target: 'devices',
+      locations: [{ path: '/repo/packages/shared/i18n' }],
+      content: { type: 'text', text: '[{"path":"/repo/packages/shared/i18n/en.ts","line":12,"text":"x","kind":"match"},{"path":"/repo/packages/shared/i18n/en.ts","line":13,"text":"y","kind":"context"},{"path":"/repo/packages/shared/i18n/ja.ts","line":22,"text":"z","kind":"match"}]' },
+    };
+    expect(toolFiles(grep)).toEqual(['/repo/packages/shared/i18n/en.ts:12', '/repo/packages/shared/i18n/ja.ts:22']);
+
+    const empty: ToolCallBlock = {
+      type: 'tool_call', id: 'r2', kind: 'search', verb: 'Search', status: 'completed', target: 'none',
+      locations: [{ path: '/repo/packages/shared' }],
+      content: { type: 'text', text: '[]' },
+    };
+    expect(toolFiles(empty)).toEqual([]);
+
+    const truncated: ToolCallBlock = {
+      type: 'tool_call', id: 'r3', kind: 'search', verb: 'Search', status: 'completed', target: 'devices',
+      locations: [{ path: '/repo/packages/shared/i18n' }],
+      content: { type: 'text', text: '[{"path":"/repo/a.ts","line":5,"text":"a() { return 1; }","kind":"match"},{"path":"/repo/b.ts","line":9,"text":"cut mid' },
+    };
+    expect(toolFiles(truncated)).toEqual(['/repo/a.ts:5']);
+
+    // A bare trailing-slash directory location on a search call never turns into a blank hit row.
+    const runningGlob: ToolCallBlock = {
+      type: 'tool_call', id: 'g2', kind: 'search', verb: 'Search', status: 'in_progress', target: '*.ts',
+      locations: [{ path: '/repo/packages/shared/' }],
+    };
+    expect(toolFiles(runningGlob)).toEqual([]);
   });
 
   it('spans the first to the last changed line, falling back to removed lines for a deletion', () => {

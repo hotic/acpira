@@ -222,6 +222,7 @@ impl SubagentTree {
       self.log(&format!("resumed subagent {label} streams on the wire; its sidechain log is not read"));
     }
     // Claude native mirror link: the child's own updates may name the parent's Task call
+    let mut linked = false;
     let n = &self.nodes[i];
     if n.visibility == SubagentVisibility::Session
       && n.peer.tool_call_id.is_none()
@@ -230,6 +231,7 @@ impl SubagentTree {
       && resumed_task(&session).is_none()
       && let Some(link) = s(u.get("_meta").and_then(|m| m.get("claudeCode")).and_then(|c| c.get("parentToolUseId")))
     {
+      linked = true;
       if let Some(prior) = self.by(&self.by_tool, &link)
         && prior != i
         && self.nodes[prior].visibility != SubagentVisibility::Session
@@ -261,9 +263,10 @@ impl SubagentTree {
       self.tool_owner.insert(tid.to_owned(), self.nodes[i].id.clone());
     }
     let n = &mut self.nodes[i];
-    apply_update(&mut n.state, u);
-    n.tool_count = tool_count(&n.state.turns);
-    n.rev += 1;
+    if apply_update(&mut n.state, u) || linked {
+      n.tool_count = tool_count(&n.state.turns);
+      n.rev += 1;
+    }
   }
 
   pub fn buffer_orphan(&mut self, key: &str, u: Value) {

@@ -48,6 +48,52 @@ function fileHit(text: string): string | undefined {
   return hit ? `${path}:${hit[2]}` : path;
 }
 
+// Recover a JSON array of search hits from older persisted Droid transcripts (including arrays clipped at 20 KB).
+function parseSearchJsonArray(trimmed: string): unknown[] | undefined {
+  if (!trimmed.startsWith('[')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    const sep = trimmed.startsWith('[{') ? '},' : trimmed.startsWith('["') ? '",' : undefined;
+    if (!sep) return undefined;
+    let end = trimmed.length;
+    for (let tries = 0; tries < 8; tries++) {
+      const cut = trimmed.lastIndexOf(sep, end - 1);
+      if (cut < 1) return undefined;
+      try {
+        const parsed: unknown = JSON.parse(`${trimmed.slice(0, cut + 1)}]`);
+        if (Array.isArray(parsed)) return parsed;
+      } catch {
+        end = cut;
+      }
+    }
+    return undefined;
+  }
+}
+
+function jsonSearchHits(text: string): string[] | undefined {
+  const parsed = parseSearchJsonArray(text.trim());
+  if (!parsed) return undefined;
+  if (parsed.length === 0) return [];
+  if (parsed.every((v): v is string => typeof v === 'string')) {
+    const hits = parsed.map(s => fileHit(s.trim())).filter((h): h is string => h !== undefined);
+    return hits.length === parsed.length ? hits : undefined;
+  }
+  if (parsed.every(v => typeof v === 'object' && v !== null && typeof (v as { path?: unknown }).path === 'string')) {
+    const hits: string[] = [];
+    for (const item of parsed as { path: string; line?: unknown; kind?: unknown }[]) {
+      if (typeof item.kind === 'string' && item.kind !== 'match') continue;
+      const base = item.path.trim();
+      const ref = typeof item.line === 'number' && Number.isInteger(item.line) && item.line > 0 ? `${base}:${item.line}` : base;
+      const hit = fileHit(ref);
+      if (hit) hits.push(hit);
+    }
+    return hits;
+  }
+  return undefined;
+}
+
 // Files without lines: a read of one names no line range
 const LINELESS = /\.(?:png|jpe?g|gif|webp|bmp|ico|avif|heic|tiff?|pdf|zip|gz|tgz|wasm|mp[34]|mov|wav|woff2?|ttf|otf)$/i;
 
@@ -56,8 +102,12 @@ export function toolFiles(block: ToolCallBlock): string[] {
   const cached = toolFilesCache.get(block);
   if (cached !== undefined) return cached;
   const files: string[] = [];
-  if (block.locations) {
+  const jsonHits = block.kind === 'search' && block.content?.type === 'text' ? jsonSearchHits(block.content.text) : undefined;
+  // Older persisted Droid searches stored the input folder in `locations` beside a JSON hit array; skip that scope entry.
+  const skipScopeLocs = jsonHits !== undefined && block.locations?.length === 1 && block.locations[0]!.line == null;
+  if (block.locations && !skipScopeLocs) {
     for (const l of block.locations) {
+      if (block.kind === 'search' && l.line == null && /[\\/]$/.test(l.path)) continue;
       if (block.kind === 'read' && LINELESS.test(l.path)) {
         files.push(l.path);
         continue;
@@ -71,7 +121,9 @@ export function toolFiles(block: ToolCallBlock): string[] {
       files.push(l.line == null || (block.kind === 'read' && l.line <= 1) ? l.path : `${l.path}:${l.line}`);
     }
   }
-  if (block.kind === 'search' && block.content) {
+  if (jsonHits !== undefined) {
+    files.push(...jsonHits);
+  } else if (block.kind === 'search' && block.content) {
     const lines = block.content.type === 'list' ? block.content.items
       : block.content.type === 'text' ? block.content.text.split('\n') : EMPTY_FILES;
     for (const line of lines) {
@@ -98,9 +150,10 @@ export function isLineCount(block: ToolCallBlock): boolean {
 const STEP_ARTIFACT = /(?:^|[\\/])\.system_generated[\\/]steps[\\/](\d+)[\\/]([^\\/]+)$/i;
 
 export function displayFileName(path: string): string {
-  const step = STEP_ARTIFACT.exec(path);
+  const trimmed = path.replace(/[\\/]+$/, '') || path;
+  const step = STEP_ARTIFACT.exec(trimmed);
   if (step) return `steps/${step[1]}/${step[2]}`;
-  return path.split(/[\\/]/).pop() ?? path;
+  return trimmed.split(/[\\/]/).pop() || trimmed;
 }
 
 export function splitHit(hit: string): { main: string; aside?: string } {

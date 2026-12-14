@@ -67,6 +67,22 @@ pub(super) fn display_file_name(path: &str) -> String {
   basename(path).to_owned()
 }
 
+/// Search target from rawInput: `pattern` / `query` string, or Droid Glob's `patterns` string / string array
+fn search_query_from_raw(raw: Option<&Map<String, Value>>) -> Option<String> {
+  let raw = raw?;
+  if let Some(q) = raw.get("pattern").or_else(|| raw.get("query")).and_then(Value::as_str).filter(|q| !q.is_empty()) {
+    return Some(q.to_owned());
+  }
+  match raw.get("patterns")? {
+    Value::String(s) if !s.is_empty() => Some(s.clone()),
+    Value::Array(items) => {
+      let joined: Vec<&str> = items.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()).collect();
+      (!joined.is_empty()).then(|| joined.join(", "))
+    }
+    _ => None,
+  }
+}
+
 pub(super) fn pick_target(u: &Value, kind: ToolKind) -> Option<Target> {
   let raw = u.get("rawInput").and_then(Value::as_object);
   let mono = |text: String| Some(Target { text, mono: true, from_title: false });
@@ -75,11 +91,10 @@ pub(super) fn pick_target(u: &Value, kind: ToolKind) -> Option<Target> {
   {
     return mono(cmd);
   }
-  if kind == ToolKind::Search {
-    let q = raw.and_then(|r| r.get("pattern").and_then(Value::as_str).or_else(|| r.get("query").and_then(Value::as_str)));
-    if let Some(q) = q.filter(|q| !q.is_empty()) {
-      return mono(q.to_owned());
-    }
+  if kind == ToolKind::Search
+    && let Some(q) = search_query_from_raw(raw)
+  {
+    return mono(q);
   }
   // codex-acp's opened page keeps its URL in `rawInput.action.url`
   if kind == ToolKind::Fetch
