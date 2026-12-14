@@ -89,7 +89,7 @@ export function SharePreviewDialog({ payload, onClose }: {
   const cardRef = useRef<HTMLDivElement>(null);
   const pngCache = useRef<Promise<Blob> | undefined>(undefined);
   const [renderedImg, setRenderedImg] = useState<{ src: string; width: number; height: number }>();
-  const zoom = useImageZoom(renderedImg?.src);
+  const zoom = useImageZoom(renderedImg?.src, { commitScale: true });
 
   const ensurePng = useCallback((): Promise<Blob> => {
     if (pngCache.current) return pngCache.current;
@@ -188,11 +188,9 @@ export function SharePreviewDialog({ payload, onClose }: {
                     onDoubleClick={e => { e.stopPropagation(); zoom.reset(); }}
                     onPointerDown={zoom.onPointerDown}
                     // Shown whole: at most the card's own width, scaled down (ratio kept) when taller than the stage
-                    style={{
-                      maxWidth: `min(100%, ${renderedImg.width}px)`,
-                    }}
+                    style={{ '--share-w': `${renderedImg.width}px` } as CSSProperties}
                     className={cn(
-                      'acp-share-stage block h-auto max-h-full w-auto shrink-0 rounded-lg shadow-pop select-none will-change-transform',
+                      'acp-share-stage block h-auto max-h-full w-auto shrink-0 rounded-lg shadow-pop select-none',
                       zoom.canPan && (zoom.dragging ? 'cursor-grabbing' : 'cursor-grab'),
                     )}
                   />

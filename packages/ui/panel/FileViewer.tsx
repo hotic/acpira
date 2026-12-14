@@ -11,6 +11,7 @@ import { popupClass } from '../ui/Overlay';
 import { cn } from '../ui/cn';
 import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock } from '../markdown/CodeBlock';
+import { ImageMenu, type ImageRenderingMode } from '../markdown/ImageMenu';
 import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
 import { DocumentImageUrl } from '../markdown/DocumentImage';
@@ -193,24 +194,33 @@ export function Notice({ text, onOpenDefault }: { text: string; onOpenDefault?: 
 }
 
 // How far a picture zooms past its fitted size whatever its own (an icon a few dozen pixels wide still fills the pane),
-// what a click multiplies it by, and from how many screen pixels to a source pixel it is drawn in hard pixels, not blurred
+// and what a click multiplies it by
 const IMAGE_MAX_ZOOM = 16;
 const IMAGE_CLICK_ZOOM = 2;
-const IMAGE_PIXEL_FROM = 3;
 
 // A picture zoomed where it stands, not in the chat's Lightbox: a click steps in at the pointer and, at the limit, back
 // to the fitted size (Alt-click steps out), the wheel or a pinch zooms freely and a drag pans. `vector`: an SVG, which
 // stays smooth however far in
-function ZoomImage({ src, name, vector, onLoad, onError }: { src: string; name: string; vector?: boolean; onLoad?: (img: HTMLImageElement) => void; onError?: () => void }) {
+function ZoomImage({ src, name, path, mimeType, vector, onLoad, onError }: {
+  src: string;
+  name: string;
+  path?: string;
+  mimeType?: string;
+  vector?: boolean;
+  onLoad?: (img: HTMLImageElement) => void;
+  onError?: () => void;
+}) {
+  const [rendering, setRendering] = useState<ImageRenderingMode>('linear');
+  useEffect(() => { setRendering('linear'); }, [src]);
   const zoom = useImageZoom(src, {
     maxScale: IMAGE_MAX_ZOOM,
+    commitScale: true,
     // Written to the picture itself: the zoom's own writes never render either
     onViewChange: () => {
       const img = zoom.imgRef.current;
       if (!img) return;
       const scale = zoom.getScale();
       img.toggleAttribute('data-maxed', scale >= zoom.getMaxScale() - 0.01);
-      img.toggleAttribute('data-pixel', !vector && img.naturalWidth > 0 && (scale * img.clientWidth) / img.naturalWidth >= IMAGE_PIXEL_FROM);
     },
   });
   return (
@@ -229,20 +239,33 @@ function ZoomImage({ src, name, vector, onLoad, onError }: { src: string; name: 
           else if (scale >= zoom.getMaxScale() - 0.01) zoom.reset();
           else zoom.zoomTo(scale * IMAGE_CLICK_ZOOM, ...at);
         }}
-        className="flex max-h-full max-w-full items-center justify-center rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
+        className="flex max-h-full max-w-full items-center justify-center overflow-visible rounded-md outline-none focus-visible:ring-1 focus-visible:ring-focus"
       >
-        <img ref={zoom.imgRef} src={src} alt={name} draggable={false} onPointerDown={zoom.onPointerDown} onError={onError}
-          onLoad={e => onLoad?.(e.currentTarget)}
-          className={cn('max-h-full max-w-full object-contain select-none data-pixel:[image-rendering:pixelated]', zoom.dragging ? 'cursor-grabbing' : 'cursor-zoom-in data-maxed:cursor-zoom-out')} />
+        <ImageMenu
+          src={src}
+          mimeType={mimeType}
+          path={path}
+          rendering={vector ? undefined : rendering}
+          onRenderingChange={vector ? undefined : setRendering}
+        >
+          <img ref={zoom.imgRef} src={src} alt={name} draggable={false} onPointerDown={zoom.onPointerDown} onError={onError}
+            data-image-rendering={vector ? undefined : rendering}
+            onLoad={e => onLoad?.(e.currentTarget)}
+            className={cn(
+              'max-h-full max-w-full object-contain select-none',
+              !vector && rendering === 'nearest' && '[image-rendering:pixelated]',
+              zoom.dragging ? 'cursor-grabbing' : 'cursor-zoom-in data-maxed:cursor-zoom-out',
+            )} />
+        </ImageMenu>
       </button>
     </div>
   );
 }
 
 // An SVG drawn from its source: as an image, so its scripts never run
-function SvgPreview({ text, name }: { text: string; name: string }) {
+function SvgPreview({ text, name, path }: { text: string; name: string; path: string }) {
   const src = useMemo(() => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`, [text]);
-  return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} vector /></div>;
+  return <div className="absolute inset-0 flex" data-media="image"><ZoomImage src={src} name={name} path={path} mimeType="image/svg+xml" vector /></div>;
 }
 
 // A working-tree image without a local /file URL (SSH). Like a clicked attachment it need not appear in the transcript.
@@ -261,11 +284,11 @@ function WorkspaceImage({ path, shown, refresh, onOpenDefault }: Pick<FileViewer
   }, [path, shown, refresh, load, blobUrl]);
   if (!load || !blobUrl || src === null) return <Notice text={t('panel.error.media')} onOpenDefault={onOpenDefault} />;
   if (!src) return <Notice text={t('attach.loading')} />;
-  return <MediaView key={src} kind="image" src={src} name={nameOf(path)} onOpenDefault={onOpenDefault} />;
+  return <MediaView key={src} kind="image" src={src} name={nameOf(path)} path={path} onOpenDefault={onOpenDefault} />;
 }
 
 // A picture or video keeps a caption line for its size from the start, so the size arriving never moves it
-function MediaView({ kind, src, name, onOpenDefault }: { kind: MediaKind; src: string; name: string; onOpenDefault?: () => void }) {
+function MediaView({ kind, src, name, path, onOpenDefault }: { kind: MediaKind; src: string; name: string; path: string; onOpenDefault?: () => void }) {
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState<string>();
   const player = useRef<HTMLMediaElement>(null);
@@ -282,7 +305,7 @@ function MediaView({ kind, src, name, onOpenDefault }: { kind: MediaKind; src: s
   const fail = () => setFailed(true);
   return (
     <div className="absolute inset-0 flex flex-col" data-media={kind}>
-      {kind === 'image' ? <ZoomImage src={src} name={name} onError={fail} onLoad={img => setSize(`${img.naturalWidth} × ${img.naturalHeight}`)} /> : (
+      {kind === 'image' ? <ZoomImage src={src} name={name} path={path} mimeType={imageMimeOf(path)} onError={fail} onLoad={img => setSize(`${img.naturalWidth} × ${img.naturalHeight}`)} /> : (
         <div className="flex min-h-0 flex-1 items-center justify-center p-pad">
           {kind === 'video' && <video ref={player as RefObject<HTMLVideoElement>} src={src} controls preload="metadata" className="max-h-full max-w-full" onError={fail}
             onLoadedMetadata={e => {
@@ -948,12 +971,12 @@ export function FileViewer(p: FileViewerProps) {
       )}
       <div className="relative min-h-0 flex-1">
         {p.media
-          ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} onOpenDefault={p.onOpenDefault} />
+          ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} path={p.path} onOpenDefault={p.onOpenDefault} />
           : hasMedia
           ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
           : current?.error !== undefined
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
-          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} onOpenLink={p.onOpenLink} />)
+          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
               style={codeZoom ? { '--code-zoom': codeZoom } as CSSProperties : undefined}

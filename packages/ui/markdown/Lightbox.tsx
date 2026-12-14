@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
-import { t } from '../i18n';
+import { t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
 import { Dialog } from '../ui/Dialog';
-import { ImageMenu } from './ImageMenu';
+import { ImageMenu, type ImageRenderingMode } from './ImageMenu';
+import { drawSharpOverlay, useSharpOverlay } from './SharpOverlay';
 
 const MIN_SCALE = 0.5;
 const MAX_SCALE = 4;
 const MAX_FIT_SCALE = 24;
+const MAX_PIXEL_SCALE = 32;
+const LIGHTBOX_MAX_SCALE = 16;
 const ZOOM_STEP = 1.35;
 const ZOOM_SPEED = 0.002;
 // Chromium / WebView2 encodes trackpad pinch as ctrlKey wheel deltas ~5x finer than scroll deltas.
@@ -14,6 +17,12 @@ const CTRL_WHEEL_ZOOM_SPEED = ZOOM_SPEED * 5;
 const GEOM_CACHE_MS = 200;
 // A touch-display pinch follows its pointerdown within this window (matches apps/desktop/src/init.js).
 const GESTURE_PRESS_MS = 500;
+// Quiet time after the last zoom write before committing scale into CSS layout size for sharp rasterization.
+const COMMIT_SETTLE_MS = 120;
+// Cap committed layout dimensions so extreme zoom on large images stays within safe browser tile / layout budgets.
+const MAX_COMMIT_SIDE = 16_384;
+const MAX_COMMIT_PIXELS = 64_000_000;
+const SCALE_EPSILON = 1e-4;
 
 export interface ZoomOptions {
   // Intrinsic content dimensions for non-<img> targets (e.g. inline SVG viewBox) so zoom can reach 1:1 readable text and beyond.
@@ -22,8 +31,14 @@ export interface ZoomOptions {
   wheelMode?: 'zoom' | 'ctrl-only';
   // Called after each transform write, so a caller can re-rasterize its content once the view settles.
   onViewChange?: () => void;
+  // Called instead of onViewChange for a write that only translates (same scale), so a sharp overlay can follow the
+  // pan in the same frame rather than hide until the view settles.
+  onPan?: () => void;
   // The least the zoom can always reach, in place of MAX_SCALE (a viewer whose small pictures should still fill it).
   maxScale?: number;
+  // Commit the settled zoom scale into the target's CSS width/height so Chromium/WebView2 and WebKit re-rasterize
+  // images at full resolution (and apply image-rendering: pixelated cleanly) instead of upscaling a frozen layer.
+  commitScale?: boolean;
 }
 
 // WebKit's non-standard pinch gesture event (macOS trackpads and touch displays).
@@ -40,7 +55,7 @@ interface TouchPoint {
   startY: number;
 }
 
-interface ViewState {
+export interface ViewState {
   scale: number;
   x: number;
   y: number;
@@ -70,10 +85,43 @@ const flagsOf = (v: ViewState): ZoomFlags => ({
   zoomed: v.scale > 1.01,
 });
 
-const formatTransform = (v: ViewState): string =>
-  v.scale !== 1 || v.x !== 0 || v.y !== 0
-    ? `translate3d(${v.x}px, ${v.y}px, 0) scale(${Number(v.scale.toFixed(4))})`
-    : '';
+// Layout scale committed into CSS width/height once a zoom settles, bounded so huge images never exceed safe texture sizes.
+export function computeCommittedScale(scale: number, baseW: number, baseH: number): number {
+  if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(baseW) || !Number.isFinite(baseH) || baseW <= 0 || baseH <= 0) {
+    return 1;
+  }
+  if (Math.abs(scale - 1) < SCALE_EPSILON) return 1;
+  if (scale < 1) return scale;
+  const maxBySide = MAX_COMMIT_SIDE / Math.max(baseW, baseH);
+  const maxByPixels = Math.sqrt(MAX_COMMIT_PIXELS / Math.max(1, baseW * baseH));
+  const cap = Math.max(1, Math.min(maxBySide, maxByPixels));
+  return Math.min(scale, cap);
+}
+
+function snapDevicePixel(n: number, dpr: number): number {
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return Math.round(n * safeDpr) / safeDpr;
+}
+
+export function formatZoomTransform(v: ViewState, committed = 1, settled = false, dpr = 1): { transform: string; applied: ViewState } {
+  const rel = committed > 0 ? v.scale / committed : v.scale;
+  const unitScale = Math.abs(rel - 1) < SCALE_EPSILON;
+  if (unitScale && v.x === 0 && v.y === 0) {
+    return { transform: '', applied: { ...v } };
+  }
+  if (unitScale) {
+    if (settled) {
+      const x = snapDevicePixel(v.x, dpr);
+      const y = snapDevicePixel(v.y, dpr);
+      return { transform: x === 0 && y === 0 ? '' : `translate(${x}px, ${y}px)`, applied: { scale: v.scale, x, y } };
+    }
+    return { transform: `translate3d(${v.x}px, ${v.y}px, 0)`, applied: { ...v } };
+  }
+  return {
+    transform: `translate3d(${v.x}px, ${v.y}px, 0) scale(${Number(rel.toFixed(4))})`,
+    applied: { ...v },
+  };
+}
 
 const gesturePoint = (e: WebKitGestureEvent): { x: number; y: number } | null =>
   typeof e.clientX === 'number' && typeof e.clientY === 'number' && Number.isFinite(e.clientX) && Number.isFinite(e.clientY) && (e.clientX !== 0 || e.clientY !== 0)
@@ -97,17 +145,42 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
   const appliedRef = useRef<ViewState>({ ...IDENTITY_VIEW });
   const flagsRef = useRef<ZoomFlags>(IDENTITY_FLAGS);
   const baseGeomRef = useRef<BaseGeom | null>(null);
+  const baseSizeRef = useRef<{ w: number; h: number } | null>(null);
+  const committedScaleRef = useRef(1);
   const geomTimerRef = useRef<number | undefined>(undefined);
+  const commitTimerRef = useRef<number | undefined>(undefined);
   const rafRef = useRef<number | null>(null);
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const cleanupDrag = useRef<(() => void) | null>(null);
+  const draggingRef = useRef(false);
+  const touchActiveRef = useRef(false);
   const gestureRef = useRef<{ scale: number; point: { x: number; y: number } | null } | null>(null);
   const suppressBackdropClick = useRef(false);
   const clearSuppressTimer = useRef<number | undefined>(undefined);
 
+  const clearCommitTimer = useCallback(() => {
+    if (commitTimerRef.current !== undefined) {
+      window.clearTimeout(commitTimerRef.current);
+      commitTimerRef.current = undefined;
+    }
+  }, []);
+
+  const clearCommittedLayout = useCallback((el: HTMLElement | null) => {
+    if (el && committedScaleRef.current !== 1) {
+      el.style.width = '';
+      el.style.height = '';
+      el.style.maxWidth = '';
+      el.style.maxHeight = '';
+      el.style.flexShrink = '';
+    }
+    committedScaleRef.current = 1;
+    baseSizeRef.current = null;
+  }, []);
+
   const clearBaseGeom = useCallback(() => {
     baseGeomRef.current = null;
+    if (committedScaleRef.current === 1) baseSizeRef.current = null;
     if (geomTimerRef.current !== undefined) {
       window.clearTimeout(geomTimerRef.current);
       geomTimerRef.current = undefined;
@@ -131,48 +204,141 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     }
   }, []);
 
-  const applyTransformNow = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+  const readBaseGeom = useCallback((el: HTMLElement): BaseGeom | null => {
+    if (baseGeomRef.current) {
+      touchBaseGeom();
+      return baseGeomRef.current;
     }
+    const rect = el.getBoundingClientRect();
+    const applied = appliedRef.current;
+    if (rect.width <= 0 || rect.height <= 0 || applied.scale <= 0) return null;
+    const committed = committedScaleRef.current || 1;
+    const w = rect.width / applied.scale;
+    const h = rect.height / applied.scale;
+    if (optionsRef.current?.commitScale && committed === 1 && !baseSizeRef.current) {
+      baseSizeRef.current = { w, h };
+    }
+    const geom: BaseGeom = {
+      cx: rect.left + rect.width / 2 - applied.x,
+      cy: rect.top + rect.height / 2 - applied.y,
+      w,
+      h,
+      clientW: baseSizeRef.current?.w ?? (el.clientWidth / committed),
+      clientH: baseSizeRef.current?.h ?? (el.clientHeight / committed),
+    };
+    baseGeomRef.current = geom;
+    touchBaseGeom();
+    return geom;
+  }, [touchBaseGeom]);
+
+  const commitScaleNow = useCallback(() => {
+    commitTimerRef.current = undefined;
+    if (!optionsRef.current?.commitScale || draggingRef.current || gestureRef.current || touchActiveRef.current) return;
+    const el = targetRef.current;
+    if (!el) return;
     const v = viewRef.current;
+    const dpr = window.devicePixelRatio || 1;
+    if (Math.abs(v.scale - 1) < SCALE_EPSILON) {
+      clearCommittedLayout(el);
+      const { transform, applied } = formatZoomTransform(v, 1, true, dpr);
+      el.style.transform = transform;
+      appliedRef.current = applied;
+      optionsRef.current?.onViewChange?.();
+      return;
+    }
+    let base = baseSizeRef.current;
+    if (!base) {
+      const geom = readBaseGeom(el);
+      if (!geom || geom.w <= 0 || geom.h <= 0) return;
+      base = { w: geom.w, h: geom.h };
+      baseSizeRef.current = base;
+    }
+    const nextCommitted = computeCommittedScale(v.scale, base.w, base.h);
+    if (Math.abs(nextCommitted - 1) < SCALE_EPSILON) {
+      clearCommittedLayout(el);
+      const { transform, applied } = formatZoomTransform(v, 1, true, dpr);
+      el.style.transform = transform;
+      appliedRef.current = applied;
+      return;
+    }
+    el.style.width = `${base.w * nextCommitted}px`;
+    el.style.height = `${base.h * nextCommitted}px`;
+    el.style.maxWidth = 'none';
+    el.style.maxHeight = 'none';
+    el.style.flexShrink = '0';
+    committedScaleRef.current = nextCommitted;
+    const { transform, applied } = formatZoomTransform(v, nextCommitted, true, dpr);
+    el.style.transform = transform;
+    appliedRef.current = applied;
+    optionsRef.current?.onViewChange?.();
+  }, [clearCommittedLayout, readBaseGeom]);
+
+  const scheduleCommit = useCallback(() => {
+    if (!optionsRef.current?.commitScale) return;
+    clearCommitTimer();
+    commitTimerRef.current = window.setTimeout(commitScaleNow, COMMIT_SETTLE_MS);
+  }, [clearCommitTimer, commitScaleNow]);
+
+  const writeDomView = useCallback((v: ViewState, immediateReset = false) => {
+    const previousScale = appliedRef.current.scale;
     const el = targetRef.current;
     if (el) {
-      el.style.transform = formatTransform(v);
-      appliedRef.current = { ...v };
+      if (immediateReset && optionsRef.current?.commitScale && Math.abs(v.scale - 1) < SCALE_EPSILON && v.x === 0 && v.y === 0) {
+        clearCommitTimer();
+        clearCommittedLayout(el);
+        el.style.transform = '';
+        appliedRef.current = { ...IDENTITY_VIEW };
+      } else {
+        const { transform, applied } = formatZoomTransform(v, committedScaleRef.current, false);
+        el.style.transform = transform;
+        appliedRef.current = applied;
+        scheduleCommit();
+      }
     }
     if (scaleLabelRef.current) {
       scaleLabelRef.current.textContent = `${Math.round(v.scale * 100)}%`;
     }
     syncFlags(v);
-    optionsRef.current?.onViewChange?.();
-  }, [syncFlags]);
+    const options = optionsRef.current;
+    // A write that keeps the on-screen scale is a pure pan, whether or not a scale was committed into layout
+    // (Mermaid never commits, so its whole zoom lives in the transform).
+    if (options?.onPan && el && appliedRef.current.scale === previousScale) options.onPan();
+    else options?.onViewChange?.();
+  }, [clearCommitTimer, clearCommittedLayout, scheduleCommit, syncFlags]);
+
+  const applyTransformNow = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    writeDomView(viewRef.current, true);
+  }, [writeDomView]);
 
   const scheduleApply = useCallback(() => {
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const v = viewRef.current;
-      const el = targetRef.current;
-      if (el) {
-        el.style.transform = formatTransform(v);
-        appliedRef.current = { ...v };
-      }
-      if (scaleLabelRef.current) {
-        scaleLabelRef.current.textContent = `${Math.round(v.scale * 100)}%`;
-      }
-      syncFlags(v);
-      optionsRef.current?.onViewChange?.();
+      writeDomView(viewRef.current, false);
     });
-  }, [syncFlags]);
+  }, [writeDomView]);
 
   useLayoutEffect(() => {
     const el = targetRef.current;
     if (el) {
       const v = viewRef.current;
-      el.style.transform = formatTransform(v);
-      appliedRef.current = { ...v };
+      const c = committedScaleRef.current;
+      const base = baseSizeRef.current;
+      if (optionsRef.current?.commitScale && c !== 1 && base) {
+        el.style.width = `${base.w * c}px`;
+        el.style.height = `${base.h * c}px`;
+        el.style.maxWidth = 'none';
+        el.style.maxHeight = 'none';
+        el.style.flexShrink = '0';
+      }
+      const settled = !!optionsRef.current?.commitScale && commitTimerRef.current === undefined && !draggingRef.current && !gestureRef.current && !touchActiveRef.current;
+      const { transform, applied } = formatZoomTransform(v, c, settled, window.devicePixelRatio || 1);
+      el.style.transform = transform;
+      appliedRef.current = applied;
     }
     if (scaleLabelRef.current) {
       scaleLabelRef.current.textContent = `${Math.round(viewRef.current.scale * 100)}%`;
@@ -188,35 +354,15 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     }, 0);
   }, []);
 
-  const readBaseGeom = useCallback((el: HTMLElement): BaseGeom | null => {
-    if (baseGeomRef.current) {
-      touchBaseGeom();
-      return baseGeomRef.current;
-    }
-    const rect = el.getBoundingClientRect();
-    const applied = appliedRef.current;
-    if (rect.width <= 0 || rect.height <= 0 || applied.scale <= 0) return null;
-    const geom: BaseGeom = {
-      cx: rect.left + rect.width / 2 - applied.x,
-      cy: rect.top + rect.height / 2 - applied.y,
-      w: rect.width / applied.scale,
-      h: rect.height / applied.scale,
-      clientW: el.clientWidth,
-      clientH: el.clientHeight,
-    };
-    baseGeomRef.current = geom;
-    touchBaseGeom();
-    return geom;
-  }, [touchBaseGeom]);
-
   const getActualScale = useCallback((geom?: BaseGeom | null) => {
     const el = targetRef.current;
     if (!el) return 1;
     const nat = optionsRef.current?.naturalSize;
     const natW = nat?.width ?? (el instanceof HTMLImageElement ? el.naturalWidth : 0);
     const natH = nat?.height ?? (el instanceof HTMLImageElement ? el.naturalHeight : 0);
-    const cw = geom?.clientW ?? el.clientWidth;
-    const ch = geom?.clientH ?? el.clientHeight;
+    const committed = committedScaleRef.current || 1;
+    const cw = geom?.clientW ?? baseSizeRef.current?.w ?? (el.clientWidth / committed);
+    const ch = geom?.clientH ?? baseSizeRef.current?.h ?? (el.clientHeight / committed);
     const sw = cw > 0 && natW > 0 ? natW / cw : 1;
     const sh = ch > 0 && natH > 0 ? natH / ch : 1;
     return Math.min(MAX_FIT_SCALE, Math.max(1, sw, sh));
@@ -224,13 +370,18 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
 
   const maxScaleOf = useCallback((el: HTMLElement, geom: BaseGeom | null) => {
     const nat = optionsRef.current?.naturalSize;
-    const cw = geom?.clientW ?? el.clientWidth;
+    const committed = committedScaleRef.current || 1;
+    const cw = geom?.clientW ?? baseSizeRef.current?.w ?? (el.clientWidth / committed);
     const fitCap = nat
       ? Math.min(MAX_FIT_SCALE, getActualScale(geom) * 2.5)
       : cw > 0 && el instanceof HTMLImageElement && el.naturalWidth > 0
         ? Math.min(MAX_FIT_SCALE, el.naturalWidth / cw)
         : MAX_SCALE;
-    return Math.max(optionsRef.current?.maxScale ?? MAX_SCALE, fitCap);
+    // Tiny pixel-art sprites (e.g. 16x16) need extra zoom headroom to reach a comfortable inspection size (~512px).
+    const tinyCap = !nat && optionsRef.current?.maxScale && cw > 0 && cw < 32
+      ? Math.min(MAX_PIXEL_SCALE, Math.ceil(512 / cw))
+      : 0;
+    return Math.max(optionsRef.current?.maxScale ?? MAX_SCALE, fitCap, tinyCap);
   }, [getActualScale]);
 
   const zoomBy = useCallback((factor: number, clientX?: number, clientY?: number, panX = 0, panY = 0) => {
@@ -273,19 +424,24 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
   useEffect(() => {
     cleanupDrag.current?.();
     cleanupDrag.current = null;
+    draggingRef.current = false;
+    touchActiveRef.current = false;
     gestureRef.current = null;
+    clearCommitTimer();
+    clearCommittedLayout(targetRef.current);
     clearBaseGeom();
     setDragging(false);
     viewRef.current = { ...IDENTITY_VIEW };
     applyTransformNow();
-  }, [resetKey, applyTransformNow, clearBaseGeom]);
+  }, [resetKey, applyTransformNow, clearBaseGeom, clearCommitTimer, clearCommittedLayout]);
 
   useEffect(() => () => {
     cleanupDrag.current?.();
+    clearCommitTimer();
     clearBaseGeom();
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     if (clearSuppressTimer.current !== undefined) window.clearTimeout(clearSuppressTimer.current);
-  }, [clearBaseGeom]);
+  }, [clearBaseGeom, clearCommitTimer]);
 
   useEffect(() => {
     if (!surface) return;
@@ -296,6 +452,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     const detachTouchWindow = () => {
       if (!touchTracking) return;
       touchTracking = false;
+      touchActiveRef.current = false;
       window.removeEventListener('pointermove', onTouchMove);
       window.removeEventListener('pointerup', onTouchEnd);
       window.removeEventListener('pointercancel', onTouchEnd);
@@ -359,6 +516,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
       ev.preventDefault();
       ev.stopPropagation();
       gestureRef.current = null;
+      scheduleCommit();
     };
 
     const onTouchDown = (e: PointerEvent) => {
@@ -367,6 +525,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
       if (touches.size >= 2) touchMoved = true;
       if (!touchTracking) {
         touchTracking = true;
+        touchActiveRef.current = true;
         window.addEventListener('pointermove', onTouchMove);
         window.addEventListener('pointerup', onTouchEnd);
         window.addEventListener('pointercancel', onTouchEnd);
@@ -414,6 +573,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
         detachTouchWindow();
         if (touchMoved) armSuppressBackdropClick();
         touchMoved = false;
+        scheduleCommit();
       }
     };
 
@@ -423,6 +583,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
       detachTouchWindow();
       touchMoved = false;
       clearBaseGeom();
+      scheduleCommit();
     };
 
     surface.addEventListener('wheel', onWheel, { passive: false });
@@ -448,7 +609,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
       window.removeEventListener('blur', onBlur);
       window.removeEventListener('resize', clearBaseGeom);
     };
-  }, [surface, zoomBy, scheduleApply, armSuppressBackdropClick, clearBaseGeom]);
+  }, [surface, zoomBy, scheduleApply, scheduleCommit, armSuppressBackdropClick, clearBaseGeom]);
 
   const onPointerDown = useCallback((e: ReactPointerEvent<HTMLElement>) => {
     if (e.pointerType === 'touch' || e.button !== 0 || viewRef.current.scale <= 1) return;
@@ -458,6 +619,7 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     const originX = viewRef.current.x;
     const originY = viewRef.current.y;
     let moved = false;
+    draggingRef.current = true;
     setDragging(true);
     const onMove = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
@@ -474,21 +636,25 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
     };
     const onUp = () => {
       cleanupDrag.current = null;
+      draggingRef.current = false;
       setDragging(false);
       if (moved) armSuppressBackdropClick();
       cleanup();
+      scheduleCommit();
     };
     cleanupDrag.current = cleanup;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
-  }, [scheduleApply, armSuppressBackdropClick]);
+  }, [scheduleApply, scheduleCommit, armSuppressBackdropClick]);
 
   const reset = useCallback(() => {
+    clearCommitTimer();
+    clearCommittedLayout(targetRef.current);
     clearBaseGeom();
     viewRef.current = { ...IDENTITY_VIEW };
     applyTransformNow();
-  }, [applyTransformNow, clearBaseGeom]);
+  }, [applyTransformNow, clearBaseGeom, clearCommitTimer, clearCommittedLayout]);
 
   const zoomIn = useCallback(() => zoomBy(ZOOM_STEP), [zoomBy]);
   const zoomOut = useCallback(() => zoomBy(1 / ZOOM_STEP), [zoomBy]);
@@ -540,11 +706,10 @@ export function useImageZoom(resetKey?: string, options?: ZoomOptions) {
 }
 
 // Full-shell image preview, portaled into the shell layer (same home as Popover, so theme tokens and the shell's
-// positioning context apply). The image starts within `--lightbox-max-h` / `--lightbox-max-w` so a high-DPI screenshot
-// does not fill a desktop window edge to edge; the wheel or pinch zooms it (drag to pan while zoomed, double-click to
-// reset), and a backdrop click or Esc closes it without a corner button. Right-click on the image opens the shell's
-// image menu (Copy image, plus Open in editor when the caller can open it) instead of the webview's native Cut / Copy /
-// Paste
+// positioning context apply). The image starts within `--lightbox-max-h` / `--lightbox-max-w` so it keeps breathing
+// room around the scrim; wheel or pinch zooms smoothly on the GPU and commits the settled size into layout so
+// WebView2 and WebKit re-rasterize sharp (and honour nearest-neighbor pixel-art display). Right-click opens the shell's
+// image menu (Copy image, Display mode: Linear / Nearest, plus file actions when available).
 export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClose }: {
   src: string;
   name?: string;
@@ -554,32 +719,68 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
   openInEditor?: () => void;
   onClose: () => void;
 }) {
-  const zoom = useImageZoom(src);
+  useLocale();
+  const [rendering, setRendering] = useState<ImageRenderingMode>('linear');
+  useEffect(() => { setRendering('linear'); }, [src]);
+  const detail = useSharpOverlay(COMMIT_SETTLE_MS);
+  const zoom = useImageZoom(src, { commitScale: true, maxScale: LIGHTBOX_MAX_SCALE, onViewChange: detail.schedule, onPan: detail.move });
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  const popupRef = useCallback((el: HTMLDivElement | null) => {
+    setPopup(el);
+    zoom.surfaceRef(el);
+  }, [zoom.surfaceRef]);
+  useEffect(() => { detail.clear(); }, [src, rendering, detail.clear]);
+  detail.redrawRef.current = () => {
+    const canvas = detail.detailRef.current;
+    const image = zoom.imgRef.current;
+    if (!canvas || !image || !popup || !image.complete || !image.naturalWidth || !image.naturalHeight) return;
+    drawSharpOverlay({
+      detail: canvas, base: image, view: popup, host: popup, image,
+      size: { width: image.naturalWidth, height: image.naturalHeight },
+      // The <img> is rasterized at its layout size; only a transform scale on top of that (a zoom not yet committed,
+      // or one past the commit cap) stretches it, which is where drawing from the original pixels pays off.
+      sharpPerUnit: (image.offsetWidth * (window.devicePixelRatio || 1)) / image.naturalWidth,
+      pixelated: rendering === 'nearest',
+    });
+  };
 
   return <Dialog.Root open onOpenChange={open => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Popup
-        ref={zoom.surfaceRef}
+        ref={popupRef}
         aria-label={name ?? t('common.image')}
         onScrimClick={zoom.onBackdropClick(onClose)}
         className="absolute inset-0 z-40 flex touch-none items-center justify-center overflow-hidden bg-scrim p-page"
       >
-        <ImageMenu src={src} mimeType={mimeType} path={path} line={line} openInEditor={openInEditor} onRevealInTree={onClose}>
+        <ImageMenu
+          src={src}
+          mimeType={mimeType}
+          path={path}
+          line={line}
+          openInEditor={openInEditor}
+          onRevealInTree={onClose}
+          rendering={rendering}
+          onRenderingChange={setRendering}
+        >
           <img
             ref={zoom.imgRef}
             src={src}
             alt={name ?? t('common.image')}
             title={name}
             draggable={false}
+            data-image-rendering={rendering}
             onClick={e => e.stopPropagation()}
             onDoubleClick={e => { e.stopPropagation(); zoom.reset(); }}
+            onLoad={detail.schedule}
             onPointerDown={zoom.onPointerDown}
             className={cn(
-              'max-h-(--lightbox-max-h) max-w-(--lightbox-max-w) rounded-md object-contain shadow-pop select-none will-change-transform',
+              'max-h-(--lightbox-max-h) max-w-(--lightbox-max-w) rounded-md object-contain shadow-pop select-none',
+              rendering === 'nearest' && '[image-rendering:pixelated]',
               zoom.canPan && (zoom.dragging ? 'cursor-grabbing' : 'cursor-grab'),
             )}
           />
         </ImageMenu>
+        <canvas ref={detail.detailRef} aria-hidden className="pointer-events-none absolute hidden" />
       </Dialog.Popup>
     </Dialog.Portal>
   </Dialog.Root>;

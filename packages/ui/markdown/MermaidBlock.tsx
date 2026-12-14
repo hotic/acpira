@@ -12,6 +12,7 @@ import { ShellLayerContext, popupClass } from '../ui/Overlay';
 import { useCopied, useCopyAction } from '../ui/useCopied';
 import { CodeBlock, CODE_CARD } from './CodeBlock';
 import { useImageZoom } from './Lightbox';
+import { clearSharpOverlay, drawSharpOverlay, useSharpOverlay } from './SharpOverlay';
 import { mermaidDiagram } from './mermaidPlugin';
 
 export interface SvgSize {
@@ -109,77 +110,6 @@ async function decodeDiagram(svg: string, size: SvgSize): Promise<HTMLImageEleme
   img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(prepareSvgForExport(svg, size))}`;
   await img.decode();
   return img;
-}
-
-// A zoomed diagram is a transformed layer, and WebKit composites a large transformed layer (inline SVG or canvas
-// alike) at a capped contents scale, so zooming in stretches soft pixels. Once a view settles, this draws just the
-// on-screen part of the vector SVG at device resolution into an opaque overlay canvas pinned 1:1 in screen space above
-// the diagram (`detail`, absolutely positioned in `host`, never inside the transformed layer). It hides itself while
-// `base` already shows at most `sharpPerUnit` device px per diagram unit. Callers hide it while a gesture moves.
-function drawDiagramDetail({ detail, base, view, host, image, size, sharpPerUnit, background }: {
-  detail: HTMLCanvasElement;
-  base: HTMLElement;
-  view: HTMLElement;
-  host: HTMLElement;
-  image: () => HTMLImageElement | undefined;
-  size: SvgSize;
-  sharpPerUnit: number;
-  background: string;
-}): void {
-  const hide = () => { detail.style.display = 'none'; detail.width = 0; detail.height = 0; };
-  const box = base.getBoundingClientRect();
-  const dpr = window.devicePixelRatio || 1;
-  if (!box.width) return hide();
-  const perUnit = box.width / size.width; // screen px per diagram unit
-  if (perUnit * dpr <= sharpPerUnit * 1.05) return hide();
-  const clip = view.getBoundingClientRect();
-  // Snap to device pixels so the overlay bitmap maps 1:1 onto the screen.
-  const snap = (v: number) => Math.round(v * dpr) / dpr;
-  const left = snap(Math.max(box.left, clip.left));
-  const top = snap(Math.max(box.top, clip.top));
-  const right = snap(Math.min(box.right, clip.right));
-  const bottom = snap(Math.min(box.bottom, clip.bottom));
-  if (right <= left || bottom <= top) return hide();
-  const img = image();
-  if (!img) return hide();
-  const w = Math.round((right - left) * dpr);
-  const h = Math.round((bottom - top) * dpr);
-  const origin = host.getBoundingClientRect();
-  detail.width = w;
-  detail.height = h;
-  Object.assign(detail.style, {
-    display: 'block',
-    left: `${left - origin.left - host.clientLeft}px`,
-    top: `${top - origin.top - host.clientTop}px`,
-    width: `${w / dpr}px`,
-    height: `${h / dpr}px`,
-  });
-  const ctx = detail.getContext('2d');
-  if (!ctx) return hide();
-  // Opaque fill so the soft layer underneath never shows through around the sharp glyphs.
-  ctx.fillStyle = background;
-  ctx.fillRect(0, 0, w, h);
-  // Scale through the context transform and draw the whole SVG, letting the canvas bounds clip: WebKit rasterizes
-  // an SVG at its intrinsic size for a source-rect drawImage, which would just stretch the same soft pixels.
-  ctx.setTransform(perUnit * dpr, 0, 0, perUnit * dpr, (box.left - left) * dpr, (box.top - top) * dpr);
-  // Draw twice for WebKit foreignObject reliability (docs/dev/webview.md)
-  ctx.drawImage(img, 0, 0, size.width, size.height);
-  ctx.drawImage(img, 0, 0, size.width, size.height);
-}
-
-// Settle-debounced redraw of a detail overlay: `schedule` hides the overlay at once (it cannot follow a moving view)
-// and runs the latest `redraw` once writes stop for DETAIL_SETTLE_MS.
-function useDetailLayer() {
-  const detailRef = useRef<HTMLCanvasElement | null>(null);
-  const redrawRef = useRef<() => void>(() => {});
-  const timer = useRef<number | undefined>(undefined);
-  const schedule = useCallback(() => {
-    if (detailRef.current) detailRef.current.style.display = 'none';
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => redrawRef.current(), DETAIL_SETTLE_MS);
-  }, []);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  return { detailRef, redrawRef, schedule };
 }
 
 // Rasterizes a rendered Mermaid SVG onto a padded HiDPI PNG so Copy image works cleanly via ClipboardItem.
@@ -419,8 +349,8 @@ export function MermaidBlock({ chart }: { chart: string }) {
   }, [cacheKey, chart, config, scope]);
 
   const size = useMemo(() => (svg ? parseSvgSize(svg) : undefined), [svg]);
-  const inlineDetail = useDetailLayer();
-  const inlineZoom = useImageZoom(svg, { naturalSize: size, wheelMode: 'ctrl-only', onViewChange: inlineDetail.schedule });
+  const inlineDetail = useSharpOverlay(DETAIL_SETTLE_MS);
+  const inlineZoom = useImageZoom(svg, { naturalSize: size, wheelMode: 'ctrl-only', onViewChange: inlineDetail.schedule, onPan: inlineDetail.move });
   const cardRef = useRef<HTMLDivElement | null>(null);
   const surfaceElRef = useRef<HTMLElement | null>(null);
   const raster = useRef<{ generation: number; visible: boolean; loading?: boolean; img?: HTMLImageElement }>({ generation: 0, visible: false });
@@ -430,22 +360,24 @@ export function MermaidBlock({ chart }: { chart: string }) {
     const view = surfaceElRef.current;
     const host = cardRef.current;
     if (!detail || !base || !view || !host || !svg || !size || !raster.current.visible) return;
-    drawDiagramDetail({
-      detail, base, view, host, size,
+    const image = () => {
+      const state = raster.current;
       // Geometry is checked before requesting the standalone SVG. While it decodes, later redraws share the request.
-      image: () => {
-        const state = raster.current;
-        if (!state.img && !state.loading) {
-          state.loading = true;
-          const generation = state.generation;
-          void decodeDiagram(svg, size).then(img => {
-            if (generation !== raster.current.generation) return;
-            state.img = img;
-            inlineDetail.schedule();
-          }).catch(() => {}).finally(() => { state.loading = false; });
-        }
-        return state.img;
-      },
+      if (!state.img && !state.loading) {
+        state.loading = true;
+        const generation = state.generation;
+        void decodeDiagram(svg, size).then(img => {
+          if (generation !== raster.current.generation) return;
+          state.img = img;
+          inlineDetail.schedule();
+        }).catch(() => {}).finally(() => { state.loading = false; });
+      }
+      return state.img;
+    };
+    const img = image();
+    if (!img) return;
+    drawSharpOverlay({
+      detail, base, view, host, size, image: img,
       // At rest the inline SVG is vector-sharp at its layout size.
       sharpPerUnit: (base.offsetWidth / size.width) * (window.devicePixelRatio || 1),
       background: getComputedStyle(host).backgroundColor,
@@ -467,8 +399,7 @@ export function MermaidBlock({ chart }: { chart: string }) {
       if (visible === raster.current.visible) return;
       raster.current = { generation: raster.current.generation + 1, visible };
       inlineDetail.schedule();
-      const detail = inlineDetail.detailRef.current;
-      if (!visible && detail) { detail.width = 0; detail.height = 0; }
+      if (!visible) clearSharpOverlay(inlineDetail.detailRef.current);
     });
     io.observe(el);
     return () => {
@@ -594,7 +525,7 @@ export function MermaidBlock({ chart }: { chart: string }) {
             />
           </div>
         </DiagramMenu>
-        {/* Sharp overlay for a settled zoom; before the scale label in DOM order so the label stays on top */}
+        {/* Sharp overlay past the vector layout scale; before the scale label in DOM order so the label stays on top */}
         <canvas ref={inlineDetail.detailRef} aria-hidden className="pointer-events-none absolute hidden" />
 
         {inlineZoom.transformed && (
@@ -627,9 +558,9 @@ function DiagramLightbox({ svg, chart, size, theme, onClose }: {
   const [rasterFailed, setRasterFailed] = useState(false);
   const useFallbackSvg = !size || rasterFailed;
   const scopedSvg = useMemo(() => (useFallbackSvg ? scopeSvgIds(svg, 'lb') : undefined), [svg, useFallbackSvg]);
-  // Sharp overlay for a settled zoom (drawDiagramDetail).
-  const { detailRef, redrawRef: redrawDetailRef, schedule: scheduleDetail } = useDetailLayer();
-  const zoom = useImageZoom(svg, { naturalSize: size, wheelMode: 'zoom', onViewChange: scheduleDetail });
+  // Sharp overlay past the base canvas's raster scale (drawSharpOverlay).
+  const { detailRef, redrawRef: redrawDetailRef, schedule: scheduleDetail, move: moveDetail, clear: clearDetail } = useSharpOverlay(DETAIL_SETTLE_MS);
+  const zoom = useImageZoom(svg, { naturalSize: size, wheelMode: 'zoom', onViewChange: scheduleDetail, onPan: moveDetail });
   // Callback ref state (not useRef) because Dialog.Portal mounts its children after the initial effect runs.
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const [canvasEl, setCanvasEl] = useState<HTMLCanvasElement | null>(null);
@@ -685,14 +616,9 @@ function DiagramLightbox({ svg, chart, size, theme, onClose }: {
       rasterRef.current = null;
       canvasEl.width = 0;
       canvasEl.height = 0;
-      const detail = detailRef.current;
-      if (detail) {
-        detail.width = 0;
-        detail.height = 0;
-        detail.style.display = 'none';
-      }
+      clearDetail();
     };
-  }, [canvasEl, svg, size, rasterFailed]);
+  }, [canvasEl, svg, size, rasterFailed, clearDetail]);
 
   // The base canvas is capped (MAX_LIGHTBOX_CANVAS_*), so past its raster scale a settled view gets the sharp overlay.
   redrawDetailRef.current = () => {
@@ -700,8 +626,8 @@ function DiagramLightbox({ svg, chart, size, theme, onClose }: {
     const raster = rasterRef.current;
     const stage = canvasEl?.parentElement;
     if (!detail || !canvasEl || !stage || !raster || !size || !popup) return;
-    drawDiagramDetail({
-      detail, base: canvasEl, view: popup, host: popup, image: () => raster.img, size,
+    drawSharpOverlay({
+      detail, base: canvasEl, view: popup, host: popup, image: raster.img, size,
       sharpPerUnit: raster.scale,
       background: getComputedStyle(stage).backgroundColor,
     });
