@@ -2026,8 +2026,7 @@ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
 [[package]]
 name = "iroh"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a77268a1eee8cc08d4379f5ec1fb141ed801e8d3b002cd2eaa339505dcb0359"
+source = "git+https://github.com/hotic/iroh.git?rev=4fd1eb8d7810d0bd7f44057f631930cfcde809ca#4fd1eb8d7810d0bd7f44057f631930cfcde809ca"
 dependencies = [
  "backon",
  "blake3",
@@ -2076,8 +2075,7 @@ dependencies = [
 [[package]]
 name = "iroh-base"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab0fb09314c5b9f360363d7442fd8c0369e77f47bd47e8db9351e2cfd81a079e"
+source = "git+https://github.com/hotic/iroh.git?rev=4fd1eb8d7810d0bd7f44057f631930cfcde809ca#4fd1eb8d7810d0bd7f44057f631930cfcde809ca"
 dependencies = [
  "curve25519-dalek",
  "data-encoding",
@@ -2096,8 +2094,7 @@ dependencies = [
 [[package]]
 name = "iroh-dns"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1659d8230cca099eab268c83c681249f7c7d982574c4c8dbc8745ef02c9f858a"
+source = "git+https://github.com/hotic/iroh.git?rev=4fd1eb8d7810d0bd7f44057f631930cfcde809ca#4fd1eb8d7810d0bd7f44057f631930cfcde809ca"
 dependencies = [
  "arc-swap",
  "cfg_aliases 0.2.2",
@@ -2146,8 +2143,7 @@ dependencies = [
 [[package]]
 name = "iroh-relay"
 version = "1.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36c6094088fb626a7019c419a4fff6ee53d99aeab06146d3df173ec2c5e962aa"
+source = "git+https://github.com/hotic/iroh.git?rev=4fd1eb8d7810d0bd7f44057f631930cfcde809ca#4fd1eb8d7810d0bd7f44057f631930cfcde809ca"
 dependencies = [
  "blake3",
  "bytes",

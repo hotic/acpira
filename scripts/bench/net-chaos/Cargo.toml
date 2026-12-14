@@ -44,4 +44,8 @@ opt-level = 3
 opt-level = 3
 
 [patch.crates-io]
+iroh = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
+iroh-base = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
+iroh-dns = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
+iroh-relay = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
 simple-dns = { path = "../../../rust/patches/simple-dns" }

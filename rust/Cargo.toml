@@ -155,6 +155,8 @@ panic = "unwind"
 # simple-dns 0.13 (iroh's DNS, through n0-dns-resolver) reads EDNS0's extended RCODE and version from the wrong bytes of
 # the OPT TTL (RFC 6891 6.1.3), so a proxy's fake-ip DNS reply (Clash TUN sets a Z bit) parses as BADVERS and iroh
 # resolves no relay or peer. patches/simple-dns is 0.13.1 with that fixed (src/dns/rdata/opt.rs); drop it once a release
-# iroh uses fixes it. apps/desktop/Cargo.toml patches the same
+# iroh uses fixes it. apps/desktop/Cargo.toml and scripts/bench/net-chaos/Cargo.toml patch the same.
+# iroh: public fork (patched branch) with fast multipath handoff, passive stall recovery, relay wakeup and default BBRv3.
 [patch.crates-io]
+iroh = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
 simple-dns = { path = "patches/simple-dns" }

@@ -82,6 +82,7 @@ dbg_macro = "warn"
 undocumented_unsafe_blocks = "warn"
 allow_attributes_without_reason = "warn"
 
-# The engine's DNS fix (rust/Cargo.toml [patch.crates-io], rust/patches/simple-dns)
+# Match rust/Cargo.toml [patch.crates-io] (iroh fork and DNS fix)
 [patch.crates-io]
+iroh = { git = "https://github.com/hotic/iroh.git", rev = "4fd1eb8d7810d0bd7f44057f631930cfcde809ca" }
 simple-dns = { path = "../../rust/patches/simple-dns" }
