@@ -371,9 +371,9 @@ fun AppModel.selectAccount(id: String, account: String) {
   chat.accounts.firstOrNull { it.id == account }?.label?.let { showToast(t("mobile.account.switched", "name" to it)) }
 }
 
-/** An agent's accounts came into view: the engine refreshes their quotas */
-fun AppModel.refreshQuota(agent: String, sessionId: String? = null) {
-  post(WebviewMsg.RefreshQuota(agent, sessionId = sessionId))
+/** Only an explicit tap asks the engine to read a manual-only provider. */
+fun AppModel.refreshQuota(agent: String, sessionId: String? = null, manual: Boolean? = null) {
+  post(WebviewMsg.RefreshQuota(agent, sessionId = sessionId, manual = manual))
 }
 
 fun AppModel.removeAccount(account: String, sessionId: String? = null) {

@@ -12,11 +12,16 @@ import { Lucide } from './Glyphs';
 export struct GlassButton {
   @Param icon: string = 'square';
   @Param tag: string = '';
+  @Param busy: boolean = false;
   @Event onTap: () => void = () => {};
 
   build() {
     Stack() {
-      Lucide({ name: this.icon, tint: $r('app.color.fg1'), extent: Metrics.iconCtl })
+      if (this.busy) {
+        LoadingProgress().color($r('app.color.fg2')).width(Metrics.iconCtl).height(Metrics.iconCtl)
+      } else {
+        Lucide({ name: this.icon, tint: $r('app.color.fg1'), extent: Metrics.iconCtl })
+      }
     }
     .id(this.tag)
     .width(Metrics.barCtl)

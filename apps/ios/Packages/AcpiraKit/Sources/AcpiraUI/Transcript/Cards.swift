@@ -559,7 +559,7 @@ struct TurnActions: View {
           if media.lightbox != nil, !ShareContent(turn).isEmpty {
             IconButton(.image, size: .web, label: t("turn.share")) { share() }
           }
-          IconButton(.gitBranch, size: .web, label: t("turn.fork")) { sessionActions.fork(index) }
+          forkMenu
           if content {
             IconButton(.chartNoAxesColumn, size: .web, label: t("turn.stats"), open: stats) { stats.toggle() }
               .popover(isPresented: $stats) {
@@ -597,6 +597,34 @@ struct TurnActions: View {
     .allowsHitTesting(shown)
     .accessibilityHidden(!shown)
     .animation(.easeOut(duration: Motion.dur), value: shown)
+  }
+
+  private var forkMenu: some View {
+    let current = agent?.id ?? ""
+    let targets = forkTargets(model?.agents ?? [], current: current)
+    return PopupMenu {
+      Section(t("turn.fork")) {
+        ForEach(targets) { target in
+          // The check identifies the source. Tapping it also forks, onto the same agent.
+          Toggle(isOn: Binding(get: { target.id == current }, set: { _ in sessionActions.fork(index, target.id) })) {
+            Label {
+              Text(verbatim: target.name)
+              if target.available == false { Text(verbatim: t("agent.notInstalled")) }
+            } icon: {
+              MenuSymbols.agentMark(target, scale: displayScale)
+            }
+          }
+          .disabled(target.available == false)
+        }
+      }
+    } label: {
+      Icon(.gitBranch, size: WebMetrics.icon)
+    }
+    .menuStyle(.button)
+    .menuOrder(.fixed)
+    .buttonStyle(IconButtonStyle(side: WebMetrics.ctlSm))
+    .disabled(targets.isEmpty)
+    .accessibilityLabel(Text(web: t("turn.fork")))
   }
 
   /// The reply as a watermarked picture at the desktop reading width, opened framed in the chat's Lightbox

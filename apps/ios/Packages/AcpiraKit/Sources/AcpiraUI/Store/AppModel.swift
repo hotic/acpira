@@ -41,6 +41,13 @@ public enum Route: Hashable {
 /// whose CLI is missing reads as off, and comes back once it is found)
 func launchable(_ agents: [AgentInfo]) -> [AgentInfo] { agents.filter { $0.disabled != true && $0.available != false } }
 
+/// The fork menu keeps the current agent first, even when it was switched off after the session started.
+func forkTargets(_ agents: [AgentInfo], current: AgentId) -> [AgentInfo] {
+  let open = launchable(agents)
+  guard let own = open.first(where: { $0.id == current }) ?? agents.first(where: { $0.id == current }) else { return open }
+  return [own] + open.filter { $0.id != current }
+}
+
 /// A short confirmation floating over the screen (copied, pinned, forked …), with an action when the step can be taken
 /// back (a deleted session, a project taken off the list)
 struct Toast: Identifiable, Equatable {
@@ -630,8 +637,10 @@ final class AppModel {
     if let label = accounts.first(where: { $0.id == account })?.label { show(t("mobile.account.switched", ["name": label]), icon: .userRound) }
   }
 
-  /// An agent's accounts came into view: the engine refreshes their quotas
-  func refreshQuota(_ agent: AgentId, sessionId: String? = nil) { post(.refreshQuota(agent: agent, sessionId: sessionId)) }
+  /// Only an explicit tap asks the engine to read a manual-only provider.
+  func refreshQuota(_ agent: AgentId, sessionId: String? = nil, manual: Bool? = nil) {
+    post(.refreshQuota(agent: agent, sessionId: sessionId, manual: manual))
+  }
 
   func removeAccount(_ account: String, sessionId: String? = nil) {
     if post(.removeAccount(id: account, sessionId: sessionId)) { return }
@@ -730,20 +739,23 @@ final class AppModel {
   }
 
   /// Fork from a turn: a new session holding the transcript up to and including that turn, opened over this one.
-  /// `index` is the turn's place in the session, as the thread's rows carry it (`threadItems`) and forkSession counts it
-  func fork(_ id: String, through index: Int) {
+  /// `index` is the turn's place in the session, as the thread's rows carry it (`threadItems`) and forkSession counts it.
+  /// `agent` is explicit when the fork picker was used, including the source agent.
+  func fork(_ id: String, through index: Int, agent: AgentId? = nil) {
     guard let source = views[id] else { return }
     let turn = index - source.turnBase
     guard source.turns.indices.contains(turn) else { return }
     if link != nil {
-      engineFork(id, through: index)
+      engineFork(id, through: index, agent: agent)
       return
     }
     serial += 1
     let forkId = "local-\(serial)"
     let stamp = now.iso
+    let target = agent ?? source.agent
     var view = source
     view.id = forkId
+    view.agent = target
     view.title = t("session.forkTitle", ["title": source.title])
     view.turns = Array(source.turns[...turn])
     view.running = false
@@ -751,7 +763,7 @@ final class AppModel {
     view.createdAt = stamp
     view.updatedAt = stamp
     views[forkId] = view
-    summaries.insert(SessionSummary(id: forkId, title: view.title, agent: view.agent, cwd: view.cwd, updatedAt: stamp,
+    summaries.insert(SessionSummary(id: forkId, title: view.title, agent: target, cwd: view.cwd, updatedAt: stamp,
                                     accountId: view.accountId), at: 0)
     path.append(.chat(forkId))
     show(t("mobile.forked"), icon: .gitBranch)
@@ -815,7 +827,7 @@ struct SessionActions {
   var stop: () -> Void = {}
   var permission: (String, String) -> Void = { _, _ in }
   var answer: (String, [String: QuestionAnswer], Bool) -> Void = { _, _, _ in }
-  var fork: (Int) -> Void = { _ in }
+  var fork: (Int, AgentId?) -> Void = { _, _ in }
   var toast: (String, LucideIcon) -> Void = { _, _ in }
   var sendQueued: (String) -> Void = { _ in }
   var editQueued: (String) -> Void = { _ in }

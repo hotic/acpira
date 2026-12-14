@@ -424,12 +424,13 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   }
 
   /** The chat waits on the fork the engine makes, as on a new session with no first prompt */
-  requestFork(id: string, turnIndex: number): void {
+  requestFork(id: string, turnIndex: number, agent?: string): void {
     this.awaiting = '';
     this.awaitingFrom = id;
     this.openId = undefined;
     this.view = undefined;
-    this.post({ type: 'forkSession', sessionId: id, turnIndex: turnIndex });
+    this.post(agent === undefined ? { type: 'forkSession', sessionId: id, turnIndex: turnIndex } :
+      { type: 'forkSession', sessionId: id, turnIndex: turnIndex, agent: agent });
   }
 
   /** The demo's fork: first in the list, and opened in place of the chat it was cut from */
@@ -947,9 +948,9 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     return pick?.id ?? preferred;
   }
 
-  /** An agent's accounts came into view: the engine reads their quotas again */
-  refreshQuota(agent: string, sessionId?: string): void {
-    this.post({ type: 'refreshQuota', agent: agent, sessionId: sessionId });
+  /** Only an explicit tap asks the engine to read a manual-only provider. */
+  refreshQuota(agent: string, sessionId?: string, manual?: boolean): void {
+    this.post({ type: 'refreshQuota', agent: agent, sessionId: sessionId, manual: manual });
   }
 
   private takeInit(state: InitState): void {

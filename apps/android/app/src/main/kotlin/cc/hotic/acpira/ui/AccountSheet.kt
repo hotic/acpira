@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -31,8 +32,12 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -98,6 +103,7 @@ fun AccountSheet(
   onSelect: (String) -> Unit,
   onRemove: (String) -> Unit,
   onAppear: () -> Unit,
+  onRefresh: () -> Unit,
   onDismiss: () -> Unit,
 ) {
   val state = rememberModalBottomSheetState(skipPartiallyExpanded = false)
@@ -109,10 +115,11 @@ fun AccountSheet(
         IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterStart).size(Metrics.barCtl).testTag("account.close")) {
           Lucide("x", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("common.close"))
         }
-        Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.align(Alignment.Center).padding(horizontal = Metrics.barCtl), horizontalAlignment = Alignment.CenterHorizontally) {
           Text(t("common.account"), color = Palette.fgStrong, fontSize = Type.text1, fontWeight = FontWeight.SemiBold, maxLines = 1)
-          Text(agent.name, color = Palette.fg3, fontSize = Type.text4, lineHeight = Type.text4Line, maxLines = 1)
+          Text(agent.name, color = Palette.fg3, fontSize = Type.text4, lineHeight = Type.text4Line, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        QuotaRefreshButton(agent, accounts, now, onRefresh, Modifier.align(Alignment.CenterEnd))
       }
       Column(
         Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Metrics.pad).padding(top = Metrics.s2, bottom = Metrics.page),
@@ -164,6 +171,52 @@ fun AccountSheet(
         }
       }
     }
+  }
+}
+
+private const val DEFAULT_COOLDOWN_SECONDS = 15.0
+private const val REFRESH_TIMEOUT_MS = 15_000L
+
+/** AccountPanel.tsx: a tap refreshes the agent's own logins, never a plugin's. Wake once at the end of cooldown. */
+@Composable
+private fun QuotaRefreshButton(agent: AgentInfo, accounts: List<AccountInfo>, now: () -> Instant, onRefresh: () -> Unit, modifier: Modifier) {
+  val local = agent.localAccount
+  val saved = accounts.filter { it.plugin == null }
+  if (local != null) {
+    if (local.status in listOf("loading", "login_required", "expired")) return
+  } else if (agent.credentialsLocked == true || saved.isEmpty()) return
+  val limited = local == null && saved.all { it.quotaIssue == AccountQuotaIssue.rate_limited }
+  val timestamps = if (local != null) listOf(local.quota?.fetchedAt) else saved.map { it.quota?.fetchedAt }
+  val cooldown = ((agent.quotaCooldown ?: DEFAULT_COOLDOWN_SECONDS) * 1000).toLong()
+  val dataUntil = remember(timestamps, cooldown) {
+    val dates = timestamps.filterNotNull().mapNotNull { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
+    if (dates.size == timestamps.size) dates.min() + cooldown else 0L
+  }
+  var tappedUntil by remember(agent.id) { mutableLongStateOf(0L) }
+  var refreshing by remember(agent.id, timestamps, limited) { mutableStateOf(false) }
+  val until = maxOf(tappedUntil, dataUntil)
+  var cooling by remember(until) { mutableStateOf(until > now().toEpochMilli()) }
+  LaunchedEffect(until) {
+    if (cooling) {
+      delay(until - now().toEpochMilli())
+      cooling = false
+    }
+  }
+  LaunchedEffect(refreshing) {
+    if (refreshing) {
+      delay(REFRESH_TIMEOUT_MS)
+      refreshing = false
+    }
+  }
+  val label = t("common.refresh")
+  val enabled = !refreshing && !limited && !cooling
+  IconButton(onClick = {
+    tappedUntil = now().toEpochMilli() + cooldown
+    refreshing = true
+    onRefresh()
+  }, enabled = enabled, modifier = modifier.size(Metrics.barCtl).testTag("account.refresh").semantics { contentDescription = label }) {
+    if (refreshing) CircularProgressIndicator(Modifier.size(Metrics.iconCtl), color = Palette.fg2, strokeWidth = Metrics.s0_5)
+    else Lucide("refreshCw", if (enabled) Palette.fg1 else Palette.fg3, size = Metrics.iconCtl)
   }
 }
 

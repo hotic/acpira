@@ -353,6 +353,35 @@ private let claudeOptions: [PermissionOption] = decode("""
     decode(#"{"id":"\#(id)","remaining":\#(remaining)\#(resetsAt.map { #","resetsAt":"\#($0)""# } ?? "")}"#)
   }
 
+  @Test func cooldownNeedsFreshAnswersForEveryNonPluginLogin() throws {
+    var agent = AgentInfo(id: "devin", name: "Devin")
+    agent.quotaCooldown = 60
+    var accounts: [AccountInfo] = decode(#"""
+    [
+      {"id":"a","agent":"devin","label":"A","quota":{"windows":[],"fetchedAt":"2026-10-09T09:00:30Z"}},
+      {"id":"b","agent":"devin","label":"B","quota":{"windows":[],"fetchedAt":"2026-10-09T09:00:00Z"}},
+      {"id":"c","agent":"devin","label":"C","plugin":"external"}
+    ]
+    """#)
+    let fresh = try #require(QuotaRefresh(agent: agent, accounts: accounts))
+    #expect(fresh.dataUntil == QuotaTime.parse("2026-10-09T09:01:00Z"))
+    accounts[1].quota = nil
+    accounts[1].quotaIssue = .rate_limited
+    let partial = try #require(QuotaRefresh(agent: agent, accounts: accounts))
+    #expect(partial.dataUntil == nil && !partial.rateLimited)
+    accounts[0].quotaIssue = .rate_limited
+    #expect(QuotaRefresh(agent: agent, accounts: accounts)?.rateLimited == true)
+    agent.credentialsLocked = true
+    #expect(QuotaRefresh(agent: agent, accounts: accounts) == nil)
+  }
+
+  @Test func manualOnlyLocalQuotaCanBeRequestedWithoutAnEarlierRead() {
+    var agent: AgentInfo = decode(#"{"id":"fake","name":"Fake","manualQuota":true,"localAccount":{"label":"A","status":"ready"}}"#)
+    #expect(QuotaRefresh(agent: agent, accounts: []) != nil)
+    agent.localAccount?.status = "login_required"
+    #expect(QuotaRefresh(agent: agent, accounts: []) == nil)
+  }
+
   @Test func labelPairsGroupsMatchingConsecutiveLabels() throws {
     let antigravity = [
       window("5hGemini", 0.84), window("weeklyGemini", 0.78),

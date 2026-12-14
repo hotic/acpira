@@ -1,6 +1,6 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import {
-  AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
+  AccountInfo, AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, QueuedPrompt, SessionControls, SessionView, SlashCommand, Turn
 } from '../wire/Wire';
 import { Cmp, ListMetrics, Metrics, Type, WebMetrics } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
@@ -9,6 +9,7 @@ import { canEditPrompts, dockPlan, goalHeadActions, openQuestion, pendingPlanRev
 import { ModelChoices } from '../logic/ModelChoices';
 import { MentionPersona, SlashCommands } from '../logic/SlashCommands';
 import { Lucide } from '../components/Glyphs';
+import { MenuCard, MenuCaption, MenuRow, menuOptions } from '../components/Menu';
 import {
   AgentHeadItem, AgentMessage, AgentReplyPieceItem, AgentTailItem, buildThreadRows, ThreadRow, UserBubble
 } from '../components/TurnViews';
@@ -23,7 +24,7 @@ import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
 import { GooLayer } from '../components/composer/GooLayer';
 import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
-import { topFade } from '../components/Chrome';
+import { GlassButton, topFade } from '../components/Chrome';
 import { AccountQuotaSection } from './Settings';
 
 // The chat (apps/ios Chat/ChatView.swift): the bar with back and the title, the thread in the reading column, the
@@ -35,6 +36,12 @@ import { AccountQuotaSection } from './Settings';
 // height, and a thread that asked again whenever its top stayed in sight would pull the whole turn part after part.
 
 /** Where the thread's rows sit for a view: its session, where its window starts, its turns, and the spinner row ahead */
+function forkTargets(model: AppModel, current: string): AgentInfo[] {
+  const open = model.startable();
+  const own = open.find((a: AgentInfo) => a.id === current) ?? model.agents.find((a: AgentInfo) => a.id === current);
+  return own === undefined ? open : [own].concat(open.filter((a: AgentInfo) => a.id !== current));
+}
+
 interface Shown {
   id: string;
   ahead: number;
@@ -76,6 +83,8 @@ export struct ChatPage {
   /** The thread has moved off its top: the fade under the bar shows */
   @Local scrolled: boolean = false;
   @Local accountOpen: boolean = false;
+  @Local forkOpen: boolean = false;
+  @Local forkIndex: number = 0;
   private scroller: Scroller = new Scroller();
   private atEnd: boolean = true;
   /** The thread's first row in sight (a list index) and its height: what holds the reader's place when a part lands */
@@ -311,14 +320,22 @@ export struct ChatPage {
 
   @Builder
   accountSheet() {
-    Scroll() {
+    Column() {
       if (this.accountAgent() !== undefined) {
-        AccountQuotaSection({ model: this.model, agent: this.accountAgent() as AgentInfo, sessionId: this.model.view?.id,
-          accounts: this.model.view?.remoteAuth?.accounts ?? this.model.accounts })
-          .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.page })
+        AccountBar({ agent: this.accountAgent() as AgentInfo, accounts: this.model.view?.remoteAuth?.accounts ?? this.model.accounts,
+          onClose: () => { this.accountOpen = false; },
+          onRefresh: (agent: string) => this.model.refreshQuota(agent, this.model.view?.id, true) })
+        Scroll() {
+          AccountQuotaSection({ model: this.model, agent: this.accountAgent() as AgentInfo, sessionId: this.model.view?.id,
+            accounts: this.model.view?.remoteAuth?.accounts ?? this.model.accounts })
+            .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.s2, bottom: Metrics.page })
+        }
+        .layoutWeight(1)
+        .width('100%')
       }
     }
     .width('100%')
+    .height('100%')
   }
 
   build() {
@@ -327,6 +344,14 @@ export struct ChatPage {
       ChatBar({ model: this.model, actions: this.actions,
         onAccount: this.accountAgent() === undefined ? undefined : () => { this.accountOpen = true; } })
         .blur(this.receded() ? Cmp.gooBlur : 0)
+
+      // Context menus choose the turn first, then this anchored menu chooses the continuation agent.
+      if (this.forkOpen) {
+        Row()
+          .width(Metrics.hairline)
+          .height(Metrics.hairline)
+          .bindMenu(this.forkOpen, this.forkAgentMenu(), menuOptions(() => { this.forkOpen = false; }, Placement.BottomRight))
+      }
 
       if (this.model.view === undefined && this.model.unavailable !== undefined) {
         // The engine said why the session will not come: its sentence and a way to ask again (ChatScreen.swift)
@@ -444,8 +469,7 @@ export struct ChatPage {
     .height('100%')
     .width('100%')
     .bindSheet(this.accountOpen, this.accountSheet(), {
-      title: { title: t('common.account'), subtitle: this.accountAgent()?.name ?? '' },
-      preferType: SheetType.CENTER, detents: [SheetSize.MEDIUM, SheetSize.LARGE], showClose: true,
+      preferType: SheetType.CENTER, detents: [SheetSize.MEDIUM, SheetSize.LARGE], dragBar: true, showClose: false,
       onDisappear: () => { this.accountOpen = false; }
     })
   }
@@ -502,7 +526,7 @@ export struct ChatPage {
               thread: this.model.thread,
               now: (): number => this.model.now(),
               actions: true,
-              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onFork: (turnIndex: number) => this.openForkPicker(turnIndex),
               onRetry: () => this.model.chat.retry(),
               onBuild: (planId: string, optionId: string, configId: string, value: string) =>
                 this.model.chat.buildPlan(planId, optionId, configId, value)
@@ -550,7 +574,7 @@ export struct ChatPage {
               thread: this.model.thread,
               actions: true,
               onPermission: (blockId: string, optionId: string) => this.model.chat.permission(blockId, optionId),
-              onFork: (turnIndex: number) => this.model.chat.fork(turnIndex),
+              onFork: (turnIndex: number) => this.openForkPicker(turnIndex),
               onRetry: () => this.model.chat.retry()
             })
               .bindContextMenu(this.replyMenu(row.turnAt), ResponseType.LongPress)
@@ -654,6 +678,36 @@ export struct ChatPage {
     .blur(this.receded() ? Cmp.gooBlur : 0)
   }
 
+  private openForkPicker(index: number): void {
+    this.forkIndex = index;
+    this.forkOpen = true;
+  }
+
+  private currentForkAgent(): string {
+    return this.model.view?.agent ?? '';
+  }
+
+  private forkAgentTargets(): AgentInfo[] {
+    return forkTargets(this.model, this.currentForkAgent());
+  }
+
+  @Builder
+  forkAgentMenu() {
+    MenuCard() {
+      MenuCaption({ title: t('common.agent') })
+      ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
+        MenuRow({
+          text: agent.name, agent: agent.id, agentName: agent.name, checked: agent.id === this.currentForkAgent(),
+          selectable: agent.available !== false,
+          onTap: () => {
+            this.forkOpen = false;
+            this.model.chat.fork(this.forkIndex, agent.id);
+          }
+        })
+      }, (agent: AgentInfo) => agent.id)
+    }
+  }
+
   /**
    * A sent prompt's long press: rewrite it in the composer (while the session is ready and idle). `index` counts from
    * the session's first turn, here and in the reply's menu
@@ -666,7 +720,7 @@ export struct ChatPage {
           .onClick(() => this.model.composer.beginEdit(index))
       }
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.chat.fork(index))
+        .onClick(() => this.openForkPicker(index))
     }
   }
 
@@ -675,7 +729,108 @@ export struct ChatPage {
   replyMenu(index: number) {
     Menu() {
       MenuItem({ content: t('turn.fork') })
-        .onClick(() => this.model.chat.fork(index))
+        .onClick(() => this.openForkPicker(index))
     }
+  }
+}
+
+/** NativeAccountSheet: the system sheet's trailing close gives way to a refresh, with close on the left. */
+@ComponentV2
+struct AccountBar {
+  @Require @Param agent: AgentInfo;
+  @Require @Param accounts: AccountInfo[];
+  @Event onClose: () => void = () => {};
+  @Event onRefresh: (agent: string) => void = () => {};
+  @Local refreshing: boolean = false;
+  @Local cooling: boolean = false;
+  private tappedUntil: number = 0;
+  private cooldownTimer: number = -1;
+  private timeout: number = -1;
+
+  @Computed
+  get saved(): AccountInfo[] {
+    return this.accounts.filter((a: AccountInfo) => a.agent === this.agent.id && !a.plugin);
+  }
+
+  @Computed
+  get timestamps(): string[] {
+    const local = this.agent.localAccount;
+    if (local !== undefined) {
+      return ['loading', 'login_required', 'expired'].includes(local.status) ? [] : [local.quota?.fetchedAt ?? ''];
+    }
+    return this.agent.credentialsLocked ? [] : this.saved.map((a: AccountInfo) => a.quota?.fetchedAt ?? '');
+  }
+
+  @Computed
+  get limited(): boolean {
+    return !this.agent.localAccount && this.saved.length > 0 && this.saved.every((a: AccountInfo) => a.quotaIssue === 'rate_limited');
+  }
+
+  @Computed
+  get answer(): string {
+    return `${this.agent.id}:${this.timestamps.join('|')}:${this.limited}`;
+  }
+
+  private cooldown(): number {
+    return (this.agent.quotaCooldown ?? 15) * 1000;
+  }
+
+  aboutToAppear(): void {
+    this.updateCooldown();
+  }
+
+  aboutToDisappear(): void {
+    clearTimeout(this.cooldownTimer);
+    clearTimeout(this.timeout);
+  }
+
+  @Monitor('answer')
+  onAnswer(): void {
+    clearTimeout(this.timeout);
+    this.refreshing = false;
+    this.updateCooldown();
+  }
+
+  private updateCooldown(): void {
+    clearTimeout(this.cooldownTimer);
+    const dates = this.timestamps.map((s: string) => Date.parse(s));
+    const dataUntil = dates.length > 0 && dates.every((d: number) => Number.isFinite(d)) ? Math.min(...dates) + this.cooldown() : 0;
+    const delay = Math.max(this.tappedUntil, dataUntil) - Date.now();
+    this.cooling = delay > 0;
+    if (this.cooling) {
+      this.cooldownTimer = setTimeout(() => { this.cooling = false; }, delay);
+    }
+  }
+
+  private refresh(): void {
+    if (this.refreshing || this.cooling || this.limited) {
+      return;
+    }
+    this.tappedUntil = Date.now() + this.cooldown();
+    this.updateCooldown();
+    this.refreshing = true;
+    this.timeout = setTimeout(() => { this.refreshing = false; }, 15000);
+    this.onRefresh(this.agent.id);
+  }
+
+  build() {
+    Row({ space: Metrics.s2 }) {
+      GlassButton({ icon: 'x', tag: 'account.close', onTap: () => this.onClose() })
+        .accessibilityText(t('common.close'))
+      Column() {
+        Text(t('common.account')).fontSize(Type.text1).fontWeight(FontWeight.Medium).fontColor($r('app.color.fg_strong'))
+        Text(this.agent.name).fontSize(Type.text4).fontColor($r('app.color.fg3')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+      }
+      .layoutWeight(1)
+      GlassButton({ icon: 'refreshCw', tag: 'account.refresh', busy: this.refreshing, onTap: () => this.refresh() })
+        .accessibilityText(t('common.refresh'))
+        .visibility(this.timestamps.length > 0 ? Visibility.Visible : Visibility.Hidden)
+        .enabled(!this.refreshing && !this.cooling && !this.limited)
+        .opacity(!this.refreshing && (this.cooling || this.limited) ? Cmp.dimmed : 1)
+    }
+    .padding({ left: Metrics.pad, right: Metrics.pad })
+    .height(Metrics.barCtl + Metrics.gap)
+    .width('100%')
   }
 }

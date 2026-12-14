@@ -110,13 +110,10 @@ extension AppModel {
       settleResyncWaits(true)
       // The hosts' state for the host folders; the engine pushes it again on every change
       post(.connections)
-      if resumed {
-        reopen()
-        flushReplay()
-      } else if !away, let id = onScreenSession, link.feed.views.selectedId != id {
-        // Cold-start deep link or notification pushed a chat before an empty init reset feed.selectedId: re-select it.
-        open(id)
-      }
+      // An empty init can reset the selection after a link or notification opened a chat. Re-select it in place,
+      // as on reconnect: clearing a visible view here would unmount the composer and end any input in progress.
+      if resumed || link.feed.views.selectedId != onScreenSession { reopen() }
+      if resumed { flushReplay() }
     case .agents(let list):
       agents = list
     case .sessions(let list):
@@ -388,8 +385,7 @@ extension AppModel {
     resumed = true
   }
 
-  /// After a resumed wire's init: its view starts on no session, so the one on screen is opened again (a chat opens
-  /// itself on appear, which a screen carried over never repeats). In the background it waits for the way back
+  /// A chat opens itself on appear, which a screen carried over never repeats. In the background it waits for the way back.
   private func reopen() {
     guard !away, let id = onScreenSession else { return }
     open(id, preserveView: true)
@@ -586,13 +582,13 @@ extension AppModel {
   }
 
   /// The engine forks and shows the fork on this view; its chat opens over the source. `turn` counts from the session's
-  /// first turn
-  func engineFork(_ id: String, through turn: Int) {
+  /// first turn. `agent` is the picker result, including the source agent when it was chosen explicitly.
+  func engineFork(_ id: String, through turn: Int, agent: AgentId? = nil) {
     guard let link else { return }
     link.awaitNewSession { [weak self] fork in
       self?.path.append(.chat(fork))
       self?.show(t("mobile.forked"), icon: .gitBranch)
     }
-    post(.forkSession(sessionId: id, turnIndex: turn))
+    post(.forkSession(sessionId: id, turnIndex: turn, agent: agent))
   }
 }

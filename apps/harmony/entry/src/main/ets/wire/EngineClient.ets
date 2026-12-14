@@ -48,6 +48,8 @@ export interface WebviewMsg {
   before?: string;
   section?: string;
   fresh?: boolean;
+  /** An explicit quota refresh, including providers that never poll */
+  manual?: boolean;
   // composer: send / queue / steer, the pickers, the @ search, edits, answers, fork and goal
   attachments?: Draft[];
   steer?: boolean;

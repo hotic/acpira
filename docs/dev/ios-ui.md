@@ -21,7 +21,7 @@ UI traps in `apps/ios/Packages/AcpiraKit/Sources/AcpiraUI` and webview parity. E
 - TextKit avoids a lone CJK word on the last line; `CJKWidth.paragraphEnd` (U+2060) defeats it.
 - CoreText's fallback from Inter sets PingFang SC Regular at every weight; `InterFont.ctFont` puts the matching weight first.
 - A one-line `Text` squeezed below an ellipsis's width is laid out untruncated, and `CSSLineRenderer` draws the whole line past its frame: a label that may lose all its width hides itself (`SqueezedTitle`).
-- A custom `TextRenderer` on a multi-screen prompt can draw no glyphs in a live scroll view while keeping its layout and background. `UserMessageCard` keeps native drawing; a `CALayer.render` snapshot still draws them.
+- A custom `TextRenderer` can blank tall prompts and wide output in live scrollers (texture allocation fails). Keep `UserMessageCard` and `OutputPane` native. Check with `drawHierarchy` in a window: `CALayer.render` can still draw the glyphs.
 
 ## SwiftUI traps
 

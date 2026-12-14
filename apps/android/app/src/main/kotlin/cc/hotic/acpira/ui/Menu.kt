@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -76,6 +77,7 @@ fun AppMenuItem(
   modifier: Modifier = Modifier,
   subtitle: String? = null,
   checked: Boolean? = null,
+  enabled: Boolean = true,
   danger: Boolean = false,
   icon: (@Composable () -> Unit)? = null,
 ) {
@@ -86,8 +88,9 @@ fun AppMenuItem(
     modifier = modifier
       .fillMaxWidth()
       .heightIn(min = Metrics.menuRow)
-      .clickable(onClick = onClick)
-      .padding(horizontal = Metrics.pad, vertical = Metrics.s1_5),
+      .clickable(enabled = enabled, onClick = onClick)
+      .padding(horizontal = Metrics.pad, vertical = Metrics.s1_5)
+      .alpha(if (enabled) 1f else 0.45f),
   ) {
     if (checked != null) {
       Box(Modifier.size(Metrics.icon), contentAlignment = Alignment.Center) {

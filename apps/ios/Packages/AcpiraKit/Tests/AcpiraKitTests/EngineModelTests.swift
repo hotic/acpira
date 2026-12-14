@@ -239,6 +239,18 @@ struct EngineModelTests {
     #expect(messages.compactMap { $0["value"] as? String } == ["gemini", "high"])
   }
 
+  @Test func onlyAnExplicitQuotaRefreshAsksTheSessionHostForAManualRead() async throws {
+    let (model, wire) = try await connected()
+    model.refreshQuota("fake", sessionId: "s1")
+    model.refreshQuota("fake", sessionId: "s1", manual: true)
+    try await until { wire.types.filter { $0 == "webviewMessage:refreshQuota" }.count == 2 }
+    let reads = wire.sent.filter { $0.contains(#""type":"refreshQuota""#) }
+    try #require(reads.count == 2)
+    #expect(reads.allSatisfy { $0.contains(#""sessionId":"s1""#) && $0.contains(#""agent":"fake""#) })
+    #expect(!reads[0].contains(#""manual""#))
+    #expect(reads[1].contains(#""manual":true"#))
+  }
+
   @Test func aNewSessionShowsTheEnginesControlsBeforeItsFirstPrompt() async throws {
     // The listed session was never opened on the phone, so its controls are unknown here: the engine's answer fills in
     let (model, wire) = try await connected()

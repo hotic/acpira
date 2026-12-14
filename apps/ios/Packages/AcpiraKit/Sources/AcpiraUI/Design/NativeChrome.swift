@@ -18,6 +18,20 @@ import UIKit
   private static var cache: [String: UIImage] = [:]
   #endif
 
+  // System menus drop a custom Label icon unless it's an Image. Cache the template across reply rows and themes.
+  private static var agentMarks: [String: Image] = [:]
+
+  static func agentMark(_ agent: AgentInfo, scale: CGFloat) -> Image {
+    let key = "\(scale):\(agent.id):\(agent.name)"
+    if let hit = agentMarks[key] { return hit }
+    let renderer = ImageRenderer(content: VendorMark(brand: agent.id, name: agent.name, size: Metrics.iconCtl, fit: true))
+    renderer.scale = scale
+    guard let mark = renderer.cgImage else { return image("person.crop.circle") }
+    let icon = Image(decorative: mark, scale: scale).renderingMode(.template)
+    agentMarks[key] = icon
+    return icon
+  }
+
   static func image(_ name: String) -> Image {
     #if canImport(UIKit)
     if let hit = cache[name] { return Image(uiImage: hit) }
@@ -353,6 +367,7 @@ struct NativeAccountSheet: View {
   let agent: AgentInfo
   let accounts: [AccountInfo]
   var accountId: String?
+  var onRefresh: () -> Void
   var onSelect: (String) -> Void
   var onRemove: (String) -> Void = { _ in }
   @Environment(\.dismiss) private var dismiss
@@ -417,6 +432,11 @@ struct NativeAccountSheet: View {
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           CloseButton { dismiss() }
+        }
+        if let quota = QuotaRefresh(agent: agent, accounts: accounts) {
+          ToolbarItem(placement: .primaryAction) {
+            QuotaRefreshButton(quota: quota, refresh: onRefresh).id(agent.id)
+          }
         }
       }
     }

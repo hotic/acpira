@@ -159,6 +159,7 @@ struct ChatScreen: View {
     // The accounts as a system sheet with a form
     .sheet(isPresented: $accountOpen) {
       NativeAccountSheet(agent: agent, accounts: (session.remoteAuth?.accounts ?? model.accounts).filter { $0.agent == agent.id }, accountId: session.accountId,
+                         onRefresh: { model.refreshQuota(agent.id, sessionId: id, manual: true) },
                          onSelect: { model.selectAccount(id, $0) },
                          onRemove: { model.removeAccount($0, sessionId: id) })
         // The quotas are fetched when an account list comes into view, as on the desktop
@@ -232,7 +233,7 @@ struct ChatScreen: View {
       stop: { model.stop(id) },
       permission: { model.choosePermission(id, block: $0, option: $1) },
       answer: { model.answer(id, question: $0, answers: $1, skipped: $2) },
-      fork: { model.fork(id, through: $0) },
+      fork: { model.fork(id, through: $0, agent: $1) },
       toast: { model.show($0, icon: $1) },
       sendQueued: { model.sendQueued(id, item: $0) },
       editQueued: { item in

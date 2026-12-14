@@ -356,6 +356,13 @@ class AppModel(
         .sortedBy { a -> order.indexOf(a.id).let { if (it < 0) Int.MAX_VALUE else it } }
     }
 
+  /** Fork targets mirror the desktop menu: the current agent first, then enabled and installed agents. */
+  fun forkTargets(current: String): List<AgentInfo> {
+    val open = launchable
+    val own = open.firstOrNull { it.id == current } ?: agents.firstOrNull { it.id == current }
+    return if (own == null) open else listOf(own) + open.filter { it.id != current }
+  }
+
   /** A chat's folder: directly inside [chatRoot], in either separator (sessionTree.ts isChatFolder) */
   fun isChat(cwd: String): Boolean {
     val root = chatRoot?.takeIf { it.isNotEmpty() } ?: return false
@@ -602,9 +609,10 @@ class AppModel(
   /**
    * Fork from a turn: a new session holding the transcript through that turn, opened over this one (apps/ios AppModel
    * `fork` / `engineFork`). The engine makes it and shows it on this view; that view opens its chat. [turnIndex] is the
-   * turn's place in the session, as the engine counts it: a windowed view's own indices start `turnsBefore` in
+   * turn's place in the session, as the engine counts it: a windowed view's own indices start `turnsBefore` in.
+   * [agent] is explicit when the fork picker was used, including the source agent.
    */
-  fun fork(sessionId: String, turnIndex: Int) {
+  fun fork(sessionId: String, turnIndex: Int, agent: String? = null) {
     val source = views[sessionId] ?: return
     val at = turnIndex - source.turnsBefore
     if (at !in source.turns.indices) return
@@ -614,16 +622,17 @@ class AppModel(
     }
     if (live) {
       awaiting = sessionId to opened
-      post(WebviewMsg.ForkSession(sessionId, turnIndex))
+      post(WebviewMsg.ForkSession(sessionId, turnIndex, agent))
       return
     }
     val id = "demo-${++demoSeq}"
     val stamp = now().toString()
+    val target = agent ?: source.agent
     val title = t("session.forkTitle", "title" to source.title)
     views[id] = source.copy(
-      id = id, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
+      id = id, agent = target, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
     )
-    summaries = listOf(SessionSummary(id = id, title = title, agent = source.agent, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId)) + summaries
+    summaries = listOf(SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId)) + summaries
     opened(id)
   }
 

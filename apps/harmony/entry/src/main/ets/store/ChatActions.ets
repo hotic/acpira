@@ -16,7 +16,7 @@ export interface ChatHost {
 
 /** A fork also moves the chat page to the session it makes */
 export interface ChatActionsHost extends ChatHost {
-  requestFork(id: string, turnIndex: number): void;
+  requestFork(id: string, turnIndex: number, agent?: string): void;
   openDemoFork(fork: SessionView): void;
 }
 
@@ -167,7 +167,7 @@ export class ChatActions {
    * Fork from a turn (`turnIndex` counted from the session's first turn): a new session holding the transcript up to
    * and including it, opened in place of this one
    */
-  fork(turnIndex: number): void {
+  fork(turnIndex: number, agent?: string): void {
     const view = this.host.view;
     const at = turnIndex - earlierTurns(view);
     if (view === undefined || at < 0 || at >= view.turns.length) {
@@ -175,11 +175,12 @@ export class ChatActions {
     }
     if (this.host.live) {
       // The engine shows the fork it made: the chat opens on it (`session`, as a new session's)
-      this.host.requestFork(view.id, turnIndex);
+      this.host.requestFork(view.id, turnIndex, agent);
       return;
     }
     const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
     fork.id = `demo-fork-${++this.forkSeq}`;
+    fork.agent = agent ?? view.agent;
     fork.title = t('session.forkTitle', new Map<string, string>([['title', view.title]]));
     fork.running = false;
     fork.queued = undefined;

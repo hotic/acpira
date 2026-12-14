@@ -14,6 +14,8 @@ export interface AgentInfo {
   disabled?: boolean;
   /** It keeps stored logins (AccountInfo rows carry them) */
   accounts?: boolean;
+  /** Minimum seconds between manual quota reads */
+  quotaCooldown?: number;
   /** The keychain is locked: stored logins and their quotas cannot be read */
   credentialsLocked?: boolean;
   /** The CLI's own login, for an agent without stored ones */
@@ -29,6 +31,7 @@ export interface QuotaWindow {
 
 export interface AccountQuota {
   windows: QuotaWindow[];
+  fetchedAt?: string;
   onDemandBalanceUsd?: number;
 }
 

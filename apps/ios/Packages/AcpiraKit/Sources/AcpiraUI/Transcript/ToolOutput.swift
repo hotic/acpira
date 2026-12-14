@@ -240,8 +240,11 @@ struct OutputPane<Content: View>: View {
   }
 
   private var styledContent: some View {
+    // A custom TextRenderer needs a texture as wide as the longest unwrapped line. If allocation fails,
+    // even the short lines disappear. Keep the mono metrics with native drawing in both the preview and sheet.
     content()
-      .textStyle(WebType.mono)
+      .inlineFont(WebType.mono)
+      .lineBox(WebType.mono)
       .foregroundStyle(Palette.fg2)
       .fixedSize()
       .padding(.horizontal, Metrics.commandX)

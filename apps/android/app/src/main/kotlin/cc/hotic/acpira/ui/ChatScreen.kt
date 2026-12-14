@@ -227,7 +227,13 @@ fun ChatScreen(model: AppModel, id: String) {
     )
   }
   // The settled turns' actions (retry, fork, toasts) and the one turn Retry is offered on
-  val turnActions = remember(id) { TurnHandlers(retry = { model.retryTurn(id) }, fork = { model.fork(id, it) }, toast = model::showToast) }
+  val turnActions = remember(id) {
+    TurnHandlers(
+      retry = { model.retryTurn(id) },
+      fork = { turn, agent -> model.fork(id, turn, agent) },
+      toast = model::showToast,
+    )
+  }
   val retryAt = remember(held) { held?.let(::retryableTurn) }
   // Selected reply text quotes into this chat's composer; `@` offers the personas and the engine's file search
   val quote = remember(id, model) { { text: String -> model.quote(id, text) } }
@@ -681,6 +687,7 @@ fun ChatScreen(model: AppModel, id: String) {
       onSelect = { model.selectAccount(id, it) },
       onRemove = { model.removeAccount(it, sessionId = id) },
       onAppear = { model.refreshQuota(info.id, sessionId = id) },
+      onRefresh = { model.refreshQuota(info.id, sessionId = id, manual = true) },
       onDismiss = { model.chat.accountSheet = null },
     )
   }

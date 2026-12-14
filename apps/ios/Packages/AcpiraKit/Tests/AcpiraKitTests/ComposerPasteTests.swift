@@ -62,6 +62,43 @@ import UIKit
     #expect(originals == [pasted, second, third])
   }
 
+  /// A draft alone cannot preserve an IME's in-progress text. The same native editor must keep focus through init.
+  @Test func composingAcrossEmptyInit() async throws {
+    let harness = EngineModelTests()
+    let (model, wire) = try await harness.connected()
+    defer { wire.close() }
+    model.path = [.chat("s1")]
+    let draft = model.draft(for: "s1")
+    let host = UIHostingController(rootView: NavigationStack { ChatScreen(id: "s1") }.environment(model))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    await Task.yield()
+    let editor = try #require(textView(host.view))
+    try #require(editor.becomeFirstResponder())
+    await Task.yield()
+    editor.insertText("第一段，")
+    editor.setMarkedText("继续", selectedRange: NSRange(location: 2, length: 0))
+
+    harness.push(wire, #"{"type":"init","state":{"host":"sidebar","agents":[],"accounts":[],"hidden":{},"sessions":[\#(EngineModelTests.summary)],"settings":{},"locale":"en","home":"/h","cwd":"/w"}}"#)
+    try await harness.until { model.agents.isEmpty }
+    host.view.layoutIfNeeded()
+    try #require(model.returningSession == "s1")
+    try #require(textView(host.view) === editor)
+    #expect(editor.isFirstResponder)
+    #expect(editor.markedTextRange != nil)
+
+    harness.push(wire, #"{"type":"session","session":\#(EngineModelTests.session)}"#)
+    try await harness.until { model.shown("s1") }
+    host.view.layoutIfNeeded()
+    #expect(model.shown("s1"))
+    #expect(editor.isFirstResponder)
+    editor.insertText("继续输入。")
+    #expect(draft.text == "第一段，继续输入。")
+  }
+
   private func textView(_ view: UIView) -> UITextView? {
     if let editor = view as? UITextView, editor.isEditable { return editor }
     for child in view.subviews {

@@ -102,6 +102,7 @@ import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
+import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.design.play
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.LiveActivity
@@ -514,7 +515,7 @@ private fun rememberTurnScreenshot(
 }
 
 /** What a settled turn's actions do (apps/ios `sessionActions`); the chat wires them to its session */
-class TurnHandlers(val retry: () -> Unit, val fork: (turnIndex: Int) -> Unit, val toast: (String) -> Unit)
+class TurnHandlers(val retry: () -> Unit, val fork: (turnIndex: Int, agent: String) -> Unit, val toast: (String) -> Unit)
 
 /**
  * The reply's actions under it (Cards.swift TurnActions), hugging the reply: retry, copy, its screenshot, fork from
@@ -557,6 +558,7 @@ private fun TurnActions(
   val shareable = remember(turn) { ShareContent(turn) }
   // The screenshot being drawn: its watermark and the card's desktop reading width
   var sharing by remember { mutableStateOf<Pair<ShareMeta, Int>?>(null) }
+  var forkMenu by remember { mutableStateOf(false) }
   val cardWidth = with(LocalDensity.current) { Metrics.contentW.roundToPx() }
   val initialVisible = last || touchExplore
   var visible by remember { mutableStateOf(initialVisible) }
@@ -608,7 +610,26 @@ private fun TurnActions(
         }
       }
     }
-    if (actions != null) ActionButton("gitBranch", t("turn.fork"), "turn.fork", enabled = shown) { actions.fork(index) }
+    if (actions != null) {
+      val view = media.session?.let { media.model?.views?.get(it) }
+      val currentAgent = view?.agent.orEmpty()
+      val targets = media.model?.forkTargets(currentAgent).orEmpty()
+      Box {
+        ActionButton("gitBranch", t("turn.fork"), "turn.fork", enabled = shown) { forkMenu = true }
+        AppMenu(expanded = forkMenu, onDismiss = { forkMenu = false }) {
+          AppMenuCaption(t("common.agent"))
+          targets.forEach { target ->
+            AppMenuItem(
+              target.name,
+              onClick = { forkMenu = false; actions.fork(index, target.id) },
+              checked = target.id == currentAgent,
+              enabled = target.available != false,
+              icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
+            )
+          }
+        }
+      }
+    }
     if (content) {
       Box {
         ActionButton("chartNoAxesColumn", t("turn.stats"), "turn.stats", open = stats, enabled = shown) { stats = !stats }

@@ -10,6 +10,69 @@ func hasAccountMenu(_ agent: AgentInfo) -> Bool { agent.accounts == true || agen
 
 // MARK: - Quota
 
+/// AccountPanel.tsx: only logins the engine can refresh count towards the provider's cooldown.
+struct QuotaRefresh: Equatable {
+  let cooldown: TimeInterval
+  let rateLimited: Bool
+  private let fetched: [Date?]
+
+  init?(agent: AgentInfo, accounts: [AccountInfo]) {
+    cooldown = agent.quotaCooldown ?? 15
+    if let local = agent.localAccount {
+      guard !["loading", "login_required", "expired"].contains(local.status) else { return nil }
+      fetched = [local.quota.flatMap { QuotaTime.parse($0.fetchedAt) }]
+      rateLimited = false
+    } else {
+      let saved = accounts.filter { $0.plugin == nil }
+      guard agent.credentialsLocked != true, !saved.isEmpty else { return nil }
+      fetched = saved.map { $0.quota.flatMap { QuotaTime.parse($0.fetchedAt) } }
+      rateLimited = saved.allSatisfy { $0.quotaIssue == .rate_limited }
+    }
+  }
+
+  /// A missing answer permits a refresh even if every other account was just read.
+  var dataUntil: Date? {
+    let dates = fetched.compactMap { $0 }
+    return dates.count == fetched.count ? dates.min()?.addingTimeInterval(cooldown) : nil
+  }
+}
+
+struct QuotaRefreshButton: View {
+  let quota: QuotaRefresh
+  let refresh: () -> Void
+  @Environment(\.clockOffset) private var offset
+  @State private var cooldownUntil = Date.distantPast
+  @State private var now = Date.now
+  @State private var refreshing = false
+
+  var body: some View {
+    let until = max(cooldownUntil, quota.dataUntil?.addingTimeInterval(-offset) ?? .distantPast)
+    Button {
+      cooldownUntil = Date.now.addingTimeInterval(quota.cooldown)
+      refreshing = true
+      refresh()
+    } label: {
+      if refreshing { ProgressView().controlSize(.small) }
+      else { Image(systemName: "arrow.clockwise") }
+    }
+    .barButtonBase()
+    .accessibilityLabel(Text(web: t("common.refresh")))
+    .disabled(refreshing || quota.rateLimited || until > now)
+    .task(id: until) {
+      guard until > now else { return }
+      try? await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow)))
+      if !Task.isCancelled { now = .now }
+    }
+    .onChange(of: quota) { refreshing = false }
+    // A failed read can leave the last known quota unchanged, with no push to end the spinner.
+    .task(id: refreshing) {
+      guard refreshing else { return }
+      try? await Task.sleep(for: .seconds(15))
+      if !Task.isCancelled { refreshing = false }
+    }
+  }
+}
+
 /// What is wrong with a stored account's quota read, shown in place of its plan/source tag (AccountPanel.tsx savedState)
 struct SavedAccountIssue: Equatable, Sendable {
   let text: String

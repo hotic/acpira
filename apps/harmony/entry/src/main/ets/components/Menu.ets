@@ -1,5 +1,5 @@
 import { ListMetrics, MenuMetrics, Metrics, Type } from '../design/Tokens';
-import { Lucide } from './Glyphs';
+import { AgentMark, Lucide } from './Glyphs';
 
 // A menu as the iOS app's system menus read (UIMenu, apps/android ui/Menu.kt): one large-radius card a step lighter
 // than the page, rows a menu row tall, the current choice ticked on the leading side, glyphs on the trailing side. A
@@ -25,6 +25,10 @@ export struct MenuRow {
   @Param subtitle: string | undefined = undefined;
   @Param checked: boolean | undefined = undefined;
   @Param icon: string | undefined = undefined;
+  /** An optional vendor mark in the leading choice column */
+  @Param agent: string | undefined = undefined;
+  @Param agentName: string = '';
+  @Param selectable: boolean = true;
   @Param danger: boolean = false;
   @Param tag: string = '';
   @Event onTap: () => void = () => {};
@@ -39,6 +43,12 @@ export struct MenuRow {
         }
         .width(Metrics.icon)
         .height(Metrics.icon)
+      }
+      if (this.agent !== undefined) {
+        AgentMark({
+          agent: this.agent, name: this.agentName,
+          tint: this.selectable ? $r('app.color.fg2') : $r('app.color.fg3'), extent: Metrics.iconCtl
+        })
       }
       Column() {
         Text(this.text)
@@ -72,7 +82,12 @@ export struct MenuRow {
       pressed: { .backgroundColor($r('app.color.active')) },
       normal: { .backgroundColor(Color.Transparent) }
     })
-    .onClick(() => this.onTap())
+    .opacity(this.selectable ? 1 : 0.45)
+    .onClick(() => {
+      if (this.selectable) {
+        this.onTap();
+      }
+    })
   }
 }
 
