@@ -1,5 +1,6 @@
-import type { ScmCommit, ScmReply } from '@acpira/shared/protocol';
+import type { ScmCommit, ScmReply, ScmRepo } from '@acpira/shared/protocol';
 import { RecentReplies } from '../context/api';
+import { focusMainComposer, mainComposerEmpty, writeMainComposer } from '../chat/useComposerDraft';
 import { project, sameRead } from './api';
 
 const GRAPH_ROWS = 100;
@@ -29,15 +30,53 @@ export function readGraph(graph: GraphRead, id: string, dir: string, afterWrite:
   return graph.pending = read;
 }
 
-// A page of older commits uses the same calendar; constructing a formatter per row stalls its first paint.
-export function commitClock(locale: string) {
-  let relative: Intl.RelativeTimeFormat | undefined, date: Intl.DateTimeFormat | undefined;
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+// Compact fixed-width timestamps for the commit history column: HH:mm for today, MM/DD within the current year,
+// and YY/MM/DD for earlier years so every row aligns cleanly in a monospaced column across all locales.
+export function commitClock(_locale?: string) {
   return (at: number) => {
-    const s = Math.max(0, Math.round(Date.now() / 1000 - at));
-    if (s >= 86400 * 30) return (date ??= new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric' })).format(at * 1000);
-    relative ??= new Intl.RelativeTimeFormat(locale, { numeric: 'auto', style: 'narrow' });
-    if (s < 3600) return relative.format(-Math.max(1, Math.floor(s / 60)), 'minute');
-    if (s < 86400) return relative.format(-Math.floor(s / 3600), 'hour');
-    return relative.format(-Math.floor(s / 86400), 'day');
+    const now = new Date();
+    const d = new Date(at * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    const sameYear = d.getFullYear() === now.getFullYear();
+    if (sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()) {
+      return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    }
+    if (sameYear) return `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+    return `${pad2(d.getFullYear() % 100)}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
   };
+}
+
+// Full localized date and time for commit row tooltips.
+export function commitFullDate(locale: string) {
+  let full: Intl.DateTimeFormat | undefined;
+  return (at: number) => {
+    const d = new Date(at * 1000);
+    if (Number.isNaN(d.getTime())) return '';
+    return (full ??= new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })).format(d);
+  };
+}
+
+const DIVERGED_RE = /not possible to fast-forward|diverg(?:ing|ent) branches|non-fast-forward|fetch first|tip of your current branch is behind|remote contains work that you do/i;
+
+// Recognize git pull --ff-only and git push rejections caused by local/remote branch divergence.
+export function isDivergedError(error: string): boolean {
+  return DIVERGED_RE.test(error);
+}
+
+export function isRepoDiverged(repo: ScmRepo | undefined): boolean {
+  return !!repo && repo.behind > 0 && repo.ahead > 0;
+}
+
+export function syncCountLabel(behind: number, ahead: number): string {
+  return [behind > 0 ? `↓${behind}` : '', ahead > 0 ? `↑${ahead}` : ''].filter(Boolean).join(' ');
+}
+
+// Stage a Git resolution prompt into the main composer without overwriting an existing draft, then focus it so the
+// user can review or adjust before pressing Enter.
+export function handoffToAgent(sessionId: string, prompt: string) {
+  const prefix = mainComposerEmpty() ? '' : '\n';
+  writeMainComposer(`${prefix}${prompt}`, false, sessionId);
+  focusMainComposer();
 }

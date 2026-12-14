@@ -1,9 +1,35 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ScmReply } from '@acpira/shared/protocol';
 import { project } from '../panel/api';
-import { graphOf, readGraph } from '../panel/scmHistory';
+import { commitClock, graphOf, isDivergedError, isRepoDiverged, readGraph, syncCountLabel } from '../panel/scmHistory';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('detects diverged git errors and formats ahead/behind counts', () => {
+  expect(isDivergedError('fatal: Not possible to fast-forward, aborting.')).toBe(true);
+  expect(isDivergedError('hint: Diverging branches can\'t be fast-forwarded')).toBe(true);
+  expect(isDivergedError('! [rejected] main -> main (non-fast-forward)')).toBe(true);
+  expect(isDivergedError('! [rejected] main -> main (fetch first)')).toBe(true);
+  expect(isDivergedError('fatal: could not read Username for https://example.com')).toBe(false);
+  expect(isRepoDiverged({ dir: '/r', name: 'r', behind: 1, ahead: 3 })).toBe(true);
+  expect(isRepoDiverged({ dir: '/r', name: 'r', behind: 0, ahead: 3 })).toBe(false);
+  expect(syncCountLabel(1, 3)).toBe('↓1 ↑3');
+  expect(syncCountLabel(0, 3)).toBe('↑3');
+  expect(syncCountLabel(0, 0)).toBe('');
+});
+
+it('formats commit timestamps in fixed-width HH:mm, MM/DD and YY/MM/DD forms', () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date(2026, 11, 14, 15, 30, 0));
+    const fmt = commitClock('zh-CN');
+    expect(fmt(Math.floor(new Date(2026, 11, 14, 4, 8, 0).getTime() / 1000))).toBe('04:08');
+    expect(fmt(Math.floor(new Date(2026, 11, 13, 21, 5, 0).getTime() / 1000))).toBe('12/13');
+    expect(fmt(Math.floor(new Date(2025, 0, 9, 9, 0, 0).getTime() / 1000))).toBe('25/01/09');
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('shares a prefetch with the opening click; a late poll cannot undo a checkout', async () => {
   const replies: ((reply: ScmReply) => void)[] = [];

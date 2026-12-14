@@ -209,7 +209,7 @@ describe('webview', () => {
   // predate the rule; the count only goes down, and a file that reaches zero leaves the list
   const ARBITRARY_LENGTHS: Record<string, number> = {
     'packages/ui/chat/Plan.tsx': 2,
-    'packages/ui/panel/Scm.tsx': 11,
+    'packages/ui/panel/Scm.tsx': 4,
     'packages/ui/usage/UsagePage.tsx': 1,
   };
 

@@ -270,8 +270,8 @@ async fn status(dir: &Path) -> Result<ScmStatus, String> {
 
 async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
   let n = limit.unwrap_or(LOG_DEFAULT).clamp(1, LOG_MAX).to_string();
-  let mut args = vec!["log", "--topo-order", "-n", &n, "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e", "HEAD"];
-  // What the upstream holds beyond HEAD shows too: that is what a pull would bring
+  // Include local branches and the current upstream alongside HEAD so branch forks and merges appear in the history graph
+  let mut args = vec!["log", "--topo-order", "-n", &n, "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e", "HEAD", "--branches"];
   let upstream = read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some();
   if upstream {
     args.push("@{upstream}");
@@ -938,5 +938,39 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     // Invalid hash or outside path is rejected
     assert!(run(std::slice::from_ref(root), ScmAsk::CommitFiles { repo: dir.clone(), hash: "--all".into() }, false).await.is_err());
     assert_eq!(run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir, hash: head.clone(), path: "../x".into(), from: None }, false).await, Err("outside".into()));
+  }
+
+  #[tokio::test]
+  async fn log_includes_other_local_branches_and_merge_parents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = &tmp.path().join("work");
+    repo(root, &["a.txt"]);
+    let dir = root.to_string_lossy().into_owned();
+
+    // Branch off to create a merged topic and an unmerged side branch
+    sh(root, &["switch", "-q", "-c", "feat/merged"]);
+    std::fs::write(root.join("m.txt"), "merged\n").unwrap();
+    sh(root, &["add", "m.txt"]);
+    sh(root, &["commit", "-q", "-m", "feat work"]);
+
+    sh(root, &["switch", "-q", "main"]);
+    std::fs::write(root.join("a.txt"), "main change\n").unwrap();
+    sh(root, &["add", "a.txt"]);
+    sh(root, &["commit", "-q", "-m", "main work"]);
+    sh(root, &["merge", "-q", "--no-ff", "feat/merged", "-m", "merge feat"]);
+
+    sh(root, &["switch", "-q", "-c", "feat/open"]);
+    std::fs::write(root.join("o.txt"), "open\n").unwrap();
+    sh(root, &["add", "o.txt"]);
+    sh(root, &["commit", "-q", "-m", "open branch"]);
+
+    sh(root, &["switch", "-q", "main"]);
+    let commits = run(std::slice::from_ref(root), ScmAsk::Log { repo: dir, limit: None }, false).await.unwrap().commits.unwrap();
+    let subjects: Vec<&str> = commits.iter().map(|c| c.subject.as_str()).collect();
+    assert!(subjects.contains(&"open branch"), "expected unmerged local branch in {subjects:?}");
+    let merge = commits.iter().find(|c| c.subject == "merge feat").expect("merge commit present");
+    assert_eq!(merge.parents.len(), 2);
+    let open = commits.iter().find(|c| c.subject == "open branch").expect("open branch commit present");
+    assert!(open.refs.iter().any(|r| r == "feat/open"));
   }
 }

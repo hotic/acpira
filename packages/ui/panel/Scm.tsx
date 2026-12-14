@@ -2,13 +2,12 @@ import { Component, createRef, Fragment, memo, useCallback, useEffect, useMemo, 
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
 import { Button, CARET_TURN, IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
 import { Collapsible } from '../ui/Collapsible';
 import { Command } from '../ui/Command';
-import { Dialog } from '../ui/Dialog';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { Fold, MOVE_EASE, still } from '../ui/Fold';
 import { OptionContent } from '../ui/Panel';
@@ -20,8 +19,10 @@ import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
-import { commitClock, graphOf, readGraph, type GraphPage } from './scmHistory';
-import { SECTION_ICON, TREE_ROW, stylesAt } from './FileTree';
+import { commitClock, commitFullDate, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
+import { CommitHistoryList } from './ScmGraph';
+import { DiscardDialog, DivergedDialog } from './ScmDialogs';
+import { TREE_ROW, stylesAt } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, markIndex, nameOf, relPath, type TreeNode } from './files';
 import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from './store';
@@ -35,15 +36,10 @@ import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from '
 // The commit menu's square sets the centre line for trailing controls, counts, dots and letters down the tab.
 const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
 const END_ALIGN = 'mr-[calc((var(--ctl)-var(--ctl-sm))/2)]';
-// The rule between panes, fading at both ends (chat/SessionListSections.tsx PinDivider)
-const RULE = 'h-px shrink-0 bg-linear-to-r from-transparent via-line to-transparent';
 // Every section of the tab shares the Files tab's outer keylines (--tree-lead / --tree-trail) so switching tabs never
 // shifts the column, while leaving room in the trailing gutter for the stable list scrollbar.
 const SIDES = 'pl-[var(--tree-lead,var(--spacing-gap))] pr-[max(var(--scrollbar-thin),var(--tree-trail,var(--spacing-gap)))]';
 const EDGE = { '--edge-left': '0px', '--edge-right': '0px' } as CSSProperties;
-// Aligns an expanded commit's files with its subject (pl-2 + w-icon + gap-1.5) and its vertical rail with its dot
-const COMMIT_FILE_LEAD: CSSProperties = { paddingLeft: 'calc(var(--spacing) * 2 + var(--spacing-icon) + var(--spacing) * 1.5)' };
-const COMMIT_RAIL_LEFT: CSSProperties = { left: 'calc(var(--spacing) * 2 + var(--spacing-icon) / 2)' };
 // While a turn runs the agent is changing files: the lists follow it
 const POLL_MS = 4000;
 // Minimum spin duration for manual refresh so fast local git status still gives clear feedback
@@ -61,9 +57,9 @@ const Spin = ({ className = 'size-icon', strokeWidth = 1.75 }: { className?: str
   </span>
 );
 
-const DoneTick = ({ className = 'size-3' }: { className?: string }) => (
+const DoneTick = ({ className = 'size-icon' }: { className?: string }) => (
   <span className={cn('fade-in inline-flex shrink-0 items-center justify-center text-ok', className)}>
-    <Check className="size-full!" strokeWidth={2.25} />
+    <Check className="size-full!" strokeWidth={2} />
   </span>
 );
 
@@ -188,24 +184,30 @@ const Chevron = ({ open, depth }: { open: boolean; depth: number }) => (
   </span>
 );
 
-// A pane's title, the app's own section label: its words on the leading edge of the boxes under it, its chevron after
-// them under the pointer, its actions ending on the boxes' trailing edge. Keeps one Collapsible.Section tree even when
-// `grow` toggles (e.g. folding Changes while Graph is open) so open/close transitions never drop on remount
-function Pane({ label, open, onToggle, actions, children, grow, bodyClassName }: { label: string; open: boolean; onToggle: () => void; actions?: ReactNode; children?: ReactNode; grow?: boolean; bodyClassName?: string }) {
+// A collapsible SCM module: optional full-width solid top rule, balanced vertical padding around the header row so
+// collapsed and expanded sections breathe evenly, always-visible disclosure chevron, and 14px trailing actions aligned
+// on the tab's right keyline. Keeps one Collapsible.Section tree even when `grow` toggles so transitions never drop.
+function Pane({ label, count, open, onToggle, actions, children, grow, ruled, bodyClassName }: {
+  label: string; count?: number; open: boolean; onToggle: () => void; actions?: ReactNode;
+  children?: ReactNode; grow?: boolean; ruled?: boolean; bodyClassName?: string;
+}) {
   return (
-    <section className={cn('@container/pane flex min-h-0 flex-col', grow && 'flex-1')}>
-      <div className="group/section flex min-h-row shrink-0 items-center pl-0.5 text-3" data-section>
-        <button type="button" aria-expanded={open} onClick={onToggle} className="flex shrink-0 items-center gap-1 text-fg-3 transition-colors hover:text-fg-1">
-          <span className="truncate">{label}</span>
-          <ChevronRight strokeWidth={1.5} className={cn('size-3 shrink-0 opacity-0 transition-[rotate,opacity] duration-(--dur-open) group-hover/section:opacity-100 [:focus-visible>&]:opacity-100', open && 'rotate-90')} />
-        </button>
-        <span className="flex-1" />
-        {actions && <span className="flex items-center gap-0.5">{actions}</span>}
-      </div>
-      <Collapsible.Section open={open} className={cn(grow && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
-        <div className={cn('flex flex-col', grow && 'min-h-0 flex-1')}>{children}</div>
-      </Collapsible.Section>
-    </section>
+    <div className={cn('flex min-h-0 flex-col', grow ? 'flex-1' : 'shrink-0', ruled && 'border-t border-line', SIDES)}>
+      <section className={cn('@container/pane flex min-h-0 flex-col', grow && 'flex-1')}>
+        <div className="group/section flex shrink-0 items-center py-gap-half text-3" data-section>
+          <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-row min-w-0 shrink items-center gap-1 font-medium text-fg-1 transition-colors hover:text-fg-strong">
+            <ChevronRight strokeWidth={1.5} className={cn('size-icon shrink-0 text-fg-3 transition-transform duration-(--dur-open) ease-out group-hover/section:text-fg-2', open && 'rotate-90')} />
+            <span className="truncate">{label}</span>
+            {count !== undefined && count > 0 && <span className="shrink-0 font-normal text-fg-3 tabular-nums">{count}</span>}
+          </button>
+          <span className="flex-1" />
+          {actions && <span className="flex h-row items-center gap-0.5">{actions}</span>}
+        </div>
+        <Collapsible.Section open={open} className={cn(grow && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
+          <div className={cn('flex flex-col', grow && 'min-h-0 flex-1')}>{children}</div>
+        </Collapsible.Section>
+      </section>
+    </div>
   );
 }
 
@@ -233,10 +235,10 @@ function Group({ id, label, count, open, onToggle, actions, menuOpen, onContextM
   );
 }
 
-// Commits to bring in and to send out, read as one word each: a glyph as tall and as heavy as its digit
+// Commits to bring in and to send out, matched to the panel's unified icon scale
 function Counts({ behind, ahead }: { behind: number; ahead: number }) {
   const one = (Icon: typeof ArrowDown, n: number, title: string) => (
-    <span title={title} className="inline-flex items-center tabular-nums"><Icon className="size-3" strokeWidth={2.25} />{n}</span>
+    <span title={title} className="inline-flex items-center tabular-nums"><Icon className="size-icon" strokeWidth={1.5} />{n}</span>
   );
   return <span className="flex items-center gap-1">{behind > 0 && one(ArrowDown, behind, t('scm.behind', { n: behind }))}{ahead > 0 && one(ArrowUp, ahead, t('scm.ahead', { n: ahead }))}</span>;
 }
@@ -270,7 +272,7 @@ function BranchPick({ sessionId, repo, act, busy, done, className }: { sessionId
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger render={
         <button type="button" title={t('scm.checkout')} className={cn(className, 'data-[popup-open]:bg-active data-[popup-open]:text-fg-1')}>
-          {busy ? <Spin className="size-3" /> : done ? <DoneTick /> : <GitBranch className="size-3 shrink-0" strokeWidth={1.75} />}<span className="truncate">{label}{repo.dirty ? '*' : ''}</span>
+          {busy ? <Spin /> : done ? <DoneTick /> : <GitBranch className="size-icon shrink-0" strokeWidth={1.5} />}<span className="truncate">{label}{repo.dirty ? '*' : ''}</span>
         </button>} />
       <Popover.Portal><Popover.Positioner width="md" align="end"><Popover.Popup aria-label={t('scm.checkout')}>
         <Command.Root<ScmBranch & { create?: boolean }> items={items} itemToStringValue={b => b.name} inputValue={query} onInputValueChange={setQuery}>
@@ -293,7 +295,10 @@ function BranchPick({ sessionId, repo, act, busy, done, className }: { sessionId
 
 // A repository's own menu, from its row's end: what moves commits, then where else to look at the folder. Always shown:
 // hidden until hover, the column under the pane's actions stands empty on every row but the picked one
-function RepoMenu({ repo, act, terminal, busy, spinning, done, narrowSpin }: { repo: ScmRepo; act: Act; terminal: boolean; busy: boolean; spinning?: boolean; done?: boolean; narrowSpin?: boolean }) {
+function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, narrowSpin }: {
+  repo: ScmRepo; act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
+  terminal: boolean; busy: boolean; spinning?: boolean; done?: boolean; narrowSpin?: boolean;
+}) {
   const item = (Icon: typeof Check, label: string, run: () => void, trail?: number, lock = false) => (
     <DropdownMenu.Item disabled={lock && busy} onClick={run}><OptionContent icon={<Icon strokeWidth={1.5} />} trail={trail ? <span className="shrink-0 text-3 text-fg-3 tabular-nums">{trail}</span> : undefined}>{label}</OptionContent></DropdownMenu.Item>
   );
@@ -302,11 +307,11 @@ function RepoMenu({ repo, act, terminal, busy, spinning, done, narrowSpin }: { r
     <DropdownMenu.Root>
       <DropdownMenu.Trigger render={
         <IconButton size="sm" title={t('scm.more')} aria-label={t('scm.more')} className={cn('ml-0.5 shrink-0 data-[popup-open]:bg-active', END_ALIGN, PRESS)}>
-          {spinning ? <Spin className="size-3" />
+          {spinning ? <Spin />
             : done ? <DoneTick />
             : narrowSpin ? (
               <>
-                <span className="hidden @max-[15rem]/repos:inline-flex"><Spin className="size-3" /></span>
+                <span className="hidden @max-[15rem]/repos:inline-flex"><Spin /></span>
                 <Ellipsis strokeWidth={1.5} className="@max-[15rem]/repos:hidden" />
               </>
             )
@@ -314,9 +319,9 @@ function RepoMenu({ repo, act, terminal, busy, spinning, done, narrowSpin }: { r
         </IconButton>
       } />
       <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup aria-label={t('scm.more')}>
-        {item(ArrowDownToLine, t('scm.pull'), () => void act({ op: 'pull', ...at }), repo.behind, true)}
+        {item(ArrowDownToLine, t('scm.pull'), () => onPull(repo), repo.behind, true)}
         {item(ArrowUpFromLine, t('scm.push'), () => void act({ op: 'push', ...at }), repo.ahead, true)}
-        {item(RefreshCw, t('scm.sync'), () => void act({ op: 'pull', ...at }, { op: 'push', ...at }), undefined, true)}
+        {item(RefreshCw, t('scm.sync'), () => onSync(repo), undefined, true)}
         {item(CloudDownload, t('scm.fetch'), () => void act({ op: 'fetch', ...at }), undefined, true)}
         {terminal && <>
           <DropdownMenu.Separator className="my-1 h-px bg-line" />
@@ -327,9 +332,13 @@ function RepoMenu({ repo, act, terminal, busy, spinning, done, narrowSpin }: { r
   );
 }
 
-// Cap the trailing group so long branch names leave room for the repository name. Only the branch and counts
-// shrink inside the group: the menu always keeps its slot on the same line as the pane's other actions.
-function RepoRow({ sessionId, repo, depth, picked, onPick, act, terminal, busyOp, doneOp }: { sessionId: string; repo: ScmRepo; depth: number; picked: boolean; onPick: () => void; act: Act; terminal: boolean; busyOp: BusyOp | null; doneOp: DoneOp | null }) {
+// Cap the trailing group so long branch names leave room for the repository name. Only the branch shrinks inside the
+// group: the sync button and menu keep their slots so every row aligns with the pane's trailing actions.
+function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, terminal, busyOp, doneOp }: {
+  sessionId: string; repo: ScmRepo; depth: number; picked: boolean; onPick: () => void;
+  act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
+  terminal: boolean; busyOp: BusyOp | null; doneOp: DoneOp | null;
+}) {
   const Icon = repo.worktree ? Folders : BookMarked;
   const WORD = cn('inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 disabled:pointer-events-none hover:bg-active hover:text-fg-1', PRESS);
   const here = busyOp?.repo === repo.dir ? busyOp.op : undefined;
@@ -337,6 +346,7 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, terminal, busyOp
   const syncing = here === 'pull' || here === 'push' || here === 'sync' || here === 'fetch';
   const synced = doneHere === 'pull' || doneHere === 'push' || doneHere === 'sync' || doneHere === 'fetch';
   const hasCounts = repo.behind > 0 || repo.ahead > 0;
+  const canSync = hasCounts || !!repo.upstream;
   // One nested in another (a work tree too) starts under its parent's name: one icon and one gap in
   const lead: CSSProperties | undefined = depth ? { paddingLeft: `calc(${depth} * (var(--spacing-icon) + var(--spacing-gap-half)) + var(--spacing-gap-half) + 2px)` } : undefined;
   return (
@@ -346,13 +356,13 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, terminal, busyOp
       trailing={
         <span className="flex min-w-0 items-center" onClick={e => e.stopPropagation()}>
           <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden @max-[12.5rem]/repos:hidden')} />
-          {hasCounts && (
-            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} onClick={() => void act({ op: 'pull', repo: repo.dir }, { op: 'push', repo: repo.dir })} className={cn(WORD, 'relative overflow-hidden @max-[15rem]/repos:hidden', syncing && 'bg-active text-fg-1')}>
-              <span className={cn('inline-flex items-center transition-opacity', syncing && 'opacity-0')}><Counts behind={repo.behind} ahead={repo.ahead} /></span>
-              {syncing && <span className="absolute inset-0 flex items-center justify-center"><Spin className="size-3" /></span>}
+          {canSync && (
+            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 @max-[15rem]/repos:hidden', syncing && 'bg-active text-fg-1')}>
+              {syncing ? <Spin /> : synced ? <DoneTick /> : <RefreshCw className="size-icon shrink-0" strokeWidth={1.5} />}
+              {hasCounts && <Counts behind={repo.behind} ahead={repo.ahead} />}
             </button>
           )}
-          <RepoMenu repo={repo} act={act} terminal={terminal} busy={busyOp !== null} spinning={syncing && !hasCounts} done={synced} narrowSpin={syncing && hasCounts} />
+          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={busyOp !== null} spinning={syncing && !canSync} done={synced && !canSync} narrowSpin={syncing && canSync} />
         </span>
       }>
       <span className="min-w-0 truncate">{repo.name}</span>
@@ -376,7 +386,7 @@ function RowEnd({ mark, dir, staged, paths, acts }: { mark?: ScmMark; dir?: bool
     <span className="flex shrink-0 items-center gap-0.5">
       {/* Room only under the pointer: a narrow column keeps the names whole at rest */}
       <span className="hidden items-center gap-0.5 group-hover/row:flex focus-within:flex" onClick={e => e.stopPropagation()}>
-        {!staged && <IconButton size="sm" className={PRESS} title={t('scm.discard')} aria-label={t('scm.discard')} onClick={() => acts.discard(paths)}><Undo2 strokeWidth={1.5} /></IconButton>}
+        {!staged && mark !== 'C' && <IconButton size="sm" className={PRESS} title={t('scm.discard')} aria-label={t('scm.discard')} onClick={() => acts.discard(paths)}><Undo2 strokeWidth={1.5} /></IconButton>}
         <IconButton size="sm" className={PRESS} title={staged ? t('scm.unstage') : t('scm.stage')} aria-label={staged ? t('scm.unstage') : t('scm.stage')} onClick={() => (staged ? acts.unstage(paths) : acts.stage(paths))}>
           {staged ? <Minus strokeWidth={1.5} /> : <Plus strokeWidth={1.5} />}
         </IconButton>
@@ -532,21 +542,30 @@ function sides(commits: ScmCommit[], repo: ScmRepo): { local: Set<string>; incom
 }
 
 // The commit button's other ways, from its arrow
-function CommitMenu({ disabled, onPick }: { disabled: boolean; onPick: (mode: 'commit' | 'push' | 'sync' | 'amend') => void }) {
-  const item = (Icon: typeof Check, label: string, mode: 'commit' | 'push' | 'sync' | 'amend', off = disabled) => (
-    <DropdownMenu.Item disabled={off} onClick={() => onPick(mode)}><OptionContent icon={<Icon strokeWidth={1.5} />}>{label}</OptionContent></DropdownMenu.Item>
+function CommitMenu({ disabled, busy, onPick, onRemote }: {
+  disabled: boolean; busy: boolean;
+  onPick: (mode: 'commit' | 'push' | 'sync' | 'amend') => void;
+  onRemote?: (op: 'pull' | 'push' | 'sync') => void;
+}) {
+  const item = (Icon: typeof Check, label: string, run: () => void, off = disabled) => (
+    <DropdownMenu.Item disabled={off} onClick={run}><OptionContent icon={<Icon strokeWidth={1.5} />}>{label}</OptionContent></DropdownMenu.Item>
   );
   return (
     <DropdownMenu.Root>
-      <DropdownMenu.Trigger render={<Button variant="primary" aria-label={t('scm.commitMore')} title={t('scm.commitMore')} className={cn('group/chip -ml-px w-ctl justify-center rounded-l-none px-0 data-[popup-open]:bg-active', PRESS)} />}>
+      <DropdownMenu.Trigger render={<Button variant="primary" disabled={busy} aria-label={t('scm.commitMore')} title={t('scm.commitMore')} className={cn('group/chip -ml-px w-ctl justify-center rounded-l-none px-0 data-[popup-open]:bg-active', PRESS)} />}>
         <ChevronDown strokeWidth={1.5} className={cn('size-icon', CARET_TURN)} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup aria-label={t('scm.commitMore')}>
-        {item(Check, t('scm.commit'), 'commit')}
-        {item(ArrowUp, t('scm.commitPush'), 'push')}
-        {item(RefreshCw, t('scm.commitSync'), 'sync')}
+        {item(Check, t('scm.commit'), () => onPick('commit'))}
+        {item(ArrowUp, t('scm.commitPush'), () => onPick('push'))}
+        {item(RefreshCw, t('scm.commitSync'), () => onPick('sync'))}
+        {onRemote && <>
+          <DropdownMenu.Separator className="my-1 h-px bg-line" />
+          {item(ArrowDownToLine, t('scm.pull'), () => onRemote('pull'), busy)}
+          {item(ArrowUpFromLine, t('scm.push'), () => onRemote('push'), busy)}
+        </>}
         <DropdownMenu.Separator className="my-1 h-px bg-line" />
-        {item(Pencil, t('scm.amend'), 'amend', false)}
+        {item(Pencil, t('scm.amend'), () => onPick('amend'), busy)}
       </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
@@ -621,7 +640,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const [expandedCommits, setExpandedCommits] = useState<Set<string>>(() => new Set());
   const [commitFiles, setCommitFiles] = useState<Map<string, ScmChange[]>>(() => new Map(memory.commitFiles));
   const [loadingCommits, setLoadingCommits] = useState<Set<string>>(() => new Set());
-  const [fold, setFold] = useState({ work: true, staged: true, changes: true, graph: false });
+  const [fold, setFold] = useState({ repos: true, work: true, conflicts: true, staged: true, changes: true, graph: true });
   const flip = (key: keyof typeof fold) => setFold(f => ({ ...f, [key]: !f[key] }));
   const [text, setText] = useState(() => (cur ? memory.drafts.get(cur.dir) ?? '' : ''));
   const [busyOp, setBusyOp] = useState<BusyOp | null>(null);
@@ -636,6 +655,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   }, []);
   const [mine, setMine] = useState<ProjectChange[]>(() => lastRead.changes.get(sessionId) ?? []);
   const [asking, setAsking] = useState<string[] | undefined>();
+  const [diverged, setDiverged] = useState<ScmRepo>();
   // Cross-fade only when toggling tree vs list view, never on first paint, unrelated toggles, or repo switches
   const [viewSwitched, setViewSwitched] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -645,8 +665,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   // prefetch in a folded graph need not mount any of the commit rows.
   const graph = curDir && fold.graph ? graphOf(root, curDir).page : drawnGraph?.dir === curDir ? drawnGraph : undefined;
   const commits = graph?.commits;
-  const live = useRef({ sessionId, curDir, graph: fold.graph });
-  live.current = { sessionId, curDir, graph: fold.graph };
+  const live = useRef({ sessionId, curDir, graph: fold.graph, repos });
+  live.current = { sessionId, curDir, graph: fold.graph, repos };
 
   // A status answers for the repository's row too: its branch, its counts and its star
   const take = useCallback((next: ScmStatus) => {
@@ -746,6 +766,18 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       for (const one of then ? [ask, then] : [ask]) {
         const r = await project.scm(live.current.sessionId, one);
         if (r.error) {
+          if (repo && (one.op === 'pull' || one.op === 'push') && isDivergedError(r.error)) {
+            const match = live.current.repos?.find(x => x.dir === repo);
+            if (match) setDiverged(match);
+            void project.scm(live.current.sessionId, { op: 'fetch', repo }).then(fr => {
+              if (fr.status) {
+                take(fr.status);
+                setDiverged(d => (d?.dir === repo ? { ...d, ...fr.status!.repo } : d));
+              }
+              void load(true);
+            });
+            return false;
+          }
           pushShellToast({ type: 'toast', level: 'error', text: r.error === 'timeout' ? t('scm.timeout') : r.error });
           void load(true);
           return false;
@@ -766,6 +798,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   }, [load, loadLog, take, onChanged]);
 
   const staged = status?.staged ?? [], changes = status?.changes ?? [];
+  const conflicts = useMemo(() => changes.filter(c => c.mark === 'C'), [changes]);
+  const unstaged = useMemo(() => changes.filter(c => c.mark !== 'C'), [changes]);
   const both = useMemo(() => {
     if (!staged.length || !changes.length) return new Set<string>();
     const s = new Set(staged.map(c => c.path));
@@ -785,7 +819,32 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     if (!(await act(ask))) return;
     write('');
     if (mode === 'push') void act({ op: 'push', ...at });
-    else if (mode === 'sync') void act({ op: 'pull', ...at }, { op: 'push', ...at });
+    else if (mode === 'sync') {
+      const latest = live.current.repos?.find(x => x.dir === at.repo);
+      if (isRepoDiverged(latest)) setDiverged(latest);
+      else void act({ op: 'pull', ...at }, { op: 'push', ...at });
+    }
+  };
+  const pullRepo = useCallback((r: ScmRepo) => {
+    if (isRepoDiverged(r)) { setDiverged(r); return; }
+    void act({ op: 'pull', repo: r.dir });
+  }, [act]);
+  const syncRepo = useCallback((r: ScmRepo) => {
+    if (isRepoDiverged(r)) { setDiverged(r); return; }
+    if (r.behind > 0 && r.ahead === 0) void act({ op: 'pull', repo: r.dir });
+    else void act({ op: 'pull', repo: r.dir }, { op: 'push', repo: r.dir });
+  }, [act]);
+  const repoLabel = (r: ScmRepo) => (r.dir === (parseRemoteFolder(root)?.path ?? root) ? r.name : `${r.name} (${r.dir})`);
+  const askDiverged = (r: ScmRepo) => {
+    setDiverged(undefined);
+    const branch = r.branch ?? r.head ?? 'HEAD';
+    const upstream = r.upstream ?? 'upstream';
+    const counts = syncCountLabel(r.behind, r.ahead) || '↓ ↑';
+    handoffToAgent(sessionId, t('scm.divergedPrompt', { repo: repoLabel(r), branch, upstream, counts }));
+  };
+  const askConflicts = (r: ScmRepo, list: ScmChange[]) => {
+    const files = list.slice(0, 8).map(f => f.path).join(', ') + (list.length > 8 ? ` (+${list.length - 8})` : '');
+    handoffToAgent(sessionId, t('scm.resolveConflictsPrompt', { repo: repoLabel(r), files }));
   };
   const generating = busyOp?.op === 'commitMessage' && busyOp.repo === curDir;
   const generateMessage = async () => {
@@ -809,7 +868,13 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       setBusyOp(null);
     }
   };
-  const canCommit = !busy && !!text.trim() && staged.length + changes.length > 0;
+  const hasWork = staged.length + changes.length > 0;
+  const curRepo = cur && status?.repo.dir === cur.dir ? { ...cur, ...status.repo } : cur;
+  const canCommit = !busy && !!text.trim() && hasWork;
+  // When the working tree is clean and commits are waiting to pull or push, offer Sync directly on the primary button (VS Code style)
+  const syncPrimary = !hasWork && !!curRepo && (curRepo.behind > 0 || curRepo.ahead > 0);
+  const syncingPrimary = syncPrimary && busyOp?.repo === curRepo.dir && (busyOp.op === 'sync' || busyOp.op === 'pull' || busyOp.op === 'push');
+  const syncedPrimary = syncPrimary && doneOp?.repo === curRepo.dir && (doneOp.op === 'sync' || doneOp.op === 'pull' || doneOp.op === 'push');
   const repoFilePath = useCallback((rel: string) => {
     const dir = curDir ?? '';
     const base = parseRemoteFolder(root)?.path ?? root;
@@ -859,7 +924,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     const dir = (curDir ?? '').replace(/[\\/]+$/, '');
     return rel ? `${dir}/${rel}` : dir;
   }, [curDir]);
-  const graphGrows = !fold.work && fold.graph;
+  const workClean = !!status && !status.cut && !staged.length && !changes.length;
+  const graphGrows = fold.graph && (!fold.work || workClean);
   const acts: RowActs = useMemo(() => {
     const dir = curDir ?? '';
     return {
@@ -949,6 +1015,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const messageLabel = t('scm.messageLabel');
   const locale = getLocale();
   const ago = useMemo(() => commitClock(locale), [locale]);
+  const fullDate = useMemo(() => commitFullDate(locale), [locale]);
 
   return (
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
@@ -956,232 +1023,159 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
         className={cn('absolute inset-0 flex flex-col pt-[var(--tree-top,var(--spacing-gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
     }>
-      {repos === undefined && <div className={SIDES}><EmptyRow>
+      {repos === undefined && <div className={cn('pt-gap-half', SIDES)}><EmptyRow>
         {reposError ? <><span className="truncate">{reposError === 'timeout' ? t('scm.timeout') : reposError}</span>
           <button type="button" onClick={refresh}>{t('common.retry')}</button></>
           : <span role="status">{nameOf(root)} · {t('settings.loading')}</span>}
       </EmptyRow></div>}
       {/* No repository here: the session's own changes are still worth the tab */}
       {repos && !repos.length && (
-        <div className={cn('flex min-h-0 flex-1 flex-col', SIDES)}>
+        <div className={cn('flex min-h-0 flex-1 flex-col pt-gap-half', SIDES)}>
           {/* Untitled, as the repositories are: rows open the tab, not bare words over nothing */}
           {mine.length > 0
             ? <div ref={fadeList} style={EDGE} className="list-fade scroll-thin min-h-0 flex-1 overflow-auto pb-gap"><SessionChanges changes={mine} root={root} active={active} review={review} onOpen={onOpen} /></div>
             : <EmptyRow>{t('scm.noRepo')}</EmptyRow>}
         </div>
       )}
-      {/* Untitled, the repositories open the tab as rows: the first thing under the tabs is a box (the picked row's fill),
-          as the filter is in the Files tab. A folder with one repository keeps its row: the branch and the menu live there */}
+      {/* Repositories module: shows the project's repositories, nested repos and worktrees */}
       {!!repos?.length && (
-        <div className={cn('shrink-0', SIDES)}>
-          <div role="tree" aria-label={t('scm.repos')} className={cn('@container/repos scroll-thin', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
-            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
+        <Pane label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
+          <div role="tree" aria-label={t('scm.repos')} className={cn('@container/repos scroll-thin pb-gap', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
+            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
           </div>
-          {/* The Pane title row below centres 12px glyphs in --row, adding ~7px optical slack above its ink; mt-gap balances the solid row edge above the rule against that slack below it. */}
-          <div role="presentation" className={cn(RULE, 'mt-gap')} />
-        </div>
+        </Pane>
       )}
-      {/* The picked repository's work: the pane shows one repository at a time, so it is titled for what it holds. The
-          message and the commit, then the changes in two groups */}
+      {/* The picked repository's working tree: commit form, then staged and unstaged changes */}
       {cur && (
-        <div className={cn('flex min-h-0 flex-col', !graphGrows && 'flex-1', SIDES)}>
-          {/* Put the list's scrollbar in the side inset, beyond the shared edge of the form and row fills. */}
-          <Pane label={t('scm.changes')} open={fold.work} onToggle={() => flip('work')} grow={!graphGrows} bodyClassName="-mr-(--scrollbar-thin)"
-            actions={<>
-              <IconButton size="sm" className={cn(SECTION_ICON, PRESS, 'text-fg-3')} title={tree ? t('scm.viewList') : t('scm.viewTree')} aria-label={tree ? t('scm.viewList') : t('scm.viewTree')} onClick={() => { setViewSwitched(true); panel.setScmTree(!tree); }}>
-                <span key={tree ? 'list' : 'tree'} className={cn('inline-flex', viewSwitched && 'fade-in')}>{tree ? <List strokeWidth={1.5} /> : <ListTree strokeWidth={1.5} />}</span>
+        <Pane label={t('scm.changes')} count={staged.length + changes.length} open={fold.work} onToggle={() => flip('work')} grow={fold.work && !graphGrows} ruled bodyClassName="-mr-(--scrollbar-thin)"
+          actions={<>
+            <IconButton size="sm" className={cn(PRESS, 'text-fg-2')} title={tree ? t('scm.viewList') : t('scm.viewTree')} aria-label={tree ? t('scm.viewList') : t('scm.viewTree')} onClick={() => { setViewSwitched(true); panel.setScmTree(!tree); }}>
+              <span key={tree ? 'list' : 'tree'} className={cn('inline-flex', viewSwitched && 'fade-in')}>{tree ? <List strokeWidth={1.5} /> : <ListTree strokeWidth={1.5} />}</span>
+            </IconButton>
+            <IconButton size="sm" className={cn(PRESS, END_ALIGN, 'text-fg-2')} title={t('common.refresh')} aria-label={t('common.refresh')} onClick={refresh}>
+              <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RotateCw strokeWidth={1.5} /></span>
+            </IconButton>
+          </>}>
+          {/* Keep the form and rows aligned to the pane's width while the scroller sits in the trailing gutter */}
+          <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pb-gap">
+            <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
+              {/* Keep the empty field one line at any width; only the draft can grow it. */}
+              <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false}
+                placeholder={messageLabel} aria-label={messageLabel} title={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })}
+                onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
+                className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', generating && 'opacity-50')} />
+              <IconButton size="sm" disabled={busy || !(staged.length + changes.length)}
+                title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
+                aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
+                onClick={() => void generateMessage()}
+                className={cn(PRESS, 'my-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] mr-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] shrink-0 rounded-sm text-fg-2 hover:text-fg-1')}>
+                {generating ? <Spin /> : <WandSparkles strokeWidth={1.5} />}
               </IconButton>
-              <IconButton size="sm" className={cn(SECTION_ICON, PRESS, END_ALIGN, 'text-fg-3')} title={t('common.refresh')} aria-label={t('common.refresh')} onClick={refresh}>
-                <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RefreshCw strokeWidth={1.5} /></span>
-              </IconButton>
-            </>}>
-            {/* The title row's action boxes nearly fill --row, so pt-chip-gap keeps their hover fill off the message box by the
-                same step that binds message + commit into one form (gap-chip-gap); pb-gap separates the form from the file list below. */}
-            <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pt-chip-gap pb-gap">
-              <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
-                {/* Keep the empty field one line at any width; only the draft can grow it. */}
-                <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false}
-                  placeholder={messageLabel} aria-label={messageLabel} title={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })}
-                  onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
-                  className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', generating && 'opacity-50')} />
-                <IconButton size="sm" disabled={busy || !(staged.length + changes.length)}
-                  title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
-                  aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
-                  onClick={() => void generateMessage()}
-                  className={cn(SECTION_ICON, PRESS, 'my-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] mr-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] shrink-0 rounded-sm text-fg-3 hover:text-fg-1')}>
-                  {generating ? <Spin className="size-3" /> : <WandSparkles strokeWidth={1.5} />}
-                </IconButton>
-              </div>
-              <div className="flex items-stretch">
-                <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
-                  {busyOp?.op === 'commit' ? <Spin /> : <Check strokeWidth={1.75} className="size-icon" />}{t('scm.commit')}
+            </div>
+            <div className="flex items-stretch">
+              {syncPrimary ? (
+                <Button variant="primary" disabled={busy} title={t('scm.sync')} onClick={() => syncRepo(curRepo)} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
+                  {syncingPrimary ? <Spin /> : syncedPrimary ? <DoneTick /> : <RefreshCw strokeWidth={1.5} className="size-icon" />}
+                  {t('scm.sync')}
+                  <Counts behind={curRepo.behind} ahead={curRepo.ahead} />
                 </Button>
-                <CommitMenu disabled={!canCommit} onPick={mode => void commit(mode)} />
-              </div>
+              ) : (
+                <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
+                  {busyOp?.op === 'commit' ? <Spin /> : <Check strokeWidth={1.5} className="size-icon" />}{t('scm.commit')}
+                </Button>
+              )}
+              <CommitMenu disabled={!canCommit} busy={busy} onPick={mode => void commit(mode)}
+                onRemote={curRepo && (syncPrimary || curRepo.upstream) ? op => {
+                  if (op === 'sync') syncRepo(curRepo);
+                  else if (op === 'pull') pullRepo(curRepo);
+                  else void act({ op, repo: curRepo.dir });
+                } : undefined} />
             </div>
-            <div key={`list:${listScope}`} ref={fadeList} data-scm-scroll style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
-              <ScmFlip scope={listScope} layout={listLayout}>
-                {staged.length > 0 && (
-                  <Group id="staged" label={t('scm.staged')} count={staged.length} open={fold.staged} onToggle={() => flip('staged')}
-                    menuOpen={ctxKey === 'group:staged'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:staged', staged: true })}
-                    actions={<IconButton size="sm" className={PRESS} title={t('scm.unstageAll')} aria-label={t('scm.unstageAll')} onClick={() => acts.unstage([])}><Minus strokeWidth={1.5} /></IconButton>}>
-                    <Changes changes={staged} staged label={t('scm.staged')} acts={acts} both={both} />
-                  </Group>
-                )}
-                {changes.length > 0 && (
-                  <Group id="changes" label={t('scm.unstaged')} count={changes.length} open={fold.changes} onToggle={() => flip('changes')}
-                    menuOpen={ctxKey === 'group:changes'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:changes', staged: false })}
-                    actions={<>
-                      <IconButton size="sm" className={PRESS} title={t('scm.discardAll')} aria-label={t('scm.discardAll')} onClick={() => setAsking([])}><Undo2 strokeWidth={1.5} /></IconButton>
-                      <IconButton size="sm" className={PRESS} title={t('scm.stageAll')} aria-label={t('scm.stageAll')} onClick={() => acts.stage([])}><Plus strokeWidth={1.5} /></IconButton>
-                    </>}>
-                    <Changes changes={changes} staged={false} label={t('scm.unstaged')} acts={acts} both={both} />
-                  </Group>
-                )}
-                {status?.cut && <div style={stylesAt(0).row} className="flex min-h-row items-center text-3 text-fg-3">{t('scm.cut')}</div>}
-                {/* A clean work tree still answers in the list, or the view switch above seems to do nothing */}
-                {status && !status.cut && !staged.length && !changes.length && <EmptyRow>{t('scm.clean')}</EmptyRow>}
-              </ScmFlip>
-            </div>
-          </Pane>
-        </div>
+          </div>
+          <div key={`list:${listScope}`} ref={fadeList} data-scm-scroll style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
+            <ScmFlip scope={listScope} layout={listLayout}>
+              {conflicts.length > 0 && curRepo && (
+                <Group id="conflicts" label={t('scm.conflicts')} count={conflicts.length} open={fold.conflicts} onToggle={() => flip('conflicts')}
+                  actions={<IconButton size="sm" className={PRESS} title={t('scm.resolveConflicts')} aria-label={t('scm.resolveConflicts')} onClick={() => askConflicts(curRepo, conflicts)}><WandSparkles strokeWidth={1.5} /></IconButton>}>
+                  <Changes changes={conflicts} staged={false} label={t('scm.conflicts')} acts={acts} both={both} />
+                </Group>
+              )}
+              {staged.length > 0 && (
+                <Group id="staged" label={t('scm.staged')} count={staged.length} open={fold.staged} onToggle={() => flip('staged')}
+                  menuOpen={ctxKey === 'group:staged'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:staged', staged: true })}
+                  actions={<IconButton size="sm" className={PRESS} title={t('scm.unstageAll')} aria-label={t('scm.unstageAll')} onClick={() => acts.unstage([])}><Minus strokeWidth={1.5} /></IconButton>}>
+                  <Changes changes={staged} staged label={t('scm.staged')} acts={acts} both={both} />
+                </Group>
+              )}
+              {unstaged.length > 0 && (
+                <Group id="changes" label={t('scm.unstaged')} count={unstaged.length} open={fold.changes} onToggle={() => flip('changes')}
+                  menuOpen={ctxKey === 'group:changes'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:changes', staged: false })}
+                  actions={<>
+                    <IconButton size="sm" className={PRESS} title={t('scm.discardAll')} aria-label={t('scm.discardAll')} onClick={() => setAsking([])}><Undo2 strokeWidth={1.5} /></IconButton>
+                    <IconButton size="sm" className={PRESS} title={t('scm.stageAll')} aria-label={t('scm.stageAll')} onClick={() => acts.stage([])}><Plus strokeWidth={1.5} /></IconButton>
+                  </>}>
+                  <Changes changes={unstaged} staged={false} label={t('scm.unstaged')} acts={acts} both={both} />
+                </Group>
+              )}
+              {status?.cut && <div style={stylesAt(0).row} className="flex min-h-row items-center text-3 text-fg-3">{t('scm.cut')}</div>}
+              {/* A clean work tree still answers in the list, or the view switch above seems to do nothing */}
+              {status && !status.cut && !staged.length && !changes.length && <EmptyRow>{t('scm.clean')}</EmptyRow>}
+            </ScmFlip>
+          </div>
+        </Pane>
       )}
-      {/* The graph stays at the foot, folded until asked for, under a rule that fades at both ends */}
+      {/* Commit history module with multi-lane branch graph */}
       {cur && (
-        <div className={cn('flex min-h-0 flex-col pb-gap-half', graphGrows ? 'flex-1' : 'shrink-0', SIDES)}>
-          <div role="presentation" className={RULE} />
-          <Pane label={t('scm.graph')} open={fold.graph} onToggle={() => flip('graph')} grow={graphGrows}
-            actions={<>
-              <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => void act({ op: 'pull', repo: cur.dir })} className={cn(SECTION_ICON, PRESS, 'text-fg-3 @max-[11rem]/pane:hidden')}>
-                {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <Spin className="size-3" /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
-              </IconButton>
-              <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(SECTION_ICON, PRESS, END_ALIGN, 'text-fg-3 @max-[11rem]/pane:hidden')}>
-                {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <Spin className="size-3" /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
-              </IconButton>
-            </>}>
-            <div key={cur.dir} ref={fadeGraph} style={EDGE} role="tree" aria-label={t('scm.graph')}
-              className={cn(
-                '@container/graph list-fade scroll-thin overflow-auto',
-                // Opening a commit grows its files inside the scroller, never the whole graph upwards into Changes.
-                graphGrows ? 'min-h-0 flex-1' : 'h-[calc(8*var(--row))] shrink-0',
-              )}>
-              {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
-                <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
-                <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>
-              </> : <span role="status">{[cur.branch ?? cur.head, t('attach.loading')].filter(Boolean).join(' · ')}</span>}</EmptyRow>}
-              {commits?.map((c, i) => {
-                const incoming = side?.incoming.has(c.hash), local = side?.local.has(c.hash);
-                const cacheKey = `${cur.dir}\0${c.hash}`;
-                const expanded = expandedCommits.has(c.hash);
-                const files = commitFiles.get(cacheKey) ?? memory.commitFiles.get(cacheKey);
-                const isLoading = loadingCommits.has(cacheKey);
-                const hasBody = expanded && (files !== undefined || isLoading);
-                const commitReviewActive = activeCommit?.repo === cur.dir && activeCommit?.hash === c.hash && activeCommit.file === undefined;
-                const isLast = i === commits.length - 1;
-                return (
-                  <div key={c.hash} data-commit role="treeitem" aria-expanded={expanded}>
-                    <div
-                      tabIndex={0}
-                      role="button"
-                      aria-expanded={expanded}
-                      aria-selected={commitReviewActive || undefined}
-                      title={`${c.short} ${c.author}\n${c.subject}`}
-                      onClick={() => toggleCommit(c)}
-                      onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleCommit(c); } }}
-                      className={cn(
-                        'tree-row group/commit flex min-h-row cursor-pointer items-center gap-1.5 rounded-md pr-2 pl-2 outline-none focus-visible:ring-1 focus-visible:ring-focus hover:text-fg-1',
-                        (expanded || commitReviewActive) && 'text-fg-1',
-                      )}>
-                      {/* The commit's dot stands in the icon column, the line through it joins the rows */}
-                      <span className="relative flex w-icon shrink-0 justify-center self-stretch">
-                        <i className={cn('absolute left-1/2 w-px -translate-x-1/2 bg-line-strong',
-                          i === 0 ? (commits.length === 1 && !hasBody ? 'hidden' : 'top-1/2 bottom-0')
-                          : (isLast && !hasBody) ? 'top-0 bottom-1/2'
-                          : 'inset-y-0')} />
-                        <i className={cn('relative my-auto size-[7px] rounded-full transition-colors',
-                          incoming ? 'border-[1.5px] border-info bg-(--panel-bg)'
-                          : local ? 'border-[1.5px] border-fg-2 bg-(--panel-bg)'
-                          : expanded ? 'bg-fg-1' : 'bg-fg-3')} />
-                      </span>
-                      <span className={cn('min-w-0 truncate', incoming || local || expanded ? 'text-fg-1' : 'text-fg-2')}>{c.subject}</span>
-                      <span className="flex-1" />
-                      {c.refs?.slice(0, 2).map(r => <span key={r} className="max-w-[12ch] shrink-0 truncate rounded-sm bg-chip px-1 text-3 text-fg-2 @max-[17rem]/graph:hidden">{r}</span>)}
-                      {isLoading && <Spin className="size-3 text-fg-3" />}
-                      {!isLoading && onOpenCommitReview && (
-                        <span className="hidden shrink-0 items-center group-hover/commit:flex focus-within:flex" onClick={e => e.stopPropagation()}>
-                          <IconButton size="sm" className={PRESS} title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
-                            onClick={() => onOpenCommitReview({ repo: cur.dir, hash: c.hash, short: c.short, subject: c.subject })}>
-                            <FileDiff strokeWidth={1.5} />
-                          </IconButton>
-                        </span>
-                      )}
-                      <span className="shrink-0 text-3 text-fg-3 tabular-nums @max-[12rem]/graph:hidden">{ago(c.time)}</span>
-                    </div>
-                    <Fold open={hasBody} rows="[data-commit-file]">
-                      <div className="relative">
-                        <i aria-hidden style={COMMIT_RAIL_LEFT}
-                          className={cn('pointer-events-none absolute z-[1] w-px -translate-x-1/2 bg-line-strong', isLast ? 'top-0 bottom-2 opacity-60' : 'inset-y-0')} />
-                        {isLoading && <Row role="status" style={COMMIT_FILE_LEAD} className="text-3 text-fg-3">{t('attach.loading')}</Row>}
-                        {files && !files.length && (
-                          <div data-commit-file style={COMMIT_FILE_LEAD} className="flex min-h-row items-center pr-2 text-3 text-fg-3">
-                            {t('scm.noCommitChanges')}
-                          </div>
-                        )}
-                        {files?.map(f => {
-                          const fileActive = activeCommit?.repo === cur.dir && activeCommit?.hash === c.hash && activeCommit?.file === f.path;
-                          const mkey = `commitFile:${c.hash}:${f.path}`;
-                          return (
-                            <Row key={f.path} role="treeitem" data-commit-file data-scm-menu="" data-menu-open={ctxKey === mkey || undefined} aria-selected={fileActive || undefined}
-                              title={f.from ? `${f.from} → ${f.path}` : f.path}
-                              onClick={() => openCommitFile(c, f)}
-                              onContextMenu={() => setCtxMenu({ kind: 'commitFile', key: mkey, commit: c, change: f })}
-                              style={COMMIT_FILE_LEAD}
-                              className={cn(TREE_ROW, 'pr-0', fileActive ? 'text-fg-1' : 'hover:text-fg-1')}
-                              lead={<FileGlyph name={f.path} />}
-                              trailing={
-                                <span className="flex shrink-0 items-center gap-0.5">
-                                  {f.mark !== 'D' && (
-                                    <span className="hidden items-center gap-0.5 group-hover/row:flex focus-within:flex" onClick={e => e.stopPropagation()}>
-                                      <IconButton size="sm" className={PRESS} title={t('scm.openFile')} aria-label={t('scm.openFile')}
-                                        onClick={() => onOpen(repoFilePath(f.path))}>
-                                        <FileText strokeWidth={1.5} />
-                                      </IconButton>
-                                    </span>
-                                  )}
-                                  <span className={CHANGE_END}><span className={MARK_TEXT[tone(f.mark)]}>{f.mark}</span></span>
-                                </span>
-                              }>
-                              <span className={cn('min-w-0 truncate', f.mark === 'D' && 'line-through')}>{nameOf(f.path)}</span>
-                              <span className="min-w-0 flex-1 truncate text-3 text-fg-3 @max-sm/graph:hidden" dir="rtl"><bdi>{dirOf(f.path)}</bdi></span>
-                            </Row>
-                          );
-                        })}
-                      </div>
-                    </Fold>
-                  </div>
-                );
-              })}
-              {commits && !commits.length && <EmptyRow>{t('scm.noCommits')}</EmptyRow>}
-            </div>
-          </Pane>
-        </div>
+        <Pane label={t('scm.graph')} open={fold.graph} onToggle={() => flip('graph')} grow={graphGrows} ruled
+          actions={<>
+            <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className={cn(PRESS, 'text-fg-2')}>
+              {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <Spin /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
+            </IconButton>
+            <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(PRESS, END_ALIGN, 'text-fg-2')}>
+              {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <Spin /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
+            </IconButton>
+          </>}>
+          <div key={cur.dir} ref={fadeGraph} style={EDGE} role="tree" aria-label={t('scm.graph')}
+            className={cn(
+              '@container/graph list-fade scroll-thin overflow-auto pb-gap',
+              // Opening a commit grows its files inside the scroller, never the whole history upwards into Changes.
+              graphGrows ? 'min-h-0 flex-1' : 'h-[calc(9*var(--row))] shrink-0',
+            )}>
+            {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
+              <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
+              <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>
+            </> : <span role="status">{[cur.branch ?? cur.head, t('attach.loading')].filter(Boolean).join(' · ')}</span>}</EmptyRow>}
+            {commits && commits.length > 0 && (
+              <CommitHistoryList
+                commits={commits}
+                repo={cur}
+                side={side}
+                expandedCommits={expandedCommits}
+                commitFiles={commitFiles}
+                memoryCommitFiles={memory.commitFiles}
+                loadingCommits={loadingCommits}
+                activeCommit={activeCommit}
+                ctxKey={ctxKey}
+                ago={ago}
+                fullDate={fullDate}
+                onToggleCommit={toggleCommit}
+                onOpenCommitFile={openCommitFile}
+                onOpenCommitReview={onOpenCommitReview}
+                onOpenWorkFile={rel => onOpen(repoFilePath(rel))}
+                onFileContextMenu={(key, commit, change) => setCtxMenu({ kind: 'commitFile', key, commit, change })}
+              />
+            )}
+            {commits && !commits.length && <EmptyRow>{t('scm.noCommits')}</EmptyRow>}
+          </div>
+        </Pane>
       )}
       {/* Putting a tracked file back cannot be undone: asked first, with how many files it takes */}
       {asking && (
-        <Dialog.Root open onOpenChange={open => { if (!open) setAsking(undefined); }} modal>
-          <Dialog.Portal>
-            <Dialog.Popup onScrimClick={() => setAsking(undefined)} className="absolute inset-0 z-40 flex items-center justify-center bg-scrim p-pad">
-              <div className="flex w-full max-w-(--confirm-w,22rem) flex-col gap-gap rounded-lg border border-line bg-bg-1 p-pad shadow-pop">
-                <Dialog.Title className="m-0 text-2 font-medium text-fg-1">{t('scm.discardTitle')}</Dialog.Title>
-                <Dialog.Description className="m-0 text-2 text-fg-2">{t('scm.discardBody', { n: asking.length || changes.length })}</Dialog.Description>
-                <div className="flex justify-end gap-gap-half">
-                  <Button onClick={() => setAsking(undefined)}>{t('common.cancel')}</Button>
-                  <Button variant="primary" onClick={() => { const paths = asking; setAsking(undefined); if (curDir) void act({ op: 'discard', repo: curDir, paths }); }}>{t('scm.discardConfirm')}</Button>
-                </div>
-              </div>
-            </Dialog.Popup>
-          </Dialog.Portal>
-        </Dialog.Root>
+        <DiscardDialog count={asking.length || unstaged.length} onClose={() => setAsking(undefined)}
+          onConfirm={() => { const paths = asking; setAsking(undefined); if (curDir) void act({ op: 'discard', repo: curDir, paths }); }} />
+      )}
+      {diverged && (
+        <DivergedDialog repo={diverged} onClose={() => setDiverged(undefined)} onAskAgent={() => askDiverged(diverged)} />
       )}
     </ContextMenu.Trigger>
     <DropdownMenu.Portal><DropdownMenu.Positioner className="w-max min-w-pop-sm" collisionAvoidance={contextMenuCollision}><DropdownMenu.Popup finalFocus={false} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()} onContextMenu={e => e.stopPropagation()}>
