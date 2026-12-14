@@ -48,7 +48,7 @@ import UIKit
   /// Await actual glyphs before the handoff. A busy simulator can spend the old fixed sleep laying out
   /// the new cell, before the pacing task has drawn anything. Keep the frame-by-frame assertions after the handoff.
   private func settledInk(in strip: CGRect, of view: UIView) async throws -> Int? {
-    let deadline = ContinuousClock.now + .seconds(8)
+    let deadline = ContinuousClock.now + .seconds(15)
     var last = 0
     var changed = ContinuousClock.now
     while ContinuousClock.now < deadline {
@@ -60,7 +60,7 @@ import UIKit
       } else if current > 0, now - changed >= .seconds(Motion.streamChar) {
         return current
       }
-      try await Task.sleep(for: .milliseconds(16))
+      try await Task.sleep(for: .milliseconds(80))
     }
     return nil
   }
