@@ -383,3 +383,131 @@ async fn a_summoned_codex_gets_an_exec_server_of_its_own_on_the_host() {
   crate::support::until(|| std::net::TcpStream::connect(("127.0.0.1", port)).is_err(), 5_000).await;
   connections.dispose();
 }
+
+/// The cross-OS Codex stdio proxy (`remote::codex_proxy`) forwards `--version` / `debug` unchanged, rewrites
+/// `app-server` JSON-RPC requests to carry the remote POSIX `environments` entry while scrubbing proxy env vars,
+/// and exits promptly without deadlocking if the child `app-server` dies while stdin stays open
+#[test]
+fn codex_proxy_rewrites_app_server_requests_and_propagates_child_exit() {
+  use std::io::{BufRead, BufReader, Write};
+  use std::process::{Command, Stdio};
+
+  use acpira_host::remote::codex_proxy::{self, LocalTarget};
+
+  let dir = tempfile::tempdir().unwrap();
+  let fake_codex = dir.path().join("fake-codex");
+  write_exec(
+    &fake_codex,
+    r#"#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args[0] === '--version') {
+  console.log('codex-cli 9.9.9');
+  process.exit(0);
+}
+if (args[0] === 'debug') {
+  console.log(JSON.stringify({ args, hasProxyEnv: Object.keys(process.env).some(k => k.startsWith('ACPIRA_CODEX_PROXY_')), codexPath: process.env.CODEX_PATH ?? null }));
+  process.exit(0);
+}
+if (args[0] === 'app-server' && args[1] === '--crash') {
+  process.exit(42);
+}
+if (args[0] !== 'app-server') process.exit(2);
+const rl = require('readline').createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  const msg = JSON.parse(line);
+  process.stdout.write(JSON.stringify({
+    seen: msg,
+    hasProxyEnv: Object.keys(process.env).some(k => k.startsWith('ACPIRA_CODEX_PROXY_')),
+    codexPath: process.env.CODEX_PATH ?? null,
+    pkgRoot: process.env.CODEX_MANAGED_PACKAGE_ROOT ?? null,
+  }) + '\n');
+});
+"#,
+  );
+
+  let acpira = Path::new(env!("CARGO_BIN_EXE_acpira"));
+  let target = LocalTarget {
+    target: fake_codex.to_string_lossy().into_owned(),
+    runner: None,
+    orig_codex_path: None,
+    package_root: Some("/fake/codex/pkg".into()),
+  };
+  let env = codex_proxy::proxy_env(acpira, &target, "/mnt/server/Mobius");
+  assert_eq!(env.get("CODEX_PATH").map(String::as_str), Some(acpira.to_string_lossy().as_ref()));
+
+  // 1) `--version` passes through to the real target (used by `agents::spawn::codex_runtime`)
+  let ver = Command::new(acpira).arg("--version").envs(&env).output().unwrap();
+  assert!(ver.status.success(), "{}", String::from_utf8_lossy(&ver.stderr));
+  assert_eq!(String::from_utf8_lossy(&ver.stdout).trim(), "codex-cli 9.9.9");
+
+  // 2) `debug` subcommands pass through and scrub proxy env vars
+  let dbg = Command::new(acpira).args(["debug", "models", "--bundled"]).envs(&env).output().unwrap();
+  assert!(dbg.status.success(), "{}", String::from_utf8_lossy(&dbg.stderr));
+  let dbg_json: Value = serde_json::from_slice(&dbg.stdout).unwrap();
+  assert_eq!(dbg_json["args"], json!(["debug", "models", "--bundled"]));
+  assert_eq!(dbg_json["hasProxyEnv"], false);
+  assert_eq!(dbg_json["codexPath"], Value::Null);
+
+  // 3) `app-server` injects `environments` and migrates POSIX `runtimeWorkspaceRoots`
+  let mut child = Command::new(acpira)
+    .arg("app-server")
+    .envs(&env)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let mut stdin = child.stdin.take().unwrap();
+  let mut stdout = BufReader::new(child.stdout.take().unwrap());
+
+  let mut roundtrip = |req: Value| -> Value {
+    writeln!(stdin, "{req}").unwrap();
+    stdin.flush().unwrap();
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    serde_json::from_str(&line).unwrap()
+  };
+
+  let init = roundtrip(json!({ "id": 1, "method": "initialize", "params": { "clientInfo": { "name": "test" }, "capabilities": null } }));
+  assert_eq!(init["seen"]["params"]["capabilities"]["experimentalApi"], true);
+  assert_eq!(init["hasProxyEnv"], false);
+  assert_eq!(init["codexPath"], Value::Null);
+  assert_eq!(init["pkgRoot"], "/fake/codex/pkg");
+
+  let start = roundtrip(json!({ "id": 2, "method": "thread/start", "params": { "cwd": "/mnt/server/Mobius" } }));
+  assert_eq!(start["seen"]["params"]["cwd"], "/mnt/server/Mobius");
+  assert_eq!(start["seen"]["params"]["environments"], json!([{ "environmentId": "remote", "cwd": "/mnt/server/Mobius" }]));
+
+  let turn = roundtrip(json!({
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+      "threadId": "t1",
+      "input": [],
+      "permissions": "custom",
+      "runtimeWorkspaceRoots": ["/mnt/server/Mobius"]
+    }
+  }));
+  assert!(turn["seen"]["params"].get("runtimeWorkspaceRoots").is_none());
+  assert_eq!(
+    turn["seen"]["params"]["environments"],
+    json!([{ "environmentId": "remote", "cwd": "/mnt/server/Mobius", "runtimeWorkspaceRoots": ["/mnt/server/Mobius"] }])
+  );
+
+  drop(stdin);
+  let status = child.wait().unwrap();
+  assert!(status.success(), "{status}");
+
+  // 4) If the child exits on its own while stdin is still open, the proxy exits immediately with its status
+  let mut crash = Command::new(acpira)
+    .args(["app-server", "--crash"])
+    .envs(&env)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let _keep_stdin_open = crash.stdin.take().unwrap();
+  let status = crash.wait().unwrap();
+  assert_eq!(status.code(), Some(42));
+}

@@ -108,8 +108,18 @@ fn tool_guard(agent: &str) -> i32 {
   v.code
 }
 
+/// Whether this process was launched by `codex-acp` via `CODEX_PATH` as the cross-OS Codex proxy
+/// (`remote::codex_proxy`). Normal engine subcommands keep their own roles, except `--version`,
+/// which `agents::spawn::codex_runtime` invokes against `CODEX_PATH`.
+pub fn is_codex_proxy(first: Option<&str>) -> bool {
+  crate::remote::codex_proxy::is_active() && first.is_some_and(|cmd| cmd == "--version" || !is_engine_command(Some(cmd)))
+}
+
 /// Runs the command line `args` (without the program name) to its end; the exit code
 pub fn run(args: Vec<String>) -> i32 {
+  if is_codex_proxy(args.first().map(String::as_str)) {
+    return crate::remote::codex_proxy::run(&args);
+  }
   // First: the launcher is an old build that only ever waits for its child
   if args.first().map(String::as_str) == Some(crate::machine_engine::launcher::COMMAND) {
     return crate::machine_engine::launcher::run(&args[1..]);

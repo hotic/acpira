@@ -199,9 +199,11 @@ impl AcpSession {
   ) -> anyhow::Result<Option<(acpira_shared::transcript::StrMap, Box<dyn crate::remote_seam::ExecTunnelPort>)>> {
     let Some(f) = self.remote_folder().filter(|_| self.local_run_of(agent) == Some(crate::acp::local_run::LocalRun::Exec)) else { return Ok(None) };
     let connections = self.deps.remote.clone().ok_or_else(|| anyhow::anyhow!("this engine has no SSH connections"))?;
-    let opened = connections.open_codex_exec(f.alias.clone(), binary.to_owned(), def.clone()).await?;
+    let opened = connections.open_codex_exec(f.alias.clone(), f.path.clone(), binary.to_owned(), def.clone()).await?;
     self.log(&format!("remote: {} {} runs its tools on {} through {}", def.name, opened.version, f.alias, opened.redacted_url));
-    Ok(Some(([(opened.env_key.to_owned(), opened.url)].into_iter().collect(), opened.tunnel)))
+    let mut env = opened.extra_env;
+    env.insert(opened.env_key.to_owned(), opened.url);
+    Ok(Some((env, opened.tunnel)))
   }
 
   /// The user's stop ends what Codex still runs on the host, which its own cancel leaves running

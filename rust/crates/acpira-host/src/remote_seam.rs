@@ -51,6 +51,8 @@ pub struct CodexExecOpened {
   pub env_key: &'static str,
   pub url: String,
   pub redacted_url: String,
+  /// Additional spawn env vars (such as the Windows-to-POSIX `codex app-server` proxy overrides)
+  pub extra_env: acpira_shared::transcript::StrMap,
   pub tunnel: Box<dyn ExecTunnelPort>,
 }
 
@@ -58,7 +60,7 @@ pub struct CodexExecOpened {
 pub trait RemoteConnector: Send + Sync {
   fn ensure(&self, alias: String, wait: Duration) -> BoxFuture<Result<Arc<dyn RemoteClientPort>>>;
   fn client(&self, alias: &str) -> Option<Arc<dyn RemoteClientPort>>;
-  fn open_codex_exec(&self, alias: String, binary: String, def: AgentDef) -> BoxFuture<Result<CodexExecOpened>>;
+  fn open_codex_exec(&self, alias: String, remote_cwd: String, binary: String, def: AgentDef) -> BoxFuture<Result<CodexExecOpened>>;
 }
 
 impl<T: RemoteConnector + ?Sized> RemoteConnector for Arc<T> {
@@ -70,7 +72,7 @@ impl<T: RemoteConnector + ?Sized> RemoteConnector for Arc<T> {
     (**self).client(alias)
   }
 
-  fn open_codex_exec(&self, alias: String, binary: String, def: AgentDef) -> BoxFuture<Result<CodexExecOpened>> {
-    (**self).open_codex_exec(alias, binary, def)
+  fn open_codex_exec(&self, alias: String, remote_cwd: String, binary: String, def: AgentDef) -> BoxFuture<Result<CodexExecOpened>> {
+    (**self).open_codex_exec(alias, remote_cwd, binary, def)
   }
 }

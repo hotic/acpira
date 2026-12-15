@@ -50,13 +50,22 @@ pub struct LocalCodex {
 }
 
 /// The adapter's variable for a codex binary of the user's own
-const OVERRIDE_ENV: &str = "CODEX_PATH";
+pub(super) const OVERRIDE_ENV: &str = "CODEX_PATH";
+
+/// The user's `CODEX_PATH` override from the agent definition or process environment, when set.
+pub(super) fn override_path(def: &AgentDef) -> Option<String> {
+  def
+    .env
+    .as_ref()
+    .and_then(|e| e.get(OVERRIDE_ENV).cloned())
+    .or_else(|| std::env::var(OVERRIDE_ENV).ok())
+    .filter(|v| !v.is_empty())
+}
 
 /// The build the adapter at `binary` runs: the binary `CODEX_PATH` names (in the agent's own env or the engine's),
 /// else the engine package beside the adapter
 pub async fn local_codex(binary: &str, def: &AgentDef) -> Result<LocalCodex> {
-  let over = def.env.as_ref().and_then(|e| e.get(OVERRIDE_ENV).cloned()).or_else(|| std::env::var(OVERRIDE_ENV).ok()).filter(|v| !v.is_empty());
-  if let Some(over) = over {
+  if let Some(over) = override_path(def) {
     let mut cmd = crate::acp::agents::launch::command(&over, &["--version".to_owned()]);
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(Duration::from_secs(15), cmd.output()).await.map_err(|_| anyhow!("{over} --version did not answer"))??;
@@ -202,7 +211,7 @@ fn pack_npm(tarball: &Path, to: &Path) -> Result<String> {
 
 /// The installed build for `(platform, arch)`, when this machine has it: the engine package's own `vendor/`, or the
 /// platform package on its resolution chain
-async fn installed_vendor(package: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
+pub(super) async fn installed_vendor(package: &Path, platform: &str, arch: &str) -> Option<PathBuf> {
   let c = adapter_info::native_candidates(NativeLayout::CodexVendor, platform, arch)?;
   // `…/bin/codex` → the vendor folder two levels up
   let vendor_of = |binary: PathBuf| binary.parent().and_then(Path::parent).map(Path::to_path_buf);

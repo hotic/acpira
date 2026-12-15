@@ -38,6 +38,11 @@ pub static INIT_SCRIPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|
 
 fn main() {
   let args: Vec<String> = std::env::args().collect();
+  // Cross-OS Codex proxy invoked by codex-acp via CODEX_PATH: uses piped stdio, never attaches a console
+  #[cfg(windows)]
+  if acpira_host::cli::is_codex_proxy(args.get(1).map(String::as_str)) {
+    std::process::exit(acpira_host::cli::run(args[1..].to_vec()));
+  }
   // Windows ships one exe: its first argument picks the engine's roles (`serve`, `agent`, `stdio`, `gateway`, …), anything
   // else (no argument, a session link) is the app's window. Before the single instance and the WebView2 check: they have
   // no window (remote access's logon task starts `serve --service`)

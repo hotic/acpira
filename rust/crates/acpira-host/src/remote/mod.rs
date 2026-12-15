@@ -3,10 +3,12 @@
 //! reach a host through the system ssh, `connections` keeps the hosts and their channels; `peer` is this engine as a
 //! client of a host's engine (remote run); `host_store` keeps one session history per host (the host's own store), `host_models` this machine's model sources
 //! on every host; `tcp` is a loopback port on a host as a byte stream; `codex_exec` is Codex's own exec-server on a host,
-//! for a Codex that runs here; `mcp_http` bridges stdio MCP servers over loopback Streamable HTTP for that path
+//! for a Codex that runs here; `codex_proxy` preserves POSIX remote cwds across a Windows `codex app-server`;
+//! `mcp_http` bridges stdio MCP servers over loopback Streamable HTTP for that path
 
 pub mod client;
 pub mod codex_exec;
+pub mod codex_proxy;
 pub mod connections;
 pub mod deflate;
 pub mod deploy;

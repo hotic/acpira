@@ -994,6 +994,7 @@ impl crate::remote_seam::RemoteConnector for Connections {
   fn open_codex_exec(
     &self,
     alias: String,
+    remote_cwd: String,
     binary: String,
     def: crate::acp::agents::registry::AgentDef,
   ) -> crate::acp::transport::rpc::BoxFuture<Result<crate::remote_seam::CodexExecOpened>> {
@@ -1004,11 +1005,21 @@ impl crate::remote_seam::RemoteConnector for Connections {
       let tunnel = c.codex.open(&c, &alias, &codex).await?;
       let url = tunnel.url();
       let redacted_url = super::codex_exec::redact(&url).to_string();
+      let mut extra_env = acpira_shared::transcript::StrMap::new();
+      if super::codex_proxy::needs_proxy(crate::platform::command::Os::current(), &remote_cwd) {
+        if let (Ok(exe), Some(target)) = (std::env::current_exe(), super::codex_proxy::resolve_local_target(&codex, &def).await) {
+          c.log_line(&format!("remote: proxying Codex app-server for {alias} ({remote_cwd})"));
+          extra_env = super::codex_proxy::proxy_env(&exe, &target, &remote_cwd);
+        } else {
+          c.log_line(&format!("remote: could not resolve local Codex binary for cross-OS proxy on {alias}"));
+        }
+      }
       Ok(crate::remote_seam::CodexExecOpened {
         version: codex.version,
         env_key: super::codex_exec::ENV,
         url,
         redacted_url,
+        extra_env,
         tunnel: Box::new(tunnel),
       })
     })
