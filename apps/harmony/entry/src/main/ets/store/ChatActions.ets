@@ -1,8 +1,47 @@
 import {
-  AgentBlock, Attachment, earlierTurns, QuestionAnswer, SessionView, Turn, viewWithTurns
+  AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, SessionView, Turn, viewWithTurns
 } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
 import { t } from './L10n';
+
+/** The fork menu's agents: the session's own first, then the launchable ones (turnActionHelpers.ts forkTargets). */
+export function forkTargetsOf(agents: AgentInfo[], open: AgentInfo[], current: string): AgentInfo[] {
+  const own = open.find((a: AgentInfo) => a.id === current) ?? agents.find((a: AgentInfo) => a.id === current);
+  return own === undefined ? open : [own].concat(open.filter((a: AgentInfo) => a.id !== current));
+}
+
+function isCompactPrompt(turn: Turn | undefined): boolean {
+  if (turn === undefined || turn.role !== 'user') return false;
+  const text = (turn.text ?? '').trim();
+  return text === '/compact' || text.startsWith('/compact ') || text.startsWith('/compact\n') || text.startsWith('/compact\t');
+}
+
+function joinsReply(turn: Turn | undefined): boolean {
+  if (turn === undefined || turn.role !== 'user' || turn.auto !== true) return false;
+  const r = turn.autoReason;
+  return r === 'accountSwitch' || r === 'retry' || r === 'gate' || r === 'subagents' || (r === 'goal' && turn.goalContinue === true);
+}
+
+/** Session-global index of the last turn in `view` that offers Fork (rust `session_manager::fork::last_forkable_turn`). */
+export function lastForkableTurn(view: SessionView): number | undefined {
+  const turns = view.turns;
+  if (turns.length === 0) return undefined;
+  const last = turns.length - 1;
+  const base = earlierTurns(view);
+  for (let i = last; i >= 0; i--) {
+    const turn = turns[i];
+    if (turn.role !== 'agent') continue;
+    if (view.running && i === last) continue;
+    if (isCompactPrompt(i > 0 ? turns[i - 1] : undefined)) continue;
+    if (joinsReply(i + 1 < turns.length ? turns[i + 1] : undefined)) continue;
+    const blocks = turn.blocks ?? [];
+    const hasContent = blocks.some((b: AgentBlock) => b.type !== 'notice' && b.type !== 'goal' && b.type !== 'compaction');
+    const cancelledWithStats = turn.stop === 'cancelled' && ((turn.startedAt !== undefined && turn.endedAt !== undefined) || turn.usage !== undefined);
+    const shortStop = turn.stop === 'error' || turn.stop === 'refusal' || turn.stop === 'max_tokens' || turn.stop === 'max_turn_requests';
+    if (hasContent || cancelledWithStats || shortStop) return base + i;
+  }
+  return undefined;
+}
 
 /** The open chat as its actions and its composer read it, and their way to the engine. */
 export interface ChatHost {
@@ -16,7 +55,10 @@ export interface ChatHost {
 
 /** A fork also moves the chat page to the session it makes */
 export interface ChatActionsHost extends ChatHost {
-  requestFork(id: string, turnIndex: number, agent?: string): void;
+  readonly engineFeatures: string[];
+  toast: string | undefined;
+  heldView(id: string): SessionView | undefined;
+  requestFork(id: string, turnIndex?: number, agent?: string): void;
   openDemoFork(fork: SessionView): void;
 }
 
@@ -163,6 +205,49 @@ export class ChatActions {
     this.host.showDemo(next);
   }
 
+  supportsForkLatest(): boolean {
+    return !this.host.live || this.host.engineFeatures.includes('forkLatest');
+  }
+
+  canForkSession(id: string): boolean {
+    if (this.supportsForkLatest()) return true;
+    const view = this.host.heldView(id);
+    return view !== undefined && lastForkableTurn(view) !== undefined;
+  }
+
+  /** Fork `id` from its last forkable reply (used by session list long-press and chat header menus). */
+  forkSession(id: string, agent?: string): void {
+    if (this.host.live) {
+      if (this.supportsForkLatest()) {
+        this.host.requestFork(id, undefined, agent);
+        return;
+      }
+      const view = this.host.heldView(id);
+      if (view === undefined) {
+        this.host.toast = t('host.forkEmpty');
+        return;
+      }
+      const index = lastForkableTurn(view);
+      if (index === undefined) {
+        this.host.toast = t(view.running ? 'host.forkRunning' : 'host.forkEmpty');
+        return;
+      }
+      this.host.requestFork(id, index, agent);
+      return;
+    }
+    const view = this.host.heldView(id);
+    if (view === undefined) {
+      this.host.toast = t('host.forkEmpty');
+      return;
+    }
+    const index = lastForkableTurn(view);
+    if (index === undefined) {
+      this.host.toast = t(view.running ? 'host.forkRunning' : 'host.forkEmpty');
+      return;
+    }
+    this.finishDemoFork(view, index - earlierTurns(view), agent);
+  }
+
   /**
    * Fork from a turn (`turnIndex` counted from the session's first turn): a new session holding the transcript up to
    * and including it, opened in place of this one
@@ -178,6 +263,10 @@ export class ChatActions {
       this.host.requestFork(view.id, turnIndex, agent);
       return;
     }
+    this.finishDemoFork(view, at, agent);
+  }
+
+  private finishDemoFork(view: SessionView, at: number, agent?: string): void {
     const fork = viewWithTurns(view, view.turns.slice(0, at + 1));
     fork.id = `demo-fork-${++this.forkSeq}`;
     fork.agent = agent ?? view.agent;

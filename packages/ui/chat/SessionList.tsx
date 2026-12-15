@@ -36,6 +36,7 @@ import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
 import { Fold, LEAD_ROWS, CHUNK_ROWS, RowChunk, FlipRows } from './SessionListMotion';
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
+import { forkTargets } from './turnActionHelpers';
 import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
 import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, pages, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
@@ -96,9 +97,10 @@ export interface SessionListProps {
   onSuggestTitle?: (id: string) => Promise<string | undefined>;
   onDelete: (id: string) => void;
   onPin: (id: string, pinned: boolean) => void;
-  // The row menu's "archive" (beside delete) and "mark as unread"; absent where the host does not offer them
+  // The row menu's "archive" (beside delete), "mark as unread" and "fork"; absent where the host does not offer them
   onArchive?: (id: string, archived: boolean) => void;
   onUnread?: (id: string, unread: boolean) => void;
+  onFork?: (id: string, agent?: AgentId) => void;
   // Re-home a session: into this window's workspace (no target: the "move here" action) or, dragged onto another project's
   // group under "all", into that project (and its category when dropped on one)
   onMove?: (id: string, to?: MoveTarget) => void;
@@ -213,7 +215,7 @@ function perKey<T>(compute: (key: string) => T): (key: string) => T {
 // (FlipRows). The desktop app (DesktopContext) lists its registered projects in their own order, each open project
 // showing its latest loose sessions (the rest behind one row) followed by its categories.
 // Deletion applies immediately, undo lives on the Toast at the shell's bottom
-export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onMove, onExport, onCopy, onTakeOverLocal, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
+export const SessionList = memo(function SessionList({ sessions, agents, activeId, workspace, scope = 'all', autoFocus, fill, activeAgent, nativeSessions, onListNative, onImportNative, onSelect, onRename, onSuggestTitle, onDelete, onPin, onArchive, onUnread, onFork, onMove, onExport, onCopy, onTakeOverLocal, onSearch, categories: categoryState, onFile, onCategoryOp, onNewInCategory, nav, onNew, onNewIn, onAddProject, onAddRemote, onEditProject, onRevealPath, onCopyPath, fresh, onMarkAllRead, chats, onNewChat }: SessionListProps) {
   const locale = useLocale();
   const desktop = useDesktop();
   const localCapable = useMemo(() => new Set(agents.filter(canRunHere).map(a => a.id)), [agents]);
@@ -616,6 +618,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     pin: s => { onPin(s.id, !s.pinned); patchSearch(s.id, { pinned: !s.pinned }); },
     archive: (s, archived) => { onArchive?.(s.id, archived); patchSearch(s.id, { archived }); },
     unread: (s, unread) => { onUnread?.(s.id, unread); patchSearch(s.id, { state: unread ? 'unread' : undefined, unread }); },
+    fork: onFork ? (s, agent) => onFork(s.id, agent) : undefined,
+    forkTargets: onFork ? s => forkTargets(agents, s.agent) : undefined,
     move: (s, to) => onMove?.(s.id, to),
     export: (s, format) => onExport?.(s.id, format),
     copy: (s, what) => onCopy?.(s.id, what),
@@ -667,6 +671,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         archivable={!!onArchive}
         suggestible={!!onSuggestTitle}
         markable={!!onUnread}
+        forkable={!!onFork}
         takeOverLocal={!!onTakeOverLocal && !!s.remoteRun && !!parseRemoteFolder(s.cwd) && localCapable.has(s.agent)}
         fileable={filing && !chat}
         projects={projectsBesides(cwd)}

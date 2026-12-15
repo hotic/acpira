@@ -145,6 +145,9 @@ export interface Turn {
   attachments?: Attachment[];
   settings?: TurnSettings;
   auto?: boolean;
+  autoReason?: string;
+  goalContinue?: boolean;
+  usage?: Object;
   error?: TurnError;
 }
 

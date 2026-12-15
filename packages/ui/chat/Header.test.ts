@@ -1,8 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Turn } from '@acpira/shared/transcript';
 import { setLocale } from '../i18n';
 import { DesktopContext } from '../desktop';
+import { hasForkableTurn } from '../shell/Thread';
 import { Header, type HeaderProps } from './Header';
 
 vi.mock('../ui/DropdownMenu', async () => {
@@ -81,5 +83,21 @@ describe('Header SSH run-location badge', () => {
 
     const start = renderHeader({ projectPick: createElement('span', null, 'pick') });
     expect(start).not.toContain('data-run-location=');
+  });
+});
+
+describe('hasForkableTurn', () => {
+  const user = (text: string, extra?: Partial<Extract<Turn, { role: 'user' }>>): Turn => ({ role: 'user', text, ...extra });
+  const reply = (markdown: string, extra?: Partial<Extract<Turn, { role: 'agent' }>>): Turn => ({
+    role: 'agent', blocks: [{ type: 'text', id: 't', markdown, streaming: false }], stop: 'end_turn', ...extra,
+  });
+
+  it('skips running tails, /compact turns, and goal-only turns', () => {
+    expect(hasForkableTurn([], false)).toBe(false);
+    expect(hasForkableTurn([user('hi'), reply('...', { stop: undefined })], true)).toBe(false);
+    expect(hasForkableTurn([user('/compact'), { role: 'agent', blocks: [{ type: 'compaction', id: 'c', status: 'completed' }], stop: 'end_turn' }], false)).toBe(false);
+    expect(hasForkableTurn([user('/goal pause', { auto: true, autoReason: 'goal' }), { role: 'agent', blocks: [{ type: 'goal', event: 'paused' }], stop: 'end_turn' }], false)).toBe(false);
+    expect(hasForkableTurn([user('hi'), reply('done'), user('next'), reply('...', { stop: undefined })], true)).toBe(true);
+    expect(hasForkableTurn([user('hi'), { role: 'agent', blocks: [], stop: 'error' }], false)).toBe(true);
   });
 });

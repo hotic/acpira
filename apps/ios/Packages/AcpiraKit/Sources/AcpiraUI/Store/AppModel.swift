@@ -738,17 +738,51 @@ final class AppModel {
     views[id] = kept.view
   }
 
-  /// Fork from a turn: a new session holding the transcript up to and including that turn, opened over this one.
-  /// `index` is the turn's place in the session, as the thread's rows carry it (`threadItems`) and forkSession counts it.
-  /// `agent` is explicit when the fork picker was used, including the source agent.
-  func fork(_ id: String, through index: Int, agent: AgentId? = nil) {
-    guard let source = views[id] else { return }
-    let turn = index - source.turnBase
-    guard source.turns.indices.contains(turn) else { return }
+  /// The engine accepts `forkSession` without `turnIndex` and forks from the last forkable reply (helloOk.features).
+  var supportsForkLatest: Bool { !live || engineFeatures.contains("forkLatest") }
+
+  /// Whether a session row's menu can offer Fork: any session on a current engine (or demo), or one whose cached view
+  /// already has a forkable reply on an older engine
+  func canForkSession(_ id: String) -> Bool {
+    supportsForkLatest || views[id].flatMap(lastForkableTurn) != nil
+  }
+
+  /// Fork from a turn (or the session's last forkable reply when `index` is nil): a new session holding the transcript
+  /// up to and including that turn. `index` counts from the session's first turn (`threadItems`). `agent` is explicit
+  /// when the fork picker was used, including the source agent. `open` customises how the new chat opens (the list
+  /// replaces the sidebar's detail column; a chat pushes over the source).
+  func fork(_ id: String, through index: Int? = nil, agent: AgentId? = nil, open: ((String) -> Void)? = nil) {
     if link != nil {
-      engineFork(id, through: index, agent: agent)
+      if let index {
+        guard let source = views[id], source.turns.indices.contains(index - source.turnBase) else { return }
+        engineFork(id, through: index, agent: agent, open: open)
+        return
+      }
+      if supportsForkLatest {
+        engineFork(id, through: nil, agent: agent, open: open)
+        return
+      }
+      guard let source = views[id] else {
+        show(t("host.forkEmpty"), icon: .triangleAlert)
+        return
+      }
+      guard let resolved = lastForkableTurn(in: source) else {
+        show(source.running ? t("host.forkRunning") : t("host.forkEmpty"), icon: .triangleAlert)
+        return
+      }
+      engineFork(id, through: resolved, agent: agent, open: open)
       return
     }
+    guard let source = views[id] else {
+      show(t("host.forkEmpty"), icon: .triangleAlert)
+      return
+    }
+    guard let resolved = index ?? lastForkableTurn(in: source) else {
+      show(source.running ? t("host.forkRunning") : t("host.forkEmpty"), icon: .triangleAlert)
+      return
+    }
+    let turn = resolved - source.turnBase
+    guard source.turns.indices.contains(turn) else { return }
     serial += 1
     let forkId = "local-\(serial)"
     let stamp = now.iso
@@ -765,7 +799,7 @@ final class AppModel {
     views[forkId] = view
     summaries.insert(SessionSummary(id: forkId, title: view.title, agent: target, cwd: view.cwd, updatedAt: stamp,
                                     accountId: view.accountId), at: 0)
-    path.append(.chat(forkId))
+    if let open { open(forkId) } else { path.append(.chat(forkId)) }
     show(t("mobile.forked"), icon: .gitBranch)
   }
 

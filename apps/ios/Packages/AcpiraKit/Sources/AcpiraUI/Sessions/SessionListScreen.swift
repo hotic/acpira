@@ -447,11 +447,15 @@ struct SessionListScreen: View {
                active: inSidebar && model.path.first == .chat(s.id),
                // A tap while a row stands swiped open only puts it back
                onSelect: { if !closeSwipe() { show(.chat(s.id)) } }) {
+      let canFork = model.canForkSession(s.id)
       NativeSessionMenu(pinned: s.pinned == true, unread: isUnread(s), archived: s.archived == true, actions: HeaderActions(
         pin: { model.togglePin(s.id) },
         unread: { model.setUnread(s.id, $0) },
         archive: { archived in withAnimation(Motion.ease) { model.setArchived(s.id, archived) } },
         rename: { renaming = s },
+        fork: canFork ? { agent in model.fork(s.id, agent: agent) { show(.chat($0)) } } : nil,
+        forkAgents: canFork ? forkTargets(model.agents, current: s.agent) : [],
+        forkCurrent: s.agent,
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

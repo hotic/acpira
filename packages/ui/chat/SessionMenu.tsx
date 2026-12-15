@@ -1,11 +1,12 @@
 import { cloneElement, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactElement, type ReactNode } from 'react';
 import { ContextMenu } from '@base-ui/react/context-menu';
-import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, Inbox, Laptop, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, Puzzle, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
+import { AppWindow, Archive, ArchiveRestore, ChevronRight, Copy, FileDown, FileJson, FileText, Folder, FolderInput, GitBranch, Inbox, Laptop, Layers, LetterText, Link, Mail, MailCheck, Pencil, Pin, PinOff, Puzzle, SquareArrowOutUpRight, Trash2, Undo2 } from 'lucide-react';
 import type { ExportFormat } from '@acpira/shared/protocol';
-import type { SessionCategory, SessionSummary } from '@acpira/shared/transcript';
+import type { AgentId, AgentInfo, SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import { t } from '../i18n';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
+import { AgentMark } from './AgentMark';
 import { CategoryAddIcon } from './CategoryIcon';
 import { useDesktop } from '../desktop';
 import type { PluginSlot } from '@acpira/shared/plugins';
@@ -35,6 +36,9 @@ export interface SessionMenuItemsProps {
   onPin: () => void;
   // "Mark as unread", or "mark as read" while the session carries the mark
   onUnread?: (unread: boolean) => void;
+  // Fork from the session's last forkable reply; `forkTargets` supplies the agent submenu when more than one is offered
+  onFork?: (agent?: AgentId) => void;
+  forkTargets?: () => AgentInfo[];
   // "Archive", or "unarchive" for an archived session; sits beside delete as its keeping alternative
   onArchive?: (archived: boolean) => void;
   // "Move to this project", only when the row offers it and there is no "move to project" submenu (which lists this project)
@@ -88,11 +92,11 @@ export function Submenu({ icon, label, value, side = 'inline-start', children }:
 // Whether the list shows the session's unread mark (a background session carries it beside its ring)
 export const isUnread = (s: SessionSummary) => s.state === 'unread' || !!s.unread;
 
-// The session menu's rows (Cursor's shape): session actions, copy and export, archive and delete. Shared by the "…" dropdown of the list row and the
+// The session menu's rows (Cursor's shape): session actions, fork / copy / export, archive and delete. Shared by the "…" dropdown of the list row and the
 // header and by the row's right-click menu; Base UI's context menu is built from the same Menu parts, so the rows are one set.
 // An item only renders when its handler exists; a separator only between two non-empty groups
 // `inWindow`: the desktop app, where "open in editor" opens the session in a window of its own
-function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
+function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, onPin, onUnread, onFork, forkTargets, onArchive, onMove, projects = [], onMoveTo, onExport, onCopy, onDelete, categories = [], onFile, onNewCategory }: SessionMenuItemsProps, inWindow = false): ReactElement[] {
   const subSide = inWindow ? 'inline-end' : 'inline-start';
   const top: ReactElement[] = [];
   if (onOpenInEditor) {
@@ -169,7 +173,29 @@ function sessionMenuItems({ session, onOpenInEditor, onTakeOverLocal, onRename, 
     top.push(<DropdownMenu.Item key="move" onClick={onMove}><OptionContent icon={<FolderInput strokeWidth={1.5} />}>{t('session.move')}</OptionContent></DropdownMenu.Item>);
   }
   const middle: ReactElement[] = [];
-  // Copy leads the middle group; link and folder are written inside the click, transcript formats are fetched
+  // Fork sits with copy and export: actions that derive from or carry the transcript out, separate from list management above
+  if (onFork) {
+    const agents = forkTargets?.() ?? [];
+    if (agents.length > 1) {
+      middle.push(<Submenu key="fork" side={subSide} icon={<GitBranch strokeWidth={1.5} />} label={t('session.fork')}>{
+        agents.map(a => (
+          <DropdownMenu.Item key={a.id} disabled={a.available === false} title={a.available === false ? t('agent.notInstalled') : undefined}
+            onClick={() => onFork(a.id === session.agent ? undefined : a.id)}>
+            <OptionContent icon={<AgentMark id={a.id} name={a.name} />}>{a.name}</OptionContent>
+          </DropdownMenu.Item>
+        ))
+      }</Submenu>);
+    } else {
+      const only = agents[0];
+      middle.push(
+        <DropdownMenu.Item key="fork" disabled={only?.available === false} title={only?.available === false ? t('agent.notInstalled') : undefined}
+          onClick={() => onFork(only && only.id !== session.agent ? only.id : undefined)}>
+          <OptionContent icon={<GitBranch strokeWidth={1.5} />}>{t('session.fork')}</OptionContent>
+        </DropdownMenu.Item>,
+      );
+    }
+  }
+  // Copy: link and folder are written inside the click, transcript formats are fetched
   if (onCopy) {
     middle.push(<Submenu key="copy" side={subSide} icon={<Copy strokeWidth={1.5} />} label={t('session.copy')}>{[
       <DropdownMenu.Item key="link" onClick={() => onCopy('link')}><OptionContent icon={<Link strokeWidth={1.5} />}>{t('session.copy.link')}</OptionContent></DropdownMenu.Item>,

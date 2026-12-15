@@ -458,7 +458,7 @@ impl SessionManager {
         Some(idx)
       };
       if let Some(i) = target_idx {
-        self.fork_record(v, source, running, Some(run), i as i64, None).await?;
+        self.fork_record(v, source, running, Some(run), Some(i as i64), None).await?;
         self.prune_host_views();
         return Ok(());
       }

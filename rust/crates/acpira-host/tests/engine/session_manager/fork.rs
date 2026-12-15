@@ -220,6 +220,50 @@ async fn forking_a_non_agent_turn_or_the_running_last_turn_is_refused() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn forking_without_turn_index_picks_the_last_forkable_reply() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  let empty = m.active_id().unwrap();
+  // An empty session has no forkable reply yet.
+  m.handle(json!({ "type": "forkSession", "sessionId": empty })).await;
+  assert!(m.toasts().contains(&"This session has no reply to fork from yet.".to_owned()), "{:?}", m.toasts());
+  assert_eq!(m.active_id().as_deref(), Some(empty.as_str()));
+
+  // A finished session forks from its last settled agent reply, even when another session is active.
+  m.handle(json!({ "type": "send", "text": "first" })).await;
+  m.handle(json!({ "type": "send", "text": "second" })).await;
+  assert_eq!(turns_len(m.active()), 4);
+  m.new_session(None).await;
+  let other = m.active_id().unwrap();
+  assert_ne!(other, empty);
+  m.handle(json!({ "type": "forkSession", "sessionId": empty })).await;
+  let fork = m.active_id().unwrap();
+  assert_ne!(fork, empty);
+  assert_ne!(fork, other);
+  assert_eq!(turns_len(m.active()), 4);
+  let store = TranscriptStore::new(dir.path().to_path_buf(), Arc::new(|_: &str| {}), None);
+  let record = v(store.load(&fork).await.unwrap());
+  expect_match(&record, json!({ "historyPending": true, "forkedFrom": { "sessionId": empty, "turnIndex": 3 } }));
+
+  // While a newer turn is still running on the source, omitting turnIndex falls back to the earlier settled reply.
+  m.handle(json!({ "type": "selectSession", "id": empty })).await;
+  let sending = m.spawn_handle(json!({ "type": "send", "text": "slow" }));
+  until(|| m.active().is_some_and(|a| a["running"] == true), 5000).await;
+  m.handle(json!({ "type": "forkSession", "sessionId": empty })).await;
+  let mid_fork = m.active_id().unwrap();
+  assert_ne!(mid_fork, empty);
+  assert_eq!(turns_len(m.active()), 4);
+  let record = v(store.load(&mid_fork).await.unwrap());
+  expect_match(&record, json!({ "forkedFrom": { "sessionId": empty, "turnIndex": 3 } }));
+  m.handle(json!({ "type": "stop", "sessionId": empty })).await;
+  sending.await.unwrap();
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_session_exports_as_markdown_json_and_text_under_the_sibling_exports_dir() {
   use acpira_shared::protocol::ExportFormat;
   let fake = fake_or_skip!();

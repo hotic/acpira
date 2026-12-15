@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { Archive, ArchiveRestore, FolderInput, LoaderCircle, Pin, PinOff, WandSparkles } from 'lucide-react';
-import type { SessionCategory, SessionSummary } from '@acpira/shared/transcript';
+import type { AgentId, AgentInfo, SessionCategory, SessionSummary } from '@acpira/shared/transcript';
 import type { ExportFormat } from '@acpira/shared/protocol';
 import { foreignBrand } from '@acpira/shared/models';
 import { cn } from '../ui/cn';
@@ -65,6 +65,8 @@ interface ItemProps {
   // Offer the model-generated title wand button inside inline RenameInput
   suggestible?: boolean;
   markable?: boolean;
+  // Offer "Fork" in the row's context menu
+  forkable?: boolean;
   // Native drag: the row may be filed by dragging (not pinned); every row still drags into a composer
   drag?: boolean;
   dragging?: boolean;
@@ -85,6 +87,8 @@ export interface RowActions {
   pin: (s: SessionSummary) => void;
   archive: (s: SessionSummary, archived: boolean) => void;
   unread: (s: SessionSummary, unread: boolean) => void;
+  fork?: (s: SessionSummary, agent?: AgentId) => void;
+  forkTargets?: (s: SessionSummary) => AgentInfo[];
   // No target: into this window's workspace ("move here")
   move: (s: SessionSummary, to?: MoveTarget) => void;
   export: (s: SessionSummary, format: ExportFormat) => void;
@@ -106,7 +110,7 @@ export interface RowActions {
 // (`mark-flip`, motion.css), so a pointer sweeping down the list flips nothing.
 // Memoized: a push re-renders only the rows whose summary (kept by reference while unchanged, App's reuseById) or
 // place-dependent props changed
-export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
+export const Item = memo(function Item({ session, agentName, terms, snippet, active, time, project, model, indent, editing, actions, moveHere, moveTo, projects, exportable, copyable, archivable, suggestible, markable, forkable, takeOverLocal, drag, dragging, fileable, categories }: ItemProps) {
   // Memo / a cached parent can skip this on a language switch: subscribe so the strings follow the new locale
   useLocale();
   // Unrelated pushes and replies to earlier renames must not replace the latest submitted title.
@@ -129,6 +133,8 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onRename: () => actions.current.edit(s),
     onPin: () => actions.current.pin(s),
     onUnread: markable ? unread => actions.current.unread(s, unread) : undefined,
+    onFork: forkable ? agent => actions.current.fork?.(s, agent) : undefined,
+    forkTargets: forkable ? () => actions.current.forkTargets?.(s) ?? [] : undefined,
     onArchive: archivable ? archived => actions.current.archive(s, archived) : undefined,
     onMove: moveHere ? () => actions.current.move(s) : undefined,
     projects,

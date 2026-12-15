@@ -19,6 +19,78 @@ use crate::store::record::{ForkedFrom, SessionRecord};
 use crate::store::transcript_store::is_session_id;
 use crate::util::{clip, ms_of_iso, now_iso, random_uuid};
 
+/// Whether the preceding user prompt ran `/compact` (`Thread.tsx` `isCompacting`)
+fn is_compacting(prev: Option<&Turn>) -> bool {
+  let Some(Turn::User(u)) = prev else { return false };
+  let trimmed = u.text.trim();
+  trimmed == "/compact" || trimmed.strip_prefix("/compact").is_some_and(|rest| rest.starts_with(char::is_whitespace))
+}
+
+/// Whether the following user turn continues the reply before it without starting a fresh action row (`Thread.tsx` `joinsReply`)
+fn joins_reply(next: Option<&Turn>) -> bool {
+  let Some(Turn::User(u)) = next else { return false };
+  if u.auto != Some(true) {
+    return false;
+  }
+  matches!(u.auto_reason, Some(AutoReason::AccountSwitch | AutoReason::Retry | AutoReason::Gate | AutoReason::Subagents))
+    || u.is_goal_continue()
+}
+
+/// Whether a settled agent turn carries forkable content or an outcome that shows the fork action
+/// (`turnOutcome.ts` `hasTurnContent` / `hasTurnStats` + failure / refusal stops)
+fn is_forkable_agent_turn(turn: &AgentTurn) -> bool {
+  let has_content = turn.blocks.iter().any(|b| !matches!(b, AgentBlock::Notice(_) | AgentBlock::Goal(_) | AgentBlock::Compaction(_)));
+  if has_content {
+    return true;
+  }
+  if turn.stop == Some(TurnStop::Cancelled) && ((turn.started_at.is_some() && turn.ended_at.is_some()) || turn.usage.is_some()) {
+    return true;
+  }
+  matches!(turn.stop, Some(TurnStop::Error | TurnStop::Refusal | TurnStop::MaxTokens | TurnStop::MaxTurnRequests))
+}
+
+/// The last turn in `turns` that offers the fork action in the message stream (`None` when none has settled yet).
+pub(super) fn last_forkable_turn(turns: &[Turn], running: bool) -> Option<usize> {
+  let last = turns.len().checked_sub(1)?;
+  for i in (0..=last).rev() {
+    let Turn::Agent(a) = &turns[i] else { continue };
+    if running && i == last {
+      continue;
+    }
+    if is_compacting(i.checked_sub(1).and_then(|p| turns.get(p))) {
+      continue;
+    }
+    if joins_reply(turns.get(i + 1)) {
+      continue;
+    }
+    if is_forkable_agent_turn(a) {
+      return Some(i);
+    }
+  }
+  None
+}
+
+/// Resolve an explicit `turn_index` or fall back to the session's last forkable agent turn when omitted.
+pub(super) fn resolve_fork_turn(turns: &[Turn], running: bool, turn_index: Option<i64>) -> Result<usize> {
+  if let Some(turn_index) = turn_index {
+    let idx = usize::try_from(turn_index)
+      .ok()
+      .filter(|i| matches!(turns.get(*i), Some(Turn::Agent(_))))
+      .ok_or_else(|| anyhow!(t("host.forkStale")))?;
+    if running && idx == turns.len() - 1 {
+      return Err(anyhow!(t("host.forkRunning")));
+    }
+    return Ok(idx);
+  }
+  if let Some(idx) = last_forkable_turn(turns, running) {
+    return Ok(idx);
+  }
+  if running {
+    return Err(anyhow!(t("host.forkRunning")));
+  }
+  Err(anyhow!(t("host.forkEmpty")))
+}
+
 /// A handed-over history may clip or omit turns even after it was sent: self-read recovers the full local record.
 /// Older forks predate `history_context`, so their copied prefix still grants access on its own.
 pub(super) fn holds_unseen_turns(record: &SessionRecord) -> bool {
@@ -98,9 +170,10 @@ pub(super) fn diff_slots<'a>(turns: &'a mut [Turn], out: &mut Vec<&'a mut DiffSo
 }
 
 impl SessionManager {
-  /// Fork from an agent turn: a fresh session whose transcript is the source's turns up to that reply. `agent` moves the
-  /// fork onto another agent, which starts the way a new session of it does (default account, remembered settings)
-  pub async fn fork_session(self: &Arc<Self>, v: &Arc<Viewer>, source_id: &str, turn_index: i64, agent: Option<String>) -> Result<()> {
+  /// Fork from an agent turn (or the last forkable agent turn when `turn_index` is absent): a fresh session whose
+  /// transcript is the source's turns up to that reply. `agent` moves the fork onto another agent, which starts the way
+  /// a new session of it does (default account, remembered settings)
+  pub async fn fork_session(self: &Arc<Self>, v: &Arc<Viewer>, source_id: &str, turn_index: Option<i64>, agent: Option<String>) -> Result<()> {
     if !is_session_id(source_id) {
       return Ok(());
     }
@@ -112,7 +185,14 @@ impl SessionManager {
         Err(error) => return Err(anyhow!(self.record_load_message(source_id, &error))),
       },
     };
-    let running = live.as_ref().is_some_and(|l| l.is_running());
+    let running = live.as_ref().is_some_and(|l| l.is_running())
+      || self
+        .state
+        .lock()
+        .elsewhere
+        .values()
+        .flatten()
+        .any(|s| s.id == source_id && matches!(s.state, Some(SummaryState::Working | SummaryState::Waiting)));
     self.fork_record(v, source, running, None, turn_index, agent).await
   }
 
@@ -125,17 +205,12 @@ impl SessionManager {
     source: SessionRecord,
     running: bool,
     host: Option<&Arc<super::hosts::HostRun>>,
-    turn_index: i64,
+    turn_index: Option<i64>,
     agent: Option<String>,
   ) -> Result<()> {
     let source_id = source.id.as_str();
-    let idx = usize::try_from(turn_index)
-      .ok()
-      .filter(|i| matches!(source.turns.get(*i), Some(Turn::Agent(_))))
-      .ok_or_else(|| anyhow!(t("host.forkStale")))?;
-    if running && idx == source.turns.len() - 1 {
-      return Err(anyhow!(t("host.forkRunning")));
-    }
+    let idx = resolve_fork_turn(&source.turns, running, turn_index)?;
+    let turn_index = idx as i64;
     // Another agent only when it is one this engine can launch; naming the source's own agent is a plain fork
     let target = agent.filter(|a| a != &source.agent);
     if let Some(id) = &target
@@ -296,5 +371,74 @@ impl SessionManager {
       None => {}
     }
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn user(text: &str) -> Turn {
+    Turn::User(UserTurn { text: text.into(), ..Default::default() })
+  }
+
+  fn agent_text(markdown: &str, stop: Option<TurnStop>) -> Turn {
+    Turn::Agent(AgentTurn {
+      blocks: vec![AgentBlock::Text(TextBlock {
+        id: Some("t".into()),
+        phase: None,
+        markdown: markdown.into(),
+        streaming: Some(false),
+        images: None,
+        ended_at: None,
+        resumed_at: None,
+      })],
+      stop,
+      ..Default::default()
+    })
+  }
+
+  fn agent_blocks(blocks: Vec<AgentBlock>, stop: Option<TurnStop>) -> Turn {
+    Turn::Agent(AgentTurn { blocks, stop, ..Default::default() })
+  }
+
+  #[test]
+  fn resolve_omitted_turn_picks_last_forkable_reply() {
+    // Trailing /compact and goal-only turns are skipped in favour of the last real reply.
+    let turns = vec![
+      user("first"),
+      agent_text("answer 1", Some(TurnStop::EndTurn)),
+      user("/compact"),
+      agent_blocks(vec![AgentBlock::Compaction(CompactionBlock { id: "c".into(), status: CompactionStatus::Completed, error: None })], Some(TurnStop::EndTurn)),
+      Turn::User(UserTurn { text: "/goal pause".into(), auto: Some(true), auto_reason: Some(AutoReason::Goal), ..Default::default() }),
+      agent_blocks(vec![AgentBlock::Goal(GoalBlock { event: GoalEvent::Paused, objective: None, iterations: None, tokens_used: None, time_used_seconds: None })], Some(TurnStop::EndTurn)),
+    ];
+    assert_eq!(resolve_fork_turn(&turns, false, None).unwrap(), 1);
+  }
+
+  #[test]
+  fn resolve_omitted_turn_skips_running_tail_and_continued_predecessor() {
+    let turns = vec![
+      user("first"),
+      agent_text("answer 1", Some(TurnStop::EndTurn)),
+      user("second"),
+      agent_text("partial", Some(TurnStop::Error)),
+      Turn::User(UserTurn { text: "continue".into(), auto: Some(true), auto_reason: Some(AutoReason::Retry), ..Default::default() }),
+      agent_text("streaming", None),
+    ];
+    // Turn 5 is running, turn 3 was continued by turn 4, so turn 1 is the last forkable turn.
+    assert_eq!(resolve_fork_turn(&turns, true, None).unwrap(), 1);
+    // Once turn 5 finishes, it becomes the last forkable turn.
+    assert_eq!(resolve_fork_turn(&turns, false, None).unwrap(), 5);
+  }
+
+  #[test]
+  fn resolve_omitted_turn_reports_running_or_empty_when_none_is_forkable() {
+    let empty: Vec<Turn> = vec![];
+    assert_eq!(resolve_fork_turn(&empty, false, None).unwrap_err().to_string(), t("host.forkEmpty"));
+    let first_running = vec![user("hi"), agent_text("...", None)];
+    assert_eq!(resolve_fork_turn(&first_running, true, None).unwrap_err().to_string(), t("host.forkRunning"));
+    let error_only = vec![user("hi"), agent_blocks(vec![], Some(TurnStop::Error))];
+    assert_eq!(resolve_fork_turn(&error_only, false, None).unwrap(), 1);
   }
 }

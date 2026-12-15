@@ -1,5 +1,6 @@
-import { SessionSummary } from '../wire/Wire';
+import { AgentInfo, SessionSummary } from '../wire/Wire';
 import { AppModel } from '../store/AppModel';
+import { forkTargetsOf, lastForkableTurn } from '../store/ChatActions';
 import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
 import { folderLabel, folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { t } from '../store/L10n';
@@ -24,6 +25,7 @@ export class ChatEntries {
   delete: boolean = false;
 }
 
+const FORK: string = 'fork';
 const COPY: string = 'copy';
 const EXPORT: string = 'export';
 const MOVE: string = 'move';
@@ -60,6 +62,24 @@ export struct SessionMenu {
 
   cwd(): string {
     return this.model.heldView(this.sessionId)?.cwd ?? this.summary()?.cwd ?? '';
+  }
+
+  forkAgent(): string {
+    return this.model.heldView(this.sessionId)?.agent ?? this.summary()?.agent ?? '';
+  }
+
+  forkTargets(): AgentInfo[] {
+    return forkTargetsOf(this.model.agents, this.model.startable(), this.forkAgent());
+  }
+
+  canFork(): boolean {
+    if (this.forkTargets().length === 0) return false;
+    if (this.chat !== undefined) {
+      const view = this.model.heldView(this.sessionId);
+      if (view === undefined) return false;
+      return lastForkableTurn(view) !== undefined || (view.earlier !== undefined && this.model.chat.supportsForkLatest());
+    }
+    return this.model.chat.canForkSession(this.sessionId);
   }
 
   /** The folders the session can move to: its own first unless it is a chat, then the known projects */
@@ -112,6 +132,8 @@ export struct SessionMenu {
     MenuCard() {
       if (this.level === '') {
         this.top()
+      } else if (this.level === FORK) {
+        this.forkLevel()
       } else if (this.level === COPY) {
         this.copyLevel()
       } else if (this.level === EXPORT) {
@@ -153,6 +175,17 @@ export struct SessionMenu {
       }
     })
     MenuRow({ text: t('common.rename'), icon: 'pencil', tag: 'menu.rename', onTap: () => this.rename() })
+    if (this.canFork()) {
+      if (this.forkTargets().length > 1) {
+        MenuRow({ text: t('session.fork'), icon: 'chevronRight', tag: 'menu.fork', onTap: () => { this.level = FORK; } })
+      } else {
+        MenuRow({
+          text: t('session.fork'), icon: 'gitBranch', tag: 'menu.fork',
+          selectable: this.forkTargets()[0].available !== false,
+          onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, this.forkTargets()[0].id))
+        })
+      }
+    }
     MenuRow({ text: t('session.copy'), icon: 'chevronRight', tag: 'menu.copy', onTap: () => { this.level = COPY; } })
     MenuRow({ text: t('session.moveToProject'), icon: 'chevronRight', tag: 'menu.move', onTap: () => { this.level = MOVE; } })
     MenuRow({ text: t('session.export'), icon: 'chevronRight', tag: 'menu.export', onTap: () => { this.level = EXPORT; } })
@@ -192,6 +225,24 @@ export struct SessionMenu {
   isUnreadNow(): boolean {
     const s = this.summary();
     return s !== undefined && isUnread(s);
+  }
+
+  @Builder
+  forkLevel() {
+    MenuBack({ title: t('session.fork'), onTap: () => { this.level = ''; } })
+    MenuGap()
+    ForEach(this.forkTargets(), (agent: AgentInfo) => {
+      MenuRow({
+        text: agent.name,
+        subtitle: agent.available === false ? t('agent.notInstalled') : undefined,
+        agent: agent.id,
+        agentName: agent.name,
+        checked: agent.id === this.forkAgent(),
+        selectable: agent.available !== false,
+        tag: `menu.fork.${agent.id}`,
+        onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id))
+      })
+    }, (agent: AgentInfo) => agent.id)
   }
 
   @Builder

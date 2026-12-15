@@ -179,6 +179,20 @@ private let claudeOptions: [PermissionOption] = decode("""
     #expect(showsTurnActions(turn, running: false))
   }
 
+  @Test func lastForkableTurnSkipsRunningTailAndCompactions() {
+    let reply = Turn.agent(AgentTurn(blocks: [.text(decode(#"{"markdown":"Answer"}"#))], stop: .end_turn))
+    let compact = Turn.agent(AgentTurn(blocks: [.compaction(decode(#"{"id":"c","status":"completed"}"#))], stop: .end_turn))
+    let streaming = Turn.agent(AgentTurn(blocks: [.text(decode(#"{"markdown":"..."}"#))]))
+    var view = SessionView(id: "s1", agent: "claude", title: "t", cwd: "/w",
+                           turns: [.user(UserTurn(text: "hi")), reply, .user(UserTurn(text: "/compact")), compact], running: false)
+    #expect(lastForkableTurn(in: view) == 1)
+    view.turns = [.user(UserTurn(text: "hi")), reply, .user(UserTurn(text: "next")), streaming]
+    view.running = true
+    #expect(lastForkableTurn(in: view) == 1)
+    view.turns = [.user(UserTurn(text: "hi")), streaming]
+    #expect(lastForkableTurn(in: view) == nil)
+  }
+
   @Test func runningCompactTurnWithoutUpdatesShowsInProgressCompaction() throws {
     let empty: AgentTurn = decode(#"{"blocks":[],"command":{"name":"compact"}}"#)
     #expect(isCompactTurn(empty))

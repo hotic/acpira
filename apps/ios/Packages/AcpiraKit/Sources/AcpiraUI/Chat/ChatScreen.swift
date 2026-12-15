@@ -186,6 +186,13 @@ struct ChatScreen: View {
     if !hasAccountMenu(agent) { actions.account = nil }
     if helpers.isEmpty { actions.subagents = nil }
     if session.cwd.isEmpty { actions.changes = nil }
+    let canFork = (session.earlier != nil && model.supportsForkLatest) || lastForkableTurn(in: session) != nil
+    if canFork {
+      actions.forkAgents = forkTargets(model.agents, current: session.agent)
+      actions.forkCurrent = session.agent
+    } else {
+      actions.fork = nil
+    }
     actions.exportJSON = session.earlier == nil
     actions.subagentCounts = countsLabel(helpers)
     actions.cwd = session.cwd
@@ -213,6 +220,7 @@ struct ChatScreen: View {
         if archived && !model.path.isEmpty { model.path.removeLast() }
       },
       rename: { renaming = true },
+      fork: { model.fork(id, agent: $0) },
       export: { model.export(id, format: $0) },
       terminal: { if let cwd = model.views[id]?.cwd { model.openTerminal(cwd) } },
       subagents: { model.push(.subagents(session: id)) },
@@ -283,6 +291,10 @@ struct HeaderActions {
   /// "Archive / unarchive"; nil where it is not offered
   var archive: ((Bool) -> Void)?
   var rename: () -> Void = {}
+  /// Fork from the session's last forkable reply; nil when not offered
+  var fork: ((AgentId) -> Void)?
+  var forkAgents: [AgentInfo] = []
+  var forkCurrent: AgentId = ""
   var export: (ExportFormat) -> Void = { _ in }
   /// JSON export is offered: it is built from the view the phone holds, which a list row's session may not have, and
   /// which holds only the tail of a long session until the thread loaded the rest (`SessionView.earlier`)

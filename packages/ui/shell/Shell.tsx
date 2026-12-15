@@ -60,7 +60,7 @@ import { ComposerAbove } from '../plugins/ComposerAbove';
 import { PluginViewGate } from '../plugins/PluginViewGate';
 import { backdropsShown, setBackdropCovered, useSkin } from '../plugins/skin';
 import { SessionRail, SlotPieces } from '../plugins/Pieces';
-import { Thread } from './Thread';
+import { hasForkableTurn, Thread } from './Thread';
 import { useShellKeys } from './useShellKeys';
 import { useFolderDrop } from './useFolderDrop';
 import { useFileStager } from './fileStager';
@@ -514,6 +514,10 @@ export const Shell = memo(function Shell(p: ShellProps) {
     ? <AppMenu onOpenSettings={p.onOpenSettings} onOpenExternal={on.openExternal} quick={p.quickSettings} agentUpdate={agentUpdate} />
     : undefined), [desktop, p.onOpenSettings, on.openExternal, p.quickSettings, agentUpdate]);
   const openSession = useCallback((id: string) => { on.selectSession(id); closeDrawer(); }, [on.selectSession, closeDrawer]);
+  const forkFromList = useMemo(
+    () => (on.forkSession ? (id: string, agent?: AgentId) => { on.forkSession!(id, undefined, agent); closeDrawer(); } : undefined),
+    [on.forkSession, closeDrawer],
+  );
   const sessionsPanel = (
     <SessionList
       fill
@@ -532,6 +536,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
       onPin={on.pinSession}
       onArchive={handlers.archiveSession}
       onUnread={on.setSessionUnread}
+      onFork={forkFromList}
       onMove={handlers.moveSession}
       onExport={on.exportSession}
       onCopy={handlers.copySession}
@@ -810,6 +815,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               accountId={p.accountId}
               remoteAuth={p.remoteAuth}
               canTakeOverLocal={canTakeOverLocal}
+              canFork={!isPluginView && !!on.forkSession && (!!p.earlier || hasForkableTurn(held.turns, held.running))}
               activeSessionId={p.activeSessionId}
               workspace={p.workspace}
               sessionScope={desktop ? 'all' : p.sessionScope}

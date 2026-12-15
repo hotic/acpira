@@ -40,6 +40,8 @@ use self::takeover::TakeOverOutcome;
 
 /// Feature name advertised by `helloOk` when the host engine supports same-id peer handover (`handOverSession`)
 pub const HANDOVER_FEATURE: &str = "sessionHandOver";
+/// Feature name advertised by `helloOk` when `forkSession` accepts an omitted `turnIndex` (last forkable reply)
+pub const FORK_LATEST_FEATURE: &str = "forkLatest";
 
 use self::blobs::without_blobs;
 

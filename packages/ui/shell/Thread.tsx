@@ -761,6 +761,17 @@ function hasActions(turn: AgentTurn, switchedAway: boolean, running: boolean, co
   return !switchedAway && !running && !compacting && showsTurnActions(turn, canFork);
 }
 
+// Whether any turn in `turns` can currently be forked (mirrors rust `session_manager::fork::last_forkable_turn`).
+export function hasForkableTurn(turns: readonly Turn[], running: boolean): boolean {
+  const activeTurn = running ? turns.length - 1 : -1;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]!;
+    if (turn.role !== 'agent') continue;
+    if (hasActions(turn, joinsReply(turns[i + 1]), i === activeTurn && !turn.stop, isCompacting(turns[i - 1]), true)) return true;
+  }
+  return false;
+}
+
 // WKWebView does not invalidate the tail spacing when a sibling is appended after an action row.
 function endsWithTurnActions(slot: ExchangeSlot | undefined, activeTurn: number, canFork: boolean): boolean {
   if (!slot) return false;

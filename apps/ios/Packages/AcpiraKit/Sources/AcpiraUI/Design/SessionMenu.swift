@@ -1,3 +1,4 @@
+import AcpiraModels
 import SwiftUI
 #if os(iOS)
 import UIKit
@@ -5,8 +6,9 @@ import UIKit
 
 /// The shared session actions and folder choices. A submenu keeps its contents until the presenter asks for them.
 enum SessionMenuEntry {
-  case action(String, String, subtitle: String? = nil, destructive: Bool = false, perform: () -> Void)
+  case action(String, String, subtitle: String? = nil, destructive: Bool = false, disabled: Bool = false, perform: () -> Void)
   case choice(String, String, selected: Bool, perform: () -> Void)
+  case agent(AgentInfo, selected: Bool, perform: () -> Void)
   case folders([String], picker: NativeProjectMenu, showHost: Bool = false)
   case section([Self])
   case menu(String, String, disabled: Bool = false, children: () -> [Self])
@@ -15,14 +17,27 @@ enum SessionMenuEntry {
 /// SwiftUI's row context menu, folder picker and legacy toolbar.
 struct SessionMenuItems: View {
   let entries: [SessionMenuEntry]
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
     ForEach(entries.indices, id: \.self) { i in
       switch entries[i] {
-      case let .action(title, symbol, subtitle, destructive, perform):
+      case let .action(title, symbol, subtitle, destructive, disabled, perform):
         Button(role: destructive ? .destructive : nil, action: perform) { label(title, symbol, subtitle) }
+          .disabled(disabled)
       case let .choice(title, symbol, selected, perform):
         Toggle(isOn: Binding(get: { selected }, set: { if $0 { perform() } })) { MenuLabel(title, symbol: symbol) }
+      case let .agent(target, selected, perform):
+        // The check identifies the source. Tapping it also forks, onto the same agent.
+        Toggle(isOn: Binding(get: { selected }, set: { _ in perform() })) {
+          Label {
+            Text(verbatim: target.name)
+            if target.available == false { Text(verbatim: t("agent.notInstalled")) }
+          } icon: {
+            MenuSymbols.agentMark(target, scale: displayScale)
+          }
+        }
+        .disabled(target.available == false)
       case let .folders(paths, picker, showHost):
         picker.projects(paths, showHost: showHost)
       case let .section(items):
@@ -72,14 +87,24 @@ struct DeferredSessionMenu: UIViewRepresentable {
 }
 
 private extension SessionMenuEntry {
-  var element: UIMenuElement {
+  @MainActor var element: UIMenuElement {
     switch self {
-    case let .action(title, symbol, subtitle, destructive, perform):
+    case let .action(title, symbol, subtitle, destructive, disabled, perform):
+      var attrs: UIMenuElement.Attributes = []
+      if destructive { attrs.insert(.destructive) }
+      if disabled { attrs.insert(.disabled) }
       return UIAction(title: title, subtitle: subtitle, image: UIImage(systemName: symbol),
-                      attributes: destructive ? .destructive : []) { _ in perform() }
+                      attributes: attrs) { _ in perform() }
     case let .choice(title, symbol, selected, perform):
       return UIAction(title: title, image: UIImage(systemName: symbol),
                       state: selected ? .on : .off) { _ in if !selected { perform() } }
+    case let .agent(target, selected, perform):
+      let scale = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.scale }.first ?? 2
+      return UIAction(title: target.name,
+                      subtitle: target.available == false ? t("agent.notInstalled") : nil,
+                      image: MenuSymbols.agentUIImage(target, scale: scale),
+                      attributes: target.available == false ? .disabled : [],
+                      state: selected ? .on : .off) { _ in perform() }
     case let .folders(paths, picker, showHost):
       return UIMenu(options: .displayInline, children: paths.map { folder in
         let item = NativeProjectMenu.folderLabel(folder, showHost: showHost)

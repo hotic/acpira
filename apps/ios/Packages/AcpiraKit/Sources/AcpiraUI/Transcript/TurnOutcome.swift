@@ -25,6 +25,36 @@ func showsTurnActions(_ turn: AgentTurn, running: Bool) -> Bool {
   !running && (hasTurnContent(turn) || turn.stop == .error)
 }
 
+/// Whether `turn` is an automatic follow-up that continues the previous reply (`Thread.tsx` `joinsReply`)
+private func joinsReply(_ turn: Turn?) -> Bool {
+  guard case .user(let u)? = turn, u.auto == true else { return false }
+  switch u.autoReason {
+  case "accountSwitch", "retry", "gate", "subagents": return true
+  case "goal": return u.goalContinue == true
+  default: return false
+  }
+}
+
+/// The session-global index of the last turn in `view` that offers Fork (`rust` `session_manager::fork::last_forkable_turn`).
+func lastForkableTurn(in view: SessionView) -> Int? {
+  let turns = view.turns
+  guard !turns.isEmpty else { return nil }
+  let last = turns.count - 1
+  for i in stride(from: last, through: 0, by: -1) {
+    guard case .agent(let a) = turns[i] else { continue }
+    if view.running && i == last { continue }
+    let prev: UserTurn? = i > 0 ? { if case .user(let u) = turns[i - 1] { u } else { nil } }() : nil
+    if isCompactTurn(a, prompt: prev) { continue }
+    if i + 1 < turns.count && joinsReply(turns[i + 1]) { continue }
+    let cancelledWithStats = a.stop == .cancelled && ((a.startedAt != nil && a.endedAt != nil) || a.usage != nil)
+    let shortStop = a.stop == .error || a.stop == .refusal || a.stop == .max_tokens || a.stop == .max_turn_requests
+    if hasTurnContent(a) || cancelledWithStats || shortStop {
+      return view.turnBase + i
+    }
+  }
+  return nil
+}
+
 /// revisedPlanEnd: Revise on a plan card ends the turn cancelled (claude-agent-acp 0.93.0) with nothing else to show.
 /// The card already says the plan awaits changes, so that end reads as a normal one: no "stopped" row or stop glyph.
 /// A stop pressed by hand leaves the plan unrejected

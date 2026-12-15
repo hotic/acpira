@@ -413,17 +413,23 @@ impl SessionManager {
     // A fork is a new session of the machine it is asked on, wherever its source runs: started here whenever a new
     // session of its agent in that folder would be (`runs_here_on_ssh`), on this machine's login. Only an agent that
     // runs on the host alone is forked there
-    if let W::ForkSession { session_id, turn_index, agent } = m
-      && let Some(run) = self.host_of(session_id)
-    {
-      let target = match agent.clone() {
-        Some(a) => Some(a),
-        None => self.host_agent(&run, session_id).await,
+    if let W::ForkSession { session_id, turn_index, agent } = m {
+      let run = match self.host_of(session_id) {
+        Some(run) => Some(run),
+        None if !v.has_list_scope() => self.find_host(session_id).await,
+        None => None,
       };
-      if let Some(target) = target
-        && self.runs_here_on_ssh(&target, &run.alias).await
-      {
-        return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone()).await);
+      if let Some(run) = run {
+        let target = match agent.clone() {
+          Some(a) => Some(a),
+          None => self.host_agent(&run, session_id).await,
+        };
+        if let Some(target) = target.as_deref()
+          && self.runs_here_on_ssh(target, &run.alias).await
+        {
+          return Some(self.fork_host_session(v, &run, session_id, *turn_index, agent.clone()).await);
+        }
+        return Some(self.fork_on_host(v, &run, session_id, *turn_index, agent.clone(), target).await);
       }
     }
     // Same-id local takeover:
@@ -525,12 +531,67 @@ impl SessionManager {
     })
   }
 
+  /// Whether a session owned by `run` is currently running a turn (from its live view or its latest list summary).
+  fn host_running(&self, run: &Arc<HostRun>, id: &str) -> bool {
+    matches!(self.host_msg(id), Some(HostMsg::Session { running: true, .. }))
+      || run
+        .items
+        .lock()
+        .iter()
+        .find(|s| s.id == id)
+        .is_some_and(|s| matches!(s.state, Some(acpira_shared::transcript::SummaryState::Working | acpira_shared::transcript::SummaryState::Waiting)))
+  }
+
   /// Fork a host session onto this machine (`host_action`): the host's engine is asked for the record only, and the
   /// fork is this machine's own session in the host's folder
-  async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, turn_index: i64, agent: Option<String>) -> Result<()> {
+  async fn fork_host_session(self: &Arc<Self>, v: &Arc<Viewer>, run: &Arc<HostRun>, id: &str, turn_index: Option<i64>, agent: Option<String>) -> Result<()> {
     let source = run.record(id).await?;
-    let running = matches!(self.host_msg(id), Some(HostMsg::Session { running: true, .. }));
+    let running = self.host_running(run, id);
     self.fork_record(v, source, running, Some(run), turn_index, agent).await
+  }
+
+  /// Fork a host session on its own SSH host (for an agent that does not run locally). Opens a dedicated host view
+  /// tracked in `run.asked` so forking an unopened session from the list lands on `v` without disturbing any existing
+  /// viewers of the source, and resolves `turn_index` locally when talking to an older host engine without `forkLatest`.
+  async fn fork_on_host(
+    self: &Arc<Self>,
+    v: &Arc<Viewer>,
+    run: &Arc<HostRun>,
+    id: &str,
+    turn_index: Option<i64>,
+    agent: Option<String>,
+    target_agent: Option<String>,
+  ) -> Result<()> {
+    let resolved_turn = match turn_index {
+      Some(t) => Some(t),
+      None if run.has_feature(super::FORK_LATEST_FEATURE) => None,
+      None => {
+        let source = run.record(id).await?;
+        let running = self.host_running(run, id);
+        Some(super::super::fork::resolve_fork_turn(&source.turns, running, None)? as i64)
+      }
+    };
+    let request = serde_json::to_value(WebviewMsg::ForkSession {
+      session_id: id.to_owned(),
+      turn_index: resolved_turn,
+      agent,
+    })?;
+    let category = self.categories().host_filed.get(id).cloned();
+    let cwd = run.items.lock().iter().find(|s| s.id == id).map(|s| s.cwd.clone()).unwrap_or_default();
+    let view_id = run.next_view_id();
+    run.asked.lock().insert(
+      view_id.clone(),
+      Asked { viewer: Arc::downgrade(v), category, cwd, agent: target_agent, pending: 1, abandoned: false },
+    );
+    run.open_view(&view_id, json!({ "sessionList": { "folders": [] } }));
+    let sent = run.send_to_view(&view_id, request);
+    if sent {
+      self.drop_empty_local_current(v).await;
+      Ok(())
+    } else {
+      run.asked.lock().remove(&view_id);
+      Err(anyhow!(crate::i18n::tp("host.remoteUnreachable", &[("host", &run.alias)])))
+    }
   }
 
   /// A viewer lands on a session: a host's own is shown through the host's engine. False when it is not a host's

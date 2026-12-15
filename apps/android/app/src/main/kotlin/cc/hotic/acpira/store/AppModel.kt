@@ -13,6 +13,7 @@ import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Outgoing
 import cc.hotic.acpira.logic.isModelControl
+import cc.hotic.acpira.logic.lastForkableTurn
 import cc.hotic.acpira.logic.left
 import cc.hotic.acpira.logic.replayPicks
 import cc.hotic.acpira.logic.shownAttachment
@@ -169,6 +170,10 @@ class AppModel(
     if (!live || "suggestTitle" in engineFeatures) ({ lists.suggestTitle(id) }) else null
   /** The engine lets this device read usage statistics (demo always supports it) */
   val supportsUsage: Boolean get() = !live || "usage" in engineFeatures
+  /** The engine accepts `forkSession` without `turnIndex` and forks from the last forkable reply */
+  val supportsForkLatest: Boolean get() = !live || "forkLatest" in engineFeatures
+  /** Whether a session row's menu can offer Fork (any session on a current engine / demo, else cached view with a forkable turn) */
+  fun canForkSession(id: String): Boolean = supportsForkLatest || views[id]?.let(::lastForkableTurn) != null
 
   /** Asks the engine for a fresh usage view, or populates the deterministic demo year when offline */
   fun loadUsage() {
@@ -236,8 +241,8 @@ class AppModel(
    * instead of snapping in one frame
    */
   val catchUpTicks = mutableStateMapOf<String, Long>()
-  /** After newSession: the next session the engine shows that is not `from` is the one it made */
-  private var awaiting: Pair<String?, (String) -> Unit>? = null
+  /** After newSession / forkSession: the next session the engine shows outside [known] is the one it made */
+  private var awaiting: Pair<Set<String>, (String) -> Unit>? = null
   /**
    * Sessions whose earlier part was asked for and not answered yet (`loadEarlier`), each with the wait that gives up on
    * the answer. One request a session at a time: the engine cuts each chunk for the window it sent last
@@ -490,6 +495,7 @@ class AppModel(
 
   private fun select(id: String, preserveView: Boolean = false) {
     if (!live) return
+    awaiting = null
     // A new pick is a new try
     unavailable.remove(id)
     if (returningSession != id) returningSession = null
@@ -607,33 +613,41 @@ class AppModel(
   }
 
   /**
-   * Fork from a turn: a new session holding the transcript through that turn, opened over this one (apps/ios AppModel
-   * `fork` / `engineFork`). The engine makes it and shows it on this view; that view opens its chat. [turnIndex] is the
-   * turn's place in the session, as the engine counts it: a windowed view's own indices start `turnsBefore` in.
-   * [agent] is explicit when the fork picker was used, including the source agent.
+   * Fork from a turn (or the session's last forkable reply when [turnIndex] is null): a new session holding the
+   * transcript through that turn (apps/ios AppModel `fork` / `engineFork`). [turnIndex] counts from the session's first
+   * turn (`turnsBefore` in for a windowed view). [agent] is explicit when the fork picker was used.
    */
-  fun fork(sessionId: String, turnIndex: Int, agent: String? = null) {
-    val source = views[sessionId] ?: return
-    val at = turnIndex - source.turnsBefore
-    if (at !in source.turns.indices) return
+  fun fork(sessionId: String, turnIndex: Int? = null, agent: String? = null, fromList: Boolean = false) {
     val opened: (String) -> Unit = { id ->
+      if (fromList && listInSidebar) path.clear()
       path.add(Screen.Chat(id))
       showToast(t("mobile.forked"))
     }
     if (live) {
-      awaiting = sessionId to opened
-      post(WebviewMsg.ForkSession(sessionId, turnIndex, agent))
+      val wireTurn = when {
+        turnIndex != null -> {
+          val source = views[sessionId] ?: return
+          if (turnIndex - source.turnsBefore !in source.turns.indices) return
+          turnIndex
+        }
+        supportsForkLatest -> null
+        else -> {
+          val source = views[sessionId] ?: run { showToast(t("host.forkEmpty")); return }
+          lastForkableTurn(source) ?: run { showToast(t(if (source.running) "host.forkRunning" else "host.forkEmpty")); return }
+        }
+      }
+      awaiting = (feed.views.kept + listOfNotNull(feed.views.current?.id, sessionId)).toSet() to opened
+      post(WebviewMsg.ForkSession(sessionId, wireTurn, agent))
       return
     }
-    val id = "demo-${++demoSeq}"
-    val stamp = now().toString()
-    val target = agent ?: source.agent
-    val title = t("session.forkTitle", "title" to source.title)
-    views[id] = source.copy(
-      id = id, agent = target, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
-    )
-    summaries = listOf(SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId)) + summaries
-    opened(id)
+    val source = views[sessionId] ?: run { showToast(t("host.forkEmpty")); return }
+    val resolved = turnIndex ?: lastForkableTurn(source) ?: run { showToast(t(if (source.running) "host.forkRunning" else "host.forkEmpty")); return }
+    val at = resolved - source.turnsBefore
+    if (at !in source.turns.indices) return
+    val (forkView, summary) = demoFork(source, at, "demo-${++demoSeq}", now().toString(), agent)
+    views[forkView.id] = forkView
+    summaries = listOf(summary) + summaries
+    opened(forkView.id)
   }
 
   /**
@@ -655,7 +669,7 @@ class AppModel(
       if (body.isNotEmpty() || attachments.isNotEmpty()) send(id, body, attachments)
     }
     if (live) {
-      awaiting = feed.views.current?.id to replace
+      awaiting = (feed.views.kept + listOfNotNull(feed.views.current?.id)).toSet() to replace
       // A chat gets a fresh folder of its own from the engine; an engine that is no project shell ignores the flag
       val chat = startsChat(cwd)
       post(WebviewMsg.NewSession(agent = agent, cwd = if (chat) null else cwd, chat = if (chat) true else null))
@@ -996,8 +1010,8 @@ class AppModel(
           if (left.isEmpty()) outgoing.remove(view.id) else outgoing[view.id] = left
         }
         lists.settle(view)
-        awaiting?.let { (from, then) ->
-          if (view.id != from) {
+        awaiting?.let { (known, then) ->
+          if (view.id !in known) {
             awaiting = null
             then(view.id)
           }
@@ -1093,3 +1107,13 @@ private fun sessionOf(action: WebviewMsg): String? = when (action) {
 
 /** Where [AppModel.hostControls] keeps an agent's answer for a folder on an SSH host (`ssh://<alias>/<path>`); null otherwise */
 fun hostControlsKey(agent: String, cwd: String?): String? = cwd?.takeIf { it.startsWith("ssh://") }?.let { "$it\n$agent" }
+
+private fun demoFork(source: SessionView, at: Int, id: String, stamp: String, agent: String?): Pair<SessionView, SessionSummary> {
+  val target = agent ?: source.agent
+  val title = t("session.forkTitle", "title" to source.title)
+  val view = source.copy(
+    id = id, agent = target, title = title, turns = source.turns.take(at + 1), running = false, queued = null, createdAt = stamp, updatedAt = stamp,
+  )
+  val summary = SessionSummary(id = id, title = title, agent = target, cwd = source.cwd, updatedAt = stamp, accountId = source.accountId)
+  return view to summary
+}

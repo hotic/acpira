@@ -85,6 +85,8 @@ struct ProtocolTests {
     try roundTrip(WebviewMsg.renameSession(id: id, title: "  Renamed  "), #"{"type":"renameSession","id":"\#(id)","title":"  Renamed  "}"#)
     try roundTrip(WebviewMsg.pinSession(id: id, pinned: true), #"{"type":"pinSession","id":"\#(id)","pinned":true}"#)
     try roundTrip(WebviewMsg.forkSession(sessionId: id, turnIndex: 1), #"{"type":"forkSession","sessionId":"\#(id)","turnIndex":1}"#)
+    try roundTrip(WebviewMsg.forkSession(sessionId: id), #"{"type":"forkSession","sessionId":"\#(id)"}"#)
+    try roundTrip(WebviewMsg.forkSession(sessionId: id, agent: "codex"), #"{"type":"forkSession","sessionId":"\#(id)","agent":"codex"}"#)
     try roundTrip(WebviewMsg.deleteSession(id: id), #"{"type":"deleteSession","id":"\#(id)"}"#)
     try roundTrip(WebviewMsg.restoreSession(id: id), #"{"type":"restoreSession","id":"\#(id)"}"#)
   }

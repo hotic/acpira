@@ -9,8 +9,10 @@ import cc.hotic.acpira.model.NoticeBlock
 import cc.hotic.acpira.model.PlanDocumentBlock
 import cc.hotic.acpira.model.SessionStatus
 import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.Turn
 import cc.hotic.acpira.model.TurnError
 import cc.hotic.acpira.model.TurnStop
+import cc.hotic.acpira.model.UserTurn
 
 // When a settled turn's action row shows and what it offers, and the display rules Turns.tsx applies to a turn before
 // drawing it: apps/ios Transcript/TurnOutcome.swift (absorbedNotices, hasTurnContent, showsTurnActions, revisedPlanEnd,
@@ -57,6 +59,38 @@ fun hasTurnContent(turn: AgentTurn): Boolean = turn.blocks.any { it !is NoticeBl
  * agent can take the message over
  */
 fun showsTurnActions(turn: AgentTurn, running: Boolean): Boolean = !running && (hasTurnContent(turn) || turn.stop == TurnStop.error)
+
+private fun isCompactPrompt(turn: Turn?): Boolean {
+  val text = (turn as? UserTurn)?.text?.trim() ?: return false
+  return text == "/compact" || text.startsWith("/compact ") || text.startsWith("/compact\n") || text.startsWith("/compact\t")
+}
+
+private fun joinsReply(turn: Turn?): Boolean {
+  val u = turn as? UserTurn ?: return false
+  if (u.auto != true) return false
+  return when (u.autoReason) {
+    "accountSwitch", "retry", "gate", "subagents" -> true
+    "goal" -> u.goalContinue == true
+    else -> false
+  }
+}
+
+/** Session-global index of the last turn in [view] that offers Fork (rust `session_manager::fork::last_forkable_turn`). */
+fun lastForkableTurn(view: SessionView): Int? {
+  val turns = view.turns
+  if (turns.isEmpty()) return null
+  val last = turns.lastIndex
+  for (i in last downTo 0) {
+    val turn = turns[i] as? AgentTurn ?: continue
+    if (view.running && i == last) continue
+    if (turn.command?.name == "compact" || isCompactPrompt(turns.getOrNull(i - 1))) continue
+    if (joinsReply(turns.getOrNull(i + 1))) continue
+    val cancelledWithStats = turn.stop == TurnStop.cancelled && ((turn.startedAt != null && turn.endedAt != null) || turn.usage != null)
+    val shortStop = turn.stop == TurnStop.error || turn.stop == TurnStop.refusal || turn.stop == TurnStop.max_tokens || turn.stop == TurnStop.max_turn_requests
+    if (hasTurnContent(turn) || cancelledWithStats || shortStop) return view.turnsBefore + i
+  }
+  return null
+}
 
 /** isShortStop: the last turn ended short (an error, a refusal, a limit) and the session is otherwise usable */
 fun shortStop(session: SessionView): AgentTurn? {

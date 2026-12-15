@@ -581,12 +581,13 @@ extension AppModel {
     for done in pending.values { done.resume(returning: ok) }
   }
 
-  /// The engine forks and shows the fork on this view; its chat opens over the source. `turn` counts from the session's
-  /// first turn. `agent` is the picker result, including the source agent when it was chosen explicitly.
-  func engineFork(_ id: String, through turn: Int, agent: AgentId? = nil) {
+  /// The engine forks and shows the fork on this view; `open` navigates to it (default: push over the source). `turn`
+  /// counts from the session's first turn (nil forks from the last forkable reply). `agent` is the picker result,
+  /// including the source agent when it was chosen explicitly.
+  func engineFork(_ id: String, through turn: Int? = nil, agent: AgentId? = nil, open: ((String) -> Void)? = nil) {
     guard let link else { return }
     link.awaitNewSession { [weak self] fork in
-      self?.path.append(.chat(fork))
+      if let open { open(fork) } else { self?.path.append(.chat(fork)) }
       self?.show(t("mobile.forked"), icon: .gitBranch)
     }
     post(.forkSession(sessionId: id, turnIndex: turn, agent: agent))

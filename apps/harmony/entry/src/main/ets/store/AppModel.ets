@@ -66,10 +66,10 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** The list exactly as the engine sent it, and its revision: what the next `sessionsPatch` applies to */
   private engineSummaries: SessionSummary[] = [];
   private engineListRev: number | undefined = 0;
-  /** A new session's first prompt, sent once the engine shows the session it made */
+  /** A new session's first prompt, sent once the engine shows the session it made; `awaitingFork` waits on a fork */
   private awaiting: string | undefined = undefined;
-  /** The session on screen when that new session was asked for: a late push of it is not the new one */
   private awaitingFrom: string | undefined = undefined;
+  private awaitingFork: boolean = false;
   /**
    * Session actions for a paired computer held until its wire's init: those posted while no wire was synced and those
    * the lost wire may not have delivered (`reopen` sends them)
@@ -334,6 +334,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   /** The chat page opens on session `id` */
   open(id: string): void {
+    this.awaitingFork = false;
     this.openId = id;
     // A new pick is a new try
     this.unavailable = undefined;
@@ -352,6 +353,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   /** The chat page closed: the engine stops pushing its view */
   close(): void {
+    this.awaitingFork = false;
     const id = this.openId;
     this.openId = undefined;
     this.sessionViews.leave();
@@ -423,14 +425,14 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.view = view;
   }
 
-  /** The chat waits on the fork the engine makes, as on a new session with no first prompt */
-  requestFork(id: string, turnIndex: number, agent?: string): void {
-    this.awaiting = '';
-    this.awaitingFrom = id;
-    this.openId = undefined;
-    this.view = undefined;
-    this.post(agent === undefined ? { type: 'forkSession', sessionId: id, turnIndex: turnIndex } :
-      { type: 'forkSession', sessionId: id, turnIndex: turnIndex, agent: agent });
+  /** The chat waits on the fork the engine makes without clearing the current chat if the fork is refused */
+  requestFork(id: string, turnIndex?: number, agent?: string): void {
+    this.awaitingFork = true;
+    this.awaitingFrom = this.openId ?? id;
+    const msg: WebviewMsg = { type: 'forkSession', sessionId: id };
+    if (turnIndex !== undefined) msg.turnIndex = turnIndex;
+    if (agent !== undefined) msg.agent = agent;
+    this.post(msg);
   }
 
   /** The demo's fork: first in the list, and opened in place of the chat it was cut from */
@@ -517,9 +519,10 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
           break;
         }
         this.earlierRequests.settle(next.id);
-        // A late push of the old session is not the new one made for the waiting prompt.
+        // A late push of the old session is not the new one made for the waiting prompt or fork.
+        const forked: boolean = this.awaitingFork && next.id !== this.awaitingFrom && next.id !== this.openId;
         const prompt: string | undefined = this.openId === undefined && next.id !== this.awaitingFrom ? this.awaiting : undefined;
-        const present: boolean = (next.id === this.openId && !this.away) || prompt !== undefined;
+        const present: boolean = (next.id === this.openId && !this.away) || prompt !== undefined || forked;
         const view: SessionView = this.sessionViews.whole(next, present);
         this.composer.outgoing.accept(view);
         this.sessionViews.evict(message.evicted);
@@ -527,7 +530,12 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         this.windows++;
         this.view = view;
         this.unavailable = undefined;
-        if (prompt !== undefined) {
+        if (forked) {
+          this.awaitingFork = false;
+          this.awaitingFrom = undefined;
+          this.openId = view.id;
+          this.toast = t('mobile.forked');
+        } else if (prompt !== undefined) {
           this.awaiting = undefined;
           this.openId = view.id;
           const extras = this.composer.takeStartExtras();
@@ -1018,18 +1026,10 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.awaitingFrom = undefined;
   }
 
-  private takeList(list: SessionSummary[]): void {
-    this.engineSummaries = list;
-    this.engineListRev = 0;
-    this.summaries = list;
-    this.resyncWaiters.settle(true);
-  }
+  private takeList(list: SessionSummary[]): void { this.engineSummaries = list; this.engineListRev = 0; this.summaries = list; this.resyncWaiters.settle(true); }
 
   /** "Continue in a new session": the root opens the new-session page */
-  continueNew(): void {
-    this.newSessionAsked++;
-  }
-
+  continueNew(): void { this.newSessionAsked++; }
 }
 
 /** The model the whole app shares */

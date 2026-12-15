@@ -660,7 +660,7 @@ sealed interface WebviewMsg {
   /** Rewrite a sent prompt, answered with `editTurnResult` echoing requestId */
   data class EditTurn(val requestId: String, val edit: EditTurnRequest) : WebviewMsg
   /** A new session holding this one's turns through `turnIndex`; agent: continue it on another agent */
-  data class ForkSession(val sessionId: String, val turnIndex: Int, val agent: AgentId? = null) : WebviewMsg
+  data class ForkSession(val sessionId: String, val turnIndex: Int? = null, val agent: AgentId? = null) : WebviewMsg
   /** Drop the agent process and resume the same native session */
   data class Reconnect(val sessionId: String?) : WebviewMsg
   /** Follow / stop following one subagent's transcript (the `subagent` push); per viewer, one at a time */
@@ -895,7 +895,7 @@ sealed interface WebviewMsg {
       is Retry -> opt("sessionId", m.sessionId)
       is RetryTurn -> opt("sessionId", m.sessionId)
       is EditTurn -> { put("requestId", m.requestId); put("edit", m.edit.toJson()) }
-      is ForkSession -> { put("sessionId", m.sessionId); put("turnIndex", m.turnIndex); opt("agent", m.agent) }
+      is ForkSession -> { put("sessionId", m.sessionId); m.turnIndex?.let { put("turnIndex", it) }; opt("agent", m.agent) }
       is Reconnect -> opt("sessionId", m.sessionId)
       is ObserveSubagent -> { put("sessionId", m.sessionId); put("subagentId", m.subagentId) }
       is UnobserveSubagent -> { put("sessionId", m.sessionId); put("subagentId", m.subagentId) }

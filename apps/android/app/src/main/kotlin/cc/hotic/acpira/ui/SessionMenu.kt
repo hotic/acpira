@@ -29,8 +29,10 @@ import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.Type
+import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.isUnread
+import cc.hotic.acpira.logic.lastForkableTurn
 import cc.hotic.acpira.model.ExportFormat
 import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.store.AppModel
@@ -82,12 +84,21 @@ fun SessionMenu(
     // Read once the menu is out, so a list's rows do not follow every session's changes for a menu that is shut
     val lists = model.lists
     val summary = model.summary(id)
-    val cwd = model.views[id]?.cwd ?: summary?.cwd.orEmpty()
+    val view = model.views[id]
+    val cwd = view?.cwd ?: summary?.cwd.orEmpty()
     val pinned = summary?.pinned == true
     val unread = summary?.let(::isUnread) == true
     val archived = summary?.archived == true
     val inChat = model.isChat(cwd)
     val projects = lists.projects
+    val sessionAgent = view?.agent ?: summary?.agent.orEmpty()
+    val forkAgents = model.forkTargets(sessionAgent)
+    val canFork = forkAgents.isNotEmpty() && if (chat != null) {
+      val hasTurn = view != null && lastForkableTurn(view) != null
+      hasTurn || (view?.earlier != null && model.supportsForkLatest)
+    } else {
+      model.canForkSession(id)
+    }
     val pick = { action: () -> Unit -> close(); action() }
     when (val at = level) {
       null -> {
@@ -105,6 +116,18 @@ fun SessionMenu(
           icon = { MenuGlyph(if (unread) "mailCheck" else "mail") }, modifier = Modifier.testTag("menu.unread"),
         )
         AppMenuItem(t("common.rename"), onClick = { pick(onRename) }, icon = { MenuGlyph("pencil") }, modifier = Modifier.testTag("menu.rename"))
+        if (canFork) {
+          if (forkAgents.size > 1) {
+            AppMenuItem(t("session.fork"), onClick = { level = FORK }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.fork"))
+          } else {
+            val only = forkAgents.first()
+            AppMenuItem(
+              t("session.fork"), enabled = only.available != false,
+              onClick = { pick { model.fork(id, agent = only.id, fromList = chat == null) } },
+              icon = { MenuGlyph("gitBranch") }, modifier = Modifier.testTag("menu.fork"),
+            )
+          }
+        }
         AppMenuItem(t("session.copy"), onClick = { level = COPY }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.copy"))
         AppMenuItem(t("session.moveToProject"), onClick = { level = MOVE }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.move"))
         AppMenuItem(t("session.export"), onClick = { level = EXPORT }, icon = { MenuGlyph("chevronRight") }, modifier = Modifier.testTag("menu.export"))
@@ -127,6 +150,21 @@ fun SessionMenu(
           AppMenuItem(
             t("session.deleteForever"), onClick = { pick(it) }, danger = true,
             icon = { MenuGlyph("trash2", danger = true) }, modifier = Modifier.testTag("menu.delete"),
+          )
+        }
+      }
+      FORK -> {
+        AppMenuBack(t("session.fork"), onClick = { level = null })
+        AppMenuGap()
+        for (target in forkAgents) {
+          AppMenuItem(
+            target.name,
+            subtitle = if (target.available == false) t("agent.notInstalled") else null,
+            onClick = { pick { model.fork(id, agent = target.id, fromList = chat == null) } },
+            checked = target.id == sessionAgent,
+            enabled = target.available != false,
+            icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
+            modifier = Modifier.testTag("menu.fork.${target.id}"),
           )
         }
       }
@@ -390,6 +428,7 @@ fun SectionPromptDialog(dialogTitle: String, initial: String, allowBlank: Boolea
   )
 }
 
+private const val FORK = "fork"
 private const val COPY = "copy"
 private const val EXPORT = "export"
 private const val MOVE = "move"

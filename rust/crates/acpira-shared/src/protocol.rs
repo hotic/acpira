@@ -1352,12 +1352,13 @@ pub enum WebviewMsg {
     #[serde(default)]
     category: Option<String>,
   },
+  /// `turn_index`: absent forks from the session's last forkable agent turn
   /// `agent`: continue the fork on another agent (absent: the source's own)
   ForkSession {
     session_id: String,
-    #[serde(deserialize_with = "crate::num::lenient_i64")]
-    turn_index: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::num::lenient_opt_i64")]
+    turn_index: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     agent: Option<String>,
   },
   ExportSession {
