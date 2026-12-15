@@ -138,8 +138,7 @@ impl AcpSession {
       _ => None,
     };
     let mut c = self.core.lock();
-    c.phase.running = false;
-    c.phase.staging = false;
+    c.phase.discard_staged();
     if let Some((id, prepared)) = parked.filter(|(_, p)| !p.blocks.is_empty()) {
       let queued_rev = c.rev;
       c.queue.entries.insert(0, QueuedEntry { id: id.unwrap_or_else(random_uuid), text, prepared, queued_rev });

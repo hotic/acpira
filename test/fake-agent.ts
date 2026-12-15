@@ -31,6 +31,8 @@ if (process.argv.slice(-4).join(' ') === '--cli auth status --json') {
 // "refuse" → stopReason refusal with no output; "truncate" → some text, then stopReason max_tokens; "mode:<id>" → current_mode_update to that mode;
 // "tool-downgrade" / "tool-downgrade-late" → OpenCode's write: a permission request whose embedded toolCall is a low-fidelity copy
 // (kind 'other', dir title, file+dir locations, rawInput.filepath) racing the real in_progress update
+// "cursor-mcp" / "cursor-mcp-perm-first" / "cursor-mcp-title-only" → Cursor CLI MCP call opening with the streaming
+// placeholder title "MCP: tool" before providerIdentifier / toolName arrive, then requesting approval
 // "perm-meta" → permission request with the adapters' `_meta.permission` (title / description / defaultToNo, per-option details);
 // "hook-write:<path>" / "hook-perm-write:<path>" / "hook-write-stop:<path>" / "hook-read:<path>" / "hook-turn:<steps>" / "…hook-fix:<path>…" → workspace hook scripts (edits on disk, see below);
 // "image" → an image chunk splitting a text run plus a tool image content item;
@@ -894,6 +896,13 @@ const app = acp.agent({ name: 'fake-agent' })
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `model=${config.model}` } });
       return { stopReason: 'end_turn' };
     }
+    // agy acp 1.5.30: a completed read, a final thought and only a newline for the reply.
+    if (text === 'agy-empty-after-read') {
+      await send({ sessionUpdate: 'tool_call', toolCallId: 'read-1', title: 'Read preview.png', kind: 'read', status: 'completed' });
+      await send({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Checking the preview.' } });
+      await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '\n' } });
+      return { stopReason: 'end_turn' };
+    }
     // agy acp's quota failure: the prompt still answers end_turn, with the failure as the reply's last warning line
     if (text === 'antigravity-quota') {
       await send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial work' } });
@@ -1419,6 +1428,45 @@ async function ordinaryPrompt(text: string, params: acp.PromptRequest, client: a
       title: 'tmp/proj/a.txt',
       rawOutput: { output: 'Wrote file successfully.', metadata: { exists: false, filepath: '/tmp/proj/a.txt' } },
       content: [{ type: 'content', content: { type: 'text', text: 'Wrote file successfully.' } }] });
+    return { stopReason: 'end_turn' };
+  }
+
+  // Cursor CLI MCP call: opens with streaming placeholder "MCP: tool", then supplies providerIdentifier / toolName / args
+  // on tool_call_update (cursor-mcp) or on the permission request (cursor-mcp-perm-first), or only the real title on the
+  // permission request (cursor-mcp-title-only)
+  if (text === 'cursor-mcp' || text === 'cursor-mcp-perm-first' || text === 'cursor-mcp-title-only') {
+    const rawInput = { providerIdentifier: 'unity', toolName: 'get_build_issues', args: { severity: 'error' } };
+    const preview: acp.ToolCallContent[] = [{ type: 'content', content: { type: 'text', text: '```json\n{\n  "severity": "error"\n}\n```' } }];
+    await send({ sessionUpdate: 'tool_call', toolCallId: 'm1', title: 'MCP: tool', kind: 'other', status: 'pending', rawInput: {} });
+    if (text === 'cursor-mcp') {
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'm1', title: 'unity: get_build_issues', kind: 'other', status: 'in_progress', rawInput });
+    } else if (text === 'cursor-mcp-title-only') {
+      await send({ sessionUpdate: 'tool_call_update', toolCallId: 'm1', status: 'in_progress' });
+    }
+    const perm = await client.request(acp.methods.client.session.requestPermission, {
+      sessionId: sid,
+      toolCall: {
+        toolCallId: 'm1',
+        title: 'unity: get_build_issues',
+        kind: 'other',
+        status: 'pending',
+        content: preview,
+        ...(text === 'cursor-mcp-perm-first' ? { rawInput } : {}),
+      },
+      options: [
+        { optionId: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'allow-always', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'reject-once', name: 'Reject', kind: 'reject_once' },
+      ],
+    });
+    const ok = perm.outcome.outcome === 'selected' && (perm.outcome.optionId === 'allow-once' || perm.outcome.optionId === 'allow-always');
+    await send({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'm1',
+      status: ok ? 'completed' : 'failed',
+      content: [{ type: 'content', content: { type: 'text', text: '{"issues":[]}' } }],
+      rawOutput: ok ? { success: true } : { rejected: true },
+    });
     return { stopReason: 'end_turn' };
   }
 

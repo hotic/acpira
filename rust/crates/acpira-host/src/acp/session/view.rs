@@ -301,7 +301,7 @@ impl AcpSession {
     let turns = encode_for_view(|| {
       let core = &mut *c;
       let dirty = core.turns_dirty;
-      match core.pending_prompt.as_mut() {
+      match core.pending_prompt.as_mut().or(core.phase.staging_prompt.as_mut()) {
         Some(p) => core.encoded.encode_dirty(&core.state.turns, Some(p), dirty),
         None => match core.state.turns.split_last_mut() {
           Some((last, before)) => core.encoded.encode_dirty(before, Some(last), dirty),
@@ -550,7 +550,7 @@ pub(crate) fn turn_shows_file(path: &str) -> impl Fn(&Turn) -> bool + '_ {
   }
 }
 
-/// The visible turns: the transcript plus a message accepted below a pre-send compaction
+/// The recorded turns: the transcript plus a message accepted below a pre-send compaction
 #[derive(Clone, Copy)]
 pub(crate) struct TurnsRef<'a> {
   pub turns: &'a [Turn],

@@ -177,6 +177,34 @@ async fn a_failing_blob_store_does_not_lose_the_prompt() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_is_visible_while_attachment_staging_is_blocked() {
+  use acpira_host::store::record::RecordSource;
+
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let s = started(&h, "/tmp").await;
+  let gate = StagingGate::new();
+  let prompt = claimed(s.prompt("original".into(), gate.draft(), false, None, None));
+  let staged = view(&s);
+  let record = s.to_record();
+  let parts = s.record_parts(&Default::default(), true);
+  gate.release();
+  prompt.await.unwrap();
+
+  assert_eq!(staged["running"], true);
+  assert_eq!(turns_in(&staged), 1);
+  let user = &staged["turns"][0];
+  expect_match(user, json!({ "role": "user", "text": "original", "attachments": [{ "kind": "file", "name": "gate.png" }] }));
+  assert!(user["id"].is_string());
+  assert!(record.turns.is_empty() && parts.turns.is_empty(), "a preview must not be persisted");
+  let sent = view(&s);
+  assert_eq!(turns_in(&sent), 2);
+  expect_match(&sent["turns"][0], json!({ "role": "user", "id": user["id"], "text": "original", "attachments": [{ "kind": "image", "name": "gate.png" }] }));
+  assert!(sent["turns"][0]["attachments"][0]["blob"].is_string());
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn cancel_while_staging_drops_the_prompt_at_once_and_a_send_meanwhile_goes_out() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));

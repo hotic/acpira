@@ -62,6 +62,19 @@ pub fn reads_files(drafts: &[Draft]) -> bool {
   drafts.iter().any(|d| matches!(d, Draft::File { uri, data: None, .. } if session_id_of_link(uri).is_none()))
 }
 
+/// Chips for a prompt still being prepared. Never copy the draft's file contents or advertise a blob before it exists.
+pub(super) fn preview_attachment(draft: &Draft) -> Attachment {
+  match draft {
+    Draft::Image { mime_type, name, .. } => Attachment::Image { blob: None, mime_type: mime_type.clone(), name: name.clone() },
+    Draft::Text { name, context, .. } => Attachment::Text { blob: None, name: name.clone(), context: context.clone() },
+    Draft::File { uri, name, .. } => Attachment::File { uri: uri.clone(), name: name.clone() },
+    Draft::Selection { uri, name, start_line, end_line, .. } => Attachment::Selection {
+      blob: None, uri: uri.clone(), name: name.clone(), start_line: *start_line, end_line: *end_line,
+    },
+    Draft::Quote { text, comment } => Attachment::Quote { text: text.clone(), comment: comment.clone() },
+  }
+}
+
 pub async fn prepare_prompt(
   session_id: &str,
   text: &str,

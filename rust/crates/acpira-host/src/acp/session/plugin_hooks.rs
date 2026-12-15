@@ -422,8 +422,7 @@ impl AcpSession {
   /// A plugin's command its process answered without a prompt: the claim is undone and the queue moves on
   pub(crate) fn plugin_dropped(self: &Arc<Self>) {
     let mut c = self.core.lock();
-    c.phase.staging = false;
-    c.phase.running = false;
+    c.phase.discard_staged();
     self.touch(&mut c);
     drop(c);
     self.log("plugins: command answered without a prompt");
@@ -779,8 +778,7 @@ impl AcpSession {
   pub(crate) fn plugin_redirect(self: &Arc<Self>, text: String, drafts: Vec<Draft>, plugin: String, agent: String) {
     {
       let mut c = self.core.lock();
-      c.phase.staging = false;
-      c.phase.running = false;
+      c.phase.discard_staged();
       self.touch(&mut c);
     }
     let Some(f) = self.deps.plugin_runtime.as_ref().and_then(|rt| rt.redirect()) else {

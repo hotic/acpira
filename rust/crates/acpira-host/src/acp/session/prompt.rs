@@ -14,7 +14,7 @@ use acpira_shared::slash_commands::{command_name, named_command};
 use acpira_shared::transcript::*;
 use acpira_shared::turn_settings::capture_turn_settings;
 
-use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, prompt_caps_of};
+use crate::acp::session::attachments::{PreparedPrompt, prepare_prompt, preview_attachment, prompt_caps_of};
 use crate::acp::session::compaction::{CompactionCompletion, is_compact_command};
 use crate::acp::session::edit::{Handoff, HistoryContext, history_context, prompt_text_bytes};
 use crate::acp::session::turn_usage::add_wire_usage;
@@ -85,8 +85,6 @@ enum Gate {
 struct Staging {
   prepared: PreparedPrompt,
   edited_staged: bool,
-  /// The id the user turn takes over from its queued entry
-  queued_id: Option<String>,
   fork_history: Option<HistoryContext>,
   fork_error: Option<String>,
 }
@@ -149,7 +147,7 @@ impl AcpSession {
   /// when over budget, open the agent turn, send it, settle the answer and hand over to what follows the turn
   pub(crate) async fn prompt_inner(self: Arc<Self>, text: String, drafts: Vec<Draft>, origin: Origin, staged: Option<Staged>, plan_id: Option<String>) {
     let auto = origin == Origin::Compact;
-    let compact_first = match self.claim(&text, &drafts, origin, staged.as_ref()) {
+    let compact_first = match self.claim(&text, &drafts, origin, staged.as_ref(), plan_id.as_deref()) {
       Gate::Queue => {
         self.enqueue(text, drafts, staged.map(|s| s.prepared)).await;
         return;
@@ -401,7 +399,7 @@ impl AcpSession {
   }
 
   /// Where a prompt goes. running is claimed here, before staging, so a second send meanwhile queues
-  fn claim(&self, text: &str, drafts: &[Draft], origin: Origin, staged: Option<&Staged>) -> Gate {
+  fn claim(&self, text: &str, drafts: &[Draft], origin: Origin, staged: Option<&Staged>, plan_id: Option<&str>) -> Gate {
     let auto = origin == Origin::Compact;
     let mut c = self.core.lock();
     // Owed results and a goal's next turn go only into a free session, never behind anything (the queue is the
@@ -490,6 +488,20 @@ impl AcpSession {
       c.phase.staging_aborted = false;
       if !staged.is_some_and(|s| s.from_edit) {
         if origin == Origin::User {
+          // Publish the bubble with the claim, before even a text-only prompt can wait on an SSH workspace hook.
+          // A plan execution has no bubble of its own. A held queue entry already has one: keep its id and blobs.
+          if plan_id.is_none() {
+            let attachments = match staged {
+              Some(s) => s.prepared.attachments.clone(),
+              None => drafts.iter().map(preview_attachment).collect(),
+            };
+            c.phase.staging_prompt = Some(Turn::User(UserTurn {
+              id: Some(staged.and_then(|s| s.id.clone()).unwrap_or_else(random_uuid)),
+              text: text.to_owned(),
+              attachments: (!attachments.is_empty()).then_some(attachments),
+              ..Default::default()
+            }));
+          }
           self.bump(&mut c);
         } else {
           self.touch(&mut c);
@@ -514,7 +526,6 @@ impl AcpSession {
   /// The payload, staged now unless the queue or an edit already did; a fork's first prompt also builds its history
   async fn stage_turn(&self, text: &str, drafts: &[Draft], staged: Option<Staged>, origin: Origin) -> Staging {
     let edited_staged = staged.as_ref().is_some_and(|s| s.edited);
-    let queued_id = staged.as_ref().and_then(|s| s.id.clone());
     let prepared = match staged {
       Some(s) => s.prepared,
       None => {
@@ -548,7 +559,7 @@ impl AcpSession {
         }
       }
     }
-    Staging { prepared, edited_staged, queued_id, fork_history, fork_error }
+    Staging { prepared, edited_staged, fork_history, fork_error }
   }
 
   /// The prompt being staged is not going out (a stop, or the session closed meanwhile): its claim is undone and the
@@ -556,8 +567,7 @@ impl AcpSession {
   fn drop_staged(self: &Arc<Self>) {
     self.log("prompt dropped: cancelled or closed while staging");
     let mut c = self.core.lock();
-    c.phase.staging = false;
-    c.phase.running = false;
+    c.phase.discard_staged();
     self.touch(&mut c);
     drop(c);
     self.flush_queue();
@@ -565,7 +575,7 @@ impl AcpSession {
 
   /// Staging is over: the user turn as it will be recorded, or None when a cancel or close came first
   fn accept(self: &Arc<Self>, text: &str, origin: Origin, plan_id: Option<&str>, staging: Staging) -> Option<Accepted> {
-    let Staging { mut prepared, edited_staged, queued_id, fork_history, fork_error } = staging;
+    let Staging { mut prepared, edited_staged, fork_history, fork_error } = staging;
     let mut edited = edited_staged;
     let mut c = self.core.lock();
     c.phase.staging = false;
@@ -625,7 +635,7 @@ impl AcpSession {
         ..Default::default()
       },
       Origin::User => UserTurn {
-        id: Some(queued_id.unwrap_or_else(random_uuid)),
+        id: Some(c.phase.staging_prompt.as_ref().and_then(Turn::as_user).and_then(|u| u.id.clone()).unwrap_or_else(random_uuid)),
         text: text.to_owned(),
         settings: Some(before.clone()),
         command,
@@ -652,6 +662,7 @@ impl AcpSession {
     {
       let mut c = self.core.lock();
       self.log_usage_threshold(&c, "auto /compact before prompt");
+      c.phase.staging_prompt = None;
       c.pending_prompt = Some(Turn::User(user_turn.clone()));
       c.phase.running = false;
     }
@@ -676,6 +687,7 @@ impl AcpSession {
     c.compaction.completion = Some(CompactionCompletion::new(accepted.compacting.then_some(self.agent.as_str())));
     c.turn_failure = None;
     c.phase.cancelling = None;
+    c.phase.staging_prompt = None;
     c.state.turns.push(Turn::User(std::mem::take(&mut accepted.user_turn)));
     let untitled = c.state.title.as_deref().is_none_or(|x| x.is_empty() || x == t("session.untitled"));
     if origin == Origin::User && plan_id.is_none() && untitled {

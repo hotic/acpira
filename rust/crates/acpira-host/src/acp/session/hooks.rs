@@ -498,14 +498,13 @@ impl AcpSession {
   }
 
   /// `beforePrompt` blocked a prompt the session had claimed: the claim is undone, the user sees why next to the
-  /// prompt's text (the bubble never appears, so the text would be lost otherwise), and the queue moves on
+  /// prompt's text (its preview disappears), and the queue moves on
   pub(crate) fn hooks_prompt_blocked(self: &Arc<Self>, text: &str, reason: &str) {
     self.log(&format!("hooks: prompt blocked: {reason}"));
     let title = t("host.hookPromptBlocked");
     let shown = {
       let mut c = self.core.lock();
-      c.phase.staging = false;
-      c.phase.running = false;
+      c.phase.discard_staged();
       let shown = c.state.turns.iter().any(|t| matches!(t, Turn::Agent(_)));
       if shown {
         let details = if text.trim().is_empty() { reason.to_owned() } else { format!("{reason}\n\n{text}") };

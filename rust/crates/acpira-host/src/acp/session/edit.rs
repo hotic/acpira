@@ -314,7 +314,8 @@ impl AcpSession {
       if !c.phase.running {
         return Ok(());
       }
-      if c.phase.editing || c.phase.edit_waiting || c.status != SessionStatus::Ready {
+      // Stopping a preview would discard it before the edit could address it in the transcript.
+      if c.phase.staging_prompt.is_some() || c.phase.editing || c.phase.edit_waiting || c.status != SessionStatus::Ready {
         return Err(anyhow!(t("history.unavailable")));
       }
       c.phase.edit_waiting = true;

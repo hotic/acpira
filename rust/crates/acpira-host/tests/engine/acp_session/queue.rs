@@ -28,7 +28,8 @@ async fn a_prompt_sent_while_running_goes_out_after_the_turn_ends() {
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
   let p = spawn_prompt(&s, "slow");
-  until(|| view(&s)["running"] == true, 5000).await;
+  // A stop while still staging would discard the first prompt instead of cancelling an open turn.
+  wait_turns(&s, 2).await;
   prompt(&s, "hi").await;
   assert_eq!(view(&s)["queued"].as_array().unwrap().iter().map(|q| q["text"].clone()).collect::<Vec<_>>(), [json!("hi")]);
   s.cancel().await;
@@ -49,7 +50,7 @@ async fn queued_prompts_keep_their_order_stage_images_at_once_and_can_be_edited_
   let h = Harness::new(&fake, json!({}));
   let s = started(&h, "/tmp").await;
   let p = spawn_prompt(&s, "slow");
-  until(|| view(&s)["running"] == true, 5000).await;
+  wait_turns(&s, 2).await;
   s.prompt("first".into(), drafts(json!([{ "kind": "image", "mimeType": "image/png", "data": "AAAA", "name": "a.png" }])), false, None, None).await;
   prompt(&s, "second").await;
   prompt(&s, "third").await;

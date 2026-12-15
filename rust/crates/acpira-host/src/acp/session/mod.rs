@@ -214,6 +214,8 @@ pub struct StartOutcome {
 pub(crate) struct Phase {
   pub running: bool,
   pub staging: bool,
+  /// View only: shown while attachments and workspace hooks run, never part of history or the saved record.
+  pub staging_prompt: Option<Turn>,
   pub staging_aborted: bool,
   /// Wakes the prompt being staged when a stop lands, so staging held up by a read or an SSH host ends with the stop
   pub staging_stop: Arc<tokio::sync::Notify>,
@@ -224,6 +226,14 @@ pub(crate) struct Phase {
   pub edit_notifications: Vec<Value>,
   /// Running turn (`started_at`) currently awaiting a peer reply after `session/cancel`, plus when Stop was first sent
   pub cancelling: Option<(i64, tokio::time::Instant)>,
+}
+
+impl Phase {
+  fn discard_staged(&mut self) {
+    self.staging = false;
+    self.running = false;
+    self.staging_prompt = None;
+  }
 }
 
 /// Where a session came from, when that still changes what it does: a fork's copied history not yet sent, an import's
