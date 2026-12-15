@@ -226,6 +226,11 @@ impl BridgeCore {
     let (manager, platform) = (&self.manager, &self.platform);
     match m {
       W::ViewFocus => {}
+      W::PageError { .. } => {
+        if let Some(entry) = m.page_error_entry(self.viewer.active_id().as_deref()) {
+          platform.log(&entry);
+        }
+      }
       W::Ready { patches, list_patches, text_appends, window } => self.on_ready(patches, list_patches, text_appends, window).await?,
       // The page could not apply a patch of the session on screen: that session goes whole, the rest it keeps stay patchable
       W::Resync => {

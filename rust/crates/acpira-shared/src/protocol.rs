@@ -1024,6 +1024,17 @@ pub enum WebviewMsg {
   ResyncSessions,
   /// The page's window got focus: only the VS Code shell uses it (the "Add to Chat" target)
   ViewFocus,
+  /// An error the page did not handle. `kind`: `render` (a render threw and the page shows its error page), `error`
+  /// (an uncaught exception) or `rejection` (an unhandled promise rejection). The desktop shell keeps it for
+  /// desktop.log; from any other shell the engine writes it to its own log
+  PageError {
+    kind: String,
+    message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stack: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    component_stack: Option<String>,
+  },
   Send {
     session_id: Option<String>,
     text: String,
@@ -1683,6 +1694,32 @@ impl WebviewMsg {
   pub fn raw_type(v: &Value) -> &str {
     v.get("type").and_then(Value::as_str).unwrap_or("?")
   }
+
+  /// The log entry of a `PageError` (None for any other message): a headline with the kind, the session the page
+  /// showed and the message, then the stacks indented under it. The page writes every part, so each is cut short
+  pub fn page_error_entry(&self, session: Option<&str>) -> Option<String> {
+    const LIMIT: usize = 8000;
+    let Self::PageError { kind, message, stack, component_stack } = self else { return None };
+    let cut = |s: &str, limit: usize| s.chars().take(limit).collect::<String>();
+    let mut entry = format!("page error ({})", cut(kind, 24));
+    if let Some(id) = session {
+      entry.push_str(&format!(" in session {}", cut(id, 64)));
+    }
+    entry.push_str(&format!(": {}", cut(message, LIMIT).split_whitespace().collect::<Vec<_>>().join(" ")));
+    let mut lines = |text: &str, indent: &str| {
+      for line in cut(text, LIMIT).lines().map(str::trim).filter(|l| !l.is_empty()) {
+        entry.push_str(&format!("\n{indent}{line}"));
+      }
+    };
+    if let Some(stack) = stack {
+      lines(stack, "  ");
+    }
+    if let Some(stack) = component_stack {
+      lines("component stack:", "  ");
+      lines(stack, "    ");
+    }
+    Some(entry)
+  }
 }
 
 /// Turns of a subagent transcript, as sent in the `subagent` message
@@ -1699,6 +1736,23 @@ mod tests {
     assert!(!is_safe_external_url("javascript:alert(1)"));
     assert!(!is_safe_external_url("file:///etc/passwd"));
     assert!(!is_safe_external_url("https://"));
+  }
+
+  #[test]
+  fn page_error_log_entry() {
+    let m: WebviewMsg = serde_json::from_str(
+      r#"{"type":"pageError","kind":"render","message":"x is\nundefined","stack":"a@main.js:1\n  b@main.js:2\n","componentStack":"\n    at Row\n    at App"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+      m.page_error_entry(Some("s1")).unwrap(),
+      "page error (render) in session s1: x is undefined\n  a@main.js:1\n  b@main.js:2\n  component stack:\n    at Row\n    at App"
+    );
+    let m: WebviewMsg = serde_json::from_str(r#"{"type":"pageError","kind":"rejection","message":"boom"}"#).unwrap();
+    assert_eq!(m.page_error_entry(None).unwrap(), "page error (rejection): boom");
+    let long = WebviewMsg::PageError { kind: "error".into(), message: "é".repeat(9000), stack: None, component_stack: None };
+    assert_eq!(long.page_error_entry(None).unwrap().chars().count(), "page error (error): ".len() + 8000);
+    assert_eq!(WebviewMsg::ViewFocus.page_error_entry(None), None);
   }
 
   #[test]

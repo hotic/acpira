@@ -578,7 +578,7 @@ const UI_LAYERS: Record<string, number> = {
   // U0 (0): design primitives, chrome, effects, host transport & pluginSlots
   i18n: 0, look: 0, appearance: 0, vscodeApi: 0, desktop: 0, keybindings: 0, requestTable: 0,
   probeUrl: 0, registerProperties: 0, fontPreload: 0, sessionViews: 0, useVsCodeTheme: 0,
-  ui: 0, chrome: 0, effects: 0, pluginSlots: 0,
+  ui: 0, chrome: 0, effects: 0, pluginSlots: 0, pageErrors: 0,
   // U1 (10..11): shared rendering & feature foundations (markdown/context/remote/pluginTheme -> plugins)
   markdown: 10, context: 10, remote: 10, pluginTheme: 10,
   plugins: 11,
@@ -588,8 +588,8 @@ const UI_LAYERS: Record<string, number> = {
   // U3 (30..31): workspace shell -> settings
   shell: 30,
   settings: 31,
-  // U4 (40): app entrypoint & welcome overlay
-  welcome: 40, App: 40, main: 40,
+  // U4 (40): app entrypoint, its error page & welcome overlay
+  welcome: 40, App: 40, main: 40, RootBoundary: 40,
 };
 
 function uiModuleOf(relFile: string): string {

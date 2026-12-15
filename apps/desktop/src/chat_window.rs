@@ -224,6 +224,14 @@ impl ChatWindow {
     let app = crate::app::app();
     match kind.as_str() {
       "viewFocus" => app.on_focus(self),
+      // Kept here so the entry lands beside the window's other lines, also while no engine is connected
+      "pageError" => {
+        let entry = serde_json::from_str::<WebviewMsg>(message.get()).ok().and_then(|m| m.page_error_entry(self.shown.lock().as_deref()));
+        match entry {
+          Some(entry) => crate::app::log(&format!("page {}: {entry}", self.label)),
+          None => crate::app::log(&format!("page {}: an unreadable pageError", self.label)),
+        }
+      }
       // The first-run flow runs before any engine (acpira_desktop::first_run), so the shell answers it
       "detectAgents" => app.detect_agents(self),
       "createDataHome" => app.create_data_home(self),

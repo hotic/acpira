@@ -522,6 +522,10 @@ export type WebviewMsg =
   // system clipboard as a file named `name` (a GIF the web clipboard would flatten to one PNG frame, or a recording), or save them via the native dialog
   | { type: 'copyImage'; id: string; data: Uint8Array; name: string }
   | { type: 'saveImage'; id: string; data: Uint8Array; name: string }
+  // An error the page did not handle: a render that threw (the page shows its error page instead), an uncaught
+  // exception, an unhandled promise rejection. The desktop shell keeps it for desktop.log; from any other shell the
+  // engine writes it to its own log
+  | { type: 'pageError'; kind: 'render' | 'error' | 'rejection'; message: string; stack?: string; componentStack?: string }
   // Desktop shell only, kept there like viewFocus: show the system folder / file dialog; answered with pickedFolder / pickedFile
   | { type: 'pickFolder' }
   | { type: 'pickFile' }

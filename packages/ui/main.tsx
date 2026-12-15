@@ -14,6 +14,8 @@ import { fixSpacedPinyinCommits } from './ui/ime';
 import { fixStaleSelection } from './ui/selection';
 import { watchWindowFocus } from './chrome/motion';
 import { macWebKit } from './desktop';
+import { reportPageError, watchPageErrors } from './pageErrors';
+import { RootBoundary } from './RootBoundary';
 
 // Register custom properties before any stylesheet transition runs (avoids Chromium < 138 CVE-2025-6555 UAF)
 registerCssProperties();
@@ -36,4 +38,8 @@ const loadRoot = window.__acpira?.host === 'browser'
   ? () => import('./browser/BrowserPanel').then(m => <m.BrowserPanel />)
   : () => import('./App').then(m => <m.App />);
 
-void Promise.all([bootReady, loadRoot()]).then(([, tree]) => createRoot(document.getElementById('root')!).render(tree));
+// The browser panel's page speaks BrowserMsg, which has no error report: it gets the error page only
+const report = window.__acpira?.host === 'browser' ? undefined : reportPageError;
+if (report) watchPageErrors(report);
+
+void Promise.all([bootReady, loadRoot()]).then(([, tree]) => createRoot(document.getElementById('root')!).render(<RootBoundary report={report}>{tree}</RootBoundary>));

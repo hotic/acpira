@@ -108,6 +108,8 @@ pub fn device_allowed(m: &WebviewMsg) -> bool {
     W::Connections => true,
     // Read-only usage statistics across sessions: hour-bucketed totals for models, agents and projects already in the session list
     W::Usage => true,
+    // The webview page's own error report: a device's native UI has no such page
+    W::PageError { .. } => false,
     // Puts something on the computer's screen: the device opens links and files itself
     W::ViewFocus
     | W::OpenPlan { .. }
