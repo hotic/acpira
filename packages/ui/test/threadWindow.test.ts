@@ -1,4 +1,5 @@
-import { createElement } from 'react';
+import { act, createElement, useRef } from 'react';
+import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { planExecutionPrompt } from '@acpira/shared/planExecution';
@@ -7,7 +8,7 @@ import type { AgentInfo, AgentTurn, SessionControls, SessionView, ToolCallBlock,
 import { AppearanceContext, BASE_APPEARANCE } from '../appearance';
 import { rowOf } from '../chat/reportLink';
 import { outlineOf } from '../plugins/outline';
-import { layoutExchanges, Thread } from '../shell/Thread';
+import { layoutExchanges, prevExchangeSlice, Thread, useExchangeWindow } from '../shell/Thread';
 import { useShellComposer } from '../shell/useShellComposer';
 import { shareMetaAt } from '../shell/useShellSharing';
 
@@ -77,6 +78,94 @@ describe('session-wide transcript layout', () => {
       expect(html).toMatch(/data-exchange-start="20"[\s\S]*data-part="user-message" data-turn="20"[\s\S]*data-part="agent-message" data-turn="21"[\s\S]*data-fork-boundary[\s\S]*data-exchange-start="22"/);
     }
     expect(render(tail, 20, 19)).not.toContain('data-fork-boundary');
+  });
+
+  it('clamps exchange slicing when a replacement tail window shrinks the transcript before the next slice lands', () => {
+    // Twelve exchanges in a cached view, replaced by a shorter 3-exchange tail window (e.g. after idle release).
+    const cached = layoutExchanges(Array.from({ length: 12 }, (_, i) => [user(`u${i}`), reply(`r${i}`)]).flat(), 0).slots;
+    const shorter = cached.slice(-3);
+    const tiny = cached.slice(-2);
+    expect(prevExchangeSlice(shorter, 8)).toBe(0);
+    expect(prevExchangeSlice(tiny, 8)).toBe(0);
+    expect(prevExchangeSlice([], 8)).toBe(0);
+
+    // Mount useExchangeWindow on the 12-exchange view, shrink to 3 exchanges before its rAF slice fires, then run the slice.
+    class MiniEl extends EventTarget {
+      readonly nodeType = 1;
+      readonly namespaceURI = 'http://www.w3.org/1999/xhtml';
+      readonly tagName: string;
+      readonly children: MiniEl[] = [];
+      parentNode: MiniEl | null = null;
+      nodeValue = '';
+      constructor(readonly ownerDocument: MiniDoc, name: string) { super(); this.tagName = name.toUpperCase(); }
+      get parentElement() { return this.parentNode; }
+      get firstChild() { return this.children[0] ?? null; }
+      appendChild(c: MiniEl) { this.insertBefore(c, null); }
+      insertBefore(c: MiniEl, next: MiniEl | null) {
+        c.parentNode?.removeChild(c);
+        this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, c);
+        c.parentNode = this;
+      }
+      removeChild(c: MiniEl) {
+        this.children.splice(this.children.indexOf(c), 1);
+        c.parentNode = null;
+      }
+    }
+    class MiniDoc extends EventTarget {
+      readonly nodeType = 9;
+      readonly documentElement = new MiniEl(this, 'html');
+      readonly body = new MiniEl(this, 'body');
+      readonly defaultView = Object.assign(new EventTarget(), { HTMLIFrameElement: class {} });
+      get activeElement() { return this.body; }
+      createElement(name: string) { return new MiniEl(this, name); }
+      createElementNS(_ns: string, name: string) { return new MiniEl(this, name); }
+      createTextNode(text: string) { const n = new MiniEl(this, '#text'); Object.defineProperty(n, 'nodeType', { value: 3 }); n.nodeValue = text; return n; }
+    }
+
+    vi.useFakeTimers();
+    const rafs = new Map<number, FrameRequestCallback>();
+    let rafId = 0;
+    const doc = new MiniDoc();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('window', doc.defaultView);
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { const id = ++rafId; rafs.set(id, cb); return id; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => { rafs.delete(id); });
+    const flushRaf = () => { const batch = [...rafs.entries()]; rafs.clear(); for (const [, cb] of batch) cb(performance.now()); };
+
+    const container = doc.createElement('div');
+    const root = createRoot(container as unknown as Element);
+    let latestStart = -1;
+    const follow = { value: true };
+    const opening = { current: false };
+    const Probe = ({ slots }: { slots: typeof cached }) => {
+      const scroller = useRef<HTMLDivElement | null>(null);
+      latestStart = useExchangeWindow(slots, scroller, follow, opening).start;
+      return null;
+    };
+    try {
+      act(() => { root.render(createElement(Probe, { slots: cached })); });
+      expect(latestStart).toBeGreaterThan(0);
+      // Replacement shorter window arrives before frame2 -> setTimeout(land, 0) executes.
+      act(() => { root.render(createElement(Probe, { slots: shorter })); });
+      expect(latestStart).toBe(1);
+      act(() => { flushRaf(); flushRaf(); vi.runAllTimers(); });
+      expect(latestStart).toBe(0);
+
+      // Shrinking to <= MIN_INITIAL_EXCHANGES clamps `start` to 0 so a later append does not hide slot 0.
+      const root2 = createRoot(doc.createElement('div') as unknown as Element);
+      act(() => { root2.render(createElement(Probe, { slots: cached })); });
+      expect(latestStart).toBeGreaterThan(0);
+      act(() => { root2.render(createElement(Probe, { slots: tiny })); });
+      expect(latestStart).toBe(0);
+      act(() => { root2.render(createElement(Probe, { slots: shorter })); });
+      expect(latestStart).toBe(0);
+      act(() => { root2.unmount(); });
+    } finally {
+      act(() => { root.unmount(); });
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });
 

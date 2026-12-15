@@ -585,9 +585,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const usedTokens = p.usage?.used;
   const contextTab = useMemo(() => ({ compactAt: p.compactAt, home: p.home, used: usedTokens }), [p.compactAt, p.home, usedTokens]);
   // Stable across stream pushes (every prompt card subscribes); the composer props go through their own context to the open editor
-  // Editable while the agent answers too (the edit stops that turn first); a held prompt's synthetic turn is not in the
-  // engine's transcript yet, so nothing is editable while one stands in
-  const editable = !isPluginView && !composerProps.disabled && (p.running || !held.running);
+  // A held prompt or a staging preview adds a turn the engine cannot edit yet. Once the agent turn opens, an edit
+  // can stop it and replace the prompt as usual.
+  const editable = !isPluginView && !composerProps.disabled && (!held.running || (p.running && p.turns.at(-1)?.role !== 'user'));
   // Drop stale editor state on the exact frame a replacement turn lands (e.g. sessionPatch arriving before editTurnResult)
   const editingTurn = editing && editing.sessionId === p.activeSessionId ? held.turns[editing.index - turnOffset] : undefined;
   const activeEditing = editing && editingTurn?.role === 'user' && editingTurn.id === editing.turnId ? editing.index : undefined;

@@ -84,7 +84,7 @@ function LazyDropdownMenu({ menu, side, align, width, trigger, onOpenChange }: {
   );
 }
 
-export function SectionLabel({ children, actions, open, quiet, keep, first, rename, onToggle, section, onDragStart, onDragEnd, menu }: {
+export function SectionLabel({ children, actions, open, quiet, keep, first, rename, onToggle, section, zone, className, onDragStart, onDragEnd, menu }: {
   children: ReactNode;
   actions?: ReactNode;
   open: boolean;
@@ -94,6 +94,9 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
   rename?: ReactNode;
   onToggle: () => void;
   section?: string;
+  // The drop zone this label stands in for while its section's body is out of sight (folded, or empty under Projects)
+  zone?: string;
+  className?: string;
   onDragStart?: (e: DragEvent) => void;
   onDragEnd?: () => void;
   menu?: MenuContent;
@@ -108,6 +111,7 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
   const row = (
     <div
       data-section-row={section}
+      data-section-label={zone}
       data-menu-open={contextOpen || undefined}
       draggable={!!onDragStart}
       onDragStart={onDragStart ? e => {
@@ -115,7 +119,7 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
         onDragStart(e);
       } : undefined}
       onDragEnd={onDragEnd}
-      className={cn('group flex min-h-row items-center gap-gap px-2 text-3 text-fg-3', !first && 'mt-gap', !rename && 'select-none')}
+      className={cn('group flex min-h-row items-center gap-gap px-2 text-3 text-fg-3', !first && 'mt-gap', !rename && 'select-none', className)}
     >
       {rename ?? (onDragStart ? (
         <div
@@ -161,13 +165,13 @@ export function SectionActions({ menu }: { menu: MenuContent }) {
 // this project" that brighten under the pointer; without one it only says the project has none
 // `flush`: at a section label's inset (the empty chats section), `label` its action's words
 export function EmptyProjectRow({ onNew, flush, label = t('session.project.newSession') }: { onNew?: () => void; flush?: boolean; label?: string }) {
-  const box = cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-3 text-fg-3', flush ? 'pl-2' : 'pl-6');
+  const box = cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-2 text-fg-3', flush ? 'pl-2' : 'pl-6');
   if (!onNew) return <div className={box}><span className="-mr-gap-half w-lead shrink-0" />{t('session.none')}</div>;
   return (
     <button type="button" onClick={onNew}
       className={cn(box, 'transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1')}>
       <span className="-mr-gap-half flex size-lead shrink-0 items-center justify-center opacity-60 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
-        <Plus strokeWidth={1.5} className="size-icon" />
+        <Plus strokeWidth={3} className="size-icon" />
       </span>
       <span className="min-w-0 truncate">{label}</span>
     </button>

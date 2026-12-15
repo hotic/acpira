@@ -103,19 +103,26 @@ function initialExchangeStart(slots: readonly ExchangeSlot[]): number {
     : 0;
 }
 
-function prevExchangeSlice(slots: readonly ExchangeSlot[], cur: number): number {
+function clampExchangeStart(count: number, start: number): number {
+  return start > 0 ? Math.min(start, Math.max(0, count - MIN_INITIAL_EXCHANGES)) : 0;
+}
+
+// A replacement tail window (e.g. a reopened session after idle release) can shrink `slots` before the next slice
+// lands; clamp to the current mounted boundary so we never index past the end or recount already-mounted slots.
+export function prevExchangeSlice(slots: readonly ExchangeSlot[], cur: number): number {
+  const from = clampExchangeStart(slots.length, cur);
   let bytes = 0;
-  let next = cur;
-  while (next > 0 && cur - next < EXCHANGE_SLICE) {
+  let next = from;
+  while (next > 0 && from - next < EXCHANGE_SLICE) {
     const size = exchangeTextBytes(slots[next - 1]!);
-    if (next < cur && bytes + size > SLICE_EXCHANGE_BYTES) break;
+    if (next < from && bytes + size > SLICE_EXCHANGE_BYTES) break;
     bytes += size;
     next--;
   }
   return next;
 }
 
-function useExchangeWindow(
+export function useExchangeWindow(
   slots: readonly ExchangeSlot[],
   scrollerRef: RefObject<HTMLDivElement | null>,
   follow: { readonly value: boolean },
@@ -124,6 +131,11 @@ function useExchangeWindow(
   const slotsRef = useRef(slots);
   slotsRef.current = slots;
   const [start, setStart] = useState(() => initialExchangeStart(slots));
+  const effectiveStart = clampExchangeStart(slots.length, start);
+  // Keep `start` clamped when a replacement window shrinks `slots`, so a later append never hides already-mounted exchanges.
+  if (start > effectiveStart) setStart(effectiveStart);
+  const startRef = useRef(effectiveStart);
+  startRef.current = effectiveStart;
   const slicing = useRef(false);
   const [quiet] = useState(() => ({ get current() { return opening.current || slicing.current; } }));
   const before = useRef<SliceScroll | undefined>(undefined);
@@ -134,7 +146,7 @@ function useExchangeWindow(
   }, [scrollerRef, follow]);
 
   useEffect(() => {
-    if (start <= 0) return;
+    if (effectiveStart <= 0) return;
     let frame2 = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const land = () => {
@@ -143,6 +155,10 @@ function useExchangeWindow(
       // instead of spinning rAF on every high-refresh display tick while scrolling continues.
       if (scroller && readerScrolling(scroller)) {
         timer = setTimeout(land, 60);
+        return;
+      }
+      if (clampExchangeStart(slotsRef.current.length, startRef.current) <= 0) {
+        setStart(0);
         return;
       }
       flushSync(() => { capture(); setStart(cur => prevExchangeSlice(slotsRef.current, cur)); });
@@ -158,7 +174,7 @@ function useExchangeWindow(
       if (frame2) cancelAnimationFrame(frame2);
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [start, scrollerRef, capture]);
+  }, [effectiveStart, scrollerRef, capture]);
 
   useLayoutEffect(() => {
     slicing.current = false;
@@ -170,7 +186,6 @@ function useExchangeWindow(
     if (top !== kept.top) markSelfScroll(kept.scroller, top);
   });
 
-  const effectiveStart = start > 0 ? Math.min(start, Math.max(0, slots.length - MIN_INITIAL_EXCHANGES)) : 0;
   // Mount every exchange from `k` on now (a plugin's scrollTo an exchange not reached yet)
   const showFrom = useCallback((k: number) => { if (k >= 0) setStart(cur => Math.min(cur, k)); }, []);
   const prepend = useCallback(() => {

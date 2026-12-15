@@ -554,7 +554,12 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       const run = next.section ? sectionNodes.find(n => n.section.id === next.section)?.projects ?? [] : unsectioned;
       if (next.before) mark(find('data-project', next.before), 'top');
       else mark(find('data-project', run.at(-1)?.cwd), 'bottom');
-      if (held?.kind === 'project' && sectionOf(held.id)?.id !== next.section) mark(find('data-section-body', next.section ?? REST));
+      if (held?.kind === 'project' && sectionOf(held.id)?.id !== next.section) {
+        const zone = next.section ?? REST;
+        // A folded section, or Projects with every project filed elsewhere, has no body in sight: its label takes the frame
+        const shut = next.section ? !q && !!sections.find(s => s.id === zone)?.collapsed : folded.includes(REST) || !unsectioned.length;
+        mark(find(shut ? 'data-section-label' : 'data-section-body', zone));
+      }
     }
   };
   const end = () => { setHeld(undefined); over.current = undefined; unpaint(); };
@@ -1043,6 +1048,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                     <SectionLabel
                       first={!summary && !tree.pinned.length && i === 0}
                       section={x.id}
+                      zone={x.id}
+                      className={cn('rounded-lg', FRAME)}
                       open={!!q || !x.collapsed}
                       onToggle={() => onCategoryOp?.({ op: 'collapseSection', id: x.id, collapsed: !x.collapsed })}
                       quiet
@@ -1065,7 +1072,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                 );
               })}
               <div className="contents" data-section={desktop ? REST : undefined}>
-              <SectionLabel first={!summary && !tree.pinned.length && !sectionNodes.length} open={!folded.includes('rest')} onToggle={() => flip('rest')} quiet={desktop} keep={filters > 0 || (desktop && !tree.projects.length)} actions={<>
+              <SectionLabel first={!summary && !tree.pinned.length && !sectionNodes.length} zone={desktop ? REST : undefined} className={cn('rounded-lg', FRAME)} open={!folded.includes('rest')} onToggle={() => flip('rest')} quiet={desktop} keep={filters > 0 || (desktop && !tree.projects.length)} actions={<>
                 {filing && workspace && !tree.grouped && (
                   <button type="button" title={t('session.category.new')} aria-label={t('session.category.new')} onClick={() => createCategory(workspace)} className={SECTION_ACT}>
                     <CategoryAddIcon />
