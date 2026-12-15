@@ -17,6 +17,9 @@ import { ToolLabel } from './ToolLabel';
 import { SessionTitleContext } from '../markdown/fileLinks';
 import { diffIndex, toolFiles, visibleToolContents } from './toolDetails';
 import { useAutoFold } from './autoFold';
+import { CommandOutcome } from './CommandOutcome';
+import { commandDuration } from './commandDuration';
+import { useLiveClock } from './TurnClock';
 import { computerApp, computerEntryLabel, computerIcon } from './computerTools';
 import { diffStatOf, editEntries, editReference, editSpan, fileName, filePath, groupNames, itemEntrance, sessionEntries, type GroupKind, type SessionEntry } from './processGroups';
 
@@ -47,7 +50,8 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
   const reads = kind === 'session' ? sessionEntries(blocks) : undefined;
   // The count holds only when every turn read is listed; an open or long range leaves it out
   const turns = reads && reads.entries.every(e => e.read.type === 'turns' || e.read.type === 'outline') ? reads.turns : 0;
-  const body = kind === 'wait' ? <WaitOutputs blocks={blocks} /> : <div className="tool-results flex flex-col">{kind === 'computer'
+  const waitText = kind === 'wait' ? waitOutput(blocks) : '';
+  const body = kind === 'wait' ? waitText && <ToolOutput block={blocks.at(-1)!} text={waitText} /> : <div className="tool-results flex flex-col">{kind === 'computer'
     ? blocks.map(block => <EntranceOnce key={block.id} id={itemEntrance(block.id)}><ComputerEntry block={block} /></EntranceOnce>)
     : kind === 'read'
     ? blocks.map(block => <EntranceOnce key={block.id} id={itemEntrance(block.id)}><ReadEntry block={block} /></EntranceOnce>)
@@ -55,20 +59,27 @@ export const ToolGroup = memo(function ToolGroup({ kind, blocks, continuing = fa
       ? reads!.entries.map(entry => <EntranceOnce key={entry.key} id={`${itemEntrance(entry.blocks[0]!.id)}:${entry.key}`}><SessionReadEntry entry={entry} /></EntranceOnce>)
       : editEntries(blocks).map(entry => <EntranceOnce key={entry.key} id={itemEntrance(entry.blocks[0]!.id)}><EditEntry blocks={entry.blocks} /></EntranceOnce>)}
   </div>;
+  // A wait group ends its head like a single check's row: the current check's outcome and the time spent checking
+  const trailing = kind === 'wait' ? <WaitOutcome blocks={blocks} current={current} /> : stat && <DiffStat {...stat} />;
+  const label = <>
+    {/* A computer run reads as work on the app whichever call is current: 正在操作 记事本 */}
+    <ToolLabel block={kind === 'computer' ? { ...current, verbKey: 'verb.computerAct' } : current} continuing={continuing} />
+    {kind === 'wait' && current.target && <RowTarget mono>{current.target}</RowTarget>}
+    {kind === 'computer' && (() => {
+      const app = computerApp(current);
+      return <span className="flex min-w-0 items-baseline gap-1">{app && <RowTarget>{app}</RowTarget>}<Aside>{t('computer.steps', { n: blocks.length })}</Aside></span>;
+    })()}
+    {turns > 0 ? <TurnsTarget title={names[0]!} n={turns} /> : names.length > 0 && <RowTarget mono={kind !== 'session'}>{namesLabel(names)}</RowTarget>}
+  </>;
   // Entries follow the head directly, so the head and its first entry keep the entries' own rhythm. Its calls' ids ride on a
-  // box-less wrapper, so the context report lights the group for any of them (chat/reportLink.ts)
+  // box-less wrapper, so the context report lights the group for any of them (chat/reportLink.ts).
+  // Checks that printed nothing have nothing to open: the head stays a plain row instead of a disclosure with an empty body
   return (
-    <div data-calls={blocks.map(b => b.id).join(' ')} className="contents"><Disclosure className="action-details" bodyClassName="pt-0" tone="action" lead={lead} trailing={stat && <DiffStat {...stat} />}
-      indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>
-      {/* A computer run reads as work on the app whichever call is current: 正在操作 记事本 */}
-      <ToolLabel block={kind === 'computer' ? { ...current, verbKey: 'verb.computerAct' } : current} continuing={continuing} />
-      {kind === 'wait' && current.target && <RowTarget mono>{current.target}</RowTarget>}
-      {kind === 'computer' && (() => {
-        const app = computerApp(current);
-        return <span className="flex min-w-0 items-baseline gap-1">{app && <RowTarget>{app}</RowTarget>}<Aside>{t('computer.steps', { n: blocks.length })}</Aside></span>;
-      })()}
-      {turns > 0 ? <TurnsTarget title={names[0]!} n={turns} /> : names.length > 0 && <RowTarget mono={kind !== 'session'}>{namesLabel(names)}</RowTarget>}
-    </Disclosure></div>
+    <div data-calls={blocks.map(b => b.id).join(' ')} className="contents">{kind === 'wait' && !waitText
+      ? <Row tone="action" lead={lead} trailing={trailing}>{label}</Row>
+      : <Disclosure className="action-details" bodyClassName="pt-0" tone="action" lead={lead} trailing={trailing}
+          indent={kind === 'wait'} rail={kind === 'wait' ? 'body' : 'rows'} open={fold?.open} onToggle={fold?.onToggle} body={body}>{label}</Disclosure>}
+    </div>
   );
 }, (a, b) => a.kind === b.kind && a.continuing === b.continuing && a.blocks.length === b.blocks.length && a.blocks.every((block, i) => block === b.blocks[i]));
 
@@ -107,9 +118,21 @@ function ComputerEntry({ block }: { block: ToolCallBlock }) {
 
 // A wait group's body: what the checks printed, in call order, as one output card like a single command's, since each
 // check returns only what is new since the last one
-function WaitOutputs({ blocks }: { blocks: ToolCallBlock[] }) {
-  const text = blocks.flatMap(block => visibleToolContents(block).flatMap(item => item.type === 'text' && item.text.trim() ? [item.text.trimEnd()] : [])).join('\n');
-  return text ? <ToolOutput block={blocks.at(-1)!} text={text} /> : null;
+function waitOutput(blocks: ToolCallBlock[]): string {
+  return blocks.flatMap(block => visibleToolContents(block).flatMap(item => item.type === 'text' && item.text.trim() ? [item.text.trimEnd()] : [])).join('\n');
+}
+
+// A wait group's outcome: the current check's ✓ / ✗ and the span from the first check's start to the last one's end,
+// ticking in whole seconds while a check runs. Without host timestamps only the glyph shows
+function WaitOutcome({ blocks, current }: { blocks: ToolCallBlock[]; current: ToolCallBlock }) {
+  const startedAt = blocks[0]!.startedAt;
+  const running = live(current) && current.observation !== 'unknown';
+  const now = useLiveClock(running ? startedAt : undefined, blocks[0]!.id);
+  const endedAt = running ? undefined : blocks.at(-1)!.endedAt;
+  const duration = startedAt === undefined ? undefined
+    : endedAt !== undefined ? commandDuration(endedAt - startedAt)
+      : running ? commandDuration(now - startedAt, true) : undefined;
+  return <CommandOutcome status={current.status} duration={duration} />;
 }
 
 // One entry of a session group: a turn, the outline, or an open / long range; one format for every entry
