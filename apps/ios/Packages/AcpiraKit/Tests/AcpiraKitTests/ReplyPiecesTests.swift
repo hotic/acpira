@@ -631,7 +631,7 @@ import UIKit
     #expect(frozenStarts.first == 1 && frozenStarts.count >= 2)
     if case let .liveTail(payload) = rows.last?.kind {
       #expect((payload.firstListStart ?? 0) > 1)
-      #expect(rows.last?.top == Metrics.s0_5)
+      #expect(rows.last?.top == Metrics.s2)
     } else {
       Issue.record("expected liveTail")
     }

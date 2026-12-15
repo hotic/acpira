@@ -594,21 +594,22 @@ struct ProseList: View {
   @State private var shown = ProseCap.page
 
   var body: some View {
-    // li + li: margin-top 2px
-    VStack(alignment: .leading, spacing: Metrics.s0_5) {
+    // prose.css: `li { padding-block: 0 }`, `li + li` and `li > :is(ul, ol)` take 8px, and other sibling blocks
+    // inside one item (paragraph then fence / table / quote / math) take half the reply's gap (`calc(--gap / 2)`).
+    VStack(alignment: .leading, spacing: Metrics.s2) {
       ForEach(Array(items.prefix(shown).enumerated()), id: \.offset) { index, item in
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           marker(index)
             .frame(width: style.listIndent, alignment: .trailing)
-          VStack(alignment: .leading, spacing: Metrics.s0_5) {
+          VStack(alignment: .leading, spacing: Metrics.gapHalf) {
             ForEach(Array(item.enumerated()), id: \.offset) { i, block in
+              let nestedList = if case .list = block { true } else { false }
               ProseBlock(block: block, style: style, first: i == 0, fade: fade)
+                .padding(.top, i > 0 && nestedList ? Metrics.s2 - Metrics.gapHalf : 0)
             }
           }
           .frame(maxWidth: .infinity, alignment: .leading)
         }
-        // streamdown's li carries py-1
-        .padding(.vertical, Metrics.s1)
       }
       if items.count > shown {
         ProseMore(rest: items.count - shown) { shown += ProseCap.page }

@@ -838,9 +838,8 @@ private struct HostedRow: View {
       .environment(\.self, environment)
       .coordinateSpace(.named(RowHitSpace.name))
     if item.needsSizeProbe {
-      // Content growing in place inside a horizontal ScrollView (a streaming table or code block finishing its pacing
-      // flush, or a live row) updates its SwiftUI frame without invalidating UIHostingConfiguration's self-sized cell
-      // height. Plain settled text slices skip the probe UIViewRepresentable altogether.
+      // Fold animations and content growing inside a horizontal ScrollView can update SwiftUI's frame without
+      // invalidating UIHostingConfiguration's self-sized cell. Plain settled text slices skip the probe altogether.
       base
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { probe.heightChanged($0) }
         .background(CellSizeAnchor(probe: probe))
@@ -905,7 +904,7 @@ private extension ThreadItem {
     }
   }
 
-  /// Whether this row can resize asynchronously inside a horizontal `ScrollView` (tables, fenced code, or live rows).
+  /// Whether this row can resize without a matching cell invalidation.
   var needsSizeProbe: Bool {
     switch kind {
     case .liveTail:
@@ -917,10 +916,10 @@ private extension ThreadItem {
       switch cut {
       case .piece:
         return isReplyPieceRow ? !isPlainReplyPiece : true
-      case .whole, .head, .tail:
+      case .whole, .head, .headOnly, .tail:
+        // A split reply's head still owns the folds after streaming ends. Without the probe the cell can stop
+        // resizing mid-reveal and centre the growing content, moving even the rows above the tapped heading.
         return true
-      case .headOnly:
-        return false
       }
     case .earlier, .user, .returns, .queue:
       return false

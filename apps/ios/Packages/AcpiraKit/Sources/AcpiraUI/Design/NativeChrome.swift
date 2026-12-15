@@ -20,6 +20,9 @@ import UIKit
 
   // System menus drop a custom Label icon unless it's an Image. Cache the template across reply rows and themes.
   private static var agentMarks: [String: Image] = [:]
+  #if canImport(UIKit)
+  private static var agentUIImages: [String: UIImage] = [:]
+  #endif
 
   static func agentMark(_ agent: AgentInfo, scale: CGFloat) -> Image {
     let key = "\(scale):\(agent.id):\(agent.name)"
@@ -31,6 +34,18 @@ import UIKit
     agentMarks[key] = icon
     return icon
   }
+
+  #if canImport(UIKit)
+  static func agentUIImage(_ agent: AgentInfo, scale: CGFloat) -> UIImage? {
+    let key = "\(scale):\(agent.id):\(agent.name)"
+    if let hit = agentUIImages[key] { return hit }
+    let renderer = ImageRenderer(content: VendorMark(brand: agent.id, name: agent.name, size: Metrics.iconCtl, fit: true))
+    renderer.scale = scale
+    guard let img = renderer.uiImage?.withRenderingMode(.alwaysTemplate) else { return UIImage(systemName: "person.crop.circle") }
+    agentUIImages[key] = img
+    return img
+  }
+  #endif
 
   static func image(_ name: String) -> Image {
     #if canImport(UIKit)
@@ -95,6 +110,21 @@ struct NativeSessionMenu: View {
       edit.append(.action(t(unread ? "session.markRead" : "session.markUnread"), unread ? "envelope.open" : "envelope.badge") { mark(!unread) })
     }
     edit.append(.action(t("common.rename"), "pencil", perform: actions.rename))
+    if let fork = actions.fork {
+      let targets = actions.forkAgents
+      if targets.count > 1 {
+        let current = actions.forkCurrent
+        edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
+          targets.map { target in
+            .agent(target, selected: target.id == current) { fork(target.id) }
+          }
+        })
+      } else if let only = targets.first {
+        edit.append(.action(t("session.fork"), "arrow.triangle.branch",
+                            subtitle: only.available == false ? t("agent.notInstalled") : nil,
+                            disabled: only.available == false) { fork(only.id) })
+      }
+    }
     edit.append(.menu(t("session.copy"), "doc.on.doc") {
       var copy: [SessionMenuEntry] = [
         .action(t("session.copy.link"), "link") { actions.copy(.link) },

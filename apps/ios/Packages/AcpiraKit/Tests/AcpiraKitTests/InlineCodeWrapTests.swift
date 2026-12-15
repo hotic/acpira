@@ -1,6 +1,10 @@
 import AcpiraDesign
 import AcpiraMarkdown
 @testable import AcpiraUI
+#if canImport(AppKit)
+import AppKit
+#endif
+import Foundation
 import SwiftUI
 import Testing
 
@@ -55,4 +59,36 @@ private final class LineLog: @unchecked Sendable {
     #expect(laid.count == 1)
     #expect(abs((laid.first?.chipWidth ?? 0) - size * (3 * 0.6 + 2 * 0.4)) < 0.5)
   }
+
+  #if canImport(AppKit)
+  /// `measureChipLines` must write through a live `Binding` (`$extra`), not a detached `State` copy whose `_location`
+  /// is nil under the Xcode 27 `@State` macro, or every chipped line overflows the bottom of its paragraph.
+  @Test func chippedParagraphExpandsItsLayoutHeightByMeasuredChipLines() throws {
+    let markdown = "`worker-a` → `origin/main` (`1a2b3c4..5d6e7f8`，按 hunk 只提 `models.sh` 的 `alpha` 块与 `test_alpha.py`；对 `5d6e7f8` 独立干净检出复测 `test_alpha.py` + `test_beta.py` 全通过，工作区未提交的 `beta v2` 改动原样留着)："
+    let width: CGFloat = 340
+    let laid = try lines(markdown, width: width)
+    let chipLines = laid.filter { $0.chip > 0 }.count
+    let growth = WebType.text1.inlineGrowth(WebType.mono)
+    let step = growth.top + growth.bottom
+    #expect(chipLines >= 4)
+    #expect(step > 0)
+
+    guard case .paragraph(let inlines) = Markdown.parse(markdown).first else { throw CancellationError() }
+    let view = InlineText(inlines: inlines, style: WebType.text1, ink: .white, strongInk: .white, accent: .blue)
+      .frame(width: width, alignment: .leading)
+    let host = NSHostingView(rootView: view)
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
+                          styleMask: [], backing: .buffered, defer: false)
+    window.contentView = host
+    window.orderBack(nil)
+    defer { window.orderOut(nil); window.contentView = nil }
+    host.layoutSubtreeIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    host.layoutSubtreeIfNeeded()
+
+    let expected = CGFloat(laid.count) * WebType.text1.lineHeight + CGFloat(chipLines) * step
+    #expect(abs(host.fittingSize.height - expected) < 0.5,
+            "expected \(expected) (\(laid.count) lines + \(chipLines)*\(step) chip growth), got \(host.fittingSize.height)")
+  }
+  #endif
 }

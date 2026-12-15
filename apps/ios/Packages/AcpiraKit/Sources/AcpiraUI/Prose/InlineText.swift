@@ -1,5 +1,6 @@
 import AcpiraDesign
 import AcpiraMarkdown
+import Foundation
 import SwiftUI
 
 // Inline markdown as one `Text`, so it wraps and selects like a paragraph. Inline code is SF Mono on a rounded
@@ -106,14 +107,30 @@ nonisolated private func hasChip(_ line: Text.Layout.Line) -> Bool {
   line.contains { $0[InlineCodeChip.self] != nil }
 }
 
+/// Boxes a `Binding` so the `nonisolated` preference callback can hop back onto the main actor without capturing a
+/// main-actor view or passing a detached `State` copy (whose `_location` is nil under the Xcode 27 `@State` macro).
+nonisolated private struct ChipHeightTarget: @unchecked Sendable {
+  let binding: Binding<CGFloat>
+}
+
 private extension View {
-  /// Layout preferences can arrive on SwiftUI's render thread. Capture the thread-safe State storage, not the
-  /// main-actor view: deferring this measurement made the row grow after it was placed and shifted the transcript.
-  nonisolated func measureChipLines(_ growth: (top: CGFloat, bottom: CGFloat), extra: State<CGFloat>) -> some View {
-    onPreferenceChange(Text.LayoutKey.self) { @Sendable layouts in
+  /// Layout preferences can arrive on SwiftUI's render thread. Keep the preference closure `nonisolated` so Swift 6
+  /// never asserts the main actor on entry, write synchronously when already on the main thread (avoiding a post-layout
+  /// shift), and dispatch back to the main thread otherwise.
+  nonisolated func measureChipLines(_ growth: (top: CGFloat, bottom: CGFloat), extra: Binding<CGFloat>) -> some View {
+    let target = ChipHeightTarget(binding: extra)
+    let step = growth.top + growth.bottom
+    return onPreferenceChange(Text.LayoutKey.self) { @Sendable layouts in
       let lines = layouts.reduce(0) { $0 + $1.layout.filter(hasChip).count }
-      let total = CGFloat(lines) * (growth.top + growth.bottom)
-      if extra.wrappedValue != total { extra.wrappedValue = total }
+      let total = CGFloat(lines) * step
+      let apply: @MainActor () -> Void = {
+        if target.binding.wrappedValue != total { target.binding.wrappedValue = total }
+      }
+      if Foundation.Thread.isMainThread {
+        MainActor.assumeIsolated(apply)
+      } else {
+        DispatchQueue.main.async { MainActor.assumeIsolated(apply) }
+      }
     }
     .padding(.bottom, extra.wrappedValue)
   }
@@ -217,7 +234,7 @@ private struct ChippedInlineParagraph: View {
       .fixedSize(horizontal: false, vertical: true)
     let measured = Group {
       if needsMeasure {
-        base.measureChipLines(growth, extra: _extra)
+        base.measureChipLines(growth, extra: $extra)
       } else {
         base
       }
@@ -301,7 +318,7 @@ private struct LiveInlineText: View {
       .fixedSize(horizontal: false, vertical: true)
     let measured = Group {
       if needsMeasure {
-        base.measureChipLines(growth, extra: _extra)
+        base.measureChipLines(growth, extra: $extra)
       } else {
         base
       }

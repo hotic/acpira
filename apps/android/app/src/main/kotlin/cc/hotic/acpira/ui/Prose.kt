@@ -499,7 +499,10 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
   }
 }
 
-/** Lists: `li::marker` in fg-3 outside the content box, items on py-1 with 2 px between them (Prose.swift ProseList) */
+/**
+ * Lists: `li::marker` in fg-3 outside the content box. Matches prose.css and Prose.swift: `li { padding-block: 0 }`,
+ * `li + li` and `li > :is(ul, ol)` take 8 dp, and other sibling blocks inside one item take half the reply's gap.
+ */
 @Composable
 private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFade?, liveTail: Boolean) {
   var shown by remember { mutableIntStateOf(PROSE_PAGE) }
@@ -508,21 +511,28 @@ private fun ProseList(list: MdBlock.ListBlock, style: ProseStyle, fade: StreamFa
   fun ems(ratio: Float): Dp = with(density) { (size * ratio).roundToInt().sp.toDp() }
   val indent = ems(ProseMetrics.listIndent)
   val space = ems(ProseMetrics.markerSpace)
-  Column(verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
+  Column(verticalArrangement = Arrangement.spacedBy(Metrics.s2)) {
     val rest = list.items.size - shown
     val more = Modifier.padding(start = indent)
     if (liveTail && rest > 0) ProseMore(rest, more, earlier = true) { shown += PROSE_PAGE }
     for (index in prosePageRange(list.items.size, shown, liveTail)) {
       key(index) {
         val item = list.items[index]
-        Row(Modifier.padding(vertical = Metrics.s1)) {
+        Row {
           Box(Modifier.width(indent).alignBy(FirstBaseline)) {
             ListMarker(list.ordered, list.start + index, style, space, ems(ProseMetrics.disc), ems(ProseMetrics.discAfter))
           }
-          Column(Modifier.weight(1f).alignBy(FirstBaseline), verticalArrangement = Arrangement.spacedBy(Metrics.s0_5)) {
+          Column(Modifier.weight(1f).alignBy(FirstBaseline), verticalArrangement = Arrangement.spacedBy(Metrics.gapHalf)) {
             item.forEachIndexed { i, b ->
               val last = index == list.items.lastIndex && i == item.lastIndex
-              ProseBlock(b, style, i == 0, if (last) fade else null, last && liveTail)
+              val blockFade = if (last) fade else null
+              if (i > 0 && b is MdBlock.ListBlock) {
+                Box(Modifier.padding(top = Metrics.s2 - Metrics.gapHalf)) {
+                  ProseBlock(b, style, first = false, fade = blockFade, liveTail = last && liveTail)
+                }
+              } else {
+                ProseBlock(b, style, i == 0, blockFade, last && liveTail)
+              }
             }
           }
         }

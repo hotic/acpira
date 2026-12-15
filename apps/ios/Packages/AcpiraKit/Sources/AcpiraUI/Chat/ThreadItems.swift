@@ -184,7 +184,7 @@ func threadItems(_ session: SessionView, preOpen: Set<PreOpen> = [], loadingEarl
           out.append(row("a\(index)", .head(end: cuts[1].start), top: gap))
           for m in 1..<cuts.count {
             let cut: ReplyCut = m == cuts.count - 1 ? .tail(start: cuts[m].start) : .piece(cuts[m].start..<cuts[m + 1].start)
-            var pieceRow = row("a\(index).\(m)", cut, top: cuts[m].inList ? Metrics.s0_5 : Metrics.gap)
+            var pieceRow = row("a\(index).\(m)", cut, top: cuts[m].inList ? Metrics.s2 : Metrics.gap)
             if case .piece = cut { pieceRow.settledSlices = replySlices(texts, parsed: parsed, cut: cut, lazy: true) }
             out.append(pieceRow)
           }
@@ -230,7 +230,7 @@ private func liveTurnRows(turn: AgentTurn, index: Int, scope: String, exchange: 
       return gap
     }
     if continuation { return 0 }
-    return inList ? Metrics.s0_5 : Metrics.gap
+    return inList ? Metrics.s2 : Metrics.gap
   }
 
   if hasHead {

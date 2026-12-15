@@ -617,8 +617,10 @@ export struct ProseStack {
   @Param blocks: MdBlock[] = [];
   /** reply, thought, or quote (a thought's inks at the reply's scale) */
   @Param tone: string = 'reply';
-  /** The space between blocks: a gap at the top level, 2 vp inside a list item */
+  /** The space between blocks: a gap at the top level, half a gap inside a list item (prose.css) */
   @Param space: number = Metrics.gap;
+  /** True for blocks stacked inside a list item so nested lists take 8 vp above them instead of half a gap */
+  @Param inList: boolean = false;
   /** False on continuation ReplyPieces so a leading heading keeps its `:not(:first-child)` top gap */
   @Param firstInReply: boolean = true;
   @Param streaming: boolean = false;
@@ -660,8 +662,10 @@ export struct ProseStack {
   }
 
   @Builder
-  list(b: MdBlock) {
-    Column({ space: WebMetrics.s0_5 }) {
+  list(b: MdBlock, nested: boolean) {
+    // prose.css: `li { padding-block: 0 }`, `li + li` and `li > :is(ul, ol)` take 8 vp, and other sibling blocks
+    // inside one item (paragraph then fence / table / quote / math) take half the reply's gap (`calc(--gap / 2)`).
+    Column({ space: Metrics.s2 }) {
       if (this.listStart(b) > 0) {
         this.more($r('app.string.prose_show_earlier'), WebMetrics.listIndent)
       }
@@ -691,11 +695,13 @@ export struct ProseStack {
           .padding({ right: WebMetrics.markerSpace })
           .height(WebType.text1Line)
           .constraintSize({ minWidth: WebMetrics.listIndent })
-          ProseStack({ blocks: item, tone: this.tone, space: WebMetrics.s0_5, streaming: this.streaming, onScreenshot: this.onScreenshot })
+          ProseStack({
+            blocks: item, tone: this.tone, space: Metrics.gapHalf, inList: true,
+            streaming: this.streaming, onScreenshot: this.onScreenshot
+          })
             .layoutWeight(1)
         }
         .alignItems(VerticalAlign.Top)
-        .padding({ top: Metrics.s1, bottom: Metrics.s1 })
         .width('100%')
       }, (item: MdBlock[], i: number) => `${i + this.listStart(b)}:${b.checks[i + this.listStart(b)] ?? -1}:${item.map((x: MdBlock, k: number) => blockKey(x, k)).join(',')}`)
       if (!this.streaming && b.items.length > this.shown) {
@@ -703,6 +709,7 @@ export struct ProseStack {
       }
     }
     .alignItems(HorizontalAlign.Start)
+    .margin({ top: nested ? Metrics.s2 - Metrics.gapHalf : 0 })
     .width('100%')
   }
 
@@ -730,7 +737,7 @@ export struct ProseStack {
           this.paragraph(b)
         } else if (b.slice !== undefined) {
           ProseStack({
-            blocks: parseMarkdownSlice(b.slice), tone: this.tone, space: this.space,
+            blocks: parseMarkdownSlice(b.slice), tone: this.tone, space: this.space, inList: this.inList,
             firstInReply: this.firstInReply && i + this.visibleStart() === 0, onScreenshot: this.onScreenshot
           })
         } else if (b.kind === 'heading') {
@@ -742,7 +749,7 @@ export struct ProseStack {
             // :not(:first-child) gets margin-top: var(--gap) on top of the block gap
             .margin({ top: (this.firstInReply && i + this.visibleStart() === 0) ? 0 : Metrics.gap })
         } else if (b.kind === 'list') {
-          this.list(b)
+          this.list(b, this.inList && i + this.visibleStart() > 0)
         } else if (b.kind === 'quote') {
           // The rail is the quote's own left edge, so it runs exactly the quote's height
           Column() {

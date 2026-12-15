@@ -212,6 +212,41 @@ import UIKit
     #expect(abs(view.distanceToEnd - gap) <= 0.5)
   }
 
+  /// The head of a split reply keeps its disclosures after streaming ends. A cell stuck at an intermediate height
+  /// centres the rest of the reveal in that space, shifting the heading and overlapping the reply below it.
+  @Test func settledSplitHeadFollowsTheFoldToItsFullHeight() async throws {
+    let control = TranscriptControl()
+    let blocks = try (0..<6).map { i in
+      try JSONDecoder().decode(AgentBlock.self, from: Data("""
+        {"type":"thought","startedAt":\(i),"text":"A thought in the process."}
+        """.utf8))
+    }
+    let turn = AgentTurn(blocks: blocks, stop: .end_turn)
+    let head = ThreadItem(id: "a1", kind: .agent(turn, index: 1, scope: "s:1", running: false, last: true,
+                                               settings: nil, retry: false, subagents: [], cut: .headOnly), exchange: 0)
+    let host = UIHostingController(rootView: TranscriptCollection(items: [head], control: control, motion: true) { values in
+      values.motionEnabled = true
+      values.foldMemory = control.folds
+      values.threadFollowing = control.following
+    })
+    host.safeAreaRegions = []
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    window.rootViewController = host
+    window.isHidden = false
+    defer { window.isHidden = true; window.rootViewController = nil }
+    host.view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    let view = try #require(control.view)
+    let cell = try #require(view.visibleCells.first)
+    let closed = cell.bounds.height
+
+    // The hold redraws CodexFold with the reader's choice, without a new snapshot to force cell sizing.
+    control.folds["s:1:process"] = true
+    control.hold()
+    try await Task.sleep(for: .milliseconds(600))
+    #expect(cell.bounds.height >= closed + CGFloat(blocks.count) * WebMetrics.processRow)
+  }
+
   /// Actual hosted process rows, not a geometry formula: a nested LazyVStack has no SwiftUI scroll viewport here
   /// and used to keep re-estimating its height when the UIKit cell moved through the viewport.
   @Test func hostedProcessKeepsMeasuredHeightAcrossViewportMoves() async throws {
