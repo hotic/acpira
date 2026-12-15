@@ -227,21 +227,23 @@
 .live-spin { animation-timing-function: steps(24, end); will-change: transform; }
 
 /* A session row's agent mark whose session runs another vendor's model (SessionList Item): hovered, it turns over to that
-   vendor's mark after a short hold, so a pointer sweeping down the list flips nothing, and turns back at once */
+   vendor's mark after a short hold, so a pointer sweeping down the list flips nothing, and turns back at once.
+   SessionRows mounts .mark-flip-card lazily after the hold so idle rows allocate zero 3D compositor layers in WebKit. */
 .mark-flip { perspective: 80px; }
 .mark-flip-card { position: relative; transform-style: preserve-3d; transition: transform 380ms cubic-bezier(.3, .7, .2, 1); }
 .mark-flip-card > * { position: absolute; inset: 0; backface-visibility: hidden; }
 .mark-flip-card > :last-child { transform: rotateY(180deg); }
-[data-session]:is(:hover, :focus-visible) .mark-flip-card { transform: rotateY(180deg); transition-delay: 150ms; }
+[data-session]:is(:hover, :focus-visible) .mark-flip-card[data-flip-armed] { transform: rotateY(180deg); }
 [data-session][data-menu-open] .mark-flip-card { transform: rotateY(180deg); }
 /* A project just added flashes once where it lands in the list */
 .row-flash { animation: acp-row-flash 1400ms ease-out 260ms both; }
 @keyframes acp-row-flash { from { background-color: var(--active); } }
 @keyframes acp-fade-in { from { opacity: 0; } }
 
-/* acpira.appearance.motion = none: the same kill switch as the OS preference. Running rows still keep their distinct
-   static status badges (LoaderCircle arc in StateMark, static Orb frame, Stop button), without continuous clocks. */
-[data-motion="none"] * { transition: none !important; animation: none !important; }
+/* acpira.appearance.motion = none: the same kill switch as the OS preference. Two live-status signals
+   survive it: the Orb (a canvas, outside the app's motion switch) and .live-spin working rings. */
+[data-motion="none"] * { transition: none !important; }
+[data-motion="none"] *:not(.live-spin) { animation: none !important; }
 [data-motion="none"] *::before, [data-motion="none"] *::after, [data-motion="none"] *::marker { transition: none !important; animation: none !important; }
 [data-motion="none"] .shimmer { color: var(--fg-2); }
 [data-motion="none"] .shimmer-clip { display: none; }

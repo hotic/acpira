@@ -7,7 +7,7 @@ import { cn } from '../ui/cn';
 import { hitShortcut } from '../keybindings';
 import { TitleSpace } from './DesktopFrame';
 import { useRoving } from '../ui/roving';
-import { NAV_LEAD, NAV_ROW } from '../chat/NavRows';
+import { NAV_LEAD, NAV_ROW, NavDivider } from '../chat/NavRows';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { FileTree } from '../panel/FileTree';
 import { ScmTab } from '../panel/Scm';
@@ -165,10 +165,10 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           <InspectorSplitter side="left" width={width} bounds={bounds} onDrag={dragExplorer}
             onCommit={commitExplorer} onReset={resetExplorer} onCancel={cancelExplorer} />
         )}
-        <div className="flex min-h-0 flex-1 flex-col [--tree-top:0px]">
+        <div className={cn('flex min-h-0 flex-1 flex-col', s.files && '[--tree-top:0px]')}>
           <TitleSpace />
           {s.files && (
-            <div className="shrink-0 border-b border-line px-column-pad py-gap-half">
+            <div className="shrink-0 px-column-pad pt-gap-half">
               <div data-explorer-tabs role="tablist" aria-orientation="vertical" aria-label={t('panel.label')} {...nav}>
                 {(['files', 'scm'] as const).map(tab => {
                   const Icon = tab === 'files' ? Folder : GitBranch;
@@ -183,6 +183,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
                   );
                 })}
               </div>
+              <NavDivider />
             </div>
           )}
           {/* The tree caches directory listings and the filter by project. */}

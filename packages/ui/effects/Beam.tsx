@@ -369,6 +369,10 @@ function layersFor(size: BeamSize, color: BeamColor, theme: BeamTheme): Layers {
   return hit;
 }
 
+// Inline max-size overrides the unlayered `img, video { max-width: 100%; max-height: 100%; }` injected by Cursor /
+// VS Code webviews (otherwise the diagonal square collapses to the composer's height and spins like a bar).
+const ROTOR_IMG_STYLE: CSSProperties = { maxWidth: 'none', maxHeight: 'none' };
+
 // Fade-out length (styles/beam.css bb-out) plus slack: unmounts the layers when the motion kill switch drops the
 // animation and animationend never fires
 const FADE_OUT_FALLBACK_MS = 650;
@@ -434,7 +438,7 @@ export function Beam({ children, size = 'md', colorVariant = 'colorful', staticC
   };
   const rotor = (img: string | null | undefined, bg: string) => (
     img
-      ? <img className="bb-rotor" src={img} alt="" aria-hidden="true" draggable={false} decoding="sync" />
+      ? <img className="bb-rotor" src={img} alt="" aria-hidden="true" draggable={false} decoding="sync" style={ROTOR_IMG_STYLE} />
       : <div className="bb-rotor" style={{ background: bg }} />
   );
   const body = mdRotor ? (

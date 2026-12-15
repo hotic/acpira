@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ArrowLeft, ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -13,6 +13,7 @@ import { vscodeApi } from '../vscodeApi';
 import { fileUriOf } from '../chat/drafts';
 import { sameRange, selectionDraft, setEditorSelection } from '../chat/editorContext';
 import { updateMainComposer } from '../chat/useComposerDraft';
+import { NavDivider } from '../chat/NavRows';
 import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { lastRead, project, sameRead, shellResizeIdleIn, type GitStatus } from './api';
 import { registerBrowserFrame } from './browserTabs';
@@ -579,8 +580,6 @@ function ToolPanel(p: ToolPanelProps) {
   if (scm && !scmMounted) setScmMounted(true);
   const filesLit = navShown && !scm;
   const scmLit = navShown && scm;
-  const backToNav = s.files && s.treeOpen && !canSplit && !fullNav;
-  const backLabel = `${t('common.back')} · ${t(scm ? 'panel.scm' : 'panel.files')}`;
   const activeFile = isFileView(shown) && shown.text === undefined && !shown.commit ? shown.path : undefined;
   const activeCommit = isFileView(shown) && shown.commit
     ? { repo: shown.commit.repo, hash: shown.commit.hash, file: shown.commit.file }
@@ -602,11 +601,6 @@ function ToolPanel(p: ToolPanelProps) {
           directly above the right-edge explorer, separated by a hairline from the pinned outer panel toggle */}
       <div data-drag-region data-panel-tabs data-has-nav={s.files || undefined}
         className="flex h-hdr shrink-0 items-center gap-1 pt-(--hdr-drop) pr-(--panel-tabs-trail) pl-[var(--tabs-lead,var(--start-x))]">
-        {backToNav && (
-          <IconButton data-panel-nav-back title={backLabel} aria-label={backLabel} onClick={() => panel.toggleTree(true)}>
-            <ArrowLeft strokeWidth={1.5} />
-          </IconButton>
-        )}
         <PanelTabList onMove={moveTab} split={views.length}>
           {views.map((v, index) => (v === 'review'
             ? <TabButton key="review" label={t('panel.allChanges')} on={!fullNav && !!shown && sameView(shown, v)} closable group={groupAt(index)}
@@ -678,12 +672,13 @@ function ToolPanel(p: ToolPanelProps) {
         {/* Both pages stay mounted across resizes and Back, preserving the filter, scroll and SCM drafts. */}
         {s.files && (
           <aside aria-label={scm ? t('panel.scm') : t('panel.files')}
-            className={cn('relative flex min-h-0 flex-col', fullNav ? 'w-full' : splitNav ? 'shrink-0 border-l border-line' : 'hidden')}
+            className={cn('relative flex min-h-0 flex-col [--tree-top:calc(var(--gap)/2)]', fullNav ? 'w-full' : splitNav ? 'shrink-0 border-l border-line' : 'hidden')}
             style={splitNav ? { width: treeW !== undefined ? `clamp(var(--tree-min), ${treeW}px, calc(100% - var(--viewer-min)))` : 'clamp(var(--tree-min), var(--tree-share), var(--tree-max))' } : undefined}>
             {splitNav && (
               <InspectorSplitter width={treeW} bounds={treeBounds} onDrag={setDragW}
                 onCommit={w => { setDragW(undefined); panel.setTreeW(w); }} onReset={() => { setDragW(undefined); panel.setTreeW(undefined); }} />
             )}
+            <div className="shrink-0 pl-[var(--tree-lead,var(--gap))] pr-[var(--tree-trail,var(--gap))]"><NavDivider className="my-0" /></div>
             <div className={cn('flex min-h-0 flex-1 flex-col', scm && 'hidden')} data-files-tab>
               <FileTree key={p.root} sessionId={p.sessionId} root={p.root} shown={explorerVisible && !scm} refresh={f.refresh} mark={f.mark} active={activeFile}
                 reveal={s.treeReveal?.root === p.root ? s.treeReveal : undefined}

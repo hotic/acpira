@@ -179,7 +179,10 @@
     @container scroll-state(stuck: top) { [data-stuck-edge] { opacity: 1; } }
   }
   /* Off-screen file blocks skip layout and paint while holding their exact row-multiple height */
+  [data-tree] > [data-fade-host] > [role="tree"],
   [data-tree] > [role="tree"] { contain: strict; }
+  [data-scm] :is([data-scm-scroll=""], [data-scm-graph]) { contain: strict; }
+  [data-scm] [data-scm-scroll="fit"] { contain: layout style paint; }
   [data-tree] .tree-block { content-visibility: auto; contain-intrinsic-size: auto calc(var(--tree-block-rows) * var(--row)); }
   [data-tree] .tree-block[data-pending] { height: calc(var(--tree-block-rows) * var(--row)); }
 

@@ -11,7 +11,8 @@ import { popupClass } from '../ui/Overlay';
 import { cn } from '../ui/cn';
 import { isSelectAllKey, selectElementContents } from '../ui/selection';
 import { DiffBlock } from '../markdown/CodeBlock';
-import { ImageMenu, type ImageRenderingMode } from '../markdown/ImageMenu';
+import { ImageMenu } from '../markdown/ImageMenu';
+import { setImageRendering, useImageRendering } from '../markdown/imageRendering';
 import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
 import { DocumentImageUrl } from '../markdown/DocumentImage';
@@ -153,7 +154,7 @@ export function readError(error: string): string {
   return t('panel.error.other', { error });
 }
 
-export const VIEW_BAR = 'flex h-[calc(var(--ctl)+var(--spacing-gap))] shrink-0 items-center gap-1 border-b border-line pr-[var(--viewer-trail,var(--spacing-gap))] pl-[var(--viewer-lead,var(--spacing-pad))]';
+export const VIEW_BAR = 'flex h-[calc(var(--ctl)+var(--gap))] shrink-0 items-center gap-1 border-b border-line pr-[var(--viewer-trail,var(--spacing-gap))] pl-[var(--viewer-lead,var(--spacing-pad))]';
 // Files the viewer can show rendered as well as as source
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
 const isSvg = (path: string) => /\.svg$/i.test(path);
@@ -210,8 +211,8 @@ function ZoomImage({ src, name, path, mimeType, vector, onLoad, onError }: {
   onLoad?: (img: HTMLImageElement) => void;
   onError?: () => void;
 }) {
-  const [rendering, setRendering] = useState<ImageRenderingMode>('linear');
-  useEffect(() => { setRendering('linear'); }, [src]);
+  // A shared setting: every picture keeps the scaling last chosen from any image menu
+  const rendering = useImageRendering();
   const zoom = useImageZoom(src, {
     maxScale: IMAGE_MAX_ZOOM,
     commitScale: true,
@@ -246,7 +247,7 @@ function ZoomImage({ src, name, path, mimeType, vector, onLoad, onError }: {
           mimeType={mimeType}
           path={path}
           rendering={vector ? undefined : rendering}
-          onRenderingChange={vector ? undefined : setRendering}
+          onRenderingChange={vector ? undefined : setImageRendering}
         >
           <img ref={zoom.imgRef} src={src} alt={name} draggable={false} onPointerDown={zoom.onPointerDown} onError={onError}
             data-image-rendering={vector ? undefined : rendering}

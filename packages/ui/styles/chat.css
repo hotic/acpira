@@ -77,13 +77,38 @@
   &[data-more-right] { --fade-right: var(--scroll-fade-size); }
 }
 
-/* Opaque surfaces paint the two edge strips directly as sticky overlays instead of masking the whole scroller.
-   Each pseudo-element holds a real non-zero height cancelled by an equal negative block margin: live macOS WKWebView
-   composited scrolling skips height-0 sticky layers that paint only through border-image-outset. Negative inline
-   margins reach across the padding exactly to the scrollbar gutter without adding overflow. Translucent skins still
-   use an alpha mask to let their backdrop show through the content. */
+/* Opaque surfaces paint the two edge strips directly as static overlays on a non-scrolling [data-fade-host] wrapper
+   instead of masking the whole scroller or placing position: sticky pseudo-elements inside it: in WebKit, a z-index: 51
+   sticky strip inside an overflow scroller forces RenderLayerCompositor::computeCompositingRequirements + LayerOverlapMap
+   walks on every scroll update. Legacy LAB callers without [data-fade-host] keep the in-scroller sticky fallback.
+   Translucent skins still use an alpha mask to let their backdrop show through the content. */
 @layer components {
-  .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade, .pane-fade) {
+  .acp-shell:not([data-backdrop]) [data-fade-host]:is(.thread-fade, .list-fade, .pane-fade) {
+    position: relative;
+    z-index: 0;
+    &::before, &::after {
+      content: '';
+      position: absolute;
+      left: 0;
+      right: var(--fade-gutter);
+      z-index: 1;
+      pointer-events: none;
+    }
+    &::before {
+      top: 0;
+      --fade-top: inherit;
+      height: var(--fade-top);
+      background: linear-gradient(to bottom, var(--edge-surface), transparent);
+    }
+    &::after {
+      bottom: 0;
+      --thread-fade-clear: inherit;
+      --fade-bottom: inherit;
+      height: var(--fade-bottom);
+      background: linear-gradient(to top, var(--edge-surface) var(--thread-fade-clear, 0px), transparent);
+    }
+  }
+  .acp-shell:not([data-backdrop]) :is(.thread-fade, .list-fade, .pane-fade):not([data-fade-host]) {
     position: relative;
     z-index: 0;
     &::before, &::after {
@@ -116,6 +141,7 @@
 
 @utility thread-fade {
   --edge-surface: var(--bg-0);
+  --fade-gutter: var(--scrollbar);
   --edge-left: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
   --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
   --fade-top: var(--gap);
@@ -156,6 +182,7 @@
    never flashes it); the scrollbar gutter stays whole like thread-fade's */
 @utility pane-fade {
   --edge-surface: var(--bg-0);
+  --fade-gutter: var(--scrollbar);
   --edge-left: max(var(--scrollbar), calc(var(--page) - var(--scrollbar)));
   --edge-right: max(0px, calc(var(--page) - 2 * var(--scrollbar)));
   --fade-top: 0px;
@@ -189,6 +216,7 @@
    whole like thread-fade's */
 @utility list-fade {
   --edge-surface: var(--panel-bg, var(--canvas, var(--bg-0)));
+  --fade-gutter: var(--scrollbar-thin);
   --edge-left: var(--column-pad);
   --edge-right: max(0px, calc(var(--column-pad) - var(--scrollbar-thin)));
   &[role="tree"] {
@@ -199,14 +227,17 @@
   --fade-top: 0px;
   --fade-bottom: calc(var(--gap) * 2);
   &[data-more-above] { --fade-top: calc(var(--gap) * 2); }
-  .acp-shell:not([data-backdrop]) &::after {
+  .acp-shell:not([data-backdrop]) &[data-fade-host]::after {
+    background: linear-gradient(to top, var(--edge-surface) var(--spacing), transparent);
+  }
+  .acp-shell:not([data-backdrop]) &:not([data-fade-host])::after {
     /* The sticky strip and scrollport can snap to different pixels at fractional zoom. Paint solid on both
        sides of the clip without extending the scroll range or covering the scrollbar gutter. */
     background: linear-gradient(to top, var(--edge-surface) var(--spacing), transparent);
     box-shadow: 0 var(--spacing) var(--edge-surface);
   }
   /* Sticky stops at the content edge. Cover the list's bottom padding too, or rows reappear below the fade. */
-  &.pb-gap::after { translate: 0 var(--gap); }
+  &:not([data-fade-host]).pb-gap::after { translate: 0 var(--gap); }
   [data-backdrop] & {
     mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--gap) * 2), transparent), linear-gradient(#000, #000);
     mask-size: 100% 100%, var(--scrollbar-thin) 100%;

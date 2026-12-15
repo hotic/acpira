@@ -124,6 +124,21 @@ export function markIndex(marks: Record<string, GitMark>): MarkLookup {
   };
 }
 
+// Group every relative path under each of its ancestor folder paths once in O(N * depth), so folder row actions look up
+// their descendant paths in O(1) instead of rescanning the full change list per rendered directory row.
+export function folderPaths(paths: readonly string[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const path of paths) {
+    for (let slash = path.indexOf('/'); slash !== -1; slash = path.indexOf('/', slash + 1)) {
+      const dir = path.slice(0, slash);
+      let list = map.get(dir);
+      if (!list) map.set(dir, list = []);
+      list.push(path);
+    }
+  }
+  return map;
+}
+
 // Folders first, then files, without case: the order an editor's explorer uses (the engine lists folders the same way)
 export interface TreeNode { name: string; path: string; dir: boolean; children: TreeNode[] }
 export function buildTree(paths: string[]): TreeNode[] {

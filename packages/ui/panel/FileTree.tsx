@@ -32,8 +32,10 @@ import { NAV_ROW } from '../chat/NavRows';
 
 // The fill is one tint over a base (panel.css .tree-row): hover and selection only change the tint. The lead glyph sits a
 // pixel low: centred on the line box it rode high beside the names' lowercase letters (as the session list's project folder),
-// and a step brighter than a row's own: the glyphs are the tree's left line, the chevrons before them stay dim
-export const TREE_ROW = 'tree-row group/row relative cursor-pointer gap-1.5 rounded-md pr-2 [&>.row-lead]:w-icon [&>.row-lead]:translate-y-px [&>.row-lead]:text-fg-2';
+// and a step brighter than a row's own: the glyphs are the tree's left line, the chevrons before them stay dim.
+// Top padding (pt-0.5 inside the 20px border-box lead) shifts the centred icon down by 1px without allocating a CSS transform
+// RenderLayer per row; only folder rows add `relative` / `sticky` for their absolute chevron.
+export const TREE_ROW = 'tree-row group/row cursor-pointer gap-1.5 rounded-md pr-2 [&>.row-lead]:w-icon [&>.row-lead]:pt-0.5 [&>.row-lead]:text-fg-2';
 // Share the indent and sticky offsets among all rows at the same depth.
 const depthStyles = new Map<number, { row: CSSProperties; chevron: CSSProperties; sticky: CSSProperties }>();
 export function stylesAt(depth: number) {
@@ -187,7 +189,7 @@ const TreeRow = memo(function TreeRow({ name, path, dir, head, depth, open, mark
       // left open folders relative and pushed each one down by its own sticky offset over its first child. An ignored row
       // dims its content, not itself: a stuck one has to stay opaque over the rows scrolling under it
       // A marked row ends in the mark's slot, which stands under the section's last action: the slot is the row's end
-      className={cn(TREE_ROW, mark && !ignored && 'pr-0', stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
+      className={cn(TREE_ROW, dir && !stuck && 'relative', mark && !ignored && 'pr-0', stuck && 'sticky', selected ? 'text-fg-1' : 'hover:text-fg-1', ignored && '*:opacity-50')}
       lead={dir ? (open ? FOLDER_OPEN : FOLDER_CLOSED) : <FileGlyph name={name} />}
       trailing={
         // The git mark; a row reaches the composer by dragging it there or through its menu
@@ -761,7 +763,7 @@ export function FileTree(p: FileTreeProps) {
           sections and the rows share its edge lines, and the filter starts at the tab's top there (--tree-top). No rule under it, a stuck folder
           draws its own edge once the tree scrolls */}
       {/* The filter keeps the system's menu: only the project's own rows are entries */}
-      <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--spacing-gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
+      <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
         {!bare && <label className="flex h-ctl min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-chip px-2 text-2 focus-within:border-line-strong">
           <Search strokeWidth={1.5} className="size-3.5 shrink-0 text-fg-3" />
           <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('panel.filter')} spellCheck={false}
@@ -782,10 +784,12 @@ export function FileTree(p: FileTreeProps) {
           <IconButton size="sm" title={t('panel.collapseAll')} aria-label={t('panel.collapseAll')} onClick={() => p.setExpanded(() => [])} className={SECTION_ICON}><ChevronsDownUp strokeWidth={1.5} /></IconButton>
         </span>}
       </div>}
-      <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="list-fade scroll-thin scroll-stable relative min-h-0 flex-1 overflow-x-hidden pr-(--edge-right) pb-gap pl-(--edge-left)">
-        {matches
-          ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
-          : <Branch dir="" depth={0} ctx={ctx} />}
+      <div data-fade-host className="list-fade relative z-0 flex min-h-0 flex-1 flex-col">
+        <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="scroll-thin scroll-stable relative z-0 min-h-0 flex-1 overflow-x-hidden pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))] pr-[max(0px,calc(var(--tree-trail,var(--spacing-gap-half))-var(--scrollbar-thin)))]">
+          {matches
+            ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
+            : <Branch dir="" depth={0} ctx={ctx} />}
+        </div>
       </div>
     </ContextMenu.Trigger>
     {/* Portaled, but React events still bubble up the component tree: a menu click is not one on the tree */}

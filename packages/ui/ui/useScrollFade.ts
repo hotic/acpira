@@ -9,13 +9,20 @@ let postChannel: MessageChannel | undefined;
 let postQueued = false;
 let sharedResize: ResizeObserver | undefined;
 
+// Mirror fade state onto a non-scrolling [data-fade-host] wrapper when present, keeping static edge overlays out of the scroller.
+function syncFadeAttr(el: HTMLElement, attr: 'data-more-above' | 'data-more-below', on: boolean) {
+  if (el.hasAttribute(attr) !== on) el.toggleAttribute(attr, on);
+  const host = el.parentElement;
+  if (host?.hasAttribute('data-fade-host') && host.hasAttribute(attr) !== on) host.toggleAttribute(attr, on);
+}
+
 function updateOne(el: HTMLElement) {
   if (el.clientHeight < 1) return;
   const overflow = el.scrollHeight - el.clientHeight;
   const above = overflow > 1 && el.scrollTop > 1;
   const below = overflow > 1 && overflow - el.scrollTop > 1;
-  if (el.hasAttribute('data-more-above') !== above) el.toggleAttribute('data-more-above', above);
-  if (el.hasAttribute('data-more-below') !== below) el.toggleAttribute('data-more-below', below);
+  syncFadeAttr(el, 'data-more-above', above);
+  syncFadeAttr(el, 'data-more-below', below);
 }
 
 function applyBatch(elements: HTMLElement[]) {
@@ -33,8 +40,8 @@ function applyBatch(elements: HTMLElement[]) {
   for (const item of next) {
     if (!item) continue;
     const { el, above, below } = item;
-    if (el.hasAttribute('data-more-above') !== above) el.toggleAttribute('data-more-above', above);
-    if (el.hasAttribute('data-more-below') !== below) el.toggleAttribute('data-more-below', below);
+    syncFadeAttr(el, 'data-more-above', above);
+    syncFadeAttr(el, 'data-more-below', below);
   }
 }
 

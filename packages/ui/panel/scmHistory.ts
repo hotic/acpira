@@ -80,3 +80,28 @@ export function handoffToAgent(sessionId: string, prompt: string) {
   writeMainComposer(`${prefix}${prompt}`, false, sessionId);
   focusMainComposer();
 }
+
+// Stamp discrete width tiers on [data-scm] from one ResizeObserver instead of CSS @container queries:
+// WebKit re-runs interleaved container-query style and layout across the entire subtree on every 1px drag step.
+export function observeScmWidthTiers(el: HTMLElement): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  const toggle = (name: string, on: boolean) => { if (el.hasAttribute(name) !== on) el.toggleAttribute(name, on); };
+  const apply = (outerWidth: number) => {
+    if (outerWidth <= 0) return;
+    const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const sample = el.querySelector<HTMLElement>('[data-section]') ?? (el.firstElementChild as HTMLElement | null);
+    let padX = 0;
+    if (sample) {
+      const style = getComputedStyle(sample);
+      padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+    }
+    const innerRem = Math.max(0, outerWidth - padX) / rem;
+    toggle('data-scm-xs', innerRem < 12.5);
+    toggle('data-scm-narrow', innerRem < 15);
+    toggle('data-scm-compact', innerRem < 16);
+    toggle('data-scm-no-dir', innerRem < 24);
+  };
+  const observer = new ResizeObserver(entries => apply(entries[0]?.contentRect.width ?? el.clientWidth));
+  observer.observe(el);
+  return () => observer.disconnect();
+}

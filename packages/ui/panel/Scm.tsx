@@ -13,18 +13,18 @@ import { Fold, MOVE_EASE, still } from '../ui/Fold';
 import { OptionContent } from '../ui/Panel';
 import { Popover } from '../ui/Popover';
 import { Row } from '../ui/Row';
-import { useScrollFade } from '../ui/useScrollFade';
 import { macOS, pushShellToast, windowsOS } from '../desktop';
+import { NavDivider } from '../chat/NavRows';
 import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
-import { commitClock, commitFullDate, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
+import { commitClock, commitFullDate, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
 import { CommitHistoryList } from './ScmGraph';
 import { DiscardDialog, DivergedDialog } from './ScmDialogs';
 import { TREE_ROW, stylesAt } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, markIndex, nameOf, relPath, type TreeNode } from './files';
+import { FileGlyph, MARK_DOT, MARK_TEXT, buildTree, dirOf, folderPaths, markIndex, nameOf, relPath, type TreeNode } from './files';
 import { panel, usePanelValue, type CommitFileRef, type CommitReviewRef } from './store';
 
 // The tool panel's source control tab (the conversation layout's panel, the files layout's explorer), picked in the LAB
@@ -39,7 +39,6 @@ const END_ALIGN = 'mr-[calc((var(--ctl)-var(--ctl-sm))/2)]';
 // Every section of the tab shares the Files tab's outer keylines (--tree-lead / --tree-trail) so switching tabs never
 // shifts the column, while leaving room in the trailing gutter for the stable list scrollbar.
 const SIDES = 'pl-[var(--tree-lead,var(--spacing-gap))] pr-[max(var(--scrollbar-thin),var(--tree-trail,var(--spacing-gap)))]';
-const EDGE = { '--edge-left': '0px', '--edge-right': '0px' } as CSSProperties;
 // While a turn runs the agent is changing files: the lists follow it
 const POLL_MS = 4000;
 // Minimum spin duration for manual refresh so fast local git status still gives clear feedback
@@ -56,6 +55,10 @@ const Spin = ({ className = 'size-icon', strokeWidth = 1.75 }: { className?: str
     <LoaderCircle className="size-full!" strokeWidth={strokeWidth} />
   </span>
 );
+// Mirrors VS Code's $(sync) / $(sync~spin): rotate the sync glyph in place instead of swapping to a loader ring
+const SyncIcon = ({ spinning, className = 'size-icon' }: { spinning?: boolean; className?: string }) => (
+  <span className={cn('inline-flex shrink-0 items-center justify-center', spinning && 'animate-spin live-spin', className)}><RefreshCw className="size-full!" strokeWidth={1.5} /></span>
+);
 
 const DoneTick = ({ className = 'size-icon' }: { className?: string }) => (
   <span className={cn('fade-in inline-flex shrink-0 items-center justify-center text-ok', className)}>
@@ -63,12 +66,9 @@ const DoneTick = ({ className = 'size-icon' }: { className?: string }) => (
   </span>
 );
 
-// Empty state aligned to the icon-led rows of SessionChanges and the commit graph
+// Empty state aligned directly on the tab's leading content line, matching FileTree's root empty state
 const EmptyRow = ({ children }: { children: ReactNode }) => (
-  <div className="flex min-h-row items-center gap-1.5 px-2 text-2 text-fg-3">
-    <span aria-hidden className="w-icon shrink-0" />
-    {children}
-  </div>
+  <div className="flex min-h-row items-center text-3 text-fg-3">{children}</div>
 );
 
 interface BusyOp { op: ScmAsk['op'] | 'sync'; repo?: string }
@@ -161,8 +161,7 @@ class ScmFlip extends Component<{ scope: string; layout: string; children: React
     for (const [el, dy] of slides) this.track(el, el.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { duration: 240, easing: MOVE_EASE }));
     for (const el of entries) this.track(el, el.animate([{ opacity: 0, translate: '0 -4px' }, { opacity: 1, translate: '0 0' }], { duration: 200, easing: MOVE_EASE }));
   }
-  // The pane is the width of the form. An overlay scrollbar leaves extra space in the scrollport.
-  render() { return <div ref={this.box} className="max-w-[100cqw]">{this.props.children}</div>; }
+  render() { return <div ref={this.box}>{this.props.children}</div>; }
 }
 
 // R and C borrow the colours of the marks they are closest to: a rename is new under its name, a conflict needs a hand
@@ -184,30 +183,44 @@ const Chevron = ({ open, depth }: { open: boolean; depth: number }) => (
   </span>
 );
 
-// A collapsible SCM module: optional full-width solid top rule, balanced vertical padding around the header row so
-// collapsed and expanded sections breathe evenly, always-visible disclosure chevron, and 14px trailing actions aligned
-// on the tab's right keyline. Keeps one Collapsible.Section tree even when `grow` toggles so transitions never drop.
-function Pane({ label, count, open, onToggle, actions, children, grow, ruled, bodyClassName }: {
+// A collapsible SCM module: optional inset faded top rule, balanced vertical padding around ruled headers, and
+// control-height alignment on the unruled top header so it shares the Files tab's filter band. Scrollable panes animate
+// via flex-grow / flex-basis instead of grid 1fr↔0fr so collapsing never unrolls an off-screen change list; keeping one
+// Collapsible.Section wrapper preserves input focus when a working tree transitions between clean and dirty.
+function Pane({ label, count, open, onToggle, actions, children, grow, basis, contentSized, ruled, bodyClassName }: {
   label: string; count?: number; open: boolean; onToggle: () => void; actions?: ReactNode;
-  children?: ReactNode; grow?: boolean; ruled?: boolean; bodyClassName?: string;
+  children?: ReactNode; grow?: boolean; basis?: 'zero' | 'graph'; contentSized?: boolean; ruled?: boolean; bodyClassName?: string;
 }) {
+  const flexFold = !!basis && !contentSized;
   return (
-    <div className={cn('flex min-h-0 flex-col', grow ? 'flex-1' : 'shrink-0', ruled && 'border-t border-line', SIDES)}>
-      <section className={cn('@container/pane flex min-h-0 flex-col', grow && 'flex-1')}>
-        <div className="group/section flex shrink-0 items-center py-gap-half text-3" data-section>
-          <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-row min-w-0 shrink items-center gap-1 font-medium text-fg-1 transition-colors hover:text-fg-strong">
-            <ChevronRight strokeWidth={1.5} className={cn('size-icon shrink-0 text-fg-3 transition-transform duration-(--dur-open) ease-out group-hover/section:text-fg-2', open && 'rotate-90')} />
-            <span className="truncate">{label}</span>
-            {count !== undefined && count > 0 && <span className="shrink-0 font-normal text-fg-3 tabular-nums">{count}</span>}
-          </button>
-          <span className="flex-1" />
-          {actions && <span className="flex h-row items-center gap-0.5">{actions}</span>}
-        </div>
-        <Collapsible.Section open={open} className={cn(grow && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
-          <div className={cn('flex flex-col', grow && 'min-h-0 flex-1')}>{children}</div>
+    <>
+      {ruled && <div className={cn('shrink-0', SIDES)}><NavDivider /></div>}
+      <div className={cn('group/section flex shrink-0 items-center text-3', SIDES)} data-section>
+        <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-row min-w-0 shrink items-center gap-1 font-medium text-fg-2 transition-colors hover:text-fg-1 focus-visible:text-fg-1">
+          <span className="truncate">{label}</span>
+          {count !== undefined && count > 0 && <span className="shrink-0 font-normal text-fg-3 tabular-nums">{count}</span>}
+          <ChevronRight strokeWidth={1.5} className={cn('size-3 shrink-0 text-fg-3 transition-[rotate,opacity] duration-(--dur-open) ease-out', open ? 'rotate-90 opacity-0 group-hover/section:opacity-100 [:focus-visible>&]:opacity-100' : 'opacity-100')} />
+        </button>
+        <span className="flex-1" />
+        {actions && <span className="flex h-row items-center gap-0.5">{actions}</span>}
+      </div>
+      <div inert={!open || undefined} className={cn(
+        'flex min-h-0 flex-col',
+        SIDES,
+        flexFold
+          ? cn(
+              'overflow-hidden transition-[flex-grow,flex-basis,opacity] duration-(--dur-open) ease-out',
+              open ? 'opacity-100' : 'pointer-events-none opacity-0',
+              open && grow ? 'grow' : 'grow-0',
+              open && basis === 'graph' ? 'basis-[calc(9*var(--row))]' : 'basis-0',
+            )
+          : 'shrink-0',
+      )}>
+        <Collapsible.Section open={flexFold ? true : open} className={cn(flexFold && 'min-h-0 flex-1 [&>div]:flex [&>div]:min-h-0 [&>div]:flex-col', bodyClassName)}>
+          <div className={cn('flex flex-col', flexFold && 'min-h-0 flex-1')}>{children}</div>
         </Collapsible.Section>
-      </section>
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -220,27 +233,29 @@ function Group({ id, label, count, open, onToggle, actions, menuOpen, onContextM
   return (
     <div role="group" aria-label={label}>
       <Row role="treeitem" aria-expanded={open} data-group data-scm-menu="" data-menu-open={menuOpen || undefined} data-scm-row={`group:${id}`}
-        onClick={onToggle} onContextMenu={onContextMenu} style={stylesAt(0).row} className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')}
+        onClick={onToggle} onContextMenu={onContextMenu} className="group/row relative cursor-pointer gap-1.5 pr-0 pl-0 text-fg-2 transition-colors hover:text-fg-1 data-[menu-open]:text-fg-1"
         trailing={
           <span className="flex shrink-0 items-center gap-0.5">
             <span className="hidden items-center gap-0.5 group-hover/row:flex focus-within:flex" onClick={e => e.stopPropagation()}>{actions}</span>
             <span className={cn(CHANGE_END, 'text-center text-3 text-fg-3 tabular-nums')}>{count}</span>
           </span>
         }>
-        <Chevron open={open} depth={0} />
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <span className="truncate">{label}</span>
+          <ChevronRight strokeWidth={1.5} className={cn('size-3 shrink-0 text-fg-3 transition-[rotate,opacity] duration-(--dur-open) ease-out', open ? 'rotate-90 opacity-0 group-hover/row:opacity-100 [:focus-visible>&]:opacity-100' : 'opacity-100')} />
+        </span>
       </Row>
       <Fold open={open} rows="[data-file], [data-dir]">{children}</Fold>
     </div>
   );
 }
 
-// Commits to bring in and to send out, matched to the panel's unified icon scale
+// Commits to bring in and to send out, matched to VS Code's compact "1↓ 2↑" count style (smaller arrows after digits)
 function Counts({ behind, ahead }: { behind: number; ahead: number }) {
   const one = (Icon: typeof ArrowDown, n: number, title: string) => (
-    <span title={title} className="inline-flex items-center tabular-nums"><Icon className="size-icon" strokeWidth={1.5} />{n}</span>
+    <span title={title} className="inline-flex items-center tabular-nums">{n}<Icon className="size-3" strokeWidth={1.75} /></span>
   );
-  return <span className="flex items-center gap-1">{behind > 0 && one(ArrowDown, behind, t('scm.behind', { n: behind }))}{ahead > 0 && one(ArrowUp, ahead, t('scm.ahead', { n: ahead }))}</span>;
+  return <span className="inline-flex items-center gap-1">{behind > 0 && one(ArrowDown, behind, t('scm.behind', { n: behind }))}{ahead > 0 && one(ArrowUp, ahead, t('scm.ahead', { n: ahead }))}</span>;
 }
 
 type Act = (ask: ScmAsk, then?: ScmAsk) => Promise<boolean>;
@@ -307,12 +322,12 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, n
     <DropdownMenu.Root>
       <DropdownMenu.Trigger render={
         <IconButton size="sm" title={t('scm.more')} aria-label={t('scm.more')} className={cn('ml-0.5 shrink-0 data-[popup-open]:bg-active', END_ALIGN, PRESS)}>
-          {spinning ? <Spin />
+          {spinning ? <SyncIcon spinning />
             : done ? <DoneTick />
             : narrowSpin ? (
               <>
-                <span className="hidden @max-[15rem]/repos:inline-flex"><Spin /></span>
-                <Ellipsis strokeWidth={1.5} className="@max-[15rem]/repos:hidden" />
+                <span className="hidden group-data-[scm-narrow]/scm:inline-flex"><SyncIcon spinning /></span>
+                <Ellipsis strokeWidth={1.5} className="group-data-[scm-narrow]/scm:hidden" />
               </>
             )
             : <Ellipsis strokeWidth={1.5} />}
@@ -355,10 +370,10 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
       lead={<Icon strokeWidth={1.5} className="size-icon" />}
       trailing={
         <span className="flex min-w-0 items-center" onClick={e => e.stopPropagation()}>
-          <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden @max-[12.5rem]/repos:hidden')} />
+          <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden group-data-[scm-xs]/scm:hidden')} />
           {canSync && (
-            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 @max-[15rem]/repos:hidden', syncing && 'bg-active text-fg-1')}>
-              {syncing ? <Spin /> : synced ? <DoneTick /> : <RefreshCw className="size-icon shrink-0" strokeWidth={1.5} />}
+            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 group-data-[scm-narrow]/scm:hidden', syncing && 'text-fg-1')}>
+              {synced ? <DoneTick /> : <SyncIcon spinning={syncing} />}
               {hasCounts && <Counts behind={repo.behind} ahead={repo.ahead} />}
             </button>
           )}
@@ -407,7 +422,7 @@ const fileFlipKey = (path: string, staged: boolean, both: Set<string>) => (both.
 // Only mount nearby rows in a large change set. WKWebView re-lays even the off-screen rows on every splitter move.
 // Use the file tree's fixed-height placeholders; the context-menu target and keyboard focus must survive scrolling away.
 const SCM_BLOCK = 20;
-const WINDOW_CHANGES = 100;
+const WINDOW_CHANGES = 40;
 function ChangeBlocks({ count, render, menuIndex }: { count: number; render: (index: number) => ReactNode; menuIndex: number }) {
   const { near, watch } = useNearBlocks('[data-scm-scroll]', 2, true);
   const [focus, setFocus] = useState<number>();
@@ -415,7 +430,8 @@ function ChangeBlocks({ count, render, menuIndex }: { count: number; render: (in
     const from = b * SCM_BLOCK, rows = Math.min(SCM_BLOCK, count - from);
     const mount = near.has(b) || b === focus || b === Math.floor(menuIndex / SCM_BLOCK);
     return <div key={b} ref={watch} data-block={b} data-pending={!mount || undefined} className="tree-block"
-      style={{ '--tree-block-rows': rows } as CSSProperties} onFocus={() => setFocus(b)} onBlur={() => setFocus(undefined)}>
+      style={{ '--tree-block-rows': rows } as CSSProperties} onFocus={() => setFocus(b)}
+      onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(undefined); }}>
       {mount && Array.from({ length: rows }, (_, i) => render(from + i))}
     </div>;
   });
@@ -431,15 +447,15 @@ function ChangeList({ changes, staged, label, acts, both }: { changes: ScmChange
       <Row key={c.path} role="treeitem" title={c.from ? `${c.from} → ${c.path}` : c.path} data-file data-scm-menu="" data-menu-open={acts.menuKey === mkey || undefined}
         data-scm-row={fileFlipKey(c.path, staged, both)} onClick={() => acts.open(c)}
         onContextMenu={() => acts.menu({ kind: 'change', key: mkey, change: c, staged })}
-        style={stylesAt(0).row} className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')}
+        className={cn(TREE_ROW, 'pr-0 pl-2 hover:text-fg-1')}
         lead={<FileGlyph name={c.path} />} trailing={<RowEnd mark={c.mark} staged={staged} paths={[c.path]} acts={acts} />}>
         <span className={cn('min-w-0 truncate', c.mark === 'D' && 'line-through')}>{nameOf(c.path)}</span>
-        <span className="min-w-0 flex-1 truncate text-3 text-fg-3 @max-sm:hidden" dir="rtl"><bdi>{dirOf(c.path)}</bdi></span>
+        <span className="min-w-0 flex-1 truncate text-3 text-fg-3 group-data-[scm-no-dir]/scm:hidden" dir="rtl"><bdi>{dirOf(c.path)}</bdi></span>
       </Row>
     );
   };
   // A column too narrow for a useful folder drops it: a name and a letter read better than a name and "…t"
-  return <div role="tree" aria-label={label} className="@container">
+  return <div role="tree" aria-label={label}>
     {sorted.length <= WINDOW_CHANGES ? sorted.map(draw) : <ChangeBlocks count={sorted.length} render={i => draw(sorted[i]!)}
       menuIndex={acts.menuKey?.startsWith(menuPrefix) ? sorted.findIndex(c => menuPrefix + c.path === acts.menuKey) : -1} />}
   </div>;
@@ -455,6 +471,7 @@ function chain(n: TreeNode): TreeNode {
 // The same changes under their folders, drawn as the Files tab's tree (its chevron gutter and its steps)
 function ChangeTree({ changes, staged, label, acts, both }: { changes: ScmChange[]; staged: boolean; label: string; acts: RowActs; both: Set<string> }) {
   const byPath = useMemo(() => new Map(changes.map(c => [c.path, c])), [changes]);
+  const dirPaths = useMemo(() => folderPaths(changes.map(c => c.path)), [changes]);
   const tree = useMemo(() => buildTree(changes.map(c => c.path)), [changes]);
   const look = useMemo(() => markIndex(Object.fromEntries(changes.map(c => [c.path, tone(c.mark)]))), [changes]);
   const [closed, setClosed] = useState<Set<string>>(new Set());
@@ -480,7 +497,7 @@ function ChangeTree({ changes, staged, label, acts, both }: { changes: ScmChange
     const open = !closed.has(n.path);
     const parts = n.name.split('/');
     // A folder's actions take every change under it
-    const paths = n.dir ? changes.filter(c => c.path.startsWith(`${n.path}/`)).map(c => c.path) : [n.path];
+    const paths = n.dir ? (dirPaths.get(n.path) ?? []) : [n.path];
     const mkey = keyFor(n);
     return (
       <Row key={n.path} role="treeitem" aria-level={depth} aria-expanded={n.dir ? open : undefined}
@@ -490,7 +507,7 @@ function ChangeTree({ changes, staged, label, acts, both }: { changes: ScmChange
         data-menu-open={acts.menuKey === mkey || undefined}
         data-scm-row={n.dir ? `dir:${staged ? 's' : 'u'}:${n.path}` : fileFlipKey(n.path, staged, both)}
         title={change?.from ? `${change.from} → ${n.path}` : undefined} style={stylesAt(depth).row}
-        className={cn(TREE_ROW, 'pr-0 hover:text-fg-1')} onClick={n.dir ? () => flip(n.path) : () => change && acts.open(change)}
+        className={cn(TREE_ROW, n.dir && 'relative', 'pr-0 hover:text-fg-1')} onClick={n.dir ? () => flip(n.path) : () => change && acts.open(change)}
         onContextMenu={() => {
           if (n.dir) acts.menu({ kind: 'dir', key: mkey, path: n.path, staged, paths });
           else if (change) acts.menu({ kind: 'change', key: mkey, change, staged });
@@ -659,7 +676,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   // Cross-fade only when toggling tree vs list view, never on first paint, unrelated toggles, or repo switches
   const [viewSwitched, setViewSwitched] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const fadeList = useScrollFade<HTMLDivElement>(), fadeGraph = useScrollFade<HTMLDivElement>();
+  const scmRoot = useCallback((el: HTMLDivElement | null) => (el ? observeScmWidthTiers(el) : undefined), []);
   const curDir = cur?.dir;
   // Read the cache in the opening render. Keep already drawn rows for the closing transition, but a
   // prefetch in a folded graph need not mount any of the commit rows.
@@ -870,11 +887,11 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   };
   const hasWork = staged.length + changes.length > 0;
   const curRepo = cur && status?.repo.dir === cur.dir ? { ...cur, ...status.repo } : cur;
+  const committing = busyOp?.op === 'commit' && busyOp.repo === curDir;
   const canCommit = !busy && !!text.trim() && hasWork;
-  // When the working tree is clean and commits are waiting to pull or push, offer Sync directly on the primary button (VS Code style)
-  const syncPrimary = !hasWork && !!curRepo && (curRepo.behind > 0 || curRepo.ahead > 0);
+  // Mirrors VS Code's ActionButton precedence: Commit (dirty) -> Sync Changes (clean + ahead/behind, single button without dropdown) -> Commit (disabled)
+  const syncPrimary = !hasWork && !!curRepo?.upstream && (curRepo.behind > 0 || curRepo.ahead > 0);
   const syncingPrimary = syncPrimary && busyOp?.repo === curRepo.dir && (busyOp.op === 'sync' || busyOp.op === 'pull' || busyOp.op === 'push');
-  const syncedPrimary = syncPrimary && doneOp?.repo === curRepo.dir && (doneOp.op === 'sync' || doneOp.op === 'pull' || doneOp.op === 'push');
   const repoFilePath = useCallback((rel: string) => {
     const dir = curDir ?? '';
     const base = parseRemoteFolder(root)?.path ?? root;
@@ -1019,35 +1036,35 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
 
   return (
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
-    <ContextMenu.Trigger render={
+    <ContextMenu.Trigger ref={scmRoot} render={
       <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
-        className={cn('absolute inset-0 flex flex-col pt-[var(--tree-top,var(--spacing-gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
+        className={cn('group/scm absolute inset-0 flex select-none flex-col pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
     }>
-      {repos === undefined && <div className={cn('pt-gap-half', SIDES)}><EmptyRow>
+      {repos === undefined && <div className={SIDES}><EmptyRow>
         {reposError ? <><span className="truncate">{reposError === 'timeout' ? t('scm.timeout') : reposError}</span>
           <button type="button" onClick={refresh}>{t('common.retry')}</button></>
           : <span role="status">{nameOf(root)} · {t('settings.loading')}</span>}
       </EmptyRow></div>}
       {/* No repository here: the session's own changes are still worth the tab */}
       {repos && !repos.length && (
-        <div className={cn('flex min-h-0 flex-1 flex-col pt-gap-half', SIDES)}>
+        <div className={cn('flex min-h-0 flex-1 flex-col', SIDES)}>
           {/* Untitled, as the repositories are: rows open the tab, not bare words over nothing */}
           {mine.length > 0
-            ? <div ref={fadeList} style={EDGE} className="list-fade scroll-thin min-h-0 flex-1 overflow-auto pb-gap"><SessionChanges changes={mine} root={root} active={active} review={review} onOpen={onOpen} /></div>
+            ? <div className="scroll-thin min-h-0 flex-1 overflow-auto pb-gap"><SessionChanges changes={mine} root={root} active={active} review={review} onOpen={onOpen} /></div>
             : <EmptyRow>{t('scm.noRepo')}</EmptyRow>}
         </div>
       )}
       {/* Repositories module: shows the project's repositories, nested repos and worktrees */}
       {!!repos?.length && (
         <Pane label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
-          <div role="tree" aria-label={t('scm.repos')} className={cn('@container/repos scroll-thin pb-gap', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
+          <div role="tree" aria-label={t('scm.repos')} className={cn('scroll-thin pt-1', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
             {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
           </div>
         </Pane>
       )}
       {/* The picked repository's working tree: commit form, then staged and unstaged changes */}
       {cur && (
-        <Pane label={t('scm.changes')} count={staged.length + changes.length} open={fold.work} onToggle={() => flip('work')} grow={fold.work && !graphGrows} ruled bodyClassName="-mr-(--scrollbar-thin)"
+        <Pane label={t('scm.changes')} open={fold.work} onToggle={() => flip('work')} grow={fold.work && !graphGrows} basis="zero" contentSized={workClean} ruled bodyClassName="-mr-(--scrollbar-thin)"
           actions={<>
             <IconButton size="sm" className={cn(PRESS, 'text-fg-2')} title={tree ? t('scm.viewList') : t('scm.viewTree')} aria-label={tree ? t('scm.viewList') : t('scm.viewTree')} onClick={() => { setViewSwitched(true); panel.setScmTree(!tree); }}>
               <span key={tree ? 'list' : 'tree'} className={cn('inline-flex', viewSwitched && 'fade-in')}>{tree ? <List strokeWidth={1.5} /> : <ListTree strokeWidth={1.5} />}</span>
@@ -1056,14 +1073,14 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
               <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RotateCw strokeWidth={1.5} /></span>
             </IconButton>
           </>}>
-          {/* Keep the form and rows aligned to the pane's width while the scroller sits in the trailing gutter */}
-          <div className="flex max-w-[100cqw] shrink-0 flex-col gap-chip-gap pb-gap">
+          {/* Keep the form aligned to the pane's width while the scroller sits in the trailing gutter */}
+          <div className="mr-(--scrollbar-thin) flex shrink-0 flex-col gap-chip-gap pt-1 pb-gap-half">
             <div className="flex min-h-ctl items-start rounded-md border border-line bg-chip transition-colors focus-within:border-line-strong">
               {/* Keep the empty field one line at any width; only the draft can grow it. */}
-              <textarea ref={inputRef} value={text} readOnly={generating} onChange={e => write(e.target.value)} rows={1} spellCheck={false}
+              <textarea ref={inputRef} value={text} readOnly={generating || committing} onChange={e => write(e.target.value)} rows={1} spellCheck={false}
                 placeholder={messageLabel} aria-label={messageLabel} title={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })}
                 onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
-                className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', generating && 'opacity-50')} />
+                className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none select-text bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', (generating || committing) && 'opacity-50')} />
               <IconButton size="sm" disabled={busy || !(staged.length + changes.length)}
                 title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                 aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
@@ -1074,25 +1091,22 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             </div>
             <div className="flex items-stretch">
               {syncPrimary ? (
-                <Button variant="primary" disabled={busy} title={t('scm.sync')} onClick={() => syncRepo(curRepo)} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
-                  {syncingPrimary ? <Spin /> : syncedPrimary ? <DoneTick /> : <RefreshCw strokeWidth={1.5} className="size-icon" />}
-                  {t('scm.sync')}
-                  <Counts behind={curRepo.behind} ahead={curRepo.ahead} />
+                <Button variant="primary" disabled={busy} title={t('scm.sync')} onClick={() => syncRepo(curRepo)} className={cn('min-w-0 flex-1 justify-center', PRESS)}>
+                  <SyncIcon spinning={syncingPrimary} /><span className="truncate">{t('scm.sync')}</span><Counts behind={curRepo.behind} ahead={curRepo.ahead} />
                 </Button>
-              ) : (
+              ) : <>
                 <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
-                  {busyOp?.op === 'commit' ? <Spin /> : <Check strokeWidth={1.5} className="size-icon" />}{t('scm.commit')}
+                  {committing ? <Spin /> : <Check strokeWidth={1.5} className="size-icon" />}{t('scm.commit')}
                 </Button>
-              )}
-              <CommitMenu disabled={!canCommit} busy={busy} onPick={mode => void commit(mode)}
-                onRemote={curRepo && (syncPrimary || curRepo.upstream) ? op => {
+                <CommitMenu disabled={!canCommit} busy={busy} onPick={mode => void commit(mode)} onRemote={curRepo?.upstream ? op => {
                   if (op === 'sync') syncRepo(curRepo);
                   else if (op === 'pull') pullRepo(curRepo);
                   else void act({ op, repo: curRepo.dir });
                 } : undefined} />
+              </>}
             </div>
           </div>
-          <div key={`list:${listScope}`} ref={fadeList} data-scm-scroll style={EDGE} onAnimationEnd={() => setViewSwitched(false)} className={cn('list-fade scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', viewSwitched && 'fade-in')}>
+          <div key={`list:${listScope}`} data-scm-scroll={workClean ? 'fit' : ''} onAnimationEnd={() => setViewSwitched(false)} className={cn('scroll-thin scroll-stable min-h-0 flex-1 overflow-auto', viewSwitched && 'fade-in')}>
             <ScmFlip scope={listScope} layout={listLayout}>
               {conflicts.length > 0 && curRepo && (
                 <Group id="conflicts" label={t('scm.conflicts')} count={conflicts.length} open={fold.conflicts} onToggle={() => flip('conflicts')}
@@ -1126,21 +1140,17 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       )}
       {/* Commit history module with multi-lane branch graph */}
       {cur && (
-        <Pane label={t('scm.graph')} open={fold.graph} onToggle={() => flip('graph')} grow={graphGrows} ruled
+        <Pane label={t('scm.graph')} open={fold.graph} onToggle={() => flip('graph')} grow={graphGrows} basis="graph" ruled bodyClassName="-mr-(--scrollbar-thin)"
           actions={<>
             <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className={cn(PRESS, 'text-fg-2')}>
-              {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <Spin /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
+              {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
             </IconButton>
             <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(PRESS, END_ALIGN, 'text-fg-2')}>
-              {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <Spin /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
+              {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
             </IconButton>
           </>}>
-          <div key={cur.dir} ref={fadeGraph} style={EDGE} role="tree" aria-label={t('scm.graph')}
-            className={cn(
-              '@container/graph list-fade scroll-thin overflow-auto pb-gap',
-              // Opening a commit grows its files inside the scroller, never the whole history upwards into Changes.
-              graphGrows ? 'min-h-0 flex-1' : 'h-[calc(9*var(--row))] shrink-0',
-            )}>
+          <div key={cur.dir} data-scm-graph role="tree" aria-label={t('scm.graph')}
+            className="scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap">
             {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
               <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
               <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>

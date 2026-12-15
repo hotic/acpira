@@ -355,10 +355,12 @@ export const Thread = memo(function Thread(props: ThreadProps) {
   // Focusable so a press takes focus from the composer: VS Code refocuses the last focused element before ⌘C
   // when the body has focus (pre/index.html, 1.143), which moved the selection into the composer and copied nothing.
   return (
-    <div data-thread tabIndex={-1} className="thread-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
-      <Fragment key={props.session}>
-        <ThreadContent key={props.replayKey} {...props} />
-      </Fragment>
+    <div data-fade-host className="thread-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-thread tabIndex={-1} className="scroll-stable relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter outline-none [overflow-anchor:none]">
+        <Fragment key={props.session}>
+          <ThreadContent key={props.replayKey} {...props} />
+        </Fragment>
+      </div>
     </div>
   );
 });
@@ -397,7 +399,12 @@ function ThreadContent(props: ThreadProps) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const sync = () => el.toggleAttribute('data-more-below', !follow.value);
+    const sync = () => {
+      const more = !follow.value;
+      el.toggleAttribute('data-more-below', more);
+      const host = el.parentElement;
+      if (host?.hasAttribute('data-fade-host')) host.toggleAttribute('data-more-below', more);
+    };
     sync();
     return follow.subscribe(sync);
   }, [follow]);

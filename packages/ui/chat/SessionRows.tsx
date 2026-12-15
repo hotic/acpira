@@ -32,6 +32,13 @@ export const REVEAL = 'pointer-events-none opacity-0 transition-opacity duration
 // The concealed tail also stops taking the pointer: at opacity 0 it paints (and hit-tests) above the fully opaque actions,
 // so once their fade ended the pointer fell through to it, the button lost its hover fill and a click selected the row
 export const CONCEAL = 'transition-opacity duration-150 group-hover:pointer-events-none group-hover:opacity-0 group-focus-visible:pointer-events-none group-focus-visible:opacity-0 has-[+*>:focus-visible]:pointer-events-none has-[+*>:focus-visible]:opacity-0 group-data-[menu-open]:pointer-events-none group-data-[menu-open]:opacity-0';
+// The mark at 90%: sized directly instead of CSS scale-90 so idle session rows do not allocate a transform RenderLayer.
+const MARK_SIZE = 'size-[calc(var(--icon)*0.9)]';
+// Hold before mounting the 3D flip card (~150ms total with the mount -> armed frame) so fast sweeps allocate nothing.
+const FLIP_HOLD_MS = 120;
+// Covers the 380ms return flip before tearing down the 3D layers back to a plain icon.
+const FLIP_RELEASE_MS = 450;
+
 // The resting tail and the hover actions stacked in one grid cell, so the title's room never changes under the pointer
 export const STACK = "grid [grid-template-areas:'x'] *:[grid-area:x]";
 
@@ -147,6 +154,61 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
     onNewCategory: fileable ? () => actions.current.newCategory(s) : undefined,
   };
   const foreign = foreignBrand(s.agent, s.model);
+  // Mount the 3D flip card lazily on hover hold / focus / menu open: idle foreign rows otherwise pin 3 GPU compositor layers
+  // each in WebKit (where content-visibility: auto is disabled on [data-session]).
+  const [flip, setFlip] = useState<'idle' | 'mount' | 'armed'>('idle');
+  const flipHold = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const flipRelease = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const flipHover = useRef(false);
+  const prevMenuOpen = useRef(false);
+  const flipMounted = !!foreign && (menuOpen || flip !== 'idle');
+  const flipArmed = !!foreign && (menuOpen || flip === 'armed');
+  const clearFlipTimers = () => {
+    if (flipHold.current !== undefined) { clearTimeout(flipHold.current); flipHold.current = undefined; }
+    if (flipRelease.current !== undefined) { clearTimeout(flipRelease.current); flipRelease.current = undefined; }
+  };
+  useEffect(() => {
+    if (!foreign && flip !== 'idle') setFlip('idle');
+  }, [foreign, flip]);
+  useEffect(() => {
+    const closed = prevMenuOpen.current && !menuOpen;
+    prevMenuOpen.current = menuOpen;
+    if (!closed || flip === 'idle' || flipHover.current) return;
+    if (flipRelease.current !== undefined) clearTimeout(flipRelease.current);
+    flipRelease.current = setTimeout(() => { flipRelease.current = undefined; setFlip('idle'); }, FLIP_RELEASE_MS);
+  }, [menuOpen, flip]);
+  useEffect(() => {
+    if (flip !== 'mount') return;
+    if (typeof requestAnimationFrame !== 'function') { setFlip('armed'); return; }
+    let inner = 0;
+    const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setFlip('armed')); });
+    return () => { cancelAnimationFrame(outer); cancelAnimationFrame(inner); };
+  }, [flip]);
+  useEffect(() => clearFlipTimers, []);
+  const startFlip = () => {
+    clearFlipTimers();
+    if (flip !== 'idle') return;
+    flipHold.current = setTimeout(() => {
+      flipHold.current = undefined;
+      setFlip('mount');
+    }, FLIP_HOLD_MS);
+  };
+  const stopFlip = () => {
+    if (flipHold.current !== undefined) { clearTimeout(flipHold.current); flipHold.current = undefined; }
+    if (menuOpen) return;
+    if (flip === 'mount') { setFlip('idle'); return; }
+    if (flip === 'armed') {
+      if (flipRelease.current !== undefined) clearTimeout(flipRelease.current);
+      flipRelease.current = setTimeout(() => {
+        flipRelease.current = undefined;
+        setFlip('idle');
+      }, FLIP_RELEASE_MS);
+    }
+  };
+  const onFlipPointerEnter = foreign ? () => { flipHover.current = true; startFlip(); } : undefined;
+  const onFlipPointerLeave = foreign ? () => { flipHover.current = false; stopFlip(); } : undefined;
+  const onFlipFocus = foreign ? startFlip : undefined;
+  const onFlipBlur = foreign ? stopFlip : undefined;
   const row = (
     <div
       role="option"
@@ -160,6 +222,10 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       draggable={!editing}
       onDragStart={editing ? undefined : e => actions.current.dragStart(s, e, !!drag)}
       onDragEnd={() => actions.current.dragEnd()}
+      onPointerEnter={onFlipPointerEnter}
+      onPointerLeave={onFlipPointerLeave}
+      onFocus={onFlipFocus}
+      onBlur={onFlipBlur}
       {...tap}
       onKeyDown={onKey}
       className={cn(
@@ -177,15 +243,15 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       )}
     >
       {/* The mark at 90 %: a filled vendor logo carries more ink than the outlined folder above it (picked over 100 / 86 % in
-          lab/desk-files.preview, 2026-10-24) */}
-      <span data-mark className={cn(foreign && 'mark-flip', 'relative -mr-gap-half flex size-lead shrink-0 scale-90 items-center justify-center text-fg-3 opacity-75 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100 group-aria-selected:opacity-100 group-data-[menu-open]:opacity-100')}
+          lab/desk-files.preview, 2026-10-24). Colour alpha avoids an opacity RenderLayer on every row. */}
+      <span data-mark className={cn(flipMounted && 'mark-flip', '-mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-3/75 transition-colors duration-150 group-hover:text-fg-3 group-focus-visible:text-fg-3 group-aria-selected:text-fg-3 group-data-[menu-open]:text-fg-3')}
         title={s.model ? `${agentName}${t('common.metaSep')}${s.model.name}` : agentName}>
-        {foreign
-          ? <span className="mark-flip-card size-icon">
-            <AgentMark id={s.agent} name={agentName} />
-            <ModelMark family={s.model!.name} brand={foreign} />
+        {flipMounted
+          ? <span className={cn('mark-flip-card', MARK_SIZE)} data-flip-armed={flipArmed || undefined}>
+            <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />
+            <ModelMark family={s.model!.name} brand={foreign} className={MARK_SIZE} />
           </span>
-          : <AgentMark id={s.agent} name={agentName} />}
+          : <AgentMark id={s.agent} name={agentName} className={MARK_SIZE} />}
       </span>
       {editing
         ? <RenameInput initial={s.title}
@@ -236,7 +302,13 @@ export const Item = memo(function Item({ session, agentName, terms, snippet, act
       )}
     </div>
   );
-  return <SessionContextMenu {...menu} editing={editing} onOpenChange={setMenuOpen}>{row}</SessionContextMenu>;
+  return <SessionContextMenu {...menu} editing={editing} onOpenChange={open => {
+    setMenuOpen(open);
+    if (!open && foreign && flip !== 'idle') {
+      if (flipRelease.current !== undefined) clearTimeout(flipRelease.current);
+      flipRelease.current = setTimeout(() => { flipRelease.current = undefined; setFlip('idle'); }, FLIP_RELEASE_MS);
+    }
+  }}>{row}</SessionContextMenu>;
 });
 
 // Marks every occurrence of the search terms in brighter, heavier text

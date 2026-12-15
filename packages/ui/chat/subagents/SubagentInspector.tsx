@@ -135,6 +135,7 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
       if (above === lastAbove) return;
       lastAbove = above;
       el.toggleAttribute('data-more-above', above);
+      if (el.parentElement?.hasAttribute('data-fade-host')) el.parentElement.toggleAttribute('data-more-above', above);
     };
     const scheduleAbove = () => {
       if (scheduled) return;
@@ -147,6 +148,7 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
       if (below === lastBelow) return;
       lastBelow = below;
       el.toggleAttribute('data-more-below', below);
+      if (el.parentElement?.hasAttribute('data-fade-host')) el.parentElement.toggleAttribute('data-more-below', below);
     };
     syncBelow();
     scheduleAbove();
@@ -173,7 +175,8 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
   return (
     <QuietEntranceContext.Provider value={opening}>
       {/* The main thread's column: share its dock margins, scrollbar gutter, row keylines and prompt spacing */}
-      <div ref={scroll} data-subagent-thread className="pane-fade scroll-stable flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter [overflow-anchor:none]">
+      <div data-fade-host className="pane-fade relative z-0 flex min-h-0 min-w-0 flex-1 flex-col">
+        <div ref={scroll} data-subagent-thread className="scroll-stable relative z-0 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-dock pr-dock-gutter [overflow-anchor:none]">
         <div ref={body} className={cn('pt-(--pad-y) flex w-full shrink-0 min-w-0 flex-col gap-msg pb-msg', wide ? 'thread-column' : 'mx-auto')}>
           {node.task !== undefined && !taskInTurns && <TaskCard task={node.task} />}
           {!hasHistory && !result && (!receipt || !node.task) && node.state !== 'disconnected' && (
@@ -219,6 +222,7 @@ const SessionTab = memo(function SessionTab({ node, transcript, onPermission, qu
             </Row>
           )}
         </div>
+      </div>
       </div>
       {question !== undefined && onAnswer !== undefined && <div className="pb-gap-half"><Questions key={questionKey ?? question.id} draftKey={questionKey} block={question} onAnswer={onAnswer} /></div>}
     </QuietEntranceContext.Provider>

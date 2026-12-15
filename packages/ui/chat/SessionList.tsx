@@ -1020,7 +1020,8 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
             to the window's foot, so the list fades out at its bottom edge, and under the divider on top once it scrolled (rows
             cut off by a hard edge there read as sliced). The first section label drops its mt-gap so the divider sits centred
             between the action rows above and the list below */}
-        <div ref={listRoot} className={cn('scroll-thin scroll-stable -mx-column-pad flex min-h-0 flex-col overflow-y-auto pl-column-pad pr-list-gutter', desktop ? 'flex-1 pb-gap list-fade' : 'pb-1')}
+        <div data-fade-host={desktop || undefined} className={cn('-mx-column-pad flex min-h-0 flex-col', desktop && 'list-fade relative z-0 flex-1')}>
+        <div ref={listRoot} className={cn('scroll-thin scroll-stable flex min-h-0 flex-col overflow-y-auto pl-column-pad pr-list-gutter', desktop ? 'relative z-0 flex-1 pb-gap' : 'pb-1')}
           role="listbox" aria-label={t('session.listAria')}
           style={timeCh ? { '--session-time': `${timeCh}ch` } as CSSProperties : undefined}
           onDragOver={onDragOver} onDrop={onDrop}>
@@ -1120,6 +1121,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
               {chatSection}
             </FlipRows>
           </LazyPanelContext.Provider>
+        </div>
         </div>
       </div>
     );
