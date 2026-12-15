@@ -203,6 +203,23 @@ fn agy_call_mcp<'a>(u: &Value, title: Option<&str>, raw: Option<&'a Map<String, 
   (named || titled || wrapped).then_some((strip_agy_server_alias(server), tool))
 }
 
+/// Cursor CLI (`agent acp` / `cursor-agent acp`) wraps MCP calls in `rawInput: { providerIdentifier, toolName, args }`.
+fn cursor_mcp_raw(raw: Option<&Map<String, Value>>) -> Option<(&str, &str)> {
+  let raw = raw?;
+  let server = raw.get("providerIdentifier").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  let tool = raw.get("toolName").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())?;
+  Some((server, tool))
+}
+
+/// Cursor CLI files MCP calls as `kind: "other"` (or omits `kind` on `tool_call_update`) with
+/// `rawInput: { providerIdentifier, toolName, args }`.
+fn cursor_mcp<'a>(u: &Value, raw: Option<&'a Map<String, Value>>) -> Option<(&'a str, &'a str)> {
+  if str_of(u, "kind").is_some_and(|k| !k.is_empty() && k != "other") {
+    return None;
+  }
+  cursor_mcp_raw(raw)
+}
+
 /// Devin (3000.16.16) puts the qualified MCP name in `toolName` on the call and `inferenceToolName` on updates.
 fn devin_mcp_name(meta: Option<&Map<String, Value>>) -> Option<&str> {
   let meta = meta?;
@@ -213,13 +230,14 @@ fn devin_mcp_name(meta: Option<&Map<String, Value>>) -> Option<&str> {
 }
 
 /// Candidate names for Acpira's own MCP tools: title, `name`, codex-acp's `rawInput.tool` (when `server` is absent or
-/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, `agy`'s `call_mcp_tool` and Devin's qualified name
+/// `"acpira"`), codex-acp 2.x's `"acpira: <tool>"` title, Droid's `_meta.factory`, `agy`'s `call_mcp_tool`, Cursor
+/// CLI's `rawInput { providerIdentifier, toolName }` and Devin's qualified name
 pub(crate) fn acpira_tool_candidates<'a>(
   u: &'a Value,
   meta: Option<&'a Map<String, Value>>,
   title: Option<&'a str>,
   raw: Option<&'a Map<String, Value>>,
-) -> [Option<&'a str>; 7] {
+) -> [Option<&'a str>; 8] {
   let factory = factory_mcp(meta)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
@@ -238,7 +256,10 @@ pub(crate) fn acpira_tool_candidates<'a>(
   let agy_mcp = agy_call_mcp(u, title, raw)
     .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
     .map(|(_, tool)| tool);
-  [title, str_of(u, "name"), raw_tool, colon_tool, factory, agy_mcp, devin_mcp_name(meta)]
+  let cursor_mcp = cursor_mcp(u, raw)
+    .filter(|(server, _)| server.eq_ignore_ascii_case(acpira_shared::host_tools::SERVER))
+    .map(|(_, tool)| tool);
+  [title, str_of(u, "name"), raw_tool, colon_tool, factory, agy_mcp, cursor_mcp, devin_mcp_name(meta)]
 }
 
 pub(super) fn is_show_image_call(u: &Value, meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option<&Map<String, Value>>) -> bool {
@@ -409,10 +430,13 @@ pub(super) fn session_tool_target(key: &str, args: Option<&Map<String, Value>>) 
   (!joined.is_empty()).then(|| Target { text: joined.join(" "), mono: false, from_title: false })
 }
 
-/// The tool's own arguments: codex-acp nests them under `arguments`, `agy`'s `call_mcp_tool` under `Arguments`, and the
-/// others send them as rawInput itself
+/// The tool's own arguments: codex-acp nests them under `arguments`, `agy`'s `call_mcp_tool` under `Arguments`,
+/// Cursor CLI under `args` (alongside `providerIdentifier` / `toolName`), and the others send them as rawInput itself
 pub(crate) fn mcp_tool_args(raw: Option<&Map<String, Value>>) -> Option<&Map<String, Value>> {
   let raw = raw?;
+  if cursor_mcp_raw(Some(raw)).is_some() {
+    return raw.get("args").and_then(Value::as_object);
+  }
   raw.get("arguments").or_else(|| raw.get("Arguments")).and_then(Value::as_object).or(Some(raw))
 }
 
@@ -463,7 +487,8 @@ fn codex_mcp(meta: Option<&Map<String, Value>>, title: Option<&str>, raw: Option
 /// `_meta["acpira/mcp"] { server, tool, title }`; Factory Droid tags MCP calls in
 /// `_meta.factory { source: "mcp", server, tool }`; claude-agent-acp names the call `mcp__<server>__<tool>` (title or
 /// `name`); codex-acp 1.x titles it `mcp.<server>.<tool>` and 2.x titles it `<server>: <tool>` with
-/// `_meta.is_mcp_tool_call: true` and rawInput `{ server, tool, arguments }`. OpenCode's
+/// `_meta.is_mcp_tool_call: true` and rawInput `{ server, tool, arguments }`; Cursor CLI sends `kind: "other"` with
+/// rawInput `{ providerIdentifier, toolName, args }`. OpenCode's
 /// `<server>_<tool>` cannot be told from an ordinary tool name and is left alone; `agy acp` names the call
 /// `mcp_<server>_<tool>` and titles it `Run <name>`, and only that pair counts. The engine's own `ask_agent` keeps its
 /// row as it is: the summoned agent's node stands for it
@@ -478,6 +503,8 @@ pub(super) fn mcp_identity(u: &Value, meta: Option<&Map<String, Value>>, title: 
   } else if let Some(c) = str_of(u, "name").filter(|n| title.is_some_and(|t| t.trim().strip_prefix("Run ") == Some(*n))).and_then(|n| AGY_MCP.captures(n)) {
     McpCall { server: c[1].to_owned(), tool: c[2].to_owned(), title: None }
   } else if let Some((server, tool)) = agy_call_mcp(u, title, raw) {
+    McpCall { server: server.to_owned(), tool: tool.to_owned(), title: None }
+  } else if let Some((server, tool)) = cursor_mcp(u, raw) {
     McpCall { server: server.to_owned(), tool: tool.to_owned(), title: None }
   } else if let Some((server, tool)) = codex_mcp(meta, title, raw) {
     McpCall { server, tool, title: None }

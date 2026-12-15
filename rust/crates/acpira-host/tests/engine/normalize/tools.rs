@@ -107,6 +107,72 @@ fn mcp_calls_name_their_server_and_take_the_tools_title_whatever_the_adapter_nam
 }
 
 #[test]
+fn cursor_mcp_calls_replace_the_streaming_placeholder_and_unwrap_args() {
+  let mut s = state();
+  s.ctx.save_image_file = Some(Arc::new(|p: &str| Some(format!("b-{}", p.rsplit('/').next().unwrap()))));
+  // Streaming open before providerIdentifier / toolName arrive: "MCP: tool" stays off target
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u1", "title": "MCP: tool", "kind": "other", "status": "pending", "rawInput": {} }));
+  expect_absent(block(&s, 0, 0), "target");
+  expect_absent(block(&s, 0, 0), "mcpServer");
+  // Update brings providerIdentifier / toolName / args (without repeating kind)
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u1", "title": "unity: get_build_issues", "status": "in_progress",
+    "rawInput": { "providerIdentifier": "unity", "toolName": "get_build_issues", "args": { "severity": "error" } } }));
+  expect_match(block(&s, 0, 0), json!({
+    "kind": "other", "verb": "Call", "mcpServer": "unity", "target": "get_build_issues", "targetMono": true,
+    "toolInput": "{\n  \"severity\": \"error\"\n}",
+  }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u1", "status": "completed",
+    "content": [{ "type": "content", "content": { "type": "text", "text": "{\"ok\":true}" } }] }));
+  expect_match(block(&s, 0, 0), json!({
+    "mcpServer": "unity", "target": "get_build_issues", "status": "completed",
+    "content": { "type": "text", "text": "{\n  \"ok\": true\n}" },
+  }));
+
+  // Partial streaming title ("unity: tool") is replaced once toolName arrives; empty or absent args produce no toolInput
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u2", "title": "unity: tool", "kind": "other", "status": "pending",
+    "rawInput": { "providerIdentifier": "unity" } }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u2", "title": "unity: ping", "kind": "other", "status": "completed",
+    "rawInput": { "providerIdentifier": "unity", "toolName": "ping", "args": {} } }));
+  expect_match(block(&s, 0, 1), json!({ "verb": "Call", "mcpServer": "unity", "target": "ping", "targetMono": true }));
+  expect_absent(block(&s, 0, 1), "toolInput");
+
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u3", "title": "unity: status", "kind": "other", "status": "completed",
+    "rawInput": { "providerIdentifier": "unity", "toolName": "status" } }));
+  expect_match(block(&s, 0, 2), json!({ "verb": "Call", "mcpServer": "unity", "target": "status" }));
+  expect_absent(block(&s, 0, 2), "toolInput");
+
+  // Acpira's own MCP tools over Cursor CLI unwrap args and keep their dedicated rows
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u4", "title": "MCP: tool", "kind": "other", "status": "pending", "rawInput": {} }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u4", "title": "acpira: show_image", "kind": "other", "status": "in_progress",
+    "rawInput": { "providerIdentifier": "acpira", "toolName": "show_image", "args": { "path": "/tmp/a.png", "caption": "Build log" } } }));
+  expect_match(block(&s, 0, 3), json!({ "verbKey": "verb.showImage", "kind": "other", "target": "Build log", "locations": [{ "path": "/tmp/a.png" }] }));
+  expect_absent(block(&s, 0, 3), "mcpServer");
+
+  // Target-less host tool (computer_apps) after "MCP: tool" keeps no stale placeholder target
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u5", "title": "MCP: tool", "kind": "other", "status": "pending", "rawInput": {} }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "u5", "title": "acpira: computer_apps", "kind": "other", "status": "completed",
+    "rawInput": { "providerIdentifier": "acpira", "toolName": "computer_apps", "args": {} } }));
+  expect_match(block(&s, 0, 4), json!({ "verbKey": "verb.computerApps", "kind": "other" }));
+  expect_absent(block(&s, 0, 4), "target");
+  expect_absent(block(&s, 0, 4), "mcpServer");
+
+  // Acpira's ask_agent stays out of generic MCP rows, while a third-party server's show_image stays a normal MCP call
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u6", "title": "acpira: ask_agent", "kind": "other", "status": "pending",
+    "rawInput": { "providerIdentifier": "acpira", "toolName": "ask_agent", "args": { "agent": "codex", "prompt": "check" } } }));
+  expect_absent(block(&s, 0, 5), "mcpServer");
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u7", "title": "other: show_image", "kind": "other", "status": "completed",
+    "rawInput": { "providerIdentifier": "other", "toolName": "show_image", "args": { "path": "/tmp/a.png" } } }));
+  expect_match(block(&s, 0, 6), json!({ "verb": "Call", "mcpServer": "other", "target": "show_image", "targetMono": true }));
+  expect_absent(block(&s, 0, 6), "verbKey");
+
+  // An explicit non-other kind is never misclassified as a Cursor MCP call
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "u8", "title": "Read file", "kind": "read", "status": "completed",
+    "rawInput": { "providerIdentifier": "unity", "toolName": "get_build_issues", "path": "/repo/a.rs" } }));
+  expect_match(block(&s, 0, 7), json!({ "kind": "read", "target": "a.rs" }));
+  expect_absent(block(&s, 0, 7), "mcpServer");
+}
+
+#[test]
 fn the_host_show_image_tool_becomes_an_image_row_for_claude_and_codex_wire_shapes() {
   let mut s = state();
   s.ctx.save_image_file = Some(Arc::new(|p: &str| Some(format!("b-{}", p.rsplit('/').next().unwrap()))));

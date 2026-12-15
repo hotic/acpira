@@ -113,7 +113,10 @@ pub(super) fn pick_target(u: &Value, kind: ToolKind) -> Option<Target> {
   {
     return Some(Target { text: display_file_name(&path), mono: false, from_title: false });
   }
-  text_of(u, "title").map(|title| Target { text: strip_verb(title), mono: false, from_title: true })
+  // Cursor CLI opens streaming MCP calls with the placeholder title "MCP: tool" before providerIdentifier / toolName arrive
+  text_of(u, "title")
+    .filter(|title| !(kind == ToolKind::Other && title.trim() == "MCP: tool"))
+    .map(|title| Target { text: strip_verb(title), mono: false, from_title: true })
 }
 
 pub(super) fn shell_target(raw: Option<&Map<String, Value>>, ctx: Option<&ToolCtx>) -> Option<Target> {

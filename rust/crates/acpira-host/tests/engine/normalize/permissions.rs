@@ -46,3 +46,25 @@ fn permission_on_a_block_that_knows_its_file_only_takes_the_status() {
     expect_absent(&u, k);
   }
 }
+
+#[test]
+fn permission_with_cursor_mcp_raw_input_upgrades_a_generic_other_block() {
+  let block: ToolCallBlock = serde_json::from_value(json!({
+    "type": "tool_call", "id": "m1", "kind": "other", "verb": "Use tool", "status": "pending", "target": "unity: tool"
+  })).unwrap();
+  let req = json!({
+    "toolCallId": "m1", "kind": "other", "status": "pending", "title": "unity: get_build_issues",
+    "rawInput": { "providerIdentifier": "unity", "toolName": "get_build_issues", "args": { "severity": "error" } }
+  });
+  let u = permission_tool_update(Some(&block), &req);
+  expect_match(&u, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "m1", "title": "unity: get_build_issues", "rawInput": req["rawInput"] }));
+  let mut s = state();
+  let mut b = v(&block);
+  b["type"] = json!("tool_call");
+  s.turns.push(turn(json!({ "role": "agent", "blocks": [b] })));
+  apply_update(&mut s, &u);
+  expect_match(block_of(&s), json!({
+    "kind": "other", "verb": "Call", "mcpServer": "unity", "target": "get_build_issues", "targetMono": true,
+    "toolInput": "{\n  \"severity\": \"error\"\n}",
+  }));
+}

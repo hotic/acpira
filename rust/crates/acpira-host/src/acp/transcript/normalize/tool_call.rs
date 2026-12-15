@@ -687,13 +687,29 @@ pub fn permission_tool_update(existing: Option<&ToolCallBlock>, tc: &Value) -> V
   {
     u.insert("kind".into(), Value::from(k));
   }
+  let tc_meta = tc.get("_meta").and_then(Value::as_object);
+  let tc_title = str_of(tc, "title");
+  let tc_raw = tc.get("rawInput").and_then(Value::as_object);
+  // A permission request that carries MCP identity upgrades an unclassified generic row (e.g. a streaming placeholder)
+  let gains_mcp = existing.mcp_server.is_none()
+    && existing.verb_key.is_none()
+    && matches!(existing.kind, ToolKind::Other | ToolKind::Think)
+    && mcp_identity(tc, tc_meta, tc_title, tc_raw).is_some();
   let file_kind = matches!(existing.kind, ToolKind::Read | ToolKind::Edit | ToolKind::Delete | ToolKind::Move);
-  if existing.target.is_none() || (file_kind && existing.locations.as_ref().is_none_or(Vec::is_empty)) {
+  if existing.target.is_none() || gains_mcp || (file_kind && existing.locations.as_ref().is_none_or(Vec::is_empty)) {
     if let Some(title) = tc.get("title") {
       u.insert("title".into(), title.clone());
     }
     if let Some(raw) = tc.get("rawInput") {
       u.insert("rawInput".into(), raw.clone());
+    }
+    if gains_mcp {
+      if let Some(name) = tc.get("name") {
+        u.insert("name".into(), name.clone());
+      }
+      if let Some(meta) = tc.get("_meta") {
+        u.insert("_meta".into(), meta.clone());
+      }
     }
   }
   let raw_for_path = u.get("rawInput").or(tc.get("rawInput")).and_then(Value::as_object);

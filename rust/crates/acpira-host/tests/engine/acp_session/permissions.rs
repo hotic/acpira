@@ -54,6 +54,58 @@ async fn a_low_fidelity_permission_tool_call_cannot_downgrade_the_edit_block() {
   }
 }
 
+// Cursor CLI opens streaming MCP calls as "MCP: tool" before providerIdentifier / toolName arrive; once they land on
+// tool_call_update or on the permission request itself, both the row and approval card name the tool instead of the placeholder
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_mcp_approval_card_names_the_tool_after_streaming_placeholder() {
+  let fake = fake_or_skip!();
+  for script in ["cursor-mcp", "cursor-mcp-perm-first"] {
+    let h = Harness::new(&fake, json!({}));
+    let s = started(&h, "/tmp").await;
+    let p = spawn_prompt(&s, script);
+    let perm = wait_block(&s, "permission").await;
+    let m1 = || agent_blocks(&view(&s)).into_iter().find(|b| b["id"] == "m1").unwrap();
+    expect_match(m1(), json!({
+      "kind": "other",
+      "verb": "Call",
+      "mcpServer": "unity",
+      "target": "get_build_issues",
+      "targetMono": true,
+      "toolInput": "{\n  \"severity\": \"error\"\n}",
+    }));
+    let title = perm["title"].as_str().unwrap();
+    assert_eq!(title, "Approval needed: Call get_build_issues", "{script}: {title}");
+    s.resolve_permission(perm["id"].as_str().unwrap(), "allow-once");
+    p.await.unwrap();
+    assert!(!agent_blocks(&view(&s)).iter().any(|b| b["type"] == "permission"));
+    expect_match(m1(), json!({
+      "kind": "other",
+      "verb": "Call",
+      "mcpServer": "unity",
+      "target": "get_build_issues",
+      "status": "completed",
+      "content": { "type": "text", "text": "{\n  \"issues\": []\n}" },
+    }));
+  }
+}
+
+// Even when an older Cursor CLI only sends the real title on session/request_permission (without rawInput), the
+// streaming "MCP: tool" placeholder never sticks on the row or the approval card
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_mcp_placeholder_does_not_stick_when_permission_carries_only_title() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let s = started(&h, "/tmp").await;
+  let p = spawn_prompt(&s, "cursor-mcp-title-only");
+  let perm = wait_block(&s, "permission").await;
+  let title = perm["title"].as_str().unwrap();
+  assert!(title.contains("unity: get_build_issues") && !title.contains("MCP: tool"), "{title}");
+  s.resolve_permission(perm["id"].as_str().unwrap(), "allow-once");
+  p.await.unwrap();
+  let m1 = agent_blocks(&view(&s)).into_iter().find(|b| b["id"] == "m1").unwrap();
+  expect_match(m1, json!({ "target": "unity: get_build_issues", "status": "completed" }));
+}
+
 // claude-agent-acp / codex-acp decorate session/request_permission with _meta.permission (version 1): the card
 // takes the adapter's own title/description/defaultToNo, and each option may carry its own description
 #[tokio::test(flavor = "multi_thread")]
