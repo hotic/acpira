@@ -257,6 +257,30 @@ async fn an_empty_completion_reports_missing_output_and_retries_on_the_same_nati
   }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_ending_on_a_thought_after_work_retries_by_continuing() {
+  let fake = fake_or_skip!();
+  let h = Harness::for_agent(&fake, "antigravity", json!({}));
+  let s = started(&h, "/tmp").await;
+  let native = s.to_record().acp_session_id;
+  prompt(&s, "agy-empty-after-read").await;
+  expect_match(view(&s), json!({ "status": "ready", "running": false }));
+  let failed = last_turn(&view(&s));
+  expect_match(
+    &failed,
+    json!({
+      "stop": "error", "error": { "kind": "empty_response", "retryable": true },
+      "blocks": [{ "type": "tool_call", "status": "completed" }, { "type": "thought" }]
+    }),
+  );
+  s.retry_turn().await.unwrap();
+  let vw = view(&s);
+  assert_eq!(s.to_record().acp_session_id, native);
+  assert_eq!(vw["turns"][1], failed);
+  expect_match(turn_at(&vw, -2), json!({ "role": "user", "auto": true, "autoReason": "retry" }));
+  expect_match(last_turn(&vw), json!({ "stop": "end_turn" }));
+}
+
 /// Kimi answers a failed turn with an empty end_turn and logs the cause in its own session store: the card shows it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kimi_empty_completion_reports_the_failure_from_its_session_log() {

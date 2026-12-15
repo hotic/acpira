@@ -176,7 +176,9 @@ impl AcpSession {
         && !auto
         && !goal_marker_seen
         && agent_turn_mut(&mut c, agent_idx, started_at).is_some_and(|turn| {
-          turn.command.is_none() && turn.blocks.iter().all(|b| matches!(b, AgentBlock::Text(x) if x.markdown.trim().is_empty()))
+          turn.command.is_none()
+            && (turn.blocks.iter().all(|b| matches!(b, AgentBlock::Text(x) if x.markdown.trim().is_empty()))
+              || (self.vendor == Vendor::Antigravity && antigravity::ended_on_thought(&turn.blocks)))
         });
       if !empty {
         self.settle(&mut c, stop, None);
@@ -484,6 +486,8 @@ impl AcpSession {
       && c.proc.as_ref().is_some_and(|p| goal::continue_prompt(&p.init).is_some());
     self.cancel_turn_cards(c);
     c.phase.running = false;
+    // The process may have exited while a prompt was still waiting on a workspace hook.
+    c.phase.staging_prompt = None;
     c.phase.cancelling = None;
     // A steer's detached peer turn continues this one: it keeps running until the peer reports its thread idle
     if c.peer.detached && !failed {

@@ -20,7 +20,7 @@ use std::sync::LazyLock;
 
 use acpira_shared::model_shapes::is_model_control;
 use acpira_shared::num::Num;
-use acpira_shared::transcript::{AgentBlock, AgentTurn, ConfigControl, GoalStatus, SessionGoal};
+use acpira_shared::transcript::{AgentBlock, AgentTurn, ConfigControl, GoalStatus, SessionGoal, ToolStatus};
 use regex::Regex;
 use serde_json::Value;
 
@@ -122,6 +122,18 @@ pub fn cancel_note(text: &str) -> Option<usize> {
   let at = body.rfind(CANCEL_NOTE)?;
   let (before, line) = body.split_at_checked(at)?;
   ((before.is_empty() || before.ends_with('\n')) && !line.contains('\n')).then_some(at)
+}
+
+/// `agy acp` 1.5.30 can end on a thought with only a newline for the reply. Completed calls before that
+/// thought are work to keep on Retry, not an answer. An open command can still wake a late reply.
+pub fn ended_on_thought(blocks: &[AgentBlock]) -> bool {
+  let mut rows = blocks.iter().rev().filter(|b| !matches!(b, AgentBlock::Text(t) if t.markdown.trim().is_empty()));
+  matches!(rows.next(), Some(AgentBlock::Thought(_)))
+    && rows.all(|b| match b {
+      AgentBlock::Thought(_) => true,
+      AgentBlock::ToolCall(tc) => tc.status == ToolStatus::Completed && tc.async_task.is_none() && tc.subagent_id.is_none(),
+      _ => false,
+    })
 }
 
 /// `agy acp` 1.5.13 compacts on `/compact` with nothing on the wire: no `compaction_update`, no words, only `end_turn`
@@ -588,6 +600,21 @@ mod tests {
     assert!(!suppress_acp_auto_update(Os::Windows, Some(OsStr::new("false"))));
     assert!(!suppress_acp_auto_update(Os::Windows, Some(OsStr::new("true"))));
     assert!(!suppress_acp_auto_update(Os::Posix, None));
+  }
+
+  #[test]
+  fn a_thought_does_not_displace_a_reply_or_interrupt_background_work() {
+    use serde_json::json;
+    let thought: AgentBlock = serde_json::from_value(json!({ "type": "thought", "text": "Checking" })).unwrap();
+    let text = |s: &str| serde_json::from_value(json!({ "type": "text", "markdown": s })).unwrap();
+    let command = |status: &str| {
+      serde_json::from_value(json!({ "type": "tool_call", "id": "c1", "kind": "execute", "verb": "Run", "status": status })).unwrap()
+    };
+    assert!(ended_on_thought(&[thought.clone(), text("\n")]));
+    assert!(!ended_on_thought(&[thought.clone(), text("Done")]));
+    assert!(!ended_on_thought(&[text("Done"), thought.clone()]));
+    assert!(!ended_on_thought(&[thought.clone(), command("completed")]));
+    assert!(!ended_on_thought(&[command("in_progress"), thought]));
   }
 
   #[test]
