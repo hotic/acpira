@@ -35,8 +35,11 @@ pub const DEFAULT_DESKTOP_LAYOUT: &str = "chat";
 /// How the desktop tool panel scopes its open files, browser tabs and terminals
 pub const PANEL_SCOPES: [&str; 3] = ["project", "session", "global"];
 pub const DEFAULT_PANEL_SCOPE: &str = "project";
+/// How enlarged raster pictures scale: smoothed, or nearest-neighbour for pixel art
+pub const IMAGE_RENDERINGS: [&str; 2] = ["linear", "nearest"];
+pub const DEFAULT_IMAGE_RENDERING: &str = "linear";
 
-pub const SETTING_KEYS: [&str; 33] = [
+pub const SETTING_KEYS: [&str; 34] = [
   "language",
   "defaultAgent",
   "agentOrder",
@@ -52,6 +55,7 @@ pub const SETTING_KEYS: [&str; 33] = [
   "uiFontSize",
   "codeFontSize",
   "diffMarkers",
+  "imageRendering",
   "fontSmoothing",
   "shareEditorSelection",
   "steerQueued",
@@ -94,6 +98,9 @@ pub struct SettingsView {
   pub ui_font_size: i64,
   pub code_font_size: i64,
   pub diff_markers: String,
+  /// Scaling of enlarged pictures, chosen from their context menu and kept for every picture after (`IMAGE_RENDERINGS`)
+  #[serde(default = "default_image_rendering")]
+  pub image_rendering: String,
   pub font_smoothing: bool,
   pub share_editor_selection: bool,
   /// A queued prompt's send button steers it into the running turn on agents that support `_session/steering`
@@ -195,6 +202,10 @@ fn default_desktop_layout() -> String {
 
 fn default_panel_scope() -> String {
   DEFAULT_PANEL_SCOPE.into()
+}
+
+fn default_image_rendering() -> String {
+  DEFAULT_IMAGE_RENDERING.into()
 }
 
 fn default_panel_files() -> bool {
@@ -302,6 +313,7 @@ pub fn sanitize_setting(key: &str, value: &Value) -> Value {
     "proxy" => Value::from(proxy_setting(value)),
     "theme" => Value::from(one_of(value, &["auto", "light", "dark"], "auto")),
     "diffMarkers" => Value::from(one_of(value, &["color", "signs"], "color")),
+    "imageRendering" => Value::from(one_of(value, &IMAGE_RENDERINGS, DEFAULT_IMAGE_RENDERING)),
     "sessionScope" => Value::from(one_of(value, &["workspace", "all"], "workspace")),
     "sessionListPosition" => Value::from(one_of(value, &["hidden", "left", "right"], "hidden")),
     "hiddenOptions" => {
@@ -537,6 +549,15 @@ mod tests {
     assert_eq!(sanitize_setting("panelFiles", &Value::from(false)), Value::from(false));
     assert_eq!(sanitize_setting("panelFiles", &Value::Null), Value::from(true));
     assert!(is_shared_setting("panelFiles"));
+  }
+
+  #[test]
+  fn the_image_rendering_is_linear_or_nearest_and_shared() {
+    assert_eq!(sanitize_setting("imageRendering", &Value::from("nearest")), Value::from("nearest"));
+    for bad in [Value::from("pixelated"), Value::from("Nearest"), Value::Null, Value::from(1)] {
+      assert_eq!(sanitize_setting("imageRendering", &bad), Value::from("linear"), "{bad}");
+    }
+    assert!(is_shared_setting("imageRendering"));
   }
 
   #[test]

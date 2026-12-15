@@ -95,6 +95,7 @@ impl SettingsCenter {
       ui_font_size: read("uiFontSize").as_i64().unwrap_or(13),
       code_font_size: read("codeFontSize").as_i64().unwrap_or(12),
       diff_markers: str_of("diffMarkers"),
+      image_rendering: str_of("imageRendering"),
       font_smoothing: read("fontSmoothing").as_bool().unwrap_or(false),
       share_editor_selection: read("shareEditorSelection").as_bool().unwrap_or(true),
       steer_queued: read("steerQueued").as_bool().unwrap_or(false),

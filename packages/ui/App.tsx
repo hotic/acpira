@@ -31,6 +31,7 @@ import { vscodeApi } from './vscodeApi';
 import { requestTable } from './requestTable';
 import { desktopShell, postWindowControl, pushShellToast, runShellCommand, setDesktopMenu, setUpdateState, setWindowMaximized } from './desktop';
 import { setActiveKeybindings } from './keybindings';
+import { syncImageRendering } from './markdown/imageRendering';
 import { connectionOp, deliverRemote, getConnections, subscribeConnections, watchConnections } from './remote/api';
 import { deliverRemoteAccess, watchRemoteAccess } from './remote/access';
 import type { QuickSettings } from './shell/DesktopFrame';
@@ -184,6 +185,7 @@ const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
 function syncPanelScope(incoming: SettingsView): SettingsView {
   setActiveKeybindings(incoming.keybindings);
+  syncImageRendering(incoming.imageRendering);
   panel.setModules({
     files: incoming.panelFiles !== false,
     terminal: incoming.panelTerminal !== false,

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
 import { Dialog } from '../ui/Dialog';
-import { ImageMenu, type ImageRenderingMode } from './ImageMenu';
+import { ImageMenu } from './ImageMenu';
+import { setImageRendering, useImageRendering } from './imageRendering';
 import { drawSharpOverlay, useSharpOverlay } from './SharpOverlay';
 
 const MIN_SCALE = 0.5;
@@ -720,8 +721,8 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
   onClose: () => void;
 }) {
   useLocale();
-  const [rendering, setRendering] = useState<ImageRenderingMode>('linear');
-  useEffect(() => { setRendering('linear'); }, [src]);
+  // A shared setting: every picture keeps the scaling last chosen from any image menu
+  const rendering = useImageRendering();
   const detail = useSharpOverlay(COMMIT_SETTLE_MS);
   const zoom = useImageZoom(src, { commitScale: true, maxScale: LIGHTBOX_MAX_SCALE, onViewChange: detail.schedule, onPan: detail.move });
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
@@ -760,7 +761,7 @@ export function Lightbox({ src, name, mimeType, path, line, openInEditor, onClos
           openInEditor={openInEditor}
           onRevealInTree={onClose}
           rendering={rendering}
-          onRenderingChange={setRendering}
+          onRenderingChange={setImageRendering}
         >
           <img
             ref={zoom.imgRef}

@@ -24,6 +24,10 @@ export const THEMES: ThemeSetting[] = ['auto', 'light', 'dark'];
 export type DiffMarkers = 'color' | 'signs';
 export const DIFF_MARKERS: DiffMarkers[] = ['color', 'signs'];
 
+// How enlarged raster pictures (Lightbox, the panel's image viewer) scale: smoothed, or nearest-neighbour for pixel art
+export type ImageRendering = 'linear' | 'nearest';
+export const IMAGE_RENDERINGS: ImageRendering[] = ['linear', 'nearest'];
+
 // How the desktop app opens file links and plan documents (acpira.openFilesWith): the system's default application, or an
 // editor's command line at the line. IDE shells open files in themselves and never read it
 export type FileOpener = 'system' | 'code' | 'cursor' | 'windsurf' | 'zed' | 'subl' | 'idea';
@@ -109,6 +113,8 @@ export interface SettingsView {
   uiFontSize: number;
   codeFontSize: number;
   diffMarkers: DiffMarkers;
+  // Scaling of enlarged pictures, chosen from their context menu and kept for every picture after (IMAGE_RENDERINGS)
+  imageRendering: ImageRendering;
   // -webkit-font-smoothing: antialiased (thinner strokes on macOS) instead of the platform default
   fontSmoothing: boolean;
   // The IDE editor's current selection rides along with the next prompt (a chip in the composer toolbar)
@@ -149,8 +155,8 @@ export interface SettingsView {
 }
 
 // Keys the webview may write back; the host maps them onto acpira.<key> at user scope
-export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'keybindings';
-export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'notifySound', 'notifySystem', 'planAutoApprove', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'keybindings'];
+export type SettingKey = 'language' | 'defaultAgent' | 'agentOrder' | 'disabledAgents' | 'sessionScope' | 'sessionListPosition' | 'autoTitle' | 'autoCompact' | 'compactAtTokens' | 'hiddenOptions' | 'accountSwitch' | 'theme' | 'uiFontSize' | 'codeFontSize' | 'diffMarkers' | 'imageRendering' | 'fontSmoothing' | 'shareEditorSelection' | 'steerQueued' | 'notifySound' | 'notifySystem' | 'planAutoApprove' | 'sshLocalAgents' | 'subagents' | 'agentCpuCap' | 'agentPriority' | 'proxy' | 'openFilesWith' | 'desktopLayout' | 'panelScope' | 'panelFiles' | 'panelTerminal' | 'panelBrowser' | 'keybindings';
+export const SETTING_KEYS: SettingKey[] = ['language', 'defaultAgent', 'agentOrder', 'disabledAgents', 'sessionScope', 'sessionListPosition', 'autoTitle', 'autoCompact', 'compactAtTokens', 'hiddenOptions', 'accountSwitch', 'theme', 'uiFontSize', 'codeFontSize', 'diffMarkers', 'imageRendering', 'fontSmoothing', 'shareEditorSelection', 'steerQueued', 'notifySound', 'notifySystem', 'planAutoApprove', 'sshLocalAgents', 'subagents', 'agentCpuCap', 'agentPriority', 'proxy', 'openFilesWith', 'desktopLayout', 'panelScope', 'panelFiles', 'panelTerminal', 'panelBrowser', 'keybindings'];
 
 // The settings each shell keeps in its own store, since they follow the window's shape: the session list's side and scope
 // (the desktop app always lists every project on the left) and sharing the editor selection (IDE shells only). Every
@@ -190,6 +196,7 @@ export const DEFAULT_SETTINGS: SettingsView = {
   uiFontSize: UI_FONT_SIZE.default,
   codeFontSize: CODE_FONT_SIZE.default,
   diffMarkers: 'color',
+  imageRendering: 'linear',
   fontSmoothing: false,
   shareEditorSelection: true,
   steerQueued: false,
@@ -247,6 +254,8 @@ export function sanitizeSetting<K extends SettingKey>(key: K, value: unknown): S
       return (oneOf(value, THEMES) ?? fallback) as SettingsView[K];
     case 'diffMarkers':
       return (oneOf(value, DIFF_MARKERS) ?? fallback) as SettingsView[K];
+    case 'imageRendering':
+      return (oneOf(value, IMAGE_RENDERINGS) ?? fallback) as SettingsView[K];
     case 'sessionScope':
       return (oneOf(value, SESSION_SCOPES) ?? fallback) as SettingsView[K];
     case 'sessionListPosition':

@@ -1,6 +1,7 @@
 import { useCallback, useContext, useState, type ReactElement } from 'react';
 import { ChevronRight, Copy, Download, ExternalLink, FolderOpen, FolderTree, Grid2x2 } from 'lucide-react';
 import { ContextMenu } from '@base-ui/react/context-menu';
+import type { ImageRendering } from '@acpira/shared/settings';
 import { macOS, windowsOS } from '../desktop';
 import { t, useLocale } from '../i18n';
 import { ShellLayerContext, popupClass } from '../ui/Overlay';
@@ -10,7 +11,7 @@ import { useCopyAction } from '../ui/useCopied';
 import { copyImage, videoCopy } from './copyImage';
 import { OpenToolFileContext, ToolFileActionsContext } from './fileLinks';
 
-export type ImageRenderingMode = 'linear' | 'nearest';
+export type ImageRenderingMode = ImageRendering;
 
 const contextMenuCollision = { side: 'flip', align: 'flip', fallbackAxisSide: 'none' } as const;
 const positionerClass = 'z-50 w-max min-w-pop-sm';
