@@ -518,7 +518,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     }
     return { kind: 'loose', cwd: ref };
   };
-  const heldSession = held?.kind === 'session' ? sessions.find(s => s.id === held.id) : undefined;
+  // Session rows also publish their drag through heldSession.ts, whose window-level cleanup covers a source that lost its
+  // own dragend. Use that store as the session drag's source of truth so a late local cleanup cannot leave the row dimmed.
+  const heldSession = dragged ? sessions.find(s => s.id === dragged) : undefined;
   const begin = (h: Held) => (e: DragEvent) => {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData(DRAG_TYPE, h.id);
@@ -527,10 +529,10 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // Marks the zone a drop would land in. Straight on the DOM, in the dragover that found it: re-rendering a list of a
   // thousand sessions per zone change left the frame behind the pointer (and WebKit's cursor with it). React leaves the
   // data attributes alone, since no prop names them
-  const unpaint = () => {
+  const unpaint = useCallback(() => {
     for (const el of marked.current) { delete el.dataset.hot; delete el.dataset.insert; }
     marked.current = [];
-  };
+  }, []);
   const paint = (root: HTMLElement, next?: Over) => {
     unpaint();
     if (!next) return;
@@ -563,6 +565,14 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     }
   };
   const end = () => { setHeld(undefined); over.current = undefined; unpaint(); };
+  // A row may miss its own dragend when the browser ends the drag outside this list. The shared store is cleared from the
+  // window event, so release the list-only state as well and remove any stale drop marks.
+  useEffect(() => {
+    if (held?.kind !== 'session' || dragged) return;
+    setHeld(undefined);
+    over.current = undefined;
+    unpaint();
+  }, [dragged, held, unpaint]);
   const onDragOver = (e: DragEvent) => {
     // `held` alone tells a row's drag: the desktop app's WKWebView may list "Files" and leave the payload's type out of
     // `types` (the column's folder frame lit while no zone did)
@@ -666,7 +676,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         model={view.model ? s.model?.name : undefined}
         indent={rowIndent}
         editing={editing === s.id}
-        dragging={held?.kind === 'session' && held.id === s.id}
+        dragging={dragged === s.id}
         actions={rowActions}
         drag={filing && draggable(s) && (grouped || here(s)) && editing !== s.id}
         moveHere={!!onMove && !!workspace && !desktop && !here(s)}
