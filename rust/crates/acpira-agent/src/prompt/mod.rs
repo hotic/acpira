@@ -480,7 +480,7 @@ mod tests {
     let lib = Library::load(&pl);
     let (p, m) = target("deepseek", "deepseek-chat");
     let c = compose(&pl, &lib, Some((&p, &m)));
-    assert_eq!((c.variant.as_str(), c.version.as_str(), c.digest.len()), ("deepseek", "1", 12));
+    assert_eq!((c.variant.as_str(), c.version.as_str(), c.digest.len()), ("deepseek", "2", 12));
     assert!(c.text.starts_with("You are Acpira") && c.text.contains("## Tool calls\n- A tool runs only") && c.text.contains("## Environment"));
     assert!(c.overrides.is_empty());
     let (p, m) = target("custom", "my-model");

@@ -207,6 +207,13 @@ pub fn apply_thinking(body: &mut Map<String, Value>, family: &Family, thinking: 
         }
         true
       }
+      AnthropicThinking::EnabledEffort => {
+        body.insert("thinking".into(), json!({ "type": "enabled" }));
+        if let Some(e) = effort {
+          body.insert("output_config".into(), json!({ "effort": e }));
+        }
+        true
+      }
       AnthropicThinking::Budget => {
         // The budget counts toward max_tokens and must leave room for the answer
         let budget = budget_for(effort).min(max_tokens.saturating_sub(MIN_BUDGET));
@@ -614,6 +621,12 @@ mod tests {
     let b = body(&r, &claude(), ORIGIN);
     assert_eq!((b["thinking"].clone(), b["output_config"].clone()), (json!({ "type": "adaptive" }), json!({ "effort": "high" })));
     assert!(b.get("temperature").is_none() && b.get("top_k").is_none());
+    // DeepSeek Messages takes thinking.type="enabled" plus output_config.effort (no budget_tokens)
+    r.effort = Some("max".into());
+    let b = body(&r, &by_name("deepseek").unwrap(), ORIGIN);
+    assert_eq!((b["thinking"].clone(), b["output_config"].clone()), (json!({ "type": "enabled" }), json!({ "effort": "max" })));
+    assert!(b["thinking"].get("budget_tokens").is_none());
+    r.effort = Some("high".into());
     r.output_limit = Some(8000);
     let b = body(&r, &GENERIC, ORIGIN);
     assert_eq!((b["thinking"].clone(), b["max_tokens"].clone()), (json!({ "type": "enabled", "budget_tokens": 8000 - MIN_BUDGET }), json!(8000)));

@@ -64,6 +64,8 @@ pub enum AnthropicThinking {
   Budget,
   /// `thinking: { type: "adaptive" }`, the level as `output_config: { effort }` (Claude 4.6 and later)
   Adaptive,
+  /// `thinking: { type: "enabled" }`, the level as `output_config: { effort }` (DeepSeek Messages API)
+  EnabledEffort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,7 +117,7 @@ const CLAUDE: Family = Family {
 
 /// (patterns matched against the lowercase model id, then the preset / base URL; family)
 const RULES: &[(&[&str], Family)] = &[
-  (&["deepseek"], family("deepseek", ThinkingParam::ThinkingType, ReasoningEcho::CurrentTurn)),
+  (&["deepseek"], Family { anthropic: AnthropicThinking::EnabledEffort, ..family("deepseek", ThinkingParam::ThinkingType, ReasoningEcho::CurrentTurn) }),
   (&["kimi", "moonshot"], family("kimi", ThinkingParam::None, ReasoningEcho::Always)),
   (&["glm", "zhipu", "bigmodel", "z.ai"], family("glm", ThinkingParam::ThinkingType, ReasoningEcho::CurrentTurn)),
   (&["qwen", "qwq", "dashscope"], family("qwen", ThinkingParam::EnableThinking, ReasoningEcho::Never)),
@@ -267,7 +269,7 @@ mod tests {
     assert_eq!(resolve(&anthropic, &ProviderModel::new("claude-haiku-4-5-20251001")).anthropic, AnthropicThinking::Budget);
     assert_eq!(resolve(&anthropic, &ProviderModel::new("claude-sonnet-4-20250514")).name, "claude-budget");
     let ds = resolve(&provider("custom", "https://api.deepseek.com/anthropic/v1"), &ProviderModel::new("deepseek-chat"));
-    assert_eq!((ds.name, ds.cache), ("deepseek", CacheKind::ImplicitPrefix));
+    assert_eq!((ds.name, ds.anthropic, ds.cache), ("deepseek", AnthropicThinking::EnabledEffort, CacheKind::ImplicitPrefix));
   }
 
   #[test]
