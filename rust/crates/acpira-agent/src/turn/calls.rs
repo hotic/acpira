@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::MAX_CORRECTIONS;
 use super::approval::{Answer, ask};
+use super::repeat::RepeatGuard;
 use super::riders::{Riders, ride_command, ride_todo, todo_row_allowed};
 use super::setup::Setup;
 use crate::acp::{Server, Session};
@@ -46,6 +47,8 @@ const EXIT_PLAN_TITLE: &str = "Exit plan mode";
 /// A tool call after parsing and preparation
 pub(super) struct Prepared {
   pub(super) call: ToolCall,
+  /// Resolved canonical tool name (after alias correction), used by loop detection
+  pub(super) resolved: String,
   pub(super) acp: String,
   pub(super) action: Result<Action, String>,
   /// Put before the result: the misnamed call was taken as another tool
@@ -78,6 +81,7 @@ pub(super) async fn run_tools(
   calls: &[ToolCall],
   ids: &mut HashMap<String, String>,
   corrections: &mut u32,
+  repeat: &mut RepeatGuard,
 ) -> Flow {
   let (rules, tool_names) = (&setup.rules, setup.names());
   let tool_names = &tool_names[..];
@@ -148,6 +152,7 @@ pub(super) async fn run_tools(
       (_, a) => a,
     };
     // A bad argument goes back with what was received, so the model can see its own mistake
+    let resolved = name.as_ref().ok().copied().unwrap_or(call.name.as_str()).to_owned();
     let action = match (name, args.clone()) {
       (Err(e), _) | (Ok(_), Err(e)) => Err(e),
       // An MCP tool's arguments are the server's to check against its schema
@@ -173,7 +178,7 @@ pub(super) async fn run_tools(
         server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": acp, "rawInput": raw_input }));
       }
     }
-    prepared.push(Prepared { call: call.clone(), acp, action, note, meta, riders, todo, preset, ran_with });
+    prepared.push(Prepared { call: call.clone(), resolved, acp, action, note, meta, riders, todo, preset, ran_with });
   }
 
   let mut rejected = false;
@@ -210,14 +215,14 @@ pub(super) async fn run_tools(
       }
       for (p, h) in prepared[start..i].iter().zip(handles) {
         let out = h.await.unwrap_or_else(|e| Output::error(format!("The tool crashed: {e}")));
-        finish(server, session, p, out, p.todo.clone(), p.riders.refused()).await;
+        finish(server, session, p, out, p.todo.clone(), p.riders.refused(), repeat).await;
       }
       continue;
     }
     let p = &prepared[i];
     i += 1;
     if rejected {
-      finish(server, session, p, Output::error("Skipped: the user rejected an earlier action in this round."), p.todo.clone(), None).await;
+      finish(server, session, p, Output::error("Skipped: the user rejected an earlier action in this round."), p.todo.clone(), None, repeat).await;
       continue;
     }
     // The list was set while preparing: it moves on whatever comes of the call itself
@@ -225,26 +230,26 @@ pub(super) async fn run_tools(
     // A plugin answered it already: nothing runs, and nothing needs the user's permission
     if let Some(out) = &p.preset {
       let out = Output { model: out.model.clone(), is_error: out.is_error, content: out.content.clone(), raw_output: out.raw_output.clone() };
-      finish(server, session, p, out, todo, None).await;
+      finish(server, session, p, out, todo, None, repeat).await;
       continue;
     }
     let action = match &p.action {
       Ok(a) => a.clone(),
       Err(e) => {
-        finish(server, session, p, Output::error(e.clone()), todo, p.riders.skipped("the change failed")).await;
+        finish(server, session, p, Output::error(e.clone()), todo, p.riders.skipped("the change failed"), repeat).await;
         continue;
       }
     };
     // A goal tool works on the session itself: no permission to ask, and the result is the model's alone
     if let Action::Goal(call) = &action {
-      finish(server, session, p, goal::run_tool(server, session, call), todo, None).await;
+      finish(server, session, p, goal::run_tool(server, session, call), todo, None, repeat).await;
       continue;
     }
     // The plan approval card is this call's permission
     if let Action::ExitPlan { plan } = &action {
       server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": p.acp, "status": "in_progress" }));
       let (out, approved) = exit_plan(server, session, p, plan.as_deref()).await;
-      finish(server, session, p, out, todo, p.riders.refused()).await;
+      finish(server, session, p, out, todo, p.riders.refused(), repeat).await;
       match approved {
         Some(true) => switched = true,
         Some(false) => rejected = true,
@@ -256,7 +261,7 @@ pub(super) async fn run_tools(
     if let Action::Question { questions, images } = &action {
       server.update(&session.id, json!({ "sessionUpdate": "tool_call_update", "toolCallId": p.acp, "status": "in_progress" }));
       let (out, pictures, dismissed) = question(server, session, p, questions, *images).await;
-      finish_with(server, session, p, out, todo, p.riders.refused(), pictures).await;
+      finish_with(server, session, p, out, todo, p.riders.refused(), pictures, repeat).await;
       rejected |= dismissed;
       continue;
     }
@@ -269,7 +274,7 @@ pub(super) async fn run_tools(
       Decision::Allow => {}
       Decision::Deny => {
         let (key, target) = rules.denied(session, &action);
-        finish(server, session, p, Output::error(format!("Not allowed: the permission rules deny {key} on {target}. Do not retry it.")), todo, p.riders.skipped("the change was not allowed")).await;
+        finish(server, session, p, Output::error(format!("Not allowed: the permission rules deny {key} on {target}. Do not retry it.")), todo, p.riders.skipped("the change was not allowed"), repeat).await;
         continue;
       }
       Decision::Ask => match ask(server, session, rules, p, &action).await {
@@ -280,12 +285,12 @@ pub(super) async fn run_tools(
         }
         Answer::Denied => {
           let (key, target) = rules.denied(session, &action);
-          finish(server, session, p, Output::error(format!("Not allowed: the permission rules deny {key} on {target}. Do not retry it.")), todo, p.riders.skipped("the change was not allowed")).await;
+          finish(server, session, p, Output::error(format!("Not allowed: the permission rules deny {key} on {target}. Do not retry it.")), todo, p.riders.skipped("the change was not allowed"), repeat).await;
           continue;
         }
         Answer::Reject => {
           rejected = true;
-          finish(server, session, p, Output::error("The user rejected this action. Do not retry it; wait for the user's direction."), todo, None).await;
+          finish(server, session, p, Output::error("The user rejected this action. Do not retry it; wait for the user's direction."), todo, None, repeat).await;
           continue;
         }
       },
@@ -297,13 +302,13 @@ pub(super) async fn run_tools(
     let (command, line) = match &p.riders.then_run {
       Some(Ok(command @ Action::Bash { command: line, .. })) => (command, line),
       _ => {
-        finish(server, session, p, out, todo, p.riders.refused()).await;
+        finish(server, session, p, out, todo, p.riders.refused(), repeat).await;
         continue;
       }
     };
     if out.is_error || unchanged {
       let why = if out.is_error { "the change failed" } else { "the file already held this content" };
-      finish(server, session, p, out, todo, p.riders.skipped(why)).await;
+      finish(server, session, p, out, todo, p.riders.skipped(why), repeat).await;
       continue;
     }
     // The change is made: its row completes now, the command gets a row of its own, and the call's one result waits
@@ -322,7 +327,8 @@ pub(super) async fn run_tools(
     let (section, stop) = ride_command(server, session, rules, command, line).await;
     session.state.lock().landed.retain(|(id, _)| *id != p.call.id);
     rejected |= stop;
-    record(session, p, joined(todo.as_deref(), &model, Some(&section)), is_error, images);
+    let notice = repeat.observe(&p.resolved, &arguments, is_error);
+    record(session, p, joined(todo.as_deref(), &model, Some(&section)), is_error, images, notice.as_deref());
   }
   if rejected {
     Flow::Stop
@@ -505,12 +511,21 @@ fn images_of(p: &Prepared, out: &Output) -> Vec<crate::llm::Image> {
 }
 
 /// Report a finished call on its row and add its result, with the riders' notes, to the history
-async fn finish(server: &Arc<Server>, session: &Arc<Session>, p: &Prepared, out: Output, front: Option<String>, back: Option<String>) {
+async fn finish(
+  server: &Arc<Server>,
+  session: &Arc<Session>,
+  p: &Prepared,
+  out: Output,
+  front: Option<String>,
+  back: Option<String>,
+  repeat: &mut RepeatGuard,
+) {
   let images = images_of(p, &out);
-  finish_with(server, session, p, out, front, back, images).await;
+  finish_with(server, session, p, out, front, back, images, repeat).await;
 }
 
 /// `finish` with the images that go to the model given, for a call whose pictures are not in its card content
+#[allow(clippy::too_many_arguments, reason = "forwards finished tool metadata, riders, images and loop guard together")]
 async fn finish_with(
   server: &Arc<Server>,
   session: &Arc<Session>,
@@ -519,6 +534,7 @@ async fn finish_with(
   front: Option<String>,
   back: Option<String>,
   images: Vec<crate::llm::Image>,
+  repeat: &mut RepeatGuard,
 ) {
   // The plugins' `tool.after` may change what the model reads (the card keeps what the tool returned)
   let arguments = p.ran_with.clone().unwrap_or_else(|| serde_json::from_str(&p.call.arguments).unwrap_or_else(|_| Value::String(p.call.arguments.clone())));
@@ -528,11 +544,12 @@ async fn finish_with(
   }
   // A call without a row (a goal tool's) only goes into the history
   let (model, is_error) = if p.acp.is_empty() { (out.model, out.is_error) } else { report(server, session, &p.acp, out) };
-  record(session, p, joined(front.as_deref(), &model, back.as_deref()), is_error, images);
+  let notice = repeat.observe(&p.resolved, &arguments, is_error);
+  record(session, p, joined(front.as_deref(), &model, back.as_deref()), is_error, images, notice.as_deref());
 }
 
 /// The model's result of a call, into the history
-pub(super) fn record(session: &Arc<Session>, p: &Prepared, model: String, is_error: bool, images: Vec<crate::llm::Image>) {
+pub(super) fn record(session: &Arc<Session>, p: &Prepared, model: String, is_error: bool, images: Vec<crate::llm::Image>, notice: Option<&str>) {
   let mut content = match &p.note {
     Some(note) => format!("{note}\n{model}"),
     None => model,
@@ -541,6 +558,10 @@ pub(super) fn record(session: &Arc<Session>, p: &Prepared, model: String, is_err
   if let Some(done) = session.jobs.drain_completed() {
     content.push_str("\n\n");
     content.push_str(&done);
+  }
+  if let Some(note) = notice {
+    content.push_str("\n\n");
+    content.push_str(note);
   }
   let item = Item::ToolResult { call_id: p.call.id.clone(), name: p.call.name.clone(), content, is_error, images };
   session.store.item(&item);

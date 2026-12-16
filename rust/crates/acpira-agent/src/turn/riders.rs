@@ -123,7 +123,7 @@ pub(super) async fn ride_command(server: &Arc<Server>, session: &Arc<Session>, r
     }
     Decision::Ask => {
       let call = ToolCall { id: acp.clone(), name: tools::BASH.into(), arguments: raw_input.to_string() };
-      let p = Prepared { call, acp: acp.clone(), action: Ok(action.clone()), note: None, meta: None, riders: Riders::default(), todo: None, preset: None, ran_with: None };
+      let p = Prepared { call, resolved: tools::BASH.into(), acp: acp.clone(), action: Ok(action.clone()), note: None, meta: None, riders: Riders::default(), todo: None, preset: None, ran_with: None };
       match ask(server, session, rules, &p, action).await {
         Answer::Once => {}
         Answer::Always(pattern) => session.state.lock().allowed.push(Rule::new(permission::BASH, &pattern, Decision::Allow)),

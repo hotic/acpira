@@ -38,11 +38,13 @@ pub(crate) use crate::tools::names::kind_of;
 mod approval;
 mod arg_path;
 mod calls;
+mod repeat;
 mod request;
 mod riders;
 mod setup;
 
 use self::calls::{Flow, call_title, hidden, mcp_meta, run_tools};
+use self::repeat::RepeatGuard;
 use self::request::{
   EMPTY_REPLY, MAX_ATTEMPTS, Unfinished, approx, describe, empty_reply, log_request, log_view, max_tokens, request_event, retriable,
   retry_delay, retry_notice, stream_idle,
@@ -350,6 +352,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     }
   }
   let mut corrections = 0u32;
+  let mut repeat = RepeatGuard::default();
   let mut step = 0u32;
   loop {
     if s.model.max_steps.is_some_and(|max| step >= max) {
@@ -372,7 +375,9 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
           s.retool(fresh);
         }
       }
-      crate::steer::take(session, s.model.takes_images(), &s.skills);
+      if crate::steer::take(session, s.model.takes_images(), &s.skills) {
+        repeat.reset();
+      }
       // The goal's budget ran out in this turn: the model is told to wrap up (`goal::account`)
       goal::take_note(session);
     }
@@ -624,7 +629,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
           tools::names::Resolved::Unknown(_) => false,
         }).count();
         stats.lock().tools += work as u64;
-        let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections).await;
+        let flow = run_tools(server, session, &s, &reply.tool_calls, &mut ids, &mut corrections, &mut repeat).await;
         let stopped = matches!(flow, Flow::Stop);
         (flow, stopped)
       }

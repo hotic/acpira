@@ -27,17 +27,18 @@ pub fn item(note: &str, prompts: &[Value], images: bool, skills: &[Skill]) -> It
   Item::User(merge_text(parts))
 }
 
-/// Take the messages steered in since the last call into the history, in front of the next call
-pub fn take(session: &Session, images: bool, skills: &[Skill]) {
+/// Take the messages steered in since the last call into the history, in front of the next call; true when any landed
+pub fn take(session: &Session, images: bool, skills: &[Skill]) -> bool {
   let mut st = session.state.lock();
   if st.steers.is_empty() {
-    return;
+    return false;
   }
   let prompts = std::mem::take(&mut st.steers);
   let item = item(&session.prompts.text("steer/note", &st.prompt.variant), &prompts, images, skills);
   session.store.item(&item);
   record(session, &prompts);
   st.items.push(item);
+  true
 }
 
 /// Whether the turn may end: no steered message waits for the model. When it may, it takes no more of them, decided

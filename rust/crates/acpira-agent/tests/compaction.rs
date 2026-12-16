@@ -532,3 +532,20 @@ async fn single_turn_mid_turn_pruning_defers_summary_and_replays_on_resume() {
   let resumed_msgs = server.requests().last().unwrap().body["messages"].to_string();
   assert!(resumed_msgs.contains("bytes of earlier tool output pruned") && resumed_msgs.contains("START-MARKER") && resumed_msgs.contains("END-MARKER"));
 }
+
+#[tokio::test]
+async fn repeat_tool_guard_appends_notice_on_third_identical_call() {
+  let (h, server, sid) = setup(json!([{ "id": "m1", "context": 64000 }])).await;
+  std::fs::write(h.cwd().join("a.txt"), "hello\n").unwrap();
+  server
+    .push(mock::tools(&[("c1", "read", json!({ "path": "a.txt" }))]))
+    .push(mock::tools(&[("c2", "read", json!({ "path": "a.txt" }))]))
+    .push(mock::tools(&[("c3", "read", json!({ "path": "a.txt" }))]))
+    .push(mock::text("changed strategy"));
+  let r = prompt(&h, &sid, "check a.txt", true, 0).await;
+  assert_eq!(r["stopReason"], "end_turn");
+  let reqs = server.requests();
+  assert_eq!(reqs.len(), 4);
+  let last_tool = reqs[3].body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
+  assert!(last_tool.contains("[Notice: You have repeated the exact same tool call"), "{last_tool}");
+}
