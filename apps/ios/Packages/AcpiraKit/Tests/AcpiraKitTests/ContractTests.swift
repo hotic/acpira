@@ -144,8 +144,8 @@ struct ContractTests {
     try checkStruct(try need(state.settings.subagents.first), try need(TS.interface(subagents, "SubagentPersona")))
     try checkStruct(try need(state.settings.subagentGroups.first), try need(TS.interface(subagents, "SubagentGroup")))
     let categories = try need(state.categories)
-    // projectMeta: projects of several folders are a desktop list feature; the phone lists each folder on its own
-    try checkStruct(categories, try need(TS.interface(transcript, "SessionCategories")), leftOut: ["projectMeta"])
+    try checkStruct(categories, try need(TS.interface(transcript, "SessionCategories")))
+    try checkStruct(try need(categories.projectMeta?.values.first), try need(TS.interface(transcript, "ProjectMeta")))
     try checkStruct(try need(categories.categories.first), try need(TS.interface(transcript, "SessionCategory")))
     try checkStruct(try need(categories.sections?.first), try need(TS.interface(transcript, "SessionSection")))
     try checkStruct(try need(state.accountActions?.first), try need(TS.interface(proto, "AccountAction")))
@@ -665,6 +665,7 @@ enum ContractSamples {
   static let categoryOps: [CategoryOp] = [
     .addProject(cwd: "/w/a"),
     .removeProject(cwd: "/w/a"),
+    .editProject(cwd: "/w/a", primary: "/w/b", name: "Both", extra: ["/w/a"]),
     .reorderProject(cwd: "/w/a", before: "/w/b"),
     .collapseProject(cwd: "/w/a", collapsed: true),
     .createSection(id: "s1", name: "Work", project: "/w/a"),
@@ -698,7 +699,7 @@ enum ContractSamples {
 
   /// In HostMsg.types order (the struct checks above index into it)
   static let pushes = [
-    #"{"type":"init","state":{"host":"sidebar","appearance":{"density":"airy","motion":"on"},"agents":[{"id":"claude","name":"Claude Code","accounts":true,"available":true}],"accounts":[{"id":"acc-1","agent":"claude","label":"me@example.com","addedAt":"2026-10-27T19:33:28.658Z","quotaIssue":"rate_limited"}],"accountActions":[{"agent":"claude","via":"import","status":"error","error":"no login"}],"hidden":{"claude":{"model":["haiku"]}},"sessions":[{"id":"s1","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z","createdAt":"2026-10-27T19:33:34.971Z","model":{"id":"opus","name":"Opus"}}],"categories":{"categories":[{"id":"c1","name":"Work","cwd":"/w","collapsed":true}],"collapsedProjects":["/old"],"projects":["/w"],"removedProjects":["/gone"],"sections":[{"id":"x1","name":"Clients","projects":["/w"],"collapsed":false}]},"active":\#(view),"settings":\#(settings),"locale":"en","home":"/Users/me","cwd":"/w","blobBase":"http://127.0.0.1:7357/blobs"}}"#,
+    #"{"type":"init","state":{"host":"sidebar","appearance":{"density":"airy","motion":"on"},"agents":[{"id":"claude","name":"Claude Code","accounts":true,"available":true}],"accounts":[{"id":"acc-1","agent":"claude","label":"me@example.com","addedAt":"2026-10-27T19:33:28.658Z","quotaIssue":"rate_limited"}],"accountActions":[{"agent":"claude","via":"import","status":"error","error":"no login"}],"hidden":{"claude":{"model":["haiku"]}},"sessions":[{"id":"s1","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z","createdAt":"2026-10-27T19:33:34.971Z","model":{"id":"opus","name":"Opus"}}],"categories":{"categories":[{"id":"c1","name":"Work","cwd":"/w","collapsed":true}],"collapsedProjects":["/old"],"projects":["/w"],"removedProjects":["/gone"],"sections":[{"id":"x1","name":"Clients","projects":["/w"],"collapsed":false}],"projectMeta":{"/w":{"name":"Workspace","extra":["/w-extra"]}}},"active":\#(view),"settings":\#(settings),"locale":"en","home":"/Users/me","cwd":"/w","blobBase":"http://127.0.0.1:7357/blobs"}}"#,
     #"{"type":"agents","agents":[{"id":"claude","name":"Claude Code"}]}"#,
     #"{"type":"sessions","sessions":[{"id":"s1","title":"t","agent":"claude","cwd":"/w","updatedAt":"2026-10-27T19:33:34.971Z"}]}"#,
     #"{"type":"categories","categories":{"categories":[],"collapsedProjects":[]}}"#,

@@ -220,11 +220,12 @@ extension AppModel {
     }
   }
 
-  /// The project order and sections every project shell on the machine shares
+  /// The project order, sections and multi-folder metadata every project shell on the machine shares
   private func follow(_ categories: SessionCategories) {
     projectOrder = categories.projects ?? []
     removedProjects = categories.removedProjects ?? []
     sections = categories.sections ?? []
+    projectMeta = categories.projectMeta ?? [:]
   }
 
   private func present(_ message: HostMsg) {
@@ -368,6 +369,7 @@ extension AppModel {
     projectOrder = previous.projectOrder
     removedProjects = previous.removedProjects
     sections = previous.sections
+    projectMeta = previous.projectMeta
     chatRoot = previous.chatRoot
     connections = previous.connections
     usageView = previous.usageView

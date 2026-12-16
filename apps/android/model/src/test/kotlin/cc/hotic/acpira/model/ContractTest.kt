@@ -316,7 +316,8 @@ class ContractTest {
     check(UserTurn.serializer(), TS.interfaceFields(transcript, "UserTurn"), setOf("role", "author"))
     // Plugin confirmation cards are desktop-only, as on iOS
     check(AgentTurn.serializer(), TS.interfaceFields(transcript, "AgentTurn"), setOf("role", "pluginCards"))
-    check(SessionCategories.serializer(), TS.interfaceFields(transcript, "SessionCategories"), setOf("projectMeta"))
+    check(SessionCategories.serializer(), TS.interfaceFields(transcript, "SessionCategories"))
+    check(ProjectMeta.serializer(), TS.interfaceFields(transcript, "ProjectMeta"))
     for ((s, name) in listOf(
       ThoughtBlock.serializer() to "ThoughtBlock", PlanBlock.serializer() to "PlanBlock", ToolCallBlock.serializer() to "ToolCallBlock",
       TextBlock.serializer() to "TextBlock", PermissionBlock.serializer() to "PermissionBlock", CompactionBlock.serializer() to "CompactionBlock",
@@ -536,6 +537,7 @@ private object Samples {
     WebviewMsg.SendQueued("s1", "q1"),
     WebviewMsg.SteerQueued("s1", "q1", "c5"),
     WebviewMsg.EditQueued("s1", "q1", "edited", listOf(0), listOf(drafts[2])),
+    WebviewMsg.CategoryOp(CategoryOp.EditProject("/w/a", "/w/b", "Both", listOf("/w/a")), file = "s1"),
     WebviewMsg.CategoryOp(CategoryOp.ReorderProject("/w/a", "/w/b"), file = "s1"),
     WebviewMsg.CategoryOp(CategoryOp.CreateSection("sec-1", "Work", "/w/a"), file = "s1"),
     WebviewMsg.CategoryOp(CategoryOp.RenameSection("sec-1", "Work"), file = "s1"),

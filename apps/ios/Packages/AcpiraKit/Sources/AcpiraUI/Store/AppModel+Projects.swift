@@ -90,8 +90,31 @@ extension AppModel {
   /// chat, "new" is another chat). Only where the engine says where chats live
   func startsChat(_ cwd: String) -> Bool { chatRoot != nil && (cwd.isEmpty || isChat(cwd)) }
 
+  /// The project a folder belongs to: the one whose primary folder it is or that lists it as a further folder; else
+  /// the folder stands for itself (sessionTree.ts `projectOf`)
+  func projectOf(_ folder: String) -> String {
+    guard !folder.isEmpty else { return folder }
+    if projectMeta[folder] != nil { return folder }
+    for (key, meta) in projectMeta where meta.extra?.contains(folder) == true { return key }
+    return folder
+  }
+
+  /// A project's display name: its custom name when set, else the primary folder's basename
+  func projectTitle(_ cwd: String) -> String {
+    let key = projectOf(cwd)
+    if let name = projectMeta[key]?.name, !name.isEmpty { return name }
+    return projectName(RemoteFolder.parse(key)?.path ?? key)
+  }
+
+  /// Every folder belonging to `cwd`'s project, the primary folder first
+  func projectFolders(_ cwd: String) -> [String] {
+    let key = projectOf(cwd)
+    let extra = (projectMeta[key]?.extra ?? []).filter { !$0.isEmpty && $0 != key }
+    return [key] + extra
+  }
+
   /// Where a session sits, as a row's second line says it: its project's name, or "Chats"
-  func placeName(_ cwd: String) -> String { isChat(cwd) ? t("session.group.chats") : projectName(cwd) }
+  func placeName(_ cwd: String) -> String { isChat(cwd) ? t("session.group.chats") : projectTitle(cwd) }
 
   /// The SSH host a folder lives on, nil for a local folder; `view` is nil until the engine has said how that host is
   func host(of cwd: String) -> (folder: RemoteFolder, view: ConnectionView?)? {
@@ -115,19 +138,29 @@ extension AppModel {
     let added = addedProjects
     let order = projectOrder
     let removed = removedProjects
+    let meta = projectMeta
     _ = chatRoot
     if projectsCache.gen == projectCacheGen {
       return (projectsCache.all, projectsCache.listed)
     }
-    // Single pass finds the latest updatedAt per unique non-chat cwd without copying or sorting all summaries
+    var parentOf: [String: String] = [:]
+    for (primary, m) in meta {
+      for f in m.extra ?? [] where f != primary && parentOf[f] == nil { parentOf[f] = primary }
+    }
+    func owner(_ cwd: String) -> String {
+      if meta[cwd] != nil { return cwd }
+      return parentOf[cwd] ?? cwd
+    }
+    // Single pass finds the latest updatedAt per unique non-chat project without copying or sorting all summaries
     var latestByCwd: [String: (updatedAt: String, firstIndex: Int)] = [:]
     for i in list.indices {
-      let cwd = list[i].cwd
-      guard !cwd.isEmpty else { continue }
+      let raw = list[i].cwd
+      guard !raw.isEmpty, !isChat(raw) else { continue }
+      let cwd = owner(raw)
       let updatedAt = list[i].updatedAt
       if let prev = latestByCwd[cwd] {
         if updatedAt > prev.updatedAt { latestByCwd[cwd] = (updatedAt, i) }
-      } else if !isChat(cwd) {
+      } else {
         latestByCwd[cwd] = (updatedAt, i)
       }
     }
@@ -142,15 +175,27 @@ extension AppModel {
     var seenAll = removedSet
     var all: [String] = []
     all.reserveCapacity(added.count + used.count + order.count)
-    for cwd in added where !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+    for raw in added {
+      let cwd = owner(raw)
+      if !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+    }
     for cwd in used where seenAll.insert(cwd).inserted { all.append(cwd) }
-    for cwd in order where !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+    for raw in order {
+      let cwd = owner(raw)
+      if !cwd.isEmpty && !isChat(cwd) && seenAll.insert(cwd).inserted { all.append(cwd) }
+    }
 
     var seenListed = removedSet
     var listed: [String] = []
     listed.reserveCapacity(order.count + added.count + used.count)
-    for cwd in order where !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
-    for cwd in added where !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+    for raw in order {
+      let cwd = owner(raw)
+      if !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+    }
+    for raw in added {
+      let cwd = owner(raw)
+      if !cwd.isEmpty && !isChat(cwd) && seenListed.insert(cwd).inserted { listed.append(cwd) }
+    }
     // Registered remote folders already entered `seenListed` above, so unregistered remote folders are skipped here
     for cwd in used where !cwd.hasPrefix(RemoteFolder.scheme) && seenListed.insert(cwd).inserted { listed.append(cwd) }
 
@@ -171,14 +216,75 @@ extension AppModel {
     projectOrder.insert(cwd, at: 0)
   }
 
-  /// Takes a folder off the list (its sessions stay and still show in a search); the toast puts it back
+  /// Takes a project off the list (its sessions stay and still show in a search); the toast puts it back
   func removeProject(_ cwd: String) {
+    let previous = projectMeta[cwd]
+    let label = projectTitle(cwd)
     if !post(.categoryOp(op: .removeProject(cwd: cwd))) {
       projectOrder.removeAll { $0 == cwd }
-      if !removedProjects.contains(cwd) { removedProjects.append(cwd) }
+      let extra = projectMeta.removeValue(forKey: cwd)?.extra ?? []
+      for f in [cwd] + extra where !f.isEmpty && !removedProjects.contains(f) { removedProjects.append(f) }
+      for i in sections.indices { sections[i].projects.removeAll { $0 == cwd } }
     }
-    show(t("mobile.project.removed", ["name": projectName(cwd)]), icon: .folder,
-         action: ToastAction(label: t("common.undo")) { [weak self] in self?.addProject(cwd) })
+    show(t("mobile.project.removed", ["name": label]), icon: .folder,
+         action: ToastAction(label: t("common.undo")) { [weak self] in
+           guard let self else { return }
+           if let previous, (previous.name?.isEmpty == false) || (previous.extra?.isEmpty == false) {
+             self.editProject(cwd: cwd, primary: cwd, name: previous.name, extra: previous.extra ?? [])
+           } else {
+             self.addProject(cwd)
+           }
+         })
+  }
+
+  /// Edits a project's custom name, primary folder and further folders (categories.rs `edit_project`)
+  func editProject(cwd: String, primary: String, name: String?, extra: [String]) {
+    let trimmedPrimary = primary.trimmingCharacters(in: .whitespacesAndNewlines)
+    let resolvedPrimary = trimmedPrimary.isEmpty ? cwd : trimmedPrimary
+    guard !resolvedPrimary.isEmpty else { return }
+    let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanName = (trimmedName?.isEmpty == false) ? trimmedName : nil
+    var folders = [resolvedPrimary]
+    for raw in extra {
+      let f = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !f.isEmpty, !folders.contains(f) { folders.append(f) }
+    }
+    let cleanExtra = Array(folders.dropFirst())
+    if resolvedPrimary != cwd, openProjects.remove(cwd) != nil { openProjects.insert(resolvedPrimary) }
+    addedProjects.removeAll { $0 != resolvedPrimary && folders.contains($0) }
+    if post(.categoryOp(op: .editProject(cwd: cwd, primary: resolvedPrimary, name: cleanName, extra: cleanExtra))) {
+      return
+    }
+    projectMeta.removeValue(forKey: cwd)
+    for f in folders where f != cwd {
+      let own = projectMeta.removeValue(forKey: f) != nil || projectOrder.contains(f)
+      if own {
+        projectOrder.removeAll { $0 == f }
+        for i in sections.indices { sections[i].projects.removeAll { $0 == f } }
+      }
+      for key in Array(projectMeta.keys) {
+        projectMeta[key]?.extra?.removeAll { $0 == f }
+      }
+    }
+    projectMeta = projectMeta.filter { _, m in
+      (m.name?.isEmpty == false) || (m.extra?.isEmpty == false)
+    }
+    if resolvedPrimary != cwd {
+      if let at = projectOrder.firstIndex(of: cwd) {
+        projectOrder[at] = resolvedPrimary
+      } else {
+        projectOrder.append(resolvedPrimary)
+      }
+      for i in sections.indices {
+        sections[i].projects = sections[i].projects.map { $0 == cwd ? resolvedPrimary : $0 }
+      }
+    } else if !projectOrder.contains(resolvedPrimary) {
+      projectOrder.append(resolvedPrimary)
+    }
+    removedProjects.removeAll { folders.contains($0) }
+    if cleanName != nil || !cleanExtra.isEmpty {
+      projectMeta[resolvedPrimary] = ProjectMeta(name: cleanName, extra: cleanExtra.isEmpty ? nil : cleanExtra)
+    }
   }
 
   /// Files a folder into a section at its end, or takes it out (`section` nil): the project menu's "Move to section"
@@ -265,6 +371,7 @@ extension AppModel {
   func addProject(_ path: String) {
     let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
+    if projectOf(trimmed) != trimmed { return }
     addedProjects.removeAll { $0 == trimmed }
     addedProjects.insert(trimmed, at: 0)
     if !post(.categoryOp(op: .addProject(cwd: trimmed))) {

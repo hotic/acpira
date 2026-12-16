@@ -190,6 +190,7 @@ export const ja = {
   'session.project.foldersDesc': 'セッションはメインのフォルダで動き、ほかのフォルダもエージェントに渡します',
   'session.project.addFolder': 'フォルダを追加',
   'session.project.makePrimary': 'メインにする',
+  'session.project.primary': 'メイン',
   'session.project.localFolder': 'ローカルフォルダ',
   'session.view': '表示とフィルター',
   'session.view.group': 'グループ',

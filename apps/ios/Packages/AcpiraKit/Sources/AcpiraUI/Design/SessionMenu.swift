@@ -106,10 +106,11 @@ private extension SessionMenuEntry {
                       attributes: target.available == false ? .disabled : [],
                       state: selected ? .on : .off) { _ in perform() }
     case let .folders(paths, picker, showHost):
+      let selected = NativeProjectMenu.projectOf(picker.cwd, meta: picker.projectMeta)
       return UIMenu(options: .displayInline, children: paths.map { folder in
-        let item = NativeProjectMenu.folderLabel(folder, showHost: showHost)
+        let item = NativeProjectMenu.folderLabel(folder, showHost: showHost, projectMeta: picker.projectMeta)
         return UIAction(title: item.title, subtitle: item.subtitle, image: UIImage(systemName: item.symbol),
-                        state: picker.cwd == folder && !picker.chat ? .on : .off) { _ in picker.onSelect(folder) }
+                        state: selected == folder && !picker.chat ? .on : .off) { _ in picker.onSelect(folder) }
       })
     case let .section(items):
       return UIMenu(options: .displayInline, children: items.map(\.element))

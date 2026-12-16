@@ -86,6 +86,7 @@ fun SessionMenu(
     val summary = model.summary(id)
     val view = model.views[id]
     val cwd = view?.cwd ?: summary?.cwd.orEmpty()
+    val projectCwd = lists.projectOf(cwd)
     val pinned = summary?.pinned == true
     val unread = summary?.let(::isUnread) == true
     val archived = summary?.archived == true
@@ -190,7 +191,7 @@ fun SessionMenu(
       }
       MOVE -> {
         // Custom sections first, then remaining folders on this computer and each SSH host, then a folder typed in
-        val grouped = groupedPlaces(cwd, projects, lists.sections, inChat)
+        val grouped = groupedPlaces(projectCwd, projects, lists.sections, inChat)
         AppMenuBack(t("session.moveToProject"), onClick = { level = null })
         AppMenuGap()
         for ((sec, _) in grouped.sections) {
@@ -212,7 +213,7 @@ fun SessionMenu(
         AppMenuItem(t("mobile.projects.add"), onClick = { pick(onAddFolder) }, icon = { MenuGlyph("folderPlus") }, modifier = Modifier.testTag("menu.move.add"))
       }
       else -> {
-        val grouped = groupedPlaces(cwd, projects, lists.sections, inChat)
+        val grouped = groupedPlaces(projectCwd, projects, lists.sections, inChat)
         if (at.startsWith(SECTION_FOLDERS)) {
           val secId = at.removePrefix(SECTION_FOLDERS)
           val run = grouped.sections.firstOrNull { it.first.id == secId }
@@ -222,8 +223,8 @@ fun SessionMenu(
             val alias = remoteAlias(p)
             val sub = folderSubtitle(p).let { if (alias != null) "$alias · $it" else it }
             AppMenuItem(
-              folderLabel(p), subtitle = sub, checked = !inChat && p == cwd,
-              onClick = { pick { if (p != cwd) lists.move(id, p) } },
+              lists.projectTitle(p), subtitle = sub, checked = !inChat && p == projectCwd,
+              onClick = { pick { if (p != projectCwd) lists.move(id, p) } },
               icon = { MenuGlyph(if (alias == null) "folder" else "globe") }, modifier = Modifier.testTag("menu.move.to:$p"),
             )
           }
@@ -235,8 +236,8 @@ fun SessionMenu(
           AppMenuGap()
           for (p in folders) {
             AppMenuItem(
-              folderLabel(p), subtitle = folderSubtitle(p), checked = !inChat && p == cwd,
-              onClick = { pick { if (p != cwd) lists.move(id, p) } },
+              lists.projectTitle(p), subtitle = folderSubtitle(p), checked = !inChat && p == projectCwd,
+              onClick = { pick { if (p != projectCwd) lists.move(id, p) } },
               icon = { MenuGlyph(if (host == LOCAL) "folder" else "globe") }, modifier = Modifier.testTag("menu.move.to:$p"),
             )
           }
@@ -277,12 +278,6 @@ internal fun remoteAlias(folder: String): String? {
   val rest = folder.removePrefix(SSH)
   val slash = rest.indexOf('/')
   return if (slash > 0) rest.substring(0, slash) else null
-}
-
-/** A folder's own name, on a host its path's */
-private fun folderLabel(folder: String): String {
-  val path = remoteAlias(folder)?.let { folder.removePrefix(SSH + it) } ?: folder
-  return path.trimEnd('/', '\\').split('/', '\\').lastOrNull { it.isNotEmpty() } ?: path
 }
 
 /** The folder's parent as a short subtitle (NativeProjectMenu.subtitle): its last two parts, `…/` before more */

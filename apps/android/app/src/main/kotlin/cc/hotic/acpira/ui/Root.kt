@@ -315,6 +315,7 @@ private fun Page(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel?, 
     Screen.Developer -> DeveloperSettingsScreen(model)
     Screen.Steps -> StepsSettingsScreen(model)
     Screen.Usage -> UsageScreen(model)
+    is Screen.EditProject -> EditProjectScreen(model, screen.cwd)
     Screen.Providers -> ProvidersScreen(model)
     is Screen.ProviderForm -> ProviderFormScreen(model, screen.id, screen.error)
     is Screen.AddModels -> AddModelsScreen(model, screen.id)
@@ -462,6 +463,7 @@ private fun key(screen: Screen): String = when (screen) {
   Screen.Developer -> "developer"
   Screen.Steps -> "steps"
   Screen.Usage -> "usage"
+  is Screen.EditProject -> "editProject:${screen.cwd}"
   Screen.Providers -> "providers"
   is Screen.ProviderForm -> "provider:${screen.id}"
   is Screen.AddModels -> "addModels:${screen.id}"

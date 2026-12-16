@@ -402,7 +402,7 @@ export function remoteAlias(folder: string): string | undefined {
   return slash > 0 ? rest.substring(0, slash) : undefined;
 }
 
-function hostPath(folder: string): string {
+export function hostPath(folder: string): string {
   const alias = remoteAlias(folder);
   return alias === undefined ? folder : folder.substring(SSH.length + alias.length);
 }

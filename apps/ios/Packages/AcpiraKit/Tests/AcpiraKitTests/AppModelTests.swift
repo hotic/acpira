@@ -116,6 +116,43 @@ import Testing
     #expect(m.listedProjects.contains(folder))
   }
 
+  @Test func multiFolderProjectsGroupEditPromoteAndUndo() {
+    let m = model("list")
+    let listed = m.listedProjects
+    #expect(listed.count >= 2)
+    let first = listed[0], second = listed[1]
+    m.openProjects.insert(first)
+
+    // Fold second into first under a custom name: one listed project owns both folders
+    m.editProject(cwd: first, primary: first, name: "Workspace", extra: [second])
+    #expect(m.projectOf(first) == first)
+    #expect(m.projectOf(second) == first)
+    #expect(m.projectTitle(first) == "Workspace")
+    #expect(m.projectTitle(second) == "Workspace")
+    #expect(m.placeName(second) == "Workspace")
+    #expect(m.projectFolders(first) == [first, second])
+    #expect(m.listedProjects.contains(first))
+    #expect(!m.listedProjects.contains(second))
+
+    // Promote second to primary: takes over the project's place and open state, keeping first as extra
+    m.editProject(cwd: first, primary: second, name: "Workspace", extra: [first])
+    #expect(m.projectOf(first) == second)
+    #expect(m.projectOf(second) == second)
+    #expect(m.openProjects.contains(second))
+    #expect(!m.openProjects.contains(first))
+    #expect(m.listedProjects.contains(second))
+    #expect(!m.listedProjects.contains(first))
+
+    // Removing hides both folders; Undo restores the custom name and extra folder
+    m.removeProject(second)
+    #expect(!m.listedProjects.contains(second))
+    #expect(!m.listedProjects.contains(first))
+    m.toast?.action?.run()
+    #expect(m.listedProjects.contains(second))
+    #expect(m.projectTitle(second) == "Workspace")
+    #expect(m.projectOf(first) == second)
+  }
+
   @Test func theSearchFindsConversationsAndMarksTheTerms() {
     let m = model("list")
     // A word from inside a fixture's reply, not its title

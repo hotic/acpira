@@ -259,7 +259,7 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
         }
         FolderMenu(
           open = pickFolder,
-          cwd = cwd,
+          cwd = cwd?.let(model.lists::projectOf),
           chat = chat,
           // An empty folder is a chat; offered where the engine keeps chats
           chats = model.chatRoot != null,

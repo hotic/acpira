@@ -185,6 +185,7 @@ export const fr = {
   'session.project.foldersDesc': 'Les sessions s’exécutent dans le dossier principal ; les agents reçoivent aussi les autres',
   'session.project.addFolder': 'Ajouter un dossier',
   'session.project.makePrimary': 'Définir comme principal',
+  'session.project.primary': 'Principal',
   'session.project.localFolder': 'Dossier local',
   'session.view': 'Affichage et filtres',
   'session.view.group': 'Regroupement',

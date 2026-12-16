@@ -4,7 +4,7 @@ import { GLASS_BARE } from '../design/Glass';
 import { ListMetrics, Metrics, RingMetrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { t } from '../store/L10n';
-import { folderLabel, folderSubtitle, folderSubtitleWithHost, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
+import { folderSubtitle, folderSubtitleWithHost, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { Composer } from '../components/Composer';
 import { Lead, LeadButton } from '../components/ChatBar';
@@ -98,27 +98,20 @@ export struct NewSession {
 
   /** Folders added by hand lead, then the user's order, then the folders sessions ran in */
   projects(): string[] {
-    const used = this.model.summaries.slice().sort((a: SessionSummary, b: SessionSummary) => b.updatedAt.localeCompare(a.updatedAt))
-      .map((s: SessionSummary) => s.cwd);
-    const out: string[] = [];
-    this.model.addedProjects.concat(this.model.projectOrder).concat(used).forEach((c: string) => {
-      if (c.length > 0 && !this.model.isChat(c) && !out.includes(c)) {
-        out.push(c);
-      }
-    });
-    return out;
+    return this.model.lists.projects();
   }
 
   /** The latest project unless asked otherwise; a chat when the computer has none */
   cwd(): string | undefined {
     if (this.picked) {
-      return this.pickedCwd;
+      return this.pickedCwd !== undefined ? this.model.lists.projectOf(this.pickedCwd) : undefined;
     }
     if (this.args.cwd === '') {
       return undefined;
     }
     const projects = this.projects();
-    return this.args.cwd ?? (projects.length > 0 ? projects[0] : undefined);
+    const raw = this.args.cwd ?? (projects.length > 0 ? projects[0] : undefined);
+    return raw !== undefined ? this.model.lists.projectOf(raw) : undefined;
   }
 
   others(): AgentInfo[] {
@@ -368,7 +361,7 @@ export struct NewSession {
         ForEach(this.folderPlaces().sections.find((s: SectionPlaces) => s.id === (this.folderLevel ?? '').substring(4))?.projects ?? [],
           (p: string) => {
             MenuRow({
-              text: folderLabel(p), subtitle: folderSubtitleWithHost(p), checked: p === this.cwd(),
+              text: this.model.lists.projectTitle(p), subtitle: folderSubtitleWithHost(p), checked: p === this.cwd(),
               icon: remoteAlias(p) === undefined ? 'folder' : 'globe', onTap: () => this.pickFolder(p)
             })
           }, (p: string) => p)
@@ -381,7 +374,7 @@ export struct NewSession {
         ForEach(this.folderLevel.length === 0 ? this.folderPlaces().local : (this.folderPlaces().byHost.get(this.folderLevel) ?? []),
           (p: string) => {
             MenuRow({
-              text: folderLabel(p), subtitle: folderSubtitle(p), checked: p === this.cwd(),
+              text: this.model.lists.projectTitle(p), subtitle: folderSubtitle(p), checked: p === this.cwd(),
               icon: (this.folderLevel ?? '').length === 0 ? 'folder' : 'globe', onTap: () => this.pickFolder(p)
             })
           }, (p: string) => p)

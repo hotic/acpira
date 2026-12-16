@@ -272,13 +272,14 @@ fun SessionListScreen(model: AppModel) {
     val pinPlace = lists.pinPlace
     val hits = lists.hits
     val sections = lists.sections
+    val projectMeta = lists.projectMeta
     val moreShown = lists.moreShown
     val chatRoot = model.chatRoot
     val byProject = viewMode == SessionListView.project && terms.isEmpty() && !archivedOnly
     val listedProjects = if (byProject) lists.listedProjects else emptyList()
     val openProjects = if (byProject) lists.openProjects else emptySet()
     val plan = remember(
-      sorted, archivedOnly, terms, hits, viewMode, pinPlace, listedProjects, sections, openProjects, moreShown, activeId, chatRoot, localeTag,
+      sorted, archivedOnly, terms, hits, viewMode, pinPlace, listedProjects, sections, projectMeta, openProjects, moreShown, activeId, chatRoot, localeTag,
     ) {
       buildListPlan(
         model = model, sorted = sorted, archivedOnly = archivedOnly, terms = terms, hits = hits,
@@ -405,11 +406,12 @@ private fun buildListPlan(
       hasAny = true
       val pinned = s.pinned == true
       if (pinned && topPins != null) topPins.add(s)
-      val cwd = s.cwd
-      if (chatEnabled && model.isChat(cwd)) {
+      val raw = s.cwd
+      if (chatEnabled && model.isChat(raw)) {
         if (pinned) chatPins?.add(s) else chatSessions?.add(s)
         continue
       }
+      val cwd = model.lists.projectOf(raw)
       if (cwd in openProjects) {
         if (pinned) {
           if (pinsInProject) openPins.getOrPut(cwd) { ArrayList() }.add(s)
@@ -805,7 +807,7 @@ private class ListScene(
    * already); a project goes before it over the header's upper half, after it anywhere lower in its group
    */
   private fun dropTarget(item: ListDragItem, cwd: String, section: String?, run: List<String>, upper: Boolean): ListDropTarget? = when (item) {
-    is ListDragItem.Session -> model.summary(item.id)?.takeIf { it.cwd != cwd }?.let { ListDropTarget.Project(cwd) }
+    is ListDragItem.Session -> model.summary(item.id)?.takeIf { lists.projectOf(it.cwd) != cwd }?.let { ListDropTarget.Project(cwd) }
     is ListDragItem.Project -> when {
       item.cwd == cwd -> null
       upper -> ListDropTarget.Slot(section, cwd)

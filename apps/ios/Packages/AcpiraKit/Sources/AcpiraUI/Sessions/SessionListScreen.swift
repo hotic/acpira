@@ -31,6 +31,8 @@ struct SessionListScreen: View {
   /// `-search TEXT` (the launch arguments' defaults domain) starts with a search typed, for screenshots of its hits
   @State private var query = UserDefaults.standard.string(forKey: "search") ?? ""
   @State private var renaming: SessionSummary?
+  /// The project open in the edit sheet (its primary folder)
+  @State private var editingProject: EditingProject?
   /// Creating or renaming a custom project section
   @State private var sectionPrompt: SectionPrompt?
   @State private var sectionName = ""
@@ -158,6 +160,20 @@ struct SessionListScreen: View {
     // Rows fade into the page as they scroll up under the bar's glass buttons
     .topFade()
     .sheet(item: $renaming) { s in RenameSheet(id: s.id, title: s.title).environment(model) }
+    .sheet(item: $editingProject) { target in
+      EditProjectSheet(
+        cwd: target.id,
+        meta: model.projectMeta[target.id],
+        onSave: { primary, name, extra in
+          withAnimation(Motion.ease) {
+            if primary != target.id, let shown = moreShown.removeValue(forKey: target.id) { moreShown[primary] = shown }
+            model.editProject(cwd: target.id, primary: primary, name: name, extra: extra)
+          }
+        },
+        onRemove: { withAnimation(Motion.ease) { model.removeProject(target.id) } }
+      )
+      .environment(model)
+    }
     .alert(sectionPrompt?.title ?? "", isPresented: Binding(get: { sectionPrompt != nil }, set: { if !$0 { sectionPrompt = nil } })) {
       TextField(text: $sectionName) { Text(web: t("session.section.untitled")) }
       Button(t("mobile.cancel"), role: .cancel) {}
@@ -224,8 +240,8 @@ struct SessionListScreen: View {
     var closedBuilders: [String: ProjectMarkBuilder] = [:]
     var pageable: [String: [SessionSummary]] = [:]
     for s in ordered {
-      let cwd = s.cwd
-      if trackChats && model.isChat(cwd) {
+      let raw = s.cwd
+      if trackChats && model.isChat(raw) {
         out.hasChats = true
         if s.pinned == true {
           if pinsInProject { out.chatPins.append(s) }
@@ -234,6 +250,7 @@ struct SessionListScreen: View {
         }
         continue
       }
+      let cwd = model.projectOf(raw)
       if openProjects.contains(cwd) {
         if s.pinned == true {
           if pinsInProject { out.pinsByCwd[cwd, default: []].append(s) }
@@ -347,7 +364,7 @@ struct SessionListScreen: View {
     // A group rather than a stack: the lazy list then builds a project's rows as they scroll in, not all of them on
     // any change (a project of hundreds hitched on every tap)
     Group {
-      ProjectHeader(cwd: cwd, first: firstProject == cwd, open: open, mark: open ? nil : buckets.closedMarks[cwd],
+      ProjectHeader(cwd: cwd, title: model.projectTitle(cwd), first: firstProject == cwd, open: open, mark: open ? nil : buckets.closedMarks[cwd],
                     host: model.host(of: cwd), sections: model.sections,
                     onToggle: {
                       if closeSwipe() { return }
@@ -357,6 +374,7 @@ struct SessionListScreen: View {
                         model.toggleOpen(cwd)
                       }
                     },
+                    onEdit: { editingProject = EditingProject(id: cwd) },
                     onMoveTop: { withAnimation(Motion.ease) { model.moveProjectToTop(cwd) } },
                     onRemove: { withAnimation(Motion.ease) { model.removeProject(cwd) } },
                     onNew: { show(.new(agent: nil, cwd: cwd)) },
@@ -364,7 +382,7 @@ struct SessionListScreen: View {
                     onNewSection: { sectionName = ""; sectionPrompt = .create(project: cwd) },
                     onCopyPath: { model.copyPath(cwd) })
       .listDrag(filing ? .project(cwd) : nil, onStart: { held = $0 }) {
-        ListDragPreview(title: projectName(cwd)) {
+        ListDragPreview(title: model.projectTitle(cwd)) {
           if model.host(of: cwd) != nil { RemoteFolderGlyph(open: false) } else { Icon(.folder) }
         }
       }
@@ -459,7 +477,7 @@ struct SessionListScreen: View {
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },
-        cwd: s.cwd, projects: projects, sections: model.sections, chat: model.isChat(s.cwd),
+        cwd: s.cwd, projects: projects, sections: model.sections, projectMeta: model.projectMeta, chat: model.isChat(s.cwd),
         move: { model.move(s.id, to: $0) },
         addFolder: { movingTo = s }))
     }
@@ -480,7 +498,7 @@ struct SessionListScreen: View {
   private func dropTarget(_ item: ListDragItem, over cwd: String, section: String?, run: [String], upper: Bool) -> ListDropTarget? {
     switch item {
     case .session(let id):
-      guard let s = model.summary(id), s.cwd != cwd else { return nil }
+      guard let s = model.summary(id), model.projectOf(s.cwd) != cwd else { return nil }
       return .project(cwd)
     case .project(let moving):
       guard moving != cwd else { return nil }
@@ -642,6 +660,9 @@ struct Caption: View {
       .padding(.bottom, Metrics.s1)
   }
 }
+
+/// Identifiable wrapper for the project edit sheet's primary folder
+private struct EditingProject: Identifiable { let id: String }
 
 func projectName(_ cwd: String) -> String {
   cwd.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? cwd

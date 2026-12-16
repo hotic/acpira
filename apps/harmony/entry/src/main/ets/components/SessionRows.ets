@@ -2,7 +2,7 @@ import { SessionSection, SessionSummary } from '../wire/Wire';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { currentLocale, t } from '../store/L10n';
-import { Pressing, projectName, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
+import { Pressing, remoteAlias, searchParts, sessionTimeSample } from '../store/SessionLogic';
 import { AgentMark, Lucide } from './Glyphs';
 import { StateMark } from './StateMark';
 import { SessionMenu } from './SessionMenu';
@@ -171,11 +171,13 @@ export struct SessionRowItem {
 export struct ProjectHeader {
   @Require @Param model: AppModel;
   @Param cwd: string = '';
+  @Param title: string = '';
   @Param open: boolean = false;
   @Param first: boolean = false;
   /** Precomputed most pressing state for a folded project; undefined when open or idle */
   @Param mark: Pressing | undefined = undefined;
   @Event onNew: (cwd: string) => void = () => {};
+  @Event onEdit: (cwd: string) => void = () => {};
   @Event onToggle: () => void = () => {};
 
   @Builder
@@ -183,6 +185,7 @@ export struct ProjectHeader {
     ProjectMenu({
       model: this.model, cwd: this.cwd, first: this.first,
       onNew: (cwd: string) => this.onNew(cwd),
+      onEdit: (cwd: string) => this.onEdit(cwd),
       onClose: () => this.getUIContext().getContextMenuController().close()
     })
   }
@@ -208,7 +211,7 @@ export struct ProjectHeader {
       .width(Metrics.rowMark)
       .margin({ right: Metrics.lead - Metrics.rowMark })
       Row({ space: ListMetrics.s1_5 }) {
-        Text(projectName(this.cwd))
+        Text(this.title.length > 0 ? this.title : this.model.lists.projectTitle(this.cwd))
           .fontSize(Type.text1)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.fg_strong'))
@@ -259,6 +262,7 @@ export struct ProjectMenu {
   @Param cwd: string = '';
   @Param first: boolean = false;
   @Event onNew: (cwd: string) => void = () => {};
+  @Event onEdit: (cwd: string) => void = () => {};
   @Event onClose: () => void = () => {};
   @Local sections: boolean = false;
 
@@ -276,6 +280,7 @@ export struct ProjectMenu {
       if (!this.sections) {
         MenuRow({ text: t('session.project.newSession'), icon: 'squarePen', tag: 'project.new', onTap: () => this.pick(() => this.onNew(this.cwd)) })
         MenuGap()
+        MenuRow({ text: t('session.project.edit'), icon: 'pencil', tag: 'project.edit', onTap: () => this.pick(() => this.onEdit(this.cwd)) })
         if (!this.first) {
           MenuRow({ text: t('mobile.project.moveTop'), icon: 'arrowUp', tag: 'project.top', onTap: () => this.pick(() => this.model.lists.moveProjectToTop(this.cwd)) })
         }

@@ -364,6 +364,8 @@ struct MoreSummary: Equatable {
 /// path, or takes it off the list (the desktop project menu, less revealing the folder on the computer)
 struct ProjectHeader: View {
   let cwd: String
+  /// Custom project name when set, else the primary folder's basename
+  var title: String?
   /// It leads the list already, so "move to top" is not offered
   let first: Bool
   let open: Bool
@@ -374,6 +376,7 @@ struct ProjectHeader: View {
   /// The desktop's sections; "Move to section" shows once there is one (they are made on the desktop)
   var sections: [SessionSection] = []
   var onToggle: () -> Void
+  var onEdit: () -> Void = {}
   var onMoveTop: () -> Void
   var onRemove: () -> Void
   var onNew: () -> Void
@@ -403,7 +406,7 @@ struct ProjectHeader: View {
         .frame(width: Metrics.rowMark)
         .frame(width: Metrics.lead, alignment: .leading)
         HStack(spacing: Metrics.s1_5) {
-          Text(web: projectName(cwd), paragraph: false).lineLimit(1).truncationMode(.tail)
+          Text(web: title ?? projectName(cwd), paragraph: false).lineLimit(1).truncationMode(.tail)
             .textStyle(TypeScale.field, weight: .semibold)
             .foregroundStyle(Palette.fgStrong)
           Icon(.chevronRight, size: Metrics.chevron, strokeWidth: 2).foregroundStyle(Palette.fg3)
@@ -433,6 +436,7 @@ struct ProjectHeader: View {
     .contextMenu {
       Section { Button(action: onNew) { MenuLabel(t("session.project.newSession"), symbol: "square.and.pencil") } }
       Section {
+        Button(action: onEdit) { MenuLabel(t("session.project.edit"), symbol: "pencil") }
         if !first { Button(action: onMoveTop) { MenuLabel(t("mobile.project.moveTop"), symbol: "arrow.up.to.line") } }
         sectionMenu
         Button(action: onCopyPath) { MenuLabel(t("session.project.copyPath"), symbol: "doc.on.doc") }

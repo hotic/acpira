@@ -264,7 +264,7 @@ fun AppModel.takeOver(id: String) {
 /** "Continue in a new session": the new-session screen preset to this agent and project, as the bar's new button */
 fun AppModel.continueNew(id: String) {
   val view = views[id] ?: return
-  push(Screen.New(agent = view.agent, cwd = view.cwd.takeUnless { isChat(it) }))
+  push(Screen.New(agent = view.agent, cwd = view.cwd.takeUnless { isChat(it) }?.let(lists::projectOf)))
 }
 
 /**

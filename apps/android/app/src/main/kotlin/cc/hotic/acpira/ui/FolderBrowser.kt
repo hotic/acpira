@@ -62,13 +62,24 @@ import cc.hotic.acpira.store.AppModel
  */
 @Composable
 fun AddProject(model: AppModel, open: Boolean, onClose: () -> Unit, onAdded: (String) -> Unit) {
-  val add: (String) -> Unit = { folder ->
+  PickFolder(model, open, onClose = onClose) { folder ->
     model.addProject(folder)
-    onAdded(folder.trim())
+    onAdded(folder)
+  }
+}
+
+/**
+ * Picks a folder on the engine's computer without registering it on the list yet (used by EditProjectScreen, where
+ * nothing reaches the engine until Save).
+ */
+@Composable
+fun PickFolder(model: AppModel, open: Boolean, onClose: () -> Unit, onPick: (String) -> Unit) {
+  val pick: (String) -> Unit = { folder ->
+    onPick(folder.trim())
     onClose()
   }
-  if (model.live && "localDir" in model.engineFeatures) FolderBrowser(model, open, onAdd = add, onClose = onClose)
-  else PathDialog(open, onAdd = add, onDismiss = onClose)
+  if (model.live && "localDir" in model.engineFeatures) FolderBrowser(model, open, onAdd = pick, onClose = onClose)
+  else PathDialog(open, onAdd = pick, onDismiss = onClose)
 }
 
 /**

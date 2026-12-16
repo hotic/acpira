@@ -12,7 +12,7 @@ import { ListHost, SessionLists } from './SessionLists';
 import { PrefKey, prefs, processLook } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
-import { arrangeAgents, isUnread, newestSummaries, projectName } from './SessionLogic';
+import { arrangeAgents, isUnread, newestSummaries } from './SessionLogic';
 import { ChatActions, ChatActionsHost } from './ChatActions';
 import { ComposerHost, ComposerState } from './ComposerState';
 import { PairingModel } from './PairingModel';
@@ -768,7 +768,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   /** The place a row names: its project, or the chats */
   placeName(cwd: string): string {
-    return this.isChat(cwd) ? t('session.group.chats') : projectName(cwd);
+    return this.isChat(cwd) ? t('session.group.chats') : this.lists.projectTitle(cwd);
   }
 
   /** Agents a new session can start on, in the user's order */
@@ -813,7 +813,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
   /** A folder picked by hand: first in the folder menus, and registered with the engine */
   addProject(cwd: string): void {
     const folder = cwd.trim();
-    if (folder.length === 0) {
+    if (folder.length === 0 || this.lists.projectOf(folder) !== folder) {
       return;
     }
     this.addedProjects = [folder].concat(this.addedProjects.filter((c: string) => c !== folder));

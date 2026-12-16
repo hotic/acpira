@@ -2,10 +2,10 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 import { picker, fileIo } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
-import { ListHostMsg, SessionCategories, SessionHit, SessionSection, SessionSummary, SessionView } from '../wire/Wire';
+import { ListHostMsg, ProjectMeta, SessionCategories, SessionHit, SessionSection, SessionSummary, SessionView } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
 import { t } from './L10n';
-import { exportFileName, exportJson, exportMarkdown, exportText, projectName, searchSnippet, searchTerms } from './SessionLogic';
+import { exportFileName, exportJson, exportMarkdown, exportText, folderLabel, searchSnippet, searchTerms } from './SessionLogic';
 import { PrefKey, prefs } from './Prefs';
 
 // The session list's state and the session actions its rows, its menus and the chat's "…" menu post (apps/ios
@@ -83,6 +83,8 @@ export class SessionLists {
   @Trace sections: SessionSection[] = [];
   /** Folders taken off the list, shared with every project shell on the machine */
   @Trace removedProjects: string[] = [];
+  /** What a project holds beyond its primary folder (SessionCategories.projectMeta): custom name and further folders */
+  @Trace projectMeta: Record<string, ProjectMeta> = {};
   /** The history search's content hits (id → snippet), for the query they answered */
   @Trace hits: Map<string, string> | undefined = undefined;
   @Trace hitsQuery: string = '';
@@ -126,7 +128,7 @@ export class SessionLists {
     if (this.opened !== undefined) {
       return this.opened;
     }
-    const first = this.host.summaries.length > 0 ? this.host.summaries[0].cwd : undefined;
+    const first = this.host.summaries.length > 0 ? this.projectOf(this.host.summaries[0].cwd) : undefined;
     return this.host.live || first === undefined ? [] : [first];
   }
 
@@ -169,6 +171,7 @@ export class SessionLists {
   follow(categories: SessionCategories): void {
     this.removedProjects = categories.removedProjects ?? [];
     this.sections = categories.sections ?? [];
+    this.projectMeta = categories.projectMeta ?? {};
   }
 
   receive(message: ListHostMsg): void {
@@ -214,11 +217,52 @@ export class SessionLists {
 
   // Projects
 
+  /**
+   * The project a folder belongs to: the one whose primary folder it is or that lists it as a further folder; else
+   * the folder stands for itself (sessionTree.ts `projectOf`)
+   */
+  projectOf(folder: string): string {
+    if (folder.length === 0) {
+      return folder;
+    }
+    const meta = this.projectMeta;
+    if (meta[folder] !== undefined) {
+      return folder;
+    }
+    const keys = Object.keys(meta);
+    for (let i: number = 0; i < keys.length; i++) {
+      const key = keys[i];
+      const extra = meta[key]?.extra;
+      if (extra !== undefined && extra.includes(folder)) {
+        return key;
+      }
+    }
+    return folder;
+  }
+
+  /** A project's display name: its custom name when set, else the primary folder's basename */
+  projectTitle(cwd: string): string {
+    const key = this.projectOf(cwd);
+    const custom = this.projectMeta[key]?.name;
+    if (custom !== undefined && custom.length > 0) {
+      return custom;
+    }
+    return folderLabel(key);
+  }
+
+  /** Every folder belonging to `cwd`'s project, the primary folder first */
+  projectFolders(cwd: string): string[] {
+    const key = this.projectOf(cwd);
+    const extra = (this.projectMeta[key]?.extra ?? []).filter((f: string) => f.length > 0 && f !== key);
+    return [key].concat(extra);
+  }
+
   // Cached single-pass project lists keyed by input references
   private projSummaries: SessionSummary[] | undefined = undefined;
   private projOrder: string[] | undefined = undefined;
   private projAdded: string[] | undefined = undefined;
   private projRemoved: string[] | undefined = undefined;
+  private projMeta: Record<string, ProjectMeta> | undefined = undefined;
   private projChatRoot: string | undefined = undefined;
   private cachedProjects: string[] = [];
   private cachedListedProjects: string[] = [];
@@ -228,24 +272,49 @@ export class SessionLists {
     const order = this.host.projectOrder;
     const added = this.host.addedProjects;
     const removed = this.removedProjects;
+    const meta = this.projectMeta;
     const chatRoot = this.host.chatRoot;
     if (this.projSummaries === summaries && this.projOrder === order && this.projAdded === added &&
-      this.projRemoved === removed && this.projChatRoot === chatRoot) {
+      this.projRemoved === removed && this.projMeta === meta && this.projChatRoot === chatRoot) {
       return;
     }
     this.projSummaries = summaries;
     this.projOrder = order;
     this.projAdded = added;
     this.projRemoved = removed;
+    this.projMeta = meta;
     this.projChatRoot = chatRoot;
 
+    const parentOf = new Map<string, string>();
+    const metaKeys = Object.keys(meta);
+    for (let i: number = 0; i < metaKeys.length; i++) {
+      const primary = metaKeys[i];
+      const extras = meta[primary]?.extra ?? [];
+      for (let j: number = 0; j < extras.length; j++) {
+        const f = extras[j];
+        if (f !== primary && !parentOf.has(f)) {
+          parentOf.set(f, primary);
+        }
+      }
+    }
+    const owner = (cwd: string): string => {
+      if (meta[cwd] !== undefined) {
+        return cwd;
+      }
+      return parentOf.get(cwd) ?? cwd;
+    };
+
     const removedSet = new Set<string>(removed);
-    const registered = order.concat(added);
+    const registered = order.concat(added).map((c: string) => owner(c));
     const registeredSet = new Set<string>(registered);
     const latest = new Map<string, string>();
     for (const s of summaries) {
-      const cwd = s.cwd;
-      if (cwd.length === 0 || removedSet.has(cwd) || this.host.isChat(cwd)) {
+      const raw = s.cwd;
+      if (raw.length === 0 || this.host.isChat(raw)) {
+        continue;
+      }
+      const cwd = owner(raw);
+      if (removedSet.has(cwd)) {
         continue;
       }
       const prev = latest.get(cwd);
@@ -262,7 +331,8 @@ export class SessionLists {
     const seenAll = new Set<string>();
     const allOut: string[] = [];
     const addAll = (items: string[]): void => {
-      for (const c of items) {
+      for (const raw of items) {
+        const c = owner(raw);
         if (c.length > 0 && !removedSet.has(c) && !this.host.isChat(c) && !seenAll.has(c)) {
           seenAll.add(c);
           allOut.push(c);
@@ -329,21 +399,151 @@ export class SessionLists {
     this.host.projectOrder = [cwd].concat(listed.filter((c: string) => c !== cwd));
   }
 
-  /** Takes a folder off the list (its sessions stay and a search still finds them); the toast puts it back */
+  /** Takes a project off the list (its sessions stay and a search still finds them); the toast puts it back */
   removeProject(cwd: string): void {
+    const previous = this.projectMeta[cwd];
+    const label = this.projectTitle(cwd);
     if (!this.host.postLive({ type: 'categoryOp', op: 'removeProject', cwd: cwd })) {
       this.host.projectOrder = this.host.projectOrder.filter((c: string) => c !== cwd);
-      if (!this.removedProjects.includes(cwd)) {
-        this.removedProjects = this.removedProjects.concat([cwd]);
+      const extra = previous?.extra ?? [];
+      const nextMeta: Record<string, ProjectMeta> = {};
+      const keys = Object.keys(this.projectMeta);
+      for (let i: number = 0; i < keys.length; i++) {
+        if (keys[i] !== cwd) {
+          nextMeta[keys[i]] = this.projectMeta[keys[i]];
+        }
       }
+      this.projectMeta = nextMeta;
+      const removed = this.removedProjects.slice();
+      [cwd].concat(extra).forEach((f: string) => {
+        if (f.length > 0 && !removed.includes(f)) {
+          removed.push(f);
+        }
+      });
+      this.removedProjects = removed;
+      this.sections = this.sections.map((s: SessionSection) => {
+        const next: SessionSection = {
+          id: s.id, name: s.name, projects: s.projects.filter((p: string) => p !== cwd), collapsed: s.collapsed
+        };
+        return next;
+      });
     }
-    const name = new Map<string, string>([['name', projectName(cwd)]]);
+    const name = new Map<string, string>([['name', label]]);
     this.toast(t('mobile.project.removed', name), t('common.undo'), () => {
-      this.host.addProject(cwd);
-      if (!this.host.live) {
-        this.removedProjects = this.removedProjects.filter((c: string) => c !== cwd);
+      if (previous !== undefined && ((previous.name !== undefined && previous.name.length > 0) || (previous.extra !== undefined && previous.extra.length > 0))) {
+        this.editProject(cwd, cwd, previous.name, previous.extra ?? []);
+      } else {
+        this.host.addProject(cwd);
+        if (!this.host.live) {
+          this.removedProjects = this.removedProjects.filter((c: string) => c !== cwd);
+        }
       }
     });
+  }
+
+  /** Edits a project's custom name, primary folder and further folders (categories.rs `edit_project`) */
+  editProject(cwd: string, primary: string, name: string | undefined, extra: string[]): void {
+    const trimmedPrimary = primary.trim();
+    const resolvedPrimary = trimmedPrimary.length > 0 ? trimmedPrimary : cwd;
+    if (resolvedPrimary.length === 0) {
+      return;
+    }
+    const trimmedName = name !== undefined ? name.trim() : '';
+    const cleanName: string | undefined = trimmedName.length > 0 ? trimmedName : undefined;
+    const folders: string[] = [resolvedPrimary];
+    for (let i: number = 0; i < extra.length; i++) {
+      const f = extra[i].trim();
+      if (f.length > 0 && !folders.includes(f)) {
+        folders.push(f);
+      }
+    }
+    const cleanExtra = folders.slice(1);
+    if (resolvedPrimary !== cwd && this.opened !== undefined && this.opened.includes(cwd)) {
+      this.opened = this.opened.filter((c: string) => c !== cwd).concat([resolvedPrimary]);
+    }
+    this.host.addedProjects = this.host.addedProjects.filter((c: string) => c === resolvedPrimary || !folders.includes(c));
+    if (this.host.postLive({
+      type: 'categoryOp', op: 'editProject', cwd: cwd, primary: resolvedPrimary, name: cleanName, extra: cleanExtra
+    })) {
+      return;
+    }
+    const nextMeta: Record<string, ProjectMeta> = {};
+    const oldKeys = Object.keys(this.projectMeta);
+    for (let i: number = 0; i < oldKeys.length; i++) {
+      const k = oldKeys[i];
+      if (k === cwd) {
+        continue;
+      }
+      const m = this.projectMeta[k];
+      const copy: ProjectMeta = { name: m.name, extra: m.extra !== undefined ? m.extra.slice() : undefined };
+      nextMeta[k] = copy;
+    }
+    let nextOrder = this.host.projectOrder.slice();
+    let nextSections = this.sections.slice();
+    for (let i: number = 0; i < folders.length; i++) {
+      const f = folders[i];
+      if (f === cwd) {
+        continue;
+      }
+      const own = nextMeta[f] !== undefined || nextOrder.includes(f);
+      if (own) {
+        nextOrder = nextOrder.filter((p: string) => p !== f);
+        nextSections = nextSections.map((s: SessionSection) => {
+          const updated: SessionSection = {
+            id: s.id, name: s.name, projects: s.projects.filter((p: string) => p !== f), collapsed: s.collapsed
+          };
+          return updated;
+        });
+      }
+      const curKeys = Object.keys(nextMeta);
+      for (let j: number = 0; j < curKeys.length; j++) {
+        const mk = curKeys[j];
+        if (mk === f) {
+          continue;
+        }
+        const entry = nextMeta[mk];
+        if (entry.extra !== undefined) {
+          const kept = entry.extra.filter((x: string) => x !== f);
+          entry.extra = kept.length > 0 ? kept : undefined;
+        }
+      }
+    }
+    const filteredMeta: Record<string, ProjectMeta> = {};
+    const keepKeys = Object.keys(nextMeta);
+    for (let i: number = 0; i < keepKeys.length; i++) {
+      const k = keepKeys[i];
+      if (k !== cwd && folders.includes(k)) {
+        continue;
+      }
+      const m = nextMeta[k];
+      if ((m.name !== undefined && m.name.length > 0) || (m.extra !== undefined && m.extra.length > 0)) {
+        filteredMeta[k] = m;
+      }
+    }
+    if (resolvedPrimary !== cwd) {
+      const at = nextOrder.indexOf(cwd);
+      if (at >= 0) {
+        nextOrder[at] = resolvedPrimary;
+      } else {
+        nextOrder.push(resolvedPrimary);
+      }
+      nextSections = nextSections.map((s: SessionSection) => {
+        const mapped: SessionSection = {
+          id: s.id, name: s.name, projects: s.projects.map((p: string) => p === cwd ? resolvedPrimary : p), collapsed: s.collapsed
+        };
+        return mapped;
+      });
+    } else if (!nextOrder.includes(resolvedPrimary)) {
+      nextOrder.push(resolvedPrimary);
+    }
+    this.removedProjects = this.removedProjects.filter((p: string) => !folders.includes(p));
+    if (cleanName !== undefined || cleanExtra.length > 0) {
+      const metaEntry: ProjectMeta = { name: cleanName, extra: cleanExtra.length > 0 ? cleanExtra : undefined };
+      filteredMeta[resolvedPrimary] = metaEntry;
+    }
+    this.host.projectOrder = nextOrder;
+    this.sections = nextSections;
+    this.projectMeta = filteredMeta;
   }
 
   /** Files a folder into a section at its end, or takes it out (`section` undefined) */
@@ -550,7 +750,7 @@ export class SessionLists {
         s.cwd = cwd;
       });
     }
-    const words = new Map<string, string>([['title', this.titleOf(id)], ['project', projectName(cwd)]]);
+    const words = new Map<string, string>([['title', this.titleOf(id)], ['project', this.projectTitle(cwd)]]);
     this.toast(t('session.movedTo', words));
   }
 

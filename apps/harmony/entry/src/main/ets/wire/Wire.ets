@@ -540,11 +540,18 @@ export interface SessionSection {
   collapsed?: boolean;
 }
 
+/** A project's own name and its folders besides the primary one (transcript.ts ProjectMeta) */
+export interface ProjectMeta {
+  name?: string;
+  extra?: string[];
+}
+
 /** transcript.ts SessionCategories: only the project shell's parts the phone reads */
 export interface SessionCategories {
   projects?: string[];
   removedProjects?: string[];
   sections?: SessionSection[];
+  projectMeta?: Record<string, ProjectMeta>;
 }
 
 /** settings.ts SettingsView: the fields the settings pages show */

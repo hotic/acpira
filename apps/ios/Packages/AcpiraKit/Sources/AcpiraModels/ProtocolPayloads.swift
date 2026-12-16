@@ -173,6 +173,17 @@ public struct SessionSection: Codable, Hashable, Sendable, Identifiable {
   }
 }
 
+/// A project's own name and its folders besides the primary one (transcript.ts ProjectMeta)
+public struct ProjectMeta: Codable, Hashable, Sendable {
+  public var name: String?
+  public var extra: [String]?
+
+  public init(name: String? = nil, extra: [String]? = nil) {
+    self.name = name
+    self.extra = extra
+  }
+}
+
 /// Every category in list order plus the project list's own state; shared by every window on the machine
 public struct SessionCategories: Codable, Hashable, Sendable {
   public var categories: [SessionCategory]
@@ -182,6 +193,18 @@ public struct SessionCategories: Codable, Hashable, Sendable {
   /// Folders taken off a project shell's list (their sessions stay)
   public var removedProjects: [String]?
   public var sections: [SessionSection]?
+  /// What a project holds beyond its primary folder: custom name and further folders
+  public var projectMeta: [String: ProjectMeta]?
+
+  public init(categories: [SessionCategory] = [], collapsedProjects: [String] = [], projects: [String]? = nil,
+              removedProjects: [String]? = nil, sections: [SessionSection]? = nil, projectMeta: [String: ProjectMeta]? = nil) {
+    self.categories = categories
+    self.collapsedProjects = collapsedProjects
+    self.projects = projects
+    self.removedProjects = removedProjects
+    self.sections = sections
+    self.projectMeta = projectMeta
+  }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -190,6 +213,7 @@ public struct SessionCategories: Codable, Hashable, Sendable {
     projects = try c.decodeIfPresent([String].self, forKey: .projects)
     removedProjects = try c.decodeIfPresent([String].self, forKey: .removedProjects)
     sections = try c.decodeIfPresent([SessionSection].self, forKey: .sections)
+    projectMeta = try c.decodeIfPresent([String: ProjectMeta].self, forKey: .projectMeta)
   }
 }
 
@@ -241,6 +265,8 @@ public enum CategoryOp: Codable, Hashable, Sendable {
   case addProject(cwd: String)
   /// Take a folder off the list; its sessions stay
   case removeProject(cwd: String)
+  /// Edit a project's custom name, primary folder and further folders
+  case editProject(cwd: String, primary: String, name: String? = nil, extra: [String])
   /// Move a folder before `before`, or to the end
   case reorderProject(cwd: String, before: String? = nil)
   case collapseProject(cwd: String, collapsed: Bool)
@@ -258,7 +284,7 @@ public enum CategoryOp: Codable, Hashable, Sendable {
 
   /// The `op` literals this build mirrors
   public static let ops = [
-    "addProject", "removeProject", "reorderProject", "collapseProject",
+    "addProject", "removeProject", "editProject", "reorderProject", "collapseProject",
     "createSection", "renameSection", "deleteSection", "collapseSection", "reorderSection", "setProjectSection",
   ]
 
@@ -267,6 +293,7 @@ public enum CategoryOp: Codable, Hashable, Sendable {
     switch self {
     case .addProject: "addProject"
     case .removeProject: "removeProject"
+    case .editProject: "editProject"
     case .reorderProject: "reorderProject"
     case .collapseProject: "collapseProject"
     case .createSection: "createSection"
@@ -279,7 +306,7 @@ public enum CategoryOp: Codable, Hashable, Sendable {
     }
   }
 
-  private enum Keys: String, CodingKey { case op, id, name, project, cwd, before, collapsed, section }
+  private enum Keys: String, CodingKey { case op, id, name, project, cwd, primary, extra, before, collapsed, section }
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: Keys.self)
     func cwd() throws -> String { try c.decode(String.self, forKey: .cwd) }
@@ -287,6 +314,10 @@ public enum CategoryOp: Codable, Hashable, Sendable {
     switch try c.decode(String.self, forKey: .op) {
     case "addProject": self = .addProject(cwd: try cwd())
     case "removeProject": self = .removeProject(cwd: try cwd())
+    case "editProject":
+      self = .editProject(cwd: try cwd(), primary: try c.decode(String.self, forKey: .primary),
+                          name: try c.decodeIfPresent(String.self, forKey: .name),
+                          extra: try c.decode([String].self, forKey: .extra))
     case "reorderProject": self = .reorderProject(cwd: try cwd(), before: try c.decodeIfPresent(String.self, forKey: .before))
     case "collapseProject": self = .collapseProject(cwd: try cwd(), collapsed: try c.decode(Bool.self, forKey: .collapsed))
     case "createSection":
@@ -308,6 +339,11 @@ public enum CategoryOp: Codable, Hashable, Sendable {
     switch self {
     case .addProject(let cwd), .removeProject(let cwd):
       try c.encode(cwd, forKey: .cwd)
+    case let .editProject(cwd, primary, name, extra):
+      try c.encode(cwd, forKey: .cwd)
+      try c.encode(primary, forKey: .primary)
+      try c.encodeIfPresent(name, forKey: .name)
+      try c.encode(extra, forKey: .extra)
     case let .reorderProject(cwd, before):
       try c.encode(cwd, forKey: .cwd)
       try c.encodeIfPresent(before, forKey: .before)

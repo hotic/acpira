@@ -22,6 +22,8 @@ import cc.hotic.acpira.model.ConnectionView
 import cc.hotic.acpira.model.ExportFormat
 import cc.hotic.acpira.model.HostMsg
 import cc.hotic.acpira.model.InitState
+import cc.hotic.acpira.model.ProjectMeta
+import cc.hotic.acpira.model.RemoteFolder
 import cc.hotic.acpira.model.SessionCategories
 import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.model.SessionState
@@ -92,6 +94,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   var sections by mutableStateOf<List<SessionSection>>(emptyList())
   /** Folders taken off the list, shared with every project shell on the machine */
   var removedProjects by mutableStateOf<List<String>>(emptyList())
+  /** What a project holds beyond its primary folder (SessionCategories.projectMeta): custom name and further folders */
+  var projectMeta by mutableStateOf<Map<String, ProjectMeta>>(emptyMap())
   /** The SSH hosts set up on the computer (HostMsg `connections`); empty until the engine answers */
   var connections by mutableStateOf<List<ConnectionView>>(emptyList())
   /** The history search's content hits, for the query they answered */
@@ -121,7 +125,7 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   private val titleWaits = HashMap<String, CompletableDeferred<SuggestedTitle>>()
 
   val openProjects: Set<String>
-    get() = opened ?: if (model.live) emptySet() else setOfNotNull(model.summaries.firstOrNull()?.cwd)
+    get() = opened ?: if (model.live) emptySet() else setOfNotNull(model.summaries.firstOrNull()?.cwd?.let(::projectOf))
 
   fun toggleOpen(cwd: String) {
     val now = openProjects
@@ -182,6 +186,7 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   fun follow(categories: SessionCategories) {
     removedProjects = categories.removedProjects.orEmpty()
     sections = categories.sections.orEmpty()
+    projectMeta = categories.projectMeta.orEmpty()
   }
 
   /** The list's messages AppModel does not handle itself */
@@ -208,6 +213,7 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     pending.putAll(from.pending)
     sections = from.sections
     removedProjects = from.removedProjects
+    projectMeta = from.projectMeta
     connections = from.connections
     hits = from.hits
     searchQuery = from.searchQuery
@@ -285,15 +291,56 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
   // Projects
 
   /**
+   * The project a folder belongs to: the one whose primary folder it is or that lists it as a further folder; else
+   * the folder stands for itself (sessionTree.ts `projectOf`)
+   */
+  fun projectOf(folder: String): String {
+    if (folder.isEmpty()) return folder
+    val meta = projectMeta
+    if (folder in meta) return folder
+    for ((key, m) in meta) if (m.extra?.contains(folder) == true) return key
+    return folder
+  }
+
+  /** A project's display name: its custom name when set, else the primary folder's basename */
+  fun projectTitle(cwd: String): String {
+    val key = projectOf(cwd)
+    val custom = projectMeta[key]?.name
+    if (!custom.isNullOrEmpty()) return custom
+    return projectName(RemoteFolder.parse(key)?.path ?: key)
+  }
+
+  /** Every folder belonging to [cwd]'s project, the primary folder first */
+  fun projectFolders(cwd: String): List<String> {
+    val key = projectOf(cwd)
+    val extra = projectMeta[key]?.extra.orEmpty().filter { it.isNotEmpty() && it != key }
+    return listOf(key) + extra
+  }
+
+  private fun ownerMap(meta: Map<String, ProjectMeta>): Map<String, String> {
+    if (meta.isEmpty()) return emptyMap()
+    val parentOf = HashMap<String, String>()
+    for ((primary, m) in meta) {
+      for (f in m.extra.orEmpty()) if (f != primary && f !in parentOf) parentOf[f] = primary
+    }
+    return parentOf
+  }
+
+  /**
    * Every known project for the folder menus, the latest first: folders added by hand, the ones sessions work in, then
    * the registered ones no session used yet
    */
   val projects: List<String> by derivedStateOf {
+    val meta = projectMeta
+    val parentOf = ownerMap(meta)
+    fun owner(cwd: String): String = if (cwd in meta) cwd else parentOf[cwd] ?: cwd
     val removed = removedProjects.toHashSet()
     val latest = HashMap<String, String>()
     for (s in model.summaries) {
-      val cwd = s.cwd
-      if (cwd.isEmpty() || cwd in removed || model.isChat(cwd)) continue
+      val raw = s.cwd
+      if (raw.isEmpty() || model.isChat(raw)) continue
+      val cwd = owner(raw)
+      if (cwd in removed) continue
       val prev = latest[cwd]
       if (prev == null || s.updatedAt > prev) latest[cwd] = s.updatedAt
     }
@@ -301,7 +348,8 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     val seen = HashSet<String>(model.addedProjects.size + used.size + model.projectOrder.size)
     val out = ArrayList<String>(used.size + model.projectOrder.size)
     fun addAll(items: List<String>) {
-      for (cwd in items) {
+      for (raw in items) {
+        val cwd = owner(raw)
         if (cwd.isNotEmpty() && cwd !in removed && !model.isChat(cwd) && seen.add(cwd)) out.add(cwd)
       }
     }
@@ -316,13 +364,18 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
    * session ran in, the latest first. Folders taken off the list stay off, and so does a host folder nobody added
    */
   val listedProjects: List<String> by derivedStateOf {
-    val registered = model.projectOrder + model.addedProjects
+    val meta = projectMeta
+    val parentOf = ownerMap(meta)
+    fun owner(cwd: String): String = if (cwd in meta) cwd else parentOf[cwd] ?: cwd
+    val registered = (model.projectOrder + model.addedProjects).map(::owner)
     val registeredSet = registered.toHashSet()
     val removed = removedProjects.toHashSet()
     val latest = HashMap<String, String>()
     for (s in model.summaries) {
-      val cwd = s.cwd
-      if (cwd.isEmpty() || cwd in removed || model.isChat(cwd)) continue
+      val raw = s.cwd
+      if (raw.isEmpty() || model.isChat(raw)) continue
+      val cwd = owner(raw)
+      if (cwd in removed) continue
       if (cwd.startsWith(SSH) && cwd !in registeredSet) continue
       val prev = latest[cwd]
       if (prev == null || s.updatedAt > prev) latest[cwd] = s.updatedAt
@@ -351,13 +404,77 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
     model.projectOrder = listOf(cwd) + model.projectOrder.filter { it != cwd }
   }
 
-  /** Takes a folder off the list (its sessions stay and still show in a search); the toast puts it back */
+  /** Takes a project off the list (its sessions stay and still show in a search); the toast puts it back */
   fun removeProject(cwd: String) {
+    val previous = projectMeta[cwd]
+    val label = projectTitle(cwd)
     if (!model.post(WebviewMsg.CategoryOp(CategoryOp.RemoveProject(cwd)))) {
       model.projectOrder = model.projectOrder.filter { it != cwd }
-      if (cwd !in removedProjects) removedProjects = removedProjects + cwd
+      val extra = previous?.extra.orEmpty()
+      projectMeta = projectMeta - cwd
+      val toRemove = (listOf(cwd) + extra).filter { it.isNotEmpty() }
+      removedProjects = (removedProjects + toRemove).distinct()
+      sections = sections.map { it.copy(projects = it.projects.filter { p -> p != cwd }) }
     }
-    toast(t("mobile.project.removed", "name" to projectName(cwd)), ToastAction(t("common.undo")) { addProject(cwd) })
+    toast(t("mobile.project.removed", "name" to label), ToastAction(t("common.undo")) {
+      if (previous != null && (!previous.name.isNullOrEmpty() || !previous.extra.isNullOrEmpty())) {
+        editProject(cwd, cwd, previous.name, previous.extra.orEmpty())
+      } else {
+        addProject(cwd)
+      }
+    })
+  }
+
+  /** Edits a project's custom name, primary folder and further folders (categories.rs `edit_project`) */
+  fun editProject(cwd: String, primary: String, name: String?, extra: List<String>) {
+    val resolvedPrimary = primary.trim().ifEmpty { cwd }
+    if (resolvedPrimary.isEmpty()) return
+    val cleanName = name?.trim()?.takeIf { it.isNotEmpty() }
+    val folders = ArrayList<String>(extra.size + 1)
+    folders.add(resolvedPrimary)
+    for (raw in extra) {
+      val f = raw.trim()
+      if (f.isNotEmpty() && f !in folders) folders.add(f)
+    }
+    val cleanExtra = folders.drop(1)
+    if (resolvedPrimary != cwd) {
+      val now = opened
+      if (now != null && cwd in now) opened = (now - cwd) + resolvedPrimary
+      moreShown[cwd]?.let { count -> moreShown = (moreShown - cwd) + (resolvedPrimary to count) }
+    }
+    model.addedProjects = model.addedProjects.filter { it == resolvedPrimary || it !in folders }
+    if (model.post(WebviewMsg.CategoryOp(CategoryOp.EditProject(cwd, resolvedPrimary, cleanName, cleanExtra)))) return
+    val nextMeta = projectMeta.toMutableMap()
+    nextMeta.remove(cwd)
+    var nextOrder = model.projectOrder.toMutableList()
+    var nextSections = sections
+    for (f in folders) {
+      if (f == cwd) continue
+      val own = nextMeta.remove(f) != null || f in nextOrder
+      if (own) {
+        nextOrder.removeAll { it == f }
+        nextSections = nextSections.map { it.copy(projects = it.projects.filter { p -> p != f }) }
+      }
+      for ((k, m) in nextMeta.entries.toList()) {
+        val kept = m.extra?.filter { it != f }
+        if (kept != m.extra) nextMeta[k] = m.copy(extra = kept?.takeIf { it.isNotEmpty() })
+      }
+    }
+    nextMeta.entries.retainAll { !it.value.name.isNullOrEmpty() || !it.value.extra.isNullOrEmpty() }
+    if (resolvedPrimary != cwd) {
+      val at = nextOrder.indexOf(cwd)
+      if (at >= 0) nextOrder[at] = resolvedPrimary else nextOrder.add(resolvedPrimary)
+      nextSections = nextSections.map { s -> s.copy(projects = s.projects.map { if (it == cwd) resolvedPrimary else it }) }
+    } else if (resolvedPrimary !in nextOrder) {
+      nextOrder.add(resolvedPrimary)
+    }
+    removedProjects = removedProjects.filter { it !in folders }
+    if (cleanName != null || cleanExtra.isNotEmpty()) {
+      nextMeta[resolvedPrimary] = ProjectMeta(name = cleanName, extra = cleanExtra.takeIf { it.isNotEmpty() })
+    }
+    model.projectOrder = nextOrder
+    sections = nextSections
+    projectMeta = nextMeta
   }
 
   /** A folder back on the list: AppModel's add, and the demo forgets it was removed */
@@ -536,7 +653,7 @@ class SessionLists(private val model: AppModel, private val context: Context, pr
       model.summaries = model.summaries.map { if (it.id == id) it.copy(cwd = cwd) else it }
       model.views[id]?.let { model.views[id] = it.copy(cwd = cwd) }
     }
-    toast(t("session.movedTo", "title" to titleOf(id), "project" to projectName(cwd)))
+    toast(t("session.movedTo", "title" to titleOf(id), "project" to projectTitle(cwd)))
   }
 
   /**

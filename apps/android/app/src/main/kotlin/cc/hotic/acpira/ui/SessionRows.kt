@@ -65,7 +65,6 @@ import cc.hotic.acpira.model.SessionState
 import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.Screen
-import cc.hotic.acpira.store.projectName
 
 /** A group's caption (置顶, 今天 …) */
 @Composable
@@ -205,7 +204,7 @@ internal fun ProjectHeader(
         .clickable(onClick = onToggle)
         .semantics { heading(); onLongClick(t("session.more")) { menu = true; true } }
         .listDrag(drag, ListDragItem.Project(cwd), onLongPress = { menu = true }, onLift = { menu = false }, onDrop = onDrop) {
-          ListDragPreview(projectName(cwd)) { if (host != null) RemoteFolderGlyph(false) else Lucide("folder", Palette.fg2) }
+          ListDragPreview(lists.projectTitle(cwd)) { if (host != null) RemoteFolderGlyph(false) else Lucide("folder", Palette.fg2) }
         }
         .padding(horizontal = Metrics.pad)
         .testTag("project:$cwd"),
@@ -219,7 +218,7 @@ internal fun ProjectHeader(
       }
       Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.s1_5)) {
         Text(
-          projectName(cwd), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine, fontWeight = FontWeight.SemiBold,
+          lists.projectTitle(cwd), color = Palette.fgStrong, fontSize = Type.field, lineHeight = Type.fieldLine, fontWeight = FontWeight.SemiBold,
           maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
         )
         Lucide("chevronRight", Palette.fg3, Modifier.rotate(turn), size = Metrics.chevron)
@@ -256,6 +255,7 @@ private fun ProjectMenu(model: AppModel, cwd: String, first: Boolean, expanded: 
       null -> {
         AppMenuItem(t("session.project.newSession"), onClick = { close(); model.open(Screen.New(cwd = cwd)) }, icon = { MenuGlyph("squarePen") }, modifier = Modifier.testTag("project.new"))
         AppMenuGap()
+        AppMenuItem(t("session.project.edit"), onClick = { close(); model.push(Screen.EditProject(cwd)) }, icon = { MenuGlyph("pencil") }, modifier = Modifier.testTag("project.edit"))
         if (!first) {
           AppMenuItem(t("mobile.project.moveTop"), onClick = { close(); lists.moveProjectToTop(cwd) }, icon = { MenuGlyph("arrowUp") }, modifier = Modifier.testTag("project.top"))
         }

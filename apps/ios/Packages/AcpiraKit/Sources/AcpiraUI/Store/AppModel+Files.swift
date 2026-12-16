@@ -92,7 +92,7 @@ extension AppModel {
       views[sessionId]?.cwd = cwd
     }
     let title = summaries.first { $0.id == sessionId }?.title ?? views[sessionId]?.title ?? ""
-    show(t("session.movedTo", ["title": title, "project": projectName(cwd)]), icon: .folderInput)
+    show(t("session.movedTo", ["title": title, "project": projectTitle(cwd)]), icon: .folderInput)
   }
 
   // MARK: - Demo

@@ -189,6 +189,7 @@ export const ru = {
   'session.project.foldersDesc': 'Сессии работают в основной папке, агенты получают и остальные',
   'session.project.addFolder': 'Добавить папку',
   'session.project.makePrimary': 'Сделать основной',
+  'session.project.primary': 'Основная',
   'session.project.localFolder': 'Локальная папка',
   'session.view': 'Вид и фильтры',
   'session.view.group': 'Группировка',

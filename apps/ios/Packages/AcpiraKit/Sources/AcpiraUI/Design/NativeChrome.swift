@@ -133,10 +133,11 @@ struct NativeSessionMenu: View {
       if !actions.cwd.isEmpty { copy.append(.action(t("session.copy.cwd"), "folder") { actions.copy(.cwd) }) }
       return copy
     })
-    if let move = actions.move, actions.addFolder != nil || actions.projects.contains(where: { $0 != actions.cwd }) {
+    let currentProject = NativeProjectMenu.projectOf(actions.cwd, meta: actions.projectMeta)
+    if let move = actions.move, actions.addFolder != nil || actions.projects.contains(where: { $0 != currentProject }) {
       edit.append(.menu(t("session.moveToProject"), "arrow.forward.folder") {
-        NativeProjectMenu(cwd: actions.cwd, recent: actions.projects, sections: actions.sections, chat: actions.chat,
-                          onSelect: { if $0 != actions.cwd { move($0) } }, onAdd: actions.addFolder).entries
+        NativeProjectMenu(cwd: currentProject, recent: actions.projects, sections: actions.sections, projectMeta: actions.projectMeta,
+                          chat: actions.chat, onSelect: { if $0 != currentProject { move($0) } }, onAdd: actions.addFolder).entries
       })
     }
     edit.append(.menu(t("session.export"), "square.and.arrow.up") {
@@ -175,6 +176,7 @@ struct NativeProjectMenu: View {
   let cwd: String
   let recent: [String]
   var sections: [SessionSection] = []
+  var projectMeta: [String: ProjectMeta] = [:]
   /// `cwd` is a chat's (or the draft is one): no folder is ticked, and the chat option is where offered
   var chat = false
   var onSelect: (String) -> Void
@@ -182,12 +184,21 @@ struct NativeProjectMenu: View {
   /// The new session's chat: a session in no project, ahead of the folders; nil where a session moves
   var onChat: (() -> Void)?
 
+  /// Maps a folder to its owning project's primary folder when `meta` groups it there
+  static func projectOf(_ folder: String, meta: [String: ProjectMeta]) -> String {
+    guard !folder.isEmpty else { return folder }
+    if meta[folder] != nil { return folder }
+    for (key, m) in meta where m.extra?.contains(folder) == true { return key }
+    return folder
+  }
+
   /// The folders the menu offers: custom sections first, then the remaining folders on this computer and each SSH host
-  static func grouped(cwd: String, recent: [String], chat: Bool, sections: [SessionSection] = [])
+  static func grouped(cwd: String, recent: [String], chat: Bool, sections: [SessionSection] = [], projectMeta: [String: ProjectMeta] = [:])
     -> (sections: [(section: SessionSection, projects: [String])], local: [String], remote: [String], hosts: [String])
   {
+    let own = projectOf(cwd, meta: projectMeta)
     var seen = Set<String>()
-    let folders = ((chat ? [] : [cwd]) + recent).filter { !$0.isEmpty && seen.insert($0).inserted }
+    let folders = ((chat ? [] : [own]) + recent.map { projectOf($0, meta: projectMeta) }).filter { !$0.isEmpty && seen.insert($0).inserted }
     let known = Set(folders)
     var filed = Set<String>()
     let runs: [(section: SessionSection, projects: [String])] = sections.compactMap { s in
@@ -219,7 +230,7 @@ struct NativeProjectMenu: View {
   var body: some View { SessionMenuItems(entries: entries) }
 
   var entries: [SessionMenuEntry] {
-    let (runs, local, remote, hosts) = Self.grouped(cwd: cwd, recent: recent, chat: chat, sections: sections)
+    let (runs, local, remote, hosts) = Self.grouped(cwd: cwd, recent: recent, chat: chat, sections: sections, projectMeta: projectMeta)
     var entries: [SessionMenuEntry] = []
     if let onChat {
       entries.append(.section([.choice(t("session.group.chats"), "bubble.left.and.bubble.right", selected: chat, perform: onChat)]))
@@ -248,9 +259,10 @@ struct NativeProjectMenu: View {
   }
 
   func projects(_ paths: [String], showHost: Bool) -> some View {
-    Picker(selection: Binding(get: { cwd }, set: { onSelect($0) })) {
+    let selected = Self.projectOf(cwd, meta: projectMeta)
+    return Picker(selection: Binding(get: { selected }, set: { onSelect($0) })) {
       ForEach(paths, id: \.self) { folder in
-        let item = Self.folderLabel(folder, showHost: showHost)
+        let item = Self.folderLabel(folder, showHost: showHost, projectMeta: projectMeta)
         Button {} label: {
           Text(verbatim: item.title)
           Text(verbatim: item.subtitle)
@@ -264,9 +276,11 @@ struct NativeProjectMenu: View {
     .pickerStyle(.inline)
   }
 
-  static func folderLabel(_ folder: String, showHost: Bool) -> (title: String, subtitle: String, symbol: String) {
+  static func folderLabel(_ folder: String, showHost: Bool, projectMeta: [String: ProjectMeta] = [:]) -> (title: String, subtitle: String, symbol: String) {
     let remote = RemoteFolder.parse(folder)
-    return (folderName(remote?.path ?? folder), subtitle(folder, showHost: showHost), remote == nil ? "folder" : "globe")
+    let custom = projectMeta[folder]?.name
+    let title = (custom?.isEmpty == false ? custom : nil) ?? folderName(remote?.path ?? folder)
+    return (title, subtitle(folder, showHost: showHost), remote == nil ? "folder" : "globe")
   }
 
   /// The title names the project and its menu names the machine (unless inside a custom section, where `showHost` adds
@@ -291,6 +305,7 @@ struct ProjectPopover: View {
   let cwd: String
   let recent: [String]
   var sections: [SessionSection] = []
+  var projectMeta: [String: ProjectMeta] = [:]
   var chat = false
   var onSelect: (String) -> Void
   var onAdd: (() -> Void)?
@@ -298,7 +313,7 @@ struct ProjectPopover: View {
   @State private var height = Metrics.popLg
 
   var body: some View {
-    let (runs, local, remote, hosts) = NativeProjectMenu.grouped(cwd: cwd, recent: recent, chat: chat, sections: sections)
+    let (runs, local, remote, hosts) = NativeProjectMenu.grouped(cwd: cwd, recent: recent, chat: chat, sections: sections, projectMeta: projectMeta)
     let list = VStack(alignment: .leading, spacing: 0) {
       if let onChat {
         row(t("session.group.chats"), symbol: "bubble.left.and.bubble.right", on: chat, action: onChat)
@@ -337,9 +352,9 @@ struct ProjectPopover: View {
   }
 
   private func folder(_ folder: String, showHost: Bool = false) -> some View {
-    let remote = RemoteFolder.parse(folder)
-    return row(folderName(remote?.path ?? folder), detail: NativeProjectMenu.subtitle(folder, showHost: showHost),
-               symbol: remote == nil ? "folder" : "globe", on: !chat && folder == cwd) { onSelect(folder) }
+    let item = NativeProjectMenu.folderLabel(folder, showHost: showHost, projectMeta: projectMeta)
+    let selected = NativeProjectMenu.projectOf(cwd, meta: projectMeta)
+    return row(item.title, detail: item.subtitle, symbol: item.symbol, on: !chat && folder == selected) { onSelect(folder) }
   }
 
   private func row(_ title: String, detail: String? = nil, symbol: String, on: Bool = false,

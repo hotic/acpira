@@ -5,6 +5,7 @@ import { SessionList } from './SessionList';
 import { ChatPage } from './ChatPage';
 import { NewArgs, NewSession } from './NewSession';
 import { AgentSettingsPage, ComingPage, DeveloperPage, SettingsPage, SettingsRoutes, StepsPage } from './Settings';
+import { EditProjectPage } from './EditProject';
 import { UsagePage } from './Usage';
 import { WelcomeFlow } from './Welcome';
 import { ChatBarActions, Lead } from '../components/ChatBar';
@@ -68,7 +69,7 @@ export struct Root {
   @Monitor('model.newSessionAsked')
   onNewSessionAsked(): void {
     const view = this.model.view;
-    const cwd = view === undefined || this.model.isChat(view.cwd) ? undefined : view.cwd;
+    const cwd = view === undefined || this.model.isChat(view.cwd) ? undefined : this.model.lists.projectOf(view.cwd);
     this.newSession(view?.agent, cwd);
   }
 
@@ -268,6 +269,12 @@ export struct Root {
       }
       .hideTitleBar(true)
       .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'editProject') {
+      NavDestination() {
+        EditProjectPage({ model: this.model, cwd: (param as Route).id, onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.form_page'))
     } else if (name === 'computers' && this.model.pairing !== undefined) {
       NavDestination() {
         ComputersPage({
@@ -342,6 +349,7 @@ export struct Root {
               openId: this.wide ? this.model.openId : undefined,
               onOpen: (id: string) => this.open(id),
               onNew: (cwd: string | undefined) => this.newSession(undefined, cwd),
+              onEditProject: (cwd: string) => this.push('editProject', cwd),
               onSettings: () => this.push('settings', ''),
               onComputers: () => this.push('computers', ''),
               onHide: () => {

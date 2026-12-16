@@ -2,7 +2,7 @@ import { AgentInfo, SessionSummary } from '../wire/Wire';
 import { AppModel } from '../store/AppModel';
 import { forkTargetsOf, lastForkableTurn } from '../store/ChatActions';
 import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
-import { folderLabel, folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
+import { folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
 import { t } from '../store/L10n';
 import { MenuBack, MenuCard, MenuGap, MenuRow } from './Menu';
 import { confirmDestructive, openTextPrompt, PromptArgs } from './Dialogs';
@@ -64,6 +64,10 @@ export struct SessionMenu {
     return this.model.heldView(this.sessionId)?.cwd ?? this.summary()?.cwd ?? '';
   }
 
+  projectCwd(): string {
+    return this.model.lists.projectOf(this.cwd());
+  }
+
   forkAgent(): string {
     return this.model.heldView(this.sessionId)?.agent ?? this.summary()?.agent ?? '';
   }
@@ -85,7 +89,7 @@ export struct SessionMenu {
   /** The folders the session can move to: its own first unless it is a chat, then the known projects */
   places(): Places {
     const cwd = this.cwd();
-    const own: string[] = this.model.isChat(cwd) ? [] : [cwd];
+    const own: string[] = this.model.isChat(cwd) ? [] : [this.projectCwd()];
     return Places.of(own.concat(this.model.lists.projects()), this.model.lists.sections);
   }
 
@@ -311,13 +315,13 @@ export struct SessionMenu {
     MenuGap()
     ForEach(this.places().sections.find((s: SectionPlaces) => s.id === secId)?.projects ?? [], (p: string) => {
       MenuRow({
-        text: folderLabel(p),
+        text: this.model.lists.projectTitle(p),
         subtitle: folderSubtitleWithHost(p),
-        checked: !this.model.isChat(this.cwd()) && p === this.cwd(),
+        checked: !this.model.isChat(this.cwd()) && p === this.projectCwd(),
         icon: remoteAlias(p) === undefined ? 'folder' : 'globe',
         tag: `menu.move.to:${p}`,
         onTap: () => this.pick(() => {
-          if (p !== this.cwd()) {
+          if (p !== this.projectCwd()) {
             this.model.lists.move(this.sessionId, p);
           }
         })
@@ -337,13 +341,13 @@ export struct SessionMenu {
     MenuGap()
     ForEach(host.length === 0 ? this.places().local : (this.places().byHost.get(host) ?? []), (p: string) => {
       MenuRow({
-        text: folderLabel(p),
+        text: this.model.lists.projectTitle(p),
         subtitle: folderSubtitle(p),
-        checked: !this.model.isChat(this.cwd()) && p === this.cwd(),
+        checked: !this.model.isChat(this.cwd()) && p === this.projectCwd(),
         icon: host.length === 0 ? 'folder' : 'globe',
         tag: `menu.move.to:${p}`,
         onTap: () => this.pick(() => {
-          if (p !== this.cwd()) {
+          if (p !== this.projectCwd()) {
             this.model.lists.move(this.sessionId, p);
           }
         })

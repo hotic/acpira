@@ -52,7 +52,8 @@ struct NewSessionScreen: View {
               .transition(.opacity)
           }
           NewSessionHero(agent: agent, cwd: draft.cwd, agents: model.agents,
-                         recent: model.projects, sections: model.sections, chat: model.startsChat(draft.cwd), onAgent: pickAgent,
+                         recent: model.projects, sections: model.sections, projectMeta: model.projectMeta,
+                         chat: model.startsChat(draft.cwd), onAgent: pickAgent,
                          onProject: { form.session.cwd = $0 }, onAdd: { model.addProject($0); form.session.cwd = $0 },
                          // An empty folder is a chat (AppModel.startsChat); offered where the engine keeps chats
                          onChat: model.chatRoot == nil ? nil : { form.session.cwd = "" }, ring: $ring, aside: picking)
@@ -247,6 +248,7 @@ struct NewSessionHero: View {
   var agents: [AgentInfo] = []
   var recent: [String] = []
   var sections: [SessionSection] = []
+  var projectMeta: [String: ProjectMeta] = [:]
   /// The session starts as a chat, in no project: the capsule says so instead of a folder
   var chat = false
   var onAgent: (AgentId) -> Void = { _ in }
@@ -304,7 +306,7 @@ struct NewSessionHero: View {
       Button { folders = true } label: { capsule }
         .buttonStyle(.plain)
         .popover(isPresented: $folders) {
-          ProjectPopover(cwd: cwd, recent: recent, sections: sections, chat: chat,
+          ProjectPopover(cwd: cwd, recent: recent, sections: sections, projectMeta: projectMeta, chat: chat,
                          onSelect: { folders = false; onProject($0) },
                          onAdd: { folders = false; adding = true },
                          onChat: onChat.map { chosen in { folders = false; chosen() } })
@@ -318,8 +320,8 @@ struct NewSessionHero: View {
         }
     } else {
       Menu {
-        NativeProjectMenu(cwd: cwd, recent: recent, sections: sections, chat: chat, onSelect: onProject, onAdd: { adding = true },
-                          onChat: onChat)
+        NativeProjectMenu(cwd: cwd, recent: recent, sections: sections, projectMeta: projectMeta, chat: chat,
+                          onSelect: onProject, onAdd: { adding = true }, onChat: onChat)
       } label: { capsule }
       .menuStyle(.button)
       // Keep local before remote and Add last, even when the system opens the menu upward.
@@ -332,9 +334,12 @@ struct NewSessionHero: View {
   }
 
   private var capsule: some View {
-    HStack(spacing: Metrics.s1_5) {
+    let key = NativeProjectMenu.projectOf(cwd, meta: projectMeta)
+    let custom = projectMeta[key]?.name
+    let title = (custom?.isEmpty == false ? custom : nil) ?? folderName(RemoteFolder.parse(key)?.path ?? key)
+    return HStack(spacing: Metrics.s1_5) {
       Icon(chat ? .messagesSquare : .folder, size: Metrics.icon)
-      Text(web: chat ? t("session.group.chats") : folderName(cwd), paragraph: false).textStyle(TypeScale.text2)
+      Text(web: chat ? t("session.group.chats") : title, paragraph: false).textStyle(TypeScale.text2)
     }
     .foregroundStyle(Palette.fg2)
     .padding(.horizontal, Metrics.s3)

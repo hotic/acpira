@@ -233,11 +233,29 @@ impl SessionManager {
 
   pub async fn category_op(&self, op: &CategoryOp) -> Result<()> {
     // A folder on an SSH host is listed in its one canonical spelling, so two spellings never make two projects
+    let canonical = |cwd: &str| -> Result<String> {
+      if !acpira_shared::remote::is_remote_folder(cwd) {
+        return Ok(cwd.to_owned());
+      }
+      acpira_shared::remote::parse_remote_folder(cwd).map(|f| f.uri()).ok_or_else(|| anyhow!(tp("host.folderMissing", &[("folder", cwd)])))
+    };
     let normalized;
     let op = match op {
       CategoryOp::AddProject { cwd } if acpira_shared::remote::is_remote_folder(cwd) => {
-        let canonical = acpira_shared::remote::parse_remote_folder(cwd).map(|f| f.uri()).ok_or_else(|| anyhow!(tp("host.folderMissing", &[("folder", cwd)])))?;
-        normalized = CategoryOp::AddProject { cwd: canonical };
+        normalized = CategoryOp::AddProject { cwd: canonical(cwd)? };
+        &normalized
+      }
+      CategoryOp::EditProject { cwd, primary, name, extra }
+        if acpira_shared::remote::is_remote_folder(cwd)
+          || acpira_shared::remote::is_remote_folder(primary)
+          || extra.iter().any(|f| acpira_shared::remote::is_remote_folder(f)) =>
+      {
+        normalized = CategoryOp::EditProject {
+          cwd: canonical(cwd)?,
+          primary: canonical(primary)?,
+          name: name.clone(),
+          extra: extra.iter().map(|f| canonical(f)).collect::<Result<Vec<_>>>()?,
+        };
         &normalized
       }
       other => other,

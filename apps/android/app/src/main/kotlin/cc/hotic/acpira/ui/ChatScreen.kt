@@ -402,7 +402,7 @@ fun ChatScreen(model: AppModel, id: String) {
           LeadButton("chat.back") { model.pop() }
         },
         actions = {
-          IconButton(onClick = { model.push(Screen.New(agent = agent, cwd = view?.cwd?.takeUnless { model.isChat(it) })) }, modifier = Modifier.testTag("chat.new")) {
+          IconButton(onClick = { model.push(Screen.New(agent = agent, cwd = view?.cwd?.takeUnless { model.isChat(it) }?.let(model.lists::projectOf))) }, modifier = Modifier.testTag("chat.new")) {
             Lucide("squarePen", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("session.new"))
           }
           // The session's "…" menu, shared with the list's rows (ui/SessionMenu.kt)

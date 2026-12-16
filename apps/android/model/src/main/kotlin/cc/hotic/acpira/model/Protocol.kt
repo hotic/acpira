@@ -36,6 +36,10 @@ data class SessionCategory(val id: String, val name: String = "", val cwd: Strin
 @Serializable
 data class SessionSection(val id: String, val name: String = "", val projects: List<String> = emptyList(), val collapsed: Boolean? = null)
 
+/** A project's own name and its folders besides the primary one (transcript.ts ProjectMeta) */
+@Serializable
+data class ProjectMeta(val name: String? = null, val extra: List<String>? = null)
+
 /** Every category in list order plus the project list's own state; shared by every window on the machine */
 @Serializable
 data class SessionCategories(
@@ -45,6 +49,8 @@ data class SessionCategories(
   val projects: List<String>? = null,
   val removedProjects: List<String>? = null,
   val sections: List<SessionSection>? = null,
+  /** What a project holds beyond its primary folder: custom name and further folders */
+  val projectMeta: Map<String, ProjectMeta>? = null,
 )
 
 /** A cross-harness subagent from the settings (subagents.ts SubagentPersona): summoned through `ask_agent` or `@name` */
@@ -227,6 +233,8 @@ sealed interface CategoryOp {
   data class AddProject(val cwd: String) : CategoryOp
   /** Take a folder off the list; its sessions stay */
   data class RemoveProject(val cwd: String) : CategoryOp
+  /** Edit a project's custom name, primary folder and further folders */
+  data class EditProject(val cwd: String, val primary: String, val name: String? = null, val extra: List<String>) : CategoryOp
   /** Move a folder before `before`, or to the end */
   data class ReorderProject(val cwd: String, val before: String? = null) : CategoryOp
   data class CollapseProject(val cwd: String, val collapsed: Boolean) : CategoryOp
@@ -245,6 +253,7 @@ sealed interface CategoryOp {
     get() = when (this) {
       is AddProject -> "addProject"
       is RemoveProject -> "removeProject"
+      is EditProject -> "editProject"
       is ReorderProject -> "reorderProject"
       is CollapseProject -> "collapseProject"
       is CreateSection -> "createSection"
@@ -261,6 +270,12 @@ sealed interface CategoryOp {
     when (this) {
       is AddProject -> into.put("cwd", cwd)
       is RemoveProject -> into.put("cwd", cwd)
+      is EditProject -> {
+        into.put("cwd", cwd)
+        into.put("primary", primary)
+        into.opt("name", name)
+        into.put("extra", buildJsonArray { extra.forEach { add(it) } })
+      }
       is ReorderProject -> { into.put("cwd", cwd); into.opt("before", before) }
       is CollapseProject -> { into.put("cwd", cwd); into.put("collapsed", collapsed) }
       is CreateSection -> { into.put("id", id); into.put("name", name); into.opt("project", project) }
@@ -275,7 +290,7 @@ sealed interface CategoryOp {
   companion object {
     /** The `op` literals this build sends */
     val ops = listOf(
-      "addProject", "removeProject", "reorderProject", "collapseProject",
+      "addProject", "removeProject", "editProject", "reorderProject", "collapseProject",
       "createSection", "renameSection", "deleteSection", "collapseSection", "reorderSection", "setProjectSection",
     )
   }

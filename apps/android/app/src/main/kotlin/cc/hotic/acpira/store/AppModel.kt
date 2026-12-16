@@ -70,6 +70,8 @@ sealed interface Screen {
   data object Steps : Screen
   /** Settings → Usage: usage across every session */
   data object Usage : Screen
+  /** Edit a project's custom name, primary folder and extra folders */
+  data class EditProject(val cwd: String) : Screen
   /** The built-in agent's model sources, a source's form (id null: a new one; error: why it opened) and its add-model page */
   data object Providers : Screen
   data class ProviderForm(val id: String?, val error: String? = null) : Screen
@@ -383,12 +385,7 @@ class AppModel(
 
   fun placeName(cwd: String): String {
     if (isChat(cwd)) return t("session.group.chats")
-    var end = cwd.length
-    while (end > 0 && (cwd[end - 1] == '/' || cwd[end - 1] == '\\')) end--
-    if (end == 0) return cwd
-    var start = end - 1
-    while (start >= 0 && cwd[start] != '/' && cwd[start] != '\\') start--
-    return cwd.substring(start + 1, end)
+    return lists.projectTitle(cwd)
   }
 
   // Navigation
@@ -796,7 +793,7 @@ class AppModel(
    */
   fun addProject(path: String) {
     val folder = path.trim()
-    if (folder.isEmpty()) return
+    if (folder.isEmpty() || lists.projectOf(folder) != folder) return
     addedProjects = listOf(folder) + addedProjects.filter { it != folder }
     if (!post(WebviewMsg.AddProject(folder)) && folder !in projectOrder) projectOrder = projectOrder + folder
   }

@@ -139,6 +139,8 @@ final class AppModel {
   /// off the list (`removedProjects`), shared with every project shell on the machine
   var projectOrder: [String] = [] { didSet { projectCacheGen &+= 1 } }
   var removedProjects: [String] = [] { didSet { projectCacheGen &+= 1 } }
+  /// What a project holds beyond its primary folder (SessionCategories.projectMeta): a custom name and further folders
+  var projectMeta: [String: ProjectMeta] = [:] { didSet { projectCacheGen &+= 1 } }
   /// The desktop app's sections ("Work", "Personal"), each holding whole projects in its own order; the by-project
   /// view lists them as the desktop does. Made and filled on the desktop only
   var sections: [SessionSection] = []

@@ -1,4 +1,4 @@
-import { SessionSection, SessionSummary } from '../wire/Wire';
+import { ProjectMeta, SessionSection, SessionSummary } from '../wire/Wire';
 import { GLASS_BAR, GLASS_PILL } from '../design/Glass';
 import { ListMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
@@ -86,6 +86,7 @@ export struct SessionList {
   @Event onOpen: (id: string) => void = () => {};
   /** A new session, in `cwd` when given ('' a chat) */
   @Event onNew: (cwd: string | undefined) => void = () => {};
+  @Event onEditProject: (cwd: string) => void = () => {};
   @Event onSettings: () => void = () => {};
   @Event onHide: () => void = () => {};
   /** The paired computers page, from the bar's computer name */
@@ -111,6 +112,7 @@ export struct SessionList {
   private entrySource: LazyDataSource<ListEntry> = new LazyDataSource<ListEntry>();
   private rowMemo: WeakMap<SessionSummary, RowMemo> = new WeakMap<SessionSummary, RowMemo>();
   private rowContext: string = '';
+  private rowMeta: Record<string, ProjectMeta> | undefined = undefined;
 
   aboutToAppear(): void {
     if (this.initialQuery.length > 0) {
@@ -166,9 +168,10 @@ export struct SessionList {
     const pinsInProject: boolean = byProject && lists.pinPlace === 'project';
     const activeId: string | undefined = this.sidebar ? this.openId : undefined;
     const rowContext: string = `${locale}\u0000${model.chatRoot ?? ''}`;
-    if (rowContext !== this.rowContext) {
-      // Place labels depend on the locale and on which folder is the chats root.
+    if (rowContext !== this.rowContext || lists.projectMeta !== this.rowMeta) {
+      // Place labels depend on the locale, the chats root and custom project names.
       this.rowContext = rowContext;
+      this.rowMeta = lists.projectMeta;
       this.rowMemo = new WeakMap<SessionSummary, RowMemo>();
     }
     const memo: WeakMap<SessionSummary, RowMemo> = this.rowMemo;
@@ -231,8 +234,8 @@ export struct SessionList {
         if (pinned && !pinsInProject) {
           topPins.push(s);
         }
-        const cwd = s.cwd;
-        if (chatEnabled && model.isChat(cwd)) {
+        const raw = s.cwd;
+        if (chatEnabled && model.isChat(raw)) {
           if (pinned) {
             if (pinsInProject) {
               chatPins.push(s);
@@ -242,6 +245,7 @@ export struct SessionList {
           }
           continue;
         }
+        const cwd = lists.projectOf(raw);
         if (openSet.has(cwd)) {
           if (pinned) {
             if (pinsInProject) {
@@ -283,13 +287,15 @@ export struct SessionList {
       const firstProject = listedProjects.length > 0 ? listedProjects[0] : '';
       const project = (cwd: string): void => {
         const open = openSet.has(cwd);
+        const title = lists.projectTitle(cwd);
         const head = new ListEntry();
         head.kind = 'project';
         head.cwd = cwd;
+        head.text = title;
         head.open = open;
         head.first = firstProject === cwd;
         head.mark = open ? undefined : foldedMarks.get(cwd)?.build();
-        head.key = `project:${cwd}:${open}:${head.first}:${head.mark?.state ?? ''}:${head.mark?.unread === true}`;
+        head.key = `project:${cwd}:${title}:${open}:${head.first}:${head.mark?.state ?? ''}:${head.mark?.unread === true}`;
         out.push(head);
         if (!open) {
           return;
@@ -747,8 +753,9 @@ export struct SessionList {
         .padding({ left: Metrics.pad, right: Metrics.pad })
     } else if (e.kind === 'project') {
       ProjectHeader({
-        model: this.model, cwd: e.cwd, open: e.open, first: e.first, mark: e.mark,
+        model: this.model, cwd: e.cwd, title: e.text, open: e.open, first: e.first, mark: e.mark,
         onNew: (cwd: string) => this.onNew(cwd),
+        onEdit: (cwd: string) => this.onEditProject(cwd),
         onToggle: () => {
           // Reopening starts at the latest few, as on desktop.
           if (!e.open && this.moreShown.has(e.cwd)) {

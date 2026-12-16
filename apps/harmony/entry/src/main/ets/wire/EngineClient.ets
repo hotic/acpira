@@ -44,6 +44,8 @@ export interface WebviewMsg {
   op?: string;
   name?: string;
   project?: string;
+  primary?: string;
+  extra?: string[];
   collapsed?: boolean;
   before?: string;
   section?: string;

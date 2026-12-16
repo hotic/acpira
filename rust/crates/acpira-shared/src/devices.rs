@@ -577,6 +577,7 @@ mod tests {
   fn paired_devices_can_add_projects_and_models_but_not_agent_wide_switches() {
     assert!(allowed(json!({ "type": "localDir", "seq": 1 })));
     assert!(allowed(json!({ "type": "localDir", "path": "~/code", "seq": 2 })));
+    assert!(allowed(json!({ "type": "categoryOp", "op": "editProject", "cwd": "/a", "primary": "/b", "name": "Both", "extra": ["/a"] })));
     assert!(allowed(json!({ "type": "providers" })));
     assert!(allowed(json!({ "type": "providerProbe", "id": "p", "probe": { "kind": "local" } })));
     let source = json!({ "id": "", "name": "Gateway", "preset": "custom", "format": "openai-chat", "baseUrl": "https://x/v1",

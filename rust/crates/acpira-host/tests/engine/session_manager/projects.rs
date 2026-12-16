@@ -372,3 +372,25 @@ async fn a_project_of_two_folders_hands_each_session_the_other_folder() {
   assert_eq!(projects_of(&m), json!([app]));
   m.dispose().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edit_project_normalizes_remote_folder_uris() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = folder(dir.path(), "home");
+  let local = folder(dir.path(), "app");
+  let m = Mgr::new(&dir.path().join("sessions"), Opts::with_agents(json!({}), "fake").cwd(&home).projects());
+  m.init().await;
+  m.handle(json!({ "type": "categoryOp", "op": "addProject", "cwd": local })).await;
+  m.handle(json!({
+    "type": "categoryOp",
+    "op": "editProject",
+    "cwd": local,
+    "primary": "ssh://box/srv/app/",
+    "name": "Remote",
+    "extra": [local, "ssh://box/srv/web//"]
+  })).await;
+  until(|| projects_of(&m) == json!(["ssh://box/srv/app"]), 5000).await;
+  let cats = serde_json::to_value(m.m.categories()).unwrap();
+  assert_eq!(cats["projectMeta"]["ssh://box/srv/app"]["extra"], json!([local, "ssh://box/srv/web"]));
+  m.dispose().await;
+}

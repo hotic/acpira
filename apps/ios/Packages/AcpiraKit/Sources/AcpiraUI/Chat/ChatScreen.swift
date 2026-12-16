@@ -198,6 +198,7 @@ struct ChatScreen: View {
     actions.cwd = session.cwd
     actions.projects = model.projects
     actions.sections = model.sections
+    actions.projectMeta = model.projectMeta
     actions.chat = model.isChat(session.cwd)
     return actions
   }
@@ -209,7 +210,7 @@ struct ChatScreen: View {
       back: { if !model.path.isEmpty { model.path.removeLast() } },
       new: {
         guard let session = model.views[id] else { return }
-        model.push(.new(agent: session.agent, cwd: session.cwd))
+        model.push(.new(agent: session.agent, cwd: model.projectOf(session.cwd)))
       },
       account: { accountOpen = true },
       pin: { model.togglePin(id) },
@@ -314,6 +315,7 @@ struct HeaderActions {
   var cwd = ""
   var projects: [String] = []
   var sections: [SessionSection] = []
+  var projectMeta: [String: ProjectMeta] = [:]
   /// The session is a chat: its own folder is no project to tick in the move menu
   var chat = false
   var move: ((String) -> Void)?
