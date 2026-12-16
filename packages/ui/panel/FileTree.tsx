@@ -5,7 +5,7 @@ import { parseRemoteFolder } from '@acpira/shared/remote';
 import { AtSign, ChevronRight, ChevronsDownUp, Copy, CopySlash, Crosshair, Download, FilePlus, Folder, FolderOpen, FolderPlus, FolderSearch, FolderTree, Pencil, Plus, RotateCw, Search, SquareArrowOutUpRight, SquareTerminal, Trash2, X } from 'lucide-react';
 import type { MsgKey } from '@acpira/shared/i18n/core';
 import { t, useLocale } from '../i18n';
-import { IconButton } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
 import { OptionContent } from '../ui/Panel';
 import { StableText } from '../ui/StableText';
@@ -275,12 +275,6 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
   if (!listing || (listing.failedSession !== undefined && listing.failedSession !== ctx.sessionId)) return creating;
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
-    if (!dir && !listing.error && ctx.emptyChat !== 'panel') return (
-      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(createRow, !solo && 'pl-2', solo ? 'text-fg-2' : 'text-fg-3', 'hover:text-fg-1 [&>.row-lead]:text-inherit')}
-        lead={<Plus strokeWidth={1.5} className="size-icon" />}>
-        <span className="truncate">{t('panel.menu.newFile')}</span>
-      </Row>
-    );
     // A failed read is a row too: what went wrong beside the glyph that reads it again. The
     // engine's own message can outrun the column, so the title carries all of it
     if (listing.error) {
@@ -292,12 +286,18 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
         </Row>
       );
     }
-    // The root's own line starts where its section's label does. A folder's starts where its entries' names would: on
-    // their glyphs' column it lined up with nothing, between the folder's own glyph and its name
+    // Empty subfolders stay quiet when expanded (VS Code style): the open chevron and folder icon speak for themselves
+    if (dir) return null;
+    // Empty root matches SCM's centered empty pane so switching tabs keeps one visual grammar
     return (
-      <div className={cn('flex min-h-row items-center gap-1.5 text-3 text-fg-3', !dir && 'pl-0.5')} style={dir ? stylesAt(depth).row : undefined}>
-        {dir && <span aria-hidden className="w-icon shrink-0" />}
-        {t(!dir ? 'panel.chatEmpty' : 'panel.emptyFolder')}
+      <div data-empty-root className="flex flex-1 flex-col items-center justify-center gap-gap px-pad pb-12 text-center text-3 text-fg-3">
+        <span aria-hidden className="opacity-60"><FolderOpen strokeWidth={1.5} className="size-5" /></span>
+        <span>{t(ctx.emptyChat ? 'panel.chatEmpty' : 'panel.emptyFolder')}</span>
+        {ctx.emptyChat !== 'panel' && (
+          <Button size="sm" variant="secondary" onClick={ctx.actions.create}>
+            <Plus strokeWidth={1.5} className="size-icon" />{t('panel.menu.newFile')}
+          </Button>
+        )}
       </div>
     );
   }
@@ -752,6 +752,7 @@ export function FileTree(p: FileTreeProps) {
   const root = dirs[''];
   const bare = !query && (root ? !root.entries.length : chat && p.explorer);
   const emptyChat = chat && bare && !root?.error ? (p.explorer ? 'explorer' : 'panel') : undefined;
+  const emptyPane = bare && !root?.error && !editing;
   const ctx: BranchCtx = { dirs, sessionId: p.sessionId, expanded, seen, mark: p.mark, active: revealed ?? p.active, query: q, actions, emptyChat, menu: menuOpen ? menu?.path || undefined : undefined, editing };
 
   return (
@@ -763,7 +764,7 @@ export function FileTree(p: FileTreeProps) {
           sections and the rows share its edge lines, and the filter starts at the tab's top there (--tree-top). No rule under it, a stuck folder
           draws its own edge once the tree scrolls */}
       {/* The filter keeps the system's menu: only the project's own rows are entries */}
-      <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
+      {!emptyPane && <div onContextMenu={e => e.stopPropagation()} className="flex shrink-0 items-center pt-[var(--tree-top,var(--gap))] pb-gap-half pl-[var(--tree-lead,var(--spacing-gap))] pr-[var(--tree-trail,var(--spacing-gap))]">
         {!bare && <label className="flex h-ctl min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-chip px-2 text-2 focus-within:border-line-strong">
           <Search strokeWidth={1.5} className="size-3.5 shrink-0 text-fg-3" />
           <input value={query} onChange={e => setQuery(e.target.value)} placeholder={t('panel.filter')} spellCheck={false}
@@ -771,9 +772,9 @@ export function FileTree(p: FileTreeProps) {
             className="min-w-0 flex-1 border-0 bg-transparent text-2 text-fg-1 outline-none placeholder:text-fg-3" />
           {query && <button type="button" onClick={() => setQuery('')} aria-label={t('panel.clear')} title={t('panel.clear')} className="text-fg-3 hover:text-fg-1"><X strokeWidth={1.5} className="size-3.5" /></button>}
         </label>}
-      </div>
+      </div>}
       {/* Its actions end on the fills' edge: the last one stands over the rows' marks */}
-      {emptyChat !== 'explorer' && <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))] pr-0')}>
+      {!emptyPane && emptyChat !== 'explorer' && <div className={cn(SECTION, 'mr-[var(--tree-trail,var(--spacing-gap-half))] ml-[var(--tree-lead,var(--spacing-gap-half))] pr-0')}>
         {/* Titled for what it holds: the folder's own name is the window's, the project row's and the tab's business, and
             a chat's is a date and random */}
         <span className="truncate">{t(chat ? 'panel.chatFiles' : 'panel.tree')}</span>
@@ -785,7 +786,7 @@ export function FileTree(p: FileTreeProps) {
         </span>}
       </div>}
       <div data-fade-host className="list-fade relative z-0 flex min-h-0 flex-1 flex-col">
-        <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="scroll-thin scroll-stable relative z-0 min-h-0 flex-1 overflow-x-hidden pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))] pr-[max(0px,calc(var(--tree-trail,var(--spacing-gap-half))-var(--scrollbar-thin)))]">
+        <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className={cn('scroll-thin scroll-stable relative z-0 min-h-0 flex-1 overflow-x-hidden pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))] pr-[max(0px,calc(var(--tree-trail,var(--spacing-gap-half))-var(--scrollbar-thin)))]', emptyPane && 'flex flex-col')}>
           {matches
             ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center pl-0.5 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
             : <Branch dir="" depth={0} ctx={ctx} />}
