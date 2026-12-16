@@ -389,7 +389,7 @@ fun ImageResults(block: ToolCallBlock, grouped: Boolean = false) {
       if (widget != null && session != null) {
         val loader = media.loader
         androidx.compose.runtime.key(widget.uriOrBlob) {
-          WidgetBlock(title = block.target) {
+          WidgetBlock(title = block.target, cacheKey = widget.uriOrBlob) {
             val blob = loader.blobName(session, widget.blob, widget.uri) ?: throw MediaLoader.Failure("not staged")
             loader.text(session, blob)
           }

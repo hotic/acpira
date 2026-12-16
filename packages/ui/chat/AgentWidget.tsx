@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileCode } from 'lucide-react';
 import type { ToolCallBlock } from '@acpira/shared/transcript';
 import { toolWidget } from '@acpira/shared/imageTools';
@@ -6,8 +6,10 @@ import { useAppearance } from '../appearance';
 import { useTheme } from '../look';
 import { t, useLocale } from '../i18n';
 import { cn } from '../ui/cn';
+import { QuietEntranceContext } from '../ui/Row';
 import { BlobUrlContext, OpenToolFileContext, WidgetPromptContext, parseFileLink } from '../markdown/fileLinks';
 import { useShownBlob } from '../markdown/stagedBlob';
+import { FollowContext } from './useBottomFollow';
 import { WIDGET_MESSAGE, WIDGET_PROMPT_MAX, buildWidgetDoc, pageNonce, readWidgetTheme, type WidgetPageMsg } from './widgetDoc';
 
 // An HTML widget an agent showed with Acpira's `show_widget`: its page runs in a sandboxed srcdoc frame (see
@@ -16,15 +18,60 @@ import { WIDGET_MESSAGE, WIDGET_PROMPT_MAX, buildWidgetDoc, pageNonce, readWidge
 
 // Tailwind's browser build is its own chunk, fetched by the first widget
 let tailwind: Promise<string> | undefined;
-const loadTailwind = () => tailwind ??= import('./widgetRuntime').then(m => m.tailwind);
+let tailwindText: string | undefined;
+const loadTailwind = () => tailwind ??= import('./widgetRuntime').then(m => (tailwindText = m.tailwind));
 let nonce: string | undefined;
 
 // The frames' windows: the page's own message handlers drop anything they send (a widget could otherwise forge a host message)
 const frames = new WeakSet<object>();
 export const isWidgetFrame = (source: MessageEventSource | null): boolean => !!source && frames.has(source);
 
-// The last height each widget reported, by blob: a remount (the process fold closing, a session switch) takes its place at once
-const heights = new Map<string, number>();
+const HEIGHTS_KEY = 'acpira.widgetHeights';
+const HEIGHTS_CAP = 200;
+const HTML_CACHE_CAP = 32;
+
+function loadHeights(): Map<string, number> {
+  const map = new Map<string, number>();
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(HEIGHTS_KEY) : null;
+    if (!raw) return map;
+    for (const [k, v] of Object.entries(JSON.parse(raw) as Record<string, unknown>)) {
+      if (typeof v === 'number' && v > 0) map.set(k, v);
+    }
+  } catch {}
+  return map;
+}
+
+// The last height each widget reported, by blob (mirrored to sessionStorage so reloads and session switches hold their place at once)
+const heights = loadHeights();
+
+function rememberHeight(blob: string, h: number) {
+  if (heights.get(blob) === h) return;
+  heights.delete(blob);
+  heights.set(blob, h);
+  while (heights.size > HEIGHTS_CAP) {
+    const oldest = heights.keys().next().value;
+    if (oldest === undefined) break;
+    heights.delete(oldest);
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(HEIGHTS_KEY, JSON.stringify(Object.fromEntries(heights)));
+    }
+  } catch {}
+}
+
+// Recently fetched widget HTML by content-hashed blob, so switching back to a visited session mounts synchronously
+const htmlCache = new Map<string, string>();
+
+function rememberHtml(blob: string, html: string) {
+  htmlCache.delete(blob);
+  htmlCache.set(blob, html);
+  if (htmlCache.size > HTML_CACHE_CAP) {
+    const oldest = htmlCache.keys().next().value;
+    if (oldest !== undefined) htmlCache.delete(oldest);
+  }
+}
 
 // The shortest gap between two prompts of one widget: a double click or a handler bound twice sends once
 const PROMPT_GAP_MS = 1000;
@@ -44,10 +91,11 @@ async function fetchText(url: string): Promise<string> {
 export const ShownWidget = memo(function ShownWidget({ block }: { block: ToolCallBlock }) {
   // memo keeps a row from rendering again; the locale context still reaches it after a language change
   useLocale();
+  const quiet = useContext(QuietEntranceContext);
   const widget = toolWidget(block);
   const blob = useShownBlob(widget?.blob, widget?.uri);
   if (!widget) return null;
-  if (blob === undefined) return <div aria-busy data-share-widget className="h-widget-placeholder w-full animate-pulse rounded-md bg-chip" />;
+  if (blob === undefined) return <div aria-busy data-share-widget className={cn('h-widget-placeholder w-full rounded-md bg-chip', !quiet.current && 'animate-pulse')} />;
   // The host could not read the file (gone, or the host is unreachable): said in place of the frame
   if (blob === null) return <div role="status" className="text-3 text-fg-3">{t('panel.error.media')}</div>;
   return <AgentWidget blob={blob} uri={widget.uri} title={block.target} />;
@@ -57,35 +105,53 @@ function AgentWidget({ blob, uri, title }: { blob: string; uri?: string; title?:
   const blobUrl = useContext(BlobUrlContext);
   const openFile = useContext(OpenToolFileContext);
   const sendPrompt = useContext(WidgetPromptContext);
+  const follow = useContext(FollowContext);
+  const quietEntrance = useContext(QuietEntranceContext);
   const appearance = useAppearance();
   const dark = useTheme() === 'dark';
   const root = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement | null>(null);
-  const [near, setNear] = useState(false);
+  const [quiet] = useState(() => quietEntrance.current || heights.has(blob));
+  const [near, setNear] = useState(() => htmlCache.has(blob) && tailwindText !== undefined);
   const [doc, setDoc] = useState<string>();
   const [failed, setFailed] = useState(false);
   const [height, setHeight] = useState(() => heights.get(blob));
   // The frame fades in on its first report after mounting, a remembered height only holds its place until then
   const [ready, setReady] = useState(false);
+  const readyRef = useRef(false);
+  const heightRef = useRef(height);
+  heightRef.current = height;
   const darkNow = useRef(dark);
   darkNow.current = dark;
   const file = uri ? parseFileLink(uri) : undefined;
   const name = file?.path.split(/[\\/]/).pop() ?? title ?? '';
 
+  useLayoutEffect(() => {
+    const cached = htmlCache.get(blob);
+    if (!near || cached === undefined || tailwindText === undefined || !root.current) return;
+    setDoc(buildWidgetDoc(cached, { nonce: nonce ??= pageNonce(), tailwind: tailwindText, theme: readWidgetTheme(root.current, darkNow.current) }));
+  }, [near, blob]);
+
   useEffect(() => {
+    if (near) return;
     const element = root.current;
     if (!element) return;
+    const scroller = element.closest('[data-thread]');
     const observer = new IntersectionObserver(entries => {
       if (entries.some(e => e.isIntersecting)) { setNear(true); observer.disconnect(); }
-    }, { rootMargin: '50% 0px' });
+    }, { root: scroller, rootMargin: '50% 0px' });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [near]);
 
   useEffect(() => {
     if (!near || !blobUrl) return;
+    if (htmlCache.has(blob) && tailwindText !== undefined) return;
     let alive = true;
-    Promise.all([fetchText(blobUrl(blob)), loadTailwind()]).then(([html, tw]) => {
+    const htmlPromise = htmlCache.has(blob)
+      ? Promise.resolve(htmlCache.get(blob)!)
+      : fetchText(blobUrl(blob)).then(html => { rememberHtml(blob, html); return html; });
+    Promise.all([htmlPromise, loadTailwind()]).then(([html, tw]) => {
       if (!alive || !root.current) return;
       setDoc(buildWidgetDoc(html, { nonce: nonce ??= pageNonce(), tailwind: tw, theme: readWidgetTheme(root.current, darkNow.current) }));
     }, () => { if (alive) setFailed(true); });
@@ -116,13 +182,17 @@ function AgentWidget({ blob, uri, title }: { blob: string; uri?: string; title?:
         return;
       }
       if (data?.[WIDGET_MESSAGE] !== 'height' || typeof data.height !== 'number' || !(data.height > 0)) return;
-      heights.set(blob, data.height);
+      // First real height replacing the placeholder (or stale width's remembered height) anchors what the reader is viewing
+      if (!readyRef.current && data.height !== heightRef.current) follow?.rewrap();
+      readyRef.current = true;
+      heightRef.current = data.height;
+      rememberHeight(blob, data.height);
       setHeight(data.height);
       setReady(true);
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [blob, sendPrompt]);
+  }, [blob, sendPrompt, follow]);
 
   const attach = useCallback((el: HTMLIFrameElement | null) => {
     frame.current = el;
@@ -140,7 +210,7 @@ function AgentWidget({ blob, uri, title }: { blob: string; uri?: string; title?:
     // `data-share-widget`: a reply screenshot swaps the frame for the snapshot the page draws of itself, or leaves the
     // widget out when none comes back; `data-share-keep` keeps it with the reply's body (shareCapture.ts)
     <div ref={root} data-share-widget data-share-keep className="relative w-full min-w-0">
-      {!ready && <div aria-hidden data-share-skip className={cn('absolute inset-0 rounded-md bg-chip', appearance.motion !== 'none' && 'animate-pulse')} />}
+      {!ready && (!quiet || height === undefined) && <div aria-hidden data-share-skip className={cn('absolute inset-0 rounded-md bg-chip', !quiet && appearance.motion !== 'none' && 'animate-pulse')} />}
       {doc ? (
         <iframe
           ref={attach}
@@ -148,12 +218,13 @@ function AgentWidget({ blob, uri, title }: { blob: string; uri?: string; title?:
           sandbox="allow-scripts"
           srcDoc={doc}
           title={title || name}
-          className={cn('relative block max-h-widget w-full border-0 bg-transparent transition-opacity duration-(--dur-open) ease-out',
+          className={cn('relative block max-h-widget-max w-full border-0 bg-transparent',
+            !quiet && 'transition-opacity duration-(--dur-open) ease-out',
             height === undefined && 'h-widget-placeholder', !ready && 'opacity-0')}
           // The frame's own colour scheme matches the page inside, or Chromium paints an opaque canvas behind it
           style={{ height, colorScheme: dark ? 'dark' : 'light' }}
         />
-      ) : <div className={cn('max-h-widget', height === undefined && 'h-widget-placeholder')} style={{ height }} />}
+      ) : <div className={cn('max-h-widget-max', height === undefined && 'h-widget-placeholder')} style={{ height }} />}
     </div>
   );
 }

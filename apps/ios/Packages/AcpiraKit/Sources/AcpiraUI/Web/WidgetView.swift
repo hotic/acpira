@@ -37,9 +37,59 @@ struct WidgetFitState: Equatable {
   var expandable = false
 }
 
+/// Remembers measured widget layouts and recent raw HTML across cell reuse and session switches (AgentWidget.tsx)
+@MainActor private enum WidgetLayoutMemory {
+  struct Layout {
+    var height: CGFloat
+    var fit: WidgetFitState
+  }
+
+  private static let layoutCap = 128
+  private static let htmlCap = 24
+  private static var layoutOrder: [String] = []
+  private static var layouts: [String: Layout] = [:]
+  private static var htmlOrder: [String] = []
+  private static var htmlByKey: [String: String] = [:]
+
+  static func layout(_ key: String?) -> Layout? {
+    guard let key, !key.isEmpty else { return nil }
+    return layouts[key]
+  }
+
+  static func setLayout(_ key: String?, height: CGFloat, fit: WidgetFitState) {
+    guard let key, !key.isEmpty, height > 0 else { return }
+    if layouts[key] == nil {
+      if layoutOrder.count >= layoutCap, let oldest = layoutOrder.first {
+        layoutOrder.removeFirst()
+        layouts.removeValue(forKey: oldest)
+      }
+      layoutOrder.append(key)
+    }
+    layouts[key] = Layout(height: height, fit: fit)
+  }
+
+  static func html(_ key: String?) -> String? {
+    guard let key, !key.isEmpty else { return nil }
+    return htmlByKey[key]
+  }
+
+  static func setHtml(_ key: String?, _ text: String) {
+    guard let key, !key.isEmpty else { return }
+    if htmlByKey[key] == nil {
+      if htmlOrder.count >= htmlCap, let oldest = htmlOrder.first {
+        htmlOrder.removeFirst()
+        htmlByKey.removeValue(forKey: oldest)
+      }
+      htmlOrder.append(key)
+    }
+    htmlByKey[key] = text
+  }
+}
+
 /// The widget of a completed show_widget row: its HTML read through `load` (the session's blob store)
 struct WidgetBlock: View {
   var title: String? = nil
+  var cacheKey: String? = nil
   /// The blob's HTML; the caller knows where blobs come from (a development engine's HTTP, a paired computer's wire)
   let load: () async throws -> String
   @Environment(\.colorScheme) private var scheme
@@ -49,29 +99,61 @@ struct WidgetBlock: View {
   @State private var page: String?
   @State private var failed = false
   /// The page's own height; the room held until it reports one, so the row does not open from nothing
-  @State private var height: CGFloat = Metrics.widgetPlaceholder
-  @State private var fit = WidgetFitState()
+  @State private var height: CGFloat
+  @State private var fit: WidgetFitState
   @State private var fitEnabled = true
   @State private var expanded = false
 
+  init(title: String? = nil, cacheKey: String? = nil, load: @escaping () async throws -> String) {
+    self.title = title
+    self.cacheKey = cacheKey
+    self.load = load
+    let remembered = WidgetLayoutMemory.layout(cacheKey)
+    _height = State(initialValue: remembered?.height ?? Metrics.widgetPlaceholder)
+    _fit = State(initialValue: remembered?.fit ?? WidgetFitState())
+  }
+
   private var showControls: Bool { fit.expandable || height > Metrics.widgetMax }
 
+  private var heightBinding: Binding<CGFloat> {
+    Binding(
+      get: { height },
+      set: { next in
+        height = next
+        WidgetLayoutMemory.setLayout(cacheKey, height: next, fit: fit)
+      }
+    )
+  }
+
+  private var fitBinding: Binding<WidgetFitState> {
+    Binding(
+      get: { fit },
+      set: { next in
+        fit = next
+        if WidgetLayoutMemory.layout(cacheKey) != nil {
+          WidgetLayoutMemory.setLayout(cacheKey, height: height, fit: next)
+        }
+      }
+    )
+  }
+
   var body: some View {
+    let builtPage = page ?? WidgetLayoutMemory.html(cacheKey).map { WidgetDoc.build($0, dark: scheme == .dark) }
     Group {
       #if canImport(UIKit)
-      if let page {
+      if let builtPage {
         VStack(alignment: .trailing, spacing: Metrics.s1) {
           if showControls {
             WidgetControls(fit: fit, fitEnabled: $fitEnabled, onExpand: { expanded = true })
           }
           // Capped like the desktop's frame: a taller page scrolls inside itself
-          WidgetWebView(html: page, dark: scheme == .dark, height: $height, scrolls: height > Metrics.widgetMax,
-                        fit: fitEnabled, fitState: $fit,
+          WidgetWebView(html: builtPage, dark: scheme == .dark, height: heightBinding, scrolls: height > Metrics.widgetMax,
+                        fit: fitEnabled, fitState: fitBinding,
                         onPrompt: canSend ? { Haptics.play(.send); actions.send($0, []) } : nil)
             .frame(height: min(height, Metrics.widgetMax))
         }
         .modifier(WidgetExpandCover(open: $expanded) {
-          WidgetFullscreenSheet(title: title, html: page, dark: scheme == .dark, initialFit: fitEnabled,
+          WidgetFullscreenSheet(title: title, html: builtPage, dark: scheme == .dark, initialFit: fitEnabled,
                                 onPrompt: canSend ? { Haptics.play(.send); actions.send($0, []); expanded = false } : nil,
                                 onClose: { expanded = false })
         })
@@ -87,9 +169,14 @@ struct WidgetBlock: View {
     }
     .task {
       guard page == nil else { return }
+      if let cached = WidgetLayoutMemory.html(cacheKey) {
+        page = WidgetDoc.build(cached, dark: scheme == .dark)
+        return
+      }
       // The blob is written while the row completes, so the first read can miss it (AgentWidget.tsx fetchText)
       for attempt in 0..<5 {
         if let text = try? await load() {
+          WidgetLayoutMemory.setHtml(cacheKey, text)
           page = WidgetDoc.build(text, dark: scheme == .dark)
           return
         }

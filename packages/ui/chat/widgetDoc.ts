@@ -52,6 +52,8 @@ ${COLOR_NAMES.map(n => `  --color-${n}: var(--${n});`).join('\n')}
 export interface WidgetTheme {
   vars: Record<string, string>;
   dark: boolean;
+  // Inline height cap (--widget-max) in CSS px; root vertical scrolling stays off below it so a transient scrollbar cannot re-wrap the page
+  maxHeight?: number;
 }
 
 // Messages between the frame and the page. The frame only accepts the page's (`event.source === parent`), the page only
@@ -122,7 +124,7 @@ const BOOTSTRAP = `(function () {
         }
       }
     }
-    if (restyled) report();
+    if (restyled) schedule();
   }).observe(document, { childList: true, subtree: true, attributes: true });
   // Models often style a widget like a standalone page (<body class="p-3">), which indents cards inside a transparent
   // frame off the thread column. Zero out oversized (> 4 px) outer padding / margin on a transparent, borderless body
@@ -141,14 +143,35 @@ const BOOTSTRAP = `(function () {
       if (parseFloat(cs['margin' + s]) > 4) b.style.setProperty('margin-' + k, '0px', 'important');
     }
   }
-  var last = 0;
+  var maxH = 900, last = 0, scrolling = false, raf = 0;
+  function setScroll(on) {
+    if (on === scrolling) return;
+    scrolling = on;
+    document.documentElement.toggleAttribute('data-acpira-scroll', on);
+  }
   function report() {
     trimBody();
-    var h = Math.ceil(document.documentElement.getBoundingClientRect().height);
+    var de = document.documentElement;
+    if (!de) return;
+    var h = Math.ceil(de.getBoundingClientRect().height);
+    if (!scrolling && h > maxH) {
+      setScroll(true);
+      h = Math.ceil(de.getBoundingClientRect().height);
+    } else if (scrolling && h <= maxH) {
+      setScroll(false);
+      var unwrapped = Math.ceil(de.getBoundingClientRect().height);
+      if (unwrapped > maxH) {
+        setScroll(true);
+        h = Math.ceil(de.getBoundingClientRect().height);
+      } else {
+        h = unwrapped;
+      }
+    }
     if (h !== last) { last = h; parent.postMessage({ [KEY]: 'height', height: h }, '*'); }
   }
   function theme(t) {
     var root = document.documentElement;
+    if (t.maxHeight > 0) maxH = t.maxHeight;
     for (var name in t.vars) root.style.setProperty('--' + name, t.vars[name]);
     root.classList.toggle('dark', !!t.dark);
     root.style.colorScheme = t.dark ? 'dark' : 'light';
@@ -187,6 +210,7 @@ const BOOTSTRAP = `(function () {
       for (i = 0; i < drop.length; i++) drop[i].remove();
       var style = document.createElement('style');
       style.textContent = css;
+      clone.removeAttribute('data-acpira-scroll');
       clone.insertBefore(style, clone.firstChild);
       clone.style.width = w + 'px';
       var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '"><foreignObject width="100%" height="100%">' +
@@ -228,14 +252,19 @@ const BOOTSTRAP = `(function () {
     var a = e.target && e.target.closest && e.target.closest('a[href]');
     if (a && !/^#/.test(a.getAttribute('href') || '')) e.preventDefault();
   }, true);
+  function schedule() {
+    if (typeof requestAnimationFrame !== 'function') { report(); return; }
+    if (raf) return;
+    raf = requestAnimationFrame(function () { raf = 0; report(); });
+  }
   document.addEventListener('DOMContentLoaded', function () {
     walk(document.documentElement);
-    var ro = new ResizeObserver(report);
+    var ro = new ResizeObserver(schedule);
     ro.observe(document.documentElement);
     if (document.body) ro.observe(document.body);
-    report();
+    schedule();
   });
-  addEventListener('load', report);
+  addEventListener('load', schedule);
   theme(__THEME__);
 })();`;
 
@@ -271,15 +300,20 @@ export function buildWidgetDoc(source: string, { nonce, tailwind, theme }: Widge
   const vars = Object.entries(theme.vars).map(([k, v]) => `--${k}: ${v};`).join(' ');
   const base = `:root { ${vars} color-scheme: ${theme.dark ? 'dark' : 'light'}; }
 html, body { margin: 0; background: transparent; }
-body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: break-word; }`;
+html:not([data-acpira-scroll]) { overflow-y: hidden; }
+html[data-acpira-scroll] { overflow-y: scroll; }
+html[data-acpira-scroll]::-webkit-scrollbar { width: 6px; height: 6px; }
+html[data-acpira-scroll]::-webkit-scrollbar-track { background: transparent; }
+html[data-acpira-scroll]::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--muted-foreground) 35%, transparent); border-radius: 3px; }
+body { display: flow-root; color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: break-word; }`;
   return `<!doctype html><html class="${theme.dark ? 'dark' : ''}"><head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${csp}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <script nonce="${n}">${scriptText(BOOTSTRAP.replace('__THEME__', JSON.stringify(theme)))}</script>
 <style>${base}</style>
-<script nonce="${n}">${scriptText(tailwind)}</script>
 <style type="text/tailwindcss">${TAILWIND_THEME}</style>
+<script nonce="${n}">${scriptText(tailwind)}</script>
 </head>
 ${body}`;
 }
@@ -292,7 +326,8 @@ export function readWidgetTheme(el: Element, dark: boolean): WidgetTheme {
     const value = css.getPropertyValue(token).trim();
     if (value) vars[name] = value;
   }
-  return { vars, dark };
+  const max = parseFloat(css.getPropertyValue('--widget-max'));
+  return { vars, dark, ...(max > 0 ? { maxHeight: max } : {}) };
 }
 
 // The page's script nonce: VS Code and IntelliJ give the page's own scripts one; `.nonce` keeps it after the attribute is hidden

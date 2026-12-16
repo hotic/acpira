@@ -189,6 +189,99 @@ import Testing
     #expect(ctx.evaluateScript("posted[0].prompt")?.toString() == "  Picked D  ")
   }
 
+  @Test func domMutationsKeepCurrentFitScaleUnlessStylesOrOverflowChange() {
+    let ctx = JSContext()!
+    ctx.evaluateScript("""
+      var posted = [], clearCalls = 0, readyCb = null, mutCb = null;
+      var bodyH = 420, bodyScrollW = 560;
+      function makeStyle() {
+        var map = {};
+        return {
+          setProperty: function (k, v) { map[k] = v; },
+          removeProperty: function (k) { if (k === 'transform' && map[k]) clearCalls++; delete map[k]; },
+          get map() { return map; },
+        };
+      }
+      var body = {
+        style: makeStyle(),
+        get scrollWidth() { return bodyScrollW; },
+        getElementsByTagName: function () { return []; },
+        getBoundingClientRect: function () { return { height: bodyH }; },
+      };
+      var de = {
+        clientWidth: 360,
+        get scrollWidth() { return bodyScrollW; },
+        style: makeStyle(),
+        getBoundingClientRect: function () { return { height: bodyH }; },
+      };
+      var window = this, navigator = {};
+      var document = {
+        documentElement: de,
+        body: body,
+        addEventListener: function (t, cb) { if (t === 'DOMContentLoaded') readyCb = cb; },
+      };
+      function addEventListener() {}
+      function getComputedStyle() { return {}; }
+      function MutationObserver(cb) { mutCb = cb; this.observe = function () {}; }
+      function ResizeObserver() { this.observe = function () {}; }
+      window.webkit = { messageHandlers: { acpiraWidget: { postMessage: function (m) { posted.push(m); } } } };
+      """)
+    ctx.evaluateScript(WidgetDoc.bootstrap(token: "tok-fit"))
+    #expect(ctx.exception == nil)
+
+    // Initial load fits the 560px content into the 360px viewport
+    ctx.evaluateScript("readyCb();")
+    #expect(ctx.evaluateScript("body.style.map.width")?.toString() == "560px")
+    let clearsAfterInit = ctx.evaluateScript("clearCalls")?.toInt32() ?? -1
+
+    // Hover / detail innerHTML updates within 560px update height without tearing down transform scale
+    ctx.evaluateScript("""
+      bodyH = 468;
+      mutCb([{ target: body, addedNodes: [{ nodeType: 1, nodeName: 'DIV' }], removedNodes: [] }]);
+      """)
+    #expect(ctx.evaluateScript("clearCalls")?.toInt32() == clearsAfterInit)
+    #expect(ctx.evaluateScript("body.style.map.width")?.toString() == "560px")
+    #expect(ctx.evaluateScript("posted[posted.length - 1].height")?.toInt32() == 468)
+
+    // Switching to a wider tab (scrollWidth > fitW + 8) upgrades the fit target
+    ctx.evaluateScript("""
+      bodyScrollW = 680;
+      mutCb([{ target: body, addedNodes: [{ nodeType: 1, nodeName: 'TABLE' }], removedNodes: [] }]);
+      """)
+    #expect((ctx.evaluateScript("clearCalls")?.toInt32() ?? 0) > clearsAfterInit)
+    #expect(ctx.evaluateScript("body.style.map.width")?.toString() == "680px")
+
+    // Initial DOMContentLoaded schedules on rAF so microtask Tailwind builds land before the first height report
+    let fresh = JSContext()!
+    fresh.evaluateScript("""
+      var posted = [], readyCb = null, mutCb = null, rafCb = null, curH = 247;
+      function makeStyle() { return { setProperty: function () {}, removeProperty: function () {} }; }
+      var body = { style: makeStyle(), scrollWidth: 320, getElementsByTagName: function () { return []; }, getBoundingClientRect: function () { return { height: curH }; } };
+      var de = { clientWidth: 360, scrollWidth: 320, style: makeStyle(), getBoundingClientRect: function () { return { height: curH }; } };
+      var window = this, navigator = {};
+      var document = {
+        documentElement: de, body: body,
+        addEventListener: function (t, cb) { if (t === 'DOMContentLoaded') readyCb = cb; },
+      };
+      function addEventListener() {}
+      function getComputedStyle() { return {}; }
+      function requestAnimationFrame(cb) { rafCb = cb; return 1; }
+      function MutationObserver(cb) { mutCb = cb; this.observe = function () {}; }
+      function ResizeObserver() { this.observe = function () {}; }
+      window.webkit = { messageHandlers: { acpiraWidget: { postMessage: function (m) { if (m.height) posted.push(m.height); } } } };
+      """)
+    fresh.evaluateScript(WidgetDoc.bootstrap(token: "tok-tw"))
+    fresh.evaluateScript("readyCb();")
+    #expect(fresh.evaluateScript("posted.length")?.toInt32() == 0)
+    fresh.evaluateScript("""
+      curH = 612;
+      mutCb([{ target: { nodeName: 'STYLE' }, addedNodes: [], removedNodes: [] }]);
+      rafCb();
+      """)
+    #expect(fresh.evaluateScript("posted.length")?.toInt32() == 1)
+    #expect(fresh.evaluateScript("posted[0]")?.toInt32() == 612)
+  }
+
   @Test func promptGateTrimsCapsAndThrottlesAndRespectsThreadRole() {
     var gate = WidgetPromptGate()
     let t0 = ContinuousClock.now

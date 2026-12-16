@@ -156,12 +156,25 @@ enum WidgetDoc {
         }
         if (h > 0 && h !== lastH) { lastH = h; post({ token: TOKEN, height: h }); }
       }
+      function hasStyle(node) {
+        if (!node || node.nodeType !== 1) return false;
+        if (node.nodeName === 'STYLE' || node.nodeName === 'LINK') return true;
+        return !!(node.querySelector && node.querySelector('style, link[rel="stylesheet"]'));
+      }
       function measure(reprobe) {
         var de = document.documentElement, b = document.body;
         if (!de || !b) { reportHeight(); return; }
         var vw = de.clientWidth || 0;
         if (vw <= 0) return;
         lastVw = vw;
+        if (!reprobe) {
+          var sw = Math.max(de.scrollWidth || 0, b.scrollWidth || 0);
+          if (fitW > 0) {
+            if ((b.scrollWidth || 0) > fitW + 8 && fitW < Math.round(vw / MIN_SCALE)) reprobe = true;
+          } else if (fitPref && sw > vw + 8) {
+            reprobe = true;
+          }
+        }
         if (reprobe) {
           clearFit();
           trimBody();
@@ -212,15 +225,25 @@ enum WidgetDoc {
         }
         if (typeof MutationObserver === 'function') {
           new MutationObserver(function (records) {
+            var restyled = false, changed = false;
             for (var i = 0; i < records.length; i++) {
               var r = records[i];
-              if (r.target && r.target.nodeName === 'STYLE') { schedule(true); return; }
-              for (var j = 0; j < r.addedNodes.length; j++) { if (r.addedNodes[j].nodeType === 1) { schedule(true); return; } }
-              for (var k = 0; k < r.removedNodes.length; k++) { if (r.removedNodes[k].nodeType === 1) { schedule(true); return; } }
+              if (r.target && r.target.nodeName === 'STYLE') { restyled = true; break; }
+              for (var j = 0; j < r.addedNodes.length; j++) {
+                var a = r.addedNodes[j];
+                if (a.nodeType === 1) { changed = true; if (hasStyle(a)) { restyled = true; break; } }
+              }
+              if (restyled) break;
+              for (var k = 0; k < r.removedNodes.length; k++) {
+                var d = r.removedNodes[k];
+                if (d.nodeType === 1) { changed = true; if (hasStyle(d)) { restyled = true; break; } }
+              }
+              if (restyled) break;
             }
+            if (restyled || changed) schedule(restyled);
           }).observe(document, { childList: true, subtree: true });
         }
-        measure(true);
+        schedule(true);
       });
       addEventListener('load', function () { schedule(true); });
     })();

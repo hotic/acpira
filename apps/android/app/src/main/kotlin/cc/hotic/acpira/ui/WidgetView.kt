@@ -79,27 +79,64 @@ data class WidgetFitState(
   val expandable: Boolean = false,
 )
 
+private data class CachedWidgetLayout(val height: Float, val fit: WidgetFitState)
+
+private object WidgetLayoutMemory {
+  private const val LAYOUT_CAP = 128
+  private const val HTML_CAP = 24
+  private val layouts = object : LinkedHashMap<String, CachedWidgetLayout>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedWidgetLayout>?) = size > LAYOUT_CAP
+  }
+  private val htmls = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > HTML_CAP
+  }
+
+  @Synchronized fun layout(key: String?): CachedWidgetLayout? = if (key.isNullOrEmpty()) null else layouts[key]
+
+  @Synchronized fun setLayout(key: String?, height: Float, fit: WidgetFitState) {
+    if (!key.isNullOrEmpty() && height > 0f) layouts[key] = CachedWidgetLayout(height, fit)
+  }
+
+  @Synchronized fun html(key: String?): String? = if (key.isNullOrEmpty()) null else htmls[key]
+
+  @Synchronized fun setHtml(key: String?, text: String) {
+    if (!key.isNullOrEmpty()) htmls[key] = text
+  }
+}
+
 /** The widget of a completed show_widget row: its HTML read through [load] (the session's blob store) */
 @Composable
-fun WidgetBlock(title: String? = null, load: suspend () -> String) {
+fun WidgetBlock(title: String? = null, cacheKey: String? = null, load: suspend () -> String) {
   val dark = LocalDark.current
   val onPrompt = LocalWidgetPrompt.current
   val context = androidx.compose.ui.platform.LocalContext.current
   val token = remember { UUID.randomUUID().toString() }
+  val rememberedLayout = remember(cacheKey) { WidgetLayoutMemory.layout(cacheKey) }
   /** The page as built, in the scheme it first loaded in */
-  var page by remember { mutableStateOf<String?>(null) }
-  var failed by remember { mutableStateOf(false) }
+  var page by remember(cacheKey) {
+    val cachedHtml = WidgetLayoutMemory.html(cacheKey)
+    val tw = tailwindSource
+    mutableStateOf(if (cachedHtml != null && tw != null) WidgetDoc.build(cachedHtml, dark, tw, token) else null)
+  }
+  var failed by remember(cacheKey) { mutableStateOf(false) }
   /** The page's own height in CSS px (dp); the room held until it reports one, so the row does not open from nothing */
-  var height by remember { mutableStateOf(Metrics.widgetPlaceholder.value) }
-  var fit by remember { mutableStateOf(WidgetFitState()) }
+  var height by remember(cacheKey) { mutableStateOf(rememberedLayout?.height ?: Metrics.widgetPlaceholder.value) }
+  var fit by remember(cacheKey) { mutableStateOf(rememberedLayout?.fit ?: WidgetFitState()) }
   var fitEnabled by remember { mutableStateOf(true) }
   var expanded by remember { mutableStateOf(false) }
-  LaunchedEffect(Unit) {
+  LaunchedEffect(cacheKey) {
     if (page != null) return@LaunchedEffect
+    val cachedHtml = WidgetLayoutMemory.html(cacheKey)
+    if (cachedHtml != null) {
+      val tailwind = withContext(Dispatchers.IO) { tailwindRuntime(context) }
+      page = WidgetDoc.build(cachedHtml, dark, tailwind, token)
+      return@LaunchedEffect
+    }
     // The blob is written while the row completes, so the first read can miss it (AgentWidget.tsx fetchText)
     for (attempt in 0 until LOAD_TRIES) {
       val text = runCatching { load() }.getOrNull()
       if (text != null) {
+        WidgetLayoutMemory.setHtml(cacheKey, text)
         val tailwind = withContext(Dispatchers.IO) { tailwindRuntime(context) }
         page = WidgetDoc.build(text, dark, tailwind, token)
         return@LaunchedEffect
@@ -125,7 +162,9 @@ fun WidgetBlock(title: String? = null, load: suspend () -> String) {
         WidgetWebView(
           shown, dark, token, scrolls = height > Metrics.widgetMax.value,
           fit = fitEnabled, zoomable = false,
-          onHeight = { height = it }, onFit = { fit = it }, onPrompt = onPrompt,
+          onHeight = { height = it; WidgetLayoutMemory.setLayout(cacheKey, it, fit) },
+          onFit = { fit = it; if (WidgetLayoutMemory.layout(cacheKey) != null) WidgetLayoutMemory.setLayout(cacheKey, height, it) },
+          onPrompt = onPrompt,
           modifier = Modifier.fillMaxWidth().height(capped.dp).testTag("widget"),
         )
       }

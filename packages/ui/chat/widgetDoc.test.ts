@@ -55,6 +55,122 @@ describe('buildWidgetDoc', () => {
     expect(doc).toContain('const s = "<\\/script><img src=x>";');
     expect(doc.match(/<\/script>/g)?.length).toBe(2);
   });
+
+  it('keeps root vertical scroll off below the height cap and latches when unwrapping would bounce back over it', () => {
+    const doc = buildWidgetDoc('<p>x</p>', { nonce: 'N0nce', tailwind: '', theme: { ...theme, maxHeight: 900 } });
+    expect(doc).toContain('html:not([data-acpira-scroll]) { overflow-y: hidden; }');
+    expect(doc).toContain('html[data-acpira-scroll] { overflow-y: scroll; }');
+    const bootstrap = /<script nonce="N0nce">([\s\S]*?)<\/script>/.exec(doc)?.[1];
+    expect(bootstrap).toBeDefined();
+
+    let scrollAttr = false;
+    let measureHeight = () => 780;
+    const posted: number[] = [];
+    let onReady: (() => void) | undefined;
+    let onResize: (() => void) | undefined;
+    const de = {
+      style: { setProperty() {}, colorScheme: '' },
+      classList: { toggle() {} },
+      attributes: [],
+      getElementsByTagName: () => [],
+      toggleAttribute(name: string, force?: boolean) {
+        if (name === 'data-acpira-scroll') scrollAttr = !!force;
+      },
+      getBoundingClientRect: () => ({ height: measureHeight() }),
+    };
+    const fakeDoc = {
+      currentScript: { nonce: 'N0nce' },
+      documentElement: de,
+      body: null,
+      addEventListener(type: string, cb: () => void) { if (type === 'DOMContentLoaded') onReady = cb; },
+    };
+    const fakeWin = {
+      __acpiraOn: [],
+      navigator: {},
+      parent: { postMessage(msg: { height?: number }) { if (typeof msg.height === 'number') posted.push(msg.height); } },
+      MutationObserver: class { observe() {} },
+      ResizeObserver: class { constructor(cb: () => void) { onResize = cb; } observe() {} },
+      addEventListener() {},
+    };
+    new Function('window', 'document', 'parent', 'navigator', 'MutationObserver', 'ResizeObserver', 'addEventListener', bootstrap!)(
+      fakeWin, fakeDoc, fakeWin.parent, fakeWin.navigator, fakeWin.MutationObserver, fakeWin.ResizeObserver, fakeWin.addEventListener,
+    );
+    onReady!();
+    expect(scrollAttr).toBe(false);
+    expect(posted).toEqual([780]);
+
+    // Exceeding the cap enables root scrolling; shrinking back below it turns scrolling cleanly off
+    measureHeight = () => 1040;
+    onResize!();
+    expect(scrollAttr).toBe(true);
+    expect(posted).toEqual([780, 1040]);
+
+    measureHeight = () => 620;
+    onResize!();
+    expect(scrollAttr).toBe(false);
+    expect(posted).toEqual([780, 1040, 620]);
+
+    // Pathological non-monotonic case: > 900 without scrollbar, <= 900 with scrollbar — must latch without oscillating
+    measureHeight = () => (scrollAttr ? 885 : 920);
+    onResize!();
+    expect(scrollAttr).toBe(true);
+    expect(posted).toEqual([780, 1040, 620, 885]);
+    onResize!();
+    expect(scrollAttr).toBe(true);
+    expect(posted).toEqual([780, 1040, 620, 885]);
+  });
+
+  it('coalesces DOMContentLoaded and microtask Tailwind style builds into one animation-frame height report', () => {
+    const doc = build('<div class="p-6">hi</div>');
+    const bootstrap = /<script nonce="N0nce">([\s\S]*?)<\/script>/.exec(doc)?.[1];
+    expect(bootstrap).toBeDefined();
+
+    let currentHeight = 247;
+    const posted: number[] = [];
+    let onReady: (() => void) | undefined;
+    let onMutate: ((records: Array<{ type: string; target: { nodeName: string }; addedNodes: never[] }>) => void) | undefined;
+    let rafCb: (() => void) | undefined;
+    const de = {
+      style: { setProperty() {}, colorScheme: '' },
+      classList: { toggle() {} },
+      attributes: [],
+      getElementsByTagName: () => [],
+      toggleAttribute() {},
+      getBoundingClientRect: () => ({ height: currentHeight }),
+    };
+    const fakeDoc = {
+      currentScript: { nonce: 'N0nce' },
+      documentElement: de,
+      body: null,
+      addEventListener(type: string, cb: () => void) { if (type === 'DOMContentLoaded') onReady = cb; },
+    };
+    const fakeWin = {
+      __acpiraOn: [],
+      navigator: {},
+      parent: { postMessage(msg: { height?: number }) { if (typeof msg.height === 'number') posted.push(msg.height); } },
+      MutationObserver: class {
+        constructor(cb: typeof onMutate) { onMutate = cb; }
+        observe() {}
+      },
+      ResizeObserver: class { observe() {} },
+      addEventListener() {},
+      requestAnimationFrame(cb: () => void) { rafCb = cb; return 1; },
+    };
+    new Function('window', 'document', 'parent', 'navigator', 'MutationObserver', 'ResizeObserver', 'addEventListener', 'requestAnimationFrame', bootstrap!)(
+      fakeWin, fakeDoc, fakeWin.parent, fakeWin.navigator, fakeWin.MutationObserver, fakeWin.ResizeObserver, fakeWin.addEventListener, fakeWin.requestAnimationFrame,
+    );
+
+    // At DOMContentLoaded Tailwind's microtask has not applied utilities yet: do not collapse a remembered 812px box to 247px
+    onReady!();
+    expect(posted).toEqual([]);
+
+    // Tailwind's microtask finishes before the animation frame: only the single settled 812px height is posted
+    currentHeight = 812;
+    onMutate!([{ type: 'childList', target: { nodeName: 'STYLE' }, addedNodes: [] }]);
+    expect(posted).toEqual([]);
+    rafCb!();
+    expect(posted).toEqual([812]);
+  });
 });
 
 describe('widget contents', () => {
