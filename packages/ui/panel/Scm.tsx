@@ -2,7 +2,7 @@ import { Component, createRef, Fragment, memo, useCallback, useEffect, useMemo, 
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { GitMark, ProjectChange, ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmMark, ScmRepo, ScmStatus } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
-import { ArrowDown, ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
+import { ArrowDownToLine, ArrowUp, ArrowUpFromLine, AtSign, BookMarked, Check, ChevronDown, ChevronRight, CloudDownload, Copy, CopySlash, Download, Ellipsis, FileDiff, FileText, Folder, FolderOpen, Folders, FolderSearch, FolderTree, GitBranch, GitCommitHorizontal, Layers, List, ListTree, LoaderCircle, Minus, Pencil, Plus, RefreshCw, RotateCw, SquareArrowOutUpRight, SquareTerminal, Undo2, WandSparkles } from 'lucide-react';
 import { getLocale, t, useLocale } from '../i18n';
 import { Button, CARET_TURN, IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -66,9 +66,13 @@ const DoneTick = ({ className = 'size-icon' }: { className?: string }) => (
   </span>
 );
 
-// Empty state aligned directly on the tab's leading content line, matching FileTree's root empty state
-const EmptyRow = ({ children }: { children: ReactNode }) => (
-  <div className="flex min-h-row items-center text-3 text-fg-3">{children}</div>
+// Empty state aligned directly on the tab's leading content line (used for inline status / loading / errors)
+const EmptyRow = ({ children }: { children: ReactNode }) => <div className="flex min-h-row items-center text-3 text-fg-3">{children}</div>;
+// Calm upper-centered empty state for full-pane voids (non-Git folder, brand-new repository with no commits)
+const EmptyPane = ({ icon, children }: { icon: ReactNode; children: ReactNode }) => (
+  <div className="flex flex-1 flex-col items-center justify-center gap-gap-half px-pad pb-12 text-center text-3 text-fg-3">
+    <span aria-hidden className="opacity-60 [&_svg]:size-5">{icon}</span><span>{children}</span>
+  </div>
 );
 
 interface BusyOp { op: ScmAsk['op'] | 'sync'; repo?: string }
@@ -250,13 +254,13 @@ function Group({ id, label, count, open, onToggle, actions, menuOpen, onContextM
   );
 }
 
-// Commits to bring in and to send out, matched to VS Code's compact "1↓ 2↑" count style (smaller arrows after digits)
-function Counts({ behind, ahead }: { behind: number; ahead: number }) {
-  const one = (Icon: typeof ArrowDown, n: number, title: string) => (
-    <span title={title} className="inline-flex items-center tabular-nums">{n}<Icon className="size-3" strokeWidth={1.75} /></span>
-  );
-  return <span className="inline-flex items-center gap-1">{behind > 0 && one(ArrowDown, behind, t('scm.behind', { n: behind }))}{ahead > 0 && one(ArrowUp, ahead, t('scm.ahead', { n: ahead }))}</span>;
-}
+// Commits to bring in and to send out, matching VS Code's typographic "1↓ 2↑" format (extension repository.ts)
+const Counts = ({ behind, ahead }: { behind: number; ahead: number }) => (
+  <span className="inline-flex items-center gap-1 tabular-nums">
+    {behind > 0 && <span title={t('scm.behind', { n: behind })}>{behind}↓</span>}
+    {ahead > 0 && <span title={t('scm.ahead', { n: ahead })}>{ahead}↑</span>}
+  </span>
+);
 
 type Act = (ask: ScmAsk, then?: ScmAsk) => Promise<boolean>;
 
@@ -1051,7 +1055,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
           {/* Untitled, as the repositories are: rows open the tab, not bare words over nothing */}
           {mine.length > 0
             ? <div className="scroll-thin min-h-0 flex-1 overflow-auto pb-gap"><SessionChanges changes={mine} root={root} active={active} review={review} onOpen={onOpen} /></div>
-            : <EmptyRow>{t('scm.noRepo')}</EmptyRow>}
+            : <EmptyPane icon={<GitBranch strokeWidth={1.5} />}>{t('scm.noRepo')}</EmptyPane>}
         </div>
       )}
       {/* Repositories module: shows the project's repositories, nested repos and worktrees */}
@@ -1132,8 +1136,6 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 </Group>
               )}
               {status?.cut && <div style={stylesAt(0).row} className="flex min-h-row items-center text-3 text-fg-3">{t('scm.cut')}</div>}
-              {/* A clean work tree still answers in the list, or the view switch above seems to do nothing */}
-              {status && !status.cut && !staged.length && !changes.length && <EmptyRow>{t('scm.clean')}</EmptyRow>}
             </ScmFlip>
           </div>
         </Pane>
@@ -1150,7 +1152,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             </IconButton>
           </>}>
           <div key={cur.dir} data-scm-graph role="tree" aria-label={t('scm.graph')}
-            className="scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap">
+            className={cn('scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', commits && !commits.length && 'flex flex-col')}>
             {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
               <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
               <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>
@@ -1175,7 +1177,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 onFileContextMenu={(key, commit, change) => setCtxMenu({ kind: 'commitFile', key, commit, change })}
               />
             )}
-            {commits && !commits.length && <EmptyRow>{t('scm.noCommits')}</EmptyRow>}
+            {commits && !commits.length && <EmptyPane icon={<GitCommitHorizontal strokeWidth={1.5} />}>{t('scm.noCommits')}</EmptyPane>}
           </div>
         </Pane>
       )}
