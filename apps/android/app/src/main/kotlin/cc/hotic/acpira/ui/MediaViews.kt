@@ -190,7 +190,7 @@ fun MediaImage(
   LaunchedEffect(source, loader) {
     if (peeked != null) {
       // A file shown from the copy an earlier view loaded: checked again, swapped only when it changed
-      if (source !is MediaSource.HostFile) return@LaunchedEffect
+      if (source !is MediaSource.HostFile && source !is MediaSource.SvgFile) return@LaunchedEffect
       val fresh = runCatching { loader.image(source) }.getOrNull()
       if (fresh != null && fresh !== peeked) loaded = Loaded(fresh)
       return@LaunchedEffect
@@ -558,6 +558,9 @@ private const val QUOTE_PILL = 24
 /** The engine-read local images of the text being drawn (MediaViews.swift MarkdownImage, `TextBlock.images`) */
 val LocalMarkdownImages = compositionLocalOf<List<ImageRef>?> { null }
 
+/** Project-relative path of the Markdown file currently previewed in `FileScreen` (null in chat) */
+val LocalDocumentPath = compositionLocalOf<String?> { null }
+
 private val PARAGRAPH_IMAGE = Regex("""!\[([^\]]*)]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
 
 /** A paragraph run: text, or an image's source and alt text */
@@ -611,6 +614,10 @@ fun ImageParagraph(text: String, words: @Composable (String) -> Unit) {
 fun MarkdownImage(src: String, alt: String) {
   val media = LocalMedia.current
   val images = LocalMarkdownImages.current
-  val source = remember(src, images, media.session) { MediaSource.markdown(src, images, media.session) }
+  val documentPath = LocalDocumentPath.current
+  val source = remember(src, images, documentPath, media.session) {
+    if (documentPath != null && media.session != null) MediaSource.documentImage(src, documentPath, media.session)
+    else MediaSource.markdown(src, images, media.session)
+  }
   ImageSlot(source, alt.ifEmpty { src.substringAfterLast('/') })
 }

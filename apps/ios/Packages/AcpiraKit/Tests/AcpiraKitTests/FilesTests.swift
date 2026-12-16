@@ -75,6 +75,20 @@ import Testing
     #expect(joinPath("/w/docs", "./b/c.md") == "/w/docs/b/c.md")
     #expect(joinPath("", "../a.md") == nil)
     #expect(joinPath("docs", "/abs/a.md") == nil)
+    // HTML image wrappers and <picture> normalize for native prose while code stays untouched
+    let wrapped = "<p align=\"center\">\n  <img src=\"docs/assets/logo.svg\" alt=\"Beryl\" width=\"96\">\n</p>"
+    #expect(markdownPreviewText(wrapped) == #"<img src="docs/assets/logo.svg" alt="Beryl" width="96">"#)
+    let picture = """
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/dark.svg">
+      <source media="(prefers-color-scheme: light)" srcset="docs/light.svg">
+      <img src="docs/fallback.svg" alt="diagram">
+    </picture>
+    """
+    #expect(markdownPreviewText(picture, dark: true) == #"<img src="docs/dark.svg" alt="diagram">"#)
+    #expect(markdownPreviewText(picture, dark: false) == #"<img src="docs/light.svg" alt="diagram">"#)
+    let fenced = "```html\n<p align=\"center\"><img src=\"a.svg\"></p>\n```\n`<p><img src=\"b.svg\"></p>`"
+    #expect(markdownPreviewText(fenced, dark: true) == fenced)
   }
 
   @Test @MainActor func directFileKinds() {

@@ -143,6 +143,25 @@ class MarkdownTest {
     assertEquals(listOf(MdBlock.Quote(listOf(p(t("[!TIP]adjacent"))))), Markdown.parse("> [!TIP]adjacent"))
     assertEquals(listOf(MdBlock.Quote(listOf(p(t("[!TIP]"), MdInline.Code("code"))))), Markdown.parse("> [!TIP]`code`"))
   }
+
+  @Test fun htmlImages() {
+    assertEquals(
+      listOf(p(MdInline.Image("docs/assets/logo.svg", "Beryl"))),
+      Markdown.parse("""<img src="docs/assets/logo.svg" alt="Beryl" width="96">"""),
+    )
+    assertEquals(
+      listOf(p(MdInline.Image("logo.svg", "A & B"))),
+      Markdown.parse("<IMG alt='A &amp; B' src='logo.svg' />"),
+    )
+    assertEquals(
+      listOf(p(t("""<img alt="no src">"""))),
+      Markdown.parse("""<img alt="no src">"""),
+    )
+    assertEquals(
+      listOf(p(t("""<img src="unclosed.svg""""))),
+      Markdown.parse("""<img src="unclosed.svg""""),
+    )
+  }
 }
 
 /** Mirrors apps/ios LogicTests.swift StreamPaceTests */

@@ -63,12 +63,19 @@ struct FileDownload: View {
     case failed(message: String, stopped: Bool)
   }
 
+  nonisolated static func isImage(_ path: String) -> Bool {
+    switch (fileName(path) as NSString).pathExtension.lowercased() {
+    case "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif": true
+    default: false
+    }
+  }
+
   static func kind(_ path: String) -> Kind? {
     let name = fileName(path)
     if Attachment.isVideo(name: name) { return .video }
+    if isImage(name) { return .image }
     // The desktop's lists (panel/files.tsx mediaKind) less what the phone cannot play. SVG is text, drawn by the page
     switch (name as NSString).pathExtension.lowercased() {
-    case "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif": return .image
     case "mp3", "wav", "m4a", "aac", "flac", "aiff", "caf": return .audio
     // No .key: in a project that is a PEM key far more often than a Keynote deck
     case "pdf", "rtf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers": return .document

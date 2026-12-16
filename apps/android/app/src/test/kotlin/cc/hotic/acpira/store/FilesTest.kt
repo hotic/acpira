@@ -43,6 +43,51 @@ class FilesTest {
     assertEquals("/w/docs/b/c.md", joinPath("/w/docs", "./b/c.md"))
     assertNull(joinPath("", "../a.md"))
     assertNull(joinPath("docs", "/abs/a.md"))
+    // HTML image wrappers and <picture> normalize for native prose while code stays untouched
+    val wrapped = "<p align=\"center\">\n  <img src=\"docs/assets/logo.svg\" alt=\"Beryl\" width=\"96\">\n</p>"
+    assertEquals("""<img src="docs/assets/logo.svg" alt="Beryl" width="96">""", markdownPreviewText(wrapped))
+    val picture = """
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/dark.svg">
+        <source media="(prefers-color-scheme: light)" srcset="docs/light.svg">
+        <img src="docs/fallback.svg" alt="diagram">
+      </picture>
+    """.trimIndent()
+    assertEquals("""<img src="docs/dark.svg" alt="diagram">""", markdownPreviewText(picture, dark = true))
+    assertEquals("""<img src="docs/light.svg" alt="diagram">""", markdownPreviewText(picture, dark = false))
+    val fenced = "```html\n<p align=\"center\"><img src=\"a.svg\"></p>\n```\n`<p><img src=\"b.svg\"></p>`"
+    assertEquals(fenced, markdownPreviewText(fenced, dark = true))
+  }
+
+  @Test fun documentImagesResolveRasterAndSvgWithinProject() {
+    assertEquals(
+      MediaSource.SvgFile("s", "docs/assets/logo.svg"),
+      MediaSource.documentImage("docs/assets/logo.svg", "README.zh-CN.md", "s"),
+    )
+    assertEquals(
+      MediaSource.SvgFile("s", "logo.svg"),
+      MediaSource.documentImage("../logo.svg?raw=1", "docs/guide.md", "s"),
+    )
+    assertEquals(
+      MediaSource.HostFile("s", "media/a #.png", shown = false),
+      MediaSource.documentImage("/media/a%20%23.png?raw=1", "docs/guide.md", "s"),
+    )
+    assertEquals(
+      MediaSource.Web("https://example.com/mit.svg"),
+      MediaSource.documentImage("https://example.com/mit.svg", "README.md", "s"),
+    )
+    for (bad in listOf("../../logo.svg", "../notes.txt", "file:///shot.svg", "//host/a.svg")) {
+      assertNull(MediaSource.documentImage(bad, "docs/guide.md", "s"))
+    }
+    val svg = """<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>"""
+    assertTrue(looksLikeSvg(svg))
+    assertTrue(!looksLikeSvg("not an svg"))
+    assertEquals(svg, svgTextFromBytes(svg.toByteArray()))
+    assertNull(svgTextFromBytes(byteArrayOf(0, 1, 2)))
+    assertEquals(
+      MediaSource.InlineSvg(svg),
+      MediaSource.dataUri("data:image/svg+xml;charset=utf-8,${java.net.URLEncoder.encode(svg, "UTF-8").replace("+", "%20")}"),
+    )
   }
 
   @Test fun ownLinkRoundTrips() {

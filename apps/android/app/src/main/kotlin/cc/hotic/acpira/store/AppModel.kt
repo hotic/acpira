@@ -186,7 +186,7 @@ class AppModel(
     }
   }
   /** The chats' images, videos and downloads over this wire (store/MediaLink.kt) */
-  val media = MediaLink(context, wire, ::post)
+  val media = MediaLink(context, wire, ::post) { session, path -> files.text(session, path) }
   var connection by mutableStateOf<Connection>(Connection.Demo)
   /** The latest toast, until it times out */
   var toast by mutableStateOf<String?>(null)

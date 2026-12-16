@@ -251,6 +251,9 @@ final class AppModel {
     path = options.session.map { [.chat($0)] } ?? (options.screen == "new" ? [.new(agent: nil, cwd: nil)] : [])
     path += Self.subagentPath(options, after: path)
     settingsOpen = options.screen == "settings"
+    link.onReadText = { [weak self] session, path in
+      await self?.fileText(session, path: path)
+    }
     connect()
   }
 

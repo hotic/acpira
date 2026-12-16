@@ -462,6 +462,7 @@ struct InlineParser {
       if c == "!", i + 1 < chars.count, chars[i + 1] == "[", let image = imageAt() { flush(); out.append(image); continue }
       if c == "[", let link = linkAt() { flush(); out.append(link); continue }
       if c == "<", let width = htmlBreak() { flush(); out.append(.lineBreak); i += width; continue }
+      if c == "<", let image = htmlImage() { flush(); out.append(image); continue }
       if c == "<", let auto = autolink() { flush(); out.append(auto); continue }
       if (c == "h" || c == "w"), let bare = bareURL() { flush(); out.append(bare); continue }
       if c == "*" || c == "_" || c == "~" {
@@ -617,6 +618,67 @@ struct InlineParser {
     if j < chars.count && chars[j] == "/" { j += 1 }
     guard j < chars.count, chars[j] == ">" else { return nil }
     return j + 1 - i
+  }
+
+  /// An inline HTML `<img src="…" alt="…">` tag (any case, optional self-closing `/>`).
+  /// Extracts `src` and `alt` so raw HTML images in Markdown render alongside `![alt](src)`.
+  mutating func htmlImage() -> MDInline? {
+    guard i + 5 < chars.count,
+          chars[i + 1].lowercased() == "i", chars[i + 2].lowercased() == "m", chars[i + 3].lowercased() == "g",
+          chars[i + 4].isWhitespace else { return nil }
+    var j = i + 4
+    var src: String?
+    var alt = ""
+    while j < chars.count {
+      while j < chars.count && chars[j].isWhitespace { j += 1 }
+      guard j < chars.count else { return nil }
+      if chars[j] == ">" { break }
+      if chars[j] == "/", j + 1 < chars.count, chars[j + 1] == ">" { j += 1; break }
+      if chars[j] == "<" { return nil }
+      let nameStart = j
+      while j < chars.count, !chars[j].isWhitespace, chars[j] != "=", chars[j] != ">", chars[j] != "/", chars[j] != "<" { j += 1 }
+      guard j > nameStart else { return nil }
+      let name = String(chars[nameStart..<j]).lowercased()
+      while j < chars.count && chars[j].isWhitespace { j += 1 }
+      var value = ""
+      if j < chars.count, chars[j] == "=" {
+        j += 1
+        while j < chars.count && chars[j].isWhitespace { j += 1 }
+        guard j < chars.count else { return nil }
+        if chars[j] == "\"" || chars[j] == "'" {
+          let quote = chars[j]
+          j += 1
+          let valueStart = j
+          while j < chars.count && chars[j] != quote { j += 1 }
+          guard j < chars.count else { return nil }
+          value = String(chars[valueStart..<j])
+          j += 1
+        } else {
+          let valueStart = j
+          while j < chars.count, !chars[j].isWhitespace, chars[j] != ">", chars[j] != "<" {
+            if chars[j] == "/", j + 1 < chars.count, chars[j + 1] == ">" { break }
+            j += 1
+          }
+          value = String(chars[valueStart..<j])
+        }
+      }
+      if name == "src" { src = decodeHtmlEntities(value).trimmingCharacters(in: .whitespacesAndNewlines) }
+      else if name == "alt" { alt = decodeHtmlEntities(value) }
+    }
+    guard j < chars.count, chars[j] == ">", let url = src, !url.isEmpty else { return nil }
+    i = j + 1
+    return .image(url: url, alt: alt)
+  }
+
+  private func decodeHtmlEntities(_ s: String) -> String {
+    guard s.contains("&") else { return s }
+    return s
+      .replacingOccurrences(of: "&quot;", with: "\"")
+      .replacingOccurrences(of: "&#39;", with: "'")
+      .replacingOccurrences(of: "&apos;", with: "'")
+      .replacingOccurrences(of: "&lt;", with: "<")
+      .replacingOccurrences(of: "&gt;", with: ">")
+      .replacingOccurrences(of: "&amp;", with: "&")
   }
 
   mutating func autolink() -> MDInline? {

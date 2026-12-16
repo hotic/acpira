@@ -31,6 +31,8 @@ extension EnvironmentValues {
   @Entry var imageInFold = true
   /// The engine-read local images of the text being drawn (Prose.tsx MarkdownImages)
   @Entry var markdownImages: [ImageRef]? = nil
+  /// Project-relative path of the Markdown file currently previewed in `FileScreen` (nil in chat)
+  @Entry var documentPath: String? = nil
 }
 
 /// The image the Lightbox shows, and its name when it has a real one (an attachment's file name, the agent's file).
@@ -91,7 +93,8 @@ struct MediaImage<Content: View, Placeholder: View, Failure: View>: View {
         content(image).transition(.opacity)
           .task(id: source) {
             // A file shown from the copy an earlier view loaded: checked again, swapped only when it changed
-            guard case .file = source, done == nil, let fresh = try? await media.loader.image(source), fresh != image else { return }
+            let refreshable: Bool = switch source { case .file, .svgFile: true; default: false }
+            guard refreshable, done == nil, let fresh = try? await media.loader.image(source), fresh != image else { return }
             loaded = (source, fresh)
           }
       } else if done != nil {
@@ -431,10 +434,16 @@ struct MarkdownImage: View {
   let alt: String
   @Environment(\.media) private var media
   @Environment(\.markdownImages) private var images
+  @Environment(\.documentPath) private var documentPath
 
   var body: some View {
     let file = ((src.removingPercentEncoding ?? src) as NSString).lastPathComponent
-    ImageSlot(source: .markdown(src, images: images, session: media.session), name: alt.isEmpty ? file : alt)
+    let source: MediaSource? = if let documentPath, let session = media.session {
+      .documentImage(src, documentPath: documentPath, session: session)
+    } else {
+      .markdown(src, images: images, session: media.session)
+    }
+    ImageSlot(source: source, name: alt.isEmpty ? file : alt)
   }
 }
 

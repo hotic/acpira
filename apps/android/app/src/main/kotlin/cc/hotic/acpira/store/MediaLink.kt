@@ -11,6 +11,7 @@ import cc.hotic.acpira.model.WebviewMsg
 import cc.hotic.acpira.sync.HttpBlobs
 import cc.hotic.acpira.sync.PairedBlobs
 import cc.hotic.acpira.ui.VideoCache
+import cc.hotic.acpira.ui.prose.SvgRenderer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -27,7 +28,12 @@ sealed interface StagedFile {
  * its own link (the computer's HTTP route is loopback only) and stages only files the session shows (`shown`: the
  * gateway refuses any other path); the development engine serves `{blobBase}/{session}/{blob}`
  */
-class MediaLink(context: Context, wire: Wire, private val post: (WebviewMsg) -> Boolean) {
+class MediaLink(
+  context: Context,
+  wire: Wire,
+  private val post: (WebviewMsg) -> Boolean,
+  private val readText: (suspend (session: String, path: String) -> String?)? = null,
+) {
   private val app = context.applicationContext
   /** Where blobs load from: hello's, until InitState names the engine's own. A paired wire ignores it */
   @Volatile var blobBase: String? = (wire as? Wire.Engine)?.let { "http://127.0.0.1:${it.address.port}/blobs" }
@@ -39,6 +45,8 @@ class MediaLink(context: Context, wire: Wire, private val post: (WebviewMsg) -> 
       fetch = paired?.let { p -> { s: String, n: String -> p.blob(s, n) } } ?: HttpBlobs.fetch { blobBase },
       stage = { s, p, shown -> stage(s, p, shown) },
       download = paired?.let { p -> { s, n, to, progress -> p.download(s, n, to, progress) } },
+      readText = readText,
+      svgRasterize = { svg -> SvgRenderer.rasterize(app, svg) },
     )
     else -> MediaLoader.demo(app)
   }
@@ -68,7 +76,10 @@ class MediaLink(context: Context, wire: Wire, private val post: (WebviewMsg) -> 
    * link when the user opens a file not shown inline) and answers its blob name; null when unreadable or unanswered
    */
   suspend fun stage(session: String, path: String, shown: Boolean = true): String? {
-    if (paired != null && !shown) return (stageFile(session, path) as? StagedFile.Staged)?.blob
+    if (!shown) {
+      (stageFile(session, path) as? StagedFile.Staged)?.blob?.let { return it }
+      if (paired != null) return null
+    }
     val answer = CompletableDeferred<String?>()
     val n = synchronized(lock) { (++seq).also { staging[it] = answer } }
     if (!post(WebviewMsg.ImageBlob(session, path, n, shown = paired != null))) {

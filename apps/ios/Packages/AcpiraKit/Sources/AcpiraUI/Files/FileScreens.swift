@@ -216,13 +216,15 @@ struct FileScreen: View {
     }
   }
 
-  /// The file as it is now, rendered the way a reply is; its file links open from the file's folder
+  /// The file as it is now, rendered the way a reply is; its file links and relative images resolve from the file's folder
   private func markdownPreview(_ lines: [DiffLine]) -> some View {
     ScrollView(.vertical) {
-      Prose(markdown: markdownPreviewText(currentText(lines)))
+      Prose(markdown: markdownPreviewText(currentText(lines), dark: scheme == .dark))
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Metrics.pad)
     }
+    .modifier(MediaLayer(session: sessionId, loader: model.media))
+    .environment(\.documentPath, path)
     .environment(\.openURL, OpenURLAction { url in
       guard let link = FileLinks.decode(url) else { return model.openLink(url) || WebPage.open(url) ? .handled : .systemAction }
       Task { await open(link) }
@@ -282,10 +284,166 @@ nonisolated func isMarkdownPath(_ path: String) -> Bool {
 nonisolated func isSvgPath(_ path: String) -> Bool { fileName(path).lowercased().hasSuffix(".svg") }
 
 /// FileViewer.tsx previewText: YAML front matter (a plan's or a skill's header) would render as a rule and a setext
-/// heading, so it shows as a YAML block
-nonisolated func markdownPreviewText(_ text: String) -> String {
-  guard let m = text.prefixMatch(of: /---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/) else { return text }
-  return "```yaml\n\(m.1)\n```\n\n" + text[m.range.upperBound...]
+/// heading, so it shows as a YAML block. Also normalizes `<picture>` (selecting the active theme's `<source>`) and
+/// strips plain `<p>` / `<div>` / `<center>` alignment wrappers around standalone `<img>` tags outside code blocks.
+nonisolated func markdownPreviewText(_ text: String, dark: Bool = false) -> String {
+  let body: String
+  if let m = text.prefixMatch(of: /---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/) {
+    body = "```yaml\n\(m.1)\n```\n\n" + text[m.range.upperBound...]
+  } else {
+    body = text
+  }
+  return normalizeDocumentHtmlImages(body, dark: dark)
+}
+
+private enum DocumentHtmlPatterns {
+  nonisolated(unsafe) static let picture = /(?is)<picture\b[^>]*>([\s\S]*?)<\/picture>/
+  nonisolated(unsafe) static let tag = /(?is)<(source|img)\b([^>]*)>/
+  nonisolated(unsafe) static let attr = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/
+  nonisolated(unsafe) static let scheme = /^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$/
+  nonisolated(unsafe) static let wrapper = /(?is)<(p|div|center)(?:\s+[^>]*)?>\s*(<img\b[^>]*>)\s*<\/\1>/
+  nonisolated(unsafe) static let fence = /^ {0,3}(`{3,}|~{3,})/
+}
+
+private nonisolated func normalizeDocumentHtmlImages(_ text: String, dark: Bool) -> String {
+  guard text.contains("<") else { return text }
+  // Split out fenced code blocks so HTML examples inside code fences stay untouched.
+  let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+  var out: [String] = []
+  var prose: [String] = []
+  var fenceChar: Character?
+  var fenceLen = 0
+  func flushProse() {
+    guard !prose.isEmpty else { return }
+    out.append(normalizeProseHtml(prose.joined(separator: "\n"), dark: dark))
+    prose.removeAll(keepingCapacity: true)
+  }
+  for line in lines {
+    if let fc = fenceChar {
+      out.append(line)
+      let trimmed = line.drop(while: { $0 == " " })
+      if line.prefix(while: { $0 == " " }).count <= 3,
+         trimmed.prefix(while: { $0 == fc }).count >= fenceLen,
+         trimmed.drop(while: { $0 == fc }).allSatisfy({ $0 == " " || $0 == "\t" || $0 == "\r" }) {
+        fenceChar = nil
+      }
+    } else if let m = line.firstMatch(of: DocumentHtmlPatterns.fence) {
+      let marker = String(m.1)
+      if marker.first == "`", line[m.range.upperBound...].contains("`") {
+        prose.append(line)
+      } else {
+        flushProse()
+        fenceChar = marker.first
+        fenceLen = marker.count
+        out.append(line)
+      }
+    } else {
+      prose.append(line)
+    }
+  }
+  flushProse()
+  return out.joined(separator: "\n")
+}
+
+private nonisolated func normalizeProseHtml(_ text: String, dark: Bool) -> String {
+  guard text.contains("<") else { return text }
+  // Preserve inline code spans verbatim while rewriting HTML image wrappers around them.
+  let chars = Array(text)
+  var result = ""
+  var chunkStart = 0
+  var i = 0
+  func flushChunk(_ end: Int) {
+    guard end > chunkStart else { return }
+    result += rewriteHtmlImages(String(chars[chunkStart..<end]), dark: dark)
+  }
+  while i < chars.count {
+    if chars[i] == "`" {
+      var width = 0
+      while i + width < chars.count && chars[i + width] == "`" { width += 1 }
+      var j = i + width
+      var found = -1
+      while j < chars.count {
+        if chars[j] == "`" {
+          var w = 0
+          while j + w < chars.count && chars[j + w] == "`" { w += 1 }
+          if w == width { found = j + w; break }
+          j += w
+        } else {
+          j += 1
+        }
+      }
+      if found > 0 {
+        flushChunk(i)
+        result += String(chars[i..<found])
+        i = found
+        chunkStart = i
+        continue
+      }
+      i += width
+    } else {
+      i += 1
+    }
+  }
+  flushChunk(chars.count)
+  return result
+}
+
+private nonisolated func rewriteHtmlImages(_ text: String, dark: Bool) -> String {
+  var s = text
+  if s.localizedCaseInsensitiveContains("<picture") {
+    var rebuilt = ""
+    var cursor = s.startIndex
+    for match in s.matches(of: DocumentHtmlPatterns.picture) {
+      rebuilt += s[cursor..<match.range.lowerBound]
+      if let img = collapsePicture(String(match.1), dark: dark) {
+        rebuilt += img
+      } else {
+        rebuilt += s[match.range]
+      }
+      cursor = match.range.upperBound
+    }
+    rebuilt += s[cursor...]
+    s = rebuilt
+  }
+  for _ in 0..<3 {
+    let next = s.replacing(DocumentHtmlPatterns.wrapper) { match in String(match.2) }
+    if next == s { break }
+    s = next
+  }
+  return s
+}
+
+private nonisolated func collapsePicture(_ inner: String, dark: Bool) -> String? {
+  var chosenSrc: String?
+  var fallbackSrc: String?
+  var alt = ""
+  for m in inner.matches(of: DocumentHtmlPatterns.tag) {
+    let tag = m.1.lowercased()
+    var attrs: [String: String] = [:]
+    for a in String(m.2).matches(of: DocumentHtmlPatterns.attr) {
+      let val = a.2 ?? a.3 ?? a.4 ?? ""
+      attrs[a.1.lowercased()] = String(val)
+    }
+    if tag == "source", chosenSrc == nil {
+      let media = attrs["media"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+      if let sm = media.firstMatch(of: DocumentHtmlPatterns.scheme) {
+        if (sm.1 == "dark") != dark { continue }
+      } else if !media.isEmpty {
+        continue
+      }
+      if let srcset = attrs["srcset"],
+         let first = srcset.split(separator: ",").first?.trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace).first {
+        chosenSrc = String(first)
+      }
+    } else if tag == "img" {
+      if let src = attrs["src"], !src.isEmpty { fallbackSrc = src }
+      if let a = attrs["alt"] { alt = a }
+    }
+  }
+  guard let src = chosenSrc ?? fallbackSrc else { return nil }
+  let escSrc = src.replacingOccurrences(of: "\"", with: "&quot;")
+  let escAlt = alt.replacingOccurrences(of: "\"", with: "&quot;")
+  return "<img src=\"\(escSrc)\" alt=\"\(escAlt)\">"
 }
 
 /// `target` from the folder `dir`, `.` and `..` resolved; nil for an absolute target or one that climbs out of the root

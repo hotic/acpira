@@ -132,4 +132,20 @@ struct MarkdownTests {
       .quote([.paragraph([.text("[!TIP]"), .code("code")])]),
     ])
   }
+
+  @Test func htmlImages() {
+    #expect(Markdown.parse(#"<img src="docs/assets/logo.svg" alt="Beryl" width="96">"#) == [
+      .paragraph([.image(url: "docs/assets/logo.svg", alt: "Beryl")]),
+    ])
+    #expect(Markdown.parse("<IMG alt='A &amp; B' src='logo.svg' />") == [
+      .paragraph([.image(url: "logo.svg", alt: "A & B")]),
+    ])
+    // Missing src or unclosed tag stays literal text
+    #expect(Markdown.parse(#"<img alt="no src">"#) == [
+      .paragraph([.text(#"<img alt="no src">"#)]),
+    ])
+    #expect(Markdown.parse(#"<img src="unclosed.svg""#) == [
+      .paragraph([.text(#"<img src="unclosed.svg""#)]),
+    ])
+  }
 }

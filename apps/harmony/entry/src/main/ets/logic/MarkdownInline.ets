@@ -126,6 +126,90 @@ function linkBounds(text: string, start: number): LinkBounds | undefined {
   return undefined;
 }
 
+class ParsedHtmlImage {
+  readonly src: string;
+  readonly alt: string;
+  readonly end: number;
+
+  constructor(src: string, alt: string, end: number) {
+    this.src = src;
+    this.alt = alt;
+    this.end = end;
+  }
+}
+
+function decodeHtmlEntities(s: string): string {
+  if (!s.includes('&')) return s;
+  return s
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function parseHtmlImage(chars: string, start: number): ParsedHtmlImage | undefined {
+  if (start + 5 >= chars.length ||
+    chars.charAt(start + 1).toLowerCase() !== 'i' ||
+    chars.charAt(start + 2).toLowerCase() !== 'm' ||
+    chars.charAt(start + 3).toLowerCase() !== 'g' ||
+    !isSpace(chars.charAt(start + 4))) {
+    return undefined;
+  }
+  let j: number = start + 4;
+  let src: string = '';
+  let alt: string = '';
+  while (j < chars.length) {
+    while (j < chars.length && isSpace(chars.charAt(j))) j++;
+    if (j >= chars.length) return undefined;
+    const ch: string = chars.charAt(j);
+    if (ch === '>') break;
+    if (ch === '/' && j + 1 < chars.length && chars.charAt(j + 1) === '>') {
+      j++;
+      break;
+    }
+    if (ch === '<') return undefined;
+    const nameStart: number = j;
+    while (j < chars.length) {
+      const nc: string = chars.charAt(j);
+      if (isSpace(nc) || nc === '=' || nc === '>' || nc === '/' || nc === '<') break;
+      j++;
+    }
+    if (j === nameStart) return undefined;
+    const name: string = chars.slice(nameStart, j).toLowerCase();
+    while (j < chars.length && isSpace(chars.charAt(j))) j++;
+    let value: string = '';
+    if (j < chars.length && chars.charAt(j) === '=') {
+      j++;
+      while (j < chars.length && isSpace(chars.charAt(j))) j++;
+      if (j >= chars.length) return undefined;
+      const q: string = chars.charAt(j);
+      if (q === '"' || q === "'") {
+        j++;
+        const valueStart: number = j;
+        while (j < chars.length && chars.charAt(j) !== q) j++;
+        if (j >= chars.length) return undefined;
+        value = chars.slice(valueStart, j);
+        j++;
+      } else {
+        const valueStart: number = j;
+        while (j < chars.length) {
+          const vc: string = chars.charAt(j);
+          if (isSpace(vc) || vc === '>' || vc === '<') break;
+          if (vc === '/' && j + 1 < chars.length && chars.charAt(j + 1) === '>') break;
+          j++;
+        }
+        value = chars.slice(valueStart, j);
+      }
+    }
+    if (name === 'src') src = decodeHtmlEntities(value).trim();
+    else if (name === 'alt') alt = decodeHtmlEntities(value);
+  }
+  if (j >= chars.length || chars.charAt(j) !== '>' || src.length === 0) return undefined;
+  return new ParsedHtmlImage(src, alt, j + 1);
+}
+
 function autolinkEnd(text: string, start: number): number {
   autolinkRe.lastIndex = start + 1;
   return autolinkRe.test(text) ? autolinkRe.lastIndex : start;
@@ -191,7 +275,8 @@ export function inlineSafeEnd(text: string, start: number, goal: number): number
       const link: LinkBounds | undefined = linkBounds(text, c === '[' ? at : at + 1);
       if (link !== undefined && sameParagraph(text, at, link.end)) end = link.end;
     } else if (c === '<') {
-      end = autolinkEnd(text, at);
+      const htmlImg: ParsedHtmlImage | undefined = parseHtmlImage(text, at);
+      end = htmlImg !== undefined && sameParagraph(text, at, htmlImg.end) ? htmlImg.end : autolinkEnd(text, at);
     } else {
       end = at + bareUrlAt(text, at).length;
     }
@@ -296,6 +381,15 @@ class InlineParser {
           flush();
           out.push(inline('br', ''));
           this.i += width;
+          continue;
+        }
+        const htmlImg: ParsedHtmlImage | undefined = parseHtmlImage(chars, this.i);
+        if (htmlImg !== undefined) {
+          flush();
+          const image = inline('image', htmlImg.alt);
+          image.url = htmlImg.src;
+          out.push(image);
+          this.i = htmlImg.end;
           continue;
         }
         const auto = this.autolink();

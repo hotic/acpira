@@ -15,12 +15,16 @@ nonisolated enum MediaSource: Hashable, Sendable {
   /// A file in the session's blob store, fetched through the store's connection
   case blob(session: String, name: String)
   /// A file on the engine's machine: one the transcript shows (`shown`, staged with `imageBlob`) or a file row / video
-  /// attachment the user opened (`shown: false`, staged with `stageFile` over a paired link)
+  /// attachment / document image (`shown: false`, staged with `stageFile`)
   case file(session: String, path: String, shown: Bool = true)
+  /// A project-relative SVG file read over `projectFile` and rasterized in an inert offscreen web view
+  case svgFile(session: String, path: String)
   /// A web image, loaded straight from the network
   case web(URL)
   /// Base64 pixels the transcript carries itself: photos the phone staged, fixtures
   case inline(String)
+  /// SVG source text rasterized on demand
+  case inlineSvg(String)
 }
 
 extension MediaSource {
@@ -50,11 +54,67 @@ extension MediaSource {
     isFilePath(uri) ? session.map { .file(session: $0, path: uri) } : nil
   }
 
-  /// The base64 of a `data:…;base64,` URI
+  /// Decodes a `data:` image URI (base64 raster or UTF-8/base64 SVG)
   static func dataURI(_ uri: String) -> MediaSource? {
-    guard uri.lowercased().hasPrefix("data:"), let comma = uri.firstIndex(of: ","),
-          uri[..<comma].lowercased().hasSuffix(";base64") else { return nil }
-    return .inline(String(uri[uri.index(after: comma)...]))
+    guard uri.lowercased().hasPrefix("data:"), let comma = uri.firstIndex(of: ",") else { return nil }
+    let header = uri[..<comma].lowercased()
+    let payload = String(uri[uri.index(after: comma)...])
+    if header.hasPrefix("data:image/svg+xml") {
+      if header.hasSuffix(";base64") {
+        guard let bytes = Data(base64Encoded: payload, options: .ignoreUnknownCharacters),
+              let svg = svgText(from: bytes) else { return nil }
+        return .inlineSvg(svg)
+      }
+      let decoded = payload.removingPercentEncoding ?? payload
+      return looksLikeSvg(decoded) ? .inlineSvg(decoded) : nil
+    }
+    guard header.hasSuffix(";base64") else { return nil }
+    return .inline(payload)
+  }
+
+  /// A Markdown image inside a project document (FileViewer.tsx `documentImageUrl` + `documentSvgPath`):
+  /// web URLs load directly, `data:` URIs decode in place, relative raster images stage on demand (`shown: false`),
+  /// and relative SVGs read as text over `projectFile`. Rejects escaping `..`, schemes, backslashes, and non-images.
+  static func documentImage(_ src: String, documentPath: String, session: String) -> MediaSource? {
+    let lower = src.lowercased()
+    if lower.hasPrefix("https:") || lower.hasPrefix("http:") { return URL(string: src).map { .web($0) } }
+    if lower.hasPrefix("data:") { return dataURI(src) }
+    if lower.hasPrefix("blob:") { return nil }
+    guard let resolved = documentResourcePath(document: documentPath, reference: src) else { return nil }
+    if isSvgPath(resolved) { return .svgFile(session: session, path: resolved) }
+    if FileDownload.isImage(resolved) { return .file(session: session, path: resolved, shown: false) }
+    return nil
+  }
+
+  /// Resolves a Markdown resource reference relative to `document` without escaping the project root.
+  static func documentResourcePath(document: String, reference: String) -> String? {
+    let raw = reference.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: { $0 == "?" || $0 == "#" }).first.map(String.init) ?? ""
+    guard !raw.isEmpty, let path = raw.removingPercentEncoding, !path.isEmpty else { return nil }
+    if path.hasPrefix("//") { return nil }
+    for scalar in path.unicodeScalars where scalar == ":" || scalar == "\\" || scalar.value <= 0x1f { return nil }
+    if document.hasPrefix("/") {
+      if path.hasPrefix("/") { return nil }
+      guard let rel = joinRelative("", path) else { return nil }
+      let dir = folderOf(document)
+      return dir.isEmpty ? "/\(rel)" : "\(dir)/\(rel)"
+    }
+    let base = path.hasPrefix("/") ? "" : folderOf(document)
+    return joinRelative(base, path)
+  }
+
+  private static func joinRelative(_ dir: String, _ target: String) -> String? {
+    var parts: [String] = []
+    for raw in "\(dir)/\(target)".split(whereSeparator: { $0 == "/" || $0 == "\\" }) {
+      let part = String(raw)
+      if part.isEmpty || part == "." { continue }
+      if part == ".." {
+        guard !parts.isEmpty else { return nil }
+        parts.removeLast()
+      } else {
+        parts.append(part)
+      }
+    }
+    return parts.isEmpty ? nil : parts.joined(separator: "/")
   }
 
   /// A Markdown image's source (Prose.tsx MarkdownImage): web URLs load directly and `data:` URIs decode in place;
@@ -134,6 +194,10 @@ nonisolated struct DecodedImage: @unchecked Sendable, Equatable {
 final class MediaLoader {
   /// Stages a file on the engine's machine into the session's blob store, answering its blob name (nil: unreadable)
   typealias Stage = @Sendable (_ session: String, _ path: String, _ shown: Bool) async -> String?
+  /// Reads a project text file (used for document-relative SVGs without staging blobs to disk)
+  typealias ReadText = @Sendable (_ session: String, _ path: String) async -> String?
+  /// Rasterizes SVG text into a decoded bitmap (defaults to `SvgRenderer` on UIKit)
+  typealias SvgRasterize = @Sendable (_ svg: String) async throws -> DecodedImage
   typealias WebFetch = @Sendable (URL) async throws -> Data
   /// Writes a session blob into a file, resuming after what the file holds, reporting the bytes held and the total;
   /// answers the blob's size (`PairedBlobs.download`)
@@ -151,6 +215,8 @@ final class MediaLoader {
 
   private var fetch: BlobFetch
   private var stage: Stage?
+  private var readText: ReadText?
+  private let svgRasterize: SvgRasterize?
   private let web: WebFetch
   private var download: Download?
   private let cache: MediaCache<MediaSource, DecodedImage>
@@ -161,10 +227,17 @@ final class MediaLoader {
   var canStage: Bool { stage != nil }
 
   init(fetch: @escaping BlobFetch, stage: Stage? = nil, web: WebFetch? = nil, download: Download? = nil,
+       readText: ReadText? = nil, svgRasterize: SvgRasterize? = nil,
        budget: Int = MediaLoader.budget, limit: Int = MediaLoader.limit) {
     self.fetch = fetch
     self.stage = stage
+    self.readText = readText
     self.download = download
+    #if canImport(UIKit)
+    self.svgRasterize = svgRasterize ?? { svg in try await SvgRenderer.shared.rasterize(svg) }
+    #else
+    self.svgRasterize = svgRasterize
+    #endif
     self.web = web ?? { url in
       let (data, response) = try await URLSession.shared.data(from: url)
       if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw HTTPBlobs.Failure.status(http.statusCode) }
@@ -176,10 +249,11 @@ final class MediaLoader {
   /// A new wire to the same computer takes the loader over (`EngineLink.inherit`): the rows keep the loader they hold
   /// and the images it keeps, and what it fetches from here on goes over that wire. A load still under way on the old
   /// wire fails with it, as it did
-  func rebind(fetch: @escaping BlobFetch, stage: Stage?, download: Download?) {
+  func rebind(fetch: @escaping BlobFetch, stage: Stage?, download: Download?, readText: ReadText? = nil) {
     self.fetch = fetch
     self.stage = stage
     self.download = download
+    self.readText = readText
   }
 
   /// The demo's loader: blob names read the fixtures' bundled files, nothing is staged
@@ -192,6 +266,7 @@ final class MediaLoader {
   /// decoding it here would block the loading indicator from appearing.
   func peek(_ source: MediaSource) -> DecodedImage? {
     if case .file = source { return stagedAs[source].flatMap { cache.cached($0) } }
+    if case .svgFile = source { return stagedAs[source].flatMap { cache.cached($0) } }
     return cache.cached(source)
   }
 
@@ -229,20 +304,32 @@ final class MediaLoader {
       stagedAs[source] = blob
       return try await image(blob)
     }
-    let (fetch, web) = (fetch, web)
+    if case let .svgFile(session, path) = source {
+      guard let readText, let text = await readText(session, path), looksLikeSvg(text) else { throw Failure.notStaged }
+      let key = MediaSource.inlineSvg(text)
+      stagedAs[source] = key
+      return try await image(key)
+    }
+    let (fetch, web, rasterize) = (fetch, web, svgRasterize)
     return try await cache.load(source) {
       let data: Data
       switch source {
       case .blob(let session, let name):
         data = try await fetch(session, name)
-      case .file:
+      case .file, .svgFile:
         throw Failure.notStaged
       case .web(let url):
         data = try await web(url)
       case .inline(let base64):
-        return try await Self.decodeInline(base64)
+        guard let bytes = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { throw Failure.undecodable }
+        data = bytes
+      case .inlineSvg(let svg):
+        guard let rasterize else { throw Failure.undecodable }
+        return try await rasterize(svg)
       }
-      return try await Self.decode(data)
+      if let decoded = try? await Self.decode(data) { return decoded }
+      if let svg = svgText(from: data), let rasterize { return try await rasterize(svg) }
+      throw Failure.undecodable
     }
   }
 
@@ -325,10 +412,10 @@ final class MediaLoader {
     return out
   }
 
-  /// The `![alt](src)` images of a Markdown text, as the parser reads them
+  /// The `![alt](src)` and `<img src="…">` images of a Markdown text, as the parser reads them
   static func markdownImages(_ markdown: String) -> [(src: String, alt: String)] {
     // Looking for the next picture in a long chat should not parse every text-only reply.
-    guard markdown.contains("![") else { return [] }
+    guard markdown.contains("![") || markdown.localizedCaseInsensitiveContains("<img") else { return [] }
     func walk(_ inlines: [MDInline]) -> [(src: String, alt: String)] {
       inlines.flatMap { inline -> [(src: String, alt: String)] in
         switch inline {
@@ -350,11 +437,6 @@ final class MediaLoader {
       }
     }
     return blocks(Markdown.parse(markdown))
-  }
-
-  @concurrent nonisolated private static func decodeInline(_ base64: String) async throws -> DecodedImage {
-    guard let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else { throw Failure.undecodable }
-    return try await decode(data)
   }
 
   @concurrent nonisolated static func decode(_ data: Data) async throws -> DecodedImage {

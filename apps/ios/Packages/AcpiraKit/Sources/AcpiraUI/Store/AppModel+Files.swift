@@ -53,6 +53,15 @@ extension AppModel {
     }
   }
 
+  /// A project file's raw text without diff hunks (used to load document-relative SVGs)
+  func fileText(_ sessionId: String, path: String) async -> String? {
+    guard live else { return nil }
+    if case let .projectFile(_, text?, _, _)? = await ask({ .projectFile(sessionId: sessionId, path: path, base: nil, seq: $0) }) {
+      return text
+    }
+    return nil
+  }
+
   /// A file staged on the computer for the phone to download, whatever its type (`FileDownload`)
   func stageFile(_ sessionId: String, path: String) async -> StagedFile {
     guard let link else { return .failed(.message(t("mobile.engineNeeded"))) }

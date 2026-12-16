@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
+import cc.hotic.acpira.design.LocalDark
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
@@ -79,6 +80,8 @@ import cc.hotic.acpira.store.markdownPreviewText
 import cc.hotic.acpira.ui.DiffStatText
 import cc.hotic.acpira.ui.FileDownload
 import cc.hotic.acpira.ui.FileMediaActions
+import cc.hotic.acpira.ui.LocalDocumentPath
+import cc.hotic.acpira.ui.MediaLayer
 import cc.hotic.acpira.ui.Prose
 import cc.hotic.acpira.ui.ToolPageBar
 import cc.hotic.acpira.ui.fileKind
@@ -325,10 +328,11 @@ private fun SvgPreview(lines: List<DiffLine>) {
   )
 }
 
-/** The file as it is now, rendered the way a reply is; its file links open from the file's folder */
+/** The file as it is now, rendered the way a reply is; its file links and relative images resolve from the file's folder */
 @Composable
 private fun MarkdownPreview(model: AppModel, session: String, path: String, lines: List<DiffLine>) {
-  val text = remember(lines) { markdownPreviewText(lines.filter { it.kind != DiffLine.Kind.del }.joinToString("\n") { it.code }) }
+  val dark = LocalDark.current
+  val text = remember(lines, dark) { markdownPreviewText(lines.filter { it.kind != DiffLine.Kind.del }.joinToString("\n") { it.code }, dark) }
   val parent = LocalUriHandler.current
   val scope = rememberCoroutineScope()
   val handler = remember(parent, path) {
@@ -339,9 +343,11 @@ private fun MarkdownPreview(model: AppModel, session: String, path: String, line
       }
     }
   }
-  CompositionLocalProvider(LocalUriHandler provides handler) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().readableWidth().padding(Metrics.pad).testTag("file.preview.body")) {
-      Prose(text)
+  MediaLayer(session, model) {
+    CompositionLocalProvider(LocalUriHandler provides handler, LocalDocumentPath provides path) {
+      Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().readableWidth().padding(Metrics.pad).testTag("file.preview.body")) {
+        Prose(text)
+      }
     }
   }
 }

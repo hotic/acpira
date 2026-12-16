@@ -44,15 +44,17 @@ final class EngineLink {
   var blobBase: String?
   /// The paired wire's own blob streams; nil on the development engine's WebSocket
   private let pairedBlobs: (any PairedBlobs)?
+  /// Reads a project file's text over `projectFile` without diff hunks (bound by `AppModel`)
+  var onReadText: MediaLoader.ReadText?
   /// The chat's images: blobs over the paired link (the computer's HTTP route is loopback only, out of the phone's
   /// reach) or the development engine's HTTP route, files on the computer staged first: `imageBlob` with `shown` for
   /// files the session shows, `stageFile` when a paired device opens a file row or attachment not in `shows_file`
-  lazy var media = MediaLoader(fetch: blobFetch, stage: stager, download: blobDownload)
+  lazy var media = MediaLoader(fetch: blobFetch, stage: stager, download: blobDownload, readText: textReader)
 
   /// The loader of the wire before, in place of a new one (`AppModel.resume`). A new loader started with nothing kept,
   /// so every image fetched again over the link, and as another object it reconfigured every row on screen
   func inherit(_ loader: MediaLoader) {
-    loader.rebind(fetch: blobFetch, stage: stager, download: blobDownload)
+    loader.rebind(fetch: blobFetch, stage: stager, download: blobDownload, readText: textReader)
     media = loader
   }
 
@@ -64,6 +66,10 @@ final class EngineLink {
 
   private var stager: MediaLoader.Stage {
     { [weak self] session, path, shown in await self?.stage(session, path, shown: shown) }
+  }
+
+  private var textReader: MediaLoader.ReadText {
+    { [weak self] session, path in await self?.onReadText?(session, path) }
   }
 
   private var blobFetch: BlobFetch {
@@ -99,9 +105,9 @@ final class EngineLink {
   /// Stages a file on the engine's machine into the session's blob store (App.tsx imageBlob, or stageFile over a paired
   /// link when the user opens a file not shown inline) and answers its blob name; nil when unreadable or unanswered
   func stage(_ session: String, _ path: String, shown: Bool = true) async -> String? {
-    if pairedBlobs != nil, !shown {
+    if !shown {
       if case let .staged(blob, _) = await stageFile(session, path: path) { return blob }
-      return nil
+      if pairedBlobs != nil { return nil }
     }
     stagingSeq += 1
     let seq = stagingSeq

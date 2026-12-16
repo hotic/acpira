@@ -131,6 +131,53 @@ struct MediaSourceTests {
     #expect(rowImage(mixed[3], at: 3, of: mixed, images: uriLess) == uriLess[1])
   }
 
+  @Test func documentImagesResolveRasterAndSvgWithinProject() {
+    #expect(MediaSource.documentImage("docs/assets/logo.svg", documentPath: "README.zh-CN.md", session: "s")
+            == .svgFile(session: "s", path: "docs/assets/logo.svg"))
+    #expect(MediaSource.documentImage("../logo.svg?raw=1", documentPath: "docs/guide.md", session: "s")
+            == .svgFile(session: "s", path: "logo.svg"))
+    #expect(MediaSource.documentImage("/media/a%20%23.png?raw=1", documentPath: "docs/guide.md", session: "s")
+            == .file(session: "s", path: "media/a #.png", shown: false))
+    #expect(MediaSource.documentImage("https://example.com/mit.svg", documentPath: "README.md", session: "s")
+            == .web(URL(string: "https://example.com/mit.svg")!))
+    for bad in ["../../logo.svg", "../notes.txt", "file:///shot.svg", "//host/a.svg"] {
+      #expect(MediaSource.documentImage(bad, documentPath: "docs/guide.md", session: "s") == nil)
+    }
+    let svg = #"<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>"#
+    #expect(MediaSource.dataURI("data:image/svg+xml;charset=utf-8,\(svg.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)!)")
+            == .inlineSvg(svg))
+  }
+
+  @Test func svgFileAndRemoteSvgUseRasterizer() async throws {
+    let dotData = try #require(Data(base64Encoded: dotPNG))
+    let dot = try #require(MediaLoader.decodeNow(dotData))
+    let logo = #"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect/></svg>"#
+    let calls = Calls()
+    let loader = MediaLoader(
+      fetch: { _, _ in throw MediaLoader.Failure.noSource },
+      web: { _ in Data(logo.utf8) },
+      readText: { _, path in
+        await calls.add("read:\(path)")
+        return path == "docs/assets/logo.svg" ? logo : "not an svg"
+      },
+      svgRasterize: { svg in
+        await calls.add("svg:\(svg.count)")
+        return dot
+      })
+    let loaded = try await loader.image(.svgFile(session: "s", path: "docs/assets/logo.svg"))
+    #expect(loaded == dot)
+    // Cached by SVG content: second read hits the cache without re-rasterizing
+    _ = try await loader.image(.svgFile(session: "s", path: "docs/assets/logo.svg"))
+    #expect(await calls.list == ["read:docs/assets/logo.svg", "svg:\(logo.count)", "read:docs/assets/logo.svg"])
+    // Non-SVG text is refused
+    await #expect(throws: MediaLoader.Failure.self) {
+      _ = try await loader.image(.svgFile(session: "s", path: "docs/fake.svg"))
+    }
+    // Remote SVG bytes fall back to SVG rasterizer
+    let remote = try await loader.image(.web(URL(string: "https://example.com/badge.svg")!))
+    #expect(remote == dot)
+  }
+
   @Test func aWidgetsHTMLIsItsPageNotAnImage() throws {
     let json = #"{"id":"w","kind":"other","verb":"Widget","verbKey":"verb.showWidget","status":"completed","contents":["#
       + #"{"type":"image","blob":"a.html","mimeType":"text/html"},{"type":"image","blob":"b.png","mimeType":"image/png"}]}"#

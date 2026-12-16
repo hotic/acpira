@@ -698,6 +698,8 @@ private class InlineParser(private val chars: String) {
       if (c == '<') {
         val width = htmlBreak()
         if (width != null) { flush(); out += MdInline.LineBreak; i += width; continue }
+        val image = htmlImage()
+        if (image != null) { flush(); out += image; continue }
         val auto = autolink()
         if (auto != null) { flush(); out += auto; continue }
       }
@@ -726,7 +728,7 @@ private class InlineParser(private val chars: String) {
     }
     '[' -> if (canLink) withLinkBounds(start, limit) { _, end -> end } ?: -1 else -1
     '!' -> if (canLink) withLinkBounds(start + 1, limit) { _, end -> end } ?: -1 else -1
-    '<' -> autolinkEnd(start).takeIf { it <= limit } ?: -1
+    '<' -> (htmlImageEnd(start).takeIf { it in 0..limit }) ?: autolinkEnd(start).takeIf { it <= limit } ?: -1
     else -> bareUrlEnd(start, limit)
   }
 
@@ -850,6 +852,77 @@ private class InlineParser(private val chars: String) {
     if (j < chars.length && chars[j] == '/') j++
     if (j >= chars.length || chars[j] != '>') return null
     return j + 1 - i
+  }
+
+  /** An inline HTML `<img src="…" alt="…">` tag (any case, optional self-closing `/>`). */
+  private fun htmlImage(): MdInline? {
+    val parsed = parseHtmlImage(i, chars.length) ?: return null
+    i = parsed.end
+    return MdInline.Image(parsed.src, parsed.alt)
+  }
+
+  private fun htmlImageEnd(start: Int): Int = parseHtmlImage(start, chars.length)?.end ?: -1
+
+  private class ParsedHtmlImage(val src: String, val alt: String, val end: Int)
+
+  private fun parseHtmlImage(start: Int, limit: Int): ParsedHtmlImage? {
+    if (start + 5 >= limit ||
+      chars[start + 1].lowercaseChar() != 'i' ||
+      chars[start + 2].lowercaseChar() != 'm' ||
+      chars[start + 3].lowercaseChar() != 'g' ||
+      !chars[start + 4].isWhitespace()
+    ) return null
+    var j = start + 4
+    var src: String? = null
+    var alt = ""
+    while (j < limit) {
+      while (j < limit && chars[j].isWhitespace()) j++
+      if (j >= limit) return null
+      if (chars[j] == '>') break
+      if (chars[j] == '/' && j + 1 < limit && chars[j + 1] == '>') { j++; break }
+      if (chars[j] == '<') return null
+      val nameStart = j
+      while (j < limit && !chars[j].isWhitespace() && chars[j] != '=' && chars[j] != '>' && chars[j] != '/' && chars[j] != '<') j++
+      if (j == nameStart) return null
+      val name = chars.substring(nameStart, j).lowercase()
+      while (j < limit && chars[j].isWhitespace()) j++
+      var value = ""
+      if (j < limit && chars[j] == '=') {
+        j++
+        while (j < limit && chars[j].isWhitespace()) j++
+        if (j >= limit) return null
+        if (chars[j] == '"' || chars[j] == '\'') {
+          val quote = chars[j++]
+          val valueStart = j
+          while (j < limit && chars[j] != quote) j++
+          if (j >= limit) return null
+          value = chars.substring(valueStart, j)
+          j++
+        } else {
+          val valueStart = j
+          while (j < limit && !chars[j].isWhitespace() && chars[j] != '>' && chars[j] != '<') {
+            if (chars[j] == '/' && j + 1 < limit && chars[j + 1] == '>') break
+            j++
+          }
+          value = chars.substring(valueStart, j)
+        }
+      }
+      if (name == "src") src = decodeHtmlEntities(value).trim()
+      else if (name == "alt") alt = decodeHtmlEntities(value)
+    }
+    if (j >= limit || chars[j] != '>' || src.isNullOrEmpty()) return null
+    return ParsedHtmlImage(src, alt, j + 1)
+  }
+
+  private fun decodeHtmlEntities(s: String): String {
+    if ('&' !in s) return s
+    return s
+      .replace("&quot;", "\"")
+      .replace("&#39;", "'")
+      .replace("&apos;", "'")
+      .replace("&lt;", "<")
+      .replace("&gt;", ">")
+      .replace("&amp;", "&")
   }
 
   private fun autolinkEnd(start: Int) = Patterns.autolink.matchAt(chars, start)?.range?.last?.plus(1) ?: -1

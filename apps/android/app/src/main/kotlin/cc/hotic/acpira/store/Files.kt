@@ -66,6 +66,12 @@ class FileReads(private val model: AppModel) {
     return (ask { WebviewMsg.SessionChanges(sessionId, it) } as? HostMsg.SessionChanges)?.files
   }
 
+  /** A project file's raw text without diff hunks (used to load document-relative SVGs) */
+  suspend fun text(sessionId: String, path: String): String? {
+    if (!model.live) return null
+    return (ask { WebviewMsg.ProjectFile(sessionId, path, it, base = null) } as? HostMsg.ProjectFile)?.text
+  }
+
   /** A project file as it is now, with what the session changed in it marked */
   suspend fun file(sessionId: String, path: String): FileContent {
     if (!model.live) {
@@ -155,15 +161,202 @@ fun isMarkdownPath(path: String): Boolean = fileName(path).substringAfterLast('.
 
 fun isSvgPath(path: String): Boolean = fileName(path).endsWith(".svg", ignoreCase = true)
 
+private val RASTER_IMAGE_EXT = setOf("png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff", "heic", "heif")
+
+fun isRasterImagePath(path: String): Boolean = fileName(path).substringAfterLast('.', "").lowercase() in RASTER_IMAGE_EXT
+
+private val SVG_ROOT_TAG = Regex("""<(?:[a-zA-Z_][\w-]*:)?svg[\s>/]""", RegexOption.IGNORE_CASE)
+
+/** Whether [text] holds an SVG root element (matching desktop `files.tsx svgDataUrl` and iOS `SvgRenderer.swift`). */
+fun looksLikeSvg(text: String): Boolean = SVG_ROOT_TAG.containsMatchIn(text)
+
+/** Decodes raw bytes as UTF-8 SVG text when they hold an SVG document (rejects NUL-bearing binary data). */
+fun svgTextFromBytes(data: ByteArray): String? {
+  if (data.isEmpty() || data.size > 2 * 1024 * 1024) return null
+  val probe = minOf(data.size, 8192)
+  for (i in 0 until probe) if (data[i].toInt() == 0) return null
+  val text = data.decodeToString()
+  return if (looksLikeSvg(text)) text else null
+}
+
+/** Resolves a Markdown resource reference relative to [document] without escaping the project root. */
+fun documentResourcePath(document: String, reference: String): String? {
+  val cut = reference.indexOfFirst { it == '?' || it == '#' }
+  val raw = if (cut >= 0) reference.substring(0, cut) else reference
+  if (raw.isEmpty()) return null
+  val path = runCatching { java.net.URLDecoder.decode(raw.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
+  if (path.isEmpty() || path.startsWith("//")) return null
+  for (ch in path) if (ch == ':' || ch == '\\' || ch.code <= 0x1f) return null
+  if (document.startsWith("/")) {
+    if (path.startsWith("/")) return null
+    val rel = joinRelative("", path) ?: return null
+    val dir = folderOf(document)
+    return if (dir.isEmpty()) "/$rel" else "$dir/$rel"
+  }
+  val base = if (path.startsWith("/")) "" else folderOf(document)
+  return joinRelative(base, path)
+}
+
+private fun joinRelative(dir: String, target: String): String? {
+  val parts = ArrayList<String>()
+  for (part in "$dir/$target".split('/', '\\')) {
+    if (part.isEmpty() || part == ".") continue
+    if (part == "..") {
+      if (parts.isEmpty()) return null
+      parts.removeAt(parts.size - 1)
+    } else {
+      parts += part
+    }
+  }
+  return if (parts.isEmpty()) null else parts.joinToString("/")
+}
+
 private val frontMatter = Regex("""^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)""")
+private val docFence = Regex("""^ {0,3}(`{3,}|~{3,})""")
+private val docPicture = Regex("""<picture\b[^>]*>([\s\S]*?)</picture>""", RegexOption.IGNORE_CASE)
+private val docMediaTag = Regex("""<(source|img)\b([^>]*)>""", RegexOption.IGNORE_CASE)
+private val docAttr = Regex("""([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+private val docScheme = Regex("""^\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)$""", RegexOption.IGNORE_CASE)
+private val docWrapper = Regex("""<(p|div|center)(?:\s+[^>]*)?>\s*(<img\b[^>]*>)\s*</\1>""", RegexOption.IGNORE_CASE)
 
 /**
  * FileViewer.tsx previewText: YAML front matter (a plan's or a skill's header) would render as a rule and a setext
- * heading, so it shows as a YAML block
+ * heading, so it shows as a YAML block. Also normalizes `<picture>` (selecting the active theme's `<source>`) and
+ * unwraps plain `<p>` / `<div>` / `<center>` wrappers around standalone `<img>` tags outside code blocks.
  */
-fun markdownPreviewText(text: String): String {
-  val m = frontMatter.find(text) ?: return text
-  return "```yaml\n${m.groupValues[1]}\n```\n\n" + text.substring(m.range.last + 1)
+fun markdownPreviewText(text: String, dark: Boolean = false): String {
+  val m = frontMatter.find(text)
+  val body = if (m != null) "```yaml\n${m.groupValues[1]}\n```\n\n" + text.substring(m.range.last + 1) else text
+  return normalizeDocumentHtmlImages(body, dark)
+}
+
+private fun normalizeDocumentHtmlImages(text: String, dark: Boolean): String {
+  if ('<' !in text) return text
+  val lines = text.split('\n')
+  val out = ArrayList<String>(lines.size)
+  val prose = ArrayList<String>()
+  var fenceChar: Char? = null
+  var fenceLen = 0
+  fun flushProse() {
+    if (prose.isEmpty()) return
+    out += normalizeProseHtml(prose.joinToString("\n"), dark)
+    prose.clear()
+  }
+  for (line in lines) {
+    val fc = fenceChar
+    if (fc != null) {
+      out += line
+      val lead = line.indexOfFirst { it != ' ' }.let { if (it < 0) line.length else it }
+      if (lead <= 3) {
+        var n = 0
+        while (lead + n < line.length && line[lead + n] == fc) n++
+        if (n >= fenceLen && line.substring(lead + n).all { it == ' ' || it == '\t' || it == '\r' }) fenceChar = null
+      }
+    } else {
+      val m = docFence.find(line)
+      if (m != null) {
+        val marker = m.groupValues[1]
+        if (marker[0] == '`' && '`' in line.substring(m.range.last + 1)) {
+          prose += line
+        } else {
+          flushProse()
+          fenceChar = marker[0]
+          fenceLen = marker.length
+          out += line
+        }
+      } else {
+        prose += line
+      }
+    }
+  }
+  flushProse()
+  return out.joinToString("\n")
+}
+
+private fun normalizeProseHtml(text: String, dark: Boolean): String {
+  if ('<' !in text) return text
+  val out = StringBuilder(text.length)
+  var chunkStart = 0
+  var i = 0
+  fun flush(end: Int) {
+    if (end > chunkStart) out.append(rewriteHtmlImages(text.substring(chunkStart, end), dark))
+  }
+  while (i < text.length) {
+    if (text[i] == '`') {
+      var width = 0
+      while (i + width < text.length && text[i + width] == '`') width++
+      var j = i + width
+      var found = -1
+      while (j < text.length) {
+        if (text[j] == '`') {
+          var w = 0
+          while (j + w < text.length && text[j + w] == '`') w++
+          if (w == width) { found = j + w; break }
+          j += w
+        } else {
+          j++
+        }
+      }
+      if (found > 0) {
+        flush(i)
+        out.append(text, i, found)
+        i = found
+        chunkStart = i
+        continue
+      }
+      i += width
+    } else {
+      i++
+    }
+  }
+  flush(text.length)
+  return out.toString()
+}
+
+private fun rewriteHtmlImages(text: String, dark: Boolean): String {
+  var s = text
+  if (s.contains("<picture", ignoreCase = true)) {
+    s = docPicture.replace(s) { m -> collapsePicture(m.groupValues[1], dark) ?: m.value }
+  }
+  repeat(3) {
+    val next = docWrapper.replace(s) { m -> m.groupValues[2] }
+    if (next == s) return s
+    s = next
+  }
+  return s
+}
+
+private fun collapsePicture(inner: String, dark: Boolean): String? {
+  var chosenSrc: String? = null
+  var fallbackSrc: String? = null
+  var alt = ""
+  for (m in docMediaTag.findAll(inner)) {
+    val tag = m.groupValues[1].lowercase()
+    val attrs = HashMap<String, String>()
+    for (a in docAttr.findAll(m.groupValues[2])) {
+      val v = a.groupValues[2].ifEmpty { a.groupValues[3].ifEmpty { a.groupValues[4] } }
+      attrs[a.groupValues[1].lowercase()] = v
+    }
+    if (tag == "source" && chosenSrc == null) {
+      val media = attrs["media"]?.trim().orEmpty()
+      val sm = docScheme.matchEntire(media)
+      if (sm != null) {
+        if (sm.groupValues[1].equals("dark", ignoreCase = true) != dark) continue
+      } else if (media.isNotEmpty()) {
+        continue
+      }
+      val srcset = attrs["srcset"] ?: continue
+      val first = srcset.substringBefore(',').trim().split(Regex("\\s+")).firstOrNull()
+      if (!first.isNullOrEmpty()) chosenSrc = first
+    } else if (tag == "img") {
+      attrs["src"]?.takeIf { it.isNotEmpty() }?.let { fallbackSrc = it }
+      attrs["alt"]?.let { alt = it }
+    }
+  }
+  val src = chosenSrc ?: fallbackSrc ?: return null
+  val escSrc = src.replace("\"", "&quot;")
+  val escAlt = alt.replace("\"", "&quot;")
+  return "<img src=\"$escSrc\" alt=\"$escAlt\">"
 }
 
 private val drivePath = Regex("""[A-Za-z]:[\\/].*""")

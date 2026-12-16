@@ -38,13 +38,17 @@ sealed interface MediaSource {
   data class Blob(val session: String, val name: String) : MediaSource
   /**
    * A file on the engine's machine: one the transcript shows (`shown`, staged with `imageBlob`) or a file row / video
-   * attachment the user opened (`shown = false`, staged with `stageFile` over a paired link)
+   * attachment / document image (`shown = false`, staged with `stageFile`)
    */
   data class HostFile(val session: String, val path: String, val shown: Boolean = true) : MediaSource
+  /** A project-relative SVG file read over `projectFile` and rasterized in an inert offscreen WebView */
+  data class SvgFile(val session: String, val path: String) : MediaSource
   /** A web image, loaded straight from the network */
   data class Web(val url: String) : MediaSource
   /** Base64 pixels the transcript carries itself: photos the phone staged, fixtures */
   data class Inline(val base64: String) : MediaSource
+  /** SVG source text rasterized on demand */
+  data class InlineSvg(val svg: String) : MediaSource
 
   companion object {
     /**
@@ -75,12 +79,39 @@ sealed interface MediaSource {
     fun hostFile(uri: String, session: String?): MediaSource? =
       if (isFilePath(uri)) session?.let { HostFile(it, uri) } else null
 
-    /** The base64 of a `data:…;base64,` URI */
+    /** Decodes a `data:` image URI (base64 raster or UTF-8/base64 SVG) */
     fun dataUri(uri: String): MediaSource? {
       if (!uri.lowercase().startsWith("data:")) return null
       val comma = uri.indexOf(',')
-      if (comma < 0 || !uri.substring(0, comma).lowercase().endsWith(";base64")) return null
-      return Inline(uri.substring(comma + 1))
+      if (comma < 0) return null
+      val header = uri.substring(0, comma).lowercase()
+      val payload = uri.substring(comma + 1)
+      if (header.startsWith("data:image/svg+xml")) {
+        if (header.endsWith(";base64")) {
+          val bytes = runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull() ?: return null
+          return svgTextFromBytes(bytes)?.let(::InlineSvg)
+        }
+        val text = decoded(payload)
+        return if (looksLikeSvg(text)) InlineSvg(text) else null
+      }
+      if (!header.endsWith(";base64")) return null
+      return Inline(payload)
+    }
+
+    /**
+     * A Markdown image inside a project document (FileViewer.tsx `documentImageUrl` + `documentSvgPath`, iOS
+     * `MediaSource.documentImage`): web URLs load directly, `data:` URIs decode in place, relative raster images
+     * stage on demand (`shown = false`), and relative SVGs read as text over `projectFile`.
+     */
+    fun documentImage(src: String, documentPath: String, session: String): MediaSource? {
+      val lower = src.lowercase()
+      if (lower.startsWith("https:") || lower.startsWith("http:")) return Web(src)
+      if (lower.startsWith("data:")) return dataUri(src)
+      if (lower.startsWith("blob:")) return null
+      val resolved = documentResourcePath(documentPath, src) ?: return null
+      if (isSvgPath(resolved)) return SvgFile(session, resolved)
+      if (isRasterImagePath(resolved)) return HostFile(session, resolved, shown = false)
+      return null
     }
 
     /**
@@ -136,6 +167,10 @@ class MediaLoader(
    * answers the blob's size (`PairedBlobs.download`)
    */
   private val download: (suspend (session: String, name: String, to: File, progress: (Long, Long) -> Unit) -> Long)? = null,
+  /** Reads a project file's text over `projectFile` without diff hunks (for document-relative SVGs) */
+  private val readText: (suspend (session: String, path: String) -> String?)? = null,
+  /** Rasterizes SVG text into a decoded bitmap */
+  private val svgRasterize: (suspend (String) -> DecodedImage?)? = null,
 ) {
   class Failure(message: String) : IOException(message)
 
@@ -151,7 +186,7 @@ class MediaLoader(
    * first pass
    */
   fun peek(source: MediaSource): DecodedImage? {
-    if (source is MediaSource.HostFile) return stagedAs[source]?.let { cache.cached(it) }
+    if (source is MediaSource.HostFile || source is MediaSource.SvgFile) return stagedAs[source]?.let { cache.cached(it) }
     cache.cached(source)?.let { return it }
     if (source !is MediaSource.Inline) return null
     val bytes = runCatching { Base64.decode(source.base64, Base64.DEFAULT) }.getOrNull() ?: return null
@@ -184,15 +219,26 @@ class MediaLoader(
       stagedAs[source] = blob
       return image(blob)
     }
+    if (source is MediaSource.SvgFile) {
+      val text = readText?.invoke(source.session, source.path)?.takeIf(::looksLikeSvg) ?: throw Failure("not staged")
+      val key = MediaSource.InlineSvg(text)
+      stagedAs[source] = key
+      return image(key)
+    }
     peek(source)?.let { return it }
     return cache.load(source) {
+      if (source is MediaSource.InlineSvg) {
+        return@load svgRasterize?.invoke(source.svg) ?: throw Failure("undecodable")
+      }
       val data = when (source) {
         is MediaSource.Blob -> fetch(source.session, source.name)
         is MediaSource.Web -> web(source.url)
         is MediaSource.Inline -> Base64.decode(source.base64, Base64.DEFAULT)
-        is MediaSource.HostFile -> throw Failure("not staged")
+        is MediaSource.HostFile, is MediaSource.SvgFile, is MediaSource.InlineSvg -> throw Failure("not staged")
       }
-      withContext(Dispatchers.Default) { decodeNow(data) } ?: throw Failure("undecodable")
+      withContext(Dispatchers.Default) { decodeNow(data) }
+        ?: svgTextFromBytes(data)?.let { svgRasterize?.invoke(it) }
+        ?: throw Failure("undecodable")
     }
   }
 
@@ -298,15 +344,31 @@ class MediaLoader(
     }
 
     private val MD_IMAGE = Regex("""!\[([^\]]*)]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)""")
+    private val HTML_IMG = Regex("""<img\b([^>]*)>""", RegexOption.IGNORE_CASE)
+    private val HTML_ATTR = Regex("""([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 
-    /** The `![alt](src)` images of a Markdown text, outside fenced code */
+    /** The `![alt](src)` and `<img src="…">` images of a Markdown text, outside fenced code */
     fun markdownImages(markdown: String): List<Pair<String, String>> {
-      if ("![" !in markdown) return emptyList()
+      if ("![" !in markdown && !markdown.contains("<img", ignoreCase = true)) return emptyList()
       var fenced = false
       val out = ArrayList<Pair<String, String>>()
       for (line in markdown.lineSequence()) {
         if (line.trimStart().startsWith("```")) { fenced = !fenced; continue }
-        if (!fenced) MD_IMAGE.findAll(line).forEach { out += it.groupValues[2] to it.groupValues[1] }
+        if (!fenced) {
+          MD_IMAGE.findAll(line).forEach { out += it.groupValues[2] to it.groupValues[1] }
+          if (line.contains("<img", ignoreCase = true)) {
+            HTML_IMG.findAll(line).forEach { m ->
+              var src = ""
+              var alt = ""
+              for (a in HTML_ATTR.findAll(m.groupValues[1])) {
+                val v = a.groupValues[2].ifEmpty { a.groupValues[3].ifEmpty { a.groupValues[4] } }
+                if (a.groupValues[1].equals("src", ignoreCase = true)) src = v.trim()
+                else if (a.groupValues[1].equals("alt", ignoreCase = true)) alt = v
+              }
+              if (src.isNotEmpty()) out += src to alt
+            }
+          }
+        }
       }
       return out
     }
