@@ -832,7 +832,8 @@ mod retitled_row_tests {
     }));
     let b = row(&mut s, "mcp_list_tools:0");
     assert_eq!((b.verb_key.as_deref(), b.target.as_deref(), b.mcp_server, b.status), (Some("verb.findTools"), Some("acpira-probe"), None, ToolStatus::Completed));
-    assert_eq!(b.content, Some(ToolContent::Text { text: found.into() }));
+    // The wire's leading blank line is dropped
+    assert_eq!(b.content, Some(ToolContent::Text { text: "- `acpira_probe_ping`".into() }));
 
     let tool = "mcp__acpira-probe__acpira_probe_ping";
     apply_update(&mut s, &json!({

@@ -311,6 +311,18 @@ pub(super) fn pretty_json_text(text: &str) -> Cow<'_, str> {
   }
 }
 
+/// Drops whitespace-only lines before the first visible one (Devin's `mcp_list_tools` result opens with `\n`); the
+/// first visible line keeps its own indentation
+fn strip_leading_blank_lines(text: &str) -> &str {
+  let mut rest = text;
+  while let Some((line, tail)) = rest.split_once('\n')
+    && line.trim().is_empty()
+  {
+    rest = tail;
+  }
+  rest
+}
+
 fn push_text(out: &mut Vec<ToolContent>, text: &str, pretty_json: bool) {
   if text.is_empty() {
     return;
@@ -319,7 +331,10 @@ fn push_text(out: &mut Vec<ToolContent>, text: &str, pretty_json: bool) {
   if let Some(ToolContent::Text { text: last }) = out.last_mut() {
     *last = slice16(&format!("{last}\n{text}"), TOOL_OUTPUT_MAX);
   } else {
-    out.push(ToolContent::Text { text: slice16(&text, TOOL_OUTPUT_MAX) });
+    let text = strip_leading_blank_lines(&text);
+    if !text.is_empty() {
+      out.push(ToolContent::Text { text: slice16(text, TOOL_OUTPUT_MAX) });
+    }
   }
 }
 
