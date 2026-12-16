@@ -922,7 +922,7 @@ export function ViewPane({ f, shown = true, openEditor, openPlan, treeOpen, onTo
   const src = kind && mediaUrl(local!);
   return (
     <FileViewer key={file.commit ? `${file.commit.hash}:${file.path}` : file.path} sessionId={f.sessionId} path={file.path} text={file.text} commit={file.commit} base={f.base} shown={shown}
-      documentRoot={inProject && local !== undefined ? root : undefined} documentPath={rel}
+      documentRoot={inProject && local !== undefined ? root : undefined} documentPath={inProject ? rel : undefined}
       media={file.media ?? (kind && src ? { kind, src } : undefined)}
       onOpenDefault={local !== undefined ? () => vscodeApi().postMessage({ type: 'openPath', path: local }) : undefined}
       refresh={f.refresh} line={file.line} selection={file.selection}

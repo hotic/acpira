@@ -15,14 +15,14 @@ import { ImageMenu } from '../markdown/ImageMenu';
 import { setImageRendering, useImageRendering } from '../markdown/imageRendering';
 import { useImageZoom } from '../markdown/Lightbox';
 import { MarkdownParts } from '../markdown/StagedParts';
-import { DocumentImageUrl } from '../markdown/DocumentImage';
+import { DocumentImageUrl, DocumentSvg, type DocumentSvgLoader } from '../markdown/DocumentImage';
 import { BlobUrlContext, FileStagerContext, OpenToolFileContext } from '../markdown/fileLinks';
 import { requestCodeHighlight, requestCodesHighlight } from '../markdown/diffHighlight';
 import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
 import { panel, panelState, usePanelValue, type CommitFileRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, documentImageUrl, nameOf, refreshMediaUrl, type MediaKind } from './files';
+import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -171,14 +171,61 @@ export function preferMarkdownPreview() {
 
 export { MarkdownParts, StagedParts } from '../markdown/StagedParts';
 
-function MarkdownPreview({ text, documentRoot, documentPath, onOpenLink }: { text: string } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'onOpenLink'>) {
+interface SvgCacheEntry { refresh: number; value: string | null }
+
+function useDocumentSvg(sessionId: string, documentPath: string | undefined, refresh: number): DocumentSvgLoader | undefined {
+  const cache = useRef<{ scope: string; entries: Map<string, SvgCacheEntry>; inflight: Map<string, Promise<string | undefined>> }>(undefined);
+  const scope = documentPath ? `${sessionId}\0${documentPath}` : undefined;
+  return useMemo(() => {
+    if (!scope || !documentPath) return undefined;
+    if (!cache.current || cache.current.scope !== scope) {
+      cache.current = { scope, entries: new Map(), inflight: new Map() };
+    }
+    const { entries, inflight } = cache.current;
+    return {
+      resolve: (ref: string) => documentSvgPath(documentPath, ref),
+      known: (path: string) => {
+        const hit = entries.get(path);
+        return hit && hit.refresh === refresh ? hit.value : undefined;
+      },
+      load: (path: string) => {
+        const hit = entries.get(path);
+        if (hit && hit.refresh === refresh) return Promise.resolve(hit.value ?? undefined);
+        const key = `${refresh}\0${path}`;
+        const active = inflight.get(key);
+        if (active) return active;
+        const req = project.file(sessionId, path).then(
+          r => {
+            const url = r.text !== undefined ? svgDataUrl(r.text) ?? null : null;
+            if (cache.current?.scope === scope) entries.set(path, { refresh, value: url });
+            return url ?? undefined;
+          },
+          () => {
+            if (cache.current?.scope === scope) entries.set(path, { refresh, value: null });
+            return undefined;
+          },
+        ).finally(() => {
+          inflight.delete(key);
+        });
+        inflight.set(key, req);
+        return req;
+      },
+    };
+  }, [scope, documentPath, sessionId, refresh]);
+}
+
+function MarkdownPreview({ text, documentRoot, documentPath, svgLoader, onOpenLink }: { text: string; svgLoader?: DocumentSvgLoader } & Pick<FileViewerProps, 'documentRoot' | 'documentPath' | 'onOpenLink'>) {
   const base = typeof window !== 'undefined' && window.__acpira?.fileBase;
   const resolve = useMemo(() => base && documentRoot && documentPath
     ? (ref: string) => documentImageUrl(base, documentRoot, documentPath, ref) : undefined, [base, documentRoot, documentPath]);
   return (
     <OpenToolFileContext.Provider value={onOpenLink}>
       <div className="scroll-thin absolute inset-0 overflow-auto px-pad py-pad outline-none" data-markdown-preview tabIndex={-1}>
-        <DocumentImageUrl.Provider value={resolve}><MarkdownParts text={text} surface="document" /></DocumentImageUrl.Provider>
+        <DocumentImageUrl.Provider value={resolve}>
+          <DocumentSvg.Provider value={svgLoader}>
+            <MarkdownParts text={text} surface="document" />
+          </DocumentSvg.Provider>
+        </DocumentImageUrl.Provider>
       </div>
     </OpenToolFileContext.Provider>
   );
@@ -536,6 +583,7 @@ export function FileViewer(p: FileViewerProps) {
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
   }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, hasMedia]);
+  const svgLoader = useDocumentSvg(p.sessionId, !p.commit && p.text === undefined ? p.documentPath : undefined, p.refresh);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (read?.path === p.path && read.commitKey === commitKey ? read : undefined);
   const colored = useHighlight(p.path, current, theme);
@@ -977,7 +1025,7 @@ export function FileViewer(p: FileViewerProps) {
           ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
           : current?.error !== undefined
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />
-          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} onOpenLink={p.onOpenLink} />)
+          : previewing ? (svg ? <SvgPreview text={current.text!} name={nameOf(p.path)} path={p.path} /> : <MarkdownPreview text={current.text!} documentRoot={p.documentRoot} documentPath={p.documentPath} svgLoader={svgLoader} onOpenLink={p.onOpenLink} />)
           : (
             <div ref={bindScroller} className="scroll-thin absolute inset-0 overflow-auto py-gap font-mono text-mono outline-none" data-code tabIndex={-1}
               style={codeZoom ? { '--code-zoom': codeZoom } as CSSProperties : undefined}

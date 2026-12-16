@@ -49,15 +49,32 @@ export function joinFrom(dir: string, target: string): string | undefined {
   return parts.join('/') || undefined;
 }
 
-// Only relative repository images load automatically. The host repeats containment after resolving symlinks.
-export function documentImageUrl(base: string, root: string, document: string, reference: string): string | undefined {
+// Project-relative path of a Markdown resource reference from `document`, or undefined when invalid or outside.
+export function documentResourcePath(document: string, reference: string): string | undefined {
   const raw = reference.split(/[?#]/, 1)[0];
   if (!raw) return;
   let path: string;
   try { path = decodeURIComponent(raw); } catch { return; }
   if (/[:\\\x00-\x1f]|^\/\//.test(path)) return;
-  const rel = joinFrom(path.startsWith('/') ? '' : dirOf(document), path);
+  return joinFrom(path.startsWith('/') ? '' : dirOf(document), path);
+}
+
+// Only relative repository images load automatically. The host repeats containment after resolving symlinks.
+export function documentImageUrl(base: string, root: string, document: string, reference: string): string | undefined {
+  const rel = documentResourcePath(document, reference);
   if (rel && mediaKind(rel) === 'image') return `${base}?root=${encodeURIComponent(root)}&image=${encodeURIComponent(rel)}`;
+}
+
+// Relative repository SVGs cannot be served directly from /file (scripts in a navigated SVG would share the app origin),
+// so the viewer reads them over projectFile and draws them as inert data: images.
+export function documentSvgPath(document: string, reference: string): string | undefined {
+  const rel = documentResourcePath(document, reference);
+  if (rel && /\.svg$/i.test(rel)) return rel;
+}
+
+export function svgDataUrl(text: string): string | undefined {
+  if (!/<(?:[a-z_][\w-]*:)?svg[\s>/]/i.test(text)) return undefined;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
 }
 
 const extOf = (name: string) => (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
