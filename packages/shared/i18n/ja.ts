@@ -745,6 +745,11 @@ export const ja = {
   'alert.copyWith': '詳細をコピー（{detail}）',
   'prose.taskNote': 'モデルが書いたタスク通知',
   'prose.taskNote.hint': 'この通知はモデルの返信内の文章で、CLI からのイベントではありません。タスクの実際の状態と異なる場合があります。対応するコマンド行の状態を確認してください。',
+  'prose.alert.note': 'メモ',
+  'prose.alert.tip': 'ヒント',
+  'prose.alert.important': '重要',
+  'prose.alert.warning': '警告',
+  'prose.alert.caution': '注意',
   'alert.copied': 'コピーしました',
 
   'question.title': '質問',

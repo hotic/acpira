@@ -741,6 +741,11 @@ export const fr = {
   'alert.copyWith': 'Copier les détails ({detail})',
   'prose.taskNote': 'Avis de tâche écrit par le modèle',
   'prose.taskNote.hint': 'Cet avis est du texte de la réponse du modèle, pas un événement de la CLI. Il peut ne pas correspondre à l’état réel de la tâche ; la ligne de la commande fait foi.',
+  'prose.alert.note': 'Remarque',
+  'prose.alert.tip': 'Astuce',
+  'prose.alert.important': 'Important',
+  'prose.alert.warning': 'Avertissement',
+  'prose.alert.caution': 'Attention',
   'alert.copied': 'Copié',
 
   'question.title': 'Questions',

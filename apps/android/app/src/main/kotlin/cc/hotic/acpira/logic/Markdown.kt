@@ -21,13 +21,26 @@ sealed interface MdInline {
 
 enum class MdAlign { None, Left, Center, Right }
 
+/** GitHub-style blockquote alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`) */
+enum class MdAlert(val key: String) {
+  Note("note"),
+  Tip("tip"),
+  Important("important"),
+  Warning("warning"),
+  Caution("caution");
+
+  companion object {
+    fun of(raw: String): MdAlert? = entries.firstOrNull { it.key.equals(raw, ignoreCase = true) }
+  }
+}
+
 /** One block of a Markdown document */
 sealed interface MdBlock {
   data class Heading(val level: Int, val inlines: List<MdInline>) : MdBlock
   data class Paragraph(val inlines: List<MdInline>, val continued: Boolean = false) : MdBlock
   /** Items are block lists; `start` is the first number of an ordered list */
   data class ListBlock(val ordered: Boolean, val start: Int, val items: List<List<MdBlock>>) : MdBlock
-  data class Quote(val blocks: List<MdBlock>) : MdBlock
+  data class Quote(val blocks: List<MdBlock>, val alert: MdAlert? = null) : MdBlock
   data class Code(val lang: String?, val text: String, internal val fullFence: FenceSource? = null) : MdBlock {
     internal val isMermaid get() = lang.equals("mermaid", ignoreCase = true)
     fun copyText(): String = fullFence?.text() ?: text
@@ -136,6 +149,7 @@ private object Patterns {
   val tableDelimiter = Regex("""^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$""")
   val autolink = Regex("""<[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*>""")
   val bareURL = Regex("""(?:https?://|www\.)[^\s<]+""")
+  val alertMarker = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*)|[ \t]*)$""", RegexOption.IGNORE_CASE)
 }
 
 /**
@@ -472,7 +486,14 @@ internal class BlockParser(
         inner += line; i++
       } else break
     }
-    return MdBlock.Quote(BlockParser(inner).blocks())
+    val first = inner.indexOfFirst { !isBlank(it) }
+    val match = if (first >= 0) Patterns.alertMarker.matchEntire(inner[first]) else null
+    val alert = match?.let { MdAlert.of(it.groupValues[1]) }
+    if (alert != null) {
+      val rest = match.groupValues[2]
+      if (isBlank(rest)) inner.removeAt(first) else inner[first] = rest
+    }
+    return MdBlock.Quote(BlockParser(inner).blocks(), alert)
   }
 
   private fun list(first: ListMarker): MdBlock {

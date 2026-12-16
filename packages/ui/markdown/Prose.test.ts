@@ -793,3 +793,59 @@ describe('Prose fast-path plugin parity & glyph slot pooling', () => {
     expect(glyphSlotPoolSize()).toBe(afterPair);
   });
 });
+
+describe('GitHub blockquote alerts', () => {
+  it.each([
+    ['NOTE', 'note', 'Note'],
+    ['TIP', 'tip', 'Tip'],
+    ['IMPORTANT', 'important', 'Important'],
+    ['WARNING', 'warning', 'Warning'],
+    ['CAUTION', 'caution', 'Caution'],
+    ['tip', 'tip', 'Tip'],
+  ] as const)('renders > [!%s] as a %s alert without leaking the raw marker', (raw, kind, label) => {
+    const html = prose(`> [!${raw}]\n> Useful detail.\n>\n> 1. First item`);
+    expect(html).toContain(`data-alert="${kind}"`);
+    expect(html).toContain(`<div class="acp-alert-title">`);
+    expect(html).toContain(`<span>${label}</span>`);
+    expect(html).toContain('Useful detail.');
+    expect(html).toContain('First item');
+    expect(html).not.toContain(`[!${raw}]`);
+  });
+
+  it('supports inline openings and empty marker paragraphs without leaving blank paragraphs', () => {
+    const inline = prose('> [!TIP] Opening summary:\n>\n> 1. NUMA `taskset` fix');
+    expect(inline).toContain('data-alert="tip"');
+    expect(inline).toContain('<p>Opening summary:</p>');
+    expect(inline).not.toContain('[!TIP]');
+
+    const separated = prose('> [!NOTE]\n>\n> 1. First item');
+    expect(separated).toContain('data-alert="note"');
+    expect(separated).not.toContain('<p></p>');
+    expect(separated).toContain('<ol');
+
+    const boldLead = prose('> [!IMPORTANT] **Bold** lead');
+    expect(boldLead).toContain('data-alert="important"');
+    expect(boldLead).toContain('Bold');
+    expect(boldLead).not.toContain('[!IMPORTANT]');
+  });
+
+  it('keeps non-alert quotes and adjacent-text markers literal', () => {
+    for (const md of [
+      '> Regular quote.',
+      '> [!UNKNOWN]\n> Not an alert.',
+      '> [!TIP]adjacent text',
+      '> [!TIP]`code`',
+      '> Text before [!TIP] marker',
+    ]) {
+      const html = prose(md);
+      expect(html).not.toContain('data-alert=');
+    }
+  });
+
+  it('strips the marker before streaming glyph runs', () => {
+    const html = streamingProse('> [!WARNING]\n> Check the lock before retrying.');
+    expect(html).toContain('data-alert="warning"');
+    expect(html).not.toContain('[!WARNING]');
+    expect(html).toContain('Check the lock before retrying.');
+  });
+});

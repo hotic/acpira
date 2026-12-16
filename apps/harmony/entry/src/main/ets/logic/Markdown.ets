@@ -27,8 +27,9 @@ export class MdBlock {
   items: MdBlock[][] = [];
   /** Per item: -1 no task box, 0 open, 1 done */
   checks: number[] = [];
-  // quote
+  // quote (GitHub alert kind when non-empty: note / tip / important / warning / caution)
   blocks: MdBlock[] = [];
+  alert: string = '';
   // code, math
   lang: string = '';
   text: string = '';
@@ -56,6 +57,7 @@ function codeBlock(fence: Fence, text: string, source?: FenceSource): MdBlock {
 
 const MARKDOWN_CACHE_LIMIT: number = 256;
 const markdownCache: Map<string, MdBlock[]> = new Map<string, MdBlock[]>();
+const ALERT_MARKER_RE: RegExp = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*)|[ \t]*)$/i;
 
 export function parseMarkdown(source: string): MdBlock[] {
   return new BlockParser(markdownLines(source)).blocks();
@@ -515,6 +517,25 @@ class BlockParser {
       }
     }
     const b = block('quote');
+    let first: number = -1;
+    for (let idx: number = 0; idx < inner.length; idx++) {
+      if (!isBlankLine(inner[idx])) {
+        first = idx;
+        break;
+      }
+    }
+    if (first >= 0) {
+      const m = ALERT_MARKER_RE.exec(inner[first]);
+      if (m !== null) {
+        b.alert = m[1].toLowerCase();
+        const rest: string = m[2] ?? '';
+        if (isBlankLine(rest)) {
+          inner.splice(first, 1);
+        } else {
+          inner[first] = rest;
+        }
+      }
+    }
     b.blocks = new BlockParser(inner).blocks();
     return b;
   }

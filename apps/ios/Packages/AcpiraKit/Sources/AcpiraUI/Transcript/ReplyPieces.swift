@@ -121,7 +121,7 @@ func replyWeight(_ block: MDBlock) -> Int {
   switch block {
   case .heading(_, let inlines), .paragraph(let inlines): Markdown.plain(inlines).utf8.count
   case .list(_, _, let items): items.reduce(0) { sum, item in item.reduce(sum) { $0 + replyWeight($1) } }
-  case .quote(let inner): inner.reduce(0) { $0 + replyWeight($1) }
+  case .quote(let inner), .alert(_, let inner): inner.reduce(0) { $0 + replyWeight($1) }
   case .code(_, let text), .math(let text): text.utf8.count
   case .table(_, let header, let rows): rows.reduce(header.reduce(0) { $0 + Markdown.plain($1).utf8.count }) { sum, row in
     row.reduce(sum) { $0 + Markdown.plain($1).utf8.count }

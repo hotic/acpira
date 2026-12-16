@@ -39,15 +39,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.hotic.acpira.R
 import cc.hotic.acpira.design.LocalMotion
+import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
 import cc.hotic.acpira.design.ProseMetrics
 import cc.hotic.acpira.design.Type
+import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Markdown
 import cc.hotic.acpira.logic.MarkdownFence
 import cc.hotic.acpira.logic.MarkdownStream
+import cc.hotic.acpira.logic.MdAlert
 import cc.hotic.acpira.logic.MdBlock
 import cc.hotic.acpira.logic.MdInline
 import cc.hotic.acpira.logic.OversizedPlain
@@ -482,7 +485,7 @@ private fun ProseBlock(block: MdBlock, style: ProseStyle, first: Boolean, fade: 
       )
     }
     is MdBlock.ListBlock -> ProseList(block, style, fade, liveTail)
-    is MdBlock.Quote -> ProseQuote(block.blocks, style, fade, liveTail)
+    is MdBlock.Quote -> ProseQuote(block.blocks, style, fade, liveTail, block.alert)
     // A mermaid block the flowchart parser reads is drawn natively; any other diagram goes to mermaid itself in a web
     // view, and stays source if mermaid cannot read it either, as a failed render does in the webview
     is MdBlock.Code -> if (block.isMermaid) {
@@ -568,18 +571,50 @@ private fun ListMarker(ordered: Boolean, number: Int, style: ProseStyle, space: 
   }
 }
 
-/** A block quote: its blocks in fg-2, padded gap × pad, a 2 px rail on the left (Prose.swift ProseQuote) */
 @Composable
-private fun ProseQuote(blocks: List<MdBlock>, style: ProseStyle, fade: StreamFade?, liveTail: Boolean) {
-  val rail = Palette.lineStrong
-  val quiet = style.quiet(Palette.fg2)
-  Box(
-    Modifier.fillMaxWidth().drawBehind {
+private fun alertAccent(alert: MdAlert): Color = when (alert) {
+  MdAlert.Note -> Palette.command
+  MdAlert.Tip -> Palette.ok
+  MdAlert.Important -> Palette.summon
+  MdAlert.Warning -> Palette.warn
+  MdAlert.Caution -> Palette.danger
+}
+
+private fun alertIcon(alert: MdAlert): String = when (alert) {
+  MdAlert.Note -> "info"
+  MdAlert.Tip -> "lightbulb"
+  MdAlert.Important -> "messageSquareWarning"
+  MdAlert.Warning -> "triangleAlert"
+  MdAlert.Caution -> "octagonAlert"
+}
+
+/** A block quote or GitHub alert: padded gap × pad, a 2 px rail on the left (Prose.swift ProseQuote) */
+@Composable
+private fun ProseQuote(
+  blocks: List<MdBlock>, style: ProseStyle, fade: StreamFade?, liveTail: Boolean, alert: MdAlert? = null,
+) {
+  val rail = if (alert != null) alertAccent(alert) else Palette.lineStrong
+  val bodyStyle = if (alert != null) style else style.quiet(Palette.fg2)
+  val density = LocalDensity.current
+  val titleGap = with(density) { (style.body.fontSize.value * 0.45f).roundToInt().sp.toDp() }
+  Column(
+    modifier = Modifier.fillMaxWidth().drawBehind {
       val w = QUOTE_RAIL.toPx()
       drawRoundRect(rail, size = Size(w, size.height), cornerRadius = CornerRadius(Metrics.rSm.toPx()))
     }.padding(vertical = Metrics.gap, horizontal = Metrics.pad),
+    verticalArrangement = Arrangement.spacedBy(Metrics.gap),
   ) {
-    ProseBlocks(blocks, quiet, fade = fade, live = liveTail)
+    if (alert != null) {
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(titleGap)) {
+        Lucide(alertIcon(alert), tint = rail, size = WebMetrics.icon)
+        Text(
+          t("prose.alert.${alert.key}"),
+          style = proseTextStyle(style.body).copy(fontWeight = FontWeight.SemiBold),
+          color = rail,
+        )
+      }
+    }
+    if (blocks.isNotEmpty()) ProseBlocks(blocks, bodyStyle, fade = fade, live = liveTail)
   }
 }
 

@@ -560,6 +560,8 @@ struct ProseBlock: View {
       ProseList(ordered: ordered, start: start, items: items, style: style, fade: fade)
     case .quote(let inner):
       ProseQuote(blocks: inner, style: style, fade: fade)
+    case .alert(let kind, let inner):
+      ProseQuote(blocks: inner, style: style, fade: fade, alert: kind)
     case .code(let lang, let text):
       if lang == "mermaid", text.utf8.count < StaticReplySlices.threshold {
         if let diagram = MermaidBlock(source: text) {
@@ -644,21 +646,59 @@ struct ProseList: View {
 
 // MARK: - Quote
 
+private extension MDAlert {
+  var accent: Color {
+    switch self {
+    case .note: Palette.command
+    case .tip: Palette.ok
+    case .important: Palette.summon
+    case .warning: Palette.warn
+    case .caution: Palette.danger
+    }
+  }
+
+  var icon: LucideIcon {
+    switch self {
+    case .note: .info
+    case .tip: .lightbulb
+    case .important: .messageSquareWarning
+    case .warning: .triangleAlert
+    case .caution: .octagonAlert
+    }
+  }
+
+  var labelKey: String { "prose.alert.\(rawValue)" }
+}
+
 struct ProseQuote: View {
   let blocks: [MDBlock]
   let style: ProseStyle
   var fade: StreamFadeSignal?
+  var alert: MDAlert? = nil
 
   var body: some View {
-    var quiet = style
-    quiet.inkOverride = Palette.fg2
-    return ProseBlocks(blocks: blocks, style: quiet, fade: fade)
-      .environment(\.insideQuotedBlock, true)
-      .padding(.vertical, Metrics.gap)
-      .padding(.horizontal, Metrics.pad)
-      .background(alignment: .leading) {
-        RoundedRectangle(cornerRadius: Metrics.rSm).fill(Palette.lineStrong).frame(width: 2)
+    var bodyStyle = style
+    if alert == nil { bodyStyle.inkOverride = Palette.fg2 }
+    let railColor = alert?.accent ?? Palette.lineStrong
+    return VStack(alignment: .leading, spacing: Metrics.gap) {
+      if let alert {
+        HStack(spacing: (style.body.size * 0.45).rounded()) {
+          Icon(alert.icon, size: WebMetrics.icon, strokeWidth: 1.75)
+          Text(web: t(alert.labelKey))
+            .textStyle(style.body, weight: .semibold)
+        }
+        .foregroundStyle(alert.accent)
       }
+      if !blocks.isEmpty {
+        ProseBlocks(blocks: blocks, style: bodyStyle, fade: fade)
+      }
+    }
+    .environment(\.insideQuotedBlock, true)
+    .padding(.vertical, Metrics.gap)
+    .padding(.horizontal, Metrics.pad)
+    .background(alignment: .leading) {
+      RoundedRectangle(cornerRadius: Metrics.rSm).fill(railColor).frame(width: 2)
+    }
   }
 }
 

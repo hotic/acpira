@@ -303,7 +303,7 @@ enum QuoteText {
       return items.enumerated().map { n, item in
         (ordered ? "\(start + n). " : "- ") + item.map(of).joined(separator: "\n")
       }.joined(separator: "\n")
-    case .quote(let inner):
+    case .quote(let inner), .alert(_, let inner):
       return inner.map(of).joined(separator: "\n\n")
     case .code(_, let text), .math(let text):
       return text

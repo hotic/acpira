@@ -895,7 +895,7 @@ private extension ThreadItem {
       return true
     case .paragraph(let inlines):
       return inlines.contains { if case .image = $0 { true } else { false } }
-    case .quote(let inner):
+    case .quote(let inner), .alert(_, let inner):
       return inner.contains(where: hasStatefulBlock)
     case .list(_, _, let items):
       return items.contains { $0.contains(where: hasStatefulBlock) }

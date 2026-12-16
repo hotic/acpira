@@ -754,6 +754,11 @@ export const ru = {
   'alert.copyWith': 'Копировать подробности ({detail})',
   'prose.taskNote': 'Уведомление о задаче, написанное моделью',
   'prose.taskNote.hint': 'Это уведомление — текст из ответа модели, а не событие от CLI. Оно может не совпадать с реальным состоянием задачи; ориентируйтесь на строку команды.',
+  'prose.alert.note': 'Примечание',
+  'prose.alert.tip': 'Совет',
+  'prose.alert.important': 'Важно',
+  'prose.alert.warning': 'Предупреждение',
+  'prose.alert.caution': 'Осторожно',
   'alert.copied': 'Скопировано',
 
   'question.title': 'Вопросы',

@@ -58,6 +58,18 @@
 }
 /* :where(:not(:first-child)) preserves exact (0,1,1) specificity without a universal `* + *` sibling invalidator */
 .acp-prose blockquote > :where(:not(:first-child)) { margin-top: var(--gap); }
+/* GitHub alerts: keep the same quiet rounded rail geometry as quotes, lifting body contrast and tinting the rail and label */
+.acp-prose blockquote[data-alert] { color: var(--fg-1); }
+.acp-prose blockquote[data-alert]::before { background: var(--alert-accent); }
+.acp-prose blockquote[data-alert="note"] { --alert-accent: var(--command); }
+.acp-prose blockquote[data-alert="tip"] { --alert-accent: var(--ok); }
+.acp-prose blockquote[data-alert="important"] { --alert-accent: var(--summon); }
+.acp-prose blockquote[data-alert="warning"] { --alert-accent: var(--warn); }
+.acp-prose blockquote[data-alert="caution"] { --alert-accent: var(--danger); }
+.acp-prose .acp-alert-title {
+  display: flex; align-items: center; gap: 0.45em;
+  color: var(--alert-accent); font-weight: 600; line-height: var(--text-1-lh);
+}
 .acp-prose hr { height: 1px; margin: var(--gap) 0; border: 0; background: var(--conversation-line); }
 .acp-prose a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .acp-prose a:hover { filter: brightness(1.1); }

@@ -114,6 +114,35 @@ class MarkdownTest {
       assertEquals(Markdown.parse(doc), stream.parse(doc))
     }
   }
+
+  @Test fun githubAlerts() {
+    assertEquals(
+      listOf(MdBlock.Quote(listOf(p(t("Helpful note."))), MdAlert.Note)),
+      Markdown.parse("> [!NOTE]\n> Helpful note."),
+    )
+    assertEquals(
+      listOf(MdBlock.Quote(
+        listOf(
+          p(t("Summary:")),
+          MdBlock.ListBlock(ordered = true, start = 1, items = listOf(listOf(p(t("NUMA "), MdInline.Code("taskset"))))),
+        ),
+        MdAlert.Tip,
+      )),
+      Markdown.parse("> [!tip] Summary:\n>\n> 1. NUMA `taskset`"),
+    )
+    assertEquals(
+      listOf(MdBlock.Quote(listOf(p(t("Key point"))), MdAlert.Important)),
+      Markdown.parse("> [!IMPORTANT]\n>\n> Key point"),
+    )
+    assertEquals(
+      listOf(MdBlock.Quote(listOf(p(t("Watch out"))), MdAlert.Warning)),
+      Markdown.parse("> [!WARNING]\n> Watch out"),
+    )
+    assertEquals(listOf(MdBlock.Quote(emptyList(), MdAlert.Caution)), Markdown.parse("> [!CAUTION]"))
+    assertEquals(listOf(MdBlock.Quote(listOf(p(t("[!UNKNOWN] Body"))))), Markdown.parse("> [!UNKNOWN]\n> Body"))
+    assertEquals(listOf(MdBlock.Quote(listOf(p(t("[!TIP]adjacent"))))), Markdown.parse("> [!TIP]adjacent"))
+    assertEquals(listOf(MdBlock.Quote(listOf(p(t("[!TIP]"), MdInline.Code("code"))))), Markdown.parse("> [!TIP]`code`"))
+  }
 }
 
 /** Mirrors apps/ios LogicTests.swift StreamPaceTests */

@@ -19,12 +19,16 @@ public indirect enum MDInline: Hashable, Sendable {
 
 public enum MDAlign: Hashable, Sendable { case none, left, center, right }
 
+/// GitHub-style blockquote alerts (`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`)
+public enum MDAlert: String, Hashable, Sendable { case note, tip, important, warning, caution }
+
 public indirect enum MDBlock: Hashable, Sendable {
   case heading(level: Int, [MDInline])
   case paragraph([MDInline])
   /// Items are block lists; `start` is the first number of an ordered list
   case list(ordered: Bool, start: Int, items: [[MDBlock]])
   case quote([MDBlock])
+  case alert(MDAlert, [MDBlock])
   case code(lang: String?, text: String)
   case table(align: [MDAlign], header: [[MDInline]], rows: [[[MDInline]]])
   case rule
@@ -109,6 +113,7 @@ private enum Patterns {
   nonisolated(unsafe) static let listMarker = /^( *)([-*+]|\d{1,9}[.)])( +|$)/
   nonisolated(unsafe) static let tableDelimiter = /^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/
   nonisolated(unsafe) static let autolink = /^[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*$/
+  nonisolated(unsafe) static let alertMarker = /^\[!(?i)(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:[ \t]+(.*)|[ \t]*)$/
 }
 
 /// A growing text parsed again from its unsettled tail only (a streamed reply re-parses on every pacing tick). Top-level
@@ -291,6 +296,18 @@ struct BlockParser {
         // Lazy continuation of the quoted paragraph
         inner.append(line); i += 1
       } else { break }
+    }
+    if let first = inner.firstIndex(where: { !BlockParser.isBlank($0) }),
+       let match = inner[first].wholeMatch(of: Patterns.alertMarker),
+       let kind = MDAlert(rawValue: match.1.lowercased()) {
+      let rest = match.2.map(String.init) ?? ""
+      if BlockParser.isBlank(rest) {
+        inner.remove(at: first)
+      } else {
+        inner[first] = rest
+      }
+      var sub = BlockParser(lines: inner)
+      return .alert(kind, sub.blocks())
     }
     var sub = BlockParser(lines: inner)
     return .quote(sub.blocks())

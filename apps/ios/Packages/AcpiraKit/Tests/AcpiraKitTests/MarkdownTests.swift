@@ -103,4 +103,33 @@ struct MarkdownTests {
       #expect(stream.parse(doc) == Markdown.parse(doc))
     }
   }
+
+  @Test func githubAlerts() {
+    #expect(Markdown.parse("> [!NOTE]\n> Helpful note.") == [
+      .alert(.note, [.paragraph([.text("Helpful note.")])]),
+    ])
+    #expect(Markdown.parse("> [!tip] Summary:\n>\n> 1. NUMA `taskset`") == [
+      .alert(.tip, [
+        .paragraph([.text("Summary:")]),
+        .list(ordered: true, start: 1, items: [[.paragraph([.text("NUMA "), .code("taskset")])]]),
+      ]),
+    ])
+    #expect(Markdown.parse("> [!IMPORTANT]\n>\n> Key point") == [
+      .alert(.important, [.paragraph([.text("Key point")])]),
+    ])
+    #expect(Markdown.parse("> [!WARNING]\n> Watch out") == [
+      .alert(.warning, [.paragraph([.text("Watch out")])]),
+    ])
+    #expect(Markdown.parse("> [!CAUTION]") == [.alert(.caution, [])])
+    // Non-alert quotes and adjacent-text markers stay regular quotes
+    #expect(Markdown.parse("> [!UNKNOWN]\n> Body") == [
+      .quote([.paragraph([.text("[!UNKNOWN] Body")])]),
+    ])
+    #expect(Markdown.parse("> [!TIP]adjacent") == [
+      .quote([.paragraph([.text("[!TIP]adjacent")])]),
+    ])
+    #expect(Markdown.parse("> [!TIP]`code`") == [
+      .quote([.paragraph([.text("[!TIP]"), .code("code")])]),
+    ])
+  }
 }

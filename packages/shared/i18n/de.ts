@@ -742,6 +742,11 @@ export const de = {
   'alert.copyWith': 'Details kopieren ({detail})',
   'prose.taskNote': 'Vom Modell geschriebene Aufgabenmeldung',
   'prose.taskNote.hint': 'Diese Meldung ist Text in der Antwort des Modells, kein Ereignis des CLI. Sie kann vom tatsächlichen Zustand der Aufgabe abweichen; maßgeblich ist die Zeile des Befehls.',
+  'prose.alert.note': 'Hinweis',
+  'prose.alert.tip': 'Tipp',
+  'prose.alert.important': 'Wichtig',
+  'prose.alert.warning': 'Warnung',
+  'prose.alert.caution': 'Vorsicht',
   'alert.copied': 'Kopiert',
 
   'question.title': 'Fragen',

@@ -20,6 +20,7 @@ import { t, useLocale } from '../i18n';
 import { Bell } from 'lucide-react';
 import { QuietEntranceContext, Row, RowLabel, RowTarget } from '../ui/Row';
 import { TASK_NOTE_TAG, isolateTaskNotes, rewriteTaskNotes, withTaskNotes } from './taskNotes';
+import { Blockquote, rewriteAlerts } from './alerts';
 import { createOversizedPlain } from './oversizedPlain';
 import { createReferenceTail, pendingReferenceLabels } from './streamReferences';
 import { installRowParser, type RowPrefix, type RowProcessor } from './streamRows';
@@ -39,10 +40,10 @@ const { raw: rehypeRaw, sanitize: rehypeSanitize, harden: rehypeHarden } = defau
 if (!rehypeRaw || !rehypeSanitize || !rehypeHarden) throw new Error('streamdown default rehype plugins missing');
 const TASK_SANITIZE = withTaskNotes(rehypeSanitize);
 // Rewrite file:// before sanitize/harden; urlTransform runs too late and harden would paint ` [blocked]`.
-const REHYPE = [rehypeRaw, rewriteFileHrefs, rewriteTaskNotes, TASK_SANITIZE, rehypeHarden, wrapListItemRuns];
+const REHYPE = [rehypeRaw, rewriteFileHrefs, rewriteTaskNotes, TASK_SANITIZE, rehypeHarden, rewriteAlerts, wrapListItemRuns];
 // Plain Markdown without `<` or `|` has no raw HTML, task notifications or GFM tables (rehypeRaw's HTML parser only
 // changes table whitespace); keeping sanitize + harden preserves identical attribute and URL filtering.
-const REHYPE_NO_RAW = [rewriteFileHrefs, TASK_SANITIZE, rehypeHarden, wrapListItemRuns];
+const REHYPE_NO_RAW = [rewriteFileHrefs, TASK_SANITIZE, rehypeHarden, rewriteAlerts, wrapListItemRuns];
 // rehype-katex renders both `$$...$$` spans and fenced/raw `language-math` blocks (```math / ~~~math).
 const FENCED_OR_RAW_MATH = /(?:`{3,}|~{3,})[ \t]*math\b|language-math\b/i;
 const needsMath = (content: string) =>
@@ -173,8 +174,8 @@ export const Prose = memo(function Prose({ block, motion = STREAM_MOTION, onBusy
 // A transcript can supply its fractional scroll correction and engine-specific landing watch without a Markdown → chat import.
 export const StaticProseScrollContext = createContext<((scroller: HTMLElement) => (() => void) | undefined) | undefined>(undefined);
 
-const DOCUMENT_REHYPE = [rehypeRaw, rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, wrapListItemRuns];
-const DOCUMENT_NO_RAW = [rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, wrapListItemRuns];
+const DOCUMENT_REHYPE = [rehypeRaw, rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, rewriteAlerts, wrapListItemRuns];
+const DOCUMENT_NO_RAW = [rewriteDocumentHrefs, rehypeSanitize, rehypeHarden, rewriteAlerts, wrapListItemRuns];
 
 // File previews share the static Markdown pipeline without entering the transcript's streaming / attachment lifecycle.
 export function DocumentProse({ text }: { text: string }) {
@@ -621,6 +622,7 @@ const BASE_COMPONENTS: Components = {
   },
   inlineCode: InlineCode,
   a: Link,
+  blockquote: Blockquote,
   img: MarkdownImage,
   table: ({ children }) => (
     <div ref={scrollbarRoom} className="acp-table scroll-thin overflow-x-auto rounded-lg border border-conversation-line">

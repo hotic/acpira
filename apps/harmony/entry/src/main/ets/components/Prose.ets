@@ -611,6 +611,23 @@ function headingSize(tone: string, level: number): number {
   return level === 1 ? WebType.h1 : level === 2 ? WebType.h2 : level === 3 ? WebType.h3 : WebType.text1;
 }
 
+function alertAccent(kind: string): ResourceColor {
+  if (kind === 'note') return $r('app.color.command');
+  if (kind === 'tip') return $r('app.color.ok');
+  if (kind === 'important') return $r('app.color.summon');
+  if (kind === 'warning') return $r('app.color.warn');
+  if (kind === 'caution') return $r('app.color.danger');
+  return $r('app.color.line_strong');
+}
+
+function alertIcon(kind: string): string {
+  if (kind === 'note') return 'info';
+  if (kind === 'tip') return 'lightbulb';
+  if (kind === 'important') return 'messageSquareWarning';
+  if (kind === 'warning') return 'triangleAlert';
+  return 'octagonAlert';
+}
+
 /** A stack of blocks; list items and quotes stack their own blocks in a nested one */
 @ComponentV2
 export struct ProseStack {
@@ -752,11 +769,28 @@ export struct ProseStack {
           this.list(b, this.inList && i + this.visibleStart() > 0)
         } else if (b.kind === 'quote') {
           // The rail is the quote's own left edge, so it runs exactly the quote's height
-          Column() {
-            ProseStack({ blocks: b.blocks, tone: 'quote', streaming: this.streaming, onScreenshot: this.onScreenshot })
+          Column({ space: Metrics.gap }) {
+            if (b.alert.length > 0) {
+              Row({ space: Math.round(WebType.text1 * 0.45) }) {
+                Lucide({ name: alertIcon(b.alert), tint: alertAccent(b.alert), extent: WebMetrics.icon, weight: 1.75 })
+                Text(t(`prose.alert.${b.alert}`))
+                  .fontSize(WebType.text1)
+                  .lineHeight(WebType.text1Line)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(alertAccent(b.alert))
+              }
+              .alignItems(VerticalAlign.Center)
+            }
+            if (b.blocks.length > 0) {
+              ProseStack({
+                blocks: b.blocks, tone: b.alert.length > 0 ? this.tone : 'quote',
+                streaming: this.streaming, onScreenshot: this.onScreenshot
+              })
+            }
           }
+          .alignItems(HorizontalAlign.Start)
           .padding({ left: Metrics.pad, right: Metrics.pad, top: Metrics.gap, bottom: Metrics.gap })
-          .border({ width: { left: WebMetrics.quoteRail }, color: { left: $r('app.color.line_strong') } })
+          .border({ width: { left: WebMetrics.quoteRail }, color: { left: alertAccent(b.alert) } })
           .width('100%')
         } else if (b.kind === 'code') {
           CodeSurface({ text: b.text, lang: b.lang, fenceSource: b.fenceSource, onScreenshot: this.onScreenshot })

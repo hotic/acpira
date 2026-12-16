@@ -120,6 +120,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case layoutPanelLeft
   case letterText
   case lifeBuoy
+  case lightbulb
   case link
   case link2
   case list
@@ -143,6 +144,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case messageSquare
   case messageSquarePlus
   case messageSquareText
+  case messageSquareWarning
   case messagesSquare
   case mic
   case minimize2
@@ -150,6 +152,7 @@ public enum LucideIcon: String, CaseIterable, Sendable {
   case mousePointerClick
   case moveRight
   case network
+  case octagonAlert
   case option
   case package
   case paintbrush
@@ -346,6 +349,7 @@ extension LucideIcon {
     case .layoutPanelLeft: [.rect(x: 3, y: 3, width: 7, height: 18, rx: 1), .rect(x: 14, y: 3, width: 7, height: 7, rx: 1), .rect(x: 14, y: 14, width: 7, height: 7, rx: 1)]
     case .letterText: [.path("M15 5h6"), .path("M15 12h6"), .path("M3 19h18"), .path("m3 12 3.553-7.724a.5.5 0 0 1 .894 0L11 12"), .path("M3.92 10h6.16")]
     case .lifeBuoy: [.circle(cx: 12, cy: 12, r: 10), .path("m4.93 4.93 4.24 4.24"), .path("m14.83 9.17 4.24-4.24"), .path("m14.83 14.83 4.24 4.24"), .path("m9.17 14.83-4.24 4.24"), .circle(cx: 12, cy: 12, r: 4)]
+    case .lightbulb: [.path("M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"), .path("M9 18h6"), .path("M10 22h4")]
     case .link: [.path("M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"), .path("M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71")]
     case .link2: [.path("M9 17H7A5 5 0 0 1 7 7h2"), .path("M15 7h2a5 5 0 1 1 0 10h-2"), .line(x1: 8, y1: 12, x2: 16, y2: 12)]
     case .list: [.path("M3 5h.01"), .path("M3 12h.01"), .path("M3 19h.01"), .path("M8 5h13"), .path("M8 12h13"), .path("M8 19h13")]
@@ -369,6 +373,7 @@ extension LucideIcon {
     case .messageSquare: [.path("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z")]
     case .messageSquarePlus: [.path("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"), .path("M12 8v6"), .path("M9 11h6")]
     case .messageSquareText: [.path("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"), .path("M7 11h10"), .path("M7 15h6"), .path("M7 7h8")]
+    case .messageSquareWarning: [.path("M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"), .path("M12 15h.01"), .path("M12 7v4")]
     case .messagesSquare: [.path("M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"), .path("M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1")]
     case .mic: [.path("M12 19v3"), .path("M19 10v2a7 7 0 0 1-14 0v-2"), .rect(x: 9, y: 2, width: 6, height: 13, rx: 3)]
     case .minimize2: [.path("m14 10 7-7"), .path("M20 10h-6V4"), .path("m3 21 7-7"), .path("M4 14h6v6")]
@@ -376,6 +381,7 @@ extension LucideIcon {
     case .mousePointerClick: [.path("M14 4.1 12 6"), .path("m5.1 8-2.9-.8"), .path("m6 12-1.9 2"), .path("M7.2 2.2 8 5.1"), .path("M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z")]
     case .moveRight: [.path("M18 8L22 12L18 16"), .path("M2 12H22")]
     case .network: [.rect(x: 16, y: 16, width: 6, height: 6, rx: 1), .rect(x: 2, y: 16, width: 6, height: 6, rx: 1), .rect(x: 9, y: 2, width: 6, height: 6, rx: 1), .path("M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"), .path("M12 12V8")]
+    case .octagonAlert: [.path("M12 16h.01"), .path("M12 8v4"), .path("M15.312 2a2 2 0 0 1 1.414.586l4.688 4.688A2 2 0 0 1 22 8.688v6.624a2 2 0 0 1-.586 1.414l-4.688 4.688a2 2 0 0 1-1.414.586H8.688a2 2 0 0 1-1.414-.586l-4.688-4.688A2 2 0 0 1 2 15.312V8.688a2 2 0 0 1 .586-1.414l4.688-4.688A2 2 0 0 1 8.688 2z")]
     case .option: [.path("M14 3h7"), .path("M3 3h5.28a1 1 0 0 1 .948.684l5.544 16.632a1 1 0 0 0 .949.684H21")]
     case .package: [.path("M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"), .path("M12 22V12"), .polyline([3.29, 7, 12, 12, 20.71, 7]), .path("m7.5 4.27 9 5.15")]
     case .paintbrush: [.path("m14.622 17.897-10.68-2.913"), .path("M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z"), .path("M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15")]

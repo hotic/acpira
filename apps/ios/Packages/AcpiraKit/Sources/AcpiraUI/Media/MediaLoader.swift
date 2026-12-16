@@ -343,7 +343,7 @@ final class MediaLoader {
         switch block {
         case .paragraph(let inlines), .heading(_, let inlines): walk(inlines)
         case .list(_, _, let items): items.flatMap(blocks)
-        case .quote(let inner): blocks(inner)
+        case .quote(let inner), .alert(_, let inner): blocks(inner)
         case .table(_, let header, let rows): (header + rows.flatMap { $0 }).flatMap(walk)
         default: []
         }
