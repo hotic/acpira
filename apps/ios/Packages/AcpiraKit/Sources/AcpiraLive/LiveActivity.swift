@@ -150,7 +150,6 @@ enum LiveMetrics {
   static let barTopPad: CGFloat = 4
   /// Opacities
   static let tileNeutralOpacity: Double = 0.11
-  static let tileTintOpacity: Double = 0.16
   static let barTrackOpacity: Double = 0.14
   static let barFillOpacity: Double = 0.78
   static let waitingLineOpacity: Double = 0.9
@@ -170,7 +169,7 @@ private func brandAccent(agent: String) -> Color? {
   VendorBrand.color(agent)
 }
 
-/// Classic iOS notification two-column grid on the lock screen: icon tile on the left; title, status/step and hairline progress on the right
+/// Classic iOS notification two-column grid on the lock screen: Acpira icon tile on the left; title, status/step and hairline progress on the right
 public struct LiveCard: View {
   let display: LiveDisplay
   let state: LiveState
@@ -181,7 +180,7 @@ public struct LiveCard: View {
 
   public var body: some View {
     HStack(alignment: .center, spacing: LiveMetrics.colGap) {
-      LiveTile(display: display, size: LiveMetrics.tile, mark: LiveMetrics.mark)
+      LiveTile(size: LiveMetrics.tile, mark: LiveMetrics.mark)
       VStack(alignment: .leading, spacing: LiveMetrics.rowGap) {
         HStack(alignment: .firstTextBaseline, spacing: LiveMetrics.tightGap) {
           Text(verbatim: state.title)
@@ -192,7 +191,7 @@ public struct LiveCard: View {
         }
         LiveBodyLine(display: display, state: state)
         if let progress = state.progress, !state.isWaiting {
-          LiveProgressBar(done: progress.done, total: progress.total, accent: brandAccent(agent: display.agent))
+          LiveProgressBar(done: progress.done, total: progress.total)
             .padding(.top, LiveMetrics.barTopPad)
         }
       }
@@ -363,7 +362,7 @@ public struct LiveSmallCard: View {
 
   public var body: some View {
     HStack(alignment: .center, spacing: LiveMetrics.tightGap) {
-      LiveTile(display: display, size: LiveMetrics.smallTile, mark: LiveMetrics.smallMark)
+      LiveTile(size: LiveMetrics.smallTile, mark: LiveMetrics.smallMark)
       VStack(alignment: .leading, spacing: LiveMetrics.rowGap) {
         HStack(spacing: LiveMetrics.tightGap) {
           Text(verbatim: state.title)
@@ -374,30 +373,30 @@ public struct LiveSmallCard: View {
         }
         LiveBodyLine(display: display, state: state)
         if let progress = state.progress, !state.isWaiting {
-          LiveProgressBar(done: progress.done, total: progress.total, accent: brandAccent(agent: display.agent))
+          LiveProgressBar(done: progress.done, total: progress.total)
         }
       }
     }
   }
 }
 
-/// Left-column rounded square tile carrying the vendor glyph in its own brand colour
+/// Left-column rounded square tile carrying the Acpira mark so the notification card always identifies the app
 public struct LiveTile: View {
-  let display: LiveDisplay
   let size: CGFloat
   let mark: CGFloat
 
-  public init(display: LiveDisplay, size: CGFloat, mark: CGFloat) {
-    self.display = display; self.size = size; self.mark = mark
+  public init(size: CGFloat, mark: CGFloat) {
+    self.size = size; self.mark = mark
   }
 
   public var body: some View {
-    let accent = brandAccent(agent: display.agent)
     let radius = size * (LiveMetrics.tileRadius / LiveMetrics.tile)
-    let fill = accent.map { $0.opacity(LiveMetrics.tileTintOpacity) } ?? Color.primary.opacity(LiveMetrics.tileNeutralOpacity)
-    LiveGlyph(display: display, size: mark)
+    VendorMark(brand: "acpira", name: "Acpira", size: mark, fit: true)
+      .foregroundStyle(.primary)
       .frame(width: size, height: size)
-      .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+      .background(Color.primary.opacity(LiveMetrics.tileNeutralOpacity),
+                  in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+      .accessibilityHidden(true)
   }
 }
 
@@ -424,10 +423,9 @@ public struct LiveGlyph: View {
 public struct LiveProgressBar: View {
   let done: Int
   let total: Int
-  let accent: Color?
 
-  public init(done: Int, total: Int, accent: Color?) {
-    self.done = done; self.total = total; self.accent = accent
+  public init(done: Int, total: Int) {
+    self.done = done; self.total = total
   }
 
   public var body: some View {
@@ -437,7 +435,7 @@ public struct LiveProgressBar: View {
         Capsule().fill(.primary.opacity(LiveMetrics.barTrackOpacity))
         if done > 0 {
           Capsule()
-            .fill(accent.map(AnyShapeStyle.init) ?? AnyShapeStyle(.primary.opacity(LiveMetrics.barFillOpacity)))
+            .fill(.primary.opacity(LiveMetrics.barFillOpacity))
             .frame(width: max(LiveMetrics.barHeight, geo.size.width * ratio))
         }
       }
