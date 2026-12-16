@@ -276,7 +276,7 @@ function Branch({ dir, depth, ctx }: { dir: string; depth: number; ctx: BranchCt
   if (listing.error || !listing.entries.length) {
     if (creating) return creating;
     if (!dir && !listing.error && ctx.emptyChat !== 'panel') return (
-      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(createRow, solo ? 'text-fg-2' : 'text-fg-3', 'hover:text-fg-1 [&>.row-lead]:text-inherit')} style={createStyle}
+      <Row role="treeitem" data-empty-root onClick={ctx.actions.create} className={cn(createRow, !solo && 'pl-2', solo ? 'text-fg-2' : 'text-fg-3', 'hover:text-fg-1 [&>.row-lead]:text-inherit')}
         lead={<Plus strokeWidth={1.5} className="size-icon" />}>
         <span className="truncate">{t('panel.menu.newFile')}</span>
       </Row>
@@ -787,7 +787,7 @@ export function FileTree(p: FileTreeProps) {
       <div data-fade-host className="list-fade relative z-0 flex min-h-0 flex-1 flex-col">
         <div ref={treeRef} role="tree" aria-label={t('panel.tree')} onScroll={e => scrollTree(e.currentTarget)} className="scroll-thin scroll-stable relative z-0 min-h-0 flex-1 overflow-x-hidden pb-gap pl-[var(--tree-lead,var(--spacing-gap-half))] pr-[max(0px,calc(var(--tree-trail,var(--spacing-gap-half))-var(--scrollbar-thin)))]">
           {matches
-            ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center px-2 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
+            ? matches.length ? <Matches nodes={matches} depth={0} ctx={ctx} /> : <div className="flex min-h-row items-center pl-0.5 text-3 text-fg-3">{t('panel.noMatch', { query: query.trim() })}</div>
             : <Branch dir="" depth={0} ctx={ctx} />}
         </div>
       </div>
