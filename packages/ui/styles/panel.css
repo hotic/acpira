@@ -182,7 +182,53 @@
   [data-tree] > [data-fade-host] > [role="tree"],
   [data-tree] > [role="tree"] { contain: strict; }
   [data-scm] :is([data-scm-scroll=""], [data-scm-graph]) { contain: strict; }
-  [data-scm] [data-scm-scroll="fit"] { contain: layout style paint; }
+  /* Horizontal divider / resize sash between SCM's independent panes: full-width 1px solid rule with a --splitter-hit
+     grab strip centred on the border when both adjacent panes are open */
+  .scm-pane-sash {
+    position: relative;
+    height: 1px;
+    flex-shrink: 0;
+    background: var(--line);
+  }
+  .scm-pane-sash[data-resizable] {
+    cursor: row-resize;
+    touch-action: none;
+    outline: none;
+  }
+  .scm-pane-sash[data-resizable]::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    top: calc((1px - var(--splitter-hit)) / 2);
+    height: var(--splitter-hit);
+    z-index: 2;
+  }
+  .scm-pane-sash[data-resizable]::after {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    top: 0;
+    height: 1px;
+    background: var(--line-strong);
+    opacity: 0;
+    transition: opacity var(--dur);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .scm-pane-sash[data-resizable]:hover::after { opacity: 1; }
+  .scm-pane-sash[data-resizable]:focus-visible::after,
+  .scm-pane-sash[data-resizable][data-dragging]::after {
+    height: 2px;
+    top: -0.5px;
+    background: var(--focus);
+    opacity: 1;
+  }
+  /* Fixed commit-history height when Changes and History are both open: tracks the user-dragged height (--scm-graph-h)
+     and stays pinned regardless of whether the active repository has working-tree changes */
+  [data-scm-graph-pane] {
+    flex: 0 0 var(--scm-graph-h, calc(10 * var(--row)));
+    max-height: 75%;
+  }
   [data-tree] .tree-block { content-visibility: auto; contain-intrinsic-size: auto calc(var(--tree-block-rows) * var(--row)); }
   [data-tree] .tree-block[data-pending] { height: calc(var(--tree-block-rows) * var(--row)); }
 

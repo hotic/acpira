@@ -120,6 +120,7 @@ interface Saved {
   chatW?: number;
   explorerTab?: 'scm';
   scmTree?: boolean;
+  scmGraphH?: number;
   codeZoom?: number;
 }
 
@@ -155,6 +156,8 @@ export interface PanelState {
   // their folders (`scmTree`) or one row a file
   explorerTab: 'files' | 'scm';
   scmTree: boolean;
+  // Dragged height of the SCM commit history pane (undefined: CSS default)
+  scmGraphH?: number;
   // Bumped by each View report: the dock widens the panel to read the report (not saved, a counter so every ask counts)
   widen?: number;
   // Path to reveal and scroll into view in FileTree (not saved; `seq` lets the same path be revealed again)
@@ -320,6 +323,7 @@ function restore(): PanelState {
     ...(typeof saved?.chatW === 'number' ? { chatW: saved.chatW } : {}),
     explorerTab: saved?.explorerTab === 'scm' ? 'scm' : 'files',
     scmTree: saved?.scmTree === true,
+    ...(typeof saved?.scmGraphH === 'number' && saved.scmGraphH > 0 ? { scmGraphH: saved.scmGraphH } : {}),
     ...(typeof saved?.codeZoom === 'number' && saved.codeZoom ? { codeZoom: clampCodeZoom(saved.codeZoom) } : {}),
   };
 }
@@ -329,7 +333,7 @@ const listeners = new Set<() => void>();
 const current = () => (state ??= restore());
 
 function persist(s: PanelState) {
-  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree, codeZoom } = s;
+  const { open, files, terminal, browser, scope, tabs, tab, slots, width, treeW, explorerHidden, explorerW, chatW, explorerTab, scmTree, scmGraphH, codeZoom } = s;
   const savedSlots: Record<string, SavedSlot> = {};
   for (const [k, v] of Object.entries(slots)) {
     if (!v) continue;
@@ -355,6 +359,7 @@ function persist(s: PanelState) {
     chatW,
     ...(explorerTab === 'scm' ? { explorerTab } : {}),
     scmTree: scmTree || undefined,
+    scmGraphH,
     codeZoom: codeZoom || undefined,
   } satisfies Saved);
 }
@@ -834,6 +839,7 @@ export const panel = {
   },
   setExplorerTab(explorerTab: 'files' | 'scm') { update({ explorerTab }); },
   setScmTree(scmTree: boolean) { update({ scmTree }); },
+  setScmGraphHeight(scmGraphH: number | undefined) { update({ scmGraphH }); },
   // The plugins' pieces in effect changed: tabs of pieces gone close everywhere, the rest keep their piece's title
   syncPlugins() {
     const s = current();

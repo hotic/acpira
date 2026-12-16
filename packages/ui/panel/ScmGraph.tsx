@@ -1,10 +1,9 @@
-import { memo, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GitMark, ScmChange, ScmCommit, ScmMark, ScmRepo } from '@acpira/shared/protocol';
 import { FileDiff, FileText, LoaderCircle } from 'lucide-react';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
-import { Collapsible, LazyPanelContext } from '../ui/Collapsible';
 import { Row } from '../ui/Row';
 import { TREE_ROW } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
@@ -40,7 +39,7 @@ const tone = (mark: ScmMark): GitMark => (mark === 'R' ? 'A' : mark === 'C' ? 'D
 
 // Render the multi-lane bezier paths for one commit row. Using preserveAspectRatio="none" with non-scaling-stroke
 // keeps vertical rails flush across compact, default and airy row heights without gaps, while the node dot stays circular.
-function GraphCell({ row, width, hollow, active }: { row: CommitGraphRow; width: number; hollow: boolean; active: boolean }) {
+function GraphCell({ row, width, hollow }: { row: CommitGraphRow; width: number; hollow: boolean }) {
   const cx = laneX(row.lane);
   const stroke = laneColor(row.color);
   const dotStyle: CSSProperties = {
@@ -88,10 +87,7 @@ function GraphCell({ row, width, hollow, active }: { row: CommitGraphRow; width:
       </svg>
       <span
         style={dotStyle}
-        className={cn(
-          'pointer-events-none absolute top-1/2 rounded-full transition-transform',
-          active && 'scale-110',
-        )}
+        className="pointer-events-none absolute top-1/2 rounded-full"
       />
     </span>
   );
@@ -112,33 +108,15 @@ function GraphRails({ lanes, width, fadeEnd }: { lanes: LaneSegment[]; width: nu
   );
 }
 
-// Keep the commit body clip, GraphRails SVG and Collapsible grid unmounted on collapsed rows until expanded,
-// releasing them after the close transition finishes so idle commit graphs allocate no hidden RenderLayers or SVGs.
-const COMMIT_CLOSE_RELEASE_MS = 420;
+// Keep collapsed commit bodies and their GraphRails SVGs unmounted; expand/collapse snaps cleanly without grid animation.
 function CommitBody({ open, lanes, width, fadeEnd, children }: {
   open: boolean; lanes: LaneSegment[]; width: number; fadeEnd: boolean; children: ReactNode;
 }) {
-  const [mounted, setMounted] = useState(open);
-  const [shown, setShown] = useState(open);
-  if (open && !mounted) setMounted(true);
-  useEffect(() => {
-    if (open) {
-      if (shown) return;
-      if (typeof requestAnimationFrame !== 'function') { setShown(true); return; }
-      let inner = 0;
-      const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setShown(true)); });
-      return () => { cancelAnimationFrame(outer); cancelAnimationFrame(inner); };
-    }
-    if (shown) setShown(false);
-    if (!mounted) return;
-    const timer = setTimeout(() => setMounted(false), COMMIT_CLOSE_RELEASE_MS);
-    return () => clearTimeout(timer);
-  }, [open, mounted, shown]);
-  if (!mounted) return null;
+  if (!open) return null;
   return (
-    <div className="relative overflow-hidden">
+    <div className="relative">
       <GraphRails lanes={lanes} width={width} fadeEnd={fadeEnd} />
-      <Collapsible.Section open={shown}>{children}</Collapsible.Section>
+      {children}
     </div>
   );
 }
@@ -258,7 +236,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
             'tree-row group/commit flex min-h-row cursor-pointer select-none items-center gap-1.5 rounded-md pr-2 pl-0.5 outline-none focus-visible:ring-1 focus-visible:ring-focus hover:text-fg-1',
             (expanded || commitReviewActive) && 'text-fg-1',
           )}>
-          <GraphCell row={row} width={width} hollow={incoming || local} active={expanded || commitReviewActive} />
+          <GraphCell row={row} width={width} hollow={incoming || local} />
           <span className={cn('min-w-0 flex-1 truncate', incoming || local || expanded ? 'text-fg-1' : 'text-fg-2')}>{c.subject}</span>
           {shownRefs.length > 0 && (
             <span className="flex min-w-0 shrink items-center gap-1 overflow-hidden">
@@ -306,7 +284,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
             )}
           </span>
         </div>
-        {/* Keep GraphRails outside Collapsible.Section's opacity fade so the branch rail stays unbroken during expand/collapse */}
+        {/* Keep GraphRails behind commit file rows so the branch rail stays unbroken */}
         <CommitBody open={hasBody} lanes={row.afterLanes} width={width} fadeEnd={isLast}>
             <div className="flex flex-col">
               {isLoading && <Row role="status" style={fileLead} className="text-3 text-fg-3">{t('attach.loading')}</Row>}
@@ -351,7 +329,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
   };
 
   return (
-    <LazyPanelContext.Provider value={true}>
+    <>
       {Array.from({ length: Math.ceil(commits.length / COMMIT_BLOCK) }, (_, b) => {
         const from = b * COMMIT_BLOCK;
         const rows = Math.min(COMMIT_BLOCK, commits.length - from);
@@ -365,6 +343,6 @@ export const CommitHistoryList = memo(function CommitHistoryList({
           </div>
         );
       })}
-    </LazyPanelContext.Provider>
+    </>
   );
 });
