@@ -1,5 +1,10 @@
 package cc.hotic.acpira.ui
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -42,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -176,6 +181,8 @@ fun AccountSheet(
 
 private const val DEFAULT_COOLDOWN_SECONDS = 15.0
 private const val REFRESH_TIMEOUT_MS = 15_000L
+private const val FULL_TURN = 360f
+private const val SPIN_MS = 1_000
 
 /** AccountPanel.tsx: a tap refreshes the agent's own logins, never a plugin's. Wake once at the end of cooldown. */
 @Composable
@@ -210,13 +217,17 @@ private fun QuotaRefreshButton(agent: AgentInfo, accounts: List<AccountInfo>, no
   }
   val label = t("common.refresh")
   val enabled = !refreshing && !limited && !cooling
+  val angle = if (refreshing) {
+    val turn = rememberInfiniteTransition(label = "refresh")
+    turn.animateFloat(0f, FULL_TURN, infiniteRepeatable(tween(SPIN_MS, easing = LinearEasing)), label = "spin").value
+  } else 0f
+  val tint = if (enabled) Palette.fg1 else if (refreshing) Palette.fg2 else Palette.fg3
   IconButton(onClick = {
     tappedUntil = now().toEpochMilli() + cooldown
     refreshing = true
     onRefresh()
   }, enabled = enabled, modifier = modifier.size(Metrics.barCtl).testTag("account.refresh").semantics { contentDescription = label }) {
-    if (refreshing) CircularProgressIndicator(Modifier.size(Metrics.iconCtl), color = Palette.fg2, strokeWidth = Metrics.s0_5)
-    else Lucide("refreshCw", if (enabled) Palette.fg1 else Palette.fg3, size = Metrics.iconCtl)
+    Lucide("refreshCw", tint, Modifier.graphicsLayer { rotationZ = angle }, size = Metrics.iconCtl)
   }
 }
 

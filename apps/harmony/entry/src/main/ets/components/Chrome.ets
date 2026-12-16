@@ -7,6 +7,8 @@ import { Lucide } from './Glyphs';
 // The chrome every page shares (apps/ios Design/Glass*, Store/AppModel.swift ToastView): the bars' round glass
 // controls, the toast dropping in under the bar, and the banner a page shows while the engine's wire is down.
 
+const FULL_TURN: number = 360;
+
 /** A round glass control in a bar: the list's filter and settings, a page's back */
 @ComponentV2
 export struct GlassButton {
@@ -18,7 +20,7 @@ export struct GlassButton {
   build() {
     Stack() {
       if (this.busy) {
-        LoadingProgress().color($r('app.color.fg2')).width(Metrics.iconCtl).height(Metrics.iconCtl)
+        SpinningControlGlyph({ icon: this.icon })
       } else {
         Lucide({ name: this.icon, tint: $r('app.color.fg1'), extent: Metrics.iconCtl })
       }
@@ -29,6 +31,34 @@ export struct GlassButton {
     .borderRadius(Metrics.barCtl / 2)
     .attributeModifier(GLASS_CONTROL)
     .onClick(() => this.onTap())
+  }
+}
+
+/** Spins the button's own glyph from 0° while a tap's action is in flight, unmounting cleanly when it settles */
+@ComponentV2
+struct SpinningControlGlyph {
+  @Param icon: string = 'square';
+  @Local turn: number = 0;
+  private live: boolean = true;
+
+  aboutToAppear(): void {
+    setTimeout(() => {
+      if (!this.live) {
+        return;
+      }
+      this.getUIContext().animateTo({ duration: ListMetrics.spinMs, curve: Curve.Linear, iterations: -1 }, () => {
+        this.turn = FULL_TURN;
+      });
+    }, 0);
+  }
+
+  aboutToDisappear(): void {
+    this.live = false;
+  }
+
+  build() {
+    Lucide({ name: this.icon, tint: $r('app.color.fg2'), extent: Metrics.iconCtl })
+      .rotate({ angle: this.turn })
   }
 }
 

@@ -52,8 +52,14 @@ struct QuotaRefreshButton: View {
       refreshing = true
       refresh()
     } label: {
-      if refreshing { ProgressView().controlSize(.small) }
-      else { Image(systemName: "arrow.clockwise") }
+      // Spin the dual-arrow glyph itself from 0° (AccountPanel.tsx RefreshCw under animate-spin)
+      let glyph = Icon(.refreshCw, size: Metrics.iconCtl, strokeWidth: 2)
+      if refreshing {
+        Loop(period: 1, synced: false) { glyph } move: { glyph, far in glyph.rotationEffect(.degrees(far ? 360 : 0)) }
+          .transition(.identity)
+      } else {
+        glyph.transition(.identity)
+      }
     }
     .barButtonBase()
     .accessibilityLabel(Text(web: t("common.refresh")))

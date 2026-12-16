@@ -59,17 +59,20 @@ nonisolated struct LoopAnimation: CustomAnimation {
 struct Loop<Content: View, Moved: View>: View {
   var period: Double
   var shape: LoopShape = .ramp
+  /// True when marks of a kind share the wall clock's phase; false starts at 0° from mount (an icon tapped at rest)
+  var synced = true
   @ViewBuilder var content: Content
   var move: (Content, Bool) -> Moved
   @State private var run = 0
   @State private var armed = false
+  @State private var began = Date.timeIntervalSinceReferenceDate
   @Environment(\.scenePhase) private var phase
 
   var body: some View {
     // The appearance observer needs a stable parent: on iOS 18 replacing the keyed child can otherwise fire
     // onAppear again, incrementing run until SwiftUI stops returning to the main run loop.
     ZStack {
-      LoopRun(period: period, shape: shape, content: content, move: move)
+      LoopRun(period: period, shape: shape, origin: synced ? 0 : began, content: content, move: move)
         .id(run)
         .transition(.identity)
     }
@@ -92,6 +95,7 @@ struct Loop<Content: View, Moved: View>: View {
 private struct LoopRun<Content: View, Moved: View>: View {
   var period: Double
   var shape: LoopShape
+  var origin: TimeInterval
   var content: Content
   var move: (Content, Bool) -> Moved
   @State private var far = false
@@ -100,7 +104,7 @@ private struct LoopRun<Content: View, Moved: View>: View {
     move(content, far)
       .onAppear {
         guard !far else { return }
-        let start = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
+        let start = max(0, Date().timeIntervalSinceReferenceDate - origin).truncatingRemainder(dividingBy: period)
         withTransaction(Transaction(animation: Animation(LoopAnimation(period: period, shape: shape, start: start)))) {
           far = true
         }
