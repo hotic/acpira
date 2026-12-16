@@ -61,16 +61,18 @@ async fn a_turn_compacts_at_the_hosts_threshold_and_keeps_the_last_two_turns() {
   let done = all.iter().position(|u| u["sessionUpdate"] == "compaction_update" && u["status"] == "completed").unwrap();
   assert!(all[done..].iter().any(|u| u["sessionUpdate"] == "usage_update"), "the context after the compaction is reported");
 
-  // The summary call: no tools, the first turn as a transcript, the last two turns kept out of it
+  // The summary call reuses the live session's prefix (system prompt, tools, and first turn verbatim) for KV cache hit,
+  // with the compaction instructions appended as the final user message and the last two turns kept out of it
   let reqs = server.requests();
   assert_eq!(reqs.len(), 4);
   let summary = &reqs[3];
-  assert!(summary.body.get("tools").is_none_or(|t| t.as_array().is_some_and(|a| a.is_empty())), "{}", summary.body);
+  assert_eq!(summary.body["tools"], reqs[0].body["tools"], "prefix-cache summary keeps the exact tool catalog");
+  assert_eq!(summary.body["messages"][0], reqs[0].body["messages"][0], "prefix-cache summary keeps the exact system prompt");
   let text = user_texts(summary).join("\n");
-  assert!(text.contains("<conversation>\n[User]: first task\n\n[Assistant]: A done\n</conversation>"), "{text}");
-  assert!(!text.contains("second task") && text.contains("9. Optional Next Step"));
+  assert!(text.contains("first task") && !text.contains("second task") && text.contains("9. Optional Next Step"), "{text}");
+  assert!(summary.body["messages"].to_string().contains("A done"), "{}", summary.body["messages"]);
   let ev = log(&h, &sid).into_iter().find(|e| e["type"] == "compaction").unwrap();
-  assert_eq!((ev["reason"].as_str(), ev["tail"].as_u64(), ev["summary"].as_str()), (Some("threshold"), Some(4), Some("## Objective\n- the summary")));
+  assert_eq!((ev["reason"].as_str(), ev["tail"].as_u64(), ev["summary"].as_str(), ev["prefixCache"].as_bool()), (Some("threshold"), Some(4), Some("## Objective\n- the summary"), Some(true)));
   assert_eq!(ev["usage"]["output"], 10);
   let req_ev = log(&h, &sid).into_iter().find(|e| e["type"] == "request").unwrap();
   assert_eq!(req_ev["policies"]["compaction"], json!({ "auto": true, "threshold": 150 }));
@@ -172,10 +174,10 @@ async fn slash_compact_summarizes_everything_and_the_session_reopens_compacted()
   let ups = compaction_updates(&h);
   assert_eq!(ups.iter().map(|u| u["status"].as_str().unwrap()).collect::<Vec<_>>(), ["in_progress", "completed"]);
   assert!(!h.updates().iter().any(|u| u["sessionUpdate"] == "user_message_chunk" && u["content"]["text"] == "/compact"), "the command is not a message");
-  let text = user_texts(&server.requests()[2]).join("\n");
-  assert!(text.contains("[User]: first task") && text.contains("[User]: second task") && text.contains("[Assistant]: B done"));
+  let summary_msgs = server.requests()[2].body["messages"].to_string();
+  assert!(summary_msgs.contains("first task") && summary_msgs.contains("second task") && summary_msgs.contains("B done"), "{summary_msgs}");
   let ev = log(&h, &sid).into_iter().find(|e| e["type"] == "compaction").unwrap();
-  assert_eq!((ev["reason"].as_str(), ev["tail"].as_u64()), (Some("manual"), Some(0)));
+  assert_eq!((ev["reason"].as_str(), ev["tail"].as_u64(), ev["prefixCache"].as_bool()), (Some("manual"), Some(0), Some(true)));
   // The session file still holds every item; a title listing reads the first prompt
   assert_eq!(log(&h, &sid).iter().filter(|e| e["type"] == "item").count(), 4);
 
@@ -190,11 +192,13 @@ async fn slash_compact_summarizes_everything_and_the_session_reopens_compacted()
   assert!(users[0].starts_with("<conversation-summary>\n## Objective\n- both\n</conversation-summary>"));
   assert!(users[1].ends_with("third task"));
   assert_eq!(next.body["messages"].as_array().unwrap().len(), 3);
-  // A second compaction updates the previous summary instead of starting over
+  // A second compaction reuses the prefix starting from the earlier <conversation-summary> and asks to merge it
   server.push(mock::text("## Objective\n- all three"));
   prompt(&h, &sid, "/compact", true, 0).await;
-  let text = user_texts(&server.requests()[4]).join("\n");
-  assert!(text.contains("<previous-summary>\n## Objective\n- both\n</previous-summary>") && text.contains("[User]: third task") && !text.contains("[User]: first task"), "{text}");
+  let second_users = user_texts(&server.requests()[4]);
+  assert!(second_users[0].starts_with("<conversation-summary>\n## Objective\n- both\n</conversation-summary>"), "{second_users:?}");
+  assert!(second_users[1].ends_with("third task") && second_users[2].contains("Merge the account"), "{second_users:?}");
+  assert!(!server.requests()[4].body["messages"].to_string().contains("A done"), "{}", server.requests()[4].body);
 }
 
 #[tokio::test]
@@ -294,15 +298,17 @@ async fn the_summary_is_written_thinking_and_carries_the_users_words_the_todo_li
   server.push(mock::text("<analysis>\nwalked through both turns\n</analysis>\n\n<summary>\n1. Primary Request and Intent:\n   the cache\n</summary>"));
   assert_eq!(prompt(&h, &sid, "/compact", true, 0).await["stopReason"], "end_turn");
 
-  // The summary call thinks at the session's level, with room for a long answer, and asks for Claude Code's sections
+  // The summary call thinks at the session's level, reuses the live prefix, and asks for Claude Code's sections
   let reqs = server.requests();
   let call = &reqs[4].body;
   assert_eq!((call["reasoning_effort"].as_str(), call["max_tokens"].as_u64()), (Some("high"), Some(8000)), "{call}");
   let text = user_texts(&reqs[4]).join("\n");
-  assert!(text.contains("<analysis>") && text.contains("6. All user messages") && text.contains("[Tool result]: To-do list updated"), "{text}");
+  assert!(text.contains("<analysis>") && text.contains("6. All user messages"), "{text}");
+  assert!(call["messages"].to_string().contains("To-do list updated"), "{call}");
   let ev = log(&h, &sid).into_iter().find(|e| e["type"] == "compaction").unwrap();
   assert_eq!(ev["summary"], "1. Primary Request and Intent:\n   the cache", "the analysis is left out");
   assert_eq!(ev["effort"], "high");
+  assert_eq!(ev["prefixCache"], true);
   assert_eq!(ev["messages"], json!(["first task: read the notes", "不对，先别动缓存"]));
 
   // The next request: the summary, then what it carries verbatim
@@ -323,7 +329,7 @@ async fn the_summary_is_written_thinking_and_carries_the_users_words_the_todo_li
   prompt(&h, &sid, "/compact", true, 0).await;
   let ev = log(&h, &sid).into_iter().rfind(|e| e["type"] == "compaction").unwrap();
   assert_eq!(ev["messages"], json!(["first task: read the notes", "不对，先别动缓存", "third task", "fourth task"]), "{ev}");
-  assert!(user_texts(&server.requests()[7])[0].starts_with("<previous-summary>\n1. Primary Request and Intent:\n   the cache\n</previous-summary>"));
+  assert_eq!(user_texts(&server.requests()[7])[0], first);
 }
 
 #[tokio::test]
@@ -465,4 +471,64 @@ async fn a_rewind_to_before_a_compaction_brings_the_uncompacted_view_back() {
   let sent = server.requests().last().unwrap().body["messages"].to_string();
   assert!(sent.contains("first task") && sent.contains("A done") && sent.contains("other task"), "{sent}");
   assert!(!sent.contains("second task") && !sent.contains("Objective"), "{sent}");
+}
+
+#[tokio::test]
+async fn prefix_cache_summary_falls_back_to_tool_free_transcript_when_model_calls_a_tool() {
+  let (h, server, sid) = setup(json!([{ "id": "m1", "context": 64000 }])).await;
+  server.push(mock::text("A done")).push(mock::text("B done"));
+  prompt(&h, &sid, "first task", true, 0).await;
+  prompt(&h, &sid, "second task", true, 0).await;
+  // First compaction attempt (prefix-reusing with tools) tries to call a tool; compaction rejects it and falls back to
+  // the tool-free flattened transcript on the same model
+  server
+    .push(mock::tools(&[("c1", "read", json!({ "path": "a.rs" }))]))
+    .push(mock::text("<summary>\nfallback summary\n</summary>"));
+  assert_eq!(prompt(&h, &sid, "/compact", true, 0).await["stopReason"], "end_turn");
+  let reqs = server.requests();
+  assert_eq!(reqs.len(), 4);
+  assert!(!reqs[2].body["tools"].as_array().unwrap().is_empty(), "first attempt kept the live tools for KV cache");
+  assert!(reqs[3].body.get("tools").is_none_or(|t| t.as_array().is_some_and(|a| a.is_empty())), "fallback drops tools");
+  assert!(user_texts(&reqs[3]).join("\n").contains("<conversation>\n[User]: first task"), "{}", reqs[3].body);
+  let ev = log(&h, &sid).into_iter().find(|e| e["type"] == "compaction").unwrap();
+  assert_eq!(ev["summary"], "fallback summary");
+  assert!(ev.get("prefixCache").is_none(), "{ev}");
+}
+
+#[tokio::test]
+async fn single_turn_mid_turn_pruning_defers_summary_and_replays_on_resume() {
+  // Eight 40 KB reads in ONE user turn (~80k tokens); threshold is 80k, so hitting 82k after the 8th read triggers
+  // mid-turn head+tail pruning of the older reads (freeing ~35k -> projected ~47k < 72k = 90% of 80k) without
+  // invoking LLM summarization
+  let (h, server, sid) = setup(json!([{ "id": "m1", "context": 200_000 }])).await;
+  let body = format!("START-MARKER\n{}\nEND-MARKER\n", format!("{}\n", "x".repeat(49)).repeat(800));
+  std::fs::write(h.cwd().join("big.txt"), &body).unwrap();
+  for i in 0..8 {
+    let call = Reply::Sse(vec![
+      mock::delta(json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": format!("c{i}"), "type": "function", "function": { "name": "read", "arguments": json!({ "path": "big.txt" }).to_string() } }] })),
+      mock::finish("tool_calls"),
+      // Cross the 80k threshold on the 8th step
+      mock::usage(if i == 7 { 82_000 } else { 10_000 }, 10, 0),
+    ]);
+    server.push(call);
+  }
+  server.push(answer("finished single turn", 40_000));
+  let r = prompt(&h, &sid, "inspect big.txt repeatedly in one turn", true, 80_000).await;
+  assert_eq!(r["stopReason"], "end_turn");
+  assert!(compaction_updates(&h).is_empty(), "mid-turn head/tail prune deferred LLM summarization");
+  let prune_ev = log(&h, &sid).into_iter().find(|e| e["type"] == "prune").expect("mid-turn prune logged");
+  assert_eq!(prune_ev["mode"], "head_tail");
+
+  // The final model call in that turn received head+tail pruned older results (keeping START-MARKER and END-MARKER)
+  let last_msgs = server.requests().last().unwrap().body["messages"].to_string();
+  assert!(last_msgs.contains("bytes of earlier tool output pruned"), "{last_msgs}");
+  assert!(last_msgs.contains("START-MARKER") && last_msgs.contains("END-MARKER"));
+
+  // Reopening the session reconstructs the exact head+tail pruned view deterministically
+  let h = Harness::start_in(h.home, h.cwd).await;
+  h.conn.request("session/resume", json!({ "sessionId": sid, "cwd": h.cwd(), "mcpServers": [] })).await.unwrap();
+  server.push(answer("still warm", 100));
+  prompt(&h, &sid, "next", true, 200_000).await;
+  let resumed_msgs = server.requests().last().unwrap().body["messages"].to_string();
+  assert!(resumed_msgs.contains("bytes of earlier tool output pruned") && resumed_msgs.contains("START-MARKER") && resumed_msgs.contains("END-MARKER"));
 }

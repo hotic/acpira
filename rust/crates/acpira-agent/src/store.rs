@@ -512,7 +512,8 @@ pub fn load(path: &Path, only_summary: bool) -> std::io::Result<Loaded> {
       }
       Some("prune") => {
         let calls: Vec<String> = ev.get("calls").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        crate::compact_data::apply_prune(&mut out.items, &calls);
+        let mode = crate::compact_data::PruneMode::from_wire(ev.get("mode").and_then(Value::as_str));
+        crate::compact_data::apply_prune_with(&mut out.items, &calls, mode);
       }
       Some("state") => {
         for (k, v) in ev.as_object().into_iter().flatten() {

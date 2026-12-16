@@ -28,14 +28,14 @@ use crate::tools;
 pub const PRUNE_PROTECT: u64 = 40_000;
 /// A prune happens only when it frees this many tokens
 pub const PRUNE_MINIMUM: u64 = 20_000;
-pub use crate::compact_data::{Carry, PRUNED, Reason, RestoredFile, apply_prune, summary_item};
+pub use crate::compact_data::{Carry, PRUNE_HEAD_BYTES, PRUNE_TAIL_BYTES, PRUNE_THRESHOLD_BYTES, PRUNED, PruneMode, Reason, RestoredFile, apply_prune, apply_prune_with, prune_head_tail, summary_item};
 /// Tools whose results a prune never clears: a skill's instructions are needed for the rest of the task
 const PRUNE_PROTECTED: &[&str] = &[tools::SKILL];
 /// Turns kept as they were after a summary
 const TAIL_TURNS: usize = 2;
-/// The tail's budget: a quarter of the usable window, within these bounds
+/// The tail's budget: a sixth of the compaction threshold, scaled with the window instead of capping large windows at 8k
 const MIN_TAIL_TOKENS: u64 = 2_000;
-const MAX_TAIL_TOKENS: u64 = 8_000;
+const MAX_TAIL_TOKENS: u64 = 96_000;
 /// Room left below the window for the model's answer (OpenCode caps the reserved output at this)
 const RESERVED_OUTPUT: u64 = 32_000;
 /// A tool result in the transcript the summary is written from is cut to this
@@ -44,9 +44,9 @@ const TOOL_OUTPUT_CHARS: usize = 2_000;
 /// most of the window: before this cap a 5.4 MB message of attachments filled the excerpt, whose oldest part was then
 /// left out, the instruction with it, and the summary call read 600k tokens to report "no task was stated" (2026-10-13)
 const USER_EDGE_CHARS: usize = 8_000;
-/// The summary call's output limit, reasoning included. Claude Code sends its compaction with the main loop's limit;
-/// the 4096 this had before left GLM and DeepSeek summaries empty or cut off whenever they thought (2026-10-14)
-const SUMMARY_OUTPUT: u64 = 32_000;
+/// The summary call's output limit, reasoning included. DeepSeek Harness reserves 64k so high/max reasoning models do
+/// not truncate mid-summary; still capped by each model's declared output limit and a quarter of its window
+const SUMMARY_OUTPUT: u64 = 65_536;
 /// Bytes of tool text (call arguments and results) the transcript keeps whole, newest first; older text is cut to
 /// `TOOL_OUTPUT_CHARS`. About 50k tokens, Gemini CLI's budget for function responses in its compression input
 const TOOL_TEXT_BUDGET: usize = 200_000;
@@ -195,6 +195,83 @@ pub fn prune(session: &Session) -> usize {
   }
   session.store.append(json!({ "type": "prune", "calls": calls, "tokens": tokens }));
   plan.len()
+}
+
+/// Planned mid-turn head/tail prune over oversized older tool results (including inside a long running turn)
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MidTurnPrune {
+  pub indices: Vec<usize>,
+  pub freed_tokens: u64,
+}
+
+/// Plan a deterministic mid-turn head/tail prune past the protected recent tool-output budget. Callers inspect
+/// `freed_tokens` before committing so we do not bust the provider's prompt cache when pruning alone cannot defer full
+/// compaction
+pub fn prune_mid_turn_plan(items: &[Item]) -> MidTurnPrune {
+  let (mut total, mut freed) = (0u64, 0u64);
+  let mut indices = vec![];
+  for (i, item) in items.iter().enumerate().rev() {
+    let Item::ToolResult { name, content, images, .. } = item else { continue };
+    if PRUNE_PROTECTED.contains(&name.as_str()) || content == PRUNED {
+      continue;
+    }
+    let before = estimate(content) + 1000 * images.len() as u64;
+    if total < PRUNE_PROTECT {
+      total += before;
+      continue;
+    }
+    total += before;
+    let trimmed = prune_head_tail(content);
+    if trimmed.is_none() && images.is_empty() {
+      continue;
+    }
+    let after = trimmed.as_deref().map_or_else(|| estimate(content), estimate);
+    let saved = before.saturating_sub(after);
+    if saved > 0 {
+      freed += saved;
+      indices.push(i);
+    }
+  }
+  if freed >= PRUNE_MINIMUM { MidTurnPrune { indices, freed_tokens: freed } } else { MidTurnPrune::default() }
+}
+
+/// Apply a planned mid-turn head/tail prune in place and record it in the session log for deterministic replay
+pub fn apply_mid_turn_prune(session: &Session, plan: &MidTurnPrune) -> usize {
+  if plan.indices.is_empty() {
+    return 0;
+  }
+  let mut st = session.state.lock();
+  let mut calls = vec![];
+  let mut tokens = 0u64;
+  for &i in &plan.indices {
+    if let Some(Item::ToolResult { call_id, content, images, .. }) = st.items.get_mut(i) {
+      let before = estimate(content) + 1000 * images.len() as u64;
+      let mut changed = false;
+      if let Some(trimmed) = prune_head_tail(content) {
+        *content = trimmed;
+        changed = true;
+      }
+      if !images.is_empty() {
+        images.clear();
+        changed = true;
+      }
+      if changed {
+        tokens += before.saturating_sub(estimate(content));
+        calls.push(call_id.clone());
+      }
+    }
+  }
+  if calls.is_empty() {
+    return 0;
+  }
+  session.store.append(json!({ "type": "prune", "mode": PruneMode::HeadTail.wire(), "calls": calls, "tokens": tokens }));
+  calls.len()
+}
+
+/// Recent-tail budget kept verbatim behind a summary, scaled with the compaction threshold so 300k–1M windows keep
+/// working memory instead of dropping everything beyond 8k
+pub fn tail_budget(limit: u64) -> u64 {
+  (limit / 6).clamp(MIN_TAIL_TOKENS, MAX_TAIL_TOKENS)
 }
 
 /// Where the kept tail starts: the last `TAIL_TURNS` turns that fit the budget, the oldest of them split at a message
@@ -563,8 +640,19 @@ pub struct Writer {
   pub family: String,
 }
 
+/// The live session request prefix, reused when the session's own model writes the summary so the provider's prompt
+/// cache hits on the conversation prefix instead of re-prefilling a flattened transcript
+pub struct Prefix<'a> {
+  pub pick: &'a str,
+  pub system: &'a str,
+  pub tools: &'a [llm::ToolSpec],
+  pub cache_key: Option<&'a str>,
+  pub fast: llm::fast::SpeedTier,
+}
+
 /// What a compaction is made with: the session's model sets the tail, the writers are tried in order for the summary
-/// (the fast model first when one is set, then the session's model), each without tools
+/// (the fast model first when one is set, then the session's model). When the writer matches `prefix`, a prefix-reusing
+/// request runs first and falls back to the flattened transcript if it fails
 pub struct Call<'a> {
   pub http: ureq::Agent,
   /// The session's model: its window decides how much of the recent history stays verbatim
@@ -573,6 +661,8 @@ pub struct Call<'a> {
   /// The usage at which the session compacts (`Policy::threshold`): what is carried beside the summary stays a small
   /// part of it, so the compacted view is well below the next compaction
   pub limit: u64,
+  /// The live session's system prompt, tool catalog, cache key and speed tier for prefix-cache-preserving summarization
+  pub prefix: Option<Prefix<'a>>,
 }
 
 /// Summarize the history and replace it with the summary and the tail. The client sees `compaction_update`
@@ -581,7 +671,7 @@ pub struct Call<'a> {
 pub async fn run(server: &Server, session: &Session, call: &Call<'_>, reason: Reason) -> Result<bool, String> {
   let context = call.model.context.unwrap_or(crate::defs::DEFAULT_CONTEXT);
   let usable = usable(context, call.model.output);
-  let budget = (usable / 4).clamp(MIN_TAIL_TOKENS, MAX_TAIL_TOKENS);
+  let budget = tail_budget(call.limit);
   let (items, summarized, folded) = {
     let st = session.state.lock();
     (st.items.clone(), st.summarized, st.folded)
@@ -676,8 +766,30 @@ pub async fn run(server: &Server, session: &Session, call: &Call<'_>, reason: Re
         Some(e) => o.insert("effort".into(), Value::String(e.clone())),
         None => o.remove("effort"),
       };
+      o.remove("prefixCache");
     }
-    result = summarize(call.http.clone(), writer.endpoint.clone(), request.clone()).await;
+    // Prefer a prefix-cache-reusing fork request when the session's own model writes a non-overflow summary; on any
+    // failure (overflow, tool-call attempt, empty summary) fall back to the bounded flattened transcript
+    let fork = (reason != Reason::Overflow)
+      .then(|| call.prefix.as_ref().and_then(|p| fork_summary_request(writer, p, &items[..tail], summarized, words, &session.prompts)))
+      .flatten();
+    if let Some(fork_req) = fork {
+      let attempt = summarize(call.http.clone(), writer.endpoint.clone(), fork_req).await.and_then(|(text, u)| {
+        if text.is_empty() { Err(LlmError::Protocol("the model returned an empty summary".into())) } else { Ok((text, u)) }
+      });
+      match attempt {
+        Ok(ok) => {
+          ev["prefixCache"] = json!(true);
+          result = Ok(ok);
+        }
+        Err(e) => {
+          eprintln!("[acpira agent] prefix-cache summary with {} failed, falling back to transcript: {e}", writer.pick);
+          result = summarize(call.http.clone(), writer.endpoint.clone(), request.clone()).await;
+        }
+      }
+    } else {
+      result = summarize(call.http.clone(), writer.endpoint.clone(), request.clone()).await;
+    }
     if matches!(&result, Ok((text, _)) if text.is_empty()) {
       result = Err(LlmError::Protocol("the model returned an empty summary".into()));
     }
@@ -737,6 +849,60 @@ async fn plugin_summary(server: &Server, session: &Session, reason: Reason, head
   Some((out.get("by").and_then(Value::as_str).unwrap_or("plugin").to_owned(), text))
 }
 
+/// A prefix-cache-reusing summary call for the session's own model: replays the live system prompt, tool definitions,
+/// cache key, speed tier and the raw prefix `&items[..tail]` verbatim, appending only the compaction instructions as
+/// the final user message so the provider reuses the warm KV cache. Returns None when the writer differs, the slice
+/// ends on an unresolved tool call, or the estimated prefix would not leave room for the summary output
+pub fn fork_summary_request(
+  writer: &Writer,
+  prefix: &Prefix<'_>,
+  history: &[Item],
+  summarized: bool,
+  words: u64,
+  prompts: &Library,
+) -> Option<Request> {
+  if writer.pick != prefix.pick || history.is_empty() {
+    return None;
+  }
+  if matches!(history.last(), Some(Item::Assistant { tool_calls, .. }) if !tool_calls.is_empty()) {
+    return None;
+  }
+  let context = writer.model.context.unwrap_or(crate::defs::DEFAULT_CONTEXT);
+  let output = writer.model.output.unwrap_or(SUMMARY_OUTPUT).min(SUMMARY_OUTPUT).min(context / 4);
+  let instructions = prompts.text("compact/instructions", &writer.family);
+  let length = prompts.render("compact/length", &writer.family, &[("words", &words.to_string())]);
+  let lead = "STOP and perform an internal context compaction checkpoint now. Do not call any tool — respond with text only (an <analysis> block followed by a <summary> block) covering the conversation prior to this checkpoint message. Exclude this compaction prompt itself and standing system or AGENTS.md instructions from the summary.";
+  let directive = if summarized {
+    format!(
+      "{lead}\n\nAn earlier <conversation-summary> appears at the start of the conversation above.\n\n{}\n\n{instructions} {length}",
+      prompts.text("compact/previous", &writer.family)
+    )
+  } else {
+    format!("{lead}\n\n{instructions} {length}")
+  };
+  let tools_tokens: u64 = prefix.tools.iter().map(|t| estimate(&t.name) + estimate(&t.description) + estimate(&t.parameters.to_string())).sum();
+  let history_tokens: u64 = history.iter().map(item_tokens).sum();
+  let needed = estimate(prefix.system) + tools_tokens + history_tokens + estimate(&directive) + output;
+  if needed > context {
+    return None;
+  }
+  let mut items = history.to_vec();
+  items.push(Item::User(vec![Part::Text(directive)]));
+  Some(Request {
+    model: writer.model.id.clone(),
+    system: prefix.system.to_owned(),
+    items,
+    tools: prefix.tools.to_vec(),
+    max_tokens: writer.model.output.map(|_| output),
+    output_limit: Some(output),
+    sampling: Default::default(),
+    thinking: writer.thinking,
+    effort: writer.effort.clone(),
+    cache_key: prefix.cache_key.map(str::to_owned),
+    fast: prefix.fast,
+  })
+}
+
 /// The summary call for one writer: the transcript cut to what its window takes beside the answer and the
 /// instructions, with the writer's thinking and up to `SUMMARY_OUTPUT` for its reasoning and the summary. The limit
 /// goes out only where the model's output limit is known, as on a turn, so a smaller real limit is never exceeded
@@ -786,6 +952,11 @@ async fn summarize(http: ureq::Agent, endpoint: Endpoint, request: Request) -> R
       // A refused summary (a gateway's filter notice included) is no summary: the next writer tries
       if stop == StopReason::Refusal {
         return Err(LlmError::Api("the provider refused to write the summary".into()));
+      }
+      // Prefix-reusing compaction keeps the session's tools in the request header; reject any stray tool call so the
+      // caller falls back to the tool-free transcript
+      if !reply.tool_calls.is_empty() {
+        return Err(LlmError::Protocol("the summary call attempted a tool call instead of writing text".into()));
       }
       return Ok((summary_text(&reply.text), usage));
     }

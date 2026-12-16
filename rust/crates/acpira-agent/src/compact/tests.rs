@@ -282,3 +282,73 @@ fn the_summary_item_carries_everything_and_reads_back_from_its_event() {
   // An event from before these fields carries its request only
   assert_eq!(Carry::from_event(&json!({ "request": "r" })), Carry { request: Some("r".into()), ..Default::default() });
 }
+
+#[test]
+fn tail_budget_scales_with_threshold_up_to_large_windows() {
+  assert_eq!(tail_budget(1_000), MIN_TAIL_TOKENS);
+  assert_eq!(tail_budget(96_000), 16_000);
+  assert_eq!(tail_budget(300_000), 50_000);
+  assert_eq!(tail_budget(1_016_576), MAX_TAIL_TOKENS);
+}
+
+#[test]
+fn mid_turn_pruning_trims_oversized_results_to_head_and_tail_inside_one_turn() {
+  // Single user turn with four 48 KB tool results (~12k tokens each = 48k total, plus an earlier 80 KB result)
+  let big_a = format!("HEAD-A{}TAIL-A", "a".repeat(80 * 1024));
+  let big_b = format!("HEAD-B{}TAIL-B", "测".repeat(20 * 1024));
+  let items = vec![
+    user("single long turn"),
+    call("1", "read"),
+    Item::ToolResult { call_id: "1".into(), name: "read".into(), content: big_a, is_error: false, images: vec![] },
+    call("2", "skill"),
+    Item::ToolResult { call_id: "2".into(), name: "skill".into(), content: "s".repeat(80 * 1024), is_error: false, images: vec![] },
+    call("3", "bash"),
+    Item::ToolResult { call_id: "3".into(), name: "bash".into(), content: big_b, is_error: true, images: vec![] },
+    // Recent 44k tokens stay protected inside PRUNE_PROTECT (40k)
+    call("4", "read"),
+    result("4", "read", 176 * 1024),
+  ];
+  let plan = prune_mid_turn_plan(&items);
+  // Result 4 (44k) fills PRUNE_PROTECT; result 3 (bash, 60 KB UTF-8) and result 1 (read, 80 KB) are trimmed; skill (2) is protected
+  assert_eq!(plan.indices, vec![6, 2]);
+  assert!(plan.freed_tokens >= PRUNE_MINIMUM);
+
+  let mut replayed = items.clone();
+  apply_prune_with(&mut replayed, &["1".to_owned(), "3".to_owned()], PruneMode::HeadTail);
+  let Item::ToolResult { content: c1, .. } = &replayed[2] else { panic!() };
+  let Item::ToolResult { content: c3, .. } = &replayed[6] else { panic!() };
+  assert!(c1.starts_with("HEAD-A") && c1.ends_with("TAIL-A") && c1.contains("bytes of earlier tool output pruned"));
+  assert!(c3.starts_with("HEAD-B") && c3.ends_with("TAIL-B") && c3.len() <= PRUNE_THRESHOLD_BYTES);
+  // Idempotent: a second pass finds nothing else to prune
+  assert!(prune_mid_turn_plan(&replayed).indices.is_empty());
+}
+
+#[test]
+fn fork_summary_request_preserves_prefix_and_guards_edge_cases() {
+  let model: ProviderModel = serde_json::from_value(json!({ "id": "deepseek-flash", "context": 1_048_576, "output": 256_000 })).unwrap();
+  let endpoint = Endpoint {
+    format: acpira_shared::providers::ApiFormat::OpenaiResponses,
+    url: "https://api.example.com/v1/responses".into(),
+    api_key: None,
+    headers: vec![],
+    family: crate::llm::family::by_name("deepseek").unwrap(),
+  };
+  let writer = Writer { endpoint, model, pick: "ds/deepseek-flash".into(), cost: None, thinking: Thinking::On, effort: Some("max".into()), family: "deepseek".into() };
+  let tools = vec![llm::ToolSpec { name: "read".into(), description: "Read".into(), parameters: json!({ "type": "object" }) }];
+  let prefix = Prefix { pick: "ds/deepseek-flash", system: "Live system prompt", tools: &tools, cache_key: Some("sess-42"), fast: llm::fast::SpeedTier::Fast };
+  let history = vec![user("fix bug"), call("1", "read"), result("1", "read", 20)];
+  let req = fork_summary_request(&writer, &prefix, &history, false, 9000, &Library::builtin()).unwrap();
+  assert_eq!(req.system, "Live system prompt");
+  assert_eq!(req.tools, tools);
+  assert_eq!(req.cache_key.as_deref(), Some("sess-42"));
+  assert_eq!(req.fast, llm::fast::SpeedTier::Fast);
+  assert_eq!(req.max_tokens, Some(SUMMARY_OUTPUT));
+  assert_eq!(&req.items[..3], &history[..]);
+  assert!(matches!(req.items.last(), Some(Item::User(p)) if matches!(p.first(), Some(Part::Text(t)) if t.contains("Do not call any tool"))));
+
+  // Unresolved tool call at the end refuses fork-prefix
+  assert!(fork_summary_request(&writer, &prefix, &history[..2], false, 9000, &Library::builtin()).is_none());
+  // A different writer (fast model) does not share the prefix
+  let other = Prefix { pick: "other/m", ..prefix };
+  assert!(fork_summary_request(&writer, &other, &history, false, 9000, &Library::builtin()).is_none());
+}

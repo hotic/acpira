@@ -6,6 +6,56 @@ use crate::llm::{Item, Part};
 
 /// What a cleared tool result reads as
 pub const PRUNED: &str = "[Old tool result content cleared]";
+/// Byte size above which mid-turn head/tail pruning trims a tool result
+pub const PRUNE_THRESHOLD_BYTES: usize = 8 * 1024;
+/// Leading bytes kept when head/tail pruning trims an oversized tool result
+pub const PRUNE_HEAD_BYTES: usize = 4 * 1024;
+/// Trailing bytes kept when head/tail pruning trims an oversized tool result
+pub const PRUNE_TAIL_BYTES: usize = 1024;
+
+/// How a `prune` event trims each listed tool result
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PruneMode {
+  /// Replace the entire content with `PRUNED` (between-turn pruning and legacy logs)
+  Clear,
+  /// Keep `PRUNE_HEAD_BYTES` and `PRUNE_TAIL_BYTES` with an omission note (mid-turn pruning)
+  HeadTail,
+}
+
+impl PruneMode {
+  pub fn wire(self) -> &'static str {
+    match self {
+      PruneMode::Clear => "clear",
+      PruneMode::HeadTail => "head_tail",
+    }
+  }
+
+  pub fn from_wire(mode: Option<&str>) -> PruneMode {
+    match mode {
+      Some("head_tail") => PruneMode::HeadTail,
+      _ => PruneMode::Clear,
+    }
+  }
+}
+
+/// Deterministic head+tail trim for an oversized tool result; returns `None` when within `PRUNE_THRESHOLD_BYTES`
+pub fn prune_head_tail(text: &str) -> Option<String> {
+  if text.len() <= PRUNE_THRESHOLD_BYTES {
+    return None;
+  }
+  let head = crate::budget::cut(text, PRUNE_HEAD_BYTES);
+  let mut tail_start = text.len().saturating_sub(PRUNE_TAIL_BYTES).max(head.len());
+  while tail_start < text.len() && !text.is_char_boundary(tail_start) {
+    tail_start += 1;
+  }
+  let tail = text.get(tail_start..).unwrap_or_default();
+  let omitted = text.len().saturating_sub(head.len() + tail.len());
+  if omitted == 0 {
+    return None;
+  }
+  let out = format!("{head}\n… [{omitted} bytes of earlier tool output pruned] …\n{tail}");
+  (out.len() < text.len()).then_some(out)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
@@ -89,13 +139,25 @@ impl Carry {
   }
 }
 
-/// Apply a logged prune to a loaded history
+/// Apply a logged prune to a loaded history (legacy clear mode)
 pub fn apply_prune(items: &mut [Item], calls: &[String]) {
+  apply_prune_with(items, calls, PruneMode::Clear);
+}
+
+/// Apply a logged prune to a loaded history in the recorded mode
+pub fn apply_prune_with(items: &mut [Item], calls: &[String], mode: PruneMode) {
   for item in items {
     if let Item::ToolResult { call_id, content, images, .. } = item
       && calls.contains(call_id)
     {
-      *content = PRUNED.to_owned();
+      match mode {
+        PruneMode::Clear => *content = PRUNED.to_owned(),
+        PruneMode::HeadTail => {
+          if let Some(trimmed) = prune_head_tail(content) {
+            *content = trimmed;
+          }
+        }
+      }
       images.clear();
     }
   }

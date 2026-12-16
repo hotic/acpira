@@ -519,6 +519,21 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       }
       if overflow {
         overflows += 1;
+        // On a first overflow under summary compaction, try deterministic mid-turn head/tail pruning when it reclaims
+        // enough to drop clearly under the window before spending a full summarization call
+        if overflows == 1 && !session.config().chunked() && !s.raw {
+          let plan = compact::prune_mid_turn_plan(&request.items);
+          let window = s.model.context.unwrap_or(DEFAULT_CONTEXT);
+          if !plan.indices.is_empty()
+            && input_estimate.saturating_sub(plan.freed_tokens) < window * 9 / 10
+            && compact::apply_mid_turn_prune(session, &plan) > 0
+          {
+            request.items = session.state.lock().items.clone();
+            input_estimate = approx(&request.system, &request.items, &request.tools);
+            report_usage(server, session, &s);
+            continue;
+          }
+        }
         // Compacted, the same step goes out again with the compacted history; nothing to compact (or a failed
         // summary) leaves the provider's refusal as the turn's error
         let compacted = if overflows == 1 {
@@ -559,6 +574,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     // The call's own size against the threshold: at or over it the history is compacted once this step's tool
     // results are in, so the next call is the small one (Claude Code and Codex compact mid-turn the same way)
     let mut over = false;
+    let mut step_used = 0u64;
     // The provider's own count of this call, for chunk compaction to scale its estimates by (a stand-in is no count)
     let mut measured = None;
     stats.lock().decode += decode;
@@ -571,6 +587,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       st.usage.reasoning += u.reasoning;
       st.calls += 1;
       let used = u.input + u.output;
+      step_used = used;
       send_usage(server, session, used, context);
       over = s.policy.auto && used >= s.policy.threshold(context, s.model.output);
       measured = (!estimated).then_some(crate::chunk::Measured { input: u.input, items: request.items.len() });
@@ -615,8 +632,23 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       StopReason::Refusal => return Ok(Stop::Refusal),
       _ => (Flow::Stop, false),
     };
-    if over && let Ok(Some(_)) = compact_history(server, session, &s, Reason::Threshold, measured).await {
-      report_usage(server, session, &s);
+    if over {
+      let threshold = s.policy.threshold(context, s.model.output);
+      // Try deterministic mid-turn head/tail pruning only when it drops projected usage safely below 90% of the
+      // threshold; otherwise leave history untouched so fork-prefix compaction hits the warm KV cache
+      let pruned_enough = !session.config().chunked() && !s.raw && {
+        let items = session.state.lock().items.clone();
+        let plan = compact::prune_mid_turn_plan(&items);
+        let now_est = approx(&s.system, &items, &s.specs);
+        let added = now_est.saturating_sub(input_estimate);
+        let projected = step_used.saturating_add(added).saturating_sub(plan.freed_tokens).max(now_est.saturating_sub(plan.freed_tokens));
+        !plan.indices.is_empty() && projected < threshold * 9 / 10 && compact::apply_mid_turn_prune(session, &plan) > 0
+      };
+      if pruned_enough {
+        report_usage(server, session, &s);
+      } else if let Ok(Some(_)) = compact_history(server, session, &s, Reason::Threshold, measured).await {
+        report_usage(server, session, &s);
+      }
     }
     match flow {
       Flow::Continue => {}

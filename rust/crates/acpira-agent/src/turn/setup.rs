@@ -192,7 +192,7 @@ pub(super) fn setup(server: &Server, session: &Session, params: &Value, mcp: &[c
 /// A compaction's models: the turn's model sets the tail; the summary is written by the fast model in effect (the
 /// settings page's pick or the automatic one, read at the moment, like the title's), then by the turn's model when that
 /// fails
-pub(super) fn summary_call<'a>(server: &Server, session: &Session, s: &'a Setup) -> compact::Call<'a> {
+pub(super) fn summary_call<'a>(server: &Server, session: &'a Session, s: &'a Setup) -> compact::Call<'a> {
   let mut writers = Vec::with_capacity(2);
   let config = session.config();
   let catalog = server.catalog.get();
@@ -219,7 +219,14 @@ pub(super) fn summary_call<'a>(server: &Server, session: &Session, s: &'a Setup)
     family,
   });
   let limit = s.policy.threshold(s.model.context.unwrap_or(DEFAULT_CONTEXT), s.model.output);
-  compact::Call { http: server.http.clone(), model: &s.model, writers, limit }
+  let prefix = Some(compact::Prefix {
+    pick: &s.pick,
+    system: &s.system,
+    tools: &s.specs,
+    cache_key: Some(&session.id),
+    fast: s.fast,
+  });
+  compact::Call { http: server.http.clone(), model: &s.model, writers, limit, prefix }
 }
 
 /// Compact the history the way the settings page picked, read at the moment: chunks first when picked (no model
