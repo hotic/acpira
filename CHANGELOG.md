@@ -11,6 +11,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.2] - 2026-12-17
+
+### Added
+
+- GitHub-style Markdown alerts (`[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) across desktop, IDE, iOS, Android, and HarmonyOS, localized across all nine locales.
+- Multi-folder project editing on iOS, Android, and HarmonyOS: customize project names, add or remove extra folders, and promote a primary folder, with canonical remote SSH folder URI normalization on the host.
+- Fork from the latest reply directly from session menus across desktop, IDE, iOS, Android, and HarmonyOS.
+- Document Markdown previews render project-relative SVGs as inert data URLs on desktop and IDE, and render project-relative images, inline HTML `<img>`/`<picture>` tags, and rasterized SVGs on iOS and Android (with inline HTML `<img>` parsing on HarmonyOS).
+- Source Control adds a draggable resize sash between Changes and Commit History with persisted pane height.
+- Cross-OS Codex `app-server` stdio proxy so Windows hosts can drive remote Codex sessions over SSH.
+- Built-in agent: DeepSeek Messages API thinking effort (`output_config.effort`) and refined tool guidance, mid-turn head/tail pruning for oversized tool outputs with deterministic replay, prefix-cache-reusing compaction with fallback, and an advisory guard for consecutive repeated tool calls.
+- Persists image rendering mode (Linear / Nearest) in settings across sessions, previews staged prompts while attachments and hooks run, and adds a root UI error boundary with host-side `pageError` logging.
+
+### Changed
+
+- Performance and compositor improvements across desktop, IDE, and mobile: reduces WebKit layout and compositor overhead across the shell, file tree, and Source Control, removes SCM list fold/FLIP animations, caches widget layouts and HTML across remounts, and stabilizes widget height measurement.
+- Mobile UI polish: spins refresh icons in place on iOS, Android, and HarmonyOS, and uses a neutral Acpira mark and progress bar on the iOS Live Activity card.
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Uses `minmax(0, …fr)` for vertical grid folds so WebKit no longer clips wrapped text on width resizes.
+- Agents and ACP: detects Antigravity turns ending on a thought without a reply, normalizes Cursor CLI MCP tool calls and permission upgrades, and strips leading blank lines from tool text output.
+- UI and panels: clamps exchange window bounds on shrink, clears session drag state when `dragend` is missed, shows outcome and duration on wait tool groups, refines empty File Tree and Source Control panes and ahead/behind count arrows, and aligns mobile prose list spacing and iOS layout/chip sizing.
+- Dependencies: patches Vite and `semver` advisories in the pnpm lockfile.
+
 ## [2.2.1] - 2026-12-14
 
 ### Added
