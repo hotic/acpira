@@ -527,7 +527,7 @@ async fn the_prompt_variant_follows_the_model_and_is_recorded_per_turn() {
   server.push(mock::text("three"));
   let r = prompt(&h, &sid, "hi").await;
   assert_eq!(r["_meta"]["acpira/prompt"]["variant"], "deepseek");
-  assert_eq!(r["_meta"]["acpira/prompt"]["version"], "1");
+  assert_eq!(r["_meta"]["acpira/prompt"]["version"], "2");
   prompt(&h, &sid, "again").await;
   h.conn.request("session/set_config_option", json!({ "sessionId": sid, "configId": "model", "value": "mock/claude-x" })).await.unwrap();
   let r = prompt(&h, &sid, "now you").await;
