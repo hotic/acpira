@@ -186,6 +186,15 @@ describe('webview', () => {
     expect(hits(css, line => /container-type:\s*size/.test(line))).toEqual([]);
   });
 
+  it('uses minmax(0, …fr) for vertical grid folds', () => {
+    // WebKit skips re-measuring a bare 1fr row track on inline-width resizes when its clip carries min-height: 0, clipping wrapped text
+    expect(hits([...ui, ...css], line => !isCommentLine(line) && (
+      /grid-rows-\[\d*\.?\d+fr\]/.test(line)
+      || /grid-template-rows:\s*\d*\.?\d+fr\b/.test(line)
+      || /gridTemplateRows:\s*['"]\d*\.?\d+fr['"]/.test(line)
+    ))).toEqual([]);
+  });
+
   it('pairs animate-spin with live-spin', () => {
     // .live-spin steps the rotation (cheap on high-refresh WebView2) and is the one spinner that survives motion: none
     expect(hits(ui, line => /\banimate-spin\b/.test(line) && !/\blive-spin\b/.test(line))).toEqual([]);

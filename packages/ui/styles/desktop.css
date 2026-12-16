@@ -283,11 +283,11 @@
   [data-start-dock] .composer-field textarea { min-height: calc(var(--text-1-lh) + 14px); --tw-duration: 320ms; --tw-ease: var(--start-ease); }
   [data-start-dock]:has(> [data-start-top]:not([data-closed])) .composer-field textarea { min-height: calc(2 * var(--text-1-lh) + 16px); }
   [data-start-top] {
-    display: grid; grid-template-rows: 1fr; opacity: 1; translate: 0 0;
+    display: grid; grid-template-rows: minmax(0, 1fr); opacity: 1; translate: 0 0;
     transition: grid-template-rows 320ms var(--start-ease), margin 320ms var(--start-ease), opacity 220ms var(--start-ease), translate 320ms var(--start-ease);
   }
   /* Folded, it gives the stack's gap back too */
-  [data-start-top][data-closed] { grid-template-rows: 0fr; opacity: 0; translate: 0 6px; margin-bottom: calc(-1 * var(--dock-gap)); }
+  [data-start-top][data-closed] { grid-template-rows: minmax(0, 0fr); opacity: 0; translate: 0 6px; margin-bottom: calc(-1 * var(--dock-gap)); }
   [data-start-top] > div { min-height: 0; overflow: hidden; }
   /* DockStack owns the gap below the picker, just as below the notice. */
   [data-start-top] [data-picker] { margin-inline: var(--start-x); }

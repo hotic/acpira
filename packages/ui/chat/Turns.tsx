@@ -543,7 +543,7 @@ function Activity({ turn, running: working }: { turn: AgentTurn; running: boolea
     // The negative closing margin removes the parent's gap together with the row.
     <div ref={ref} inert={!running} className={cn(
       'grid transition-[grid-template-rows,opacity,margin-bottom] duration-(--dur-open) ease-out',
-      running ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 -mb-gap [transition-delay:var(--dur-open),0s,var(--dur-open)]',
+      running ? 'grid-rows-[minmax(0,1fr)] opacity-100' : 'grid-rows-[minmax(0,0fr)] opacity-0 -mb-gap [transition-delay:var(--dur-open),0s,var(--dur-open)]',
     )}>
       <div className="min-h-0 overflow-hidden">
         <Row lead={activity.lead} className="font-medium" title={activity.title}>
@@ -804,7 +804,7 @@ const CodexFold = memo(function CodexFold({ turn, blocks, running, replying, rep
       {mounted.current && (
         // The clip reserves the head's hit area like the panel below; a flex column stretches the button to the full row
         <div inert={retired} data-fold-head className={cn('-mx-hit grid transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out',
-          retired ? 'grid-rows-[0fr] opacity-0 [transition-delay:var(--dur-open),0s]' : 'grid-rows-[1fr] opacity-100',
+          retired ? 'grid-rows-[minmax(0,0fr)] opacity-0 [transition-delay:var(--dur-open),0s]' : 'grid-rows-[minmax(0,1fr)] opacity-100',
           quiet.current && 'transition-none')}>
           <div className="flex min-h-0 flex-col overflow-hidden px-hit"><EntranceOnce id="fold-head">{head}</EntranceOnce></div>
         </div>

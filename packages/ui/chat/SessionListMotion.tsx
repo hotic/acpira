@@ -65,7 +65,7 @@ const flipKey = (el: HTMLElement) => el.dataset.session
 const isHiddenRect = (r: DOMRect) => r.width === 0 && r.height === 0 && r.top === 0 && r.bottom === 0;
 const EDGE_SCAN_PX = 160;
 
-// Rows inside a closed/closing fold (`grid-rows-[0fr]` + `overflow-hidden`) keep full unclipped DOMRects extending
+// Rows inside a closed/closing fold (`grid-rows-[minmax(0,0fr)]` + `overflow-hidden`) keep full unclipped DOMRects extending
 // past the following project header, breaking vertical monotonicity; in componentDidUpdate, newly opening folds also
 // start at 0fr and are animated by Fold.tsx rather than FlipRows.
 function inSkippedFold(el: HTMLElement, openFolds?: Set<Element>): boolean {

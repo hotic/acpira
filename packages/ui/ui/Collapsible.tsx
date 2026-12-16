@@ -15,7 +15,9 @@ export const LazyPanelContext = createContext(false);
 const DEFAULT_CLOSE_MS = 320;
 const RELEASE_SLACK_MS = 80;
 
-const PANEL = 'grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[1fr] data-[open]:opacity-100 data-[closed]:grid-rows-[0fr] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
+// Use minmax(0, 1fr) / minmax(0, 0fr) rather than bare 1fr / 0fr: WebKit skips re-measuring an auto-min flex row
+// track on inline-width resizes when its clip carries min-height: 0, clipping wrapped text at the old height.
+const PANEL = 'grid min-w-0 grid-cols-[minmax(0,1fr)] transition-[grid-template-rows,opacity] duration-(--dur-open) ease-out data-[open]:grid-rows-[minmax(0,1fr)] data-[open]:opacity-100 data-[closed]:grid-rows-[minmax(0,0fr)] data-[closed]:opacity-0 data-[closed]:duration-(--dur-close) data-[closed]:ease-(--ease-close)';
 
 const OpenContext = createContext(false);
 

@@ -58,8 +58,8 @@ function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{text.slice(0, at)}<span className="rounded-xs bg-focus/25 text-fg-strong">{text.slice(at, at + query.length)}</span>{text.slice(at + query.length)}</>;
 }
 
-const FOLD_OPEN: CSSProperties = { gridTemplateRows: '1fr', opacity: 1 };
-const FOLD_CLOSED: CSSProperties = { gridTemplateRows: '0fr', opacity: 0 };
+const FOLD_OPEN: CSSProperties = { gridTemplateRows: 'minmax(0, 1fr)', opacity: 1 };
+const FOLD_CLOSED: CSSProperties = { gridTemplateRows: 'minmax(0, 0fr)', opacity: 0 };
 
 // One column that may shrink (a track sized to its content let long names push past the pane), clipped rather than hidden
 // (a hidden box would become the scroll container of the sticky rows inside)
