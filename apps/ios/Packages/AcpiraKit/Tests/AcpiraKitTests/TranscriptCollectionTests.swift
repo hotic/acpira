@@ -232,19 +232,30 @@ import UIKit
     host.safeAreaRegions = []
     let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
     window.rootViewController = host
+    // Measuring a fold does not need keyboard focus; leave other hosted tests' first responders alone.
     window.isHidden = false
     defer { window.isHidden = true; window.rootViewController = nil }
     host.view.layoutIfNeeded()
     try await Task.sleep(for: .milliseconds(200))
     let view = try #require(control.view)
+    view.layoutIfNeeded()
     let cell = try #require(view.visibleCells.first)
     let closed = cell.bounds.height
+    let expected = closed + CGFloat(blocks.count) * WebMetrics.processRow
 
     // The hold redraws CodexFold with the reader's choice, without a new snapshot to force cell sizing.
+    // Ensure following flips on hold() and poll with layout passes: parallel UI tests can stall the main actor past
+    // a single fixed sleep (see FirstOutputTests.settledInk).
+    view.maintainsBottomAnchor = true
     control.folds["s:1:process"] = true
     control.hold()
-    try await Task.sleep(for: .milliseconds(600))
-    #expect(cell.bounds.height >= closed + CGFloat(blocks.count) * WebMetrics.processRow)
+    let deadline = ContinuousClock.now + .seconds(10)
+    while ContinuousClock.now < deadline, cell.bounds.height < expected {
+      try await Task.sleep(for: .milliseconds(80))
+      view.layoutIfNeeded()
+    }
+    #expect(cell.bounds.height >= expected,
+            "height=\(cell.bounds.height) content=\(cell.contentView.bounds.height) closed=\(closed) following=\(control.following.value) anchor=\(view.maintainsBottomAnchor)")
   }
 
   /// Actual hosted process rows, not a geometry formula: a nested LazyVStack has no SwiftUI scroll viewport here
