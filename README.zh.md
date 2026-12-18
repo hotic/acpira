@@ -157,6 +157,7 @@ Acpira 通过 [ACP](https://agentclientprotocol.com) 连接 Agent CLI，把模�
 
 - [Claude Code](https://code.claude.com)：`claude-agent-acp`（`npm install -g @agentclientprotocol/claude-agent-acp`）
 - [Codex](https://developers.openai.com/codex)：`codex-acp`（`npm install -g @agentclientprotocol/codex-acp`）
+- AstraCode：`astracode`（`astracode acp`），Codex 的分支。把 `astracode` 放到 `PATH` 上。
 - [Grok](https://x.ai)：`grok`（`grok agent stdio`）
 - [Devin](https://devin.ai)：`devin`（`devin acp`）
 - [Kimi Code](https://www.kimi.com)：`kimi`（`kimi acp`）

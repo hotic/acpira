@@ -187,6 +187,20 @@ pub fn builtin_agents() -> Vec<AgentDef> {
       ..base("codex", "Codex", "codex-acp", &[], &["~/.local/bin/codex-acp", "/opt/homebrew/bin/codex-acp", "/usr/local/bin/codex-acp"])
     },
     AgentDef {
+      // ACP is a subcommand of the binary (a codex-rs fork), not a separate adapter. `astracode --version` prints
+      // `astracode-cli <semver>` (0.7.2-nolicense on the machine this was added from). No public install line: the
+      // binary is placed on PATH by hand. Its exec-server listens for ASTRACODE_EXEC_SERVER_URL, so local run is the
+      // generic stand-in, not Codex's Exec path (`local_run::builtin`)
+      version_prefix: Some("astracode-cli"),
+      ..base(
+        "astracode",
+        "AstraCode",
+        "astracode",
+        &["acp"],
+        &["~/.local/bin/astracode", "/usr/local/bin/astracode", "/usr/bin/astracode", "/opt/homebrew/bin/astracode"],
+      )
+    },
+    AgentDef {
       requires: list(&["node"]),
       login: login("claude-agent-acp", &["--cli", "auth", "login"]),
       install: install(

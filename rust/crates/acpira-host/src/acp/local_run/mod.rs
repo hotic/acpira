@@ -410,6 +410,9 @@ pub fn builtin(agent: &str) -> Option<LocalRun> {
   match agent {
     acpira_shared::host_tools::SELF_AGENT_ID => Some(LocalRun::Native),
     "codex" => Some(LocalRun::Exec),
+    // A codex-rs fork, but its exec-server env is ASTRACODE_EXEC_SERVER_URL, not CODEX_EXEC_SERVER_URL, and the host
+    // path in `remote/codex_exec.rs` is the npm Codex layout. The generic stand-in matches any other ACP CLI
+    "astracode" => Some(LocalRun::Stand(Arc::new(generic("astracode", "AstraCode")))),
     "claude" => Some(LocalRun::Stand(Arc::new(claude()))),
     "antigravity" => Some(LocalRun::Stand(Arc::new(antigravity()))),
     "droid" => Some(LocalRun::Stand(Arc::new(droid()))),
@@ -483,6 +486,9 @@ mod tests {
     assert_eq!(builtin("codex"), Some(LocalRun::Exec));
     // No gate of its own: the engine's refusal, with full access kept on the engine's side
     assert!(builtin("devin").and_then(|l| l.stand().cloned()).is_some_and(|p| p.gates.is_empty() && p.agent == "devin"));
+    assert!(builtin("astracode").and_then(|l| l.stand().cloned()).is_some_and(|p| {
+      p.gates.is_empty() && p.agent == "astracode" && p.instructions == ["AGENTS.md"]
+    }));
     assert!(builtin("fx").and_then(|l| l.stand().cloned()).is_some_and(|p| p.gates.is_empty() && !p.own_cards && p.agent == "fx"));
     // No way to stop their native tools yet: not even an entry that turns local run on gets them here
     for id in ["pi", "hermes", "kimi"] {
