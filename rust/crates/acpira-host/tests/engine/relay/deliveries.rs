@@ -27,6 +27,26 @@ async fn a_root_call_returns_at_once_and_its_turns_replies_arrive_together_in_on
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_delivery_names_the_thread_that_can_continue_the_same_conversation() {
+  let fake = fake_or_skip!();
+  let h = Harness::new(&fake, json!({}));
+  let roster = roster(h.dir.path()).await;
+  let s = Disposing(h.session("/tmp"));
+  s.start().await;
+  let (_, sent) = last_text(&run(&s, &roster, 0, send_off("fake-worker", "relay: fail")).await);
+  until(|| deliveries(&s).len() == 1 && !s.is_running(), 8000).await;
+  let report = deliveries(&s)[0]["text"].as_str().unwrap().to_owned();
+  assert!(report.contains("model overloaded") && report.contains("ask_agent"), "{report}");
+  let thread = thread_of(&report);
+  assert_eq!(thread, thread_of(&sent));
+  // Only a new prompt starts another round. The fake's counter belongs to the native session.
+  assert_eq!(nodes(&s).len(), 1);
+  let (ok, reply) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "relay: check existing work") }).await);
+  assert!(ok && reply.contains("round 2"), "{reply}");
+  expect_match(&nodes(&s)[0], json!({ "state": "failed" }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_early_round_is_delivered_when_it_ends_and_names_the_rounds_of_its_batch_still_running() {
   let fake = fake_or_skip!();
   let h = Harness::new(&fake, json!({}));

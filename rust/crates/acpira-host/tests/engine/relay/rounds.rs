@@ -189,6 +189,7 @@ async fn a_round_that_fails_after_its_deadline_is_collected_as_a_failure() {
   let thread = thread_of(&text);
   let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread.clone()), ..ask("", "") }).await);
   assert!(!ok && text.contains("failed") && text.contains("model overloaded"), "{text}");
+  assert_eq!(thread_of(&text), thread);
   // Asked again once it is over: still the failure, never a "done" with no text
   let (ok, again) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "") }).await);
   assert!(!ok && again.contains("model overloaded"), "{again}");
@@ -339,7 +340,7 @@ async fn a_thread_whose_session_cannot_be_reopened_fails_instead_of_starting_ove
   let thread = thread_of(&text);
   tokio::time::sleep(Duration::from_millis(400)).await;
   let (ok, text) = last_text(&run(&s, &roster, 0, AskArgs { thread: Some(thread), ..ask("", "relay: and then?") }).await);
-  assert!(!ok && text.contains("could not be reopened"), "{text}");
+  assert!(!ok && text.contains("could not be reopened") && !text.contains("ask_agent"), "{text}");
   expect_match(&nodes(&s)[1], json!({ "state": "failed" }));
 }
 

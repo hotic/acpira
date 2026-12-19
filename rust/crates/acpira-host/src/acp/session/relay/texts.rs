@@ -10,7 +10,7 @@ use acpira_agent::prompt::{BASE, Library};
 use acpira_shared::subagents::{RelayMode, SubagentDuty, SubagentGroup, SubagentPersona, SubagentState};
 use acpira_shared::transcript::{AgentBlock, DiffKind, ToolContent, ToolKind, ToolStatus, Turn};
 
-use super::NOTE_FILES;
+use super::{NOTE_FILES, route_key};
 use super::personas::{node_persona, who};
 use crate::acp::session::hooks::{Reach, edit_paths, row_reach};
 use crate::acp::session::{AcpSession, Core};
@@ -181,7 +181,16 @@ pub(super) fn round_result(c: &Core, node: &str) -> std::result::Result<String, 
     SubagentState::Cancelled if reply.trim().is_empty() => Err(format!("was cancelled.{notes}")),
     SubagentState::Cancelled => Err(format!("was cancelled. Its last words:\n\n{}{notes}", reply.trim())),
     SubagentState::Failed | SubagentState::Disconnected => {
-      Err(format!("failed: {}{notes}", result.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("no reason given")))
+      let reason = result.as_deref().map(str::trim).filter(|r| !r.is_empty()).unwrap_or("no reason given");
+      let mut failure = format!("failed: {reason}{notes}");
+      if let Some(thread) = c.tree.relay_thread_of(node) {
+        failure.push_str(&format!("\n\n---\nthread: {thread}"));
+        // A failed open or restore has a thread id too, but never bound this round to a conversation.
+        if c.tree.node_for_peer(&route_key(&thread)).as_deref() == Some(node) {
+          failure.push_str(" — Check existing results first. If work remains, try ask_agent with this `thread` and a new `prompt` to continue the same conversation.");
+        }
+      }
+      Err(failure)
     }
     SubagentState::Running => Err("is still working.".into()),
   }

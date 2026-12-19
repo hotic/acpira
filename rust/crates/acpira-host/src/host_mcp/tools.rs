@@ -148,9 +148,10 @@ sends you its reply in a message when it is done (several sent together come bac
 the task yourself meanwhile. Tasks that race each other (rival hypotheses of a diagnosis, say) take `early`: each reply \
 comes as soon as it is done, naming the ones still running, so you can stop those it makes moot. Set `wait` when you need the reply before going on; a call with a thread and an empty prompt \
 waits for that thread; `stop` with a thread stops it. Send new guidance with the same `thread` and a nonempty `prompt` \
-to steer a running agent if its CLI supports it. After the round ends, this starts a follow-up. A scout or an executor \
-continues its idle conversation in this session even without `thread` (set `new_thread` to start over); a reviewer starts \
-fresh on every call without `thread`, which keeps it independent.\n\n\
+to steer a running agent if its CLI supports it. After the round ends, this starts a follow-up. If a round fails, check \
+what it already did. To finish any remaining work, try its `thread` with a new `prompt` if the conversation is still \
+available. A scout or an executor continues its idle conversation in this session even without `thread` (set `new_thread` \
+to start over); a reviewer starts fresh on every call without `thread`, which keeps it independent.\n\n\
 Set `changes` to hand the agent your uncommitted changes as a pack (their diff and the small changed files in full), so it \
 starts from them instead of reading its way there; a later round of the same thread is told only what moved since. Agents \
 whose user switched this on get it without asking.{sidekick}\n\nAgents:\n{}{}",
