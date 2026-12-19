@@ -103,8 +103,8 @@ sealed interface Wire {
   data object Demo : Wire
   /** Nothing yet: a paired build waiting for a computer's wire (the connect page covers the list) */
   data object Blank : Wire
-  /** The development engine, `acpira --ws` through adb reverse */
-  data class Engine(val address: EngineAddress) : Wire
+  /** The development engine (`acpira --ws` through adb reverse), or the engine running locally on this phone */
+  data class Engine(val address: EngineAddress, val local: Boolean = false) : Wire
   /** A paired computer's engine over its link */
   class Paired(val computer: String, val transport: EngineTransport) : Wire
 }
@@ -202,8 +202,10 @@ class AppModel(
   val terminals = TerminalHub(::post)
   /** The demo's clock: the fixtures' now, running from launch */
   val now: () -> Instant
-  /** The paired computer this model's wire leads to (null: the development engine or the demo) */
+  /** The paired computer this model's wire leads to (null: the development engine, local mode or the demo) */
   val computer: String? = (wire as? Wire.Paired)?.computer
+  /** True when the engine runs locally on this phone (local/LocalEngine.kt) */
+  val localEngine: Boolean = (wire as? Wire.Engine)?.local == true
   /** The engine's init has landed on this wire */
   var synced by mutableStateOf(false)
     private set

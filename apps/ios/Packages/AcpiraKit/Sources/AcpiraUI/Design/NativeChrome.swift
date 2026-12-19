@@ -105,7 +105,11 @@ struct NativeSessionMenu: View {
     if let changes = actions.changes { session.append(.action(t("panel.changes"), "plusminus", perform: changes)) }
     if !session.isEmpty { entries.append(.section(session)) }
 
-    var edit: [SessionMenuEntry] = [.action(t(pinned ? "common.unpin" : "common.pin"), pinned ? "pin.slash" : "pin", perform: actions.pin)]
+    var edit: [SessionMenuEntry] = []
+    if let takeOverLocal = actions.takeOverLocal {
+      edit.append(.action(actions.takeOverLocalLabel ?? t("session.takeOverLocal"), actions.takeOverLocalSymbol, perform: takeOverLocal))
+    }
+    edit.append(.action(t(pinned ? "common.unpin" : "common.pin"), pinned ? "pin.slash" : "pin", perform: actions.pin))
     if let mark = actions.unread {
       edit.append(.action(t(unread ? "session.markRead" : "session.markUnread"), unread ? "envelope.open" : "envelope.badge") { mark(!unread) })
     }

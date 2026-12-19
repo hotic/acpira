@@ -177,12 +177,10 @@ extension EnvironmentValues {
 /// How long the start may last before the pill shows
 private let startingDelay = Duration.milliseconds(400)
 
-/// ConnectingNotice at phone width: a glass pill in the navigation bar's empty middle while a session starts with no
-/// reply to say it on, once the start has taken a moment, so a warm agent does not flash it. Neither place on the
-/// thread held it: a row at the thread's end pushed the history up a line when it showed and dropped it back when the
-/// start ended, and a pill floating above the composer covered the last reply's closing line and its actions. The bar
-/// has room for "Starting…" alone; the composer's mark already names the agent. A held prompt makes the thread's view
-/// running, and that reply's working row speaks instead (`heldStage`), so the words never show in two places.
+/// The chat bar's title-slot pill: shows "Starting…" (ConnectingNotice at phone width) while a session starts with no
+/// reply to say it on once the start has taken a moment, and otherwise shows the machine running the session's engine
+/// (`RunLocation`) with a popover detailing the full topology (including SSH hops and local takeover). Sharing one slot
+/// keeps the two from colliding and lets a slow start settle into the engine pill in place.
 /// iOS 26 lays the title slot out beside the back button, not centred
 struct StartingTitle: ViewModifier {
   /// The session is starting with no reply to say it on (status starting, not running, not a mirror). A flag rather
@@ -190,37 +188,122 @@ struct StartingTitle: ViewModifier {
   let active: Bool
   /// The session's agent, named when the chat's agent is unknown
   let agent: AgentId
+  /// Where the session's engine runs; nil hides the resting pill (demo / dev engine non-SSH sessions)
+  var location: RunLocation?
+  /// Moves an SSH host-run session onto the connected computer when offered
+  var onTakeOverLocal: (() -> Void)?
   /// A composer picker is out: the pill leaves the bar with its other items (`barAside`)
   var aside = false
   @Environment(\.chatAgent) private var chatAgent
   @Environment(\.snapshot) private var snapshot
   @State private var late = false
+  @State private var locationOpen = false
 
   func body(content: Content) -> some View {
+    let starting = active && (late || snapshot)
+    let shown = !aside && (starting || location != nil)
     content
       #if os(iOS)
       // Its own glass, the height of the bar's buttons; the shared one would draw a second capsule around it
-      .bareToolbarItem(placement: .title, shown: active && (late || snapshot) && !aside) {
-        HStack(spacing: Metrics.s2) {
-          Orb()
-          Text(web: t("devices.starting"), paragraph: false).lineLimit(1)
+      .bareToolbarItem(placement: .title, shown: shown) {
+        if starting {
+          HStack(spacing: Metrics.s2) {
+            Orb()
+            Text(web: t("devices.starting"), paragraph: false).lineLimit(1)
+          }
+          .textStyle(TypeScale.text3, weight: .medium)
+          .foregroundStyle(Palette.popFg2)
+          .padding(.horizontal, Metrics.pad)
+          .frame(height: Metrics.glassCtl)
+          .glassSurface(.regular, in: Capsule())
+          .fixedSize()
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(Text(web: t("notice.connecting", ["agent": chatAgent?.name ?? agent])))
+          .accessibilityAddTraits(.updatesFrequently)
+        } else if let location {
+          Button { locationOpen.toggle() } label: {
+            HStack(spacing: Metrics.s1_5) {
+              Image(systemName: location.symbol)
+                .font(.system(size: Metrics.chevron, weight: .medium))
+                .fixedSize()
+              Text(verbatim: location.engine)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+            .textStyle(TypeScale.text3, weight: .medium)
+            .foregroundStyle(Palette.popFg2)
+            .padding(.horizontal, Metrics.s3)
+            .frame(height: Metrics.glassCtl)
+          }
+          .buttonStyle(.plain)
+          .glassSurface(.regular.interactive(), in: Capsule())
+          .contentShape(Capsule())
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(Text(web: location.spoken))
+          .popover(isPresented: $locationOpen) {
+            RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
+              {
+                locationOpen = false
+                act()
+              }
+            })
+            .presentationCompactAdaptation(.popover)
+          }
         }
-        .textStyle(TypeScale.text3, weight: .medium)
-        .foregroundStyle(Palette.popFg2)
-        .padding(.horizontal, Metrics.pad)
-        .frame(height: Metrics.glassCtl)
-        .glassSurface(.regular, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(web: t("notice.connecting", ["agent": chatAgent?.name ?? agent])))
-        .accessibilityAddTraits(.updatesFrequently)
       }
       #endif
+      .onChange(of: aside) { _, isAside in if isAside { locationOpen = false } }
+      .onChange(of: starting) { _, isStarting in if isStarting { locationOpen = false } }
       .task(id: active) {
         late = false
         guard active else { return }
         try? await Task.sleep(for: startingDelay)
         withAnimation(Motion.ease) { late = true }
       }
+  }
+}
+
+/// Popover card anchored to the chat bar's run-location pill: names the machine running the engine, any SSH split or
+/// paired-computer bridge, and offers taking an SSH host session over onto the connected computer when capable
+struct RunLocationCard: View {
+  let location: RunLocation
+  var onTakeOverLocal: (() -> Void)?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: Metrics.s2) {
+      HStack(spacing: Metrics.s2) {
+        Image(systemName: location.symbol)
+          .font(.system(size: Metrics.icon, weight: .medium))
+          .foregroundStyle(Palette.fg2)
+        Text(verbatim: location.engine)
+          .textStyle(TypeScale.text2, weight: .medium)
+          .foregroundStyle(Palette.fg1)
+          .lineLimit(1)
+          .truncationMode(.tail)
+      }
+      Text(web: location.summary)
+        .textStyle(TypeScale.text3)
+        .foregroundStyle(Palette.fg3)
+        .fixedSize(horizontal: false, vertical: true)
+      if let viaLine = location.viaLine {
+        Text(web: viaLine)
+          .textStyle(TypeScale.text3)
+          .foregroundStyle(Palette.fg3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      if location.canTakeOverLocal, let onTakeOverLocal {
+        Button(action: onTakeOverLocal) {
+          HStack(spacing: Metrics.s1_5) {
+            Image(systemName: location.viaSymbol)
+              .font(.system(size: Metrics.chevron, weight: .medium))
+            Text(web: location.takeOverLabel, paragraph: false)
+          }
+        }
+        .modifier(CardButton(primary: false))
+        .padding(.top, Metrics.s1)
+      }
+    }
+    .padding(Metrics.s3)
+    .frame(width: Metrics.popLg, alignment: .leading)
   }
 }

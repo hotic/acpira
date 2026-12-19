@@ -587,6 +587,13 @@ final class AppModel {
     settleStatus(id)
   }
 
+  /// Move an SSH host-run session onto the directly connected computer with the same id
+  func takeOverLocal(_ id: String) {
+    if post(.takeOverSession(sessionId: id, local: true)) { return }
+    views[id]?.remoteAuth = nil
+    if let at = summaries.firstIndex(where: { $0.id == id }) { summaries[at].remoteRun = nil }
+  }
+
   /// Pushes a screen onto the stack unless it (or any new-session screen) already sits on top, so a double-tap during
   /// the push transition never opens two pages
   func push(_ route: Route) {

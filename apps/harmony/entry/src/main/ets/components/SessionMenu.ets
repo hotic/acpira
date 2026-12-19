@@ -3,6 +3,7 @@ import { AppModel } from '../store/AppModel';
 import { forkTargetsOf, lastForkableTurn } from '../store/ChatActions';
 import { ExportFormat, SessionCopy, TitleDone } from '../store/SessionLists';
 import { folderSubtitle, folderSubtitleWithHost, isUnread, Places, remoteAlias, SectionPlaces } from '../store/SessionLogic';
+import { connectedComputer, resolveRunLocation, RunLocation } from '../logic/RunLocation';
 import { t } from '../store/L10n';
 import { MenuBack, MenuCard, MenuGap, MenuRow } from './Menu';
 import { confirmDestructive, openTextPrompt, PromptArgs } from './Dialogs';
@@ -86,6 +87,16 @@ export struct SessionMenu {
     return this.model.chat.canForkSession(this.sessionId);
   }
 
+  takeOverLocation(): RunLocation | undefined {
+    const view = this.model.heldView(this.sessionId);
+    const remoteRun = view !== undefined ? view.remoteAuth !== undefined : this.summary()?.remoteRun === true;
+    if (!remoteRun) {
+      return undefined;
+    }
+    const loc = resolveRunLocation(this.cwd(), true, this.forkAgent(), this.model.agents, connectedComputer(this.model));
+    return loc !== undefined && loc.canTakeOverLocal ? loc : undefined;
+  }
+
   /** The folders the session can move to: its own first unless it is a chat, then the known projects */
   places(): Places {
     const cwd = this.cwd();
@@ -162,6 +173,14 @@ export struct SessionMenu {
         MenuRow({ text: t('panel.changes'), icon: 'filePen', onTap: () => this.pick(this.chat?.changes ?? (() => {})) })
       }
       MenuGap()
+    }
+    if (this.takeOverLocation() !== undefined) {
+      MenuRow({
+        text: this.takeOverLocation()?.takeOverLabel() ?? t('session.takeOverLocal'),
+        icon: this.takeOverLocation()?.viaIcon ?? 'laptop',
+        tag: 'menu.takeOverLocal',
+        onTap: () => this.pick(() => this.model.chat.takeOverLocal(this.sessionId))
+      })
     }
     MenuRow({
       text: t(this.summary()?.pinned === true ? 'common.unpin' : 'common.pin'),

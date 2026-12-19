@@ -466,7 +466,14 @@ struct SessionListScreen: View {
                // A tap while a row stands swiped open only puts it back
                onSelect: { if !closeSwipe() { show(.chat(s.id)) } }) {
       let canFork = model.canForkSession(s.id)
+      let location = s.remoteRun == true
+        ? RunLocation.resolve(cwd: s.cwd, remoteRun: true, agent: s.agent, agents: model.agents,
+                              computer: connectedComputer(pairing: pairing, id: model.computer))
+        : nil
       NativeSessionMenu(pinned: s.pinned == true, unread: isUnread(s), archived: s.archived == true, actions: HeaderActions(
+        takeOverLocal: location?.canTakeOverLocal == true ? { model.takeOverLocal(s.id) } : nil,
+        takeOverLocalLabel: location?.takeOverLabel,
+        takeOverLocalSymbol: location?.viaSymbol ?? "laptopcomputer",
         pin: { model.togglePin(s.id) },
         unread: { model.setUnread(s.id, $0) },
         archive: { archived in withAnimation(Motion.ease) { model.setArchived(s.id, archived) } },

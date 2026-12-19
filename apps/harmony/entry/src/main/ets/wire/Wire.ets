@@ -20,6 +20,8 @@ export interface AgentInfo {
   credentialsLocked?: boolean;
   /** The CLI's own login, for an agent without stored ones */
   localAccount?: LocalAccountInfo;
+  /** The engine can run this agent locally against an SSH host folder (`remote.ts` `canRunHere`) */
+  sshLocal?: boolean;
 }
 
 export interface QuotaWindow {
@@ -69,6 +71,8 @@ export interface SessionSummary {
   unread?: boolean;
   /** Only beside `working` and `waiting`: the turn in flight (transcriptCore.ts `SessionLive`) */
   live?: SessionLive;
+  /** True when the session lives on a connected SSH host's engine rather than this engine */
+  remoteRun?: boolean;
 }
 
 export interface SessionLive {

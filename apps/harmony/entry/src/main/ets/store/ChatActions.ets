@@ -215,6 +215,20 @@ export class ChatActions {
     return view !== undefined && lastForkableTurn(view) !== undefined;
   }
 
+  /** Move an SSH host-run session onto the directly connected computer with the same id */
+  takeOverLocal(id: string): void {
+    if (this.host.live) {
+      this.host.post({ type: 'takeOverSession', sessionId: id, local: true });
+      return;
+    }
+    const view = this.host.heldView(id);
+    if (view !== undefined) {
+      const next = viewWithTurns(view, view.turns);
+      next.remoteAuth = undefined;
+      this.host.showDemo(next);
+    }
+  }
+
   /** Fork `id` from its last forkable reply (used by session list long-press and chat header menus). */
   forkSession(id: string, agent?: string): void {
     if (this.host.live) {

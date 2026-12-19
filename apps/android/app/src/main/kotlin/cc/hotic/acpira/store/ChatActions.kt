@@ -261,6 +261,13 @@ fun AppModel.takeOver(id: String) {
   if (!post(WebviewMsg.TakeOverSession(id))) settleStatus(id)
 }
 
+/** Move an SSH host-run session onto the directly connected device with the same id */
+fun AppModel.takeOverLocal(id: String) {
+  if (post(WebviewMsg.TakeOverSession(id, local = true))) return
+  edit(id) { it.copy(remoteAuth = null) }
+  summaries = summaries.map { if (it.id == id) it.copy(remoteRun = null) else it }
+}
+
 /** "Continue in a new session": the new-session screen preset to this agent and project, as the bar's new button */
 fun AppModel.continueNew(id: String) {
   val view = views[id] ?: return

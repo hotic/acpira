@@ -34,6 +34,7 @@ struct ChatScreen: View {
   @Environment(\.initialPopup) private var initialPopup
   @Environment(\.initialDraft) private var initialDraft
   @Environment(\.syncing) private var syncing
+  @Environment(\.pairing) private var pairing
 
   var body: some View {
     Group {
@@ -84,9 +85,14 @@ struct ChatScreen: View {
     let sent = model.outgoing[id] ?? []
     let held = heldPrompt(session, outgoing: sent)
     let bindings = draftMemo("\(memoKey):\(ObjectIdentifier(draft).hashValue)") { DraftBindings(draft) }
+    let computer = connectedComputer(pairing: pairing, id: model.computer)
+    let location = RunLocation.resolve(cwd: session.cwd, remoteRun: session.remoteAuth != nil, agent: session.agent,
+                                       agents: model.agents, computer: computer)
+    let barActions = headerActions(session, agent, location)
     return Thread(session: held)
       .modifier(StartingTitle(active: held.status == .starting && !held.running,
-                              agent: held.agent, aside: picking))
+                              agent: held.agent, location: location,
+                              onTakeOverLocal: barActions.takeOverLocal, aside: picking))
       .environment(\.liveStage, heldStage(session, outgoing: sent, agent: agent.name))
       // An inset reserves scroll clearance without clipping the transcript at the composer's rectangular top edge.
       // Messages pass behind the glass and remain visible beside its rounded corners, as under the navigation bar.
@@ -136,7 +142,7 @@ struct ChatScreen: View {
       withAnimation(motion ? now ? .easeOut(duration: Motion.durOpen) : Motion.gooDimOut : nil) { picking = now }
     }
     .modifier(SystemChatBar(pinned: pinned, unread: summary.map(isUnread) ?? false, archived: summary?.archived == true,
-                            aside: picking, actions: headerActions(session, agent)))
+                            aside: picking, actions: barActions))
     // Under the keyboard too: its rounded corners show the page's ground, not the hosting view's black (a colour's own
     // background ignores the container's safe area only)
     .background(Palette.bg0.ignoresSafeArea())
@@ -179,13 +185,19 @@ struct ChatScreen: View {
 
   private func helpers(_ session: SessionView) -> [SubagentSummary] { (session.subagents ?? []).filter { !isSidekick($0) } }
 
-  private func headerActions(_ session: SessionView, _ agent: AgentInfo) -> HeaderActions {
+  private func headerActions(_ session: SessionView, _ agent: AgentInfo, _ location: RunLocation?) -> HeaderActions {
     var actions = headerMemo(memoKey) { headerClosures }
     // The sidekick's rounds are the lead's own relay, not subagents: they neither offer the graph nor count in it
     let helpers = helpers(session)
     if !hasAccountMenu(agent) { actions.account = nil }
     if helpers.isEmpty { actions.subagents = nil }
     if session.cwd.isEmpty { actions.changes = nil }
+    if let location, location.canTakeOverLocal {
+      actions.takeOverLocalLabel = location.takeOverLabel
+      actions.takeOverLocalSymbol = location.viaSymbol
+    } else {
+      actions.takeOverLocal = nil
+    }
     let canFork = (session.earlier != nil && model.supportsForkLatest) || lastForkableTurn(in: session) != nil
     if canFork {
       actions.forkAgents = forkTargets(model.agents, current: session.agent)
@@ -213,6 +225,7 @@ struct ChatScreen: View {
         model.push(.new(agent: session.agent, cwd: model.projectOf(session.cwd)))
       },
       account: { accountOpen = true },
+      takeOverLocal: { model.takeOverLocal(id) },
       pin: { model.togglePin(id) },
       unread: { model.setUnread(id, $0) },
       // An archived chat leaves the list; going back shows where it went
@@ -286,6 +299,10 @@ struct HeaderActions {
   var back: () -> Void = {}
   var new: () -> Void = {}
   var account: (() -> Void)?
+  /// SSH host session whose agent can run on the connected computer: move it there with the same id
+  var takeOverLocal: (() -> Void)?
+  var takeOverLocalLabel: String?
+  var takeOverLocalSymbol = "laptopcomputer"
   var pin: () -> Void = {}
   /// "Mark as unread / read"; nil where it is not offered
   var unread: ((Bool) -> Void)?

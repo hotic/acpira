@@ -33,6 +33,10 @@ val Metrics.quotaWide: Dp get() = 480.dp
 val Metrics.avatar: Dp get() = 44.dp
 /** The starting pill in the bar's title slot: the bar buttons' height */
 val Metrics.glassCtl: Dp get() = 44.dp
+/** Frosted glass popover tokens: backdrop blur radius, ambient shadow, and optical highlight rim */
+val Metrics.glassBlur: Dp get() = 20.dp
+val Metrics.glassShadow: Dp get() = 18.dp
+val Metrics.glassRim: Dp get() = 1.dp
 /** How faint a queued prompt's bubble stands until it goes */
 const val QUEUED_BUBBLE = 0.55f
 
@@ -44,6 +48,13 @@ private object PopSwatches {
   val popFg2 = Swatches.fg1.mix(Swatches.bg1, 0.78f)
   val popFg3 = Swatches.fg1.mix(Swatches.bg1, 0.64f)
   val popActive = Swatches.fg1.alpha(0.11f)
+  val glassTintTop = Swatch(Color(0x2E, 0x2E, 0x32, 0xA6), Color(0xFF, 0xFF, 0xFF, 0xBD))
+  val glassTintBottom = Swatch(Color(0x1C, 0x1C, 0x1F, 0x8F), Color(0xF5, 0xF5, 0xF7, 0x99))
+  val glassRimTop = Swatch(Color(0xFF, 0xFF, 0xFF, 0x5C), Color(0xFF, 0xFF, 0xFF, 0xE6))
+  val glassRimMid = Swatch(Color(0xFF, 0xFF, 0xFF, 0x17), Color(0x00, 0x00, 0x00, 0x14))
+  val glassRimBottom = Swatch(Color(0xFF, 0xFF, 0xFF, 0x2E), Color(0xFF, 0xFF, 0xFF, 0x99))
+  val glassShadow = Swatch(Color(0x00, 0x00, 0x00, 0x6B), Color(0x00, 0x00, 0x00, 0x24))
+  val glassScrim = Swatch(Color(0x00, 0x00, 0x00, 0x24), Color(0x00, 0x00, 0x00, 0x0A))
   val quotaOk = Swatches.ok.mix(Swatches.bg2, 0.65f)
   val quotaWarn = Swatches.warn.mix(Swatches.bg2, 0.75f)
   val quotaDanger = Swatches.danger.mix(Swatches.bg2, 0.7f)
@@ -59,6 +70,14 @@ val Palette.popFg2: Color @Composable @ReadOnlyComposable get() = pick(PopSwatch
 val Palette.popFg3: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.popFg3)
 /** A chip or badge fill on a popover or dock card */
 val Palette.popActive: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.popActive)
+/** Translucent liquid-glass card fills, directional specular rim, shadow, and gentle page scrim */
+val Palette.glassTintTop: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassTintTop)
+val Palette.glassTintBottom: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassTintBottom)
+val Palette.glassRimTop: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassRimTop)
+val Palette.glassRimMid: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassRimMid)
+val Palette.glassRimBottom: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassRimBottom)
+val Palette.glassShadow: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassShadow)
+val Palette.glassScrim: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.glassScrim)
 /** A quota tube's fill: plenty, under 30 %, under 10 %, stale */
 val Palette.quotaOk: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.quotaOk)
 val Palette.quotaWarn: Color @Composable @ReadOnlyComposable get() = pick(PopSwatches.quotaWarn)

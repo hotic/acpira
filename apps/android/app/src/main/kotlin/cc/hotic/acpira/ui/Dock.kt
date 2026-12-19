@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,6 +44,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import cc.hotic.acpira.logic.RunLocation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,7 +66,44 @@ import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.design.WebMetrics
 import cc.hotic.acpira.design.WebType
 import cc.hotic.acpira.design.dockGap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.Shader
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
+import cc.hotic.acpira.design.glassBlur
 import cc.hotic.acpira.design.glassCtl
+import cc.hotic.acpira.design.glassRim
+import cc.hotic.acpira.design.glassRimBottom
+import cc.hotic.acpira.design.glassRimMid
+import cc.hotic.acpira.design.glassRimTop
+import cc.hotic.acpira.design.glassScrim
+import cc.hotic.acpira.design.glassShadow
+import cc.hotic.acpira.design.glassTintBottom
+import cc.hotic.acpira.design.glassTintTop
+import kotlin.math.roundToInt
 import cc.hotic.acpira.design.planEntryPadY
 import cc.hotic.acpira.design.planMax
 import cc.hotic.acpira.design.planPadY
@@ -490,6 +534,188 @@ fun StartingTitle(active: Boolean, agentName: String, fallback: @Composable () -
   }
 }
 
+/** Holds open state and anchor bounds for the chat bar's inline run-location icon and its glass overlay */
+@Stable
+class RunLocationPopupState {
+  var open by mutableStateOf(false)
+  var anchor by mutableStateOf<Rect?>(null)
+}
+
+/**
+ * Quiet device icon placed directly beside the chat title: tapping toggles [RunLocationGlassOverlay] anchored to the
+ * icon, naming the machine running the Acpira engine and any SSH split or paired-computer bridge
+ */
+@Composable
+fun RunLocationIcon(location: RunLocation, state: RunLocationPopupState) {
+  val spoken = location.spoken()
+  Box(
+    contentAlignment = Alignment.Center,
+    modifier = Modifier
+      .size(Metrics.ctlSm)
+      .clip(CircleShape)
+      .then(if (state.open) Modifier.background(Palette.active) else Modifier)
+      .clickable { state.open = !state.open }
+      .onGloballyPositioned { state.anchor = it.boundsInRoot() }
+      .semantics { contentDescription = spoken }
+      .testTag("chat.runLocation"),
+  ) {
+    Lucide(location.icon, if (state.open) Palette.fg1 else Palette.fg3, size = Metrics.icon)
+  }
+}
+
+/**
+ * In-window frosted liquid-glass popover anchored under [RunLocationIcon]. On Android 12+ (API 31+) it samples the live
+ * blurred transcript recorded into [blurredBackdrop] with a slight saturation boost, layered with translucent top-lit
+ * glass tint, directional specular rim highlight, and ambient shadow; older versions keep the translucent glass tint.
+ */
+@Composable
+fun RunLocationGlassOverlay(
+  state: RunLocationPopupState,
+  location: RunLocation?,
+  progress: Float,
+  backdrop: GraphicsLayer,
+  motion: Boolean,
+  onTakeOverLocal: (() -> Unit)?,
+) {
+  if (location == null || progress <= GLASS_GONE) return
+  val anchor = state.anchor ?: return
+  BackHandler(enabled = state.open) { state.open = false }
+  val density = LocalDensity.current
+  val shape = RoundedCornerShape(Metrics.rMenu)
+  val tintTop = Palette.glassTintTop
+  val tintBottom = Palette.glassTintBottom
+  val rimTop = Palette.glassRimTop
+  val rimMid = Palette.glassRimMid
+  val rimBottom = Palette.glassRimBottom
+  val shadowColor = Palette.glassShadow
+  val scrimColor = Palette.glassScrim
+  val blurPx = with(density) { Metrics.glassBlur.toPx() } * progress.coerceIn(0f, 1f)
+  var origin by remember { mutableStateOf(Offset.Zero) }
+  var containerW by remember { mutableStateOf(0) }
+  Box(
+    Modifier
+      .fillMaxSize()
+      .onGloballyPositioned {
+        origin = it.boundsInRoot().topLeft
+        containerW = it.size.width
+      }
+      .drawBehind {
+        if (progress > GLASS_GONE) {
+          drawRect(scrimColor.copy(alpha = scrimColor.alpha * progress.coerceIn(0f, 1f)))
+        }
+      }
+      .then(
+        if (state.open) Modifier.pointerInput(state) {
+          detectTapGestures { state.open = false }
+        } else Modifier,
+      ),
+  ) {
+    if (containerW <= 0) return@Box
+    val padPx = with(density) { Metrics.pad.roundToPx() }
+    val gapPx = with(density) { Metrics.s2.roundToPx() }
+    val cardW = minOf(with(density) { Metrics.popLg.roundToPx() }, (containerW - padPx * 2).coerceAtLeast(1))
+    val anchorCenterX = anchor.center.x - origin.x
+    val anchorBottomY = anchor.bottom - origin.y
+    val cardLeft = (anchorCenterX - cardW / 2f).roundToInt().coerceIn(padPx, (containerW - cardW - padPx).coerceAtLeast(padPx))
+    val cardTop = (anchorBottomY + gapPx).roundToInt().coerceAtLeast(padPx)
+    val pivotX = ((anchorCenterX - cardLeft) / cardW.toFloat()).coerceIn(GLASS_PIVOT_MIN, GLASS_PIVOT_MAX)
+    val scale = GLASS_SCALE_FROM + (1f - GLASS_SCALE_FROM) * progress
+    val alpha = progress.coerceIn(0f, 1f)
+    val shadowPx = with(density) { Metrics.glassShadow.toPx() }
+    val rimBrush = Brush.linearGradient(
+      colorStops = arrayOf(0f to rimTop, 0.48f to rimMid, 1f to rimBottom),
+    )
+    val fillBrush = Brush.verticalGradient(listOf(tintTop, tintBottom))
+    Box(
+      Modifier
+        .layout { measurable, _ ->
+          val placeable = measurable.measure(Constraints(minWidth = cardW, maxWidth = cardW))
+          layout(containerW, placeable.height) { placeable.place(cardLeft, cardTop) }
+        }
+        .graphicsLayer {
+          transformOrigin = TransformOrigin(pivotX, 0f)
+          scaleX = scale
+          scaleY = scale
+          this.alpha = alpha
+          shadowElevation = shadowPx
+          this.shape = shape
+          clip = false
+          ambientShadowColor = shadowColor
+          spotShadowColor = shadowColor
+        }
+        .clip(shape),
+    ) {
+      // Blurred live backdrop clipped by the outer card shape; child stays unclipped so BlurEffect samples real neighbors
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Box(
+          Modifier
+            .matchParentSize()
+            .graphicsLayer {
+              renderEffect = liquidGlassEffect(blurPx)
+              clip = false
+            }
+            .drawBehind {
+              translate(-cardLeft.toFloat(), -cardTop.toFloat()) { drawLayer(backdrop) }
+            },
+        )
+      }
+      Box(
+        Modifier
+          .matchParentSize()
+          .background(fillBrush),
+      )
+      Column(
+        Modifier
+          .fillMaxWidth()
+          .border(Metrics.glassRim, rimBrush, shape)
+          // Consume taps inside the card so blank padding never dismisses it
+          .pointerInput(Unit) { detectTapGestures { } }
+          .padding(Metrics.pad)
+          .testTag("chat.runLocation.card"),
+        verticalArrangement = Arrangement.spacedBy(Metrics.s2),
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
+        ) {
+          Lucide(location.icon, Palette.fg1, size = Metrics.icon)
+          Text(
+            location.engine(), color = Palette.fgStrong, fontSize = Type.text2, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Text(location.summary(), color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line)
+        location.viaLine()?.let { via ->
+          Text(via, color = Palette.fg2, fontSize = Type.text3, lineHeight = Type.text3Line)
+        }
+        if (location.canTakeOverLocal && onTakeOverLocal != null) {
+          CardButton(
+            location.takeOverLabel(), primary = false,
+            modifier = Modifier.padding(top = Metrics.s1).testTag("chat.runLocation.takeOver"),
+            onClick = { state.open = false; onTakeOverLocal() },
+            lead = { Lucide(location.viaIcon, Palette.fg1, size = Metrics.icon) },
+          )
+        }
+      }
+    }
+  }
+}
+
+/** Builds the Android 12+ chained blur + saturation render effect used behind liquid-glass cards */
+fun liquidGlassEffect(blurPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || blurPx <= GLASS_BLUR_MIN) return null
+  val blur = AndroidRenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+  val matrix = ColorMatrix().apply { setSaturation(GLASS_SATURATION) }
+  val vibrant = AndroidRenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix))
+  return AndroidRenderEffect.createChainEffect(vibrant, blur).asComposeRenderEffect()
+}
+
+private const val GLASS_GONE = 0.001f
+private const val GLASS_BLUR_MIN = 0.5f
+private const val GLASS_SCALE_FROM = 0.88f
+private const val GLASS_PIVOT_MIN = 0.15f
+private const val GLASS_PIVOT_MAX = 0.85f
+private const val GLASS_SATURATION = 1.35f
 private const val HALF_TURN = 180f
 private const val QUEUED_LINES = 3
 private const val STARTING_DELAY_MS = 400L

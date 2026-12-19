@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
         model?.showToast(cc.hotic.acpira.i18n.t("mobile.local.failed"))
       }.getOrNull() ?: return@launch
       val previous = model
-      model = AppModel(applicationContext, options, lifecycleScope, Wire.Engine(address))
+      model = AppModel(applicationContext, options, lifecycleScope, Wire.Engine(address, local = true))
       previous?.close()
     }
   }

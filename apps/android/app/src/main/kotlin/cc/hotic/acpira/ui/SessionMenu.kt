@@ -33,12 +33,14 @@ import cc.hotic.acpira.design.VendorMark
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.isUnread
 import cc.hotic.acpira.logic.lastForkableTurn
+import cc.hotic.acpira.logic.resolveRunLocation
 import cc.hotic.acpira.model.ExportFormat
 import cc.hotic.acpira.model.SessionSection
 import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.SessionCopy
 import cc.hotic.acpira.store.SuggestedTitle
+import cc.hotic.acpira.store.takeOverLocal
 import kotlinx.coroutines.launch
 
 // The session's "…" menu (apps/ios Design/NativeChrome.swift NativeSessionMenu, its actions Chat/ChatScreen.swift
@@ -93,6 +95,17 @@ fun SessionMenu(
     val inChat = model.isChat(cwd)
     val projects = lists.projects
     val sessionAgent = view?.agent ?: summary?.agent.orEmpty()
+    val pairing = LocalPairing.current
+    val connectedComputer = pairing?.let { p -> model.computer?.let { cid -> p.computers.firstOrNull { it.id == cid } } ?: p.selected }
+    val remoteRun = view?.remoteAuth != null || (view == null && summary?.remoteRun == true)
+    val takeOverLocation = if (remoteRun) {
+      resolveRunLocation(
+        cwd = cwd, remoteRun = true, agent = sessionAgent, agents = model.agents,
+        computerName = connectedComputer?.name,
+        computerIconName = connectedComputer?.let { computerIcon(it.model) },
+        localPhone = model.localEngine,
+      )?.takeIf { it.canTakeOverLocal }
+    } else null
     val forkAgents = model.forkTargets(sessionAgent)
     val canFork = forkAgents.isNotEmpty() && if (chat != null) {
       val hasTurn = view != null && lastForkableTurn(view) != null
@@ -107,6 +120,12 @@ fun SessionMenu(
           chat.account?.let { AppMenuItem(t("common.account"), onClick = { pick(it) }, icon = { MenuGlyph("userRound") }) }
           chat.changes?.let { AppMenuItem(t("panel.changes"), onClick = { pick(it) }, icon = { MenuGlyph("filePen") }) }
           AppMenuGap()
+        }
+        takeOverLocation?.let { loc ->
+          AppMenuItem(
+            loc.takeOverLabel(), onClick = { pick { model.takeOverLocal(id) } },
+            icon = { MenuGlyph(loc.viaIcon) }, modifier = Modifier.testTag("menu.takeOverLocal"),
+          )
         }
         AppMenuItem(
           t(if (pinned) "common.unpin" else "common.pin"), onClick = { pick { lists.pin(id) } },

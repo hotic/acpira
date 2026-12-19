@@ -1,12 +1,18 @@
 package cc.hotic.acpira.ui
 
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import cc.hotic.acpira.design.footFade
+import cc.hotic.acpira.design.glassBlur
 import cc.hotic.acpira.design.readableWidth
 import cc.hotic.acpira.design.topFade
 import cc.hotic.acpira.design.readablePadding
@@ -84,6 +90,7 @@ import cc.hotic.acpira.logic.heldStage
 import cc.hotic.acpira.logic.lastTypedPrompt
 import cc.hotic.acpira.logic.pendingPlanReview
 import cc.hotic.acpira.logic.retryableTurn
+import cc.hotic.acpira.logic.resolveRunLocation
 import cc.hotic.acpira.logic.reviseOption
 import cc.hotic.acpira.logic.turnEndHaptic
 import cc.hotic.acpira.model.AgentTurn
@@ -113,6 +120,7 @@ import cc.hotic.acpira.store.removeAccount
 import cc.hotic.acpira.store.selectAccount
 import cc.hotic.acpira.store.sendEdit
 import cc.hotic.acpira.store.sendQueued
+import cc.hotic.acpira.store.takeOverLocal
 import cc.hotic.acpira.store.takeQueued
 import cc.hotic.acpira.store.openTerminal
 import cc.hotic.acpira.logic.countsLabel
@@ -181,6 +189,17 @@ fun ChatScreen(model: AppModel, id: String) {
   val pending = model.outgoing[id].orEmpty()
   val info = view?.remoteAuth?.agent ?: model.agent(agent)
   val agentName = info.name
+  val pairing = LocalPairing.current
+  val connectedComputer = pairing?.let { p -> model.computer?.let { cid -> p.computers.firstOrNull { it.id == cid } } ?: p.selected }
+  val runLocation = resolveRunLocation(
+    cwd = view?.cwd ?: summary?.cwd.orEmpty(),
+    remoteRun = view?.remoteAuth != null || (view == null && summary?.remoteRun == true),
+    agent = agent,
+    agents = model.agents,
+    computerName = connectedComputer?.name,
+    computerIconName = connectedComputer?.let { computerIcon(it.model) },
+    localPhone = model.localEngine,
+  )
   val held = remember(view, pending) { view?.let { heldPrompt(it, pending) } }
   val stage = remember(view, pending, agentName) { view?.let { heldStage(it, pending, agentName) } }
   val running = held?.running == true
@@ -384,18 +403,54 @@ fun ChatScreen(model: AppModel, id: String) {
   var planDockH by remember { mutableIntStateOf(0) }
 
   // The chat's images open in its Lightbox (ui/MediaViews.kt)
+  val locationPopup = remember(id) { RunLocationPopupState() }
+  val startingActive = held?.status == SessionStatus.starting && !running
+  LaunchedEffect(runLocation == null, startingActive) {
+    if (runLocation == null || startingActive) locationPopup.open = false
+  }
+  val locationProgress by animateFloatAsState(
+    targetValue = if (locationPopup.open && runLocation != null) 1f else 0f,
+    animationSpec = if (model.motion) spring(dampingRatio = GLASS_SPRING_DAMPING, stiffness = GLASS_SPRING_STIFFNESS) else snap(),
+    label = "runLocationGlass",
+  )
+  val backdropLayer = rememberGraphicsLayer()
+  val captureBackdrop = locationProgress > 0.001f
   MediaLayer(id, model) {
   Box(Modifier.fillMaxSize()) {
+  Box(
+    Modifier.fillMaxSize().drawWithContent {
+      if (captureBackdrop) {
+        backdropLayer.record { this@drawWithContent.drawContent() }
+        drawLayer(backdropLayer)
+      } else {
+        drawContent()
+      }
+    },
+  ) {
   Scaffold(
     containerColor = Palette.bg0,
     topBar = {
       TopAppBar(
         title = {
-          StartingTitle(active = held?.status == SessionStatus.starting && !running, agentName = agentName) {
-            Text(
-              view?.title ?: summary?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-              fontSize = Type.text1, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("chat.title"),
-            )
+          StartingTitle(active = startingActive, agentName = agentName) {
+            if (runLocation == null) {
+              Text(
+                view?.title ?: summary?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontSize = Type.text1, fontWeight = FontWeight.SemiBold, modifier = Modifier.testTag("chat.title"),
+              )
+            } else {
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Metrics.s1),
+              ) {
+                Text(
+                  view?.title ?: summary?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                  fontSize = Type.text1, fontWeight = FontWeight.SemiBold,
+                  modifier = Modifier.weight(1f, fill = false).testTag("chat.title"),
+                )
+                RunLocationIcon(runLocation, locationPopup)
+              }
+            }
           }
         },
         navigationIcon = {
@@ -678,8 +733,18 @@ fun ChatScreen(model: AppModel, id: String) {
     }
     }
   }
+  }
   // The composer's open picker, over everything (the composer included), so no piece hides under the card
   GooLayer(goo, model.motion)
+  // Run-location frosted glass card floating above the scaffold so it blurs the live top bar and transcript behind it
+  RunLocationGlassOverlay(
+    state = locationPopup,
+    location = runLocation,
+    progress = locationProgress,
+    backdrop = backdropLayer,
+    motion = model.motion,
+    onTakeOverLocal = runLocation?.takeOverLocalIfCapable(model, id),
+  )
   // The logins as a sheet; the quotas are fetched as it comes up, as on the desktop (AccountQuota.swift)
   if (model.chat.accountSheet == id) {
     AccountSheet(
@@ -694,6 +759,13 @@ fun ChatScreen(model: AppModel, id: String) {
   }
   }
 }
+
+private fun cc.hotic.acpira.logic.RunLocation.takeOverLocalIfCapable(model: AppModel, id: String): (() -> Unit)? =
+  if (canTakeOverLocal) ({ model.takeOverLocal(id) }) else null
+
+/** Spring parameters for the run-location liquid-glass popover */
+private const val GLASS_SPRING_DAMPING = 0.82f
+private const val GLASS_SPRING_STIFFNESS = 420f
 
 /** How long a launch's picker waits before opening, so a recording shows it come out */
 private const val POPUP_DELAY_MS = 1_000L
