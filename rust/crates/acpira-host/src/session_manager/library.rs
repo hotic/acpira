@@ -18,8 +18,8 @@ use crate::i18n::t;
 use crate::limits::RENAME_MAX;
 use crate::relay::wire::{SessionReadArgs, SessionSearchArgs};
 use crate::session_library::{
-  LIST_DEFAULT, LIST_MAX, LibraryCaller, LibraryFuture, SELF_READ, SessionLibrary, agent_ids, candidates, matches, render_list,
-  resolve_ref, session_entry,
+  LIST_DEFAULT, LIST_MAX, LibraryCaller, LibraryFuture, SELF_READ, SessionLibrary, agent_ids, candidates, elsewhere_note, matches,
+  render_list, resolve_ref, session_entry,
 };
 use crate::store::record::{ImportedFrom, SessionRecord};
 use crate::store::session_digest::{self, DigestMeta};
@@ -85,11 +85,16 @@ impl SessionLibrary for SessionManager {
       }
       let fork_agent = record.forked_from.as_ref().and_then(|f| f.agent.as_ref()).map(|a| self.agent_name(a));
       let meta = DigestMeta { agent_name: &agent_name, live: self.live(&id).is_some_and(|s| s.is_running()), fork_agent: fork_agent.as_deref() };
-      Ok(match (args.from, args.to) {
+      let text = match (args.from, args.to) {
         (None, None) => session_digest::outline(&record, &meta),
         (from, to) => {
           session_digest::range(&record, &meta, from.unwrap_or(1), to, args.offset.unwrap_or(0), args.detail.as_deref() == Some("full"))
         }
+      };
+      // A session from another machine (a local one read from an SSH folder): say its paths are not where the tools run
+      Ok(match elsewhere_note(&record.cwd, &caller.cwd) {
+        Some(note) => note + &text,
+        None => text,
       })
     })
   }

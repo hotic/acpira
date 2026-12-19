@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 
+use acpira_shared::remote::parse_remote_folder;
 use acpira_shared::session_links::{session_link, session_ref_id};
 use acpira_shared::transcript::{AgentInfo, SessionSummary};
 
@@ -125,6 +126,31 @@ pub fn session_entry(s: &SessionSummary, hit: Option<&(u32, String)>, caller_cwd
 
 const READ_HINT: &str = "Read one with read_session {session: \"<link>\"}: the outline first, then only the turns you need (from / to).";
 
+// The machine a session folder is on, as an agent's tools see it: an SSH host by alias, else the engine's own machine
+fn machine_name(cwd: &str) -> String {
+  match parse_remote_folder(cwd) {
+    Some(f) => format!("the SSH host `{}`", f.alias),
+    None => "the local machine (where Acpira runs)".into(),
+  }
+}
+
+/// A line ahead of a read whose session folder is on another machine than the caller's: the paths and commands it
+/// names mean files there, which the caller's tools cannot reach (a local session read from an SSH folder, or back)
+pub fn elsewhere_note(record_cwd: &str, caller_cwd: &str) -> Option<String> {
+  if record_cwd.is_empty() || caller_cwd.is_empty() {
+    return None;
+  }
+  let machine = |cwd: &str| parse_remote_folder(cwd).map(|f| f.alias);
+  if machine(record_cwd) == machine(caller_cwd) {
+    return None;
+  }
+  Some(format!(
+    "Note: this session's project is on {}, but your tools run on {}. The files, paths and commands it mentions are on that other machine and cannot be reached with your tools: rely on what the conversation itself says, and ask the user for any file you need from there.\n\n",
+    machine_name(record_cwd),
+    machine_name(caller_cwd),
+  ))
+}
+
 /// The list answer: a heading, the entries that fit in `SEARCH_BYTES`, and how to read on
 pub fn render_list(heading: &str, entries: &[String], total: usize, empty: &str) -> String {
   let mut out = format!("{heading}\n");
@@ -211,6 +237,19 @@ mod tests {
     let names = HashMap::from([("claude".to_string(), "Claude".to_string())]);
     assert_eq!(session_entry(m[0], None, "/repo", &names), "- [Fix lexer speed](acpira://session/a1) | Claude | 2026-10-04 00:00 UTC");
     assert_eq!(session_entry(&l[3], body.get("n1"), "/repo", &names), "- [Other project](acpira://session/x1) | Claude | 2026-10-06 00:00 UTC | /elsewhere\n  turn 3: …the rollout file");
+  }
+
+  #[test]
+  fn a_read_across_machines_says_its_paths_are_out_of_reach() {
+    assert_eq!(elsewhere_note("/repo", "/repo"), None);
+    assert_eq!(elsewhere_note("/repo", "/elsewhere"), None);
+    assert_eq!(elsewhere_note("ssh://box/home/dev/a", "ssh://box/home/dev/b"), None);
+    assert_eq!(elsewhere_note("", "ssh://box/home/dev"), None);
+    let local = elsewhere_note("/Users/dev/repo", "ssh://box/home/dev/repo").unwrap();
+    assert!(local.contains("on the local machine") && local.contains("run on the SSH host `box`"), "{local}");
+    let host = elsewhere_note("ssh://box/home/dev", "/Users/dev/repo").unwrap();
+    assert!(host.contains("on the SSH host `box`") && host.contains("run on the local machine"), "{host}");
+    assert!(elsewhere_note("ssh://a/x", "ssh://b/x").is_some());
   }
 
   #[test]
