@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::acp::session::AcpSession;
 use crate::acp::transcript::normalize::runtime_info_of;
 use crate::acp::transport::process::AgentProcess;
+use crate::acp::vendors::Vendor;
 
 impl AcpSession {
   /// The plugins' prompt folders for a built-in agent session (`acpira_agent::acp::LAYERS_META`), taken as it opens.
@@ -158,6 +159,10 @@ impl AcpSession {
     if let Some(id) = acp_id {
       req["sessionId"] = json!(id);
     }
+    // agy can end the turn after introducing a choice without calling ask_question. The SSH note appends to this one.
+    if self.vendor == Vendor::Antigravity && proc.caps()["_meta"]["antigravity"]["systemPrompt"]["append"] == true {
+      req["_meta"]["antigravity"]["systemPrompt"]["append"] = json!(self.prompts().text("antigravity/questions", acpira_agent::prompt::BASE));
+    }
     if self.vendor.summarized_thinking() {
       let def_env = self.def().env.and_then(|e| e.get("MAX_THINKING_TOKENS").cloned());
       let budget = def_env.or_else(|| std::env::var("MAX_THINKING_TOKENS").ok());
@@ -170,5 +175,34 @@ impl AcpSession {
     let req = self.with_ultracode(req);
     // Claude Code or Antigravity in a folder on an SSH host: its stand-in, native tools routed to the host, host instructions
     self.with_remote_stand(req).await
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::acp::session::test_support::{attach_duplex, make_session};
+
+  #[tokio::test]
+  async fn only_antigravity_with_prompt_append_gets_the_question_instruction() {
+    for (agent, append) in [("antigravity", true), ("antigravity", false), ("codex", true)] {
+      let (_dir, s) = make_session(json!({
+        "id": "s", "agent": agent, "cwd": "/tmp", "title": "Test",
+        "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z", "turns": [],
+        "controls": { "modes": [], "options": [] }, "commands": []
+      }));
+      let (proc, _peer) = attach_duplex(&s, json!({
+        "agentCapabilities": { "_meta": { "antigravity": { "systemPrompt": { "append": append } } } }
+      }));
+      for id in [None, Some("restored")] {
+        let req = s.session_request(&proc, id).await;
+        let note = &req["_meta"]["antigravity"]["systemPrompt"];
+        if agent == "antigravity" && append {
+          assert!(note["append"].as_str().is_some_and(|text| text.contains("ask_question")));
+        } else {
+          assert!(note.is_null());
+        }
+      }
+    }
   }
 }
