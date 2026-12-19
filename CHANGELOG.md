@@ -11,6 +11,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.4] - 2026-12-20
+
+### Added
+
+- HarmonyOS: read-only project file previews when opening inline file links from chat.
+
+### Changed
+
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Antigravity: prompts Gemini in `agy acp` sessions that support `systemPrompt.append` to call `ask_question` in the same turn instead of ending the turn after introducing a choice.
+- Mobile (iOS, Android, and HarmonyOS): requires a long press to open inline code paths via native menus while keeping explicit links tappable, hides Open for known directories, and preserves line references when navigating.
+
 ## [2.2.3] - 2026-12-20
 
 ### Added
