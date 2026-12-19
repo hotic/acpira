@@ -65,6 +65,8 @@ struct FakeProvider {
   locked: AtomicBool,
   /// The plan the vendor reports on quota reads of the local login (secret `local`)
   plan: Mutex<Option<String>>,
+  /// A manual-quota CLI whose model list is fixed at spawn, like an agy process across a renewal.
+  models: Mutex<Option<String>>,
   /// Secrets of the credentials `forget` was asked to drop
   forgotten: Mutex<Vec<String>>,
   /// The agent it signs in (`fake` unless a test needs a built-in's quirks)
@@ -133,6 +135,12 @@ impl AccountProvider for FakeProvider {
       proc.request("authenticate", json!({ "methodId": "fake.login", "_meta": { "api_key": cred.secret } })).await?;
       Ok(())
     }))
+  }
+  fn manual_quota(&self) -> bool {
+    self.models.lock().unwrap().is_some()
+  }
+  fn spawn_env(&self, _cred: &AccountCredential) -> Option<StrMap> {
+    self.models.lock().unwrap().clone().map(|models| [("FAKE_MODELS".into(), models)].into())
   }
   fn quota(&self, cred: AccountCredential) -> Option<BoxFuture<Result<QuotaRead>>> {
     if cred.secret == "local" {

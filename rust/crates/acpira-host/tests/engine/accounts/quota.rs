@@ -35,6 +35,59 @@ async fn quota_is_fetched_after_the_hand_off_and_after_turns_and_dropped_with_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn antigravity_refresh_recovers_a_nonempty_catalog_after_renewal() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let provider = FakeProvider::new_for("antigravity");
+  *provider.models.lock().unwrap() = Some(String::new());
+  let accounts = AccountManager::new(Arc::new(store_in(dir.path())), vec![provider.clone()], log(), Arc::new(|_, _, _, _| {}), Arc::new(|_, _| {}));
+  let agents = fake.setting_as("antigravity", json!({ "env": { "FAKE_SESSION_DIR": dir.path(), "FAKE_RESTORE_DEFAULTS": "1" } }));
+  let mut opts = Opts::with_agents(agents, "antigravity");
+  opts.accounts = Some(accounts);
+  let m = Mgr::new(&dir.path().join("sessions"), opts);
+  m.init().await;
+  m.handle(json!({ "type": "addAccount", "agent": "antigravity", "via": "import" })).await;
+  m.new_session(None).await;
+  m.handle(json!({ "type": "setConfig", "configId": "model", "value": "m2" })).await;
+  m.handle(json!({ "type": "send", "text": "hi" })).await;
+  let id = m.active_id().unwrap();
+  let s = m.m.live_session(&id).unwrap();
+  let native = s.acp_session_id().unwrap();
+  let model = || s.agent_controls().options.into_iter().find(|o| o.id == "model").unwrap();
+  let resumes = || m.logs().iter().filter(|l| l.contains("session/resume ok")).count();
+  *provider.models.lock().unwrap() = Some("premium".into());
+  // Merely opening the account panel must not probe or restart anything.
+  m.handle(json!({ "type": "refreshQuota", "agent": "antigravity", "sessionId": id })).await;
+  assert_eq!(model().options.len(), 2);
+  assert_eq!(resumes(), 0);
+  m.handle(json!({ "type": "refreshQuota", "agent": "antigravity", "sessionId": id, "manual": true })).await;
+  until(|| model().options.len() == 3 && model().value.as_deref() == Some("m2"), 5000).await;
+  assert_eq!(s.acp_session_id().unwrap(), native);
+  assert_eq!(turns_in(&m.active().unwrap()), 2);
+  assert_eq!(resumes(), 1);
+  // A settings probe with the same catalog must not reopen it again, even with a different default model.
+  m.m.probe_controls("antigravity").await;
+  assert_eq!(resumes(), 1);
+  m.handle(json!({ "type": "setConfig", "configId": "model", "value": "premium" })).await;
+  assert_eq!(model().value.as_deref(), Some("premium"));
+
+  // Another project sees a new model first. The old window must finish its turn before reconnecting,
+  // and its pre-renewal warm process must not supply the old catalog again.
+  let running = m.spawn_handle(json!({ "type": "send", "text": "slow" }));
+  until(|| m.active().is_some_and(|a| a["running"] == true), 5000).await;
+  *provider.models.lock().unwrap() = Some("premium,new".into());
+  m.handle(json!({ "type": "newSession", "agent": "antigravity", "cwd": dir.path() })).await;
+  assert_eq!(resumes(), 1);
+  assert_eq!(m.view_of(&id).unwrap()["running"], true);
+  m.handle(json!({ "type": "stop", "sessionId": id })).await;
+  running.await.unwrap();
+  until(|| model().options.len() == 4 && model().value.as_deref() == Some("premium"), 5000).await;
+  assert_eq!(s.acp_session_id().unwrap(), native);
+  assert_eq!(resumes(), 2);
+  m.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_rate_limited_quota_read_is_reported_and_not_repeated_even_when_forced() {
   let fake = fake_or_skip!();
   let s = setup(&fake, false);

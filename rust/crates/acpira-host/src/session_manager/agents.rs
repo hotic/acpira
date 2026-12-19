@@ -17,6 +17,7 @@ use crate::acp::probe::probe_controls::probe_agent_controls;
 use crate::acp::agents::registry::{AgentRegistry, SELF_AGENT_ID};
 use crate::acp::session::AcpSession;
 use crate::acp::transport::rpc::BoxFuture;
+use crate::acp::vendors::Vendor;
 use crate::util::now_iso;
 
 /// Applied immediately in memory and in the same order to the shared copy under its file lock.
@@ -635,8 +636,35 @@ impl SessionManager {
     out
   }
 
+  /// A new or resumed session is also a fresh observation of this login's catalog. Never use
+  /// preview controls left over from another account when the CLI opened without a model list.
+  pub(super) fn check_session_models(&self, s: &AcpSession) {
+    if s.vendor != Vendor::Antigravity {
+      return;
+    }
+    let (account, model) = {
+      let c = s.core.lock();
+      if c.status != SessionStatus::Ready || c.picks.controls_missing {
+        return;
+      }
+      let Some(model) = c.state.controls.options.iter().find(|o| is_model_control(o)) else { return };
+      (c.account_id.clone(), model.clone())
+    };
+    self.refresh_older_catalogs(&s.agent, account.as_deref(), &model);
+  }
+
+  fn refresh_older_catalogs(&self, agent: &str, account: Option<&str>, model: &ConfigControl) {
+    for s in self.live_sessions().into_iter().filter(|s| s.agent == agent) {
+      s.refresh_if_models_added(account, model);
+    }
+  }
+
   /// The settings page's refresh button: re-read PATH / registry and run a throwaway spawn for the CLI's configOptions
   pub async fn probe_controls(self: &Arc<Self>, agent: &str) -> Vec<ConfigControl> {
+    self.probe_controls_for(agent, self.default_account(agent)).await
+  }
+
+  pub(super) async fn probe_controls_for(self: &Arc<Self>, agent: &str, acc: Option<String>) -> Vec<ConfigControl> {
     self.pool.invalidate(Some(agent));
     if login_path::refresh(std::time::Duration::ZERO).await {
       self.log_login_path();
@@ -650,20 +678,30 @@ impl SessionManager {
       self.log(&format!("probe {agent}: no binary"));
       return self.known_controls(agent).await;
     };
-    let acc = self.default_account(agent);
+    let agy = Vendor::of(def.protocol_id()) == Vendor::Antigravity;
     let env = match (&acc, &self.deps.accounts) {
       (Some(a), Some(m)) => m.spawn_env_for(agent, a).await,
       _ => None,
     };
+    // Without its private home a saved account's probe would read the Antigravity app's login instead.
+    if agy && acc.is_some() && env.is_none() {
+      return self.known_controls(agent).await;
+    }
     // A project shell without any project probes in the home directory, like a shell without a workspace always did
     let cwd = crate::workspace::process_folder(self.folder_for(None, None).unwrap_or_else(|| (self.deps.cwd)()));
     match probe_agent_controls(&def, &bin, &cwd, env.as_ref(), self.deps.log.clone(), None).await {
       Ok(r) => {
-        let vendor = crate::acp::vendors::Vendor::of(def.protocol_id());
-        if vendor == crate::acp::vendors::Vendor::Antigravity && !crate::acp::session::controls::has_model_control(&r.options) {
-          self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
-          self.warm(agent, acc);
-          return self.known_controls(agent).await;
+        if agy {
+          let Some(model) = r.options.iter().find(|c| is_model_control(c) && !c.options.is_empty()) else {
+            self.log(&format!("probe {agent}: session/new returned no model options; keeping known controls"));
+            self.warm(agent, acc);
+            return self.known_controls(agent).await;
+          };
+          self.refresh_older_catalogs(agent, acc.as_deref(), model);
+          // A chat's account need not be the one used by settings and new sessions.
+          if acc != self.default_account(agent) {
+            return r.options;
+          }
         }
         let options = r.options.clone();
         {

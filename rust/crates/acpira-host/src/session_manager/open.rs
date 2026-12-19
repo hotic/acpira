@@ -221,6 +221,7 @@ impl SessionManager {
       // The holds override the inherited values. Their differences (including later clicks) are remembered as picks.
       let picked = s.adopt_controls(last).await;
       me.remember_picked(&s, &picked);
+      me.check_session_models(&s);
       Ok(())
     })
   }
@@ -575,6 +576,7 @@ impl SessionManager {
     // Also on a failed start: it releases the hold and the prompts it queued
     let picked = s.adopt_controls(settings).await;
     self.remember_picked(&s, &picked);
+    self.check_session_models(&s);
     // A draining engine keeps the lease of every live agent: synced before the load's own hold goes
     self.sync_leases();
     drop(hold);

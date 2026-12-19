@@ -118,11 +118,13 @@ impl AcpSession {
         me.drop_process(&mut c)
       };
       let result: Result<()> = async {
+        // An idle agy process may predate the same plan change that prompted the reconnect.
+        let allow_warm = closing.is_none() || me.vendor != Vendor::Antigravity;
         // Native session stores can hold a process lock until the old CLI exits
         if let Some(f) = closing {
           f.await;
         }
-        me.connect().await?;
+        me.connect(allow_warm).await?;
         me.open_session().await?;
         // The value the agent started with may be one the catalogue narrowed away
         if let Err(e) = me.sync_thought().await {
@@ -173,7 +175,7 @@ impl AcpSession {
     })
   }
 
-  async fn connect(self: &Arc<Self>) -> Result<()> {
+  async fn connect(self: &Arc<Self>, allow_warm: bool) -> Result<()> {
     let def = self.deps.registry.get(&self.agent)?.clone();
     self.check_remote_agent(&def.name)?;
     let dir = self.process_cwd();
@@ -224,7 +226,7 @@ impl AcpSession {
     let on_host = (self.local_run() == Some(crate::acp::local_run::LocalRun::Exec) && self.remote_folder().is_some())
       || stand.as_ref().is_some_and(|s| s.profile.launches());
     let borrowed = match &self.deps.pool {
-      Some(pool) if !launched && !on_host => pool.take(&self.agent, &dir, account.as_deref(), handlers.clone()).await,
+      Some(pool) if allow_warm && !launched && !on_host => pool.take(&self.agent, &dir, account.as_deref(), handlers.clone()).await,
       _ => None,
     };
     let proc = match borrowed {
@@ -816,6 +818,28 @@ impl AcpSession {
     self.went_stale(false)
   }
 
+  /// An agy process can keep the smaller catalog it opened with while the subscription was expired.
+  /// A strict expansion for the same login warrants a fresh process. Never copy the probe's defaults
+  /// into a live session or let a partial probe take away a working model.
+  pub(crate) fn refresh_if_models_added(self: &Arc<Self>, account: Option<&str>, model: &ConfigControl) {
+    {
+      let mut c = self.core.lock();
+      if self.vendor != Vendor::Antigravity || c.account_id.as_deref() != account || c.status != SessionStatus::Ready || !Self::restorable(&c) {
+        return;
+      }
+      let Some(old) = c.state.controls.options.iter().find(|o| o.id == model.id) else { return };
+      if old.options.len() >= model.options.len() || !old.options.iter().all(|o| model.options.iter().any(|n| n.id == o.id)) {
+        return;
+      }
+      c.adapter_stale = true;
+      // A pending selection releases the queue once its confirmed value is ready to replay.
+      if c.picks.adopt_pending || !c.picks.values.is_empty() || !Self::reserve_reopen(&mut c) {
+        return;
+      }
+    }
+    self.spawn_reopen();
+  }
+
   /// The plugin account this session runs on now starts with other variables (a renewed credential) or is gone. Reopens
   /// like an updated adapter, but background work does not keep the process on the old sign-in for good: agy reads its
   /// token once, so a process that never pauses would otherwise fail its first request after the old ticket lapses.
@@ -903,7 +927,7 @@ impl AcpSession {
 
   async fn reopen(self: &Arc<Self>) {
     let settings = acpira_shared::turn_settings::capture_turn_settings(&self.core.lock().state.controls);
-    if self.vendor == Vendor::Codex {
+    if matches!(self.vendor, Vendor::Codex | Vendor::Antigravity) {
       self.hold_settings(&settings);
     }
     self.start().await;

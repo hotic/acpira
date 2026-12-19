@@ -11,6 +11,7 @@ use acpira_shared::transcript::*;
 use super::{SessionManager, Viewer, is_forwarded, lower_first, session_id_of};
 use crate::acp::session::errors::error_text;
 use crate::acp::session::{AcpSession, SentFrom};
+use crate::acp::vendors::Vendor;
 use crate::i18n::{t, tp};
 use crate::store::transcript_store::{UnreadOp, is_session_id};
 
@@ -568,7 +569,7 @@ impl SessionManager {
         self.pool.invalidate(None);
       }
       W::UnlockCredentials { agent, .. } => self.unlock_credentials(&agent).await?,
-      W::RefreshQuota { agent, manual, .. } => {
+      W::RefreshQuota { agent, manual, session_id } => {
         let a = self.deps.accounts.clone();
         let l = self.deps.local_accounts.clone();
         let (ag1, ag2) = (agent.clone(), agent);
@@ -579,7 +580,19 @@ impl SessionManager {
               // The account view is open: a login made in a terminal since shows up without a click
               a.sync_local(Some(&ag1)).await;
               if manual {
+                // A renewed plan can add models without changing the login. Follow a successful manual
+                // quota read with a fresh ACP probe, respecting the same cooldown and account binding.
+                let account = match session_id.as_deref() {
+                  Some(id) => self.live(id).filter(|s| s.agent == ag1 && s.vendor == Vendor::Antigravity).and_then(|s| s.account_id()),
+                  None if Vendor::of(&ag1) == Vendor::Antigravity => self.default_account(&ag1),
+                  None => None,
+                };
+                let fetched = || a.get(account.as_deref()?).filter(|a| a.quota_issue.is_none())?.quota.map(|q| q.fetched_at);
+                let before = fetched();
                 a.refresh_quotas_manual(Some(&ag1)).await;
+                if fetched().is_some_and(|at| Some(at) != before) {
+                  self.probe_controls_for(&ag1, account).await;
+                }
               } else {
                 a.refresh_quotas(Some(&ag1), false).await;
               }
