@@ -156,6 +156,7 @@ describe('labels', () => {
     expect(secondLine(node({ permissions: [perm], activity: 'Reading x' }), zh)).toBe('等待批准');
     expect(secondLine(node({ question: ques }), zh)).toBe('等待你的回答');
     expect(secondLine(node({ activity: 'Reading x' }), zh)).toBe('Reading x');
+    expect(secondLine(node({ activity: "Run ssh host '\necho 1\nsed -n 1p'" }), zh)).toBe("Run ssh host ' echo 1 sed -n 1p'");
     expect(secondLine(node({}), zh)).toBe('正在处理');
     expect(secondLine(node({ idle: true, activity: '@coordinator [done] Wave 1' }), zh)).toBe('@coordinator [done] Wave 1');
     expect(secondLine(node({ idle: true }), zh)).toBe('待命');

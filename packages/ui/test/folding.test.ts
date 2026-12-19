@@ -3,6 +3,7 @@ import type { AgentBlock, AgentTurn, CompactionBlock, GoalBlock, NoticeBlock, Pe
 import { setLocale } from '../i18n';
 import { BASE_APPEARANCE } from '@acpira/shared/appearance';
 import { elapsedDuration, foldActivity, splitCodexBlocks, toolTarget, toolVerb, visibleSteps } from '../chat/folding';
+import { singleLineTarget } from '../ui/Row';
 
 const read: ToolCallBlock = { type: 'tool_call', id: 'read', kind: 'read', verb: 'Read', target: 'README.md', status: 'completed' };
 const run: ToolCallBlock = { type: 'tool_call', id: 'run', kind: 'execute', verb: 'Run', target: 'pnpm test', targetMono: true, status: 'in_progress' };
@@ -220,5 +221,10 @@ describe('Codex process folding', () => {
     expect(elapsedDuration(turn)).toBe('4 分钟 46 秒');
     expect(toolVerb({ ...run, status: 'failed' })).toBe('运行失败');
     expect(foldActivity({ role: 'agent', blocks: [{ type: 'compaction', id: 'c', status: 'in_progress' }] }).label).toBe('正在压缩上下文');
+  });
+
+  it('collapses multiline row targets to single-line spaces for WebKit ellipsis truncation', () => {
+    expect(singleLineTarget('pnpm test')).toBe('pnpm test');
+    expect(singleLineTarget("ssh host '\necho 1\r\nsed -n \"155,230p\" f\n'")).toBe("ssh host ' echo 1 sed -n \"155,230p\" f '");
   });
 });

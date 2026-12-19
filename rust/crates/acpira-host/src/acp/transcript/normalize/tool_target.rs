@@ -50,7 +50,8 @@ pub(super) fn read_range_from_raw(raw: &Map<String, Value>, locations: Option<&[
 
 pub fn command_from_raw(raw: Option<&Map<String, Value>>) -> Option<String> {
   let raw = raw?;
-  raw.get("command").and_then(Value::as_str).or_else(|| raw.get("cmd").and_then(Value::as_str)).map(str::to_owned)
+  // Antigravity (`agy acp` `run_command`) passes the shell string under PascalCase `CommandLine`.
+  ["command", "cmd", "CommandLine"].iter().find_map(|k| raw.get(*k).and_then(Value::as_str)).map(str::to_owned)
 }
 
 /// Display label for a file path on a tool row: normally its basename, except `agy`'s per-step spilled files
@@ -479,5 +480,30 @@ mod tests {
 
     assert_eq!(tool(3).verb_key.as_deref(), Some("verb.computerAct"));
     assert_eq!(tool(3).target.as_deref(), Some("Safari\nclick \"Reload\""));
+  }
+
+  #[test]
+  fn antigravity_command_line_is_recognized_as_verbatim_mono_command() {
+    let mut s = NormalizeState::new(vec![]);
+    apply_update(
+      &mut s,
+      &json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "agy-cmd-1",
+        "title": "Run ssh host '\necho 1\n'",
+        "kind": "execute",
+        "status": "in_progress",
+        "rawInput": { "CommandLine": "ssh host '\necho 1\n'", "WaitMsBeforeAsync": 5000 },
+      }),
+    );
+    let blocks = match s.turns.first() {
+      Some(Turn::Agent(t)) => &t.blocks,
+      _ => &[][..],
+    };
+    let Some(AgentBlock::ToolCall(b)) = blocks.first() else {
+      panic!("expected tool call");
+    };
+    assert_eq!(b.target.as_deref(), Some("ssh host '\necho 1\n'"));
+    assert_eq!(b.target_mono, Some(true));
   }
 }

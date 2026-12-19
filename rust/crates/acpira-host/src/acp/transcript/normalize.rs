@@ -683,7 +683,14 @@ pub fn latest_step(turns: &[Turn]) -> Option<Activity> {
 }
 
 fn tool_activity(tc: &ToolCallBlock) -> Activity {
-  let label = tp("host.doing", &[("verb", &tc.verb), ("target", tc.target.as_deref().unwrap_or(""))]);
+  let raw = tc.target.as_deref().unwrap_or("");
+  // Single-line activity summaries must not carry literal newlines into truncated UI labels.
+  let single: std::borrow::Cow<'_, str> = if raw.contains(['\r', '\n']) {
+    raw.split(['\r', '\n']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ").into()
+  } else {
+    raw.into()
+  };
+  let label = tp("host.doing", &[("verb", &tc.verb), ("target", &single)]);
   Activity { kind: tc.kind, label: label.trim().to_owned() }
 }
 

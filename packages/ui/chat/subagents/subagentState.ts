@@ -311,13 +311,14 @@ export function subagentTitle(node: SubagentSummary, t: T): string {
 export function secondLine(node: SubagentSummary, t: T): string {
   if (node.permissions?.length) return t('host.awaitingApproval');
   if (node.question) return t('host.awaitingAnswers');
+  const activity = node.activity ? node.activity.replace(/[\r\n]+/g, ' ') : undefined;
   if (isIdle(node)) {
-    if (node.activity) return node.activity;
+    if (activity) return activity;
     const line = node.result && firstPlainLine(resultText(node.result));
     if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
     return stateLabel(node, t);
   }
-  if (node.state === 'running') return node.activity ?? t('host.working');
+  if (node.state === 'running') return activity ?? t('host.working');
   const line = node.result && firstPlainLine(resultText(node.result));
   if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
   return stateLabel(node, t);

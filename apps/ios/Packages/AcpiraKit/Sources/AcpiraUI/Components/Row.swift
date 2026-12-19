@@ -312,7 +312,9 @@ public struct RowTarget: View {
     self.text = text; self.mono = mono; self.ink = ink; self.underline = underline
   }
   public var body: some View {
-    Text(web: text)
+    // Collapse line breaks to spaces like CSS nowrap (and Android / HarmonyOS) so lineLimit(1) does not stop at line 1.
+    let single = text.contains(where: \.isNewline) ? text.split(whereSeparator: \.isNewline).joined(separator: " ") : text
+    Text(web: single)
       .inlineFont(mono ? WebType.mono : WebType.text2)
       .underline(underline)
       .foregroundStyle(action ? Palette.actionFg : (ink ?? Palette.fg1.opacity(0.85)))

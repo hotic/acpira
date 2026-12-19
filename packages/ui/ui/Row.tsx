@@ -320,7 +320,14 @@ export function RowLabel({ children, className, shimmer, syncShimmer }: { childr
   return <Shimmer active={!!shimmer} sync={syncShimmer} className={cn('shrink-0 whitespace-nowrap', className)}>{children}</Shimmer>;
 }
 
+// Collapse newlines to spaces: in macOS WebKit under -apple-system, literal \n inside a single-line ellipsis-truncated
+// span shifts WebKit's cut-offset calculation and paints trailing glyphs on top of the ellipsis.
+export function singleLineTarget(text: string): string {
+  return text.includes('\n') || text.includes('\r') ? text.replace(/[\r\n]+/g, ' ') : text;
+}
+
 // Target text within a row (file name / command), one step brighter than the verb
 export function RowTarget({ children, mono, className }: { children: ReactNode; mono?: boolean; className?: string }) {
-  return <span className={cn('row-target truncate text-fg-1/85', mono && 'font-mono text-mono', className)}>{children}</span>;
+  const shown = typeof children === 'string' ? singleLineTarget(children) : children;
+  return <span className={cn('row-target truncate text-fg-1/85', mono && 'font-mono text-mono', className)}>{shown}</span>;
 }

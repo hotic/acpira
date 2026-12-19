@@ -234,7 +234,12 @@ func statusLabel(_ node: SubagentSummary) -> String {
 func secondLine(_ node: SubagentSummary) -> String {
   if !(node.permissions ?? []).isEmpty { return t("host.awaitingApproval") }
   if node.question != nil { return t("host.awaitingAnswers") }
-  if node.state == .running { return node.activity ?? t("host.working") }
+  if node.state == .running {
+    if let activity = node.activity {
+      return activity.contains(where: \.isNewline) ? activity.split(whereSeparator: \.isNewline).joined(separator: " ") : activity
+    }
+    return t("host.working")
+  }
   let line = node.result.flatMap { firstPlainLine(resultText($0)) }
   if let line { return line.count > 120 ? String(line.prefix(119)) + "…" : line }
   return stateLabel(node)

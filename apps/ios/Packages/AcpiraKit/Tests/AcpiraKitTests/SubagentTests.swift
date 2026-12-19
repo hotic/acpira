@@ -118,6 +118,7 @@ private let permission = #","permissions":[{"type":"permission","id":"p1","title
   @Test func secondLinePrefersTheDecisionThenActivityThenResult() {
     #expect(secondLine(node("a", permission + #","activity":"Reading a.ts""#)) == "等待批准")
     #expect(secondLine(node("a", #","activity":"Reading a.ts""#)) == "Reading a.ts")
+    #expect(secondLine(node("a", #","activity":"Run ssh '\necho 1'""#)) == "Run ssh ' echo 1'")
     #expect(secondLine(node("a")) == "正在处理")
     #expect(secondLine(node("a", state: "completed", #","result":"\n\n  First line  \nSecond""#)) == "First line")
     #expect(secondLine(node("a", state: "completed")) == "已完成")
