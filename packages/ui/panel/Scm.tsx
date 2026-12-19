@@ -17,7 +17,7 @@ import { contextMenuCollision } from '../chat/SessionMenu';
 import { DiffStat } from '../chat/ToolCall';
 import { vscodeApi } from '../vscodeApi';
 import { lastRead, project, sameRead } from './api';
-import { commitClock, commitFullDate, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
+import { commitClock, commitFullDate, fetchForRefresh, graphOf, handoffToAgent, isDivergedError, isRepoDiverged, observeScmWidthTiers, readGraph, syncCountLabel, type GraphPage } from './scmHistory';
 import { CommitHistoryList } from './ScmGraph';
 import { DiscardDialog, DivergedDialog } from './ScmDialogs';
 import { TREE_ROW, stylesAt } from './FileTree';
@@ -644,6 +644,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const doneTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [refreshing, setRefreshing] = useState(false);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const refreshReq = useRef(0);
   useEffect(() => () => {
     if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
     if (doneTimer.current !== undefined) clearTimeout(doneTimer.current);
@@ -672,8 +673,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   // prefetch in a folded graph need not mount any of the commit rows.
   const graph = curDir && fold.graph ? graphOf(root, curDir).page : drawnGraph?.dir === curDir ? drawnGraph : undefined;
   const commits = graph?.commits;
-  const live = useRef({ sessionId, curDir, graph: fold.graph, repos });
-  live.current = { sessionId, curDir, graph: fold.graph, repos };
+  const live = useRef({ sessionId, curDir, graph: fold.graph, repos, busy });
+  live.current = { sessionId, curDir, graph: fold.graph, repos, busy };
 
   // A status answers for the repository's row too: its branch, its counts and its star
   const take = useCallback((next: ScmStatus) => {
@@ -755,14 +756,29 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   }, [shown, fold.graph, curDir, root, loadLog]);
 
   const refresh = useCallback(() => {
+    const req = ++refreshReq.current;
     setRefreshing(true);
     if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
     const minSpin = new Promise<void>(resolve => { refreshTimer.current = setTimeout(resolve, REFRESH_MIN_MS); });
-    void Promise.all([load(true), minSpin]).finally(() => {
+    const loaded = load(true);
+    const { sessionId: id, curDir: dir, repos: list, busy: isBusy } = live.current;
+    // Fetch only on manual refresh (never inside load, which also runs on focus and turn end) so pull counts update.
+    const fetched = dir && !isBusy && list?.find(r => r.dir === dir)?.upstream
+      ? fetchForRefresh(id, dir, loaded, fr => {
+          if (live.current.sessionId !== id) return;
+          if (fr.error) pushShellToast({ type: 'toast', level: 'error', text: fr.error === 'timeout' ? t('scm.timeout') : fr.error });
+          else if (fr.status) {
+            take(fr.status);
+            if (live.current.curDir === dir) void loadLog(dir, true);
+          }
+        })
+      : undefined;
+    void Promise.all([loaded, fetched, minSpin]).finally(() => {
+      if (refreshReq.current !== req) return;
       refreshTimer.current = undefined;
       setRefreshing(false);
     });
-  }, [load]);
+  }, [load, loadLog, take]);
 
   const act: Act = useCallback(async (ask, then) => {
     const op = then ? 'sync' : ask.op;

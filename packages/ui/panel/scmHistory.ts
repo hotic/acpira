@@ -30,6 +30,28 @@ export function readGraph(graph: GraphRead, id: string, dir: string, afterWrite:
   return graph.pending = read;
 }
 
+// Share an in-flight manual-refresh fetch per session/repo and wait for `loaded` before handling the reply so local
+// repos discovery cannot overwrite post-fetch ahead/behind counts.
+const fetches = new Map<string, Promise<void>>();
+export function fetchForRefresh(
+  sessionId: string,
+  dir: string,
+  loaded: Promise<void>,
+  onReply: (reply: ScmReply & { error?: string }) => void,
+): Promise<void> {
+  const key = `${sessionId}\0${dir}`;
+  const active = fetches.get(key);
+  if (active) return active;
+  const run = project.scm(sessionId, { op: 'fetch', repo: dir })
+    .then(async fr => {
+      await loaded;
+      onReply(fr);
+    })
+    .finally(() => { if (fetches.get(key) === run) fetches.delete(key); });
+  fetches.set(key, run);
+  return run;
+}
+
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 // Compact fixed-width timestamps for the commit history column: HH:mm for today, MM/DD within the current year,

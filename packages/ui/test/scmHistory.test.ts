@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ScmReply } from '@acpira/shared/protocol';
 import { project } from '../panel/api';
-import { commitClock, graphOf, isDivergedError, isRepoDiverged, readGraph, syncCountLabel } from '../panel/scmHistory';
+import { commitClock, fetchForRefresh, graphOf, isDivergedError, isRepoDiverged, readGraph, syncCountLabel } from '../panel/scmHistory';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -62,4 +62,29 @@ it('distinguishes a failed read from an empty repository and keeps the last good
   expect(page?.commits).toEqual([]);
   await readGraph(graph, 's', dir, false);
   expect(graph.page).toBe(page);
+});
+
+it('deduplicates manual-refresh fetches and waits for local load before applying the reply', async () => {
+  let resolveFetch!: (reply: ScmReply) => void;
+  const ask = vi.spyOn(project, 'scm').mockImplementation(() => new Promise(resolve => { resolveFetch = resolve; }));
+  let resolveLoaded!: () => void;
+  const loaded = new Promise<void>(resolve => { resolveLoaded = resolve; });
+  const events: string[] = [];
+  const first = fetchForRefresh('s', '/repo-fetch', loaded, () => events.push('reply'));
+  const second = fetchForRefresh('s', '/repo-fetch', Promise.resolve(), () => events.push('second'));
+  expect(second).toBe(first);
+  expect(ask).toHaveBeenCalledTimes(1);
+  expect(ask).toHaveBeenCalledWith('s', { op: 'fetch', repo: '/repo-fetch' });
+  resolveFetch({});
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(events).toEqual([]);
+  resolveLoaded();
+  await first;
+  expect(events).toEqual(['reply']);
+  // Once settled, the next manual refresh can fetch again.
+  ask.mockResolvedValueOnce({});
+  await fetchForRefresh('s', '/repo-fetch', Promise.resolve(), () => events.push('again'));
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(events).toEqual(['reply', 'again']);
 });
