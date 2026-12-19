@@ -88,9 +88,8 @@ fn tail_start(blocks: Pieces<'_>, end: usize, mut left: usize, at_least_one: boo
   start
 }
 
-/// Where a view opened at its tail starts: turns from the end while they fit `budget`. A turn larger than the whole
-/// budget is cut inside its blocks when it is the last one (the view must show its end); ahead of others the window
-/// stops, and the next `earlier_chunk` cuts it
+/// Open at the tail, cutting a reply inside its blocks only within the last exchange. A trailing automatic
+/// turn (e.g. /compact) alone would replace the cached reply until the page fetched it again with `loadEarlier`.
 pub fn open<'a>(parts: impl Into<PartsRef<'a>>, budget: usize) -> Earlier {
   let parts = parts.into();
   let n = parts.len();
@@ -103,13 +102,24 @@ pub fn open<'a>(parts: impl Into<PartsRef<'a>>, budget: usize) -> Earlier {
       i -= 1;
       continue;
     }
-    if i == n {
-      if let Some(s) = split(parts, i - 1) {
-        let blocks = s.blocks.pieces();
-        let start = tail_start(blocks, blocks.len(), left, true);
+    let last = i == n;
+    if !last {
+      // A split live tail is already known to be an agent turn; don't assemble it to check for a prompt.
+      let end = n - usize::from(parts.last.is_some());
+      if i == end || (i..end).any(|j| typed_prompt(parts.turn(j))) {
+        break;
+      }
+    }
+    if let Some(s) = split(parts, i - 1) {
+      let blocks = s.blocks.pieces();
+      let room = if last { left } else { left.saturating_sub(s.head.get().len()) };
+      let start = tail_start(blocks, blocks.len(), room, last);
+      if last || start < blocks.len() {
         return Earlier { turns: i - 1, blocks: start };
       }
-      // Not a turn that can be cut: it goes whole
+    }
+    // Only an indivisible last turn may go over budget.
+    if last {
       i -= 1;
     }
     break;
@@ -447,6 +457,25 @@ mod tests {
     let p = parts(1, vec![user("u"), agent(&["a", &huge])]);
     assert_eq!(open(&p, 100), Earlier { turns: 1, blocks: 1 });
     loads_back_to(&p, 100);
+  }
+
+  #[test]
+  fn opening_after_auto_compaction_keeps_the_reply_in_the_first_window() {
+    let auto = serde_json::from_value(json!({ "role": "user", "text": "/compact", "auto": true })).unwrap();
+    let compacted =
+      serde_json::from_value(json!({ "role": "agent", "blocks": [{ "type": "compaction", "id": "c", "status": "completed" }] })).unwrap();
+    let p = parts(1, vec![user("question"), agent(&[&"x".repeat(1000), "answer"]), auto, compacted]);
+    let at = open(&p, 300);
+    let view = value(&window_view(&p, at).unwrap());
+    assert_eq!(view["earlier"]["prompt"]["index"], 0);
+    assert_eq!(view["turns"][0]["blocks"][0]["markdown"], "answer");
+    assert_eq!(view["turns"][2]["blocks"][0]["type"], "compaction");
+    loads_back_to(&p, 300);
+
+    // No room for even the last reply block: leave it for the next chunk, without an empty agent turn.
+    let tail = p.turns[2].get().len() + p.turns[3].get().len();
+    assert_eq!(open(&p, tail), Earlier { turns: 2, blocks: 0 });
+    loads_back_to(&p, tail);
   }
 
   #[test]
