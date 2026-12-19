@@ -106,8 +106,13 @@ export function prepareSvgForExport(svg: string, size?: SvgSize): string {
 
 // Decodes the standalone SVG into an image canvas code can draw at any scale.
 async function decodeDiagram(svg: string, size: SvgSize): Promise<HTMLImageElement> {
+  // Mermaid returns HTML: a label's <br> or &nbsp; displays inline but breaks the XML parser used by <img>.
+  // Parse in an inert template, then serialize the SVG and its foreignObject labels as XML.
+  const template = document.createElement('template');
+  template.innerHTML = prepareSvgForExport(svg, size);
+  const xml = new XMLSerializer().serializeToString(template.content);
   const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(prepareSvgForExport(svg, size))}`;
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
   await img.decode();
   return img;
 }
@@ -115,10 +120,7 @@ async function decodeDiagram(svg: string, size: SvgSize): Promise<HTMLImageEleme
 // Rasterizes a rendered Mermaid SVG onto a padded HiDPI PNG so Copy image works cleanly via ClipboardItem.
 async function renderMermaidToPng(svg: string, size: SvgSize | undefined, theme: Theme): Promise<Blob> {
   const dims = size ?? parseSvgSize(svg) ?? { width: 800, height: 600 };
-  const standalone = prepareSvgForExport(svg, dims);
-  const img = new Image();
-  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(standalone)}`;
-  await img.decode();
+  const img = await decodeDiagram(svg, dims);
 
   const logicalW = Math.ceil(dims.width) + EXPORT_PAD * 2;
   const logicalH = Math.ceil(dims.height) + EXPORT_PAD * 2;
@@ -244,10 +246,10 @@ function DiagramMenu({ svg, chart, size, theme, children }: {
 }) {
   const layer = useContext(ShellLayerContext);
   const writeImage = useCallback(() => copyMermaidImage(svg, size, theme), [svg, size, theme]);
-  const writeCode = useCallback(() => navigator.clipboard.writeText(chart), [chart]);
   const imageCopy = useCopyAction(svg, writeImage);
-  const codeCopy = useCopyAction(chart, writeCode);
-  const status = imageCopy.state !== 'idle' ? imageCopy.state : codeCopy.state;
+  const codeCopy = useCopied(chart);
+  const [lastCopy, setLastCopy] = useState<'image' | 'code'>('image');
+  const status = lastCopy === 'image' ? imageCopy.state : codeCopy.state;
   return (
     <>
       <ContextMenu.Root>
@@ -256,11 +258,11 @@ function DiagramMenu({ svg, chart, size, theme, children }: {
           <ContextMenu.Positioner className={positionerClass} collisionAvoidance={contextMenuCollision} collisionBoundary={layer?.current ?? undefined}>
             {/* Stop propagation so picking a menu item never hits the Lightbox's backdrop close handler */}
             <ContextMenu.Popup finalFocus={false} className={popupClass} onClick={e => e.stopPropagation()}>
-              <ContextMenu.Item onClick={() => void imageCopy.copy()} className={optionClass}>
+              <ContextMenu.Item onClick={() => { setLastCopy('image'); void imageCopy.copy(); }} className={optionClass}>
                 <ImageIcon className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                 {t('image.copy')}
               </ContextMenu.Item>
-              <ContextMenu.Item onClick={() => void codeCopy.copy()} className={optionClass}>
+              <ContextMenu.Item onClick={() => { setLastCopy('code'); void codeCopy.copy(); }} className={optionClass}>
                 <Copy className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
                 {t('code.copyCode')}
               </ContextMenu.Item>
@@ -268,7 +270,13 @@ function DiagramMenu({ svg, chart, size, theme, children }: {
           </ContextMenu.Positioner>
         </ContextMenu.Portal>
       </ContextMenu.Root>
-      <span className="sr-only" role="status">{status === 'idle' ? '' : t(status === 'copied' ? 'code.copied' : 'code.copyFailed')}</span>
+      <span role="status" className="pointer-events-none absolute inset-x-0 bottom-gap z-3 flex justify-center px-page">
+        {status !== 'idle' && (
+          <span className="rounded-md bg-bg-2 px-2 py-1 text-3 text-fg-1 ring ring-conversation-line">
+            {t(status === 'copied' ? 'code.copied' : 'code.copyFailed')}
+          </span>
+        )}
+      </span>
     </>
   );
 }
@@ -590,10 +598,7 @@ function DiagramLightbox({ svg, chart, size, theme, onClose }: {
     if (!canvasEl || !size || rasterFailed) return;
     let dead = false;
     const raster = computeLightboxCanvasSize(size, window.devicePixelRatio || 1);
-    const standalone = prepareSvgForExport(svg, size);
-    const img = new Image();
-    img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(standalone)}`;
-    void img.decode().then(() => {
+    void decodeDiagram(svg, size).then(img => {
       if (dead) return;
       canvasEl.width = raster.width;
       canvasEl.height = raster.height;
