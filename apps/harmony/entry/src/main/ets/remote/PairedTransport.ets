@@ -114,9 +114,13 @@ export class PairedTransport implements EngineTransport {
     return true;
   }
 
-  close(): void {
+  close(reason?: string): void {
+    if (this.closedHere) return;
     this.closedHere = true;
+    // A client-side handshake timeout is a failure even if the native reader reports a clean close.
+    if (reason !== undefined && this.failure === undefined) this.failure = new ConnectionError('Other', reason);
     this.link.close();
+    this.endOnce();
   }
 
   /** Why the link ended, once it has; undefined while open or when closed cleanly from this side */
@@ -155,7 +159,7 @@ export class PairedTransport implements EngineTransport {
     try {
       while (true) {
         const event: LinkEvent | null = await this.link.recv();
-        if (event === null) {
+        if (event === null || this.closedHere) {
           break;
         }
         this.heard = now();
@@ -163,8 +167,10 @@ export class PairedTransport implements EngineTransport {
           handlers.frame(event.line);
         } else if (event.kind === 'addresses') {
           this.hooks.addresses(event.relay, event.relayTokens ?? [], event.addrs ?? []);
+        } else if (event.kind === 'denied' && event.what === 'ready') {
+          this.fail(new ConnectionError('Other', 'The gateway refused ready'));
+          break;
         }
-        // `denied`: the engine never saw it and no answer comes; nothing the phone sends today is refused
       }
     } catch (e) {
       if (this.failure === undefined) {

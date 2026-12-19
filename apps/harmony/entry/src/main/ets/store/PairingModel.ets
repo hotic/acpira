@@ -23,6 +23,8 @@ const FIRST_QUIET_REDIAL_MS = 3000;
 const FIRST_QUIET_REDIALS = 2;
 /** A wire up this long counts as a success, so the next loss starts the quick dials over */
 const SETTLED_MS = 10000;
+/** The native 15 s relay deadline starts only after node startup. Bound the whole call across N-API. */
+const DIAL_TIMEOUT_MS = 25000;
 /** Fast liveness probe deadline used by pull-to-refresh on an open wire */
 const REFRESH_PROBE_MS = 2000;
 /** Upper bound on holding the pull-to-refresh spinner while a redial settles */
@@ -81,8 +83,8 @@ export class PairingModel {
   private failures: number = 0;
   /** Dialing again after a wire that was up got lost, as opposed to a computer that never answered */
   private reconnecting: boolean = false;
-  /** When the current wire came up */
-  private wiredAt: number | undefined = undefined;
+  /** Only time after the first usable init counts towards a settled connection. */
+  private syncedAt: number | undefined = undefined;
   /** The app is in the background, where the service closes the wire after a grace */
   private away: boolean = false;
 
@@ -154,6 +156,7 @@ export class PairingModel {
   /** Stops following: no dial or redial any more, the wire and the node close */
   stop(): void {
     this.service.onNetworkRestored = undefined;
+    this.syncedAt = undefined;
     this.cancelRedial();
     this.generation++;
     const wire = this.connection;
@@ -196,7 +199,8 @@ export class PairingModel {
       return false;
     }
     const wire = this.connection;
-    if (wire !== undefined) {
+    // A gateway can answer pings forever without the engine delivering its first list. Pulling there dials anew.
+    if (wire !== undefined && this.syncedAt !== undefined) {
       const alive = await Promise.race([
         wire.alive(REFRESH_PROBE_MS).catch((): boolean => false),
         sleep(REFRESH_PROBE_MS).then((): boolean => false)
@@ -226,19 +230,13 @@ export class PairingModel {
           return true;
         }
       }
-      const stale = this.connection;
-      if (stale !== undefined && (stale === wire || stale === current)) {
-        const up = this.wiredAt;
-        if (up !== undefined) {
-          this.reconnecting = true;
-          if (Date.now() - up >= SETTLED_MS) {
-            this.failures = 0;
-          }
-        }
-        this.connection = undefined;
-        this.wiredAt = undefined;
-        stale.close();
-      }
+    }
+    const stale = this.connection;
+    if (stale !== undefined) {
+      this.reconnecting = this.syncedAt !== undefined;
+      this.connection = undefined;
+      this.syncedAt = undefined;
+      stale.close();
     }
     this.cancelRedial();
     this.generation++;
@@ -292,6 +290,7 @@ export class PairingModel {
     const generation = ++this.generation;
     const previous = this.connection;
     this.connection = undefined;
+    this.syncedAt = undefined;
     previous?.close();
     const computer = this.selected;
     if (computer === undefined) {
@@ -302,16 +301,23 @@ export class PairingModel {
       this.link = new PairLink('connecting');
     }
     hilog.info(DOMAIN, TAG, 'dialing %{public}s (quiet %{public}s)', computer.id.slice(0, 10), `${quiet}`);
+    const deadline = setTimeout(() => {
+      if (generation !== this.generation || this.selected?.id !== computer.id) return;
+      // Invalidate the pending result before recycling its node. A late success must close only its own wire.
+      this.generation++;
+      this.service.resetNode();
+      const detail = `Native connection did not complete within ${DIAL_TIMEOUT_MS / 1000} s`;
+      this.diagnosis = { stop: 'unanswered', detail: detail, at: Date.now() };
+      this.ended(new ConnectionError(this.away ? 'Suspended' : 'Other', detail), computer.id);
+    }, DIAL_TIMEOUT_MS);
     const attempt = this.service.connect(computer).then((wire: PairedTransport) => {
       if (generation !== this.generation || this.selected?.id !== computer.id) {
         wire.close();
         return;
       }
-      this.diagnosis = undefined;
       this.connection = wire;
-      this.wiredAt = Date.now();
       wire.onPath = (path: string) => {
-        if (this.connection !== wire) {
+        if (this.connection !== wire || this.syncedAt === undefined) {
           return;
         }
         this.link = new PairLink('online', path);
@@ -325,13 +331,10 @@ export class PairingModel {
         // A wire that opened and then failed in words of its own (the computer's engine ended) left no failed dial to
         // tell: the computer answered, its Acpira did not carry on
         if (error?.kind === 'Other') {
-          this.diagnosis = { stop: 'notReady', detail: error.message, at: Date.now() };
+          this.diagnosis = { stop: 'notReady', detail: error.message, computerVersion: wire.computerVersion, at: Date.now() };
         }
         this.ended(error ?? new ConnectionError('Offline', ''), computer.id);
       };
-      if (wire.path !== undefined) {
-        wire.onPath(wire.path);
-      }
       this.onConnection?.(computer, wire);
     }).catch((e: Object) => {
       if (generation !== this.generation || this.selected?.id !== computer.id) {
@@ -339,15 +342,24 @@ export class PairingModel {
       }
       this.diagnosis = this.service.diagnosis(computer);
       this.ended(e instanceof ConnectionError ? e : new ConnectionError('Other', `${e}`), computer.id);
-    });
+    }).finally(() => clearTimeout(deadline));
     this.activeDial = attempt;
+  }
+
+  /** A quiet redial keeps Retry and the previous report visible until the engine actually supplies its list. */
+  initialized(wire: PairedTransport): void {
+    if (this.connection !== wire || this.syncedAt !== undefined) return;
+    this.syncedAt = Date.now();
+    this.diagnosis = undefined;
+    this.link = new PairLink('online', wire.path);
+    this.setPresence(wire.computerId, { kind: 'online', path: wire.path });
   }
 
   private ended(error: ConnectionError, id: string): void {
     hilog.info(DOMAIN, TAG, 'wire to %{public}s ended: %{public}s %{public}s (failures %{public}d)', id.slice(0, 10),
       error.kind, error.message, this.failures);
     this.connection = undefined;
-    const up = this.wiredAt;
+    const up = this.syncedAt;
     if (up !== undefined) {
       // A wire that was up and is lost: the quick dials, counted afresh once it had settled
       this.reconnecting = true;
@@ -355,7 +367,7 @@ export class PairingModel {
         this.failures = 0;
       }
     }
-    this.wiredAt = undefined;
+    this.syncedAt = undefined;
     // The app's own background close: coming back dials again, so nothing failed and the screens wait as for a dial.
     // `reconnecting` stays as set above, for that dial: the first one on a fresh node often outlasts its deadline
     if (error.kind === 'Suspended') {

@@ -1,6 +1,6 @@
 import {
   AccountInfo, AgentInfo, applySessionsPatch, Attachment, ComposerHostMsg,
-  defaultSettings, HostMsg, InitState, isWireObject, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
+  defaultSettings, HostMsg, InitState, ListHostMsg, SessionCategories, SessionEarlierMsg, SessionPatchMsg,
   SessionsPatchMsg, SessionSummary, sessionUpdateId, SessionView, SettingsView, Turn, UsageView, validSessionView, viewWithTurns
 } from '../wire/Wire';
 import { sampleUsageView } from '../logic/UsageStats';
@@ -222,9 +222,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         }
       },
       host: (message: HostMsg) => {
-        if (this.client === client) {
-          this.receive(message);
-        }
+        if (this.client === client) this.receive(message);
       },
       // The pairing model hears the end from the transport and dials again; the screens keep what they showed, and
       // session actions wait for the next wire's init
@@ -457,8 +455,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     switch (message.type) {
       case 'init': {
         const state = message.state;
-        if (state === undefined || !isWireObject(state) || !Array.isArray(state.agents) || !Array.isArray(state.sessions)) return;
-        this.synced = true;
+        if (state === undefined) return;
         this.earlierRequests.clear();
         const active: SessionView | undefined = this.sessionViews.reset(
           state.active !== undefined && validSessionView(state.active) ? state.active : undefined);
@@ -472,6 +469,8 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
         this.home = state.home;
         this.takeList(state.sessions);
         this.takeInit(state);
+        this.synced = true;
+        if (this.activeTransport instanceof PairedTransport) this.pairing?.initialized(this.activeTransport);
         if (this.computer !== undefined) {
           this.reopen();
         } else if (active === undefined && this.openId !== undefined && !this.away) {

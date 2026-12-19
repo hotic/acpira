@@ -158,7 +158,7 @@ const GEN_ASSETS_STUB = [
 ].join('\n');
 
 /** Bundle HarmonyOS's real ArkTS modules from `repoRoot` into a runnable ESM bundle in tempDir. */
-async function buildHarmonyBundle(repoRoot) {
+export async function buildHarmonyBundle(repoRoot = REPO) {
   const etsRoot = join(repoRoot, 'apps/harmony/entry/src/main/ets');
   const work = mkdtempSync(join(tmpdir(), 'acpira-mperf-ohos-'));
   const entry = join(work, 'entry.ts');
@@ -174,6 +174,8 @@ async function buildHarmonyBundle(repoRoot) {
     export * as Wire from ${JSON.stringify(join(etsRoot, 'wire/Wire.ets'))};
     export * as EngineClientMod from ${JSON.stringify(join(etsRoot, 'wire/EngineClient.ets'))};
     export * as AppModelMod from ${JSON.stringify(join(etsRoot, 'store/AppModel.ets'))};
+    export { PairingModel } from ${JSON.stringify(join(etsRoot, 'store/PairingModel.ets'))};
+    export { PairedTransport } from ${JSON.stringify(join(etsRoot, 'remote/PairedTransport.ets'))};
     export * as ThreadMod from ${JSON.stringify(join(etsRoot, 'store/Thread.ets'))};
     export * as LazyMod from ${JSON.stringify(join(etsRoot, 'store/LazyDataSource.ets'))};
     export * as TurnViewsMod from ${JSON.stringify(join(etsRoot, 'components/TurnViews.ets'))};
@@ -264,7 +266,9 @@ class NodeWsTransport {
 
   send(text) {
     this.sentMessages.push(text);
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(text);
+    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(text);
+    return true;
   }
 
   close() {

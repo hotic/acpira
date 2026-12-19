@@ -67,6 +67,8 @@ export interface WebviewMsg {
   // Transcript (transcript agent): a saved plan's Build with its execution model
   planId?: string;
   model?: PlanModelPick;
+  /** `takeOverSession`: move an SSH host-run session onto the directly connected computer */
+  local?: boolean;
   /** Set on actions the engine runs once per id (STAMPED), so a resend on the next wire changes nothing */
   clientId?: string;
 }
@@ -83,6 +85,8 @@ const UNSURE_WINDOW_MS = 45000;
 const WRITTEN_KEPT = 64;
 /** How long helloOk may take before the wire is closed so pairing can dial afresh (matches Android & iOS) */
 export const HELLO_TIMEOUT_MS = 15000;
+/** The first list can be large on a relay. A hello or a successful gateway ping does not guarantee its delivery. */
+const INIT_TIMEOUT_MS = 30000;
 
 export function replayable(message: WebviewMsg): boolean {
   return REPLAYABLE.includes(message.type);
@@ -158,7 +162,7 @@ export interface TransportHandlers {
 export interface EngineTransport {
   start(handlers: TransportHandlers): void;
   send(text: string): boolean;
-  close(): void;
+  close(reason?: string): void;
 }
 
 /**
@@ -266,7 +270,7 @@ export class EngineClient {
   private attached: boolean = false;
   private outbox: WebviewMsg[] = [];
   private ended: boolean = false;
-  private helloTimer: number | undefined = undefined;
+  private handshakeTimer: number | undefined = undefined;
   private readonly helloTimeoutMs: number;
   /** What this wire may not have delivered (`unsent`): stamped actions written lately, and actions posted after its end */
   private written: Written[] = [];
@@ -291,22 +295,9 @@ export class EngineClient {
     this.started = true;
     this.transport.start({
       opened: () => {
-        if (!this.write(this.hello())) {
-          this.end('Failed to send hello');
-          this.transport.close();
-          return;
-        }
-        if (this.helloTimeoutMs > 0) {
-          this.clearHelloTimer();
-          this.helloTimer = setTimeout(() => {
-            this.helloTimer = undefined;
-            if (!this.attached && !this.ended) {
-              hilog.warn(DOMAIN, TAG, 'helloOk timed out after %{public}d ms', this.helloTimeoutMs);
-              this.end(`The engine did not answer the hello within ${Math.round(this.helloTimeoutMs / 1000)} s`);
-              this.transport.close();
-            }
-          }, this.helloTimeoutMs);
-        }
+        if (this.ended) return;
+        this.expect('helloOk', this.helloTimeoutMs);
+        if (!this.write(this.hello())) this.fail('Failed to send hello');
       },
       frame: (value: string) => {
         // Envelopes end at "\n" alone; JSON leaves U+2028 / U+2029 unescaped inside strings, so never split on them
@@ -348,11 +339,14 @@ export class EngineClient {
       }
     }
     const envelope: MessageEnvelope = { type: 'webviewMessage', viewId: this.viewId, message: message };
-    this.write(envelope);
+    if (message.type === 'ready') this.expect('init', INIT_TIMEOUT_MS);
+    if (!this.write(envelope) && message.type === 'ready') {
+      this.fail('Failed to send ready');
+    }
   }
 
   stop(): void {
-    this.clearHelloTimer();
+    this.clearHandshakeTimer();
     this.markEnded();
     this.transport.close();
   }
@@ -381,6 +375,7 @@ export class EngineClient {
   }
 
   private receive(line: string): void {
+    if (this.ended) return;
     let message: SidecarMsg;
     try {
       message = JSON.parse(line) as SidecarMsg;
@@ -391,15 +386,14 @@ export class EngineClient {
     switch (message.type) {
       case 'helloOk': {
         hilog.info(DOMAIN, TAG, 'helloOk');
-        if (this.attached || this.ended) {
+        if (this.attached) {
           return;
         }
-        this.clearHelloTimer();
+        this.clearHandshakeTimer();
         // A phone opens on its list: nothing is selected until a chat is
         const attach: AttachEnvelope = { type: 'attachView', viewId: this.viewId, host: 'sidebar', initial: { empty: true } };
         if (!this.write(attach)) {
-          this.end('Failed to send attachView');
-          this.transport.close();
+          this.fail('Failed to send attachView');
           return;
         }
         this.attached = true;
@@ -408,16 +402,31 @@ export class EngineClient {
         for (const m of queued) {
           this.post(m);
         }
-        this.listener.connected(Array.isArray(message.features) ? message.features : []);
+        if (!this.ended) this.listener.connected(Array.isArray(message.features) ? message.features : []);
         break;
       }
       case 'helloReject':
         hilog.warn(DOMAIN, TAG, 'helloReject %{public}s', message.reason ?? '');
-        this.end(message.reason ?? 'The engine rejected this app');
-        this.transport.close();
+        this.fail(message.reason ?? 'The engine rejected this app');
         break;
       case 'hostMessage':
-        if (message.viewId === this.viewId && isWireObject(message.message) && typeof message.message?.type === 'string') {
+        if (!this.attached || message.viewId !== this.viewId || !isWireObject(message.message) || typeof message.message?.type !== 'string') return;
+        if (message.message.type === 'init') {
+          const state = message.message.state;
+          if (state === undefined || !isWireObject(state) || !Array.isArray(state.agents) || !Array.isArray(state.sessions)) {
+            this.fail('Invalid init: expected agent and session lists');
+            return;
+          }
+          // A ping or a push cannot substitute for the first init the app successfully applied.
+          try {
+            this.listener.host(message.message);
+          } catch (e) {
+            this.fail('Could not apply the engine init');
+            return;
+          }
+          this.clearHandshakeTimer();
+          hilog.info(DOMAIN, TAG, 'init applied');
+        } else {
           this.listener.host(message.message);
         }
         break;
@@ -430,16 +439,30 @@ export class EngineClient {
     return this.transport.send(JSON.stringify(envelope));
   }
 
-  private clearHelloTimer(): void {
-    if (this.helloTimer !== undefined) {
-      clearTimeout(this.helloTimer);
-      this.helloTimer = undefined;
+  private expect(step: string, withinMs: number): void {
+    this.clearHandshakeTimer();
+    if (withinMs <= 0) return;
+    this.handshakeTimer = setTimeout(() => {
+      hilog.warn(DOMAIN, TAG, '%{public}s timed out after %{public}d ms', step, withinMs);
+      this.fail(`No ${step} received from the engine within ${Math.round(withinMs / 1000)} s`);
+    }, withinMs);
+  }
+
+  private clearHandshakeTimer(): void {
+    if (this.handshakeTimer !== undefined) {
+      clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = undefined;
     }
   }
 
+  private fail(reason: string): void {
+    this.end(reason);
+    this.transport.close(reason);
+  }
+
   private end(reason: string | undefined): void {
-    this.clearHelloTimer();
-    if (this.ended && reason === undefined) {
+    this.clearHandshakeTimer();
+    if (this.ended) {
       return;
     }
     this.markEnded();
