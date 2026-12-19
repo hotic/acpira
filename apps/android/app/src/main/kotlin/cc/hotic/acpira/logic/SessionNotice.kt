@@ -1,11 +1,13 @@
 package cc.hotic.acpira.logic
 
+import cc.hotic.acpira.i18n.L10n
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.AgentInfo
 import cc.hotic.acpira.model.AgentTurn
 import cc.hotic.acpira.model.QuestionBlock
 import cc.hotic.acpira.model.SessionStatus
 import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.ViewNote
 
 // apps/ios Chat/SessionNotice.swift (chat/Notice.tsx) and the dock's readers of Chat/Dock.swift: what the session itself
 // is doing when it is not ready, and the open question. Signing in and unlocking the credential store happen on the
@@ -68,10 +70,16 @@ fun noticeState(session: SessionView, agent: AgentInfo?): NoticeState? {
   }
   if (status == SessionStatus.readonly || status == SessionStatus.closed) {
     val readonly = status == SessionStatus.readonly
+    val device = session.runDevice
+    if (readonly && device != null && device.state != "snapshot") {
+      return NoticeState("eye", device.name.ifBlank { t("host.sessionCopyAnother") }, t("session.follow.${device.state}"),
+        primary = if (takeOver) NoticeWay.TakeOver else null)
+    }
+    val noteText = if (readonly) resolveViewNote(session.errorNote, error) else null
     return NoticeState(
       if (readonly) "eye" else "circlePause",
       t(if (readonly) "notice.readonly.title" else "notice.closed.title"),
-      if (readonly) error ?: t("notice.readonly.text") else t("notice.closed.text"),
+      if (readonly) noteText ?: t("notice.readonly.text") else t("notice.closed.text"),
       primary = if (takeOver) NoticeWay.TakeOver else NoticeWay.NewSession,
       others = if (takeOver) listOf(NoticeWay.NewSession) else emptyList(),
     )
@@ -80,6 +88,16 @@ fun noticeState(session: SessionView, agent: AgentInfo?): NoticeState? {
     return NoticeState("triangleAlert", t("notice.takeOver.title"), t("notice.takeOver.text"), detail = error, primary = NoticeWay.TakeOver, showRetry = true)
   }
   return NoticeState("triangleAlert", t("notice.error.title"), error ?: t("notice.error.unknown"), primary = NoticeWay.Restart)
+}
+
+/** Render a structured engine notice in this app's locale, falling back to [fallback] for older hosts or unknown keys. */
+private fun resolveViewNote(note: ViewNote?, fallback: String?): String? {
+  if (note == null) return fallback
+  if (note.key == "host.sessionCopy" && note.params?.get("machine").isNullOrBlank()) {
+    return t("host.sessionCopy", "machine" to t("host.sessionCopyAnother"))
+  }
+  val text = L10n.t(note.key, note.params.orEmpty())
+  return if (text == note.key) fallback else text
 }
 
 /** The question waiting for an answer in the latest agent turn */

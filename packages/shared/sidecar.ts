@@ -58,6 +58,17 @@ export interface ShellEnv {
   projects?: boolean;
 }
 
+// Reverse session subscription over an SSH peer wire. Only the machine that owns the session publishes views.
+export type PeerUpdate =
+  | { kind: 'offer'; sessions: import('./transcript').SessionSummary[]; control: boolean }
+  | { kind: 'view'; id: string; token: number; body: Extract<HostMsg, { type: 'session' | 'sessionPatch' | 'subagent' }> }
+  | { kind: 'result'; seq: number; error?: string | null; queued?: import('./transcript').QueuedPrompt[] };
+export type PeerRequest =
+  | { kind: 'watch' | 'ack' | 'unwatch' }
+  | { kind: 'nodes'; ids: string[] }
+  | { kind: 'action'; seq: number; message: WebviewMsg }
+  | { kind: 'release'; seq: number };
+
 export type ShellMsg =
   | {
     type: 'hello'; protocolVersion: number; requestId: string;
@@ -77,6 +88,7 @@ export type ShellMsg =
   | { type: 'detachView'; viewId: string }
   | { type: 'setSessionList'; viewId: string; scope: SessionListScope }
   | { type: 'webviewMessage'; viewId: string; message: WebviewMsg }
+  | { type: 'sessionFeed'; update: PeerUpdate }
   | { type: 'platformResponse'; requestId: string; result?: unknown; error?: string }
   | { type: 'platformEvent'; event: PlatformEvent }
   // A browser panel wants a loopback dev page through a preview proxy (helloOk.features has 'preview'); answered by
@@ -104,6 +116,7 @@ export type SidecarMsg =
   | { type: 'helloOk'; requestId: string; protocolVersion: number; sidecar: { version: string; pid: number }; sessionsDir: string; features?: string[]; safeMode?: boolean }
   | { type: 'helloReject'; requestId: string; protocolVersion: number; reason: string }
   | { type: 'hostMessage'; viewId: string; message: HostMsg }
+  | { type: 'sessionFollow'; id: string; token: number; request: PeerRequest }
   | { type: 'platformRequest'; requestId?: string; request: PlatformRequest }
   // The proxied address of a previewed page and the token its picker stamps messages with, or why not
   | { type: 'previewOpened'; requestId: string; url?: string; token?: string; error?: string }

@@ -170,6 +170,8 @@ pub struct ConnectionView {
   /// the agent's own `sshLocalAgents` entry; an agent without one follows that setting
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   pub local_agents: BTreeMap<String, bool>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub session_control: bool,
   /// Agents offered by the peer engine for a new session. Empty until its registry arrives.
   #[serde(default)]
   pub launchable_agents: Vec<String>,
@@ -221,6 +223,7 @@ pub enum ConnectionOp {
   SetDisabled { alias: String, disabled: bool },
   /// Whether this machine's model sources go to the host; off takes back what was brought
   SetModels { alias: String, on: bool },
+  SetSessionControl { alias: String, on: bool },
   /// Where `agent` runs in this host's folders (`ConnectionView::local_agents`): on this machine, on the host, or
   /// without `on` as the agent's own setting says
   SetLocalAgent {

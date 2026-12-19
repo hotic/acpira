@@ -198,6 +198,9 @@ function HostDialog({ view, env, projects, agents, settings, on, fresh, onClose 
         </Section>
         {/* Sessions the host runs read the host's own model sources: this computer's are kept there unless turned off */}
         <Section>
+          <Field label={t('connections.sessionControl')} desc={t('connections.sessionControlDesc')}>
+            <Switch checked={!!view.sessionControl} label={t('connections.sessionControl')} onChange={on => connectionOp({ op: 'setSessionControl', alias, on })} />
+          </Field>
           <Field label={t('connections.models')} desc={t('connections.modelsDesc')}>
             <Switch checked={!view.modelsOff} label={t('connections.models')} onChange={on => connectionOp({ op: 'setModels', alias, on })} />
           </Field>

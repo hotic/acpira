@@ -33,7 +33,11 @@ use crate::remote::peer::{PeerHello, PeerLink};
 mod actions;
 mod blobs;
 mod events;
+mod feed;
+mod publisher;
 mod takeover;
+
+pub const FEED_FEATURE: &str = "sessionFeed";
 
 pub(crate) use self::takeover::HandOverOutcome;
 use self::takeover::TakeOverOutcome;
@@ -81,6 +85,8 @@ type RequestWaiters = Vec<(u64, tokio::sync::oneshot::Sender<Value>)>;
 
 #[derive(Default)]
 pub(super) struct Hosts {
+  feeds: parking_lot::Mutex<feed::Feeds>,
+  mirror: parking_lot::RwLock<Weak<crate::remote::host_store::HostMirror>>,
   stopped: std::sync::atomic::AtomicBool,
   runs: parking_lot::Mutex<HashMap<String, Arc<HostRun>>>,
   sub: parking_lot::Mutex<Option<u64>>,
@@ -90,6 +96,7 @@ pub(super) struct Hosts {
 
 pub(super) struct HostRun {
   alias: String,
+  publisher: parking_lot::Mutex<publisher::Publisher>,
   /// Envelopes to the host's engine while it is connected
   out: parking_lot::Mutex<Option<mpsc::UnboundedSender<Value>>>,
   /// Whether it is connected now
@@ -537,6 +544,7 @@ impl SessionManager {
   fn sync_hosts(self: &Arc<Self>, views: &[ConnectionView]) {
     let wanted: Vec<&str> = views.iter().filter(|v| !v.disabled).map(|v| v.alias.as_str()).collect();
     let mut changed = false;
+    let mut removed = Vec::new();
     {
       let mut runs = self.hosts.runs.lock();
       if self.hosts.stopped.load(Ordering::Acquire) {
@@ -550,18 +558,22 @@ impl SessionManager {
           }
           *run.out.lock() = None;
           run.requests.lock().clear();
+          removed.push(run.clone());
           changed = true;
         }
         keep
       });
       for alias in wanted {
-        if runs.contains_key(alias) {
+        let control = views.iter().any(|v| v.alias == alias && v.session_control);
+        if let Some(run) = runs.get(alias) {
+          changed |= run.publisher.lock().set_control(control);
           continue;
         }
         let folders = self.host_folders(alias);
         let items = self.cached_host_list(alias, folders.as_deref());
         let run = Arc::new(HostRun {
           alias: alias.to_owned(),
+          publisher: parking_lot::Mutex::new(publisher::Publisher::new(control)),
           out: Default::default(),
           up: tokio::sync::watch::Sender::new(false),
           items: parking_lot::Mutex::new(items),
@@ -587,6 +599,8 @@ impl SessionManager {
         changed = true;
       }
     }
+    // Manually disabling a host aborts the driver before its normal disconnect path runs.
+    for run in removed { self.host_views_disconnected(&run); }
     if changed {
       self.emit_sessions();
     }
@@ -765,7 +779,7 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
       // forget it): unknown until this link's hello
       connections.forget_engine_features(&run.alias);
       let client = connections.follow(&run.alias, CONNECT_WAIT).await?;
-      let link = PeerLink::connect(&client, None, PeerHello { version: acpira_shared::version::VERSION, capabilities: caps, host_language: "en" }).await?;
+      let link = PeerLink::connect(&client, None, PeerHello { version: acpira_shared::version::VERSION, capabilities: caps, host_language: crate::i18n::host_locale().tag() }).await?;
       Ok((link, client))
     }
     .await;
@@ -791,6 +805,9 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
           run.open_view(LIST_VIEW, json!({ "sessionList": SessionListScope { folders: folders.clone(), ids: vec![] } }));
         }
         run.up.send_replace(true);
+        if run.has_feature(FEED_FEATURE) && let Some(m) = weak.upgrade() {
+          m.offer_sessions(&m.own_live());
+        }
         // Back after a drop: the sessions shown here get their views again, whole first
         let reopen: Vec<(String, String)> = {
           let mut shown = run.shown.lock();
@@ -816,6 +833,10 @@ async fn drive(weak: Weak<SessionManager>, run: Arc<HostRun>) {
           }
         }
         run.up.send_replace(false);
+        run.publisher.lock().clear();
+        if let Some(m) = weak.upgrade() {
+          m.host_views_disconnected(&run);
+        }
         connections.set_launchable_agents(&run.alias, vec![]);
         *run.out.lock() = None;
         run.requests.lock().clear();

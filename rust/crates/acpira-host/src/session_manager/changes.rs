@@ -147,7 +147,7 @@ impl SessionManager {
       snap.last_stop,
       Some(TurnStop::EndTurn | TurnStop::MaxTokens | TurnStop::MaxTurnRequests | TurnStop::Refusal)
     );
-    let marked_unread = if idle_edge && finished_reply && self.viewers_on(id, None).is_empty() && !self.bus.watching(id) {
+    let marked_unread = if idle_edge && finished_reply && self.viewers_on(id, None).is_empty() && !self.bus.watching(id) && !self.ssh_watching(&s) {
       self.mark_unread(id);
       true
     } else {

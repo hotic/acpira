@@ -29,6 +29,7 @@ struct RunLocation: Equatable, Sendable {
     case sshLocal(host: String)
     /// SSH folder whose engine and tools run on the SSH host `host`
     case sshRemote(host: String)
+    case shared(host: String?, state: String)
   }
 
   let kind: Kind
@@ -57,6 +58,12 @@ struct RunLocation: Equatable, Sendable {
       } else {
         t("session.runLocation.localHint", ["host": host])
       }
+    case .shared(let host, let state):
+      if let host, state == "live" || state == "control" {
+        t("session.runLocation.machineLocalHint", ["machine": engine, "host": host]) + t("common.metaSep") + t("session.follow.\(state)")
+      } else {
+        engine + t("common.metaSep") + t("session.follow.\(state)")
+      }
     case .sshRemote(let host):
       t("session.runLocation.remoteHint", ["host": host])
     }
@@ -82,11 +89,16 @@ struct RunLocation: Equatable, Sendable {
   /// Resolves the run location for a session view or summary. Returns nil only for ordinary non-SSH sessions when no
   /// paired computer is known (demo or development engine).
   static func resolve(cwd: String, remoteRun: Bool, agent: AgentId, agents: [AgentInfo],
-                      computerName: String?, computerModel: String?) -> RunLocation?
+                      computerName: String?, computerModel: String?, runDevice: RunDevice? = nil) -> RunLocation?
   {
     let host = RemoteFolder.parse(cwd)?.alias
     let name = computerName.flatMap { $0.isEmpty ? nil : $0 }
     let machineSymbol = name != nil ? computerSymbol(computerModel) : "laptopcomputer"
+    if let device = runDevice {
+      let canTakeOver = remoteRun && host != nil && device.state != "disconnected" && agents.contains { $0.id == agent && canRunHere($0) }
+      return RunLocation(kind: .shared(host: host, state: device.state), engineName: device.name.isEmpty ? t("host.sessionCopyAnother") : device.name,
+                         symbol: "laptopcomputer", via: name, viaSymbol: machineSymbol, canTakeOverLocal: canTakeOver)
+    }
     if let host {
       if remoteRun {
         let canTakeOver = agents.contains { $0.id == agent && canRunHere($0) }
@@ -102,9 +114,9 @@ struct RunLocation: Equatable, Sendable {
   }
 
   static func resolve(cwd: String, remoteRun: Bool, agent: AgentId, agents: [AgentInfo],
-                      computer: PairedComputer?) -> RunLocation?
+                      computer: PairedComputer?, runDevice: RunDevice? = nil) -> RunLocation?
   {
     resolve(cwd: cwd, remoteRun: remoteRun, agent: agent, agents: agents,
-            computerName: computer?.name, computerModel: computer?.model)
+            computerName: computer?.name, computerModel: computer?.model, runDevice: runDevice)
   }
 }

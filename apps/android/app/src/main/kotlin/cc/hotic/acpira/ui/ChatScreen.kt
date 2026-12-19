@@ -194,6 +194,7 @@ fun ChatScreen(model: AppModel, id: String) {
   val runLocation = resolveRunLocation(
     cwd = view?.cwd ?: summary?.cwd.orEmpty(),
     remoteRun = view?.remoteAuth != null || (view == null && summary?.remoteRun == true),
+    runDevice = view?.runDevice,
     agent = agent,
     agents = model.agents,
     computerName = connectedComputer?.name,
@@ -464,7 +465,7 @@ fun ChatScreen(model: AppModel, id: String) {
           ChatMenuButton(
             model, id,
             ChatEntries(
-              account = { model.openAccount(id) }.takeIf { hasAccountMenu(info) },
+              account = { model.openAccount(id) }.takeIf { view?.runDevice == null && hasAccountMenu(info) },
               changes = { model.push(Screen.Changes(id)) }.takeIf { !view?.cwd.isNullOrEmpty() },
               subagents = { model.push(Screen.Subagents(id)) }.takeIf { helpers.isNotEmpty() },
               subagentCounts = countsLabel(helpers),

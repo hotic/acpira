@@ -1065,11 +1065,13 @@ export function App() {
       agentInstall={shellAgentInstall}
       installingAgent={shellInstallingAgent}
       remoteAuth={!!session?.remoteAuth}
+      runDevice={session?.runDevice ?? (session?.standbyCopy ? { name: session.errorNote?.params?.machine ?? '', state: 'snapshot' } : undefined)}
       hostAgents={session?.remoteAuth?.agents}
       hidden={hidden}
       title={session?.title ?? t('session.untitled')}
       status={session?.status ?? 'starting'}
       error={session?.error}
+      errorNote={session?.errorNote}
       canTakeOver={session?.canTakeOver}
       authMethods={session?.authMethods}
       turns={session?.turns ?? EMPTY_TURNS}

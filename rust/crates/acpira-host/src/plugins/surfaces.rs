@@ -473,6 +473,7 @@ impl PluginSurfaces {
           cwd: String::new(),
           status: SessionStatus::Ready,
           error: None,
+          error_note: None,
           can_take_over: false,
           auth_methods: None,
           turns: Vec::new(),
@@ -494,6 +495,7 @@ impl PluginSurfaces {
           forked_from: None,
           plugin_view: None,
           standby_copy: false,
+          run_device: None,
           created_at: now.clone(),
           updated_at: now.clone(),
         };

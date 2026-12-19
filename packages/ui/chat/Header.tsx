@@ -1,6 +1,6 @@
 import { memo, useState, type ReactElement, type ReactNode } from 'react';
 import { Ellipsis, History, Laptop, LockKeyhole, LogIn, PanelLeft, PanelRight, Plus, Server, Settings2, UserRound } from 'lucide-react';
-import type { AccountInfo, AgentInfo, SessionCategories, SessionSummary } from '@acpira/shared/transcript';
+import type { AccountInfo, AgentInfo, SessionCategories, SessionSummary, SessionView } from '@acpira/shared/transcript';
 import type { PluginSessionView } from '@acpira/shared/plugins';
 import type { NativeSessionsState } from '@acpira/shared/protocol';
 import type { SessionScope } from '@acpira/shared/settings';
@@ -39,6 +39,7 @@ export interface HeaderProps {
   accountId?: string;
   activeSessionId?: string;
   remoteAuth?: boolean;
+  runDevice?: SessionView['runDevice'];
   // Active SSH host session whose agent can run locally: offers "Take over on this computer" in the header pill and "…" menu
   canTakeOverLocal?: boolean;
   // Active session has at least one forkable reply: offers "Fork" in the header "…" menu
@@ -79,14 +80,14 @@ export interface HeaderProps {
 // A narrow session panel gets a drawer toggle; collapsed navigation uses the history popover.
 // The person icon is the account layer's home (login state, switching, adding) for the current agent only; agents without accounts have no person icon.
 // The plus menu lists the enabled agents in the configured order (acpira.agentOrder / acpira.disabledAgents)
-export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
+export const Header = memo(function Header({ title, sessions, activeSession, categories, agent, agents, accounts, accountId, activeSessionId, remoteAuth, runDevice, canTakeOverLocal, canFork, workspace, sessionScope, nativeSessions, on, onToggleDrawer, onOpenSettings, drawerOpen, sessionPanel = 'hidden', sessionPanelDocked = false, sessionNav = false, gearDocked = sessionNav, cwd, placeName, projectPick, onNewIn, narrow, pluginView }: HeaderProps) {
   useLocale();
   const desktop = useDesktop();
   const narrowDesk = desktop && !!narrow;
   const accountPieces = usePluginPieces('account.rows');
-  const nativeAccounts = hasAccountMenu(agent);
+  const nativeAccounts = !runDevice && hasAccountMenu(agent);
   // Plugin agents use their plugin id. A read-only panel needs neither stored nor CLI-owned accounts.
-  const pluginAccounts = !remoteAuth && accountPieces.some(p => p.plugin === agent.id);
+  const pluginAccounts = !runDevice && !remoteAuth && accountPieces.some(p => p.plugin === agent.id);
   const [accountOpen, setAccountOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const account = accounts?.find(a => a.id === accountId);
@@ -160,39 +161,46 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
     return rows;
   };
   const activeSummary = activeSession ?? (activeSessionId ? sessions.find(s => s.id === activeSessionId) : undefined);
-  // SSH sessions show where the engine runs ("This computer" vs the host alias), matching the settings scope badge
+  // A standby copy comes via the workspace host, but its agent belongs to the device that published it.
   const remoteHost = cwd ? parseRemoteFolder(cwd)?.alias : undefined;
   const takeOverHere = canTakeOverLocal && activeSessionId && on.takeOverLocal
     ? () => on.takeOverLocal!(activeSessionId)
     : undefined;
-  const locationBadge = !pluginView && !projectPick && activeSessionId && remoteHost ? (
-    remoteAuth ? (
+  const machine = runDevice ? runDevice.name || t('host.sessionCopyAnother') : remoteHost ?? '';
+  const location = runDevice ? 'peer' : 'remote';
+  const live = runDevice?.state === 'live' || runDevice?.state === 'control';
+  const locationHint = runDevice
+    ? [live && remoteHost ? t('session.runLocation.machineLocalHint', { machine, host: remoteHost }) : machine, t(`session.follow.${runDevice.state}`)].join(t('common.metaSep'))
+    : t('session.runLocation.remoteHint', { host: machine });
+  const LocationIcon = runDevice ? Laptop : Server;
+  const locationBadge = !pluginView && !projectPick && activeSessionId && machine ? (
+    remoteAuth || runDevice ? (
       takeOverHere ? (
         <DropdownMenu.Root>
           <DropdownMenu.Trigger
             render={
-              <QuietBadgeButton data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
-                icon={<Server className="size-3 shrink-0" strokeWidth={1.5} />}
-                className="cursor-pointer transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1">
-                {remoteHost}
+              <QuietBadgeButton data-run-location={location} title={locationHint}
+                icon={<LocationIcon className="size-3 shrink-0" strokeWidth={1.5} />}
+                className="max-w-1/2 cursor-pointer transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1 [&>span]:truncate">
+                {machine}
               </QuietBadgeButton>
             }
           />
           <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="start" width="md"><DropdownMenu.Popup>
-            <PanelHeader>{t('session.runLocation.remoteHint', { host: remoteHost })}</PanelHeader>
+            <PanelHeader>{locationHint}</PanelHeader>
             <DropdownMenu.Item onClick={takeOverHere}>
               <OptionContent icon={<Laptop strokeWidth={1.5} />}>{t('session.takeOverLocal')}</OptionContent>
             </DropdownMenu.Item>
           </DropdownMenu.Popup></DropdownMenu.Positioner></DropdownMenu.Portal>
         </DropdownMenu.Root>
       ) : (
-        <QuietBadge data-run-location="remote" title={t('session.runLocation.remoteHint', { host: remoteHost })}
-          icon={<Server className="size-3 shrink-0" strokeWidth={1.5} />}>
-          {remoteHost}
+        <QuietBadge data-run-location={location} title={locationHint} className="max-w-1/2 [&>span]:truncate"
+          icon={<LocationIcon className="size-3 shrink-0" strokeWidth={1.5} />}>
+          {machine}
         </QuietBadge>
       )
     ) : (
-      <QuietBadge data-run-location="local" title={t('session.runLocation.localHint', { host: remoteHost })}
+      <QuietBadge data-run-location="local" title={t('session.runLocation.localHint', { host: machine })}
         icon={<Laptop className="size-3 shrink-0" strokeWidth={1.5} />}>
         {t('session.runLocation.local')}
       </QuietBadge>
@@ -222,6 +230,7 @@ export const Header = memo(function Header({ title, sessions, activeSession, cat
           {viewLead}
           <span className="min-w-0 truncate text-2 font-medium text-fg-strong">{title}</span>
           {projectPick}
+          {runDevice && locationBadge}
         </span>
         : desktop && cwd
         ? <span className="flex min-w-0 flex-1 items-center gap-gap">

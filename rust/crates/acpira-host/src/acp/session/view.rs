@@ -398,6 +398,7 @@ impl AcpSession {
       cwd: &self.cwd,
       status: c.status,
       error: c.error.as_deref(),
+      error_note: c.error_note.as_ref(),
       can_take_over: (c.status == SessionStatus::Error && c.lock_holder.is_some()) || (c.status == SessionStatus::Readonly && c.elsewhere),
       auth_methods: c.auth_methods.as_deref(),
       turns: &[],
@@ -421,6 +422,7 @@ impl AcpSession {
         agent: f.agent.clone(),
       }),
       standby_copy: c.standby_copy,
+      run_device: self.copy_owner.as_ref().map(|o| RunDevice { name: o.name.clone(), state: "snapshot".into() }),
       created_at: &self.created_at,
       updated_at: &c.updated_at,
     };
@@ -583,6 +585,8 @@ struct ViewRef<'a> {
   status: SessionStatus,
   #[serde(skip_serializing_if = "Option::is_none")]
   error: Option<&'a str>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  error_note: Option<&'a ViewNote>,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   can_take_over: bool,
   #[serde(skip_serializing_if = "Option::is_none")]
@@ -616,6 +620,8 @@ struct ViewRef<'a> {
   forked_from: Option<ForkOrigin>,
   #[serde(skip_serializing_if = "std::ops::Not::not")]
   standby_copy: bool,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  run_device: Option<RunDevice>,
   created_at: &'a str,
   updated_at: &'a str,
 }

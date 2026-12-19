@@ -135,6 +135,14 @@ impl SessionManager {
       }
     }
     let _guard = YieldGuard(&self.yielding, id.to_owned());
+    let mut released = None;
+    if self.live(id).is_none() && let Some(saved) = self.deps.store.load(id).await {
+      match self.release_feed(&saved, force).await {
+        Ok(Some(queue)) => released = Some((saved.copy_of.map(|o| o.machine), queue)),
+        Ok(None) => {}
+        Err(e) => return HandOverOutcome::Error(e.to_string()),
+      }
+    }
     let pin = match self.leases.claim(id) {
       crate::store::session_lease::Claim::Held(pin) => pin,
       crate::store::session_lease::Claim::Elsewhere => return HandOverOutcome::Error(t("host.sessionBusyElsewhere")),
@@ -191,7 +199,11 @@ impl SessionManager {
     self.apply_copy_picks(&mut record);
 
     // Drain queued prompts from the live session or any stalled promotion so the new owner sends them seamlessly
-    let mut queued = Vec::new();
+    let mut queued = match released {
+      Some((owner, queue)) if owner.as_ref() == record.copy_of.as_ref().map(|o| &o.machine) => queue,
+      Some(_) => return HandOverOutcome::Error(t("host.sessionBusyElsewhere")),
+      None => Vec::new(),
+    };
     if let Some(s) = &live {
       let _ = s.release_holds_and_take(None);
       queued.extend(queued_prompts_of(s.take_stall().queue));
@@ -225,6 +237,7 @@ impl SessionManager {
       st.copy_picks.remove(id);
       st.mirrors.remove(id);
     }
+    self.sync_feed(id);
     if let Err(e) = self.deps.store.write_standby_copy(&standby).await {
       return HandOverOutcome::Error(e.to_string());
     }
@@ -243,7 +256,7 @@ impl SessionManager {
     self.emit_sessions();
     // Keep any remaining local or other-peer viewers following the new owner's updates
     if !self.viewers_on(id, None).is_empty() {
-      self.start_mirror(id, standby, String::new(), false);
+      self.start_mirror(id, standby, None, false);
     }
     HandOverOutcome::Done { record: record_json, queued }
   }

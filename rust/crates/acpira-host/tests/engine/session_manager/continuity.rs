@@ -218,6 +218,7 @@ async fn a_copy_whose_owner_still_works_on_it_is_read_only_until_taken_over() {
   let shown = m.active().unwrap();
   assert_eq!((&shown["status"], &shown["canTakeOver"]), (&json!("readonly"), &json!(true)), "{shown}");
   assert!(shown["error"].as_str().unwrap_or_default().contains("Laptop"), "{shown}");
+  assert_eq!(shown["errorNote"], json!({ "key": "host.sessionCopy", "params": { "machine": "Laptop" } }), "{shown}");
 
   m.handle(json!({ "type": "send", "text": "do not start beside the owner" })).await;
   m.handle(json!({ "type": "renameSession", "id": record.id, "title": "Claimed here" })).await;

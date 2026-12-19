@@ -17,6 +17,7 @@ impl SessionManager {
   /// One envelope from a host's engine
   pub(super) fn on_host_envelope(self: &Arc<Self>, run: &Arc<HostRun>, env: Value) {
     match env.get("type").and_then(Value::as_str) {
+      Some("sessionFollow") if run.has_feature(super::FEED_FEATURE) => self.on_follow(run, env),
       Some("hostMessage") => {
         let view_id = env.get("viewId").and_then(Value::as_str).unwrap_or("").to_owned();
         let msg = env.get("message").cloned().unwrap_or(Value::Null);
@@ -650,6 +651,7 @@ mod tests {
   fn dummy_run() -> HostRun {
     HostRun {
       alias: "example-host".into(),
+      publisher: Default::default(),
       out: Default::default(),
       up: tokio::sync::watch::Sender::new(true),
       items: Default::default(),

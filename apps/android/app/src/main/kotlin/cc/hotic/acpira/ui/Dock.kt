@@ -123,6 +123,7 @@ import cc.hotic.acpira.logic.noticeState
 import cc.hotic.acpira.logic.openQuestion
 import cc.hotic.acpira.logic.shortStop
 import cc.hotic.acpira.model.AgentTurn
+import cc.hotic.acpira.model.SessionStatus
 import cc.hotic.acpira.model.GoalAction
 import cc.hotic.acpira.model.GoalBlock
 import cc.hotic.acpira.model.GoalStatus
@@ -184,6 +185,7 @@ val LocalCanStopCommands = androidx.compose.runtime.compositionLocalOf { false }
  */
 @Composable
 fun Dock(model: AppModel, id: String, session: SessionView, editing: cc.hotic.acpira.model.UserTurn?, composer: @Composable () -> Unit) {
+  val watching = session.status == SessionStatus.readonly && session.runDevice != null
   val question = remember(session.turns.lastOrNull()) { openQuestion(session) }
   val alertTurn = remember(session.turns.lastOrNull(), session.running, session.status) { shortStop(session) }
   // The ✕ keeps the transcript row and drops the card, for this many turns (the session's count: loading the earlier
@@ -193,7 +195,7 @@ fun Dock(model: AppModel, id: String, session: SessionView, editing: cc.hotic.ac
   // The composer's own top inset is the gap between the last card and its bar
   Column {
     Column(Modifier.padding(horizontal = Metrics.pad), verticalArrangement = Arrangement.spacedBy(Metrics.dockGap)) {
-      if (question != null) {
+      if (!watching && question != null) {
         androidx.compose.runtime.key(question.id) {
           QuestionCard(question) { answers, skipped -> model.answer(id, question.id, answers, skipped) }
         }
@@ -219,10 +221,10 @@ fun Dock(model: AppModel, id: String, session: SessionView, editing: cc.hotic.ac
         }
       }
       // While a sent prompt is being rewritten, the same composer (so focus holds) edits it
-      if (editing != null) EditingBar(editing) { model.cancelEdit(id) }
+      if (!watching && editing != null) EditingBar(editing) { model.cancelEdit(id) }
     }
     // The composer pads itself to the screen's edges
-    composer()
+    if (!watching) composer()
   }
 }
 

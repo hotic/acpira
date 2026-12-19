@@ -210,6 +210,7 @@ impl AcpSession {
     let next = {
       let mut c = self.core.lock();
       if c.status != SessionStatus::Ready
+        || self.handing_off.load(std::sync::atomic::Ordering::Acquire)
         || c.phase.running
         || c.phase.edit_waiting
         || c.switching

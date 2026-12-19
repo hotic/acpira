@@ -172,7 +172,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // Rounds Acpira summoned work on after the lead's turn ended; the user's stop still cancels them (`cancel_turn`),
   // so the composer keeps its stop while one runs. Native children are left out: their CLI may not take a stop
   const relayLive = !!p.subagents?.some(s => s.harness && s.state === 'running' && !s.cancelRequested);
-  const stoppable = p.running || relayLive;
+  const watching = !!p.runDevice && p.status === 'readonly';
+  const stoppable = !watching && (p.running || relayLive);
   const sidekickLive = !!p.subagents?.some(s => isSidekick(s) && s.state === 'running');
   const sidekickModels = useMemoSidekickModels(p.controls.options, p.agent.id);
   const {
@@ -327,7 +328,12 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // locally with the same id, even when `sshLocalAgents` is already on for new sessions.
   const localCapableHere = Boolean(p.remoteAuth && p.cwd && parseRemoteFolder(p.cwd) && p.agents.some(a => a.id === p.agent.id && canRunHere(a)));
   const canOfferRunHere = Boolean(on.runHere && localCapableHere);
-  const canTakeOverLocal = Boolean(on.takeOverLocal && localCapableHere && p.activeSessionId);
+  const canTakeOverLocal = Boolean(on.takeOverLocal && localCapableHere && p.activeSessionId && p.runDevice?.state !== 'disconnected');
+  const takeOver = useMemo(() => {
+    if (!p.canTakeOver) return undefined;
+    const id = p.activeSessionId;
+    return p.runDevice && canTakeOverLocal && id ? () => on.takeOverLocal!(id) : on.takeOver;
+  }, [p.canTakeOver, p.activeSessionId, p.runDevice, canTakeOverLocal, on.takeOverLocal, on.takeOver]);
   const runHere = useMemo(() => {
     if (!canOfferRunHere || !on.runHere || !p.cwd) return undefined;
     const cwd = p.cwd;
@@ -495,7 +501,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     state: {
       sessions: p.sessions, categories: p.categories, activeSessionId: p.activeSessionId, pendingSessionId: p.pendingSessionId,
       workspace: p.workspace, sessionScope: p.sessionScope, chats: p.chats,
-      running: p.running, stoppable, turns: p.turns, subagents: p.subagents, hasQuestion: !!question,
+      running: !watching && p.running, stoppable, turns: p.turns, subagents: p.subagents, hasQuestion: !!question,
       dismissInspector: overlayInspect, chatFindOpen: !!chatFind,
       selectSession: (id: string) => { on.selectSession(id); closeDrawer(); },
       archiveSession: handlers.archiveSession,
@@ -592,7 +598,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // Stable across stream pushes (every prompt card subscribes); the composer props go through their own context to the open editor
   // A held prompt or a staging preview adds a turn the engine cannot edit yet. Once the agent turn opens, an edit
   // can stop it and replace the prompt as usual.
-  const editable = !isPluginView && !composerProps.disabled && (!held.running || (p.running && p.turns.at(-1)?.role !== 'user'));
+  const editable = !isPluginView && p.runDevice?.state !== 'control' && !composerProps.disabled && (!held.running || (p.running && p.turns.at(-1)?.role !== 'user'));
   // Drop stale editor state on the exact frame a replacement turn lands (e.g. sessionPatch arriving before editTurnResult)
   const editingTurn = editing && editing.sessionId === p.activeSessionId ? held.turns[editing.index - turnOffset] : undefined;
   const activeEditing = editing && editingTurn?.role === 'user' && editingTurn.id === editing.turnId ? editing.index : undefined;
@@ -625,8 +631,8 @@ export const Shell = memo(function Shell(p: ShellProps) {
   const skillDescription = useMemo(() => skillDescriptions(p.commands), [p.commands]);
   const goalAction = useMemo(() => p.activeSessionId && on.goal
     ? (action: GoalAction) => on.goal!(p.activeSessionId!, action) : undefined, [p.activeSessionId, on.goal]);
-  const stopAsyncTask = useMemo(() => p.activeSessionId && on.stopAsyncTask
-    ? (taskId: string) => on.stopAsyncTask!(p.activeSessionId!, taskId) : undefined, [p.activeSessionId, on.stopAsyncTask]);
+  const stopAsyncTask = useMemo(() => !watching && p.activeSessionId && on.stopAsyncTask
+    ? (taskId: string) => on.stopAsyncTask!(p.activeSessionId!, taskId) : undefined, [watching, p.activeSessionId, on.stopAsyncTask]);
   const stopCommand = useMemo(() => p.activeSessionId && p.canStopCommands && on.stopCommand
     ? (toolCallId: string) => on.stopCommand!(p.activeSessionId!, toolCallId) : undefined, [p.activeSessionId, p.canStopCommands, on.stopCommand]);
   // Diff sources of the session on screen; the inspector's diffs are looked up in the inspected subagent's transcript,
@@ -819,6 +825,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               accounts={p.accounts}
               accountId={p.accountId}
               remoteAuth={p.remoteAuth}
+              runDevice={p.runDevice}
               canTakeOverLocal={canTakeOverLocal}
               canFork={!isPluginView && !!on.forkSession && (!!p.earlier || hasForkableTurn(held.turns, held.running))}
               activeSessionId={p.activeSessionId}
@@ -909,7 +916,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 <DockStack className={cn(wide && a.composer === 'island' && 'mx-auto w-full max-w-[calc(var(--chat-w)+2*var(--page))]')} data-start-dock={desktop || undefined}>
                   {/* Pick who answers before handling that agent's notice. Keep it mounted across empty-session switches. */}
                   {start.mounted && <StartPicker open={start.shown} agents={startAgents} current={p.agent.id} onPick={agent => startOver(agent)} />}
-                  {question && on.answer && questionKey && <Questions key={questionKey} draftKey={questionKey} block={question} subtitle={questionSubtitle}
+                  {!watching && question && on.answer && questionKey && <Questions key={questionKey} draftKey={questionKey} block={question} subtitle={questionSubtitle}
                     onAnswer={(blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images)} />}
                   {alertTurn && (
                     <Alert
@@ -922,27 +929,27 @@ export const Shell = memo(function Shell(p: ShellProps) {
                     />
                   )}
                   {!isPluginView && <MemoNotice
-                    status={p.status} error={p.error} agent={p.agent} authMethods={p.authMethods}
+                    status={p.status} error={p.error} errorNote={p.errorNote} runDevice={p.runDevice} agent={p.agent} authMethods={p.authMethods}
                     accounts={noticeAccounts} accountId={p.accountId}
                     accountAction={p.accountAction} remoteAuth={p.remoteAuth} remoteHost={remoteHost} install={p.agentInstall} installingAgent={p.installingAgent}
                     onLogin={on.login} onRetry={on.retry} onNewSession={onNoticeNewSession}
                     onSelectAccount={on.selectAccount} onAddAccount={onNoticeAddAccount}
                     onAddAccountKey={onNoticeAddAccountKey}
                     onUnlock={onNoticeUnlock}
-                    onTakeOver={p.canTakeOver ? on.takeOver : undefined}
+                    onTakeOver={takeOver}
                     onRunHere={runHere}
                     onInstall={installHere}
                     onCancelInstall={cancelInstallHere}
                     onInstallInTerminal={installTerminalHere}
                     onOpenExternal={on.openExternal}
                   />}
-                  {held.queued?.length && p.activeSessionId
+                  {!watching && held.queued?.length && p.activeSessionId
                     ? <MemoQueue key={`queue:${p.activeSessionId}`} items={held.queued} composer={composerProps} blobUrl={blobUrl} on={queueHandlers} />
                     : null}
                   {/* Sibling keys include the component role; duplicate session-only keys leave stale queue rows after reconciliation. */}
                   {/* The sidekick is the lead's own second hand: the model chip lights its half while it works, and only
                       summoned helpers count towards the graph's entry */}
-                  {isPluginView
+                  {watching ? null : isPluginView
                     ? (pluginComposer
                       ? <Composer resetKey={p.activeSessionId} {...composerProps} draftKey={p.activeSessionId} sessionId={p.activeSessionId} main shareSelection={false}
                           sidekickLive={false} promptHistory={recalledPrompts} toolbarStart={false} />
@@ -963,9 +970,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   node={inspectNode}
                   transcript={inspectTranscript}
                   onClose={() => setInspect(undefined)}
-                  onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
+                  onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
                   onPermission={onPermission}
-                  question={inspectNode.question}
+                  question={watching ? undefined : inspectNode.question}
                   questionKey={inspectNode.question && questionDraftKey(p.activeSessionId, inspectNode.question.id, inspectNode.id)}
                   onAnswer={on.answer ? (blockId, answers, skip, images) => on.answer!(p.activeSessionId!, blockId, answers, skip, images) : undefined}
                   wide={wide}
@@ -993,7 +1000,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 node={inspectNode}
                 transcript={inspectTranscript}
                 onClose={() => setInspect(undefined)}
-                onCancel={inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
+                onCancel={!watching && inspectNode.controls.cancel && on.cancelSubagent ? () => on.cancelSubagent!(p.activeSessionId!, inspectNode.id) : undefined}
                 onPermission={onPermission}
                 wide={wide}
                 blobUrl={blobUrl}

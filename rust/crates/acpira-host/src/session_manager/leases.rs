@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
+use acpira_shared::transcript::ViewNote;
+
+use super::open::{copy_running_note, render_view_note};
 use super::{FIRST_PUSH_GRACE, MIRROR_POLL, PUSH_QUANTUM, RECORD_HOLD_WAIT, SessionManager, TAKEOVER_POLL, TAKEOVER_WAIT, YIELD_SETTLE};
 use crate::acp::session::{AcpSession, SessionDeps, SessionPolicy};
 use crate::i18n::{t, tp};
@@ -95,7 +98,9 @@ impl SessionManager {
 
   /// The session's `claim` hook: the lease for a turn about to start
   pub(super) fn claim_turn(&self, id: &str) -> Result<u64, String> {
-    if self.yielding.lock().contains(id) || self.state.lock().deleting.contains_key(id) {
+    if self.yielding.lock().contains(id) || self.state.lock().deleting.contains_key(id)
+      || self.live(id).is_some_and(|s| s.handing_off.load(std::sync::atomic::Ordering::Acquire))
+    {
       return Err(t("host.sessionBusyElsewhere"));
     }
     match self.leases.claim(id) {
@@ -215,7 +220,7 @@ impl SessionManager {
     self.forget(id);
     // The copy goes up before the lease goes, so the viewers never see the session vanish
     if !self.viewers_on(id, None).is_empty() {
-      self.start_mirror(id, record, t("host.sessionTakenOver"), true);
+      self.start_mirror(id, record, Some(ViewNote::plain("host.sessionTakenOver")), true);
     }
     self.sync_leases();
     self.emit_sessions();
@@ -344,7 +349,7 @@ impl SessionManager {
   /// A standby view of a foreign copy, with the failure and queued prompts of a promotion that stalled on it
   pub(super) fn standby_copy(&self, record: SessionRecord, epoch: u64) -> Arc<AcpSession> {
     let stall = self.state.lock().stalled_copies.get(&record.id).map(|(_, s)| s.clone());
-    let running = super::open::copy_running_note(&record);
+    let running = copy_running_note(&record).map(|note| (render_view_note(&note), note));
     let copy = AcpSession::standby(record, self.mirror_deps(), self.next_mirror_rev(), epoch, running);
     if let Some(stall) = stall {
       copy.show_stall(&stall);
@@ -354,19 +359,21 @@ impl SessionManager {
 
   /// Show `record` read-only to the viewers on `id` and poll: the copy follows the record the other engine keeps saving,
   /// and once its lease comes free the session opens here like any other (the viewers re-select it)
-  pub(super) fn start_mirror(self: &Arc<Self>, id: &str, record: SessionRecord, note: String, elsewhere: bool) {
+  pub(super) fn start_mirror(self: &Arc<Self>, id: &str, record: SessionRecord, note: Option<ViewNote>, elsewhere: bool) {
     // One epoch for this copy and every copy the poll below makes: their revs grow, so a viewer is patched between them
     let epoch = crate::acp::session::next_view_epoch();
     let standby = self.state.lock().copies.contains(id);
+    let text = note.as_ref().map(render_view_note).unwrap_or_default();
     let mirror = if standby {
       self.standby_copy(record, epoch)
     } else {
-      AcpSession::mirror(record, self.mirror_deps(), note.clone(), self.next_mirror_rev(), elsewhere, epoch)
+      AcpSession::mirror(record, self.mirror_deps(), text.clone(), note.clone(), self.next_mirror_rev(), elsewhere, epoch)
     };
     let fresh = self.state.lock().mirrors.insert(id.to_owned(), mirror.clone()).is_none();
-    self.log(&format!("session {id}: lease not taken, mirroring its record ({note})"));
+    self.log(&format!("session {id}: lease not taken, mirroring its record ({text})"));
+    let following = standby && self.sync_feed(id);
     // Held by an engine that may push its view: the record copy waits for that view a moment (`FIRST_PUSH_GRACE`)
-    let await_push = fresh && elsewhere && self.bus.connected();
+    let await_push = fresh && (following || (elsewhere && self.bus.connected()));
     if !await_push {
       self.emit_session(&mirror);
     }
@@ -451,13 +458,13 @@ impl SessionManager {
             && m.deps.accounts.as_ref().is_some_and(|a| a.credentials_locked(&agent))
           {
             let name = m.registry().try_get(&agent).map(|a| a.name.clone()).unwrap_or(agent);
-            let locked = tp("notice.locked.title", &[("agent", &name)]);
-            if note != locked {
-              note = locked;
+            let locked = ViewNote::with_params("notice.locked.title", [("agent", name)]);
+            if note.as_ref() != Some(&locked) {
+              note = Some(locked.clone());
               // The owner's last pushed view would otherwise stay on screen, still ready. Subscribed on, so an engine
               // that takes the session later is shown live again
               m.state.lock().remote.remove(&id);
-              m.renote_mirror(&id, &note, elsewhere, epoch);
+              m.renote_mirror(&id, Some(locked), elsewhere, epoch);
             }
             continue;
           }
@@ -508,7 +515,8 @@ impl SessionManager {
           let copy = if standby {
             m.standby_copy(record, epoch)
           } else {
-            AcpSession::mirror(record, m.mirror_deps(), note.clone(), m.next_mirror_rev(), elsewhere, epoch)
+            let text = note.as_ref().map(render_view_note).unwrap_or_default();
+            AcpSession::mirror(record, m.mirror_deps(), text, note.clone(), m.next_mirror_rev(), elsewhere, epoch)
           };
           let current = {
             let mut st = m.state.lock();
@@ -524,6 +532,7 @@ impl SessionManager {
             m.end_remote(&id);
             return;
           }
+          if standby { m.sync_feed(&id); }
           // The copy still serves reads (diff sources, exports); the screen keeps the pushed view while there is one
           m.emit_session(&copy);
         }
@@ -550,9 +559,10 @@ impl SessionManager {
   }
 
   /// Swap a mirror for a copy of itself carrying another note, and show it
-  fn renote_mirror(&self, id: &str, note: &str, elsewhere: bool, epoch: u64) {
+  fn renote_mirror(&self, id: &str, note: Option<ViewNote>, elsewhere: bool, epoch: u64) {
     let Some(old) = self.mirror_of(id) else { return };
-    let copy = AcpSession::mirror(old.to_record(), self.mirror_deps(), note.to_owned(), self.next_mirror_rev(), elsewhere, epoch);
+    let text = note.as_ref().map(render_view_note).unwrap_or_default();
+    let copy = AcpSession::mirror(old.to_record(), self.mirror_deps(), text, note, self.next_mirror_rev(), elsewhere, epoch);
     if let Some(slot) = self.state.lock().mirrors.get_mut(id) {
       *slot = copy.clone();
     } else {

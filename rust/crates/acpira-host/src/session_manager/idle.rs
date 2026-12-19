@@ -42,7 +42,7 @@ impl SessionManager {
       .into_iter()
       .map(|s| {
         // Other engines' pages count too: idle release must not move their agent onto a possibly locked SSH login.
-        let quiet = !shown.contains(&s.id) && !self.bus.watching(&s.id) && !yielding.contains(&s.id) && s.can_let_go();
+        let quiet = !shown.contains(&s.id) && !self.bus.watching(&s.id) && !self.ssh_watching(&s) && !yielding.contains(&s.id) && s.can_let_go();
         (s, quiet)
       })
       .collect();

@@ -76,10 +76,26 @@ pub(super) enum PromoteOutcome {
 
 /// The notice of a copy whose owner said it still has work in flight on the session (`CopyOf::running`). Nothing here
 /// knows whether that machine is still there, so the copy stays read-only until the user takes the session over
-pub(super) fn copy_running_note(record: &crate::store::record::SessionRecord) -> Option<String> {
+pub(super) fn copy_running_note(record: &crate::store::record::SessionRecord) -> Option<ViewNote> {
   let owner = record.copy_of.as_ref().filter(|c| c.running && c.machine != crate::remote::host_store::this_machine().0)?;
-  let name = if owner.name.is_empty() { t("host.sessionCopyAnother") } else { owner.name.clone() };
-  Some(tp("host.sessionCopy", &[("machine", &name)]))
+  let note = if owner.name.trim().is_empty() {
+    ViewNote::plain("host.sessionCopy")
+  } else {
+    ViewNote::with_params("host.sessionCopy", [("machine", owner.name.clone())])
+  };
+  Some(note)
+}
+
+/// Render a structured view notice in the host's current locale (used for RPC errors, logs, and `SessionView.error` fallback)
+pub(super) fn render_view_note(note: &ViewNote) -> String {
+  if note.key == "host.sessionCopy" && note.params.get("machine").is_none_or(|m| m.trim().is_empty()) {
+    return tp("host.sessionCopy", &[("machine", &t("host.sessionCopyAnother"))]);
+  }
+  if note.params.is_empty() {
+    return t(&note.key);
+  }
+  let pairs: Vec<(&str, &str)> = note.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+  tp(&note.key, &pairs)
 }
 
 impl SessionManager {
@@ -354,11 +370,13 @@ impl SessionManager {
     {
       return Ok(PromoteOutcome::NotCopy);
     }
+    let released = self.release_feed(&record, takeover).await?;
+    let owner = record.copy_of.as_ref().map(|o| o.machine.clone());
     let pin = match self.leases.claim(id) {
       crate::store::session_lease::Claim::Held(pin) => pin,
       crate::store::session_lease::Claim::Elsewhere => {
         self.state.lock().copies.remove(id);
-        self.start_mirror(id, record, t("host.sessionElsewhere"), true);
+        self.start_mirror(id, record, Some(ViewNote::plain("host.sessionElsewhere")), true);
         return Err(anyhow!(t("host.sessionBusyElsewhere")));
       }
       crate::store::session_lease::Claim::Failed(e) => return Err(anyhow!(e)),
@@ -369,8 +387,9 @@ impl SessionManager {
     // The owner still works on it: an agent started here would work on the same folder beside the owner's. Read under
     // the lease, which keeps the owner's next copy out until this promotion is decided
     if !takeover && let Some(note) = copy_running_note(&record) {
-      return Err(anyhow!(note));
+      return Err(anyhow!(render_view_note(&note)));
     }
+    if released.is_some() && owner.as_ref() != record.copy_of.as_ref().map(|o| &o.machine) { return Err(anyhow!(t("host.sessionBusyElsewhere"))); }
     let mut settings = capture_turn_settings(&record.controls);
     if let Some(picks) = self.state.lock().copy_picks.get(id) {
       if picks.mode_id.is_some() { settings.mode_id = picks.mode_id.clone(); }
@@ -388,6 +407,10 @@ impl SessionManager {
     let stalled = self.state.lock().stalled_copies.remove(id);
     if let Some((_, stall)) = stalled {
       s.restore_queue(stall.queue);
+    }
+    for q in released.into_iter().flatten() {
+      let drafts = crate::acp::session::attachments::restore_drafts(id, &q.attachments, &self.deps.store).await?;
+      s.enqueue(q.text, drafts, None).await;
     }
     let queued_id = match initial {
       Some(prompt) => {
@@ -409,6 +432,7 @@ impl SessionManager {
       st.pending_copies.insert(id.to_owned());
       st.live.insert(id.to_owned(), s.clone());
     }
+    self.sync_feed(id);
     self.emit_session(&s);
     // With a prompt to send (this one, or one a stalled promotion kept) the list shows it working from here on: a
     // promotion that stalls then reads as work that failed, which is how a peer's plugins hear of it (`attention_edges`)
@@ -423,7 +447,7 @@ impl SessionManager {
       self.sync_leases();
       // Followed again from the record the owner keeps copying here, the failure and the queued prompts on top
       if let Some(record) = self.deps.store.load(id).await {
-        self.start_mirror(id, record, String::new(), false);
+        self.start_mirror(id, record, None, false);
       }
       self.emit_sessions();
       drop(_op);
@@ -500,10 +524,10 @@ impl SessionManager {
     // Not taken: the session is shown read-only (no agent, no saves) and opens once the lease can be had
     let refused = match &claim {
       Claim::Held(_) => None,
-      Claim::Elsewhere => Some((t("host.sessionElsewhere"), true)),
+      Claim::Elsewhere => Some((ViewNote::plain("host.sessionElsewhere"), true)),
       Claim::Failed(e) => {
         self.log(&format!("session {id}: lease failed: {e}"));
-        Some((tp("host.sessionLeaseFailed", &[("error", e)]), false))
+        Some((ViewNote::with_params("host.sessionLeaseFailed", [("error", e.clone())]), false))
       }
     };
     let pin = match claim {
@@ -549,7 +573,7 @@ impl SessionManager {
     // A foreign copy stays process-free and follows its source until a local execution asks to take over.
     if record.copy_of.as_ref().is_some_and(|c| c.machine != crate::remote::host_store::this_machine().0) && refused.is_none() {
       self.state.lock().copies.insert(id.to_owned());
-      self.start_mirror(id, record, String::new(), false);
+      self.start_mirror(id, record, None, false);
       return;
     }
     // Another engine is mid-turn on this session (or holds it while draining): starting an agent here would race it
@@ -560,7 +584,7 @@ impl SessionManager {
       {
         accounts.check_locks(Some(&record.agent)).await;
       }
-      self.start_mirror(id, record, note, elsewhere);
+      self.start_mirror(id, record, Some(note), elsewhere);
       return;
     }
     // The record's own controls are this session's choices. session/resume and session/load answer with the agent's

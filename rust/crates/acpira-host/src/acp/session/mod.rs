@@ -295,6 +295,7 @@ pub(crate) struct Core {
   pub tree: SubagentTree,
   pub status: SessionStatus,
   pub error: Option<String>,
+  pub error_note: Option<ViewNote>,
   pub auth_methods: Option<Vec<AuthMethodInfo>>,
   pub auth_hint: Option<String>,
   pub start_outcome: Option<StartOutcome>,
@@ -422,6 +423,8 @@ pub struct AcpSession {
   pub id: String,
   pub agent: String,
   pub cwd: String,
+  /// The source of a process-free copy. Never inferred from its workspace path or a translated notice.
+  pub(crate) copy_owner: Option<crate::store::record::CopyOf>,
   pub created_at: String,
   /// What the agent's adapter needs handled specially, resolved once from its id
   pub(crate) vendor: Vendor,
@@ -436,6 +439,8 @@ pub struct AcpSession {
   /// be sent a patch, any other one gets the whole view. A reopened session counts its revs from 0 again, so rev alone
   /// cannot tell two instances apart
   pub(crate) epoch: u64,
+  /// Pauses queued sends from cancellation through retirement, including the gap between two lease holders.
+  pub(crate) handing_off: std::sync::atomic::AtomicBool,
   /// The copies taken of files a `show_image` / `show_video` / `show_widget` call named on the session's SSH host, read
   /// there before the call answered (`fetch_shown`): host path to blob name. Kept for the session's life, since any
   /// later packet of the call builds its row again and the file may be gone by then (`images.rs`)
@@ -497,13 +502,14 @@ impl AcpSession {
 
   /// A foreign copy is writable in the UI but stays process-free until the manager promotes it. `running`: the notice
   /// of a copy whose owner still works on it, read-only here until the user takes it over
-  pub fn standby(record: SessionRecord, deps: SessionDeps, rev: i64, epoch: u64, running: Option<String>) -> Arc<AcpSession> {
+  pub fn standby(record: SessionRecord, deps: SessionDeps, rev: i64, epoch: u64, running: Option<(String, ViewNote)>) -> Arc<AcpSession> {
     let s = Self::build(record, deps, false, epoch);
     let mut c = s.core.lock();
     match running {
-      Some(note) => {
+      Some((text, note)) => {
         c.status = SessionStatus::Readonly;
-        c.error = Some(note);
+        c.error = Some(text);
+        c.error_note = Some(note);
         c.elsewhere = true;
       }
       None => c.status = SessionStatus::Ready,
@@ -516,18 +522,19 @@ impl AcpSession {
 
   /// A read-only copy of a record another engine is driving right now (`store::session_lease`): turns stay as that
   /// engine last saved them (a running turn is not sealed as interrupted), no agent is ever started, and `deps` should
-  /// not save (the record belongs to the other engine). `note` is the notice the view shows. `rev` must grow from one
-  /// copy to the next (pages drop a view whose rev is not newer) and stay below 0, where the live session opened after
-  /// the mirror starts counting
+  /// not save (the record belongs to the other engine). `note` is the fallback notice text and `error_note` its
+  /// dictionary form so pages render it in their own locale. `rev` must grow from one copy to the next (pages drop a
+  /// view whose rev is not newer) and stay below 0, where the live session opened after the mirror starts counting.
   /// `elsewhere`: another engine has it open and can be asked to hand it over (not when the lease could not be read).
   /// `epoch` is shared by every copy of one mirror (`next_view_epoch`), so a viewer is patched from one copy to the next
-  pub fn mirror(record: SessionRecord, deps: SessionDeps, note: String, rev: i64, elsewhere: bool, epoch: u64) -> Arc<AcpSession> {
+  pub fn mirror(record: SessionRecord, deps: SessionDeps, note: String, error_note: Option<ViewNote>, rev: i64, elsewhere: bool, epoch: u64) -> Arc<AcpSession> {
     debug_assert!(rev < 0);
     let s = Self::build(record, deps, false, epoch);
     {
       let mut c = s.core.lock();
       c.status = SessionStatus::Readonly;
       c.error = Some(note);
+      c.error_note = error_note;
       c.rev = rev;
       c.elsewhere = elsewhere;
     }
@@ -592,6 +599,7 @@ impl AcpSession {
         vendor,
         agent: record.agent,
         cwd: record.cwd,
+        copy_owner: record.copy_of,
         created_at: record.created_at,
         core: parking_lot::Mutex::new(Core {
           account_id: record.account_id,
@@ -612,6 +620,7 @@ impl AcpSession {
           tree,
           status: SessionStatus::Starting,
           error: None,
+          error_note: None,
           auth_methods: None,
           auth_hint: None,
           start_outcome: None,
@@ -686,6 +695,7 @@ impl AcpSession {
         pick_lock: tokio::sync::Mutex::new(()),
         usage_lock: tokio::sync::Mutex::new(()),
         epoch,
+        handing_off: Default::default(),
         shown_copies: Default::default(),
         host_stdio: Default::default(),
         remote_calls: Default::default(),

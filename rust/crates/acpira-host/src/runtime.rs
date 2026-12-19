@@ -412,6 +412,7 @@ impl HostRuntime {
         m.reclaim(id);
       }
     }));
+    runtime.manager.set_feed_mirror(Arc::downgrade(&runtime.host_mirror));
     runtime.host_mirror.start();
     runtime.model_mirror.start();
     let ra = runtime.remote_access.clone();

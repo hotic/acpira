@@ -150,6 +150,33 @@ describe('Notice missing-CLI and SSH auth UX', () => {
     });
     expect(login).toContain('Sign in to Antigravity on build-box');
   });
+
+  it('renders structured readonly errorNote in the page locale even when fallback error is English', () => {
+    setLocale('zh-CN');
+    const named = renderNotice({
+      status: 'readonly',
+      error: 'This session is running on Laptop, so it is read-only here. Take it over to continue here, and the turn running there stops.',
+      errorNote: { key: 'host.sessionCopy', params: { machine: 'Laptop' } },
+      onTakeOver: vi.fn(),
+    });
+    expect(named).toContain('只读历史');
+    expect(named).toContain('这个会话正在 Laptop 上运行，这里只能查看。在此接管即可继续，那边正在运行的这一轮会停止。');
+    expect(named).not.toContain('This session is running on');
+
+    const unnamed = renderNotice({
+      status: 'readonly',
+      error: 'This session is running on another computer, so it is read-only here.',
+      errorNote: { key: 'host.sessionCopy' },
+    });
+    expect(unnamed).toContain('这个会话正在 另一台电脑 上运行，这里只能查看。在此接管即可继续，那边正在运行的这一轮会停止。');
+    // Unknown keys fall back to the engine's text verbatim
+    const unknown = renderNotice({
+      status: 'readonly',
+      error: 'raw fallback text',
+      errorNote: { key: 'host.unknownFutureNotice' },
+    });
+    expect(unknown).toContain('raw fallback text');
+  });
 });
 
 describe('SSH folder agent selection', () => {

@@ -333,7 +333,7 @@ private fun AppModel.updateTask(id: String, task: String, change: (AsyncTaskInfo
 private const val DEMO_STOP_MS = 1_000L
 
 /** Demo: whatever held the session back is resolved */
-private fun AppModel.settleStatus(id: String) = edit(id) { it.copy(status = SessionStatus.ready, error = null, authMethods = null, canTakeOver = null) }
+private fun AppModel.settleStatus(id: String) = edit(id) { it.copy(status = SessionStatus.ready, error = null, errorNote = null, authMethods = null, canTakeOver = null) }
 
 // Goal
 

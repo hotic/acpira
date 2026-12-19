@@ -243,6 +243,7 @@ export function isPureTextStreamPatch(
     && base.cwd === next.cwd
     && base.status === next.status
     && base.error === next.error
+    && base.errorNote === next.errorNote
     && base.canTakeOver === next.canTakeOver
     && base.authMethods === next.authMethods
     && base.earlier === next.earlier
@@ -261,6 +262,7 @@ export function isPureTextStreamPatch(
     && base.forkedFrom === next.forkedFrom
     && base.pluginView === next.pluginView
     && base.standbyCopy === next.standbyCopy
+    && base.runDevice === next.runDevice
     && base.createdAt === next.createdAt
     && base.updatedAt === next.updatedAt;
 }

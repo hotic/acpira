@@ -10,7 +10,7 @@ import type { ShellProps } from './ShellProps';
 const EMPTY_CONTROLS: SessionControls = { modes: [], options: [] };
 
 type ComposerInputs = Pick<ShellProps,
-  'on' | 'onOpenSettings' | 'pluginView' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
+  'on' | 'onOpenSettings' | 'pluginView' | 'runDevice' | 'activeSessionId' | 'agent' | 'status' | 'running' | 'turns' | 'earlier' | 'noProject' | 'cwd' | 'theme'
   | 'controls' | 'hidden' | 'usage' | 'commands' | 'compactAt' | 'steerQueued' | 'personas' | 'modelMemory' | 'modelShapes' | 'sidekickShapes'>;
 
 // The main composer's props: a plugin view's routed composer, else the session's own.
@@ -56,7 +56,7 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
   } : {
     // Empty home keeps the chat pane mounted but hidden while no session exists; its composer stays disabled until a session lands
     running: p.running, stoppable, steer: steering, revisePlan: !!reviseChoice, disabled: !!p.noProject || (p.status !== 'ready' && p.status !== 'starting'),
-    controlsLocked: p.status !== 'ready',
+    controlsLocked: p.status !== 'ready' || p.runDevice?.state === 'control',
     theme: p.theme, turnCount, compacting: isCompacting, controls: p.controls, hidden: p.hidden?.[p.agent.id],
     usage: p.usage, commands: p.commands, compactAt: p.compactAt, cwd: p.cwd ?? '',
     onSend: reviseBlock && reviseChoice && p.activeSessionId ? (text: string, attachments: Draft[]) => {
@@ -75,5 +75,5 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
       }
       : undefined,
     canAddModel: p.agent.id === BUILTIN_AGENT_ID,
-  }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, p.commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
+  }), [isPluginView, pluginComposer, p.running, stoppable, steering, reviseBlock, reviseChoice, p.activeSessionId, on.permission, p.noProject, p.status, p.runDevice?.state, p.theme, turnCount, isCompacting, p.controls, p.hidden, p.agent.id, p.usage, p.commands, p.compactAt, p.cwd, on.send, on.searchFiles, notice, on.stop, on.setMode, on.setConfig, on.compact, p.personas, p.onOpenSettings, p.modelMemory, p.modelShapes, p.sidekickShapes]);
 }

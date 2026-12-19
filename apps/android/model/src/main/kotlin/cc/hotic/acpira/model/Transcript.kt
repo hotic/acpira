@@ -839,6 +839,13 @@ data class ForkOrigin(val sessionId: String, val turnIndex: Int = 0, val agent: 
 @Serializable
 data class ViewEarlier(val turns: Int = 0, val blocks: Int = 0)
 
+/** Structured dictionary message behind [SessionView.error], rendered in the reader's locale when known. */
+@Serializable
+data class ViewNote(val key: String, val params: Map<String, String>? = null)
+
+@Serializable
+data class RunDevice(val name: String, val state: String)
+
 @Serializable
 data class SessionView(
   val id: String,
@@ -848,6 +855,8 @@ data class SessionView(
   val cwd: String = "",
   val status: SessionStatus = SessionStatus.ready,
   val error: String? = null,
+  /** Structured dictionary message behind [error] when it is one of Acpira's own notices */
+  val errorNote: ViewNote? = null,
   val canTakeOver: Boolean? = null,
   val authMethods: List<AuthMethodInfo>? = null,
   val turns: List<Turn> = emptyList(),
@@ -879,6 +888,7 @@ data class SessionView(
   val goalActions: List<GoalAction>? = null,
   /** True on a standby copy of a session owned by another machine */
   val standbyCopy: Boolean? = null,
+  val runDevice: RunDevice? = null,
 ) {
   /**
    * The session's turns ahead of `turns[0]`. Turn indices in protocol messages (editTurn, forkSession,

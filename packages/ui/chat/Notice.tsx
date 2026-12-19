@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from 'react';
 import { Download, ExternalLink, KeyRound, Laptop, RotateCw, SquareTerminal, UserRound } from 'lucide-react';
-import type { AccountInfo, AgentInfo, AuthMethodInfo, SessionStatus } from '@acpira/shared/transcript';
+import type { AccountInfo, AgentInfo, AuthMethodInfo, SessionStatus, SessionView, ViewNote } from '@acpira/shared/transcript';
 import type { AccountAction, AddAccountVia, AgentInstallProgress } from '@acpira/shared/protocol';
 import { Button, IconButton } from '../ui/Button';
 import { DropdownMenu } from '../ui/DropdownMenu';
@@ -8,7 +8,7 @@ import { OptionContent } from '../ui/Panel';
 import { Row, RowEntranceContext } from '../ui/Row';
 import { Orb } from '../effects/Orb';
 import { CopyDetail, DOCK_BUTTON, DockCard } from './Alert';
-import { t, tOr } from '../i18n';
+import { t, tOr, useLocale } from '../i18n';
 import { planName } from '../ui/AccountLabel';
 import { KeyBox } from '../ui/KeyBox';
 import { NODEJS_DOWNLOAD_URL, NodeInstallDialog } from '../chrome/NodeInstallDialog';
@@ -20,6 +20,8 @@ const ENV_KEY_METHODS: Record<string, string> = { droid: 'factory-api-key' };
 export interface NoticeProps {
   status: SessionStatus;
   error?: string;
+  errorNote?: ViewNote;
+  runDevice?: SessionView['runDevice'];
   agent: AgentInfo;
   authMethods?: AuthMethodInfo[];
   // Accounts saved for this agent (only for agents on the account layer) and the one bound to the current session
@@ -113,6 +115,15 @@ export function ConnectingNotice({ status, agent }: { status: SessionStatus; age
   );
 }
 
+// Render a structured engine notice in this page's locale, falling back to `error` for older hosts or unknown keys.
+function resolveViewNote(note: ViewNote | undefined, fallback: string | undefined): string | undefined {
+  if (!note) return fallback;
+  if (note.key === 'host.sessionCopy' && !note.params?.machine?.trim()) {
+    return t('host.sessionCopy', { machine: t('host.sessionCopyAnother') });
+  }
+  return tOr(note.key, fallback ?? '', note.params) || fallback;
+}
+
 // A bar pinned above the composer while the session isn't ready: login required / error / read-only / closed. Renders nothing when ready or starting.
 // Every state shares chat/Alert's DockCard: a title and one line of text, then the other ways behind one menu (a single
 // other way stays a plain button), the one primary action last, and retry as an icon when it is not the primary; progress
@@ -123,7 +134,8 @@ export function ConnectingNotice({ status, agent }: { status: SessionStatus; age
 // Once an import found no local login, signing in in the terminal becomes the primary and import stays greyed out in the menu.
 // A locked credential store (the macOS keychain in an SSH session) keeps the saved logins unreadable, so importing or signing in again
 // would only duplicate them: unlocking is the one action then
-export function Notice({ status, error, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
+export function Notice({ status, error, errorNote, runDevice, agent, authMethods, accounts, accountId, accountAction, onLogin, onRetry, onNewSession, onSelectAccount, onAddAccount, onAddAccountKey, onUnlock, onTakeOver, onRunHere, remoteAuth, remoteHost, install, installingAgent, onInstall, onCancelInstall, onInstallInTerminal, onOpenExternal }: NoticeProps) {
+  useLocale();
   // The pasted-key way open: the box takes the actions' place until the key is sent or the way is cancelled
   const [keying, setKeying] = useState(false);
   // Confirmation dialog when an npm-based install failed because Node.js is missing
@@ -147,6 +159,14 @@ export function Notice({ status, error, agent, authMethods, accounts, accountId,
     }
   }
   if (status === 'ready' || status === 'starting') return null;
+  if (status === 'readonly' && runDevice && runDevice.state !== 'snapshot') {
+    return (
+      <div className="flex items-center gap-gap px-dock pb-gap-half text-2 text-fg-2" role="status">
+        <span className="min-w-0 flex-1 break-words">{runDevice.name || t('host.sessionCopyAnother')}{t('common.metaSep')}{t(`session.follow.${runDevice.state}`)}</span>
+        {onTakeOver && <Button className={DOCK_BUTTON} onClick={onTakeOver}>{t('notice.takeOver')}</Button>}
+      </div>
+    );
+  }
   const withAccounts = !!agent.accounts;
   const locked = status === 'auth_required' && withAccounts && !!agent.credentialsLocked;
   const action = status === 'auth_required' && accountAction?.agent === agent.id ? accountAction : undefined;
@@ -271,7 +291,7 @@ export function Notice({ status, error, agent, authMethods, accounts, accountId,
             ? { title: t('settings.install.cancelled'), text: error ?? installCommand }
             : { title: remoteHost ? t('settings.install.titleOnHost', { agent: agent.name, host: remoteHost }) : t('settings.install.title', { agent: agent.name }), text: error ?? installCommand }
     : status === 'readonly'
-      ? { title: t('notice.readonly.title'), text: error ?? t('notice.readonly.text') }
+      ? { title: t('notice.readonly.title'), text: resolveViewNote(errorNote, error) ?? t('notice.readonly.text') }
       : status === 'closed'
         ? { title: t('notice.closed.title'), text: t('notice.closed.text') }
         : { title: t('notice.error.title'), text: error ?? t('notice.error.unknown') };

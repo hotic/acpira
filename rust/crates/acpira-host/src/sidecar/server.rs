@@ -350,6 +350,7 @@ impl Engine {
         rt.detach_view(&core);
       }
       rt.connections.peer_left(wire.id);
+      rt.manager.feed_left(wire.id);
     }
     if let Some(p) = &platform {
       p.drop_wire(wire.id);
@@ -691,6 +692,7 @@ impl Engine {
         crate::remote::host_models::SET_FEATURE.into(),
         // A peer can take over a session with the same id (`handOverSession`), carrying queued prompts across
         crate::session_manager::hosts::HANDOVER_FEATURE.into(),
+        crate::session_manager::hosts::FEED_FEATURE.into(),
         // `forkSession` accepts an omitted `turnIndex` and forks from the session's last forkable agent turn
         crate::session_manager::hosts::FORK_LATEST_FEATURE.into(),
       ],
@@ -816,6 +818,11 @@ impl Wire {
       ShellMsg::SetSessionList { view_id, scope } => {
         if let Some(core) = self.views.get(&view_id) {
           runtime.manager.set_session_list(&core.viewer, scope);
+        }
+      }
+      ShellMsg::SessionFeed { update } => {
+        if self.peer && let Some(machine) = platform.peer_machine(self.id) {
+          runtime.manager.peer_update(self.id, machine, self.engine.sender_of(&self.me), update);
         }
       }
       ShellMsg::WebviewMessage { view_id, message } => match self.views.get(&view_id) {
@@ -1021,6 +1028,7 @@ fn shell_kind(m: &ShellMsg) -> &'static str {
     ShellMsg::DetachView { .. } => "detachView",
     ShellMsg::SetSessionList { .. } => "setSessionList",
     ShellMsg::WebviewMessage { .. } => "webviewMessage",
+    ShellMsg::SessionFeed { .. } => "sessionFeed",
     ShellMsg::PlatformResponse { .. } => "platformResponse",
     ShellMsg::PlatformEvent { .. } => "platformEvent",
     ShellMsg::PreviewOpen { .. } => "previewOpen",

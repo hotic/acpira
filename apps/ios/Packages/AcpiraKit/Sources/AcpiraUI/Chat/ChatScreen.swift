@@ -87,7 +87,7 @@ struct ChatScreen: View {
     let bindings = draftMemo("\(memoKey):\(ObjectIdentifier(draft).hashValue)") { DraftBindings(draft) }
     let computer = connectedComputer(pairing: pairing, id: model.computer)
     let location = RunLocation.resolve(cwd: session.cwd, remoteRun: session.remoteAuth != nil, agent: session.agent,
-                                       agents: model.agents, computer: computer)
+                                       agents: model.agents, computer: computer, runDevice: session.runDevice)
     let barActions = headerActions(session, agent, location)
     return Thread(session: held)
       .modifier(StartingTitle(active: held.status == .starting && !held.running,
@@ -189,7 +189,7 @@ struct ChatScreen: View {
     var actions = headerMemo(memoKey) { headerClosures }
     // The sidekick's rounds are the lead's own relay, not subagents: they neither offer the graph nor count in it
     let helpers = helpers(session)
-    if !hasAccountMenu(agent) { actions.account = nil }
+    if session.runDevice != nil || !hasAccountMenu(agent) { actions.account = nil }
     if helpers.isEmpty { actions.subagents = nil }
     if session.cwd.isEmpty { actions.changes = nil }
     if let location, location.canTakeOverLocal {

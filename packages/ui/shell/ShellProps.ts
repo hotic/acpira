@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import type { AccountInfo, AgentInfo, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionCategories, SessionControls, SessionGoal, SessionStatus, SessionSummary, SlashCommand, Turn, Usage, ViewEarlier } from '@acpira/shared/transcript';
+import type { AccountInfo, AgentInfo, AuthMethodInfo, ForkOrigin, GoalAction, QueuedPrompt, SessionCategories, SessionControls, SessionGoal, SessionStatus, SessionSummary, SessionView, SlashCommand, Turn, Usage, ViewEarlier, ViewNote } from '@acpira/shared/transcript';
 import type { SessionEarlier } from '@acpira/shared/sessionWindow';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import type { ModelMemory, ModelShapes } from '@acpira/shared/modelShapes';
@@ -41,6 +41,8 @@ export interface ShellProps {
   title: string;
   status: SessionStatus;
   error?: string;
+  errorNote?: ViewNote;
+  runDevice?: SessionView['runDevice'];
   canTakeOver?: boolean;
   authMethods?: AuthMethodInfo[];
   turns: Turn[];

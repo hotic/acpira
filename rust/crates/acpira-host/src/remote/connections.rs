@@ -82,6 +82,8 @@ struct Saved {
   /// `ConnectionView::local_agents`
   #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
   local_agents: BTreeMap<String, bool>,
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  session_control: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -228,6 +230,7 @@ impl Connections {
         disabled: e.saved.disabled,
         models_off: e.saved.models_off,
         local_agents: e.saved.local_agents.clone(),
+        session_control: e.saved.session_control,
         launchable_agents: e.live.launchable_agents.clone(),
         state: e.live.state,
         step: e.live.step,
@@ -494,7 +497,7 @@ impl Connections {
         self
           .edit(move |hosts| match hosts.iter_mut().find(|h| h.alias == a) {
             Some(h) => h.disabled = false,
-            None => hosts.push(Saved { alias: a, disabled: false, machine_id: None, models_off: false, local_agents: BTreeMap::new() }),
+            None => hosts.push(Saved { alias: a, disabled: false, machine_id: None, models_off: false, local_agents: BTreeMap::new(), session_control: false }),
           })
           .await?;
         self.connect(&alias, false);
@@ -514,6 +517,9 @@ impl Connections {
       ConnectionOp::SetModels { alias, on } => {
         let a = alias.clone();
         self.edit(move |hosts| hosts.iter_mut().filter(|h| h.alias == a).for_each(|h| h.models_off = !on)).await?;
+      }
+      ConnectionOp::SetSessionControl { alias, on } => {
+        self.edit(move |hosts| hosts.iter_mut().filter(|h| h.alias == alias).for_each(|h| h.session_control = on)).await?;
       }
       ConnectionOp::SetLocalAgent { alias, agent, on } => {
         let (a, agent) = (alias.clone(), agent.trim().to_owned());
@@ -799,7 +805,10 @@ impl Connections {
       _ if seen.is_empty() => {}
       _ => {
         let a = alias.to_owned();
-        if let Err(e) = self.edit(move |hosts| hosts.iter_mut().filter(|h| h.alias == a).for_each(|h| h.machine_id = Some(seen.clone()))).await {
+        if let Err(e) = self.edit(move |hosts| hosts.iter_mut().filter(|h| h.alias == a).for_each(|h| {
+          if h.machine_id.is_some() { h.session_control = false; }
+          h.machine_id = Some(seen.clone());
+        })).await {
           return Err(Failure::new(K::Other, S::Probe, format!("cannot save the machine id: {e}")));
         }
       }

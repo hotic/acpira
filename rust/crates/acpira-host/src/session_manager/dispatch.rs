@@ -246,6 +246,15 @@ impl SessionManager {
     {
       return result;
     }
+    if is_execution(&m) && target_id.as_deref().and_then(|id| self.live(id)).is_some_and(|s| s.handing_off.load(std::sync::atomic::Ordering::Acquire)) {
+      return Err(anyhow!(t("host.sessionBusyElsewhere")));
+    }
+    if (is_execution(&m) || matches!(m, W::CancelSubagent { .. })) && !matches!(m, W::TakeOverSession { .. })
+      && let Some(id) = target_id.as_deref() && self.live(id).is_none()
+      && let Some(result) = self.feed_action(v, id, &m).await
+    {
+      return result;
+    }
     // Picker changes on standby stay process-free and survive later disk updates.
     if let Some(id) = target_id.as_deref().filter(|id| self.state.lock().copies.contains(*id)) {
       let pick = match &m {
@@ -496,6 +505,7 @@ impl SessionManager {
           // What the owner pushed already. The read-only copy's only when the owner does not push (off the bus): restored
           // from the record, it shows running work as cancelled under the live transcript's rev, which the page would
           // then keep over the owner's
+          None if self.feed_msg(&session_id).is_some() => None,
           None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => self.pushed_node(&session_id, &subagent_id),
           None => self.mirror_of(&session_id).and_then(|m| m.subagent_transcript(&subagent_id)),
         };

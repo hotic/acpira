@@ -29,6 +29,13 @@ export interface ViewEarlier {
   prompt?: { index: number; turn: UserTurn };
 }
 
+// Structured dictionary message behind SessionView.error when it is one of Acpira's own notices, so each page renders
+// it in its own locale instead of the sending engine's (a remote host may run in another language).
+export interface ViewNote {
+  key: string;
+  params?: Record<string, string>;
+}
+
 export interface SessionView {
   id: string;
   remoteAuth?: RemoteAuth;
@@ -39,6 +46,7 @@ export interface SessionView {
   cwd: string;
   status: SessionStatus;
   error?: string;
+  errorNote?: ViewNote;
   // The error is a native session lock held by an agent another Acpira sidecar left running (takeOverSession ends it), or
   // this is a read-only copy of a session another Acpira engine has open (takeOverSession asks it to hand the session over)
   canTakeOver?: boolean;
@@ -85,6 +93,8 @@ export interface SessionView {
   // True on a standby copy of a session owned by another machine (`AcpSession::standby`): a peer whose agent runs
   // locally takes it over here on send instead of promoting it on the SSH host
   standbyCopy?: boolean;
+  // The agent runs on a third machine. The SSH alias in cwd still names the tools and files.
+  runDevice?: { name: string; state: 'snapshot' | 'live' | 'control' | 'disconnected' };
   createdAt: string;
   updatedAt: string;
 }

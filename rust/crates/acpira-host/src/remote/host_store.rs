@@ -1173,5 +1173,7 @@ impl HostMirror {
   }
 }
 
+mod handover;
+
 #[cfg(test)]
 mod tests;

@@ -256,6 +256,27 @@ pub enum PlatformEvent {
   },
 }
 
+/// A local-run peer offers only sessions it drives for this host. Bodies flow on demand, one unacknowledged
+/// view per subscription. Tokens are scoped to the wire and never survive reconnect or handover.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PeerUpdate {
+  Offer { sessions: Vec<crate::transcript::SessionSummary>, control: bool },
+  View { id: String, token: u64, body: Value },
+  Result { seq: u64, error: Option<String>, #[serde(default)] queued: Vec<crate::transcript::QueuedPrompt> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PeerRequest {
+  Watch,
+  Ack,
+  Unwatch,
+  Nodes { ids: Vec<String> },
+  Action { seq: u64, message: Value },
+  Release { seq: u64 },
+}
+
 /// Shell → sidecar. `webviewMessage` keeps its payload raw: a malformed WebviewMsg is the view's problem, logged, never fatal
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -278,6 +299,7 @@ pub enum ShellMsg {
     view_id: String,
     scope: SessionListScope,
   },
+  SessionFeed { update: PeerUpdate },
   WebviewMessage {
     view_id: String,
     #[serde(default)]
@@ -355,6 +377,7 @@ pub enum SidecarMsg {
     protocol_version: i64,
     reason: String,
   },
+  SessionFollow { id: String, token: u64, request: PeerRequest },
   HostMessage {
     view_id: String,
     message: HostMsg,

@@ -101,6 +101,7 @@ impl SessionManager {
       }
       s
     };
+    let copies = self.feed_summaries();
     let mut merged = Vec::with_capacity(index.len());
     for s in index {
       let session = match (live.get(&s.id), elsewhere.as_ref().and_then(|entries| entries.get(&s.id))) {
@@ -111,6 +112,10 @@ impl SessionManager {
           mark(s, state)
         }
         (None, Some(e)) => mark(e.clone(), e.state),
+        (None, None) if copies.get(&s.id).is_some_and(|e| e.cwd == s.cwd && e.agent == s.agent) => {
+          let e = &copies[&s.id];
+          mark(SessionSummary { question: e.question, live: e.live.clone(), completed_at: e.completed_at, wake_at: e.wake_at, ..s }, e.state)
+        }
         (None, None) => {
           let failed = stalled.contains(&s.id).then_some(SummaryState::Error);
           mark(s, failed)
@@ -295,6 +300,9 @@ impl SessionManager {
       }
     }
     let owned = self.live(&s.id).is_some_and(|l| std::ptr::eq(&*l, s));
+    if owned {
+      self.publish_ssh_view(s);
+    }
     // Shown by another engine too: the same view goes out over the bus
     if owned
       && self.bus.watching(&s.id)
@@ -334,6 +342,7 @@ impl SessionManager {
 
   /// Bring the bus's subagent subscriptions in line with what the pages here observe (cheap: called on every move)
   pub(super) fn sync_node_subs(&self) {
+    self.sync_feed_nodes();
     if !self.deps.bus {
       return;
     }
@@ -366,7 +375,9 @@ impl SessionManager {
     if !st.mirrors.contains_key(id) {
       return None;
     }
-    st.remote.get(id).and_then(|r| r.msg.clone())
+    let bus = st.remote.get(id).and_then(|r| r.msg.clone());
+    drop(st);
+    self.feed_msg(id).or(bus)
   }
 
   pub(super) fn next_mirror_rev(&self) -> i64 {
@@ -376,6 +387,7 @@ impl SessionManager {
   /// A mirror is no longer shown or no longer a mirror: its owner stops pushing to this engine
   pub(super) fn end_remote(&self, id: &str) {
     self.state.lock().remote.remove(id);
+    self.sync_feed(id);
     self.bus.unsubscribe(id);
     self.sync_node_subs();
   }
@@ -425,7 +437,9 @@ impl SessionManager {
   /// posted under one lock: two racing callers can never post an older list after a newer one
   pub(super) fn emit_sessions(&self) {
     // Every change that can move a list entry comes through here: the other engines hear about it too (unchanged: not sent)
-    self.bus.announce_live(self.own_live());
+    let owned = self.own_live();
+    self.offer_sessions(&owned);
+    self.bus.announce_live(owned);
     let mut last = self.last_sessions.lock();
     let sessions = self.sessions();
     if last.as_ref() == Some(&sessions) {

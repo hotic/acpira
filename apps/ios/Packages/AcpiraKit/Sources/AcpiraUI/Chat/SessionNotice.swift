@@ -67,9 +67,14 @@ func noticeState(_ session: SessionView, agent: AgentInfo?) -> NoticeState? {
   }
   if status == .readonly || status == .closed {
     let readonly = status == .readonly
+    if readonly, let device = session.runDevice, device.state != "snapshot" {
+      return NoticeState(icon: .eye, title: device.name.isEmpty ? t("host.sessionCopyAnother") : device.name,
+                         text: t("session.follow.\(device.state)"), primary: takeOver ? .takeOver : nil)
+    }
+    let noteText = readonly ? resolveViewNote(session.errorNote, fallback: error) : nil
     return NoticeState(icon: readonly ? .eye : .circlePause,
                        title: t(readonly ? "notice.readonly.title" : "notice.closed.title"),
-                       text: readonly ? error ?? t("notice.readonly.text") : t("notice.closed.text"),
+                       text: readonly ? noteText ?? t("notice.readonly.text") : t("notice.closed.text"),
                        primary: takeOver ? .takeOver : .newSession, others: takeOver ? [.newSession] : [])
   }
   if takeOver {
@@ -78,6 +83,17 @@ func noticeState(_ session: SessionView, agent: AgentInfo?) -> NoticeState? {
   }
   return NoticeState(icon: .triangleAlert, title: t("notice.error.title"), text: error ?? t("notice.error.unknown"),
                      primary: .restart)
+}
+
+/// Render a structured engine notice in this app's locale, falling back to `error` for older hosts or unknown keys.
+private func resolveViewNote(_ note: ViewNote?, fallback: String?) -> String? {
+  guard let note else { return fallback }
+  if note.key == "host.sessionCopy", (note.params?["machine"] ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+    return t("host.sessionCopy", ["machine": t("host.sessionCopyAnother")])
+  }
+  let params: [String: CustomStringConvertible] = (note.params ?? [:]).mapValues { $0 }
+  let text = t(note.key, params)
+  return text == note.key ? fallback : text
 }
 
 /// The session card above the composer, in the failure card's phone layout: what is wrong and retry on the first

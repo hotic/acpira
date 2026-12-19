@@ -624,6 +624,7 @@ final class AppModel {
     guard var view = views[id] else { return }
     view.status = .ready
     view.error = nil
+    view.errorNote = nil
     view.authMethods = nil
     view.canTakeOver = nil
     views[id] = view

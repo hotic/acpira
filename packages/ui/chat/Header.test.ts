@@ -70,6 +70,15 @@ describe('Header SSH run-location badge', () => {
     expect(markup).toContain('Take over on this computer');
   });
 
+  it('names the publishing device even though auth and the project come from the workspace host', () => {
+    const markup = renderHeader({ remoteAuth: true, runDevice: { name: 'Studio', state: 'live' }, canTakeOverLocal: true });
+    expect(markup).toContain('data-run-location="peer"');
+    expect(markup).toContain('>Studio</span>');
+    expect(markup).toContain('Running on Studio; tools run on example-host');
+    expect(markup).not.toContain('Running on example-host');
+    expect(markup).toContain('Take over on this computer');
+  });
+
   it('shows a non-interactive remote badge when the agent cannot run locally', () => {
     const markup = renderHeader({ remoteAuth: true, canTakeOverLocal: false });
     expect(markup).toContain('<span data-run-location="remote"');

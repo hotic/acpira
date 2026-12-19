@@ -387,6 +387,12 @@ pub struct RemoteAuth {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RunDevice {
+  pub name: String,
+  pub state: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionView {
   pub id: String,
@@ -401,6 +407,10 @@ pub struct SessionView {
   pub status: SessionStatus,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
+  /// Structured dictionary message behind `error` when it is one of Acpira's own notices, so each page renders it in
+  /// its own locale instead of the sending engine's (which may be a remote host in another language)
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub error_note: Option<ViewNote>,
   /// The error is a native session lock held by an agent another Acpira sidecar left running (takeOverSession ends it), or
   /// this is a read-only copy of a session another Acpira engine has open (takeOverSession asks it to hand the session over)
   #[serde(default, skip_serializing_if = "is_false")]
@@ -455,8 +465,33 @@ pub struct SessionView {
   /// locally takes it over here on send instead of promoting it on the SSH host
   #[serde(default, skip_serializing_if = "is_false")]
   pub standby_copy: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub run_device: Option<RunDevice>,
   pub created_at: String,
   pub updated_at: String,
+}
+
+/// Structured dictionary message behind `SessionView.error` (key in the shared i18n dictionary, plus placeholders).
+/// Absent placeholders for `host.sessionCopy` (`machine`) fall back to `host.sessionCopyAnother` in the reader's locale.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewNote {
+  pub key: String,
+  #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+  pub params: StrMap,
+}
+
+impl ViewNote {
+  pub fn plain(key: impl Into<String>) -> Self {
+    Self { key: key.into(), params: StrMap::new() }
+  }
+
+  pub fn with_params<K, V>(key: impl Into<String>, params: impl IntoIterator<Item = (K, V)>) -> Self
+  where
+    K: Into<String>,
+    V: Into<String>,
+  {
+    Self { key: key.into(), params: params.into_iter().map(|(k, v)| (k.into(), v.into())).collect() }
+  }
 }
 
 /// A fork's origin as the view shows it: the source session, the last copied turn's index, and the source's agent when

@@ -3,6 +3,7 @@ package cc.hotic.acpira.logic
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.model.AgentInfo
 import cc.hotic.acpira.model.RemoteFolder
+import cc.hotic.acpira.model.RunDevice
 
 // Where a session's Acpira engine runs as the phone sees it (apps/ios Logic/RunLocation.swift, packages/ui/chat/Header.tsx).
 // A phone drives an engine on a paired computer, directly on this phone in local mode, or on a development engine; an SSH
@@ -21,6 +22,7 @@ sealed interface RunLocationKind {
   data class SshLocal(val host: String) : RunLocationKind
   /** SSH folder whose engine and tools run on the SSH host [host] */
   data class SshRemote(val host: String) : RunLocationKind
+  data class Shared(val host: String?, val state: String) : RunLocationKind
 }
 
 /** Where the open session's engine runs, plus the bridging device when an SSH host runs it */
@@ -51,11 +53,17 @@ data class RunLocation(
       else -> t("session.runLocation.localHint", "host" to kind.host)
     }
     is RunLocationKind.SshRemote -> t("session.runLocation.remoteHint", "host" to kind.host)
+    is RunLocationKind.Shared -> {
+      val source = if (kind.host != null && (kind.state == "live" || kind.state == "control")) {
+        t("session.runLocation.machineLocalHint", "machine" to engine(), "host" to kind.host)
+      } else engine()
+      source + t("common.metaSep") + t("session.follow.${kind.state}")
+    }
   }
 
   /** Second line naming the paired computer (or this phone) bridging to an SSH host */
   fun viaLine(): String? = when {
-    kind !is RunLocationKind.SshRemote -> null
+    kind !is RunLocationKind.SshRemote && kind !is RunLocationKind.Shared -> null
     localPhone -> t("session.runLocation.viaPhone")
     via != null -> t("session.runLocation.via", "machine" to via)
     else -> null
@@ -84,6 +92,7 @@ fun resolveRunLocation(
   computerName: String? = null,
   computerIconName: String? = null,
   localPhone: Boolean = false,
+  runDevice: RunDevice? = null,
 ): RunLocation? {
   val host = RemoteFolder.parse(cwd)?.alias
   val name = computerName?.takeIf { it.isNotEmpty() }
@@ -91,6 +100,17 @@ fun resolveRunLocation(
     localPhone -> "smartphone"
     name != null -> computerIconName ?: "monitor"
     else -> "laptop"
+  }
+  if (runDevice != null) {
+    return RunLocation(
+      kind = RunLocationKind.Shared(host, runDevice.state),
+      engineName = runDevice.name.ifBlank { t("host.sessionCopyAnother") },
+      icon = "laptop",
+      via = if (localPhone) null else name,
+      viaIcon = machineIcon,
+      canTakeOverLocal = remoteRun && host != null && runDevice.state != "disconnected" && agents.any { it.id == agent && canRunHere(it) },
+      localPhone = localPhone,
+    )
   }
   if (host != null) {
     if (remoteRun) {

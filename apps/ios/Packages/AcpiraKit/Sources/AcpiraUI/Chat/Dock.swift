@@ -26,11 +26,19 @@ struct Dock: View {
   @Environment(\.sessionActions) private var actions
 
   var body: some View {
+    if session.status == .readonly && session.runDevice != nil {
+      SessionNotice(session: session).padding(.horizontal, Metrics.pad)
+    } else {
+      composerDock
+    }
+  }
+
+  private var composerDock: some View {
     let question = openQuestion(session)
     let alertTurn = shortStop(session)
     let editing = edit.wrappedValue
     let turnCount = turns ?? session.turnCount
-    VStack(spacing: Metrics.dockGap) {
+    return VStack(spacing: Metrics.dockGap) {
       if let question {
         QuestionCard(block: question) { actions.answer(question.id, $0, $1) }
           // A new question starts on its first page

@@ -127,6 +127,8 @@ export interface ConnectionView {
   /** Where an agent runs in this host's folders when the host says so itself (`agent -> on this machine`); it outranks
    * the agent's own `sshLocalAgents` entry */
   localAgents?: SshLocalMap;
+  /** Let this SSH account drive sessions running here in this host's folders. */
+  sessionControl?: boolean;
   /** The peer's enabled, installed agents; empty until its registry arrives. Older engines omit it. */
   launchableAgents?: string[];
 }
@@ -148,6 +150,7 @@ export type ConnectionOp =
   | { op: 'setDisabled'; alias: string; disabled: boolean }
   // Whether this machine's model sources go to the host; off takes back what was brought
   | { op: 'setModels'; alias: string; on: boolean }
+  | { op: 'setSessionControl'; alias: string; on: boolean }
   // Where `agent` runs in this host's folders: on this machine, on the host, or without `on` as the agent's own setting says
   | { op: 'setLocalAgent'; alias: string; agent: string; on?: boolean }
   // acceptNewMachine: the alias now leads to another machine and the user confirmed it is the right one

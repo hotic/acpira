@@ -180,8 +180,10 @@ impl SessionManager {
     let Some(mut r) = self.deps.store.load(id).await else { return Ok(()) };
     // Claiming the record takes the session from an owner still working on it, which only a takeover may do
     if let Some(note) = super::open::copy_running_note(&r) {
-      return Err(anyhow!(note));
+      return Err(anyhow!(super::open::render_view_note(&note)));
     }
+    // A live offer is more recent than the periodic running flag. Listing actions must not steal its ownership.
+    self.release_feed(&r, false).await?;
     patch(&mut r);
     // A list edit claims the copied record without launching an agent; keep a synced built-in log resumable.
     if r.copy_of.is_some() {
