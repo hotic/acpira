@@ -36,10 +36,17 @@ function turnOf(range: Range): number | undefined {
 function pickIn(root: HTMLElement | null): Picked | undefined {
   const sel = document.getSelection();
   if (!root || !sel || sel.isCollapsed || sel.rangeCount === 0) return undefined;
-  const range = sel.getRangeAt(0);
-  if (!root.contains(range.commonAncestorContainer)) return undefined;
+  const selected = sel.getRangeAt(0);
+  if (!root.contains(selected.commonAncestorContainer)) return undefined;
   const text = sel.toString().trim();
-  return text ? { range: range.cloneRange(), text } : undefined;
+  if (!text) return undefined;
+  // A paragraph selection can end inside the reply actions. Their buttons inflate the anchor
+  // and leave no room for the toolbar at the bottom of the thread. Keep the native selection intact.
+  const range = selected.cloneRange();
+  const end = range.endContainer;
+  const actions = (end instanceof Element ? end : end.parentElement)?.closest('[data-turn-actions]');
+  if (actions && !actions.contains(range.startContainer)) range.setEndBefore(actions);
+  return { range, text };
 }
 
 // Selecting text in the transcript raises a small toolbar over it (Codex's "Add to chat"): the quote goes into the main composer
@@ -253,6 +260,8 @@ export const QuoteToolbar = memo(function QuoteToolbar({ root, session, onShare 
           <Popover.Portal>
             {/* The bare button leaves once the quote has scrolled out of the thread; the comment field keeps its focus and is only clipped */}
             <Popover.Positioner side="top" align="center" width={added ? 'xl' : 'anchor'} className={cn('pointer-events-auto', !added && 'w-auto data-[anchor-hidden]:invisible')}
+              // The clip layer already ends above the composer. Leave the full gap below the last line for the toolbar.
+              collisionPadding={{ bottom: 0 }}
               anchor={range ? { getBoundingClientRect: () => range.getBoundingClientRect(), contextElement: range.startContainer.parentElement ?? undefined } : null}>
               <Popover.Popup ref={morph} data-quote-toolbar>
                 {added

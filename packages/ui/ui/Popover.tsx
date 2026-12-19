@@ -19,8 +19,12 @@ function Portal(props: Omit<ComponentProps<typeof Base.Portal>, 'container'>) {
 }
 function Positioner({ width = 'md', className, side = 'bottom', align = 'start', sideOffset, collisionPadding, collisionBoundary, collisionAvoidance, ...props }: ComponentProps<typeof Base.Positioner> & { width?: OverlayWidth | 'anchor' }) {
   const { shell, gap, pad, width: shellWidth } = useShellPosition();
+  // A per-edge override keeps the shell inset on the other edges.
+  const padding = typeof collisionPadding === 'object'
+    ? { top: pad, right: pad, bottom: pad, left: pad, ...collisionPadding }
+    : collisionPadding ?? pad;
   return <Base.Positioner side={side} align={align} sideOffset={sideOffset ?? gap}
-    collisionBoundary={collisionBoundary ?? shell} collisionPadding={collisionPadding ?? pad}
+    collisionBoundary={collisionBoundary ?? shell} collisionPadding={padding}
     collisionAvoidance={collisionAvoidance ?? { side: 'flip', align: 'shift' }}
     {...props} className={cnState(cn('z-30', width === 'anchor' ? 'w-(--anchor-width)' : overlayWidth[width]), className)}
     style={state => ({ maxWidth: shellWidth ? shellWidth - pad * 2 : undefined, ...(typeof props.style === 'function' ? props.style(state) : props.style) })} />;
