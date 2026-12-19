@@ -11,6 +11,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An interrupt follow-up mode remains planned. Mid-turn messages on agents without steering stay in the host-side queue.
 
+## [2.2.3] - 2026-12-20
+
+### Added
+
+- Live following and opt-in remote control for local-run SSH sessions: peer devices connected to the same SSH host can stream local-run sessions live over the `sessionFeed` protocol, display the running device in the session header and notices, localize readonly notices per client, fence queued prompts across handover, and opt into remote messaging, approvals, and stops via the per-host "Allow remote control of local sessions" setting (reset when the host machine identity changes).
+- Mobile run location and local takeover across iOS, Android, and HarmonyOS: shows where an SSH session is running and which device it connects through in the chat dock and notices, and lets mobile clients hand off eligible sessions to run locally on the paired computer or phone.
+- Pasting session links into the composer attaches them as session chips, matching drag-and-drop from the session list.
+- `read_session` warns the agent when reading a session from another machine (such as a local session read from an SSH workspace) so it does not assume those paths exist where tools run.
+
+### Changed
+
+- The Linux desktop packages (deb, rpm and AppImage) remain a preview.
+
+### Fixed
+
+- Agents and ACP: classifies `codex-acp` "thread not loaded" errors as a gone session on restore so resume rebinds without retrying `load` or dropping MCP servers; refreshes Antigravity model catalogs after a plan renewal; sorts agent session lookups by `updated_at` instead of pinned-first order and retains ready session controls across open, fork, import, account switches, and CLI install recovery; points failed subagent rounds to their resumable thread; keeps the last reply visible after automatic compaction; and flattens multiline tool activity labels across desktop, IDE, and iOS.
+- Source Control and UI: fetches upstream on manual Source Control refresh with in-flight deduplication and refreshed ahead/behind counts; keeps Source Control panes scrollable when many repositories fill the tab; stabilizes explorer width and SCM list visibility while toggling the sidebar; coordinates Files pane resizing with desktop drag regions; keeps the quote toolbar clear of reply actions and the composer; centers single-line question option and input rows; inherits prompt marks in nested and child transcripts; serializes Mermaid SVGs as XML before export with a copy toast; and removes press scaling while adjusting bottom spacing in Account and SCM popups.
+- HarmonyOS: recovers pairing when engine initialization stalls.
+
 ## [2.2.2] - 2026-12-17
 
 ### Added
