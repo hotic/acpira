@@ -357,9 +357,9 @@ impl SessionManager {
     self.set_active(v, Some(s.id.clone()));
     self.process_change(&s.id);
     s.start().await;
+    self.note_session_controls(&s);
     match &target {
-      Some(id) => {
-        self.state.lock().probed.remove(id);
+      Some(_) => {
         if let Some(last) = last {
           let picked = s.adopt_controls(last).await;
           self.remember_picked(&s, &picked);

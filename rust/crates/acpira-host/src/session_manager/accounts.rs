@@ -69,12 +69,19 @@ impl SessionManager {
   pub async fn select_account(&self, v: &Viewer, account_id: &str, session_id: Option<&str>) -> Result<()> {
     let Some(accounts) = self.deps.accounts.clone() else { return Ok(()) };
     let Some(acc) = accounts.get(account_id) else { return Ok(()) };
-    if let Some(cur) = self.target(v, session_id)
+    let rebound = if let Some(cur) = self.target(v, session_id)
       && cur.agent == acc.agent
     {
       cur.rebind_account(account_id).await?;
+      Some(cur)
+    } else {
+      None
+    };
+    accounts.touch(account_id).await?;
+    if let Some(cur) = rebound {
+      self.note_session_controls(&cur);
     }
-    accounts.touch(account_id).await
+    Ok(())
   }
 
   pub async fn add_account(&self, v: &Viewer, agent: &str, via: AddAccountVia) -> Result<()> {
@@ -289,8 +296,10 @@ impl SessionManager {
         if ok && found {
           // Sessions of this agent that failed before the CLI existed can start now without a manual retry click.
           for s in m.live_sessions().into_iter().filter(|s| s.agent == id && s.status() == SessionStatus::Error) {
+            let mgr = m.clone();
             tokio::spawn(async move {
               s.start().await;
+              mgr.note_session_controls(&s);
             });
           }
         }

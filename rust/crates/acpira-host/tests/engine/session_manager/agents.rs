@@ -249,6 +249,43 @@ async fn probe_controls_reads_the_current_config_options_and_is_preferred_until_
   m.dispose().await;
 }
 
+// A pinned older session sits first in the list index, and an unprompted new session is dropped when switching away:
+// neither may cause known_controls to revert to the pinned session's stale model catalog
+#[tokio::test(flavor = "multi_thread")]
+async fn pinned_old_session_never_masks_newer_controls_even_after_dropping_empty_session() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let m = Mgr::new(dir.path(), Opts::fake(&fake));
+  m.init().await;
+  m.new_session(None).await;
+  m.handle(json!({ "type": "send", "text": "hi" })).await;
+  let old = m.active_id().unwrap();
+  m.handle(json!({ "type": "pinSession", "id": old, "pinned": true })).await;
+  until(|| m.sessions().first().is_some_and(|s| s["id"] == old && s["pinned"] == true), 3000).await;
+  assert_eq!(model_ids(&m.m.known_controls("fake").await), ["m1", "m2"]);
+
+  // The CLI's catalog changes and a brand-new session starts without running the manual probe button
+  m.m.set_registry(Arc::new(AgentRegistry::new(&fake.setting(json!({ "env": { "FAKE_MODELS": "m3" } })))));
+  m.new_session(None).await;
+  assert_eq!(model_ids(&m.m.known_controls("fake").await), ["m1", "m2", "m3"]);
+
+  // Leaving the empty session for another agent drops it, leaving only the pinned old record in index;
+  // the freshly-observed catalog must still survive in memory
+  m.new_session(Some("acpira")).await;
+  assert_eq!(model_ids(&m.m.known_controls("fake").await), ["m1", "m2", "m3"]);
+
+  // A prompted newer unpinned session also beats the pinned older one after a cold engine restart
+  m.new_session(Some("fake")).await;
+  m.handle(json!({ "type": "send", "text": "hello" })).await;
+  m.dispose().await;
+
+  let m2 = Mgr::new(dir.path(), Opts::with_agents(Value::Null, "fake"));
+  m2.init().await;
+  assert_eq!(m2.sessions()[0]["id"], old, "pinned session stays first in the list");
+  assert_eq!(model_ids(&m2.m.known_controls("fake").await), ["m1", "m2", "m3"]);
+  m2.dispose().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn probe_controls_answers_empty_for_an_agent_without_a_binary() {
   let dir = tempfile::tempdir().unwrap();

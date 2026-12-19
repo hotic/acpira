@@ -216,8 +216,8 @@ impl SessionManager {
       me.process_change(&s.id);
       s.emit("session.created", || serde_json::json!({ "how": "new" }));
       s.start().await;
-      // A real session just read the current configOptions; the probe snapshot retires
-      me.state.lock().probed.remove(&id);
+      // Record the freshly-fetched configOptions so they supersede any older probe and survive an empty-session drop
+      me.note_session_controls(&s);
       // The holds override the inherited values. Their differences (including later clicks) are remembered as picks.
       let picked = s.adopt_controls(last).await;
       me.remember_picked(&s, &picked);
@@ -414,6 +414,7 @@ impl SessionManager {
     // promotion that stalls then reads as work that failed, which is how a peer's plugins hear of it (`attention_edges`)
     self.emit_sessions();
     s.start().await;
+    self.note_session_controls(&s);
     s.adopt_controls_held(settings).await;
     self.sync_leases();
     if !sign_in && s.status() != SessionStatus::Ready {
@@ -573,6 +574,7 @@ impl SessionManager {
     self.emit_session(&s);
     s.emit("session.opened", || serde_json::json!({}));
     s.start().await;
+    self.note_session_controls(&s);
     // Also on a failed start: it releases the hold and the prompts it queued
     let picked = s.adopt_controls(settings).await;
     self.remember_picked(&s, &picked);

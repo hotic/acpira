@@ -275,6 +275,7 @@ impl SessionManager {
     self.process_change(&s.id);
     s.emit("session.created", || serde_json::json!({ "how": "import" }));
     s.start().await;
+    self.note_session_controls(&s);
     // The agent restored the native context but replayed nothing: say what happened
     if s.status() == SessionStatus::Ready && s.turn_count() == 0 {
       (self.deps.toast)("info", &t("host.importNoHistory"));

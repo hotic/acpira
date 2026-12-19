@@ -462,6 +462,55 @@ impl SessionManager {
     HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
   }
 
+  /// This agent's sessions newest-first, ignoring pins (`sort_index` puts pinned sessions first for the list UI).
+  fn recent_agent_sessions(&self, agent: &str) -> Vec<String> {
+    let st = self.state.lock();
+    let mut entries: Vec<(&str, &str)> = st
+      .index
+      .iter()
+      .filter(|s| s.agent == agent)
+      .map(|s| (s.id.as_str(), s.updated_at.as_str()))
+      .collect();
+    entries.sort_by(|a, b| b.1.cmp(a.1));
+    entries.into_iter().map(|(id, _)| id.to_owned()).collect()
+  }
+
+  /// Record a ready session's freshly-fetched controls as the latest observation for its agent, superseding any older
+  /// probe snapshot. Kept even if an unprompted session is later dropped empty, and skipped on failed or degraded
+  /// starts so an earlier valid snapshot survives.
+  pub(super) fn note_session_controls(&self, s: &AcpSession) {
+    if s.agent == SELF_AGENT_ID {
+      return;
+    }
+    let (mut options, runtime) = {
+      let c = s.core.lock();
+      if c.status != SessionStatus::Ready || c.picks.controls_missing {
+        return;
+      }
+      // A chat on a non-default account must not overwrite the settings / new-session catalog of the default one.
+      if s.vendor == Vendor::Antigravity && c.account_id != self.default_account(&s.agent) {
+        return;
+      }
+      let Some(runtime) = c.proc.as_ref().map(|p| crate::acp::transcript::normalize::runtime_info_of(&p.init)) else {
+        return;
+      };
+      (c.state.controls.options.clone(), runtime)
+    };
+    options.retain(|o| !crate::acp::session::host_sidekick::ours(o));
+    let vendor = Vendor::of(self.registry().protocol_id(&s.agent));
+    vendor.tidy_controls(&mut options);
+    crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
+    if options.is_empty() {
+      return;
+    }
+    let mut st = self.state.lock();
+    let had_model = st.probed.get(&s.agent).is_some_and(|p| crate::acp::session::controls::has_model_control(&p.options));
+    if had_model && !crate::acp::session::controls::has_model_control(&options) {
+      return;
+    }
+    st.probed.insert(s.agent.clone(), crate::acp::probe::probe_controls::ProbeResult { options, runtime });
+  }
+
   /// The configOptions an agent offered most recently. Prefer a session that actually carries a model select over a
   /// newer degraded one (e.g. an Antigravity restore whose model catalog failed transiently) that only has `approval`.
   pub async fn known_controls(&self, agent: &str) -> Vec<ConfigControl> {
@@ -471,14 +520,13 @@ impl SessionManager {
     if let Some(p) = self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()) {
       return p.options.clone();
     }
-    let index = self.state.lock().index.clone();
     let vendor = crate::acp::vendors::Vendor::of(self.registry().protocol_id(agent));
     let mut fallback: Option<Vec<ConfigControl>> = None;
     let mut without_model = 0usize;
-    for s in index.iter().filter(|s| s.agent == agent) {
-      let mut options = match self.live(&s.id) {
+    for id in self.recent_agent_sessions(agent) {
+      let mut options = match self.live(&id) {
         Some(l) => l.agent_controls().options,
-        None => self.deps.store.load_controls(&s.id).await.map(|c| c.options).unwrap_or_default(),
+        None => self.deps.store.load_controls(&id).await.map(|c| c.options).unwrap_or_default(),
       };
       vendor.tidy_controls(&mut options);
       crate::acp::vendors::codex_persistent::hide_cached(vendor, &mut options);
@@ -503,7 +551,8 @@ impl SessionManager {
   pub async fn sidekick_sources(&self, from: Option<&str>) -> Vec<crate::acp::session::host_sidekick::SidekickSource> {
     // Records to open per agent before giving up on it: older ones are not worth the reads
     const RECORDS: usize = 3;
-    let index = self.state.lock().index.clone();
+    let mut index = self.state.lock().index.clone();
+    index.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
     let mut out = vec![];
     for a in self.agents() {
       if a.disabled == Some(true) || a.available == Some(false) {
@@ -519,7 +568,7 @@ impl SessionManager {
       }
       let mut options = self.state.lock().probed.get(&a.id).map(|p| p.options.clone()).unwrap_or_default();
       for s in index.iter().filter(|s| s.agent == a.id).take(RECORDS) {
-        if options.iter().any(is_model_control) {
+        if crate::acp::session::controls::has_model_control(&options) {
           break;
         }
         options = match self.live(&s.id) {
@@ -535,11 +584,10 @@ impl SessionManager {
 
   /// The slash commands this agent's newest session advertised, for a page with no session of its own yet
   pub async fn known_commands(&self, agent: &str) -> Vec<SlashCommand> {
-    let index = self.state.lock().index.clone();
-    for s in index.iter().filter(|s| s.agent == agent) {
-      let commands = match self.live(&s.id) {
+    for id in self.recent_agent_sessions(agent) {
+      let commands = match self.live(&id) {
         Some(l) => l.agent_commands(),
-        None => self.deps.store.load_commands(&s.id).await.unwrap_or_default(),
+        None => self.deps.store.load_commands(&id).await.unwrap_or_default(),
       };
       if !commands.is_empty() {
         return commands;
@@ -594,14 +642,13 @@ impl SessionManager {
     } else {
       self.state.lock().probed.get(agent).filter(|p| !p.options.is_empty()).map(|p| p.options.clone())
     };
-    let index = self.state.lock().index.clone();
     let mut out = SessionControls::default();
     let mut fallback: Option<Vec<ConfigControl>> = None;
     let mut without_model = 0usize;
-    for s in index.iter().filter(|s| s.agent == agent) {
-      let controls = match self.live(&s.id) {
+    for id in self.recent_agent_sessions(agent) {
+      let controls = match self.live(&id) {
         Some(l) => l.agent_controls(),
-        None => self.deps.store.load_controls(&s.id).await.unwrap_or_default(),
+        None => self.deps.store.load_controls(&id).await.unwrap_or_default(),
       };
       if out.modes.is_empty() && !controls.modes.is_empty() {
         out.modes = controls.modes;
@@ -812,5 +859,54 @@ mod tests {
     assert!(crate::acp::session::controls::has_model_control(&known), "known_controls must skip the approval-only record: {known:?}");
     let start = m.known_start_controls("antigravity", None).await;
     assert!(crate::acp::session::controls::has_model_control(&start.options), "known_start_controls must skip the approval-only record: {:?}", start.options);
+  }
+
+  #[tokio::test]
+  async fn known_controls_and_related_lookups_ignore_pinned_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = test_manager(dir.path());
+    let mut pinned: SessionRecord = serde_json::from_value(json!({
+      "id": "s-pinned", "agent": "codex", "cwd": "/w", "title": "old", "pinned": true,
+      "createdAt": "2026-11-23T00:00:00.000Z", "updatedAt": "2026-11-23T00:00:00.000Z",
+      "turns": [], "controls": {
+        "modes": [{ "id": "old-mode", "name": "Old" }], "modeId": "old-mode",
+        "options": [{ "id": "model", "name": "Model", "category": "model", "value": "old-model",
+          "options": [{ "id": "old-model", "name": "Old Model" }] }]
+      },
+      "commands": [{ "name": "old", "description": "Old cmd" }]
+    }))
+    .unwrap();
+    let newer: SessionRecord = serde_json::from_value(json!({
+      "id": "s-newer", "agent": "codex", "cwd": "/w", "title": "new",
+      "createdAt": "2026-12-19T00:00:00.000Z", "updatedAt": "2026-12-19T00:00:00.000Z",
+      "turns": [], "controls": {
+        "modes": [{ "id": "new-mode", "name": "New" }], "modeId": "new-mode",
+        "options": [{ "id": "model", "name": "Model", "category": "model", "value": "new-model",
+          "options": [{ "id": "new-model", "name": "New Model" }] }]
+      },
+      "commands": [{ "name": "new", "description": "New cmd" }]
+    }))
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("sessions")).unwrap();
+    std::fs::write(dir.path().join("sessions/s-pinned.json"), serde_json::to_vec(&pinned).unwrap()).unwrap();
+    std::fs::write(dir.path().join("sessions/s-newer.json"), serde_json::to_vec(&newer).unwrap()).unwrap();
+    pinned.pinned = Some(true);
+    {
+      let mut st = m.state.lock();
+      st.index = vec![newer.summary(), pinned.summary()];
+      crate::store::transcript_store::sort_index(&mut st.index);
+      // Confirm sort_index places the pinned older session ahead of the newer unpinned one
+      assert_eq!(st.index[0].id, "s-pinned");
+    }
+    let known = m.known_controls("codex").await;
+    assert_eq!(known[0].options[0].id, "new-model", "known_controls must ignore pinned-first order: {known:?}");
+    let start = m.known_start_controls("codex", None).await;
+    assert_eq!(start.options[0].options[0].id, "new-model");
+    assert_eq!(start.modes[0].id, "new-mode");
+    let cmds = m.known_commands("codex").await;
+    assert_eq!(cmds.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["new"]);
+    let sources = m.sidekick_sources(None).await;
+    let codex = sources.iter().find(|s| s.agent == "codex").expect("codex sidekick source");
+    assert_eq!(codex.model.options[0].id, "new-model");
   }
 }
