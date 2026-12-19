@@ -22,10 +22,12 @@ const hostOf = (url: string) => { try { return new URL(url).host; } catch { retu
 const LABEL = 'flex min-h-row items-center px-2 text-3 text-fg-3';
 const ROW = 'flex min-h-row w-full items-center gap-gap rounded-md px-2 text-left text-2 text-fg-2 outline-none transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover';
 
-export function NewTab({ onPick, focus = true }: {
+export function NewTab({ onPick, focus = true, hideExplorer = false }: {
   onPick: (pick: TabPick) => void;
   // Takes the focus as it opens ("+" was just clicked); the stage's empty state leaves it where it is
   focus?: boolean;
+  // The files layout keeps Files and Source Control in its left explorer, so omit them from the stage tiles
+  hideExplorer?: boolean;
 }) {
   const first = useRef<HTMLButtonElement>(null);
   const recent = useRecentPages();
@@ -35,22 +37,25 @@ export function NewTab({ onPick, focus = true }: {
     // Asked each time the page shows, so the dots say what runs now
     if (browserOn) vscodeApi().postMessage({ type: 'panelHistory' });
   }, [browserOn]);
-  const tools = usePanelModules();
+  const modules = usePanelModules();
+  const tools = hideExplorer ? modules.filter(x => x.pick.kind !== 'files' && x.pick.kind !== 'scm') : modules;
   const running = new Set(recent.running);
   const pages = browserOn ? dedupeRecentPages(recent.pages, running) : [];
   return (
     <div className="scroll-thin absolute inset-0 flex flex-col overflow-auto px-page" data-new-tab>
       <div className="min-h-page flex-1" />
       <div className="mx-auto flex w-full max-w-new-tab flex-col gap-page">
-        <div className={cn('grid gap-gap', tools.length >= 3 ? 'grid-cols-3' : tools.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
-          {tools.map((x, i) => (
-            <button key={x.id} ref={i === 0 ? first : undefined} type="button" title={x.hint} onClick={() => onPick(x.pick)}
-              className="group/entry flex flex-col items-center justify-center gap-gap rounded-lg border border-line py-page text-2 text-fg-1 outline-none transition-colors hover:border-line-strong hover:bg-hover focus-visible:border-line-strong">
-              <x.Icon strokeWidth={1.5} className="size-lead text-fg-3 transition-colors group-hover/entry:text-fg-1" />
-              <span className="max-w-full truncate px-pad">{x.title}</span>
-            </button>
-          ))}
-        </div>
+        {tools.length > 0 && (
+          <div className={cn('grid gap-gap', tools.length >= 3 ? 'grid-cols-3' : tools.length === 2 ? 'grid-cols-2' : 'grid-cols-1')}>
+            {tools.map((x, i) => (
+              <button key={x.id} ref={i === 0 ? first : undefined} type="button" title={x.hint} onClick={() => onPick(x.pick)}
+                className="group/entry flex flex-col items-center justify-center gap-gap rounded-lg border border-line py-page text-2 text-fg-1 outline-none transition-colors hover:border-line-strong hover:bg-hover focus-visible:border-line-strong">
+                <x.Icon strokeWidth={1.5} className="size-lead text-fg-3 transition-colors group-hover/entry:text-fg-1" />
+                <span className="max-w-full truncate px-pad">{x.title}</span>
+              </button>
+            ))}
+          </div>
+        )}
         {pages.length > 0 && (
           <section className="flex flex-col">
             <div className={LABEL}>{t('panel.recent')}</div>

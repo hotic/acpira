@@ -51,6 +51,7 @@ Rules for motion, status signals, rails, sticky prompts, bottom follow, scrollba
 - VS Code 1.141 sets an inherited `html { scrollbar-color }`, after which Chromium ignores `::-webkit-scrollbar`. `.acp-shell { scrollbar-color: auto }` undoes it; never set `scrollbar-color` / `scrollbar-width` inside the shell. LAB pages judging scrollbars import the LAB's webview defaults stylesheet.
 - `.scroll-stable` sets `overflow-y: scroll`: WebKit mounts its custom scrollbar only while an `auto` box overflows, reserving the wider native gutter until then.
 - WebKit lays out an auto-height box inside a flex or grid container before adding its horizontal scrollbar and never re-lays the ancestors: the parent stays a bar short until the subtree relayouts (diff colours landing), and a bottom-held thread jumps. A new sideways scroller takes `scrollbarRoom` (`ui/scrollbarRoom.ts`); `overflow-x: scroll` from the first layout is the only CSS that avoids it.
+- On every pane resize WKWebView lays out horizontal scrollbars even for off-screen code fences. Padding can replace the `CodeSurface` gutter during a drag at integer `devicePixelRatio`. At fractional zoom WebKit rounds the two differently and the error adds up across a long thread.
 - A `blockList` must not carry `overflow-hidden`: tailwind-merge drops its `overflow-y-auto`.
 
 ## Folding

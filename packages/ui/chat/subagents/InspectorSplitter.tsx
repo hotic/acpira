@@ -1,4 +1,4 @@
-import { memo, useCallback, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent, type PointerEvent } from 'react';
 import { t, useLocale } from '../../i18n';
 import { setWebviewState, webviewState } from '../../vscodeApi';
 
@@ -12,11 +12,17 @@ function stored(key: string): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-export interface PaneBounds { min: number; max: number; initial: number }
+export interface PaneBounds {
+  min: number;
+  max: number;
+  initial: number;
+  // A squeezed flex row shares a drag with its neighbours. The snapshot lasts for one gesture.
+  resizePeers?: (width: number, commit: boolean) => void;
+}
 
 // In a desktop split, resize limits use the same effective minima as flex layout. Other panes
 // can yield space, but dragging one pane must never push a neighbour out of the window.
-export function fitPaneBounds(element: HTMLElement | null, bounds: PaneBounds, cap = Infinity): PaneBounds {
+export function fitPaneBounds(element: HTMLElement | null, bounds: PaneBounds): PaneBounds {
   const shell = element?.closest<HTMLElement>('.acp-shell[data-desktop][data-subagent-docked]');
   if (!shell || !element) return bounds;
   const px = (value: string) => Number.parseFloat(value) || 0;
@@ -32,7 +38,7 @@ export function fitPaneBounds(element: HTMLElement | null, bounds: PaneBounds, c
   }
   const min = px(style.minWidth);
   const cssMax = Number.parseFloat(style.maxWidth);
-  return { ...bounds, min, max: Math.max(min, Math.min(cap, Number.isFinite(cssMax) ? cssMax : Infinity, room)) };
+  return { ...bounds, min, max: Math.max(min, Number.isFinite(cssMax) ? Math.min(cssMax, room) : room) };
 }
 
 // A pane whose dragged edge borders the chat may only widen by what the chat can give. Beside a shown tool panel the chat
@@ -60,14 +66,14 @@ export function clamp(value: number, min: number, max: number) {
 }
 
 interface SplitterProps {
-  // The pane's width as chosen (undefined: the default, `bounds().initial`)
+  // The pane's width as chosen (undefined: the CSS default)
   width: number | undefined;
-  bounds: () => PaneBounds;
+  bounds: (pane: HTMLElement) => PaneBounds;
   // Live width while dragging (not persisted, at most once per frame) and the final width on release
   onDrag: (width: number) => void;
   onCommit: (width: number) => void;
   onReset: () => void;
-  // Drag moved then returned to its starting width without committing; restore any DOM inline width set during onDrag
+  // A drag returned to its starting width or was interrupted: restore any DOM inline width set during onDrag
   onCancel?: () => void;
   // Before a drag or a nudge reads the layout (Shell: a squeezed tool panel keeps the width it shows)
   onStart?: () => void;
@@ -82,6 +88,9 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
   useLocale();
   const dir = side === 'right' ? 1 : -1;
   const [dragging, setDragging] = useState(false);
+  // A fold or layout switch can unmount the handle while its neighbours still carry preview widths.
+  const endDrag = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => endDrag.current?.(), []);
   // Defer bounds() out of render so mount/memo updates never force synchronous layout; sync ARIA attributes on focus / interaction.
   const syncAria = (target: HTMLElement, b: PaneBounds, value: number) => {
     target.setAttribute('aria-valuenow', String(value));
@@ -89,22 +98,25 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
     target.setAttribute('aria-valuemax', String(Math.max(b.min, b.max)));
   };
   const onFocus = (e: FocusEvent<HTMLDivElement>) => {
-    const b = bounds();
-    syncAria(e.currentTarget, b, chosen ?? e.currentTarget.parentElement?.offsetWidth ?? b.initial);
+    const pane = e.currentTarget.parentElement!;
+    syncAria(e.currentTarget, bounds(pane), pane.offsetWidth);
   };
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    const target = e.currentTarget;
+    const pane = target.parentElement!;
+    // A shell drag can resize several panes. The tree splitter inside the tool panel only moves its own edge.
+    const shell = pane.parentElement?.matches('.acp-shell') ? pane.parentElement : null;
+    if (e.button !== 0 || endDrag.current || shell?.hasAttribute('data-pane-resizing')) return;
     e.preventDefault();
     onStart?.();
-    const target = e.currentTarget;
     // Capture keeps the drag alive over iframes / outside the pane; a synthetic pointer has nothing to capture
     try { target.setPointerCapture(e.pointerId); } catch { /* keep the listeners */ }
-    const startX = e.clientX;
+    const { clientX: startX, pointerId } = e;
     // Read once per drag: bounds() reads computed styles and widths, which per move forced a style recalc and a layout
     // on top of the one the new width causes (a resize mid-drag is rare, and the release commits a clamped width anyway)
-    const b = bounds();
+    const b = bounds(pane);
     // The pane as laid out: CSS may have clamped the chosen width to a narrow shell
-    const startW = target.parentElement?.offsetWidth ?? chosen ?? b.initial;
+    const startW = pane.offsetWidth;
     syncAria(target, b, startW);
     let last = startW;
     let shown = startW;
@@ -117,36 +129,54 @@ export const InspectorSplitter = memo(function InspectorSplitter({ width: chosen
       shown = last;
       dragged = true;
       target.setAttribute('aria-valuenow', String(last));
+      b.resizePeers?.(last, false);
       onDrag(last);
     };
+    // At fractional zoom WebKit rounds a scrollbar differently from padding. Keep those gutters intact.
+    shell?.setAttribute('data-pane-resizing', Number.isInteger(window.devicePixelRatio) ? 'integer-dpr' : 'fractional-dpr');
     setDragging(true);
     const move = (ev: globalThis.PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
       last = clamp(startW + (startX - ev.clientX) * dir, b.min, b.max);
       frame ??= requestAnimationFrame(apply);
     };
-    const up = () => {
+    const up = (ev?: globalThis.PointerEvent) => {
+      if (ev && ev.pointerId !== pointerId) return;
+      endDrag.current = undefined;
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
       target.removeEventListener('pointercancel', up);
-      // The last move lands before the commit, also when it returns to the starting width (nothing to commit)
-      if (frame !== undefined) { cancelAnimationFrame(frame); apply(); }
-      setDragging(false);
+      target.removeEventListener('lostpointercapture', up);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (!ev || (ev.type !== 'pointerup' && onCancel)) last = startW;
+      else apply();
+      shell?.removeAttribute('data-pane-resizing');
+      if (ev) setDragging(false);
+      if (dragged) b.resizePeers?.(last, true);
       if (last !== startW) onCommit(last);
-      else if (dragged) onCancel?.();
+      else if (dragged) {
+        target.setAttribute('aria-valuenow', String(startW));
+        onCancel?.();
+      }
     };
+    endDrag.current = up;
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
     target.addEventListener('pointercancel', up);
+    target.addEventListener('lostpointercapture', up);
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const delta = (e.key === 'ArrowLeft' ? STEP : e.key === 'ArrowRight' ? -STEP : 0) * dir;
     if (!delta) return;
     e.preventDefault();
     onStart?.();
-    const b = bounds();
-    const current = chosen ?? e.currentTarget.parentElement?.offsetWidth ?? b.initial;
+    const pane = e.currentTarget.parentElement!;
+    const b = bounds(pane);
+    const current = pane.offsetWidth;
     const next = clamp(current + delta, b.min, b.max);
     syncAria(e.currentTarget, b, next);
+    if (next === current) return;
+    b.resizePeers?.(next, true);
     onCommit(next);
   };
   return (

@@ -162,8 +162,9 @@
 
 @layer components {
   .acp-shell[data-desktop] { background: var(--canvas); }
-  /* Clamp the basis before flex layout: shrinking it afterwards made a widening drag narrow the pane. */
+  /* Only this pane consumes the shell's changing width limit. Keep sidebar toggles out of both transcripts. */
   .acp-shell[data-desktop][data-subagent-docked] > [data-subagent-panel="docked"] {
+    --inspector-max: inherit;
     min-width: var(--inspector-fit-min);
     max-width: var(--inspector-max);
   }

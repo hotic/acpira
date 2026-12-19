@@ -48,6 +48,7 @@ export type { ShellHandlers };
 import { Lightbox } from '../markdown/Lightbox';
 import { OpenToolFileContext, AsyncTaskStopContext, CommandStopContext, BlobUrlContext, WidgetPromptContext, DiffSourceContext, FileStagerContext, OpenBlobContext, OpenSessionContext, SessionTitleContext, SkillDescriptionContext, ToolFileActionsContext } from '../markdown/fileLinks';
 import { skillDescriptions } from '../chat/slashCommands';
+import { PromptMarksContext } from '../chat/Turns';
 import { TurnActionsContext } from '../chat/TurnActions';
 import { InspectorSplitter } from '../chat/subagents/InspectorSplitter';
 import { SubagentInspector } from '../chat/subagents/SubagentInspector';
@@ -180,7 +181,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
     drawerOpen, drawerMoving, openDrawer, closeDrawer, toggleDrawer,
     sideWidth, sideDragBounds, dragSide, commitSide, resetSide, cancelSide, holdTools,
     canDockInspector, paneWidth, paneBounds, dragPane, cancelPane, resetPane, setPreferredPane,
-    chatWidth, chatBounds, dragChat, commitChat, resetChat, cancelChat,
+    chatWidth, filesBounds, dragChat, commitChat, resetChat, cancelChat,
     planDock, contentRef, toastRef, threadContent,
   } = useShellLayout(p, inspectNode !== undefined && p.activeSessionId !== undefined);
   // Desktop docking follows the window tier, not the room left after opening another pane.
@@ -801,7 +802,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
             // the docked tool panel, panel.css sets its basis without re-rendering Shell on each toggle.
             className={cn('relative flex flex-col', desktop && dockedInspect ? 'min-w-(--chat-fit-min)' : files ? 'min-w-(--files-chat-min)' : 'min-w-0', files ? 'order-3 shrink' : cn(desktop ? 'grow' : 'flex-1', dockedInspect && 'basis-(--tool-main-min)'))}
             style={files ? { width: chatWidth !== undefined ? chatWidthStyle(chatWidth) : 'var(--files-chat-w)' } : undefined}>
-            {files && <InspectorSplitter side="right" width={chatWidth} bounds={chatBounds} onDrag={dragChat} onCommit={commitChat} onReset={resetChat} onCancel={cancelChat} />}
+            {files && <InspectorSplitter side="right" width={chatWidth} bounds={filesBounds} onDrag={dragChat} onCommit={commitChat} onReset={resetChat} onCancel={cancelChat} />}
             {/* Covered by the overlay inspector: out of the tab order and the accessibility tree meanwhile */}
             <div inert={overlayInspect || undefined} aria-hidden={overlayInspect || undefined} className="contents">
             <Header
@@ -864,11 +865,13 @@ export const Shell = memo(function Shell(p: ShellProps) {
                       <WidgetPromptContext.Provider value={widgetPrompt}>
                         <TurnActionsContext.Provider value={turnActions}>
                           <SidekickModelsContext.Provider value={sidekickModels}>
+                          <PromptMarksContext.Provider value={promptMarks}>
                           <Thread session={p.activeSessionId} fontSizes={p.look && `${p.look.uiFontSize}/${p.look.codeFontSize}`} turns={held.turns} running={held.running} wide={wide} replayKey={p.replayKey} catchingUp={p.catchingUp} blobUrl={blobUrl} contentRef={contentRef} commands={p.commands} summons={summons}
                             subagents={p.subagents} onInspect={onInspect} onFailureAction={failureAction}
                             forkedFrom={p.forkedFrom} agents={p.agents} agentId={p.agent.id}
                             onPermission={onPermission} searchBridge={searchBridge}
                             earlier={p.earlier} beforePrepend={p.beforePrepend} onLoadEarlier={viewActive && !overlayInspect ? p.onLoadEarlier : undefined} />
+                          </PromptMarksContext.Provider>
                           </SidekickModelsContext.Provider>
                         </TurnActionsContext.Provider>
                       </WidgetPromptContext.Provider>
@@ -997,13 +1000,14 @@ export const Shell = memo(function Shell(p: ShellProps) {
                 diffSource={fetchSubagentDiffSource}
                 stopCommand={stopSubagentCommand}
               />
+              </PromptMarksContext.Provider>
               </OpenToolFileContext.Provider>
             </aside>
           )}
           {panelEnabled && (
             <Suspense fallback={null}>
               {panelRoot && files
-                ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor}
+                ? <LazyFilesLayout sessionId={p.activeSessionId!} root={panelRoot} running={p.running} searchFiles={on.searchFiles} openEditor={openInEditor} bounds={filesBounds}
                     openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} foot={gear} sessionsShown={!columnHidden} onToggleSessions={toggleSessions} context={contextTab} active={viewActive} />
                 : <LazyToolPanelDock sessionId={p.activeSessionId} cwd={panelRoot} running={p.running} narrow={!canDock} sheet={mainColumn}
                     searchFiles={on.searchFiles} openEditor={openInEditor} openPlan={openPlanInEditor} shareSelection={p.shareEditorSelection} context={contextTab} active={viewActive} />}

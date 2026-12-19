@@ -21,8 +21,48 @@ function holdToolPanelWidth(shell: Element | null) {
   if (shown < chosen - 1) panel.setWidth(shown);
 }
 
-export const sideWidthStyle = (w: number) => `clamp(var(--session-pane-min), ${w}px, calc(100% - var(--session-main-min)))`;
-export const chatWidthStyle = (w: number) => `clamp(var(--files-chat-min), ${w}px, var(--files-chat-max))`;
+export const sideWidthStyle = (w: number) => `clamp(var(--session-fit-min, var(--session-pane-min)), ${w}px, calc(100% - var(--session-main-min)))`;
+export const chatWidthStyle = (w: number) => `clamp(var(--chat-fit-min, var(--files-chat-min)), ${w}px, var(--files-chat-max))`;
+
+// In the files layout the stage takes the spare room. Once it hits its minimum, flex shrinks the
+// explorer, chat and sessions below their saved widths. Writing just one used width back as a basis
+// shrinks it twice: the edge jumps on the first pixel and can then sit still for most of the drag.
+export function filesPaneBounds(pane: HTMLElement, sideWidth: number | undefined, commitSide: (width: number) => void): PaneBounds {
+  const shell = pane.parentElement!;
+  const style = getComputedStyle(pane);
+  const px = (name: string) => Number.parseFloat(style.getPropertyValue(name));
+  const minWidth = (el: HTMLElement) => Number.parseFloat(getComputedStyle(el).minWidth) || 0;
+  const start = pane.offsetWidth;
+  const stage = shell.querySelector<HTMLElement>(':scope > [data-stage]');
+  let room = start + (stage ? Math.max(0, stage.offsetWidth - minWidth(stage)) : 0);
+  const peers: Array<(width: number, commit: boolean) => void> = [];
+  const share = (selector: string, preferred: number, save: (width: number) => void, fixed = false) => {
+    const el = shell.querySelector<HTMLElement>(`:scope > ${selector}`);
+    if (!el || el === pane) return;
+    const shown = el.offsetWidth;
+    const floor = fixed ? shown : minWidth(el);
+    const limit = room;
+    room += Math.max(0, shown - floor);
+    peers.push((width, commit) => {
+      const next = clamp(shown - Math.max(0, width - limit), floor, shown);
+      // Keep the preview until release, including a pass back through the starting width.
+      el.style.flexBasis = !commit && next !== preferred ? `${next}px` : '';
+      if (commit && width !== start && next !== preferred) save(next);
+    });
+  };
+  // Spend stage slack first, then borrow from the chat and explorer. Only the explorer drags its
+  // right edge: taking room from sessions for a left edge would leave the handle in place.
+  const explorer = pane.hasAttribute('data-explorer');
+  const s = panelState();
+  share('[data-sheet]', s.chatW ?? px('--files-chat-w'), panel.setChatW);
+  share('[data-explorer]:not([data-hidden], [data-moving])', s.explorerW ?? px('--explorer-w'), panel.setExplorerW);
+  share('[data-session-panel]:not([data-column-hidden], [data-moving])', sideWidth ?? px('--pop-w-md'), commitSide, !explorer);
+  const cap = explorer ? px('--explorer-max') : pane.hasAttribute('data-sheet') ? px('--files-chat-max') : Number.parseFloat(style.maxWidth) || Infinity;
+  return {
+    min: minWidth(pane), max: Math.max(start, Math.min(room, cap)), initial: start,
+    resizePeers: (width, commit) => { for (const resize of peers) resize(width, commit); },
+  };
+}
 
 // The thread's tail clearance under the floating plan dock: the dock's height on top of the message gap, so the
 // last message sits one message gap from the first dock surface whether or not the plan is showing, plus the tail
@@ -177,8 +217,8 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
   // The session column's drag, on the left of the conversation layout: its right edge borders the chat, so widening takes
   // from the chat as well (unfolding keeps sideBounds, the column may squeeze the tool panel to open at its width)
   const sideDragBounds = useCallback(
-    (): PaneBounds => files || position === 'right' ? sideBounds() : capToChat(sideBounds(), sessionPanel.current, mainColumn.current),
-    [sideBounds, files, position]);
+    (): PaneBounds => position === 'right' ? sideBounds() : capToChat(sideBounds(), sessionPanel.current, mainColumn.current),
+    [sideBounds, position]);
   // Both edges that border the chat start their drag with the tool panel at the width it shows (panel/ToolPanel.tsx)
   const holdTools = useCallback(() => holdToolPanelWidth(root.current), []);
   // Desktop, files layout: the chat's width is the user's (drag its left edge, over the stage's rim), kept with the tool
@@ -186,12 +226,7 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
   const chatW = usePanelValue(s => s.chatW);
   const chatWRef = useRef(chatW);
   chatWRef.current = chatW;
-  const chatBounds = useCallback((): PaneBounds => {
-    const element = mainColumn.current ?? document.documentElement;
-    const px = (name: string) => Number.parseFloat(getComputedStyle(element).getPropertyValue(name));
-    const stage = root.current?.querySelector<HTMLElement>('[data-stage]');
-    return fitPaneBounds(mainColumn.current, { min: px('--files-chat-min'), max: Math.min(px('--files-chat-max'), element.offsetWidth + (stage?.offsetWidth ?? 0) - px('--stage-min')), initial: px('--files-chat-w') }, px('--files-chat-max'));
-  }, []);
+  const filesBounds = useCallback((pane: HTMLElement) => filesPaneBounds(pane, preferredSideRef.current, commitSide), [commitSide]);
   const chatWidth = chatW;
   const dragChat = useCallback((w: number) => { mainColumn.current?.style.setProperty('width', chatWidthStyle(w)); }, []);
   const commitChat = useCallback((w: number) => { panel.setChatW(w); }, []);
@@ -226,9 +261,9 @@ export function useShellLayout(p: LayoutProps, hasInspector: boolean) {
     root, sessionPanel, mainColumn, inspectorPane, desktop, position, canDock, filesOn, anyPanelModule, files,
     columnHidden, columnMoving, viewActive, explorerHidden, hideColumn, toggleSessions,
     drawerOpen, drawerMoving, openDrawer, closeDrawer, toggleDrawer,
-    sideWidth, sideDragBounds, dragSide, commitSide, resetSide, cancelSide, holdTools,
-    canDockInspector, paneWidth, paneBounds, dragPane, cancelPane, resetPane, setPreferredPane,
-    chatWidth, chatBounds, dragChat, commitChat, resetChat, cancelChat,
+    sideWidth, sideDragBounds: files ? filesBounds : sideDragBounds, dragSide, commitSide, resetSide, cancelSide, holdTools,
+    canDockInspector, paneWidth, paneBounds: files ? filesBounds : paneBounds, dragPane, cancelPane, resetPane, setPreferredPane,
+    chatWidth, filesBounds, dragChat, commitChat, resetChat, cancelChat,
     planDock, contentRef, toastRef, threadContent,
   };
 }

@@ -8,7 +8,7 @@ import { hitShortcut } from '../keybindings';
 import { TitleSpace } from './DesktopFrame';
 import { useRoving } from '../ui/roving';
 import { NAV_LEAD, NAV_ROW, NavDivider } from '../chat/NavRows';
-import { InspectorSplitter, clamp, fitPaneBounds, type PaneBounds } from '../chat/subagents/InspectorSplitter';
+import { InspectorSplitter, type PaneBounds } from '../chat/subagents/InspectorSplitter';
 import { FileTree } from '../panel/FileTree';
 import { ScmTab } from '../panel/Scm';
 import { FileGlyph, nameOf } from '../panel/files';
@@ -40,6 +40,7 @@ export interface FilesLayoutProps {
   // The session column at the window's right edge: whether it shows, and its fold
   sessionsShown: boolean;
   onToggleSessions: () => void;
+  bounds: (pane: HTMLElement) => PaneBounds;
   // What the context tab reads beside the agent's report
   context?: ContextTabInfo;
   // False while Settings covers the window: pauses shortcuts and hides frames without unmounting them
@@ -64,24 +65,20 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const hidden = s.explorerHidden;
   const explorerWRef = useRef(s.explorerW);
   explorerWRef.current = s.explorerW;
-  const explorerStyle = (w: number | undefined) => (w !== undefined ? `clamp(var(--explorer-min), ${w}px, var(--explorer-max))` : 'var(--explorer-w)');
+  const explorerStyle = (w: number | undefined) => (w !== undefined ? `clamp(var(--explorer-fit-min, var(--explorer-min)), ${w}px, var(--explorer-max))` : 'var(--explorer-w)');
   // Write live drag width directly to the aside element so dragging never re-renders the file tree or stage.
   const dragExplorer = useCallback((w: number) => { aside.current?.style.setProperty('width', explorerStyle(w)); }, []);
   const commitExplorer = useCallback((w: number) => { panel.setExplorerW(w); }, []);
   const resetExplorer = useCallback(() => { aside.current?.style.setProperty('width', 'var(--explorer-w)'); panel.setExplorerW(undefined); }, []);
   const cancelExplorer = useCallback(() => { aside.current?.style.setProperty('width', explorerStyle(explorerWRef.current)); }, []);
-  const bounds = useCallback((): PaneBounds => {
-    const px = (name: string) => Number.parseFloat(getComputedStyle(aside.current ?? document.documentElement).getPropertyValue(name));
-    return fitPaneBounds(aside.current, { min: px('--explorer-min'), max: px('--explorer-max'), initial: px('--explorer-w') }, px('--explorer-max'));
-  }, []);
-  // Folding and unfolding ease the width, the explorer's content keeping its open width meanwhile, as the session column does
+  // Clip the tree at its last visible width, even while hidden. Reopening from zero crosses every SCM
+  // width tier, and writing an inherited width on the aside restyles every row in WebKit.
+  const openWidth = useRef<number>(undefined);
   const [moving, setMoving] = useState(0);
   const wasHidden = useRef(hidden);
   if (wasHidden.current !== hidden) {
     wasHidden.current = hidden;
-    const b = bounds();
-    const open = hidden ? aside.current?.offsetWidth : clamp(s.explorerW ?? b.initial, b.min, b.max);
-    if (open && (!moving || !hidden)) aside.current?.style.setProperty('--explorer-open', `${open}px`);
+    if (hidden && !moving) openWidth.current = aside.current?.getBoundingClientRect().width;
     setMoving(m => m + 1);
   }
   useEffect(() => {
@@ -160,12 +157,13 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
     <>
       <aside ref={aside} aria-label={t('panel.files')} inert={hidden} data-explorer data-hidden={hidden || undefined} data-moving={moving || undefined}
         className="relative order-1 flex min-h-0 shrink flex-col"
-        style={{ width: hidden ? 0 : width !== undefined ? `clamp(var(--explorer-min), ${width}px, var(--explorer-max))` : 'var(--explorer-w)' }}>
+        style={{ width: hidden ? 0 : explorerStyle(width) }}>
         {!hidden && !moving && (
-          <InspectorSplitter side="left" width={width} bounds={bounds} onDrag={dragExplorer}
+          <InspectorSplitter side="left" width={width} bounds={p.bounds} onDrag={dragExplorer}
             onCommit={commitExplorer} onReset={resetExplorer} onCancel={cancelExplorer} />
         )}
-        <div className={cn('flex min-h-0 flex-1 flex-col', s.files && '[--tree-top:0px]')}>
+        <div className={cn('flex min-h-0 flex-1 flex-col', s.files && '[--tree-top:0px]')}
+          style={hidden || moving ? { minWidth: openWidth.current ?? explorerStyle(width) } : undefined}>
           <TitleSpace />
           {s.files && (
             <div className="shrink-0 px-column-pad pt-gap-half">
@@ -239,9 +237,9 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           {onFiles && (shown
             ? <div className="absolute inset-0 flex"><div className="flex min-w-0 flex-1 flex-col"><ViewPane f={f} openEditor={p.openEditor} openPlan={p.openPlan} actionsSlot={actionsSlot} /></div></div>
             // Nothing open: what to open; the chat never moves back to the middle
-            : <NewTab focus={false} onPick={choice => pick(choice)} />)}
+            : <NewTab focus={false} hideExplorer onPick={choice => pick(choice)} />)}
           {pages.map(tab => {
-            if (tab.kind === 'new' && tab.id === s.tab) return <NewTab key={tab.id} onPick={choice => pick(choice, tab.id)} />;
+            if (tab.kind === 'new' && tab.id === s.tab) return <NewTab key={tab.id} hideExplorer onPick={choice => pick(choice, tab.id)} />;
             if (tab.kind === 'context') return <ContextTab key={tab.id} sessionId={p.sessionId} root={root} running={p.running} shown={s.tab === tab.id} info={p.context ?? {}} onOpenProjectFile={(r, rel) => panel.openFile(r, rel)} />;
             return null;
           })}

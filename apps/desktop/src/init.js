@@ -234,7 +234,7 @@
     // a frame in a large WebKit document. Yield touches to the page until the controls land: stale holes could
     // steal a tap. Check the transition itself since data-moving also covers reduced motion and a settling delay.
     for (const el of watched) {
-      const dock = el.closest('[data-tool-panel-wrap][data-moving]');
+      const dock = el.closest('[data-moving]');
       if (dock?.getAnimations().some(a => a.transitionProperty === 'width')) return [];
     }
     for (const el of watched) {
@@ -250,13 +250,16 @@
   };
   let sent = '';
   let pending = 0;
+  let resizingShell;
   const report = () => {
     pending = 0;
     if (regionsDirty) watch();
+    // A splitter moves several headers per frame. Yield the native overlay once, as for a folding pane.
+    resizingShell = document.querySelector('.acp-shell[data-pane-resizing]');
     const regions = [];
     const holes = [];
     const holed = new Set();
-    const all = regionsNow();
+    const all = resizingShell ? [] : regionsNow();
     for (const { el, r } of all) {
       regions.push(rectOf(r));
       for (const fy of [0.3, 0.7]) {
@@ -287,7 +290,12 @@
     sent = msg;
     T.invoke('acpira_touch_regions', { width: innerWidth, regions, holes }).catch(() => {});
   };
-  const schedule = () => { if (!pending) pending = requestAnimationFrame(report); };
+  const schedule = () => {
+    // Keep changes dirty until InspectorSplitter clears the flag, even when the width stopped changing
+    // well before release. The shell itself may also have gone away.
+    if (pending || (resizingShell?.isConnected && resizingShell.hasAttribute('data-pane-resizing'))) return;
+    pending = requestAnimationFrame(report);
+  };
   // A transition or animation that can move a region or something over one: on, in or around a region, or a layer at
   // the top of the document; a row's hover fade elsewhere does not count
   const near = e => {
@@ -315,7 +323,7 @@
   const bodyObserver = new MutationObserver(onRegionMut);
   const chromeObserver = new MutationObserver(onRegionMut);
   const regionObserver = new MutationObserver(onRegionMut);
-  const CHROME_OPTS = { childList: true, attributes: true, attributeFilter: ['data-drag-region', 'data-drag-top', 'data-layout', 'data-column', 'data-narrow', 'data-drawer-open', 'data-moving', 'hidden', 'class', 'style'] };
+  const CHROME_OPTS = { childList: true, attributes: true, attributeFilter: ['data-drag-region', 'data-drag-top', 'data-layout', 'data-column', 'data-narrow', 'data-drawer-open', 'data-moving', 'data-pane-resizing', 'hidden', 'class', 'style'] };
   const skipChromeSubtree = el =>
     el.hasAttribute('data-thread')
     || el.hasAttribute('data-composer')

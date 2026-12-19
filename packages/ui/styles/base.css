@@ -89,6 +89,12 @@ html[data-macos-webkit] .acp-shell [data-scrollbar-anim]:is([data-scrolling], [d
   display: block; width: max-content; min-width: 100%; box-sizing: content-box;
   padding-inline-end: var(--pad); margin-inline-end: calc(-1 * var(--pad));
 }
+/* WebKit lays out every code fence's horizontal scrollbar on each drag frame. While the splitter owns
+   the pointer, replace the gutter with the rest of CodeSurface's bottom inset so the thread stays put. */
+html[data-macos-webkit] .acp-shell[data-pane-resizing="integer-dpr"] :is([data-thread], [data-subagent-thread]) .code-fence pre {
+  overflow-x: hidden;
+  padding-bottom: max(var(--scrollbar), var(--pad) - 2px);
+}
 /* Appearance `codeWrap`: a reply's fenced code (CodeBlock's `.code-fence`) wraps instead of scrolling sideways, so its
    <code> gives up the longest line's width and the end padding that came with it */
 .acp-shell[data-code-wrap="on"] .code-fence pre { white-space: pre-wrap; overflow-wrap: anywhere; }

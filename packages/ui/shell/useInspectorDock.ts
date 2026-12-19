@@ -47,5 +47,5 @@ export function useInspectorDock(mainColumn: RefObject<HTMLDivElement | null>, i
 
 // The docked pane's width as chosen, clamped by CSS so the conversation keeps --subagent-main-min
 export function paneWidthStyle(w: number) {
-  return `clamp(var(--subagent-pane-min), ${w}px, calc(100% - var(--subagent-main-min)))`;
+  return `clamp(var(--inspector-fit-min, var(--subagent-pane-min)), ${w}px, calc(100% - var(--subagent-main-min)))`;
 }

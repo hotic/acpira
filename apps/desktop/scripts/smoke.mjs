@@ -618,6 +618,25 @@ document.addEventListener('securitypolicyviolation', () => { seen.blocked = true
       await page.waitFor('the files layout', `${filesLayout} && !!document.querySelector('[data-explorer] [data-tree]')`);
       const columns = await page.eval(`['[data-explorer]', '[data-stage]', '[data-sheet]', '[data-session-panel]'].map(s => Math.round(document.querySelector(s)?.getBoundingClientRect().left ?? -1))`);
       if (columns.some((x, i) => x < 0 || (i > 0 && x <= columns[i - 1]))) fail(`the files layout's columns are out of order: ${columns.join(' ')}`);
+      if (MAC) { // Count title-bar hit tests instead of timing frames on the CI display.
+        const [moved, during, after] = await page.eval(`(async () => {
+          const edge = document.querySelector('[data-sheet] > [role="separator"]'), start = edge.getBoundingClientRect().left;
+          const send = (type, dx = 0) => edge.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 1, clientX: start + dx }));
+          const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const bottom = document.querySelector('[data-sheet-header]').getBoundingClientRect().bottom, hit = document.elementFromPoint;
+          let probes = 0;
+          document.elementFromPoint = (x, y) => { if (y < bottom) probes++; return hit.call(document, x, y); };
+          try {
+            send('pointerdown'); send('pointermove', -12); await paint();
+            const moved = start - edge.getBoundingClientRect().left;
+            send('pointermove'); await paint();
+            const during = probes;
+            send('pointerup'); await paint();
+            return [moved, during, probes - during];
+          } finally { document.elementFromPoint = hit; }
+        })()`);
+        if (moved < 1 || during || !after) fail(`chat edge moved ${moved}px, touch probes during drag ${during}, after release ${after}`);
+      }
       if (shotDir) await page.shot(join(shotDir, 'layout-files.png'));
       await page.call({ op: 'menu', item: 'layout.chat' });
       await page.waitFor('the conversation layout again', `!${filesLayout} && !${panelShown}`);
