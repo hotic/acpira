@@ -224,12 +224,27 @@ extension View {
 }
 
 #if canImport(UIKit)
+extension InlineLink {
+  /// Both the collection and the native text surface use the pressed occurrence, including its line number.
+  func pathActions(cwd: String, openURL: OpenURLAction) -> [SessionMenuEntry] {
+    guard isCode, let file = FileLinks.decode(url) else { return [] }
+    var actions: [SessionMenuEntry] = []
+    if !file.isKnownDirectory(in: cwd) {
+      actions.append(.action(t("context.openFile"), "doc.text") { openURL(url) })
+    }
+    actions.append(.action(t("panel.menu.copyPath"), "doc.on.doc") { UIPasteboardBridge.copy(file.path) })
+    return actions
+  }
+}
+
 private struct QuoteMenu: ViewModifier {
   let block: MDBlock
   let quote: QuoteAction
   let fenceCopySource: FenceCopySource?
   @State private var selection = TextSelectionScope()
   @Environment(\.textSelectionScope) private var parentSelection
+  @Environment(\.threadCwd) private var cwd
+  @Environment(\.openURL) private var openURL
 
   func body(content: Content) -> some View {
     if parentSelection != nil {
@@ -241,6 +256,8 @@ private struct QuoteMenu: ViewModifier {
         .contextMenu {
           if !selection.active {
             let pressed = selection.link
+            let paths = pressed?.pathActions(cwd: cwd, openURL: openURL) ?? []
+            if !paths.isEmpty { Section { SessionMenuItems(entries: paths) } }
             // A press on a web link leads with the link: a tap already reads it in the app, so the menu offers
             // the way out and the address itself
             if let link = pressed?.url, link.isWebPage {
@@ -252,8 +269,10 @@ private struct QuoteMenu: ViewModifier {
             Button(t("quote.add"), systemImage: "text.quote") {
               quote.run(pressed?.label ?? QuoteText.forAction(block, fenceCopySource))
             }
-            Button(t("common.copy"), systemImage: "doc.on.doc") {
-              UIPasteboardBridge.copy(pressed?.label ?? QuoteText.forAction(block, fenceCopySource))
+            if paths.isEmpty {
+              Button(t("common.copy"), systemImage: "doc.on.doc") {
+                UIPasteboardBridge.copy(pressed?.label ?? QuoteText.forAction(block, fenceCopySource))
+              }
             }
             // Diagrams, formulas and image-only blocks have no native text surface.
             if pressed != nil || offersSelection {

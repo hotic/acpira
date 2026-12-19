@@ -453,6 +453,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
 
   private receive(message: HostMsg): void {
     switch (message.type) {
+      case 'projectFile': return this.chat.file.receive(message);
       case 'init': {
         const state = message.state;
         if (state === undefined) return;

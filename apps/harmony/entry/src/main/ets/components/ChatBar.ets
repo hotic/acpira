@@ -2,6 +2,7 @@ import { GLASS_BAR, systemGlass } from '../design/Glass';
 import { MenuMetrics, Metrics, Type } from '../design/Tokens';
 import { AppModel } from '../store/AppModel';
 import { connectedComputer, resolveRunLocation, RunLocation } from '../logic/RunLocation';
+import { FileLink } from '../logic/FileLinks';
 import { SessionSummary } from '../wire/Wire';
 import { ChatEntries, SessionMenu } from './SessionMenu';
 import { CapsuleItem, GlassButton, GlassCapsule } from './Chrome';
@@ -26,6 +27,7 @@ export class ChatBarActions {
   showSidebar: () => void = () => {};
   /** A new session, with the chat's agent and folder */
   newSession: (agent: string, cwd: string | undefined) => void = () => {};
+  openFile: (file: FileLink) => void = () => {};
   settings: () => void = () => {};
   /** A page another part of the app builds, by its title key (changes, subagents, terminal) */
   coming: (title: string) => void = () => {};

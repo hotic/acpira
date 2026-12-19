@@ -86,7 +86,7 @@ struct DeferredSessionMenu: UIViewRepresentable {
   }
 }
 
-private extension SessionMenuEntry {
+extension SessionMenuEntry {
   @MainActor var element: UIMenuElement {
     switch self {
     case let .action(title, symbol, subtitle, destructive, disabled, perform):

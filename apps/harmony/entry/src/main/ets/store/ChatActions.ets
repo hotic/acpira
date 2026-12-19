@@ -2,6 +2,7 @@ import {
   AgentBlock, AgentInfo, Attachment, earlierTurns, QuestionAnswer, SessionView, Turn, viewWithTurns
 } from '../wire/Wire';
 import { WebviewMsg } from '../wire/EngineClient';
+import { ProjectFile } from './ProjectFile';
 import { t } from './L10n';
 
 /** The fork menu's agents: the session's own first, then the launchable ones (turnActionHelpers.ts forkTargets). */
@@ -64,6 +65,7 @@ export interface ChatActionsHost extends ChatHost {
 
 /** What the open chat's cards, docks and stop button ask of its session. */
 export class ChatActions {
+  readonly file: ProjectFile = new ProjectFile();
   private readonly host: ChatActionsHost;
   private forkSeq: number = 0;
 

@@ -6,7 +6,8 @@ import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { CODE_CACHE_CHARS, codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
-import { copyText, linkPress, openLink, openOutside } from './Copy';
+import { FileLink, fileTarget } from '../logic/FileLinks';
+import { copyText, ProseFiles, openLink, openOutside } from './Copy';
 import { isWebPage } from './WebPage';
 import { text } from '@kit.ArkGraphics2D';
 import { Lucide } from './Glyphs';
@@ -26,6 +27,11 @@ export class SpanRun {
   em: boolean = false;
   strike: boolean = false;
   url: string = '';
+
+  /** Only remove the two spaces added by flatten. Explicit links keep their own tap target. */
+  codeFile(): FileLink | undefined {
+    return this.code && this.url.length === 0 ? fileTarget(this.text.slice(1, -1)) : undefined;
+  }
 
   slice(start: number, end: number): SpanRun {
     const run = new SpanRun();
@@ -202,12 +208,21 @@ export struct InlineText {
   @Event onScreenshot: ((selection: ProseSelection) => void) | undefined = undefined;
   private controller: TextController = new TextController();
 
-  /** The web address whose glyph lies under a point (vp, the text's own coordinates) */
-  webLinkAt(x: number, y: number): string {
+  @Consumer('proseFiles') files: ProseFiles | undefined = undefined;
+  private pressed: SpanRun | undefined = undefined;
+  private menuHit: SpanRun | undefined = undefined;
+
+  private follow(url: string): void {
+    if (url.length === 0) return;
+    const file = fileTarget(url);
+    if (file !== undefined) this.files?.open(file);
+    else openLink(this.getUIContext(), url);
+  }
+
+  /** A wrapped chip still owns its full source. Only the touched glyph needs a path lookup. */
+  linkAt(x: number, y: number): SpanRun | undefined {
     const runs = spanRuns(this.inlines);
-    if (!runs.some((r: SpanRun) => isWebPage(r.url))) {
-      return '';
-    }
+    if (!runs.some((r: SpanRun) => r.code || isWebPage(r.url))) return undefined;
     // The layout speaks px
     const px = this.getUIContext().vp2px(x);
     const py = this.getUIContext().vp2px(y);
@@ -216,7 +231,7 @@ export struct InlineText {
     let start = 0;
     for (const r of runs) {
       const end = start + r.text.length;
-      if (isWebPage(r.url)) {
+      if (r.code || isWebPage(r.url)) {
         // The caret sits between two characters: each side is asked for its own box
         for (const k of [caret, caret - 1]) {
           if (k < start || k >= end) {
@@ -224,13 +239,13 @@ export struct InlineText {
           }
           const boxes = layout.getRectsForRange({ start: k, end: k + 1 }, text.RectWidthStyle.TIGHT, text.RectHeightStyle.MAX);
           if (boxes.some((b: text.TextBox) => px >= b.rect.left && px <= b.rect.right && py >= b.rect.top && py <= b.rect.bottom)) {
-            return r.url;
+            return r;
           }
         }
       }
       start = end;
     }
-    return '';
+    return undefined;
   }
 
   private screenshot(range: TextRange): void {
@@ -268,24 +283,18 @@ export struct InlineText {
             .fontSize(WebType.mono)
             .fontColor(s.url.length > 0 ? $r('app.color.command') : $r('app.color.fg1'))
             .textBackgroundStyle({ color: $r('app.color.hover'), radius: Metrics.rSm })
-            .onClick(() => {
-              if (s.url.length > 0) {
-                openLink(this.getUIContext(), s.url);
-              }
-            })
+            .decoration({ type: s.url.length > 0 ? TextDecorationType.Underline : TextDecorationType.None })
+            .onClick(() => this.follow(s.url))
         } else {
           Span(s.text)
             .fontWeight(s.strong ? FontWeight.Medium : this.weight)
             .fontStyle(s.em ? FontStyle.Italic : FontStyle.Normal)
-            .decoration({ type: s.strike ? TextDecorationType.LineThrough : TextDecorationType.None })
+            .decoration({ type: s.url.length > 0 ? TextDecorationType.Underline :
+              (s.strike ? TextDecorationType.LineThrough : TextDecorationType.None) })
             .fontColor(s.url.length > 0 ? $r('app.color.command') : (s.strong ? this.strongInk : this.ink))
-            .onClick(() => {
-              if (s.url.length > 0) {
-                openLink(this.getUIContext(), s.url);
-              }
-            })
+            .onClick(() => this.follow(s.url))
         }
-      }, (s: SpanRun, i: number) => `${i}:${s.text.length}:${s.code}:${s.strong}:${s.em}:${s.url.length}`)
+      }, (s: SpanRun, i: number) => `${i}:${s.text.length}:${s.code}:${s.strong}:${s.em}:${s.url}`)
     }
     .fontSize(this.fontSize)
     .lineHeight(this.lineHeight)
@@ -298,7 +307,7 @@ export struct InlineText {
     .width(this.oneLine ? undefined : '100%')
     .onTouch((e: TouchEvent) => {
       if (e.type === TouchType.Down && e.touches.length > 0) {
-        linkPress.url = this.webLinkAt(e.touches[0].x, e.touches[0].y);
+        this.pressed = this.linkAt(e.touches[0].x, e.touches[0].y);
       }
     })
     // A long press on a web link selects its word: the selection menu leads with the link's own actions, since a tap
@@ -307,20 +316,36 @@ export struct InlineText {
       onCreateMenu: (items: Array<TextMenuItem>): Array<TextMenuItem> => {
         const screenshot: TextMenuItem = { content: t('turn.share'), id: TextMenuItemId.of(SELECTION_SCREENSHOT) };
         const actions = this.onScreenshot === undefined ? items : [screenshot].concat(items);
-        if (linkPress.url.length === 0) {
-          return actions;
+        this.menuHit = this.pressed;
+        const file = this.menuHit?.codeFile();
+        if (file !== undefined && this.files !== undefined) {
+          const pathActions: TextMenuItem[] = [];
+          if (!file.isKnownDirectory(this.files.cwd())) {
+            pathActions.push({ content: t('context.openFile'), id: TextMenuItemId.of(FILE_OPEN) });
+          }
+          pathActions.push({ content: t('panel.menu.copyPath'), id: TextMenuItemId.of(FILE_COPY) });
+          pathActions.push({ content: t('quote.add'), id: TextMenuItemId.of(FILE_QUOTE) });
+          return pathActions.concat(actions);
         }
+        if (!isWebPage(this.menuHit?.url ?? '')) return actions;
         const open: TextMenuItem = { content: t('browser.openSystem'), id: TextMenuItemId.of(LINK_OPEN) };
         const copy: TextMenuItem = { content: t('mobile.link.copy'), id: TextMenuItemId.of(LINK_COPY) };
         return [open, copy].concat(actions);
       },
       onMenuItemClick: (item: TextMenuItem, range: TextRange): boolean => {
-        const url = linkPress.url;
+        const url = this.menuHit?.url ?? '';
+        const file = this.menuHit?.codeFile();
         if (item.id.equals(TextMenuItemId.of(SELECTION_SCREENSHOT))) {
           this.screenshot(range);
           return true;
         }
-        if (item.id.equals(TextMenuItemId.of(LINK_OPEN))) {
+        if (file !== undefined && item.id.equals(TextMenuItemId.of(FILE_OPEN))) {
+          this.files?.open(file);
+        } else if (file !== undefined && item.id.equals(TextMenuItemId.of(FILE_COPY))) {
+          copyText(this.getUIContext(), file.path);
+        } else if (file !== undefined && item.id.equals(TextMenuItemId.of(FILE_QUOTE))) {
+          this.files?.quote(this.menuHit?.text.slice(1, -1) ?? '');
+        } else if (item.id.equals(TextMenuItemId.of(LINK_OPEN))) {
           openOutside(this.getUIContext(), url);
         } else if (item.id.equals(TextMenuItemId.of(LINK_COPY))) {
           copyText(this.getUIContext(), url);
@@ -334,6 +359,9 @@ export struct InlineText {
   }
 }
 
+const FILE_OPEN = 'acpira.file.open';
+const FILE_COPY = 'acpira.file.copy';
+const FILE_QUOTE = 'acpira.file.quote';
 const LINK_OPEN = 'acpira.link.open';
 const LINK_COPY = 'acpira.link.copy';
 const SELECTION_SCREENSHOT = 'acpira.selection.screenshot';

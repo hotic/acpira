@@ -16,6 +16,7 @@ struct TextSelectionSurface: UIViewRepresentable {
   @Environment(\.quoteProse) private var quote
   @Environment(\.holdScroll) private var holdScroll
   @Environment(\.openURL) private var openURL
+  @Environment(\.threadCwd) private var cwd
   @Environment(\.replyTap) private var replyTap
   @Environment(\.selectionEndHandler) private var onSelectionEnd
   @Environment(\.selectionScreenshotTurn) private var screenshotTurn
@@ -138,9 +139,19 @@ struct TextSelectionSurface: UIViewRepresentable {
       return view.menu(for: range, suggestedActions: suggestedActions)
     }
 
+    private func codeLink(_ item: UITextItem, in view: UITextView) -> InlineLink? {
+      let start = item.range.location
+      guard start < view.attributedText.length,
+            let link = view.attributedText.attribute(inlineLinkKey, at: start, effectiveRange: nil) as? InlineLink,
+            link.isCode else { return nil }
+      return link
+    }
+
     func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
                   defaultAction: UIAction) -> UIAction? {
       guard case .link(let url) = textItem.content else { return defaultAction }
+      // Returning nil asks UIKit to present the menu on a single tap.
+      if codeLink(textItem, in: textView) != nil { return UIAction { _ in } }
       return UIAction { [weak textView] _ in (textView as? SelectionTextView)?.open(url) }
     }
 
@@ -149,7 +160,11 @@ struct TextSelectionSurface: UIViewRepresentable {
     /// drop the preview.
     func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
                   defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
-      UITextItem.MenuConfiguration(preview: nil, menu: defaultMenu)
+      if let link = codeLink(textItem, in: textView) {
+        let paths = link.pathActions(cwd: surface.cwd, openURL: surface.openURL)
+        return UITextItem.MenuConfiguration(preview: nil, menu: UIMenu(children: paths.map(\.element)))
+      }
+      return UITextItem.MenuConfiguration(preview: nil, menu: defaultMenu)
     }
   }
 }
@@ -250,8 +265,8 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
   }
 
   @objc private func linkTapped(_ tap: UITapGestureRecognizer) {
-    guard !tapClearsSelection, let link = link(at: tap.location(in: self)) else { return }
-    open(link.url)
+    guard !tapClearsSelection, let url = link(at: tap.location(in: self))?.tapURL else { return }
+    open(url)
   }
 
   func open(_ url: URL) {
@@ -416,7 +431,7 @@ final class SelectionTextView: UITextView, UIEditMenuInteractionDelegate {
 private final class LinkTouches: NSObject, UIGestureRecognizerDelegate {
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
     guard let view = gestureRecognizer.view as? SelectionTextView else { return false }
-    return view.link(at: touch.location(in: view)) != nil
+    return view.link(at: touch.location(in: view))?.tapURL != nil
   }
 
   func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -578,7 +593,7 @@ extension InlineBuilder {
         for offset in slashes.reversed() { code.insert(selectionDecoration("\u{2060}", style: codeStyle), at: offset) }
         code.addAttribute(selectionCodeKey, value: true, range: NSRange(location: 0, length: code.length))
         if SessionLinks.id(ofLink: text) == nil, let file = FileLinks.parse(text), let url = FileLinks.url(file) {
-          let link = InlineLink(url: url, label: text, index: parent.appending(index))
+          let link = InlineLink(url: url, label: text, index: parent.appending(index), isCode: true)
           code.addAttributes([.link: url, inlineLinkKey: link], range: NSRange(location: 0, length: code.length))
         }
         result.append(code)

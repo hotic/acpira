@@ -1,5 +1,6 @@
 import { pasteboard } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
+import { FileLink } from '../logic/FileLinks';
 import { t } from '../store/L10n';
 import { isWebPage, webPage } from './WebPage';
 
@@ -16,7 +17,7 @@ export function copyText(ui: UIContext, text: string): void {
   }
 }
 
-/** A Markdown link: a web page in the in-app browser, mail with the system; anything else (a file path) is not followed */
+/** Non-file Markdown links: a web page in the in-app browser, mail with the system */
 export function openLink(ui: UIContext, url: string): void {
   if (isWebPage(url)) {
     webPage.show(url);
@@ -34,12 +35,9 @@ export function openOutside(ui: UIContext, url: string): void {
   }
 }
 
-/**
- * The web link under the last press on a reply's text (apps/ios TextSelectionScope.link). A long press on text opens
- * the system's selection menu, never the reply's, so that menu leads with the link's actions (Prose InlineText)
- */
-export class LinkPress {
-  url: string = '';
+/** Only a chat owns a workspace and a draft. Non-chat prose keeps its system selection menu. */
+export interface ProseFiles {
+  cwd: () => string;
+  open: (file: FileLink) => void;
+  quote: (label: string) => void;
 }
-
-export const linkPress: LinkPress = new LinkPress();

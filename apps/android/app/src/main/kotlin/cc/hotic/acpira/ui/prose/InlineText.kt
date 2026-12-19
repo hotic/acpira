@@ -77,11 +77,12 @@ internal const val DECORATION_TAG = "acpira.deco"
 data class InlineInks(val ink: Color, val strongInk: Color, val accent: Color, val code: Color)
 
 /**
- * The web link under the last press on a block's text, for its long-press menu (apps/ios TextSelectionScope.link).
+ * The web link or inline path under the last press on a block's text, for its long-press menu (apps/ios TextSelectionScope.link).
  * BlockSelection clears it on every press before the text below sees it, so a press beside the text offers none
  */
 class LinkPress {
   var url: String? = null
+  var code: String? = null
   /** The press landed on any link, which takes the press for its own tap */
   var onLink = false
   /** The press opened the block's menu: its release must not also tap the link under it */
@@ -90,15 +91,18 @@ class LinkPress {
 
 val LocalLinkPress = staticCompositionLocalOf<LinkPress?> { null }
 
-/** The tag of the link whose glyph lies under [at]: a markdown link's is its url, a file path's the path */
-private fun linkAt(text: AnnotatedString, layout: TextLayoutResult, at: Offset): String? {
-  if (layout.layoutInput.text.length != text.length) return null
+/** Only explicit links own a tap. Code carries its original, unpadded source for the long-press menu. */
+private fun LinkPress.record(text: AnnotatedString, layout: TextLayoutResult, at: Offset) {
+  if (layout.layoutInput.text.length != text.length) return
   val caret = layout.getOffsetForPosition(at)
   for (k in intArrayOf(caret, caret - 1)) {
     if (k < 0 || k >= text.length || !layout.getBoundingBox(k).contains(at)) continue
-    return text.getLinkAnnotations(k, k + 1).firstNotNullOfOrNull { it.item as? LinkAnnotation.Clickable }?.tag ?: continue
+    val tag = text.getLinkAnnotations(k, k + 1).firstNotNullOfOrNull { it.item as? LinkAnnotation.Clickable }?.tag
+    onLink = tag != null
+    url = tag?.takeIf(::isWebPage)
+    code = text.getStringAnnotations(CHIP_TAG, k, k + 1).firstOrNull()?.item?.takeIf { fileTarget(it) != null }
+    return
   }
-  return null
 }
 
 /** What a tapped link opens: a workspace file, else the link as written (sessions and URLs) */
@@ -176,23 +180,17 @@ private class InlineBuilder(val style: TextStyle, val inks: InlineInks, val onLi
     val lead = previous != null && !(!previous.isWhitespace() && opens(previous))
     val trail = next != null && !next.isWhitespace() && !isPunctuationOrSymbol(next)
     if (lead) decoration("​")
-    pushStringAnnotation(CHIP_TAG, "")
+    pushStringAnnotation(CHIP_TAG, s)
     decoration(" ", padStyle)
-    val file = fileTarget(s)
     val body = SpanStyle(fontFamily = mono.fontFamily, fontSize = mono.fontSize, color = inks.code, fontWeight = FontWeight.Normal)
-    val write: AnnotatedString.Builder.() -> Unit = {
-      withStyle(body) {
-        // A word joiner after each slash: Chrome finds no break opportunity after `/` before a letter
-        val parts = s.split('/')
-        parts.forEachIndexed { k, part ->
-          append(part)
-          if (k < parts.size - 1) { append('/'); decoration("⁠") }
-        }
+    withStyle(body) {
+      // A word joiner after each slash: Chrome finds no break opportunity after `/` before a letter
+      val parts = s.split('/')
+      parts.forEachIndexed { k, part ->
+        append(part)
+        if (k < parts.size - 1) { append('/'); decoration("⁠") }
       }
     }
-    // A path in backticks opens the file page (chat/Link.tsx InlineFileCode), still looking like code
-    if (file != null) withLink(LinkAnnotation.Clickable(s, TextLinkStyles(SpanStyle(color = inks.code))) { onLink(LinkTarget.File(file)) }) { write() }
-    else write()
     decoration(" ", padStyle)
     pop()
     if (trail) decoration("​")
@@ -254,7 +252,7 @@ fun InlineText(
   val press = LocalLinkPress.current
   val links = remember(text) { text.hasLinkAnnotations(0, text.length) }
   val needsDrawLayout = chips.isNotEmpty() || fade != null
-  val needsLinkLayout = press != null && links
+  val needsLinkLayout = press != null && (links || chips.isNotEmpty())
   var drawLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
   val linkLayout = remember { arrayOfNulls<TextLayoutResult>(1) }
   val fill = ProseInk.hover
@@ -277,9 +275,7 @@ fun InlineText(
         // Seen on the way down, nothing consumed: the link keeps its own tap
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-          val tag = linkLayout[0]?.let { linkAt(text, it, down.position) }
-          press!!.onLink = tag != null
-          press.url = tag?.takeIf(::isWebPage)
+          linkLayout[0]?.let { press.record(text, it, down.position) }
         }
       }),
   )

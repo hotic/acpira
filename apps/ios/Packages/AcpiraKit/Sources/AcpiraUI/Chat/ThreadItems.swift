@@ -381,9 +381,11 @@ struct ThreadItemView: View {
 extension EnvironmentValues {
   /// Collection cells virtualize turns outside SwiftUI; nested process stacks must return measured heights, not estimates.
   @Entry var hostedTranscript = false
+  @Entry var threadCwd = ""
 
   /// The session-wide values every thread row reads (ThreadContent's, and the collection view's cells')
   mutating func applyThread(_ session: SessionView, quiet: Bool) {
+    threadCwd = session.cwd
     quietEntrance = quiet
     planContext = PlanContext(controls: session.controls, running: session.running, ready: session.status == .ready)
     widgetCanSend = !subagentTranscript && (session.status == .ready || session.status == .starting)

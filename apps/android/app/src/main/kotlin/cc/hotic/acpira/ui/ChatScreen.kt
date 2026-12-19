@@ -129,6 +129,7 @@ import cc.hotic.acpira.logic.linkOnly
 import cc.hotic.acpira.logic.nodesByTurn
 import cc.hotic.acpira.logic.shownReports
 import cc.hotic.acpira.logic.showsTurnActions
+import cc.hotic.acpira.ui.prose.LocalThreadCwd
 import cc.hotic.acpira.ui.prose.LocalThreadTaps
 import cc.hotic.acpira.ui.prose.ThreadTaps
 import cc.hotic.acpira.ui.prose.threadTaps
@@ -590,6 +591,7 @@ fun ChatScreen(model: AppModel, id: String) {
       LocalTouchExploration provides touchExplore,
       LocalDiffSource provides diffSource,
       LocalPromptMarks provides marks,
+      LocalThreadCwd provides held.cwd,
       LocalThreadTaps provides threadTaps,
       LocalTurnReveal provides turnReveal,
       LocalHoldScroll provides holdScroll,

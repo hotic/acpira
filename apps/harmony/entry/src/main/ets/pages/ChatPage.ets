@@ -22,6 +22,8 @@ import { Composer } from '../components/Composer';
 import { AlertCard, EditingBar, PlanDock, QuestionCard, QueueBubble } from '../components/Dock';
 import { attachBeans, Bean, modelBeans } from '../components/composer/Beans';
 import { GooLayer } from '../components/composer/GooLayer';
+import { ProseFiles } from '../components/Copy';
+import { FileLink } from '../logic/FileLinks';
 import { ChatBar, ChatBarActions } from '../components/ChatBar';
 import { CardButton } from '../components/Cards';
 import { GlassButton, topFade } from '../components/Chrome';
@@ -67,6 +69,11 @@ function shownOf(view: SessionView | undefined): Shown {
 @ComponentV2
 export struct ChatPage {
   @Require @Param model: AppModel;
+  @Provider('proseFiles') proseFiles: ProseFiles = {
+    cwd: (): string => this.model.view?.cwd ?? '',
+    open: (file: FileLink): void => this.actions.openFile(file),
+    quote: (label: string): void => this.model.composer.quote(label)
+  };
   @Provider('attachmentBytes') attachmentBytes: (blob: string) => Promise<Uint8Array> =
     (blob: string): Promise<Uint8Array> => this.model.attachmentBytes(blob);
   /** False at the detail column's root beside an open sidebar: nothing to go back to */

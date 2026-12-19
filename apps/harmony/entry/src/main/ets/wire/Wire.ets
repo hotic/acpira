@@ -273,6 +273,9 @@ export interface UsageView {
 /** Every HostMsg in one shape: `type` says which fields carry it */
 export interface HostMsg {
   type: string;
+  /** projectFile replies echo the request number and carry text or an error. */
+  seq?: number;
+  error?: string;
   state?: InitState;
   sessions?: SessionSummary[];
   agents?: AgentInfo[];

@@ -55,6 +55,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import cc.hotic.acpira.logic.fileTarget
+import cc.hotic.acpira.logic.openFileLink
 import androidx.compose.ui.text.AnnotatedString
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.Markdown
@@ -74,6 +77,7 @@ internal fun selectionText(texts: List<AnnotatedString>): String = texts.joinToS
   buildString { text.forEachIndexed { k, c -> if (!marks[k] && c != '\u200B' && c != '\u2060') append(c) } }
 }
 
+internal val LocalThreadCwd = staticCompositionLocalOf { "" }
 internal val LocalSelectionScreenshot = compositionLocalOf<((AnnotatedString) -> Unit)?> { null }
 internal const val LIST_MARKER_TAG = "acpira.listMarker"
 
@@ -88,7 +92,7 @@ private fun offersSelection(block: MdBlock): Boolean = when (block) {
 /**
  * A block's menu and selection surface. `onQuote` is what reply text quotes into (the chat's composer): with one, a
  * long press opens the block's menu and range selection waits for Select text; without one (a subagent's transcript) a
- * long press selects within the block and the menu offers Copy alone
+ * long press selects within the block and the system menu also offers actions on a selected path
  */
 @Composable
 fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Composable () -> Unit) {
@@ -99,6 +103,9 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
     return
   }
   val haptics = LocalHapticFeedback.current
+  // The popup supplies the system URI handler. Capture the chat's file router before entering it.
+  val uri = LocalUriHandler.current
+  val cwd = LocalThreadCwd.current
   val context = LocalContext.current
   var menu by remember { mutableStateOf(false) }
   // The block handed to range selection (Select text) until its selection is dropped
@@ -110,12 +117,14 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
   val movable = if (keepState) remember { movableContentOf { current() } } else null
   // The long-press detector takes the block's taps too: an older reply's tap (its action row) is passed on from here
   val replyTap by rememberUpdatedState(cc.hotic.acpira.ui.LocalReplyTap.current)
-  // The web link the press landed on (InlineText reports it), and the one the open menu leads with
+  // Snapshot the hit before the menu opens: it may be a wrapped path with a line suffix.
   val press = remember { LinkPress() }
+  var code by remember { mutableStateOf<String?>(null) }
   var link by remember { mutableStateOf<String?>(null) }
   fun longPress() {
     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     press.held = true
+    code = press.code
     link = press.url
     menu = true
   }
@@ -129,6 +138,7 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
       .pointerInput(press) {
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+          press.code = null
           press.url = null
           press.onLink = false
           press.held = false
@@ -154,7 +164,7 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
       .pointerInput(Unit) {
         detectTapGestures(
           onLongPress = { longPress() },
-          onTap = { replyTap?.invoke() },
+          onTap = { if (press.code == null) replyTap?.invoke() },
         )
       },
   ) {
@@ -168,14 +178,25 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
       }
     }
     AppMenu(expanded = menu, onDismiss = { menu = false }) {
-      // Only the preview is shortened: Copy and Quote take the complete block
+      // Only the preview is shortened. Actions keep the complete path or block.
       Text(
-        QuoteText.of(block), color = Palette.fg1, fontSize = Type.text2, lineHeight = Type.text2Line,
+        code ?: QuoteText.of(block), color = Palette.fg1, fontSize = Type.text2, lineHeight = Type.text2Line,
         maxLines = Metrics.messagePreviewLines, overflow = TextOverflow.Ellipsis,
         modifier = Modifier.padding(horizontal = Metrics.s2).background(Palette.bg2, RoundedCornerShape(Metrics.rMd))
           .padding(Metrics.s3).testTag("block.preview"),
       )
       AppMenuGap()
+      code?.let(::fileTarget)?.let { file ->
+        if (!file.isKnownDirectory(cwd)) {
+          AppMenuItem(t("context.openFile"), onClick = {
+            menu = false
+            openFileLink(file) { runCatching { uri.openUri(it) } }
+          }, modifier = Modifier.testTag("block.file.open"), icon = { MenuGlyph("fileText") })
+        }
+        AppMenuItem(t("panel.menu.copyPath"), onClick = { menu = false; copyText(context, file.path) },
+          modifier = Modifier.testTag("block.file.copy"), icon = { MenuGlyph("copy") })
+        AppMenuGap()
+      }
       // A press on a web link leads with the link: a tap already reads it in the app, so the menu offers the way out
       // and the address itself
       link?.let { url ->
@@ -184,8 +205,8 @@ fun BlockSelection(block: MdBlock, onQuote: ((String) -> Unit)?, content: @Compo
         AppMenuItem(t("mobile.link.copy"), onClick = { menu = false; copyText(context, url) }, modifier = Modifier.testTag("block.link.copy"), icon = { MenuGlyph("link") })
         AppMenuGap()
       }
-      AppMenuItem(t("quote.add"), onClick = { menu = false; onQuote(QuoteText.of(block)) }, modifier = Modifier.testTag("block.quote"), icon = { MenuGlyph("messageSquareText") })
-      AppMenuItem(t("common.copy"), onClick = { menu = false; copyText(context, QuoteText.forCopy(block)) }, modifier = Modifier.testTag("block.copy"), icon = { MenuGlyph("copy") })
+      AppMenuItem(t("quote.add"), onClick = { menu = false; onQuote(code ?: QuoteText.of(block)) }, modifier = Modifier.testTag("block.quote"), icon = { MenuGlyph("messageSquareText") })
+      if (code == null) AppMenuItem(t("common.copy"), onClick = { menu = false; copyText(context, QuoteText.forCopy(block)) }, modifier = Modifier.testTag("block.copy"), icon = { MenuGlyph("copy") })
       if (selectable) {
         AppMenuItem(t("history.selectText"), onClick = { menu = false; selecting = true }, modifier = Modifier.testTag("block.select"), icon = { MenuGlyph("textSelect") })
       }
@@ -250,6 +271,8 @@ private suspend fun selectAllUntilDropped(state: SelectionState) {
 @Composable
 private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state: SelectionState, content: @Composable () -> Unit) {
   val context = LocalContext.current
+  val uri = LocalUriHandler.current
+  val cwd = LocalThreadCwd.current
   val quote by rememberUpdatedState(onQuote)
   val screenshot by rememberUpdatedState(LocalSelectionScreenshot.current)
   SelectionContainer(
@@ -258,6 +281,26 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
       // Copy takes the source text, so the system's copy (which keeps the renderer's pads) gives way to this one
       .filterTextContextMenuComponents { it.key != TextContextMenuKeys.CopyKey }
       .appendTextContextMenuComponents {
+        // Reasoning and subagent blocks enter system selection directly. A selected word may be
+        // just one component of a path, so use the chip's original annotation, never the word.
+        val selected = state.selectedTexts.singleOrNull()
+        val chip = selected?.getStringAnnotations(CHIP_TAG, 0, selected.length)?.singleOrNull()
+        if (chip != null && chip.start == 0 && chip.end == selected.length) {
+          fileTarget(chip.item)?.let { file ->
+            if (!file.isKnownDirectory(cwd)) {
+              item(OpenFileKey, t("context.openFile")) {
+                state.clear()
+                close()
+                openFileLink(file) { runCatching { uri.openUri(it) } }
+              }
+            }
+            item(CopyPathKey, t("panel.menu.copyPath")) {
+              copyText(context, file.path)
+              state.clear()
+              close()
+            }
+          }
+        }
         if (quote != null) {
           item(QuoteKey, t("quote.add")) {
             quote?.invoke(selectionText(state.selectedTexts).ifEmpty { QuoteText.of(block) })
@@ -300,6 +343,8 @@ private fun SelectableBlock(block: MdBlock, onQuote: ((String) -> Unit)?, state:
 
 private const val SELECTION_POLL_MS = 100L
 
+private object OpenFileKey
+private object CopyPathKey
 private object QuoteKey
 private object ScreenshotKey
 private object CopyKey

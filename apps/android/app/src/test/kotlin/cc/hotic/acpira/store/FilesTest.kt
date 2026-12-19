@@ -28,6 +28,16 @@ class FilesTest {
     assertTrue(changeStarts(rows).isEmpty())
   }
 
+  @Test fun knownFoldersDoNotHideExtensionlessFilesOrSiblingPrefixes() {
+    val cwd = "/workspace/app.main"
+    assertTrue(FileLink(cwd).isKnownDirectory(cwd))
+    assertTrue(FileLink("/workspace").isKnownDirectory(cwd))
+    assertTrue(FileLink("./src/").isKnownDirectory(cwd))
+    assertTrue(FileLink("C:\\src").isKnownDirectory("C:\\src\\app"))
+    assertTrue(!FileLink("/workspace/app").isKnownDirectory(cwd))
+    assertTrue(!FileLink("./Makefile").isKnownDirectory(cwd))
+  }
+
   @Test fun pathParts() {
     assertEquals("App.tsx", fileName("src/ui/App.tsx"))
     assertEquals("src/ui", folderOf("src/ui/App.tsx"))

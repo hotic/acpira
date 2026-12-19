@@ -7,6 +7,14 @@ import Foundation
 nonisolated struct FileLink: Equatable, Sendable {
   var path: String
   var line: Int?
+
+  /// Only rule out folders known without a round trip. Extensionless files can still be opened.
+  func isKnownDirectory(in cwd: String) -> Bool {
+    let name = path.replacingOccurrences(of: "\\", with: "/")
+    let root = cwd.replacingOccurrences(of: "\\", with: "/")
+    return name.hasSuffix("/") || name.hasSuffix("/.") || name.hasSuffix("/..")
+      || root == name || root.hasPrefix(name + "/")
+  }
 }
 
 nonisolated enum FileLinks {

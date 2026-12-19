@@ -16,6 +16,9 @@ struct InlineLink: TextAttribute {
   let label: String
   /// Position in the paragraph's inline tree; adjacent links can share both a label and a destination.
   let index: IndexPath
+  /// Backticked paths have no visible link affordance. Keep the hit region for the menu only.
+  var isCode = false
+  var tapURL: URL? { isCode ? nil : url }
 }
 
 /// Marks the figure-space padding runs flanking an inline code chip so glyph-based streaming fades
@@ -666,14 +669,16 @@ struct InlineBuilder {
       .customAttribute(InlineCodePad())
     // A word joiner after each slash: Chrome finds no break opportunity after `/` before a letter, CoreText does
     var text = CJKWidth.attributed(s.replacingOccurrences(of: "/", with: "/\u{2060}"), size: WebType.mono.size, paragraph: false)
-    // A path in backticks opens the file page (chat/Link.tsx InlineFileCode), still looking like code
+    // On touch screens only the long-press menu opens a code path. A native Text link would also take taps.
     let target = fileTarget(s)
-    if let target {
+    if target != nil {
+      #if !canImport(UIKit)
       text.link = target
+      #endif
       text.foregroundColor = Palette.fg1
     }
     var body = Text(text).styled(mono).foregroundStyle(Palette.fg1)
-    if let target { body = body.customAttribute(InlineLink(url: target, label: s, index: index)) }
+    if let target { body = body.customAttribute(InlineLink(url: target, label: s, index: index, isCode: true)) }
     let chip = Text("\(pad)\(body)\(pad)").customAttribute(InlineCodeChip())
     let lead = previous.map { !$0.isWhitespace && opens($0) } ?? true ? "" : "\u{200B}"
     let trail = next.map { !$0.isWhitespace && !$0.isPunctuation && !$0.isSymbol } ?? false ? "\u{200B}" : ""

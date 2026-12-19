@@ -41,6 +41,16 @@ import Testing
     #expect(FileLinks.decode(url) == link)
     #expect(FileLinks.parse(url.absoluteString) == link)
   }
+
+  @Test func knownFoldersDoNotExcludeExtensionlessFiles() {
+    let cwd = "/Users/dev/project"
+    #expect(FileLink(path: cwd).isKnownDirectory(in: cwd))
+    #expect(FileLink(path: "/Users/dev").isKnownDirectory(in: cwd))
+    #expect(FileLink(path: "./src/").isKnownDirectory(in: cwd))
+    #expect(FileLink(path: #"C:\repo"#).isKnownDirectory(in: "C:/repo/"))
+    #expect(!FileLink(path: "/Users/dev/pro").isKnownDirectory(in: cwd))
+    #expect(!FileLink(path: "\(cwd)/Makefile").isKnownDirectory(in: cwd))
+  }
 }
 
 @Suite struct FileRowsTests {

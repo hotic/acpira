@@ -10,7 +10,14 @@ import java.net.URLEncoder
 // through [openProseLink]: a file becomes the app's own `acpira-file:` link ([FileLinks.url]) and goes, like a session
 // link, to the screen's link handler (ui/Links.kt), which opens the file page of the chat it was tapped in.
 
-data class FileLink(val path: String, val line: Int? = null)
+data class FileLink(val path: String, val line: Int? = null) {
+  // Suppress Open only for known folders. Extensionless files such as Makefile still open.
+  fun isKnownDirectory(cwd: String): Boolean {
+    val name = path.replace('\\', '/')
+    val root = cwd.replace('\\', '/')
+    return name.endsWith('/') || name.endsWith("/.") || name.endsWith("/..") || root == name || root.startsWith("$name/")
+  }
+}
 
 object FileLinks {
   const val SCHEME = "acpira-file"

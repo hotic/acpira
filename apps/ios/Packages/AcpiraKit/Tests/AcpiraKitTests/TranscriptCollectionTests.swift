@@ -367,7 +367,7 @@ import UIKit
   /// mount selection views on demand for a double tap or context menu "Select text".
   @Test func hostedRowsDeferSelectionViewsUntilActivated() async throws {
     let control = TranscriptControl()
-    let md = "- 第一段测试文字，含有一个 [示例链接](https://example.com) 和 `src/main.swift`。\n- 第二项普通文字，用于验证按需创建选择层。"
+    let md = "- 第一段测试文字，含有一个 [示例链接](https://example.com) 和 `src/main.swift:12`。\n- 第二项普通文字，用于验证按需创建选择层。"
     let turn = AgentTurn(blocks: [.text(TextBlock(markdown: md))], stop: .end_turn)
     let items = [ThreadItem(id: "a1", kind: .agent(turn, index: 1, scope: "s:1", running: false, last: true,
                                                    settings: nil, retry: false, subagents: []), exchange: 0)]
@@ -405,6 +405,14 @@ import UIKit
     // A long press on a link in the same list lifts its rendered fragment, even before text selection is mounted.
     let paragraph = try #require(view.hitTest(point, with: nil) as? TranscriptLinkView)
     let region = try #require(paragraph.regions.first { $0.link.url.absoluteString == "https://example.com" })
+    #expect(region.link.tapURL == region.link.url)
+    // A path in backticks still has a long-press target but can never navigate on touch up.
+    let code = try #require(paragraph.regions.first { $0.link.label == "src/main.swift:12" })
+    #expect(code.link.tapURL == nil)
+    var opened: URL?
+    let actions = code.link.pathActions(cwd: "/repo", openURL: OpenURLAction { opened = $0; return .handled })
+    for case let .action(title, _, _, _, _, perform) in actions where title == t("context.openFile") { perform() }
+    #expect(FileLinks.decode(opened) == FileLink(path: "src/main.swift", line: 12))
     let press = paragraph.convert(CGPoint(x: region.bounds.midX, y: region.bounds.midY), to: view)
     let linkMenu = try #require(delegate.contextMenuInteraction(interaction, configurationForMenuAtLocation: press))
     let lift = try #require(delegate.contextMenuInteraction?(interaction, configuration: linkMenu,

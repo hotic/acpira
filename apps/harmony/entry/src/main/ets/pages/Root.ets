@@ -1,5 +1,8 @@
 import { ListMetrics, Metrics } from '../design/Tokens';
-import { AppModel } from '../store/AppModel';
+import { AppModel, Connection } from '../store/AppModel';
+import { FileLink } from '../logic/FileLinks';
+import { FilePage } from './FilePage';
+import { WebviewMsg } from '../wire/EngineClient';
 import { t } from '../store/L10n';
 import { SessionList } from './SessionList';
 import { ChatPage } from './ChatPage';
@@ -188,6 +191,13 @@ export struct Root {
       this.hidden = false;
     };
     a.newSession = (agent: string, cwd: string | undefined) => this.newSession(agent.length > 0 ? agent : undefined, cwd);
+    a.openFile = (file: FileLink) => {
+      const view = this.model.view;
+      if (view === undefined || this.model.chat.file.target !== undefined || file.isKnownDirectory(view.cwd)) return;
+      const ready = this.model.connection === Connection.Live && (this.model.computer === undefined || this.model.synced);
+      this.model.chat.file.open(file, view.id, ready ? (request: WebviewMsg) => this.model.post(request) : undefined);
+      this.push('file', '');
+    };
     a.settings = () => this.push('settings', '');
     a.coming = (title: string) => this.push('coming', title);
     return a;
@@ -291,6 +301,12 @@ export struct Root {
       }
       .hideTitleBar(true)
       .backgroundColor($r('app.color.form_page'))
+    } else if (name === 'file') {
+      NavDestination() {
+        FilePage({ file: this.model.chat.file, onBack: () => this.stack.pop() })
+      }
+      .hideTitleBar(true)
+      .backgroundColor($r('app.color.bg0'))
     } else if (name === 'web') {
       NavDestination() {
         WebPageView({

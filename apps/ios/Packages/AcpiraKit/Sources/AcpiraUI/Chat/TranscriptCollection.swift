@@ -157,6 +157,7 @@ struct TranscriptCollection: UIViewRepresentable {
     var colorScheme: ColorScheme
     var motionEnabled: Bool
     var processPrefs: ProcessPrefs
+    var threadCwd: String
     var quietEntrance: Bool
     var planContext: PlanContext
     var widgetCanSend: Bool
@@ -187,6 +188,7 @@ struct TranscriptCollection: UIViewRepresentable {
       colorScheme = env.colorScheme
       motionEnabled = env.motionEnabled
       processPrefs = env.processPrefs
+      threadCwd = env.threadCwd
       quietEntrance = env.quietEntrance
       planContext = env.planContext
       widgetCanSend = env.widgetCanSend
@@ -232,6 +234,7 @@ struct TranscriptCollection: UIViewRepresentable {
     /// The one row currently hosting on-demand native `SelectionTextView`s; nil during idle scrolling and streaming
     private var interactiveRowID: String?
     private var doubleTapGesture: UITapGestureRecognizer?
+    private var touchedLink: InlineLink?
     /// Pressed block geometry for the open `UIContextMenuInteraction` so highlight and dismissal target that block
     /// instead of `TranscriptCollectionView` itself (which otherwise hides the whole transcript behind black)
     private struct ContextMenuTarget {
@@ -511,23 +514,21 @@ struct TranscriptCollection: UIViewRepresentable {
       }
     }
 
-    private func hitBlock(at locationInCollection: CGPoint) -> (id: String, cell: UICollectionViewCell,
-                                                               pointInCell: CGPoint, entry: BlockHitEntry,
-                                                               frameInCell: CGRect)? {
+    private func hitRow(at locationInCollection: CGPoint) -> (id: String, cell: UICollectionViewCell, pointInCell: CGPoint,
+                                                             block: (entry: BlockHitEntry, frameInRow: CGRect)?)? {
       guard let view = collectionView, let dataSource,
             let indexPath = view.indexPathForItem(at: locationInCollection),
             let id = dataSource.itemIdentifier(for: indexPath),
             let cell = view.cellForItem(at: indexPath),
             let targets = hitTargets[id] else { return nil }
       let pointInCell = view.convert(locationInCollection, to: cell.contentView)
-      guard let hit = targets.hit(at: pointInCell) else { return nil }
-      return (id, cell, pointInCell, hit.entry, hit.frameInRow)
+      return (id, cell, pointInCell, targets.hit(at: pointInCell))
     }
 
     @objc private func handleDoubleTap(_ tap: UITapGestureRecognizer) {
       guard tap.state == .ended, let view = collectionView else { return }
       let loc = tap.location(in: view)
-      guard let hit = hitBlock(at: loc), hit.entry.offersSelection else { return }
+      guard let hit = hitRow(at: loc), hit.block?.entry.offersSelection == true else { return }
       if interactiveRowID == hit.id { return }
       activateSelection(rowID: hit.id, pointInCell: hit.pointInCell, mode: .selectWord)
     }
@@ -544,10 +545,10 @@ struct TranscriptCollection: UIViewRepresentable {
       UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
       let loc = tap.location(in: view)
       if let pressed = pressedLink(at: loc, in: view) {
-        environment.openURL(pressed.link.url)
+        if pressed.link == touchedLink, let url = pressed.link.tapURL { environment.openURL(url) }
         return
       }
-      guard let hit = hitBlock(at: loc),
+      guard let hit = hitRow(at: loc), hit.block != nil,
             let targets = hitTargets[hit.id],
             targets.canTapActions, let turnIndex = targets.turnIndex else { return }
       control.reveal.toggle(turnIndex)
@@ -556,24 +557,31 @@ struct TranscriptCollection: UIViewRepresentable {
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
       guard !environment.subagentTranscript, let view = collectionView else { return nil }
-      guard let hit = hitBlock(at: location) else { return nil }
+      guard let hit = hitRow(at: location) else { return nil }
       // While native range selection is active on this row, leave gestures to `SelectionTextView`
       if interactiveRowID == hit.id { return nil }
-      let localPoint = CGPoint(x: hit.pointInCell.x - hit.frameInCell.minX,
-                               y: hit.pointInCell.y - hit.frameInCell.minY)
       let pressed = pressedLink(at: location, in: view)
       let link = pressed?.link
-      let entry = hit.entry
-      let preview = link?.label ?? TextSelectionProbe.preview(block: entry.renderedBlock, fallback: QuoteText.of(entry.quoteBlock),
-                                                              width: hit.frameInCell.width, point: localPoint)
+      let paths = link?.pathActions(cwd: environment.threadCwd, openURL: environment.openURL) ?? []
+      // Process prose has no quotable reply block, but its code paths still need a menu.
+      let entry = hit.block?.entry
+      guard entry != nil || !paths.isEmpty,
+            let frame = pressed.map({ view.convert($0.frame, to: hit.cell.contentView) }) ?? hit.block?.frameInRow else { return nil }
+      let preview: String
+      if let link {
+        preview = link.label
+      } else if let entry {
+        let point = CGPoint(x: hit.pointInCell.x - frame.minX, y: hit.pointInCell.y - frame.minY)
+        preview = TextSelectionProbe.preview(block: entry.renderedBlock, fallback: QuoteText.of(entry.quoteBlock),
+                                             width: frame.width, point: point)
+      } else { return nil }
       let quoteAction = environment.sessionActions.quote
-      let offersSelection = link != nil || hit.entry.offersSelection
+      let offersSelection = link != nil || entry?.offersSelection == true
       let rowID = hit.id
       let pointInCell = hit.pointInCell
       let scheme = collectionView?.traitCollection.userInterfaceStyle == .light ? ColorScheme.light : .dark
 
       let identifier = UUID().uuidString as NSString
-      let frame = pressed.map { view.convert($0.frame, to: hit.cell.contentView) } ?? hit.frameInCell
       let center = hit.cell.contentView.convert(CGPoint(x: frame.midX, y: frame.midY), to: view)
       activeContextMenu = ContextMenuTarget(identifier: identifier, rowID: rowID, frameInCell: frame, fallbackCenter: center)
 
@@ -588,8 +596,11 @@ struct TranscriptCollection: UIViewRepresentable {
       } : nil
 
       return UIContextMenuConfiguration(identifier: identifier, previewProvider: previewProvider) { [weak self] _ in
+        guard let entry else { return UIMenu(children: paths.map(\.element)) }
         var items: [UIMenuElement] = []
-        if let link = link?.url, link.isWebPage {
+        if !paths.isEmpty {
+          items.append(UIMenu(options: .displayInline, children: paths.map(\.element)))
+        } else if let link = link?.url, link.isWebPage {
           let openSystem = UIAction(title: t("browser.openSystem"), image: UIImage(systemName: "safari")) { _ in
             WebPage.openOutside(link)
           }
@@ -601,9 +612,11 @@ struct TranscriptCollection: UIViewRepresentable {
         items.append(UIAction(title: t("quote.add"), image: UIImage(systemName: "text.quote")) { _ in
           quoteAction(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
         })
-        items.append(UIAction(title: t("common.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
-          UIPasteboardBridge.copy(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
-        })
+        if paths.isEmpty {
+          items.append(UIAction(title: t("common.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIPasteboardBridge.copy(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
+          })
+        }
         if offersSelection {
           items.append(UIAction(title: t("history.selectText"), image: UIImage(systemName: "text.cursor")) { [weak self] _ in
             DispatchQueue.main.async {
@@ -685,6 +698,12 @@ struct TranscriptCollection: UIViewRepresentable {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+      // A touch that stops a fling is not a tap. Waiting out a double tap can move a different link under it.
+      guard collectionView?.readerMoving == false else { return false }
+      if gestureRecognizer !== doubleTapGesture {
+        let paragraph = touch.view as? TranscriptLinkView
+        touchedLink = paragraph?.region(at: touch.location(in: paragraph))?.link
+      }
       // The selectable transcript text and embedded HTML widgets own their taps and focus.
       var target = touch.view
       while let view = target {
@@ -698,6 +717,7 @@ struct TranscriptCollection: UIViewRepresentable {
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+      touchedLink = nil
       control.gesture.active = true
       guard let view = scrollView as? TranscriptCollectionView else { return }
       view.releaseReaderAnchor()
