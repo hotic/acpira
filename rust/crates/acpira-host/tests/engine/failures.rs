@@ -56,6 +56,13 @@ fn codex_missing_rollout_means_the_native_session_is_gone() {
 }
 
 #[test]
+fn codex_thread_not_loaded_means_the_native_session_is_gone() {
+  // codex-acp 2.16.1 (codex 0.178.0) with non-empty mcpServers reads thread metadata first; ACP v1 returns this instead of -32002
+  let e = rpc(-32603, "Internal error", Some(json!({ "details": "thread not loaded: 00000000-0000-0000-0000-000000000001" })));
+  assert_eq!(classify_restore_error(&e), Some(RestoreFailure::Gone));
+}
+
+#[test]
 fn codex_thread_writer_lock_means_locked() {
   // Codex 0.159.3 (codex-acp 2.1.1) while another live Codex process still holds the thread
   let e = rpc(-32603, "Internal error", Some(json!({ "details": "thread 01a13212-d73f-7c71-8c55-2e8b606aff91 already has an active writer" })));

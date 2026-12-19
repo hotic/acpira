@@ -1114,4 +1114,57 @@ mod tests {
     assert!(c.lineage.history_pending);
     assert!(!c.replaying);
   }
+
+  #[tokio::test]
+  async fn codex_thread_not_loaded_on_resume_rebinds_without_retrying_load_or_dropping_mcp() {
+    let err = RpcError {
+      code: -32603,
+      message: "Internal error".into(),
+      data: Some(json!({ "details": "thread not loaded: 00000000-0000-0000-0000-000000000001" })),
+    };
+    assert!(!should_retry_restore_without_mcp(&err));
+
+    let record = json!({
+      "id": "s-codex", "agent": "codex", "acpSessionId": "00000000-0000-0000-0000-000000000001",
+      "cwd": "/tmp", "title": "New session",
+      "createdAt": "2026-01-01T00:00:00.000Z", "updatedAt": "2026-01-01T00:00:00.000Z",
+      "turns": [], "controls": { "modes": [], "options": [] }, "commands": []
+    });
+    let (_dir, s) = make_session(record);
+    s.core.lock().status = SessionStatus::Starting;
+    let (_proc, peer) = attach_duplex(&s, caps_init());
+    let server = tokio::spawn(async move {
+      let (r, mut w) = tokio::io::split(peer);
+      let mut lines = BufReader::new(r).lines();
+      let mut methods = vec![];
+      while let Ok(Some(line)) = lines.next_line().await {
+        let req: Value = serde_json::from_str(&line).unwrap();
+        let method = req["method"].as_str().unwrap_or("").to_owned();
+        let id = req["id"].clone();
+        methods.push(method.clone());
+        let resp = match method.as_str() {
+          "session/resume" => json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": -32603, "message": "Internal error", "data": { "details": "thread not loaded: 00000000-0000-0000-0000-000000000001" } }
+          }),
+          "session/new" => json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "fresh-codex-sid" } }),
+          _ => continue,
+        };
+        w.write_all(format!("{resp}\n").as_bytes()).await.unwrap();
+        w.flush().await.unwrap();
+        if method == "session/new" {
+          break;
+        }
+      }
+      methods
+    });
+    s.open_session().await.unwrap();
+    let methods = server.await.unwrap();
+    assert_eq!(methods, vec!["session/resume", "session/new"]);
+    let c = s.core.lock();
+    assert_eq!(c.status, SessionStatus::Ready);
+    assert_eq!(c.acp_session_id.as_deref(), Some("fresh-codex-sid"));
+    assert!(!c.lineage.history_pending);
+    assert!(!c.replaying);
+  }
 }

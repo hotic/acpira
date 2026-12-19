@@ -44,9 +44,13 @@ static GLOG: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"^([
 static SIGN_IN_LINK: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)^(?:open|visit|go to)\b.*\bhttps?://"));
 /// `agy acp` 1.5.9 answers a resume of an id it never stored with `-32603 Failed to read session <id>; retry, or load it
 /// with session/load`, and that session/load then "succeeds" with an empty history (no replay, nothing on disk): taken
-/// as gone, so the restore stops there and the next prompt hands the local transcript to a fresh session
+/// as gone, so the restore stops there and the next prompt hands the local transcript to a fresh session.
+/// `codex-acp` 2.16.1 (codex 0.178.0) with non-empty `mcpServers` calls `thread/read` before `thread/resume` and
+/// forwards `thread not loaded: <id>` in `data.details` when the thread has no rollout (ACP v1 omits `forStoredSession`).
 static GONE: LazyLock<Regex> = LazyLock::new(|| {
-  acpira_shared::re::compile(r"(?i)session not found|no rollout found for thread id|failed to read session \S+; retry, or load it with session/load")
+  acpira_shared::re::compile(
+    r"(?i)session not found|no rollout found for thread id|thread not loaded:|failed to read session \S+; retry, or load it with session/load",
+  )
 });
 static LOCKED: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(r"(?i)already active|in use|held by|locked"));
 /// Codex's per-thread writer lock (`thread <id> already has an active writer`), held by another live Codex process
