@@ -49,6 +49,15 @@ import { SubagentGroup } from './subagents/SubagentGroup';
 import { breadcrumb, delegatedIds, nodesByTurn, placeNodes, subagentTitle, workflowProgress } from './subagents/subagentState';
 import { Surface, surfaceVariants } from '../ui/Surface';
 
+// Advertised slash commands and summonable persona names for prompt cards nested inside agent turns
+// (SteeredMessage) or child transcripts (SubagentInspector), where Thread's per-row props do not reach.
+export interface PromptMarkSource {
+  commands?: readonly SlashCommand[];
+  summons?: readonly string[];
+}
+
+export const PromptMarksContext = createContext<PromptMarkSource | undefined>(undefined);
+
 // User message: color block / right-aligned bubble / plain text; ones Acpira sends automatically (/compact) render nothing,
 // since the reply's compaction row already says what happened.
 // Attachments (image thumbnails / file pills) sit above the text inside the same bubble.
@@ -61,13 +70,14 @@ export function UserMessage({ turn, blobUrl, onEdit, commands, summons }: {
   // Names of the enabled subagent personas: their `@name` tokens get the summon pill
   summons?: readonly string[];
 }) {
+  const inherited = useContext(PromptMarksContext);
   const { userMessage } = useAppearance();
   const fade = useScrollFade<HTMLDivElement>();
   if (turn.auto) return null;
   // The same marks the composer painted while this was being typed; a recorded command keeps its pill
   // even after the agent stops advertising it
   const shown = turn.text.trimEnd();
-  const marks = promptMarks(commands ?? [], summons ?? [], shown);
+  const marks = promptMarks(commands ?? inherited?.commands ?? [], summons ?? inherited?.summons ?? [], shown);
   if (turn.command && shown.startsWith(`/${turn.command}`) && marks[0]?.start !== 0)
     marks.unshift({ start: 0, name: turn.command });
   const pillLead = !!turn.attachments?.length && attachmentsPillLead(turn.attachments);

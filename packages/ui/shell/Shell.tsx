@@ -8,6 +8,7 @@ import { AppearanceContext, appearanceDataAttrs } from '../appearance';
 import { lookAttrs, ThemeContext } from '../look';
 import { t, useLocale } from '../i18n';
 import { ShellLayerContext } from '../ui/Popover';
+import { useStableList } from '../ui/useStableList';
 import { cn } from '../ui/cn';
 import { agentUpdates } from '../ui/UpdateDot';
 import { DockStack } from '../ui/DockStack';
@@ -565,8 +566,11 @@ export const Shell = memo(function Shell(p: ShellProps) {
 
   const { held, recalledPrompts, dockEntries, permissions, plans } = useShellTranscript(p);
   const composerProps = useShellComposer(p, stoppable, notice);
-  // Enabled persona names for the sent messages' summon pills; memoized so the HistoryMessage memo chain holds
-  const summons = useMemo(() => p.personas?.map(x => x.name), [p.personas]);
+  // Enabled persona names for the sent messages' summon pills; stabilized so stream pushes and unrelated persona metadata
+  // updates keep the HistoryMessage memo chain and PromptMarksContext identity intact
+  const summons = useStableList(useMemo(() => p.personas?.map(x => x.name) ?? [], [p.personas]));
+  const promptMarks = useMemo(() => ({ commands: p.commands, summons }), [p.commands, summons]);
+  const subagentPromptMarks = useMemo(() => ({ summons }), [summons]);
   const activeSummary = useMemo(
     () => (p.activeSessionId ? p.sessions.find(s => s.id === p.activeSessionId) : undefined),
     [p.sessions, p.activeSessionId],
@@ -950,6 +954,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               <div data-subagent-panel="overlay" className="absolute inset-0 z-20 flex flex-col bg-bg-0">
                 {/* Outside the thread's providers: file references in the child's rows open like the thread's own */}
                 <OpenToolFileContext.Provider value={openToolFile}>
+                <PromptMarksContext.Provider value={subagentPromptMarks}>
                 <SubagentInspector
                   mode="overlay"
                   node={inspectNode}
@@ -965,6 +970,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
                   diffSource={fetchSubagentDiffSource}
                   stopCommand={stopSubagentCommand}
                 />
+                </PromptMarksContext.Provider>
                 </OpenToolFileContext.Provider>
               </div>
             )}
@@ -978,6 +984,7 @@ export const Shell = memo(function Shell(p: ShellProps) {
               <InspectorSplitter width={paneWidth} bounds={paneBounds} onStart={holdTools}
                 onDrag={dragPane} onCommit={setPreferredPane} onReset={resetPane} onCancel={cancelPane} />
               <OpenToolFileContext.Provider value={openToolFile}>
+              <PromptMarksContext.Provider value={subagentPromptMarks}>
               <SubagentInspector
                 mode="docked"
                 node={inspectNode}

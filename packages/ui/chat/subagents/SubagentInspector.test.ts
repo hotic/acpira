@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SubagentSummary } from '@acpira/shared/subagents';
 import { SubagentInspector } from './SubagentInspector';
+import { PromptMarksContext } from '../Turns';
 import { CommandStopContext } from '../../markdown/fileLinks';
 import { t } from '../../i18n';
 
@@ -100,4 +101,24 @@ it('exposes the shared thread spacing hooks for both task cards and user turns',
   // Auto user turns omit their wrapper so no empty gap-msg sibling is inserted between the prompt and reply
   expect(threadedHtml.match(/data-part="user-message"/g)).toHaveLength(1);
   expect(threadedHtml).toMatch(/data-part="user-message" data-turn="0"[\s\S]*<\/div><div data-part="agent-message" data-turn="2"/);
+});
+
+it('paints summon pills in task cards and child user turns', () => {
+  vi.stubGlobal('document', { activeElement: null });
+  const taskNode: SubagentSummary = {
+    id: 'summon-pill-child', turnIndex: 1, visibility: 'session', state: 'running', stateSource: 'agent',
+    announcedAt: 1000, controls: { cancel: false }, peer: {}, task: '@Astra check the release script', toolCount: 0,
+  };
+  const html = renderToStaticMarkup(
+    createElement(PromptMarksContext.Provider, { value: { summons: ['Astra'] } },
+      createElement(SubagentInspector, {
+        node: taskNode, mode: 'docked', onClose: () => {}, onPermission: () => {},
+        transcript: { rev: 1, running: true, turns: [
+          { role: 'user', text: 'Ask @Astra again' },
+          { role: 'agent', startedAt: 1000, blocks: [{ type: 'text', markdown: 'Done.' }] },
+        ] },
+      }),
+    ),
+  );
+  expect(html.match(/>@Astra<\/mark>/g)).toHaveLength(2);
 });

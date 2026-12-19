@@ -7,7 +7,7 @@ import { AppearanceContext, BASE_APPEARANCE } from '../appearance';
 import { setLocale } from '../i18n';
 import { rememberFold, resetFoldMemory } from './foldMemory';
 import { ToolCall } from './ToolCall';
-import { AgentMessage } from './Turns';
+import { AgentMessage, PromptMarksContext } from './Turns';
 
 // The bottom-follow and per-row fold stores have no server snapshot: a reader at the bottom is what a live turn assumes,
 // and rows without an automatic fold state fall back to their own
@@ -159,4 +159,30 @@ describe('MCP tool row presentation', () => {
     expect(html).toContain('Bash');
     expect(html).toContain('work');
   });
+});
+
+it('paints command and summon pills inside steered prompts across fold modes', () => {
+  const turn: AgentTurn = {
+    role: 'agent',
+    startedAt: 1,
+    blocks: [
+      { type: 'steer', id: 's1', text: '@Astra 你可以看看 /review 吗' },
+      { type: 'thought', text: 'Checking...', streaming: true },
+    ],
+  };
+  for (const fold of ['codex', 'cursor'] as const) {
+    const html = renderToStaticMarkup(
+      createElement(AppearanceContext.Provider, { value: { ...BASE_APPEARANCE, fold } },
+        createElement(PromptMarksContext.Provider, {
+          value: { commands: [{ name: 'review', description: 'Review changes' }], summons: ['Astra'] },
+        }, createElement(AgentMessage, {
+          turn, index: 1, running: true, onPermission: () => {}, turnIndex: 1, last: true,
+        })),
+      ),
+    );
+    expect(html).toContain('text-summon');
+    expect(html).toContain('>@Astra</mark>');
+    expect(html).toContain('text-command');
+    expect(html).toContain('>/review</mark>');
+  }
 });
