@@ -596,7 +596,7 @@ function SessionChanges({ changes, root, active, review, onOpen }: { changes: Pr
 export interface ScmTabProps {
   sessionId: string;
   root: string;
-  // The tab is on screen: reads wait until it is
+  // Pause reads on close. The parent keeps the list visible through the sidebar's fade.
   shown: boolean;
   running: boolean;
   // The files layout's explorer rather than a panel tab
@@ -1037,7 +1037,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
     <ContextMenu.Trigger ref={scmRoot} render={
       <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
-        className={cn('group/scm scroll-thin absolute inset-0 flex select-none flex-col overflow-y-auto pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
+        className="group/scm scroll-thin absolute inset-0 flex select-none flex-col overflow-y-auto pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]" />
     }>
       {repos === undefined && <div className={SIDES}><EmptyRow>
         {reposError ? <><span className="truncate">{reposError === 'timeout' ? t('scm.timeout') : reposError}</span>

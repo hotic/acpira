@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { FileHit } from '@acpira/shared/protocol';
 import { Folder, GitBranch, GitCommitHorizontal, Layers, PanelRight, Plus } from 'lucide-react';
 import { t, useLocale } from '../i18n';
@@ -71,16 +71,37 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
   const commitExplorer = useCallback((w: number) => { panel.setExplorerW(w); }, []);
   const resetExplorer = useCallback(() => { aside.current?.style.setProperty('width', 'var(--explorer-w)'); panel.setExplorerW(undefined); }, []);
   const cancelExplorer = useCallback(() => { aside.current?.style.setProperty('width', explorerStyle(explorerWRef.current)); }, []);
-  // Clip the tree at its last visible width, even while hidden. Reopening from zero crosses every SCM
-  // width tier, and writing an inherited width on the aside restyles every row in WebKit.
-  const openWidth = useRef<number>(undefined);
+  // Clip the tree at its fitted width so folding never crosses SCM width tiers.
+  const content = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const [moving, setMoving] = useState(0);
   const wasHidden = useRef(hidden);
   if (wasHidden.current !== hidden) {
     wasHidden.current = hidden;
-    if (hidden && !moving) openWidth.current = aside.current?.getBoundingClientRect().width;
     setMoving(m => m + 1);
   }
+  useLayoutEffect(() => {
+    const pane = aside.current;
+    const tree = content.current;
+    if (!pane || !tree || !stage.current || moving > 1) return; // Keep the full width on reversal.
+    if (!moving) {
+      if (!hidden) tree.style.minWidth = '';
+      return;
+    }
+    // On opening, measure the final flex layout before paint. The saved width may no longer
+    // fit, and the stage's left inset disappears as the explorer opens.
+    if (!hidden) {
+      pane.style.marginRight = `-${getComputedStyle(stage.current).marginLeft}`;
+      pane.style.flexBasis = pane.style.width;
+      pane.style.minWidth = 'var(--explorer-fit-min, var(--explorer-min))';
+    }
+    tree.style.minWidth = `${pane.getBoundingClientRect().width}px`;
+    if (!hidden) {
+      pane.style.flexBasis = '';
+      pane.style.marginRight = '';
+      pane.style.minWidth = '';
+    }
+  }, [hidden, moving]);
   useEffect(() => {
     if (!moving) return;
     const timer = setTimeout(() => setMoving(0), MOVE_MS);
@@ -162,8 +183,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
           <InspectorSplitter side="left" width={width} bounds={p.bounds} onDrag={dragExplorer}
             onCommit={commitExplorer} onReset={resetExplorer} onCancel={cancelExplorer} />
         )}
-        <div className={cn('flex min-h-0 flex-1 flex-col', s.files && '[--tree-top:0px]')}
-          style={hidden || moving ? { minWidth: openWidth.current ?? explorerStyle(width) } : undefined}>
+        <div ref={content} className={cn('flex min-h-0 flex-1 flex-col', s.files && '[--tree-top:0px]')}>
           <TitleSpace />
           {s.files && (
             <div className="shrink-0 px-column-pad pt-gap-half">
@@ -200,7 +220,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
         </div>
       </aside>
       {/* At the window's left edge while the explorer is folded: the pinned title row sits over its tabs' start */}
-      <div data-stage data-edge={hidden || undefined} data-moving={moving || undefined} className="relative order-2 flex min-w-(--stage-fit-min) flex-1 flex-col">
+      <div ref={stage} data-stage data-edge={hidden || undefined} data-moving={moving || undefined} className="relative order-2 flex min-w-(--stage-fit-min) flex-1 flex-col">
         {/* The row sits inside the stage's card: it grows by the title line's drop instead of padding it in, so the tabs stay
             on the line and still stand as far off the card's top as off the rule under them, and off its side (the corner rule) */}
         <div data-drag-region data-stage-tabs
