@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentProps, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type ComponentProps, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { Plus, Shrink, SquareDashedMousePointer, TextSelect, X } from 'lucide-react';
 import type { ConfigControl, Draft, SessionControls, SessionOption, SlashCommand, Turn, Usage } from '@acpira/shared/transcript';
 import type { EditorSelection, FileHit } from '@acpira/shared/protocol';
@@ -21,7 +21,8 @@ import { DraftChips } from './Attachments';
 import { CommandButtons } from '../plugins/CommandButtons';
 import { collectDrafts, collectImageSources, hasPayload, hiddenText, imageSources, pastedText, pathlessWorkbenchDrag, typeInto, type Collected } from './drafts';
 import { droppedPathResolver, hostDragPaths } from '../vscodeApi';
-import { carriesDrafts, droppedDrafts } from './pageDrag';
+import { carriesDrafts, droppedDrafts, pastedSessions } from './pageDrag';
+import { SessionTitleContext } from '../markdown/fileLinks';
 import { MentionList, mentionAt, personaOfHit, useMentionHits, type MentionPersona } from './Mention';
 import { SlashList, commandAt, commandHint, completeCommand, isHostAction, promptMarks, useSlashHits, type HostAction, type SlashHit } from './Slash';
 import { accessIcon, accessLabel, modeHint, modeIcon, modeLabel, modeName, type ModeIcon } from './modeIcons';
@@ -368,6 +369,7 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   };
   // A paste can carry attachments and text together (a chat message copied with its screenshot, a web selection with images): both are kept.
   // Real files win over the <img> copies in the HTML flavour. Large text bypasses textarea layout entirely.
+  const titleOf = useContext(SessionTitleContext);
   const onPaste = (e: ClipboardEvent) => {
     if (p.disabled) return;
     const dt = e.clipboardData;
@@ -392,6 +394,12 @@ const ComposerField = memo(function ComposerField({ onBeam, ...p }: ComposerProp
   // becomes an attachment, the rest is typed at the caret when `insert` is set or left to the textarea. True when the paste was taken
   const typeText = (pasted: string, insert: boolean): boolean => {
     if (attachmentsOn) {
+      // Copied session links become session chips, the same as dragging the rows in; this session's own link stays text
+      const sessions = titleOf && pastedSessions(pasted, id => (id === p.sessionId ? undefined : titleOf(id)));
+      if (sessions) {
+        setDrafts(current => [...current, ...sessions.filter(s => !current.some(d => d.kind === 'file' && s.kind === 'file' && d.uri === s.uri))]);
+        return true;
+      }
       const copied = copiedSelection(pasted);
       if (copied) {
         const sel = selectionDraft(copied, p.cwd);

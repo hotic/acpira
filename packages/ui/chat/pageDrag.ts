@@ -1,5 +1,6 @@
 import type { DragEvent } from 'react';
 import type { Draft } from '@acpira/shared/transcript';
+import { sessionIdOfLink, sessionLink } from '@acpira/shared/sessionLinks';
 
 // What a drag begun on the page (a session row, a Files tree row) carries to the composer. The desktop app's WKWebView
 // lists "Files" in a page drag's types and may leave a custom format out of them, so the drag's drafts are kept here for
@@ -26,6 +27,23 @@ export function carryDrafts(e: DragEvent, drafts: Draft[], text: string, uris?: 
 // Whether a drag over the composer carries page drafts; the payload itself is only readable on drop
 export function carriesDrafts(dt: DataTransfer | null): boolean {
   return !!carried || !!dt?.types.includes(TYPE);
+}
+
+// A paste of nothing but session links (a session's Copy link) attaches those sessions as a drag from the list does,
+// named by their titles. Any link `titleOf` cannot name (not listed here, or the composer's own session) leaves the
+// whole paste as text: the agent still reads a bare link with read_session
+export function pastedSessions(text: string, titleOf: (id: string) => string | undefined): Draft[] | undefined {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return undefined;
+  const drafts: Draft[] = [];
+  for (const part of parts) {
+    const id = sessionIdOfLink(part);
+    const title = id ? titleOf(id) : undefined;
+    if (!id || !title) return undefined;
+    const uri = sessionLink(id);
+    if (!drafts.some(d => d.kind === 'file' && d.uri === uri)) drafts.push({ kind: 'file', uri, name: title });
+  }
+  return drafts;
 }
 
 // The drafts a drop carries from the page, if it came from there
