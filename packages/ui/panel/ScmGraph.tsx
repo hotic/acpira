@@ -22,9 +22,8 @@ const GRAPH_MID_Y = 12;
 // Chunk the commit list near the scroller viewport so off-screen rows and SVGs stay unmounted during sidebar drags.
 const COMMIT_BLOCK = 16;
 
-// Keep aligned with Scm.tsx CHANGE_END and PRESS
+// Keep aligned with Scm.tsx CHANGE_END
 const CHANGE_END = 'flex w-ctl shrink-0 items-center justify-center';
-const PRESS = 'enabled:active:scale-[0.95] transition-[color,background-color,border-color,transform] duration-(--dur)';
 // Stack resting time and hover commit-diff action in one cell so hovering never shifts refs or commit subjects.
 // Reveal on hover or keyboard focus-visible only (not focus-within, which stays lit after a click expands the row).
 const TAIL_STACK = "grid [grid-template-areas:'x'] items-center *:[grid-area:x]";
@@ -276,7 +275,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
             )}
             {!isLoading && onOpenCommitReview && (
               <span className={cn('flex shrink-0 items-center', TAIL_SHOW)} onClick={e => e.stopPropagation()}>
-                <IconButton size="sm" className={PRESS} title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
+                <IconButton size="sm" title={t('scm.openCommitChanges')} aria-label={t('scm.openCommitChanges')}
                   onClick={() => onOpenCommitReview({ repo: repo.dir, hash: c.hash, short: c.short, subject: c.subject })}>
                   <FileDiff strokeWidth={1.5} />
                 </IconButton>
@@ -308,7 +307,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
                       <span className="flex shrink-0 items-center gap-0.5">
                         {f.mark !== 'D' && (
                           <span className="hidden items-center gap-0.5 group-hover/row:flex focus-within:flex" onClick={e => e.stopPropagation()}>
-                            <IconButton size="sm" className={PRESS} title={t('scm.openFile')} aria-label={t('scm.openFile')}
+                            <IconButton size="sm" title={t('scm.openFile')} aria-label={t('scm.openFile')}
                               onClick={() => onOpenWorkFile(f.path)}>
                               <FileText strokeWidth={1.5} />
                             </IconButton>

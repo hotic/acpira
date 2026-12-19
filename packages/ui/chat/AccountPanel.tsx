@@ -151,11 +151,12 @@ export function AccountPanel(p: AccountPanelProps) {
     : undefined;
   const add = { label: t('composer.addAccount'), icon: <Plus strokeWidth={1.75} />, onClick: () => { p.onAddAccount(p.agent.id, 'auto'); p.close(); } };
   const manualRefresh = !p.agent.credentialsLocked && !unlock && saved.length > 0 ? refreshAction : undefined;
+  const padBottom = endsWithBar(p.accounts.at(-1)?.quota);
   return <div className="flex flex-col">
     <PanelHeader actions={manualRefresh ? [manualRefresh, add] : undefined} action={manualRefresh ? undefined : (unlock ?? add)}>{p.agent.name}</PanelHeader>
-    {/* pb-1: the title's ink sits a line gap below its box, so the last quota bar needs that much more room above the popup
-        edge to look as far from it; outside the rows, so their hover fill keeps its shape */}
-    <RadioGroup.Root ref={list} aria-label={p.agent.name} value={p.accountId ?? ''} className="scroll-none flex max-h-pop flex-col overflow-y-auto pb-1">
+    {/* pb-1 only when the last row ends on a quota bar: the bar has no line half-leading, so it needs extra room above
+        the popup edge to look as far from it as the title; outside the rows, so their hover fill keeps its shape */}
+    <RadioGroup.Root ref={list} aria-label={p.agent.name} value={p.accountId ?? ''} className={cn('scroll-none flex max-h-pop flex-col overflow-y-auto', padBottom && 'pb-1')}>
       {/* Stored accounts do not describe CLI credentials: a local API key can work with an empty account list. */}
       {!p.accounts.length && <StateLine>{t('settings.agent.accounts.none')}</StateLine>}
       {p.accounts.map((a, i) => <Fragment key={a.id}>
@@ -209,6 +210,8 @@ function savedState(agent: AgentInfo, a: AccountInfo): AccountState | undefined 
 }
 // The bars stand twice as far under the identity line as they do from each other, so the identity reads as their title
 const QUOTA_UNDER = 'pt-3';
+// True when QuotaBars ends on a solid bar (no trailing balance line), which lacks line half-leading at the popup bottom
+const endsWithBar = (quota?: AccountInfo['quota']) => !!quota?.windows.length && !Number.isFinite(quota.onDemandBalanceUsd);
 
 // Nothing saved: the words alone, on the header title's left edge (with no rows there is no name column to line up with)
 function StateLine({ children }: { children: string }) {
@@ -239,8 +242,8 @@ function LocalAccountBody({ agent, account }: { agent: AgentInfo; account: Local
   const state: AccountState | undefined = account.status === 'ready' || account.status === 'loading'
     ? undefined
     : { text: localStateText(account), warn: localLoginNeeded(account), title: t(`quota.status.${account.status}`) };
-  // pb-2.5 rather than py-1.5's bottom: the same optical balance with the header title as the saved accounts' list
-  return <div className="flex min-w-0 flex-col px-2 pt-1.5 pb-2.5 text-2">
+  // pb-2.5 only when ending on a quota bar: plain text already carries its own line half-leading
+  return <div className={cn('flex min-w-0 flex-col px-2 pt-1.5 text-2', known && endsWithBar(account.quota) ? 'pb-2.5' : 'pb-1.5')}>
     <span className="flex min-w-0 items-center gap-2">
       {known
         ? <AccountLabel label={account.label} detail={account.detail} state={state} className="font-medium text-fg-1" />
