@@ -32,6 +32,17 @@
   & > .row-lead { margin-top: calc((var(--text-2-lh) - var(--lead)) / 2); }
 }
 
+/* Question card rows (chat/Questions.tsx): symmetric vertical padding fills --row for single-line items so labels and
+   keys stay centred instead of leaving --row's slack underneath, while wrapped labels keep the key on the first line.
+   Equal top and bottom margins on .row-lead stop a lead taller than --text-2-lh from adding 1px below single-line rows. */
+@utility question-option-row {
+  padding-block: max(calc(var(--question-option-pad) - 1px), calc((var(--row) - var(--text-2-lh)) / 2));
+  & > .row-lead { margin-block: calc((var(--text-2-lh) - var(--lead)) / 2); }
+}
+@utility question-other-row {
+  padding-block: max(calc(var(--question-option-pad) - 2px), calc((var(--row) - var(--lead)) / 2));
+}
+
 /* The fades' edge sizes (--fade-top, --fade-bottom, --thread-fade-clear, --thread-fade-span) are registered as
    non-inherited <length> properties in registerProperties.ts, so an edge flag flipping (the session list leaving its
    top, the transcript its bottom) restyles that one element instead of every row inside it */

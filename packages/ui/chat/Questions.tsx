@@ -253,7 +253,7 @@ export function Questions({ block, onAnswer, subtitle, draftKey }: { block: Ques
 const focusRing = 'focus-visible:shadow-[inset_0_0_0_var(--question-focus-width)_var(--fg-2)]';
 // A row's fill bleeds horizontally from the --pad content line out to the 8px corner line (card-bleed), so its key
 // stays on the content line while hover / selection lines up with the footer buttons and composer chips below
-const optionRowClass = 'w-full rounded-md px-card-bleed py-(--question-option-pad) active:bg-active';
+const optionRowClass = 'w-full rounded-md px-card-bleed active:bg-active';
 // The key is a hint, one step under the label it stands for
 const optionKeyClass = 'flex size-lead items-center justify-center rounded-sm border border-line text-3 text-fg-3';
 
@@ -290,7 +290,7 @@ function QuestionItem({ question: q, titleId, pick, onAttach, onRemoveImages, on
         {q.other && (
           // A one-line field keeps Row's centring (the row's min height exceeds the padded field). Images sit inside the
           // field above the text, as in the composer; the key and the button then stay on the text line
-          <Row className={cn(optionRowClass, 'hover:not-focus-within:bg-hover focus-within:bg-active focus-within:shadow-[inset_0_0_0_var(--question-focus-width)_var(--fg-2)]', pick.other && 'bg-active', thumbs && 'items-end')}
+          <Row className={cn(optionRowClass, 'hover:not-focus-within:bg-hover focus-within:bg-active focus-within:shadow-[inset_0_0_0_var(--question-focus-width)_var(--fg-2)]', pick.other && 'bg-active', thumbs ? 'items-end py-(--question-option-pad)' : 'question-other-row')}
             trailing={attachButton}
             lead={
               <button type="button" data-question-option="" className={cn(optionKeyClass, focusRing, pick.other && 'text-fg-1')}
@@ -355,7 +355,7 @@ function OptionRow({ keyLabel, selected, role, onClick, children }: {
 }) {
   return (
     <Row as="button" data-question-option="" role={role} aria-checked={selected} aria-keyshortcuts={keyLabel} onClick={onClick}
-      className={cn(optionRowClass, 'items-start lead-top hover:bg-hover focus-visible:bg-hover', focusRing, selected && 'bg-active')}
+      className={cn(optionRowClass, 'items-start question-option-row hover:bg-hover focus-visible:bg-hover', focusRing, selected && 'bg-active')}
       lead={<span className={cn(optionKeyClass, selected && 'text-fg-1')}>{selected ? <Check className="size-icon" strokeWidth={1.75} /> : keyLabel}</span>}>
       <span className="flex min-w-0 flex-1 flex-col gap-(--question-description-gap)">{children}</span>
     </Row>
