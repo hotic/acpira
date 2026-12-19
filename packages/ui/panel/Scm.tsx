@@ -43,8 +43,6 @@ const POLL_MS = 4000;
 const REFRESH_MIN_MS = 500;
 // Brief completion tick after remote / branch actions so fast pushes visibly confirm
 const DONE_FLASH_MS = 900;
-// Tactile press feedback on interactive controls; disabled controls stay still
-const PRESS = 'enabled:active:scale-[0.95] transition-[color,background-color,border-color,transform] duration-(--dur)';
 
 // Wrapped in a span rather than spinning the SVG directly so Blink keeps the transform on the compositor;
 // size-full! overrides parent IconButton [&_svg]:size-icon rules so the rotating box and SVG share one centre
@@ -189,7 +187,7 @@ function Pane({ label, count, open, onToggle, actions, children, grow, ruled, sa
     <>
       {sash ?? (ruled && <div role="presentation" className="scm-pane-sash" />)}
       <div ref={paneRef} style={paneStyle} data-scm-graph-pane={graphFixed && open && !grow ? '' : undefined}
-        className={cn('flex min-h-0 flex-col', open && grow ? 'flex-1' : 'shrink-0')}>
+        className={cn('flex flex-col', open && grow && 'flex-1')}>
         <div className={cn('group/section flex shrink-0 items-center text-3', SIDES, separated && 'pt-gap-half', !open && 'pb-gap-half')} data-section>
           <button type="button" aria-expanded={open} onClick={onToggle} className="flex h-row min-w-0 shrink items-center gap-1 font-medium text-fg-2 transition-colors hover:text-fg-1 focus-visible:text-fg-1">
             <span className="truncate">{label}</span>
@@ -200,7 +198,7 @@ function Pane({ label, count, open, onToggle, actions, children, grow, ruled, sa
           {actions && <span className="flex h-row items-center gap-0.5">{actions}</span>}
         </div>
         {open && (
-          <div className={cn('flex min-h-0 flex-col', SIDES, (grow || graphFixed) && 'flex-1')}>
+          <div className={cn('flex flex-col', SIDES, (grow || graphFixed) && 'flex-1')}>
             {children}
           </div>
         )}
@@ -306,7 +304,7 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, n
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger render={
-        <IconButton size="sm" title={t('scm.more')} aria-label={t('scm.more')} className={cn('ml-0.5 shrink-0 data-[popup-open]:bg-active', END_ALIGN, PRESS)}>
+        <IconButton size="sm" title={t('scm.more')} aria-label={t('scm.more')} className={cn('ml-0.5 shrink-0 data-[popup-open]:bg-active', END_ALIGN)}>
           {spinning ? <SyncIcon spinning />
             : done ? <DoneTick />
             : narrowSpin ? (
@@ -340,7 +338,7 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
   terminal: boolean; busyOp: BusyOp | null; doneOp: DoneOp | null;
 }) {
   const Icon = repo.worktree ? Folders : BookMarked;
-  const WORD = cn('inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 disabled:pointer-events-none hover:bg-active hover:text-fg-1', PRESS);
+  const WORD = 'inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 transition-colors disabled:pointer-events-none hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1';
   const here = busyOp?.repo === repo.dir ? busyOp.op : undefined;
   const doneHere = doneOp?.repo === repo.dir ? doneOp.op : undefined;
   const syncing = here === 'pull' || here === 'push' || here === 'sync' || here === 'fetch';
@@ -386,8 +384,8 @@ function RowEnd({ mark, dir, staged, paths, acts }: { mark?: ScmMark; dir?: bool
     <span className="flex shrink-0 items-center gap-0.5">
       {/* Room only under the pointer: a narrow column keeps the names whole at rest */}
       <span className="hidden items-center gap-0.5 group-hover/row:flex focus-within:flex" onClick={e => e.stopPropagation()}>
-        {!staged && mark !== 'C' && <IconButton size="sm" className={PRESS} title={t('scm.discard')} aria-label={t('scm.discard')} onClick={() => acts.discard(paths)}><Undo2 strokeWidth={1.5} /></IconButton>}
-        <IconButton size="sm" className={PRESS} title={staged ? t('scm.unstage') : t('scm.stage')} aria-label={staged ? t('scm.unstage') : t('scm.stage')} onClick={() => (staged ? acts.unstage(paths) : acts.stage(paths))}>
+        {!staged && mark !== 'C' && <IconButton size="sm" title={t('scm.discard')} aria-label={t('scm.discard')} onClick={() => acts.discard(paths)}><Undo2 strokeWidth={1.5} /></IconButton>}
+        <IconButton size="sm" title={staged ? t('scm.unstage') : t('scm.stage')} aria-label={staged ? t('scm.unstage') : t('scm.stage')} onClick={() => (staged ? acts.unstage(paths) : acts.stage(paths))}>
           {staged ? <Minus strokeWidth={1.5} /> : <Plus strokeWidth={1.5} />}
         </IconButton>
       </span>
@@ -548,7 +546,7 @@ function CommitMenu({ disabled, busy, onPick, onRemote }: {
   );
   return (
     <DropdownMenu.Root>
-      <DropdownMenu.Trigger render={<Button variant="primary" disabled={busy} aria-label={t('scm.commitMore')} title={t('scm.commitMore')} className={cn('group/chip -ml-px w-ctl justify-center rounded-l-none px-0 data-[popup-open]:bg-active', PRESS)} />}>
+      <DropdownMenu.Trigger render={<Button variant="primary" disabled={busy} aria-label={t('scm.commitMore')} title={t('scm.commitMore')} className="group/chip -ml-px w-ctl justify-center rounded-l-none px-0 data-[popup-open]:bg-active" />}>
         <ChevronDown strokeWidth={1.5} className={cn('size-icon', CARET_TURN)} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal><DropdownMenu.Positioner side="bottom" align="end" width="sm"><DropdownMenu.Popup aria-label={t('scm.commitMore')}>
@@ -1023,7 +1021,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
     <ContextMenu.Trigger ref={scmRoot} render={
       <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
-        className={cn('group/scm absolute inset-0 flex select-none flex-col pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
+        className={cn('group/scm scroll-thin absolute inset-0 flex select-none flex-col overflow-y-auto pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]', !shown && 'invisible')} />
     }>
       {repos === undefined && <div className={SIDES}><EmptyRow>
         {reposError ? <><span className="truncate">{reposError === 'timeout' ? t('scm.timeout') : reposError}</span>
@@ -1039,10 +1037,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             : <EmptyPane icon={<GitBranch strokeWidth={1.5} />}>{t('scm.noRepo')}</EmptyPane>}
         </div>
       )}
-      {/* Repositories module: shows the project's repositories, nested repos and worktrees */}
+      {/* Keep repositories together. Only the whole tab scrolls if the panes no longer fit. */}
       {!!repos?.length && (
         <Pane paneRef={reposPaneRef} label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
-          <div role="tree" aria-label={t('scm.repos')} className={cn('scroll-thin pt-1 pb-gap-half', repos.length > 6 && 'max-h-[calc(6*var(--row))] overflow-y-auto')}>
+          <div role="tree" aria-label={t('scm.repos')} className="pt-1 pb-gap-half">
             {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
           </div>
         </Pane>
@@ -1051,10 +1049,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       {cur && (
         <Pane label={t('scm.changes')} open={fold.work} onToggle={() => flip('work')} grow={fold.work} ruled
           actions={<>
-            <IconButton size="sm" className={cn(PRESS, 'text-fg-2')} title={tree ? t('scm.viewList') : t('scm.viewTree')} aria-label={tree ? t('scm.viewList') : t('scm.viewTree')} onClick={() => panel.setScmTree(!tree)}>
+            <IconButton size="sm" className="text-fg-2" title={tree ? t('scm.viewList') : t('scm.viewTree')} aria-label={tree ? t('scm.viewList') : t('scm.viewTree')} onClick={() => panel.setScmTree(!tree)}>
               {tree ? <List strokeWidth={1.5} /> : <ListTree strokeWidth={1.5} />}
             </IconButton>
-            <IconButton size="sm" className={cn(PRESS, END_ALIGN, 'text-fg-2')} title={t('common.refresh')} aria-label={t('common.refresh')} onClick={refresh}>
+            <IconButton size="sm" className={cn(END_ALIGN, 'text-fg-2')} title={t('common.refresh')} aria-label={t('common.refresh')} onClick={refresh}>
               <span className={cn('inline-flex items-center justify-center', refreshing && 'animate-spin live-spin')}><RotateCw strokeWidth={1.5} /></span>
             </IconButton>
           </>}>
@@ -1069,17 +1067,17 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                 aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                 onClick={() => void generateMessage()}
-                className={cn(PRESS, 'my-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] mr-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] shrink-0 rounded-sm text-fg-2 hover:text-fg-1')}>
+                className="my-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] mr-[calc((var(--ctl)-2px-var(--ctl-sm))/2)] shrink-0 rounded-sm text-fg-2 hover:text-fg-1">
                 {generating ? <Spin /> : <WandSparkles strokeWidth={1.5} />}
               </IconButton>
             </div>
             <div className="flex items-stretch">
               {syncPrimary ? (
-                <Button variant="primary" disabled={busy} title={t('scm.sync')} onClick={() => syncRepo(curRepo)} className={cn('min-w-0 flex-1 justify-center', PRESS)}>
+                <Button variant="primary" disabled={busy} title={t('scm.sync')} onClick={() => syncRepo(curRepo)} className="min-w-0 flex-1 justify-center">
                   <SyncIcon spinning={syncingPrimary} /><span className="truncate">{t('scm.sync')}</span><Counts behind={curRepo.behind} ahead={curRepo.ahead} />
                 </Button>
               ) : <>
-                <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className={cn('min-w-0 flex-1 justify-center rounded-r-none', PRESS)}>
+                <Button variant="primary" disabled={!canCommit} title={staged.length ? undefined : t('scm.commitAllHint')} onClick={() => void commit('commit')} className="min-w-0 flex-1 justify-center rounded-r-none">
                   {committing ? <Spin /> : <Check strokeWidth={1.5} className="size-icon" />}{t('scm.commit')}
                 </Button>
                 <CommitMenu disabled={!canCommit} busy={busy} onPick={mode => void commit(mode)} onRemote={curRepo?.upstream ? op => {
@@ -1090,17 +1088,17 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
               </>}
             </div>
           </div>
-          <div data-scm-scroll="" className="-mr-(--scrollbar-thin) scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap-half">
+          <div data-scm-scroll="" className="-mr-(--scrollbar-thin) scroll-thin scroll-stable flex-1 overflow-auto pb-gap-half">
             {conflicts.length > 0 && curRepo && (
               <Group label={t('scm.conflicts')} count={conflicts.length} open={fold.conflicts} onToggle={() => flip('conflicts')}
-                actions={<IconButton size="sm" className={PRESS} title={t('scm.resolveConflicts')} aria-label={t('scm.resolveConflicts')} onClick={() => askConflicts(curRepo, conflicts)}><WandSparkles strokeWidth={1.5} /></IconButton>}>
+                actions={<IconButton size="sm" title={t('scm.resolveConflicts')} aria-label={t('scm.resolveConflicts')} onClick={() => askConflicts(curRepo, conflicts)}><WandSparkles strokeWidth={1.5} /></IconButton>}>
                 <Changes changes={conflicts} staged={false} label={t('scm.conflicts')} acts={acts} />
               </Group>
             )}
             {staged.length > 0 && (
               <Group label={t('scm.staged')} count={staged.length} open={fold.staged} onToggle={() => flip('staged')}
                 menuOpen={ctxKey === 'group:staged'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:staged', staged: true })}
-                actions={<IconButton size="sm" className={PRESS} title={t('scm.unstageAll')} aria-label={t('scm.unstageAll')} onClick={() => acts.unstage([])}><Minus strokeWidth={1.5} /></IconButton>}>
+                actions={<IconButton size="sm" title={t('scm.unstageAll')} aria-label={t('scm.unstageAll')} onClick={() => acts.unstage([])}><Minus strokeWidth={1.5} /></IconButton>}>
                 <Changes changes={staged} staged label={t('scm.staged')} acts={acts} />
               </Group>
             )}
@@ -1108,8 +1106,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
               <Group label={t('scm.unstaged')} count={unstaged.length} open={fold.changes} onToggle={() => flip('changes')}
                 menuOpen={ctxKey === 'group:changes'} onContextMenu={() => setCtxMenu({ kind: 'group', key: 'group:changes', staged: false })}
                 actions={<>
-                  <IconButton size="sm" className={PRESS} title={t('scm.discardAll')} aria-label={t('scm.discardAll')} onClick={() => setAsking([])}><Undo2 strokeWidth={1.5} /></IconButton>
-                  <IconButton size="sm" className={PRESS} title={t('scm.stageAll')} aria-label={t('scm.stageAll')} onClick={() => acts.stage([])}><Plus strokeWidth={1.5} /></IconButton>
+                  <IconButton size="sm" title={t('scm.discardAll')} aria-label={t('scm.discardAll')} onClick={() => setAsking([])}><Undo2 strokeWidth={1.5} /></IconButton>
+                  <IconButton size="sm" title={t('scm.stageAll')} aria-label={t('scm.stageAll')} onClick={() => acts.stage([])}><Plus strokeWidth={1.5} /></IconButton>
                 </>}>
                 <Changes changes={unstaged} staged={false} label={t('scm.unstaged')} acts={acts} />
               </Group>
@@ -1124,15 +1122,15 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
           sash={<PaneSash resizable={fold.work && fold.graph} height={graphH} bounds={graphBounds} targetRef={graphPaneRef}
             onCommit={h => panel.setScmGraphHeight(h)} onReset={() => panel.setScmGraphHeight(undefined)} />}
           actions={<>
-            <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className={cn(PRESS, 'text-fg-2')}>
+            <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className="text-fg-2">
               {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
             </IconButton>
-            <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(PRESS, END_ALIGN, 'text-fg-2')}>
+            <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(END_ALIGN, 'text-fg-2')}>
               {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
             </IconButton>
           </>}>
           <div key={cur.dir} data-scm-graph role="tree" aria-label={t('scm.graph')}
-            className={cn('-mr-(--scrollbar-thin) scroll-thin scroll-stable min-h-0 flex-1 overflow-auto pb-gap', commits && !commits.length && 'flex flex-col')}>
+            className={cn('-mr-(--scrollbar-thin) scroll-thin scroll-stable flex-1 overflow-auto pb-gap', commits && !commits.length && 'flex flex-col')}>
             {fold.graph && !commits && <EmptyRow>{graph?.error ? <>
               <span className="truncate">{graph.error === 'timeout' ? t('scm.timeout') : graph.error}</span>
               <button type="button" onClick={() => void loadLog(cur.dir)}>{t('common.retry')}</button>

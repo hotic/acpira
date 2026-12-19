@@ -136,15 +136,14 @@
   .acp-shell[data-desktop]:has(> [data-tool-panel-wrap][data-moving]) [data-sheet] { transition: margin var(--sidebar-duration) var(--sidebar-ease); }
   .acp-shell[data-desktop]:has(> [data-tool-panel-wrap][data-moving]) [data-sheet-header] { transition: padding var(--sidebar-duration) var(--sidebar-ease); }
 
-  /* The files layout: the explorer lies on the canvas like the session column, folding the same way (its content keeps its
-     open width, --explorer-open, clipped while the width eases); it and the session column give the stage room down to
-     their narrowest. Its resize edge stays over the stage's rim */
+  /* The explorer and session column give the stage room down to their narrowest. */
   [data-explorer] { --panel-bg: var(--canvas, var(--bg-0)); }
   [data-explorer]:not([data-hidden], [data-moving]) { min-width: var(--explorer-fit-min, var(--explorer-min)); }
   [data-explorer][data-hidden] { opacity: 0; overflow: hidden; }
   [data-explorer][data-moving] { overflow: hidden; transition: width var(--sidebar-duration) var(--sidebar-ease), opacity var(--sidebar-fade-duration) var(--sidebar-ease); }
-  [data-explorer][data-moving] > :not([role="separator"]) { min-width: var(--explorer-open, auto); }
-  [data-explorer] > .subagent-splitter { z-index: 2; }
+  /* Both grab strips straddle the raised stage. Its stacking context otherwise eats half the chat's hit area. */
+  [data-explorer] > .subagent-splitter,
+  [data-sheet] > .subagent-splitter { z-index: 2; }
   /* The stage: the one raised sheet, as the chat is in the conversation layout, between the explorer (the window's edge
      once that folds) and the chat on the canvas */
   [data-stage] {
@@ -181,7 +180,8 @@
   /* Off-screen file blocks skip layout and paint while holding their exact row-multiple height */
   [data-tree] > [data-fade-host] > [role="tree"],
   [data-tree] > [role="tree"] { contain: strict; }
-  [data-scm] :is([data-scm-scroll=""], [data-scm-graph]) { contain: strict; }
+  /* Size containment hides the rows from flex sizing. Keep both lists usable under a long repository list. */
+  [data-scm] :is([data-scm-scroll=""], [data-scm-graph]) { contain: strict; min-height: calc(2 * var(--row)); }
   /* Horizontal divider / resize sash between SCM's independent panes: full-width 1px solid rule with a --splitter-hit
      grab strip centred on the border when both adjacent panes are open */
   .scm-pane-sash {
@@ -223,10 +223,11 @@
     background: var(--focus);
     opacity: 1;
   }
-  /* Fixed commit-history height when Changes and History are both open: tracks the user-dragged height (--scm-graph-h)
-     and stays pinned regardless of whether the active repository has working-tree changes */
+  /* Honor the dragged height unless the expanded repositories leave too little room for Changes. */
   [data-scm-graph-pane] {
-    flex: 0 0 var(--scm-graph-h, calc(10 * var(--row)));
+    flex-basis: var(--scm-graph-h, calc(10 * var(--row)));
+    /* With an automatic minimum WebKit keeps the full basis even when the tab overflows. */
+    min-height: calc(4 * var(--row));
     max-height: 75%;
   }
   [data-tree] .tree-block { content-visibility: auto; contain-intrinsic-size: auto calc(var(--tree-block-rows) * var(--row)); }
