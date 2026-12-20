@@ -281,8 +281,81 @@ async fn a_fork_whose_agent_can_read_its_own_session_is_told_how_and_pi_is_not()
     let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].to_string();
     let pointer = format!("This conversation is the Acpira session acpira://session/{}", s.id);
     assert_eq!(wire.contains(&pointer), readable, "{id}: {wire}");
+    assert_eq!(wire.contains("Forked from acpira://session/source-session-id (turn 2)."), readable, "{id}: {wire}");
     assert!(wire.contains("alpha"), "{id}: {wire}");
   }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_fork_with_self_read_injects_parent_and_root_lineage_on_turn_one() {
+  let fake = fake_or_skip!();
+  let mut h = Harness::new(&fake, json!({ "env": { "FAKE_PROMPT_CAPS": "strict" } }));
+  h.deps.host_mcp = Some(std::sync::Arc::new(acpira_host::host_mcp::HostMcp::new("/opt/acpira/bin/acpira")));
+
+  let mut root = fork_record(&h, two_pairs(), |r| {
+    r.id = "root-session".into();
+    r.title = "Root investigation".into();
+    r.history_pending = false;
+    r.forked_from = None;
+  });
+  root.turns.clear();
+  h.deps.blobs.flush(Arc::new(root)).await.unwrap();
+
+  let mut parent = fork_record(&h, two_pairs(), |r| {
+    r.id = "parent-session".into();
+    r.title = "Fork: Root investigation".into();
+    r.history_pending = false;
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "root-session", "turnIndex": 1 })).unwrap();
+  });
+  parent.turns.clear();
+  h.deps.blobs.flush(Arc::new(parent)).await.unwrap();
+
+  let child = fork_record(&h, two_pairs(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "parent-session", "turnIndex": 3 })).unwrap();
+  });
+  let s = reopened(&h, child).await;
+  prompt(&s, "inspect-history").await;
+  let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].to_string();
+  assert!(
+    wire.contains(&format!("This conversation is the Acpira session acpira://session/{}", s.id))
+      && wire.contains("Forked from acpira://session/parent-session (\\\"Fork: Root investigation\\\", turn 2); root session: acpira://session/root-session (\\\"Root investigation\\\")."),
+    "{wire}"
+  );
+
+  // Editing into the copied prefix adjusts the lineage turn to match the truncated prefix
+  s.edit_turn(history_edit(&s, 2, "inspect-history")).await.unwrap();
+  until(|| !s.is_running() && turn_count(&s) == 4 && !last_turn(&view(&s))["stop"].is_null(), 5000).await;
+  let edited_wire = wire_prompt(&last_turn(&view(&s)))["prompt"].to_string();
+  assert!(
+    edited_wire.contains("Forked from acpira://session/parent-session (\\\"Fork: Root investigation\\\", turn 1); root session: acpira://session/root-session (\\\"Root investigation\\\")."),
+    "{edited_wire}"
+  );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fork_with_corrupt_oversized_ancestor_id_keeps_history_and_direct_parent() {
+  let fake = fake_or_skip!();
+  let mut h = Harness::new(&fake, json!({ "env": { "FAKE_PROMPT_CAPS": "strict" } }));
+  h.deps.host_mcp = Some(std::sync::Arc::new(acpira_host::host_mcp::HostMcp::new("/opt/acpira/bin/acpira")));
+
+  let huge_id = "x".repeat(200_000);
+  let mut parent = fork_record(&h, two_pairs(), |r| {
+    r.id = "parent-corrupt-big".into();
+    r.title = "Parent with corrupt ancestor".into();
+    r.history_pending = false;
+    r.forked_from = serde_json::from_value(json!({ "sessionId": huge_id, "turnIndex": 1 })).unwrap();
+  });
+  parent.turns.clear();
+  h.deps.blobs.flush(Arc::new(parent)).await.unwrap();
+
+  let child = fork_record(&h, two_pairs(), |r| {
+    r.forked_from = serde_json::from_value(json!({ "sessionId": "parent-corrupt-big", "turnIndex": 3 })).unwrap();
+  });
+  let s = reopened(&h, child).await;
+  prompt(&s, "inspect-history").await;
+  let wire = wire_prompt(&last_turn(&view(&s)))["prompt"].to_string();
+  assert!(wire.contains("alpha") && wire.contains("beta"), "retained history must not be dropped: {wire}");
+  assert!(wire.contains("Forked from acpira://session/parent-corrupt-big (\\\"Parent with corrupt ancestor\\\", turn 2)."), "{wire}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

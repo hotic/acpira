@@ -14,7 +14,7 @@ use acpira_shared::transcript::{SessionControls, SessionModel, SlashCommand};
 use super::{RecordLoadError, SearchSource, Stamped, TranscriptStore, confined, file_modified_ns, file_stamp, is_blob_name, is_session_id};
 use crate::db::{BodyLocation, SessionDb, migration};
 use crate::pack;
-use crate::record::SessionRecord;
+use crate::record::{ForkedFrom, SessionLineageHead, SessionRecord};
 
 impl TranscriptStore {
   /// What the search checks its cache against: every listed record with the stamp its text goes by
@@ -289,6 +289,66 @@ impl TranscriptStore {
       None => fs::read(confined(&self.dir, &format!("{id}.json")).await?).await.ok()?,
     };
     serde_json::from_slice::<CommandsOnly>(&raw).ok().filter(|r| r.id == id).map(|r| r.commands)
+  }
+
+  /// Only a listed record's title and fork origin, read like `load_controls` without building the transcript
+  pub async fn load_lineage_head(&self, id: &str) -> Option<SessionLineageHead> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LineageOnly {
+      id: String,
+      #[serde(default)]
+      title: String,
+      #[serde(default)]
+      updated_at: String,
+      #[serde(default)]
+      forked_from: Option<ForkedFrom>,
+    }
+    if !is_session_id(id) {
+      return None;
+    }
+    let pending = self.state.lock().pending.get(id).map(|p| p.source.clone());
+    if let Some(src) = pending {
+      return Some(src.record_lineage());
+    }
+    let path = confined(&self.dir, &format!("{id}.json")).await;
+    let stamp = match &path {
+      Some(p) => file_stamp(p).await,
+      None => None,
+    };
+    if stamp.is_none() && !self.listed_body(id).await {
+      return None;
+    }
+    if let Some(raw_head) = self.db_head(id).await
+      && let Some(mut head) = serde_json::from_slice::<LineageOnly>(&raw_head).ok().filter(|r| r.id == id)
+    {
+      let ours = stamp.is_some() && self.stubs.lock().get(id).is_some_and(|stub| stub.stamp == stamp);
+      if !ours
+        && let Some(path) = &path
+        && stamp.is_some()
+        && let Ok(raw_file) = fs::read(path).await
+      {
+        if migration::is_stub(&raw_file) {
+          if let Some(stub) = serde_json::from_slice::<LineageOnly>(&raw_file).ok().filter(|r| r.id == id) {
+            if stub.updated_at > head.updated_at {
+              head = stub;
+            } else if migration::rewritten(&raw_file) {
+              head.title = stub.title;
+            }
+          }
+        } else if let Some(file) = serde_json::from_slice::<LineageOnly>(&raw_file).ok().filter(|r| r.id == id)
+          && file.updated_at > head.updated_at
+        {
+          head = file;
+        }
+      }
+      return Some(SessionLineageHead { title: head.title, forked_from: head.forked_from });
+    }
+    let raw = fs::read(path?).await.ok()?;
+    serde_json::from_slice::<LineageOnly>(&raw)
+      .ok()
+      .filter(|r| r.id == id)
+      .map(|r| SessionLineageHead { title: r.title, forked_from: r.forked_from })
   }
 
   /// Compatibility wrapper for callers that only need the record. Detailed callers should use `load_detailed`.

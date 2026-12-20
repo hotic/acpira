@@ -428,10 +428,15 @@ impl AcpSession {
       };
       let mut rebuilt = None;
       if rewind_to.is_none() && !continuing && !retry && !pending && !stale && !prefix.is_empty() {
-        let (fork, cwd) = {
+        let (mut fork, cwd) = {
           let c = self.core.lock();
           (c.lineage.forked_from.clone(), self.cwd.clone())
         };
+        if let Some(f) = fork.as_mut()
+          && f.turn_index >= prefix.len() as i64
+        {
+          f.turn_index = prefix.len() as i64 - 1;
+        }
         let readable = self.reads_itself();
         let lead = self.prompts().text("edit/history", acpira_agent::prompt::BASE);
         let spec = Handoff {
@@ -441,6 +446,7 @@ impl AcpSession {
           trim: false,
           readable,
           reserved_bytes: prompt_text_bytes(&prepared.blocks),
+          policy: Some(self.deps.policy.as_ref()),
         };
         let files = self.file_reader(None).await;
         let history = history_context(&self.id, &prefix, &proc, &self.deps.blobs, &files, caps, spec).await?;

@@ -167,6 +167,10 @@ pub trait SessionPolicy: Send + Sync {
   fn note_mcp_failure_toast(&self, _key: &str) -> bool {
     true
   }
+  /// A live session's title and fork origin, without reading the store. Callers must not hold `AcpSession::core`.
+  fn session_lineage(&self, _id: &str) -> Option<crate::store::record::SessionLineageHead> {
+    None
+  }
 }
 
 /// Every answer the inert default

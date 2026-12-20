@@ -824,3 +824,66 @@ async fn unchanged_saves_skip_redundant_file_rewrites_and_change_hooks() {
   file_store.flush(Arc::new(frec)).await.unwrap();
   assert_eq!(file_writes.load(std::sync::atomic::Ordering::SeqCst), 3);
 }
+
+#[tokio::test]
+async fn load_lineage_head_reads_listed_records_and_skips_trashed_or_invalid() {
+  let dir = tempfile::tempdir().unwrap();
+  let s = store(dir.path());
+  let mut parent = record("parent-1", "2026-01-01T00:00:00.000Z");
+  parent.title = "Main thread".into();
+  s.flush(Arc::new(parent)).await.unwrap();
+
+  let mut child = record("child-1", "2026-01-01T00:01:00.000Z");
+  child.title = "Fork: Main thread".into();
+  child.forked_from = Some(crate::record::ForkedFrom {
+    session_id: "parent-1".into(),
+    turn_index: 3,
+    agent: None,
+    model: None,
+  });
+  s.flush(Arc::new(child)).await.unwrap();
+
+  let parent_head = s.load_lineage_head("parent-1").await.expect("parent head");
+  assert_eq!(parent_head.title, "Main thread");
+  assert!(parent_head.forked_from.is_none());
+
+  let child_head = s.load_lineage_head("child-1").await.expect("child head");
+  assert_eq!(child_head.title, "Fork: Main thread");
+  assert_eq!(child_head.forked_from.as_ref().map(|f| f.session_id.as_str()), Some("parent-1"));
+
+  s.trash("parent-1").await.unwrap();
+  assert!(s.load_lineage_head("parent-1").await.is_none());
+  assert!(s.load_lineage_head("missing-id").await.is_none());
+  assert!(s.load_lineage_head("../escape").await.is_none());
+}
+
+#[tokio::test]
+async fn load_lineage_head_respects_newer_whole_file_and_rewritten_stub() {
+  let dir = tempfile::tempdir().unwrap();
+  let s = stubbed(dir.path());
+  let mut stored = record("parent-1", "2026-01-01T00:00:00.000Z");
+  stored.title = "Old DB title".into();
+  stored.turns = turns(&["kept"]);
+  s.flush(Arc::new(stored.clone())).await.unwrap();
+
+  let path = dir.path().join("parent-1.json");
+  let mut stub: SessionRecord = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+  stub.title = "Renamed by older engine".into();
+  std::fs::write(&path, serde_json::to_vec(&stub).unwrap()).unwrap();
+  assert_eq!(s.load_lineage_head("parent-1").await.unwrap().title, "Renamed by older engine");
+
+  let mut newer = stored;
+  newer.title = "Newer whole file".into();
+  newer.updated_at = "2026-01-02T00:00:00.000Z".into();
+  newer.forked_from = Some(crate::record::ForkedFrom {
+    session_id: "root-1".into(),
+    turn_index: 1,
+    agent: None,
+    model: None,
+  });
+  std::fs::write(&path, serde_json::to_vec(&newer).unwrap()).unwrap();
+  let fresh = store(dir.path());
+  let head = fresh.load_lineage_head("parent-1").await.expect("newer whole file head");
+  assert_eq!(head.title, "Newer whole file");
+  assert_eq!(head.forked_from.as_ref().map(|f| f.session_id.as_str()), Some("root-1"));
+}

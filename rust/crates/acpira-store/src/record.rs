@@ -514,6 +514,13 @@ impl RecordParts {
   }
 }
 
+/// A session's title and fork origin, read from its head without loading any turns
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionLineageHead {
+  pub title: String,
+  pub forked_from: Option<ForkedFrom>,
+}
+
 /// Something the store can persist: a live session serializes itself at write time (no snapshot clone per save),
 /// a plain record is its own source
 pub trait RecordSource: Send + Sync {
@@ -523,6 +530,11 @@ pub trait RecordSource: Send + Sync {
   /// The session's folder, without serializing the rest
   fn record_cwd(&self) -> String {
     self.record().cwd
+  }
+  /// The session's title and fork origin, without cloning or serializing its turns
+  fn record_lineage(&self) -> SessionLineageHead {
+    let record = self.record();
+    SessionLineageHead { title: record.title, forked_from: record.forked_from }
   }
   /// The record in the pieces the row store writes. `known` maps a subagent id to the stamp of the transcript the store
   /// already holds: unless `full`, such a subagent comes back without its turns, so finished children cost nothing
@@ -544,6 +556,9 @@ impl RecordSource for SessionRecord {
   }
   fn record_cwd(&self) -> String {
     self.cwd.clone()
+  }
+  fn record_lineage(&self) -> SessionLineageHead {
+    SessionLineageHead { title: self.title.clone(), forked_from: self.forked_from.clone() }
   }
 }
 

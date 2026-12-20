@@ -407,6 +407,11 @@ impl SessionPolicy for ManagerPolicy {
   fn note_mcp_failure_toast(&self, key: &str) -> bool {
     self.me.upgrade().is_none_or(|m| m.state.lock().mcp_failure_toasts.insert(key.to_owned()))
   }
+
+  fn session_lineage(&self, id: &str) -> Option<crate::store::record::SessionLineageHead> {
+    let session = self.me.upgrade()?.live(id)?;
+    Some(crate::store::record::RecordSource::record_lineage(session.as_ref()))
+  }
 }
 
 #[cfg(test)]
