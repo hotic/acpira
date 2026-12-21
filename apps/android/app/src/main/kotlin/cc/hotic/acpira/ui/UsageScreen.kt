@@ -134,7 +134,9 @@ fun UsageScreen(model: AppModel) {
             UsageStats.modelLabels(view, model.chatRoot) { IconStore.brandOf(context, it) }
           }
           val days = remember(view, labels, zone) { UsageStats.daysOf(view, labels, zone) }
-          val hours = remember(view, labels, zone) { UsageStats.hoursOf(view, labels, zone) }
+          val hours = remember(view, labels, zone, period) {
+            if (period == UsagePeriod.Days7) UsageStats.hoursOf(view, labels, zone) else emptyMap()
+          }
           val all = remember(view, labels) { UsageStats.summarize(view, labels, 0L) }
           val current = remember(view, labels, period, today, zone) {
             UsageStats.summarize(view, labels, UsageStats.periodStart(period, today, zone))

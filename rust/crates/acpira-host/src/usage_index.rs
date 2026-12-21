@@ -8,6 +8,9 @@
 //! report no per-turn tokens over ACP but log them locally, so their sessions take tokens from those logs instead
 //! (Kimi's `wire.jsonl` `usage.record` lines of scope `turn`, pi's assistant `usage`).
 
+mod model_names;
+
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -24,7 +27,8 @@ use acpira_shared::time::ms_of_iso;
 use acpira_shared::transcript::{SessionControls, TurnUsage};
 use acpira_shared::usage::{UsageModel, UsageRow, UsageSession, UsageView};
 
-use crate::acp::vendors::{kimi_failure, pi_usage};
+use crate::acp::vendors::{claude_workflow_log, kimi_failure, pi_usage};
+use model_names::{ClaudeLog, claude_alias, gemini_name};
 use crate::store::data_dir::home_dir;
 use crate::store::session_search::{IndexActivity, Indexed, IndexedVariant};
 use crate::store::transcript_store::TranscriptStore;
@@ -48,8 +52,17 @@ struct SessionEntry {
   stamp: (Option<i64>, u64),
   agent: String,
   cwd: String,
+  /// Revisit v1's bare Claude names once, without discarding facts no transcript holds any more.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  claude_aliases_checked: bool,
   /// Every turn seen, by a key stable across reads (`turn_key`)
   turns: BTreeMap<String, TurnFact>,
+}
+
+impl SessionEntry {
+  fn needs_alias_check(&self) -> bool {
+    !self.claude_aliases_checked && self.agent == "claude" && self.turns.values().any(|t| t.name.as_deref().is_some_and(claude_alias))
+  }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -213,6 +226,7 @@ struct DiffStat {
 /// Where the vendor logs live: Kimi Code's home and pi's agent directory (a test points them at a temp folder)
 #[derive(Clone)]
 pub struct VendorDirs {
+  pub claude: PathBuf,
   pub kimi: PathBuf,
   pub pi_home: PathBuf,
   pub pi_agent: PathBuf,
@@ -220,7 +234,10 @@ pub struct VendorDirs {
 
 impl VendorDirs {
   pub fn from_env() -> Self {
-    Self { kimi: kimi_failure::home_of(std::env::var(kimi_failure::HOME_ENV).ok()), pi_home: home_dir(), pi_agent: pi_usage::agent_dir() }
+    Self {
+      claude: claude_workflow_log::config_dir_of(std::env::var(claude_workflow_log::CONFIG_DIR_ENV).ok()),
+      kimi: kimi_failure::home_of(std::env::var(kimi_failure::HOME_ENV).ok()), pi_home: home_dir(), pi_agent: pi_usage::agent_dir(),
+    }
   }
 }
 
@@ -233,13 +250,9 @@ struct Digest {
 
 /// The model a turn ran: the id the agent reported, else the one the user turn was sent with, else the session's current
 /// pick; named like the picker names it (the family, without effort or speed), the id's last segment when no option does
-fn model_of(controls: &SessionControls, reported: Option<&str>, sent: Option<&LiteSettings>) -> (Option<String>, Option<String>) {
+fn model_of(controls: &SessionControls, reported: Option<&str>, sent: Option<&str>) -> (Option<String>, Option<String>) {
   let control = controls.options.iter().find(|c| is_model_control(c));
-  let id = reported
-    .map(str::to_owned)
-    .or_else(|| control.and_then(|c| sent?.config.get(&c.id).cloned()))
-    .or_else(|| control.and_then(|c| c.value.clone()))
-    .filter(|id| !id.is_empty());
+  let id = reported.filter(|id| !id.is_empty()).or(sent).or_else(|| control?.value.as_deref()).filter(|id| !id.is_empty()).map(str::to_owned);
   let Some(id) = id else { return (None, None) };
   let option = control.and_then(|c| acpira_shared::model_shapes::offered_model(c, &id).and_then(|o| c.options.iter().find(|x| x.id == o)));
   let name = match option {
@@ -286,12 +299,14 @@ fn digest(raw: &[u8], vendor: Option<&VendorDirs>) -> Option<Digest> {
   let copied = r.forked_from.as_ref().map_or(-1, |f| f.turn_index);
   let vendor_tokens = vendor.and_then(|dirs| vendor_facts(&r, dirs));
   let mut turns = vec![];
-  let mut sent: Option<&LiteSettings> = None;
+  let control_id = r.controls.options.iter().find(|c| is_model_control(c)).map_or("model", |c| c.id.as_str());
+  let native = OnceCell::new();
+  let mut sent = None;
   let mut prompt = false;
   for (i, Indexed(turn)) in r.turns.iter().enumerate() {
     match turn {
       LiteTurn::User(user) => {
-        sent = user.settings.as_ref();
+        sent = user.settings.as_ref().and_then(|s| s.config.get(control_id)).map(String::as_str).filter(|id| !id.is_empty());
         prompt = user.auto != Some(true);
       }
       LiteTurn::Agent(a) => {
@@ -300,7 +315,14 @@ fn digest(raw: &[u8], vendor: Option<&VendorDirs>) -> Option<Digest> {
           continue;
         }
         let at = a.started_at.or(a.ended_at).unwrap_or(fallback);
-        let (model, name) = model_of(&r.controls, a.usage.as_ref().and_then(|u| u.model.as_deref()), sent);
+        let mut reported = a.usage.as_ref().and_then(|u| u.model.as_deref()).filter(|id| !id.is_empty());
+        if r.agent == "claude" && let Some(alias) = reported.or(sent).filter(|id| claude_alias(id)) {
+          let logged = a.started_at.zip(a.ended_at).and_then(|(start, end)| {
+            native.get_or_init(|| ClaudeLog::load(&vendor?.claude, &r.cwd, r.acp_session_id.as_deref()?)).as_ref()?.during(start, end)
+          });
+          reported = logged.or_else(|| sent.filter(|pick| model_names::concrete_pick(alias, pick))).or(reported);
+        }
+        let (model, name) = model_of(&r.controls, reported, sent);
         let (mut tokens, mut input, mut output, mut cached_read) = a.usage.as_ref().map(tokens_of).unwrap_or_default();
         // The vendor log is the tokens' source for these agents: a turn's own tally would count them twice
         if vendor_tokens.is_some() {
@@ -428,7 +450,8 @@ fn view_of(index: &IndexFile) -> UsageView {
     view.sessions.push(UsageSession { agent: entry.agent.clone(), cwd: entry.cwd.clone() });
     for fact in entry.turns.values() {
       let model = fact.model.as_ref().map(|m| {
-        let name = fact.name.clone().unwrap_or_else(|| m.clone());
+        let name = fact.name.as_deref().unwrap_or(m);
+        let name = gemini_name(m, name).unwrap_or_else(|| name.to_owned());
         let next = models.len() as u32;
         *models.entry((m.clone(), name.clone())).or_insert_with(|| {
           view.models.push(UsageModel { id: m.clone(), name });
@@ -461,6 +484,32 @@ struct ResidentIndex {
   dirty: bool,
 }
 
+/// Folded view kept alongside the session stamps that produced it, so unchanged reads avoid reloading `usage-index.json`
+/// and recomputing `view_of` even after idle eviction drops the raw turn index.
+struct ViewCache {
+  stamps: HashMap<String, (Option<i64>, u64)>,
+  view: UsageView,
+}
+
+struct PendingSave {
+  permit: tokio::sync::OwnedSemaphorePermit,
+  file: IndexFile,
+  path: PathBuf,
+  index: Arc<Mutex<Option<ResidentIndex>>>,
+  activity: Arc<IndexActivity>,
+}
+
+impl PendingSave {
+  fn run(self) {
+    let Self { permit, file, path, index, activity } = self;
+    let failed = save(&path, &file).is_err();
+    *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(ResidentIndex { file, dirty: failed });
+    let weak = Arc::downgrade(&index);
+    activity.after_read(move || weak.upgrade().and_then(|index| take_saved(&index)));
+    drop(permit);
+  }
+}
+
 /// Only a clean index can be recreated from disk after a session or turn disappears.
 fn take_saved(index: &Mutex<Option<ResidentIndex>>) -> Option<ResidentIndex> {
   index.lock().unwrap_or_else(|e| e.into_inner()).take_if(|resident| !resident.dirty)
@@ -471,42 +520,63 @@ pub struct UsageIndex {
   path: PathBuf,
   vendor: VendorDirs,
   index: Arc<Mutex<Option<ResidentIndex>>>,
+  view_cache: Arc<Mutex<Option<ViewCache>>>,
   activity: Arc<IndexActivity>,
 }
 
 impl UsageIndex {
   pub fn new(root: &Path, vendor: VendorDirs) -> Self {
-    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), activity: Default::default() }
+    Self { path: root.join(INDEX_FILE), vendor, index: Default::default(), view_cache: Default::default(), activity: Default::default() }
   }
 
   /// Release persisted facts on drain without waiting for an active read or save.
   pub fn unload_if_saved(&self) {
     let Ok(permit) = self.activity.refresh.try_acquire() else { return };
     let old = take_saved(&self.index);
+    let old_view = if old.is_some() || self.index.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+      self.view_cache.lock().unwrap_or_else(|e| e.into_inner()).take()
+    } else {
+      None
+    };
     drop(permit);
     drop(old);
+    drop(old_view);
   }
 
-  /// Bring the index in line with the store and fold it for the page. Concurrent reads share the backfill.
+  /// Wait for any in-flight refresh or background disk save to finish.
+  pub async fn flush(&self) {
+    let _ = self.activity.refresh.acquire().await;
+  }
+
+  /// Bring the index in line with the store and fold it for the page. Concurrent reads share the backfill,
+  /// unchanged reads return the cached folded view directly, and disk persistence runs in the background.
   pub async fn view(&self, store: Arc<TranscriptStore>) -> UsageView {
     let activity = self.activity.clone();
     let Ok(permit) = activity.refresh.clone().acquire_owned().await else { return UsageView::default() };
     let sources = store.search_sources().await;
-    let (index, path, vendor) = (self.index.clone(), self.path.clone(), self.vendor.clone());
-    tokio::task::spawn_blocking(move || {
-      // Own the index while reading and saving it, even if the waiting request is cancelled.
-      let _permit = permit;
+    // Fast path: when nothing is dirty or unsaved, return the cached folded view without reading `usage-index.json`.
+    let has_dirty = self.index.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|r| r.dirty);
+    if !has_dirty {
+      let cached = self.view_cache.lock().unwrap_or_else(|e| e.into_inner());
+      if let Some(vc) = cached.as_ref()
+        && sources.iter().all(|src| vc.stamps.get(&src.id) == Some(&stamp_of(src.stamp)))
+      {
+        return vc.view.clone();
+      }
+    }
+    let (index, view_cache, path, vendor) = (self.index.clone(), self.view_cache.clone(), self.path.clone(), self.vendor.clone());
+    let result = tokio::task::spawn_blocking(move || {
       let cached = index.lock().unwrap_or_else(|e| e.into_inner()).take();
       let (mut current, mut unsaved) = match cached {
         Some(resident) => (resident.file, resident.dirty),
         None => match load(&path) {
           Ok(file) => (file, false),
           // A transient read failure must not replace historical facts with a fresh backfill.
-          Err(_) => return UsageView::default(),
+          Err(_) => return (UsageView::default(), None),
         },
       };
       let dirty: Vec<_> =
-        sources.iter().filter(|src| current.sessions.get(&src.id).is_none_or(|e| e.stamp != stamp_of(src.stamp))).collect();
+        sources.iter().filter(|src| current.sessions.get(&src.id).is_none_or(|e| e.stamp != stamp_of(src.stamp) || e.needs_alias_check())).collect();
       let updates = store.scan_sources(&dirty, false, |_, raw| digest(raw, Some(&vendor)));
       unsaved |= !updates.is_empty();
       for (source, d) in updates {
@@ -516,24 +586,44 @@ impl UsageIndex {
           agent: String::new(),
           cwd: String::new(),
           turns: BTreeMap::new(),
+          claude_aliases_checked: false,
         });
         entry.stamp = stamp;
+        entry.claude_aliases_checked = d.agent == "claude";
         entry.agent = d.agent;
         entry.cwd = d.cwd;
         // A live turn grows; the index keeps the facts from turns the record dropped.
-        entry.turns.extend(d.turns);
-      }
-      if unsaved {
-        unsaved = save(&path, &current).is_err();
+        for (key, mut fact) in d.turns {
+          // The CLI may prune its log later. Keep a clocked turn's stronger identity if only its selector remains.
+          if entry.agent == "claude" && key.starts_with('t') && let Some(alias) = fact.name.as_deref().filter(|id| claude_alias(id))
+            && let Some(old) = entry.turns.get(&key) && old.model.as_deref().is_some_and(|id| model_names::concrete_pick(alias, id))
+          {
+            fact.model.clone_from(&old.model);
+            fact.name.clone_from(&old.name);
+          }
+          entry.turns.insert(key, fact);
+        }
       }
       let view = view_of(&current);
-      *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(ResidentIndex { file: current, dirty: unsaved });
-      let weak = Arc::downgrade(&index);
-      activity.after_read(move || weak.upgrade().and_then(|index| take_saved(&index)));
-      view
+      let stamps: HashMap<String, (Option<i64>, u64)> = current.sessions.iter().filter(|(_, e)| !e.needs_alias_check()).map(|(id, e)| (id.clone(), e.stamp)).collect();
+      *view_cache.lock().unwrap_or_else(|e| e.into_inner()) = Some(ViewCache { stamps, view: view.clone() });
+      if unsaved {
+        (view, Some(PendingSave { permit, file: current, path, index, activity }))
+      } else {
+        *index.lock().unwrap_or_else(|e| e.into_inner()) = Some(ResidentIndex { file: current, dirty: false });
+        let weak = Arc::downgrade(&index);
+        activity.after_read(move || weak.upgrade().and_then(|index| take_saved(&index)));
+        drop(permit);
+        (view, None)
+      }
     })
     .await
-    .unwrap_or_default()
+    .unwrap_or_else(|_| (UsageView::default(), None));
+    let (view, pending) = result;
+    if let Some(pending) = pending {
+      tokio::task::spawn_blocking(move || pending.run());
+    }
+    view
   }
 }
 
@@ -598,6 +688,32 @@ mod tests {
   }
 
   #[test]
+  fn claude_family_reports_follow_the_turns_version_not_a_later_pick() {
+    let d = read(r#"{"agent":"claude","controls":{"options":[{"id":"model","name":"Model","category":"model","value":"claude-opus-5-5",
+      "options":[{"id":"opus","name":"Claude Opus 5.5"}]}]},"turns":[
+      {"role":"user","settings":{"config":{"model":"claude-opus-4-6"}}},{"role":"agent","usage":{"model":"opus"}},
+      {"role":"user","settings":{"config":{"model":"opus"}}},{"role":"agent","usage":{"output":20}},
+      {"role":"user","settings":{"config":{"model":"claude-opus-5-5"}}},{"role":"agent","usage":{"model":"claude-sonnet-4-6"}}]}"#);
+    assert_eq!(d.turns[0].1.model.as_deref(), Some("claude-opus-4-6"));
+    assert_eq!(d.turns[1].1.name.as_deref(), Some("Claude Opus 5.5"));
+    assert_eq!(d.turns[2].1.model.as_deref(), Some("claude-sonnet-4-6"));
+  }
+
+  #[test]
+  fn gemini_rename_merges_root_and_child_spend_without_merging_generations() {
+    let d = read(r#"{"agent":"antigravity","controls":{"options":[{"id":"model","name":"Model","value":"gemini-4-neon",
+      "options":[{"id":"gemini-4-neon","name":"Gemini Neon"}]}]},"turns":[
+      {"role":"agent","usage":{"model":"gemini-4-neon","output":10}},
+      {"role":"agent","usage":{"model":"gemini-5-neon","output":7}}],
+      "subagents":[{"id":"child","model":"Gemini Neon","turns":[{"role":"agent","usage":{"output":4}}]}]}"#);
+    let entry = SessionEntry { stamp: (None, 0), claude_aliases_checked: false, agent: d.agent, cwd: d.cwd, turns: d.turns.into_iter().collect() };
+    let v = view_of(&IndexFile { version: VERSION, sessions: HashMap::from([("s".into(), entry)]) });
+    let neon = v.rows.iter().filter(|r| v.models[r.model.unwrap() as usize].name == "Gemini 4 Neon");
+    assert_eq!(neon.map(|r| r.tokens).sum::<u64>(), 14);
+    assert_eq!(v.rows.iter().map(|r| r.tokens).sum::<u64>(), 21);
+  }
+
+  #[test]
   fn a_fork_leaves_its_copied_prefix_to_the_source() {
     let d = read(
       r#"{"agent":"claude","cwd":"/p","forkedFrom":{"sessionId":"s","turnIndex":1},"turns":[
@@ -629,6 +745,44 @@ mod tests {
     assert_eq!(d.turns, vec![("t6".into(), TurnFact {
       at: 6, tokens: 10, input: 7, output: 3, turn: true, prompt: true, tools: 1, added: 8, removed: 2, ..Default::default()
     })]);
+  }
+
+  #[tokio::test]
+  async fn legacy_alias_backfill_uses_only_the_turns_root_model_and_keeps_spend() {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let path = sessions.join("s.json");
+    let raw = r#"{"agent":"claude","cwd":"/w","acpSessionId":"native","turns":[
+      {"role":"user","settings":{"config":{"model":"opus"}}},
+      {"role":"agent","startedAt":1000,"endedAt":2000,"usage":{"output":9}}]}"#;
+    std::fs::write(&path, raw).unwrap();
+    let store = TranscriptStore::new(sessions, Arc::new(|_| {}), None);
+    let dirs = VendorDirs { claude: root.path().into(), kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let first = UsageIndex::new(root.path(), dirs.clone());
+    assert_eq!(first.view(store.clone()).await.models[0].name, "opus");
+    first.flush().await;
+    let mut old = load(&first.path).unwrap();
+    let entry = old.sessions.get_mut("s").unwrap();
+    entry.claude_aliases_checked = false; // old file, unchanged transcript stamp
+    entry.turns.insert("removed".into(), TurnFact { tokens: 3, ..Default::default() });
+    save(&first.path, &old).unwrap();
+    let project = root.path().join("projects/-w");
+    std::fs::create_dir_all(&project).unwrap();
+    let log = project.join("native.jsonl");
+    let line = |at, model, side| serde_json::json!({"type":"assistant", "timestamp":format!("1970-01-01T00:00:0{at}.000Z"),
+      "isSidechain":side, "message":{"model":model}}).to_string();
+    std::fs::write(&log, [line(1, "ollama/qwen3.5", false), line(1, "other", true), line(2, "<synthetic>", false),
+      line(3, "claude-opus-5-5", false)].join("\n")).unwrap();
+    let index = UsageIndex::new(root.path(), dirs);
+    let v = index.view(store.clone()).await;
+    assert_eq!(v.models[0].id, "ollama/qwen3.5");
+    assert_eq!(v.rows.iter().map(|r| r.tokens).sum::<u64>(), 12);
+    index.flush().await;
+    std::fs::remove_file(log).unwrap();
+    std::fs::write(path, format!("{raw} ")).unwrap();
+    assert_eq!(index.view(store).await, v);
+    index.flush().await;
   }
 
   #[tokio::test]
@@ -668,7 +822,7 @@ mod tests {
     let db_record = record("b-sqlite");
     store.flush(Arc::new(db_record.clone())).await.unwrap();
 
-    let vendor = VendorDirs { kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let vendor = VendorDirs { claude: root.path().into(), kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
     let index = UsageIndex::new(root.path(), vendor.clone());
     let row = |session| UsageRow {
       at: HOUR_MS, session, model: Some(0), tokens: 1065, input: 1010, output: 55, cached_read: 900,
@@ -686,6 +840,7 @@ mod tests {
     std::fs::remove_file(packed).unwrap();
     store.flush(Arc::new(SessionRecord { turns: vec![], subagents: None, ..db_record })).await.unwrap();
     assert_eq!(index.view(store.clone()).await, expected);
+    index.flush().await;
     index.unload_if_saved();
     assert!(index.index.lock().unwrap().is_none());
     assert_eq!(index.view(store.clone()).await, expected);
@@ -703,11 +858,12 @@ mod tests {
     let path = dir.join("old.json");
     std::fs::write(&path, br#"{"agent":"claude","cwd":"/w","turns":[{"role":"agent","startedAt":10,"usage":{"output":9},"blocks":[]}]}"#).unwrap();
     let store = TranscriptStore::new(dir, Arc::new(|_| {}), None);
-    let vendor = VendorDirs { kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let vendor = VendorDirs { claude: root.path().into(), kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
     let index = UsageIndex::new(root.path(), vendor);
     let tmp = index.path.with_extension(format!("json.{}.tmp", std::process::id()));
     std::fs::create_dir(&tmp).unwrap();
     let first = index.view(store.clone()).await;
+    index.flush().await;
     assert_eq!(first.rows[0].output, 9);
     index.unload_if_saved();
     assert!(index.index.lock().unwrap().as_ref().unwrap().dirty);
@@ -715,6 +871,7 @@ mod tests {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(tmp).unwrap();
     assert_eq!(index.view(store.clone()).await, first);
+    index.flush().await;
     assert_eq!(view_of(&load(&index.path).unwrap()), first);
     let permit = index.activity.refresh.try_acquire().unwrap();
     index.unload_if_saved();
@@ -723,6 +880,27 @@ mod tests {
     index.unload_if_saved();
     assert!(index.index.lock().unwrap().is_none());
     assert_eq!(index.view(store).await, first);
+  }
+
+  #[tokio::test]
+  async fn unchanged_read_serves_cached_view_without_reloading_index_file() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("sessions");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("s.json"), br#"{"agent":"claude","cwd":"/w","turns":[{"role":"agent","startedAt":10,"usage":{"output":12},"blocks":[]}]}"#).unwrap();
+    let store = TranscriptStore::new(dir, Arc::new(|_| {}), None);
+    let vendor = VendorDirs { claude: root.path().into(), kimi: root.path().into(), pi_home: root.path().into(), pi_agent: root.path().into() };
+    let index = UsageIndex::new(root.path(), vendor);
+    let first = index.view(store.clone()).await;
+    index.flush().await;
+    assert_eq!(first.rows[0].output, 12);
+    // Drop the heavy raw index (simulating idle eviction) while keeping the lightweight folded view cache
+    take_saved(&index.index);
+    assert!(index.index.lock().unwrap().is_none());
+    // Replace the file with invalid JSON to prove the fast path serves the cached view without reloading disk
+    std::fs::write(&index.path, b"{corrupt").unwrap();
+    assert_eq!(index.view(store).await, first);
+    assert!(index.index.lock().unwrap().is_none(), "fast path should not reload raw index");
   }
 
   #[test]
@@ -751,7 +929,7 @@ mod tests {
     let mut index = IndexFile { version: VERSION, sessions: HashMap::new() };
     let fact = |at: i64, tokens: u64, work_ms: u64| TurnFact { at, model: Some("m".into()), name: Some("M".into()), tokens, turn: true, work_ms, ..Default::default() };
     let turns = BTreeMap::from([("a".to_owned(), fact(HOUR_MS + 5, 10, 100)), ("b".to_owned(), fact(HOUR_MS + 9, 5, 300)), ("c".to_owned(), fact(3 * HOUR_MS, 1, 0))]);
-    index.sessions.insert("s".into(), SessionEntry { stamp: (None, 0), agent: "claude".into(), cwd: "/p".into(), turns });
+    index.sessions.insert("s".into(), SessionEntry { stamp: (None, 0), claude_aliases_checked: false, agent: "claude".into(), cwd: "/p".into(), turns });
     let view = view_of(&index);
     assert_eq!(view.models, vec![UsageModel { id: "m".into(), name: "M".into() }]);
     assert_eq!(view.rows.len(), 2);

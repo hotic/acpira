@@ -59,11 +59,21 @@ export interface UsageDay {
 }
 
 // Local days, or local clock hours (the trend's short period), each with its tokens and per breakdown key
-export const daysOf = (view: UsageView, models: ModelLabels) => foldBy(view, models, dayOf);
-export const hoursOf = (view: UsageView, models: ModelLabels) => foldBy(view, models, hourOf);
-function foldBy(view: UsageView, models: ModelLabels, slot: (ms: number) => number): Map<number, UsageDay> {
+export const daysOf = (view: UsageView, models: ModelLabels) => foldBy(view, models, cachedSlot(dayOf), 0);
+export const hoursOf = (view: UsageView, models: ModelLabels, from = 0) => foldBy(view, models, cachedSlot(hourOf), from);
+// Many rows share the same UTC hour `r.at`; memoize the local calendar conversion per call
+function cachedSlot(slot: (ms: number) => number): (ms: number) => number {
+  const seen = new Map<number, number>();
+  return ms => {
+    let v = seen.get(ms);
+    if (v === undefined) { v = slot(ms); seen.set(ms, v); }
+    return v;
+  };
+}
+function foldBy(view: UsageView, models: ModelLabels, slot: (ms: number) => number, from: number): Map<number, UsageDay> {
   const days = new Map<number, UsageDay>();
   for (const r of view.rows) {
+    if (from > 0 && r.at + 3_600_000 <= from) continue;
     const day = slot(r.at);
     let d = days.get(day);
     if (!d) days.set(day, d = { day, tokens: 0, by: { model: new Map(), agent: new Map(), project: new Map() } });

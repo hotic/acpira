@@ -23,7 +23,7 @@ struct UsagePage: View {
           let nowHour = UsageStats.hourOf(nowMs)
           let labels = UsageStats.modelLabels(view, chats: model.chatRoot)
           let days = UsageStats.daysOf(view, labels)
-          let hours = UsageStats.hoursOf(view, labels)
+          let hours = period == .days7 ? UsageStats.hoursOf(view, labels) : [:]
           let all = UsageStats.summarize(view, labels, from: 0)
           let current = UsageStats.summarize(view, labels, from: UsageStats.periodStart(period, today: today))
           let wide = contentW >= Metrics.usageWide

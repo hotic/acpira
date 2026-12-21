@@ -308,6 +308,7 @@ impl SessionManager {
     for h in saves {
       let _ = h.await;
     }
+    self.usage.flush().await;
     // A failed standby promotion keeps pending_copies set until its remote/native close returns.
     while standby_closes.iter().any(|id| self.state.lock().pending_copies.contains(id)) {
       tokio::time::sleep(Duration::from_millis(25)).await;

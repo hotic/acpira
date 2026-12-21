@@ -84,7 +84,7 @@ function SectionHead({ title, reading, action }: { title: string; reading?: Read
 // The figures: one row of four equal cells (two by two on a narrow page) divided by hairlines, each a caption over one
 // number and at most one unit. Every cell's text stands a pad past its own left edge, so the steps between the four
 // stay equal (a rule plus padding only after the first would widen the first step)
-interface Tile { caption: string; value: string; unit?: string }
+interface Tile { caption: string; value: string; unit?: string; pending?: boolean }
 function Tiles({ tiles }: { tiles: Tile[] }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const cols = w > 0 && w < 520 ? 2 : 4;
@@ -96,7 +96,7 @@ function Tiles({ tiles }: { tiles: Tile[] }) {
             <div key={tile.caption} className={cn('flex min-w-0 flex-col gap-1.5 px-pad', i % cols > 0 && 'border-l border-line')}>
               <span className="truncate text-3 text-fg-3">{tile.caption}</span>
               <span className="flex items-baseline gap-0.5 whitespace-nowrap">
-                <span className="text-(length:--text-page) leading-none font-semibold tracking-[-0.01em] text-fg-1">{tile.value}</span>
+                <span className={cn('text-(length:--text-page) leading-none font-semibold tracking-[-0.01em]', tile.pending ? 'text-fg-3' : 'text-fg-1')}>{tile.value}</span>
                 {tile.unit && <span className="text-2 text-fg-2">{tile.unit}</span>}
               </span>
             </div>
@@ -116,9 +116,10 @@ const DOT_STEPS = 4;
 // both ends, as the trend's outer columns do (cells flush with the cards' edges read as sticking out past the heading). Equal rounded squares, tokens as steps of one ink (cells of
 // different sizes read as ragged): the lattice is the whole history, the period switch belongs to the trend. Month names under it, the first and last held inside the edges. A
 // hovered day reads out in the head row; `pick` (a hovered breakdown row) redraws the dots with that row's share
-function YearDots({ days, today, pick, reading }: {
+function YearDots({ days, today, pick, reading, loading }: {
   days: Map<number, UsageDay>; today: number; pick?: (d: UsageDay) => number;
   reading: (d: UsageDay | undefined, day: number, tokens: number) => Reading;
+  loading?: boolean;
 }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const lastMonday = addDays(today, -((new Date(today).getDay() + 6) % 7));
@@ -150,11 +151,14 @@ function YearDots({ days, today, pick, reading }: {
   }
   return (
     <section className="flex flex-col gap-(--group-head-gap)">
-      <SectionHead title={t('usagePage.activity')} reading={at !== undefined ? reading(days.get(at), at, value(days.get(at)))
+      <SectionHead title={t('usagePage.activity')} reading={loading
+        ? { value: <span className="shrink-0 text-3 text-fg-3">{t('storage.pending')}</span> }
+        : at !== undefined ? reading(days.get(at), at, value(days.get(at)))
         : { value: <span className="shrink-0 text-3 text-fg-3 tabular-nums">{t('usagePage.period.days', { n: [...days.values()].filter(d => value(d) > 0).length })}</span> }} />
       <div className="px-(--group-head-inset)">
         <div ref={ref} className="flex flex-col gap-2">
           {w > 0 && <svg width={w} height={height} className="block overflow-visible" onPointerLeave={() => setAt(undefined)} onPointerMove={e => {
+            if (loading) return;
             const box = e.currentTarget.getBoundingClientRect();
             const c = Math.floor((e.clientX - box.left + gap / 2) / pitch), k = Math.floor((e.clientY - box.top + gap / 2) / pitch);
             const day = c >= 0 && c < cols && k >= 0 && k < 7 ? addDays(start, c * 7 + k) : undefined;
@@ -192,9 +196,10 @@ const LABEL_ROOM = 56;
 // line at both ends. Wide columns in a calmer ink than the lattice's darkest step (bright bars weigh the page down); a
 // hovered column takes the full ink and the rest dims, its reading in the head row; under a hovered
 // breakdown row every column shows that row's part in ink over its whole dimmed
-function Trend({ days, hours, today, now, period, pick, reading, dayLabel, action }: {
+function Trend({ days, hours, today, now, period, pick, reading, dayLabel, action, loading }: {
   days: Map<number, UsageDay>; hours: Map<number, UsageDay>; today: number; now: number; period: UsagePeriod; pick?: (d: UsageDay) => number;
   reading: (date: string | undefined, tokens: number, byModel?: Map<string, number>) => Reading; dayLabel: (day: number) => string; action: ReactNode;
+  loading?: boolean;
 }) {
   const [ref, w] = useWidth<HTMLDivElement>();
   const [at, setAt] = useState<number | undefined>();
@@ -243,9 +248,11 @@ function Trend({ days, hours, today, now, period, pick, reading, dayLabel, actio
     }
   }
   const monthLong = dateFormat(locale, { year: 'numeric', month: 'long' });
-  const hovered = at !== undefined ? cols[at] : undefined;
+  const hovered = !loading && at !== undefined ? cols[at] : undefined;
   let head: Reading;
-  if (hovered) {
+  if (loading) {
+    head = { value: <span className="shrink-0 text-3 text-fg-3">{t('storage.pending')}</span> };
+  } else if (hovered) {
     const from = new Date(hovered.start).getHours();
     const date = step === 'hours' ? `${dayLabel(hovered.start)} ${from}:00–${new Date(hovered.end).getHours() || 24}:00`
       : step === 'day' ? dayLabel(hovered.start)
@@ -261,6 +268,7 @@ function Trend({ days, hours, today, now, period, pick, reading, dayLabel, actio
       <div className="px-(--group-head-inset)">
         <div ref={ref} className="flex flex-col gap-2">
           {w > 0 && <svg width={w} height={h} className="block" onPointerLeave={() => setAt(undefined)} onPointerMove={e => {
+            if (loading) return;
             const px = e.clientX - e.currentTarget.getBoundingClientRect().left;
             setAt(n > 1 ? Math.max(0, Math.min(n - 1, Math.round((px - bw / 2) / pitch))) : 0);
           }}>
@@ -289,9 +297,11 @@ function Trend({ days, hours, today, now, period, pick, reading, dayLabel, actio
 // page or the breakdown changes. A hovered row dims the others and redraws the dots and the trend with its part
 const KEEP = 10;
 const BREAKDOWN_ROW = 'grid min-h-(--setting-row) w-full grid-cols-[var(--lead)_minmax(0,var(--usage-name-w))_minmax(0,1fr)_var(--usage-num-w)_var(--usage-pct-w)] items-center gap-x-gap py-(--setting-row-pad) text-left text-2 transition-opacity';
-function Breakdown({ dim, items, mark, name, detail, focus, onFocus, action }: {
+// Quiet placeholder rows holding the breakdown card's height before the first reply lands
+const PENDING_ROWS = [0.62, 0.34, 0.21, 0.14];
+function Breakdown({ dim, items, mark, name, detail, focus, onFocus, action, loading }: {
   dim: UsageDim; items: UsagePart[]; mark: (key: string) => ReactNode; name: (key: string) => string; detail: (key: string) => string | undefined;
-  focus?: string; onFocus: (k?: string) => void; action: ReactNode;
+  focus?: string; onFocus: (k?: string) => void; action: ReactNode; loading?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const folds = items.length > KEEP + 1;
@@ -319,8 +329,22 @@ function Breakdown({ dim, items, mark, name, detail, focus, onFocus, action }: {
   const others: UsagePart = { key: '*', tokens: rest.reduce((a, m) => a + m.tokens, 0), share: rest.reduce((a, m) => a + m.share, 0) };
   return (
     <section className="flex flex-col gap-(--group-head-gap)">
-      <ListHead title={t('usagePage.breakdown')} count={items.length} outside action={action} />
-      {items.length > 0 && <Card className={cn('acp-section-panel flex flex-col overflow-hidden border-(--settings-card-line) bg-(--settings-card) px-pad shadow-none', rowRules)}>
+      <ListHead title={t('usagePage.breakdown')} count={loading ? undefined : items.length} outside action={action} />
+      {loading ? (
+        <Card aria-busy className={cn('acp-section-panel flex flex-col overflow-hidden border-(--settings-card-line) bg-(--settings-card) px-pad shadow-none', rowRules)}>
+          {PENDING_ROWS.map((share, i) => (
+            <div key={i} className={BREAKDOWN_ROW}>
+              <span className="flex size-lead items-center justify-center"><span className="size-icon rounded-xs bg-(--usage-track)" /></span>
+              <span className="h-3 rounded-xs bg-(--usage-track)" style={{ width: `${55 + (i % 3) * 15}%` }} />
+              <span className="relative h-1 w-full overflow-hidden rounded-full bg-(--usage-track)">
+                <span className="absolute inset-y-0 left-0 w-full rounded-full bg-(--usage-dim)" style={{ transformOrigin: 'left center', transform: `scaleX(${share})` }} />
+              </span>
+              <span className="text-right text-fg-3">{t('storage.pending')}</span>
+              <span className="text-right text-fg-3">{t('storage.pending')}</span>
+            </div>
+          ))}
+        </Card>
+      ) : items.length > 0 && <Card className={cn('acp-section-panel flex flex-col overflow-hidden border-(--settings-card-line) bg-(--settings-card) px-pad shadow-none', rowRules)}>
         {(folds ? items.slice(0, KEEP) : items).map(row)}
         {folds && <>
           {open ? row(rest[0]!)
@@ -350,7 +374,8 @@ export function UsagePage({ view, agents, chats, onLoad }: { view?: UsageView; a
   const from = periodStart(period, today);
   const models = useMemo(() => (view ? modelLabels(view, chats) : undefined), [view, chats]);
   const days = useMemo(() => (view && models ? daysOf(view, models) : new Map<number, UsageDay>()), [view, models]);
-  const hours = useMemo(() => (view && models ? hoursOf(view, models) : new Map<number, UsageDay>()), [view, models]);
+  // Only the 7-day trend reads 4-hour columns; skip folding all history on the default 30-day and all-time views
+  const hours = useMemo(() => (view && models && period === '7' ? hoursOf(view, models, from) : new Map<number, UsageDay>()), [view, models, period, from]);
   const now = hourOf(Date.now());
   // The figures and the lattice cover the whole history; the period switch on the trend sets the trend and the breakdown
   const all = useMemo(() => (view && models ? summarize(view, models, 0) : undefined), [view, models]);
@@ -398,6 +423,7 @@ export function UsagePage({ view, agents, chats, onLoad }: { view?: UsageView; a
       ),
     };
   };
+  const loading = !s;
   const tiles: Tile[] = [];
   if (all) {
     const [tokens, tokensUnit] = figure(all.tokens);
@@ -409,17 +435,23 @@ export function UsagePage({ view, agents, chats, onLoad }: { view?: UsageView; a
       { caption: t('usagePage.fig.longest'), value: longest, unit: longestUnit },
       { caption: t('usagePage.fig.streak'), value: `${currentRun(days, today)}`, unit: t('usagePage.unit.days') },
     );
+  } else {
+    const pending = t('storage.pending');
+    tiles.push(
+      { caption: t('usagePage.fig.tokens'), value: pending, pending: true },
+      { caption: t('usagePage.fig.work'), value: pending, pending: true },
+      { caption: t('usagePage.fig.longest'), value: pending, pending: true },
+      { caption: t('usagePage.fig.streak'), value: pending, pending: true },
+    );
   }
   return (
     <div className="acp-usage flex flex-col gap-(--section-gap)">
-      {s && <>
-        <Tiles tiles={tiles} />
-        <YearDots days={days} today={today} pick={pick} reading={(d, day, tokens) => reading(dayLabel(day), tokens, d?.by.model)} />
-        <Trend days={days} hours={hours} today={today} now={now} period={period} pick={pick} reading={reading} dayLabel={dayLabel}
-          action={<Segmented items={periods} value={period} onChange={setPeriod} label={t('usagePage.period')} small className="w-auto" />} />
-        <Breakdown key={dim} dim={dim} items={s.parts[dim]} mark={mark} name={name} detail={detail} focus={focus} onFocus={setFocus}
-          action={<Segmented items={dims} value={dim} onChange={d => { setDim(d); setFocus(undefined); }} label={t('usagePage.dim')} small className="w-auto" />} />
-      </>}
+      <Tiles tiles={tiles} />
+      <YearDots days={days} today={today} pick={pick} loading={loading} reading={(d, day, tokens) => reading(dayLabel(day), tokens, d?.by.model)} />
+      <Trend days={days} hours={hours} today={today} now={now} period={period} pick={pick} loading={loading} reading={reading} dayLabel={dayLabel}
+        action={<Segmented items={periods} value={period} onChange={setPeriod} label={t('usagePage.period')} small className="w-auto" />} />
+      <Breakdown key={dim} dim={dim} items={s?.parts[dim] ?? []} loading={loading} mark={mark} name={name} detail={detail} focus={focus} onFocus={setFocus}
+        action={<Segmented items={dims} value={dim} onChange={d => { setDim(d); setFocus(undefined); }} label={t('usagePage.dim')} small className="w-auto" />} />
     </div>
   );
 }

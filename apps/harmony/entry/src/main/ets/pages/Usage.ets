@@ -152,7 +152,7 @@ struct UsageDerived {
     this.nowHour = hourOf(nowMs);
     this.labels = modelLabels(this.view, this.model.chatRoot);
     this.days = daysOf(this.view, this.labels);
-    this.hours = hoursOf(this.view, this.labels);
+    this.hours = this.period === '7' ? hoursOf(this.view, this.labels) : new Map<number, UsageDay>();
     this.all = summarize(this.view, this.labels, 0);
     this.current = summarize(this.view, this.labels, periodStart(this.period, this.today));
     this.streak = currentRun(this.days, this.today);
