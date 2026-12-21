@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { FileHit, ProjectBase, ProjectChange } from '@acpira/shared/protocol';
-import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Plus, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
+import { ArrowRightToLine, ChartBarStacked, Folder, GitBranch, GitCommitHorizontal, Globe, Layers, LayoutGrid, ListX, PanelRight, Puzzle, SquareTerminal, X, type LucideIcon } from 'lucide-react';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { useAppearance } from '../appearance';
 import { t, useLocale } from '../i18n';
@@ -365,6 +365,19 @@ export function PanelTabList({ children, onMove, split }: { children: ReactNode;
   );
 }
 
+// The longer arms match PanelRight's span while keeping the same stroke and hover square in both tab strips.
+export function NewTabButton({ onCreated }: { onCreated: (id: string) => void }) {
+  const label = t('panel.newTab');
+  return (
+    <IconButton data-part="tab-new" title={label} aria-label={label} onClick={() => onCreated(panel.newTab())}>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5} strokeLinecap="round" aria-hidden>
+        <path d="M3 12h18" />
+        <path d="M12 3v18" />
+      </svg>
+    </IconButton>
+  );
+}
+
 // A tab "+" just made sits under the pointer, its icon where the close button would show: it keeps the icon until the
 // pointer leaves it (or rests on it a second), so a double click on "+" does not close what the first click opened
 export function useFreshTab() {
@@ -629,9 +642,7 @@ function ToolPanel(p: ToolPanelProps) {
             );
           })}
         </PanelTabList>
-        {(s.terminal || s.browser || pluginTabs.length > 0) && (
-          <IconButton data-part="tab-new" title={t('panel.newTab')} aria-label={t('panel.newTab')} onClick={() => fresh.made(panel.newTab())}><Plus strokeWidth={1.5} /></IconButton>
-        )}
+        {(s.terminal || s.browser || pluginTabs.length > 0) && <NewTabButton onCreated={fresh.made} />}
         {s.files && (
           <div className="ml-auto flex shrink-0 items-center gap-0.5 pl-2">
             <IconButton title={t('panel.files')} aria-label={t('panel.files')} aria-pressed={filesLit}

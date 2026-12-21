@@ -78,6 +78,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
   const usableRef = useRef(false);
   const roObservingRef = useRef(false);
   const markSelfPinned = useRef<((top: number) => void) | undefined>(undefined);
+  const jumpToTail = useRef<(() => void) | undefined>(undefined);
   const [follow] = useState(() => new FollowState());
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -304,6 +305,31 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
       seenTop = el.scrollTop;
     };
     follow.release = () => { anchor = undefined; touched(); pinned.current = false; follow.set(false); };
+    // Submitting an inline edit happens inside the scroller, leaving recent key/pointer intent, anchors and a stale
+    // pre-truncation lastTop. Reset all of them so clamp or editor-close scroll events never release bottom follow.
+    jumpToTail.current = () => {
+      if (!scrollerUsable(el)) return;
+      pinned.current = true;
+      untouched.current = true;
+      holding.current = -Infinity;
+      holdingDown.current = false;
+      pointerDown = false;
+      intentAt = -Infinity;
+      pendingWheelUp = false;
+      anchor = undefined;
+      reading = undefined;
+      heldTop = undefined;
+      clamping = false;
+      clearRead();
+      clearDownWheel();
+      clearSelfScroll(el);
+      follow.set(true);
+      if (content.current) pinTranscriptBottom(el, content.current);
+      const top = el.scrollTop;
+      lastTop = top;
+      seenTop = top;
+      armSelfPin(top);
+    };
     const pressed = (event: PointerEvent) => {
       pointerDown = holdingDown.current = true;
       downX = event.clientX;
@@ -448,6 +474,7 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     return () => {
       roObservingRef.current = false;
       markSelfPinned.current = undefined;
+      jumpToTail.current = undefined;
       clearSelfPin();
       clearSelfScroll(el);
       clearRead();
@@ -467,22 +494,14 @@ export function useBottomFollow(scroller: RefObject<HTMLDivElement | null>, cont
     };
   // The refs are stable; `resetKey` names the transcript whose content element is mounted
   }, [resetKey]);
-  // A new prompt (sent here or from another window) brings the reader back to the tail, even after a scroll away or a
-  // click in the thread (a plugin card's Apply) released the follow.
+  // A new prompt (sent here, edited inline, or from another window) brings the reader back to the tail, even after
+  // a scroll away or a click/keypress in the thread (a plugin card's Apply, or submitting HistoryEditor) released follow.
   const lastPrompt = useRef(prompt);
   useLayoutEffect(() => {
     const previous = lastPrompt.current;
     lastPrompt.current = prompt;
-    const el = scroller.current;
-    if (!bringsToTail(previous, prompt) || !el || !scrollerUsable(el)) return;
-    pinned.current = true;
-    untouched.current = true;
-    holding.current = -Infinity;
-    holdingDown.current = false;
-    follow.set(true);
-    if (content.current && pinTranscriptBottom(el, content.current)) {
-      markSelfPinned.current?.(el.scrollTop);
-    }
+    if (!bringsToTail(previous, prompt)) return;
+    jumpToTail.current?.();
   }, [prompt]);
   useLayoutEffect(() => {
     const el = scroller.current;

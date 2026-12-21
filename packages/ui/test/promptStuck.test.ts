@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { advanceDownWheel, anchorOffset, bringsToTail, DOWN_WHEEL_MS, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable, wheelDeltaPx } from '../chat/promptStuck';
+import type { AgentTurn, UserTurn } from '@acpira/shared/transcript';
+import { advanceDownWheel, anchorOffset, bringsToTail, DOWN_WHEEL_MS, followsBottom, pressAnchorNode, readingAnchor, readingOffset, scrollerUsable, tailPrompt, wheelDeltaPx } from '../chat/promptStuck';
 
 describe('following a sent prompt', () => {
   const prompt = { role: 'user', id: 'first', text: 'test' } as const;
@@ -16,6 +17,21 @@ describe('following a sent prompt', () => {
     expect(bringsToTail(prompt, undefined)).toBe(false);
     expect(bringsToTail(undefined, prompt)).toBe(false);
     expect(bringsToTail(prompt, { ...prompt })).toBe(false);
+  });
+
+  it('tracks the windowed lead prompt across a cut tail and recognizes edits replacing it', () => {
+    const cutReply: AgentTurn = { role: 'agent', blocks: [{ type: 'text', markdown: 'tail' }] };
+    const legacyLead: UserTurn = { role: 'user', text: 'legacy prompt' };
+    const earlier = { turns: 5, blocks: 10, prompt: { index: 4, turn: legacyLead } };
+    const fromLead = tailPrompt([cutReply], 5, earlier);
+    expect(fromLead).toEqual({ index: 4, turn: legacyLead });
+    // Loading earlier history restores the same legacy id-less prompt at index 4: keep the previous reference
+    const loaded = tailPrompt([{ role: 'user', text: 'legacy prompt' }, cutReply], 4, undefined, fromLead);
+    expect(loaded).toBe(fromLead);
+    expect(bringsToTail(fromLead?.turn, loaded?.turn)).toBe(false);
+    // Editing that prompt replaces it with a fresh id and brings the reader back to the tail
+    const edited = tailPrompt([{ role: 'user', id: 'edited-1', text: 'legacy prompt' }, cutReply], 4, undefined, fromLead);
+    expect(bringsToTail(fromLead?.turn, edited?.turn)).toBe(true);
   });
 });
 

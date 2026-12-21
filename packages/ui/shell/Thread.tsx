@@ -9,7 +9,7 @@ import { useMergedRefs } from '../ui/mergeRefs';
 import { QuietEntranceContext } from '../ui/Row';
 import { FollowContext, useBottomFollow } from '../chat/useBottomFollow';
 import { captureSliceScroll, landSlice, markSelfScroll, peekSelfScroll, readerScrolling, resetReaderScroll, type SliceScroll } from '../chat/sliceScroll';
-import { overflowYOf, scrollerUsable, SCROLL_INTENT_MS } from '../chat/promptStuck';
+import { overflowYOf, scrollerUsable, SCROLL_INTENT_MS, tailPrompt, type IndexedPrompt } from '../chat/promptStuck';
 import { SkipContext, useExchangeSkip } from '../chat/exchangeSkip';
 import { RecyclePauseContext, useExchangeRecycle } from '../chat/exchangeRecycle';
 import { AgentMessage } from '../chat/Turns';
@@ -383,13 +383,12 @@ function ThreadContent(props: ThreadProps) {
   useLayoutEffect(() => {
     if (ref.current) resetReaderScroll(ref.current);
   }, []);
+  const lastPromptRef = useRef<IndexedPrompt | undefined>(undefined);
   const lastPrompt = useMemo(() => {
-    for (let i = turns.length - 1; i >= 0; i--) {
-      const turn = turns[i]!;
-      if (turn.role === 'user') return turn;
-    }
-    return undefined;
-  }, [turns]);
+    const next = tailPrompt(turns, turnOffset, earlier, lastPromptRef.current);
+    lastPromptRef.current = next;
+    return next?.turn;
+  }, [turns, turnOffset, earlier]);
   const follow = useBottomFollow(ref, body, replayKey, [turns, running], lastPrompt);
   // Exchanges out of sight skip style, layout and paint once laid out at their real size (chat/exchangeSkip.ts)
   const exchangeRef = useExchangeSkip(appearance, locale, fontSizes, follow.rewrap, follow.setStale);

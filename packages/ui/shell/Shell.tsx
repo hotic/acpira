@@ -600,7 +600,9 @@ export const Shell = memo(function Shell(p: ShellProps) {
   // can stop it and replace the prompt as usual.
   const editable = !isPluginView && p.runDevice?.state !== 'control' && !composerProps.disabled && (!held.running || (p.running && p.turns.at(-1)?.role !== 'user'));
   // Drop stale editor state on the exact frame a replacement turn lands (e.g. sessionPatch arriving before editTurnResult)
-  const editingTurn = editing && editing.sessionId === p.activeSessionId ? held.turns[editing.index - turnOffset] : undefined;
+  const editingTurn = editing && editing.sessionId === p.activeSessionId
+    ? (p.earlier?.prompt?.index === editing.index ? p.earlier.prompt.turn : held.turns[editing.index - turnOffset])
+    : undefined;
   const activeEditing = editing && editingTurn?.role === 'user' && editingTurn.id === editing.turnId ? editing.index : undefined;
   useEffect(() => {
     if (editing && editing.sessionId === p.activeSessionId && activeEditing === undefined) setEditing(undefined);

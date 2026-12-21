@@ -1,10 +1,48 @@
-import type { UserTurn } from '@acpira/shared/transcript';
+import type { Turn, UserTurn, ViewEarlier } from '@acpira/shared/transcript';
 
 // A hidden sidebar webview collapses the thread to no box. Scroll listeners must
 // ignore the empty viewport and re-check once the thread has a box again.
 
 export function scrollerUsable(el: { clientHeight: number; clientWidth: number }): boolean {
   return el.clientHeight >= 1 && el.clientWidth >= 1;
+}
+
+export interface IndexedPrompt {
+  index: number;
+  turn: UserTurn;
+}
+
+// Last user turn represented in the thread, falling back to the windowed lead prompt when the tail opens mid-reply.
+// Reuses the previous reference when `loadEarlier` restores a legacy id-less lead prompt at the same session index,
+// so prepending history never looks like a new send.
+export function tailPrompt(
+  turns: readonly Turn[],
+  turnOffset: number,
+  earlier?: ViewEarlier,
+  previous?: IndexedPrompt,
+): IndexedPrompt | undefined {
+  let found: IndexedPrompt | undefined;
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]!;
+    if (turn.role === 'user') {
+      found = { index: turnOffset + i, turn };
+      break;
+    }
+  }
+  if (!found && earlier?.prompt) found = earlier.prompt;
+  if (!found) return undefined;
+  if (
+    previous
+    && previous.index === found.index
+    && previous.turn.id === undefined
+    && found.turn.id === undefined
+    && previous.turn.text === found.turn.text
+    && previous.turn.auto === found.turn.auto
+    && previous.turn.autoReason === found.turn.autoReason
+  ) {
+    return previous;
+  }
+  return found;
 }
 
 // A cut hiding or restoring the prompt is not a send. Automatic compaction has a user turn too (older records

@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { FileHit } from '@acpira/shared/protocol';
-import { Folder, GitBranch, GitCommitHorizontal, Layers, PanelRight, Plus } from 'lucide-react';
+import { Folder, GitBranch, GitCommitHorizontal, Layers, PanelRight } from 'lucide-react';
 import { t, useLocale } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
@@ -18,7 +18,7 @@ import { ContextTab, type ContextTabInfo } from '../context/ContextTab';
 import { TerminalFrame } from '../panel/TerminalFrame';
 import { PluginFrame } from '../plugins/PluginFrame';
 import { pluginPiece, usePluginPieces } from '../pluginSlots';
-import { BrowserFrame, MOVE_MS, TAB_ICON, TOGGLE_KEY, PanelTabList, TabButton, ViewPane, fileTabMenu, pickNewTab, tabLabel, tabTitle, terminalPathOpener, useFreshTab, useProjectFiles } from '../panel/ToolPanel';
+import { BrowserFrame, MOVE_MS, TAB_ICON, TOGGLE_KEY, NewTabButton, PanelTabList, TabButton, ViewPane, fileTabMenu, pickNewTab, tabLabel, tabTitle, terminalPathOpener, useFreshTab, useProjectFiles } from '../panel/ToolPanel';
 
 // The desktop app's files layout (acpira.desktopLayout = files, picked in the LAB, lab/desk-ide.preview, 2026-10-24): the
 // conversation layout flipped, the raised sheet moved from the chat to what the session works on. Shell lays the chat on
@@ -216,6 +216,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
             onOpenCommitReview={commit => panel.openCommitReview(root, commit)}
             onMention={f.mention} openEditor={p.openEditor}
             onChanged={f.reload} active={activeFile} activeCommit={activeCommit} review={shown === 'review'} /></div>}
+          {p.foot && <NavDivider className="mx-column-pad my-0" />}
           {p.foot}
         </div>
       </aside>
@@ -246,9 +247,7 @@ export const FilesLayout = memo(function FilesLayout(p: FilesLayoutProps) {
               );
             })}
           </PanelTabList>
-          {(s.terminal || s.browser || pluginTabs.length > 0) && (
-            <IconButton data-part="tab-new" title={t('panel.newTab')} aria-label={t('panel.newTab')} onClick={() => fresh.made(panel.newTab())}><Plus strokeWidth={1.5} /></IconButton>
-          )}
+          {(s.terminal || s.browser || pluginTabs.length > 0) && <NewTabButton onCreated={fresh.made} />}
           {/* The open file's actions (FileViewer `actionsSlot`), at the row's end as an editor has them: as far off the
               card's side as off its top (the row's trailing padding) */}
           <div ref={setActionsSlot} data-stage-actions className="ml-auto flex shrink-0 items-center gap-1" />
