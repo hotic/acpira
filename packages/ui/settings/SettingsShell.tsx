@@ -89,7 +89,7 @@ export interface SettingsHandlers {
   // The same for the groups (the same file's `groups`); without it the page cannot change them
   saveSubagentGroups?: (base: SubagentGroup[], next: SubagentGroup[]) => void;
   // Storage tab: measure the data directory (plus what an open review needs), run a cleanup (the reply is the fresh view)
-  storage?: (detail?: StorageDetail[]) => void;
+  storage?: (detail?: StorageDetail[], fresh?: boolean) => void;
   storageAction?: (action: StorageAction, detail?: StorageDetail[]) => void;
   // Usage tab: ask the engine for a fresh usage view (HostMsg usage)
   usage?: () => void;
@@ -171,10 +171,17 @@ export function SettingsShell(p: SettingsShellProps) {
   ) : undefined;
   const iconAction = (page.kind === 'shared' || page.kind === 'storage') ? (
     <IconButton title={t('common.refresh')} aria-label={t('common.refresh')}
-      onClick={() => page.kind === 'shared' ? p.on.shared?.() : (setStorageRefresh(n => n + 1), p.on.storage?.())}>
+      onClick={() => page.kind === 'shared' ? p.on.shared?.() : (setStorageRefresh(n => n + 1), p.on.storage?.(undefined, true))}>
       <RefreshCw strokeWidth={1.5} />
     </IconButton>
   ) : undefined;
+  // Prefetch Usage once when Settings opens on another tab so clicking Usage paints immediately
+  const prefetchedUsage = useRef(false);
+  useEffect(() => {
+    if (prefetchedUsage.current || p.usage || page.kind === 'usage') return;
+    prefetchedUsage.current = true;
+    p.on.usage?.();
+  }, [p.usage, page.kind, p.on]);
   const action = textAction ?? iconAction;
   const desktop = !!p.desktop;
   // Desktop: dock the rail beside the sheet at the same width threshold (--session-dock-min) as the chat's session column;

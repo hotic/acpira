@@ -389,6 +389,7 @@ function inRoot(path: string, root: string, env: SettingsEnv): string {
 const KIND_LABEL: Record<StorageResidueKind, MsgKey> = {
   agentLog: 'storage.kind.agentLog',
   engineLog: 'storage.kind.engineLog',
+  tempFiles: 'storage.kind.tempFiles',
   blob: 'storage.kind.blob',
   unreadable: 'storage.kind.unreadable',
   backup: 'storage.kind.backup',
@@ -399,6 +400,7 @@ const KIND_LABEL: Record<StorageResidueKind, MsgKey> = {
 const KIND_DESC: Record<StorageResidueKind, MsgKey> = {
   agentLog: 'storage.kind.agentLog.desc',
   engineLog: 'storage.kind.engineLog.desc',
+  tempFiles: 'storage.kind.tempFiles.desc',
   blob: 'storage.kind.blob.desc',
   unreadable: 'storage.kind.unreadable.desc',
   backup: 'storage.kind.backup.desc',

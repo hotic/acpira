@@ -2362,3 +2362,5 @@ export const de = {
   'storage.kind.pluginData': 'Daten deinstallierter Plugins',
   'storage.kind.pluginData.desc': 'Was deinstallierte Plugins gespeichert haben; eine Neuinstallation findet es wieder',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': 'Temporäre Dateien',
+  'storage.kind.tempFiles.desc': 'Über 24 Stunden ungenutzte Temp-Ordner von Befehlen des integrierten Agenten; werden bei Bedarf neu angelegt',

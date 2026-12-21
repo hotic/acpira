@@ -1599,6 +1599,8 @@
   "storage.kind.pluginData.desc": "已卸载插件存下的内容；重新安装时会用上",
   "subagents.page.list": "通用子代理",
   "subagents.page.listDesc": "任何会话都能用，输入 @名称 指定某一个",
+  "storage.kind.tempFiles": "临时文件",
+  "storage.kind.tempFiles.desc": "超过 24 小时未使用的内置 Agent 命令临时目录，需要时会自动重建",
   "subagents.page.add": "新建",
   "subagents.page.empty": "暂无子代理",
   "subagents.page.newName": "新子代理",

@@ -2343,5 +2343,7 @@
   "storage.kind.pluginFiles": "Restos de plugins",
   "storage.kind.pluginFiles.desc": "Plugins desinstalados y versiones que ningún plugin activo usa",
   "storage.kind.pluginData": "Datos de plugins desinstalados",
-  "storage.kind.pluginData.desc": "Lo que guardaron los plugins desinstalados; reinstalar uno lo recupera"
+  "storage.kind.pluginData.desc": "Lo que guardaron los plugins desinstalados; reinstalar uno lo recupera",
+  "storage.kind.tempFiles": "Archivos temporales",
+  "storage.kind.tempFiles.desc": "Carpetas temporales de comandos del agente integrado inactivas más de 24 horas; se vuelven a crear si hace falta"
 }

@@ -2402,3 +2402,5 @@ export const ru = {
   'storage.kind.pluginData': 'Данные удалённых плагинов',
   'storage.kind.pluginData.desc': 'То, что сохранили удалённые плагины; повторная установка их найдёт',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': 'Временные файлы',
+  'storage.kind.tempFiles.desc': 'Временные папки команд встроенного агента без активности более 24 часов; при необходимости создаются заново',

@@ -78,6 +78,8 @@ pub enum StorageResidueKind {
   AgentLog,
   /// The log of an engine that is not running
   EngineLog,
+  /// A built-in agent scratch folder inactive for over 24 hours (recreated automatically if needed)
+  TempFiles,
   /// An attachment no record names
   Blob,
   /// A record that does not parse (the list never shows it)

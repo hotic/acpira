@@ -730,7 +730,7 @@ export type WebviewMsg =
   | { type: 'shared' }
   | { type: 'sharedAction'; action: SharedAction }
   // Storage tab: scan the data root (plus the details a review needs), or run a cleanup and get the view back
-  | { type: 'storage'; detail?: StorageDetail[] }
+  | { type: 'storage'; detail?: StorageDetail[]; fresh?: boolean }
   | { type: 'storageAction'; action: StorageAction; detail?: StorageDetail[] }
   // The usage page: read the view (the first read after an update scans every saved session once)
   | { type: 'usage' }

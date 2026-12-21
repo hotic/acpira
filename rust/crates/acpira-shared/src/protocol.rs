@@ -1646,6 +1646,8 @@ pub enum WebviewMsg {
     fresh: Option<bool>,
     /// The folder a new session would start in: in a folder on an SSH host the agent may run in the host's engine,
     /// with the host's own CLI config and models
+    #[serde(default)]
+    fresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
   },

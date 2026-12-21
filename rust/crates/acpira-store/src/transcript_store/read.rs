@@ -61,6 +61,38 @@ impl TranscriptStore {
     self.db_call(SessionDb::body_sizes).await.ok().flatten().unwrap_or_default().into_iter().collect()
   }
 
+  /// Current revisions of every database body, for the Storage tab's blob-reference cache
+  pub async fn body_revisions_map(&self) -> HashMap<String, u64> {
+    self.db_call(SessionDb::all_body_revisions).await.ok().flatten().unwrap_or_default()
+  }
+
+  /// Subagent counts for a batch of session ids that have database bodies. Blocking.
+  pub fn body_subagent_counts(&self, ids: &[&str]) -> HashMap<String, u32> {
+    self.database().and_then(|db| db.subagent_counts_for(ids).ok()).unwrap_or_default()
+  }
+
+  /// Factory creating a per-worker blob-reference matcher backed by a dedicated read-only SQLite WAL connection.
+  pub fn blob_matcher_factory(self: &std::sync::Arc<Self>) -> crate::storage::BlobMatcherFactory {
+    let store = std::sync::Arc::clone(self);
+    std::sync::Arc::new(move || {
+      let db = store.database();
+      let conn = db.as_ref().and_then(|db| db.open_readonly().ok());
+      let mut decompressor: Option<zstd::bulk::Decompressor<'static>> = None;
+      let mut scratch = Vec::new();
+      let log = store.log.clone();
+      Box::new(move |id: &str, needles: &[&[u8]]| {
+        let connection = conn.as_ref()?;
+        match SessionDb::find_referenced_blobs_on(connection, id, needles, &mut decompressor, &mut scratch) {
+          Ok(found) => found,
+          Err(error) => {
+            log(&format!("session {id}: body unreadable ({error:#})"));
+            None
+          }
+        }
+      })
+    })
+  }
+
   /// How many subagents a database body holds; None for a file-backed session. Blocking
   pub fn body_subagents(&self, id: &str) -> Option<u32> {
     let db = self.database()?;

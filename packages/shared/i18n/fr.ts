@@ -2364,3 +2364,5 @@ export const fr = {
   'storage.kind.pluginData': 'Données de plugins désinstallés',
   'storage.kind.pluginData.desc': 'Ce que les plugins désinstallés ont enregistré ; une réinstallation le retrouve',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': 'Fichiers temporaires',
+  'storage.kind.tempFiles.desc': 'Dossiers temporaires des commandes de l’agent intégré inactifs depuis plus de 24 h ; recréés automatiquement au besoin',

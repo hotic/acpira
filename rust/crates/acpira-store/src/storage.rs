@@ -21,6 +21,10 @@ use super::record::SessionRecord;
 use super::transcript_store::is_session_id;
 use acpira_shared::host_tools::SELF_AGENT_ID;
 
+mod walk;
+pub(crate) use walk::MultiNeedle;
+use walk::{BlobScanKey, Du, blob_cache_get, blob_cache_put, du, du_parallel, par_map};
+
 /// Younger than this, an unreferenced agent log or attachment may belong to a session whose record is still on its way
 /// (another window's first write, a prompt being staged), and a stopped engine's log may be wanted for a crash report
 pub const FRESH: Duration = Duration::from_secs(24 * 3600);
@@ -28,9 +32,18 @@ pub const FRESH: Duration = Duration::from_secs(24 * 3600);
 pub const BACKUP_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
 /// The extension's globalStorage folder name (`publisher.name`), the only legacy folder ever removed
 const LEGACY_DIR: &str = "hotic.acpira";
+/// Built-in agent scratch root under `<root>` (`acpira-agent/src/scratch.rs`).
+const TMP_DIR: &str = "tmp";
+const TMP_IGNORE: &str = ".gitignore";
+const TMP_OWNER: &str = ".owner";
 
 /// Reads a database-backed session's record text; None when the session's record file is the record
 pub type BodyText = std::sync::Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+/// Worker-local streaming matcher checking which candidate blob names appear in a database-backed session's rows.
+/// Returns `None` when the session is file-backed or its database body is unreadable.
+pub type BlobMatcher = Box<dyn FnMut(&str, &[&[u8]]) -> Option<Vec<bool>> + Send>;
+/// Factory creating one [`BlobMatcher`] per worker thread.
+pub type BlobMatcherFactory = std::sync::Arc<dyn Fn() -> BlobMatcher + Send + Sync>;
 
 /// Extra top-level directory leftovers contributed by an upper layer (for example plugins).
 #[derive(Debug, Clone)]
@@ -52,11 +65,18 @@ pub struct ScanInput {
   /// A database-backed session's record text (`TranscriptStore::body_text`), read one session at a time while its
   /// blob folder is placed; None for a session whose record file is the record
   pub body: Option<BodyText>,
+  /// Fast streaming per-worker matcher over database body rows (`TranscriptStore::blob_matcher_factory`).
+  /// When set, avoids decompressing + splicing whole records for blob reference checks.
+  pub body_matcher: Option<BlobMatcherFactory>,
   /// Bytes each database body takes in `sessions.db` (`TranscriptStore::body_sizes`)
   pub body_sizes: HashMap<String, u64>,
+  /// Current database revisions per session (`TranscriptStore::body_revisions_map`), used to cache blob checks.
+  pub body_revisions: HashMap<String, u64>,
   /// Sessions waiting in the trash that have no record file there (`TranscriptStore::trashed_summaries`): the
   /// built-in agent logs they drive stay for their undo
   pub trashed: Vec<SessionSummary>,
+  /// Built-in agent session ids currently running or held by another engine: their scratch folders stay untouched.
+  pub active_agent_sessions: HashSet<String>,
   /// Additional per-directory leftovers (such as plugins) provided by upper layers.
   pub extra_dirs: Vec<ExtraDirResidue>,
   pub now: SystemTime,
@@ -92,35 +112,6 @@ pub struct Scan {
   pub residue: Vec<Residue>,
 }
 
-#[derive(Debug, Default, Clone, Copy)]
-struct Du {
-  bytes: u64,
-  newest: Option<SystemTime>,
-}
-
-impl Du {
-  fn add(&mut self, o: Du) {
-    self.bytes += o.bytes;
-    self.newest = self.newest.max(o.newest);
-  }
-}
-
-/// Size and newest file mtime of a path (a folder's own mtime is left out: it moves whenever an entry is added or
-/// removed). Symlinks count as themselves and are never followed: a link out of the root must not pull a whole other
-/// tree into the numbers, and is never followed by a removal either
-fn du(path: &Path) -> Du {
-  let Ok(meta) = std::fs::symlink_metadata(path) else { return Du::default() };
-  let mut out = if meta.is_dir() { Du::default() } else { Du { bytes: meta.len(), newest: meta.modified().ok() } };
-  if meta.is_dir()
-    && let Ok(rd) = std::fs::read_dir(path)
-  {
-    for e in rd.flatten() {
-      out.add(du(&e.path()));
-    }
-  }
-  out
-}
-
 fn older(d: &Du, now: SystemTime, age: Duration) -> bool {
   d.newest.and_then(|m| now.duration_since(m).ok()).is_some_and(|a| a >= age)
 }
@@ -134,6 +125,7 @@ fn kind_tag(k: StorageResidueKind) -> &'static str {
   match k {
     StorageResidueKind::AgentLog => "agentLog",
     StorageResidueKind::EngineLog => "engineLog",
+    StorageResidueKind::TempFiles => "tempFiles",
     StorageResidueKind::Blob => "blob",
     StorageResidueKind::Unreadable => "unreadable",
     StorageResidueKind::Backup => "backup",
@@ -149,6 +141,7 @@ pub fn residue_kind(id: &str) -> Option<StorageResidueKind> {
   match tag {
     "agentLog" => Some(StorageResidueKind::AgentLog),
     "engineLog" => Some(StorageResidueKind::EngineLog),
+    "tempFiles" => Some(StorageResidueKind::TempFiles),
     "blob" => Some(StorageResidueKind::Blob),
     "unreadable" => Some(StorageResidueKind::Unreadable),
     "backup" => Some(StorageResidueKind::Backup),
@@ -161,7 +154,8 @@ pub fn residue_kind(id: &str) -> Option<StorageResidueKind> {
 
 fn leftover(kind: StorageResidueKind, shown: &Path, d: Du, targets: Vec<PathBuf>, session: Option<String>) -> Residue {
   let path = shown.to_string_lossy().into_owned();
-  let preselected = matches!(kind, StorageResidueKind::AgentLog | StorageResidueKind::EngineLog | StorageResidueKind::PluginFiles);
+  let preselected =
+    matches!(kind, StorageResidueKind::AgentLog | StorageResidueKind::EngineLog | StorageResidueKind::TempFiles | StorageResidueKind::PluginFiles);
   Residue {
     item: StorageResidue { id: format!("{}:{path}", kind_tag(kind)), kind, path, bytes: d.bytes, modified_at: iso(d.newest), preselected },
     targets,
@@ -229,9 +223,134 @@ enum SessionScanScope {
   UnreadableOnly,
 }
 
+/// One session blob folder that holds old candidate files needing reference verification against the session body.
+struct BlobCheckJob {
+  id: String,
+  dir: PathBuf,
+  file_stamp: Option<(u64, Option<SystemTime>)>,
+  kept_base: u64,
+  candidates: Vec<(String, PathBuf, Du)>,
+}
+
+struct BlobCheckOutcome {
+  id: String,
+  dir: PathBuf,
+  kept: u64,
+  orphan: Du,
+  targets: Vec<PathBuf>,
+}
+
+/// Check which candidate blobs in `job` are referenced by its session record. Returns `None` if a database body is
+/// unreadable (so all blobs stay kept instead of turning into false leftovers).
+fn check_session_blobs(
+  input: &ScanInput,
+  job: &BlobCheckJob,
+  use_cache: bool,
+  matcher: &mut Option<BlobMatcher>,
+) -> Option<Vec<bool>> {
+  let names: Vec<&str> = job.candidates.iter().map(|(n, _, _)| n.as_str()).collect();
+  let in_db = input.body_sizes.contains_key(&job.id);
+  // Only cache when an explicit stamp is known (DB revision, or file stamp for file-backed records).
+  let cache_key = if !use_cache {
+    None
+  } else if let Some(&rev) = input.body_revisions.get(&job.id) {
+    Some(BlobScanKey::new(rev, None, &names))
+  } else if !in_db {
+    job.file_stamp.map(|(len, modified)| BlobScanKey::new(len, modified, &names))
+  } else {
+    None
+  };
+  if let Some(key) = cache_key
+    && let Some(cached) = blob_cache_get(&job.dir, key)
+    && cached.len() == names.len()
+  {
+    return Some(cached);
+  }
+  let needles: Vec<&[u8]> = names.iter().map(|s| s.as_bytes()).collect();
+  let found = if let Some(m) = matcher.as_mut()
+    && let Some(hit) = m(&job.id, &needles)
+  {
+    Some(hit)
+  } else if let Some(raw) = input.body.as_ref().and_then(|body| body(&job.id)) {
+    let mut multi = MultiNeedle::new(&needles);
+    multi.scan(&raw);
+    Some(multi.into_found())
+  } else if in_db {
+    None
+  } else {
+    let raw = std::fs::read(input.sessions_dir.join(format!("{}.json", job.id))).unwrap_or_default();
+    let mut multi = MultiNeedle::new(&needles);
+    multi.scan(&raw);
+    Some(multi.into_found())
+  };
+  if let (Some(key), Some(hit)) = (cache_key, &found) {
+    blob_cache_put(job.dir.clone(), key, hit.clone());
+  }
+  found
+}
+
+fn run_blob_jobs(input: &ScanInput, jobs: &[BlobCheckJob], use_cache: bool) -> Vec<BlobCheckOutcome> {
+  if jobs.is_empty() {
+    return vec![];
+  }
+  let run_batch = |batch: &[BlobCheckJob]| -> Vec<BlobCheckOutcome> {
+    let mut matcher = input.body_matcher.as_ref().map(|f| f());
+    batch
+      .iter()
+      .map(|job| {
+        let mut kept = job.kept_base;
+        let (mut orphan, mut targets) = (Du::default(), vec![]);
+        match check_session_blobs(input, job, use_cache, &mut matcher) {
+          Some(found) => {
+            for ((_, file, d), is_ref) in job.candidates.iter().zip(found) {
+              if is_ref {
+                kept += d.bytes;
+              } else {
+                orphan.add(*d);
+                targets.push(file.clone());
+              }
+            }
+          }
+          // Unreadable database body: keep every candidate blob rather than flagging it as a leftover.
+          None => {
+            for (_, _, d) in &job.candidates {
+              kept += d.bytes;
+            }
+          }
+        }
+        BlobCheckOutcome { id: job.id.clone(), dir: job.dir.clone(), kept, orphan, targets }
+      })
+      .collect()
+  };
+  const JOBS_PER_WORKER: usize = 8;
+  const MAX_WORKERS: usize = 4;
+  if jobs.len() <= JOBS_PER_WORKER {
+    return run_batch(jobs);
+  }
+  let workers = jobs.len().div_ceil(JOBS_PER_WORKER).min(MAX_WORKERS).min(std::thread::available_parallelism().map_or(1, |n| n.get()));
+  if workers <= 1 {
+    return run_batch(jobs);
+  }
+  std::thread::scope(|scope| {
+    let mut chunks = jobs.chunks(jobs.len().div_ceil(workers));
+    let first = chunks.next().unwrap_or_default();
+    let run = &run_batch;
+    let handles: Vec<_> = chunks.map(|chunk| (chunk, scope.spawn(move || run(chunk)))).collect();
+    let mut out = run(first);
+    for (chunk, handle) in handles {
+      match handle.join() {
+        Ok(part) => out.extend(part),
+        Err(_) => out.extend(run(chunk)),
+      }
+    }
+    out
+  })
+}
+
 fn scan_sessions(
   input: &ScanInput,
   scope: SessionScanScope,
+  use_cache: bool,
   listed: &HashSet<&str>,
   t: &mut Tally,
   usage: &mut HashMap<String, SessionUsage>,
@@ -241,19 +360,33 @@ fn scan_sessions(
   let sessions_dir = &input.sessions_dir;
   let mut has_record: HashSet<String> = HashSet::new();
   let mut unreadable: HashSet<String> = HashSet::new();
+  let mut file_stamps: HashMap<String, (u64, Option<SystemTime>)> = HashMap::new();
   let mut seen: HashSet<(u64, u64)> = HashSet::new();
-  let entries = names(sessions_dir);
-  for (name, path) in &entries {
+  // Read the directory once with non-following metadata per entry (saves redundant `lstat` calls).
+  let entries: Vec<(String, PathBuf, std::fs::Metadata)> = {
+    let Ok(rd) = std::fs::read_dir(sessions_dir) else { return };
+    let mut out: Vec<_> = rd
+      .flatten()
+      .filter_map(|e| {
+        let meta = e.metadata().ok()?;
+        Some((e.file_name().to_string_lossy().into_owned(), e.path(), meta))
+      })
+      .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+  };
+  for (name, path, meta) in &entries {
     let Some(id) = name.strip_suffix(".json").filter(|id| is_session_id(id)) else { continue };
-    if is_dir(path) {
+    if meta.is_dir() {
       continue;
     }
-    let size = du(path);
+    let size = Du { bytes: meta.len(), newest: meta.modified().ok() };
     // A record the list does not know is either one another window just wrote or one that does not parse
     let readable = listed.contains(id)
       || std::fs::read(path).ok().is_none_or(|raw| serde_json::from_slice::<SessionRecord>(&raw).is_ok_and(|r| r.id == id));
     if readable {
       has_record.insert(id.to_owned());
+      file_stamps.insert(id.to_owned(), (size.bytes, size.newest));
       // A database body counts with its session; the database file itself is added to the segment below
       usage.entry(id.to_owned()).or_default().record = size.bytes + input.body_sizes.get(id).copied().unwrap_or(0);
       t.seg(StorageSegmentKind::Sessions, size.bytes, 1);
@@ -281,8 +414,9 @@ fn scan_sessions(
     usage.entry(id.clone()).or_default().record = *bytes;
     t.seg(StorageSegmentKind::Sessions, 0, 1);
   }
-  for (name, path) in &entries {
-    if name.ends_with(".json") && !is_dir(path) && name.strip_suffix(".json").is_some_and(is_session_id) {
+  let mut jobs: Vec<BlobCheckJob> = Vec::new();
+  for (name, path, meta) in &entries {
+    if name.ends_with(".json") && !meta.is_dir() && name.strip_suffix(".json").is_some_and(is_session_id) {
       continue;
     }
     if unreadable.contains(name) {
@@ -293,55 +427,52 @@ fn scan_sessions(
       // Links to the sessions' own blobs, counted with them; what only the index holds is counted below
       continue;
     }
-    if !is_dir(path) && name.strip_prefix(DB_FILE).is_some_and(|rest| matches!(rest, "" | "-wal" | "-shm")) {
+    if !meta.is_dir() && name.strip_prefix(DB_FILE).is_some_and(|rest| matches!(rest, "" | "-wal" | "-shm")) {
       // The session bodies: sessions, not "other"
-      t.seg(StorageSegmentKind::Sessions, du(path).bytes, 0);
+      t.seg(StorageSegmentKind::Sessions, meta.len(), 0);
       continue;
     }
-    if !is_dir(path) || !is_session_id(name) {
+    if !meta.is_dir() || !is_session_id(name) {
       // index.json, prefs.json, categories.json, trash/, temp and lock files
-      t.other("sessions", sessions_dir, du(path).bytes);
+      let bytes = if meta.is_dir() { du(path).bytes } else { meta.len() };
+      t.other("sessions", sessions_dir, bytes);
       continue;
     }
     if has_record.contains(name) {
-      // Defer reading the full record body until an old blob file actually needs reference checking
-      let mut body_text: Option<Option<String>> = None;
-      let mut kept = 0;
-      let (mut orphan, mut targets) = (Du::default(), vec![]);
-      for (blob, file) in names(path) {
-        let mut d = du(&file);
+      let mut kept = 0u64;
+      let mut candidates = Vec::new();
+      let mut children: Vec<(String, PathBuf, std::fs::Metadata)> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+          let m = e.metadata().ok()?;
+          Some((e.file_name().to_string_lossy().into_owned(), e.path(), m))
+        })
+        .collect();
+      children.sort_by(|a, b| a.0.cmp(&b.0));
+      for (blob, file, fm) in children {
+        let is_subdir = fm.is_dir();
+        let mut d = if is_subdir { du(&file) } else { Du { bytes: fm.len(), newest: fm.modified().ok() } };
         // A blob shared with other sessions (`blob_pool`) takes its bytes once
-        if let Some(key) = std::fs::symlink_metadata(&file).ok().as_ref().and_then(blob_pool::file_key)
+        if !is_subdir
+          && let Some(key) = blob_pool::file_key(&fm)
           && !seen.insert(key)
         {
           d.bytes = 0;
         }
         // The pre-migration archive is no blob a record names: it stays for a store that cannot open the database
-        if is_dir(&file) || !older(&d, now, FRESH) || blob == migration::MIGRATED_FILE {
-          kept += d.bytes;
-          continue;
-        }
-        // A database body that cannot be read now names nothing we can see: its blobs all stay rather than turn into leftovers
-        let text = body_text.get_or_insert_with(|| {
-          let raw = match input.body.as_ref().and_then(|body| body(name)) {
-            Some(raw) => Some(raw),
-            None if input.body_sizes.contains_key(name.as_str()) => None,
-            None => Some(std::fs::read(sessions_dir.join(format!("{name}.json"))).unwrap_or_default()),
-          };
-          raw.map(|bytes| String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
-        });
-        // Any mention keeps it: a blob is named by its content hash, so its name in the record is the reference
-        if text.as_deref().is_none_or(|t| t.contains(blob.as_str())) {
+        if is_subdir || !older(&d, now, FRESH) || blob == migration::MIGRATED_FILE {
           kept += d.bytes;
         } else {
-          orphan.add(d);
-          targets.push(file);
+          candidates.push((blob, file, d));
         }
       }
-      usage.entry(name.clone()).or_default().blobs = kept;
-      t.seg(StorageSegmentKind::Attachments, kept, 0);
-      if !targets.is_empty() {
-        residue.push(leftover(StorageResidueKind::Blob, path, orphan, targets, None));
+      if candidates.is_empty() {
+        usage.entry(name.clone()).or_default().blobs = kept;
+        t.seg(StorageSegmentKind::Attachments, kept, 0);
+      } else {
+        jobs.push(BlobCheckJob { id: name.clone(), dir: path.clone(), file_stamp: file_stamps.get(name).copied(), kept_base: kept, candidates });
       }
     } else if listed.contains(name.as_str()) {
       // A listed session with no record here: a host's, whose blobs were fetched to show it (`session_manager/hosts.rs`)
@@ -353,6 +484,13 @@ fn scan_sessions(
       } else {
         t.seg(StorageSegmentKind::Attachments, d.bytes, 0);
       }
+    }
+  }
+  for outcome in run_blob_jobs(input, &jobs, use_cache) {
+    usage.entry(outcome.id).or_default().blobs = outcome.kept;
+    t.seg(StorageSegmentKind::Attachments, outcome.kept, 0);
+    if !outcome.targets.is_empty() {
+      residue.push(leftover(StorageResidueKind::Blob, &outcome.dir, outcome.orphan, outcome.targets, None));
     }
   }
 }
@@ -464,20 +602,103 @@ fn scan_backups(root: &Path, now: SystemTime, scope: DirScope, t: &mut Tally, re
   }
 }
 
-fn scan_extra_dirs<'a>(extra_dirs: &'a [ExtraDirResidue], residue: &mut Vec<Residue>) -> HashMap<&'a str, u64> {
-  let mut extra_residue: HashMap<&'a str, u64> = HashMap::new();
+/// The session id in `<dir>/.owner` when it names this data root (`acpira-agent/src/scratch.rs`).
+fn scratch_owner(dir: &Path, home_key: &str) -> Option<String> {
+  let v: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(TMP_OWNER)).ok()?).ok()?;
+  if v.get("home").and_then(Value::as_str) != Some(home_key) {
+    return None;
+  }
+  v.get("session")
+    .and_then(Value::as_str)
+    .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
+    .map(str::to_owned)
+}
+
+/// Built-in agent scratch folders under `<root>/tmp/<project>/<key>`: folders owned by this data root that are not
+/// driven by an active session and have been quiet for `FRESH` are offered as `TempFiles`; everything else stays under
+/// `other["tmp"]`. Measured in parallel across scratch folders.
+fn scan_temp_files(input: &ScanInput, scope: DirScope, t: &mut Tally, residue: &mut Vec<Residue>) {
+  let tmp_root = input.root.join(TMP_DIR);
+  if !is_dir(&tmp_root) {
+    return;
+  }
+  let home_key = std::fs::canonicalize(&input.root).unwrap_or_else(|_| input.root.clone()).to_string_lossy().into_owned();
+  let mut scratch_dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
+  let mut loose_bytes = 0u64;
+  for (_, proj_path) in names(&tmp_root) {
+    if !is_dir(&proj_path) {
+      if scope == DirScope::All {
+        loose_bytes += du(&proj_path).bytes;
+      }
+      continue;
+    }
+    for (_, sub_path) in names(&proj_path) {
+      if !is_dir(&sub_path) {
+        if scope == DirScope::All {
+          loose_bytes += du(&sub_path).bytes;
+        }
+        continue;
+      }
+      let owner = scratch_owner(&sub_path, &home_key);
+      if scope == DirScope::LeftoversOnly && owner.as_ref().is_none_or(|id| input.active_agent_sessions.contains(id)) {
+        continue;
+      }
+      scratch_dirs.push((sub_path, owner));
+    }
+  }
+  let empty = HashSet::new();
+  let measured: Vec<Du> = par_map(&scratch_dirs, 8, |(p, _)| du_parallel(p, &empty));
+  for ((sub_path, owner), d) in scratch_dirs.into_iter().zip(measured) {
+    let inactive = owner.as_deref().is_some_and(|id| !input.active_agent_sessions.contains(id));
+    if inactive && older(&d, input.now, FRESH) {
+      let targets = vec![sub_path.clone()];
+      residue.push(leftover(StorageResidueKind::TempFiles, &sub_path, d, targets, None));
+    } else if scope == DirScope::All {
+      loose_bytes += d.bytes;
+    }
+  }
+  if scope == DirScope::All && loose_bytes > 0 {
+    t.other(TMP_DIR, &tmp_root, loose_bytes);
+  }
+}
+
+/// Prune `<root>/tmp/<project>` (when only `.gitignore` remains) and `<root>/tmp` (when empty) after cleaning temp dirs.
+fn prune_tmp_parents(root: &Path, removed: &Path) {
+  let tmp_root = root.join(TMP_DIR);
+  let Some(proj) = removed.parent() else { return };
+  if proj == tmp_root || !proj.starts_with(&tmp_root) {
+    return;
+  }
+  let only_ignore = std::fs::read_dir(proj).is_ok_and(|rd| rd.flatten().all(|e| e.file_name() == TMP_IGNORE));
+  if !only_ignore {
+    return;
+  }
+  let _ = std::fs::remove_file(proj.join(TMP_IGNORE));
+  if std::fs::remove_dir(proj).is_ok() {
+    let _ = std::fs::remove_dir(&tmp_root);
+  }
+}
+
+fn scan_extra_dirs<'a>(extra_dirs: &'a [ExtraDirResidue], residue: &mut Vec<Residue>) -> HashMap<&'a str, HashSet<PathBuf>> {
+  let mut excluded: HashMap<&'a str, HashSet<PathBuf>> = HashMap::new();
+  let empty = HashSet::new();
   for dir in extra_dirs {
-    let entry = extra_residue.entry(dir.dir_name.as_str()).or_default();
-    for (kind, shown, targets) in &dir.items {
+    let set = excluded.entry(dir.dir_name.as_str()).or_default();
+    let sizes: Vec<Du> = par_map(&dir.items, 8, |(_, _, targets)| {
       let mut d = Du::default();
       for target in targets {
-        d.add(du(target));
+        d.add(du_parallel(target, &empty));
       }
-      *entry += d.bytes;
+      d
+    });
+    for ((kind, shown, targets), d) in dir.items.iter().zip(sizes) {
+      for target in targets {
+        set.insert(target.clone());
+      }
       residue.push(leftover(*kind, shown, d, targets.clone(), None));
     }
   }
-  extra_residue
+  excluded
 }
 
 fn sort_residue(residue: &mut [Residue]) {
@@ -495,13 +716,17 @@ pub fn scan_residue(input: &ScanInput, kinds: &HashSet<StorageResidueKind>) -> V
   if kinds.contains(&StorageResidueKind::Blob) || kinds.contains(&StorageResidueKind::Unreadable) {
     let listed: HashSet<&str> = input.sessions.iter().map(|s| s.id.as_str()).collect();
     let scope = if kinds.contains(&StorageResidueKind::Blob) { SessionScanScope::All } else { SessionScanScope::UnreadableOnly };
-    scan_sessions(input, scope, &listed, &mut t, &mut usage, &mut residue);
+    // Verify live against the record right before removing residue.
+    scan_sessions(input, scope, false, &listed, &mut t, &mut usage, &mut residue);
   }
   if kinds.contains(&StorageResidueKind::AgentLog) {
     scan_agent_logs(input, AgentLogScope::LeftoversOnly, &mut t, &mut usage, &mut residue);
   }
   if kinds.contains(&StorageResidueKind::EngineLog) {
     scan_engine_logs(&input.root, input.now, DirScope::LeftoversOnly, &mut t, &mut residue);
+  }
+  if kinds.contains(&StorageResidueKind::TempFiles) {
+    scan_temp_files(input, DirScope::LeftoversOnly, &mut t, &mut residue);
   }
   if kinds.contains(&StorageResidueKind::Backup) {
     scan_backups(&input.root, input.now, DirScope::LeftoversOnly, &mut t, &mut residue);
@@ -564,31 +789,35 @@ pub fn scan(input: &ScanInput) -> Scan {
   let listed: HashSet<&str> = input.sessions.iter().map(|s| s.id.as_str()).collect();
 
   // Sessions: records, their blob folders, unreadable records, unreferenced attachments
-  scan_sessions(input, SessionScanScope::All, &listed, &mut t, &mut usage, &mut residue);
+  scan_sessions(input, SessionScanScope::All, true, &listed, &mut t, &mut usage, &mut residue);
   // The built-in agent's logs: owned by the record that drives the agent session
   let agent_root = scan_agent_logs(input, AgentLogScope::All, &mut t, &mut usage, &mut residue);
   scan_engine_logs(root, now, DirScope::All, &mut t, &mut residue);
+  scan_temp_files(input, DirScope::All, &mut t, &mut residue);
   scan_backups(root, now, DirScope::All, &mut t, &mut residue);
   // Extra top-level directory leftovers contributed by upper layers (e.g. plugins).
-  let extra_residue = scan_extra_dirs(&input.extra_dirs, &mut residue);
+  let extra_excluded = scan_extra_dirs(&input.extra_dirs, &mut residue);
 
-  // Everything else at the top level; the agent folder beyond its sessions (the built-in agent's own settings)
-  for (name, path) in names(root) {
-    if path == input.sessions_dir {
-      continue;
-    }
-    match name.as_str() {
-      "run" | "backups" => {}
-      "agent" => {
-        for (_, p) in names(&path).into_iter().filter(|(_, p)| *p != agent_root) {
-          t.other("agent", &path, du(&p).bytes);
-        }
-      }
-      n if extra_residue.contains_key(n) => {
-        let sub = extra_residue.get(n).copied().unwrap_or(0);
-        t.other(&name, &path, du(&path).bytes.saturating_sub(sub));
-      }
-      _ => t.other(&name, &path, du(&path).bytes),
+  // Everything else at the top level, walked in parallel without re-walking excluded residue trees
+  let top: Vec<(String, PathBuf)> = names(root)
+    .into_iter()
+    .filter(|(name, path)| *path != input.sessions_dir && !matches!(name.as_str(), "run" | "backups" | TMP_DIR))
+    .collect();
+  let empty_excluded = HashSet::new();
+  let other_sizes: Vec<(String, PathBuf, Option<u64>)> = par_map(&top, 8, |(name, path)| {
+    let bytes = if name == "agent" {
+      let extra: Vec<_> = names(path).into_iter().filter(|(_, p)| *p != agent_root).collect();
+      (!extra.is_empty()).then(|| extra.into_iter().map(|(_, p)| du_parallel(&p, &empty_excluded).bytes).sum())
+    } else if let Some(excluded) = extra_excluded.get(name.as_str()) {
+      Some(du_parallel(path, excluded).bytes)
+    } else {
+      Some(du_parallel(path, &empty_excluded).bytes)
+    };
+    (name.clone(), path.clone(), bytes)
+  });
+  for (name, path, bytes) in other_sizes {
+    if let Some(bytes) = bytes {
+      t.other(&name, &path, bytes);
     }
   }
 
@@ -737,6 +966,9 @@ pub fn clean_with(root: &Path, residue: &[&Residue], prepare: impl Fn(&Residue, 
       if let Err(e) = remove_path(&remove_target) {
         error = Some(format!("{}: {e}", target.display()));
         break;
+      }
+      if matches!(r.item.kind, StorageResidueKind::TempFiles) {
+        prune_tmp_parents(base.as_deref().unwrap_or(root), &remove_target);
       }
     }
     match error {
@@ -896,7 +1128,7 @@ mod tests {
     put(&not_ours.join("f"), 1, true);
     fs::write(root.join(".migrated"), serde_json::to_vec(&serde_json::json!({ "sources": [legacy, not_ours, root] })).unwrap()).unwrap();
 
-    let scan = scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: Some(agent.clone()), sessions: vec![a, b], body: None, body_sizes: HashMap::new(), trashed: vec![], extra_dirs: vec![], now: SystemTime::now() });
+    let scan = scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: Some(agent.clone()), sessions: vec![a, b], body: None, body_matcher: None, body_sizes: HashMap::new(), body_revisions: HashMap::new(), trashed: vec![], active_agent_sessions: HashSet::new(), extra_dirs: vec![], now: SystemTime::now() });
     assert_eq!(seg(&scan, K::Sessions), (ra + rb, 2));
     assert_eq!(seg(&scan, K::Attachments), (107, 1));
     // b's log, plus the fresh one no record names yet
@@ -950,7 +1182,7 @@ mod tests {
     put(&s.join("db/1111111111111111.png"), 100, true);
     put(&s.join("db/2222222222222222.png"), 30, true);
     let body: BodyText = std::sync::Arc::new(|id| (id == "db").then(|| b"see 1111111111111111.png".to_vec()));
-    let scan = scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: None, sessions: vec![summary], body: Some(body), body_sizes: HashMap::from([("db".to_owned(), 64)]), trashed: vec![], extra_dirs: vec![], now: SystemTime::now() });
+    let scan = scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: None, sessions: vec![summary], body: Some(body), body_matcher: None, body_sizes: HashMap::from([("db".to_owned(), 64)]), body_revisions: HashMap::new(), trashed: vec![], active_agent_sessions: HashSet::new(), extra_dirs: vec![], now: SystemTime::now() });
     assert_eq!(scan.usage["db"], SessionUsage { record: 64, blobs: 100, log: 0 });
     assert_eq!(seg(&scan, K::Sessions).1, 1);
     let kinds: Vec<(StorageResidueKind, u64)> = scan.residue.iter().map(|r| (r.item.kind, r.item.bytes)).collect();
@@ -960,7 +1192,7 @@ mod tests {
     let unreadable: BodyText = std::sync::Arc::new(|_| None);
     let sessions = scan.usage.keys().map(|id| record(root, id, "grok", None, "")).collect::<Vec<_>>();
     fs::remove_file(s.join("db.json")).unwrap();
-    let again = super::scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: None, sessions, body: Some(unreadable), body_sizes: HashMap::from([("db".to_owned(), 64)]), trashed: vec![], extra_dirs: vec![], now: SystemTime::now() });
+    let again = super::scan(&ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: None, sessions, body: Some(unreadable), body_matcher: None, body_sizes: HashMap::from([("db".to_owned(), 64)]), body_revisions: HashMap::new(), trashed: vec![], active_agent_sessions: HashSet::new(), extra_dirs: vec![], now: SystemTime::now() });
     assert!(again.residue.is_empty(), "{:?}", again.residue.iter().map(|r| r.item.kind).collect::<Vec<_>>());
   }
 
@@ -973,7 +1205,7 @@ mod tests {
     fs::remove_file(s.join("gone.json")).unwrap();
     let agent = root.join("agent").join("sessions");
     put(&agent.join("acp-gone.jsonl"), 40, true);
-    let input = |trashed: Vec<SessionSummary>| ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: Some(agent.clone()), sessions: vec![], body: None, body_sizes: HashMap::new(), trashed, extra_dirs: vec![], now: SystemTime::now() };
+    let input = |trashed: Vec<SessionSummary>| ScanInput { root: root.to_path_buf(), sessions_dir: s.clone(), agent_sessions_root: Some(agent.clone()), sessions: vec![], body: None, body_matcher: None, body_sizes: HashMap::new(), body_revisions: HashMap::new(), trashed, active_agent_sessions: HashSet::new(), extra_dirs: vec![], now: SystemTime::now() };
     assert!(scan(&input(vec![trashed])).residue.is_empty(), "its undo may still need it");
     assert_eq!(scan(&input(vec![])).residue.len(), 1);
   }
@@ -1040,8 +1272,11 @@ mod tests {
           reads.fetch_add(1, Ordering::Relaxed);
           (id == "a").then(|| b"see 1111111111111111.png".to_vec())
         })),
+        body_matcher: None,
         body_sizes: HashMap::from([("a".to_owned(), 64), ("b".to_owned(), 64)]),
+        body_revisions: HashMap::new(),
         trashed: vec![],
+        active_agent_sessions: HashSet::new(),
         extra_dirs: vec![],
         now: SystemTime::now(),
       }
@@ -1087,8 +1322,11 @@ mod tests {
         agent_sessions_root: None,
         sessions: vec![],
         body: None,
+        body_matcher: None,
         body_sizes: HashMap::new(),
+        body_revisions: HashMap::new(),
         trashed: vec![],
+        active_agent_sessions: HashSet::new(),
         extra_dirs: vec![],
         now: SystemTime::now(),
       },
@@ -1126,8 +1364,11 @@ mod tests {
         agent_sessions_root: Some(agent.clone()),
         sessions: vec![],
         body: None,
+        body_matcher: None,
         body_sizes: HashMap::new(),
+        body_revisions: HashMap::new(),
         trashed: vec![],
+        active_agent_sessions: HashSet::new(),
         extra_dirs: vec![],
         now: SystemTime::now(),
       },
@@ -1139,5 +1380,107 @@ mod tests {
     assert!(failed.is_empty(), "{failed:?}");
     assert_eq!(freed, 48);
     assert!(!agent.join("acp-ro").exists() && !agent.join("acp-ro.jsonl").exists());
+  }
+
+  #[test]
+  fn temp_files_offer_idle_owned_scratch_folders_and_prune_emptied_parents() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let home = fs::canonicalize(root).unwrap().to_string_lossy().into_owned();
+    let make_scratch = |proj: &str, key: &str, session: &str, owner_home: Option<&str>, old: bool| {
+      let dir = root.join("tmp").join(proj).join(key);
+      fs::create_dir_all(&dir).unwrap();
+      fs::write(root.join("tmp").join(proj).join(".gitignore"), "*\n").unwrap();
+      if let Some(h) = owner_home {
+        put(&dir.join(".owner"), 0, old);
+        fs::write(dir.join(".owner"), serde_json::json!({ "session": session, "home": h }).to_string()).unwrap();
+        if old {
+          fs::File::options().write(true).open(dir.join(".owner")).unwrap().set_modified(SystemTime::now() - OLD).unwrap();
+        }
+      }
+      put(&dir.join("build/output.bin"), 100, old);
+      dir
+    };
+    let idle = make_scratch("proj-111111", "aaaaaaaa", "aaaaaaaa-0000-0000-0000-000000000001", Some(&home), true);
+    let active = make_scratch("proj-222222", "bbbbbbbb", "bbbbbbbb-0000-0000-0000-000000000002", Some(&home), true);
+    let fresh = make_scratch("proj-222222", "cccccccc", "cccccccc-0000-0000-0000-000000000003", Some(&home), false);
+    let foreign = make_scratch("proj-333333", "dddddddd", "dddddddd-0000-0000-0000-000000000004", Some("/elsewhere"), true);
+    let unowned = make_scratch("proj-333333", "eeeeeeee", "", None, true);
+
+    let input = ScanInput {
+      root: root.to_path_buf(),
+      sessions_dir: root.join("sessions"),
+      agent_sessions_root: None,
+      sessions: vec![],
+      body: None,
+      body_matcher: None,
+      body_sizes: HashMap::new(),
+      body_revisions: HashMap::new(),
+      trashed: vec![],
+      active_agent_sessions: HashSet::from(["bbbbbbbb-0000-0000-0000-000000000002".to_owned()]),
+      extra_dirs: vec![],
+      now: SystemTime::now(),
+    };
+    let result = scan(&input);
+    let temp_items: Vec<_> = result.residue.iter().filter(|r| r.item.kind == StorageResidueKind::TempFiles).collect();
+    assert_eq!(temp_items.len(), 1);
+    assert_eq!(Path::new(&temp_items[0].item.path), idle);
+    assert!(temp_items[0].item.preselected);
+    assert!(result.view.other.iter().any(|e| e.name == "tmp" && e.bytes >= 400));
+
+    let (freed, failed) = clean(root, &temp_items);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(freed >= 100);
+    assert!(!idle.exists() && !root.join("tmp/proj-111111").exists(), "emptied project folder with only .gitignore is pruned");
+    assert!(active.exists() && fresh.exists() && foreign.exists() && unowned.exists());
+  }
+
+  #[test]
+  fn streaming_blob_matcher_caches_by_db_revision_and_invalidates_on_bump() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    let s = root.join("sessions");
+    let summary = record(root, "dbcache", "grok", None, "");
+    fs::remove_file(s.join("dbcache.json")).unwrap();
+    put(&s.join("dbcache/1111111111111111.png"), 100, true);
+    put(&s.join("dbcache/2222222222222222.png"), 30, true);
+
+    let calls = std::sync::Arc::new(AtomicUsize::new(0));
+    let make = |rev: u64, keep_second: bool| {
+      let calls = calls.clone();
+      ScanInput {
+        root: root.to_path_buf(),
+        sessions_dir: s.clone(),
+        agent_sessions_root: None,
+        sessions: vec![summary.clone()],
+        body: None,
+        body_matcher: Some(std::sync::Arc::new(move || {
+          let calls = calls.clone();
+          Box::new(move |id, needles| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            (id == "dbcache").then(|| needles.iter().map(|n| *n == b"1111111111111111.png" || (keep_second && *n == b"2222222222222222.png")).collect())
+          })
+        })),
+        body_sizes: HashMap::from([("dbcache".to_owned(), 64)]),
+        body_revisions: HashMap::from([("dbcache".to_owned(), rev)]),
+        trashed: vec![],
+        active_agent_sessions: HashSet::new(),
+        extra_dirs: vec![],
+        now: SystemTime::now(),
+      }
+    };
+
+    let first = scan(&make(1, false));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(first.residue.len(), 1);
+    // Same revision hits the cache without invoking the matcher again.
+    let second = scan(&make(1, false));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(second.residue.len(), 1);
+    // Bumped revision re-scans and sees the second blob is now referenced.
+    let third = scan(&make(2, true));
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    assert!(third.residue.is_empty());
   }
 }

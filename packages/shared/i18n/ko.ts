@@ -2361,3 +2361,5 @@ export const ko = {
   'storage.kind.pluginData': '제거된 플러그인의 데이터',
   'storage.kind.pluginData.desc': '제거된 플러그인이 저장한 내용. 다시 설치하면 사용됩니다',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': '임시 파일',
+  'storage.kind.tempFiles.desc': '24시간 넘게 쓰지 않은 내장 에이전트 명령 임시 폴더. 필요할 때 자동으로 다시 만들어집니다',

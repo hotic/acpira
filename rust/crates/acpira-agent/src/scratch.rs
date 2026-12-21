@@ -9,6 +9,7 @@
 //! first use sweeps the folders whose sessions are gone (`sweep_around`), the project's `.acpira/tmp` included, so a
 //! project's folders from before a switch go with their sessions and `.acpira` with the last of them
 
+use std::collections::VecDeque;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -31,7 +32,7 @@ const NAME_BYTES: usize = 16;
 /// A folder whose session log is gone is kept this long after its last change: a session that just made its folder
 /// may not have written its log yet
 const ORPHAN_AGE: Duration = Duration::from_secs(24 * 3600);
-/// Entries looked at when finding a folder's last change; a bigger folder counts as changed now
+/// Entries looked at when finding a folder's last change (BFS from the root)
 const WALK_LIMIT: usize = 5000;
 
 /// The variables a scratch folder is handed in: Rust's temp_dir reads TMP and TEMP on Windows, Unix tools and Git Bash
@@ -334,7 +335,7 @@ pub fn sweep(root: &Path, home: &Path, own: &Path, now: SystemTime) {
   let Ok(rd) = std::fs::read_dir(root) else { return };
   for dir in rd.flatten().map(|e| e.path()).filter(|p| p != own && real_dir(p)) {
     let Some(session) = owner_in(&dir, &owner_home) else { continue };
-    if logs.join(format!("{session}.jsonl")).exists() || age(now, newest_change(&dir)) <= ORPHAN_AGE {
+    if logs.join(format!("{session}.jsonl")).exists() || age(now, newest_change(&dir, now)) <= ORPHAN_AGE {
       continue;
     }
     if let Err(e) = delete(&dir) {
@@ -347,23 +348,28 @@ fn age(now: SystemTime, then: SystemTime) -> Duration {
   now.duration_since(then).unwrap_or_default()
 }
 
-/// The latest change under `dir`, links not followed; a folder too big to walk counts as changed now
-fn newest_change(dir: &Path) -> SystemTime {
+/// The latest change under `dir`, links not followed. Uses BFS and stops as soon as a fresh entry is found;
+/// if `WALK_LIMIT` entries are reached with nothing recent, returns the newest timestamp seen so oversized
+/// orphaned trees (e.g. build caches) do not stay pinned forever.
+fn newest_change(dir: &Path, now: SystemTime) -> SystemTime {
   let mut newest = std::fs::symlink_metadata(dir).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
-  let (mut stack, mut seen) = (vec![dir.to_path_buf()], 0usize);
-  while let Some(d) = stack.pop() {
+  let (mut queue, mut seen) = (VecDeque::from([dir.to_path_buf()]), 0usize);
+  while let Some(d) = queue.pop_front() {
     let Ok(rd) = std::fs::read_dir(&d) else { continue };
     for e in rd.flatten() {
       seen += 1;
       if seen > WALK_LIMIT {
-        return SystemTime::now();
+        return newest;
       }
-      let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+      let Ok(m) = e.metadata() else { continue };
       if let Ok(t) = m.modified() {
         newest = newest.max(t);
+        if age(now, newest) <= ORPHAN_AGE {
+          return newest;
+        }
       }
       if m.file_type().is_dir() {
-        stack.push(e.path());
+        queue.push_back(e.path());
       }
     }
   }
@@ -542,6 +548,23 @@ mod tests {
     let dir = fresh.ensure().unwrap();
     sweep(&cwd.join(".acpira/tmp"), data.path(), &own, SystemTime::now());
     assert!(dir.exists());
+  }
+
+  #[test]
+  fn sweeps_oversized_orphaned_folder_past_walk_limit() {
+    let (t, data) = (tmp(), tmp());
+    let cwd = project(&t);
+    let dir = Scratch::new(at(&cwd, ID), ID, data.path()).ensure().unwrap();
+    // Create slightly more than WALK_LIMIT entries so the cap is hit without any recent change
+    let sub = dir.join("bulk");
+    std::fs::create_dir(&sub).unwrap();
+    for i in 0..=(WALK_LIMIT + 5) {
+      let _ = std::fs::File::create(sub.join(format!("f{i}")));
+    }
+    let own = cwd.join(".acpira/tmp/dddddddd");
+    let later = SystemTime::now() + ORPHAN_AGE + Duration::from_secs(60);
+    sweep(&cwd.join(".acpira/tmp"), data.path(), &own, later);
+    assert!(!dir.exists(), "an oversized orphaned folder past ORPHAN_AGE should be swept");
   }
 
   #[test]

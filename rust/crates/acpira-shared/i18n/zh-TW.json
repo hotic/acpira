@@ -2349,5 +2349,7 @@
   "storage.kind.pluginFiles": "外掛殘留",
   "storage.kind.pluginFiles.desc": "已解除安裝的外掛，以及啟用中的外掛不再用到的版本",
   "storage.kind.pluginData": "已解除安裝外掛的資料",
-  "storage.kind.pluginData.desc": "已解除安裝外掛存下的內容；重新安裝時會用上"
+  "storage.kind.pluginData.desc": "已解除安裝外掛存下的內容；重新安裝時會用上",
+  "storage.kind.tempFiles": "暫存檔案",
+  "storage.kind.tempFiles.desc": "超過 24 小時未使用的內建 Agent 命令暫存目錄，需要時會自動重建"
 }

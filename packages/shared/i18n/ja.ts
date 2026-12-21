@@ -2366,3 +2366,5 @@ export const ja = {
   'storage.kind.pluginData': 'アンインストールしたプラグインのデータ',
   'storage.kind.pluginData.desc': 'アンインストールしたプラグインが保存した内容。再インストールすると使われます',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': '一時ファイル',
+  'storage.kind.tempFiles.desc': '24 時間以上使われていない組み込みエージェントの作業用一時フォルダー。必要時に自動再作成されます',

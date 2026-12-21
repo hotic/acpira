@@ -2394,3 +2394,5 @@ export const zhTW = {
   'storage.kind.pluginData': '已解除安裝外掛的資料',
   'storage.kind.pluginData.desc': '已解除安裝外掛存下的內容；重新安裝時會用上',
 } satisfies LocaleDict;
+  'storage.kind.tempFiles': '暫存檔案',
+  'storage.kind.tempFiles.desc': '超過 24 小時未使用的內建 Agent 命令暫存目錄，需要時會自動重建',

@@ -906,7 +906,7 @@ export function App() {
     openExternal: url => post({ type: 'openExternal', url }),
     shared: () => post({ type: 'shared' }),
     sharedAction: action => post({ type: 'sharedAction', action }),
-    storage: detail => post({ type: 'storage', detail }),
+    storage: (detail, fresh) => post({ type: 'storage', detail, fresh }),
     storageAction: (action, detail) => post({ type: 'storageAction', action, detail }),
     usage: () => post({ type: 'usage' }),
     // Reopening settings while a write is pending uses the cached draft, not a read that could overtake its reply.

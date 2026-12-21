@@ -2,7 +2,9 @@
 //! blocking tasks, while construction can always fall back to the JSON record backend.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
@@ -56,6 +58,14 @@ pub enum Health {
   Corrupt(String),
 }
 
+#[derive(Debug, Default)]
+struct BodySizesCache {
+  data_version: i64,
+  local_version: u64,
+  /// session_id -> (revision, payload_bytes)
+  entries: HashMap<String, (u64, u64)>,
+}
+
 /// One database per session store, over two connections: saves go through the writer, everything read (lists, loads,
 /// search) through the reader, so a long read never holds a save up (WAL readers do not block the writer).
 #[derive(Debug)]
@@ -63,6 +73,8 @@ pub struct SessionDb {
   path: PathBuf,
   writer: parking_lot::Mutex<Connection>,
   reader: parking_lot::Mutex<Connection>,
+  local_writes: AtomicU64,
+  body_sizes_cache: parking_lot::Mutex<Option<BodySizesCache>>,
   /// No compatibility files: the catalogue alone says which sessions exist and which wait in the trash
   stubless: bool,
 }
@@ -136,7 +148,14 @@ impl SessionDb {
     let stubless = migrate(&mut writer, dir, stubs)?;
     let reader = connect(&path, STORE_CACHE_KIB)?;
     reader.execute_batch("PRAGMA query_only = ON;")?;
-    Ok(Self { path, writer: parking_lot::Mutex::new(writer), reader: parking_lot::Mutex::new(reader), stubless })
+    Ok(Self {
+      path,
+      writer: parking_lot::Mutex::new(writer),
+      reader: parking_lot::Mutex::new(reader),
+      local_writes: AtomicU64::new(0),
+      body_sizes_cache: parking_lot::Mutex::new(None),
+      stubless,
+    })
   }
 
   /// Whether this store keeps no compatibility files (`STUBLESS`)
@@ -153,9 +172,39 @@ impl SessionDb {
     }
   }
 
+  /// Open a dedicated read-only WAL connection for parallel background scans without contending with `self.reader`.
+  pub fn open_readonly(&self) -> Result<Connection> {
+    let connection = connect(&self.path, MAINTENANCE_CACHE_KIB)?;
+    connection.execute_batch("PRAGMA query_only = ON;")?;
+    Ok(connection)
+  }
+
+  /// Check which of `needles` appear in a database body's rows on an existing read-only connection.
+  /// Returns `Ok(None)` when `id` is not database-backed.
+  pub fn find_referenced_blobs_on(
+    connection: &Connection,
+    id: &str,
+    needles: &[&[u8]],
+    decompressor: &mut Option<zstd::bulk::Decompressor<'static>>,
+    scratch: &mut Vec<u8>,
+  ) -> Result<Option<Vec<bool>>> {
+    if Self::stored_body(connection, id)? != Some(BodyLocation::Database) {
+      return Ok(None);
+    }
+    let mut matcher = crate::storage::MultiNeedle::new(needles);
+    if !matcher.done() {
+      body::visit_rows(connection, id, decompressor, scratch, |slice| {
+        if matcher.scan(slice) { std::ops::ControlFlow::Break(()) } else { std::ops::ControlFlow::Continue(()) }
+      })?;
+    }
+    Ok(Some(matcher.into_found()))
+  }
+
   /// Save a body from its pieces and mark it database-backed. `cache` is the caller's memory of this session's rows
   pub fn save_parts(&self, id: &str, parts: &RecordParts, cache: &mut SaveCache) -> Result<Saved> {
-    body::save(&mut self.writer.lock(), id, parts, cache)
+    let saved = body::save(&mut self.writer.lock(), id, parts, cache)?;
+    self.local_writes.fetch_add(1, Ordering::Release);
+    Ok(saved)
   }
 
   /// Import or save a complete record, comparing against the stored row hashes
@@ -179,6 +228,7 @@ impl SessionDb {
       params![summary.id, serde_json::to_string(summary)?, size, modified],
     )?;
     tx.commit()?;
+    self.local_writes.fetch_add(1, Ordering::Release);
     Ok(())
   }
 
@@ -216,6 +266,22 @@ impl SessionDb {
     Ok(connection.prepare("SELECT count(*) FROM item WHERE session_id = ?1 AND subagent >= 0 AND turn = -1")?.query_row(params![id], |row| row.get(0))?)
   }
 
+  /// Subagent counts for a batch of session ids that have database bodies, using one reader lock and index prefix seeks.
+  pub fn subagent_counts_for(&self, ids: &[&str]) -> Result<HashMap<String, u32>> {
+    let connection = self.reader.lock();
+    let mut db_ids = connection.prepare("SELECT id FROM session WHERE body = 'db'")?;
+    let present: std::collections::HashSet<String> = db_ids.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+    let mut count_stmt = connection.prepare("SELECT count(*) FROM item WHERE session_id = ?1 AND subagent >= 0 AND turn = -1")?;
+    let mut out = HashMap::with_capacity(present.len().min(ids.len()));
+    for &id in ids {
+      if present.contains(id) {
+        let n: u32 = count_stmt.query_row(params![id], |row| row.get(0))?;
+        out.insert(id.to_owned(), n);
+      }
+    }
+    Ok(out)
+  }
+
   pub fn body_location(&self, id: &str) -> Result<Option<BodyLocation>> {
     let connection = self.reader.lock();
     Ok(Self::stored_body(&connection, id)?)
@@ -251,14 +317,66 @@ impl SessionDb {
   /// Remove a session for good: its catalogue row and, through the foreign key, its body
   pub fn delete_session(&self, id: &str) -> Result<()> {
     self.writer.lock().execute("DELETE FROM session WHERE id = ?1", params![id])?;
+    self.local_writes.fetch_add(1, Ordering::Release);
     Ok(())
   }
 
-  /// Stored bytes per database body (compressed payloads; the page overhead is not attributed)
+  /// Stored bytes per database body (compressed payloads; the page overhead is not attributed).
+  /// Cached by `(data_version, local_writes)` and refreshed incrementally per changed `session.revision`.
   pub fn body_sizes(&self) -> Result<Vec<(String, u64)>> {
     let connection = self.reader.lock();
-    let mut statement = connection.prepare("SELECT session_id, sum(length(payload)) FROM item GROUP BY session_id")?;
-    Ok(statement.query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as u64)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+    let data_version: i64 = connection.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+    let local_version = self.local_writes.load(Ordering::Acquire);
+    let mut guard = self.body_sizes_cache.lock();
+    if let Some(cache) = guard.as_ref()
+      && cache.data_version == data_version
+      && cache.local_version == local_version
+    {
+      return Ok(cache.entries.iter().map(|(id, &(_, bytes))| (id.clone(), bytes)).collect());
+    }
+    let mut rev_stmt = connection.prepare("SELECT id, revision FROM session WHERE body = 'db'")?;
+    let current: HashMap<String, u64> = rev_stmt
+      .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64)))?
+      .collect::<rusqlite::Result<_>>()?;
+    match guard.as_mut() {
+      Some(cache) => {
+        cache.entries.retain(|id, _| current.contains_key(id));
+        let mut one = connection.prepare("SELECT coalesce(sum(length(payload)), 0) FROM item WHERE session_id = ?1")?;
+        for (id, rev) in current {
+          if cache.entries.get(&id).is_none_or(|&(cached_rev, _)| cached_rev != rev) {
+            let bytes = one.query_row(params![&id], |row| row.get::<_, i64>(0))?.max(0) as u64;
+            cache.entries.insert(id, (rev, bytes));
+          }
+        }
+        cache.data_version = data_version;
+        cache.local_version = local_version;
+        Ok(cache.entries.iter().map(|(id, &(_, bytes))| (id.clone(), bytes)).collect())
+      }
+      None => {
+        let mut statement = connection.prepare("SELECT session_id, sum(length(payload)) FROM item GROUP BY session_id")?;
+        let sums: HashMap<String, u64> = statement
+          .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64)))?
+          .collect::<rusqlite::Result<_>>()?;
+        let entries: HashMap<String, (u64, u64)> = current
+          .into_iter()
+          .map(|(id, rev)| {
+            let bytes = sums.get(&id).copied().unwrap_or(0);
+            (id, (rev, bytes))
+          })
+          .collect();
+        let out: Vec<(String, u64)> = entries.iter().map(|(id, &(_, bytes))| (id.clone(), bytes)).collect();
+        *guard = Some(BodySizesCache { data_version, local_version, entries });
+        Ok(out)
+      }
+    }
+  }
+
+  /// (id, revision) of every database body (including trashed), for Storage blob-scan cache keys.
+  pub fn all_body_revisions(&self) -> Result<HashMap<String, u64>> {
+    let connection = self.reader.lock();
+    let mut statement = connection.prepare("SELECT id, revision FROM session WHERE body = 'db'")?;
+    let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as u64)))?;
+    rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
   }
 
   /// (id, revision, updatedAt) of every listed database body; the revision moves with every save that changed something
@@ -303,7 +421,11 @@ impl SessionDb {
   /// Remove a session that has waited in the trash since `cutoff` or earlier. False when it is not (any more): an undo
   /// in another engine between the listing and this call keeps it
   pub fn delete_trashed(&self, id: &str, cutoff: i64) -> Result<bool> {
-    Ok(self.writer.lock().execute("DELETE FROM session WHERE id = ?1 AND trashed_at IS NOT NULL AND trashed_at <= ?2", params![id, cutoff])? > 0)
+    let deleted = self.writer.lock().execute("DELETE FROM session WHERE id = ?1 AND trashed_at IS NOT NULL AND trashed_at <= ?2", params![id, cutoff])? > 0;
+    if deleted {
+      self.local_writes.fetch_add(1, Ordering::Release);
+    }
+    Ok(deleted)
   }
 
   pub fn entry(&self, id: &str) -> Result<Option<CatalogEntry>> {
@@ -610,5 +732,33 @@ mod tests {
     assert!(db.maintain().is_err(), "busy is an error to retry, never `Corrupt`");
     other.execute_batch("ROLLBACK;").unwrap();
     assert_eq!(db.maintain().unwrap(), Health::Sound);
+  }
+
+  #[test]
+  fn body_sizes_cache_tracks_saves_reverts_and_deletes() {
+    let root = tempfile::tempdir().unwrap();
+    let db = SessionDb::open(root.path()).unwrap();
+    let rec = |id: &str, text: &str| -> SessionRecord {
+      serde_json::from_value(json!({ "id": id, "agent": "claude", "cwd": "/w", "updatedAt": "1", "turns": [{ "role": "user", "text": text }] })).unwrap()
+    };
+    let a = rec("a", "short");
+    let b = rec("b", "also short");
+    db.save_record(&a).unwrap();
+    db.save_record(&b).unwrap();
+    let first: HashMap<String, u64> = db.body_sizes().unwrap().into_iter().collect();
+    assert_eq!(first.len(), 2);
+    // Warm cache hit matches first pass
+    let warm: HashMap<String, u64> = db.body_sizes().unwrap().into_iter().collect();
+    assert_eq!(warm, first);
+    // Updating `a` grows only `a`
+    let a_big = rec("a", &"long ".repeat(500));
+    db.save_record(&a_big).unwrap();
+    let after_grow: HashMap<String, u64> = db.body_sizes().unwrap().into_iter().collect();
+    assert!(after_grow["a"] > first["a"]);
+    assert_eq!(after_grow["b"], first["b"]);
+    // Reverting `b` to file and deleting `a` clears both from DB body sizes
+    db.mark_file(&b.summary(), None).unwrap();
+    db.delete_session("a").unwrap();
+    assert!(db.body_sizes().unwrap().is_empty());
   }
 }

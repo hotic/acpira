@@ -1633,6 +1633,8 @@ export const en = {
   'storage.kind.pluginData.desc': 'What uninstalled plugins stored, found again when one is reinstalled',
   'subagents.page.list': 'Cross-harness subagents',
   'subagents.page.listDesc': 'Any session can call them, or name one with @name',
+  'storage.kind.tempFiles': 'Temp files',
+  'storage.kind.tempFiles.desc': 'Built-in agent command temp folders inactive for over 24 hours; recreated automatically if needed',
   'subagents.page.add': 'New',
   'subagents.page.empty': 'No subagents yet',
   'subagents.page.newName': 'New subagent',
