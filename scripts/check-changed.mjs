@@ -115,13 +115,87 @@ const fmt = step => {
   return `(${relCwd}) ${step.cmd} ${step.args.join(' ')}`;
 };
 
+// Keep parity and visual reminders focused on production behavior files (skip docs, tests, i18n dictionaries, build metadata).
+const IGNORED_REMINDER_PATH = /(^docs\/|^test\/|\/test\/|\/tests\/|\/Tests\/|__tests__\/|\.test\.\w+$|\/i18n\/|\/Resources\/web\/|\.md$|\.lock$|package\.json$|Cargo\.toml$|project\.pbxproj$|gradle\.properties$)/;
+
+const SHELL_SURFACES = [
+  { name: 'iOS', match: f => f.startsWith('apps/ios/') && /\.(swift|m|mm|h)$/.test(f) },
+  { name: 'Android', match: f => f.startsWith('apps/android/') && /\.(kt|kts|java|xml)$/.test(f) && !f.endsWith('build.gradle.kts') },
+  { name: 'Harmony', match: f => f.startsWith('apps/harmony/') && /\.(ets|ts)$/.test(f) },
+  { name: 'Desktop', match: f => (f.startsWith('apps/desktop/src/') || f.startsWith('rust/crates/acpira-desktop/src/')) && /\.(rs|ts|tsx|css)$/.test(f) },
+  { name: 'VS Code', match: f => f.startsWith('apps/vscode/src/') && /\.(ts|tsx|css)$/.test(f) },
+  { name: 'IntelliJ', match: f => f.startsWith('apps/intellij/src/') && /\.(kt|java|xml)$/.test(f) },
+];
+
+const isSharedUiFile = f => f.startsWith('packages/ui/') && /\.(ts|tsx|css)$/.test(f);
+const isAcpBehaviorFile = f =>
+  (/^rust\/crates\/acpira-host\/src\/(acp\/|agents\/|host_sidekick\.rs|session_manager\/)/.test(f) && f.endsWith('.rs')) ||
+  (/^packages\/shared\/(composerControls|agents|protocol|transcript)\.ts$/.test(f));
+
+function collectReminders(files) {
+  if (!withChanged || fast) return [];
+  const prod = files.filter(f => !IGNORED_REMINDER_PATH.test(f));
+  if (prod.length === 0) return [];
+
+  const changedShells = SHELL_SURFACES.filter(s => prod.some(s.match)).map(s => s.name);
+  const sharedUi = prod.some(isSharedUiFile);
+  const acpChanged = prod.some(isAcpBehaviorFile);
+  const desktopChanged = changedShells.includes('Desktop');
+  const reminders = [];
+
+  if (changedShells.length > 0 || sharedUi) {
+    const touched = [...changedShells, ...(sharedUi ? ['shared UI'] : [])];
+    const unchecked = SHELL_SURFACES.map(s => s.name).filter(name => !changedShells.includes(name));
+    if (unchecked.length > 0) {
+      const lines = [
+        `[parity] Changed paths: ${touched.join(', ')}.`,
+        `         Check equivalent behavior in ${unchecked.join(', ')}.`,
+      ];
+      if (sharedUi) lines.push('         Shared UI may cover multiple desktop shells; verify each host and report gaps or N/A.');
+      if (desktopChanged) lines.push('         Desktop native changes: check macOS, Windows and Linux branches.');
+      reminders.push(lines.join('\n'));
+    } else if (desktopChanged) {
+      reminders.push('[parity] Desktop native changes: check macOS, Windows and Linux branches.');
+    }
+  }
+
+  if (acpChanged) {
+    reminders.push(
+      '[parity] ACP behavior changed. Check equivalent capabilities in sibling adapters and shared control handling.',
+    );
+  }
+
+  const visualTouched =
+    sharedUi ||
+    prod.some(
+      f =>
+        (f.startsWith('apps/ios/') && /AcpiraUI\/.*\.swift$/.test(f)) ||
+        (f.startsWith('apps/android/') && /\/ui\/.*\.kt$/.test(f)) ||
+        (f.startsWith('apps/harmony/') && /\/(pages|components|ui|design)\/.*\.ets$/.test(f)) ||
+        (f.startsWith('apps/desktop/src/') && /\.(rs|ts|tsx|css)$/.test(f)),
+    );
+  if (visualTouched) {
+    reminders.push('[visual] Check affected visual states; ask first or show A/B before extra UI polish.');
+  }
+
+  return reminders;
+}
+
+function printReminders(reminders) {
+  if (reminders.length === 0) return;
+  console.log('');
+  for (const note of reminders) console.log(note);
+}
+
 const files = withChanged ? changedFiles() : [];
 const lanes = selectLanes(files);
+const reminders = collectReminders(files);
 
 if (printOnly) {
   for (const lane of lanes) {
     for (const step of lane.steps) console.log(`[check:${lane.name}] ${fmt(step)}`);
   }
+  printReminders(reminders);
   process.exit(0);
 }
 
@@ -133,6 +207,7 @@ if (serial || lanes.length <= 1) {
       if (res.status !== 0) process.exit(res.status ?? 1);
     }
   }
+  printReminders(reminders);
   process.exit(0);
 }
 
@@ -194,3 +269,4 @@ if (failed.length > 0) {
   process.exit(1);
 }
 console.log(`[check] all ${results.length} lanes green in ${totalSecs}s`);
+printReminders(reminders);

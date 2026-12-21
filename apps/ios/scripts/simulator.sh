@@ -76,8 +76,9 @@ sim_acquire() {
   echo $$ >"$sim_lock/pid"
   export ACPIRA_SIM_LOCK_HELD=1
   sim_ensure "$sim_name"
-  # Only a device this run boots is ours to shut down later
+  # Only a device this run boots is ours to shut down later; refresh the idle stamp on entry too
   sim_is_booted "$sim_name" || touch "$sim_state/$(sim_key "$sim_name").ours"
+  touch "$sim_state/$(sim_key "$sim_name").used"
   trap sim_release EXIT
   trap 'exit 130' INT TERM
 }
@@ -89,12 +90,21 @@ sim_release() {
   rm -rf "$sim_lock"
   { [ "$idle" -gt 0 ] && [ -e "$sim_state/$key.ours" ]; } || return 0
   # Detached reaper: after the idle time it takes the lock and shuts the device down,
-  # unless a later run touched the stamp (that run's own reaper takes over)
+  # unless a later run touched the stamp (that run's own reaper takes over). Retry briefly
+  # on lock contention instead of bailing immediately.
   nohup bash -c '
     sleep "$1"
-    mkdir "$2/lock" 2>/dev/null || exit 0
+    acquired=0
+    for _ in 1 2 3 4 5; do
+      if mkdir "$2/lock" 2>/dev/null; then
+        acquired=1
+        break
+      fi
+      sleep 5
+    done
+    [ "$acquired" = 1 ] || exit 0
     echo $$ >"$2/lock/pid"
-    if [ $(( $(date +%s) - $(stat -f %m "$2/$3.used") )) -ge "$1" ]; then
+    if [ $(( $(date +%s) - $(stat -f %m "$2/$3.used" 2>/dev/null || echo 0) )) -ge "$1" ]; then
       xcrun simctl shutdown "$4" >/dev/null 2>&1
       rm -f "$2/$3.ours"
     fi

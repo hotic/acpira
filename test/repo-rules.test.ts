@@ -130,6 +130,9 @@ describe('contracts mirrored in Rust and TypeScript', () => {
   it('sidecar protocol versions', () => {
     expect(rustNumber(sidecar, /pub const SIDECAR_PROTOCOL_VERSION: i64 = (\d+);/)).toBe(SIDECAR_PROTOCOL_VERSION);
     expect(rustNumber(sidecar, /pub const SIDECAR_PROTOCOL_MIN: i64 = (\d+);/)).toBe(SIDECAR_PROTOCOL_MIN);
+    expect(rustNumber('apps/harmony/entry/src/main/ets/wire/Wire.ets', /export const SIDECAR_PROTOCOL_VERSION:\s*number\s*=\s*(\d+);/)).toBe(
+      SIDECAR_PROTOCOL_VERSION,
+    );
   });
 
   it('plugin interface slots', () => {
