@@ -803,6 +803,7 @@
   "host.droidStandardExhaustedUntil": "L’usage Standard de Factory est épuisé ({model} indisponible jusqu’à {at}). Bascule automatique vers {core} bloquée ; choisissez un autre modèle pour continuer.",
   "host.emptyResponse": "La CLI a terminé la requête sans réponse ni détail d’erreur (ACP: end_turn). Réessayez ou consultez les journaux de la CLI.",
   "host.agentMcpSkipped": "{agent} n’a pas pu démarrer le serveur MCP {name} ({reason}) et a arrêté le tour. Il est désormais exclu de cette session et la connexion est reconstruite sans lui : Réessayer pour continuer. Corrigez le serveur et démarrez une nouvelle session pour l’utiliser à nouveau.",
+  "host.antigravityMissingQuestion": "Antigravity a annoncé une question, puis a terminé sa réponse sans la poser.",
   "host.agentMcpFailed": "{agent} n’a pas pu démarrer le serveur MCP {name} ({reason}) et arrête chaque tour tant qu’il est configuré. Il provient de la configuration MCP propre à {agent} (~/.gemini/config/mcp_config.json) : corrigez-le ou retirez-le là-bas, puis démarrez une nouvelle session.",
   "host.regionUnsupported": "Google a refusé la requête : la région depuis laquelle ce réseau se connecte n’est pas prise en charge par l’API Gemini (User location is not supported). La connexion est correcte ; passez à un réseau ou une sortie proxy dans une région prise en charge, puis réessayez.",
   "host.cannotResume": "Cet agent ne peut pas reprendre d’anciennes sessions ; l’historique est en lecture seule",

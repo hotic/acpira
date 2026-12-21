@@ -392,7 +392,7 @@ pub fn raw(text: &str) -> Composed {
 }
 
 /// SHA-256 of a prompt, first 12 hex digits
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
   Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
 }
 

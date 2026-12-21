@@ -820,6 +820,7 @@ export const ja = {
   'host.droidStandardExhaustedUntil': 'Factory Standard の使用量を使い切ったため、{model} は {at} まで利用できません。{core} への自動切り替えをブロックしました。別のモデルを選んで続けてください。',
   'host.emptyResponse': 'CLI は返信もエラーの詳細もないままリクエストを終了しました（ACP: end_turn）。再試行するか、CLI のログを確認してください。',
   'host.agentMcpSkipped': '{agent} が MCP サーバー {name} を起動できず（{reason}）、ターンを停止しました。今後このセッションでは除外し、接続をそれなしで作り直しています。再試行で続行できます。再び使うにはサーバーを修正して新しいセッションを始めてください。',
+  'host.antigravityMissingQuestion': 'Antigravity は質問を予告しましたが、質問を送る前に応答を終了しました。',
   'host.agentMcpFailed': '{agent} が MCP サーバー {name} を起動できず（{reason}）、設定されている限りすべてのターンが停止します。これは {agent} 自身の MCP 設定（~/.gemini/config/mcp_config.json）に由来します。そこで修正または削除してから、新しいセッションを始めてください。',
   'host.regionUnsupported': 'Google がリクエストを拒否しました：このネットワークの接続元の地域は Gemini API の対象外です（User location is not supported）。サインインは問題ありません。対応地域のネットワークまたはプロキシに切り替えて再試行してください。',
   'host.cannotResume': 'このエージェントは過去のセッションを再開できないため、履歴は読み取り専用です',

@@ -815,6 +815,7 @@ export const ko = {
   'host.droidStandardExhaustedUntil': 'Factory Standard 사용량이 소진되어 {model}은(는) {at}까지 사용할 수 없습니다. {core}(으)로의 자동 전환을 차단했습니다. 다른 모델을 선택해 계속하세요.',
   'host.emptyResponse': 'CLI가 응답이나 오류 정보 없이 요청을 끝냈습니다 (ACP: end_turn). 다시 시도하거나 CLI 로그를 확인하세요.',
   'host.agentMcpSkipped': '{agent}이(가) MCP 서버 {name}을(를) 시작하지 못해({reason}) 턴을 중지했습니다. 이제부터 이 세션에서는 제외되며, 그 서버 없이 연결을 다시 만드는 중입니다. 다시 시도하면 계속됩니다. 다시 사용하려면 서버를 고친 뒤 새 세션을 시작하세요.',
+  'host.antigravityMissingQuestion': 'Antigravity가 질문을 예고했지만 질문을 보내기 전에 응답을 마쳤습니다.',
   'host.agentMcpFailed': '{agent}이(가) MCP 서버 {name}을(를) 시작하지 못해({reason}), 설정에 남아 있는 동안 모든 턴이 중지됩니다. 이 서버는 {agent} 자체 MCP 설정(~/.gemini/config/mcp_config.json)에서 왔습니다. 그곳에서 고치거나 제거한 뒤 새 세션을 시작하세요.',
   'host.regionUnsupported': 'Google이 요청을 거부했습니다. 이 네트워크가 연결되는 지역은 Gemini API를 지원하지 않습니다 (User location is not supported). 로그인은 정상입니다. 지원 지역의 네트워크나 프록시로 바꾼 뒤 다시 시도하세요.',
   'host.cannotResume': '이 에이전트는 이전 세션을 재개할 수 없어 기록은 읽기 전용입니다',

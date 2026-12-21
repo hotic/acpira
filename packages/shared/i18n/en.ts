@@ -822,6 +822,7 @@ export const en = {
   'host.droidStandardExhaustedUntil': 'Factory Standard usage is exhausted ({model} unavailable until {at}). Blocked auto-switch to {core}; pick another model to continue.',
   'host.emptyResponse': 'The CLI ended the request with no reply or error details (ACP: end_turn). Retry or check the CLI logs.',
   'host.agentMcpSkipped': '{agent} could not start the MCP server {name} ({reason}) and stopped the turn. It is left out of this session from now on and the connection is being rebuilt without it: Retry to continue. Fix the server and start a new session to use it again.',
+  'host.antigravityMissingQuestion': 'Antigravity introduced a question but ended the reply before asking it.',
   'host.agentMcpFailed': '{agent} could not start the MCP server {name} ({reason}) and stops every turn while it is configured. It comes from {agent}\'s own MCP config (~/.gemini/config/mcp_config.json): fix or remove it there, then start a new session.',
   'host.regionUnsupported': 'Google refused the request: the region this network connects from is not supported for the Gemini API (User location is not supported). Login is fine. Switch to a network or proxy exit in a supported region and retry.',
   'host.cannotResume': 'This agent can’t resume old sessions, so history is read-only',

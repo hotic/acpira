@@ -136,6 +136,31 @@ pub fn ended_on_thought(blocks: &[AgentBlock]) -> bool {
     })
 }
 
+/// A Gemini reply can end normally just before the promised question. A colon alone is common in code,
+/// and the same introduction followed by a real form is a complete interaction.
+pub fn missing_question(blocks: &[AgentBlock]) -> bool {
+  let Some(AgentBlock::Text(text)) = blocks.last() else { return false };
+  let Some(body) = text.markdown.trim_end().strip_suffix([':', '：']) else { return false };
+  let line = body.rsplit('\n').next().unwrap_or_default().trim_end();
+  if line.trim_start().starts_with(['>', '#']) || line.starts_with("    ") || line.contains('`') {
+    return false;
+  }
+  static INTRO: LazyLock<Regex> = LazyLock::new(|| acpira_shared::re::compile(concat!(
+    r"(?i)(?:(?:(?:[跟和向]你|我(?:先|想|需要|再)?)(?:对齐|對齊|确认|確認|问|問)(?:一下)?你?|我有)",
+    r"[一二两兩三四五几幾\d]+(?:件事|[个個]?[问問][题題]|[点點])",
+    r"|(?:^|[。，！\s])(?:[问問][题題]|[选選][项項])(?:如下|在[这這][里裡儿兒]?)(?:[，,]\s*(?:请选(?:择)?|請選(?:擇)?|[补補]上了?))?",
+    r"|\b(?:here (?:is|are)|let me ask you|i have) (?:(?:my|the) )?(?:(?:a|one|two|three|a few|\d+) )?(?:questions?|choices|options))$",
+  )));
+  if !INTRO.is_match(line) || !body.matches("```").count().is_multiple_of(2) || !body.matches("~~~").count().is_multiple_of(2) {
+    return false;
+  }
+  !blocks.iter().any(|b| match b {
+    AgentBlock::Question(_) => true,
+    AgentBlock::ToolCall(tc) => tc.status.is_open() || tc.async_task.is_some(),
+    _ => false,
+  })
+}
+
 /// `agy acp` 1.5.13 compacts on `/compact` with nothing on the wire: no `compaction_update`, no words, only `end_turn`
 /// (its own transcript logs the checkpoint). A `/compact` turn with no compaction row and no reply or failure text is
 /// that compaction, even if stray tool calls or thoughts from an overlapping detached run landed in it before `/compact`
@@ -615,6 +640,21 @@ mod tests {
     assert!(!ended_on_thought(&[text("Done"), thought.clone()]));
     assert!(!ended_on_thought(&[thought.clone(), command("completed")]));
     assert!(!ended_on_thought(&[command("in_progress"), thought]));
+  }
+
+  #[test]
+  fn an_introduction_alone_is_not_a_question_or_a_background_command() {
+    use serde_json::json;
+    let text = |s: &str| serde_json::from_value(json!({ "type": "text", "markdown": s })).unwrap();
+    let intro = || text("Here are my two questions:  \n");
+    assert!(missing_question(&[intro()]));
+    let form = serde_json::from_value(json!({ "type": "question", "id": "q", "questions": [] })).unwrap();
+    assert!(!missing_question(&[intro(), form]));
+    let command = serde_json::from_value(json!({ "type": "tool_call", "id": "c1", "kind": "execute", "verb": "Run", "status": "in_progress" })).unwrap();
+    assert!(!missing_question(&[command, intro()]));
+    for s in ["可用配置如下：", "我想问你两件事：先做哪一件？", "遇到的问题在于：", "> Here are my questions:", "```text\nHere are my questions:"] {
+      assert!(!missing_question(&[text(s)]), "{s}");
+    }
   }
 
   #[test]
