@@ -1,6 +1,11 @@
 package cc.hotic.acpira.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -10,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -519,20 +525,43 @@ fun StartingTitle(active: Boolean, agentName: String, fallback: @Composable () -
     delay(STARTING_DELAY_MS)
     late = true
   }
-  if (!(active && late)) { fallback(); return }
-  Row(
-    Modifier.heightIn(min = Metrics.glassCtl).clip(CircleShape).background(Palette.chip).padding(horizontal = Metrics.pad)
-      .testTag("chat.starting"),
-    verticalAlignment = Alignment.CenterVertically,
-    horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
-  ) {
-    Orb()
-    // Named for a reader: "Starting <agent>…"
-    val spoken = t("notice.connecting", "agent" to agentName)
-    Text(
-      t("devices.starting"), color = Palette.popFg2, fontSize = Type.text3, fontWeight = FontWeight.Medium, maxLines = 1,
-      modifier = Modifier.semantics { contentDescription = spoken },
-    )
+  val motion = LocalMotion.current
+  AnimatedContent(
+    targetState = active && late,
+    contentAlignment = Alignment.CenterStart,
+    transitionSpec = {
+      if (motion) {
+        val enter = fadeIn(tween(STARTING_TRANSITION_MS)) +
+          scaleIn(tween(STARTING_TRANSITION_MS), initialScale = STARTING_SCALE_FROM)
+        val exit = fadeOut(tween(STARTING_EXIT_MS)) +
+          scaleOut(tween(STARTING_EXIT_MS), targetScale = STARTING_SCALE_FROM)
+        (enter togetherWith exit).using(
+          SizeTransform(clip = true) { _, _ -> tween(STARTING_SIZE_MS, easing = FastOutSlowInEasing) },
+        )
+      } else {
+        (EnterTransition.None togetherWith ExitTransition.None).using(null)
+      }
+    },
+    label = "startingTitle",
+  ) { starting ->
+    if (!starting) {
+      fallback()
+    } else {
+      Row(
+        Modifier.heightIn(min = Metrics.glassCtl).clip(CircleShape).background(Palette.chip).padding(horizontal = Metrics.pad)
+          .testTag("chat.starting"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Metrics.s2),
+      ) {
+        Orb()
+        // Named for a reader: "Starting <agent>…"
+        val spoken = t("notice.connecting", "agent" to agentName)
+        Text(
+          t("devices.starting"), color = Palette.popFg2, fontSize = Type.text3, fontWeight = FontWeight.Medium, maxLines = 1,
+          modifier = Modifier.semantics { contentDescription = spoken },
+        )
+      }
+    }
   }
 }
 
@@ -721,4 +750,8 @@ private const val GLASS_SATURATION = 1.35f
 private const val HALF_TURN = 180f
 private const val QUEUED_LINES = 3
 private const val STARTING_DELAY_MS = 400L
+private const val STARTING_TRANSITION_MS = 280
+private const val STARTING_EXIT_MS = 180
+private const val STARTING_SIZE_MS = 380
+private const val STARTING_SCALE_FROM = 0.94f
 private const val SCROLL_DROP_FROM = 0.6f

@@ -353,6 +353,8 @@ fun ChatScreen(model: AppModel, id: String) {
     // A whole view opened the window anew (a chunk only ever moves the start ahead)
     if (start != old && !start.aheadOf(old)) reach.opened()
     if (!start.aheadOf(old)) return@SideEffect
+    // A send or edit may reopen a shorter tail window that starts ahead of the old one while `following` is armed.
+    if (following && thread.canScrollForward) return@SideEffect
     val shown = thread.layoutInfo.visibleItemsInfo.map { ThreadItem(it.key, it.index, it.offset, it.size) }
     val hold = holdPlace(old, start, shown) ?: return@SideEffect
     // A prepend changes the turns too: only let that update pin a reader who was at the end before it landed

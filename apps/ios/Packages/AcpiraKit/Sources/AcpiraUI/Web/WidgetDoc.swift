@@ -78,6 +78,9 @@ enum WidgetDoc {
       }
       function clearFit() {
         var b = document.body, de = document.documentElement;
+        if (b && b.querySelectorAll) {
+          b.querySelectorAll('[data-acpira-inset]').forEach(function (row) { row.removeAttribute('data-acpira-inset'); });
+        }
         if (b && b.style) {
           b.style.removeProperty('width');
           b.style.removeProperty('height');
@@ -103,10 +106,23 @@ enum WidgetDoc {
         de.style.setProperty('overflow-x', 'hidden', 'important');
         fitW = targetW;
       }
+      // Some widgets draw a table as one grid per row. Only inset full-width rows whose last text touches the edge.
+      function collectRow(rows, el, cs, vw) {
+        if (el.tagName !== 'TR' && (cs.display !== 'grid' || cs.boxSizing !== 'border-box')) return;
+        var first = el.firstElementChild, last = el.lastElementChild;
+        if (last.childElementCount || !last.textContent.trim() || el.querySelector('canvas, svg, video, audio, input')) return;
+        var box = el.getBoundingClientRect();
+        if (Math.abs(box.left) > 2 || Math.abs(box.right - vw) > 2 || cs.direction !== 'ltr') return;
+        if (parseFloat(cs.paddingLeft) + parseFloat(getComputedStyle(first).paddingLeft) > 8) return;
+        if (first.getBoundingClientRect().bottom <= last.getBoundingClientRect().top) return;
+        var text = document.createRange();
+        text.selectNodeContents(last);
+        if (Math.abs(text.getBoundingClientRect().right - vw) < 4) rows.push({ el: el, height: box.height, text: text });
+      }
       function inspectWidth(vw) {
         var b = document.body, de = document.documentElement;
         if (!b || !de || vw <= 0 || typeof getComputedStyle !== 'function') return { need: 0, scroll: false };
-        var need = 0, scroll = false;
+        var need = 0, scroll = false, rows = [];
         var sw = Math.max(de.scrollWidth || 0, b.scrollWidth || 0);
         if (sw > vw + 8) need = sw;
         var all = b.getElementsByTagName('*');
@@ -118,6 +134,7 @@ enum WidgetDoc {
             scroll = true;
           }
           if (el.children.length < 2) continue;
+          if (vw < 640 && el.children.length >= 3) collectRow(rows, el, cs, vw);
           if (cs.display !== 'grid' && cs.display !== 'inline-grid') continue;
           var gap = parseFloat(cs.columnGap) || 0;
           var kids = el.children, kLimit = Math.min(kids.length, 400);
@@ -141,6 +158,16 @@ enum WidgetDoc {
             var est = Math.ceil(maxRowW + pad + 4);
             if (est > need) need = est;
           }
+        }
+        // Batch the writes, then keep the original layout if the inset would wrap or clip a row.
+        if (!need && rows.length) {
+          rows.forEach(function (r) { r.el.setAttribute('data-acpira-inset', ''); });
+          var cramped = rows.some(function (r) {
+            return r.el.getBoundingClientRect().height > r.height + 1 || r.text.getBoundingClientRect().right > vw - 7 ||
+              r.el.scrollWidth > r.el.clientWidth + 1 ||
+              Array.prototype.some.call(r.el.children, function (cell) { return cell.scrollWidth > cell.clientWidth + 1; });
+          });
+          if (cramped) rows.forEach(function (r) { r.el.removeAttribute('data-acpira-inset'); });
         }
         return { need: need > vw + 8 ? need : 0, scroll: scroll };
       }
@@ -290,6 +317,9 @@ enum WidgetDoc {
     body { color: var(--foreground); font-family: var(--font-sans); font-size: var(--font-size); line-height: 1.5; overflow-wrap: break-word; -webkit-text-size-adjust: 100%; }
     :where(button, [role="button"], label, summary, a) { touch-action: manipulation; }
     :where(button, [role="button"], summary):not(:disabled):active { opacity: 0.85; }
+    [data-acpira-inset]:not(tr) { padding-inline: 8px !important; }
+    tr[data-acpira-inset] > :first-child { padding-inline-start: 8px !important; }
+    tr[data-acpira-inset] > :last-child { padding-inline-end: 8px !important; }
     """
     return """
     <!doctype html><html class="\(dark ? "dark" : "")"><head>

@@ -212,58 +212,85 @@ struct StartingTitle: ViewModifier {
   var aside = false
   @Environment(\.chatAgent) private var chatAgent
   @Environment(\.snapshot) private var snapshot
+  @Environment(\.motionEnabled) private var motion
   @State private var late = false
   @State private var locationOpen = false
 
+  private enum PillState: Hashable {
+    case starting
+    case location(symbol: String, engine: String)
+  }
+
+  /// Wait-to-device morph: zero bounce, matching the app's fold and composer morph pace
+  private var pillAnimation: Animation? { motion ? Motion.open : nil }
+
   func body(content: Content) -> some View {
     let starting = active && (late || snapshot)
-    let shown = !aside && (starting || location != nil)
+    let pillState: PillState? = starting
+      ? .starting
+      : location.map { .location(symbol: $0.symbol, engine: $0.engine) }
+    let shown = !aside && pillState != nil
     content
       #if os(iOS)
-      // Its own glass, the height of the bar's buttons; the shared one would draw a second capsule around it
+      // Its own glass, the height of the bar's buttons; the shared one would draw a second capsule around it.
+      // Keeping one capsule mounted lets its width morph smoothly between "Starting…" and the run-location label
+      // while the faces cross-blur inside, without tearing down the toolbar item or its glass layer.
       .bareToolbarItem(placement: .title, shown: shown) {
-        if starting {
-          HStack(spacing: Metrics.s2) {
-            Orb()
-            Text(web: t("devices.starting"), paragraph: false).lineLimit(1)
-          }
-          .textStyle(TypeScale.text3, weight: .medium)
-          .foregroundStyle(Palette.popFg2)
-          .padding(.horizontal, Metrics.pad)
-          .frame(height: Metrics.glassCtl)
-          .glassSurface(.regular, in: Capsule())
-          .fixedSize()
-          .accessibilityElement(children: .ignore)
-          .accessibilityLabel(Text(web: t("notice.connecting", ["agent": chatAgent?.name ?? agent])))
-          .accessibilityAddTraits(.updatesFrequently)
-        } else if let location {
-          Button { locationOpen.toggle() } label: {
-            HStack(spacing: Metrics.s1_5) {
-              Image(systemName: location.symbol)
-                .font(.system(size: Metrics.chevron, weight: .medium))
+        if let pillState {
+          Button {
+            if !starting { locationOpen.toggle() }
+          } label: {
+            ZStack {
+              switch pillState {
+              case .starting:
+                HStack(spacing: Metrics.s2) {
+                  Orb()
+                  Text(web: t("devices.starting"), paragraph: false).lineLimit(1)
+                }
+                .padding(.horizontal, Metrics.pad)
                 .fixedSize()
-              Text(verbatim: location.engine)
-                .lineLimit(1)
-                .truncationMode(.tail)
+                .pillFaceTransition(motion)
+              case .location(let symbol, let engine):
+                HStack(spacing: Metrics.s1_5) {
+                  Image(systemName: symbol)
+                    .font(.system(size: Metrics.chevron, weight: .medium))
+                    .fixedSize()
+                  Text(verbatim: engine)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                }
+                .id(pillState)
+                .padding(.horizontal, Metrics.s3)
+                .pillFaceTransition(motion)
+              }
             }
             .textStyle(TypeScale.text3, weight: .medium)
             .foregroundStyle(Palette.popFg2)
-            .padding(.horizontal, Metrics.s3)
             .frame(height: Metrics.glassCtl)
+            // Keep cross-blurring glyphs inside the morphing pill without clipping the glass edge or shadow
+            .clipShape(Capsule())
           }
           .buttonStyle(.plain)
-          .glassSurface(.regular.interactive(), in: Capsule())
+          .allowsHitTesting(!starting)
+          .glassSurface(starting ? .regular : .regular.interactive(), in: Capsule())
           .contentShape(Capsule())
+          .animation(pillAnimation, value: pillState)
           .accessibilityElement(children: .ignore)
-          .accessibilityLabel(Text(web: location.spoken))
+          .accessibilityLabel(Text(web: starting
+            ? t("notice.connecting", ["agent": chatAgent?.name ?? agent])
+            : (location?.spoken ?? "")))
+          .accessibilityAddTraits(starting ? .updatesFrequently : .isButton)
+          .accessibilityRemoveTraits(starting ? .isButton : .updatesFrequently)
           .popover(isPresented: $locationOpen) {
-            RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
-              {
-                locationOpen = false
-                act()
-              }
-            })
-            .presentationCompactAdaptation(.popover)
+            if let location {
+              RunLocationCard(location: location, onTakeOverLocal: onTakeOverLocal.map { act in
+                {
+                  locationOpen = false
+                  act()
+                }
+              })
+              .presentationCompactAdaptation(.popover)
+            }
           }
         }
       }
@@ -274,8 +301,19 @@ struct StartingTitle: ViewModifier {
         late = false
         guard active else { return }
         try? await Task.sleep(for: startingDelay)
-        withAnimation(Motion.ease) { late = true }
+        withAnimation(pillAnimation) { late = true }
       }
+  }
+}
+
+private extension View {
+  @ViewBuilder
+  func pillFaceTransition(_ motion: Bool) -> some View {
+    if motion {
+      transition(.blurReplace)
+    } else {
+      transition(.identity)
+    }
   }
 }
 

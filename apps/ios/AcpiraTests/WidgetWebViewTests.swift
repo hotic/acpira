@@ -47,17 +47,44 @@ import WebKit
   }
 
   @Test func webViewReportsHeightAndBlocksUnactivatedOrForgedPrompts() async throws {
-    var reported: CGFloat = 0
     var prompts: [String] = []
-    let binding = Binding(get: { reported }, set: { reported = $0 })
-    let html = WidgetDoc.build("""
+    try await withMeasuredWidget("""
       <div style="height: 48px">pick</div>
       <script>
         try { window.acpira.sendPrompt('auto'); } catch (_) {}
         window.webkit.messageHandlers.acpiraWidget.postMessage({ token: 'forged', prompt: 'forged' });
       </script>
-      """, dark: true)
-    let representable = WidgetWebView(html: html, dark: true, height: binding, onPrompt: { prompts.append($0) })
+      """, onPrompt: { prompts.append($0) }) { _, reported in
+      #expect(reported >= 48)
+      #expect(prompts.isEmpty)
+    }
+  }
+
+  @Test func flushGridRowsAlignWithTheirHeaderWithoutNarrowingTheChart() async throws {
+    try await withMeasuredWidget("""
+      <style>
+        .line { display:grid; width:100%; box-sizing:border-box; grid-template-columns:2fr 1fr 1fr; text-align:right }
+        button.line { border:0; padding:8px 1px }
+      </style>
+      <div class="line"><span>Track</span><span>Pitch</span><span>Time</span></div>
+      <button class="line"><span>A</span><span>244 Hz</span><span>2.3 s</span></button>
+      <canvas style="width:100%;height:48px"></canvas>
+      """) { web, _ in
+      let edges = try await web.evaluateJavaScript("""
+        Array.from(document.querySelectorAll('.line'), row =>
+          document.documentElement.clientWidth - row.lastElementChild.getBoundingClientRect().right
+        ).concat(document.querySelector('canvas').clientWidth, document.documentElement.scrollWidth)
+        """) as? [Double]
+      #expect(edges == [8, 8, 320, 320])
+    }
+  }
+
+  private func withMeasuredWidget(_ source: String, onPrompt: ((String) -> Void)? = nil,
+                                  check: (WKWebView, CGFloat) async throws -> Void) async throws {
+    var reported: CGFloat = 0
+    let binding = Binding(get: { reported }, set: { reported = $0 })
+    let html = WidgetDoc.build(source, dark: true)
+    let representable = WidgetWebView(html: html, dark: true, height: binding, onPrompt: onPrompt)
     let coordinator = representable.makeCoordinator()
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
@@ -68,7 +95,7 @@ import WebKit
     let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 200), configuration: config)
     let probe = NavigationProbe(coordinator: coordinator, html: html)
     web.navigationDelegate = probe
-    coordinator.onPrompt = { prompts.append($0) }
+    coordinator.onPrompt = onPrompt
 
     // Attach to the hosted app's active window so WebKit keeps a foreground assertion and runs layout / ResizeObserver
     let hostWindow = UIApplication.shared.connectedScenes
@@ -95,8 +122,7 @@ import WebKit
     }
 
     #expect(probe.failure == nil, "\(probe.failure ?? "")")
-    #expect(reported >= 48)
-    #expect(prompts.isEmpty)
+    try await check(web, reported)
   }
 
   @Test func crushedWideGridAutoScalesToFitAndTogglesBackToActualSize() async throws {

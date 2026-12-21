@@ -76,9 +76,10 @@ text-primary-foreground, text-primary, ring-ring, and text-success / text-warnin
 variables (--background, --card, --primary …) for canvas or SVG. The page background is transparent and the font is the \
 editor's. The frame already lines up with the conversation column (from about 300 px wide on phones) and grows to fit its content: \
 keep it compact (ideally under 600 px tall), leave body without outer padding or margin so cards sit flush with the \
-thread (put padding inside cards instead), make multi-column layouts responsive (e.g. `grid-cols-1 sm:grid-cols-3`), \
-size wide tables or matrices inside `overflow-x-auto` with fixed or `max-content` tracks rather than `minmax(0, 1fr)` \
-around fixed-width cells, and support tap/click alongside hover for interactive details. Forms do not submit and alerts, \
+thread (put padding inside cards instead) and make multi-column layouts responsive (e.g. `grid-cols-1 sm:grid-cols-3`). \
+On phones, leave 8px inside both edges of a table or data grid, keeping headers and rows aligned. Put wide tables or \
+matrices inside `overflow-x-auto` with fixed or `max-content` tracks rather than `minmax(0, 1fr)` around fixed-width \
+cells. Support tap/click alongside hover for interactive details. Forms do not submit and alerts, \
 dialogs and new windows are blocked.";
 
 /// The groups' part of `ask_agent`'s description: each with its members, and what one call naming it does
