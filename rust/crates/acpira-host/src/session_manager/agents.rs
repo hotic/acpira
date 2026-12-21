@@ -448,7 +448,7 @@ impl SessionManager {
     // A manual refresh also probes the CLI for the inventory's version and health.
     let probed = if fresh { Some(self.probe_controls(agent).await) } else { None };
     let commands = self.known_commands(agent).await;
-    let (controls, shapes) = if agent == SELF_AGENT_ID {
+    let (mut controls, shapes) = if agent == SELF_AGENT_ID {
       // One provider snapshot covers every model, even a never-used one or one whose levels were switched off.
       let c = self.builtin_controls(None, None);
       (c.options, Some(c.model_params))
@@ -459,6 +459,14 @@ impl SessionManager {
       };
       (options, self.model_shapes(agent))
     };
+    // A probe or newly opened CLI reports its default before the user's picks are replayed. The draft sends its
+    // displayed approval with the first prompt, so use the executing engine's current pick when it is still offered.
+    if let Some(approval) = controls.iter_mut().find(|c| c.id == crate::acp::session::access::APPROVAL)
+      && let Some(value) = self.last_settings(agent).and_then(|mut s| s.config.remove(&approval.id))
+      && approval.options.iter().any(|o| o.id == value)
+    {
+      approval.value = Some(value);
+    }
     HostMsg::Controls { agent: agent.to_owned(), controls, shapes, commands, cwd }
   }
 
@@ -830,6 +838,24 @@ mod tests {
       "commands": []
     }))
     .unwrap()
+  }
+
+  #[tokio::test]
+  async fn draft_approval_follows_the_user_pick_instead_of_the_catalog_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = test_manager(dir.path());
+    let options = serde_json::from_value(json!([{
+      "id": "approval", "name": "Approval", "category": "_permission_mode", "value": "ask",
+      "options": [{ "id": "ask", "name": "Ask" }, { "id": "full", "name": "Full access" }]
+    }])).unwrap();
+    m.state.lock().probed.insert("antigravity".into(), crate::acp::probe::probe_controls::ProbeResult { options, runtime: Default::default() });
+    for (pick, expected) in [(None, "ask"), (Some("full"), "full"), (Some("ask"), "ask"), (Some("retired"), "ask")] {
+      if let Some(value) = pick {
+        m.state.lock().prefs.last_settings.entry("antigravity".into()).or_default().config.insert("approval".into(), value.into());
+      }
+      let HostMsg::Controls { controls, .. } = m.page_controls("antigravity", false, Some("ssh://dev/work".into())).await else { panic!("expected controls") };
+      assert_eq!(controls[0].value.as_deref(), Some(expected), "draft with remembered {pick:?}");
+    }
   }
 
   #[tokio::test]

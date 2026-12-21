@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import cc.hotic.acpira.logic.TurnEdit
 import cc.hotic.acpira.model.AccountInfo
+import cc.hotic.acpira.model.ConfigControl
 import cc.hotic.acpira.model.SessionControls
 import cc.hotic.acpira.model.WireJson
 import cc.hotic.acpira.ui.Staged
@@ -65,7 +66,26 @@ class NewSessionDraft {
   var pickedAgent by mutableStateOf<String?>(null)
   /** Null follows the entry's default folder, an empty string selects a chat. */
   var pickedCwd by mutableStateOf<String?>(null)
-  val picks = mutableStateMapOf<String, SessionControls>()
+  private val picks = mutableStateMapOf<String, SessionControls>()
+  private val approvals = mutableStateMapOf<String, String>()
+
+  fun remember(key: String, controls: SessionControls, approval: String? = null) {
+    picks[key] = controls
+    if (approval != null) approvals[key] = approval
+  }
+
+  fun controls(key: String, base: SessionControls, catalog: List<ConfigControl>?): SessionControls {
+    val next = picks[key] ?: base
+    val offer = catalog?.firstOrNull { it.id == "approval" } ?: next.options.firstOrNull { it.id == "approval" } ?: return next
+    val value = approvals[key]?.takeIf { pick -> offer.options.any { it.id == pick } }
+    val approval = if (value != null) offer.copy(value = value) else offer
+    if (next.options.none { it.id == approval.id }) return next.copy(options = listOf(approval) + next.options)
+    return next.copy(options = next.options.map { if (it.id == approval.id) approval else it })
+  }
+
+  /** The initial chat may answer before the catalog: never replay an unpicked approval from a cached session. */
+  fun startControls(key: String, shown: SessionControls): SessionControls =
+    shown.copy(options = shown.options.filterNot { it.id == "approval" && it.value != approvals[key] })
 }
 
 /** One session's composer contents (apps/ios ComposerDraft) */

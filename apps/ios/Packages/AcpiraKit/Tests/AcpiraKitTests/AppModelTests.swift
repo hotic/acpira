@@ -58,6 +58,30 @@ import Testing
     #expect(m.views[id]?.queued == nil)
   }
 
+  @Test func sshDraftOnlySendsAnExplicitApprovalForItsOwnFolder() throws {
+    let base = try JSONDecoder().decode(SessionControls.self, from: Data(#"{"options":[{"id":"approval","name":"Approval","value":"ask","options":[{"id":"ask","name":"Ask"},{"id":"full","name":"Full"}]}]}"#.utf8))
+    var full = base
+    full.options[0].value = "full"
+    let cwd = "ssh://dev/work"
+    let form = NewSessionDraft(agent: "antigravity", cwd: cwd, controls: base)
+    form.remember() // A model pick while the host's approval is still in flight.
+    #expect(form.startControls.options.isEmpty)
+    form.follow(base, catalog: full.options)
+    #expect(form.session.controls.options.first?.value == "full")
+    #expect(form.startControls.options.isEmpty)
+    form.remember(approval: "full")
+    form.session.cwd = "ssh://other/work"
+    form.follow(base, catalog: base.options)
+    #expect(form.session.controls.options.first?.value == "ask" && form.startControls.options.isEmpty)
+    form.session.cwd = cwd
+    form.follow(base, catalog: base.options)
+    #expect(form.startControls.options.first?.value == "full")
+    form.session.controls = base
+    form.remember(approval: "ask")
+    form.follow(full, catalog: full.options)
+    #expect(form.startControls.options.first?.value == "ask")
+  }
+
   @Test func newSessionGoesToTheTopOfTheList() throws {
     let m = model("list")
     let id = try #require(m.newSession(agent: "grok", cwd: "/tmp/demo", controls: m.controls(for: "grok"), text: "Fix the build\nmore", attachments: []))

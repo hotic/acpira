@@ -76,7 +76,7 @@ struct NewSessionScreen: View {
         // The composer rests where the list's system bottom bar does
         DockSeat(homeInset: homeInset) {
           Composer(session: draft, text: $composer.text, staged: $composer.staged, onSend: start,
-                   onSetMode: { form.session.controls.modeId = $0; form.picks[draft.agent] = draft.controls }, onSetConfig: setConfig,
+                   onSetMode: { form.session.controls.modeId = $0; form.remember() }, onSetConfig: setConfig,
                    placeholder: t("mobile.new.placeholder"))
             .modifier(HandoffHidden(id: draft.id))
             #if os(iOS)
@@ -136,10 +136,7 @@ struct NewSessionScreen: View {
     }
     // Another folder may mean another machine (an SSH host's engine runs the agent with its own models): picks made
     // from one machine's list do not carry over to the other's
-    .onChange(of: draft.cwd) { old, new in
-      if hostControlsKey(draft.agent, old) != nil || hostControlsKey(draft.agent, new) != nil { form.picks = [:] }
-      followKnown()
-    }
+    .onChange(of: draft.cwd) { _, _ in followKnown() }
     // The composer's liquid pickers, drawn over the whole screen so every piece takes taps
     .gooLayer()
     // Under the keyboard too, behind its rounded corners (ChatScreen)
@@ -183,9 +180,7 @@ struct NewSessionScreen: View {
   /// The engine's answer for the agent and folder came or changed: it fills the draft unless something was picked
   private func followKnown() {
     model.probeUnknownControls(draft.agent, cwd: draft.cwd)
-    guard form.picks[draft.agent] == nil else { return }
-    let known = model.controls(for: draft.agent, cwd: draft.cwd)
-    if known != draft.controls { form.session.controls = known }
+    form.follow(model.controls(for: draft.agent, cwd: draft.cwd), catalog: model.knownControls(draft.agent, cwd: draft.cwd))
   }
 
   /// Another agent picked on the ring
@@ -197,7 +192,7 @@ struct NewSessionScreen: View {
   /// Another agent: its own controls (models and modes differ per CLI)
   private func follow(_ id: AgentId) {
     form.session.agent = id
-    form.session.controls = form.picks[id] ?? model.controls(for: id, cwd: draft.cwd)
+    followKnown()
   }
 
   private func setConfig(_ control: String, _ value: String) {
@@ -206,7 +201,8 @@ struct NewSessionScreen: View {
     // remembered shapes (TurnEdit.swift): a model without Fast loses the previous model's Fast, as on the desktop
     form.session.controls = editTurnConfig(draft.controls, live: draft.controls, id: control, value: value,
                                           shapes: model.shapes(for: draft.agent, cwd: draft.cwd))
-    form.picks[draft.agent] = draft.controls
+    form.remember(approval: control == "approval" ? value : nil)
+    followKnown()
   }
 
   private func restorePendingStart() {
@@ -234,7 +230,7 @@ struct NewSessionScreen: View {
       pendingStart = (prompt, attachments)
     }
     // With an engine the chat comes once the engine has made the session (AppModel+Engine.swift)
-    guard let id = model.newSession(agent: draft.agent, cwd: draft.cwd, controls: draft.controls, text: prompt, attachments: attachments) else { return }
+    guard let id = model.newSession(agent: draft.agent, cwd: draft.cwd, controls: model.live ? form.startControls : draft.controls, text: prompt, attachments: attachments) else { return }
     pendingStart = nil
     if model.path.isEmpty { model.path = [.chat(id)] } else { model.path[model.path.count - 1] = .chat(id) }
   }

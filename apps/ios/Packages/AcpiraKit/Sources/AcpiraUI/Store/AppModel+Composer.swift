@@ -26,8 +26,34 @@ final class ComposerDraft {
 final class NewSessionDraft {
   let composer = ComposerDraft()
   var session: SessionView
-  var picks: [AgentId: SessionControls] = [:]
+  private var picks: [String: SessionControls] = [:]
+  private var approvals: [String: String] = [:]
   var agentPicked = false
+
+  private var key: String { hostControlsKey(session.agent, session.cwd) ?? session.agent }
+
+  func remember(approval: String? = nil) {
+    picks[key] = session.controls
+    if let approval { approvals[key] = approval }
+  }
+
+  func follow(_ base: SessionControls, catalog: [ConfigControl]?) {
+    var next = picks[key] ?? base
+    // A kept session supplies modes and model controls; the executing engine knows which approval a new chat inherits.
+    if var approval = catalog?.first(where: { $0.id == "approval" }) ?? next.options.first(where: { $0.id == "approval" }) {
+      if let pick = approvals[key], approval.options.contains(where: { $0.id == pick }) { approval.value = pick }
+      if let i = next.options.firstIndex(where: { $0.id == approval.id }) { next.options[i] = approval }
+      else { next.options.insert(approval, at: 0) }
+    }
+    if next != session.controls { session.controls = next }
+  }
+
+  /// A cached approval shown before the host answers is never an instruction to change permissions.
+  var startControls: SessionControls {
+    var next = session.controls
+    next.options.removeAll { $0.id == "approval" && $0.value != approvals[key] }
+    return next
+  }
 
   init(agent: AgentId, cwd: String, controls: SessionControls) {
     session = SessionView(id: "draft", agent: agent, title: t("session.new"), cwd: cwd, controls: controls)

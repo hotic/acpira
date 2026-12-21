@@ -58,6 +58,7 @@ import cc.hotic.acpira.store.AppModel
 import cc.hotic.acpira.store.NewSessionDraft
 import cc.hotic.acpira.store.Screen
 import cc.hotic.acpira.store.commands
+import cc.hotic.acpira.store.hostControlsKey
 import cc.hotic.acpira.store.personas
 
 /**
@@ -121,17 +122,10 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
   LaunchedEffect(model, known, agent, cwd) { model.probeUnknownControls(agent, cwd) }
   // This page's picks, each agent its own (models and modes differ per CLI); a pick is never replaced by a later answer,
   // also after switching away and back (apps/ios NewSessionScreen `picks`)
-  val picks = draft.picks
-  // Another folder may mean another machine (an SSH host's engine runs the agent with its own models): picks made from
-  // one machine's list do not carry over to the other's
-  var pickedOn by remember { mutableStateOf(cwd) }
-  if (pickedOn != cwd) {
-    if (remoteHost(pickedOn.orEmpty()) != null || remoteHost(cwd.orEmpty()) != null) picks.clear()
-    pickedOn = cwd
-  }
+  val key = hostControlsKey(agent, cwd) ?: agent
   // The folder menu's "Add folder" is open
   var adding by remember { mutableStateOf(false) }
-  val controls = picks[agent] ?: model.controlsFor(agent, cwd)
+  val controls = draft.controls(key, model.controlsFor(agent, cwd), known)
 
   Box(Modifier.fillMaxSize()) {
   Scaffold(
@@ -172,18 +166,18 @@ fun NewSessionScreen(model: AppModel, screen: Screen.New, draft: NewSessionDraft
               if (model.live) pendingStart = Triple(model, text, staged)
               composer.text = ""
               composer.staged = emptyList()
-              model.start(agent, cwd, text, attachments, controls)
+              model.start(agent, cwd, text, attachments, if (model.live) draft.startControls(key, controls) else controls)
             }
           }
         },
         onStop = {},
-        onSetMode = { picks[agent] = controls.copy(modeId = it) },
+        onSetMode = { draft.remember(key, controls.copy(modeId = it)) },
         onSetConfig = { id, value ->
           // No session answers set_config_option here, so a model pick brings that model's own parameters and a
           // sidekick pick its level select from the remembered shapes (logic/TurnEdit.kt): a model without Fast loses
           // the previous model's Fast
           if (controls.options.any { it.id == id }) {
-            picks[agent] = editTurnConfig(controls, controls, id, value, model.newSessionShapes(agent, cwd))
+            draft.remember(key, editTurnConfig(controls, controls, id, value, model.newSessionShapes(agent, cwd)), value.takeIf { id == "approval" })
           }
         },
         onToast = model::showToast,
