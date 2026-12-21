@@ -40,9 +40,9 @@ pub use self::notices::{RetryReport, RetryText, apply_goal, apply_session_failur
 pub use self::tasks::{
   apply_async_task, async_task_live, disconnect_async_tasks, find_tool, find_tool_mut, has_live_async_task, set_stop_requested,
 };
-use self::tasks::{link_async_task, settled_before, time_tool_at, tool_at};
+use self::tasks::{link_async_task, settled_before, time_tool_at};
 pub use self::tool_call::{empty_tool, permission_tool_update};
-use self::tool_call::{merge_tool, time_tool, tool_block};
+use self::tool_call::{merge_tool_at, time_tool, tool_block};
 pub use self::tool_kind::{READ_SESSION_VERB, SEARCH_SESSIONS_VERB, SHOW_IMAGE_VERB, WAKEUP_VERBS};
 pub(crate) use self::tool_kind::{acpira_tool_candidates, mcp_tool_args};
 pub use self::tool_target::command_from_raw;
@@ -383,12 +383,11 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       // (`settled_before`), so the call gets its own row here and its updates find that row first
       let loc = match find_tool(&s.turns, &id).filter(|&loc| !settled_before(&s.turns, loc, i)) {
         Some(loc) => {
-          let NormalizeState { turns, ctx, .. } = s;
-          merge_tool(tool_at(turns, loc), u, Some(ctx));
+          merge_tool_at(s, loc, u);
           loc
         }
         None => {
-          let block = tool_block(u, Some(&mut s.ctx));
+          let block = tool_block(u, s, i);
           let t = agent(s, i);
           t.blocks.push(AgentBlock::ToolCall(block));
           (i, t.blocks.len() - 1)
@@ -403,8 +402,7 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
       let id = str_of(u, "toolCallId").unwrap_or("").to_owned();
       let loc = match find_tool(&s.turns, &id) {
         Some(loc) => {
-          let NormalizeState { turns, ctx, .. } = s;
-          if !merge_tool(tool_at(turns, loc), u, Some(ctx)) {
+          if !merge_tool_at(s, loc, u) {
             return false;
           }
           loc
@@ -419,7 +417,7 @@ fn apply_update_kind(s: &mut NormalizeState, u: &Value) -> bool {
               seed.insert(k.into(), v.clone());
             }
           }
-          let block = tool_block(&Value::Object(seed), Some(&mut s.ctx));
+          let block = tool_block(&Value::Object(seed), s, i);
           seal(s, i);
           let t = agent(s, i);
           t.blocks.push(AgentBlock::ToolCall(block));

@@ -71,11 +71,16 @@ fn block_by_task(turns: &[Turn], task_id: &str) -> Option<(usize, usize)> {
   clippy::unreachable,
   reason = "every locator comes from find_tool / block_by_task on the same turns, which only point at tool rows"
 )]
-pub(super) fn tool_at(turns: &mut [Turn], (ti, bi): (usize, usize)) -> &mut ToolCallBlock {
-  match &mut turns[ti].as_agent_mut().expect("agent turn").blocks[bi] {
-    AgentBlock::ToolCall(tc) => tc,
+pub(super) fn tool_with_siblings(turns: &mut [Turn], (ti, bi): (usize, usize)) -> (&mut ToolCallBlock, [&[AgentBlock]; 2]) {
+  let (before, rest) = turns[ti].as_agent_mut().expect("agent turn").blocks.split_at_mut(bi);
+  match rest.split_first_mut() {
+    Some((AgentBlock::ToolCall(tc), after)) => (tc, [before, after]),
     _ => unreachable!("locator points at a tool call"),
   }
+}
+
+pub(super) fn tool_at(turns: &mut [Turn], loc: (usize, usize)) -> &mut ToolCallBlock {
+  tool_with_siblings(turns, loc).0
 }
 
 pub fn find_tool(turns: &[Turn], id: &str) -> Option<(usize, usize)> {

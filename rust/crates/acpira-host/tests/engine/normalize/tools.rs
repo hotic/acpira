@@ -315,6 +315,32 @@ fn a_skill_load_is_one_row_naming_the_skill_whichever_agent_ran_it() {
 }
 
 #[test]
+fn skill_rereads_keep_the_command_or_read_range() {
+  let mut s = state();
+  let path = "/repo/.agents/skills/design/SKILL.md";
+  let excerpt = format!("sed -n '71,145p' {path}");
+  let cat = format!("cat {path}");
+  let command = |id: &str, cmd: &str| json!({ "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute", "status": "completed",
+    "rawInput": { "CommandLine": cmd }, "content": [{ "type": "content", "content": { "type": "text", "text": "instructions" } }] });
+  // Looking up a later section is not a load, even before the first full read.
+  apply(&mut s, command("excerpt", &excerpt));
+  expect_match(block(&s, 0, 0), json!({ "kind": "execute", "target": excerpt }));
+  apply(&mut s, command("first", &cat));
+  expect_match(block(&s, 0, 1), json!({ "verbKey": "verb.skill", "target": "design" }));
+  apply(&mut s, command("again", &cat));
+  expect_match(block(&s, 0, 2), json!({ "kind": "execute", "target": cat, "content": { "text": "instructions" } }));
+  apply(&mut s, json!({ "sessionUpdate": "tool_call_update", "toolCallId": "read", "kind": "read", "rawInput": { "path": path, "offset": 71, "limit": 75 } }));
+  expect_match(block(&s, 0, 3), json!({ "kind": "read", "readRange": { "start": 71, "end": 145 } }));
+  // A second explicit Skill invocation really did run. A new turn can infer its own first load.
+  apply(&mut s, json!({ "sessionUpdate": "tool_call", "toolCallId": "explicit", "title": "Skill design", "kind": "read" }));
+  expect_match(block(&s, 0, 4), json!({ "verbKey": "verb.skill", "target": "design" }));
+  end_turn(&mut s, TurnStop::EndTurn);
+  s.turns.push(turn(json!({ "role": "user", "text": "next" })));
+  apply(&mut s, command("next", &cat));
+  expect_match(block(&s, 2, 0), json!({ "verbKey": "verb.skill", "target": "design" }));
+}
+
+#[test]
 fn the_host_session_tools_name_what_they_read_in_every_adapter_naming() {
   let mut s = state();
   // claude-agent-acp: mcp__acpira__read_session with the arguments as rawInput; a vscode link is stored canonical

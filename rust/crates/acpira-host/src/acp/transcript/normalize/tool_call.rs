@@ -84,7 +84,7 @@ fn kind_field(u: &Value) -> Option<ToolKind> {
   str_of(u, "kind").filter(|k| !k.is_empty()).and_then(ToolKind::parse)
 }
 
-pub fn tool_block(tc: &Value, ctx: Option<&mut ToolCtx>) -> ToolCallBlock {
+pub(super) fn tool_block(tc: &Value, state: &mut super::NormalizeState, turn: usize) -> ToolCallBlock {
   let kind = kind_field(tc).unwrap_or(ToolKind::Other);
   let mut b = ToolCallBlock {
     kind,
@@ -92,7 +92,8 @@ pub fn tool_block(tc: &Value, ctx: Option<&mut ToolCtx>) -> ToolCallBlock {
     status: str_of(tc, "status").and_then(ToolStatus::parse).unwrap_or(ToolStatus::Pending),
     ..empty_tool(str_of(tc, "toolCallId").unwrap_or("").to_owned())
   };
-  merge_tool(&mut b, tc, ctx);
+  let rows = state.turns[turn].as_agent().map_or(&[][..], |t| t.blocks.as_slice());
+  merge_tool(&mut b, tc, Some(&mut state.ctx), [rows, &[]]);
   b
 }
 
@@ -164,9 +165,14 @@ fn format_mcp_input(raw: Option<&Map<String, Value>>) -> Option<String> {
   Some(slice16(&pretty(&Value::Object(cleaned)), TOOL_OUTPUT_MAX))
 }
 
+pub(super) fn merge_tool_at(s: &mut super::NormalizeState, loc: (usize, usize), u: &Value) -> bool {
+  let (tool, siblings) = super::tasks::tool_with_siblings(&mut s.turns, loc);
+  merge_tool(tool, u, Some(&mut s.ctx), siblings)
+}
+
 /// Fields of tool_call and tool_call_update are all optional; overwrite only the ones provided.
 /// Returns `false` for pure terminal output chunks that were completely discarded by `TOOL_OUTPUT_MAX`.
-pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx>) -> bool {
+fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx>, siblings: [&[AgentBlock]; 2]) -> bool {
   let meta = u.get("_meta").and_then(Value::as_object);
   // Fast-path pure terminal output delta chunks on an already-classified execute row: skips all title/verb/MCP regexes.
   if b.kind == ToolKind::Execute
@@ -631,7 +637,7 @@ pub fn merge_tool(b: &mut ToolCallBlock, u: &Value, mut ctx: Option<&mut ToolCtx
   // A skill load is one row naming the skill, its SKILL.md as the location: the receipt ("Launching skill: …") or the
   // instructions it printed are for the model. A failure keeps its message. Re-applied on every packet, since a later
   // `kind` or command would otherwise turn the row back into a read or a shell command
-  if let Some(skill) = skill_load(b, meta, title, raw) {
+  if let Some(skill) = skill_load(b, meta, title, raw, siblings) {
     set_verb(b, SKILL_VERB);
     b.kind = ToolKind::Other;
     b.target = skill.name.or(skill_before);
@@ -736,12 +742,12 @@ mod tests {
     assert!(merge_tool(
       &mut b,
       &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "terminal_id": "t1", "data": "hello " } } }),
-      None,
+      None, [&[], &[]],
     ));
     assert!(merge_tool(
       &mut b,
       &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "terminal_id": "t1", "data": "world" } } }),
-      None,
+      None, [&[], &[]],
     ));
     assert_eq!(b.content, Some(ToolContent::Text { text: "hello world".into() }));
 
@@ -752,7 +758,7 @@ mod tests {
     assert!(!merge_tool(
       &mut b,
       &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "😀tail" } } }),
-      None,
+      None, [&[], &[]],
     ), "a delta fully clipped by TOOL_OUTPUT_MAX leaves the block unchanged");
     assert_eq!(b.content, Some(ToolContent::Text { text: slice16(&(wide + "tail"), TOOL_OUTPUT_MAX) }));
 
@@ -761,13 +767,13 @@ mod tests {
     assert!(!merge_tool(
       &mut b,
       &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "more" } } }),
-      None,
+      None, [&[], &[]],
     ));
     b.content = Some(ToolContent::Text { text: "中".repeat(TOOL_OUTPUT_MAX) });
     assert!(!merge_tool(
       &mut b,
       &json!({ "sessionUpdate": "tool_call_update", "toolCallId": "tc1", "_meta": { "terminal_output_delta": { "data": "更多" } } }),
-      None,
+      None, [&[], &[]],
     ));
   }
 }
