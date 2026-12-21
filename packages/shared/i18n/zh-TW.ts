@@ -831,8 +831,8 @@ export const zhTW = {
   'host.droidStandardExhausted': 'Factory Standard 額度已用完，{model} 暫時無法使用。已阻止自動切換至 {core}，可切換其他模型繼續。',
   'host.droidStandardExhaustedUntil': 'Factory Standard 額度已用完，{model} 將於 {at} 恢復。已阻止自動切換至 {core}，可切換其他模型繼續。',
   'host.emptyResponse': 'CLI 已結束請求，但沒有返回回覆或錯誤詳情（ACP: end_turn）。可重試或檢視 CLI 日誌。',
-  'host.agentMcpSkipped': '{agent} 啟動不了 MCP 伺服器 {name}（{reason}），這一輪因此中止。本工作階段之後會跳過它，正在重建連線：點重試即可繼續。修好伺服器後新建工作階段可恢復使用。',
   'host.antigravityMissingQuestion': 'Antigravity 表示要提問，卻在送出問題前結束了回覆。',
+  'host.agentMcpSkipped': '{agent} 啟動不了 MCP 伺服器 {name}（{reason}），這一輪因此中止。本工作階段之後會跳過它，正在重建連線：點重試即可繼續。修好伺服器後新建工作階段可恢復使用。',
   'host.agentMcpFailed': '{agent} 啟動不了 MCP 伺服器 {name}（{reason}），只要它還在設定裡，每一輪都會中止。它來自 {agent} 自己的 MCP 設定（~/.gemini/config/mcp_config.json）：在那裡修好或移除，再新建工作階段。',
   'host.regionUnsupported': 'Google 拒絕了請求：目前網路出口所在地區不支援 Gemini API（User location is not supported）。登入本身沒問題，換到受支援地區的網路或代理出口後重試。',
   'host.cannotResume': '這個 agent 恢復不了舊工作階段，只能看歷史',
@@ -2395,6 +2395,6 @@ export const zhTW = {
   'storage.kind.pluginFiles.desc': '已解除安裝的外掛，以及啟用中的外掛不再用到的版本',
   'storage.kind.pluginData': '已解除安裝外掛的資料',
   'storage.kind.pluginData.desc': '已解除安裝外掛存下的內容；重新安裝時會用上',
-} satisfies LocaleDict;
   'storage.kind.tempFiles': '暫存檔案',
   'storage.kind.tempFiles.desc': '超過 24 小時未使用的內建 Agent 命令暫存目錄，需要時會自動重建',
+} satisfies LocaleDict;

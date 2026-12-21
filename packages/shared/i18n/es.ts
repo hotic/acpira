@@ -816,8 +816,8 @@ export const es = {
   'host.droidStandardExhausted': 'El uso Standard de Factory se ha agotado ({model} no disponible). Se bloqueó el cambio automático a {core}; elige otro modelo para continuar.',
   'host.droidStandardExhaustedUntil': 'El uso Standard de Factory se ha agotado ({model} no disponible hasta {at}). Se bloqueó el cambio automático a {core}; elige otro modelo para continuar.',
   'host.emptyResponse': 'El CLI terminó la solicitud sin respuesta ni detalles del error (ACP: end_turn). Reintenta o revisa los registros del CLI.',
-  'host.agentMcpSkipped': '{agent} no pudo iniciar el servidor MCP {name} ({reason}) y detuvo el turno. A partir de ahora queda fuera de esta sesión y la conexión se está rehaciendo sin él: pulsa Reintentar para continuar. Corrige el servidor y empieza una sesión nueva para volver a usarlo.',
   'host.antigravityMissingQuestion': 'Antigravity anunció una pregunta, pero terminó la respuesta sin formularla.',
+  'host.agentMcpSkipped': '{agent} no pudo iniciar el servidor MCP {name} ({reason}) y detuvo el turno. A partir de ahora queda fuera de esta sesión y la conexión se está rehaciendo sin él: pulsa Reintentar para continuar. Corrige el servidor y empieza una sesión nueva para volver a usarlo.',
   'host.agentMcpFailed': '{agent} no pudo iniciar el servidor MCP {name} ({reason}) y detiene cada turno mientras siga configurado. Procede de la propia configuración MCP de {agent} (~/.gemini/config/mcp_config.json): corrígelo o quítalo allí y empieza una sesión nueva.',
   'host.regionUnsupported': 'Google rechazó la solicitud: la región desde la que se conecta esta red no es compatible con la API de Gemini (User location is not supported). El inicio de sesión está bien; cambia a una red o salida de proxy de una región compatible y vuelve a intentarlo.',
   'host.cannotResume': 'Este agente no puede reanudar sesiones antiguas; el historial es de solo lectura',
@@ -2366,6 +2366,6 @@ export const es = {
   'storage.kind.pluginFiles.desc': 'Plugins desinstalados y versiones que ningún plugin activo usa',
   'storage.kind.pluginData': 'Datos de plugins desinstalados',
   'storage.kind.pluginData.desc': 'Lo que guardaron los plugins desinstalados; reinstalar uno lo recupera',
-} satisfies LocaleDict;
   'storage.kind.tempFiles': 'Archivos temporales',
   'storage.kind.tempFiles.desc': 'Carpetas temporales de comandos del agente integrado inactivas más de 24 horas; se vuelven a crear si hace falta',
+} satisfies LocaleDict;

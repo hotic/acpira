@@ -818,8 +818,8 @@ export const de = {
   'host.droidStandardExhausted': 'Das Factory-Standard-Kontingent ist erschöpft ({model} nicht verfügbar). Automatischer Wechsel zu {core} blockiert; wählen Sie ein anderes Modell, um fortzufahren.',
   'host.droidStandardExhaustedUntil': 'Das Factory-Standard-Kontingent ist erschöpft ({model} bis {at} nicht verfügbar). Automatischer Wechsel zu {core} blockiert; wählen Sie ein anderes Modell, um fortzufahren.',
   'host.emptyResponse': 'Das CLI hat die Anfrage ohne Antwort und ohne Fehlerdetails beendet (ACP: end_turn). Erneut versuchen oder die CLI-Logs prüfen.',
-  'host.agentMcpSkipped': '{agent} konnte den MCP-Server {name} nicht starten ({reason}) und hat den Durchlauf gestoppt. Er bleibt ab jetzt aus dieser Sitzung heraus, und die Verbindung wird ohne ihn neu aufgebaut: Wiederholen, um fortzufahren. Server reparieren und eine neue Sitzung starten, um ihn wieder zu nutzen.',
   'host.antigravityMissingQuestion': 'Antigravity hat eine Frage angekündigt, die Antwort aber beendet, bevor die Frage gestellt wurde.',
+  'host.agentMcpSkipped': '{agent} konnte den MCP-Server {name} nicht starten ({reason}) und hat den Durchlauf gestoppt. Er bleibt ab jetzt aus dieser Sitzung heraus, und die Verbindung wird ohne ihn neu aufgebaut: Wiederholen, um fortzufahren. Server reparieren und eine neue Sitzung starten, um ihn wieder zu nutzen.',
   'host.agentMcpFailed': '{agent} konnte den MCP-Server {name} nicht starten ({reason}) und stoppt jeden Durchlauf, solange er konfiguriert ist. Er stammt aus der eigenen MCP-Konfiguration von {agent} (~/.gemini/config/mcp_config.json): dort reparieren oder entfernen, dann eine neue Sitzung starten.',
   'host.regionUnsupported': 'Google hat die Anfrage abgelehnt: Die Region, aus der sich dieses Netzwerk verbindet, wird für die Gemini-API nicht unterstützt (User location is not supported). Die Anmeldung ist in Ordnung; zu einem Netzwerk oder Proxy-Ausgang in einer unterstützten Region wechseln und erneut versuchen.',
   'host.cannotResume': 'Dieser Agent kann alte Sitzungen nicht fortsetzen; der Verlauf ist schreibgeschützt',
@@ -2363,6 +2363,6 @@ export const de = {
   'storage.kind.pluginFiles.desc': 'Deinstallierte Plugins und Versionen, die kein aktives Plugin nutzt',
   'storage.kind.pluginData': 'Daten deinstallierter Plugins',
   'storage.kind.pluginData.desc': 'Was deinstallierte Plugins gespeichert haben; eine Neuinstallation findet es wieder',
-} satisfies LocaleDict;
   'storage.kind.tempFiles': 'Temporäre Dateien',
   'storage.kind.tempFiles.desc': 'Über 24 Stunden ungenutzte Temp-Ordner von Befehlen des integrierten Agenten; werden bei Bedarf neu angelegt',
+} satisfies LocaleDict;
