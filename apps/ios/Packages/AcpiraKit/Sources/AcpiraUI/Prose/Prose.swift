@@ -196,6 +196,8 @@ public struct StreamProse: View {
   @Environment(\.quietEntrance) private var quiet
   @Environment(\.rowEnter) private var rowEnter
   @Environment(\.scrollGesture) private var gesture
+  @Environment(\.snapshot) private var snapshot
+  @Environment(\.hostedTranscript) private var hosted
   @State private var pacer: StreamPacer?
   @State private var parse = StreamParse()
   // A long-lived pacing task must freeze the currently mounted tail, not its initial snapshot.
@@ -257,6 +259,14 @@ public struct StreamProse: View {
         let layout = ReplyParses.shared(markdown)
         if layout.slices.isEmpty {
           Prose(blocks: adjusted(layout.blocks), tone: tone, blockIdOffset: blockIdOffset)
+        } else if snapshot || hosted {
+          // Hosted collection cells and full-length snapshots have no enclosing SwiftUI scroll view: a nested
+          // LazyVStack there replaces estimated heights unpredictably during measurement.
+          VStack(alignment: .leading, spacing: Metrics.gap) {
+            ForEach(layout.slices.indices, id: \.self) { i in
+              Prose(slice: layout.slices[i], tone: tone)
+            }
+          }
         } else {
           LazyVStack(alignment: .leading, spacing: Metrics.gap) {
             ForEach(layout.slices.indices, id: \.self) { i in
@@ -739,9 +749,12 @@ struct CodeSurface: View {
         SyntaxHighlighter.shared.tokenize(text, language: l, theme: theme).map { Colored(text: text, language: l, theme: theme, lines: $0, at: .now) }
       } : nil)
     Scroller(.horizontal) {
+      // A custom TextRenderer allocates a texture as wide as the longest unwrapped line; if allocation fails,
+      // the whole block draws blank inside a live scroll view. Keep the mono metrics with native drawing.
       Text(usable == nil ? CJKWidth.attributed(text, size: WebType.mono.size, paragraph: false)
            : codeSource(text, tokenized: usable?.text, lines: usable?.lines, size: WebType.mono.size))
-        .textStyle(WebType.mono)
+        .inlineFont(WebType.mono)
+        .lineBox(WebType.mono)
         .foregroundStyle(Palette.fg1)
         .fixedSize()
         .selectableText(text, style: WebType.mono)

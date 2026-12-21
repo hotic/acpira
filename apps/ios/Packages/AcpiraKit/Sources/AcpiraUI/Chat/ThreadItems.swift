@@ -55,6 +55,10 @@ struct ThreadItem: Equatable {
     /// The active streaming tail (plus closing status / permissions / action row) of a split live turn
     case liveTail(LiveTailPayload)
     case queue([QueuedPrompt], steer: Bool)
+    /// Subagent inspector footer rows: loading indicator, result caption, and disconnected note
+    case subagentLoading
+    case subagentResultHeader
+    case subagentDisconnected
   }
 
   /// Stable across pushes: prompt and agent rows by their turn's index, the returns by their exchange's. Every index a
@@ -77,6 +81,10 @@ struct ThreadItem: Equatable {
 
   /// The spinner row's id (`Kind.earlier`)
   static let earlierID = "e"
+  /// Stable ids for the subagent inspector's trailing rows
+  static let subagentLoadingID = "sl"
+  static let subagentResultHeaderID = "sr.h"
+  static let subagentDisconnectedID = "sd"
 }
 
 /// The thread's rows in order, with the spacing ThreadContent's stacked sections had: a prompt card, then its replies a
@@ -374,6 +382,23 @@ struct ThreadItemView: View {
       }
       .padding(.horizontal, Metrics.pad)
       .padding(.top, WebMetrics.msgGap)
+    case .subagentLoading:
+      // Led by the Orb and labelled like a working turn's head, which takes its place once the turns arrive
+      Row { Orb() } content: { RowLabel(t("subagents.loading"), shimmer: true) }
+        .textStyle(WebType.text2)
+        .padding(.horizontal, Metrics.pad)
+    case .subagentResultHeader:
+      Text(web: t("subagents.result"))
+        .textStyle(WebType.text3)
+        .foregroundStyle(Palette.fg3)
+        .padding(.horizontal, Metrics.pad)
+    case .subagentDisconnected:
+      Row { LeadIcon(.unplug) } content: {
+        Text(web: t("subagents.disconnectedNote")).foregroundStyle(Palette.fg3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      .textStyle(WebType.text2)
+      .padding(.horizontal, Metrics.pad)
     }
   }
 }
@@ -426,7 +451,9 @@ enum CatchUpTransition: Equatable {
       return oRun != nRun || oCut != nCut || nTurn.blocks.count < oTurn.blocks.count
     case let (.liveTail(o), .liveTail(n)):
       return o.running != n.running || n.tailMarkdown.utf8.count < o.tailMarkdown.utf8.count
-    case (.user, .user), (.earlier, .earlier), (.replyPiece, .replyPiece), (.returns, .returns), (.queue, .queue):
+    case (.user, .user), (.earlier, .earlier), (.replyPiece, .replyPiece), (.returns, .returns), (.queue, .queue),
+         (.subagentLoading, .subagentLoading), (.subagentResultHeader, .subagentResultHeader),
+         (.subagentDisconnected, .subagentDisconnected):
       return false
     default:
       return true

@@ -802,11 +802,232 @@ import UIKit
     #expect(abs(view.distanceToEnd - 24) <= 0.5)
   }
 
+  /// A settled tall row whose top sits off-screen above can grow when it finishes measuring as the reader scrolls up
+  /// into it. UIKit shifts contentOffset to hold its visible bottom steady; `keepOnScreen` must not undo that shift
+  /// back to the off-screen top (which jumped the viewport up by the full growth).
+  @Test func selfSizingTallRowAboveKeepsVisibleBottomInPlace() async throws {
+    let bigTable = """
+    | Col A | Col B | Col C | Col D |
+    | --- | --- | --- | --- |
+    """ + "\n" + (0..<40).map { "| Row \($0) | `src/file_\($0).swift:\($0)` | Some long explanation text here with **bold** and `code_\($0)` | Value \($0 * 10) |" }.joined(separator: "\n")
+    let bigCode = "```swift\n" + (0..<120).map { "let variable\($0) = \"some fairly long line of Swift code number \($0) to test wrapping and height\"" }.joined(separator: "\n") + "\n```"
+    let bigProse = (0..<6).map { i in "### Section \(i)\n\n" + String(repeating: "多行中文段落内容测试 \(i)。", count: 8) }.joined(separator: "\n\n")
+    var session = SessionView(id: "tall-above", agent: "claude", title: "Unread", cwd: "/repo", status: .ready)
+    session.turns = [
+      .user(UserTurn(text: "Q0")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: bigCode))], stop: .end_turn)),
+      .user(UserTurn(text: "Q1")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: bigTable))], stop: .end_turn)),
+      .user(UserTurn(text: "Q2")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: bigProse))], stop: .end_turn)),
+      .user(UserTurn(text: "Q3")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Short final reply."))], stop: .end_turn)),
+    ]
+    session.earlier = ViewEarlier(turns: 5, blocks: 0)
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                      heightDimension: .estimated(TranscriptCollectionView.estimatedRowHeight))
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+    let section = NSCollectionLayoutSection(group: group)
+    section.contentInsets = NSDirectionalEdgeInsets(top: Metrics.padY, leading: 0, bottom: WebMetrics.msgGap, trailing: 0)
+    let view = TranscriptCollectionView(frame: CGRect(x: 0, y: 0, width: 402, height: 874),
+                                        collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
+    view.contentInsetAdjustmentBehavior = .never
+    let control = TranscriptControl()
+    let splits = LiveReplySplits()
+    let coordinator = TranscriptCollection.Coordinator(control: control)
+    coordinator.connect(view)
+    control.view = view
+    control.updateViewport(CGRect(x: 0, y: 110, width: 402, height: 644), animated: false)
+    var env = EnvironmentValues()
+    env.applyThread(session, quiet: true)
+    env.hostedTranscript = true
+    env.motionEnabled = false
+    let controller = UIViewController()
+    controller.view.addSubview(view)
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+    coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
+                       earlier: session.earlier, environment: env, in: view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    view.layoutIfNeeded()
+
+    let u9Path = try #require(view.readerIndexPath?("u9"))
+    let u9Before = try #require(view.collectionViewLayout.layoutAttributesForItem(at: u9Path)).frame
+    coordinator.scrollViewWillBeginDragging(view)
+    // Bring the bottom of the tall unmeasured table (a8) just inside the top of bounds.
+    let targetOffset = u9Before.minY - 34
+    view.contentOffset.y = targetOffset
+    coordinator.scrollViewDidScroll(view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(50))
+    view.layoutIfNeeded()
+
+    let a8Path = try #require(view.readerIndexPath?("a8"))
+    let a8After = try #require(view.collectionViewLayout.layoutAttributesForItem(at: a8Path)).frame
+    let u9After = try #require(view.collectionViewLayout.layoutAttributesForItem(at: u9Path)).frame
+    #expect(a8After.height > 4000)
+    #expect(abs((u9After.minY - view.contentOffset.y) - 34) <= 1)
+  }
+
+  /// When earlier blocks land on a cut turn split by `ReplyPieces`, new pieces are inserted below its head row.
+  /// Anchoring on that head row pushes later visible turns down (jumping the viewport up); prefer the first visible
+  /// row after the cut turn, and map from the tail when only the cut turn itself is on screen.
+  @Test(arguments: [false, true]) func earlierBlocksOnSplitCutTurnKeepReaderInPlace(onlyCutTurnVisible: Bool) async throws {
+    let block = { (n: Int) in AgentBlock.text(TextBlock(markdown: "Paragraph \(n): " + String(repeating: "这是一段被截断的历史回复内容。", count: 12))) }
+    var session = SessionView(id: "cut-split-\(onlyCutTurnVisible)", agent: "claude", title: "Cut", cwd: "/repo", status: .ready)
+    let tailTurns: [Turn] = onlyCutTurnVisible ? [
+      .user(UserTurn(text: "Follow up")),
+      .agent(AgentTurn(blocks: (0..<6).map(block), stop: .end_turn)),
+    ] : [
+      .user(UserTurn(text: "Follow up")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Short unread reply."))], stop: .end_turn)),
+    ]
+    session.turns = [.agent(AgentTurn(blocks: (10..<14).map(block), stop: .end_turn))] + tailTurns
+    session.earlier = ViewEarlier(turns: 2, blocks: 10)
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                      heightDimension: .estimated(TranscriptCollectionView.estimatedRowHeight))
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+    let section = NSCollectionLayoutSection(group: group)
+    section.contentInsets = NSDirectionalEdgeInsets(top: Metrics.padY, leading: 0, bottom: WebMetrics.msgGap, trailing: 0)
+    let view = TranscriptCollectionView(frame: CGRect(x: 0, y: 0, width: 402, height: 874),
+                                        collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
+    view.contentInsetAdjustmentBehavior = .never
+    let control = TranscriptControl()
+    let splits = LiveReplySplits()
+    let coordinator = TranscriptCollection.Coordinator(control: control)
+    coordinator.connect(view)
+    control.view = view
+    control.updateViewport(CGRect(x: 0, y: 110, width: 402, height: 644), animated: false)
+    var env = EnvironmentValues()
+    env.applyThread(session, quiet: true)
+    env.hostedTranscript = true
+    env.motionEnabled = false
+    let controller = UIViewController()
+    controller.view.addSubview(view)
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+
+    coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
+                       earlier: session.earlier, environment: env, in: view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    view.layoutIfNeeded()
+
+    func screenFrame(_ id: String) throws -> CGRect {
+      let path = try #require(view.readerIndexPath?(id))
+      return try #require(view.collectionViewLayout.layoutAttributesForItem(at: path)).frame.offsetBy(dx: 0, dy: -view.contentOffset.y)
+    }
+
+    view.maintainsBottomAnchor = false
+    let anchorID = onlyCutTurnVisible ? "a2" : "u3"
+    if onlyCutTurnVisible {
+      let a21Path = try #require(view.readerIndexPath?("a2.1"))
+      let a21Frame = try #require(view.collectionViewLayout.layoutAttributesForItem(at: a21Path)).frame
+      view.contentOffset.y = a21Frame.minY - 500
+      view.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(100))
+      view.layoutIfNeeded()
+    } else {
+      view.contentOffset.y -= 80
+      view.layoutIfNeeded()
+    }
+    let before = try screenFrame(anchorID)
+    if onlyCutTurnVisible {
+      #expect(try screenFrame("u3").minY > view.bounds.height)
+    }
+
+    guard case .agent(var firstTurn) = session.turns[0] else { Issue.record("expected cut agent turn"); return }
+    firstTurn.blocks = (2..<10).map(block) + firstTurn.blocks
+    session.turns[0] = .agent(firstTurn)
+    session.earlier = ViewEarlier(turns: 2, blocks: 2)
+    coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
+                       earlier: session.earlier, environment: env, in: view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(200))
+    view.layoutIfNeeded()
+
+    let afterID = onlyCutTurnVisible ? "a2.4" : "u3"
+    let after = try screenFrame(afterID)
+    #expect(abs(after.maxY - before.maxY) <= 1)
+  }
+
   private final class SingleRow: NSObject, UICollectionViewDataSource {
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int { 1 }
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
       collectionView.dequeueReusableCell(withReuseIdentifier: "row", for: indexPath)
     }
+  }
+}
+
+@MainActor @Suite(.serialized) struct TranscriptEditFollowTests {
+  /// Editing a sent prompt replaces it at the same positional `u<index>` row id with a new `UserTurn.id`. Even when
+  /// the reader was scrolled up, submitting the edit must re-arm bottom follow so the edited message stays visible.
+  @Test func editingAPromptWhileScrolledUpReArmsBottomFollow() async throws {
+    func prompt(_ id: String, _ text: String, edited: Bool = false) -> Turn {
+      var u = UserTurn(text: text)
+      u.id = id
+      u.edited = edited
+      return .user(u)
+    }
+    let longReply = (0..<24).map { "Earlier paragraph \($0) with enough text to push the transcript well past one viewport." }.joined(separator: "\n\n")
+    var session = SessionView(id: UUID().uuidString, agent: "claude", title: "", cwd: "", status: .ready)
+    session.turns = [
+      prompt("u0", "First prompt"),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: longReply))], stop: .end_turn)),
+      prompt("u2", "Second prompt"),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: "Second reply"))], stop: .end_turn)),
+    ]
+
+    let size = NSCollectionLayoutSize(widthDimension: .fractionalWidth(1),
+                                      heightDimension: .estimated(TranscriptCollectionView.estimatedRowHeight))
+    let group = NSCollectionLayoutGroup.vertical(layoutSize: size, subitems: [NSCollectionLayoutItem(layoutSize: size)])
+    let section = NSCollectionLayoutSection(group: group)
+    let view = TranscriptCollectionView(frame: CGRect(x: 0, y: 0, width: 402, height: 700),
+                                        collectionViewLayout: UICollectionViewCompositionalLayout(section: section))
+    view.contentInsetAdjustmentBehavior = .never
+    let control = TranscriptControl()
+    let splits = LiveReplySplits()
+    let coordinator = TranscriptCollection.Coordinator(control: control)
+    coordinator.connect(view)
+    control.view = view
+    var env = EnvironmentValues()
+    env.applyThread(session, quiet: true)
+    env.hostedTranscript = true
+    env.motionEnabled = false
+    let controller = UIViewController()
+    controller.view.addSubview(view)
+    let window = UIWindow(frame: view.frame)
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+
+    coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
+                       environment: env, in: view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+    view.layoutIfNeeded()
+
+    view.maintainsBottomAnchor = false
+    view.contentOffset.y = 0
+    view.layoutIfNeeded()
+    #expect(!view.maintainsBottomAnchor)
+
+    session.running = true
+    session.turns[2] = prompt("u2-edited", "Edited second prompt", edited: true)
+    session.turns[3] = .agent(AgentTurn(blocks: []))
+    coordinator.update(items: threadItems(session, wholeTurns: splits.note(session), liveSplits: splits),
+                       environment: env, in: view)
+    view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+    view.layoutIfNeeded()
+
+    #expect(view.maintainsBottomAnchor)
+    #expect(view.distanceToEnd <= 2)
   }
 }
 #endif

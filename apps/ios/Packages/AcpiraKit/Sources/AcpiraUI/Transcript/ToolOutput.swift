@@ -526,7 +526,10 @@ struct DiffBlockView: View {
             .fixedSize()
             .padding(.trailing, Metrics.pad)
         }
-        .textStyle(WebType.codeOutput)
+        // A custom TextRenderer allocates a texture as wide as the unwrapped diff line; if allocation fails,
+        // the code column blanks while the short gutter stays visible. Keep the mono metrics with native drawing.
+        .inlineFont(WebType.codeOutput)
+        .lineBox(WebType.codeOutput)
         .fixedSize(horizontal: true, vertical: false)
         Group {
           if measureWidth {

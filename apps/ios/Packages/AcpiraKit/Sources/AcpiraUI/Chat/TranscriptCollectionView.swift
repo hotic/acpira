@@ -106,6 +106,7 @@ class TranscriptCollectionView: UICollectionView {
   var onFollowChange: ((Bool) -> Void)?
   var readerItemID: ((IndexPath) -> String?)?
   var readerIndexPath: ((String) -> IndexPath?)?
+  var readerItemLive: ((IndexPath) -> Bool)?
   /// Glides follow streamed output; without motion the end snaps
   var motion = true
   /// The safe area's frame in the window. The view spans the bars and docks around it, and how far it reaches past it
@@ -204,6 +205,7 @@ class TranscriptCollectionView: UICollectionView {
     stopBottomGlide()
     maintainsBottomAnchor = true
     settleAtBottom()
+    lastLaidOutGeometry = viewportGeometry
   }
 
   /// Dissolves the transcript layer in place when a foreground or reconnect catch-up jumps far or reshapes rows.
@@ -423,6 +425,7 @@ class TranscriptCollectionView: UICollectionView {
     let indexPath: IndexPath
     let minYInViewport: CGFloat
     let maxYInViewport: CGFloat
+    var isLive = false
   }
 
   /// The rows are taller than the room: there is somewhere to scroll
@@ -470,16 +473,16 @@ class TranscriptCollectionView: UICollectionView {
   /// The first visible row the reader has seen measured, from the cells' last frames (asking the layout here would
   /// apply pending size changes before they can be measured against). A row still at its estimated height is skipped:
   /// scrolling up it grows as it is first measured, and the rows below it are what the reader is looking at
-  func firstVisibleItem(skipping skipped: String? = nil) -> VisibleItem? {
+  func firstVisibleItem(skipping shouldSkip: ((String) -> Bool)? = nil) -> VisibleItem? {
     var first: (IndexPath, CGRect)?
     for cell in visibleCells where cell.frame.intersects(bounds) && abs(cell.frame.height - Self.estimatedRowHeight) > 0.5 {
       guard let indexPath = indexPath(for: cell) else { continue }
-      if skipped != nil, readerItemID?(indexPath) == skipped { continue }
+      if let shouldSkip, let id = readerItemID?(indexPath), shouldSkip(id) { continue }
       if first.map({ indexPath < $0.0 }) ?? true { first = (indexPath, cell.frame) }
     }
     guard let (indexPath, frame) = first else { return nil }
     return VisibleItem(itemID: readerItemID?(indexPath), indexPath: indexPath, minYInViewport: frame.minY - contentOffset.y,
-                       maxYInViewport: frame.maxY - contentOffset.y)
+                       maxYInViewport: frame.maxY - contentOffset.y, isLive: readerItemLive?(indexPath) ?? false)
   }
 
   /// An earlier part of the session went in above `item`: its end stays where the reader saw it. Unlike `keepOnScreen`
@@ -506,6 +509,15 @@ class TranscriptCollectionView: UICollectionView {
   private func restoreEnd(_ item: VisibleItem) {
     guard let indexPath = item.itemID.map({ readerIndexPath?($0) }) ?? item.indexPath,
           let attributes = collectionViewLayout.layoutAttributesForItem(at: indexPath) else { return }
+    // When a settled tall row's top sits off-screen above and its bottom is in view, UIKit's self-sizing shifts
+    // contentOffset so that bottom edge stays put (e.g. a table or code block finishing measurement as you scroll
+    // up into it). Re-pinning the off-screen top would undo that shift and jump the viewport up into the row.
+    // Rows growing at their bottom (a fold opening downward or a live streaming reply) still keep their top.
+    if !item.isLive, item.minYInViewport < 0, item.maxYInViewport <= bounds.height,
+       abs((attributes.frame.maxY - contentOffset.y) - item.maxYInViewport) <= 1,
+       abs((attributes.frame.minY - contentOffset.y) - item.minYInViewport) > 1 {
+      return
+    }
     let geometry = viewportGeometry
     let target = min(max(attributes.frame.maxY - item.maxYInViewport, -geometry.topInset), geometry.bottomOffset)
     guard abs(contentOffset.y - target) > 0.5 else { return }
@@ -522,6 +534,15 @@ class TranscriptCollectionView: UICollectionView {
     // A removed row has nothing to keep in place
     guard let indexPath = item.itemID.map({ readerIndexPath?($0) }) ?? item.indexPath,
           let attributes = collectionViewLayout.layoutAttributesForItem(at: indexPath) else { return }
+    // When a settled tall row's top sits off-screen above and its bottom is in view, UIKit's self-sizing shifts
+    // contentOffset so that bottom edge stays put (e.g. a table or code block finishing measurement as you scroll
+    // up into it). Re-pinning the off-screen top would undo that shift and jump the viewport up into the row.
+    // Rows growing at their bottom (a fold opening downward or a live streaming reply) still keep their top.
+    if !item.isLive, item.minYInViewport < 0, item.maxYInViewport <= bounds.height,
+       abs((attributes.frame.maxY - contentOffset.y) - item.maxYInViewport) <= 1,
+       abs((attributes.frame.minY - contentOffset.y) - item.minYInViewport) > 1 {
+      return
+    }
     let geometry = viewportGeometry
     // A closing process can remove more than a viewport. Never restore beyond the new end: UIKit clamps that offset
     // on the next pass, so keeping the old gap made the two restorations bounce the thread back and forth.

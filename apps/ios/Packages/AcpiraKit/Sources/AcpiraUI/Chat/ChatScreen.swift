@@ -37,9 +37,27 @@ struct ChatScreen: View {
   @Environment(\.pairing) private var pairing
 
   var body: some View {
-    Group {
-      if let session = model.views[id] {
-        screen(session)
+    let session = model.views[id]
+    let summary = model.summary(id)
+    let agent = session.map { $0.remoteAuth?.agent ?? model.agent($0.agent) } ?? summary.map { model.agent($0.agent) }
+    let sent = model.outgoing[id] ?? []
+    let held = session.map { heldPrompt($0, outgoing: sent) }
+    let computer = connectedComputer(pairing: pairing, id: model.computer)
+    let cwd = session?.cwd ?? summary?.cwd ?? ""
+    let agentId = session?.agent ?? summary?.agent ?? ""
+    let remoteRun = session != nil ? session?.remoteAuth != nil : summary?.remoteRun == true
+    let location = agentId.isEmpty
+      ? nil
+      : RunLocation.resolve(cwd: cwd, remoteRun: remoteRun, agent: agentId,
+                            agents: model.agents, computer: computer, runDevice: session?.runDevice)
+    let barActions = headerActions(session, agent: agent, location: location)
+    // Keep the bar and run-location pill mounted from the first frame of push (even while the transcript loads from a
+    // summary) so the trailing capsule never materializes later and shoves the `.title` pill sideways mid-layout.
+    // Use a concrete ZStack (not Group): Group distributes .toolbar modifiers to each branch child, so switching from
+    // the loading placeholder to the thread tore down and remounted both the title pill and the trailing bar capsule.
+    ZStack {
+      if let session, let agent, let held {
+        screen(session, agent: agent, summary: summary, sent: sent, held: held)
       } else {
         // The list arrives before the transcript, which can take a while over a paired link. There is no byte
         // progress on this wire, so keep an indeterminate indicator until the session itself arrives, or the
@@ -63,36 +81,25 @@ struct ChatScreen: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Palette.bg0.ignoresSafeArea())
-        .navigationTitle("")
-        .navigationBarTitleDisplayModeInline()
-        .backWithoutTitle()
       }
     }
+    .modifier(StartingTitle(active: held.map { $0.status == .starting && !$0.running } ?? false,
+                            agent: held?.agent ?? agentId, location: location,
+                            onTakeOverLocal: barActions.takeOverLocal, aside: picking))
+    .modifier(SystemChatBar(pinned: summary?.pinned == true, unread: summary.map(isUnread) ?? false,
+                            archived: summary?.archived == true, aside: picking, actions: barActions))
+    .environment(\.chatAgent, agent)
     // Coming on screen, pushed or popped back to, switches the engine's view to this session
     .onAppear { model.open(id) }
     .onDisappear { model.parkDraft(id) }
   }
 
-  private func screen(_ session: SessionView) -> some View {
-    // A host-run session carries its executing engine's public account metadata, even when its list is empty.
-    let agent = session.remoteAuth?.agent ?? model.agent(session.agent)
-    let summary = model.summary(id)
-    let pinned = summary?.pinned == true
+  private func screen(_ session: SessionView, agent: AgentInfo, summary: SessionSummary?,
+                      sent: [Outgoing], held: SessionView) -> some View {
     // The unsent prompt and attachments live in the app model, so leaving the chat and coming back keeps them
     let draft = model.draft(for: id)
-    // A prompt the session itself holds back (starting, replaying remembered controls) shows as sent (HeldPrompt.swift)
-    // and so does the phone's own prompt still on its way to the engine; its working row says which stage holds it
-    let sent = model.outgoing[id] ?? []
-    let held = heldPrompt(session, outgoing: sent)
     let bindings = draftMemo("\(memoKey):\(ObjectIdentifier(draft).hashValue)") { DraftBindings(draft) }
-    let computer = connectedComputer(pairing: pairing, id: model.computer)
-    let location = RunLocation.resolve(cwd: session.cwd, remoteRun: session.remoteAuth != nil, agent: session.agent,
-                                       agents: model.agents, computer: computer, runDevice: session.runDevice)
-    let barActions = headerActions(session, agent, location)
     return Thread(session: held)
-      .modifier(StartingTitle(active: held.status == .starting && !held.running,
-                              agent: held.agent, location: location,
-                              onTakeOverLocal: barActions.takeOverLocal, aside: picking))
       .environment(\.liveStage, heldStage(session, outgoing: sent, agent: agent.name))
       // An inset reserves scroll clearance without clipping the transcript at the composer's rectangular top edge.
       // Messages pass behind the glass and remain visible beside its rounded corners, as under the navigation bar.
@@ -141,13 +148,10 @@ struct ChatScreen: View {
     .onPreferenceChange(ComposerPickerKey.self) { now in
       withAnimation(motion ? now ? .easeOut(duration: Motion.durOpen) : Motion.gooDimOut : nil) { picking = now }
     }
-    .modifier(SystemChatBar(pinned: pinned, unread: summary.map(isUnread) ?? false, archived: summary?.archived == true,
-                            aside: picking, actions: barActions))
     // Under the keyboard too: its rounded corners show the page's ground, not the hosting view's black (a colour's own
     // background ignores the container's safe area only)
     .background(Palette.bg0.ignoresSafeArea())
     .environment(\.agentAccent, Palette.accent(for: session.agent))
-    .environment(\.chatAgent, agent)
     // A view carried over from the wire before stays syncing until this wire sends the session again
     .environment(\.syncing, syncing || !model.shown(id))
     .environment(\.sessionActions, actionsMemo(memoKey) { sessionActions })
@@ -185,8 +189,24 @@ struct ChatScreen: View {
 
   private func helpers(_ session: SessionView) -> [SubagentSummary] { (session.subagents ?? []).filter { !isSidekick($0) } }
 
-  private func headerActions(_ session: SessionView, _ agent: AgentInfo, _ location: RunLocation?) -> HeaderActions {
+  private func headerActions(_ session: SessionView?, agent: AgentInfo?, location: RunLocation?) -> HeaderActions {
     var actions = headerMemo(memoKey) { headerClosures }
+    guard let session, let agent else {
+      actions.account = nil
+      actions.takeOverLocal = nil
+      actions.subagents = nil
+      actions.changes = nil
+      actions.fork = nil
+      actions.terminal = nil
+      actions.delete = nil
+      actions.move = nil
+      actions.addFolder = nil
+      actions.exportJSON = false
+      actions.projects = model.projects
+      actions.sections = model.sections
+      actions.projectMeta = model.projectMeta
+      return actions
+    }
     // The sidekick's rounds are the lead's own relay, not subagents: they neither offer the graph nor count in it
     let helpers = helpers(session)
     if session.runDevice != nil || !hasAccountMenu(agent) { actions.account = nil }
@@ -201,7 +221,6 @@ struct ChatScreen: View {
     let canFork = (session.earlier != nil && model.supportsForkLatest) || lastForkableTurn(in: session) != nil
     if canFork {
       actions.forkAgents = forkTargets(model.agents, current: session.agent)
-      actions.forkCurrent = session.agent
     } else {
       actions.fork = nil
     }
@@ -221,8 +240,13 @@ struct ChatScreen: View {
     HeaderActions(
       back: { if !model.path.isEmpty { model.path.removeLast() } },
       new: {
-        guard let session = model.views[id] else { return }
-        model.push(.new(agent: session.agent, cwd: model.projectOf(session.cwd)))
+        if let session = model.views[id] {
+          model.push(.new(agent: session.agent, cwd: model.projectOf(session.cwd)))
+        } else if let summary = model.summary(id) {
+          model.push(.new(agent: summary.agent, cwd: model.projectOf(summary.cwd)))
+        } else {
+          model.push(.new(agent: nil, cwd: nil))
+        }
       },
       account: { accountOpen = true },
       takeOverLocal: { model.takeOverLocal(id) },
@@ -233,7 +257,7 @@ struct ChatScreen: View {
         model.setArchived(id, archived)
         if archived && !model.path.isEmpty { model.path.removeLast() }
       },
-      rename: { renaming = true },
+      rename: { if model.views[id] != nil { renaming = true } },
       fork: { model.fork(id, agent: $0) },
       export: { model.export(id, format: $0) },
       terminal: { if let cwd = model.views[id]?.cwd { model.openTerminal(cwd) } },
@@ -312,7 +336,6 @@ struct HeaderActions {
   /// Fork from the session's last forkable reply; nil when not offered
   var fork: ((AgentId) -> Void)?
   var forkAgents: [AgentInfo] = []
-  var forkCurrent: AgentId = ""
   var export: (ExportFormat) -> Void = { _ in }
   /// JSON export is offered: it is built from the view the phone holds, which a list row's session may not have, and
   /// which holds only the tail of a long session until the thread loaded the rest (`SessionView.earlier`)

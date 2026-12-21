@@ -301,6 +301,10 @@ struct TranscriptCollection: UIViewRepresentable {
       }
       view.readerItemID = { [weak self] in self?.dataSource?.itemIdentifier(for: $0) }
       view.readerIndexPath = { [weak self] in self?.dataSource?.indexPath(for: $0) }
+      view.readerItemLive = { [weak self] in
+        guard let id = self?.dataSource?.itemIdentifier(for: $0), let item = self?.items[id] else { return false }
+        return item.isLiveRow
+      }
       view.onFollowChange = { [weak self] in self?.control.following.set($0) }
       // One shared double-tap recognizer to mount native range selection on demand
       let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
@@ -318,6 +322,13 @@ struct TranscriptCollection: UIViewRepresentable {
       view.addGestureRecognizer(tap)
       // One shared UIContextMenuInteraction replaces per-paragraph SwiftUI `.contextMenu` modifiers
       view.addInteraction(UIContextMenuInteraction(delegate: self))
+    }
+
+    /// Semantic identity of a user prompt row (`UserTurn.id`, falling back to positional row id) so in-place edits
+    /// whose `u<index>` row id stays unchanged still register as a new prompt
+    private static func promptKey(of row: ThreadItem) -> String? {
+      guard case .user(let turn, _, _, _) = row.kind else { return nil }
+      return turn.id ?? row.id
     }
 
     /// A pass lays out new and removed rows and reconfigures the rows whose data changed, plus visible rows only when
@@ -346,8 +357,13 @@ struct TranscriptCollection: UIViewRepresentable {
         : [:]
       // The view starts elsewhere than it did: an earlier part landed ahead of the rows (or the engine opened the
       // session at its tail again)
+      let previousEarlier = earlier
       let moved = !ids.isEmpty && window != earlier
       earlier = window
+      let initial = ids.isEmpty
+      let promptKey = rows.last { $0.id.hasPrefix("u") }.flatMap(Self.promptKey(of:))
+      let promptExisted = promptKey != nil && promptKey != lastPromptID
+        && items.values.contains { Self.promptKey(of: $0) == promptKey }
       var refresh: Set<String> = envChanged
         ? Set(view.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) })
         : []
@@ -355,18 +371,21 @@ struct TranscriptCollection: UIViewRepresentable {
         if items[row.id] != row { refresh.insert(row.id) }
         items[row.id] = row
       }
-      let initial = ids.isEmpty
-      let promptID = rows.last { $0.id.hasPrefix("u") }?.id
+      let settledLoading = old.contains(ThreadItem.subagentLoadingID) && !next.contains(ThreadItem.subagentLoadingID)
+        && view.maintainsBottomAnchor && !view.readerMoving
       let nowQueued: Int = if case .queue(let q, _) = rows.last?.kind { q.count } else { 0 }
-      // A newly sent or queued user prompt brings the reader back to the tail (useBottomFollow.ts `lastPrompt`),
+      // A newly sent, edited, or queued user prompt brings the reader back to the tail (useBottomFollow.ts `lastPrompt`),
       // including after tapping a widget button higher up; automatic goal turns carry no `u` row and stay put
-      let sentNow = !initial && ((promptID != nil && promptID != lastPromptID && !old.contains(promptID!)) || nowQueued > queuedCount)
-      lastPromptID = promptID
+      let sentNow = !initial
+        && ((promptKey != nil && promptKey != lastPromptID && !promptExisted && !(moved && lastPromptID == nil))
+            || nowQueued > queuedCount)
+      lastPromptID = promptKey
       queuedCount = nowQueued
       if sentNow {
         view.releaseReaderAnchor()
         view.maintainsBottomAnchor = true
       }
+      let oldIDs = ids
       let structure = next != ids
       if structure {
         for id in old.subtracting(next) {
@@ -390,12 +409,43 @@ struct TranscriptCollection: UIViewRepresentable {
       // follow's job. An earlier part goes in above what the reader sees: new rows, and earlier blocks at the head of
       // the turn the view was cut in, which grows upwards. So that pass holds a row by its end, mid-gesture too (the
       // reader is usually scrolling up when it lands), and never by the spinner the part goes in under
-      var visible = initial || sentNow ? nil : view.firstVisibleItem(skipping: moved ? ThreadItem.earlierID : nil)
+      var visible: TranscriptCollectionView.VisibleItem?
+      if !initial, !sentNow, !settledLoading {
+        if moved, let cut = previousEarlier, cut.blocks > 0 {
+          let cutHead = "a\(cut.turns)"
+          let cutPrefix = cutHead + "."
+          let isCutRow: (String) -> Bool = { $0 == cutHead || $0.hasPrefix(cutPrefix) }
+          // Earlier blocks prepended to a cut turn can re-slice it and push new pieces below its head row, so prefer
+          // anchoring on the first visible row after that turn; when only the cut turn is visible, map from the end
+          // of its old row slice to the end of its new one.
+          if let stable = view.firstVisibleItem(skipping: { $0 == ThreadItem.earlierID || isCutRow($0) }) {
+            visible = stable
+          } else if let inside = view.firstVisibleItem(skipping: { $0 == ThreadItem.earlierID }) {
+            let oldCutIDs = oldIDs.filter(isCutRow)
+            let newCutIDs = next.filter(isCutRow)
+            if let id = inside.itemID, let oldIdx = oldCutIDs.firstIndex(of: id) {
+              let newIdx = newCutIDs.count - 1 - (oldCutIDs.count - 1 - oldIdx)
+              if newCutIDs.indices.contains(newIdx) {
+                visible = TranscriptCollectionView.VisibleItem(
+                  itemID: newCutIDs[newIdx], indexPath: inside.indexPath,
+                  minYInViewport: inside.minYInViewport, maxYInViewport: inside.maxYInViewport, isLive: inside.isLive)
+              } else {
+                visible = inside
+              }
+            } else {
+              visible = inside
+            }
+          }
+        } else {
+          visible = view.firstVisibleItem(skipping: moved ? { $0 == ThreadItem.earlierID } : nil)
+        }
+      }
       // When a newly frozen row is promoted directly above the live tail that currently anchors the viewport, remap
       // the anchor to that frozen row (whose top sits at the old live tail's top) so reading stays pixel-stable
       if let remap = anchorRemap, let v = visible, v.itemID == remap.from, items[remap.to] != nil {
         visible = TranscriptCollectionView.VisibleItem(itemID: remap.to, indexPath: v.indexPath,
-                                                       minYInViewport: v.minYInViewport, maxYInViewport: v.maxYInViewport)
+                                                       minYInViewport: v.minYInViewport, maxYInViewport: v.maxYInViewport,
+                                                       isLive: v.isLive)
       }
       // The new rows already own the frozen prefix. Measure the shortened tail in the same pass, before follow
       // counts that prefix twice and treats the probe's later correction as a closing process.
@@ -405,6 +455,17 @@ struct TranscriptCollection: UIViewRepresentable {
         cell.contentView.setNeedsLayout()
         cell.contentView.layoutIfNeeded()
         CellSizeProbe.remeasure(cell, in: view)
+      }
+      if settledLoading {
+        // The subagent inspector's initial loading row just gave way to the loaded transcript while following: settle
+        // directly at the measured bottom in this pass so multi-round histories do not flash their opening task first.
+        view.suppressAutoFollow = true
+        dataSource.apply(snapshot, animatingDifferences: false)
+        measureSplitTail()
+        view.layoutIfNeeded()
+        view.suppressAutoFollow = false
+        view.snapToBottomSettled()
+        return
       }
       if isCatchUp, !view.readerMoving {
         let wasBottom = view.maintainsBottomAnchor
@@ -556,10 +617,11 @@ struct TranscriptCollection: UIViewRepresentable {
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-      guard !environment.subagentTranscript, let view = collectionView else { return nil }
+      guard let view = collectionView else { return nil }
       guard let hit = hitRow(at: location) else { return nil }
       // While native range selection is active on this row, leave gestures to `SelectionTextView`
       if interactiveRowID == hit.id { return nil }
+      let readOnly = environment.subagentTranscript
       let pressed = pressedLink(at: location, in: view)
       let link = pressed?.link
       let paths = link?.pathActions(cwd: environment.threadCwd, openURL: environment.openURL) ?? []
@@ -609,9 +671,11 @@ struct TranscriptCollection: UIViewRepresentable {
           }
           items.append(UIMenu(title: link.absoluteString, options: .displayInline, children: [openSystem, copyLink]))
         }
-        items.append(UIAction(title: t("quote.add"), image: UIImage(systemName: "text.quote")) { _ in
-          quoteAction(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
-        })
+        if !readOnly {
+          items.append(UIAction(title: t("quote.add"), image: UIImage(systemName: "text.quote")) { _ in
+            quoteAction(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
+          })
+        }
         if paths.isEmpty {
           items.append(UIAction(title: t("common.copy"), image: UIImage(systemName: "doc.on.doc")) { _ in
             UIPasteboardBridge.copy(link?.label ?? QuoteText.forAction(entry.quoteBlock, entry.fenceCopySource))
@@ -924,6 +988,16 @@ private extension ThreadItem {
     }
   }
 
+  /// Whether this row is still actively streaming at its tail.
+  var isLiveRow: Bool {
+    switch kind {
+    case .agent(_, _, _, let running, _, _, _, _, _, _): running
+    case .liveTail(let payload): payload.running
+    case .earlier, .user, .returns, .replyPiece, .queue,
+         .subagentLoading, .subagentResultHeader, .subagentDisconnected: false
+    }
+  }
+
   /// Whether this row can resize without a matching cell invalidation.
   var needsSizeProbe: Bool {
     switch kind {
@@ -941,7 +1015,8 @@ private extension ThreadItem {
         // resizing mid-reveal and centre the growing content, moving even the rows above the tapped heading.
         return true
       }
-    case .earlier, .user, .returns, .queue:
+    case .earlier, .user, .returns, .queue,
+         .subagentLoading, .subagentResultHeader, .subagentDisconnected:
       return false
     }
   }
