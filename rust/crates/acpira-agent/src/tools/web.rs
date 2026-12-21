@@ -520,7 +520,7 @@ fn search_jina(key: &str, query: &str, count: usize) -> Result<String, String> {
     .map_err(|e| e.to_string())?;
   let status = res.status();
   let text = res.body_mut().with_config().limit(MAX_BYTES).read_to_string().map_err(|e| e.to_string())?;
-  if status == 401 || status == 403 {
+  if status == 401 {
     return Err(format!("the key was refused (HTTP {status})"));
   }
   if !status.is_success() {
@@ -543,7 +543,7 @@ fn search_deepseek(ds: &DeepSeekSearch, query: &str, count: usize) -> Result<Str
     .map_err(|e| e.to_string())?;
   let status = res.status();
   let text = res.body_mut().with_config().limit(MAX_BYTES).read_to_string().map_err(|e| e.to_string())?;
-  if status == 401 || status == 403 {
+  if status == 401 {
     return Err(format!("the key was refused (HTTP {status})"));
   }
   if !status.is_success() {

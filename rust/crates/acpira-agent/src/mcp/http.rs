@@ -154,8 +154,10 @@ impl Http {
     if !status.is_success() {
       let text = res.body_mut().with_config().limit(64 * 1024).read_to_string().unwrap_or_default();
       let detail = crate::llm::error_message(&text);
-      return Err(Failure::Other(if status == 401 || status == 403 {
+      return Err(Failure::Other(if status == 401 {
         format!("HTTP {status}: the server refused the credentials ({detail})")
+      } else if detail.is_empty() {
+        format!("HTTP {status}")
       } else {
         format!("HTTP {status}: {detail}")
       }));
