@@ -622,7 +622,6 @@ private fun TurnActions(
             AppMenuItem(
               target.name,
               onClick = { forkMenu = false; actions.fork(index, target.id) },
-              checked = target.id == currentAgent,
               enabled = target.available != false,
               icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
             )

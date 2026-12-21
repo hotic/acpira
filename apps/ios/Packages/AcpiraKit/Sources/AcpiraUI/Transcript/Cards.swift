@@ -605,8 +605,9 @@ struct TurnActions: View {
     return PopupMenu {
       Section(t("turn.fork")) {
         ForEach(targets) { target in
-          // The check identifies the source. Tapping it also forks, onto the same agent.
-          Toggle(isOn: Binding(get: { target.id == current }, set: { _ in sessionActions.fork(index, target.id) })) {
+          Button {
+            sessionActions.fork(index, target.id)
+          } label: {
             Label {
               Text(verbatim: target.name)
               if target.available == false { Text(verbatim: t("agent.notInstalled")) }

@@ -117,10 +117,9 @@ struct NativeSessionMenu: View {
     if let fork = actions.fork {
       let targets = actions.forkAgents
       if targets.count > 1 {
-        let current = actions.forkCurrent
         edit.append(.menu(t("session.fork"), "arrow.triangle.branch") {
           targets.map { target in
-            .agent(target, selected: target.id == current) { fork(target.id) }
+            .agent(target) { fork(target.id) }
           }
         })
       } else if let only = targets.first {

@@ -480,7 +480,6 @@ struct SessionListScreen: View {
         rename: { renaming = s },
         fork: canFork ? { agent in model.fork(s.id, agent: agent) { show(.chat($0)) } } : nil,
         forkAgents: canFork ? forkTargets(model.agents, current: s.agent) : [],
-        forkCurrent: s.agent,
         export: { model.export(s.id, format: $0) },
         exportJSON: model.holdsWholeView(s.id),
         copy: { kind in Task { await model.copy(s.id, kind) } },

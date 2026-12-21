@@ -260,7 +260,6 @@ export struct SessionMenu {
         subtitle: agent.available === false ? t('agent.notInstalled') : undefined,
         agent: agent.id,
         agentName: agent.name,
-        checked: agent.id === this.forkAgent(),
         selectable: agent.available !== false,
         tag: `menu.fork.${agent.id}`,
         onTap: () => this.pick(() => this.model.chat.forkSession(this.sessionId, agent.id))

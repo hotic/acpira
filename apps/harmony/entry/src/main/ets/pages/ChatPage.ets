@@ -704,7 +704,7 @@ export struct ChatPage {
       MenuCaption({ title: t('common.agent') })
       ForEach(this.forkAgentTargets(), (agent: AgentInfo) => {
         MenuRow({
-          text: agent.name, agent: agent.id, agentName: agent.name, checked: agent.id === this.currentForkAgent(),
+          text: agent.name, agent: agent.id, agentName: agent.name,
           selectable: agent.available !== false,
           onTap: () => {
             this.forkOpen = false;

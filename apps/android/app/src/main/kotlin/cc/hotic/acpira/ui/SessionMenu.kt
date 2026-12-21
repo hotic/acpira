@@ -181,7 +181,6 @@ fun SessionMenu(
             target.name,
             subtitle = if (target.available == false) t("agent.notInstalled") else null,
             onClick = { pick { model.fork(id, agent = target.id, fromList = chat == null) } },
-            checked = target.id == sessionAgent,
             enabled = target.available != false,
             icon = { VendorMark(target.id, target.name, if (target.available == false) Palette.fg3 else Palette.fg2, size = Metrics.iconCtl, fit = true) },
             modifier = Modifier.testTag("menu.fork.${target.id}"),

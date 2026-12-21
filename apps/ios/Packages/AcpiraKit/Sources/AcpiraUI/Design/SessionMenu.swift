@@ -8,7 +8,7 @@ import UIKit
 enum SessionMenuEntry {
   case action(String, String, subtitle: String? = nil, destructive: Bool = false, disabled: Bool = false, perform: () -> Void)
   case choice(String, String, selected: Bool, perform: () -> Void)
-  case agent(AgentInfo, selected: Bool, perform: () -> Void)
+  case agent(AgentInfo, perform: () -> Void)
   case folders([String], picker: NativeProjectMenu, showHost: Bool = false)
   case section([Self])
   case menu(String, String, disabled: Bool = false, children: () -> [Self])
@@ -27,9 +27,8 @@ struct SessionMenuItems: View {
           .disabled(disabled)
       case let .choice(title, symbol, selected, perform):
         Toggle(isOn: Binding(get: { selected }, set: { if $0 { perform() } })) { MenuLabel(title, symbol: symbol) }
-      case let .agent(target, selected, perform):
-        // The check identifies the source. Tapping it also forks, onto the same agent.
-        Toggle(isOn: Binding(get: { selected }, set: { _ in perform() })) {
+      case let .agent(target, perform):
+        Button(action: perform) {
           Label {
             Text(verbatim: target.name)
             if target.available == false { Text(verbatim: t("agent.notInstalled")) }
@@ -98,13 +97,12 @@ extension SessionMenuEntry {
     case let .choice(title, symbol, selected, perform):
       return UIAction(title: title, image: UIImage(systemName: symbol),
                       state: selected ? .on : .off) { _ in if !selected { perform() } }
-    case let .agent(target, selected, perform):
+    case let .agent(target, perform):
       let scale = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.screen.scale }.first ?? 2
       return UIAction(title: target.name,
                       subtitle: target.available == false ? t("agent.notInstalled") : nil,
                       image: MenuSymbols.agentUIImage(target, scale: scale),
-                      attributes: target.available == false ? .disabled : [],
-                      state: selected ? .on : .off) { _ in perform() }
+                      attributes: target.available == false ? .disabled : []) { _ in perform() }
     case let .folders(paths, picker, showHost):
       let selected = NativeProjectMenu.projectOf(picker.cwd, meta: picker.projectMeta)
       return UIMenu(options: .displayInline, children: paths.map { folder in
