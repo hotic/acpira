@@ -16,9 +16,10 @@ use crate::llm::{self, Item, LlmError, Part, Request, StopReason, ToolSpec, Usag
 /// changed when a definition does, not only a name: an MCP server's relisting after `tools/list_changed` (acpira's
 /// `ask_agent` when the roster is edited) keeps the names and rewrites a description and an enum
 pub(super) fn log_view(session: &Session, s: &Setup, request: &Request) {
+  let prompt_digest = if request.system == s.system { s.prompt.2.clone() } else { crate::prompt::digest(&request.system) };
   let view = json!({
     "model": s.pick,
-    "prompt": { "variant": s.prompt.0, "version": s.prompt.1, "digest": s.prompt.2 },
+    "prompt": { "variant": s.prompt.0, "version": s.prompt.1, "digest": prompt_digest },
     "tools": request.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
     "toolsDigest": tools_digest(&request.tools),
     "fast": request.fast.to_state(),
@@ -253,8 +254,17 @@ pub(super) fn max_tokens(model: &ProviderModel) -> Option<u64> {
 /// A failed call as the turn's error text
 pub(super) fn describe(source: &str, e: &LlmError) -> String {
   match e {
-    LlmError::Http { status: 401 | 403, message, .. } => format!("{source} rejected the API key ({message}). Check the key in Acpira's settings."),
-    LlmError::Http { status: 404, message, .. } => format!("{source}: not found ({message}). Check the base URL and the model id."),
+    // 401 is an authentication failure; 403 can also mean permissions, WAF blocks or upstream concurrency locks
+    LlmError::Http { status: 401, message, .. } => {
+      let detail = if message.is_empty() { "HTTP 401" } else { message.as_str() };
+      format!("{source} rejected the API key ({detail}). Check the key in Acpira's settings.")
+    }
+    LlmError::Http { status: 403, message, .. } if message.is_empty() => format!("{source} refused the request (HTTP 403)."),
+    LlmError::Http { status: 403, message, .. } => format!("{source} refused the request (HTTP 403: {message})."),
+    LlmError::Http { status: 404, message, .. } => {
+      let detail = if message.is_empty() { "HTTP 404" } else { message.as_str() };
+      format!("{source}: not found ({detail}). Check the base URL and the model id.")
+    }
     other => format!("{source}: {other}"),
   }
 }

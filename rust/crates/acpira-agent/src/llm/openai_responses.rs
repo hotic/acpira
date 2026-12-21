@@ -1,9 +1,12 @@
 //! OpenAI Responses, streamed: the format Codex speaks, and the one that carries a reasoning model's thinking from one
 //! step to the next. Requests are stateless (`store: false`); each step's output items (encrypted reasoning, messages,
 //! function calls) are kept as `Native` blocks and replayed unchanged to the same endpoint and model, so the model
-//! does not reason its way back to where it was. Function tools go out with `strict: false` (Responses defaults to
-//! strict schemas, which refuse optional parameters) and parallel calls on. Wire shapes checked against a gateway
-//! serving gpt-6.1-sol, swe-2 and gemini-3.8-flash on 2026-10-11
+//! does not reason its way back to where it was. For GPT-6.2+ models, the system prompt goes in a leading `developer`
+//! message inside `input` rather than top-level `instructions` (OpenAI appends top-level `instructions` after `input`,
+//! outside the prompt cache boundary, billing it uncached on every call); older models and third-party Responses
+//! gateways keep top-level `instructions` for compatibility. Function tools go out with `strict: false` (Responses
+//! defaults to strict schemas, which refuse optional parameters) and parallel calls on. Wire shapes checked against a
+//! gateway serving gpt-6.1-sol, swe-2 and gemini-3.8-flash on 2026-10-11
 
 use std::collections::BTreeMap;
 use std::io::BufReader;
@@ -22,9 +25,35 @@ pub fn origin(url: &str, model: &str) -> String {
   format!("{url} {model}")
 }
 
+/// Whether this model puts top-level `instructions` outside the prompt cache on Responses (GPT-6.2+), so reusable
+/// system instructions must go in a leading `developer` message inside `input`. Older models and third-party Responses
+/// gateways keep top-level `instructions` so endpoints that reject `developer` or require `instructions` stay working
+fn uses_developer_system(model: &str) -> bool {
+  fn digits(s: &str) -> Option<(u32, &str)> {
+    let n = s.bytes().take_while(u8::is_ascii_digit).count();
+    (n > 0).then(|| s.get(..n)?.parse::<u32>().ok().zip(s.get(n..))).flatten()
+  }
+  let bare = model.rsplit('/').next().unwrap_or(model).to_ascii_lowercase();
+  let Some((_, rest)) = bare.split_once("gpt-") else { return false };
+  let Some((major, after)) = digits(rest) else { return false };
+  if major > 6 {
+    return true;
+  }
+  if major < 6 {
+    return false;
+  }
+  // Match `gpt-6.2`, `gpt-6-2`, `gpt-6.3-astra`, `gpt-6-3-sol`, etc. (not date stamps like `gpt-6-2026-10-01`)
+  let Some(tail) = after.strip_prefix('.').or_else(|| after.strip_prefix('-')) else { return false };
+  matches!(digits(tail), Some((minor, _)) if (2..100).contains(&minor))
+}
+
 /// The request body for the endpoint at `origin`
 pub fn body(req: &Request, origin: &str) -> Value {
+  let developer_system = uses_developer_system(&req.model);
   let mut input: Vec<Value> = vec![];
+  if developer_system && !req.system.is_empty() {
+    input.push(json!({ "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": req.system }] }));
+  }
   let mut pending: Vec<Value> = vec![];
   for (i, item) in req.items.iter().enumerate() {
     match item {
@@ -56,7 +85,7 @@ pub fn body(req: &Request, origin: &str) -> Value {
   }
   let mut body = Map::new();
   body.insert("model".into(), Value::from(req.model.as_str()));
-  if !req.system.is_empty() {
+  if !developer_system && !req.system.is_empty() {
     body.insert("instructions".into(), Value::from(req.system.as_str()));
   }
   body.insert("input".into(), Value::Array(input));
@@ -139,16 +168,28 @@ fn replayable(item: &Value) -> Option<Value> {
   Some(Value::Object(item))
 }
 
-/// Usage of a finished response; `input_tokens` already counts the cached ones
+/// Usage of a finished response; standard Responses `input_tokens` already counts cached tokens (read and written)
 pub fn parse_usage(u: &Value) -> Usage {
-  let n = |p: &str| u.pointer(p).and_then(Value::as_u64).unwrap_or(0);
-  Usage {
-    input: n("/input_tokens"),
-    output: n("/output_tokens"),
-    cache_read: n("/input_tokens_details/cached_tokens"),
-    cache_write: 0,
-    reasoning: n("/output_tokens_details/reasoning_tokens"),
-  }
+  let n = |p: &str| u.pointer(p).and_then(Value::as_u64);
+  let raw_input = n("/input_tokens").unwrap_or(0);
+  let output = n("/output_tokens").unwrap_or(0);
+  let details_read = n("/input_tokens_details/cached_tokens");
+  let details_write = n("/input_tokens_details/cache_write_tokens").or_else(|| n("/input_tokens_details/cache_creation_tokens"));
+  let anthropic_read = n("/cache_read_input_tokens");
+  let anthropic_write = n("/cache_creation_input_tokens");
+  let cache_read = details_read.or(anthropic_read).unwrap_or(0);
+  let cache_write = details_write.or(anthropic_write).unwrap_or(0);
+  // Gateways forwarding raw Anthropic usage on Responses leave cache counts out of `input_tokens`; fold them back in
+  // only when Anthropic top-level keys are used and the numbers prove `input_tokens` excluded cache
+  let cached = cache_read.saturating_add(cache_write);
+  let from_anthropic = details_read.is_none() && details_write.is_none() && (anthropic_read.is_some() || anthropic_write.is_some());
+  let total = n("/total_tokens");
+  let input = if from_anthropic && cached > 0 && (raw_input < cached || total.is_some_and(|t| t == raw_input.saturating_add(cached).saturating_add(output))) {
+    raw_input.saturating_add(cached)
+  } else {
+    raw_input
+  };
+  Usage { input, output, cache_read, cache_write, reasoning: n("/output_tokens_details/reasoning_tokens").unwrap_or(0) }
 }
 
 #[derive(Default)]
@@ -238,10 +279,18 @@ impl Assembler {
       }
       kind @ ("response.completed" | "response.incomplete") => {
         let resp = &v["response"];
-        // Items a server reported only here (no output_item.done)
+        // Items a server reported only here (no output_item.done), or a completed reasoning item that adds encrypted
+        // content absent from its earlier done event
         for (i, item) in resp["output"].as_array().into_iter().flatten().enumerate() {
-          if !self.items.contains_key(&(i as u64)) {
-            self.finish_item(i as u64, item.clone(), emit);
+          let idx = i as u64;
+          let upgrade_reasoning = self.items.get(&idx).is_some_and(|prev| {
+            prev["type"] == "reasoning"
+              && item["type"] == "reasoning"
+              && prev.get("encrypted_content").and_then(Value::as_str).is_none_or(str::is_empty)
+              && item.get("encrypted_content").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
+          });
+          if !self.items.contains_key(&idx) || upgrade_reasoning {
+            self.finish_item(idx, item.clone(), emit);
           }
         }
         if let Some(u) = resp.get("usage").filter(|u| u.is_object()) {
@@ -322,7 +371,14 @@ impl Assembler {
       })
       .collect();
     let stop = if !self.reply.tool_calls.is_empty() && stop == StopReason::EndTurn { StopReason::ToolUse } else { stop };
-    self.reply.native = Some(Native { origin: self.origin, blocks: self.items.into_values().collect() });
+    let blocks: Vec<Value> = self.items.into_values().collect();
+    // Only record native blocks when they cover the streamed reply; an empty `output` after text or tool deltas falls
+    // back to rebuilding the assistant turn from `text` and `tool_calls` instead of dropping it on the next step
+    let has_text_or_calls = !self.reply.text.is_empty() || !self.reply.tool_calls.is_empty();
+    let covers_reply = !blocks.is_empty()
+      && (self.reply.text.is_empty() || blocks.iter().any(|b| b["type"] == "message"))
+      && self.reply.tool_calls.iter().all(|c| blocks.iter().any(|b| b["type"] == "function_call" && b["call_id"].as_str() == Some(c.id.as_str())));
+    self.reply.native = if covers_reply || !has_text_or_calls { Some(Native { origin: self.origin, blocks }) } else { None };
     emit(Event::Done { reply: self.reply, stop, usage: self.usage });
     Ok(())
   }
@@ -436,11 +492,12 @@ mod tests {
     let result = Item::ToolResult { call_id: "call_1".into(), name: "read".into(), content: "x".into(), is_error: false, images: vec![] };
     let b = body(&req(vec![Item::User(vec![Part::Text("hi".into())]), item.clone(), result.clone()]), ORIGIN);
     let input = b["input"].as_array().unwrap();
+    // Non-GPT-6.2 models keep top-level `instructions` for gateway compatibility
+    assert_eq!((b["instructions"].as_str(), b["store"].as_bool(), b["prompt_cache_key"].as_str()), (Some("sys"), Some(false), Some("session-1")));
     // Encrypted reasoning goes back with its id, the call without the item id or status
     assert_eq!(input[1], json!({ "type": "reasoning", "id": "rs_1", "summary": [{ "type": "summary_text", "text": "Look." }], "encrypted_content": "enc" }));
     assert_eq!(input[2], json!({ "type": "function_call", "call_id": "call_1", "name": "read", "arguments": "{\"path\":\"a\"}" }));
     assert_eq!(input[3], json!({ "type": "function_call_output", "call_id": "call_1", "output": "x" }));
-    assert_eq!((b["instructions"].as_str(), b["store"].as_bool(), b["prompt_cache_key"].as_str()), (Some("sys"), Some(false), Some("session-1")));
     assert_eq!((b["tools"][0]["strict"].as_bool(), b["parallel_tool_calls"].as_bool()), (Some(false), Some(true)));
     assert_eq!(b["reasoning"], json!({ "effort": "high", "summary": "auto" }));
 
@@ -448,6 +505,107 @@ mod tests {
     let other = body(&req(vec![Item::User(vec![Part::Text("hi".into())]), item, result]), "https://api.example.com/v1/responses other");
     assert_eq!(other["input"].as_array().unwrap().len(), 3);
     assert_eq!(other["input"][1]["type"], "function_call");
+  }
+
+  #[test]
+  fn gpt62_and_newer_put_system_in_leading_developer_message() {
+    for id in ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra", "openai/gpt-6.3-astra", "gw/gpt-6-2-astra", "gpt-6-3-sol", "gpt-7", "gpt-7.0-pro"] {
+      assert!(uses_developer_system(id), "{id} should use developer system message");
+    }
+    for id in ["m", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-2026-10-01", "gpt-5.6-sol", "deepseek-v4.1-flash", "claude-opus-5.5", "o3"] {
+      assert!(!uses_developer_system(id), "{id} should keep top-level instructions");
+    }
+
+    let mut astra = req(vec![Item::User(vec![Part::Text("hi".into())])]);
+    astra.model = "gpt-6.3-astra".into();
+    let b = body(&astra, ORIGIN);
+    assert!(b.get("instructions").is_none());
+    assert_eq!(
+      b["input"],
+      json!([
+        { "type": "message", "role": "developer", "content": [{ "type": "input_text", "text": "sys" }] },
+        { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] },
+      ])
+    );
+
+    // Empty system emits neither developer message nor instructions on any model
+    astra.system.clear();
+    let empty_astra = body(&astra, ORIGIN);
+    assert!(empty_astra.get("instructions").is_none());
+    assert_eq!(empty_astra["input"], json!([{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]));
+    let mut legacy = req(vec![Item::User(vec![Part::Text("hi".into())])]);
+    legacy.system.clear();
+    let empty_legacy = body(&legacy, ORIGIN);
+    assert!(empty_legacy.get("instructions").is_none());
+    assert_eq!(empty_legacy["input"], json!([{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]));
+  }
+
+  #[test]
+  fn usage_parses_cache_write_tokens_and_anthropic_passthrough() {
+    let gpt6 = parse_usage(&json!({
+      "input_tokens": 1000,
+      "output_tokens": 50,
+      "input_tokens_details": { "cached_tokens": 600, "cache_write_tokens": 300 },
+      "output_tokens_details": { "reasoning_tokens": 20 },
+    }));
+    assert_eq!(gpt6, Usage { input: 1000, output: 50, cache_read: 600, cache_write: 300, reasoning: 20 });
+    // Gateway that already folded cached tokens into `input_tokens`
+    let normalized = parse_usage(&json!({
+      "input_tokens": 500,
+      "output_tokens": 10,
+      "total_tokens": 510,
+      "cache_read_input_tokens": 200,
+      "cache_creation_input_tokens": 150,
+    }));
+    assert_eq!(normalized, Usage { input: 500, output: 10, cache_read: 200, cache_write: 150, reasoning: 0 });
+    // Raw Anthropic passthrough where `input_tokens` excludes cached tokens (`input_tokens < cached`)
+    let anthropic_small = parse_usage(&json!({
+      "input_tokens": 50,
+      "output_tokens": 10,
+      "cache_read_input_tokens": 1000,
+      "cache_creation_input_tokens": 200,
+    }));
+    assert_eq!(anthropic_small, Usage { input: 1250, output: 10, cache_read: 1000, cache_write: 200, reasoning: 0 });
+    // Raw Anthropic passthrough where `input_tokens >= cached` and `total_tokens` proves exclusivity
+    let anthropic_total = parse_usage(&json!({
+      "input_tokens": 500,
+      "output_tokens": 10,
+      "total_tokens": 810,
+      "cache_read_input_tokens": 200,
+      "cache_creation_input_tokens": 100,
+    }));
+    assert_eq!(anthropic_total, Usage { input: 800, output: 10, cache_read: 200, cache_write: 100, reasoning: 0 });
+  }
+
+  #[test]
+  fn delta_only_completed_replays_reply_and_completed_upgrades_reasoning() {
+    // Delta-only text with empty `response.completed.output` must still replay on the next turn
+    let (events, r) = run(&[
+      json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "ok" }),
+      json!({ "type": "response.completed", "response": { "output": [] } }),
+    ]);
+    r.unwrap();
+    let Some(Event::Done { reply, .. }) = events.last() else { panic!() };
+    assert!(reply.native.is_none());
+    let item = Item::Assistant { text: reply.text.clone(), reasoning: String::new(), tool_calls: vec![], native: reply.native.clone() };
+    let b = body(&req(vec![item]), ORIGIN);
+    assert_eq!(b["input"], json!([{ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "ok" }] }]));
+
+    // Completed `output` carrying `encrypted_content` upgrades an earlier reasoning item that lacked it
+    let (events, r) = run(&[
+      json!({ "type": "response.output_item.done", "output_index": 0, "item": { "type": "reasoning", "id": "rs_1", "summary": [] } }),
+      json!({ "type": "response.output_item.done", "output_index": 1, "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [{ "type": "output_text", "text": "Hi." }] } }),
+      json!({ "type": "response.completed", "response": { "output": [
+        { "type": "reasoning", "id": "rs_1", "summary": [{ "type": "summary_text", "text": "Thought." }], "encrypted_content": "enc2" },
+        { "type": "message", "id": "msg_1", "role": "assistant", "content": [{ "type": "output_text", "text": "Hi." }] },
+      ] } }),
+    ]);
+    r.unwrap();
+    let Some(Event::Done { reply, .. }) = events.last() else { panic!() };
+    let item = Item::Assistant { text: reply.text.clone(), reasoning: String::new(), tool_calls: vec![], native: reply.native.clone() };
+    let b = body(&req(vec![item]), ORIGIN);
+    assert_eq!(b["input"][0]["type"], "reasoning");
+    assert_eq!(b["input"][0]["encrypted_content"], "enc2");
   }
 
   #[test]

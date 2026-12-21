@@ -111,11 +111,11 @@ Model steps take seconds against ms of tool time, so tools batch work.
 - A gateway's `/v1/messages` route ends a Claude stream with an SSE `error` after a `tool_use` lacking `input_json_delta` (`claude-sonnet-5.5`); retries fail the same, so no tool takes empty input.
 - A gateway may stream prompt counts as 0 (`minimax-m3` on Chat), hence `usage.inputEstimated`. A gateway's Qwen route and `swe-2` under-report input by orders of magnitude — their costs are unusable.
 - Anthropic Messages: signed thinking blocks replay fine in a tool loop; cache reads from the second call.
-- Responses: with `store: false` + `include: ["reasoning.encrypted_content"]`, `gpt-6.1-sol` streams encrypted reasoning; output items replay without `id` / `status`. `parallel_tool_calls` and `strict` go explicitly — the response echoes them.
-- `gemini-3.8-flash` exposes no thought signature on Chat or Responses. `swe-2` sends `signature_delta` and tool ids like `read:0#…` on Chat.
-- `glm-5.3-flash` caches only prefixes above ~2.5k tokens, a gateway's Gemini route only above ~16k.
-- DeepSeek's own API: thinking on by default, usage carries `prompt_cache_hit_tokens`; requests without earlier `reasoning_content` pass.
-- Some gateway routes (`glm-5.3-flash`, `deepseek-v4.1-flash`) ignore every thinking-off switch except `reasoning_effort: "none"` (Chat) or `reasoning: { effort: "none" }` (Responses); GLM then moves reasoning into answer text.
+- Responses: `store: false` + `include: ["reasoning.encrypted_content"]` streams encrypted reasoning (`gpt-6.1-sol`); `status` strips on replay (`id` on messages/calls), `parallel_tool_calls` and `strict` go explicitly. On GPT-6.2+, `instructions` sits outside the cache, so those models send the system prompt in a leading `developer` message; older/other models keep `instructions`.
+- `gemini-3.8-flash` exposes no thought signature on Chat or Responses; `swe-2` sends `signature_delta` and `read:0#…` tool ids on Chat.
+- `glm-5.3-flash` caches only prefixes above ~2.5k tokens, a gateway's Gemini route above ~16k.
+- DeepSeek API: thinking on by default, usage has `prompt_cache_hit_tokens`; dropping earlier `reasoning_content` passes.
+- Some gateway routes (`glm-5.3-flash`, `deepseek-v4.1-flash`) only disable thinking via `reasoning_effort: "none"` (Chat) or `reasoning: { effort: "none" }` (Responses); GLM then moves reasoning into text.
 - Gemini 4 Argon via a gateway's Antigravity channel maps effort to tiered ids; at high it can spend the whole 32768-token cap thinking and return no text (`length` / `incomplete`). The channel keeps thought signatures itself.
 
 ## Harness comparison

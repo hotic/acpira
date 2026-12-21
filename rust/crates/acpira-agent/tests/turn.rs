@@ -258,6 +258,25 @@ async fn a_rejected_key_says_so() {
 }
 
 #[tokio::test]
+async fn a_403_is_not_reported_as_a_bad_key() {
+  let (h, server, sid) = setup(json!([{ "id": "m1" }])).await;
+  server.push(Reply::Status(403, r#"{"error":{"message":"Another turn is already running for this task."}}"#.into()));
+  let e = h.conn.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] })).await.unwrap_err();
+  assert!(
+    e.message.contains("HTTP 403")
+      && e.message.contains("Another turn is already running for this task.")
+      && !e.message.to_ascii_lowercase().contains("api key"),
+    "{}",
+    e.message
+  );
+
+  // Empty 403 body should not leave empty parentheses
+  server.push(Reply::Status(403, String::new()));
+  let e = h.conn.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] })).await.unwrap_err();
+  assert!(e.message.contains("HTTP 403") && !e.message.contains("()") && !e.message.to_ascii_lowercase().contains("api key"), "{}", e.message);
+}
+
+#[tokio::test]
 async fn an_interrupted_stream_is_retried_and_only_the_retry_counts() {
   // A gateway ending a 200 stream with an error event after some output (seen on a Claude route, 2026-10-11)
   let (h, server, sid) = setup(json!([{ "id": "m1" }])).await;
@@ -588,4 +607,66 @@ async fn an_edit_turn_calls_only_the_picked_model() {
   let reqs = server.requests();
   assert_eq!(reqs.len(), 2);
   assert!(reqs.iter().all(|r| r.body["model"] == reqs[0].body["model"]));
+}
+
+#[tokio::test]
+async fn responses_gpt62_places_system_in_developer_message_and_keeps_prefix_stable() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }, { "id": "gpt-6.1-sol" }]));
+  std::fs::write(h.cwd().join("a.txt"), "alpha\n").unwrap();
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+
+  // Step 1: reasoning + function_call; Step 2: assistant answer; Step 3: follow-up turn
+  let reasoning = json!({ "type": "reasoning", "id": "rs_1", "summary": [{ "type": "summary_text", "text": "Read." }], "encrypted_content": "enc_1", "status": "completed" });
+  let call = json!({ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read", "arguments": "{\"path\":\"a.txt\"}", "status": "completed" });
+  server.push(Reply::Sse(vec![
+    json!({ "type": "response.output_item.done", "output_index": 0, "item": reasoning }),
+    json!({ "type": "response.output_item.done", "output_index": 1, "item": call }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 2000, "output_tokens": 20, "input_tokens_details": { "cached_tokens": 0, "cache_write_tokens": 1997 } } } }),
+  ]));
+  let msg = json!({ "type": "message", "id": "msg_1", "role": "assistant", "content": [{ "type": "output_text", "text": "alpha" }], "status": "completed" });
+  server.push(Reply::Sse(vec![
+    json!({ "type": "response.output_item.done", "output_index": 0, "item": msg }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 2080, "output_tokens": 10, "input_tokens_details": { "cached_tokens": 1997, "cache_write_tokens": 80 } } } }),
+  ]));
+  let r1 = prompt(&h, &sid, "read a.txt").await;
+  assert_eq!(r1["stopReason"], "end_turn");
+  assert_eq!((r1["usage"]["cachedReadTokens"].as_u64(), r1["usage"]["cachedWriteTokens"].as_u64()), (Some(1997), Some(2077)));
+
+  let msg2 = json!({ "type": "message", "id": "msg_2", "role": "assistant", "content": [{ "type": "output_text", "text": "ok" }], "status": "completed" });
+  server.push(Reply::Sse(vec![
+    json!({ "type": "response.output_item.done", "output_index": 0, "item": msg2 }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 2100, "output_tokens": 5, "input_tokens_details": { "cached_tokens": 2077, "cache_write_tokens": 20 } } } }),
+  ]));
+  assert_eq!(prompt(&h, &sid, "again").await["stopReason"], "end_turn");
+
+  let reqs = server.requests();
+  assert_eq!(reqs.len(), 3);
+  for r in &reqs {
+    assert!(r.body.get("instructions").is_none());
+    assert_eq!(r.body["input"][0]["role"], "developer");
+    assert_eq!(r.body["prompt_cache_key"], sid);
+  }
+  for pair in reqs.windows(2) {
+    let (a, b) = (pair[0].body["input"].as_array().unwrap(), pair[1].body["input"].as_array().unwrap());
+    assert!(b.len() > a.len());
+    for (x, y) in a.iter().zip(b) {
+      assert_eq!(x.to_string(), y.to_string(), "Responses input prefix changed between requests");
+    }
+    assert_eq!(pair[0].body["tools"].to_string(), pair[1].body["tools"].to_string());
+  }
+
+  // Older Responses models still use top-level `instructions`
+  let sid_old = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  h.conn.request("session/set_config_option", json!({ "sessionId": sid_old, "configId": "model", "value": "mock/gpt-6.1-sol" })).await.unwrap();
+  let msg_old = json!({ "type": "message", "id": "msg_old", "role": "assistant", "content": [{ "type": "output_text", "text": "hi" }], "status": "completed" });
+  server.push(Reply::Sse(vec![
+    json!({ "type": "response.output_item.done", "output_index": 0, "item": msg_old }),
+    json!({ "type": "response.completed", "response": { "output": [], "usage": { "input_tokens": 100, "output_tokens": 5 } } }),
+  ]));
+  assert_eq!(prompt(&h, &sid_old, "hi").await["stopReason"], "end_turn");
+  let old_req = server.requests().pop().unwrap();
+  assert!(old_req.body["instructions"].as_str().is_some_and(|s| s.contains("Acpira")));
+  assert_eq!(old_req.body["input"][0]["role"], "user");
 }
