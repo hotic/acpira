@@ -30,6 +30,7 @@ function launch(localStorage: StorageApi, sessionStorage = storage(), profile = 
     // The macOS touch-region watcher (init.js) only needs these to exist here
     document: { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, documentElement: {} },
     addEventListener() {},
+    removeEventListener() {},
     requestAnimationFrame: () => 0,
     ResizeObserver: class { observe() {} unobserve() {} },
     MutationObserver: class { observe() {} },
@@ -122,7 +123,8 @@ describe('desktop list preferences', () => {
 describe('touch pinch window zoom', () => {
   function mountInit() {
     const calls: Array<{ cmd: string; args: unknown }> = [];
-    const listeners = new Map<string, Array<(e: Record<string, unknown>) => void>>();
+    const listeners = new Map<string, Array<{ fn: (e: Record<string, unknown>) => void; capture: boolean; passive?: boolean }>>();
+    const toCapture = (opts?: boolean | { capture?: boolean }) => (typeof opts === 'boolean' ? opts : !!opts?.capture);
     const window = {
       top: undefined as unknown,
       addEventListener() {},
@@ -138,37 +140,61 @@ describe('touch pinch window zoom', () => {
       location: { protocol: 'acpira-app:', host: 'localhost' },
       navigator: { platform: 'MacIntel' },
       document: { addEventListener() {}, querySelectorAll: () => [], getElementById: () => null, documentElement: {} },
-      addEventListener(type: string, fn: (e: Record<string, unknown>) => void) {
+      addEventListener(type: string, fn: (e: Record<string, unknown>) => void, opts?: boolean | { capture?: boolean; passive?: boolean }) {
         const list = listeners.get(type) ?? [];
-        list.push(fn);
+        const capture = toCapture(opts);
+        const passive = typeof opts === 'object' ? opts.passive : undefined;
+        if (!list.some(item => item.fn === fn && item.capture === capture)) list.push({ fn, capture, passive });
         listeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (e: Record<string, unknown>) => void, opts?: boolean | { capture?: boolean }) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const capture = toCapture(opts);
+        listeners.set(type, list.filter(item => !(item.fn === fn && item.capture === capture)));
       },
       requestAnimationFrame: () => 0,
       ResizeObserver: class { observe() {} unobserve() {} },
       MutationObserver: class { observe() {} },
     });
-    const emit = (type: string, event: Record<string, unknown>) => {
+    const emit = (type: string, event: Record<string, unknown> = {}) => {
       const ev = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...event };
-      for (const fn of listeners.get(type) ?? []) fn(ev);
+      for (const item of [...(listeners.get(type) ?? [])]) item.fn(ev);
       return ev;
     };
-    return { calls, emit };
+    const count = (type: string) => (listeners.get(type) ?? []).length;
+    return { calls, emit, count };
   }
 
-  it('steps window zoom on an unhandled touch display pinch', () => {
-    const { calls, emit } = mountInit();
+  it('registers no wheel listener at rest and attaches one only while a touch pinch is active', () => {
+    const { calls, emit, count } = mountInit();
+    expect(count('wheel')).toBe(0);
     emit('pointerdown', { timeStamp: 100 });
     expect(emit('gesturestart', { timeStamp: 120, scale: 1 }).defaultPrevented).toBe(true);
+    expect(count('wheel')).toBe(1);
     emit('gesturechange', { timeStamp: 140, scale: 1.3 });
     expect(emit('wheel', { timeStamp: 150 }).defaultPrevented).toBe(true);
     emit('gestureend', { timeStamp: 160, scale: 1.3 });
+    expect(count('wheel')).toBe(0);
+    expect(emit('wheel', { timeStamp: 170 }).defaultPrevented).toBe(false);
     expect(calls.filter(c => c.cmd === 'acpira_window')).toEqual([{ cmd: 'acpira_window', args: { op: 'zoomIn' } }]);
   });
 
-  it('leaves a pinch alone when a page surface already prevented default on gesturestart', () => {
-    const { calls, emit } = mountInit();
+  it('detaches the pinch wheel listener if the window blurs mid-gesture', () => {
+    const { emit, count } = mountInit();
     emit('pointerdown', { timeStamp: 100 });
-    emit('gesturestart', { timeStamp: 120, scale: 1, defaultPrevented: true });
+    emit('gesturestart', { timeStamp: 120, scale: 1 });
+    expect(count('wheel')).toBe(1);
+    emit('blur');
+    expect(count('wheel')).toBe(0);
+    expect(emit('wheel', { timeStamp: 150 }).defaultPrevented).toBe(false);
+  });
+
+  it('leaves a pinch alone when a page surface already prevented default on gesturestart', () => {
+    const { calls, emit, count } = mountInit();
+    emit('pointerdown', { timeStamp: 100 });
+    expect(emit('gesturestart', { timeStamp: 120, scale: 1, defaultPrevented: true }).defaultPrevented).toBe(true);
+    expect(count('wheel')).toBe(0);
     emit('gesturechange', { timeStamp: 140, scale: 1.5 });
     expect(emit('wheel', { timeStamp: 150 }).defaultPrevented).toBe(false);
     emit('gestureend', { timeStamp: 160, scale: 1.5 });
@@ -176,8 +202,9 @@ describe('touch pinch window zoom', () => {
   });
 
   it('ignores trackpad pinches without a preceding press', () => {
-    const { calls, emit } = mountInit();
+    const { calls, emit, count } = mountInit();
     expect(emit('gesturestart', { timeStamp: 1000, scale: 1 }).defaultPrevented).toBe(false);
+    expect(count('wheel')).toBe(0);
     emit('gesturechange', { timeStamp: 1020, scale: 1.5 });
     emit('gestureend', { timeStamp: 1040, scale: 1.5 });
     expect(calls.filter(c => c.cmd === 'acpira_window')).toEqual([]);

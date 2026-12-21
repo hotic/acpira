@@ -198,10 +198,19 @@
   // prevents default on gesturestart and keeps the gesture to itself
   let pressedAt = -1e9;
   let pinch = null;
+  // Attach the non-passive wheel listener only during an active touch-display pinch: a permanent capture listener
+  // on window forces WebKit to route every ordinary wheel and trackpad scroll through the main thread.
+  const blockPinchWheel = e => { e.preventDefault(); };
+  const stopPinch = () => {
+    if (pinch === null) return;
+    pinch = null;
+    removeEventListener('wheel', blockPinchWheel, { capture: true });
+  };
   addEventListener('pointerdown', e => { pressedAt = e.timeStamp; }, { capture: true, passive: true });
   addEventListener('gesturestart', e => {
     if (e.defaultPrevented || e.timeStamp - pressedAt > 500) return;
     e.preventDefault();
+    if (pinch === null) addEventListener('wheel', blockPinchWheel, { capture: true, passive: false });
     pinch = 1;
   });
   addEventListener('gesturechange', e => {
@@ -212,8 +221,8 @@
     pinch = e.scale;
     T.invoke('acpira_window', { op: step > 1 ? 'zoomIn' : 'zoomOut' });
   });
-  addEventListener('gestureend', () => { pinch = null; });
-  addEventListener('wheel', e => { if (pinch !== null) e.preventDefault(); }, { capture: true, passive: false });
+  addEventListener('gestureend', stopPinch);
+  addEventListener('blur', stopPinch);
 
   // macOS touch displays: a finger cannot start the drag above (it scrolls, and WebKit takes the touch), so the shell
   // lays a native view over the title-bar regions that moves the window by finger (touch.rs). It needs their rectangles
