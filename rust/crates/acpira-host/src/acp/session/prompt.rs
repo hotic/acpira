@@ -40,8 +40,8 @@ pub struct Staged {
   pub edited: bool,
   /// The queued entry's id: the user turn keeps it, so the webview's pending bubble for that entry becomes the sent one in place
   pub id: Option<String>,
-  /// Dispatched by `edit_turn_now` right after `turns.truncate(idx)`: `edit_turn_now` already bumped the session, so
-  /// `claim` skips publishing the empty truncated gap before `open_turn` pushes the replacement turns
+  /// Dispatched by `edit_turn_now` right after `turns.truncate(idx)`: `edit_turn_now` already holds `running` and sets
+  /// `staging_prompt` under the same lock so replayed notifications and async staging never publish a truncated gap
   pub from_edit: bool,
 }
 
@@ -401,6 +401,7 @@ impl AcpSession {
   /// Where a prompt goes. running is claimed here, before staging, so a second send meanwhile queues
   fn claim(&self, text: &str, drafts: &[Draft], origin: Origin, staged: Option<&Staged>, plan_id: Option<&str>) -> Gate {
     let auto = origin == Origin::Compact;
+    let from_edit = staged.is_some_and(|s| s.from_edit);
     let mut c = self.core.lock();
     // Owed results and a goal's next turn go only into a free session, never behind anything (the queue is the
     // user's): taken first, results stay owed and the goal is due again at the next turn's end
@@ -425,10 +426,18 @@ impl AcpSession {
       self.release_reservation(&mut c, origin);
       Gate::Drop
     } else if c.status == SessionStatus::Starting {
+      if from_edit {
+        c.phase.discard_staged();
+      }
       Gate::Queue
     } else if c.status != SessionStatus::Ready
+      || (from_edit && c.phase.staging_aborted)
       || (text.trim().is_empty() && drafts.is_empty() && staged.is_none_or(|s| s.prepared.blocks.is_empty()))
     {
+      if from_edit {
+        c.phase.discard_staged();
+        self.touch(&mut c);
+      }
       Gate::Drop
     } else if !origin.reserved()
       && (c.switching
@@ -436,12 +445,15 @@ impl AcpSession {
         || c.picks.adopt_pending
         || !c.picks.values.is_empty()
         || c.ultracode.rebuilding
-        || c.phase.running
+        || (!from_edit && c.phase.running)
         || c.peer.detached
         // A replay being read for a late reply (`late_reply.rs`) would swallow this turn's updates
         || c.late.capture.is_some()
         || (!auto && c.pending_prompt.is_some()))
     {
+      if from_edit {
+        c.phase.discard_staged();
+      }
       Gate::Queue
     } else if !origin.reserved()
       && (AcpSession::reserve_reopen(&mut c) || (origin == Origin::User && AcpSession::reserve_prompt_reopen(&mut c)))
@@ -449,12 +461,19 @@ impl AcpSession {
       // The process started with what its adapter or account no longer is: the turn waits for the new one. Only the
       // user's own prompt also ends background work to leave a stale sign-in (`reserve_prompt_reopen`); the host's
       // prompts (a Retry's hidden continue, a goal's, owed results) would show up as queued rows of the user's
+      if from_edit {
+        c.phase.discard_staged();
+      }
       self.arc().spawn_reopen();
       Gate::Queue
     } else if let Err(reason) = self.lease_turn(&mut c) {
       // A reservation that cannot start must not hold the queue (and its turn's lease) for good
       if origin.reserved() {
         self.release_reservation(&mut c, origin);
+      }
+      if from_edit {
+        c.phase.discard_staged();
+        self.touch(&mut c);
       }
       Gate::Elsewhere(reason)
     } else {
@@ -486,26 +505,25 @@ impl AcpSession {
       c.compaction.auto_eligible = false;
       c.phase.staging = true;
       c.phase.staging_aborted = false;
-      if !staged.is_some_and(|s| s.from_edit) {
-        if origin == Origin::User {
-          // Publish the bubble with the claim, before even a text-only prompt can wait on an SSH workspace hook.
-          // A plan execution has no bubble of its own. A held queue entry already has one: keep its id and blobs.
-          if plan_id.is_none() {
-            let attachments = match staged {
-              Some(s) => s.prepared.attachments.clone(),
-              None => drafts.iter().map(preview_attachment).collect(),
-            };
-            c.phase.staging_prompt = Some(Turn::User(UserTurn {
-              id: Some(staged.and_then(|s| s.id.clone()).unwrap_or_else(random_uuid)),
-              text: text.to_owned(),
-              attachments: (!attachments.is_empty()).then_some(attachments),
-              ..Default::default()
-            }));
-          }
-          self.bump(&mut c);
-        } else {
-          self.touch(&mut c);
+      if origin == Origin::User {
+        // Publish the bubble with the claim, before even a text-only prompt can wait on an SSH workspace hook.
+        // A plan execution has no bubble of its own. A held queue entry or edit already carries its id and blobs.
+        if plan_id.is_none() && c.phase.staging_prompt.is_none() {
+          let attachments = match staged {
+            Some(s) => s.prepared.attachments.clone(),
+            None => drafts.iter().map(preview_attachment).collect(),
+          };
+          c.phase.staging_prompt = Some(Turn::User(UserTurn {
+            id: Some(staged.and_then(|s| s.id.clone()).unwrap_or_else(random_uuid)),
+            text: text.to_owned(),
+            edited: staged.is_some_and(|s| s.edited),
+            attachments: (!attachments.is_empty()).then_some(attachments),
+            ..Default::default()
+          }));
         }
+        self.bump(&mut c);
+      } else {
+        self.touch(&mut c);
       }
       // An Ultra pick made while the last turn or its background work ran: the earliest slot is ahead of this prompt
       let rebuild = self.reserve_ultracode_rebuild(&mut c, true);

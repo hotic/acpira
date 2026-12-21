@@ -281,6 +281,28 @@ async fn antigravity_ending_on_a_thought_after_work_retries_by_continuing() {
   expect_match(last_turn(&vw), json!({ "stop": "end_turn" }));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_ending_before_the_announced_questions_keeps_the_reply_without_resending() {
+  let fake = fake_or_skip!();
+  let native = tempfile::tempdir().unwrap();
+  let h = Harness::for_agent(&fake, "antigravity", json!({ "env": { "FAKE_SESSION_DIR": native.path() } }));
+  let s = started(&h, "/tmp").await;
+  for text in ["分析完成。\n\n动手前，我先跟你对齐||两件事：", "问题在这里，||补上了："] {
+    prompt(&s, &format!("say:{text}")).await;
+    let last = last_turn(&view(&s));
+    expect_match(&last, json!({
+      "stop": "error", "error": { "kind": "incomplete_question", "retryable": false, "actions": [] },
+      "blocks": [{ "type": "text", "markdown": text.replace("||", "") }]
+    }));
+    assert!(!s.is_running());
+  }
+  prompt(&s, "say:我有两个问题：||\n1. 用哪种格式？\n2. 文件存在哪？").await;
+  expect_match(last_turn(&view(&s)), json!({ "stop": "end_turn" }));
+  prompt(&s, "inspect-native-history").await;
+  let received: Value = serde_json::from_str(last_turn(&view(&s))["blocks"][0]["markdown"].as_str().unwrap()).unwrap();
+  assert_eq!(received["prompts"].as_array().unwrap().len(), 4);
+}
+
 /// Kimi answers a failed turn with an empty end_turn and logs the cause in its own session store: the card shows it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kimi_empty_completion_reports_the_failure_from_its_session_log() {

@@ -224,7 +224,7 @@ fn user_texts(s: &AcpSession) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_accepted_prompt_shows_below_pre_send_compaction_without_going_out_early() {
+async fn pre_send_compaction_keeps_the_accepted_prompt_out_of_the_live_transcript() {
   let fake = fake_or_skip!();
   for agent in ["devin", "kimi"] {
     let (h, auto) = compaction_fixture(&fake, agent, false, json!({}));
@@ -234,15 +234,18 @@ async fn the_accepted_prompt_shows_below_pre_send_compaction_without_going_out_e
     let sent = tokio::spawn(s.prompt("follow-up".into(), vec![], false, None, None));
     until(|| h.logs().iter().any(|l| l.contains("waiting for compaction completion")), 5000).await;
     s.set_config("effort".into(), "low".into()).await.ok();
-    let pending = last_turn(&view(&s));
-    expect_match(&pending, json!({ "role": "user", "text": "follow-up" }));
+    let waiting = view(&s);
+    let pending = &waiting["queued"][0];
+    expect_match(pending, json!({ "text": "follow-up", "sending": true }));
     // The background acknowledgement is adapter prose; normalize shows it as the open compaction row
-    expect_match(turn_at(&view(&s), -2), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
+    expect_match(last_turn(&waiting), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
     assert_eq!(done_count(&h), 2, "{agent}");
     s.set_config("effort".into(), "high".into()).await.ok();
     sent.await.unwrap();
     until(|| last_turn(&view(&s))["stop"] == "end_turn", 5000).await;
-    assert_eq!(turn_at(&view(&s), -2), pending);
+    let sent_turn = turn_at(&view(&s), -2);
+    assert_eq!(sent_turn["id"], pending["id"]);
+    expect_match(sent_turn, json!({ "role": "user", "text": "follow-up" }));
     expect_match(last_turn(&view(&s)), json!({ "role": "agent", "stop": "end_turn" }));
     assert_eq!(done_count(&h), 3, "{agent}");
   }

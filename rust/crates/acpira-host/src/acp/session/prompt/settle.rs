@@ -171,6 +171,20 @@ impl AcpSession {
           c.goal_clearing = true;
         }
       }
+      // agy can finish with just an introduction. Preserve the reply, but there is no question to
+      // display or answer. A second prompt would start a new generation, not recover the missing form.
+      if self.vendor == Vendor::Antigravity && stop == TurnStop::EndTurn && !auto && !goal_marker_seen
+        && c.phase.cancelling.is_none() && accepted.command_name.is_none()
+        && agent_turn_mut(&mut c, agent_idx, started_at).is_some_and(|t| antigravity::missing_question(&t.blocks))
+      {
+        let error = TurnError {
+          message: t("host.antigravityMissingQuestion"), kind: Some("incomplete_question".into()),
+          retryable: Some(false), actions: Some(vec![]), ..Default::default()
+        };
+        self.log("Antigravity ended on a question introduction without a question");
+        self.settle(&mut c, TurnStop::Error, Some(error));
+        return Some(Settled { stop: TurnStop::Error, exhausted });
+      }
       // Some CLIs acknowledge provider failures as empty end_turn responses: record the missing output
       let empty = stop == TurnStop::EndTurn
         && !auto

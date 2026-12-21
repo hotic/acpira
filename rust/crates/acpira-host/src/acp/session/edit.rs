@@ -91,6 +91,18 @@ pub(crate) fn prompt_text_bytes(blocks: &[Value]) -> usize {
   blocks.iter().map(block_text_bytes).fold(0, usize::saturating_add)
 }
 
+/// View-only preview placed at the tail atomically with `turns.truncate(idx)` so neither replayed edit
+/// notifications nor async prompt staging can publish a truncated transcript missing the edited message
+fn staged_edit_turn(id: &str, text: &str, edited: bool, attachments: &[Attachment]) -> Turn {
+  Turn::User(UserTurn {
+    id: Some(id.to_owned()),
+    text: text.to_owned(),
+    edited,
+    attachments: (!attachments.is_empty()).then(|| attachments.to_vec()),
+    ..Default::default()
+  })
+}
+
 fn context_length_hint(c: &Core) -> String {
   t(if AcpSession::can_compact_of(c) { "alert.contextLength.text" } else { "alert.contextLength.unsupported" })
 }
@@ -499,6 +511,9 @@ impl AcpSession {
         if continuing && !pending {
           prepared.blocks.insert(0, context_block(&proc, &format!("acpira://edit/{}", self.id), superseded_note(&self.prompts().text("edit/continue", acpira_agent::prompt::BASE), &user.text)));
         }
+        let edited = (continuing && !pending) || (pending && !retry) || (rewind_to.is_some() && !retry);
+        let turn_id = crate::util::random_uuid();
+        let preview = staged_edit_turn(&turn_id, &edit.text, edited, &prepared.attachments);
         let notes = {
           let mut c = self.core.lock();
           self.settle_edit_lifecycle(&mut c);
@@ -525,8 +540,9 @@ impl AcpSession {
           // from what that session was built with (`claim`)
           self.seed_ultracode(&mut c, Some(&edit.settings));
           c.phase.editing = false;
-          c.phase.running = false;
-          c.phase.staging = false;
+          c.phase.running = true;
+          c.phase.staging = true;
+          c.phase.staging_prompt = Some(preview);
           c.invalidate_view_caches();
           std::mem::take(&mut c.phase.edit_notifications)
         };
@@ -543,8 +559,7 @@ impl AcpSession {
         });
         let me = self.clone();
         let text = edit.text.clone();
-        let edited = (continuing && !pending) || (pending && !retry) || (rewind_to.is_some() && !retry);
-        crate::util::run_prefix(me.prompt(text, drafts, false, Some(Staged { prepared, edited, id: None, from_edit: true }), None));
+        crate::util::run_prefix(me.prompt(text, drafts, false, Some(Staged { prepared, edited, id: Some(turn_id), from_edit: true }), None));
         return Ok(());
       }
       if let Some(b) = rebuilt {
@@ -577,6 +592,8 @@ impl AcpSession {
         }
         return Err(e);
       }
+      let turn_id = crate::util::random_uuid();
+      let preview = staged_edit_turn(&turn_id, &edit.text, true, &prepared.attachments);
       let (notes, replaced) = {
         let mut c = self.core.lock();
         self.settle_edit_lifecycle(&mut c);
@@ -609,8 +626,9 @@ impl AcpSession {
         c.access = access;
         c.perms.auto_approve = (self.synthetic_modes().is_some() && edit.settings.mode_id.as_deref() == Some("yolo")) || self.access_host_full(&c);
         c.phase.editing = false;
-        c.phase.running = false;
-        c.phase.staging = false;
+        c.phase.running = true;
+        c.phase.staging = true;
+        c.phase.staging_prompt = Some(preview);
         c.invalidate_view_caches();
         (std::mem::take(&mut c.phase.edit_notifications), replaced)
       };
@@ -619,7 +637,7 @@ impl AcpSession {
       accepted = true;
       let me = self.clone();
       let text = edit.text.clone();
-      crate::util::run_prefix(me.prompt(text, drafts, false, Some(Staged { prepared, edited: true, id: None, from_edit: true }), None));
+      crate::util::run_prefix(me.prompt(text, drafts, false, Some(Staged { prepared, edited: true, id: Some(turn_id), from_edit: true }), None));
       if let Some(old) = replaced {
         self.close_replaced(&proc, &old).await;
       }

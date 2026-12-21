@@ -412,3 +412,63 @@ async fn a_failed_edit_replays_the_old_peers_background_task_completion() {
   assert_eq!(row["asyncTask"]["state"], "completed", "{row}");
   assert!(!s.in_flight());
 }
+
+// Replayed notifications from session/new and async beforePrompt staging must never publish the truncated prefix
+// without the edited message: the edited bubble appears atomically at the cut index and keeps its id once open_turn lands
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_keeps_the_edited_message_visible_across_replayed_notifications_and_staging() {
+  let fake = fake_or_skip!();
+  let dir = tempfile::tempdir().unwrap();
+  let root = acpira_host::platform::paths::canonical_for_cli(dir.path()).unwrap();
+  let gate = root.join("hook-gate");
+  let script = root.join("before.cjs");
+  std::fs::write(
+    &script,
+    format!(
+      "const fs = require('fs'); const input = JSON.parse(fs.readFileSync(0, 'utf8'));\
+       if (input.prompt.includes('edited-visible')) {{ const end = Date.now() + 5000; while (!fs.existsSync({}) && Date.now() < end) {{}} }}",
+      serde_json::to_string(&gate).unwrap()
+    ),
+  )
+  .unwrap();
+  std::fs::create_dir_all(root.join(".agents")).unwrap();
+  std::fs::write(
+    root.join(".agents/hooks.json"),
+    serde_json::to_string(&json!({ "beforePrompt": format!("node {}", serde_json::to_string(&script).unwrap()) })).unwrap(),
+  )
+  .unwrap();
+  let h = Harness::new(&fake, json!({ "env": { "FAKE_GOAL": "antigravity" } }));
+  let s = started(&h, root.to_str().unwrap()).await;
+  prompt(&s, "earlier-context").await;
+  prompt(&s, "original-prompt").await;
+  let snapshots = h.sample(&s, |v| {
+    let texts: Vec<String> = v
+      .turns
+      .iter()
+      .filter_map(|t| match t {
+        Turn::User(u) => Some(u.text.clone()),
+        Turn::Agent(_) => None,
+      })
+      .collect();
+    (v.running, v.turns.len(), texts)
+  });
+
+  s.edit_turn(history_edit(&s, 2, "edited-visible")).await.unwrap();
+  // While beforePrompt is still blocked on the gate file, the view already carries the edited prompt (never [0..2] alone)
+  let staged = view(&s);
+  assert_eq!(staged["running"], true, "{staged}");
+  assert_eq!(turns_in(&staged), 3, "{staged}");
+  expect_match(&staged["turns"][2], json!({ "role": "user", "text": "edited-visible", "edited": true }));
+  let staged_id = staged["turns"][2]["id"].as_str().unwrap().to_owned();
+
+  std::fs::write(&gate, "go").unwrap();
+  until(|| !s.is_running() && turn_count(&s) == 4 && !last_turn(&view(&s))["stop"].is_null(), 5000).await;
+  let done = view(&s);
+  expect_match(&done["turns"][2], json!({ "role": "user", "id": staged_id, "text": "edited-visible", "edited": true }));
+  let seen = snapshots.lock().unwrap().clone();
+  assert!(
+    seen.iter().all(|(_, len, _)| *len >= 3),
+    "edit published a truncated view missing the edited message: {seen:?}"
+  );
+}
