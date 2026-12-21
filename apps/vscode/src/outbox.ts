@@ -1,10 +1,10 @@
 import type { HostMsg } from '@acpira/shared/protocol';
-import { applySessionPatch, mergeSessionPatches } from '@acpira/shared/sessionPatch';
+import { applySessionPatch, applySubagentPatch, mergeSessionPatches, mergeSubagentPatches } from '@acpira/shared/sessionPatch';
 
 // Messages that only ever describe current state: a later one makes an earlier one of its kind redundant.
 // `sessionsPatch` stays in FIFO order relative to earlier list messages (preserving its base -> rev chain) until a full
 // `sessions` snapshot supersedes them, while never acting as a barrier to session view/patch or subagent folding.
-const STATE: ReadonlySet<HostMsg['type']> = new Set(['session', 'sessionPatch', 'sessions', 'sessionsPatch', 'subagent']);
+const STATE: ReadonlySet<HostMsg['type']> = new Set(['session', 'sessionPatch', 'sessions', 'sessionsPatch', 'subagent', 'subagentPatch']);
 
 // Queue `m` behind what is already waiting. Session state is idempotent, so a newer whole view replaces the session pushes
 // still queued, a patch folds into the push queued before it, and the session list keeps only its latest copy. Any other
@@ -46,11 +46,34 @@ export function enqueue(queue: HostMsg[], m: HostMsg): void {
       if (t === 'sessions' || t === 'sessionsPatch') queue.splice(i, 1);
     }
   } else if (m.type === 'subagent') {
+    let slot = -1;
     for (let i = queue.length - 1; i >= start; i--) {
       const q = queue[i]!;
-      if (q.type === 'subagent' && q.sessionId === m.sessionId && q.subagentId === m.subagentId) {
-        if (m.rev >= q.rev) {
-          queue[i] = m;
+      const same = (q.type === 'subagent' && q.sessionId === m.sessionId && q.subagentId === m.subagentId && m.rev >= q.rev)
+        || (q.type === 'subagentPatch' && q.patch.sessionId === m.sessionId && q.patch.subagentId === m.subagentId && m.rev >= q.patch.rev);
+      if (!same) continue;
+      if (slot >= 0) queue.splice(slot, 1);
+      slot = i;
+    }
+    if (slot >= 0) {
+      queue[slot] = m;
+      return;
+    }
+  } else if (m.type === 'subagentPatch') {
+    for (let i = queue.length - 1; i >= start; i--) {
+      const q = queue[i]!;
+      if (q.type === 'subagent' && q.sessionId === m.patch.sessionId && q.subagentId === m.patch.subagentId) {
+        const next = applySubagentPatch(q, m.patch);
+        if (next) {
+          queue[i] = { type: 'subagent', sessionId: q.sessionId, subagentId: q.subagentId, ...next };
+          return;
+        }
+        break;
+      }
+      if (q.type === 'subagentPatch' && q.patch.sessionId === m.patch.sessionId && q.patch.subagentId === m.patch.subagentId) {
+        const merged = mergeSubagentPatches(q.patch, m.patch);
+        if (merged) {
+          queue[i] = { type: 'subagentPatch', patch: merged };
           return;
         }
         break;

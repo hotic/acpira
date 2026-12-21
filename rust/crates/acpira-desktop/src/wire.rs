@@ -499,6 +499,7 @@ mod tests {
       r#"{"type":"init","state":{"sessions":[],"active":{"id":"S3","turns":[]}}}"#,
       r#"{"type":"init","state":{"sessions":[],"active":null}}"#,
       r#"{"type":"subagent","sessionId":"S1","subagentId":"sub","rev":3,"running":true,"turns":[]}"#,
+      r#"{"type":"subagentPatch","patch":{"sessionId":"S1","subagentId":"sub","base":3,"rev":4,"running":true,"keep":1,"turns":[]}}"#,
       r#"{"type":"sessionsPatch","patch":{"base":0,"rev":1,"size":0,"runs":[]}}"#,
       // Reversed field order falls back to full peek cleanly
       r#"{"session":{"turns":[],"id":"S4"},"type":"session"}"#,

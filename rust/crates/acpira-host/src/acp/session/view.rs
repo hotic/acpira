@@ -301,7 +301,7 @@ impl AcpSession {
     let turns = encode_for_view(|| {
       let core = &mut *c;
       let dirty = core.turns_dirty;
-      match core.pending_prompt.as_mut().or(core.phase.staging_prompt.as_mut()) {
+      match core.phase.staging_prompt.as_mut() {
         Some(p) => core.encoded.encode_dirty(&core.state.turns, Some(p), dirty),
         None => match core.state.turns.split_last_mut() {
           Some((last, before)) => core.encoded.encode_dirty(before, Some(last), dirty),
@@ -389,7 +389,17 @@ impl AcpSession {
         }
       }
     };
-    let queued = queue_snapshot(&c);
+    let mut queued = queue_snapshot(&c);
+    // The accepted prompt is saved for recovery, but /compact still owns the wire. Keep the live reply at the tail
+    // and show the user's send ahead of later queue entries until open_turn publishes it with this same id.
+    if let Some(Turn::User(u)) = &c.pending_prompt
+      && u.auto != Some(true) && u.plan_id.is_none()
+      && let Some(id) = &u.id
+    {
+      queued.get_or_insert_with(Vec::new).insert(0, QueuedPrompt {
+        id: id.clone(), text: u.text.clone(), attachments: u.attachments.clone().unwrap_or_default(), sending: Some(true),
+      });
+    }
     let head = ViewRef {
       id: &self.id,
       agent: &self.agent,
@@ -454,6 +464,38 @@ impl AcpSession {
   /// Like `subagent_transcript`, returning `None` immediately when the node's rev already equals `known_rev`.
   pub fn subagent_transcript_if_newer(&self, id: &str, known_rev: Option<i64>) -> Option<(RawJson, i64, bool)> {
     self.core.lock().tree.transcript_encoded_if_newer(id, known_rev)
+  }
+
+  /// Pre-encoded subagent transcript fragments (`SubagentParts`) for patching viewers without materializing the whole
+  /// turns array on every streaming tick.
+  pub fn subagent_transcript_parts_if_newer(
+    &self,
+    id: &str,
+    known_rev: Option<i64>,
+  ) -> Option<std::sync::Arc<acpira_shared::subagent_patch::SubagentParts>> {
+    let (turns, rev, running) = self.core.lock().tree.transcript_live_if_newer(id, known_rev)?;
+    Some(std::sync::Arc::new(acpira_shared::subagent_patch::SubagentParts {
+      session_id: self.id.clone(),
+      subagent_id: id.to_owned(),
+      rev,
+      running,
+      turns,
+    }))
+  }
+
+  /// Whole-transcript `HostMsg::Subagent` backed by lazy `SubagentTurnsJson` + `parts` for local viewers.
+  pub fn subagent_msg_if_newer(&self, id: &str, known_rev: Option<i64>) -> Option<(HostMsg, i64)> {
+    let parts = self.subagent_transcript_parts_if_newer(id, known_rev)?;
+    let rev = parts.rev;
+    let msg = HostMsg::Subagent {
+      session_id: parts.session_id.clone(),
+      subagent_id: parts.subagent_id.clone(),
+      rev,
+      running: parts.running,
+      turns: acpira_shared::protocol::SubagentTurnsJson::of(parts.clone()),
+      parts: Some(parts),
+    };
+    Some((msg, rev))
   }
 
   /// The whole files behind the `nth` diff of tool call `tool_call_id` (counted in `contents`, or `content` when that is

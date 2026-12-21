@@ -73,7 +73,7 @@ impl HostRun {
       let Some(last) = w.nodes.get_mut(&node) else { continue };
       if last.is_some_and(|old| old >= rev) { continue; }
       *last = Some(rev);
-      let body = HostMsg::Subagent { session_id: s.id.clone(), subagent_id: node, rev, running, turns };
+      let body = HostMsg::Subagent { session_id: s.id.clone(), subagent_id: node, rev, running, turns: turns.into(), parts: None };
       self.feed(json!({ "kind": "view", "id": s.id, "token": token, "body": body }));
     }
     if w.sent.as_ref().is_some_and(|p| p.0.rev >= next.0.rev) { return; }

@@ -2,6 +2,7 @@
 
 use acpira_shared::protocol::HostMsg;
 use acpira_shared::session_patch::{Delivery, DiffOptions};
+use acpira_shared::subagent_patch::SubagentDelivery;
 
 use super::{BATCH_WINDOW, BridgeCore};
 
@@ -50,6 +51,9 @@ impl BridgeCore {
   pub(super) fn deliver(&self, m: HostMsg) {
     let m = match m {
       HostMsg::Sessions { sessions } => return self.deliver_list(sessions),
+      HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts } => {
+        return self.deliver_subagent(session_id, subagent_id, rev, running, turns, parts);
+      }
       m => m,
     };
     let HostMsg::Session { session, running, parts, .. } = m else { return self.emit(m) };
@@ -67,6 +71,29 @@ impl BridgeCore {
       Delivery::Patch(patch) => self.emit(HostMsg::SessionPatch { patch, evicted }),
       Delivery::Window(session) => self.emit(HostMsg::Session { session: session.into(), evicted, running, parts: None }),
       Delivery::Whole => self.emit(HostMsg::Session { session, evicted, running, parts }),
+    }
+  }
+
+  /// Post a subagent transcript as an incremental `subagentPatch` when the page negotiated `subagentPatches` and holds
+  /// the prior revision; otherwise post the whole `subagent` message. Diffed and posted under `sent` so an in-flight
+  /// `observeSubagent` / `ready` cannot interleave a patch ahead of its base.
+  fn deliver_subagent(
+    &self,
+    session_id: String,
+    subagent_id: String,
+    rev: i64,
+    running: bool,
+    turns: acpira_shared::protocol::SubagentTurnsJson,
+    parts: Option<std::sync::Arc<acpira_shared::subagent_patch::SubagentParts>>,
+  ) {
+    if !self.subagent_patches.load(std::sync::atomic::Ordering::Acquire) {
+      return self.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts });
+    }
+    let mut sent = self.sent.lock();
+    let options = DiffOptions { text_appends: self.text_appends.load(std::sync::atomic::Ordering::Acquire) };
+    match sent.deliver_subagent(&session_id, &subagent_id, parts.as_ref(), options) {
+      SubagentDelivery::Patch(patch) => self.emit(HostMsg::SubagentPatch { patch }),
+      SubagentDelivery::Whole => self.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns, parts }),
     }
   }
 

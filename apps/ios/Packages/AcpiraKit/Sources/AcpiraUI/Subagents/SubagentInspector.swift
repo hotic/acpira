@@ -101,14 +101,60 @@ struct SubagentInspector: View {
   }
 }
 
+/// The child's rows in order: the transcript turns followed by the inspector's loading row, receipt/nested result, and
+/// disconnected note. Long results slice into regular `.replyPiece` cells so large outputs virtualize without nesting
+/// a lazy stack inside a collection cell.
+@MainActor
+func inspectorItems(view: SessionView, node: SubagentSummary, loaded: Bool,
+                    wholeTurns: Set<Int>? = nil, liveSplits: LiveReplySplits? = nil) -> [ThreadItem] {
+  var items = threadItems(view, wholeTurns: wholeTurns, liveSplits: liveSplits)
+  let receipt = receiptOnly(node)
+  let empty = !view.turns.contains { if case .agent = $0 { true } else { false } }
+  let loading = !receipt && (!loaded || (empty && node.state == .running))
+  // The result the parent received: all a receipt node has, a nested child's closing word, and what is left of a
+  // settled child with no process of its own (a summoned round that never started)
+  let result = receipt || node.visibility == .nested || (loaded && empty && node.state != .running) ? node.result : nil
+  let exchange = items.last?.exchange ?? 0
+
+  if loading {
+    items.append(ThreadItem(id: ThreadItem.subagentLoadingID, kind: .subagentLoading,
+                            exchange: exchange, top: items.isEmpty ? 0 : WebMetrics.msgGap))
+  }
+  if let result {
+    let slices = ReplyPieces.sliceText(TextBlock(markdown: result))
+    items.append(ThreadItem(id: ThreadItem.subagentResultHeaderID, kind: .subagentResultHeader,
+                            exchange: exchange, top: items.isEmpty ? 0 : WebMetrics.msgGap))
+    for piece in slices {
+      items.append(ThreadItem(
+        id: "sr.\(piece.id)",
+        kind: .replyPiece(segments: piece.segments, images: piece.images, turnIndex: -1, canTapActions: false),
+        exchange: exchange,
+        top: piece.id == 0 ? Metrics.s1 : (piece.inList ? Metrics.s2 : Metrics.gap)))
+    }
+  }
+  if node.state == .disconnected {
+    items.append(ThreadItem(id: ThreadItem.subagentDisconnectedID, kind: .subagentDisconnected,
+                            exchange: exchange, top: items.isEmpty ? 0 : WebMetrics.msgGap))
+  }
+  return items
+}
+
 /// The child's thread: the main thread's views and its stick-to-bottom following (ChatScreen's `Thread`), with what
 /// the inspector adds around the turns: the loading row, a receipt node's result, a nested child's result,
-/// the note on a child whose outcome never arrived
+/// the note on a child whose outcome never arrived. On iOS the rows sit in `TranscriptCollection` (`UICollectionView`):
+/// SwiftUI's `ScrollView` + `ThreadContent` (`LazyVStack` above a non-lazy last exchange) misplaces earlier rounds'
+/// children on top of the final exchange when a multi-round transcript lands asynchronously.
 private struct InspectorThread: View {
   let view: SessionView
   let node: SubagentSummary
   /// The first push arrived (receipt nodes never get one: their task and result are all there is)
   var loaded: Bool
+  #if os(iOS)
+  @Environment(\.motionEnabled) private var motion
+  @State private var gate = QuietGate()
+  @State private var control = TranscriptControl()
+  @State private var liveSplits = LiveReplySplits()
+  #else
   @State private var position = ScrollPosition(edge: .bottom)
   @State private var follow = true
   /// `follow` for the folds (`threadFollowing`): a process fold's window and automatic close hold while the reader is away
@@ -117,8 +163,35 @@ private struct InspectorThread: View {
   /// Rows mounting while the reader scrolls skip their entrance (`ScrollGesture`)
   @State private var gesture = ScrollGesture()
   @State private var offset = ScrollOffset()
+  #endif
 
   var body: some View {
+    #if os(iOS)
+    let quiet = gate.isQuiet(session: view, catchingUp: !loaded, liveStream: loaded)
+    let control = control
+    let view = view
+    let splits = liveSplits
+    // Subscribe only to frozen-row promotions, matching ChatScreen's `Thread`
+    let _ = splits.revision
+    let whole = splits.note(view)
+    let items = inspectorItems(view: view, node: node, loaded: loaded, wholeTurns: whole, liveSplits: splits)
+    GeometryReader { proxy in
+      TranscriptViewport(safe: proxy.frame(in: .global), control: control)
+    }
+    .background {
+      TranscriptCollection(items: items, control: control, liveSplits: splits, motion: motion) { values in
+        values.applyThread(view, quiet: quiet)
+        values.holdScroll = control.holdScroll
+        values.scrollGesture = control.gesture
+        values.threadFollowing = control.following
+        values.foldMemory = control.folds
+        values.turnReveal = control.reveal
+        values.liveReplySplits = splits
+      }
+      .ignoresSafeArea(.container, edges: .vertical)
+    }
+    .id(view.id)
+    #else
     let receipt = receiptOnly(node)
     let empty = !view.turns.contains { if case .agent = $0 { true } else { false } }
     let loading = !receipt && (!loaded || (empty && node.state == .running))
@@ -178,8 +251,10 @@ private struct InspectorThread: View {
     }
     .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in offset.y = y }
     .onChange(of: follow) { _, now in following.value = now }
+    #endif
   }
 
+  #if !os(iOS)
   /// A fold about to move keeps the tapped row in place unless the thread follows a streaming child (`TranscriptControl.hold`)
   private var hold: HoldScroll {
     let pinned = view.running && follow
@@ -189,8 +264,10 @@ private struct InspectorThread: View {
       position.wrappedValue.scrollTo(y: offset.y)
     }
   }
+  #endif
 }
 
+#if !os(iOS)
 /// The result the parent received, under a caption, as prose
 private struct ResultSection: View {
   let markdown: String
@@ -202,3 +279,4 @@ private struct ResultSection: View {
     }
   }
 }
+#endif

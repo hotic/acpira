@@ -41,7 +41,7 @@ extension AppModel {
   /// Says ready (queued until the view is attached) and applies every event until the wire ends
   func connect() {
     guard let link else { return }
-    link.client.post(.ready(patches: true, listPatches: true, window: true, textAppends: true))
+    link.client.post(.ready(patches: true, listPatches: true, window: true, textAppends: true, subagentPatches: true))
     Task { [weak self] in
       await link.client.start()
       for await event in link.client.events {
@@ -215,6 +215,8 @@ extension AppModel {
       }
     case let .subagent(sessionId, subagentId, rev, running, turns):
       subagentFeed.receive(session: sessionId, id: subagentId, transcript: SubagentTranscript(rev: rev, running: running, turns: turns))
+    case .subagentPatch(let patch):
+      if let resync = subagentFeed.receive(patch: patch) { post(resync) }
     default:
       break
     }

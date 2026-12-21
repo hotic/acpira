@@ -39,6 +39,7 @@ pub mod shared_config;
 pub mod sidecar;
 pub mod slash_commands;
 pub mod storage;
+pub mod subagent_patch;
 pub mod subagents;
 pub mod time;
 pub mod version;

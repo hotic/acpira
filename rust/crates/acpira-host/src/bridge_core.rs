@@ -73,6 +73,8 @@ pub struct BridgeCore {
   text_appends: std::sync::atomic::AtomicBool,
   /// The page takes session views that start at their tail and asks for the rest (`ready` with `window`; a paired phone)
   window: std::sync::atomic::AtomicBool,
+  /// The page applies `subagentPatch` messages for observed subagents (it said `subagentPatches` in `ready`)
+  subagent_patches: std::sync::atomic::AtomicBool,
   /// Installed on paired wires before ready. Local and SSH views keep the normal budget.
   pub(crate) window_budget: std::sync::OnceLock<acpira_gateway::engine::WindowBudget>,
   /// The session views this page holds as far as patches go: the one on screen and the last one sent of each recent
@@ -167,6 +169,7 @@ impl BridgeCore {
       patches: Default::default(),
       text_appends: Default::default(),
       window: Default::default(),
+      subagent_patches: Default::default(),
       window_budget: Default::default(),
       list_patches: Default::default(),
       listed: Default::default(),
@@ -231,7 +234,9 @@ impl BridgeCore {
           platform.log(&entry);
         }
       }
-      W::Ready { patches, list_patches, text_appends, window } => self.on_ready(patches, list_patches, text_appends, window).await?,
+      W::Ready { patches, list_patches, text_appends, window, subagent_patches } => {
+        self.on_ready(patches, list_patches, text_appends, window, subagent_patches).await?
+      }
       // The page could not apply a patch of the session on screen: that session goes whole, the rest it keeps stay patchable
       W::Resync => {
         if let Some(id) = self.viewer.active_id() {
@@ -264,7 +269,7 @@ impl BridgeCore {
         manager.sessions_in_order(&self.viewer);
       }
       W::OpenInEditor { session_id } => platform.open_in_editor(session_id.or_else(|| self.viewer.active_id())),
-      W::OpenFile { session_id, path, line, reveal, download } => self.on_open_file(session_id, path, line, reveal, download).await?,
+      W::OpenFile { session_id, path, line, reveal, download, default_app } => self.on_open_file(session_id, path, line, reveal, download, default_app).await?,
       W::OpenBlob { session_id, name } => {
         if let Some(p) = manager.blob_path(&session_id, &name)
           && let Err(e) = platform.open_resolved_file(&p.to_string_lossy(), None).await
@@ -605,8 +610,8 @@ impl BridgeCore {
         self.post_now(HostMsg::Shared { view, error: None });
       }
       W::SharedAction { action } => self.on_shared_action(action).await?,
-      W::Storage { detail } => {
-        let view = self.manager.storage_view(&detail).await;
+      W::Storage { detail, fresh } => {
+        let view = if fresh { self.manager.storage_view_fresh(&detail).await } else { self.manager.storage_view(&detail).await };
         self.post_now(HostMsg::Storage { view, outcome: None, error: None });
       }
       W::StorageAction { action: acpira_shared::storage::StorageAction::Reveal { path }, .. } => {
@@ -679,6 +684,12 @@ impl BridgeCore {
         });
       }
       W::Controls { agent, fresh, cwd } => self.on_controls(agent, fresh, cwd).await?,
+      m @ (W::ObserveSubagent { .. } | W::UnobserveSubagent { .. }) => {
+        if let W::ObserveSubagent { session_id, subagent_id } | W::UnobserveSubagent { session_id, subagent_id } = &m {
+          self.sent.lock().forget_subagent(session_id, subagent_id);
+        }
+        manager.handle_for(&self.viewer, m).await;
+      }
       other => manager.handle_for(&self.viewer, other).await,
     }
     Ok(())

@@ -837,7 +837,7 @@ class AppModel(
     client = c
     // listPatches: the whole list is hundreds of KB and changes whenever any session starts, waits or ends. window: a
     // long session's whole view is tens of MB, more than a paired link's send queue holds, so views open on their tail
-    c.post(WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true))
+    c.post(WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true, subagentPatches = true))
     scope.launch(Dispatchers.Main) { c.events.collect { receive(it) } }
     // The wire is read and decoded off the main thread (a long session's init is megabytes); pushes land on it
     c.start(CoroutineScope(scope.coroutineContext + Dispatchers.Default))
@@ -976,6 +976,8 @@ class AppModel(
   }
 
   private fun present(message: HostMsg) {
+      is HostMsg.SubagentPatch -> subagents.receivePatch(message)
+      is HostMsg.MalformedSubagentPatch -> subagents.receiveMalformedPatch(message)
     when (val outcome = feed.receive(message)) {
       is SessionFeed.Outcome.Show -> {
         val view = outcome.view ?: run {

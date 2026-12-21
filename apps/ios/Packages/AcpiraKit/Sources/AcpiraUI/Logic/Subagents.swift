@@ -1,4 +1,5 @@
 import AcpiraModels
+import AcpiraSync
 import Foundation
 
 // chat/subagents/subagentState.ts, the delegation rules of chat/processGroups.ts / planSections.ts, and the observe
@@ -284,6 +285,8 @@ struct SubagentFeed {
 
   private(set) var transcripts: [Key: SubagentTranscript] = [:]
   private(set) var observed: Key?
+  /// A fresh whole snapshot was already asked for after a mismatched `subagentPatch`
+  private var resyncAsked: Key?
 
   func transcript(session: String, id: String) -> SubagentTranscript? { transcripts[Key(session: session, id: id)] }
 
@@ -295,6 +298,7 @@ struct SubagentFeed {
     var out: [WebviewMsg] = []
     if let prev = observed { out.append(.unobserveSubagent(sessionId: prev.session, subagentId: prev.id)) }
     observed = key
+    resyncAsked = nil
     transcripts = transcripts.filter { $0.key.session == session }
     out.append(.observeSubagent(sessionId: session, subagentId: id))
     return out
@@ -304,6 +308,7 @@ struct SubagentFeed {
   mutating func unobserve(session: String, id: String) -> [WebviewMsg] {
     guard observed == Key(session: session, id: id) else { return [] }
     observed = nil
+    resyncAsked = nil
     return [.unobserveSubagent(sessionId: session, subagentId: id)]
   }
 
@@ -318,8 +323,26 @@ struct SubagentFeed {
   @discardableResult
   mutating func receive(session: String, id: String, transcript: SubagentTranscript) -> Bool {
     let key = Key(session: session, id: id)
+    if resyncAsked == key { resyncAsked = nil }
     if let held = transcripts[key], transcript.rev <= held.rev { return false }
     transcripts[key] = transcript
     return true
+  }
+
+  /// A `subagentPatch` push: applies against the held transcript, ignores stale patches, or returns a single
+  /// `observeSubagent` message to re-sync when the patch base does not match.
+  mutating func receive(patch: SubagentPatch) -> WebviewMsg? {
+    let key = Key(session: patch.sessionId, id: patch.subagentId)
+    guard observed == key else { return nil }
+    let held = transcripts[key]
+    if let next = applySubagentPatch(held, patch) {
+      if resyncAsked == key { resyncAsked = nil }
+      transcripts[key] = next
+      return nil
+    }
+    if let held, held.rev >= patch.rev { return nil }
+    guard resyncAsked != key else { return nil }
+    resyncAsked = key
+    return .observeSubagent(sessionId: patch.sessionId, subagentId: patch.subagentId)
   }
 }

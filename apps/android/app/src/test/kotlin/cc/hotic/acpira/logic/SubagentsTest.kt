@@ -1,8 +1,13 @@
 package cc.hotic.acpira.logic
 
 import cc.hotic.acpira.model.AgentBlock
+import cc.hotic.acpira.model.AgentTurn
+import cc.hotic.acpira.model.SubagentPatch
 import cc.hotic.acpira.model.SubagentSummary
 import cc.hotic.acpira.model.SubagentTranscript
+import cc.hotic.acpira.model.TextBlock
+import cc.hotic.acpira.model.TextStreamingDelta
+import cc.hotic.acpira.model.UserTurn
 import cc.hotic.acpira.model.WebviewMsg
 import cc.hotic.acpira.model.WireJson
 import cc.hotic.acpira.model.blockId
@@ -131,5 +136,32 @@ class SubagentsTest {
     assertEquals("old new bold", firstPlainLine("~~old~~ new __bold__"))
     assertNull(firstPlainLine("---\n\n"))
     assertEquals("OK then", shownReports("(Acpira) done\n\n## GPT (codex)\n\n**OK** then").first().line)
+  }
+
+  @Test fun subagentPatchAppliesIncrementallyAndResyncsOnceOnMismatch() {
+    var feed = SubagentFeed().observe("s", "a").first
+    val initial = SubagentTranscript(
+      rev = 2,
+      running = true,
+      turns = listOf(UserTurn(text = "r1"), AgentTurn(blocks = listOf(TextBlock(markdown = "hi", streaming = true)))),
+    )
+    feed = feed.receive("s", "a", initial)!!
+    val patch = SubagentPatch(
+      sessionId = "s", subagentId = "a", base = 2, rev = 3, running = false, keep = 1,
+      turns = listOf(AgentTurn(blocks = emptyList())), keepBlocks = 1, blocks = emptyList(),
+      textAppend = "!", textStreaming = TextStreamingDelta.Seal, textEndedAt = 10,
+    )
+    val (after, resync1) = feed.receivePatch(patch)
+    feed = after
+    assertNull(resync1)
+    assertEquals(3L, feed.transcript("s", "a")?.rev)
+    assertEquals("hi!", (feed.transcript("s", "a")?.turns?.last() as AgentTurn).blocks.single().let { (it as TextBlock).markdown })
+
+    val gap = patch.copy(base = 9, rev = 10)
+    val (afterGap, resync2) = feed.receivePatch(gap)
+    feed = afterGap
+    assertEquals(WebviewMsg.ObserveSubagent("s", "a"), resync2)
+    val (_, resync3) = feed.receivePatch(gap)
+    assertNull(resync3)
   }
 }

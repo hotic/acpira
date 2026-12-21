@@ -285,7 +285,7 @@ impl SessionManager {
       }) else {
         continue;
       };
-      if let Some((turns, rev, running)) = s.subagent_transcript_if_newer(&sub, last_rev) {
+      if let Some((msg, rev)) = s.subagent_msg_if_newer(&sub, last_rev) {
         let fresh = {
           let mut vs = v.state.lock();
           let fresh = vs.observing.as_ref().is_some_and(|(osid, osub)| *osid == sid && *osub == sub) && vs.last_subagent_rev != Some(rev);
@@ -295,7 +295,7 @@ impl SessionManager {
           fresh
         };
         if fresh {
-          v.emit(HostMsg::Subagent { session_id: sid, subagent_id: sub, rev, running, turns });
+          v.emit(msg);
         }
       }
     }

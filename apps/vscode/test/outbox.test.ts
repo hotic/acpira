@@ -170,4 +170,18 @@ describe('webview post queue', () => {
     enqueue(q, sub('n1', 3, false));
     expect(types(q)).toEqual(['sessionPatch', 'subagent', 'subagent', 'editTurnResult', 'subagent']);
   });
+
+  it('folds subagent patches into queued subagent snapshots and earlier patches', () => {
+    const q: HostMsg[] = [];
+    enqueue(q, { type: 'subagent', sessionId: 's', subagentId: 'n1', rev: 1, running: true, turns: [user('r1')] });
+    enqueue(q, { type: 'subagentPatch', patch: { sessionId: 's', subagentId: 'n1', base: 1, rev: 2, running: true, keep: 1, turns: [user('r2')] } });
+    expect(types(q)).toEqual(['subagent']);
+    expect(q[0]).toMatchObject({ type: 'subagent', rev: 2, turns: [user('r1'), user('r2')] });
+
+    const q2: HostMsg[] = [];
+    enqueue(q2, { type: 'subagentPatch', patch: { sessionId: 's', subagentId: 'n1', base: 2, rev: 3, running: true, keep: 2, turns: [user('r3')] } });
+    enqueue(q2, { type: 'subagentPatch', patch: { sessionId: 's', subagentId: 'n1', base: 3, rev: 4, running: false, keep: 3, turns: [user('r4')] } });
+    expect(types(q2)).toEqual(['subagentPatch']);
+    expect(q2[0]).toMatchObject({ type: 'subagentPatch', patch: { base: 2, rev: 4, running: false, keep: 2, turns: [user('r3'), user('r4')] } });
+  });
 });

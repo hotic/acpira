@@ -285,6 +285,7 @@ val SubagentSummary.linkOnly: SubagentSummary
 data class SubagentFeed(
   val transcripts: Map<Key, SubagentTranscript> = emptyMap(),
   val observed: Key? = null,
+  val resyncAsked: Key? = null,
 ) {
   data class Key(val session: String, val id: String)
 
@@ -298,13 +299,13 @@ data class SubagentFeed(
     observed?.let { out += WebviewMsg.UnobserveSubagent(it.session, it.id) }
     out += WebviewMsg.ObserveSubagent(session, id)
     // Transcripts of other sessions go, as the webview drops them when the session changes
-    return SubagentFeed(transcripts.filterKeys { it.session == session }, key) to out
+    return SubagentFeed(transcripts.filterKeys { it.session == session }, key, null) to out
   }
 
   /** Stops following a child; nothing when another one is followed by now */
   fun unobserve(session: String, id: String): Pair<SubagentFeed, List<WebviewMsg>> {
     if (observed != Key(session, id)) return this to emptyList()
-    return copy(observed = null) to listOf(WebviewMsg.UnobserveSubagent(session, id))
+    return copy(observed = null, resyncAsked = null) to listOf(WebviewMsg.UnobserveSubagent(session, id))
   }
 
   /** The engine's view left `session` and came back, which ends its observation: the observe to send again, if any */
@@ -314,8 +315,32 @@ data class SubagentFeed(
   /** A `subagent` push: kept unless what is held is as new or newer; null when it changes nothing */
   fun receive(session: String, id: String, transcript: SubagentTranscript): SubagentFeed? {
     val key = Key(session, id)
+    val cleared = if (resyncAsked == key) null else resyncAsked
     val held = transcripts[key]
-    if (held != null && transcript.rev <= held.rev) return null
-    return copy(transcripts = transcripts + (key to transcript))
+    if (held != null && transcript.rev <= held.rev) {
+      return if (cleared != resyncAsked) copy(resyncAsked = cleared) else null
+    }
+    return copy(transcripts = transcripts + (key to transcript), resyncAsked = cleared)
+  }
+
+  /** A `subagentPatch` push: returns the updated feed and optional `ObserveSubagent` resync message on base mismatch */
+  fun receivePatch(patch: cc.hotic.acpira.model.SubagentPatch): Pair<SubagentFeed, WebviewMsg?> {
+    val key = Key(patch.sessionId, patch.subagentId)
+    if (observed != key) return this to null
+    val held = transcripts[key]
+    val next = cc.hotic.acpira.sync.applySubagentPatch(held, patch)
+    if (next != null) {
+      return copy(transcripts = transcripts + (key to next), resyncAsked = if (resyncAsked == key) null else resyncAsked) to null
+    }
+    if (held != null && held.rev >= patch.rev) return this to null
+    if (resyncAsked == key) return this to null
+    return copy(resyncAsked = key) to WebviewMsg.ObserveSubagent(patch.sessionId, patch.subagentId)
+  }
+
+  /** A malformed `subagentPatch` for the observed child triggers one resync */
+  fun resyncIfObserved(session: String?, id: String?): Pair<SubagentFeed, WebviewMsg?> {
+    val key = if (session != null && id != null) Key(session, id) else observed ?: return this to null
+    if (observed != key || resyncAsked == key) return this to null
+    return copy(resyncAsked = key) to WebviewMsg.ObserveSubagent(key.session, key.id)
   }
 }

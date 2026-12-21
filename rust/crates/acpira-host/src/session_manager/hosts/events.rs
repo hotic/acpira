@@ -322,7 +322,7 @@ impl SessionManager {
     };
     let Ok(turns) = serde_json::value::to_raw_value(turns) else { return };
     let running = msg.get("running").and_then(Value::as_bool).unwrap_or(false);
-    let m = HostMsg::Subagent { session_id: id.clone(), subagent_id: sub.to_owned(), rev, running, turns: RawJson(Arc::from(turns)) };
+    let m = HostMsg::Subagent { session_id: id.clone(), subagent_id: sub.to_owned(), rev, running, turns: RawJson(Arc::from(turns)).into(), parts: None };
     for v in self.viewers_on(&id, None) {
       v.emit(m.clone());
     }

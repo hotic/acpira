@@ -135,7 +135,7 @@ struct ContractTests {
     try checkStruct(TextContext(sourceId: "browser", sourceName: "Browser"), try need(TS.interface(transcript, "TextContext")))
 
     guard case .initState(let state) = try decode(ContractSamples.pushes[0]) as HostMsg else { Issue.record("not init"); return }
-    try checkStruct(state, try need(TS.interface(proto, "InitState")), leftOut: ["agentInstalls"])
+    try checkStruct(state, try need(TS.interface(proto, "InitState")), leftOut: ["agentInstalls", "openDefaultApp"])
     try checkStruct(state.settings, try need(TS.interface(Self.source("settings.ts"), "SettingsView")), leftOut: [
       "autoTitle", "sessionScope", "sessionListPosition", "uiFontSize", "codeFontSize", "diffMarkers", "imageRendering", "fontSmoothing", "shareEditorSelection",
       "agentCpuCap", "agentPriority", "proxy", "openFilesWith", "desktopLayout", "panelScope", "panelFiles", "panelTerminal", "panelBrowser", "sshLocalAgents", "keybindings",
@@ -154,10 +154,14 @@ struct ContractTests {
     try checkStruct(try need(hits.first), try need(TS.interface(proto, "SessionHit")))
     guard case .sessionPatch(let patch, _) = try decode(ContractSamples.pushes[6]) as HostMsg else { Issue.record("not sessionPatch"); return }
     try checkStruct(patch, try need(TS.interface(Self.source("sessionPatch.ts"), "SessionPatch")))
-    guard case .sessionEarlier(let chunk)? = try ContractSamples.pushes.last.map({ try decode($0) as HostMsg }) else {
+    guard case .sessionEarlier(let chunk)? = try ContractSamples.pushes.compactMap({ try decode($0) as HostMsg }).first(where: { if case .sessionEarlier = $0 { true } else { false } }) else {
       Issue.record("not sessionEarlier"); return
     }
     try checkStruct(chunk, try need(TS.interface(Self.source("sessionWindow.ts"), "SessionEarlier")))
+    guard case .subagentPatch(let subPatch)? = try ContractSamples.pushes.last.map({ try decode($0) as HostMsg }) else {
+      Issue.record("not subagentPatch"); return
+    }
+    try checkStruct(subPatch, try need(TS.interface(Self.source("sessionPatch.ts"), "SubagentPatch")))
   }
 
   /// The transcript structs the messages carry: SessionView whole, AgentInfo but its own-mark fields, SessionSummary
@@ -578,7 +582,7 @@ enum ContractSamples {
   ]
 
   static let actions: [WebviewMsg] = [
-    .ready(patches: true, listPatches: true, window: true, textAppends: true),
+    .ready(patches: true, listPatches: true, window: true, textAppends: true, subagentPatches: true),
     .loadEarlier(sessionId: "s1"),
     .resync,
     .resyncSessions,
@@ -736,5 +740,6 @@ enum ContractSamples {
     #"{"type":"usage","view":{"sessions":[{"agent":"claude","cwd":"/w"}],"models":[{"id":"opus","name":"Opus 5.5"}],"rows":[{"at":1761591600000,"session":0,"model":0,"tokens":12000,"input":10000,"output":2000,"cachedRead":4000,"turns":3,"prompts":2,"workMs":90000,"longestMs":45000,"tools":5,"added":42,"removed":11}]}}"#,
     #"{"type":"sessionUnavailable","id":"s1","reason":"record unreadable"}"#,
     #"{"type":"sessionEarlier","chunk":{"id":"s1","from":{"turns":4,"blocks":2},"turns":[{"role":"user","id":"u4","text":"go"}],"blocks":[{"type":"text","markdown":"x"}],"earlier":{"turns":3,"blocks":0}}}"#,
+    #"{"type":"subagentPatch","patch":{"sessionId":"s1","subagentId":"n1","base":3,"rev":4,"running":true,"keep":1,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"next"}],"textAppend":"!","textStreaming":"sealed","textEndedAt":1000}}"#,
   ]
 }

@@ -392,6 +392,10 @@ sealed interface HostMsg {
   data class Subagent(val sessionId: String, val subagentId: String, val rev: Long, val running: Boolean, val turns: List<Turn>) : HostMsg {
     val transcript: SubagentTranscript get() = SubagentTranscript(rev, running, turns)
   }
+  /** Incremental tail update for an observed subagent; only to pages that said `subagentPatches` in ready */
+  data class SubagentPatch(val patch: cc.hotic.acpira.model.SubagentPatch) : HostMsg
+  /** A subagentPatch that could not be decoded; triggers re-observing the child when ids are known */
+  data class MalformedSubagentPatch(val sessionId: String?, val subagentId: String?) : HostMsg
   /** The answer to searchFiles with the same seq */
   data class Files(val seq: Int, val files: List<FileHit>) : HostMsg
   /** The answer to diffSource: the whole files behind one diff, absent when the session or the diff is gone */
@@ -447,7 +451,7 @@ sealed interface HostMsg {
     /** The `type` literals this build reads */
     val types = listOf(
       "init", "agents", "sessions", "categories", "noSession", "session", "sessionPatch", "sessionEarlier", "sessionsPatch",
-      "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "subagent", "files", "diffSource",
+      "accounts", "accountActions", "hidden", "settings", "controls", "sessionHits", "subagent", "subagentPatch", "files", "diffSource",
       "imageBlob", "stagedFile", "sessionMarkdown", "projectDir", "projectStatus", "projectFile", "sessionChanges",
       "terminalOutput", "terminalState", "editTurnResult", "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir",
       "providers", "providerProbed", "usage", "sessionUnavailable",
@@ -495,6 +499,12 @@ sealed interface HostMsg {
           obj.string("sessionId") ?: "", obj.string("subagentId") ?: "", obj.long("rev") ?: 0, obj.bool("running") ?: false,
           list("turns", Turn.serializer()),
         )
+        "subagentPatch" -> try {
+          SubagentPatch(field("patch", cc.hotic.acpira.model.SubagentPatch.serializer()))
+        } catch (_: IllegalArgumentException) {
+          val p = obj["patch"] as? JsonObject
+          MalformedSubagentPatch(p?.string("sessionId"), p?.string("subagentId"))
+        }
         "files" -> Files(seq, list("files", FileHit.serializer()))
         "diffSource" -> DiffSource(seq, optional("source", FullDiffSource.serializer()))
         "imageBlob" -> ImageBlob(seq, obj.string("blob"))
@@ -580,6 +590,7 @@ sealed interface WebviewMsg {
     val listPatches: Boolean = false,
     val window: Boolean = false,
     val textAppends: Boolean = false,
+    val subagentPatches: Boolean = false,
   ) : WebviewMsg
   /** A sessionPatch did not fit the view the page holds: the engine sends the whole view again */
   data object Resync : WebviewMsg
@@ -848,6 +859,7 @@ sealed interface WebviewMsg {
         if (m.listPatches) put("listPatches", true)
         if (m.window) put("window", true)
         if (m.textAppends) put("textAppends", true)
+        if (m.subagentPatches) put("subagentPatches", true)
       }
       is LoadEarlier -> put("sessionId", m.sessionId)
       Resync, ResyncSessions, MarkAllRead, Connections, Providers, Usage -> {}

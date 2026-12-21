@@ -79,6 +79,51 @@ data class SessionPatch(
   }
 }
 
+/**
+ * The changes since the observed subagent transcript sent last (`sessionPatch.ts` `SubagentPatch`).
+ * Shares turn/block/text-delta semantics with [SessionPatch]; on mismatch the caller re-sends `observeSubagent`.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = SubagentPatch.S::class)
+data class SubagentPatch(
+  val sessionId: String,
+  val subagentId: String,
+  val base: Long,
+  val rev: Long,
+  val running: Boolean,
+  val keep: Int,
+  val turns: List<Turn> = emptyList(),
+  val keepBlocks: Int? = null,
+  val blocks: List<AgentBlock>? = null,
+  val textAppend: String? = null,
+  val textStreaming: TextStreamingDelta? = null,
+  val textEndedAt: Long? = null,
+  @Transient val malformedDelta: Boolean = false,
+) {
+  object S : KSerializer<SubagentPatch> by generatedSerializer() {
+    override fun deserialize(decoder: Decoder): SubagentPatch {
+      val input = decoder as JsonDecoder
+      val obj = input.decodeJsonElement() as? JsonObject ?: throw SerializationException("Expected subagent patch object")
+      val malformed = obj["textAppend"]?.let { (it as? JsonPrimitive)?.isString != true } == true ||
+        obj["textStreaming"] == JsonNull ||
+        obj["textEndedAt"]?.let { it == JsonNull || (it as? JsonPrimitive)?.isString != false } == true
+      val keep = obj["keepBlocks"]
+      val fields = if (keep == null) obj else {
+        val number = (keep as? JsonPrimitive)?.takeUnless { it.isString }?.content
+          ?: throw SerializationException("Invalid keepBlocks")
+        val index = number.toIntOrNull()
+        if (index != null && index >= 0 && (number == "0" || number[0] in '1'..'9' && number.all { it in '0'..'9' })) obj else {
+          val exact = exactIndex(number) ?: throw SerializationException("Invalid keepBlocks")
+          JsonObject(obj + ("keepBlocks" to JsonPrimitive(exact)))
+        }
+      }
+      val patch = input.json.decodeFromJsonElement(generatedSerializer(), fields)
+      return if (malformed) patch.copy(malformedDelta = true) else patch
+    }
+  }
+}
+
 /** True starts streaming, false removes the field, and `sealed` sets it to explicit false. */
 @Serializable(with = TextStreamingDelta.S::class)
 enum class TextStreamingDelta(val streaming: Boolean?, private val wire: JsonPrimitive) {

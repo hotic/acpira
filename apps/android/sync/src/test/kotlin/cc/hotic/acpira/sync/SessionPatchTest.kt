@@ -7,6 +7,8 @@ import cc.hotic.acpira.model.SessionState
 import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.model.SessionView
 import cc.hotic.acpira.model.SidecarMsg
+import cc.hotic.acpira.model.SubagentPatch
+import cc.hotic.acpira.model.SubagentTranscript
 import cc.hotic.acpira.model.TextBlock
 import cc.hotic.acpira.model.TextStreamingDelta
 import cc.hotic.acpira.model.ThoughtBlock
@@ -226,5 +228,43 @@ class SessionPatchTest {
     assertEquals(SessionFeed.Outcome.Resync, feed.receive(bad))
     assertEquals(SessionFeed.Outcome.Unchanged, feed.receive(bad))
     assertSame(kept, feed.views.current)
+  }
+
+  @Test fun subagentPatchAppliesIncrementallyAndRejectsMismatchedBase() {
+    val base = SubagentTranscript(
+      rev = 5,
+      running = true,
+      turns = listOf(
+        UserTurn(text = "round 1"),
+        AgentTurn(blocks = listOf(TextBlock(markdown = "answer 1"))),
+        UserTurn(text = "round 2"),
+        AgentTurn(blocks = listOf(TextBlock(markdown = "hello", streaming = true))),
+      ),
+    )
+    val patch = SubagentPatch(
+      sessionId = "s1",
+      subagentId = "n2",
+      base = 5,
+      rev = 6,
+      running = false,
+      keep = 3,
+      turns = listOf(AgentTurn(blocks = emptyList())),
+      keepBlocks = 1,
+      blocks = emptyList(),
+      textAppend = " world",
+      textStreaming = TextStreamingDelta.Seal,
+      textEndedAt = 42,
+    )
+    val next = assertNotNull(applySubagentPatch(base, patch))
+    assertEquals(6L, next.rev)
+    assertEquals(false, next.running)
+    assertSame(base.turns[0], next.turns[0])
+    assertSame(base.turns[1], next.turns[1])
+    assertSame(base.turns[2], next.turns[2])
+    val lastText = assertIs<TextBlock>(assertIs<AgentTurn>(next.turns[3]).blocks.single())
+    assertEquals("hello world", lastText.markdown)
+    assertEquals(false, lastText.streaming)
+    assertEquals(42.0, lastText.endedAt)
+    assertNull(applySubagentPatch(base, patch.copy(base = 4)))
   }
 }

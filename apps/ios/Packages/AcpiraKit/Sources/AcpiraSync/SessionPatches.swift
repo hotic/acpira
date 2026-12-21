@@ -5,29 +5,24 @@ import AcpiraModels
 // Views are values here, so the webview's reference reuse (packages/shared/reuse.ts) has no counterpart: SwiftUI diffs
 // turns by id and value.
 
-/// The view a patch leads to, or nil when `current` is not the view it was computed against (another session, another
-/// rev, another window, too few turns or blocks): the page then asks for the whole view (`resync`)
-public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> SessionView? {
-  guard let current, current.id == p.id, current.rev == p.base, p.keep >= 0, current.turns.count >= p.keep else { return nil }
-  // A patch counts its indices inside the window the engine has on record for the page and never moves that window
-  // (only a chunk or a whole view does). One for another window means a `sessionEarlier` went missing on the way: its
-  // indices would splice into the wrong turns.
-  guard p.view.earlier == current.earlier else { return nil }
-  let hasDelta = p.textAppend != nil || p.textStreaming != nil || p.textEndedAt != nil
-  var tail = p.turns
-  if let keepBlocks = p.keepBlocks {
-    guard keepBlocks >= 0, p.keep < current.turns.count, case .agent(let base) = current.turns[p.keep],
+private func applyTurnTail(currentTurns: [Turn], keep: Int, turns: [Turn], keepBlocks: Int?, blocks: [AgentBlock]?,
+                           textAppend: String?, textStreaming: TextStreamingDelta?, textEndedAt: Int?) -> [Turn]? {
+  guard keep >= 0, currentTurns.count >= keep else { return nil }
+  let hasDelta = textAppend != nil || textStreaming != nil || textEndedAt != nil
+  var tail = turns
+  if let keepBlocks {
+    guard keepBlocks >= 0, keep < currentTurns.count, case .agent(let base) = currentTurns[keep],
           case .agent(var head)? = tail.first, base.blocks.count >= keepBlocks else { return nil }
     head.blocks = Array(base.blocks.prefix(keepBlocks))
     if hasDelta {
       guard case .text(var text)? = head.blocks.last else { return nil }
-      if let stamp = p.textEndedAt {
+      if let stamp = textEndedAt {
         // The wire stamp is a JavaScript safe integer and only fills a missing end time.
         guard text.endedAt == nil, (-9_007_199_254_740_991...9_007_199_254_740_991).contains(stamp) else { return nil }
         text.endedAt = Double(stamp)
       }
-      if let suffix = p.textAppend { text.appendMarkdown(suffix) }
-      switch p.textStreaming {
+      if let suffix = textAppend { text.appendMarkdown(suffix) }
+      switch textStreaming {
       case .streaming: text.streaming = true
       case .remove: text.streaming = nil
       case .sealed: text.streaming = false
@@ -35,12 +30,36 @@ public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> Ses
       }
       head.blocks[keepBlocks - 1] = .text(text)
     }
-    if let blocks = p.blocks { head.blocks.append(contentsOf: blocks) }
+    if let blocks { head.blocks.append(contentsOf: blocks) }
     tail[0] = .agent(head)
   } else if hasDelta { return nil }
+  return Array(currentTurns[..<keep]) + tail
+}
+
+/// The view a patch leads to, or nil when `current` is not the view it was computed against (another session, another
+/// rev, another window, too few turns or blocks): the page then asks for the whole view (`resync`)
+public func applySessionPatch(_ current: SessionView?, _ p: SessionPatch) -> SessionView? {
+  guard let current, current.id == p.id, current.rev == p.base else { return nil }
+  // A patch counts its indices inside the window the engine has on record for the page and never moves that window
+  // (only a chunk or a whole view does). One for another window means a `sessionEarlier` went missing on the way: its
+  // indices would splice into the wrong turns.
+  guard p.view.earlier == current.earlier else { return nil }
+  guard let turns = applyTurnTail(currentTurns: current.turns, keep: p.keep, turns: p.turns, keepBlocks: p.keepBlocks,
+                                  blocks: p.blocks, textAppend: p.textAppend, textStreaming: p.textStreaming,
+                                  textEndedAt: p.textEndedAt) else { return nil }
   var next = p.view
-  next.turns = Array(current.turns[..<p.keep]) + tail
+  next.turns = turns
   return next
+}
+
+/// The subagent transcript a patch leads to, or nil when `current` does not hold `base`: the caller then re-sends
+/// `observeSubagent` to obtain a fresh whole snapshot
+public func applySubagentPatch(_ current: SubagentTranscript?, _ p: SubagentPatch) -> SubagentTranscript? {
+  guard let current, current.rev == p.base else { return nil }
+  guard let turns = applyTurnTail(currentTurns: current.turns, keep: p.keep, turns: p.turns, keepBlocks: p.keepBlocks,
+                                  blocks: p.blocks, textAppend: p.textAppend, textStreaming: p.textStreaming,
+                                  textEndedAt: p.textEndedAt) else { return nil }
+  return SubagentTranscript(rev: p.rev, running: p.running, turns: turns)
 }
 
 /// reuse.ts applySession: of two payloads of one session that raced, the newer rev wins; a view without a rev always

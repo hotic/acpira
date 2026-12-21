@@ -61,19 +61,19 @@ impl<'a> Pieces<'a> {
     (0..self.len()).map(move |i| self.at(i))
   }
 
-  fn common(self, other: Self) -> usize {
+  pub(crate) fn common(self, other: Self) -> usize {
     self.iter().zip(other.iter()).take_while(|(a, b)| same_raw(a, b)).count()
   }
 }
 
-fn same_raw(a: &RawValue, b: &RawValue) -> bool {
+pub(crate) fn same_raw(a: &RawValue, b: &RawValue) -> bool {
   std::ptr::eq(a, b) || a.get() == b.get()
 }
 
-#[derive(Debug)]
-struct LiveTail {
-  head: Arc<RawValue>,
-  blocks: Vec<Arc<RawValue>>,
+#[derive(Debug, Clone)]
+pub(crate) struct LiveTail {
+  pub(crate) head: Arc<RawValue>,
+  pub(crate) blocks: Vec<Arc<RawValue>>,
   // Byte offset just inside the top-level blocks array.
   insert: usize,
   bytes: usize,
@@ -93,7 +93,7 @@ impl LiveTail {
     out.push_str(after);
   }
 
-  fn whole(&self) -> &Arc<RawValue> {
+  pub(crate) fn whole(&self) -> &Arc<RawValue> {
     self.whole.get_or_init(|| {
       let mut out = String::with_capacity(self.bytes);
       self.write_to(&mut out);
@@ -104,11 +104,11 @@ impl LiveTail {
 }
 
 /// The immutable history and optional split live turn captured under the session lock.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LiveTurns {
-  before: Vec<Arc<RawValue>>,
-  tail: Option<LiveTail>,
-  before_bytes: usize,
+  pub(crate) before: Vec<Arc<RawValue>>,
+  pub(crate) tail: Option<LiveTail>,
+  pub(crate) before_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -245,9 +245,9 @@ pub struct PartsRef<'a> {
   epoch: u64,
   rev: i64,
   pub(crate) head: &'a RawValue,
-  turns: Pieces<'a>,
+  pub(crate) turns: Pieces<'a>,
   pub(crate) last: Option<(&'a RawValue, Pieces<'a>)>,
-  tail: Option<&'a LiveTail>,
+  pub(crate) tail: Option<&'a LiveTail>,
   before_bytes: Option<usize>,
 }
 
@@ -805,7 +805,7 @@ fn text_metadata<'a>(json: &'a str, p: &TextParts<'a>, skip_streaming: bool, ski
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StreamingDelta {
+pub(crate) enum StreamingDelta {
   Set,
   Clear,
   Seal,
@@ -823,17 +823,17 @@ impl Serialize for StreamingDelta {
 }
 
 #[derive(Default)]
-struct TextDelta {
-  append: Option<Box<RawValue>>,
-  streaming: Option<StreamingDelta>,
-  ended_at: Option<i64>,
+pub(crate) struct TextDelta {
+  pub(crate) append: Option<Box<RawValue>>,
+  pub(crate) streaming: Option<StreamingDelta>,
+  pub(crate) ended_at: Option<i64>,
 }
 
 fn markdown_interior(json: &str) -> Option<&str> {
   json.strip_prefix('"')?.strip_suffix('"')
 }
 
-fn text_delta(old: &RawValue, new: &RawValue) -> Option<TextDelta> {
+pub(crate) fn text_delta(old: &RawValue, new: &RawValue) -> Option<TextDelta> {
   let (old, new) = (old.get(), new.get());
   let p = TextParts::read(old)?;
   let (before, after) = around(old, p.markdown.get())?;
@@ -903,50 +903,19 @@ pub(crate) fn diff_with_options<'a>(prev: PartsRef<'a>, next: PartsRef<'a>, opti
   if prev.id != next.id || prev.epoch != next.epoch {
     return None;
   }
-  let mut keep = prev.turns.common(next.turns);
-  let mut keep_blocks = None;
-  let mut blocks = None;
-  let mut text = None;
-  if keep + 1 == next.len()
-    && keep + 1 == prev.len()
-    && let (Some((ph, pb)), Some((nh, nb))) = (prev.last, next.last)
-  {
-    let kb = pb.common(nb);
-    if options.text_appends && kb < pb.len().min(nb.len()) {
-      text = text_delta(pb.at(kb), nb.at(kb));
-    }
-    // Two local tails have canonical, identical splices exactly when their heads and blocks match.
-    let equal = if text.is_some() {
-      false
-    } else if prev.tail.is_some() && next.tail.is_some() {
-      kb == pb.len() && kb == nb.len() && same_raw(ph, nh)
-    } else {
-      same_raw(prev.turn(keep), next.turn(keep))
-    };
-    if equal {
-      keep += 1;
-    } else {
-      let kb = kb + usize::from(text.is_some());
-      if kb > 0 {
-        keep_blocks = Some(kb);
-        blocks = Some((kb..nb.len()).map(|i| nb.at(i)).collect());
-      }
-    }
-  } else {
-    // A previous live turn may now be one of the settled turns (or the reverse after truncation).
-    while keep < prev.len().min(next.len()) && same_raw(prev.turn(keep), next.turn(keep)) {
-      keep += 1;
-    }
-  }
-  if keep == 0 && keep_blocks.is_none() && next.len() != 0 {
-    return None;
-  }
-  let turns = match (keep_blocks, next.last) {
-    (Some(_), Some((head, _))) => vec![head],
-    _ => (keep..next.len()).map(|i| next.turn(i)).collect(),
-  };
-  let TextDelta { append: text_append, streaming: text_streaming, ended_at: text_ended_at } = text.unwrap_or_default();
-  Some(PatchRef { id: next.id, base: prev.rev, view: next.head, keep, turns, keep_blocks, blocks, text_append, text_streaming, text_ended_at })
+  let d = crate::subagent_patch::diff_turns_with_options(prev.into(), next.into(), options)?;
+  Some(PatchRef {
+    id: next.id,
+    base: prev.rev,
+    view: next.head,
+    keep: d.keep,
+    turns: d.turns,
+    keep_blocks: d.keep_blocks,
+    blocks: d.blocks,
+    text_append: d.text_append,
+    text_streaming: d.text_streaming,
+    text_ended_at: d.text_ended_at,
+  })
 }
 
 /// Sessions whose last sent view a page keeps (`packages/shared/sessionPatch.ts` `VIEW_CACHE_ENTRIES` keeps at least as many):
@@ -988,12 +957,30 @@ pub struct SentViews {
   bytes: usize,
   /// Cold session ids evicted since the caller last drained them to attach onto an outgoing delivery.
   evicted: Vec<String>,
+  /// Last sent transcript of the currently observed subagent (`subagent_patch.rs`). Cleared with `clear()`.
+  subagent: crate::subagent_patch::SentSubagents,
 }
 
 impl SentViews {
   /// The page starts over (init): it holds nothing
   pub fn clear(&mut self) {
     *self = SentViews::default();
+  }
+
+  /// Clear any kept subagent patch base for `(session_id, subagent_id)` so the next delivery goes whole.
+  pub fn forget_subagent(&mut self, session_id: &str, subagent_id: &str) {
+    self.subagent.forget(session_id, subagent_id);
+  }
+
+  /// Record that a subagent transcript goes to the page and return whether it can go as a `subagentPatch`.
+  pub fn deliver_subagent(
+    &mut self,
+    session_id: &str,
+    subagent_id: &str,
+    next: Option<&Arc<crate::subagent_patch::SubagentParts>>,
+    options: DiffOptions,
+  ) -> crate::subagent_patch::SubagentDelivery {
+    self.subagent.deliver(session_id, subagent_id, next, options)
   }
 
   /// The page could not apply a patch for `id`: whatever it holds of that session is unknown

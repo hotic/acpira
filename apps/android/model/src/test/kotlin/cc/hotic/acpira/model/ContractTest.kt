@@ -299,6 +299,7 @@ class ContractTest {
     check(ViewEarlier.serializer(), TS.interfaceFields(transcript, "ViewEarlier"), setOf("prompt"))
     check(SessionEarlier.serializer(), TS.interfaceFields(shared("sessionWindow.ts"), "SessionEarlier"))
     check(SessionPatch.serializer(), TS.interfaceFields(shared("sessionPatch.ts"), "SessionPatch"))
+    check(SubagentPatch.serializer(), TS.interfaceFields(shared("sessionPatch.ts"), "SubagentPatch"))
     // completedAt / question feed the page's plugin style hooks; the phone has none
     check(SessionSummary.serializer(), TS.interfaceFields(transcript, "SessionSummary"), setOf("completedAt", "question"))
     check(AgentInfo.serializer(), TS.interfaceFields(transcript, "AgentInfo"))
@@ -504,7 +505,7 @@ private object Samples {
   )
 
   val actions: List<WebviewMsg> = listOf(
-    WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true),
+    WebviewMsg.Ready(patches = true, listPatches = true, window = true, textAppends = true, subagentPatches = true),
     WebviewMsg.Resync,
     WebviewMsg.LoadEarlier("s1"),
     WebviewMsg.ResyncSessions,
@@ -626,6 +627,7 @@ private object Samples {
     """{"type":"controls","agent":"claude","controls":[{"id":"model","name":"Model","category":"model","options":[{"id":"opus","name":"Opus"}],"value":"opus"}],"shapes":{"opus":[{"id":"effort","name":"Effort","options":[{"id":"high","name":"High"}],"value":"high"}]},"commands":[{"name":"review","description":"Review the diff","input":{"hint":"path"}}],"cwd":"ssh://example-host/w"}""",
     """{"type":"sessionHits","seq":3,"hits":[{"id":"s1","snippet":"… the zebracorn …"}]}""",
     """{"type":"subagent","sessionId":"s1","subagentId":"n1","rev":3,"running":true,"turns":[{"role":"user","text":"look"},{"role":"agent","blocks":[{"type":"text","markdown":"found it"}]}]}""",
+    """{"type":"subagentPatch","patch":{"sessionId":"s1","subagentId":"n1","base":3,"rev":4,"running":true,"keep":1,"turns":[{"role":"agent","blocks":[]}],"keepBlocks":1,"blocks":[{"type":"text","markdown":"next"}],"textAppend":"!","textStreaming":"sealed","textEndedAt":1000}}""",
     """{"type":"files","seq":5,"files":[{"uri":"file:///w/src/app.ts","path":"src/app.ts"}]}""",
     """{"type":"diffSource","seq":10,"source":{"path":"/w/a.ts","oldText":"a\n","newText":"b\n"}}""",
     """{"type":"imageBlob","seq":11,"blob":"3f2a.png"}""",

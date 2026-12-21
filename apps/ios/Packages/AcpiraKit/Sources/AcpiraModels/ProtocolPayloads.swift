@@ -42,6 +42,45 @@ public struct SessionPatch: Codable, Hashable, Sendable {
   }
 }
 
+/// The changes since the observed subagent transcript sent last (`sessionPatch.ts` `SubagentPatch`).
+/// Shares the turn/block/text-delta rules with `SessionPatch`; when `base` does not match, re-send `observeSubagent`.
+public struct SubagentPatch: Codable, Hashable, Sendable {
+  public var sessionId: String
+  public var subagentId: String
+  public var base: Int
+  public var rev: Int
+  public var running: Bool
+  public var keep: Int
+  public var turns: [Turn]
+  public var keepBlocks: Int?
+  public var blocks: [AgentBlock]?
+  public var textAppend: String?
+  public var textStreaming: TextStreamingDelta?
+  public var textEndedAt: Int?
+
+  public init(sessionId: String, subagentId: String, base: Int, rev: Int, running: Bool, keep: Int, turns: [Turn],
+              keepBlocks: Int? = nil, blocks: [AgentBlock]? = nil, textAppend: String? = nil,
+              textStreaming: TextStreamingDelta? = nil, textEndedAt: Int? = nil) {
+    self.sessionId = sessionId; self.subagentId = subagentId; self.base = base; self.rev = rev; self.running = running
+    self.keep = keep; self.turns = turns; self.keepBlocks = keepBlocks; self.blocks = blocks
+    self.textAppend = textAppend; self.textStreaming = textStreaming; self.textEndedAt = textEndedAt
+  }
+
+  public init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    func optional<T: Decodable>(_ type: T.Type, _ key: CodingKeys) throws -> T? {
+      if !c.contains(key) { return nil }
+      return try c.decode(type, forKey: key)
+    }
+    self.init(sessionId: try c.decode(String.self, forKey: .sessionId), subagentId: try c.decode(String.self, forKey: .subagentId),
+              base: try c.decode(Int.self, forKey: .base), rev: try c.decode(Int.self, forKey: .rev),
+              running: try c.decode(Bool.self, forKey: .running), keep: try c.decode(Int.self, forKey: .keep),
+              turns: try c.decode([Turn].self, forKey: .turns), keepBlocks: try optional(Int.self, .keepBlocks),
+              blocks: try c.decodeIfPresent([AgentBlock].self, forKey: .blocks), textAppend: try optional(String.self, .textAppend),
+              textStreaming: try optional(TextStreamingDelta.self, .textStreaming), textEndedAt: try optional(Int.self, .textEndedAt))
+  }
+}
+
 /// Agent → option id → the option values hidden from its pickers (settings.ts HiddenMap)
 public typealias HiddenMap = [AgentId: [String: [String]]]
 

@@ -5,12 +5,13 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, value::RawValue};
 
 use acpira_shared::num::Num;
 use acpira_shared::protocol::RawJson;
-use acpira_shared::session_patch::Reuse;
+use acpira_shared::session_patch::{LiveTurns, Reuse, raw as raw_json};
 use acpira_shared::subagents::{
   StateSource, SubagentControls, SubagentCore, SubagentHarness, SubagentPeer, SubagentRecord, SubagentState, SubagentSummary,
   SubagentUsage, SubagentVisibility,
@@ -178,9 +179,15 @@ struct Node {
   state: NormalizeState,
   rev: i64,
   cached: Option<(i64, SubagentSummary)>,
+  /// Cached serialized own turns (`state.turns`), keyed by `rev`
+  cached_own: Option<(i64, LiveTurns)>,
+  /// Cached serialized task prompt turn, keyed by task text
+  cached_task: Option<(String, Arc<RawValue>)>,
+  /// Cached combined transcript fragments (`LiveTurns`) keyed by `(summed_rev, round_count)`
+  cached_live: Option<(i64, usize, Arc<LiveTurns>)>,
   /// Cached serialized transcript array (`HostMsg::Subagent.turns`) keyed by `(summed_rev, round_count)`
   cached_transcript: Option<(i64, usize, RawJson)>,
-  /// Incremental turn/block JSON reuse for standalone subagent transcripts
+  /// Incremental turn/block JSON reuse for this node's own turns
   transcript_reuse: Reuse,
   restored: bool,
   late_logged: bool,
@@ -206,6 +213,32 @@ impl Node {
   /// Alive Antigravity swarm worker currently parked on its board with no in-flight tool call
   pub(super) fn is_idle(&self) -> bool {
     self.status == SubagentState::Running && self.agy_waiting && live_activity(&self.state.turns).is_none()
+  }
+
+  /// Incrementally encode this node's own turns inside `encode_for_view`, caching by `rev`.
+  fn encode_own_turns(&mut self) -> &LiveTurns {
+    if !self.cached_own.as_ref().is_some_and(|(rev, _)| *rev == self.rev) {
+      let live = match self.state.turns.split_last_mut() {
+        Some((last, before)) => self.transcript_reuse.encode(before, Some(last)),
+        None => self.transcript_reuse.encode(&[], None),
+      };
+      self.transcript_reuse.keep_turns(live.clone());
+      self.cached_own = Some((self.rev, live));
+    }
+    &self.cached_own.as_ref().expect("cached_own populated above").1
+  }
+
+  /// Encode this node's task prompt turn once inside `encode_for_view`.
+  fn encode_task(&mut self) -> Option<Arc<RawValue>> {
+    let task = self.task.as_deref()?;
+    if let Some((cached, raw)) = &self.cached_task
+      && cached == task
+    {
+      return Some(raw.clone());
+    }
+    let raw: Arc<RawValue> = Arc::from(raw_json(&Turn::User(UserTurn { text: task.to_owned(), ..Default::default() })));
+    self.cached_task = Some((task.to_owned(), raw.clone()));
+    Some(raw)
   }
 }
 
@@ -397,6 +430,9 @@ impl SubagentTree {
         state,
         rev: r.rev.unwrap_or(1),
         cached: None,
+        cached_own: None,
+        cached_task: None,
+        cached_live: None,
         cached_transcript: None,
         transcript_reuse: Reuse::default(),
         restored: true,
@@ -572,6 +608,9 @@ impl SubagentTree {
       state,
       rev: 0,
       cached: None,
+      cached_own: None,
+      cached_task: None,
+      cached_live: None,
       cached_transcript: None,
       transcript_reuse: Reuse::default(),
       restored: false,
@@ -788,63 +827,73 @@ impl SubagentTree {
     Some((turns, rounds.iter().map(|r| r.rev).sum(), running))
   }
 
-  /// Compute the serialized transcript array for node `id` only when its summed `rev` differs from `known_rev`.
-  /// Reuses the cached `RawJson` across viewers/bus publishes for the same rev, and incrementally reuses unchanged
-  /// turns and blocks via `Reuse` when a standalone child streams.
+  /// Indices of earlier rounds belonging to node `idx`'s thread (in display order).
+  fn earlier_rounds(&self, idx: usize) -> Vec<usize> {
+    let n = &self.nodes[idx];
+    if let Some(h) = n.harness.as_ref() {
+      let mut rounds: Vec<usize> = self
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, o)| o.harness.as_ref().is_some_and(|oh| oh.thread == h.thread && oh.round < h.round))
+        .map(|(i, _)| i)
+        .collect();
+      rounds.sort_by_key(|&i| self.nodes[i].harness.as_ref().map(|oh| oh.round));
+      rounds
+    } else if let Some(agent) = resumed_agent(n) {
+      (0..idx).filter(|&i| run_of(&self.nodes[i], agent)).collect()
+    } else {
+      vec![]
+    }
+  }
+
+  /// Compute reusable turn/block fragments (`LiveTurns`) for node `id` when its summed `rev` differs from `known_rev`.
+  /// Settled earlier rounds reuse their cached `Arc<RawValue>` fragments without re-serializing; the active round
+  /// reuses unchanged turns and live-turn blocks via `Reuse`.
+  pub fn transcript_live_if_newer(&mut self, id: &str, known_rev: Option<i64>) -> Option<(Arc<LiveTurns>, i64, bool)> {
+    let idx = self.idx(id)?;
+    let running = self.nodes[idx].status == SubagentState::Running && !self.nodes[idx].is_idle();
+    let earlier = self.earlier_rounds(idx);
+    let round_count = earlier.len() + 1;
+    let rev: i64 = self.nodes[idx].rev + earlier.iter().map(|&i| self.nodes[i].rev).sum::<i64>();
+    if known_rev == Some(rev) {
+      return None;
+    }
+    if let Some((cached_rev, cached_count, ref live)) = self.nodes[idx].cached_live
+      && cached_rev == rev
+      && cached_count == round_count
+    {
+      return Some((live.clone(), rev, running));
+    }
+    let standalone = earlier.is_empty() && self.nodes[idx].harness.is_none();
+    let live = encode_for_view(|| {
+      if standalone {
+        return Arc::new(self.nodes[idx].encode_own_turns().clone());
+      }
+      let mut prefix = Vec::new();
+      for ri in earlier {
+        if let Some(task) = self.nodes[ri].encode_task() {
+          prefix.push(task);
+        }
+        prefix.extend(self.nodes[ri].encode_own_turns().to_turn_fragments());
+      }
+      if let Some(task) = self.nodes[idx].encode_task() {
+        prefix.push(task);
+      }
+      Arc::new(self.nodes[idx].encode_own_turns().clone().with_prefix(prefix))
+    });
+    self.nodes[idx].cached_live = Some((rev, round_count, live.clone()));
+    Some((live, rev, running))
+  }
+
+  /// Compute the serialized transcript array for node `id` only when its summed `rev` differs from `known_rev`,
+  /// sharing the cached `RawJson` across viewers/bus publishes for the same rev.
   pub fn transcript_encoded_if_newer(&mut self, id: &str, known_rev: Option<i64>) -> Option<(RawJson, i64, bool)> {
     let idx = self.idx(id)?;
     let running = self.nodes[idx].status == SubagentState::Running && !self.nodes[idx].is_idle();
-    let is_standalone = self.nodes[idx].harness.is_none() && resumed_agent(&self.nodes[idx]).is_none();
-    if is_standalone {
-      let n = &mut self.nodes[idx];
-      let rev = n.rev;
-      if known_rev == Some(rev) {
-        return None;
-      }
-      if let Some((cached_rev, 1, ref json)) = n.cached_transcript
-        && cached_rev == rev
-      {
-        return Some((json.clone(), rev, running));
-      }
-      let json = encode_for_view(|| {
-        let live = match n.state.turns.split_last_mut() {
-          Some((last, before)) => n.transcript_reuse.encode(before, Some(last)),
-          None => n.transcript_reuse.encode(&[], None),
-        };
-        let raw = live.to_array_raw();
-        n.transcript_reuse.keep_turns(live);
-        raw
-      });
-      n.cached_transcript = Some((rev, 1, json.clone()));
-      return Some((json, rev, running));
-    }
-    // Multi-round summoned or resumed thread: compute summed rev & round count cheaply before serializing
-    let (rev, round_count) = {
-      let n = &self.nodes[idx];
-      if let Some(h) = n.harness.as_ref() {
-        let mut rev = n.rev;
-        let mut count = 1usize;
-        for o in &self.nodes {
-          if o.harness.as_ref().is_some_and(|oh| oh.thread == h.thread && oh.round < h.round) {
-            rev += o.rev;
-            count += 1;
-          }
-        }
-        (rev, count)
-      } else if let Some(agent) = resumed_agent(n) {
-        let mut rev = n.rev;
-        let mut count = 1usize;
-        for o in self.nodes.iter().take_while(|o| o.id != n.id) {
-          if run_of(o, agent) {
-            rev += o.rev;
-            count += 1;
-          }
-        }
-        (rev, count)
-      } else {
-        (n.rev, 1)
-      }
-    };
+    let earlier = self.earlier_rounds(idx);
+    let round_count = earlier.len() + 1;
+    let rev: i64 = self.nodes[idx].rev + earlier.iter().map(|&i| self.nodes[i].rev).sum::<i64>();
     if known_rev == Some(rev) {
       return None;
     }
@@ -854,8 +903,8 @@ impl SubagentTree {
     {
       return Some((json.clone(), rev, running));
     }
-    let (turns, rev, running) = self.transcript(id)?;
-    let json = encode_for_view(|| RawJson::new(&turns));
+    let (live, rev, running) = self.transcript_live_if_newer(id, known_rev)?;
+    let json = live.to_array_raw();
     self.nodes[idx].cached_transcript = Some((rev, round_count, json.clone()));
     Some((json, rev, running))
   }
@@ -1058,5 +1107,54 @@ mod tests {
     assert_eq!(rev2, 3);
     assert_eq!(raw2.get(), encode_for_view(|| RawJson::new(&turns2)).get());
     assert!(tree.transcript_encoded_if_newer("child", Some(3)).is_none());
+  }
+
+  #[test]
+  fn multi_round_summoned_transcript_reuses_earlier_rounds_and_produces_subagent_patch() {
+    use acpira_shared::session_patch::DiffOptions;
+    use acpira_shared::subagent_patch::{SubagentParts, subagent_patch};
+    use acpira_shared::subagents::{RelayMode, SubagentHarness};
+
+    let mut tree = SubagentTree::new(Arc::new(|_: &str| {}), ToolCtx::default(), None, None, false);
+    let h1 = SubagentHarness { agent: "codex".into(), persona: None, mode: RelayMode::Bypass, thread: String::new(), round: 1, session_id: None, effort: None, group: None };
+    let r1 = tree.relay_open(RelayOpen { parent: None, turn_index: 0, harness: h1, role: "Codex".into(), title: "r1".into(), task: "round 1 task".into(), model: None });
+    let thread = tree.relay_thread_of(&r1).unwrap();
+    let r1_idx = tree.idx(&r1).unwrap();
+    if let Some(Turn::Agent(a)) = tree.nodes[r1_idx].state.turns.last_mut() {
+      a.blocks.push(serde_json::from_value(serde_json::json!({ "type": "text", "markdown": "round 1 answer" })).unwrap());
+    }
+    tree.bump(&r1);
+
+    let h2 = SubagentHarness { agent: "codex".into(), persona: None, mode: RelayMode::Bypass, thread, round: 2, session_id: None, effort: None, group: None };
+    let r2 = tree.relay_open(RelayOpen { parent: None, turn_index: 2, harness: h2, role: "Codex".into(), title: "r2".into(), task: "round 2 task".into(), model: None });
+    let r2_idx = tree.idx(&r2).unwrap();
+    if let Some(Turn::Agent(a)) = tree.nodes[r2_idx].state.turns.last_mut() {
+      a.blocks.push(serde_json::from_value(serde_json::json!({ "type": "text", "markdown": "step 1", "streaming": true })).unwrap());
+    }
+    tree.bump(&r2);
+
+    let (live1, rev1, running1) = tree.transcript_live_if_newer(&r2, None).unwrap();
+    let (turns1, _, _) = tree.transcript(&r2).unwrap();
+    assert_eq!(live1.to_array_raw().get(), encode_for_view(|| RawJson::new(&turns1)).get());
+
+    // Stream into round 2: round 1 turns stay cached and pointer-reused, producing a tiny text-append patch
+    if let Some(Turn::Agent(a)) = tree.nodes[r2_idx].state.turns.last_mut()
+      && let Some(AgentBlock::Text(tb)) = a.blocks.last_mut()
+    {
+      tb.markdown.push_str(" + step 2");
+    }
+    tree.bump(&r2);
+    let (live2, rev2, running2) = tree.transcript_live_if_newer(&r2, Some(rev1)).unwrap();
+    let (turns2, _, _) = tree.transcript(&r2).unwrap();
+    assert_eq!(live2.to_array_raw().get(), encode_for_view(|| RawJson::new(&turns2)).get());
+
+    let p1 = SubagentParts { session_id: "s1".into(), subagent_id: r2.clone(), rev: rev1, running: running1, turns: live1 };
+    let p2 = SubagentParts { session_id: "s1".into(), subagent_id: r2, rev: rev2, running: running2, turns: live2 };
+    let patch: Value = serde_json::from_str(subagent_patch(&p1, &p2, DiffOptions { text_appends: true }).unwrap().get()).unwrap();
+    assert_eq!(patch["base"], rev1);
+    assert_eq!(patch["rev"], rev2);
+    assert_eq!(patch["keep"], 3);
+    assert_eq!(patch["keepBlocks"], 1);
+    assert_eq!(patch["textAppend"], " + step 2");
   }
 }

@@ -19,13 +19,37 @@ export interface SessionPatch {
   textEndedAt?: number;
 }
 
+// The changes since the observed subagent transcript sent last (rust/crates/acpira-shared/src/subagent_patch.rs).
+// Shares the turn/block/text-delta rules with SessionPatch; when the page does not hold `base`, it re-sends `observeSubagent`.
+export interface SubagentPatch {
+  sessionId: string;
+  subagentId: string;
+  base: number;
+  rev: number;
+  running: boolean;
+  keep: number;
+  turns: Turn[];
+  keepBlocks?: number;
+  blocks?: AgentBlock[];
+  textAppend?: string;
+  textStreaming?: boolean | 'sealed';
+  textEndedAt?: number;
+}
+
+export interface SubagentTranscriptState {
+  rev: number;
+  running: boolean;
+  turns: Turn[];
+}
+
 type TextDelta = Pick<SessionPatch, 'textAppend' | 'textStreaming' | 'textEndedAt'>;
+type TurnTailPatch = Pick<SessionPatch, 'keep' | 'turns' | 'keepBlocks' | 'blocks' | 'textAppend' | 'textStreaming' | 'textEndedAt'>;
 
 export function hasTextDelta({ textAppend, textStreaming, textEndedAt }: TextDelta): boolean {
   return textAppend !== undefined || textStreaming !== undefined || textEndedAt !== undefined;
 }
 
-function applyBlockTail(base: AgentBlock[], keep: number, p: SessionPatch): AgentBlock[] | undefined {
+function applyBlockTail(base: AgentBlock[], keep: number, p: TurnTailPatch): AgentBlock[] | undefined {
   const { blocks: extra, textAppend, textStreaming, textEndedAt } = p;
   if (!Number.isSafeInteger(keep) || keep < 0 || base.length < keep) return undefined;
   const extraLen = extra?.length ?? 0;
@@ -48,15 +72,12 @@ function applyBlockTail(base: AgentBlock[], keep: number, p: SessionPatch): Agen
   return blocks;
 }
 
-// The view a patch leads to, or undefined when the page does not hold the view it was computed against
-export function applySessionPatch(current: SessionView | undefined, p: SessionPatch): SessionView | undefined {
-  if (!current || current.id !== p.id || current.rev !== p.base || current.turns.length < p.keep) return undefined;
-  // Loading history moves the window without advancing rev. Patch indices are relative to that window.
-  if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) return undefined;
+function applyTurnTail(currentTurns: readonly Turn[], p: TurnTailPatch): Turn[] | undefined {
+  if (!Number.isSafeInteger(p.keep) || p.keep < 0 || currentTurns.length < p.keep) return undefined;
   const tailLen = p.turns.length;
   let patchedHead: AgentTurn | undefined;
   if (p.keepBlocks !== undefined) {
-    const base = current.turns[p.keep];
+    const base = currentTurns[p.keep];
     const head = p.turns[0];
     if (base?.role !== 'agent' || head?.role !== 'agent') return undefined;
     const blocks = applyBlockTail(base.blocks, p.keepBlocks, p);
@@ -66,15 +87,33 @@ export function applySessionPatch(current: SessionView | undefined, p: SessionPa
     return undefined;
   }
   const turns = new Array<Turn>(p.keep + tailLen);
-  for (let i = 0; i < p.keep; i++) turns[i] = current.turns[i]!;
+  for (let i = 0; i < p.keep; i++) turns[i] = currentTurns[i]!;
   if (patchedHead !== undefined) {
     turns[p.keep] = patchedHead;
     for (let i = 1; i < tailLen; i++) turns[p.keep + i] = p.turns[i]!;
   } else {
     for (let i = 0; i < tailLen; i++) turns[p.keep + i] = p.turns[i]!;
   }
+  return turns;
+}
+
+// The view a patch leads to, or undefined when the page does not hold the view it was computed against
+export function applySessionPatch(current: SessionView | undefined, p: SessionPatch): SessionView | undefined {
+  if (!current || current.id !== p.id || current.rev !== p.base) return undefined;
+  // Loading history moves the window without advancing rev. Patch indices are relative to that window.
+  if (current.earlier?.turns !== p.view.earlier?.turns || current.earlier?.blocks !== p.view.earlier?.blocks) return undefined;
+  const turns = applyTurnTail(current.turns, p);
+  if (!turns) return undefined;
   // Same start, checked above: keep the held `earlier`, whose lead prompt only came with the window (ViewEarlier.prompt)
   return current.earlier ? { ...p.view, earlier: current.earlier, turns } : { ...p.view, turns };
+}
+
+// The subagent transcript a patch leads to, or undefined when the page does not hold `base`
+export function applySubagentPatch(current: SubagentTranscriptState | undefined, p: SubagentPatch): SubagentTranscriptState | undefined {
+  if (!current || current.rev !== p.base) return undefined;
+  const turns = applyTurnTail(current.turns, p);
+  if (!turns) return undefined;
+  return { rev: p.rev, running: p.running, turns };
 }
 
 // The list patch fields from protocol.ts, which already depends on this module.
@@ -102,28 +141,24 @@ export function applySessionsPatch(held: readonly SessionSummary[], rev: number,
   return { sessions, rev: patch.rev };
 }
 
-// One patch with the effect of `a` followed by `b` (b computed against the view a leads to), or undefined when they do not
-// chain. Lets a queue that is behind hold one patch instead of a growing run of them
-export function mergeSessionPatches(a: SessionPatch, b: SessionPatch): SessionPatch | undefined {
-  if (a.id !== b.id || b.base !== a.view.rev) return undefined;
+function mergeTurnTails(a: TurnTailPatch, b: TurnTailPatch): TurnTailPatch | undefined {
   if ([a, b].some(p => hasTextDelta(p) && (p.keepBlocks === undefined || p.keepBlocks < 1))) return undefined;
   // b does not reach into what a changed: a's base view carries it
-  if (b.keep < a.keep) return { ...b, base: a.base };
+  if (b.keep < a.keep) return { keep: b.keep, turns: b.turns, keepBlocks: b.keepBlocks, blocks: b.blocks, textAppend: b.textAppend, textStreaming: b.textStreaming, textEndedAt: b.textEndedAt };
   const j = b.keep - a.keep;
-  if (j === 0 && b.keepBlocks === undefined) return { ...b, base: a.base };
+  if (j === 0 && b.keepBlocks === undefined) return { keep: b.keep, turns: b.turns };
   if (j === 0 && a.keepBlocks !== undefined && b.keepBlocks !== undefined) {
-    if (b.keepBlocks < a.keepBlocks) return { ...b, base: a.base };
+    if (b.keepBlocks < a.keepBlocks) return { keep: b.keep, turns: b.turns, keepBlocks: b.keepBlocks, blocks: b.blocks, textAppend: b.textAppend, textStreaming: b.textStreaming, textEndedAt: b.textEndedAt };
     // Both target the same block, or b just retains a's text change while changing later blocks.
     if (b.keepBlocks === a.keepBlocks) {
       const textAppend = a.textAppend === undefined ? b.textAppend : a.textAppend + (b.textAppend ?? '');
       if (a.textEndedAt !== undefined && b.textEndedAt !== undefined) return undefined;
-      return { ...b, base: a.base, textAppend, textStreaming: b.textStreaming ?? a.textStreaming, textEndedAt: b.textEndedAt ?? a.textEndedAt };
+      return { keep: b.keep, turns: b.turns, keepBlocks: b.keepBlocks, blocks: b.blocks, textAppend, textStreaming: b.textStreaming ?? a.textStreaming, textEndedAt: b.textEndedAt ?? a.textEndedAt };
     }
     // b's kept tail comes from blocks a supplied, so apply its text change to that tail directly.
     const blocks = applyBlockTail(a.blocks ?? [], b.keepBlocks - a.keepBlocks, b);
     if (!blocks) return undefined;
-    return { ...b, base: a.base, keepBlocks: a.keepBlocks, blocks, textAppend: a.textAppend,
-      textStreaming: a.textStreaming, textEndedAt: a.textEndedAt };
+    return { keep: b.keep, turns: b.turns, keepBlocks: a.keepBlocks, blocks, textAppend: a.textAppend, textStreaming: a.textStreaming, textEndedAt: a.textEndedAt };
   }
   // b keeps some of a's turns, or patches a turn that a supplied whole.
   if (a.turns.length < j) return undefined;
@@ -136,6 +171,29 @@ export function mergeSessionPatches(a: SessionPatch, b: SessionPatch): SessionPa
     if (!blocks) return undefined;
     turns = [{ ...head, blocks }, ...b.turns.slice(1)];
   }
-  return { id: b.id, base: a.base, view: b.view, keep: a.keep, turns: a.turns.slice(0, j).concat(turns),
-    keepBlocks: a.keepBlocks, blocks: a.blocks, textAppend: a.textAppend, textStreaming: a.textStreaming, textEndedAt: a.textEndedAt };
+  return {
+    keep: a.keep,
+    turns: a.turns.slice(0, j).concat(turns),
+    keepBlocks: a.keepBlocks,
+    blocks: a.blocks,
+    textAppend: a.textAppend,
+    textStreaming: a.textStreaming,
+    textEndedAt: a.textEndedAt,
+  };
+}
+
+// One patch with the effect of `a` followed by `b` (b computed against the view a leads to), or undefined when they do not
+// chain. Lets a queue that is behind hold one patch instead of a growing run of them
+export function mergeSessionPatches(a: SessionPatch, b: SessionPatch): SessionPatch | undefined {
+  if (a.id !== b.id || b.base !== a.view.rev) return undefined;
+  const merged = mergeTurnTails(a, b);
+  if (!merged) return undefined;
+  return { id: b.id, base: a.base, view: b.view, ...merged };
+}
+
+export function mergeSubagentPatches(a: SubagentPatch, b: SubagentPatch): SubagentPatch | undefined {
+  if (a.sessionId !== b.sessionId || a.subagentId !== b.subagentId || b.base !== a.rev) return undefined;
+  const merged = mergeTurnTails(a, b);
+  if (!merged) return undefined;
+  return { sessionId: b.sessionId, subagentId: b.subagentId, base: a.base, rev: b.rev, running: b.running, ...merged };
 }

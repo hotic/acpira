@@ -182,7 +182,14 @@ impl BusPeer for SessionManager {
         fresh
       };
       if fresh {
-        v.emit(HostMsg::Subagent { session_id: session.to_owned(), subagent_id: node.to_owned(), rev, running, turns: turns.clone() });
+        v.emit(HostMsg::Subagent {
+          session_id: session.to_owned(),
+          subagent_id: node.to_owned(),
+          rev,
+          running,
+          turns: turns.clone().into(),
+          parts: None,
+        });
       }
     }
   }

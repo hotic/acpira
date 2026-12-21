@@ -20,7 +20,7 @@ fn session(running: bool, rev: i64, text: &str) -> HostMsg {
 }
 
 fn subagent(session: &str, id: &str, rev: i64) -> HostMsg {
-  HostMsg::Subagent { session_id: session.into(), subagent_id: id.into(), rev, running: true, turns: RawJson::new(&json!([])) }
+  HostMsg::Subagent { session_id: session.into(), subagent_id: id.into(), rev, running: true, turns: RawJson::new(&json!([])).into(), parts: None }
 }
 
 fn posted(p: Pushed) -> Vec<Value> {

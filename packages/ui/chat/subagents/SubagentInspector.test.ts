@@ -122,3 +122,30 @@ it('paints summon pills in task cards and child user turns', () => {
   );
   expect(html.match(/>@Astra<\/mark>/g)).toHaveLength(2);
 });
+
+it('groups multi-round transcripts into exchange sections for skipping and recycling', () => {
+  vi.stubGlobal('document', { activeElement: null });
+  const node: SubagentSummary = {
+    id: 'multi-round', turnIndex: 7, visibility: 'session', state: 'running', stateSource: 'agent',
+    announcedAt: 1000, controls: { cancel: false }, peer: {}, toolCount: 3,
+    harness: { agent: 'codex', mode: 'bypass', thread: 'th-1', round: 3 },
+  };
+  const html = renderToStaticMarkup(createElement(SubagentInspector, {
+    node, mode: 'docked', onClose: () => {}, onPermission: () => {},
+    transcript: {
+      rev: 9, running: true,
+      turns: [
+        { role: 'user', text: 'Round 1' },
+        { role: 'agent', stop: 'end_turn', blocks: [{ type: 'text', markdown: 'Answer 1' }] },
+        { role: 'user', text: 'Round 2' },
+        { role: 'agent', stop: 'end_turn', blocks: [{ type: 'text', markdown: 'Answer 2' }] },
+        { role: 'user', text: 'Round 3' },
+        { role: 'agent', blocks: [{ type: 'text', markdown: 'Working...', streaming: true }] },
+      ],
+    },
+  }));
+  expect(html.match(/data-exchange-start="/g)).toHaveLength(3);
+  expect(html).toContain('data-exchange-start="0"');
+  expect(html).toContain('data-exchange-start="2"');
+  expect(html).toContain('data-exchange-start="4"');
+});

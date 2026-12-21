@@ -501,17 +501,21 @@ impl SessionManager {
         // Run by another engine: its owner pushes the transcript (`bus_node_view`)
         self.sync_node_subs();
         let current = match self.live(&session_id) {
-          Some(s) => s.subagent_transcript(&subagent_id),
+          Some(s) => s.subagent_msg_if_newer(&subagent_id, None),
           // What the owner pushed already. The read-only copy's only when the owner does not push (off the bus): restored
           // from the record, it shows running work as cancelled under the live transcript's rev, which the page would
           // then keep over the owner's
           None if self.feed_msg(&session_id).is_some() => None,
-          None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => self.pushed_node(&session_id, &subagent_id),
-          None => self.mirror_of(&session_id).and_then(|m| m.subagent_transcript(&subagent_id)),
+          None if self.state.lock().remote.get(&session_id).is_some_and(|r| r.parts.is_some()) => self
+            .pushed_node(&session_id, &subagent_id)
+            .map(|(turns, rev, running)| {
+              (HostMsg::Subagent { session_id: session_id.clone(), subagent_id: subagent_id.clone(), rev, running, turns: turns.into(), parts: None }, rev)
+            }),
+          None => self.mirror_of(&session_id).and_then(|m| m.subagent_msg_if_newer(&subagent_id, None)),
         };
-        if let Some((turns, rev, running)) = current {
+        if let Some((msg, rev)) = current {
           v.state.lock().last_subagent_rev = Some(rev);
-          v.emit(HostMsg::Subagent { session_id, subagent_id, rev, running, turns });
+          v.emit(msg);
         }
       }
       W::UnobserveSubagent { session_id, subagent_id } => {

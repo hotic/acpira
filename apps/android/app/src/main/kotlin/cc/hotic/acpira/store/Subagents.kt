@@ -70,6 +70,18 @@ class SubagentStore(private val model: AppModel, private val context: Context, p
     feed.receive(message.sessionId, message.subagentId, message.transcript)?.let { feed = it }
   }
 
+  fun receivePatch(message: HostMsg.SubagentPatch) {
+    val (next, resync) = feed.receivePatch(message.patch)
+    feed = next
+    if (resync != null && model.live) model.post(resync)
+  }
+
+  fun receiveMalformedPatch(message: HostMsg.MalformedSubagentPatch) {
+    val (next, resync) = feed.resyncIfObserved(message.sessionId, message.subagentId)
+    feed = next
+    if (resync != null && model.live) model.post(resync)
+  }
+
   /** Asks a running child to stop (only offered when the agent said it can be). The demo stops it after a beat */
   fun cancel(session: String, id: String) {
     if (model.post(cc.hotic.acpira.model.WebviewMsg.CancelSubagent(session, id))) return

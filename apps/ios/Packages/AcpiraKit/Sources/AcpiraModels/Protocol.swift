@@ -53,8 +53,9 @@ public struct SessionEarlier: Codable, Hashable, Sendable {
 public enum WebviewMsg: Codable, Hashable, Sendable {
   /// The page is mounted: the engine answers with `init`. patches: the page applies `sessionPatch`; listPatches:
   /// `sessionsPatch`; window: session views start at their tail (`SessionView.earlier`) and the rest is asked for with
-  /// `loadEarlier`, which needs patches; textAppends: a patch can update the last kept text block in place
-  case ready(patches: Bool? = nil, listPatches: Bool? = nil, window: Bool? = nil, textAppends: Bool? = nil)
+  /// `loadEarlier`, which needs patches; textAppends: a patch can update the last kept text block in place;
+  /// subagentPatches: observed subagent transcripts stream incremental `subagentPatch` updates
+  case ready(patches: Bool? = nil, listPatches: Bool? = nil, window: Bool? = nil, textAppends: Bool? = nil, subagentPatches: Bool? = nil)
   /// The part of the session right ahead of what the page holds, answered with one `sessionEarlier` (or with the whole
   /// `session` again, when the engine no longer knows what the page holds)
   case loadEarlier(sessionId: String)
@@ -291,7 +292,7 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
   }
 
   private enum Keys: String, CodingKey {
-    case type, patches, listPatches, window, textAppends, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
+    case type, patches, listPatches, window, textAppends, subagentPatches, sessionId, text, attachments, steer, blockId, optionId, answers, images, skip, planId, model, id, configId
     case value, agent, category, cwd, chat, settings, title, pinned, archived, unread, query, seq, turnIndex, retainedAttachments, clientId
     case file, via, methodId, requestId, edit, subagentId, taskId, action, objective, key, fresh, dir, path, base
     case toolCallId, nth, cols, rows, data, binary, chars, format, shown, probe, also, manual, local
@@ -305,7 +306,8 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     switch try str(.type) {
     case "ready":
       self = .ready(patches: try c.decodeIfPresent(Bool.self, forKey: .patches), listPatches: try c.decodeIfPresent(Bool.self, forKey: .listPatches),
-                    window: try c.decodeIfPresent(Bool.self, forKey: .window), textAppends: try c.decodeIfPresent(Bool.self, forKey: .textAppends))
+                    window: try c.decodeIfPresent(Bool.self, forKey: .window), textAppends: try c.decodeIfPresent(Bool.self, forKey: .textAppends),
+                    subagentPatches: try c.decodeIfPresent(Bool.self, forKey: .subagentPatches))
     case "loadEarlier": self = .loadEarlier(sessionId: try str(.sessionId))
     case "resync": self = .resync
     case "resyncSessions": self = .resyncSessions
@@ -413,8 +415,9 @@ public enum WebviewMsg: Codable, Hashable, Sendable {
     var c = encoder.container(keyedBy: Keys.self)
     try c.encode(type, forKey: .type)
     switch self {
-    case let .ready(patches, listPatches, window, textAppends):
+    case let .ready(patches, listPatches, window, textAppends, subagentPatches):
       try c.encodeIfPresent(textAppends, forKey: .textAppends)
+      try c.encodeIfPresent(subagentPatches, forKey: .subagentPatches)
       try c.encodeIfPresent(patches, forKey: .patches)
       try c.encodeIfPresent(listPatches, forKey: .listPatches)
       try c.encodeIfPresent(window, forKey: .window)
@@ -660,6 +663,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
   case sessionHits(seq: Int, hits: [SessionHit])
   /// One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change
   case subagent(sessionId: String, subagentId: String, rev: Int, running: Bool, turns: [Turn])
+  /// Incremental tail update for an observed subagent; only to pages that said `subagentPatches` in ready
+  case subagentPatch(patch: SubagentPatch)
   /// The answer to searchFiles with the same seq
   case files(seq: Int, files: [FileHit])
   /// The answer to diffSource: the whole files behind one diff, absent when the session or the diff is gone
@@ -711,7 +716,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     "hidden", "settings", "controls", "sessionHits", "subagent", "files", "diffSource", "imageBlob", "stagedFile", "sessionMarkdown",
     "projectDir", "projectStatus", "projectFile", "sessionChanges", "terminalOutput", "terminalState", "editTurnResult",
     "deleteSessionResult", "suggestSessionTitleResult", "appearance", "connections", "localDir", "providers", "providerProbed", "usage", "sessionUnavailable",
-    "sessionEarlier",
+    "sessionEarlier", "subagentPatch",
   ]
 
   /// The wire `type`
@@ -734,6 +739,7 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case .controls: "controls"
     case .sessionHits: "sessionHits"
     case .subagent: "subagent"
+    case .subagentPatch: "subagentPatch"
     case .files: "files"
     case .diffSource: "diffSource"
     case .imageBlob: "imageBlob"
@@ -797,6 +803,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
     case "subagent":
       self = .subagent(sessionId: try str(.sessionId), subagentId: try str(.subagentId), rev: try int(.rev),
                        running: try c.decode(Bool.self, forKey: .running), turns: try c.decode([Turn].self, forKey: .turns))
+    case "subagentPatch":
+      self = .subagentPatch(patch: try c.decode(SubagentPatch.self, forKey: .patch))
     case "files": self = .files(seq: try int(.seq), files: try c.decode([FileHit].self, forKey: .files))
     case "diffSource": self = .diffSource(seq: try int(.seq), source: try c.decodeIfPresent(FullDiffSource.self, forKey: .source))
     case "imageBlob": self = .imageBlob(seq: try int(.seq), blob: try opt(.blob))
@@ -872,6 +880,8 @@ public enum HostMsg: Codable, Hashable, Sendable {
       try c.encode(rev, forKey: .rev)
       try c.encode(running, forKey: .running)
       try c.encode(turns, forKey: .turns)
+    case .subagentPatch(let patch):
+      try c.encode(patch, forKey: .patch)
     case let .files(seq, files):
       try c.encode(seq, forKey: .seq)
       try c.encode(files, forKey: .files)

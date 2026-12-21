@@ -290,13 +290,11 @@ impl ScmAsk {
 }
 
 /// One file read at a commit: its text at that commit with diff hunks against its first parent (empty text + delete
-/// hunk for a removed file), or a read error code (`binary`, `tooLarge`, `missing`)
+/// hunk for a removed file), media the viewer shows from a file, or a read error code (`binary`, `tooLarge`, `missing`)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScmFile {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub text: Option<String>,
-  #[serde(default, skip_serializing_if = "Vec::is_empty")]
-  pub hunks: Vec<ProjectHunk>,
   /// Media: `kind` with the blob materialized at `path` (a content-addressed cache on the engine's machine, which a
   /// local shell's /file route serves in ranges). Small images also carry base64 `image` + `mime` for shells without it
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -307,6 +305,8 @@ pub struct ScmFile {
   pub image: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub mime: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub hunks: Vec<ProjectHunk>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }
@@ -522,7 +522,15 @@ pub enum HostMsg {
     subagent_id: String,
     rev: i64,
     running: bool,
-    turns: RawJson,
+    turns: SubagentTurnsJson,
+    /// Not on the wire: pre-encoded turn and live-block fragments from which a patching viewer gets a `subagentPatch`
+    #[serde(skip)]
+    parts: Option<std::sync::Arc<crate::subagent_patch::SubagentParts>>,
+  },
+  /// The changes since the subagent transcript sent last (`subagent_patch.rs`); only for pages that said
+  /// `subagentPatches` in ready
+  SubagentPatch {
+    patch: RawJson,
   },
   Accounts {
     accounts: Vec<AccountInfo>,
@@ -878,6 +886,7 @@ impl HostMsg {
       HostMsg::SessionEarlier { .. } => "sessionEarlier",
       HostMsg::SessionsPatch { .. } => "sessionsPatch",
       HostMsg::Subagent { .. } => "subagent",
+      HostMsg::SubagentPatch { .. } => "subagentPatch",
       HostMsg::Accounts { .. } => "accounts",
       HostMsg::AccountActions { .. } => "accountActions",
       HostMsg::AgentInstalls { .. } => "agentInstalls",
@@ -977,6 +986,52 @@ impl Serialize for ViewJson {
   }
 }
 
+/// A subagent's turns array as a push carries it: whole already, or materialized lazily from `SubagentParts` only when
+/// a non-patching viewer or bus actually serializes the whole array.
+#[derive(Debug, Clone)]
+pub struct SubagentTurnsJson(std::sync::Arc<SubagentTurnsJsonInner>);
+
+#[derive(Debug)]
+struct SubagentTurnsJsonInner {
+  parts: Option<std::sync::Arc<crate::subagent_patch::SubagentParts>>,
+  whole: std::sync::OnceLock<RawJson>,
+}
+
+impl SubagentTurnsJson {
+  pub fn of(parts: std::sync::Arc<crate::subagent_patch::SubagentParts>) -> Self {
+    Self(std::sync::Arc::new(SubagentTurnsJsonInner { parts: Some(parts), whole: std::sync::OnceLock::new() }))
+  }
+
+  pub fn raw(&self) -> &RawJson {
+    self.0.whole.get_or_init(|| match &self.0.parts {
+      Some(parts) => parts.turns.to_array_raw(),
+      None => RawJson::new(&serde_json::Value::Array(Vec::new())),
+    })
+  }
+
+  pub fn get(&self) -> &str {
+    self.raw().get()
+  }
+}
+
+impl From<RawJson> for SubagentTurnsJson {
+  fn from(whole: RawJson) -> Self {
+    Self(std::sync::Arc::new(SubagentTurnsJsonInner { parts: None, whole: std::sync::OnceLock::from(whole) }))
+  }
+}
+
+impl PartialEq for SubagentTurnsJson {
+  fn eq(&self, other: &Self) -> bool {
+    std::sync::Arc::ptr_eq(&self.0, &other.0) || self.get() == other.get()
+  }
+}
+
+impl Serialize for SubagentTurnsJson {
+  fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+    self.raw().serialize(s)
+  }
+}
+
 /// A pre-serialized JSON fragment shared between viewers: a session view is encoded once per change, not once per view
 #[derive(Debug, Clone)]
 pub struct RawJson(pub std::sync::Arc<serde_json::value::RawValue>);
@@ -1015,6 +1070,8 @@ pub enum WebviewMsg {
   /// `textAppends`: the page applies `sessionPatch.textAppend` suffixes; needs `patches`
   /// `window`: the page takes a session view that starts at its tail (`SessionView.earlier`) and asks for the rest with
   /// `loadEarlier` (the paired phone, where a long transcript neither fits the link nor is worth its wait); needs `patches`
+  /// `subagentPatches`: the page applies `subagentPatch` messages for observed subagents (re-sending `observeSubagent`
+  /// when a patch base does not match)
   Ready {
     #[serde(default)]
     patches: bool,
@@ -1024,6 +1081,8 @@ pub enum WebviewMsg {
     text_appends: bool,
     #[serde(default, skip_serializing_if = "crate::transcript::is_false")]
     window: bool,
+    #[serde(default, rename = "subagentPatches", skip_serializing_if = "crate::transcript::is_false")]
+    subagent_patches: bool,
   },
   /// The part of `sessionId` right ahead of what the page holds, answered with one `sessionEarlier`; a page that holds
   /// no view of it the engine knows of gets the view again instead
@@ -1565,6 +1624,9 @@ pub enum WebviewMsg {
     line: Option<i64>,
     #[serde(default)]
     reveal: bool,
+    /// Open in the local system's associated application regardless of the configured editor
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    default_app: bool,
     /// A file on an SSH host is copied into this machine's Downloads folder instead of opened (the file menu's Download)
     #[serde(default)]
     download: bool,
@@ -1584,6 +1646,8 @@ pub enum WebviewMsg {
   Storage {
     #[serde(default)]
     detail: Vec<StorageDetail>,
+    #[serde(default)]
+    fresh: bool,
   },
   StorageAction {
     action: StorageAction,
@@ -1624,9 +1688,6 @@ pub enum WebviewMsg {
     plugin: String,
     snapshot: String,
   },
-    /// Open in the local system's associated application regardless of the configured editor
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    default_app: bool,
   /// A plugin command's composer button with `draft`: run it with the draft as its arguments for the text that replaces
   /// it; answered by `PluginCalled` with `{ text }` (absent when the command gave none)
   PluginCommand {
@@ -1661,8 +1722,6 @@ pub enum WebviewMsg {
     fresh: Option<bool>,
     /// The folder a new session would start in: in a folder on an SSH host the agent may run in the host's engine,
     /// with the host's own CLI config and models
-    #[serde(default)]
-    fresh: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cwd: Option<String>,
   },
@@ -1784,12 +1843,13 @@ mod tests {
     let m: WebviewMsg = serde_json::from_str(r#"{"type":"openFile","sessionId":"s","path":"a.ts","line":3}"#).unwrap();
     assert!(matches!(m, WebviewMsg::OpenFile { line: Some(3), .. }));
     let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready"}"#).unwrap();
-    assert_eq!(r, WebviewMsg::Ready { patches: false, list_patches: false, text_appends: false, window: false });
+    assert_eq!(r, WebviewMsg::Ready { patches: false, list_patches: false, text_appends: false, window: false, subagent_patches: false });
     let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready","patches":true}"#).unwrap();
-    assert_eq!(r, WebviewMsg::Ready { patches: true, list_patches: false, text_appends: false, window: false });
+    assert_eq!(r, WebviewMsg::Ready { patches: true, list_patches: false, text_appends: false, window: false, subagent_patches: false });
     assert!(serde_json::to_value(&r).unwrap().get("textAppends").is_none());
-    let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready","patches":true,"textAppends":true}"#).unwrap();
-    assert!(matches!(r, WebviewMsg::Ready { patches: true, text_appends: true, .. }));
+    assert!(serde_json::to_value(&r).unwrap().get("subagentPatches").is_none());
+    let r: WebviewMsg = serde_json::from_str(r#"{"type":"ready","patches":true,"textAppends":true,"subagentPatches":true}"#).unwrap();
+    assert!(matches!(r, WebviewMsg::Ready { patches: true, text_appends: true, subagent_patches: true, .. }));
   }
 
   #[test]

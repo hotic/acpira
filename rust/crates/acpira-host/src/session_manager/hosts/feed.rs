@@ -199,7 +199,7 @@ impl SessionManager {
       let (Some(node), Some(rev), Some(turns)) = (body["subagentId"].as_str(), body["rev"].as_i64(), body.get("turns")) else { return };
       if !w.nodes.contains(node) { return; }
       let Ok(turns) = serde_json::value::to_raw_value(turns) else { return };
-      let msg = HostMsg::Subagent { session_id: id.into(), subagent_id: node.into(), rev, running: body["running"] == true, turns: RawJson(Arc::from(turns)) };
+      let msg = HostMsg::Subagent { session_id: id.into(), subagent_id: node.into(), rev, running: body["running"] == true, turns: RawJson(Arc::from(turns)).into(), parts: None };
       drop(feeds);
       self.emit_feed(id, msg);
       return;

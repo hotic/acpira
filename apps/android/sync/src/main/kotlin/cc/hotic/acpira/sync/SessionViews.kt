@@ -7,7 +7,11 @@ import cc.hotic.acpira.model.SessionPatch
 import cc.hotic.acpira.model.SessionState
 import cc.hotic.acpira.model.SessionSummary
 import cc.hotic.acpira.model.SessionView
+import cc.hotic.acpira.model.SubagentPatch
+import cc.hotic.acpira.model.SubagentTranscript
 import cc.hotic.acpira.model.TextBlock
+import cc.hotic.acpira.model.TextStreamingDelta
+import cc.hotic.acpira.model.Turn
 import cc.hotic.acpira.model.ViewEarlier
 
 // Session patches (packages/shared/sessionPatch.ts) and the views the page keeps (packages/ui/sessionViews.ts). The
@@ -20,34 +24,36 @@ import cc.hotic.acpira.model.ViewEarlier
 // part ahead of it comes in chunks the page asks for. Patches need nothing for that: the engine counts their indices
 // inside the window the page holds.
 
-/**
- * The view a patch leads to, or null when [current] is not the view it was computed against (another session, another
- * rev or window, invalid turns or blocks): the page then asks for the whole view (`resync`).
- */
-fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
-  if (p.malformedDelta || current == null || current.id != p.id || current.rev != p.base || p.keep < 0 || current.turns.size < p.keep) return null
-  // Loading history changes patch indices without changing rev. Absent is distinct from explicit zero offsets.
-  if (current.earlier != p.view.earlier) return null
-  val keepBlocks = p.keepBlocks
-  val hasTextDelta = p.textAppend != null || p.textStreaming != null || p.textEndedAt != null
-  val prefix = current.turns.subList(0, p.keep)
+private fun applyTurnTail(
+  currentTurns: List<Turn>,
+  keep: Int,
+  turns: List<Turn>,
+  keepBlocks: Int?,
+  blocks: List<cc.hotic.acpira.model.AgentBlock>?,
+  textAppend: String?,
+  textStreaming: TextStreamingDelta?,
+  textEndedAt: Long?,
+  malformedDelta: Boolean,
+): List<Turn>? {
+  if (malformedDelta || keep < 0 || currentTurns.size < keep) return null
+  val hasTextDelta = textAppend != null || textStreaming != null || textEndedAt != null
+  val prefix = currentTurns.subList(0, keep)
   if (keepBlocks == null) {
     if (hasTextDelta) return null
-    return p.view.copy(turns = prefix + p.turns)
+    return prefix + turns
   }
-  val base = current.turns.getOrNull(p.keep) as? AgentTurn ?: return null
-  val head = p.turns.firstOrNull() as? AgentTurn ?: return null
+  val base = currentTurns.getOrNull(keep) as? AgentTurn ?: return null
+  val head = turns.firstOrNull() as? AgentTurn ?: return null
   if (keepBlocks < 0 || base.blocks.size < keepBlocks) return null
   val kept = base.blocks.subList(0, keepBlocks)
-  val extra = p.blocks.orEmpty()
-  val blocks = if (hasTextDelta) {
+  val extra = blocks.orEmpty()
+  val nextBlocks = if (hasTextDelta) {
     val prev = kept.lastOrNull() as? TextBlock ?: return null
-    val stamp = p.textEndedAt
+    val stamp = textEndedAt
     if (stamp != null && (prev.endedAt != null || stamp !in -MAX_SAFE_INTEGER..MAX_SAFE_INTEGER)) return null
-    val flag = p.textStreaming
     val next = prev.copy(
-      markdown = p.textAppend?.let { prev.markdown + it } ?: prev.markdown,
-      streaming = if (flag != null) flag.streaming else prev.streaming,
+      markdown = textAppend?.let { prev.markdown + it } ?: prev.markdown,
+      streaming = if (textStreaming != null) textStreaming.streaming else prev.streaming,
       endedAt = stamp?.toDouble() ?: prev.endedAt,
     )
     buildList(keepBlocks + extra.size) {
@@ -56,12 +62,35 @@ fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
       addAll(extra)
     }
   } else kept + extra
-  val turns = buildList(prefix.size + p.turns.size) {
+  return buildList(prefix.size + turns.size) {
     addAll(prefix)
-    add(head.copy(blocks = blocks))
-    addAll(p.turns.subList(1, p.turns.size))
+    add(head.copy(blocks = nextBlocks))
+    addAll(turns.subList(1, turns.size))
   }
+}
+
+/**
+ * The view a patch leads to, or null when [current] is not the view it was computed against (another session, another
+ * rev or window, invalid turns or blocks): the page then asks for the whole view (`resync`).
+ */
+fun applySessionPatch(current: SessionView?, p: SessionPatch): SessionView? {
+  if (current == null || current.id != p.id || current.rev != p.base) return null
+  // Loading history changes patch indices without changing rev. Absent is distinct from explicit zero offsets.
+  if (current.earlier != p.view.earlier) return null
+  val turns = applyTurnTail(current.turns, p.keep, p.turns, p.keepBlocks, p.blocks, p.textAppend, p.textStreaming, p.textEndedAt, p.malformedDelta)
+    ?: return null
   return p.view.copy(turns = turns)
+}
+
+/**
+ * The subagent transcript a patch leads to, or null when [current] does not hold [p.base]: the caller then re-sends
+ * `observeSubagent` to obtain a fresh whole snapshot.
+ */
+fun applySubagentPatch(current: SubagentTranscript?, p: SubagentPatch): SubagentTranscript? {
+  if (current == null || current.rev != p.base) return null
+  val turns = applyTurnTail(current.turns, p.keep, p.turns, p.keepBlocks, p.blocks, p.textAppend, p.textStreaming, p.textEndedAt, p.malformedDelta)
+    ?: return null
+  return SubagentTranscript(rev = p.rev, running = p.running, turns = turns)
 }
 
 private const val MAX_SAFE_INTEGER = (1L shl 53) - 1

@@ -1,6 +1,10 @@
 import AcpiraFixtures
 import AcpiraModels
 import Foundation
+#if os(iOS)
+import SwiftUI
+import UIKit
+#endif
 import Testing
 @testable import AcpiraUI
 
@@ -242,4 +246,246 @@ private let permission = #","permissions":[{"type":"permission","id":"p1","title
     // The card was the child's: the root transcript stays as it was
     #expect(demo.views[session]?.turns == before.turns)
   }
+
+  @Test func subagentPatchAppliesIncrementallyAndResyncsOnceOnMismatch() {
+    var feed = SubagentFeed()
+    _ = feed.observe(session: "s1", id: "n1")
+    let r1User = Turn.user(UserTurn(text: "round 1"))
+    let r1Agent = Turn.agent(AgentTurn(blocks: [.text(TextBlock(markdown: "answer 1"))], stop: .end_turn))
+    let r2User = Turn.user(UserTurn(text: "round 2"))
+    let r2Agent = Turn.agent(AgentTurn(blocks: [.text(TextBlock(markdown: "hello", streaming: true))]))
+    feed.receive(session: "s1", id: "n1", transcript: SubagentTranscript(rev: 5, running: true, turns: [r1User, r1Agent, r2User, r2Agent]))
+
+    let patch = SubagentPatch(sessionId: "s1", subagentId: "n1", base: 5, rev: 6, running: false, keep: 3,
+                              turns: [.agent(AgentTurn(blocks: [], stop: .end_turn))], keepBlocks: 1, blocks: [],
+                              textAppend: " world", textStreaming: .sealed, textEndedAt: 42)
+    #expect(feed.receive(patch: patch) == nil)
+    let after = feed.transcript(session: "s1", id: "n1")
+    #expect(after?.rev == 6)
+    #expect(after?.running == false)
+    #expect(after?.turns.count == 4)
+    if case .agent(let a)? = after?.turns.last, case .text(let tb)? = a.blocks.first {
+      #expect(tb.markdown == "hello world")
+      #expect(tb.streaming == false)
+      #expect(tb.endedAt == 42)
+    } else {
+      Issue.record("expected patched text block")
+    }
+
+    // Mismatched base triggers one observeSubagent resync until a whole snapshot arrives
+    let gap = SubagentPatch(sessionId: "s1", subagentId: "n1", base: 8, rev: 9, running: true, keep: 3, turns: [])
+    #expect(feed.receive(patch: gap) == .observeSubagent(sessionId: "s1", subagentId: "n1"))
+    #expect(feed.receive(patch: gap) == nil)
+  }
 }
+
+// MARK: - Inspector rows & collection layout
+
+@MainActor struct SubagentInspectorItemsTests {
+  @Test func appendsLoadingResultSlicesAndDisconnectedFooterRows() {
+    let running = node("sa-load", state: "running")
+    let emptyView = SessionView(id: "subagent:sa-load", agent: "codex", title: "Task", cwd: "/tmp", turns: [], running: false)
+    let loadingItems = inspectorItems(view: emptyView, node: running, loaded: false)
+    #expect(loadingItems.map(\.id) == [ThreadItem.subagentLoadingID])
+
+    let longResult = (0..<8).map { i in "Paragraph \(i): " + String(repeating: "Detailed subagent summary text. ", count: 8) }.joined(separator: "\n\n")
+    let escaped = String(data: try! JSONEncoder().encode(longResult), encoding: .utf8)!
+    let receipt = try! JSONDecoder().decode(SubagentSummary.self, from: Data("""
+      {"id":"sa-rec","turnIndex":1,"visibility":"receipt","state":"completed","stateSource":"agent","announcedAt":1000,"result":\(escaped)}
+      """.utf8))
+    let receiptItems = inspectorItems(view: emptyView, node: receipt, loaded: false)
+    #expect(receiptItems.first?.id == ThreadItem.subagentResultHeaderID)
+    let resultPieces = receiptItems.filter { $0.id.hasPrefix("sr.") }
+    #expect(resultPieces.count > 1)
+
+    let lost = node("sa-lost", state: "disconnected")
+    let lostItems = inspectorItems(view: emptyView, node: lost, loaded: true)
+    #expect(lostItems.last?.id == ThreadItem.subagentDisconnectedID)
+  }
+}
+
+#if os(iOS)
+@MainActor @Suite(.serialized) struct SubagentInspectorCollectionTests {
+  /// A multi-round summoned subagent loads asynchronously after the inspector mounts its loading row.
+  /// Hosting the inspector on `TranscriptCollection` settles at the bottom with no overlapping cells across rounds.
+  @Test func delayedMultiRoundTranscriptSettlesAtBottomWithoutOverlap() async throws {
+    let child = try JSONDecoder().decode(SubagentSummary.self, from: Data("""
+      {"id":"sa-r7","turnIndex":13,"visibility":"session","title":"Multi-round review","state":"completed",
+       "stateSource":"agent","announcedAt":1000,
+       "harness":{"agent":"codex","mode":"bypass","thread":"th-1","round":7}}
+      """.utf8))
+    let table = """
+      | Item | Detail | Metric |
+      | --- | --- | --- |
+      | Frame 0-64 | Approach shot with wide framing | 12.81 |
+      | Frame 65-144 | Side cut and low angle tracking | 8.42 |
+      | Frame 193-228 | Rapid push-in and freeze | 2.89 |
+      """
+    var turns: [Turn] = []
+    for round in 1...7 {
+      turns.append(.user(UserTurn(text: "Round \(round) task: " + String(repeating: "Inspect frame alignment and report findings. ", count: 14))))
+      let reply = (0..<6).map { s in
+        "### Round \(round) Section \(s)\n\n" + table + "\n\n" + String(repeating: "Verified camera and projection metrics for round \(round). ", count: 8)
+      }.joined(separator: "\n\n")
+      turns.append(.agent(AgentTurn(blocks: [.text(TextBlock(markdown: reply))], stop: .end_turn)))
+    }
+
+    let model = AppModel(blank: LaunchOptions.current([]))
+    let sid = "parent-multi-round"
+    var parent = SessionView(id: sid, agent: "antigravity", title: "Parent", cwd: "/tmp", turns: [], running: false)
+    parent.subagents = [child]
+    model.views[sid] = parent
+
+    let host = UIHostingController(rootView: NavigationStack {
+      SubagentInspector(session: sid, id: child.id)
+    }
+    .measuresRoom()
+    .environment(model)
+    .environment(\.motionEnabled, false))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+
+    host.view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(150))
+
+    func findCollection(_ root: UIView) -> TranscriptCollectionView? {
+      if let cv = root as? TranscriptCollectionView { return cv }
+      for sub in root.subviews { if let found = findCollection(sub) { return found } }
+      return nil
+    }
+    let cv = try #require(findCollection(window))
+    #expect(cv.numberOfItems(inSection: 0) == 1)
+
+    model.subagentFeed.receive(session: sid, id: child.id,
+                               transcript: SubagentTranscript(rev: 1, running: false, turns: turns))
+    try await Task.sleep(for: .milliseconds(300))
+    cv.layoutIfNeeded()
+
+    #expect(cv.numberOfItems(inSection: 0) > turns.count)
+    #expect(cv.maintainsBottomAnchor)
+    #expect(cv.distanceToEnd <= 2)
+
+    func assertNoOverlap() {
+      let frames = cv.visibleCells.compactMap { cell -> (Int, CGRect)? in
+        guard let idx = cv.indexPath(for: cell)?.item else { return nil }
+        return (idx, cell.frame)
+      }.sorted { $0.0 < $1.0 }
+      #expect(!frames.isEmpty)
+      for i in 0..<frames.count {
+        for j in (i + 1)..<frames.count {
+          let inter = frames[i].1.intersection(frames[j].1)
+          #expect(inter.isNull || inter.height <= 1, "Cells #\(frames[i].0) and #\(frames[j].0) overlapped by \(inter.height)pt")
+        }
+      }
+    }
+
+    assertNoOverlap()
+    for step in 1...6 {
+      let nextY = max(-cv.adjustedContentInset.top, cv.contentOffset.y - CGFloat(step) * 700)
+      cv.setContentOffset(CGPoint(x: 0, y: nextY), animated: false)
+      cv.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(60))
+      assertNoOverlap()
+    }
+  }
+
+  /// A running 3-round subagent with a long settled round 2 reply, a tall round 3 user prompt bubble, and live
+  /// streaming updates in round 3 stays non-overlapping across initial load and incremental streaming updates.
+  @Test func runningMultiRoundTranscriptWithTallPromptStreamsWithoutOverlap() async throws {
+    let child = try JSONDecoder().decode(SubagentSummary.self, from: Data("""
+      {"id":"sa-r3-live","turnIndex":5,"visibility":"session","title":"Reviewer follow-up after fixes","state":"running",
+       "stateSource":"agent","announcedAt":1000,"controls":{"cancel":true},
+       "harness":{"agent":"acpira","mode":"bypass","thread":"th-live","round":3}}
+      """.utf8))
+    let longReply = (0..<12).map { i in
+      "- **Check \(i)**: " + String(repeating: "Verified routing, credentials, EOF and cancellation boundaries. ", count: 6)
+    }.joined(separator: "\n")
+    let tallPrompt = "Please re-review the fixes:\n\n" + (0..<14).map { i in
+      "- Item \(i): `cargo test --offline -p sample-core -p sample-llm` verified build lint and boundaries."
+    }.joined(separator: "\n")
+    let baseTurns: [Turn] = [
+      .user(UserTurn(text: "Round 1 review brief")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: longReply))], stop: .end_turn)),
+      .user(UserTurn(text: "Round 2 review brief")),
+      .agent(AgentTurn(blocks: [.text(TextBlock(markdown: longReply))], stop: .end_turn)),
+      .user(UserTurn(text: tallPrompt)),
+      .agent(AgentTurn(blocks: [
+        .text(TextBlock(markdown: "Reviewing all 13 items in order.", streaming: false)),
+        .toolCall(ToolCallBlock(id: "c1", kind: .execute, verb: "Running", target: "cargo test --offline", status: .in_progress)),
+      ], startedAt: 1000)),
+    ]
+
+    let model = AppModel(blank: LaunchOptions.current([]))
+    let sid = "parent-live-multi-round"
+    var parent = SessionView(id: sid, agent: "antigravity", title: "Parent", cwd: "/tmp", turns: [], running: true)
+    parent.subagents = [child]
+    model.views[sid] = parent
+
+    let host = UIHostingController(rootView: NavigationStack {
+      SubagentInspector(session: sid, id: child.id)
+    }
+    .measuresRoom()
+    .environment(model)
+    .environment(\.motionEnabled, false))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 402, height: 874))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true; window.rootViewController = nil }
+
+    host.view.layoutIfNeeded()
+    try await Task.sleep(for: .milliseconds(120))
+
+    func findCollection(_ root: UIView) -> TranscriptCollectionView? {
+      if let cv = root as? TranscriptCollectionView { return cv }
+      for sub in root.subviews { if let found = findCollection(sub) { return found } }
+      return nil
+    }
+    let cv = try #require(findCollection(window))
+
+    func assertNoOverlap() {
+      let frames = cv.visibleCells.compactMap { cell -> (Int, CGRect)? in
+        guard let idx = cv.indexPath(for: cell)?.item else { return nil }
+        return (idx, cell.frame)
+      }.sorted { $0.0 < $1.0 }
+      #expect(!frames.isEmpty)
+      for i in 0..<frames.count {
+        for j in (i + 1)..<frames.count {
+          let inter = frames[i].1.intersection(frames[j].1)
+          #expect(inter.isNull || inter.height <= 1, "Cells #\(frames[i].0) and #\(frames[j].0) overlapped by \(inter.height)pt")
+        }
+      }
+    }
+
+    _ = model.subagentFeed.observe(session: sid, id: child.id)
+    model.subagentFeed.receive(session: sid, id: child.id,
+                               transcript: SubagentTranscript(rev: 1, running: true, turns: baseTurns))
+    try await Task.sleep(for: .milliseconds(250))
+    cv.layoutIfNeeded()
+    assertNoOverlap()
+
+    // Stream an incremental patch into round 3 while open
+    let patch = SubagentPatch(sessionId: sid, subagentId: child.id, base: 1, rev: 2, running: true, keep: 5,
+                              turns: [.agent(AgentTurn(blocks: [], startedAt: 1000))], keepBlocks: 1,
+                              blocks: [
+                                .toolCall(ToolCallBlock(id: "c1", kind: .execute, verb: "Ran", target: "cargo test --offline", status: .completed)),
+                                .toolCall(ToolCallBlock(id: "c2", kind: .read, verb: "Reading", target: "crates/sample-core/src/config.rs", status: .in_progress)),
+                              ])
+    #expect(model.subagentFeed.receive(patch: patch) == nil)
+    #expect(model.subagentFeed.transcript(session: sid, id: child.id)?.rev == 2)
+    try await Task.sleep(for: .milliseconds(150))
+    cv.layoutIfNeeded()
+    assertNoOverlap()
+
+    // Scroll up into the boundary between round 2's long reply and round 3's tall user prompt bubble
+    for step in 1...4 {
+      let nextY = max(-cv.adjustedContentInset.top, cv.contentOffset.y - CGFloat(step) * 350)
+      cv.setContentOffset(CGPoint(x: 0, y: nextY), animated: false)
+      cv.layoutIfNeeded()
+      try await Task.sleep(for: .milliseconds(50))
+      assertNoOverlap()
+    }
+  }
+}
+#endif

@@ -13,7 +13,7 @@ import type { PluginAction, PluginCardOp, PluginRowGroup, PluginSkin, PluginSlot
 import type { StorageAction, StorageDetail, StorageOutcome, StorageView } from './storage';
 import type { UsageView } from './usage';
 import type { ProbeOutcome, ProviderAction, ProviderMark, ProviderProbe, ProvidersView } from './providers';
-import type { SessionPatch } from './sessionPatch';
+import type { SessionPatch, SubagentPatch } from './sessionPatch';
 import type { SessionEarlier } from './sessionWindow';
 import type { PageContextOp } from './picker';
 import type { ModelShapes } from './modelShapes';
@@ -206,16 +206,16 @@ export interface ScmBranch {
   remote?: boolean;
   current?: boolean;
 }
-export interface ScmFile {
 export type ScmMediaKind = 'image' | 'video' | 'audio' | 'pdf';
+export interface ScmFile {
   text?: string;
-  hunks?: ProjectHunk[];
   // Media: the blob materialized at `path` on the engine's machine (served by the desktop /file route in ranges).
   // Small images also carry base64 `image` + `mime` for shells without that route
   kind?: ScmMediaKind;
   path?: string;
   image?: string;
   mime?: string;
+  hunks?: ProjectHunk[];
   error?: ProjectError | string;
 }
 // No `paths` means every path. A change answers with the repository's status after it. `pull` is fast-forward only,
@@ -399,6 +399,8 @@ export type HostMsg =
   | { type: 'sessionsPatch'; patch: SessionsPatch }
   // One observed subagent's transcript, pushed to the viewer that asked for it; rev grows with every change
   | { type: 'subagent'; sessionId: string; subagentId: string; rev: number; running: boolean; turns: Turn[] }
+  // Only to pages that said `subagentPatches` in ready: incremental tail patch against the previous rev (sessionPatch.ts)
+  | { type: 'subagentPatch'; patch: SubagentPatch }
   | { type: 'accounts'; accounts: AccountInfo[] }
   | { type: 'accountActions'; actions: AccountAction[] }
   // Every agent's latest in-app install, on each change (throttled while output streams)
@@ -515,7 +517,7 @@ export type WebviewMsg =
   // window: the page takes a session view that starts at its tail (SessionView.earlier) and asks for the rest with
   // loadEarlier (the paired phone); needs patches
   // textAppends: the page applies sessionPatch.textAppend suffixes; needs patches
-  | { type: 'ready'; patches?: boolean; listPatches?: boolean; window?: boolean; textAppends?: boolean }
+  | { type: 'ready'; patches?: boolean; listPatches?: boolean; window?: boolean; textAppends?: boolean; subagentPatches?: boolean }
   // The part of the session right ahead of what the page holds, answered with one sessionEarlier
   | { type: 'loadEarlier'; sessionId: string }
   // A sessionPatch did not fit the view the page holds: the host sends the whole view again

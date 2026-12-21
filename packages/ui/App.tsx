@@ -8,7 +8,7 @@ import { parseRemoteFolder, runsHereOnSsh, setSshLocal } from '@acpira/shared/re
 import type { AgentInventory } from '@acpira/shared/inventory';
 import { isLocale, resolveLocale, type Locale } from '@acpira/shared/i18n/core';
 import { reuse, reuseById } from '@acpira/shared/reuse';
-import { applySessionsPatch } from '@acpira/shared/sessionPatch';
+import { applySessionsPatch, applySubagentPatch } from '@acpira/shared/sessionPatch';
 import { effortLabel } from '@acpira/shared/composerControls';
 import { EarlierRequests, isPureTextStreamPatch, SessionViews } from './sessionViews';
 import { restoredStreamText } from './markdown/streamMotion';
@@ -309,6 +309,8 @@ export function App() {
   const filePick = useRef<(path?: string) => void>(undefined);
   // Observed subagent transcripts keyed `${sessionId}:${subagentId}`; the inspector subscribes to one at a time
   const [subagentTranscripts, setSubagentTranscripts] = useState<NodeTranscripts>({});
+  const wireSubagentsRef = useRef<NodeTranscripts>({});
+  const subagentResyncRef = useRef<string | undefined>(undefined);
   const observed = useRef<{ sessionId: string; subagentId: string }>(undefined);
   const observationEpoch = useRef(0);
   // The session the view is showing right now, readable inside the stable handler object: every session action
@@ -458,6 +460,8 @@ export function App() {
           earlierRequests.clear();
           observed.current = undefined;
           observationEpoch.current++;
+          wireSubagentsRef.current = {};
+          subagentResyncRef.current = undefined;
           setSubagentTranscripts({});
           controlsAsked.clear();
           setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats, openDefaultApp: s.openDefaultApp });
@@ -586,15 +590,34 @@ export function App() {
           const subscription = observed.current;
           if (subscription?.sessionId !== m.sessionId || subscription.subagentId !== m.subagentId) break;
           const key = `${m.sessionId}:${m.subagentId}`;
-          setSubagentTranscripts(current => {
-            // React may replay this update after close, re-observation of the same node, or engine restart.
-            if (observed.current !== subscription) return current;
-            const prev = current[key];
-            if (prev !== undefined && m.rev < prev.rev) return current;
-            // observeSubagent always replies, even at the cached revision. That reply ends the quiet catch-up window.
-            if (prev !== undefined && m.rev === prev.rev && !prev.catchingUp) return current;
-            return { ...current, [key]: { rev: m.rev, running: m.running, turns: prev !== undefined ? reuse(prev.turns, m.turns) : m.turns } };
-          });
+          if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
+          const prev = wireSubagentsRef.current[key];
+          if (prev !== undefined && m.rev < prev.rev) break;
+          // observeSubagent always replies, even at the cached revision. That reply ends the quiet catch-up window.
+          if (prev !== undefined && m.rev === prev.rev && !prev.catchingUp) break;
+          const entry: NodeTranscript = { rev: m.rev, running: m.running, turns: prev !== undefined ? reuse(prev.turns, m.turns) : m.turns };
+          wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: entry };
+          setSubagentTranscripts(current => (observed.current === subscription ? { ...current, [key]: entry } : current));
+          break;
+        }
+        case 'subagentPatch': {
+          const p = m.patch;
+          const subscription = observed.current;
+          if (subscription?.sessionId !== p.sessionId || subscription.subagentId !== p.subagentId) break;
+          const key = `${p.sessionId}:${p.subagentId}`;
+          const prev = wireSubagentsRef.current[key];
+          const next = applySubagentPatch(prev, p);
+          if (next) {
+            if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
+            wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: next };
+            setSubagentTranscripts(current => (observed.current === subscription ? { ...current, [key]: next } : current));
+            break;
+          }
+          if (prev !== undefined && prev.rev >= p.rev) break;
+          if (subagentResyncRef.current !== key) {
+            subagentResyncRef.current = key;
+            queueMicrotask(() => post({ type: 'observeSubagent', sessionId: p.sessionId, subagentId: p.subagentId }));
+          }
           break;
         }
         // Nothing renders before settings, so holding them for the dictionary's read shows no en first
@@ -681,7 +704,7 @@ export function App() {
       if (previousCatchUp !== views.catchingUp) setCatchingUp(views.catchingUp);
     };
     window.addEventListener('message', onMsg);
-    post({ type: 'ready', patches: true, listPatches: true, textAppends: true, window: true });
+    post({ type: 'ready', patches: true, listPatches: true, textAppends: true, window: true, subagentPatches: true });
     // The intro's agent row: the shell looks on PATH itself, there being no engine yet
     if (firstRun?.home !== undefined && desktop) post({ type: 'detectAgents' });
     // The shell routes "Add to Chat" to the chat used last; a click into an already visible view changes no visibility it could see
@@ -694,6 +717,8 @@ export function App() {
   const sessionId = session?.id;
   useLayoutEffect(() => {
     observed.current = undefined;
+    wireSubagentsRef.current = {};
+    subagentResyncRef.current = undefined;
     setSubagentTranscripts({});
   }, [sessionId]);
 
@@ -759,6 +784,10 @@ export function App() {
     if (epoch !== observationEpoch.current) return;
     observed.current = { sessionId, subagentId };
     const key = `${sessionId}:${subagentId}`;
+    subagentResyncRef.current = undefined;
+    if (wireSubagentsRef.current[key]) {
+      wireSubagentsRef.current = { ...wireSubagentsRef.current, [key]: { ...wireSubagentsRef.current[key], catchingUp: true } };
+    }
     setSubagentTranscripts(current => current[key] ? { ...current, [key]: { ...current[key], catchingUp: true } } : current);
     post({ type: 'observeSubagent', sessionId, subagentId });
   }, [epoch]);
@@ -774,6 +803,7 @@ export function App() {
     buildPlan: (sessionId, planId, model, optionId) => post({ type: 'buildPlan', sessionId, planId, model, optionId }),
     openPlan: (sessionId, planId) => post({ type: 'openPlan', sessionId, planId }),
     openFile: (sessionId, path, line, reveal) => post({ type: 'openFile', sessionId, path, ...(line !== undefined ? { line } : {}), ...(reveal ? { reveal } : {}) }),
+    openDefaultApp: init?.openDefaultApp ? (sessionId, path) => post({ type: 'openFile', sessionId, path, defaultApp: true }) : undefined,
     downloadFile: (sessionId, path) => post({ type: 'openFile', sessionId, path, download: true }),
     imageBlob,
     openBlob: (sessionId, name) => post({ type: 'openBlob', sessionId, name }),
@@ -803,7 +833,6 @@ export function App() {
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', sessionId: activeId.current, agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', sessionId: activeId.current, agent }),
     runHere: (agent, cwd, sessionId) => {
-    openDefaultApp: init?.openDefaultApp ? (sessionId, path) => post({ type: 'openFile', sessionId, path, defaultApp: true }) : undefined,
       const info = agentsRef.current.find(a => a.id === agent) ?? { id: agent };
       const host = hostSay(cwd);
       const alreadyLocal = runsHereOnSsh(info, sshLocal.current, host?.say);
@@ -846,7 +875,10 @@ export function App() {
     unobserveSubagent: (sessionId, subagentId) => {
       if (observed.current?.sessionId === sessionId && observed.current.subagentId === subagentId) {
         observed.current = undefined;
-        setSubagentTranscripts(current => parkTranscript(current, `${sessionId}:${subagentId}`));
+        const key = `${sessionId}:${subagentId}`;
+        if (subagentResyncRef.current === key) subagentResyncRef.current = undefined;
+        wireSubagentsRef.current = parkTranscript(wireSubagentsRef.current, key);
+        setSubagentTranscripts(current => parkTranscript(current, key));
       }
       post({ type: 'unobserveSubagent', sessionId, subagentId });
     },
