@@ -1424,6 +1424,8 @@ export const en = {
   'settings.theme.system': 'Follow system',
   'settings.theme.light': 'Light',
   'settings.theme.dark': 'Dark',
+  'settings.imageRendering': 'Image scaling',
+  'settings.imageRendering.desc': 'When zooming in, Linear smooths edges and Nearest keeps pixels sharp.',
   'settings.motion': 'Animation',
   'settings.motion.desc': 'Transitions, entrances and shimmer',
   'settings.stepIcons': 'Show step icons',

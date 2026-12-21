@@ -1431,6 +1431,8 @@ export const zhCN = {
   'settings.theme.system': '跟随系统',
   'settings.theme.light': '浅色',
   'settings.theme.dark': '深色',
+  'settings.imageRendering': '图片缩放',
+  'settings.imageRendering.desc': '放大时，线性让边缘更平滑，邻近让像素块保持清晰',
   'settings.motion': '动画效果',
   'settings.motion.desc': '面板过渡、消息入场和运行流光',
   'settings.stepIcons': '显示步骤图标',

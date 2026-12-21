@@ -237,7 +237,8 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
         } else if (thumb != null) {
           val image = s.draft as? Draft.Image
           Image(
-            thumb, s.name, contentScale = ContentScale.Crop,
+            thumb, s.name, contentScale = if (thumb.hasAlpha) ContentScale.Fit else ContentScale.Crop,
+            filterQuality = LocalImageFilter.current,
             modifier = tile.clickable {
               // The photo's own pixels, decoded once: the Lightbox shows it alone, as it is not in the session yet
               val source = image?.let { MediaSource.Inline(it.data) }
@@ -258,7 +259,7 @@ internal fun StagedStrip(staged: List<Staged>, onStaged: (List<Staged>) -> Unit,
               Picture(
                 pixels,
                 tile.clickable { onNavigate?.invoke(); media.lightbox?.open(LightboxItem(pixels, s.name, stored)) }.testTag("composer.staged.image"),
-                contentScale = ContentScale.Crop,
+                contentScale = if (pixels.isOpaqueStill) ContentScale.Crop else ContentScale.Fit,
                 description = t("common.previewImage", "name" to s.name.ifEmpty { t("common.image") }),
               )
             },

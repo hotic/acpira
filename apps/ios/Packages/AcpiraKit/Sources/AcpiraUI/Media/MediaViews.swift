@@ -113,21 +113,30 @@ struct MediaImage<Content: View, Placeholder: View, Failure: View>: View {
   }
 }
 
+/// Same choices as the desktop viewer, saved on this device.
+enum ImageRendering: String {
+  case linear, nearest
+
+  var interpolation: Image.Interpolation { self == .nearest ? .none : .low }
+}
+
 /// A decoded image as a resizable picture; an animation plays on the frame clock (`DecodedImage.frame(at:)`), as an
 /// `<img>` plays a GIF on the desktop, and a streamed one through `StreamPlayer` while on screen
 struct Picture: View {
   let image: DecodedImage
+  @AppStorage(Prefs.imageRendering) private var rendering = ImageRendering.linear
 
   var body: some View {
+    let interpolation = rendering.interpolation
     if image.animated {
       TimelineView(.animation(minimumInterval: image.frameDuration)) { context in
-        Image(decorative: image.frame(at: context.date), scale: 1).resizable()
+        Image(decorative: image.frame(at: context.date), scale: 1).interpolation(interpolation).resizable()
       }
     } else if let stream = image.stream {
       // A new image starts its own playback rather than inheriting the old one's frame
-      StreamedPicture(still: image.cgImage, stream: stream).id(ObjectIdentifier(image.cgImage))
+      StreamedPicture(still: image.cgImage, stream: stream, interpolation: interpolation).id(ObjectIdentifier(image.cgImage))
     } else {
-      Image(decorative: image.cgImage, scale: 1).resizable()
+      Image(decorative: image.cgImage, scale: 1).interpolation(interpolation).resizable()
     }
   }
 }
@@ -136,11 +145,12 @@ struct Picture: View {
 private struct StreamedPicture: View {
   let still: CGImage
   let stream: Data
+  let interpolation: Image.Interpolation
   @State private var frame: CGImage?
   @State private var player = StreamPlayer()
 
   var body: some View {
-    Image(decorative: frame ?? still, scale: 1).resizable()
+    Image(decorative: frame ?? still, scale: 1).interpolation(interpolation).resizable()
       .onAppear { player.play(stream) { frame = $0 } }
       .onDisappear { player.stop() }
   }
@@ -236,9 +246,10 @@ struct ImageSlot: View {
         ImageCard(width: Metrics.agentImage * image.aspect) {
           Picture(image: image).aspectRatio(contentMode: .fit)
         } fill: {
-          // The bands beside a wide picture: the picture itself (an animation's first frame), blurred, so the card
-          // reads as one piece
-          Image(decorative: image.cgImage, scale: 1).resizable().scaledToFill().blur(radius: Metrics.page, opaque: true)
+          // Opaque blur corrupts transparent pixels as the card scrolls. Keep the chat visible through them.
+          if image.isOpaqueStill {
+            Image(decorative: image.cgImage, scale: 1).resizable().scaledToFill().blur(radius: Metrics.page, opaque: true)
+          }
         }
       }
       .buttonStyle(.plain)
@@ -329,7 +340,7 @@ struct ImageResults: View {
 
 // MARK: - Attachments
 
-/// Attachments.tsx AttachmentTag as a thumbnail: a `thumb` square on the chip fill, the picture cropped to fill it; a
+/// Attachments.tsx AttachmentTag as a thumbnail: transparent artwork fits whole, opaque photos fill the square; a
 /// tap opens the whole picture in the Lightbox. A spinner gives way to the picture or the failure glyph.
 struct AttachmentThumbnail: View {
   var blob: String?
@@ -344,7 +355,7 @@ struct AttachmentThumbnail: View {
     MediaImage(source: source) { image in
       Button { media.lightbox?.open(LightboxItem(image: image, name: name, source: source)) } label: {
         Picture(image: image)
-          .scaledToFill()
+          .aspectRatio(contentMode: image.isOpaqueStill ? .fill : .fit)
           .frame(width: side, height: side)
           .clipShape(shape)
           .contentShape(shape)

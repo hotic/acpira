@@ -145,7 +145,7 @@ struct FileDownload: View {
     case .video(let url):
       VideoPage(url: url)
     case .audio(let url):
-      AudioPage(url: url)
+      AudioPage(url: url).id(url)
     case .document(let url):
       QuickLookPage(url: url).ignoresSafeArea(edges: .bottom)
     }

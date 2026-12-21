@@ -903,6 +903,7 @@ export function App() {
       if (key === 'panelTerminal') panel.setModules({ terminal: value as boolean });
       if (key === 'panelBrowser') panel.setModules({ browser: value as boolean });
       if (key === 'keybindings') setActiveKeybindings(value as SettingsView['keybindings']);
+      if (key === 'imageRendering') syncImageRendering(value as SettingsView['imageRendering']);
       setSettings(s => (s ? { ...s, [key]: value } : s));
       post({ type: 'setSetting', key, value });
     },

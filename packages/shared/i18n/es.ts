@@ -1392,6 +1392,8 @@ export const es = {
   'settings.theme.system': 'Seguir al sistema',
   'settings.theme.light': 'Claro',
   'settings.theme.dark': 'Oscuro',
+  'settings.imageRendering': 'Escalado de imágenes',
+  'settings.imageRendering.desc': 'Al ampliar, «Lineal» suaviza los bordes y «Más cercano» mantiene los píxeles nítidos.',
   'settings.motion': 'Animación',
   'settings.motion.desc': 'Transiciones, entradas y brillo',
   'settings.stepIcons': 'Mostrar iconos de los pasos',

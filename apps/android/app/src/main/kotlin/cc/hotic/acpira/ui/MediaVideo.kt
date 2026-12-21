@@ -11,9 +11,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.text.format.Formatter
-import android.widget.FrameLayout
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -66,7 +63,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
@@ -97,7 +93,7 @@ import java.io.IOException
 
 // apps/ios Media/VideoAttachment.swift and AgentVideoView.swift, DownloadProgress.swift: a video attached to a prompt
 // is a tile showing its first frame, a `show_video` recording a card that stays dormant until tapped; either fetches
-// the file once into the phone's video cache and plays it in the phone's own player (VideoView, as iOS uses Quick Look).
+// the file once into the phone's video cache and opens it in the phone's player (VideoView, as iOS uses Quick Look).
 // A video the phone sent is parked by the engine in the session's blob store and linked by path, so the path's last
 // component is a blob name the phone fetches like a recording; the phone keeps its own copy under that name at send time.
 
@@ -286,7 +282,7 @@ object VideoCache {
 
 /**
  * A `show_video` recording (AgentVideoView.swift): a card that stays dormant until tapped (nothing is downloaded
- * before), then fetches the file once into the video cache and plays it. Once the file is on the phone the card shows its
+ * before), then fetches the file once into the video cache and opens it. Once the file is on the phone the card shows its
  * first frame. While the file comes over, the card shows how far it is; a download that stopped says so and resumes on
  * the next tap
  */
@@ -467,7 +463,7 @@ fun downloadLine(context: Context, transfer: VideoCache.Transfer): String? {
 
 /**
  * The phone's player over everything (iOS opens Quick Look): the platform's VideoView with its own controls, over black,
- * playing at once; ✕ or back closes it. Save and share sit at the bar's end as on the Lightbox: save puts the video in
+ * closed by ✕ or back. Save and share sit at the bar's end as on the Lightbox: save puts the video in
  * the phone's Movies, share hands it to the system share sheet (Quick Look's share button on iOS)
  */
 @Composable
@@ -482,21 +478,7 @@ fun VideoPlayer(file: File, name: String, onClose: () -> Unit) {
     SideEffect { window?.let { WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars = false } }
     CompositionLocalProvider(LocalDark provides true) {
       Box(Modifier.fillMaxSize().background(Color.Black).testTag("media.player")) {
-        AndroidView(
-          factory = { ctx ->
-            FrameLayout(ctx).apply {
-              val video = VideoView(ctx)
-              addView(video, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.CENTER))
-              val controls = MediaController(ctx)
-              controls.setAnchorView(video)
-              video.setMediaController(controls)
-              video.setVideoPath(file.path)
-              video.setOnPreparedListener { video.start(); controls.show() }
-            }
-          },
-          onRelease = { frame -> (frame.getChildAt(0) as? VideoView)?.stopPlayback() },
-          modifier = Modifier.fillMaxSize(),
-        )
+        VideoSurface(file)
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = Metrics.s1).height(Metrics.barCtl + Metrics.s2), verticalAlignment = Alignment.CenterVertically) {
           IconButton(onClick = onClose, modifier = Modifier.testTag("media.player.close")) {
             Lucide("x", Palette.fg1, size = Metrics.iconCtl, contentDescription = t("common.close"))

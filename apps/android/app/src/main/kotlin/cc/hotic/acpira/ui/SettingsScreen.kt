@@ -95,6 +95,12 @@ fun SettingsScreen(model: AppModel) {
           tag = "settings.textSize", onPick = model::pickTextSize,
         )
         RowRule()
+        PickRow(
+          t("settings.imageRendering"), model.imageRendering, listOf("linear", "nearest"),
+          name = { t("image.rendering.$it") },
+          tag = "settings.imageRendering", onPick = model::pickImageRendering,
+        )
+        RowRule()
         FormRow(t("settings.motion"), Modifier.clickable { model.pickMotion(!model.motion) }.testTag("settings.motion")) {
           Switch(checked = model.motion, onCheckedChange = model::pickMotion, colors = SwitchDefaults.colors())
         }

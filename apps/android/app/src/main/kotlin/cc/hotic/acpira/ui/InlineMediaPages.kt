@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,6 +66,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
@@ -112,11 +115,19 @@ internal fun InlineImageView(image: DecodedImage, motion: Boolean) {
   }
 }
 
-/** Inline video player embedded directly inside the file page; starts playing once prepared and stops on release */
+/** Inline video player embedded directly inside the file page */
 @Composable
 internal fun InlineVideoView(file: File, onError: () -> Unit) {
-  val fail by rememberUpdatedState(onError)
   Box(Modifier.fillMaxSize().background(Color.Black).navigationBarsPadding().testTag("file.inline.video")) {
+    VideoSurface(file, onError)
+  }
+}
+
+/** Both previews can prepare again on foregrounding. Only the local controls may start playback. */
+@Composable
+internal fun VideoSurface(file: File, onError: (() -> Unit)? = null) {
+  val fail by rememberUpdatedState(onError)
+  key(file) {
     AndroidView(
       factory = { ctx ->
         FrameLayout(ctx).apply {
@@ -125,9 +136,13 @@ internal fun InlineVideoView(file: File, onError: () -> Unit) {
           val controls = MediaController(ctx)
           controls.setAnchorView(video)
           video.setMediaController(controls)
+          video.setOnPreparedListener {
+            // Show the first frame and keep the play button visible while paused.
+            video.seekTo(0)
+            controls.show(0)
+          }
+          if (onError != null) video.setOnErrorListener { _, _, _ -> fail?.invoke(); true }
           video.setVideoPath(file.path)
-          video.setOnPreparedListener { video.start(); controls.show() }
-          video.setOnErrorListener { _, _, _ -> fail(); true }
         }
       },
       onRelease = { frame -> (frame.getChildAt(0) as? VideoView)?.stopPlayback() },
@@ -154,8 +169,7 @@ internal fun InlineAudioView(file: File, onError: () -> Unit) {
       mp.setOnPreparedListener {
         if (disposed) return@setOnPreparedListener
         duration = it.duration.toLong().coerceAtLeast(0L)
-        it.start()
-        playing = true
+        player = it
       }
       mp.setOnCompletionListener {
         if (disposed) return@setOnCompletionListener
@@ -168,7 +182,6 @@ internal fun InlineAudioView(file: File, onError: () -> Unit) {
         true
       }
       mp.prepareAsync()
-      player = mp
     }.onFailure {
       runCatching { mp.release() }
       fail()
@@ -180,6 +193,15 @@ internal fun InlineAudioView(file: File, onError: () -> Unit) {
       runCatching { if (mp.isPlaying) mp.stop() }
       runCatching { mp.release() }
     }
+  }
+
+  fun pause() {
+    runCatching { player?.pause() }
+    playing = false
+  }
+
+  LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+    if (playing) pause()
   }
 
   LaunchedEffect(player, playing) {
@@ -223,14 +245,13 @@ internal fun InlineAudioView(file: File, onError: () -> Unit) {
       }
     }
     Button(
+      enabled = player != null,
       onClick = {
         val mp = player ?: return@Button
         if (playing) {
-          runCatching { mp.pause() }
-          playing = false
+          pause()
         } else {
-          runCatching { mp.start() }
-          playing = true
+          runCatching { mp.start() }.onSuccess { playing = true }.onFailure { fail() }
         }
       },
       colors = ButtonDefaults.buttonColors(containerColor = Palette.btn1Bg, contentColor = Palette.btn1Fg),

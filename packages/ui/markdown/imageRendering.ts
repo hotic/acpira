@@ -14,7 +14,7 @@ function emit(next: ImageRendering): void {
   for (const l of listeners) l();
 }
 
-// The value from a settings push
+// Apply a Settings edit or host push without posting another change.
 export function syncImageRendering(next: ImageRendering | undefined): void {
   emit(next ?? DEFAULT_SETTINGS.imageRendering);
 }

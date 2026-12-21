@@ -48,7 +48,7 @@ function holds(page: SearchPage, desktop: boolean): MsgKey[] {
       'settings.group.input', 'settings.shareEditorSelection', 'settings.steerQueued', 'settings.compaction.title', 'settings.autoCompact',
       'settings.compactAt', 'settings.group.run', 'settings.accountSwitch', 'settings.agentCpuCap', 'settings.agentPriority', 'settings.proxy',
       'settings.notifications.title', 'settings.notifySound', 'settings.notifySystem'];
-    case 'appearance': return ['settings.group.ui', desktop ? 'settings.desktopLayout' : 'settings.sessionListPosition', 'settings.theme', 'settings.motion',
+    case 'appearance': return ['settings.group.ui', desktop ? 'settings.desktopLayout' : 'settings.sessionListPosition', 'settings.theme', 'settings.imageRendering', 'settings.motion',
       'settings.projectMarks', ...(desktop ? ['settings.hideOfflineIcons' as const] : []), 'settings.group.process', 'settings.steps', 'settings.stepIcons', 'settings.autoExpand', 'settings.keepProcess', 'settings.toolInput', 'settings.group.chat', 'settings.chatWidth', 'settings.codeWrap',
       'settings.diffMarkers', 'settings.reportLink', 'settings.panels', 'settings.plugins.files', 'settings.plugins.terminal', 'settings.plugins.browser',
       ...(desktop ? ['settings.panelScope' as const] : []), 'settings.text.title', 'settings.uiFontSize', 'settings.codeFontSize', 'settings.fontSmoothing'];

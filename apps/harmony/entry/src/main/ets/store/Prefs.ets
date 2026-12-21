@@ -13,6 +13,7 @@ export class PrefKey {
   static readonly locale: string = 'locale';
   /** `xsmall | small | default | large | xlarge` */
   static readonly textSize: string = 'textSize';
+  static readonly imageRendering: string = 'imageRendering';
   static readonly motion: string = 'motion';
   /** The list's grouping: time | project | agent | none */
   static readonly listView: string = 'listView';
@@ -97,6 +98,23 @@ export class Prefs {
 /** The preferences the whole app shares */
 export const prefs: Prefs = new Prefs();
 
+/** Shared by transcript images and attachment thumbnails, including those outside a chat. */
+@ObservedV2
+class ImageRendering {
+  @Trace mode: string = 'linear';
+
+  get interpolation(): ImageInterpolation {
+    return this.mode === 'nearest' ? ImageInterpolation.None : ImageInterpolation.Low;
+  }
+
+  pick(mode: string): void {
+    this.mode = mode;
+    prefs.set(PrefKey.imageRendering, mode);
+  }
+}
+
+export const imageRendering: ImageRendering = new ImageRendering();
+
 /**
  * The settings' process group (Appearance.tsx, apps/ios ProcessPrefs): the step kinds left out, whether steps keep
  * their lead icons, whether a finished turn's process stays open. The transcript reads it wherever it draws a process
@@ -139,3 +157,9 @@ export class ProcessLook {
 }
 
 export const processLook: ProcessLook = new ProcessLook();
+
+/** Restore the shared display options after the preferences store opens. */
+export function loadDisplayPrefs(): void {
+  imageRendering.mode = prefs.string(PrefKey.imageRendering, 'linear');
+  processLook.load();
+}

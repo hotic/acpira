@@ -6,6 +6,7 @@ import AcpiraSync
 import CoreGraphics
 import Foundation
 import ImageIO
+import SwiftUI
 import Synchronization
 import Testing
 #if canImport(UIKit)
@@ -275,6 +276,23 @@ struct MarkdownImageTests {
 
 @MainActor
 struct MediaLoaderTests {
+  @Test func transcriptCardPreservesPNGAlpha() async throws {
+    // dotPNG is half-transparent red. Even a translucent second copy behind it would raise its alpha.
+    let source = MediaSource.inline(dotPNG)
+    let loader = MediaLoader(fetch: { _, _ in throw MediaLoader.Failure.noSource })
+    _ = try await loader.image(source)
+    let slot = ImageSlot(source: source)
+      .environment(\.media, MediaScope(loader: loader))
+      .frame(width: 320)
+    let card = try #require(ImageRenderer(content: slot).cgImage)
+    let center = try #require(card.cropping(to: CGRect(x: card.width / 2, y: card.height / 2, width: 1, height: 1)))
+    let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    pixel.draw(center, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+    let alpha = try #require(pixel.data).load(fromByteOffset: 3, as: UInt8.self)
+    #expect((126...128).contains(alpha))
+  }
+
   @Test func blobsFetchOnceAndFilesAreStagedFirst() async throws {
     let calls = Calls()
     let loader = MediaLoader(fetch: { session, name in

@@ -1423,6 +1423,8 @@ export const ru = {
   'settings.theme.system': 'Как в системе',
   'settings.theme.light': 'Светлая',
   'settings.theme.dark': 'Тёмная',
+  'settings.imageRendering': 'Масштабирование изображений',
+  'settings.imageRendering.desc': 'При увеличении «Линейный» сглаживает края, а «Ближайший» сохраняет чёткость пикселей.',
   'settings.motion': 'Анимация',
   'settings.motion.desc': 'Переходы, появление строк и перелив',
   'settings.stepIcons': 'Показывать значки шагов',

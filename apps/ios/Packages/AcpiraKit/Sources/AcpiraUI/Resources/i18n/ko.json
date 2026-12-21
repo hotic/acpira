@@ -1367,6 +1367,8 @@
   "settings.theme.system": "시스템 설정 따르기",
   "settings.theme.light": "라이트",
   "settings.theme.dark": "다크",
+  "settings.imageRendering": "이미지 확대/축소",
+  "settings.imageRendering.desc": "확대할 때 선형은 경계를 부드럽게 하고 최근접은 픽셀을 선명하게 유지합니다",
   "settings.motion": "애니메이션",
   "settings.motion.desc": "패널 전환, 메시지 등장과 실행 반짝임",
   "settings.stepIcons": "단계 아이콘 표시",

@@ -1372,6 +1372,8 @@
   "settings.theme.system": "システムに合わせる",
   "settings.theme.light": "ライト",
   "settings.theme.dark": "ダーク",
+  "settings.imageRendering": "画像の拡大縮小",
+  "settings.imageRendering.desc": "拡大時に「線形」は輪郭を滑らかにし、「最近傍」はピクセルの輪郭を保ちます",
   "settings.motion": "アニメーション",
   "settings.motion.desc": "画面遷移、行の出現、実行中の輝き",
   "settings.stepIcons": "ステップのアイコンを表示",

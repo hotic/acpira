@@ -9,7 +9,7 @@ import { EarlierRequests, SessionViews } from '../wire/SessionViews';
 import { demoAccounts, demoAgents, demoNow, demoSessions, demoView } from './Demo';
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
 import { ListHost, SessionLists } from './SessionLists';
-import { PrefKey, prefs, processLook } from './Prefs';
+import { loadDisplayPrefs, PrefKey, prefs } from './Prefs';
 import { resolveTextSize, setTextSize } from '../design/Tokens';
 import { setLocale, t } from './L10n';
 import { arrangeAgents, isUnread, newestSummaries } from './SessionLogic';
@@ -652,7 +652,7 @@ export class AppModel implements ListHost, ChatActionsHost, ComposerHost {
     this.language = prefs.string(PrefKey.locale, 'auto');
     this.textSize = resolveTextSize(prefs.string(PrefKey.textSize, 'default'));
     this.motion = prefs.bool(PrefKey.motion, true);
-    processLook.load();
+    loadDisplayPrefs();
     this.lists.restore();
     setLocale(this.language, systemLanguage);
     setTextSize(this.textSize);

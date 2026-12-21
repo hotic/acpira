@@ -1412,6 +1412,8 @@ export const zhTW = {
   'settings.theme.system': '跟隨系統',
   'settings.theme.light': '淺色',
   'settings.theme.dark': '深色',
+  'settings.imageRendering': '圖片縮放',
+  'settings.imageRendering.desc': '放大時，線性讓邊緣更平滑，鄰近讓像素塊保持清晰',
   'settings.motion': '動畫效果',
   'settings.motion.desc': '面板過渡、訊息入場與執行流光',
   'settings.stepIcons': '顯示步驟圖示',

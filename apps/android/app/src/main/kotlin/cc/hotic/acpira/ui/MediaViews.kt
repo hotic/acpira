@@ -48,6 +48,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -215,15 +216,23 @@ private class Loaded(val image: DecodedImage?)
 
 private enum class Phase { Loading, Shown, Failed }
 
+internal val LocalImageFilter = compositionLocalOf { FilterQuality.Low }
+
 /**
  * A decoded image as a picture; an animation plays through the platform's AnimatedImageDrawable while on screen, as an
  * `<img>` plays a GIF on the desktop
  */
 @Composable
-fun Picture(image: DecodedImage, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Fit, description: String? = null) {
+fun Picture(
+  image: DecodedImage,
+  modifier: Modifier = Modifier,
+  contentScale: ContentScale = ContentScale.Fit,
+  description: String? = null,
+  filter: FilterQuality = LocalImageFilter.current,
+) {
   val bytes = image.animation
   if (bytes == null) {
-    Image(image.image, description, modifier, contentScale = contentScale)
+    Image(image.image, description, modifier, contentScale = contentScale, filterQuality = filter)
     return
   }
   var painter by remember(image) { mutableStateOf<AnimatedPainter?>(null) }
@@ -234,7 +243,7 @@ fun Picture(image: DecodedImage, modifier: Modifier = Modifier, contentScale: Co
   }
   val p = painter
   if (p != null) Image(p, description, modifier, contentScale = contentScale)
-  else Image(image.image, description, modifier, contentScale = contentScale)
+  else Image(image.image, description, modifier, contentScale = contentScale, filterQuality = filter)
 }
 
 /**
@@ -315,8 +324,10 @@ fun ImageSlot(source: MediaSource?, name: String?) {
           .clickable { media.lightbox?.open(LightboxItem(image, name, source)) }
           .semantics { contentDescription = t("common.previewImage", "name" to label) }
           .testTag("media.image"),
-        // The bands beside a wide picture: the picture itself, blurred, so the card reads as one piece
-        fill = { Image(image.image, null, Modifier.fillMaxSize().blur(Metrics.page), contentScale = ContentScale.Crop) },
+        // A second, blurred copy would show through transparent artwork.
+        fill = {
+          if (image.isOpaqueStill) Image(image.image, null, Modifier.fillMaxSize().blur(Metrics.page), contentScale = ContentScale.Crop)
+        },
       ) { Picture(image, Modifier.fillMaxSize()) }
     },
     placeholder = { ImagePlaceholder() },
@@ -415,7 +426,7 @@ fun ImageResultRow(block: ToolCallBlock, grouped: Boolean, row: @Composable () -
 // Attachments
 
 /**
- * Attachments.tsx AttachmentTag as a thumbnail: a [side] square on the chip fill, the picture cropped to fill it; a tap
+ * Attachments.tsx AttachmentTag as a thumbnail: transparent artwork fits whole, opaque photos fill the square; a tap
  * opens the whole picture in the Lightbox. The glyph stands in while it loads and when it cannot
  */
 @Composable
@@ -434,7 +445,7 @@ fun AttachmentThumbnail(blob: String?, name: String?, side: Dp = Metrics.thumb) 
       Picture(
         image,
         Modifier.size(side).clip(shape).clickable { media.lightbox?.open(LightboxItem(image, name, source)) }.testTag("media.thumb"),
-        contentScale = ContentScale.Crop,
+        contentScale = if (image.isOpaqueStill) ContentScale.Crop else ContentScale.Fit,
         description = t("common.previewImage", "name" to (name ?: t("common.image"))),
       )
     },

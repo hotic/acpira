@@ -1,4 +1,4 @@
-import { CODE_FONT_SIZE, DESKTOP_LAYOUTS, DIFF_MARKERS, PANEL_SCOPES, SESSION_LIST_POSITIONS, THEMES, UI_FONT_SIZE, type SettingsView } from '@acpira/shared/settings';
+import { CODE_FONT_SIZE, DEFAULT_SETTINGS, DESKTOP_LAYOUTS, DIFF_MARKERS, IMAGE_RENDERINGS, PANEL_SCOPES, SESSION_LIST_POSITIONS, THEMES, UI_FONT_SIZE, type SettingsView } from '@acpira/shared/settings';
 import type { Appearance } from '../appearance';
 import { t } from '../i18n';
 import { useDesktop } from '../desktop';
@@ -35,6 +35,9 @@ export function AppearancePage({ settings, appearance, on }: { settings: Setting
           </Field>}
         <Field label={t('settings.theme')} desc={t('settings.theme.desc')}>
           <Select options={THEMES.map(v => ({ value: v, label: t(desktop && v === 'auto' ? 'settings.theme.system' : `settings.theme.${v}` as const) }))} value={settings.theme} onChange={v => on.setSetting('theme', v)} label={t('settings.theme')} />
+        </Field>
+        <Field label={t('settings.imageRendering')} desc={t('settings.imageRendering.desc')}>
+          <Select options={IMAGE_RENDERINGS.map(v => ({ value: v, label: t(`image.rendering.${v}`) }))} value={settings.imageRendering ?? DEFAULT_SETTINGS.imageRendering} onChange={v => on.setSetting('imageRendering', v)} label={t('settings.imageRendering')} />
         </Field>
         <Field label={t('settings.motion')} desc={t('settings.motion.desc')}>
           <Switch checked={appearance.motion !== 'none'} onChange={v => on.setAppearance('motion', v ? 'on' : 'none')} label={t('settings.motion')} />

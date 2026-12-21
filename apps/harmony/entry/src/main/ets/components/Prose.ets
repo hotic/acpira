@@ -6,6 +6,7 @@ import { AgentBlock, textLineage, TextLineage } from '../wire/Wire';
 import { CODE_CACHE_CHARS, codeLanguage, CodeToken, highlightCached } from '../logic/Syntax';
 import { tp } from '../logic/Folding';
 import { t } from '../store/L10n';
+import { imageRendering } from '../store/Prefs';
 import { FileLink, fileTarget } from '../logic/FileLinks';
 import { copyText, ProseFiles, openLink, openOutside } from './Copy';
 import { isWebPage } from './WebPage';
@@ -598,6 +599,7 @@ export struct ProseImage {
   build() {
     if (/^https?:/i.test(this.url) && !this.failed) {
       Image(this.url)
+        .interpolation(imageRendering.interpolation)
         .objectFit(ImageFit.Contain)
         .constraintSize({ maxHeight: WebMetrics.imageMax, maxWidth: '100%' })
         .borderRadius(Metrics.rLg)

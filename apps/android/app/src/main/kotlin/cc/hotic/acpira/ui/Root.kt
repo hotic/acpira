@@ -8,6 +8,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
@@ -78,6 +79,7 @@ fun Root(model: AppModel, pairing: cc.hotic.acpira.store.PairingModel? = null) {
     LocalHiddenModels provides model.settings.hiddenOptions,
     // The transcript's folds, rails and entrances read the motion switch (the webview's motion axis)
     cc.hotic.acpira.design.LocalMotion provides model.motion,
+    LocalImageFilter provides if (model.imageRendering == "nearest") FilterQuality.None else FilterQuality.Low,
     // Which steps a turn's process lists, their icons, a finished process left open (the settings' process group)
     LocalProcessPrefs provides model.process,
     // The list's live marks hold still while what they show may be stale (StateMark)

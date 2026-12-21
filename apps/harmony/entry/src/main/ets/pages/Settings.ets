@@ -4,7 +4,7 @@ import { AccountInfo, AccountQuota, AgentInfo, LocalAccountInfo } from '../wire/
 import { FormMetrics, ListMetrics, Metrics, TEXT_SIZES, Type } from '../design/Tokens';
 import { AppModel, Connection } from '../store/AppModel';
 import { LOCALES, t } from '../store/L10n';
-import { PrefKey, prefs, processLook } from '../store/Prefs';
+import { imageRendering, PrefKey, prefs, processLook } from '../store/Prefs';
 import { STEP_KINDS } from '../logic/Folding';
 import { AgentMark, Lucide } from '../components/Glyphs';
 import { QuotaBars } from '../components/QuotaBars';
@@ -364,6 +364,12 @@ export struct SettingsPage {
           label: t('mobile.textSize'), value: this.model.textSize, tag: 'settings.textSize',
           choices: TEXT_SIZES.map((s: string) => choice(s, t(`mobile.textSize.${s}`))),
           onPick: (v: string) => this.model.pickTextSize(v)
+        })
+        rowRule(false)
+        PickRow({
+          label: t('settings.imageRendering'), value: imageRendering.mode, tag: 'settings.imageRendering',
+          choices: [choice('linear', t('image.rendering.linear')), choice('nearest', t('image.rendering.nearest'))],
+          onPick: (v: string) => imageRendering.pick(v)
         })
         rowRule(false)
         SwitchRow({ label: t('settings.motion'), on: this.model.motion, tag: 'settings.motion', onChange: (on: boolean) => this.model.pickMotion(on) })

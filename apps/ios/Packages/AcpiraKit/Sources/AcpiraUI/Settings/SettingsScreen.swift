@@ -17,6 +17,7 @@ enum Prefs {
   static let locale = "acpira.locale"
   /// `xsmall | small | default | large | xlarge`
   static let textSize = "acpira.textSize"
+  static let imageRendering = "acpira.imageRendering"
   static let motion = "acpira.motion"
   /// The process group (`ProcessPrefs`): the step kinds left out (raw names, comma-separated), whether steps keep their
   /// icons, whether a finished turn's process stays open
@@ -81,12 +82,13 @@ struct SettingsScreen: View {
   @AppStorage(Prefs.locale) private var locale = "auto"
   @AppStorage(Prefs.textSize) private var textSize = TextSize.default.rawValue
   @AppStorage(Prefs.motion) private var motion = true
+  @AppStorage(Prefs.imageRendering) private var imageRendering = ImageRendering.linear
   @Environment(\.pairing) private var pairing
   @Environment(AppModel.self) private var model
 
   var body: some View {
     Form {
-      // Everything about how the app looks and reads in one group: the two menus side by side, then the motion switch
+      // Everything about how the app looks and reads in one group
       Section(t("settings.appearance.title")) {
         Picker(t("settings.theme"), selection: $theme) {
           Text(web: t("mobile.theme.system")).tag("system")
@@ -111,6 +113,10 @@ struct SettingsScreen: View {
           ForEach(TextSize.allCases, id: \.rawValue) { size in
             Text(web: t("mobile.textSize.\(size.rawValue)"), paragraph: false).tag(size.rawValue)
           }
+        }
+        Picker(t("settings.imageRendering"), selection: $imageRendering) {
+          Text(web: t("image.rendering.linear")).tag(ImageRendering.linear)
+          Text(web: t("image.rendering.nearest")).tag(ImageRendering.nearest)
         }
         // The app tints controls with the body ink; a switch keeps the system's own green (not the app's muted
         // --ok) so "on" reads as on, as in every system app

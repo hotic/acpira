@@ -49,6 +49,7 @@ struct InlineImagePage: View {
 }
 
 private struct InlineZoomView: UIViewRepresentable {
+  @AppStorage(Prefs.imageRendering) private var rendering = ImageRendering.linear
   let image: DecodedImage
   let insets: UIEdgeInsets
 
@@ -63,6 +64,7 @@ private struct InlineZoomView: UIViewRepresentable {
   func updateUIView(_ view: ZoomView, context: Context) {
     view.restingInsets = insets
     view.motion = context.environment.motionEnabled
+    view.rendering = rendering
   }
 }
 
@@ -86,7 +88,7 @@ struct PDFPage: UIViewRepresentable {
   }
 }
 
-/// An inline video player embedded inside the file page; starts playing on appear and releases on dismiss
+/// A preview can be rebuilt when the phone reconnects. Only the local playback controls start a clip.
 struct VideoPage: UIViewControllerRepresentable {
   let url: URL
 
@@ -101,20 +103,16 @@ struct VideoPage: UIViewControllerRepresentable {
     let controller = AVPlayerViewController()
     controller.view.backgroundColor = .clear
     controller.allowsPictureInPicturePlayback = true
-    let player = AVPlayer(url: url)
-    controller.player = player
+    controller.player = AVPlayer(url: url)
     context.coordinator.url = url
-    player.play()
     return controller
   }
 
   func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
     guard context.coordinator.url != url else { return }
     context.coordinator.url = url
-    let player = AVPlayer(url: url)
     controller.player?.pause()
-    controller.player = player
-    player.play()
+    controller.player = AVPlayer(url: url)
   }
 
   static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
@@ -127,6 +125,7 @@ struct VideoPage: UIViewControllerRepresentable {
 /// A compact inline audio player using AVPlayer: play/pause, scrubbing slider, and elapsed/total time
 struct AudioPage: View {
   let url: URL
+  @Environment(\.scenePhase) private var phase
   @State private var player: AVPlayer?
   @State private var playing = false
   @State private var current: Double = 0
@@ -178,12 +177,15 @@ struct AudioPage: View {
     .padding(Metrics.page)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .onAppear { setup() }
+    .onChange(of: phase) { _, phase in
+      // Audio-only playback can outlive the foreground even while the file page stays mounted.
+      if phase == .background { pause() }
+    }
     .onDisappear { teardown() }
   }
 
   private func setup() {
     guard player == nil else { return }
-    try? AVAudioSession.sharedInstance().setCategory(.playback)
     let item = AVPlayerItem(url: url)
     let av = AVPlayer(playerItem: item)
     player = av
@@ -210,17 +212,19 @@ struct AudioPage: View {
         player?.seek(to: .zero)
       }
     }
+  }
 
-    av.play()
-    playing = true
+  private func pause() {
+    player?.pause()
+    playing = false
   }
 
   private func toggle() {
     guard let player else { return }
     if playing {
-      player.pause()
-      playing = false
+      pause()
     } else {
+      try? AVAudioSession.sharedInstance().setCategory(.playback)
       if duration > 0, current >= duration - 0.1 {
         player.seek(to: .zero)
         current = 0
@@ -235,9 +239,8 @@ struct AudioPage: View {
     timeToken = nil
     if let token = endToken { NotificationCenter.default.removeObserver(token) }
     endToken = nil
-    player?.pause()
+    pause()
     player = nil
-    playing = false
   }
 }
 

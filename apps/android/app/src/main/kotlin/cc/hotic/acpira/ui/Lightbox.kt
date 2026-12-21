@@ -457,6 +457,7 @@ internal fun ZoomPage(
           translationX = placed.x + pullAt.x
           translationY = placed.y + pullAt.y
         },
+        filter = if (framed) androidx.compose.ui.graphics.FilterQuality.Low else LocalImageFilter.current,
       )
     }
   }

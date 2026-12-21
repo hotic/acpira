@@ -1393,6 +1393,8 @@ export const de = {
   'settings.theme.system': 'Wie System',
   'settings.theme.light': 'Hell',
   'settings.theme.dark': 'Dunkel',
+  'settings.imageRendering': 'Bildskalierung',
+  'settings.imageRendering.desc': 'Beim Vergrößern glättet „Linear“ die Kanten und „Nächster Nachbar“ erhält scharfe Pixel.',
   'settings.motion': 'Animation',
   'settings.motion.desc': 'Übergänge, Einblendungen und Schimmer',
   'settings.stepIcons': 'Symbole der Schritte anzeigen',

@@ -284,6 +284,7 @@ struct Lightbox: View {
 /// neighbours are built, each a ZoomView, or a spinner while its pixels load. A sideways drag turns the page (a zoomed
 /// picture pans to its edge first, `ZoomScrollView`); an upright drag is the page's own, its pull or a zoomed pan
 struct LightboxPager: UIViewRepresentable {
+  @AppStorage(Prefs.imageRendering) private var rendering = ImageRendering.linear
   let pages: [LightboxPage]
   let index: Int
   let loader: MediaLoader
@@ -307,6 +308,7 @@ struct LightboxPager: UIViewRepresentable {
     view.onClose = onClose
     view.onTap = onTap
     view.motion = context.environment.motionEnabled
+    view.rendering = rendering
     view.show(pages, at: index)
   }
 }
@@ -319,6 +321,12 @@ final class PagerView: UIView, UIScrollViewDelegate {
   var onTap: () -> Void = {}
   var motion = true {
     didSet { for case let zoom as ZoomView in slots.values { zoom.motion = motion } }
+  }
+  var rendering = ImageRendering.linear {
+    didSet {
+      guard rendering != oldValue else { return }
+      for case let zoom as ZoomView in slots.values { zoom.rendering = rendering }
+    }
   }
   private let loader: MediaLoader
   private let scroll = PagingScrollView()
@@ -434,6 +442,7 @@ final class PagerView: UIView, UIScrollViewDelegate {
     if let image = page.image ?? held[i] ?? page.source.flatMap({ loader.peek($0) }) {
       let zoom = ZoomView(decoded: image, framed: page.framed)
       zoom.motion = motion
+      zoom.rendering = rendering
       zoom.onPull = { [weak self] in self?.onPull($0) }
       zoom.onClose = { [weak self] in self?.onClose() }
       zoom.onTap = { [weak self] in self?.onTap() }
@@ -537,6 +546,14 @@ final class ZoomView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate 
   var onClose: () -> Void = {}
   var onTap: () -> Void = {}
   var motion = true
+  var rendering = ImageRendering.linear {
+    didSet {
+      // UIScrollView zooms this layer directly. Leave generated share cards at their normal smoothing.
+      let filter: CALayerContentsFilter = !framed && rendering == .nearest ? .nearest : .linear
+      picture.layer.magnificationFilter = filter
+      picture.layer.minificationFilter = filter
+    }
+  }
   /// False when embedded inside a pushed file page: disables pull-to-dismiss while keeping zoom, pan and back-swipe
   var dismissible = true {
     didSet { pan.isEnabled = dismissible }

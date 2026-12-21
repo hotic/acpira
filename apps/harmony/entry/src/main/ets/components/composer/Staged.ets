@@ -5,6 +5,7 @@ import { Cmp, Metrics, Type } from '../../design/Tokens';
 import { PastedText } from '../../logic/Composing';
 import { ComposerDraft } from '../../store/Composing';
 import { t } from '../../store/L10n';
+import { imageRendering } from '../../store/Prefs';
 import { Lucide } from '../Glyphs';
 
 // The attachments waiting in the composer (apps/ios Chat/Composer.swift StagedAttachments, Chat/Quotes.swift QuoteChip /
@@ -104,6 +105,7 @@ export struct StagedStrip {
               Stack() {
                 if (a.thumb !== undefined) {
                   Image(a.thumb)
+                    .interpolation(imageRendering.interpolation)
                     .objectFit(ImageFit.Cover)
                     .width(Cmp.stagedTile)
                     .height(Cmp.stagedTile)

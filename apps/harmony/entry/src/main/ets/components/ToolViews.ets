@@ -7,7 +7,7 @@ import {
 import { computerApp, computerEntryLabel, computerIcon, computerNote, computerStepsLabel, isComputerTool } from '../logic/ComputerTools';
 import { formatScheduleMeta, isScheduleTool } from '../logic/ScheduleTime';
 import { t } from '../store/L10n';
-import { processLook } from '../store/Prefs';
+import { imageRendering, processLook } from '../store/Prefs';
 import { Lucide } from './Glyphs';
 import { AcpRow, Disclosure, RailBody, RowSpec } from './Rows';
 import { CodeBody, CodeFrame, DiffBlockView, shellCommand, TerminalOutput, ToolOutput } from './ToolOutput';
@@ -681,6 +681,7 @@ export struct AgentImage {
   build() {
     if (/^https?:/i.test(this.uri) && !this.failed) {
       Image(this.uri)
+        .interpolation(imageRendering.interpolation)
         .objectFit(ImageFit.Contain)
         .constraintSize({ maxHeight: WebMetrics.agentImage, maxWidth: '100%' })
         .borderRadius(Metrics.rLg)

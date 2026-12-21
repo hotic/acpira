@@ -113,7 +113,7 @@ export interface SettingsView {
   uiFontSize: number;
   codeFontSize: number;
   diffMarkers: DiffMarkers;
-  // Scaling of enlarged pictures, chosen from their context menu and kept for every picture after (IMAGE_RENDERINGS)
+  // Scaling of enlarged pictures, shared by Appearance and the image context menus (IMAGE_RENDERINGS)
   imageRendering: ImageRendering;
   // -webkit-font-smoothing: antialiased (thinner strokes on macOS) instead of the platform default
   fontSmoothing: boolean;

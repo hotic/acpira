@@ -175,6 +175,14 @@ nonisolated struct DecodedImage: @unchecked Sendable, Equatable {
   /// Width over height
   var aspect: CGFloat { CGFloat(width) / CGFloat(max(1, height)) }
   var animated: Bool { frames.count > 1 }
+  /// Only a still with no alpha can safely supply an opaque blurred backdrop. Later frames can reveal holes.
+  var isOpaqueStill: Bool {
+    guard !animated, stream == nil else { return false }
+    switch cgImage.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast: return true
+    default: return false
+    }
+  }
   /// One loop's length
   var loopDuration: Double { Double(frames.count) * frameDuration }
 

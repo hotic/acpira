@@ -148,6 +148,7 @@ class DecodedImage(val bitmap: Bitmap, val animation: ByteArray? = null) {
   val height: Int get() = bitmap.height
   /** Width over height */
   val aspect: Float get() = width.toFloat() / max(1, height)
+  val isOpaqueStill: Boolean get() = animation == null && !bitmap.hasAlpha()
   /** Bytes the bitmap (and an animation's encoded file) hold, the cache's measure */
   val cost: Long get() = bitmap.allocationByteCount.toLong() + (animation?.size ?: 0)
 }

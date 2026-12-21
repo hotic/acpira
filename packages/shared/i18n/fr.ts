@@ -1394,6 +1394,8 @@ export const fr = {
   'settings.theme.system': 'Suivre le système',
   'settings.theme.light': 'Clair',
   'settings.theme.dark': 'Sombre',
+  'settings.imageRendering': 'Mise à l’échelle des images',
+  'settings.imageRendering.desc': 'À l’agrandissement, « Linéaire » lisse les contours et « Plus proche voisin » garde les pixels nets.',
   'settings.motion': 'Animation',
   'settings.motion.desc': 'Transitions, apparitions et reflet',
   'settings.stepIcons': 'Afficher les icônes des étapes',

@@ -269,6 +269,8 @@ class AppModel(
     cc.hotic.acpira.design.TextSize.fromKey(options.textSize ?: prefs.getString("textSize", null)).key,
   )
     private set
+  var imageRendering by mutableStateOf(prefs.getString("imageRendering", null) ?: "linear")
+    private set
   var motion by mutableStateOf(options.motion && prefs.getBoolean("motion", true))
     private set
 
@@ -288,6 +290,11 @@ class AppModel(
     val picked = cc.hotic.acpira.design.TextSize.fromKey(id).key
     textSize = picked
     prefs.edit().putString("textSize", picked).apply()
+  }
+
+  fun pickImageRendering(id: String) {
+    imageRendering = id
+    prefs.edit().putString("imageRendering", id).apply()
   }
 
   fun pickMotion(on: Boolean) {
@@ -969,6 +976,8 @@ class AppModel(
       is HostMsg.EditTurnResult -> editAnswered(message.requestId, message.error)
       is HostMsg.ImageBlob, is HostMsg.StagedFile -> media.receive(message)
       is HostMsg.Subagent -> subagents.receive(message)
+      is HostMsg.SubagentPatch -> subagents.receivePatch(message)
+      is HostMsg.MalformedSubagentPatch -> subagents.receiveMalformedPatch(message)
       is HostMsg.ProjectFile, is HostMsg.SessionChanges, is HostMsg.DiffSource -> files.receive(message)
       is HostMsg.TerminalOutput, is HostMsg.TerminalState -> terminals.receive(message)
       else -> lists.receive(message)
@@ -976,8 +985,6 @@ class AppModel(
   }
 
   private fun present(message: HostMsg) {
-      is HostMsg.SubagentPatch -> subagents.receivePatch(message)
-      is HostMsg.MalformedSubagentPatch -> subagents.receiveMalformedPatch(message)
     when (val outcome = feed.receive(message)) {
       is SessionFeed.Outcome.Show -> {
         val view = outcome.view ?: run {
