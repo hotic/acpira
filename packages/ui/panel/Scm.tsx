@@ -71,8 +71,14 @@ const EmptyPane = ({ icon, children }: { icon: ReactNode; children: ReactNode })
   </div>
 );
 
-interface BusyOp { op: ScmAsk['op'] | 'sync'; repo?: string }
-interface DoneOp { op: 'pull' | 'push' | 'sync' | 'fetch' | 'checkout'; repo: string }
+type BusyOp = ScmAsk['op'] | 'sync';
+type DoneOp = 'pull' | 'push' | 'sync' | 'fetch' | 'checkout';
+// Copy of a per-repository map with one key set (or dropped when value is undefined)
+function withKey<V>(map: ReadonlyMap<string, V>, key: string, value: V | undefined): ReadonlyMap<string, V> {
+  const next = new Map(map);
+  if (value === undefined) next.delete(key); else next.set(key, value);
+  return next;
+}
 
 type ScmMenuTarget =
   | { kind: 'change'; key: string; change: ScmChange; staged: boolean }
@@ -332,15 +338,14 @@ function RepoMenu({ repo, act, onPull, onSync, terminal, busy, spinning, done, n
 
 // Cap the trailing group so long branch names leave room for the repository name. Only the branch shrinks inside the
 // group: the sync button and menu keep their slots so every row aligns with the pane's trailing actions.
-function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, terminal, busyOp, doneOp }: {
+// here / doneHere: this repository's own operation in flight / just finished; other repositories never lock this row
+function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, terminal, here, doneHere }: {
   sessionId: string; repo: ScmRepo; depth: number; picked: boolean; onPick: () => void;
   act: Act; onPull: (r: ScmRepo) => void; onSync: (r: ScmRepo) => void;
-  terminal: boolean; busyOp: BusyOp | null; doneOp: DoneOp | null;
+  terminal: boolean; here?: BusyOp; doneHere?: DoneOp;
 }) {
   const Icon = repo.worktree ? Folders : BookMarked;
   const WORD = 'inline-flex h-ctl-sm min-w-0 items-center gap-1 rounded-md px-1 text-3 text-fg-2 transition-colors disabled:pointer-events-none hover:bg-active hover:text-fg-1 focus-visible:bg-active focus-visible:text-fg-1';
-  const here = busyOp?.repo === repo.dir ? busyOp.op : undefined;
-  const doneHere = doneOp?.repo === repo.dir ? doneOp.op : undefined;
   const syncing = here === 'pull' || here === 'push' || here === 'sync' || here === 'fetch';
   const synced = doneHere === 'pull' || doneHere === 'push' || doneHere === 'sync' || doneHere === 'fetch';
   const hasCounts = repo.behind > 0 || repo.ahead > 0;
@@ -355,12 +360,12 @@ function RepoRow({ sessionId, repo, depth, picked, onPick, act, onPull, onSync, 
         <span className="flex min-w-0 items-center" onClick={e => e.stopPropagation()}>
           <BranchPick sessionId={sessionId} repo={repo} act={act} busy={here === 'checkout'} done={doneHere === 'checkout'} className={cn(WORD, 'shrink-[3] overflow-hidden group-data-[scm-xs]/scm:hidden')} />
           {canSync && (
-            <button type="button" disabled={busyOp !== null} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 group-data-[scm-narrow]/scm:hidden', syncing && 'text-fg-1')}>
+            <button type="button" disabled={here !== undefined} title={t('scm.sync')} aria-label={t('scm.sync')} onClick={() => onSync(repo)} className={cn(WORD, 'shrink-0 group-data-[scm-narrow]/scm:hidden', syncing && 'text-fg-1')}>
               {synced ? <DoneTick /> : <SyncIcon spinning={syncing} />}
               {hasCounts && <Counts behind={repo.behind} ahead={repo.ahead} />}
             </button>
           )}
-          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={busyOp !== null} spinning={syncing && !canSync} done={synced && !canSync} narrowSpin={syncing && canSync} />
+          <RepoMenu repo={repo} act={act} onPull={onPull} onSync={onSync} terminal={terminal} busy={here !== undefined} spinning={syncing && !canSync} done={synced && !canSync} narrowSpin={syncing && canSync} />
         </span>
       }>
       <span className="min-w-0 truncate">{repo.name}</span>
@@ -638,16 +643,18 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const [fold, setFold] = useState({ repos: true, work: true, conflicts: true, staged: true, changes: true, graph: true });
   const flip = (key: keyof typeof fold) => setFold(f => ({ ...f, [key]: !f[key] }));
   const [text, setText] = useState(() => (cur ? memory.drafts.get(cur.dir) ?? '' : ''));
-  const [busyOp, setBusyOp] = useState<BusyOp | null>(null);
-  const busy = busyOp !== null;
-  const [doneOp, setDoneOp] = useState<DoneOp | null>(null);
-  const doneTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Operations run side by side across repositories: each repository locks only its own controls (git serializes
+  // writes within one repository anyway). The commit message model is its own lane, so it never blocks a push.
+  const [busyOps, setBusyOps] = useState<ReadonlyMap<string, BusyOp>>(() => new Map());
+  const [doneOps, setDoneOps] = useState<ReadonlyMap<string, DoneOp>>(() => new Map());
+  const doneTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [generatingIn, setGeneratingIn] = useState<ReadonlySet<string>>(() => new Set());
   const [refreshing, setRefreshing] = useState(false);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const refreshReq = useRef(0);
   useEffect(() => () => {
     if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
-    if (doneTimer.current !== undefined) clearTimeout(doneTimer.current);
+    for (const timer of doneTimers.current.values()) clearTimeout(timer);
   }, []);
   const [mine, setMine] = useState<ProjectChange[]>(() => lastRead.changes.get(sessionId) ?? []);
   const [asking, setAsking] = useState<string[] | undefined>();
@@ -669,12 +676,15 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     return { min, max, initial };
   }, []);
   const curDir = cur?.dir;
+  const busyOp = curDir ? busyOps.get(curDir) : undefined;
+  const doneOp = curDir ? doneOps.get(curDir) : undefined;
+  const busy = busyOp !== undefined;
   // Read the cache in the opening render. Keep already drawn rows for the closing transition, but a
   // prefetch in a folded graph need not mount any of the commit rows.
   const graph = curDir && fold.graph ? graphOf(root, curDir).page : drawnGraph?.dir === curDir ? drawnGraph : undefined;
   const commits = graph?.commits;
-  const live = useRef({ sessionId, curDir, graph: fold.graph, repos, busy });
-  live.current = { sessionId, curDir, graph: fold.graph, repos, busy };
+  const live = useRef({ sessionId, curDir, graph: fold.graph, repos, busyOps });
+  live.current = { sessionId, curDir, graph: fold.graph, repos, busyOps };
 
   // A status answers for the repository's row too: its branch, its counts and its star
   const take = useCallback((next: ScmStatus) => {
@@ -761,9 +771,9 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     if (refreshTimer.current !== undefined) clearTimeout(refreshTimer.current);
     const minSpin = new Promise<void>(resolve => { refreshTimer.current = setTimeout(resolve, REFRESH_MIN_MS); });
     const loaded = load(true);
-    const { sessionId: id, curDir: dir, repos: list, busy: isBusy } = live.current;
+    const { sessionId: id, curDir: dir, repos: list, busyOps: inFlight } = live.current;
     // Fetch only on manual refresh (never inside load, which also runs on focus and turn end) so pull counts update.
-    const fetched = dir && !isBusy && list?.find(r => r.dir === dir)?.upstream
+    const fetched = dir && !inFlight.has(dir) && list?.find(r => r.dir === dir)?.upstream
       ? fetchForRefresh(id, dir, loaded, fr => {
           if (live.current.sessionId !== id) return;
           if (fr.error) pushShellToast({ type: 'toast', level: 'error', text: fr.error === 'timeout' ? t('scm.timeout') : fr.error });
@@ -783,7 +793,8 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   const act: Act = useCallback(async (ask, then) => {
     const op = then ? 'sync' : ask.op;
     const repo = 'repo' in ask ? ask.repo : undefined;
-    setBusyOp({ op, repo });
+    const key = repo ?? '';
+    setBusyOps(m => withKey(m, key, op));
     try {
       for (const one of then ? [ask, then] : [ask]) {
         const r = await project.scm(live.current.sessionId, one);
@@ -807,15 +818,16 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
         if (r.status) take(r.status);
       }
       if (repo && (op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) {
-        setDoneOp({ op, repo });
-        if (doneTimer.current !== undefined) clearTimeout(doneTimer.current);
-        doneTimer.current = setTimeout(() => { doneTimer.current = undefined; setDoneOp(null); }, DONE_FLASH_MS);
+        setDoneOps(m => withKey(m, repo, op));
+        const timers = doneTimers.current;
+        clearTimeout(timers.get(repo));
+        timers.set(repo, setTimeout(() => { timers.delete(repo); setDoneOps(m => withKey(m, repo, undefined)); }, DONE_FLASH_MS));
       }
       if (repo && (op === 'commit' || op === 'pull' || op === 'push' || op === 'sync' || op === 'fetch' || op === 'checkout')) void loadLog(repo, true);
       onChanged?.();
       return true;
     } finally {
-      setBusyOp(null);
+      setBusyOps(m => withKey(m, key, undefined));
     }
   }, [load, loadLog, take, onChanged]);
 
@@ -858,11 +870,12 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
     const files = list.slice(0, 8).map(f => f.path).join(', ') + (list.length > 8 ? ` (+${list.length - 8})` : '');
     handoffToAgent(sessionId, t('scm.resolveConflictsPrompt', { repo: repoLabel(r), files }));
   };
-  const generating = busyOp?.op === 'commitMessage' && busyOp.repo === curDir;
+  const generating = !!curDir && generatingIn.has(curDir);
+  const committing = busyOp === 'commit';
   const generateMessage = async () => {
-    if (!curDir || busy) return;
+    if (!curDir || generating || committing) return;
     const repo = curDir;
-    setBusyOp({ op: 'commitMessage', repo });
+    setGeneratingIn(s => new Set(s).add(repo));
     try {
       const r = await project.scm(live.current.sessionId, { op: 'commitMessage', repo });
       if (r.error) {
@@ -877,16 +890,15 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
         }
       }
     } finally {
-      setBusyOp(null);
+      setGeneratingIn(s => { const next = new Set(s); next.delete(repo); return next; });
     }
   };
   const hasWork = staged.length + changes.length > 0;
   const curRepo = cur && status?.repo.dir === cur.dir ? { ...cur, ...status.repo } : cur;
-  const committing = busyOp?.op === 'commit' && busyOp.repo === curDir;
-  const canCommit = !busy && !!text.trim() && hasWork;
+  const canCommit = !busy && !generating && !!text.trim() && hasWork;
   // Mirrors VS Code's ActionButton precedence: Commit (dirty) -> Sync Changes (clean + ahead/behind, single button without dropdown) -> Commit (disabled)
   const syncPrimary = !hasWork && !!curRepo?.upstream && (curRepo.behind > 0 || curRepo.ahead > 0);
-  const syncingPrimary = syncPrimary && busyOp?.repo === curRepo.dir && (busyOp.op === 'sync' || busyOp.op === 'pull' || busyOp.op === 'push');
+  const syncingPrimary = syncPrimary && (busyOp === 'sync' || busyOp === 'pull' || busyOp === 'push');
   const repoFilePath = useCallback((rel: string) => {
     const dir = curDir ?? '';
     const base = parseRemoteFolder(root)?.path ?? root;
@@ -1036,7 +1048,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
   return (
     <ContextMenu.Root open={ctxOpen} onOpenChange={open => { if (!open) setCtxMenu(undefined); setCtxOpen(open); }}>
     <ContextMenu.Trigger ref={scmRoot} render={
-      <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busy || undefined} onContextMenuCapture={onMenuCapture}
+      <div data-files-tab={explorer ? undefined : ''} data-tree data-scm aria-busy={busyOps.size > 0 || undefined} onContextMenuCapture={onMenuCapture}
         className="group/scm scroll-thin absolute inset-0 flex select-none flex-col overflow-y-auto pt-[var(--tree-top,var(--gap))] text-2 text-fg-2 [--row:var(--row-dense)]" />
     }>
       {repos === undefined && <div className={SIDES}><EmptyRow>
@@ -1057,7 +1069,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
       {!!repos?.length && (
         <Pane paneRef={reposPaneRef} label={t('scm.repos')} count={repos.length > 1 ? repos.length : undefined} open={fold.repos} onToggle={() => flip('repos')}>
           <div role="tree" aria-label={t('scm.repos')} className="pt-1 pb-gap-half">
-            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} busyOp={busyOp} doneOp={doneOp} />)}
+            {repos.map(r => <RepoRow key={r.dir} sessionId={sessionId} repo={r} depth={depthOf(r)} picked={r.dir === cur?.dir} onPick={() => pickRepo(r.dir)} act={act} onPull={pullRepo} onSync={syncRepo} terminal={terminal} here={busyOps.get(r.dir)} doneHere={doneOps.get(r.dir)} />)}
           </div>
         </Pane>
       )}
@@ -1079,7 +1091,7 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
                 placeholder={messageLabel} aria-label={messageLabel} title={t('scm.message', { key, branch: cur.branch ?? cur.head ?? '' })}
                 onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing && canCommit) { e.preventDefault(); void commit(e.shiftKey ? 'push' : 'commit'); } }}
                 className={cn('block min-h-[calc(var(--ctl)-2px)] min-w-0 flex-1 resize-none select-text bg-transparent py-[calc((var(--ctl)-2px-1lh)/2)] pr-0 pl-2 text-2 text-fg-1 outline-none [field-sizing:content] placeholder-shown:truncate placeholder:text-fg-3 transition-opacity', (generating || committing) && 'opacity-50')} />
-              <IconButton size="sm" disabled={busy || !(staged.length + changes.length)}
+              <IconButton size="sm" disabled={generating || committing || !(staged.length + changes.length)}
                 title={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                 aria-label={t(generating ? 'scm.generatingMessage' : 'scm.generateMessage')}
                 onClick={() => void generateMessage()}
@@ -1139,10 +1151,10 @@ export const ScmTab = memo(function ScmTab({ sessionId, root, shown, running, ex
             onCommit={h => panel.setScmGraphHeight(h)} onReset={() => panel.setScmGraphHeight(undefined)} />}
           actions={<>
             <IconButton size="sm" title={t('scm.pull')} aria-label={t('scm.pull')} disabled={busy} onClick={() => curRepo && pullRepo(curRepo)} className="text-fg-2">
-              {busyOp?.op === 'pull' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'pull' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
+              {busyOp === 'pull' ? <SyncIcon spinning /> : doneOp === 'pull' ? <DoneTick /> : <ArrowDownToLine strokeWidth={1.5} />}
             </IconButton>
             <IconButton size="sm" title={t('scm.push')} aria-label={t('scm.push')} disabled={busy} onClick={() => void act({ op: 'push', repo: cur.dir })} className={cn(END_ALIGN, 'text-fg-2')}>
-              {busyOp?.op === 'push' && busyOp.repo === cur.dir ? <SyncIcon spinning /> : doneOp?.op === 'push' && doneOp.repo === cur.dir ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
+              {busyOp === 'push' ? <SyncIcon spinning /> : doneOp === 'push' ? <DoneTick /> : <ArrowUpFromLine strokeWidth={1.5} />}
             </IconButton>
           </>}>
           <div key={cur.dir} data-scm-graph role="tree" aria-label={t('scm.graph')}

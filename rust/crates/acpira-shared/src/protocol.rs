@@ -295,6 +295,16 @@ pub struct ScmFile {
   pub text: Option<String>,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub hunks: Vec<ProjectHunk>,
+  /// Media: `kind` with the blob materialized at `path` (a content-addressed cache on the engine's machine, which a
+  /// local shell's /file route serves in ranges). Small images also carry base64 `image` + `mime` for shells without it
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub kind: Option<crate::media::MediaKind>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub path: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub image: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub mime: Option<String>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub error: Option<String>,
 }

@@ -1,4 +1,4 @@
-import type { GitMark } from '@acpira/shared/protocol';
+import type { GitMark, ScmMediaKind } from '@acpira/shared/protocol';
 import { parseRemoteFolder } from '@acpira/shared/remote';
 import { File, FileCode2, FileJson, FileMusic, FileText, FileVideo, Image as ImageIcon } from 'lucide-react';
 import { normalizeAbsolutePath } from '../markdown/fileLinks';
@@ -79,9 +79,9 @@ export function svgDataUrl(text: string): string | undefined {
 
 const extOf = (name: string) => (name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '');
 
-// Files the viewer shows as media rather than as text: the types the desktop shell's /file serves
-// (rust/crates/acpira-desktop/src/page.rs media_mime). SVG stays text, previewed from its source
-export type MediaKind = 'image' | 'video' | 'audio' | 'pdf';
+// Files the viewer shows as media rather than as text: one table mirrored in acpira-shared/src/media.rs, which both the
+// desktop shell's /file route and SCM's commit media use. SVG stays text, previewed from its source
+export type MediaKind = ScmMediaKind;
 export function mediaKind(name: string): MediaKind | undefined {
   const ext = extOf(name);
   if (/^(png|jpe?g|gif|webp|avif|bmp|ico|tiff?|heic|heif)$/.test(ext)) return 'image';

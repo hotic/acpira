@@ -206,8 +206,15 @@ export interface ScmBranch {
   current?: boolean;
 }
 export interface ScmFile {
+export type ScmMediaKind = 'image' | 'video' | 'audio' | 'pdf';
   text?: string;
   hunks?: ProjectHunk[];
+  // Media: the blob materialized at `path` on the engine's machine (served by the desktop /file route in ranges).
+  // Small images also carry base64 `image` + `mime` for shells without that route
+  kind?: ScmMediaKind;
+  path?: string;
+  image?: string;
+  mime?: string;
   error?: ProjectError | string;
 }
 // No `paths` means every path. A change answers with the repository's status after it. `pull` is fast-forward only,

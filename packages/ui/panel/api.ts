@@ -1,4 +1,4 @@
-import type { GitMark, HostMsg, ProjectBase, ProjectChange, ProjectEdit, ProjectEntry, ProjectHunk, ScmAsk, ScmReply, WebviewMsg } from '@acpira/shared/protocol';
+import type { GitMark, HostMsg, ProjectBase, ProjectChange, ProjectEdit, ProjectEntry, ProjectHunk, ScmAsk, ScmMediaKind, ScmReply, WebviewMsg } from '@acpira/shared/protocol';
 import { vscodeApi } from '../vscodeApi';
 import { requestTable } from '../requestTable';
 import { RecentReplies } from '../context/api';
@@ -27,7 +27,7 @@ function ask<T extends ProjectReply['type']>(type: T, rest: Omit<Extract<Project
 
 export interface DirListing { entries: ProjectEntry[]; error?: string }
 export interface GitStatus { root?: string; marks: Record<string, GitMark> }
-export interface FileRead { text?: string; hunks: ProjectHunk[]; error?: string }
+export interface FileRead { text?: string; image?: string; mime?: string; media?: { kind: ScmMediaKind; path: string }; hunks: ProjectHunk[]; error?: string }
 
 // The last answers, per project root (folder listings, git status) and per session (its changes): a Files view mounted
 // again (a session switch remounts the tool panel) paints them at once and refreshes behind them, instead of flashing an

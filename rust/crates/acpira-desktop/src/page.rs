@@ -423,8 +423,7 @@ pub fn route(path: &str, query: Option<&str>, webview: &Path, blobs: Option<&Pat
 /// The type of a file `/file` serves: images, audio, video and PDF, never SVG (a script-bearing document)
 pub fn media_mime(path: &Path) -> Option<&'static str> {
   let m = mime(path);
-  let media = (m.starts_with("image/") && m != "image/svg+xml") || m.starts_with("audio/") || m.starts_with("video/") || m == "application/pdf";
-  media.then_some(m)
+  acpira_shared::media::media_kind(&path.to_string_lossy()).map(|_| m)
 }
 
 /// What a `Range` header asks of a file

@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use acpira_shared::attachments::{ext_of_name, sniff_image_mime};
+use acpira_shared::media::{MediaKind, media_kind};
 use acpira_shared::protocol::{ScmAsk, ScmBranch, ScmChange, ScmCommit, ScmFile, ScmReply, ScmRepo, ScmStatus};
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 
 use crate::project_files::{self, ProjectError};
 
@@ -369,22 +372,66 @@ async fn commit_files(dir: &Path, hash: &str) -> Result<Vec<ScmChange>, String> 
   Ok(parse_diff_tree(&out, MAX_CHANGES))
 }
 
-/// One blob at `rev:path`, checked for size and binary NUL bytes before returning text; None when absent or not a blob
-async fn read_blob(dir: &Path, rev: &str, path: &str) -> Result<Option<String>, ProjectError> {
+/// Media larger than this is not previewed from a commit (a whole blob is read and cached once, then /file ranges it)
+const MAX_MEDIA_BYTES: u64 = 50 * 1024 * 1024;
+/// Images also carry base64 for shells without the desktop /file route; audio / video / PDF stay on the file route
+const INLINE_IMAGE_BYTES: u64 = 1024 * 1024;
+
+enum CommitBlob {
+  Text(String),
+  Media { kind: MediaKind, bytes: Vec<u8> },
+}
+
+/// One blob at `rev:path`, checked for size before returning text or media; None when absent or not a blob
+async fn read_blob(dir: &Path, rev: &str, path: &str) -> Result<Option<CommitBlob>, ProjectError> {
   let spec = format!("{rev}:{path}");
   let Some(size) = read(dir, &["cat-file", "-s", &spec]).await else { return Ok(None) };
-  if text(size).parse::<u64>().unwrap_or(0) > project_files::MAX_FILE_BYTES {
+  let size = text(size).parse::<u64>().unwrap_or(0);
+  let media = media_kind(path);
+  if size > if media.is_some() { MAX_MEDIA_BYTES } else { project_files::MAX_FILE_BYTES } {
     return Err(ProjectError::TooLarge);
   }
   let Some(bytes) = read(dir, &["cat-file", "blob", &spec]).await else { return Ok(None) };
+  // Media needs the extension (the /file route serves by it); an image must also prove its magic bytes
+  if let Some(kind) = media
+    && (kind != MediaKind::Image || sniff_image_mime(&bytes).is_some())
+  {
+    return Ok(Some(CommitBlob::Media { kind, bytes }));
+  }
   if bytes[..bytes.len().min(8192)].contains(&0) {
     return Err(ProjectError::Binary);
   }
-  Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+  Ok(Some(CommitBlob::Text(String::from_utf8_lossy(&bytes).into_owned())))
 }
 
-/// A file's text at `hash` with its diff hunks against its first parent (`from` when renamed)
-async fn commit_file(dir: &Path, hash: &str, path: &str, from: Option<&str>) -> Result<ScmFile, String> {
+/// A commit media blob materialized under the engine's cache (`run/` is volatile), named by its blob id so one view
+/// never rewrites another and a repeated open reuses the file. Written tmp + rename, like the other shared caches
+async fn cache_media(data_root: &Path, dir: &Path, hash: &str, path: &str, bytes: Vec<u8>) -> Result<String, String> {
+  let Some(id) = read(dir, &["rev-parse", &format!("{hash}:{path}")]).await.map(text) else {
+    return Err(ProjectError::Missing.code());
+  };
+  if !(1..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    return Err(ProjectError::Missing.code());
+  }
+  let root = data_root.join("run").join("scm-media");
+  let out = root.join(format!("{id}{}", ext_of_name(path)));
+  if tokio::fs::metadata(&out).await.is_err() {
+    tokio::fs::create_dir_all(&root).await.map_err(|e| e.to_string())?;
+    let tmp = root.join(format!(".{id}.{}.tmp", crate::util::random_uuid()));
+    tokio::fs::write(&tmp, &bytes).await.map_err(|e| e.to_string())?;
+    // A concurrent view may have landed the same blob: its file is just as good
+    if tokio::fs::metadata(&out).await.is_err() {
+      tokio::fs::rename(&tmp, &out).await.map_err(|e| e.to_string())?;
+    } else {
+      let _ = tokio::fs::remove_file(&tmp).await;
+    }
+  }
+  Ok(out.to_string_lossy().into_owned())
+}
+
+/// A file at `hash` with its diff hunks against its first parent (`from` when renamed); media comes back as a cached
+/// file under `data_root` for the shell's /file route, with small images also inlined for shells without that route
+async fn commit_file(data_root: &Path, dir: &Path, hash: &str, path: &str, from: Option<&str>) -> Result<ScmFile, String> {
   valid_hash(hash)?;
   if path.is_empty() {
     return Err(ProjectError::Outside.code());
@@ -401,18 +448,34 @@ async fn commit_file(dir: &Path, hash: &str, path: &str, from: Option<&str>) -> 
   let before = if has_parent { read_blob(dir, &parent, from.unwrap_or(path)).await } else { Ok(None) };
   let after = read_blob(dir, hash, path).await;
   match (before, after) {
-    (_, Err(e)) | (Err(e), Ok(None)) => Ok(ScmFile { text: None, hunks: vec![], error: Some(e.code()) }),
-    (Ok(None), Ok(None)) => Ok(ScmFile { text: None, hunks: vec![], error: Some(ProjectError::Missing.code()) }),
+    (_, Err(e)) | (Err(e), Ok(None)) => Ok(ScmFile { error: Some(e.code()), ..Default::default() }),
+    (Ok(None), Ok(None)) => Ok(ScmFile { error: Some(ProjectError::Missing.code()), ..Default::default() }),
+    (_, Ok(Some(CommitBlob::Media { kind, bytes }))) => {
+      let inline = (kind == MediaKind::Image && bytes.len() as u64 <= INLINE_IMAGE_BYTES).then(|| bytes.clone());
+      let cached = cache_media(data_root, dir, hash, path, bytes).await?;
+      let image = inline.map(|bytes| (sniff_image_mime(&bytes).unwrap_or("image/png").to_owned(), B64.encode(bytes)));
+      Ok(ScmFile {
+        kind: Some(kind),
+        path: Some(cached),
+        image: image.as_ref().map(|(_, data)| data.clone()),
+        mime: image.map(|(mime, _)| mime),
+        ..Default::default()
+      })
+    }
     (before, Ok(after)) => {
-      let before_text = before.ok().flatten().unwrap_or_default();
-      let after_text = after.unwrap_or_default();
+      let text_of = |blob: Option<CommitBlob>| match blob {
+        Some(CommitBlob::Text(text)) => text,
+        _ => String::new(),
+      };
+      let before_text = text_of(before.ok().flatten());
+      let after_text = text_of(after);
       let (text, hunks) = tokio::task::spawn_blocking(move || {
         let h = project_files::hunks(&before_text, &after_text);
         (after_text, h)
       })
       .await
       .unwrap_or_default();
-      Ok(ScmFile { text: Some(text), hunks, error: None })
+      Ok(ScmFile { text: Some(text), hunks, ..Default::default() })
     }
   }
 }
@@ -692,7 +755,7 @@ pub async fn run(folders: &[PathBuf], ask: ScmAsk, trash: bool) -> Result<ScmRep
     }
     ScmAsk::CommitFile { repo, hash, path, from } => {
       let dir = resolve(folders, &repo).await?;
-      Ok(ScmReply { file: Some(commit_file(&dir, &hash, &path, from.as_deref()).await?), ..Default::default() })
+      Ok(ScmReply { file: Some(commit_file(&crate::store::data_dir::acpira_home(), &dir, &hash, &path, from.as_deref()).await?), ..Default::default() })
     }
   }
 }
@@ -726,6 +789,8 @@ mod tests {
   async fn ask(root: &Path, ask: ScmAsk) -> ScmStatus {
     run(&[root.to_path_buf()], ask, false).await.unwrap().status.unwrap()
   }
+
+
 
   #[test]
   fn status_splits_the_index_from_the_work_tree() {
@@ -891,6 +956,8 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     std::fs::write(root.join("moved.txt"), "one\ntwo\nthree\nfour\nrenamed\n").unwrap();
     std::fs::write(root.join("new.txt"), "fresh\n").unwrap();
     std::fs::write(root.join("bin.dat"), [1u8, 0, 2, 3]).unwrap();
+    std::fs::write(root.join("pixel.png"), [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 1, 2]].concat()).unwrap();
+    std::fs::write(root.join("clip.mp4"), [0u8, 0, 0, 24, b'f', b't', b'y', b'p', 0, 1, 2]).unwrap();
     sh(root, &["add", "-A"]);
     sh(root, &["commit", "-q", "-m", "second"]);
 
@@ -931,7 +998,29 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     assert_eq!(renamed.text.as_deref(), Some("one\ntwo\nthree\nfour\nrenamed\n"));
     assert_eq!(renamed.hunks, vec![acpira_shared::protocol::ProjectHunk { at: 5, add: 1, del: vec![] }]);
 
-    // Binary file reports binary error
+    // A committed image returns its bytes plus a cached file for the shell's /file route
+    let data_root = tmp.path().join("data");
+    let png = commit_file(&data_root, root, head, "pixel.png", None).await.unwrap();
+    assert_eq!(png.mime.as_deref(), Some("image/png"));
+    assert_eq!(png.image.as_deref(), Some("iVBORw0KGgoAAQI="));
+    assert_eq!(png.kind, Some(MediaKind::Image));
+    let cached = png.path.unwrap();
+    assert!(cached.starts_with(&data_root.join("run/scm-media").to_string_lossy().to_string()) && cached.ends_with(".png"), "{cached}");
+    assert_eq!(std::fs::read(&cached).unwrap(), [b"\x89PNG\r\n\x1a\n".as_slice(), &[0, 1, 2]].concat());
+    assert!(png.text.is_none() && png.error.is_none() && png.hunks.is_empty());
+    // A second open reuses the cached blob rather than rewriting it
+    let again = commit_file(&data_root, root, head, "pixel.png", None).await.unwrap();
+    assert_eq!(again.path.as_deref(), Some(cached.as_str()));
+
+    // Video comes back as a cached file only: no base64, the player ranges it from disk
+    let clip = commit_file(&data_root, root, head, "clip.mp4", None).await.unwrap();
+    assert_eq!(clip.kind, Some(MediaKind::Video));
+    assert!(clip.image.is_none() && clip.mime.is_none());
+    let clip_path = clip.path.unwrap();
+    assert!(clip_path.ends_with(".mp4"));
+    assert_eq!(std::fs::read(&clip_path).unwrap().len(), 11);
+
+    // Other binary files still report a binary error
     let bin = run(std::slice::from_ref(root), ScmAsk::CommitFile { repo: dir.clone(), hash: head.clone(), path: "bin.dat".into(), from: None }, false).await.unwrap().file.unwrap();
     assert_eq!(bin.error.as_deref(), Some("binary"));
 

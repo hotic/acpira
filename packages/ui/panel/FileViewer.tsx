@@ -22,7 +22,7 @@ import { codeLanguage, type CodeToken } from '../markdown/codeLanguage';
 import { project, sameRead, shellResizeIdleIn, type FileRead } from './api';
 import { panel, panelState, usePanelValue, type CommitFileRef, type LineRange } from './store';
 import { useNearBlocks } from './nearBlocks';
-import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
+import { FileGlyph, dirOf, documentImageUrl, documentSvgPath, mediaUrl, nameOf, refreshMediaUrl, svgDataUrl, type MediaKind } from './files';
 
 // The Files tab's viewer: one file as it is now with the changes against a base marked the way DiffBlock marks them (a
 // +/− sign after the number and a tinted row, removed lines put back where they stood), a change navigator, optional soft
@@ -540,7 +540,7 @@ export function FileViewer(p: FileViewerProps) {
   const [read, setRead] = useState<FileRead & { path: string; base: ProjectBase; commitKey?: string }>();
   const inline = useMemo<FileRead | undefined>(() => (p.text !== undefined ? { text: p.text, hunks: [] } : undefined), [p.text]);
   // Only a working-tree image may fall back to staging: a commit must never show today's file.
-  const hasMedia = !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
+  const workspaceMedia = !!p.media || (!p.commit && p.text === undefined && !!imageMimeOf(p.path));
   const sessionRef = useRef(p.sessionId);
   sessionRef.current = p.sessionId;
   // Against `head` the file and its diff belong to the project, not to a conversation, so switching sessions does not
@@ -551,7 +551,7 @@ export function FileViewer(p: FileViewerProps) {
   const commitRef = useRef(p.commit);
   commitRef.current = p.commit;
   useEffect(() => {
-    if (p.shown === false || p.text !== undefined || hasMedia) return;
+    if (p.shown === false || p.text !== undefined || workspaceMedia) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ask = (sid: string) => {
@@ -559,7 +559,7 @@ export function FileViewer(p: FileViewerProps) {
       const req: Promise<FileRead> = c
         ? project.scm(sid, { op: 'commitFile', repo: c.repo, hash: c.hash, path: c.file, ...(c.from ? { from: c.from } : {}) })
             .then(res => (res.file
-              ? { ...(res.file.text !== undefined ? { text: res.file.text } : {}), hunks: res.file.hunks ?? [], ...(res.file.error ? { error: res.file.error } : {}) }
+              ? { ...(res.file.text !== undefined ? { text: res.file.text } : {}), ...(res.file.image !== undefined ? { image: res.file.image } : {}), ...(res.file.mime !== undefined ? { mime: res.file.mime } : {}), ...(res.file.kind && res.file.path ? { media: { kind: res.file.kind, path: res.file.path } } : {}), hunks: res.file.hunks ?? [], ...(res.file.error ? { error: res.file.error } : {}) }
               : { hunks: [], error: res.error ?? 'missing' }))
         : project.file(sid, p.path, p.base);
       void req.then(r => {
@@ -573,7 +573,7 @@ export function FileViewer(p: FileViewerProps) {
           if (wait > 0) { timer = setTimeout(apply, wait); return; }
           setRead(prev => {
             if ((r.error === 'noProject' || r.error === 'timeout') && prev?.path === p.path && prev.commitKey === commitKey && prev.text !== undefined) return prev;
-            if (prev && prev.path === p.path && prev.base === p.base && prev.commitKey === commitKey && prev.text === r.text && prev.error === r.error && sameRead(prev.hunks, r.hunks)) return prev;
+            if (prev && prev.path === p.path && prev.base === p.base && prev.commitKey === commitKey && prev.text === r.text && prev.image === r.image && prev.mime === r.mime && prev.error === r.error && sameRead(prev.media, r.media) && sameRead(prev.hunks, r.hunks)) return prev;
             return { ...r, path: p.path, base: p.base, commitKey };
           });
         };
@@ -582,10 +582,14 @@ export function FileViewer(p: FileViewerProps) {
     };
     ask(sessionRef.current);
     return () => { live = false; if (timer !== undefined) clearTimeout(timer); };
-  }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, hasMedia]);
+  }, [p.shown, readTarget, commitKey === undefined ? p.refresh : 0, p.text !== undefined, workspaceMedia]);
   const svgLoader = useDocumentSvg(p.sessionId, !p.commit && p.text === undefined ? p.documentPath : undefined, p.refresh);
   // Keep showing the file's text while its diff base switches between `session` and `head`, so the viewer never blanks
   const current = inline ?? (read?.path === p.path && read.commitKey === commitKey ? read : undefined);
+  // The same /file route + MediaView as a working-tree file; the inline image is for shells without that route
+  const commitSrc = current?.media ? mediaUrl(current.media.path) : undefined;
+  const commitImage = current?.image !== undefined && current.mime?.startsWith('image/') ? current : undefined;
+  const hasMedia = workspaceMedia || !!commitSrc || !!commitImage;
   const colored = useHighlight(p.path, current, theme);
   const hunks = current?.hunks ?? NO_HUNKS;
   const lines = useMemo(() => current?.text === undefined ? NO_LINES : linesOf(current.text), [current?.text]);
@@ -1021,7 +1025,11 @@ export function FileViewer(p: FileViewerProps) {
       <div className="relative min-h-0 flex-1">
         {p.media
           ? <MediaView key={refreshMediaUrl(p.media.src, p.refresh)} kind={p.media.kind} src={refreshMediaUrl(p.media.src, p.refresh)} name={nameOf(p.path)} path={p.path} onOpenDefault={p.onOpenDefault} />
-          : hasMedia
+          : commitSrc && current?.media
+          ? <MediaView kind={current.media.kind} src={commitSrc} name={nameOf(p.path)} path={p.path} />
+          : commitImage
+          ? <MediaView kind="image" src={`data:${commitImage.mime};base64,${commitImage.image}`} name={nameOf(p.path)} path={p.path} />
+          : workspaceMedia
           ? <WorkspaceImage key={`${p.sessionId}:${p.path}`} path={p.path} shown={p.shown} refresh={p.refresh} onOpenDefault={p.onOpenDefault} />
           : current?.error !== undefined
           ? <Notice text={readError(current.error)} onOpenDefault={current.error === 'binary' || current.error === 'tooLarge' ? p.onOpenDefault : undefined} />

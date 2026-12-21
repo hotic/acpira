@@ -12,4 +12,5 @@ The tab is `packages/ui/panel/Scm.tsx`; the engine side is `rust/crates/acpira-h
 - Session changes are listed here, not in the file tab, for a folder without a repository.
 - `commitMessage` collects recent commit subjects and staged (or full work-tree) diff in `scm.rs` (local or SSH host), then calls the built-in agent's fast model on this machine with the `scm/commit` prompt from `acpira-agent/src/prompt/builtin/scm/commit.md`.
 - A change in a work tree outside the project opens without hunks (`Workspace::head_text`).
+- Commit media previews share the working tree's `/file` + `MediaView` chain: `scm::commit_file` materializes the blob under `<data root>/run/scm-media/<blob id>.<ext>` (tmp + rename, reused by content id, ≤50 MB), and the viewer loads it through the desktop `/file` route. Images ≤1 MB also carry base64 for shells without that route. Format table: `acpira-shared/src/media.rs` (mirrored in `packages/ui/panel/files.tsx`). SSH: the cached file lives on the host, which the local `/file` cannot reach — inline images still work there, audio / video does not.
 - Unverified: the SSH helper path against a real host; push / pull against a real remote.
