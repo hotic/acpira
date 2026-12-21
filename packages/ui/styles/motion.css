@@ -47,8 +47,9 @@
 .shimmer-clip * { color: inherit; }
 /* A truncated shimmer clips its copy the same way, so the sweep never reveals text hidden behind the ellipsis */
 .shimmer.truncate .shimmer-copy > span { overflow: hidden; text-overflow: ellipsis; }
-@keyframes acp-shimmer-band { from { transform: translateX(-75%); } to { transform: translateX(25%); } }
-@keyframes acp-shimmer-copy { from { transform: translateX(75%); } to { transform: translateX(-25%); } }
+/* Start with the 200%-wide band fully left of the label ([-2W, 0]) and end fully right ([W, 3W]) so the loop seam is dark. */
+@keyframes acp-shimmer-band { from { transform: translateX(-100%); } to { transform: translateX(50%); } }
+@keyframes acp-shimmer-copy { from { transform: translateX(100%); } to { transform: translateX(-50%); } }
 /* Content that replaces something in place (a prompt card ↔ its inline editor): a plain fade, the container animates its own height.
    Entrances fill backwards (their keyframes only set the start): a forwards fill keeps the finished animation in effect */
 @utility fade-in { animation: acp-fade-in var(--dur-open) ease backwards; }
