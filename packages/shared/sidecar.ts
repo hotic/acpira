@@ -15,6 +15,7 @@ export type PlatformRequest =
   | { method: 'openResolvedFile'; path: string; line?: number }
   | { method: 'openPlanDocument'; target: { path: string } | { markdown: string } }
   | { method: 'revealInOS'; path: string }
+  | { method: 'openDefaultApp'; path: string }
   | { method: 'searchFiles'; query: string }
   | { method: 'writeSetting'; key: string; value: unknown }
   | { method: 'openExternal'; url: string }
@@ -43,7 +44,7 @@ export type PlatformMethod = PlatformRequest['method'];
 export interface BrowserOpened { url: string; reused?: 'revealed' | 'navigated' }
 
 // Requests the shell must answer (platformResponse); the rest are fire-and-forget
-export const PLATFORM_RPC_METHODS = ['openResolvedFile', 'openPlanDocument', 'revealInOS', 'searchFiles', 'writeSetting', 'openBrowser'] as const satisfies readonly PlatformMethod[];
+export const PLATFORM_RPC_METHODS = ['openResolvedFile', 'openPlanDocument', 'revealInOS', 'openDefaultApp', 'searchFiles', 'writeSetting', 'openBrowser'] as const satisfies readonly PlatformMethod[];
 
 // Shell → sidecar facts about the IDE, sent with hello and refreshed by platformEvents
 export interface ShellEnv {
