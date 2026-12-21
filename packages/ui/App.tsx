@@ -156,7 +156,7 @@ const sessionMarkdown = async (id: string, format: ExportFormat = 'markdown') =>
   return r.markdown;
 };
 
-type InitEnv = Pick<InitState, 'host' | 'home' | 'cwd' | 'blobBase' | 'chats'>;
+type InitEnv = Pick<InitState, 'host' | 'home' | 'cwd' | 'blobBase' | 'chats' | 'openDefaultApp'>;
 
 const EMPTY_TURNS: Turn[] = [];
 type NodeTranscript = { rev: number; running: boolean; turns: Turn[]; catchingUp?: boolean; bytes?: number };
@@ -460,7 +460,7 @@ export function App() {
           observationEpoch.current++;
           setSubagentTranscripts({});
           controlsAsked.clear();
-          setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats });
+          setInit({ host: s.host, home: s.home, cwd: s.cwd, blobBase: s.blobBase, chats: s.chats, openDefaultApp: s.openDefaultApp });
           setAppearance(s.appearance);
           lastAgents.current = s.agents;
           setAgents(s.agents);
@@ -803,6 +803,7 @@ export function App() {
     refreshQuota: (agent, manual) => post({ type: 'refreshQuota', sessionId: activeId.current, agent, ...(manual ? { manual: true } : {}) }),
     unlockCredentials: agent => post({ type: 'unlockCredentials', sessionId: activeId.current, agent }),
     runHere: (agent, cwd, sessionId) => {
+    openDefaultApp: init?.openDefaultApp ? (sessionId, path) => post({ type: 'openFile', sessionId, path, defaultApp: true }) : undefined,
       const info = agentsRef.current.find(a => a.id === agent) ?? { id: agent };
       const host = hostSay(cwd);
       const alreadyLocal = runsHereOnSsh(info, sshLocal.current, host?.say);
@@ -861,7 +862,7 @@ export function App() {
       folderPick.current = resolve;
       post({ type: 'pickFolder' });
     }) : undefined,
-  }), [observeSubagent, beginSwap, selectSession]);
+  }), [observeSubagent, beginSwap, selectSession, init?.openDefaultApp]);
 
   const settingsOn = useMemo<SettingsHandlers>(() => ({
     setSetting: (key, value) => {

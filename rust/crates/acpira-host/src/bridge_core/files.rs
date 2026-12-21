@@ -14,7 +14,7 @@ use crate::project_files;
 use crate::store::data_dir::{home_dir, normalize};
 
 impl BridgeCore {
-  pub(super) async fn on_open_file(self: &Arc<Self>, session_id: String, path: String, line: Option<i64>, reveal: bool, download: bool) -> anyhow::Result<()> {
+  pub(super) async fn on_open_file(self: &Arc<Self>, session_id: String, path: String, line: Option<i64>, reveal: bool, download: bool, default_app: bool) -> anyhow::Result<()> {
     let (manager, platform) = (&self.manager, &self.platform);
     // Tool references are relative to the session they came from; a view showing another session ignores them
     let Some(active) = self.viewer.active_id().filter(|a| *a == session_id) else { return Ok(()) };
@@ -25,9 +25,13 @@ impl BridgeCore {
     // this machine's Downloads folder; a file already here is shown where it is
     let reveal = reveal || (download && !crate::workspace::is_remote(&cwd));
     if let Some(f) = acpira_shared::remote::parse_remote_folder(&cwd) {
+      if default_app {
+        platform.toast("info", &tp("host.remoteFile", &[("path", &path), ("host", &f.alias)]));
+        return Ok(());
+      }
       let named = if crate::platform::file_url::is_file_url(&path) { file_url_to_path(&path) } else { Some(path.clone()) };
       if let Some(local) = named.as_deref().and_then(|p| manager.local_cli_path(&active, &cwd, p)) {
-        self.open_local_file(&local.to_string_lossy(), line, reveal || download).await;
+        self.open_local_file(&local.to_string_lossy(), line, reveal || download, false).await;
         return Ok(());
       }
       let root = manager.data_root();
@@ -71,14 +75,14 @@ impl BridgeCore {
             }
           }
         }
-        self.open_local_file(&p, line, reveal).await;
+        self.open_local_file(&p, line, reveal, default_app).await;
       }
       Err(e) => platform.toast("error", &e.to_string()),
     }
     Ok(())
   }
 
-  async fn open_local_file(&self, p: &str, line: Option<i64>, reveal: bool) {
+  async fn open_local_file(&self, p: &str, line: Option<i64>, reveal: bool, default_app: bool) {
     // Localize a missing link before the OS opener returns its own untranslated error.
     if tokio::fs::metadata(p).await.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
       self.platform.toast("error", &tp("host.fileMissing", &[("path", p)]));
@@ -86,6 +90,8 @@ impl BridgeCore {
     }
     let res = if reveal {
       self.platform.reveal_in_os(p).await
+    } else if default_app {
+      self.platform.open_default_app(p).await
     } else {
       self.platform.open_resolved_file(p, line.filter(|l| *l > 0)).await
     };

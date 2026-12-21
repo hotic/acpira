@@ -219,7 +219,7 @@ impl SidecarPlatform {
   }
 
   /// The origin wire's capabilities (a peer's too), else the current window's
-  fn has_cap(&self, method: &str) -> bool {
+  pub(crate) fn has_cap(&self, method: &str) -> bool {
     let shells = self.shells.read();
     if let Some(w) = origin().and_then(|o| shells.wires.get(&o)) {
       return w.facts.caps.contains(method);
@@ -510,6 +510,12 @@ impl SidecarPlatform {
     } else {
       (self.stderr)(&format!("openResolvedFile unsupported by the shell: {path}{}", line.map(|l| format!(":{l}")).unwrap_or_default()));
     }
+    Ok(())
+  }
+
+  pub async fn open_default_app(&self, path: &str) -> Result<()> {
+    anyhow::ensure!(self.has_cap("openDefaultApp"), "openDefaultApp unsupported by the shell");
+    self.rpc(PlatformRequest::OpenDefaultApp { path: path.to_owned() }).await?;
     Ok(())
   }
 

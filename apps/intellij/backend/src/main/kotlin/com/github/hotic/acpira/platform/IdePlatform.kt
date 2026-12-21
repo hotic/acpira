@@ -15,6 +15,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
+import java.awt.Desktop
 import java.nio.file.Files
 import java.nio.file.Paths
 
@@ -27,7 +28,8 @@ class IdePlatform(private val project: Project, private val sidecar: SidecarServ
     private val terminal = ApplicationManager.getApplication().getService(TerminalRunner::class.java)
 
     val capabilities: List<String> = listOf("openResolvedFile", "openPlanDocument", "openExternal", "revealInOS", "toast", "notify", "writeSetting", "searchFiles", "openInEditor") +
-        (if (terminal != null) listOf("runInTerminal") else emptyList())
+        (if (terminal != null) listOf("runInTerminal") else emptyList()) +
+        (if (!IdeProductMode.isBackend && Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) listOf("openDefaultApp") else emptyList())
 
     fun handle(requestId: String?, request: JsonObject) {
         val method = request.get("method")?.asString
@@ -79,6 +81,11 @@ class IdePlatform(private val project: Project, private val sidecar: SidecarServ
                         uiRequests.send(UiRequest.OpenPlan(null, target.get("markdown")?.asString ?: ""))
                         done(null)
                     }
+                }
+                "openDefaultApp" -> {
+                    check("openDefaultApp" in capabilities) { "Opening a file in the default app is not available for this project" }
+                    Desktop.getDesktop().open(Paths.get(request.get("path").asString).toFile())
+                    done(null)
                 }
                 "revealInOS" -> {
                     if (IdeProductMode.isBackend) done("Reveal in Finder / Explorer is not available for a remote project")

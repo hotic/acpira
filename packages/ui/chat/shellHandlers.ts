@@ -22,6 +22,7 @@ export interface ShellHandlers {
   buildPlan?: (sessionId: string, planId: string, model?: { configId: string; value: string }, optionId?: string) => void;
   openPlan?: (sessionId: string, planId: string) => void;
   openFile?: (sessionId: string, path: string, line?: number, reveal?: boolean) => void;
+  openDefaultApp?: (sessionId: string, path: string) => void;
   // A file of a session on an SSH host, copied into this machine's Downloads folder
   downloadFile?: (sessionId: string, path: string) => void;
   // Stage a local/remote image file into the session's blob store for the Lightbox

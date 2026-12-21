@@ -16,6 +16,9 @@ import { legacyAgents } from './legacyAgents';
 // Every IDE action the sidecar may ask for; VS Code implements them all
 const CAPABILITIES: PlatformMethod[] = ['openResolvedFile', 'openPlanDocument', 'revealInOS', 'searchFiles', 'writeSetting', 'openExternal', 'openBrowser', 'openInEditor', 'runInTerminal', 'toast', 'notify'];
 
+// A remote extension host's file URI can name a different file on the user's computer.
+const canOpenDefaultApp = () => vscode.env.uiKind === vscode.UIKind.Desktop && !vscode.env.remoteName;
+
 // The view type of the chat opened as an editor tab (extension.ts creates and restores those panels)
 export const EDITOR_VIEW_TYPE = 'acpira.editor';
 
@@ -183,7 +186,7 @@ export class VscodePlatform {
 
   hello(): HelloPayload {
     return {
-      client: { name: vscode.env.appName, version: String((this.context.extension.packageJSON as { version?: unknown }).version ?? '0'), capabilities: CAPABILITIES, sshConnection: process.env.SSH_CONNECTION || undefined },
+      client: { name: vscode.env.appName, version: String((this.context.extension.packageJSON as { version?: unknown }).version ?? '0'), capabilities: canOpenDefaultApp() ? [...CAPABILITIES, 'openDefaultApp'] : CAPABILITIES, sshConnection: process.env.SSH_CONNECTION || undefined },
       env: { cwd: this.cwd(), hostLanguage: vscode.env.language },
       settings: this.snapshot(),
     };
@@ -254,6 +257,9 @@ export class VscodePlatform {
       case 'writeSetting': await this.cfg().update(r.key, r.value, vscode.ConfigurationTarget.Global); return null;
       case 'searchFiles': return this.files.search(r.query);
       case 'openResolvedFile': await openFile(r.path, r.line); return null;
+      case 'openDefaultApp':
+        if (!canOpenDefaultApp() || !await vscode.env.openExternal(vscode.Uri.file(r.path))) throw new Error(`Could not open file: ${r.path}`);
+        return null;
       case 'openPlanDocument': {
         const doc = 'path' in r.target ? await vscode.workspace.openTextDocument(vscode.Uri.file(r.target.path))
           : await vscode.workspace.openTextDocument({ language: 'markdown', content: r.target.markdown });

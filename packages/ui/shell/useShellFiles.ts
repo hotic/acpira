@@ -157,6 +157,7 @@ export function useShellFiles(p: FileProps, {
       : undefined;
     return {
       openInEditor,
+      openDefault: !onHost && on.openDefaultApp ? (path: string) => on.openDefaultApp!(sid, path) : undefined,
       revealInTree,
       // A remote host's files are not on this machine's disk; offer Download and Reveal in file tree instead
       revealInOS: !onHost && on.openFile ? (path: string) => on.openFile!(sid, path, undefined, true) : undefined,
@@ -167,7 +168,7 @@ export function useShellFiles(p: FileProps, {
       },
       previewImage,
     };
-  }, [p.activeSessionId, filePanelRoot, files, openInEditor, on.openFile, on.downloadFile, onHost, copied, previewImage]);
+  }, [p.activeSessionId, filePanelRoot, files, openInEditor, on.openDefaultApp, on.openFile, on.downloadFile, onHost, copied, previewImage]);
   return {
     panelEnabled, panelRoot, filePanelRoot, openPlanInEditor, planDoc, filePreview, setFilePreview,
     openInEditor, openToolFile, toolFileActions,

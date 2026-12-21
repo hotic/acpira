@@ -1,5 +1,5 @@
 import { useCallback, useContext, useState, type ReactElement } from 'react';
-import { ChevronRight, Copy, Download, ExternalLink, FolderOpen, FolderTree, Grid2x2 } from 'lucide-react';
+import { ChevronRight, Copy, Download, ExternalLink, FolderOpen, FolderTree, Grid2x2, AppWindow } from 'lucide-react';
 import { ContextMenu } from '@base-ui/react/context-menu';
 import type { ImageRendering } from '@acpira/shared/settings';
 import { macOS, windowsOS } from '../desktop';
@@ -161,7 +161,7 @@ export function ImageMenu({ src, mimeType = '', video, path, line, openInEditor,
   );
 }
 
-// Right-click menu for a file reference in the transcript (Open in editor, Reveal in file manager, Copy path).
+// Right-click menu for a file reference in the transcript.
 // A left-click on an image reference previews it in the Lightbox; right-click always offers the file and path actions.
 export function FileMenu({ path, line, openInEditor, children }: {
   path: string;
@@ -179,7 +179,7 @@ export function FileMenu({ path, line, openInEditor, children }: {
   const reveal = actions?.revealInOS ? () => actions.revealInOS!(path) : undefined;
   const download = actions?.download ? () => actions.download!(path) : undefined;
   const copyFilePath = actions?.copyPath ? () => actions.copyPath!(path) : undefined;
-  if (!open && !revealTree && !reveal && !download && !copyFilePath) return children;
+  if (!actions?.openDefault && !open && !revealTree && !reveal && !download && !copyFilePath) return children;
   return (
     <ContextMenu.Root onOpenChange={setMenuOpen}>
       <ContextMenu.Trigger render={children} />
@@ -188,6 +188,12 @@ export function FileMenu({ path, line, openInEditor, children }: {
           <ContextMenu.Popup finalFocus={false} className={popupClass} onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
             {menuOpen && (
               <>
+                {actions?.openDefault && (
+                  <ContextMenu.Item onClick={() => actions.openDefault!(path)} className={optionClass}>
+                    <AppWindow className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />
+                    {t('panel.openDefault')}
+                  </ContextMenu.Item>
+                )}
                 {open && (
                   <ContextMenu.Item onClick={open} className={optionClass}>
                     <ExternalLink className="size-icon shrink-0 text-fg-3" strokeWidth={1.5} />

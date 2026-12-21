@@ -13,7 +13,7 @@ pub const SIDECAR_PROTOCOL_VERSION: i64 = 1;
 pub const SIDECAR_PROTOCOL_MIN: i64 = 1;
 
 /// Requests the shell must answer (platformResponse); the rest are fire-and-forget
-pub const PLATFORM_RPC_METHODS: [&str; 6] = ["openResolvedFile", "openPlanDocument", "revealInOS", "searchFiles", "writeSetting", "openBrowser"];
+pub const PLATFORM_RPC_METHODS: [&str; 7] = ["openResolvedFile", "openPlanDocument", "revealInOS", "openDefaultApp", "searchFiles", "writeSetting", "openBrowser"];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -35,6 +35,9 @@ pub enum PlatformRequest {
   },
   #[serde(rename = "revealInOS")]
   RevealInOs {
+    path: String,
+  },
+  OpenDefaultApp {
     path: String,
   },
   SearchFiles {
@@ -129,6 +132,7 @@ impl PlatformRequest {
       PlatformRequest::OpenResolvedFile { .. } => "openResolvedFile",
       PlatformRequest::OpenPlanDocument { .. } => "openPlanDocument",
       PlatformRequest::RevealInOs { .. } => "revealInOS",
+      PlatformRequest::OpenDefaultApp { .. } => "openDefaultApp",
       PlatformRequest::SearchFiles { .. } => "searchFiles",
       PlatformRequest::WriteSetting { .. } => "writeSetting",
       PlatformRequest::OpenExternal { .. } => "openExternal",

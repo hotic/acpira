@@ -8,12 +8,20 @@ use acpira_shared::session_patch::Delivery;
 use super::{BridgeCore, HOST_VIEW_WAIT, spawn_on};
 
 impl BridgeCore {
-  pub(super) async fn on_ready(self: &Arc<Self>, patches: bool, list_patches: bool, text_appends: bool, window: bool) -> anyhow::Result<()> {
+  pub(super) async fn on_ready(
+    self: &Arc<Self>,
+    patches: bool,
+    list_patches: bool,
+    text_appends: bool,
+    window: bool,
+    subagent_patches: bool,
+  ) -> anyhow::Result<()> {
     let (manager, platform) = (&self.manager, &self.platform);
     self.patches.store(patches, std::sync::atomic::Ordering::Release);
     // A window moves with the patches that follow it: without them every push would open it again
     self.window.store(window && patches, std::sync::atomic::Ordering::Release);
     self.list_patches.store(list_patches, std::sync::atomic::Ordering::Release);
+    self.subagent_patches.store(subagent_patches, std::sync::atomic::Ordering::Release);
     // A view (re)opening is a cheap moment to re-check executables and pick up sessions another window created
     let m2 = manager.clone();
     spawn_on(self.wire, async move { m2.reprobe().await });
@@ -71,6 +79,7 @@ impl BridgeCore {
     let active = active.or_else(|| whole.map(|w| w.raw().clone()));
     let state = InitState {
       host: self.host,
+      open_default_app: platform.has_cap("openDefaultApp"),
       appearance: (self.appearance)(),
       agents: manager.agents(),
       accounts: manager.accounts(),

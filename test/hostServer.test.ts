@@ -83,8 +83,10 @@ describe('sidecar (stdio envelopes)', () => {
     const s = shell();
     s.answers.openResolvedFile = () => null;
     s.answers.revealInOS = () => null;
-    await s.hello({ client: { name: 'test-shell', version: '0', capabilities: ['openResolvedFile', 'revealInOS', 'openExternal', 'toast'] } });
+    s.answers.openDefaultApp = () => null;
+    await s.hello({ client: { name: 'test-shell', version: '0', capabilities: ['openResolvedFile', 'openDefaultApp', 'revealInOS', 'openExternal', 'toast'] } });
     const init = await s.open('V');
+    expect(init.state.openDefaultApp).toBe(true);
     const id = init.state.active!.id;
     mkdirSync(join(s.cwd, 'src'));
     writeFileSync(join(s.cwd, 'src', 'alpha.ts'), '');
@@ -96,6 +98,11 @@ describe('sidecar (stdio envelopes)', () => {
     const open = await s.next((m): m is Extract<SidecarMsg, { type: 'platformRequest' }> => m.type === 'platformRequest' && m.request.method === 'openResolvedFile');
     expect(open.request).toEqual({ method: 'openResolvedFile', path: join(s.cwd, 'src', 'alpha.ts'), line: 3 });
     expect(open.requestId).toBeDefined();
+
+    writeFileSync(join(s.cwd, 'ref compare.html'), '');
+    s.view('V', { type: 'openFile', sessionId: id, path: 'ref compare.html', defaultApp: true });
+    const externalFile = await s.next((m): m is Extract<SidecarMsg, { type: 'platformRequest' }> => m.type === 'platformRequest' && m.request.method === 'openDefaultApp');
+    expect(externalFile).toMatchObject({ request: { method: 'openDefaultApp', path: join(s.cwd, 'ref compare.html') } });
 
     s.view('V', { type: 'openPath', path: join(s.cwd, 'src') });
     const reveal = await s.next((m): m is Extract<SidecarMsg, { type: 'platformRequest' }> => m.type === 'platformRequest' && m.request.method === 'revealInOS');

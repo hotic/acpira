@@ -61,6 +61,8 @@ pub struct EditTurnRequest {
 #[serde(rename_all = "camelCase")]
 pub struct InitState {
   pub host: WebviewHost,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub open_default_app: bool,
   pub appearance: Appearance,
   pub agents: Vec<AgentInfo>,
   pub accounts: Vec<AccountInfo>,
@@ -1622,6 +1624,9 @@ pub enum WebviewMsg {
     plugin: String,
     snapshot: String,
   },
+    /// Open in the local system's associated application regardless of the configured editor
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    default_app: bool,
   /// A plugin command's composer button with `draft`: run it with the draft as its arguments for the text that replaces
   /// it; answered by `PluginCalled` with `{ text }` (absent when the command gave none)
   PluginCommand {

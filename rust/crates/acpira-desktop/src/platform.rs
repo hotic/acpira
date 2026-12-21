@@ -12,8 +12,9 @@ use crate::terminal::TerminalRequest;
 
 /// What hello declares; the engine falls back for the rest (searchFiles walks the project itself). openBrowser gives
 /// agents the open_browser tool
-pub const CAPABILITIES: [&str; 10] = [
+pub const CAPABILITIES: [&str; 11] = [
   "openResolvedFile",
+  "openDefaultApp",
   "openPlanDocument",
   "revealInOS",
   "writeSetting",
@@ -66,6 +67,7 @@ pub fn handle_request(r: PlatformRequest, p: &dyn Platform) -> Result<Value, Str
     }
     PlatformRequest::OpenExternal { url } => p.open_external(&url).map(|_| Value::Null),
     PlatformRequest::RevealInOs { path } => p.reveal(&path).map(|_| Value::Null),
+    PlatformRequest::OpenDefaultApp { path } => p.open_path(&path).map(|_| Value::Null),
     PlatformRequest::OpenResolvedFile { path, line } => open_file(&path, line, p).map(|_| Value::Null),
     PlatformRequest::OpenPlanDocument { target } => {
       let path = match target {
@@ -411,6 +413,8 @@ mod tests {
     let p = Fake { opener: Some("code"), editor_present: true, ..Default::default() };
     handle_request(req(json!({ "method": "openResolvedFile", "path": "/a.ts" })), &p).unwrap();
     assert_eq!(p.calls(), ["editor code /a.ts:None"]);
+    handle_request(req(json!({ "method": "openDefaultApp", "path": "/ref compare.html" })), &p).unwrap();
+    assert_eq!(p.calls().last().unwrap(), "open /ref compare.html");
     let p = Fake::default();
     handle_request(req(json!({ "method": "openResolvedFile", "path": "/a.ts" })), &p).unwrap();
     assert_eq!(p.calls(), ["open /a.ts"]);

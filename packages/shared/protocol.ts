@@ -96,6 +96,7 @@ export interface EditTurnRequest {
 
 export interface InitState {
   host: WebviewHost;
+  openDefaultApp?: boolean;
   appearance: Appearance;
   agents: AgentInfo[];
   accounts: AccountInfo[];
@@ -729,7 +730,7 @@ export type WebviewMsg =
   | { type: 'openPath'; path: string; reveal?: boolean }
   // Tool references resolve relative to the originating session and retain their line; `reveal` shows the file in the OS file manager
   // `download`: a file on an SSH host is copied into this machine's Downloads folder instead of opened
-  | { type: 'openFile'; sessionId: string; path: string; line?: number; reveal?: boolean; download?: boolean }
+  | { type: 'openFile'; sessionId: string; path: string; line?: number; reveal?: boolean; download?: boolean; defaultApp?: boolean }
   // A session blob (agent-produced image, parked attachment) by store name; the host resolves it under the session's blob dir
   | { type: 'openBlob'; sessionId: string; name: string }
   | { type: 'inventory'; agent: AgentId }
