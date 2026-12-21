@@ -1,4 +1,5 @@
-import { Component, createRef, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, createRef, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import type { PanelChildren } from '../ui/Collapsible';
 import { Fold as RowFold, MOVE_EASE, still } from '../ui/Fold';
 
 export { still };
@@ -6,8 +7,119 @@ export { still };
 const MOVING_ROWS = '[data-session], [data-project-row], [data-section-row], [data-more]';
 
 // A fold of the list: its moving rows step in as the panel opens (ui/Fold.tsx)
-export function Fold({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+export function Fold({ open, className, children }: { open: boolean; className?: string; children: PanelChildren }) {
   return <RowFold open={open} rows={MOVING_ROWS} className={className}>{children}</RowFold>;
+}
+
+// A dynamically mounted "more" page fold: starts closed for one frame on mount when opening so Collapsible's
+// grid-rows transition and FoldRows' staggered row entrance run identically to a pre-mounted fold, without keeping
+// hundreds of closed placeholder folds in the DOM for unopened history.
+export function MorePageFold({ open, children }: { open: boolean; children: () => ReactNode }) {
+  const instant = typeof requestAnimationFrame !== 'function' || typeof matchMedia !== 'function'
+    || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const [revealed, setRevealed] = useState(!open || instant);
+  useEffect(() => {
+    if (!open || revealed) return;
+    const frame = requestAnimationFrame(() => setRevealed(true));
+    return () => cancelAnimationFrame(frame);
+  }, [open, revealed]);
+  return <Fold open={open && revealed}>{children}</Fold>;
+}
+
+// Covers Collapsible's close transition (--dur-close, 320 ms) plus release slack before unmounting closed page folds.
+const CLOSE_UNMOUNT_MS = 450;
+
+// Per-group paging state for desktop "more" rows: `more` tracks currently expanded count; `closing` keeps recently
+// collapsed page folds mounted only until their close transition finishes, then removes them from the DOM.
+export function useMorePages() {
+  const [state, setState] = useState<{ more: Map<string, number>; closing: Map<string, number> }>(() => ({
+    more: new Map(),
+    closing: new Map(),
+  }));
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const timers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  useEffect(() => () => { for (const timer of timers.current.values()) clearTimeout(timer); }, []);
+  const clearTimer = useCallback((key: string) => {
+    const timer = timers.current.get(key);
+    if (timer !== undefined) { clearTimeout(timer); timers.current.delete(key); }
+  }, []);
+  const step = useCallback((key: string, total: number, pageSize: number) => {
+    clearTimer(key);
+    const prevShown = stateRef.current.more.get(key) ?? 0;
+    if (prevShown >= total) {
+      const pages = Math.ceil(Math.min(prevShown, total) / pageSize);
+      setState(prev => {
+        const more = new Map(prev.more);
+        more.delete(key);
+        const closing = new Map(prev.closing);
+        if (pages > 0) closing.set(key, pages);
+        else closing.delete(key);
+        return { more, closing };
+      });
+      if (pages > 0) {
+        timers.current.set(key, setTimeout(() => {
+          timers.current.delete(key);
+          setState(prev => {
+            if (!prev.closing.has(key)) return prev;
+            const closing = new Map(prev.closing);
+            closing.delete(key);
+            return { more: prev.more, closing };
+          });
+        }, CLOSE_UNMOUNT_MS));
+      }
+      return;
+    }
+    setState(prev => {
+      const more = new Map(prev.more);
+      more.set(key, prevShown + pageSize);
+      const closing = prev.closing.has(key) ? new Map(prev.closing) : prev.closing;
+      if (closing !== prev.closing) closing.delete(key);
+      return { more, closing };
+    });
+  }, [clearTimer]);
+  const reset = useCallback((key: string) => {
+    clearTimer(key);
+    setState(prev => {
+      if (!prev.more.has(key) && !prev.closing.has(key)) return prev;
+      const more = new Map(prev.more);
+      more.delete(key);
+      const closing = new Map(prev.closing);
+      closing.delete(key);
+      return { more, closing };
+    });
+  }, [clearTimer]);
+  return { more: state.more, closing: state.closing, step, reset };
+}
+
+// Marks the session list scroller while actively scrolling (cleared shortly after scroll stops) so CSS can suppress
+// per-row hover cross-fades during rapid sweeps without blocking pointer clicks.
+const SCROLL_ACTIVE_MS = 100;
+export function attachActiveScroll(el: HTMLElement | null) {
+  if (!el) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastTop = el.scrollTop;
+  let travel = 0;
+  const clear = () => {
+    timer = undefined;
+    travel = 0;
+    el.removeAttribute('data-list-scrolling');
+  };
+  const onScroll = () => {
+    const top = el.scrollTop;
+    travel += Math.abs(top - lastTop);
+    lastTop = top;
+    // Ignore tiny layout nudges; activate once the user actually scrolls across rows.
+    if (travel >= 12 && !el.hasAttribute('data-list-scrolling')) el.setAttribute('data-list-scrolling', '');
+    if (timer !== undefined) clearTimeout(timer);
+    timer = setTimeout(clear, SCROLL_ACTIVE_MS);
+  };
+  el.addEventListener('scroll', onScroll, { passive: true });
+  return () => {
+    el.removeEventListener('scroll', onScroll);
+    if (timer !== undefined) clearTimeout(timer);
+    el.removeAttribute('data-list-scrolling');
+  };
 }
 
 // A long run of rows (a project listing all of its sessions, a flat view) mounts by chunk: the first LEAD_ROWS are plain

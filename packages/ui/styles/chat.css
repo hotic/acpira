@@ -286,6 +286,27 @@
 }
 
 @layer components {
+  /* Isolate the session list scroller's layout, style and paint so row hover and fold updates never walk the shell.
+     Desktop's docked column fills a flex-1 viewport (like FileTree / SCM / FileViewer in panel.css) and takes strict containment. */
+  [data-session-list] { contain: layout style paint; }
+  [data-fade-host].list-fade > [data-session-list] { contain: strict; }
+  /* Suppress per-row hover cross-fades while actively scrolling so sweeping a resting pointer across dozens of rows
+     does not allocate/destroy WebKit opacity compositor layers or flood transitionend; clicks remain live. */
+  [data-session-list][data-list-scrolling] :is([data-session], [data-project-row], [data-section-row], [data-more]):not([data-menu-open]),
+  [data-session-list][data-list-scrolling] :is([data-session], [data-project-row], [data-section-row], [data-more]):not([data-menu-open]) * {
+    transition-duration: 0s !important;
+  }
+  [data-session-list][data-list-scrolling] .group:not([data-menu-open]) .session-reveal {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition-duration: 0s !important;
+  }
+  [data-session-list][data-list-scrolling] .group:not([data-menu-open]) .session-conceal {
+    opacity: 1 !important;
+    pointer-events: auto !important;
+    transition-duration: 0s !important;
+  }
+
   /* Session list rows (SessionList's Item): a store lists hundreds of them, and the ones out of sight skip layout and
      paint (a mark's 3D flip card is a compositor layer each) until they near the viewport. One row tall until laid out once */
   [data-session] { content-visibility: auto; contain-intrinsic-block-size: auto var(--row); }

@@ -37,7 +37,9 @@ function Root({ open: controlled, defaultOpen = false, onOpenChange, children, .
   );
 }
 
-function Panel({ children, className, ...props }: ComponentProps<'div'>) {
+export type PanelChildren = ReactNode | (() => ReactNode);
+
+function Panel({ children, className, ...props }: Omit<ComponentProps<'div'>, 'children'> & { children?: PanelChildren }) {
   const open = useContext(OpenContext);
   const quiet = useContext(QuietEntranceContext).current;
   return <PanelFrame {...props} open={open} data-quiet={quiet || undefined} className={cn(PANEL, className, quiet && 'transition-none')} data-open={open ? '' : undefined} data-closed={open ? undefined : ''}>{children}</PanelFrame>;
@@ -46,12 +48,12 @@ function Panel({ children, className, ...props }: ComponentProps<'div'>) {
 // A further part of a root's panel, for a body broken by content that stays visible while it is closed (a steered
 // prompt between process segments): each part closes on the panel's own curve, so the visible content slides with
 // them instead of being drawn twice. Base UI tracks one panel per root, so a section follows `open` directly.
-function Section({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+function Section({ open, className, children }: { open: boolean; className?: string; children?: PanelChildren }) {
   const quiet = useContext(QuietEntranceContext).current;
   return <PanelFrame open={open} data-quiet={quiet || undefined} className={cn(PANEL, className, quiet && 'transition-none')} data-open={open ? '' : undefined} data-closed={open ? undefined : ''}>{children}</PanelFrame>;
 }
 
-function PanelFrame({ open, children, ...attributes }: ComponentProps<'div'> & { open: boolean }) {
+function PanelFrame({ open, children, ...attributes }: Omit<ComponentProps<'div'>, 'children'> & { open: boolean; children?: PanelChildren }) {
   const lazy = useContext(LazyPanelContext);
   const frame = useRef<HTMLDivElement>(null);
   const [kept, setKept] = useState(open || !lazy);
@@ -74,8 +76,9 @@ function PanelFrame({ open, children, ...attributes }: ComponentProps<'div'> & {
   // right after the close, so it skips the flag: inert reaches every descendant's style, a restyle of the whole body
   // in the frame the close starts in.
   // The ref sits on the inner clip: `attributes` carries Base UI's own ref for the panel element.
+  const show = kept || open || !lazy;
   return <div {...attributes} inert={!open && !(lazy && kept)}>
-    <div ref={frame} className="min-h-0 min-w-0 overflow-hidden">{(kept || open || !lazy) && children}</div>
+    <div ref={frame} className="min-h-0 min-w-0 overflow-hidden">{show && (typeof children === 'function' ? children() : children)}</div>
   </div>;
 }
 

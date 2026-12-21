@@ -34,12 +34,12 @@ import { clockRoot } from '../chrome/styleClock';
 import { useRemoteHostTargets } from '../remote/api';
 import { RemoteFolderIcon } from '../remote/RemoteFolderIcon';
 import { startOfDay, projectName, timeWidth, fmtTime } from './sessionTime';
-import { Fold, LEAD_ROWS, CHUNK_ROWS, RowChunk, FlipRows } from './SessionListMotion';
+import { attachActiveScroll, Fold, LEAD_ROWS, CHUNK_ROWS, MorePageFold, RowChunk, FlipRows, useMorePages } from './SessionListMotion';
 import { aggregate, Item, RenameInput, RowActions } from './SessionRows';
 import { forkTargets } from './turnActionHelpers';
 import { RowIndent, ROW_INDENT_CLASS } from '../ui/StateMark';
 import { carryDrafts } from './pageDrag';
-import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, pages, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
+import { PinDivider, SECTION_ACT, ROW_ACT, Section, FOLDED_KEY, storedFolds, SectionLabel, SectionActions, EmptyProjectRow, MoreRow, GroupHeader, MORE_MARKS, MORE_PAGE } from './SessionListSections';
 import { ImportSessions } from './ImportSessions';
 // Other modules have always read the project name from here
 export { ImportSessions, projectName };
@@ -245,28 +245,20 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
   // Desktop: per project, how many sessions past the latest few are shown. A click on the "more" row adds a page; with
   // nothing left to show it folds them all away again
   const listFade = useScrollFade<HTMLDivElement>();
-  // The desktop column's list fades at its edges as well as carrying the style clock
+  // The desktop column's list fades at its edges, tracks active scrolling and carries the style clock
   const listRoot = useCallback((el: HTMLDivElement | null) => {
     const clock = clockRoot(el);
     const fade = desktop ? listFade(el) : undefined;
-    return () => { clock?.(); fade?.(); };
+    const scroll = attachActiveScroll(el);
+    return () => { clock?.(); fade?.(); scroll?.(); };
   }, [desktop, listFade]);
-  const [more, setMore] = useState<Map<string, number>>(() => new Map());
-  const stepMore = (cwd: string, total: number) => setMore(prev => {
-    const next = new Map(prev);
-    const shown = prev.get(cwd) ?? 0;
-    if (shown >= total) next.delete(cwd);
-    else next.set(cwd, shown + MORE_PAGE);
-    return next;
-  });
-  // Like Codex, a fold forgets its pages: reopening a project (or the chats) starts from the latest few again. Cleared on the
-  // way open, not shut, so the closing fold keeps its height while it animates
-  const resetMore = (key: string) => setMore(prev => {
-    if (!prev.has(key)) return prev;
-    const next = new Map(prev);
-    next.delete(key);
-    return next;
-  });
+  const popoverRoot = useCallback((el: HTMLDivElement | null) => {
+    const clock = clockRoot(el);
+    const scroll = attachActiveScroll(el);
+    return () => { clock?.(); scroll?.(); };
+  }, []);
+  const { more, closing: closingMore, step: stepMorePages, reset: resetMore } = useMorePages();
+  const stepMore = (cwd: string, total: number) => stepMorePages(cwd, total, MORE_PAGE);
   const nameOf = useCallback((id: string) => agents.find(a => a.id === id)?.name ?? id, [agents]);
   const here = (s: SessionSummary) => !workspace || inWorkspace(s, workspace);
   const filing = !!onFile && !!onCategoryOp;
@@ -745,10 +737,9 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
             </DropdownMenu.Item>
           </>}
         />
-        <Fold open={node.open}>
-          {node.sessions.length
-            ? cutRows(catKey, node.sessions, sessionIndent)
-            : <div className={cn('flex min-h-row items-center pr-2 text-3 text-fg-3', ROW_INDENT_CLASS[sessionIndent])}>{t('session.category.empty')}</div>}
+        <Fold open={node.open}>{() => node.sessions.length
+          ? cutRows(catKey, node.sessions, sessionIndent)
+          : <div className={cn('flex min-h-row items-center pr-2 text-3 text-fg-3', ROW_INDENT_CLASS[sessionIndent])}>{t('session.category.empty')}</div>}
         </Fold>
       </div>
     );
@@ -772,14 +763,26 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     const late = beyond.filter(s => kept.has(s));
     const rest = late.length ? list.slice(cut).filter(s => !kept.has(s)) : list.slice(cut);
     const shown = Math.min(extra, rest.length);
+    const activePages = Math.ceil(shown / MORE_PAGE);
+    const mountedPages = Math.min(Math.ceil(rest.length / MORE_PAGE), Math.max(activePages, closingMore.get(key) ?? 0));
+    const foldPages: ReactNode[] = [];
+    for (let i = 0; i < mountedPages; i++) {
+      const start = i * MORE_PAGE;
+      const end = start + MORE_PAGE;
+      foldPages.push(
+        <MorePageFold key={`fold:${i}`} open={i < activePages}>
+          {() => rest.slice(start, end).map(s => renderItem(s, inCategory))}
+        </MorePageFold>,
+      );
+    }
     // A flat keyed array, not a fragment: a project's pinned rows are its siblings, so a row pinned or unpinned in place
     // keeps its element (renderBody)
     return [
       ...rowsOf(list.slice(0, cut), key, inCategory),
-      // One fold per page, so each click opens only the page it adds (a closed fold releases its rows)
-      ...(rest.length > 0 ? pages(rest).map((page, i) => <Fold key={`fold:${i}`} open={shown > i * MORE_PAGE}>{page.map(s => renderItem(s, inCategory))}</Fold>) : []),
+      // Mount only opened pages (and briefly those collapsing) rather than pre-creating closed folds for all hidden history.
+      ...foldPages,
       ...late.map(s => renderItem(s, inCategory)),
-      rest.length > 0 && <MoreRow key="more" group={key} indent={indent} open={shown >= rest.length} rest={rest.slice(shown)} nameOf={nameOf} onToggle={() => stepMore(key, rest.length)} />,
+      rest.length > 0 && <MoreRow key="more" group={key} indent={indent} open={shown >= rest.length} rest={rest} offset={shown} nameOf={nameOf} onToggle={() => stepMore(key, rest.length)} />,
     ];
   };
   const renderBody = (p: ProjectNode) => {
@@ -893,7 +896,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
           onDragEnd={end}
         />
         {/* Desktop rows sit a step in (Item `nudge`), elsewhere the marks line up under the folder glyph; the heavier project name sets the group apart */}
-        <Fold open={p.open} className={desktop && i < list.length - 1 ? 'pb-2' : undefined}>{renderBody(p)}</Fold>
+        <Fold open={p.open} className={desktop && i < list.length - 1 ? 'pb-2' : undefined}>{() => renderBody(p)}</Fold>
       </div>
     );
   };
@@ -928,14 +931,14 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
     : <div className="mt-1 flex min-h-row items-center justify-center px-2 text-2 text-fg-3">{empty}</div>);
   // Grouped by date or channel: one quiet label per group (none when not grouped at all), its rows at the label's inset
   const flatLabel = (g: FlatGroup) => view.group === 'time' ? t(`session.when.${g.key as TimeBucket}`) : view.group === 'agent' ? nameOf(g.key) : '';
-  const restRows = flat
+  const renderRestRows = () => (flat
     ? flatGroups.map((g, i) => (
       <div key={g.key || 'all'} role="group" aria-label={flatLabel(g) || undefined} className={cn('flex flex-col', i > 0 && 'mt-gap')}>
         {flatLabel(g) && <div className="flex min-h-row items-center gap-gap px-2 text-3 text-fg-3"><span className="min-w-0 truncate">{flatLabel(g)}</span></div>}
         {rowsOf(g.sessions)}
       </div>
     ))
-    : tree.grouped ? unsectioned.map(renderProject) : tree.projects.map(p => <Fragment key={p.cwd}>{renderBody(p)}</Fragment>);
+    : tree.grouped ? unsectioned.map(renderProject) : tree.projects.map(p => <Fragment key={p.cwd}>{renderBody(p)}</Fragment>));
   // What the filters keep, named in one quiet line with its reset, so a filtered list never passes for the whole one
   const filterNames = [
     ...view.status.map(x => t(`session.view.status.${x}`)),
@@ -991,9 +994,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
         )}>
           {t('session.group.chats')}
         </SectionLabel>
-        <Fold open={chatOpen}>
-          {tree.chats.length ? chatRows() : <EmptyProjectRow flush label={t('session.chat.new')} onNew={onNewChat} />}
-        </Fold>
+        <Fold open={chatOpen}>{() => tree.chats.length ? chatRows() : <EmptyProjectRow flush label={t('session.chat.new')} onNew={onNewChat} />}</Fold>
       </div>
     );
     return (
@@ -1031,7 +1032,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
             cut off by a hard edge there read as sliced). The first section label drops its mt-gap so the divider sits centred
             between the action rows above and the list below */}
         <div data-fade-host={desktop || undefined} className={cn('-mx-column-pad flex min-h-0 flex-col', desktop && 'list-fade relative z-0 flex-1')}>
-        <div ref={listRoot} className={cn('scroll-thin scroll-stable flex min-h-0 flex-col overflow-y-auto pl-column-pad pr-list-gutter', desktop ? 'relative z-0 flex-1 pb-gap' : 'pb-1')}
+        <div ref={listRoot} data-session-list className={cn('scroll-thin scroll-stable flex min-h-0 flex-col overflow-y-auto pl-column-pad pr-list-gutter', desktop ? 'relative z-0 flex-1 pb-gap' : 'pb-1')}
           role="listbox" aria-label={t('session.listAria')}
           style={timeCh ? { '--session-time': `${timeCh}ch` } as CSSProperties : undefined}
           onDragOver={onDragOver} onDrop={onDrop}>
@@ -1041,7 +1042,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
               {tree.pinned.length > 0 && (
                 <div className="flex flex-col" role="group" aria-label={t('session.group.pinned')}>
                   <SectionLabel first={!summary} open={!folded.includes('pinned')} onToggle={() => flip('pinned')}>{t('session.group.pinned')}</SectionLabel>
-                  <Fold open={!folded.includes('pinned')}>{tree.pinned.map(s => renderItem(s))}</Fold>
+                  <Fold open={!folded.includes('pinned')}>{() => tree.pinned.map(s => renderItem(s))}</Fold>
                 </div>
               )}
               {sectionNodes.map(({ section: x, projects: list }, i) => {
@@ -1072,13 +1073,13 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
                       {x.name}
                     </SectionLabel>
                     {/* The section's projects are one zone: a project held in from elsewhere frames it */}
-                    <Fold open={!!q || !x.collapsed}>
+                    <Fold open={!!q || !x.collapsed}>{() => (
                       <div data-section-body={x.id} className={cn('flex flex-col rounded-lg', FRAME)}>
                         {list.length
                           ? list.map(renderProject)
                           : <div className="flex min-h-row items-center gap-gap px-2 text-3 text-fg-3"><span className="w-lead shrink-0" />{t('session.section.empty')}</div>}
                       </div>
-                    </Fold>
+                    )}</Fold>
                   </div>
                 );
               })}
@@ -1120,12 +1121,12 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
               </>}>
                 {tree.grouped && !flat ? t('session.group.projects') : t('session.listAria')}
               </SectionLabel>
-              <Fold open={!folded.includes('rest')}>
+              <Fold open={!folded.includes('rest')}>{() => (
                 <div data-section-body={REST} className={cn('flex flex-col rounded-lg', FRAME)}>
                   {emptyRow}
-                  {rest && restRows}
+                  {rest && renderRestRows()}
                 </div>
-              </Fold>
+              )}</Fold>
               </div>
               {/* Desktop: the chats, sessions that belong to no project, under the projects as Codex lists them */}
               {chatSection}
@@ -1160,7 +1161,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
       {/* The scroller bleeds through its container's padding (docked panel px-column-pad, popover p-1) and pads it back, so the
           thumb rides the panel edge, the divider runs edge to edge and the rows stay where they were. The gutter stays
           reserved, so a search that ends the overflow does not shift the times */}
-      <div ref={clockRoot} className={cn('scroll-thin scroll-stable mt-1 flex min-h-0 flex-col overflow-y-auto border-t border-line pb-1', fill ? '-mx-column-pad pl-column-pad pr-list-gutter' : '-mx-1 pl-1 pr-0')} role="listbox" aria-label={t('session.listAria')}
+      <div ref={popoverRoot} data-session-list className={cn('scroll-thin scroll-stable mt-1 flex min-h-0 flex-col overflow-y-auto border-t border-line pb-1', fill ? '-mx-column-pad pl-column-pad pr-list-gutter' : '-mx-1 pl-1 pr-0')} role="listbox" aria-label={t('session.listAria')}
         style={timeCh ? { '--session-time': `${timeCh}ch` } as CSSProperties : undefined}
         onDragOver={onDragOver} onDrop={onDrop}>
         <LazyPanelContext.Provider value>
@@ -1173,7 +1174,7 @@ export const SessionList = memo(function SessionList({ sessions, agents, activeI
               </div>
             )}
             <PinDivider on={tree.pinned.length > 0 && !!rest} />
-            {rest && <div className="flex flex-col pt-1">{restRows}</div>}
+            {rest && <div className="flex flex-col pt-1">{renderRestRows()}</div>}
           </FlipRows>
         </LazyPanelContext.Provider>
       </div>

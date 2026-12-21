@@ -105,7 +105,7 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
   const triggerClass = 'inline-flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-sm px-[calc((var(--spacing-lead)-var(--spacing-icon))/2)] transition-colors hover:text-fg-1 focus-visible:text-fg-1';
   const triggerContent = <>
     <span className="min-w-0 truncate">{children}</span>
-    <ChevronRight strokeWidth={1.5} className={cn('size-3 shrink-0 opacity-0 transition-[rotate,opacity] duration-(--dur-open) group-hover:opacity-100 [:focus-visible>&]:opacity-100 group-data-[menu-open]:opacity-100',
+    <ChevronRight strokeWidth={1.5} className={cn('session-reveal size-3 shrink-0 opacity-0 transition-[rotate,opacity] duration-(--dur-open) group-hover:opacity-100 [:focus-visible>&]:opacity-100 group-data-[menu-open]:opacity-100',
       open && 'rotate-90')} />
   </>;
   const row = (
@@ -138,7 +138,7 @@ export function SectionLabel({ children, actions, open, quiet, keep, first, rena
       ))}
       {actions && !rename && (
         <span data-section-actions className={cn('-mr-1 ml-auto flex shrink-0 items-center gap-0.5',
-          quiet && !keep && 'opacity-0 transition-opacity duration-150 group-hover:opacity-100 has-[:focus-visible]:opacity-100 [:focus-visible~&]:opacity-100 has-[[data-popup-open]]:opacity-100 group-data-[menu-open]:opacity-100')}>
+          quiet && !keep && 'session-reveal opacity-0 transition-opacity duration-150 group-hover:opacity-100 has-[:focus-visible]:opacity-100 [:focus-visible~&]:opacity-100 has-[[data-popup-open]]:opacity-100 group-data-[menu-open]:opacity-100')}>
           {actions}
         </span>
       )}
@@ -186,9 +186,16 @@ export const pages = <T,>(list: T[]) => Array.from({ length: Math.ceil(list.leng
 // list's end: the chevron turns over, the labels cross-fade and the preview fades away, so the row changes in place
 // `indent`: aligns with the rows it expands (chats sit flush, project loose rows at `project`, category rows at `category` / `nested`)
 // `group`: the project's full path (or the chats' / category's key), the row's identity for FlipRows
-export function MoreRow({ group, open, rest, nameOf, onToggle, indent }: { group: string; open: boolean; rest: SessionSummary[]; nameOf: (id: string) => string; onToggle: () => void; indent?: RowIndent }) {
-  const marks = [...new Set(rest.map(s => s.agent))].slice(0, MORE_MARKS);
-  const state = aggregate(rest);
+export function MoreRow({ group, open, rest, offset = 0, nameOf, onToggle, indent }: { group: string; open: boolean; rest: SessionSummary[]; offset?: number; nameOf: (id: string) => string; onToggle: () => void; indent?: RowIndent }) {
+  const hiddenCount = Math.max(0, rest.length - offset);
+  const marks: SessionSummary['agent'][] = [];
+  if (!open && hiddenCount > 0) {
+    for (let i = offset; i < rest.length && marks.length < MORE_MARKS; i++) {
+      const id = rest[i]!.agent;
+      if (!marks.includes(id)) marks.push(id);
+    }
+  }
+  const state = !open && hiddenCount > 0 ? aggregate(rest, offset) : undefined;
   return (
     <button type="button" data-more={group} aria-expanded={open} onClick={onToggle}
       className={cn('group flex min-h-row w-full shrink-0 items-center gap-gap rounded-md pr-2 text-left text-3 text-fg-3 transition-colors hover:bg-hover hover:text-fg-1 focus-visible:bg-hover focus-visible:text-fg-1', indent ? ROW_INDENT_CLASS[indent] : 'pl-2')}>
@@ -196,7 +203,7 @@ export function MoreRow({ group, open, rest, nameOf, onToggle, indent }: { group
         <ChevronDown strokeWidth={1.5} className={cn('size-icon transition-transform duration-(--dur-open) ease-out', open && 'rotate-180')} />
       </span>
       <span className={cn(STACK, 'min-w-0 *:truncate *:transition-opacity *:duration-150')}>
-        <span className={cn(open && 'opacity-0')} aria-hidden={open || undefined}>{t('session.showMore', { n: rest.length })}</span>
+        <span className={cn(open && 'opacity-0')} aria-hidden={open || undefined}>{t('session.showMore', { n: hiddenCount })}</span>
         <span className={cn(!open && 'opacity-0')} aria-hidden={!open || undefined}>{t('session.showLess')}</span>
       </span>
       <span aria-hidden className={cn('flex shrink-0 items-center gap-1 transition-[opacity,translate] duration-200', open ? '-translate-x-1 opacity-0' : 'opacity-70 group-hover:opacity-100')}>
@@ -208,6 +215,33 @@ export function MoreRow({ group, open, rest, nameOf, onToggle, indent }: { group
         <span className="min-w-session-time" />
       </span>
     </button>
+  );
+}
+
+// Single resting folder icon shifted down 1px via pt-0.5 (like FileTree.tsx TREE_ROW) so idle project and category
+// headers allocate zero CSS transform or opacity RenderLayers and half as many SSH radial masks. On toggle, briefly
+// overlays the previous glyph for the same 200 ms cross-fade before releasing it.
+const FOLDER_SWAP_MS = 220;
+function FolderSwap({ open, remote, pulse, title, className }: { open: boolean; remote?: boolean; pulse?: boolean; title?: string; className: string }) {
+  const prev = useRef(open);
+  const [fading, setFading] = useState<boolean>();
+  useEffect(() => {
+    if (prev.current === open) return;
+    const was = prev.current;
+    prev.current = open;
+    setFading(was);
+    const timer = setTimeout(() => setFading(undefined), FOLDER_SWAP_MS);
+    return () => clearTimeout(timer);
+  }, [open]);
+  const glyph = (isOpen: boolean, cls?: string) => (remote
+    ? <RemoteFolderIcon open={isOpen} pulse={pulse} className={cls} />
+    : isOpen ? <FolderOpen strokeWidth={1.5} className={cn('size-icon', cls)} /> : <Folder strokeWidth={1.5} className={cn('size-icon', cls)} />);
+  const swapping = fading !== undefined;
+  return (
+    <span title={title} className={cn('relative -mr-gap-half flex size-lead shrink-0 items-center justify-center pt-0.5', className)}>
+      {swapping && <span className="folder-swap-out pointer-events-none absolute inset-0 flex items-center justify-center pt-0.5">{glyph(fading)}</span>}
+      {glyph(open, swapping ? 'folder-swap-in' : undefined)}
+    </span>
   );
 }
 
@@ -297,22 +331,11 @@ export function GroupHeader({ project, sub, indent, name, title, folder, badge, 
       {project && (
         // The folder shuts and opens in place with the fold. A pixel low: centred on the line box, the folder sat high
         // beside the bold name's lowercase letters
-        <span title={hostTitle || undefined} className="relative -mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-3 *:absolute *:size-icon *:translate-y-px *:transition-opacity *:duration-200">
-          {host ? <>
-            <RemoteFolderIcon pulse={hostState === 'connecting'} className={open ? 'opacity-0' : 'opacity-100'} />
-            <RemoteFolderIcon open pulse={hostState === 'connecting'} className={open ? 'opacity-100' : 'opacity-0'} />
-          </> : <>
-            <Folder strokeWidth={1.5} className={open ? 'opacity-0' : 'opacity-100'} />
-            <FolderOpen strokeWidth={1.5} className={open ? 'opacity-100' : 'opacity-0'} />
-          </>}
-        </span>
+        <FolderSwap open={open} remote={!!host} pulse={hostState === 'connecting'} title={hostTitle || undefined} className="text-fg-3" />
       )}
       {sub && (
         // Softer folder at the same icon box as project folders, shutting and opening in place with the fold
-        <span className="relative -mr-gap-half flex size-lead shrink-0 items-center justify-center text-fg-3/75 transition-colors group-hover:text-fg-1 group-focus-visible:text-fg-1 group-data-[menu-open]:text-fg-1 *:absolute *:size-icon *:translate-y-px *:transition-opacity *:duration-200">
-          <Folder strokeWidth={1.5} className={open ? 'opacity-0' : 'opacity-100'} />
-          <FolderOpen strokeWidth={1.5} className={open ? 'opacity-100' : 'opacity-0'} />
-        </span>
+        <FolderSwap open={open} className="text-fg-3/75 transition-colors group-hover:text-fg-1 group-focus-visible:text-fg-1 group-data-[menu-open]:text-fg-1" />
       )}
       {editing && onRename
         ? <RenameInput initial={name} label={t('session.category.rename')} onDone={onRename} />

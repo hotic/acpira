@@ -236,10 +236,14 @@
 .mark-flip-card > :last-child { transform: rotateY(180deg); }
 [data-session]:is(:hover, :focus-visible) .mark-flip-card[data-flip-armed] { transform: rotateY(180deg); }
 [data-session][data-menu-open] .mark-flip-card { transform: rotateY(180deg); }
+/* Project / category folder open-close cross-fade (SessionListSections FolderSwap): mounted only during the 200 ms swap. */
+.folder-swap-in { animation: acp-fade-in 200ms ease-out both; }
+.folder-swap-out { animation: acp-fade-out 200ms ease-out forwards; }
 /* A project just added flashes once where it lands in the list */
 .row-flash { animation: acp-row-flash 1400ms ease-out 260ms both; }
 @keyframes acp-row-flash { from { background-color: var(--active); } }
 @keyframes acp-fade-in { from { opacity: 0; } }
+@keyframes acp-fade-out { from { opacity: 1; } to { opacity: 0; } }
 
 /* acpira.appearance.motion = none: the same kill switch as the OS preference. Two live-status signals
    survive it: the Orb (a canvas, outside the app's motion switch) and .live-spin working rings. */
@@ -248,6 +252,7 @@
 [data-motion="none"] *::before, [data-motion="none"] *::after, [data-motion="none"] *::marker { transition: none !important; animation: none !important; }
 [data-motion="none"] .shimmer { color: var(--fg-2); }
 [data-motion="none"] .shimmer-clip { display: none; }
+[data-motion="none"] .folder-swap-out { display: none; }
 /* Pause continuous ambient animations while the window is unfocused (plugins/motion.ts watchWindowFocus): Windows WebView2
    keeps document.hidden false on unfocused visible windows, which otherwise burns GPU and compositor cycles nonstop.
    Pseudo-elements cannot appear inside :is() per CSS Selectors 4, so .unread-halo::after is listed separately */
@@ -289,6 +294,7 @@ html[data-macos-webkit] .error-blink { animation-name: acp-error-flash; animatio
   .acp-shell *, .acp-shell *::before, .acp-shell *::after, .acp-shell *::marker { animation: none !important; transition: none !important; }
   .acp-shell .shimmer { color: var(--fg-2); }
   .acp-shell .shimmer-clip { display: none; }
+  .acp-shell .folder-swap-out { display: none; }
 }
 
 /* A plugin command button (plugins/CommandButtons.tsx): pressed in, then a ring of the brand colour out of it. The ring's

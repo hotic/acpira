@@ -18,20 +18,40 @@ import { ROW_INDENT_CLASS, StateMark, type Mark, type RowIndent } from '../ui/St
 
 // What a collapsed group still tells about its sessions: the most urgent state inside. A finished reply outranks
 // background work, which asks nothing of the user
-const STATE_RANK: NonNullable<SessionSummary['state']>[] = ['working', 'waiting', 'error', 'unread', 'background'];
-export function aggregate(sessions: SessionSummary[]): Mark | undefined {
-  const state = STATE_RANK.find(state => sessions.some(s => s.state === state));
-  return state && { state, unread: state === 'background' && sessions.some(s => s.state === 'background' && s.unread) };
+const STATE_PRIORITY: Record<NonNullable<SessionSummary['state']>, number> = {
+  working: 0,
+  waiting: 1,
+  error: 2,
+  unread: 3,
+  background: 4,
+};
+export function aggregate(sessions: SessionSummary[], start = 0): Mark | undefined {
+  let best: NonNullable<SessionSummary['state']> | undefined;
+  let bestRank = Infinity;
+  let backgroundUnread = false;
+  for (let i = start; i < sessions.length; i++) {
+    const s = sessions[i]!;
+    const st = s.state;
+    if (!st) continue;
+    if (st === 'background' && s.unread) backgroundUnread = true;
+    const rank = STATE_PRIORITY[st];
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = st;
+      if (rank === 0) return { state: 'working', unread: false };
+    }
+  }
+  return best && { state: best, unread: best === 'background' && backgroundUnread };
 }
 
 // A header's hover actions: they cross-fade in over its resting count / state, in the same cell, and take clicks only then.
 // Keyboard focus (focus-visible) reveals them too, not focus-within: a click focuses the row, which kept them showing after
 // the pointer left until a click elsewhere. A focused action is seen through the span's own `:has(>…)` (CONCEAL: its next
 // sibling's), never a group-level `:has()`, which restyled the whole shell on every keystroke (docs/dev/webview.md)
-export const REVEAL = 'pointer-events-none opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-visible:pointer-events-auto group-focus-visible:opacity-100 has-[>:focus-visible]:pointer-events-auto has-[>:focus-visible]:opacity-100 group-data-[menu-open]:pointer-events-auto group-data-[menu-open]:opacity-100';
+export const REVEAL = 'session-reveal pointer-events-none opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-visible:pointer-events-auto group-focus-visible:opacity-100 has-[>:focus-visible]:pointer-events-auto has-[>:focus-visible]:opacity-100 group-data-[menu-open]:pointer-events-auto group-data-[menu-open]:opacity-100';
 // The concealed tail also stops taking the pointer: at opacity 0 it paints (and hit-tests) above the fully opaque actions,
 // so once their fade ended the pointer fell through to it, the button lost its hover fill and a click selected the row
-export const CONCEAL = 'transition-opacity duration-150 group-hover:pointer-events-none group-hover:opacity-0 group-focus-visible:pointer-events-none group-focus-visible:opacity-0 has-[+*>:focus-visible]:pointer-events-none has-[+*>:focus-visible]:opacity-0 group-data-[menu-open]:pointer-events-none group-data-[menu-open]:opacity-0';
+export const CONCEAL = 'session-conceal transition-opacity duration-150 group-hover:pointer-events-none group-hover:opacity-0 group-focus-visible:pointer-events-none group-focus-visible:opacity-0 has-[+*>:focus-visible]:pointer-events-none has-[+*>:focus-visible]:opacity-0 group-data-[menu-open]:pointer-events-none group-data-[menu-open]:opacity-0';
 // The mark at 90%: sized directly instead of CSS scale-90 so idle session rows do not allocate a transform RenderLayer.
 const MARK_SIZE = 'size-[calc(var(--icon)*0.9)]';
 // Hold before mounting the 3D flip card (~150ms total with the mount -> armed frame) so fast sweeps allocate nothing.

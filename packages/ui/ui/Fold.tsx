@@ -1,6 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { cn } from './cn';
-import { Collapsible } from './Collapsible';
+import { Collapsible, type PanelChildren } from './Collapsible';
 
 // Rows move and step in through WAAPI, which the stylesheet's kill switches (motion=none, reduced motion) do not reach
 export const still = (el: Element) => !!el.closest('[data-motion="none"]') || matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -28,6 +28,6 @@ function FoldRows({ open, rows, children }: { open: boolean; rows: string; child
 
 // A fold of a list (the session list, the file tree, the context report's tree): the panel on Collapsible's curve
 // (released once closed, LazyPanelContext) with its rows stepping in
-export function Fold({ open, rows, className, children }: { open: boolean; rows: string; className?: string; children: ReactNode }) {
-  return <FoldRows open={open} rows={rows}><Collapsible.Section open={open}><div className={cn('flex flex-col', className)}>{children}</div></Collapsible.Section></FoldRows>;
+export function Fold({ open, rows, className, children }: { open: boolean; rows: string; className?: string; children: PanelChildren }) {
+  return <FoldRows open={open} rows={rows}><Collapsible.Section open={open}>{() => <div className={cn('flex flex-col', className)}>{typeof children === 'function' ? children() : children}</div>}</Collapsible.Section></FoldRows>;
 }
