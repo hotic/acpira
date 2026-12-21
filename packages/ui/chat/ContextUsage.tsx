@@ -60,7 +60,8 @@ export const ContextRing = memo(function ContextRing({ sessionId, usage, turns =
           canCompact={canCompact}
           overAt={over && compactAt ? compactAt : undefined}
           pending={over && canCompact ? (running ? t('usage.pendingAfterTurn') : t('usage.pendingBeforeSend')) : undefined}
-          compactDisabled={running || disabled}
+          compactLabel={compacting ? t('turns.compacting') : running ? t('usage.compactAfterTurn') : t('usage.compact')}
+          compactDisabled={disabled || compacting}
           onCompact={() => { onCompact(); setOpen(false); }}
         />
       </Popover.Popup></Popover.Positioner></Popover.Portal>
@@ -140,9 +141,9 @@ function formatNumber(locale: string): (n: number) => string {
 
 // The agent-reported context and its model-window bar. With a split (`split`: the built-in agent's own, or the engine's
 // estimate for any other agent, context.ts) the bar is cut by category and the categories are listed under it
-function UsagePanel({ usage, split, pct, fill, compactAt, canCompact, overAt, pending, compactDisabled, onCompact, onReport }: {
+function UsagePanel({ usage, split, pct, fill, compactAt, canCompact, overAt, pending, compactLabel, compactDisabled, onCompact, onReport }: {
   usage: Usage; split?: ContextReport; pct: number; fill: number;
-  compactAt?: number; canCompact: boolean; overAt?: number; pending?: string; compactDisabled?: boolean; onCompact: () => void; onReport?: () => void;
+  compactAt?: number; canCompact: boolean; overAt?: number; pending?: string; compactLabel: string; compactDisabled?: boolean; onCompact: () => void; onReport?: () => void;
 }) {
   const [over, setOver] = useState<ContextCategory>();
   const locale = useLocale();
@@ -160,12 +161,12 @@ function UsagePanel({ usage, split, pct, fill, compactAt, canCompact, overAt, pe
   return (
     <div className="flex flex-col gap-1 p-1 tabular-nums">
       {/* The model menu's head (ModelPicker): a quiet label, then icon chips named by their tooltips, Compact before the
-          report. Compact stays put whenever the agent supports /compact and is only disabled mid-turn */}
+          report. Mid-turn clicks queue /compact behind the active turn; only a running compaction or disabled composer locks it */}
       <div className="flex items-center justify-between px-2 pt-0.5">
         <span className="text-3 text-fg-3">{t('usage.title')}</span>
         <span className="-mr-1.5 flex items-center gap-0.5">
           {canCompact && (
-            <Chip caret={false} icon={<Shrink strokeWidth={1.75} />} title={t('usage.compact')} aria-label={t('usage.compact')}
+            <Chip caret={false} icon={<Shrink strokeWidth={1.75} />} title={compactLabel} aria-label={compactLabel}
               disabled={compactDisabled} onClick={onCompact} className={cn(CORNER_CHIP, CHIP_DISABLED)}>{null}</Chip>
           )}
           {onReport && (

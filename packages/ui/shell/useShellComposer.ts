@@ -56,7 +56,9 @@ export function useShellComposer(p: ComposerInputs, stoppable: boolean, notice: 
   } : {
     // Empty home keeps the chat pane mounted but hidden while no session exists; its composer stays disabled until a session lands
     running: p.running, stoppable, steer: steering, revisePlan: !!reviseChoice, disabled: !!p.noProject || (p.status !== 'ready' && p.status !== 'starting'),
-    controlsLocked: p.status !== 'ready' || p.runDevice?.state === 'control',
+    // Picks stay open while the session starts: the host defers them over the held settings and replays them once the
+    // agent is up (`defer_pick`), so the chip is never dead during a slow CLI spawn
+    controlsLocked: (p.status !== 'ready' && p.status !== 'starting') || p.runDevice?.state === 'control',
     theme: p.theme, turnCount, compacting: isCompacting, controls: p.controls, hidden: p.hidden?.[p.agent.id],
     usage: p.usage, commands: p.commands, compactAt: p.compactAt, cwd: p.cwd ?? '',
     onSend: reviseBlock && reviseChoice && p.activeSessionId ? (text: string, attachments: Draft[]) => {

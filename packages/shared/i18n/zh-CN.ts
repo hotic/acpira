@@ -536,6 +536,7 @@ export const zhCN = {
   // Context usage panel
   'usage.title': '上下文',
   'usage.compact': '压缩上下文',
+  'usage.compactAfterTurn': '本轮结束后压缩',
   'usage.usedPct': '上下文已用 {pct}%',
   'usage.usedPctShort': '已用 {pct}%',
   'usage.about': '约 {n}',
@@ -543,7 +544,7 @@ export const zhCN = {
   'usage.limit': '上限 {n}',
   'usage.budget': '自动压缩 {n}',
   'usage.reported': 'Agent 最近上报；可能仅在模型调用结束后更新。',
-  'usage.budgetExceedsWindow': '阈值已达到或超过模型窗口。CLI 可能提前压缩；此设置无法扩大窗口。',
+  'usage.budgetExceedsWindow': '自动压缩阈值已达到或超过模型窗口，CLI 可能提前压缩；此设置无法扩大窗口，手动压缩不受影响。',
   'usage.unsupported': '当前会话未上报 /compact，Acpira 无法触发压缩。代理仍可能自行压缩。',
   'usage.unsupportedShort': '不可用',
   'usage.windowLimited': '受窗口限制',

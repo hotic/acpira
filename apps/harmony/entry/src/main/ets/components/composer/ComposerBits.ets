@@ -279,7 +279,7 @@ export struct ContextRing {
           .fontColor($r('app.color.fg3'))
       }
       if (this.canCompact) {
-        CardButton({ label: t('usage.compact'), icon: 'shrink', primary: false, enable: !this.running, onTap: () => {
+        CardButton({ label: t(this.running ? 'usage.compactAfterTurn' : 'usage.compact'), icon: 'shrink', primary: false, enable: true, onTap: () => {
           this.open = false;
           this.onCompact();
         } })

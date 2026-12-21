@@ -530,6 +530,7 @@ export const ja = {
 
   'usage.title': 'コンテキスト',
   'usage.compact': 'コンテキストを圧縮',
+  'usage.compactAfterTurn': 'このターン後に圧縮',
   'usage.usedPct': 'コンテキスト {pct}% 使用',
   'usage.usedPctShort': '{pct}% 使用',
   'usage.about': '約 {n}',
@@ -537,7 +538,7 @@ export const ja = {
   'usage.limit': '上限 {n}',
   'usage.budget': '自動圧縮 {n}',
   'usage.reported': 'エージェントの最新報告です。モデル呼び出しの後にしか更新されないことがあります。',
-  'usage.budgetExceedsWindow': 'しきい値がモデルのウィンドウ以上です。CLI が先に圧縮することがあり、この設定でウィンドウは広がりません。',
+  'usage.budgetExceedsWindow': '自動圧縮のしきい値がモデルのウィンドウ以上です。CLI が先に圧縮することがあり、この設定でウィンドウは広がりません。手動圧縮は引き続き利用できます。',
   'usage.unsupported': 'このセッションでは /compact が通知されていないため、Acpira からは圧縮を開始できません。エージェントが自動で圧縮する場合があります。',
   'usage.unsupportedShort': '利用不可',
   'usage.windowLimited': 'ウィンドウで制限',

@@ -142,17 +142,35 @@ impl AcpSession {
     self.log(&format!("usage {used} ≥ threshold, {what}"));
   }
 
-  /// ACP has no dedicated compaction request: send the agent's own /compact
+  /// ACP has no dedicated compaction request: send the agent's own /compact (queued behind a running turn).
+  /// Skip while a compaction is already running, or when a manual click would append a second trailing /compact
   pub fn compact(self: &Arc<Self>, auto: bool) -> BoxFuture<Result<()>> {
     let me = self.clone();
     Box::pin(async move {
-      let can = Self::can_compact_of(&me.core.lock());
+      let (can, skip) = {
+        let c = me.core.lock();
+        let skip = Self::compact_skipped_of(&c, auto);
+        (Self::can_compact_of(&c), skip)
+      };
       if !can {
         return if auto { Ok(()) } else { Err(anyhow!(t("host.noCompact"))) };
+      }
+      if skip {
+        return Ok(());
       }
       me.prompt("/compact".into(), vec![], auto, None, None).await;
       Ok(())
     })
+  }
+
+  fn compact_skipped_of(c: &Core, auto: bool) -> bool {
+    let running_compact = c.phase.running && c.compaction.completion.as_ref().is_some_and(CompactionCompletion::running);
+    let trailing_compact = !auto && c.queue.entries.last().is_some_and(|e| is_compact_command(&e.text));
+    running_compact || trailing_compact
+  }
+
+  fn queued_compact_head(c: &Core) -> bool {
+    c.queue.entries.first().is_some_and(|e| is_compact_command(&e.text))
   }
 
   pub(crate) fn should_auto_compact(&self, c: &Core) -> bool {
@@ -181,7 +199,7 @@ impl AcpSession {
       if c.pending_prompt.is_some() {
         return;
       }
-      let due = !auto && stop == TurnStop::EndTurn && self.should_auto_compact(&c);
+      let due = !auto && stop == TurnStop::EndTurn && !Self::queued_compact_head(&c) && self.should_auto_compact(&c);
       let deferred = due && has_background_commands(&c);
       if deferred {
         self.log_usage_threshold(&c, "auto compaction waits for background commands");
@@ -320,5 +338,31 @@ mod tests {
     let c = s.core.lock();
     assert_eq!(c.compaction.at, None);
     assert!(s.should_auto_compact(&c));
+  }
+
+  #[test]
+  fn compact_skips_when_already_compacting_or_trailing_manual_compact_is_queued() {
+    use super::CompactionCompletion;
+    use crate::acp::session::attachments::PreparedPrompt;
+    use crate::acp::session::queue::QueuedEntry;
+    let (s, _dir) = restored_session(vec![], None, 400_000.0);
+    let mut c = s.core.lock();
+    assert!(!AcpSession::compact_skipped_of(&c, false));
+    // A running /compact blocks both manual and automatic calls
+    c.phase.running = true;
+    c.compaction.completion = Some(CompactionCompletion::new(Some("codex")));
+    assert!(AcpSession::compact_skipped_of(&c, false));
+    assert!(AcpSession::compact_skipped_of(&c, true));
+    // An ordinary running turn still accepts a manual queued /compact
+    c.compaction.completion = None;
+    assert!(!AcpSession::compact_skipped_of(&c, false));
+    // A trailing queued /compact deduplicates repeated manual clicks without blocking auto-compact ahead of another prompt
+    c.queue.entries.push(QueuedEntry { id: "q1".into(), text: "/compact".into(), prepared: PreparedPrompt::default(), queued_rev: 1 });
+    assert!(AcpSession::compact_skipped_of(&c, false));
+    assert!(!AcpSession::compact_skipped_of(&c, true));
+    assert!(AcpSession::queued_compact_head(&c));
+    c.queue.entries.insert(0, QueuedEntry { id: "q0".into(), text: "follow-up".into(), prepared: PreparedPrompt::default(), queued_rev: 2 });
+    assert!(!AcpSession::queued_compact_head(&c));
+    assert!(AcpSession::compact_skipped_of(&c, false));
   }
 }

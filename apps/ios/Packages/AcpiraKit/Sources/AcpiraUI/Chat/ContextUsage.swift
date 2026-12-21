@@ -50,7 +50,7 @@ struct ContextRing: View {
     .frame(height: Metrics.barCtl)
     .accessibilityLabel(Text(web: stale ? t("usage.compactedStale") : t("usage.usedPct", ["pct": pct])))
     .popover(isPresented: $open) {
-      UsageCard(usage: usage, pct: pct, fill: fill, compactAt: compactAt, canCompact: canCompact, running: running) {
+      UsageCard(usage: usage, pct: pct, fill: fill, compactAt: compactAt, canCompact: canCompact, compacting: compacting, running: running) {
         onCompact()
         open = false
       }
@@ -66,13 +66,14 @@ struct ContextRing: View {
 }
 
 /// UsagePanel: the title, the share used and the figures, the bar with the threshold's tick and number in its tone,
-/// what that tone means, and compaction (held while a turn runs)
+/// what that tone means, and compaction (queued behind a running turn, disabled while compacting)
 private struct UsageCard: View {
   let usage: Usage
   let pct: Int
   let fill: Double
   let compactAt: Int?
   let canCompact: Bool
+  let compacting: Bool
   let running: Bool
   var onCompact: () -> Void
   @Environment(\.agentAccent) private var accent
@@ -127,12 +128,12 @@ private struct UsageCard: View {
         Button(action: onCompact) {
           HStack(spacing: Metrics.s1) {
             Icon(.shrink, size: Metrics.icon, strokeWidth: 1.75)
-            Text(web: t("usage.compact"), paragraph: false)
+            Text(web: compacting ? t("turns.compacting") : running ? t("usage.compactAfterTurn") : t("usage.compact"), paragraph: false)
           }
         }
         .modifier(CardButton(primary: false))
-        .disabled(running)
-        .opacity(running ? 0.4 : 1)
+        .disabled(compacting)
+        .opacity(compacting ? 0.4 : 1)
         .padding(.top, Metrics.s1)
       }
     }

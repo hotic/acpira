@@ -529,6 +529,7 @@ export const en = {
 
   'usage.title': 'Context',
   'usage.compact': 'Compact context',
+  'usage.compactAfterTurn': 'Compact after this turn',
   'usage.usedPct': 'Context {pct}% used',
   'usage.usedPctShort': '{pct}% used',
   'usage.about': '~{n}',
@@ -536,7 +537,7 @@ export const en = {
   'usage.limit': 'Limit {n}',
   'usage.budget': 'Auto-compact {n}',
   'usage.reported': 'Latest agent report. It may update only after a model call.',
-  'usage.budgetExceedsWindow': 'Threshold reaches or exceeds the model window. The CLI may compact earlier, and this setting cannot enlarge the window.',
+  'usage.budgetExceedsWindow': 'Auto-compact threshold reaches or exceeds the model window. The CLI may compact earlier, and this setting cannot enlarge the window. Manual compaction still works.',
   'usage.unsupported': 'This session has not advertised /compact. Acpira cannot trigger compaction. The agent may still compact on its own.',
   'usage.unsupportedShort': 'Unavailable',
   'usage.windowLimited': 'Window limited',

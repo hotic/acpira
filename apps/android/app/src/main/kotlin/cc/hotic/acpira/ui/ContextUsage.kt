@@ -44,7 +44,6 @@ import androidx.compose.ui.window.PopupProperties
 import cc.hotic.acpira.design.Lucide
 import cc.hotic.acpira.design.Metrics
 import cc.hotic.acpira.design.Palette
-import cc.hotic.acpira.design.popFg3
 import cc.hotic.acpira.design.Type
 import cc.hotic.acpira.i18n.t
 import cc.hotic.acpira.logic.UsageBreakdown
@@ -95,8 +94,8 @@ internal fun ContextRing(usage: Usage, motion: Boolean, actions: UsageCardAction
 
 /**
  * The ring's card (UsagePanel): the title, the share used and the figures, the bar with the threshold's tick and number
- * in its tone, the line saying what that tone means (or that a compaction left the figure stale), and compaction, held
- * while a turn runs
+ * in its tone, the line saying what that tone means (or that a compaction left the figure stale), and compaction (queued
+ * behind a running turn)
  */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -145,10 +144,10 @@ private fun UsageCard(usage: Usage, actions: UsageCardActions, running: Boolean,
     if (note != null) Text(t(note), color = Palette.fg3, fontSize = Type.text3, lineHeight = Type.text3Line, modifier = Modifier.testTag("usage.note"))
     if (actions.canCompact) {
       CardButton(
-        t("usage.compact"), primary = false, enabled = !running,
+        t(if (running) "usage.compactAfterTurn" else "usage.compact"), primary = false, enabled = true,
         modifier = Modifier.padding(top = Metrics.s1).testTag("usage.compact"),
         onClick = { actions.onCompact(); onClose() },
-        lead = { Lucide("shrink", if (running) Palette.popFg3 else Palette.fg1, size = Metrics.icon) },
+        lead = { Lucide("shrink", Palette.fg1, size = Metrics.icon) },
       )
     }
   }

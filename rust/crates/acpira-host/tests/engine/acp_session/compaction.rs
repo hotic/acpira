@@ -138,7 +138,7 @@ async fn auto_compaction_runs_before_the_next_typed_prompt_when_usage_was_left_o
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_submitted_message_shows_below_automatic_compaction_while_the_peer_is_compacting() {
+async fn pre_send_compaction_keeps_the_follow_up_queued_until_its_own_turn() {
   let fake = fake_or_skip!();
   let (auto, policy) = switchable_compaction();
   let h = Harness::with_compaction_fn(&fake, json!({ "env": { "FAKE_COMPACTION": "structured" } }), Some(policy));
@@ -147,15 +147,20 @@ async fn the_submitted_message_shows_below_automatic_compaction_while_the_peer_i
   auto.store(true, std::sync::atomic::Ordering::SeqCst);
   let sent = tokio::spawn(s.prompt("visible follow-up".into(), drafts(json!([{ "kind": "text", "name": "note.txt", "text": "attached note" }])), false, None, None));
   until(|| h.logs().iter().any(|l| l.contains("waiting for compaction completion")), 5000).await;
-  // The peer has not received the follow-up yet, but its bubble and staged attachment must already be visible
-  expect_match(last_turn(&view(&s)), json!({ "role": "user", "text": "visible follow-up", "attachments": [{ "name": "note.txt" }] }));
+  let waiting = view(&s);
+  expect_match(last_turn(&waiting), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
+  assert_eq!(user_texts(&s), ["big", "/compact"]);
+  expect_match(&waiting["queued"], json!([{ "text": "visible follow-up", "sending": true, "attachments": [{ "name": "note.txt" }] }]));
+  // The accepted payload survives a disconnect even though it isn't a sent turn on the live thread yet.
   expect_match(s.to_record().turns.last().unwrap(), json!({ "role": "user", "text": "visible follow-up" }));
-  expect_match(turn_at(&view(&s), -2), json!({ "role": "agent", "blocks": [{ "type": "compaction", "status": "in_progress" }] }));
   prompt(&s, "later queued message").await;
   s.set_config("effort".into(), "high".into()).await.ok();
   sent.await.unwrap();
   until(|| !s.is_running() && view(&s)["queued"].as_array().is_none_or(|q| q.is_empty()) && user_texts(&s).len() == 4, 5000).await;
   assert_eq!(user_texts(&s), ["big", "/compact", "visible follow-up", "later queued message"]);
+  let finished = view(&s);
+  assert_eq!(finished["turns"][4]["id"], waiting["queued"][0]["id"]);
+  expect_match(&finished["turns"][5], json!({ "role": "agent", "stop": "end_turn" }));
 }
 
 #[tokio::test(flavor = "multi_thread")]
