@@ -25,12 +25,14 @@
     /* Diagonal square (--bb-diag measured by ResizeObserver) covers every corner at every angle without excess backing */
     width: var(--bb-diag, 150%);
     height: var(--bb-diag, auto);
+    /* Center in layout. WebKit can keep the old translate(-50%, -50%) in a running transform animation
+       after the square resizes, exposing its straight edges through the glow mask. */
+    margin: calc(var(--bb-diag, 150%) / -2);
     max-width: none;
     max-height: none;
     aspect-ratio: 1;
     pointer-events: none;
     will-change: transform;
-    transform: translate(-50%, -50%) rotate(0deg);
     animation: bb-rotor-spin 1.96s steps(60, end) infinite;
   }
   html[data-macos-webkit] .bb[data-bb="md"][data-bb-mono] .bb-rotor { animation-timing-function: linear; }
@@ -185,7 +187,7 @@
 @keyframes bb-out { from { --bb-fade: 1; } }
 @keyframes bb-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes bb-fade-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes bb-rotor-spin { from { transform: translate(-50%, -50%) rotate(0deg); } to { transform: translate(-50%, -50%) rotate(360deg); } }
+@keyframes bb-rotor-spin { to { transform: rotate(360deg); } }
 @keyframes bb-spin { to { --bb-angle: 360deg; } }
 @keyframes bb-swing { 0%, 100% { --bb-swing: -1; } 50% { --bb-swing: 1; } }
 @keyframes bb-travel {
