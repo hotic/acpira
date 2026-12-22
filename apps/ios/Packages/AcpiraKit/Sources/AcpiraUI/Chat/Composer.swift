@@ -299,7 +299,7 @@ struct Composer: View {
             HStack(spacing: 0) {
               LiquidAttach(open: $goo, stage: $gooStage, room: room, paste: paste, personas: personas,
                            onSummon: summon) { source = $0 }
-              LiquidControls(controls: session.controls, open: $goo, stage: $gooStage, deeper: $gooDeeper, room: room,
+              LiquidControls(controls: session.controls, agent: session.agent, open: $goo, stage: $gooStage, deeper: $gooDeeper, room: room,
                              sidekickLive: session.subagents?.contains { isSidekick($0) && $0.state == .running } == true,
                              onSetMode: onSetMode, onSetConfig: onSetConfig)
             }

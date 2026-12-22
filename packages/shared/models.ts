@@ -130,7 +130,7 @@ export function parseModelName(name: string): Omit<ModelVariant, 'id' | 'name'> 
   return { family: t.join(' '), effort, fast, long, ...(priority ? { priority: true } : {}) };
 }
 
-export function groupModels(options: SessionOption[]): ModelFamily[] {
+export function groupModels(options: SessionOption[], agent?: string): ModelFamily[] {
   const map = new Map<string, ModelFamily>();
   // With no provider/group metadata, equal parameter tuples are ambiguous, not interchangeable.
   const tuples = new Set<string>();
@@ -170,6 +170,7 @@ export function groupModels(options: SessionOption[]): ModelFamily[] {
     f.hasFast = f.variants.some(v => v.fast);
     f.hasLong = f.variants.some(v => v.long);
     f.hasPriority = f.variants.some(v => !!v.priority);
+    if (agent && f.variants.some(v => v.id)) f.brand ??= agentBrand(agent);
   }
   return [...map.values()];
 }
@@ -292,13 +293,13 @@ export function variantLabel(v: ModelVariant, f: ModelFamily, labels?: { standar
 // back to an initial-letter tile
 const BRAND: [RegExp, string][] = [
   // claude-agent-acp's short ids ("opus[1m]", "sonnet", "haiku") and names ("Opus 5.5") carry no "claude" keyword
-  [/\bclaude(?![a-z])|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b/, 'claude'],
+  [/\b(?:claude|opus|sonnet|haiku|fable)(?![a-z])|\banthropic\b|克劳德/, 'claude'],
   [/\bglm(?![a-z])|\bzhipu\b|\bchatglm(?![a-z])|\bzai\b|\bz\.ai\b/, 'zhipu'],
   [/\bkimi(?![a-z])|\bmoonshot\b/, 'kimi'],
   // Moonshot's bare K-series names (K2.7 Coding, K3, K3-256k) carry no "kimi" keyword — a last resort for
   // options whose wire id is also opaque (e.g. a gateway alias like "asgard")
   [/\bk\d+(\.\d+)?\b/, 'kimi'],
-  [/\bswe\b|\bwindsurf\b/, 'windsurf'],
+  [/\bswe(?![a-z])|\bwindsurf\b/, 'windsurf'],
   [/\badaptive\b|\bdevin\b|\bfusion\b/, 'devin'],
   // Models trained on another family's weights carry the base family's word too ("cogito-v2-preview-llama-405b",
   // "llama-3.1-nemotron-70b"), so their own vendor is checked before the base families
@@ -357,14 +358,20 @@ export function setProviderBrands(ids: readonly string[]): void {
   providerBrands = new Set(ids);
 }
 
-export function modelBrand(family: string): string | undefined {
-  const t = family.toLowerCase();
-  for (const [re, brand] of BRAND) if (re.test(t)) return brand;
-  // A source's own logo is the fallback for the models no vendor rule knows: a gateway or local server that also
-  // serves Claude or Qwen keeps those vendors' marks, only its private models take the source's
-  const slash = family.indexOf('/');
-  const prefix = slash < 0 ? family : family.slice(0, slash);
-  return providerBrands.has(prefix) ? prefix : undefined;
+function familyBrand(value: string): string | undefined {
+  const text = value.toLowerCase().replaceAll('_', '-');
+  return BRAND.find(([rule]) => rule.test(text))?.[1];
+}
+
+// The last path component identifies the model; a CLI or provider in front can serve another vendor.
+export function modelBrand(id: string, name?: string, agent?: string): string | undefined {
+  const slash = id.lastIndexOf('/');
+  const prefix = slash < 0 ? id : id.slice(0, id.indexOf('/'));
+  return familyBrand(id.slice(slash + 1))
+    ?? (name && name !== id ? familyBrand(name.slice(name.lastIndexOf('/') + 1)) : undefined)
+    ?? (slash >= 0 ? familyBrand(id) ?? agentBrand(prefix) : undefined)
+    ?? (providerBrands.has(prefix) ? prefix : undefined)
+    ?? (agent ? agentBrand(agent) : undefined);
 }
 
 // A vendor's own colour (@lobehub/icons' COLOR_PRIMARY, the backdrop of its official avatar), for a mark that should read
@@ -400,13 +407,13 @@ export function brandLayers(brand: string | undefined): BrandLayer[] | undefined
 
 // Brand of a session option: the wire id is the real model identity ("kimi-code/k3", "asgard/kimi-k3") while the
 // display name is only a label ("K3"), so the id is checked first and the name is just a fallback for opaque ids
-export function optionBrand(o: Pick<SessionOption, 'id' | 'name'>): string | undefined {
-  return modelBrand(o.id) ?? modelBrand(o.name);
+export function optionBrand(o: Pick<SessionOption, 'id' | 'name'>, agent?: string): string | undefined {
+  return modelBrand(o.id, o.name, agent);
 }
 
 // The vendors whose models an agent runs natively: its own mark already names the model's maker. Agents that route to
 // many vendors (the built-in agent, OpenCode, Pi, custom commands) have none
-const OWN_BRANDS: Record<string, string[]> = {
+export const OWN_BRANDS: Readonly<Record<string, readonly [string, ...string[]]>> = {
   claude: ['claude'], codex: ['openai'], grok: ['grok'], kimi: ['kimi'], dsh: ['deepseek'], antigravity: ['gemini', 'google'], devin: ['devin', 'windsurf'],
 };
 
@@ -419,5 +426,5 @@ export function agentBrand(agent: string): string | undefined {
 // such a row's agent mark over to it on hover
 export function foreignBrand(agent: string, model: Pick<SessionOption, 'id' | 'name'> | undefined): string | undefined {
   const brand = model && optionBrand(model);
-  return brand && !(OWN_BRANDS[agent] ?? []).includes(brand) ? brand : undefined;
+  return brand && !OWN_BRANDS[agent]?.includes(brand) ? brand : undefined;
 }

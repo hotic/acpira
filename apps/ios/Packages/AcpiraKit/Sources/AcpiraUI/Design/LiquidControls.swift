@@ -105,6 +105,7 @@ struct LiquidAttach: View {
 /// its Fast, each working as the lead's do; the chip (‹) trades them back
 struct LiquidControls: View {
   let controls: SessionControls
+  var agent: String?
   @Binding var open: String?
   /// The bean whose panel is open (1…), 0 for none
   @Binding var stage: Int
@@ -130,7 +131,7 @@ struct LiquidControls: View {
   static let sidekickLevel = "sidekick"
 
   var body: some View {
-    let c = ModelChoices(controls: controls, hidden: hidden, onSetConfig: onSetConfig)
+    let c = ModelChoices(controls: controls, hidden: hidden, agent: agent, onSetConfig: onSetConfig)
     let nested = deeper == Self.sidekickLevel && (c.fusion != nil || c.sidekick != nil)
     let beans = nested ? (c.fusion != nil ? [fusionModelBean(c, sidekick: true)] : sidekickBeans(c)) : beans(c)
     let inside = stage > 0 || deeper != nil

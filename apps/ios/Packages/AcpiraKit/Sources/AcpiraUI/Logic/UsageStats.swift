@@ -201,7 +201,7 @@ enum UsageStats {
         if curRank > nextRank || (curRank == nextRank && cur.name.count >= m.name.count) { continue }
       }
       let shown = m.name.lastIndex(of: "/").map { String(m.name[m.name.index(after: $0)...]) } ?? m.name
-      label[k] = UsageModelLabel(name: shown, brand: VendorBrand.of(m.id) ?? VendorBrand.of(m.name))
+      label[k] = UsageModelLabel(name: shown, brand: VendorBrand.of(m.id, name: m.name))
     }
     return UsageModelLabels(keys: keys, label: label, projects: projects)
   }

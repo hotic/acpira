@@ -43,7 +43,7 @@ class FusionSidekickTest {
   )
 
   private fun choices(controls: List<ConfigControl>, set: (String, String) -> Unit = { _, _ -> }) =
-    ModelChoices(SessionControls(options = controls), { null }, "Standard", set)
+    ModelChoices(SessionControls(options = controls), { null }, "Standard", onSetConfig = set)
 
   private fun fusionChoices(value: String, set: (String, String) -> Unit = { _, _ -> }) =
     choices(listOf(ConfigControl("model", "Model", "model", options = composerFusion, value = value)), set)

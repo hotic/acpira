@@ -29,6 +29,7 @@ export struct Composer {
   /** A hint of the screen's own; empty for the chat's (new / follow-up while idle, queue while a turn runs) */
   @Param placeholder: string = '';
   @Param running: boolean = false;
+  @Param agentId: string = '';
   @Param controls: SessionControls | undefined = undefined;
   /** The agent's hidden model families by control id, which thin the model chip's lists */
   @Param hidden: Map<string, string[]> = EMPTY_HIDDEN;
@@ -90,7 +91,7 @@ export struct Composer {
   }
 
   private choices(): ModelChoices {
-    return new ModelChoices(this.controls, this.hidden, () => {});
+    return new ModelChoices(this.controls, this.hidden, () => {}, this.agentId);
   }
 
   private showsModel(): boolean {

@@ -6,7 +6,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type Attrs, type IconNode, brandColors, brandRules, lucideNodes, vendorMarks } from './ios-icons';
+import { type Attrs, type IconNode, agentBrands, brandColors, brandRules, lucideNodes, vendorMarks } from './ios-icons';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 export const ANDROID_ICONS_FILE = join(root, 'apps/android/app/src/main/assets/icons.json');
@@ -49,7 +49,7 @@ const camel = (pascal: string) => pascal[0]!.toLowerCase() + pascal.slice(1);
 export async function androidIconsJson(): Promise<string> {
   const lucide: Record<string, string[]> = {};
   for (const [name, node] of await lucideNodes() as [string, IconNode][]) lucide[camel(name)] = node.map(pathData);
-  return `${JSON.stringify({ lucide, marks: vendorMarks(), brands: brandRules(), colors: brandColors() }, null, 1)}\n`;
+  return `${JSON.stringify({ lucide, marks: vendorMarks(), brands: brandRules(), agentBrands, colors: brandColors() }, null, 1)}\n`;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

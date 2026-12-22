@@ -1,3 +1,4 @@
+import { AGENT_BRANDS, MODEL_BRANDS } from '../generated/Assets.generated';
 import { ConfigControl, SessionControls, SessionOption } from '../wire/Wire';
 
 // apps/ios Logic/ModelCatalog.swift (shared/models.ts, shared/composerControls.ts): the model list rebuilt from flat
@@ -57,61 +58,26 @@ interface EffortTokens {
   effort: string;
 }
 
-interface BrandRule {
-  pattern: RegExp;
-  brand: string;
-}
-
-/** Model family → brand key (Marks.generated.swift brands), first match wins on the lowercased name */
-const BRANDS: BrandRule[] = [
-  { pattern: /\bclaude(?![a-z])|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b/, brand: 'claude' },
-  { pattern: /\bglm(?![a-z])|\bzhipu\b|\bchatglm(?![a-z])|\bzai\b|\bz\.ai\b/, brand: 'zai' },
-  { pattern: /\bkimi(?![a-z])|\bmoonshot\b/, brand: 'kimi' },
-  { pattern: /\bk\d+(\.\d+)?\b/, brand: 'kimi' },
-  { pattern: /\bswe\b|\bwindsurf\b/, brand: 'windsurf' },
-  { pattern: /\badaptive\b|\bdevin\b|\bfusion\b/, brand: 'devin' },
-  { pattern: /\bcogito(?![a-z])/, brand: 'cogito' },
-  { pattern: /\bnemotron(?![a-z])|\bnvidia\b/, brand: 'nvidia' },
-  { pattern: /\bsonar(?![a-z])|\bperplexity\b|\br1-1776\b/, brand: 'perplexity' },
-  { pattern: /\bcomposer(?![a-z])/, brand: 'cursor' },
-  { pattern: /\bbeam(?![a-z])|\breflection\b/, brand: 'reflection' },
-  { pattern: /\binkling(?![a-z])|\bthinking[- ]?machines\b/, brand: 'thinkingmachines' },
-  { pattern: /\bflint(?![a-z])|\brecursive(?:si)?\b/, brand: 'recursive' },
-  {
-    pattern: /\bgpt(?![a-z])|\bopenai\b|\bcodex\b|\bchatgpt\b|\bo\d(?![a-z])|\bdall-?e(?![a-z])|\bwhisper(?![a-z])|\btts-\d|\btext-embedding\b|\bsora(?![a-z])/,
-    brand: 'openai'
-  },
-  { pattern: /\bgemini(?![a-z])|\bgemma(?![a-z])/, brand: 'gemini' },
-  { pattern: /\bveo(?![a-z])|\blyria(?![a-z])|\bimagen(?![a-z])|\bdeep-research\b|\bnano-?banana\b|\bpalm(?![a-z])/, brand: 'google' },
-  { pattern: /\bgrok(?![a-z])/, brand: 'grok' },
-  { pattern: /\bdeepseek(?![a-z])/, brand: 'deepseek' },
-  { pattern: /\bqwen(?![a-z])|\btongyi\b|\bqwq(?![a-z])|\bqvq(?![a-z])/, brand: 'qwen' },
-  { pattern: /\b(?:mistral|mixtral|codestral|devstral|ministral|magistral|pixtral|voxtral|leanstral)(?![a-z])/, brand: 'mistral' },
-  { pattern: /\bminimax(?![a-z])|\babab\d/, brand: 'minimax' },
-  { pattern: /\bmuse(?![a-z])|\bllama(?![a-z])/, brand: 'meta' },
-  { pattern: /\bcommand(?![a-z])|\bcohere\b|\baya(?![a-z])/, brand: 'cohere' },
-  { pattern: /\bphi(?![a-z])|\bmai-ds(?![a-z])/, brand: 'microsoft' },
-  { pattern: /\bnova(?![a-z])|\bergo(?![a-z])|\bamazon\b/, brand: 'aws' },
-  { pattern: /\bdoubao(?![a-z])/, brand: 'doubao' },
-  { pattern: /\bseed(?![a-z])|\bui-tars\b|\bbytedance\b/, brand: 'bytedance' },
-  { pattern: /\bhunyuan(?![a-z])|\bhy[- ]?\d|\btencent\b/, brand: 'hunyuan' },
-  { pattern: /\bmimo(?![a-z])/, brand: 'mimo' }
-];
-
-/** The brand key of a model name ("Claude Fable 5.1" → claude), undefined for an unknown vendor */
-export function vendorBrand(name: string): string | undefined {
-  const lower = name.toLowerCase();
-  for (const rule of BRANDS) {
-    if (rule.pattern.test(lower)) {
-      return rule.brand;
-    }
+function familyBrand(value: string): string | undefined {
+  const text = value.toLowerCase().replace(/_/g, '-');
+  for (const rule of MODEL_BRANDS) {
+    if (rule[0].test(text)) return rule[1];
   }
   return undefined;
 }
 
+/** A routed model keeps its own vendor before the label or CLI supplies a fallback. */
+export function vendorBrand(id: string, name?: string, agent?: string): string | undefined {
+  const slash = id.lastIndexOf('/');
+  const brand = familyBrand(id.substring(slash + 1));
+  const named = brand === undefined && name !== undefined && name !== id ? familyBrand(name.substring(name.lastIndexOf('/') + 1)) : undefined;
+  return brand ?? named ?? (slash >= 0 ? familyBrand(id) ?? AGENT_BRANDS.get(id.substring(0, id.indexOf('/'))) : undefined)
+    ?? (agent !== undefined ? AGENT_BRANDS.get(agent) : undefined);
+}
+
 /** The vendor of an option: its wire id is the real identity ("asgard/kimi-k3"), the name only a label */
 export function optionBrand(o: SessionOption): string | undefined {
-  return vendorBrand(o.id) ?? vendorBrand(o.name);
+  return vendorBrand(o.id, o.name);
 }
 
 const LEVELS: Map<string, string> = new Map<string, string>([
@@ -251,20 +217,22 @@ export class ModelCatalog {
 
   private static lastOptions: SessionOption[] | undefined = undefined;
   private static lastFamilies: ModelFamily[] = [];
+  private static lastAgent: string | undefined = undefined;
 
   /** `group` for the chip, which reads the same list on every redraw: the last list's families are kept */
-  static grouped(options: SessionOption[]): ModelFamily[] {
-    if (ModelCatalog.lastOptions === options) {
+  static grouped(options: SessionOption[], agent?: string): ModelFamily[] {
+    if (ModelCatalog.lastOptions === options && ModelCatalog.lastAgent === agent) {
       return ModelCatalog.lastFamilies;
     }
-    const families = ModelCatalog.group(options);
+    const families = ModelCatalog.group(options, agent);
     ModelCatalog.lastOptions = options;
+    ModelCatalog.lastAgent = agent;
     ModelCatalog.lastFamilies = families;
     return families;
   }
 
   /** Options grouped into families in first-seen order, variants sorted by lead, effort, sidekick, Fast, 1M */
-  static group(options: SessionOption[]): ModelFamily[] {
+  static group(options: SessionOption[], agent?: string): ModelFamily[] {
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
     const tuples: Set<string> = new Set<string>();
     const ambiguous: Set<string> = new Set<string>();
@@ -338,6 +306,7 @@ export class ModelCatalog {
       }).sort((a: string, b: string) => ModelCatalog.rank(a) - ModelCatalog.rank(b));
       f.hasFast = f.variants.some((v: ModelVariant) => v.fast);
       f.hasLong = f.variants.some((v: ModelVariant) => v.long);
+      if (f.brand === undefined && agent !== undefined) f.brand = AGENT_BRANDS.get(agent);
       f.hasPriority = f.variants.some((v: ModelVariant) => v.priority);
       return f;
     });

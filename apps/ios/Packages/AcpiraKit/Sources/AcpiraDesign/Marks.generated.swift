@@ -77,11 +77,11 @@ public enum VendorMarks {
 
   /// Model family → brand key, first match wins (patterns run on the lowercased name)
   public static let brands: [(pattern: String, brand: String)] = [
-    (#"\bclaude(?![a-z])|\bopus\b|\bsonnet\b|\bhaiku\b|\bfable\b"#, "claude"),
+    (#"\b(?:claude|opus|sonnet|haiku|fable)(?![a-z])|\banthropic\b|克劳德"#, "claude"),
     (#"\bglm(?![a-z])|\bzhipu\b|\bchatglm(?![a-z])|\bzai\b|\bz\.ai\b"#, "zhipu"),
     (#"\bkimi(?![a-z])|\bmoonshot\b"#, "kimi"),
     (#"\bk\d+(\.\d+)?\b"#, "kimi"),
-    (#"\bswe\b|\bwindsurf\b"#, "windsurf"),
+    (#"\bswe(?![a-z])|\bwindsurf\b"#, "windsurf"),
     (#"\badaptive\b|\bdevin\b|\bfusion\b"#, "devin"),
     (#"\bcogito(?![a-z])"#, "cogito"),
     (#"\bnemotron(?![a-z])|\bnvidia\b"#, "nvidia"),
@@ -125,6 +125,17 @@ public enum VendorMarks {
     (#"\bdbrx(?![a-z])"#, "dbrx"),
     (#"\bskywork(?![a-z])"#, "skywork"),
     (#"\bllama(?![a-z])"#, "llama"),
+  ]
+
+  /// Primary model vendor by CLI, for labels without a vendor
+  public static let agentBrands: [String: String] = [
+    "claude": "claude",
+    "codex": "openai",
+    "grok": "grok",
+    "kimi": "kimi",
+    "dsh": "deepseek",
+    "antigravity": "gemini",
+    "devin": "devin",
   ]
 
   /// A vendor's own colour (shared/models.ts `BRAND_COLOR`); absent: the mark keeps the neutral ink

@@ -6,8 +6,17 @@ import SwiftUI
 
 public enum VendorBrand {
   /// The brand key of a model family ("Claude Fable 5.1" → claude), by the webview's BRAND rules
-  public static func of(_ family: String) -> String? {
-    let lower = family.lowercased()
+  public static func of(_ id: String, name: String? = nil, agent: String? = nil) -> String? {
+    let leaf = id.lastIndex(of: "/").map { String(id[id.index(after: $0)...]) } ?? id
+    if let brand = match(leaf) { return brand }
+    if let name, name != id, let brand = match(name.components(separatedBy: "/").last ?? name) { return brand }
+    if leaf != id, let prefix = id.split(separator: "/", maxSplits: 1).first,
+       let brand = match(id) ?? VendorMarks.agentBrands[String(prefix)] { return brand }
+    return agent.flatMap { VendorMarks.agentBrands[$0] }
+  }
+
+  private static func match(_ family: String) -> String? {
+    let lower = family.lowercased().replacingOccurrences(of: "_", with: "-")
     for rule in VendorMarks.brands {
       if lower.range(of: rule.pattern, options: .regularExpression) != nil { return rule.brand }
     }

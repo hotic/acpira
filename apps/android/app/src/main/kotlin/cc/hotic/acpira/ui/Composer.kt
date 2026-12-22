@@ -240,7 +240,7 @@ fun Composer(
   var lines by remember { mutableIntStateOf(1) }
   var stripHeight by remember { mutableIntStateOf(0) }
   val offersExpand = expanded && lines >= EXPAND_LINES
-  val choices = rememberChoices(controls, LocalHiddenModels.current[agentMark].orEmpty(), onSetConfig)
+  val choices = rememberChoices(controls, agentMark, LocalHiddenModels.current[agentMark].orEmpty(), onSetConfig)
   // The sidekick level's trade runs on the composer's scope
   val gooScope = rememberCoroutineScope()
   SideEffect { goo.scope = gooScope; goo.motion = motion }
@@ -463,10 +463,10 @@ internal fun speedBean(speed: ConfigControl, key: String, onSetConfig: (String, 
  * `hiddenOptions`, control id → family keys) thins the model menus, the model in use always stays (Goo.swift `visible`)
  */
 @Composable
-private fun rememberChoices(controls: SessionControls, hidden: Map<String, List<String>>, onSetConfig: (String, String) -> Unit): ModelChoices {
+private fun rememberChoices(controls: SessionControls, agent: String, hidden: Map<String, List<String>>, onSetConfig: (String, String) -> Unit): ModelChoices {
   val context = LocalContext.current
   val standard = t("composer.standard")
-  return remember(controls, hidden, standard) {
+  return remember(controls, agent, hidden, standard) {
     val brand = { o: SessionOption -> brandOf(context, o) }
     // Cross-CLI host sidekicks are already filtered per CLI by the engine (`host_sidekick.rs`); only native single-agent
     // sidekicks share the lead model's hidden list here
@@ -481,12 +481,12 @@ private fun rememberChoices(controls: SessionControls, hidden: Map<String, List<
         else -> c
       }
     })
-    ModelChoices(shown, brand, standard) { id, value -> onSetConfig(id, value) }
+    ModelChoices(shown, brand, standard, leadBrand = IconStore.agentBrand(context, agent)) { id, value -> onSetConfig(id, value) }
   }
 }
 
 /** The vendor of an option: its wire id is the real identity ("asgard/kimi-k3"), the name only a label */
-internal fun brandOf(context: Context, o: SessionOption): String? = IconStore.brandOf(context, o.id) ?: IconStore.brandOf(context, o.name)
+internal fun brandOf(context: Context, o: SessionOption): String? = IconStore.brandOf(context, o.id, o.name)
 
 private fun hasModelBeans(c: ModelChoices): Boolean =
   (c.hasModel && c.cur != null) || c.fusion != null || (c.hasEffort && c.effort != null) ||

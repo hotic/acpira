@@ -159,7 +159,7 @@ export function modelLabels(view: UsageView, chats: string | undefined): UsageMo
     }
     const item = new UsageModelLabel();
     item.name = m.name.slice(m.name.lastIndexOf('/') + 1);
-    item.brand = vendorBrand(m.id) ?? vendorBrand(m.name);
+    item.brand = vendorBrand(m.id, m.name);
     out.label.set(k, item);
   });
   return out;

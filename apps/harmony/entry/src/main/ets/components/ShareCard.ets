@@ -60,10 +60,10 @@ export function shareMeta(title: string, agent: string, controls: Object | undef
     // The family alone, as the statistics name it; a Fusion pair keeps its whole name
     const parsed = ModelCatalog.parse(option.name);
     meta.model = parsed.lead === undefined ? parsed.family : option.name;
-    meta.brand = vendorBrand(option.id) ?? vendorBrand(option.name) ?? '';
+    meta.brand = vendorBrand(option.id, option.name, agent) ?? '';
   } else if (id.length > 0) {
     meta.model = id;
-    meta.brand = vendorBrand(id) ?? '';
+    meta.brand = vendorBrand(id, undefined, agent) ?? '';
   }
   return meta;
 }

@@ -102,9 +102,9 @@ data class SidekickModels(val lead: Lead? = null, val names: Map<String, String>
   companion object {
     /** The session's model pick and the sidekick select (category `_sidekick`) */
     fun of(context: Context, controls: SessionControls, agent: String? = null): SidekickModels {
-      val brandOf = { o: SessionOption -> IconStore.brandOf(context, o.id) ?: IconStore.brandOf(context, o.name) }
+      val brandOf = { o: SessionOption -> IconStore.brandOf(context, o.id, o.name) }
       val split = ComposerControls.split(controls.options, brandOf)
-      val lead = split.models.firstOrNull()?.let { c -> c.options.firstOrNull { it.id == c.value } }?.let { Lead(it.name, brandOf(it)) }
+      val lead = split.models.firstOrNull()?.let { c -> c.options.firstOrNull { it.id == c.value } }?.let { Lead(it.name, IconStore.brandOf(context, it.id, it.name, agent)) }
       val names = split.sidekick.firstOrNull()?.options.orEmpty().associate { it.id to it.name }
       return SidekickModels(lead, names, agent)
     }
@@ -176,7 +176,7 @@ fun SidekickRelay(node: SubagentSummary) {
   val memo = remember { RelayMemo() }
   val running = node.state == SubagentState.running
   val model = models.name(node) ?: t("subagents.untitled")
-  val brand = node.model?.let { IconStore.brandOf(context, it) } ?: IconStore.brandOf(context, model)
+  val brand = IconStore.brandOf(context, node.model.orEmpty(), model, node.harness?.agent)
   // Entrances play only for what happens on screen in a live turn: restored history stays still
   val live = scope.live && motion
   if (!memo.mounted) {

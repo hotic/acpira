@@ -108,7 +108,7 @@ function useMemoSidekickModels(options: ConfigControl[], agent?: string): Sideki
     const control = models[0];
     const picked = control?.options.find(o => o.id === control.value);
     const pair = picked && parseFusionName(picked.name)?.lead;
-    const lead = pair ? { name: pair, brand: modelBrand(pair) } : picked ? { name: picked.name, brand: optionBrand(picked) } : undefined;
+    const lead = pair ? { name: pair, brand: modelBrand(pair, undefined, agent) } : picked ? { name: picked.name, brand: optionBrand(picked, agent) } : undefined;
     const list = sidekick[0]?.options ?? [];
     const key = [agent, lead?.name, lead?.brand, ...list.flatMap(o => [o.id, o.name])].join('\u0000');
     if (prev.current && prev.current.key === key) return prev.current.value;

@@ -521,6 +521,7 @@ class ModelChoices(
   controls: SessionControls,
   brandOf: (SessionOption) -> String?,
   standard: String,
+  leadBrand: String? = null,
   private val onSetConfig: (String, String) -> Unit,
 ) {
   val families: List<ModelFamily>
@@ -548,7 +549,9 @@ class ModelChoices(
   init {
     val split = ComposerControls.split(controls.options, brandOf)
     val model = split.models.firstOrNull()
-    families = model?.let { ModelCatalog.group(it.options, brandOf) }.orEmpty()
+    families = model?.let { ModelCatalog.group(it.options, brandOf) }.orEmpty().map {
+      if (it.brand == null && leadBrand != null) it.copy(brand = leadBrand) else it
+    }
     cur = families.firstOrNull { f -> f.variants.any { it.id == model?.value } }
     curVar = cur?.variants?.firstOrNull { it.id == model?.value }
     modelId = model?.id

@@ -43,6 +43,7 @@ private data class IconSet(
   val lucide: Map<String, List<String>>,
   val marks: Marks,
   val brands: List<List<String>> = emptyList(),
+  val agentBrands: Map<String, String> = emptyMap(),
   /** A vendor's own colour by brand key, six hex digits (shared/models.ts BRAND_COLOR) */
   val colors: Map<String, String> = emptyMap(),
 ) {
@@ -99,11 +100,18 @@ object IconStore {
     }
   }
 
+  fun agentBrand(context: Context, agent: String): String? = load(context).agentBrands[agent]
+
   /** The brand key of a model name or id ("Claude Fable 5.1" → claude), by shared/models.ts BRAND, first match wins */
-  fun brandOf(context: Context, model: String): String? {
-    val rules = brandRules ?: load(context).brands.mapNotNull { r -> r.getOrNull(1)?.let { Regex(r[0]) to it } }.also { brandRules = it }
-    val lower = model.lowercase()
-    return rules.firstOrNull { it.first.containsMatchIn(lower) }?.second
+  fun brandOf(context: Context, model: String, name: String? = null, agent: String? = null): String? {
+    val icons = load(context)
+    val rules = brandRules ?: icons.brands.mapNotNull { r -> r.getOrNull(1)?.let { Regex(r[0]) to it } }.also { brandRules = it }
+    fun match(value: String): String? {
+      val lower = value.lowercase().replace('_', '-')
+      return rules.firstOrNull { it.first.containsMatchIn(lower) }?.second
+    }
+    return match(model.substringAfterLast('/')) ?: name?.takeIf { it != model }?.let { match(it.substringAfterLast('/')) }
+      ?: (if ('/' in model) match(model) ?: icons.agentBrands[model.substringBefore('/')] else null) ?: icons.agentBrands[agent]
   }
 
   /**

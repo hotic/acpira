@@ -807,7 +807,7 @@ function hostOf(url: string): string {
 function ModelsSection({ agent, controls, nativeReasoning, probing, settings, on }: { agent: AgentInfo; controls?: ConfigControl[]; nativeReasoning?: boolean; probing?: boolean; settings: SettingsView; on: SettingsHandlers }) {
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
-  const catalogs = (controls ?? []).map(control => ({ control, families: prioritizeModels(groupModels(control.options)) }));
+  const catalogs = (controls ?? []).map(control => ({ control, families: prioritizeModels(groupModels(control.options, agent.id)) }));
   const total = catalogs.reduce((count, catalog) => count + catalog.families.length, 0);
   const hidden = settings.hiddenOptions[agent.id] ?? {};
   const enabled = catalogs.reduce((count, { control, families }) => count + families.filter(family => !familyHidden(family, hidden[control.id] ?? [])).length, 0);

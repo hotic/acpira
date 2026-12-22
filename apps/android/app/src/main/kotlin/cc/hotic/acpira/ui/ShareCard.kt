@@ -94,8 +94,8 @@ fun shareMeta(
   val option = id?.let { control?.options?.let { opts -> offeredOption(opts, it) } }
   return when {
     // The family alone, as the statistics card names it; a Fusion pair keeps its whole name
-    option != null -> ShareMeta(title, agent, agentName, if (isFusion(option.name)) option.name else ModelCatalog.parse(option.name).family, brandOf(context, option))
-    id != null -> ShareMeta(title, agent, agentName, id, IconStore.brandOf(context, id))
+    option != null -> ShareMeta(title, agent, agentName, if (isFusion(option.name)) option.name else ModelCatalog.parse(option.name).family, IconStore.brandOf(context, option.id, option.name, agent))
+    id != null -> ShareMeta(title, agent, agentName, id, IconStore.brandOf(context, id, agent = agent))
     else -> ShareMeta(title, agent, agentName, null, null)
   }
 }

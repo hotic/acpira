@@ -21,7 +21,7 @@ hvigor="${HVIGOR_HOME:-$HOME/Library/OpenHarmony/hvigor}"
 # come back empty in the Previewer, a module works everywhere
 gen="$here/entry/src/main/ets/generated"
 mkdir -p "$gen"
-python3 - "$ios" "$gen/Assets.generated.ets" <<'PY'
+python3 - "$ios" "$gen/Assets.generated.ets" "$here/../android/app/src/main/assets/icons.json" <<'PY'
 import json, os, sys
 ios, out = sys.argv[1], sys.argv[2]
 def text(path):
@@ -35,6 +35,19 @@ fx = os.path.join(ios, 'AcpiraFixtures/synthetic')
 lines.append('')
 lines.append('export const FIXTURES: Map<string, string> = new Map<string, string>([')
 lines += [f"  ['{f[:-5]}', {text(os.path.join(fx, f))}]," for f in sorted(os.listdir(fx)) if f.endswith('.json')]
+lines.append(']);')
+lines.append('')
+# Harmony draws marks by their path keys (the other clients resolve aliases while drawing).
+with open(sys.argv[3], encoding='utf-8') as source:
+    icons = json.load(source)
+agent_brands = icons['agentBrands']
+aliases = icons['marks']['alias']
+lines.append('export const MODEL_BRANDS: Map<RegExp, string> = new Map<RegExp, string>([')
+lines += [f'  [new RegExp({json.dumps(pattern)}), {json.dumps(aliases.get(brand, brand))}],' for pattern, brand in icons['brands']]
+lines.append(']);')
+lines.append('')
+lines.append('export const AGENT_BRANDS: Map<string, string> = new Map<string, string>([')
+lines += [f'  [{json.dumps(agent)}, {json.dumps(brand)}],' for agent, brand in agent_brands.items()]
 lines.append(']);')
 lines.append('')
 lines.append(f"export const DEV_ENGINE: string = {json.dumps(os.environ.get('DEV_ENGINE', ''))};")

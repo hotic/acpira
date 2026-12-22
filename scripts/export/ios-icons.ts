@@ -5,6 +5,10 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { OWN_BRANDS } from '../../packages/shared/models';
+
+// A connected CLI can report only a display label; native relays use the same primary vendor as agentBrand().
+export const agentBrands = Object.fromEntries(Object.entries(OWN_BRANDS).map(([cli, [brand]]) => [cli, brand]));
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 export const IOS_ICONS_FILE = join(root, 'apps/ios/Packages/AcpiraKit/Sources/AcpiraDesign/LucideIcons.generated.swift');
@@ -189,6 +193,11 @@ export function iosMarksSwift(): string {
     '  /// Model family → brand key, first match wins (patterns run on the lowercased name)',
     '  public static let brands: [(pattern: String, brand: String)] = [',
     ...brands,
+    '  ]',
+    '',
+    '  /// Primary model vendor by CLI, for labels without a vendor',
+    '  public static let agentBrands: [String: String] = [',
+    ...Object.entries(agentBrands).map(([id, brand]) => `    ${JSON.stringify(id)}: ${JSON.stringify(brand)},`),
     '  ]',
     '',
     '  /// A vendor\'s own colour (shared/models.ts `BRAND_COLOR`); absent: the mark keeps the neutral ink',

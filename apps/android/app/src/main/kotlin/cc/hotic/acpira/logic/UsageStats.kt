@@ -162,7 +162,7 @@ object UsageStats {
     return clean(cwd.substring(0, cut)) == clean(root)
   }
 
-  fun modelLabels(view: UsageView, chats: String?, brandOf: (String) -> String?): UsageModelLabels {
+  fun modelLabels(view: UsageView, chats: String?, brandOf: (String, String) -> String?): UsageModelLabels {
     val projects = view.sessions.map { if (isChatFolder(chats, it.cwd)) CHATS_KEY else it.cwd }
     val keys = view.models.map { modelKey(it.name) }
     val label = LinkedHashMap<String, UsageModelLabel>()
@@ -176,7 +176,7 @@ object UsageStats {
       }
       label[k] = UsageModelLabel(
         name = m.name.substringAfterLast('/'),
-        brand = brandOf(m.id) ?: brandOf(m.name),
+        brand = brandOf(m.id, m.name),
       )
     }
     return UsageModelLabels(keys, label, projects)

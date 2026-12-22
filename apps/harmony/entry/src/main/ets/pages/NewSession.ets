@@ -68,7 +68,7 @@ export struct NewSession {
       return attachBeans(goo, false, [], () => {});
     }
     const choices = new ModelChoices(model.composer.controlsFor(agent), model.composer.hiddenFor(agent),
-      (id: string, value: string) => model.composer.setNewConfig(agent, id, value));
+      (id: string, value: string) => model.composer.setNewConfig(agent, id, value), agent);
     return modelBeans(choices, goo, {
       setMode: (mode: string) => model.composer.setNewMode(agent, mode),
       setConfig: (id: string, value: string) => model.composer.setNewConfig(agent, id, value)
@@ -224,6 +224,7 @@ export struct NewSession {
             draft: this.model.composer.newDraft,
             placeholder: t('mobile.new.placeholder'),
             controls: this.model.composer.controlsFor(this.agent()),
+            agentId: this.agent(),
             hidden: this.model.composer.hiddenFor(this.agent()),
             commands: this.model.composer.commandsFor(this.agent()),
             personas: this.model.composer.personas,

@@ -41,6 +41,7 @@ import { SlotPieces } from '../plugins/Pieces';
 const REWRITE_WIPE_MS = 600;
 
 export interface ComposerProps {
+  agentId?: string;
   running: boolean;
   // Something the stop reaches is still working, the turn or a summoned round it left running (defaults to `running`)
   stoppable?: boolean;
@@ -721,6 +722,7 @@ interface ComposerToolbarProps {
   main: boolean;
   edit: boolean;
   editCancel?: () => void;
+  agentId?: string;
   controls: SessionControls;
   parsedControls: ParsedControls;
   split: boolean;
@@ -833,7 +835,7 @@ const ComposerToolbar = memo(function ComposerToolbar(p: ComposerToolbarProps) {
         ))}
         {p.usage && !p.tight && <ContextRing sessionId={p.sessionId} usage={p.usage} turns={p.turns} compacting={p.compacting} canCompact={p.canCompact} disabled={p.disabled} compactAt={p.compactAt} running={p.running} onCompact={p.onCompact} onOpenReport={p.onOpenReport} onOpenChange={p.onOpenChange} />}
         {models.map((c, i) => (
-          <ModelControl key={c.id} control={c} hidden={p.hidden?.[c.id]} reasoning={i === 0 ? reasoning : undefined}
+          <ModelControl key={c.id} control={c} agent={p.agentId} hidden={p.hidden?.[c.id]} reasoning={i === 0 ? reasoning : undefined}
             modelConfig={i === 0 ? modelConfig : undefined} sidekick={i === 0 ? sidekick[0] : undefined} sidekickEffort={i === 0 ? sidekickEffort[0] : undefined} sidekickFast={i === 0 ? sidekickFast[0] : undefined}
             sidekickLive={i === 0 && p.sidekickLive}
             onConfigure={i === 0 && p.main && !p.edit ? p.onAddModel : undefined}

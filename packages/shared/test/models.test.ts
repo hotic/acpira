@@ -395,6 +395,21 @@ describe('optionBrand', () => {
     expect(optionBrand({ id: 'claude-fable-5[1m]', name: 'Fable 5' })).toBe('claude');
   });
 
+  it('recognizes versioned family aliases without matching longer words', () => {
+    for (const id of ['Opus4.6', 'gateway/team_sonnet4_5', 'Haiku4', 'fable5', 'Anthropic', '克劳德']) expect(modelBrand(id)).toBe('claude');
+    expect(modelBrand('SWE2')).toBe('windsurf');
+    for (const id of ['Opuscular', 'Fabled', 'Sweet', 'corpus4']) expect(modelBrand(id)).toBeUndefined();
+  });
+
+  it('takes the model identity before its label, its route and finally its owning CLI', () => {
+    expect(optionBrand({ id: 'claude/gpt-5', name: 'Opus' })).toBe('openai');
+    expect(optionBrand({ id: 'devin/opaque', name: 'Gemini Flash' })).toBe('gemini');
+    expect(optionBrand({ id: 'antigravity/flash', name: 'Flash' })).toBe('gemini');
+    expect(optionBrand({ id: 'dsh/default', name: 'Default' })).toBe('deepseek');
+    expect(modelBrand('opaque', '6.3 Astra', 'codex')).toBe('openai');
+    expect(modelBrand('opaque', '6.3 Astra', 'opencode')).toBeUndefined();
+  });
+
   it('groupModels carries the resolved brand on the family', () => {
     expect(groupModels(KIMI).map(f => f.brand)).toEqual(['kimi', 'kimi', 'deepseek']);
   });

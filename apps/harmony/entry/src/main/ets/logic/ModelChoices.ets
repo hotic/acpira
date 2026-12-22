@@ -45,7 +45,7 @@ export class ModelChoices {
   private onSetConfig: (id: string, value: string) => void;
 
   constructor(controls: SessionControls | undefined, hidden: Map<string, string[]>,
-    onSetConfig: (id: string, value: string) => void) {
+    onSetConfig: (id: string, value: string) => void, agent?: string) {
     this.onSetConfig = onSetConfig;
     if (controls === undefined) {
       return;
@@ -55,7 +55,7 @@ export class ModelChoices {
     // its own control is called (`sidekick` in the built-in agent, `host_sidekick` in another CLI's session)
     const off = split.models.length > 0 ? hidden.get(split.models[0].id) : undefined;
     const model = split.models.length > 0 ? ModelChoices.visible(split.models[0], off) : undefined;
-    this.families = model !== undefined ? ModelCatalog.grouped(model.options) : [];
+    this.families = model !== undefined ? ModelCatalog.grouped(model.options, agent) : [];
     this.cur = this.families.find((f: ModelFamily) => f.variants.some((v: ModelVariant) => v.id === model?.value));
     this.curVar = this.cur?.variants.find((v: ModelVariant) => v.id === model?.value);
     this.modelId = model?.id;

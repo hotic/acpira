@@ -28,9 +28,9 @@ struct SidekickModels: Equatable {
     if let control = split.models.first, let picked = control.options.first(where: { $0.id == control.value }) {
       // A Fusion pair (Devin) is one option naming both models: the relay starts from its lead half
       if let pair = ModelCatalog.parseFusion(picked.name)?.lead {
-        lead = Lead(name: pair, brand: VendorBrand.of(pair))
+        lead = Lead(name: pair, brand: VendorBrand.of(pair, agent: agent))
       } else {
-        lead = Lead(name: picked.name, brand: ModelCatalog.optionBrand(picked))
+        lead = Lead(name: picked.name, brand: VendorBrand.of(picked.id, name: picked.name, agent: agent))
       }
     }
     names = Dictionary((split.sidekick.first?.options ?? []).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
@@ -121,7 +121,7 @@ struct SidekickRelay: View {
   var body: some View {
     let running = node.state == .running
     let model = models.name(node) ?? t("subagents.untitled")
-    let brand = node.model.flatMap { VendorBrand.of($0) } ?? VendorBrand.of(model)
+    let brand = VendorBrand.of(node.model ?? "", name: model, agent: node.harness?.agent)
     let live = settle(running: running)
     let kept = memo.keep(node.steps)
     let items: [RelayItem] = kept.map { .step($0) } + (running ? [] : [.back])

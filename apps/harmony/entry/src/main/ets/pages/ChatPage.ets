@@ -257,7 +257,7 @@ export struct ChatPage {
     }
     const model = this.model;
     const choices = new ModelChoices(this.controls(), model.composer.hiddenFor(model.view?.agent ?? ''),
-      (id: string, value: string) => model.composer.setConfig(id, value));
+      (id: string, value: string) => model.composer.setConfig(id, value), model.view?.agent);
     return modelBeans(choices, goo, {
       setMode: (mode: string) => model.composer.setMode(mode),
       setConfig: (id: string, value: string) => model.composer.setConfig(id, value)
@@ -432,6 +432,7 @@ export struct ChatPage {
             placeholder: this.placeholder(),
             running: this.model.view.running,
             controls: this.controls(),
+            agentId: this.model.view.agent,
             hidden: this.model.composer.hiddenFor(this.model.view.agent),
             usage: this.model.view.usage,
             compactAt: this.model.composer.compactAt,

@@ -102,7 +102,7 @@ export class ModelMark {
 /** The sidekick's mark, leading the handoff, every step and the handback: the round's model id names the vendor best */
 export function sidekickMark(n: SubagentSummary, name: string): ModelMark {
   const m = new ModelMark();
-  m.brand = (n.model !== undefined ? vendorBrand(n.model) : undefined) ?? vendorBrand(name);
+  m.brand = vendorBrand(n.model ?? '', name, n.harness?.agent);
   m.name = name;
   return m;
 }

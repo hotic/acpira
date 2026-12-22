@@ -123,10 +123,10 @@ struct ModelChoices {
   private let onSetConfig: (String, String) -> Void
 
   /// hidden: the agent's settings `hiddenOptions` (option id → hidden family keys); the model in use always stays
-  init(controls: SessionControls, hidden: [String: [String]] = [:], onSetConfig: @escaping (String, String) -> Void) {
+  init(controls: SessionControls, hidden: [String: [String]] = [:], agent: String? = nil, onSetConfig: @escaping (String, String) -> Void) {
     let split = ComposerControls.split(controls.options)
     let model = split.models.first.map { Self.visible($0, hidden: hidden) }
-    let families = model.map { ModelCatalog.grouped($0.options) } ?? []
+    let families = model.map { ModelCatalog.grouped($0.options, agent: agent) } ?? []
     let cur = families.first { f in f.variants.contains { $0.id == model?.value } }
     let curVar = cur?.variants.first { $0.id == model?.value }
     self.families = families

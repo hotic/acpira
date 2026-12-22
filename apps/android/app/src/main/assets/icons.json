@@ -1409,7 +1409,7 @@
  },
  "brands": [
   [
-   "\\bclaude(?![a-z])|\\bopus\\b|\\bsonnet\\b|\\bhaiku\\b|\\bfable\\b",
+   "\\b(?:claude|opus|sonnet|haiku|fable)(?![a-z])|\\banthropic\\b|克劳德",
    "claude"
   ],
   [
@@ -1425,7 +1425,7 @@
    "kimi"
   ],
   [
-   "\\bswe\\b|\\bwindsurf\\b",
+   "\\bswe(?![a-z])|\\bwindsurf\\b",
    "windsurf"
   ],
   [
@@ -1601,6 +1601,15 @@
    "llama"
   ]
  ],
+ "agentBrands": {
+  "claude": "claude",
+  "codex": "openai",
+  "grok": "grok",
+  "kimi": "kimi",
+  "dsh": "deepseek",
+  "antigravity": "gemini",
+  "devin": "devin"
+ },
  "colors": {
   "claude": "d97757",
   "openai": "10a37f",

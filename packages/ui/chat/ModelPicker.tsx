@@ -39,15 +39,16 @@ export const OptionControl = memo(function OptionControl({ control, hidden, ...r
 
 // The lead model panel can live behind another trigger (the plan's Build menu or a subagent's model field).
 // A settings caller supplies the model parameters it can save, including the label for an unset effort.
-export function ModelOptions({ control, hidden, onSelect, close, params }: {
+export function ModelOptions({ control, agent, hidden, onSelect, close, params }: {
   control: ConfigControl;
+  agent?: string;
   hidden?: string[];
   onSelect: ModelPanelProps['onSelect'];
   close: () => void;
   params?: Pick<ModelPanelProps, 'reasoning' | 'modelConfig' | 'shapes' | 'onSetConfig' | 'defaultLabel'>;
 }) {
   const shown = useMemo(() => visibleOptions(control.options, hidden, control.value), [control, hidden]);
-  const families = useMemo(() => groupModels(shown), [shown]);
+  const families = useMemo(() => groupModels(shown, agent), [shown, agent]);
   const cur = families.find(f => f.variants.some(v => v.id === control.value));
   const curVar = cur?.variants.find(v => v.id === control.value);
   return <LeadPanel families={families} cur={cur} curVar={curVar} onSelect={onSelect} close={close}
@@ -55,7 +56,8 @@ export function ModelOptions({ control, hidden, onSelect, close, params }: {
 }
 
 // Each model row owns its parameters, whether they come from native controls or embedded variant IDs.
-export const ModelControl = memo(function ModelControl({ control, hidden, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, sidekickLive, sidekickShapes, hiddenConfig, onSetConfig, memory, shapes, onSqueeze, onOpenChange, onConfigure, toggleRef }: OptionMenuProps & {
+export const ModelControl = memo(function ModelControl({ control, agent, hidden, reasoning = [], modelConfig = [], sidekick, sidekickEffort, sidekickFast, sidekickLive, sidekickShapes, hiddenConfig, onSetConfig, memory, shapes, onSqueeze, onOpenChange, onConfigure, toggleRef }: OptionMenuProps & {
+  agent?: string;
   hidden?: string[];
   reasoning?: ConfigControl[];
   modelConfig?: ConfigControl[];
@@ -85,7 +87,7 @@ export const ModelControl = memo(function ModelControl({ control, hidden, reason
   const [open, setOpen] = useState(false);
   if (toggleRef) toggleRef.current = () => setOpen(o => !o);
   const c = useMemo(() => ({ ...control, options: visibleOptions(control.options, hidden, control.value) }), [control, hidden]);
-  const families = useMemo(() => groupModels(c.options), [c.options]);
+  const families = useMemo(() => groupModels(c.options, agent), [c.options, agent]);
   const cur = families.find(f => f.variants.some(v => v.id === c.value));
   const curVar = cur?.variants.find(v => v.id === c.value);
   // A Fusion pair is a lead and a sidekick of Devin's own: the chip and the panel spell it like a picked sidekick, and the

@@ -131,7 +131,7 @@ fun UsageScreen(model: AppModel) {
           val today = remember(nowMs, zone) { UsageStats.dayOf(nowMs, zone) }
           val nowHour = remember(nowMs, zone) { UsageStats.hourOf(nowMs, zone) }
           val labels = remember(view, model.chatRoot) {
-            UsageStats.modelLabels(view, model.chatRoot) { IconStore.brandOf(context, it) }
+            UsageStats.modelLabels(view, model.chatRoot) { id, name -> IconStore.brandOf(context, id, name) }
           }
           val days = remember(view, labels, zone) { UsageStats.daysOf(view, labels, zone) }
           val hours = remember(view, labels, zone, period) {

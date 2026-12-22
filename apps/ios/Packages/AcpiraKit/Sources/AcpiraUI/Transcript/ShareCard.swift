@@ -28,10 +28,10 @@ func shareMeta(title: String, agent: AgentId, agentName: String, usage: TurnUsag
     // The family alone, as the statistics card names it; a Fusion pair keeps its whole name
     let parsed = ModelCatalog.parse(option.name)
     meta.model = parsed.lead == nil ? parsed.family : option.name
-    meta.brand = ModelCatalog.optionBrand(option)
+    meta.brand = VendorBrand.of(option.id, name: option.name, agent: agent)
   } else if let id {
     meta.model = id
-    meta.brand = VendorBrand.of(id)
+    meta.brand = VendorBrand.of(id, agent: agent)
   }
   return meta
 }

@@ -153,15 +153,15 @@ enum ModelCatalog {
 
   /// `group` for the composer's model chip, which reads the same list on every redraw (a keystroke redraws it): the
   /// last list's families are kept
-  static func grouped(_ options: [SessionOption]) -> [ModelFamily] {
-    if let last = lastGroup, last.options == options { return last.families }
-    let families = group(options)
-    lastGroup = (options, families)
+  static func grouped(_ options: [SessionOption], agent: String? = nil) -> [ModelFamily] {
+    if let last = lastGroup, last.agent == agent, last.options == options { return last.families }
+    let families = group(options, agent: agent)
+    lastGroup = (options, agent, families)
     return families
   }
-  private static var lastGroup: (options: [SessionOption], families: [ModelFamily])?
+  private static var lastGroup: (options: [SessionOption], agent: String?, families: [ModelFamily])?
 
-  static func group(_ options: [SessionOption]) -> [ModelFamily] {
+  static func group(_ options: [SessionOption], agent: String? = nil) -> [ModelFamily] {
     struct Base: Hashable { var namespace: String?; var family: String }
     struct Tuple: Hashable { var base: Base; var effort: String; var fast: Bool; var long: Bool; var priority: Bool; var lead: String?; var sidekick: String? }
     // With no provider metadata, equal parameter tuples are ambiguous, not interchangeable
@@ -201,6 +201,7 @@ enum ModelCatalog {
     }
     return order.map { key in
       var f = map[key]!
+      if f.brand == nil, let agent { f.brand = VendorMarks.agentBrands[agent] }
       // The ranks read a copy: the sort mutates the family's variants
       let fusion = f.fusion
       let leadRank = { (v: ModelVariant) in fusion?.leads.firstIndex(of: v.lead ?? "") ?? 0 }
@@ -270,7 +271,7 @@ enum ModelCatalog {
   }
 
   /// The vendor of an option: its wire id is the real identity ("asgard/kimi-k3"), the name only a label
-  static func optionBrand(_ o: SessionOption) -> String? { VendorBrand.of(o.id) ?? VendorBrand.of(o.name) }
+  static func optionBrand(_ o: SessionOption) -> String? { VendorBrand.of(o.id, name: o.name) }
 
   /// A Standard / Thinking pair is a Thinking switch rather than two segments
   static func thinkingOnly(_ f: ModelFamily) -> Bool { hasEmbeddedEfforts(f) && f.efforts.count == 2 && f.efforts.contains("") && f.efforts.contains("Thinking") }

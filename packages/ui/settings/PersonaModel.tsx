@@ -81,7 +81,7 @@ export function PersonaModel({ persona: p, controls, shapes, onChange }: {
   const summary = [picked.name, level, speed].filter(Boolean).join(' ');
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger render={<SelectTrigger className="w-full" aria-label={label} title={summary}
-      icon={picked.id && <ModelMark family={picked.name} brand={optionBrand(picked)} />}>
+      icon={picked.id && <ModelMark family={picked.name} brand={optionBrand(picked, p.agent)} />}>
       <span className="flex min-w-0 flex-1 items-baseline gap-1">
         <span className="min-w-0 truncate">{picked.name}</span>
         {level && <span className="shrink-0 text-fg-3">{level}</span>}
@@ -89,7 +89,7 @@ export function PersonaModel({ persona: p, controls, shapes, onChange }: {
       </span>
     </SelectTrigger>} />
     <Popover.Portal><Popover.Positioner align="end" width="lg"><Popover.Popup palette="menu" aria-label={label}>
-      <ModelOptions control={model} onSelect={pick} close={() => setOpen(false)} params={{
+      <ModelOptions control={model} agent={p.agent} onSelect={pick} close={() => setOpen(false)} params={{
         defaultLabel, reasoning, modelConfig, shapes: paramShapes, onSetConfig: (id, value) => pick(picked.id, { [id]: value }),
       }} />
     </Popover.Popup></Popover.Positioner></Popover.Portal>

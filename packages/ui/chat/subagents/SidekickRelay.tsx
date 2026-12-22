@@ -321,7 +321,7 @@ export function useSidekickModels(options: ConfigControl[], agent?: string): Sid
   const picked = control?.options.find(o => o.id === control.value);
   // A Fusion pair (Devin) is one option naming both models: the relay starts from its lead half
   const pair = picked && parseFusionName(picked.name)?.lead;
-  const lead = pair ? { name: pair, brand: modelBrand(pair) } : picked ? { name: picked.name, brand: optionBrand(picked) } : undefined;
+  const lead = pair ? { name: pair, brand: modelBrand(pair, undefined, agent) } : picked ? { name: picked.name, brand: optionBrand(picked, agent) } : undefined;
   const list = sidekick[0]?.options ?? [];
   const key = [agent, lead?.name, lead?.brand, ...list.flatMap(o => [o.id, o.name])].join('\u0000');
   // `key` spells out everything the value reads

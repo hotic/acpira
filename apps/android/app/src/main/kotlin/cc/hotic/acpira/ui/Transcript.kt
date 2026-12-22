@@ -515,7 +515,7 @@ private fun rememberTurnScreenshot(
 }
 
 /** What a settled turn's actions do (apps/ios `sessionActions`); the chat wires them to its session */
-class TurnHandlers(val retry: () -> Unit, val fork: (turnIndex: Int, agent: String) -> Unit, val toast: (String) -> Unit)
+class TurnHandlers(val retry: () -> Unit, val fork: (turnIndex: Int, agent: String, branch: Boolean) -> Unit, val toast: (String) -> Unit)
 
 /**
  * The reply's actions under it (Cards.swift TurnActions), hugging the reply: retry, copy, its screenshot, fork from

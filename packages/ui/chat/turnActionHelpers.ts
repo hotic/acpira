@@ -164,10 +164,10 @@ export function turnShareMeta(opts: {
   if (option) {
     const parsed = parseModelName(option.name);
     model = parsed.family === FUSION ? option.name : parsed.family;
-    brand = optionBrand(option);
+    brand = optionBrand(option, agent.id);
   } else if (modelId) {
     model = modelId;
-    brand = modelBrand(modelId);
+    brand = modelBrand(modelId, undefined, agent.id);
   }
 
   return {

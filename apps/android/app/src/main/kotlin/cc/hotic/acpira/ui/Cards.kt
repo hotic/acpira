@@ -634,7 +634,7 @@ private fun PlanBar(block: PlanDocumentBlock, permission: PermissionBlock?, onBu
   val ctx = LocalPlanContext.current
   val context = LocalContext.current
   var selected by remember(block.id) { mutableStateOf<String?>(null) }
-  val brandOf = remember { { o: SessionOption -> IconStore.brandOf(context, o.id) ?: IconStore.brandOf(context, o.name) } }
+  val brandOf = remember { { o: SessionOption -> IconStore.brandOf(context, o.id, o.name) } }
   val executor = remember(ctx.controls, selected) { PlanExecutor(ctx.controls, selected, brandOf) }
   val busy = !ctx.ready || (ctx.running && permission == null) || block.status == "draft" || block.status == "executing"
   val canBuild = !busy && block.markdown.isNotEmpty()
