@@ -670,3 +670,29 @@ async fn responses_gpt62_places_system_in_developer_message_and_keeps_prefix_sta
   assert!(old_req.body["instructions"].as_str().is_some_and(|s| s.contains("Acpira")));
   assert_eq!(old_req.body["input"][0]["role"], "user");
 }
+
+#[tokio::test]
+async fn decode_ms_ignores_watchdog_alive_events_before_first_output() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers_in("openai-responses", &server.base_url(), json!([{ "id": "gpt-6.3-astra" }]));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  // 400ms per chunk: `Pulse` emits `Event::Alive` at ~1.2s during prefill metadata, while the first real output delta
+  // arrives at ~2.4s and completion at ~2.8s (~400ms decode window, not ~1600ms)
+  server.push(Reply::Paced(
+    Duration::from_millis(400),
+    vec![
+      json!({ "type": "response.created", "response": { "id": "r1" } }),
+      json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+      json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+      json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+      json!({ "type": "response.in_progress", "response": { "id": "r1" } }),
+      json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "ok" }),
+      json!({ "type": "response.completed", "response": { "output": [{ "type": "message", "id": "m1", "role": "assistant", "content": [{ "type": "output_text", "text": "ok" }] }], "usage": { "input_tokens": 100, "output_tokens": 20 } } }),
+    ],
+  ));
+  let r = prompt(&h, &sid, "hi").await;
+  assert_eq!(r["stopReason"], "end_turn");
+  let decode_ms = r["_meta"]["usage"]["decodeMs"].as_u64().unwrap();
+  assert!((250..1000).contains(&decode_ms), "decodeMs ({decode_ms}) should exclude pre-output Event::Alive wait");
+}

@@ -426,7 +426,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       let mut rx = llm::stream(server.http.clone(), endpoint.clone(), request.clone());
       let mut outcome = Err(LlmError::Protocol("the stream ended without a result".into()));
       let idle = stream_idle();
-      // The call's first event: the prefill is over and output streams from here
+      // The call's first output event: prefill is over and output streams from here (`Event::Alive` only feeds the idle watchdog)
       let mut first: Option<std::time::Instant> = None;
       // The edits whose file is still to be read out of their streaming arguments, by model call id
       let mut naming: HashMap<String, arg_path::PathScan> = HashMap::new();
@@ -440,7 +440,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
             break;
           }
         };
-        if ev.is_ok() {
+        if matches!(ev, Ok(Event::Text(_) | Event::Reasoning(_) | Event::ToolCallStart { .. } | Event::ToolCallArgs { .. })) {
           first.get_or_insert_with(std::time::Instant::now);
         }
         match ev {
