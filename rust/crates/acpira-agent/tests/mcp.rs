@@ -139,6 +139,17 @@ async fn a_read_only_tool_runs_without_a_card_and_its_image_reaches_the_model() 
   assert_eq!(tool_names(third), names);
   let last = third["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
   assert_eq!(last, "thanks");
+
+  // A different MCP connection can have identical instructions. The fork already has them in its prefix.
+  let fork = h.conn.request("session/fork", json!({
+    "sessionId":sid, "cwd":h.cwd(), "mcpServers":[{"type":"http", "name":"bench", "url":mcp.url, "headers":[]}]
+  })).await.unwrap();
+  model.push(mock::text("ok"));
+  prompt(&h, fork["sessionId"].as_str().unwrap(), "branch").await;
+  let requests = model.requests();
+  let messages = requests.last().unwrap().body["messages"].as_array().unwrap();
+  assert_eq!(serde_json::to_string(messages).unwrap().matches("Take a shot after every change.").count(), 1);
+  assert!(messages.last().unwrap()["content"].as_str().unwrap().ends_with("branch"));
 }
 
 #[tokio::test]

@@ -5,7 +5,7 @@ Acpira's own agent (`acpira`) for models without an official harness: OpenAI-com
 ## Layout
 
 - `<root>/providers.json` (contract `acpira-shared/src/providers.rs`); keys live only in `secrets.json`, never in it or the view.
-- Scratch folders (`scratch.rs`): the only thing Acpira writes into a project, and only with `scratchPlace: "project"`; by default they sit under `<data root>/tmp/<name>-<hash of the cwd as the log header records it>/`, so the engine's delete finds them again. Only `.owner` proves ownership; never delete by a key-shaped name. A session keeps the folder it has in either place (its recorded prompt names it); the first sweep also covers the project's `.acpira/tmp` and every data-root project folder, so pre-switch folders go with their sessions. `scratchPlace` is apart from `scratchFolder: false` so older engines still parse the file. The path limit is for Unix sockets under TMPDIR. Revived sessions in the same folder keep their recorded prompt, so only new or moved ones learn of it.
+- Scratch folders (`scratch.rs`) default to `<data root>/tmp/<name>-<log cwd hash>/`. Only `scratchPlace: "project"` writes into a project. Keep the existing location and sweep both roots after a switch. Only `.owner` proves ownership. Keep `scratchFolder: false` separate for older engines. Unix sockets limit TMPDIR length. Announce the path after shared history so a fork gets its own TMPDIR without changing the system prefix.
 - Trap: background jobs (`tools/jobs.rs`) run in their own process groups, out of the engine's signals, killed on stdin EOF or SIGTERM; the agent's SIGKILL leaves them running.
 
 ## ACP surface
@@ -82,7 +82,7 @@ Model steps take seconds against ms of tool time, so tools batch work.
 
 ## Session log
 
-`store.rs` appends one JSON event per line; nothing rewrites except Rewind's cut; the model's view projects from `item` events.
+`store.rs` appends one JSON event per line; Rewind cuts it. `session/fork` v1 (`_meta["acpira/fork"].turnId`) copies through the matching `forkPoint`, keeping the Responses cache key. The next `mark` is unsafe as a boundary because unnamed prompts have none.
 
 - Every change of the request prefix between two calls (model, prompt, tools, fast) must be a `view` event; engine scenarios assert it against the log. The system prompt recomposes only across model families; bump `system.md`'s version on edits.
 - `compaction` / `prune` events must carry enough for `store::load` to rebuild the view without the folded items.

@@ -242,7 +242,13 @@ pub fn steer_text_of(item: &Item) -> Option<String> {
 
 /// A user message's text without the notes the agent put in front of it (mode, MCP servers, sidekick, goal)
 pub(crate) fn strip_notes(mut t: &str) -> &str {
-  const NOTES: [(&str, &str); 4] = [("<mode>\n", "</mode>"), ("<mcp>\n", "</mcp>"), ("<sidekick>\n", "</sidekick>"), ("<goal>\n", "</goal>")];
+  const NOTES: [(&str, &str); 5] = [
+    ("<environment>\n", "</environment>"),
+    ("<mode>\n", "</mode>"),
+    ("<mcp>\n", "</mcp>"),
+    ("<sidekick>\n", "</sidekick>"),
+    ("<goal>\n", "</goal>"),
+  ];
   while let Some(after) = NOTES.iter().find_map(|(open, close)| t.strip_prefix(open)?.split_once(close).map(|(_, a)| a)) {
     t = after.trim_start_matches('\n');
   }

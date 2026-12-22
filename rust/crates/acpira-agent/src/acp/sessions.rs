@@ -55,6 +55,7 @@ impl Server {
       st.announced = a;
     }
     st.mcp_note = told("mcp_note");
+    st.scratch_told = false;
     st.sidekick_told = told("sidekick_told");
     // Back to before the first message: that message names the session again, and a sidekick picked meanwhile goes into
     // acpira's tool table the way a pick before the first message does (`set_config_option`), not into a note
@@ -131,6 +132,7 @@ impl Server {
     let mcp = crate::mcp::Hub::start(params.get("mcpServers").unwrap_or(&Value::Null), &self.process_dir(std::path::Path::new(cwd), remote.is_some()));
     let session = Session {
       id: id.clone(),
+      cache_key: id.clone(),
       cwd: PathBuf::from(cwd),
       state: parking_lot::Mutex::new(state),
       store,
@@ -150,6 +152,48 @@ impl Server {
     self.sessions.lock().insert(id.clone(), Arc::new(session));
     self.announce_commands(&id, std::path::Path::new(cwd), remote.as_deref(), layers);
     Ok(response)
+  }
+
+  /// Publish a complete, independent log before opening it with the child's MCP servers and settings.
+  pub(crate) fn fork_session(&self, params: &Value) -> Result<Value, RpcError> {
+    let source = str_param(params, "sessionId")?;
+    let cwd = str_param(params, "cwd")?;
+    if uuid::Uuid::parse_str(source).is_err() || crate::remote::Remote::of(params).is_some() {
+      return Err(RpcError::new(-32602, "Expected a local source session"));
+    }
+    if !params["cursorId"].is_null() || params.pointer("/_meta/jetbrains/air/fork").is_some() {
+      return Err(RpcError::new(-32602, "Unsupported fork point"));
+    }
+    let turn = match params.pointer("/_meta/acpira~1fork") {
+      Some(point) if point["version"] == 1 => {
+        let turn = str_param(point, "turnId")?;
+        if turn.is_empty() {
+          return Err(RpcError::new(-32602, "Expected a non-empty turn id"));
+        }
+        Some(turn)
+      }
+      Some(_) => return Err(RpcError::new(-32602, "Unsupported fork point")),
+      None => None,
+    };
+    if let Some(parent) = self.sessions.lock().get(source).cloned() {
+      if parent.state.lock().turn.is_some() {
+        return Err(RpcError::new(-32603, "A turn is running in this session"));
+      }
+      parent.store.flush();
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = self.session_file(&id);
+    store::fork(&self.session_file(source), source, &path, &id, cwd, turn).map_err(|e| {
+      let code = if e.kind() == std::io::ErrorKind::NotFound { -32002 } else { -32603 };
+      RpcError::new(code, format!("Cannot fork session: {e}"))
+    })?;
+    let mut request = params.clone();
+    request["sessionId"] = json!(id);
+    let mut reply = self.restore(&request, false).inspect_err(|_| {
+      let _ = std::fs::remove_file(&path);
+    })?;
+    reply["sessionId"] = json!(id);
+    Ok(reply)
   }
 
   /// The session's slash commands: `/compact` and the skills found now (`skills.rs`). Sent inside `session/new` /
@@ -248,6 +292,7 @@ impl Server {
     let mut st = SessionState {
       mode: s("mode").filter(|m| self.offers_mode(m)).unwrap_or_else(|| modes::AGENT.to_owned()),
       announced: s("announced").unwrap_or_else(|| modes::AGENT.to_owned()),
+      mcp_note: loaded.mcp_note.clone(),
       model: s("model").or_else(|| self.default_pick(&config)),
       items: loaded.items.clone(),
       summarized: loaded.summarized,
@@ -313,6 +358,7 @@ impl Server {
     let scratch = self.scratch_of(&cwd, id, remote.is_some(), &config);
     Session {
       id: id.to_owned(),
+      cache_key: loaded.cache_key.clone().unwrap_or_else(|| id.to_owned()),
       cwd,
       state: parking_lot::Mutex::new(st),
       store,

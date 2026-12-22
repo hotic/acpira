@@ -205,6 +205,12 @@ pub async fn run(server: Arc<Server>, params: Value, cancel: Cancel) -> Result<V
   }
   session.store.flush();
   let stop = result.map_err(|e| RpcError::new(-32603, e))?;
+  // A later unnamed prompt has no mark, so the next mark is not a reliable end for this reply.
+  if matches!(stop, Stop::EndTurn) {
+    let turn = params.pointer("/_meta/acpira~1turn").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let mcp = session.state.lock().mcp_note.clone();
+    session.store.append(json!({ "type": "forkPoint", "turn": turn, "mcp": mcp }));
+  }
   let s = stats.lock().clone();
   let mut response = json!({ "stopReason": stop.wire() });
   if s.calls > 0 {
@@ -305,6 +311,20 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
   }
   {
     let mut st = session.state.lock();
+    // Keep the shared prefix intact. A fork, rewind or compaction can leave only a previous folder in view.
+    if !s.raw
+      && session.cache_key != session.id
+      && (!st.scratch_told || st.announced.is_empty())
+      && (session.scratch.path().is_some() || st.prompt.text.contains("Scratch folder: "))
+    {
+      st.scratch_told = true;
+      let folder = session.scratch.path().map(|p| p.display().to_string()).unwrap_or_else(|| "disabled".into());
+      let note = format!("<environment>\nScratch folder: {folder}. Disregard any earlier scratch folder.\n</environment>");
+      match parts.first_mut() {
+        Some(Part::Text(t)) => *t = format!("{note}\n\n{t}"),
+        _ => parts.insert(0, Part::Text(note)),
+      }
+    }
     // A mode entered since the model last heard about it is announced in the user message: the system prompt stays fixed.
     // Raw mode is announced to no one, and Agent mode right after it needs no note: its system prompt says it all
     if st.mode != st.announced {
@@ -320,8 +340,9 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
     }
     // The MCP servers' instructions (and the ones that failed) the same way, when they changed since the model heard.
     // Raw mode offers no MCP tools; the note waits for the first turn of a mode that does
-    if !s.raw && offer.note != st.mcp_note {
-      st.mcp_note = offer.note.clone();
+    let digest = offer.note.as_deref().map(crate::prompt::digest);
+    if !s.raw && digest != st.mcp_note {
+      st.mcp_note = digest;
       if let Some(note) = &offer.note {
         match parts.first_mut() {
           Some(Part::Text(t)) => *t = format!("<mcp>\n{note}\n</mcp>\n\n{t}"),
@@ -397,7 +418,7 @@ async fn body(server: &Arc<Server>, session: &Arc<Session>, params: &Value, stat
       sampling: s.sampling.clone(),
       thinking: s.thinking,
       effort: s.effort.clone(),
-      cache_key: Some(session.id.clone()),
+      cache_key: Some(session.cache_key.clone()),
       fast: s.fast,
     };
     // The `context` hook: this call's system prompt, messages, tools and options, for this call only; `model.request`

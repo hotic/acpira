@@ -223,7 +223,7 @@ pub(super) fn summary_call<'a>(server: &Server, session: &'a Session, s: &'a Set
     pick: &s.pick,
     system: &s.system,
     tools: &s.specs,
-    cache_key: Some(&session.id),
+    cache_key: Some(&session.cache_key),
     fast: s.fast,
   });
   compact::Call { http: server.http.clone(), model: &s.model, writers, limit, prefix }

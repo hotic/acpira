@@ -360,3 +360,42 @@ async fn moving_a_session_to_another_folder_recomposes_its_system_prompt_for_tha
   let prompts_after = events(&h, &sid).into_iter().filter(|e| e["type"] == "prompt").count();
   assert_eq!(prompts_after, prompts_before);
 }
+
+#[tokio::test]
+async fn native_fork_is_independent_reopenable_and_cuts_before_an_unnamed_turn() {
+  let h = Harness::start().await;
+  let server = MockModel::start();
+  h.providers(&server.base_url(), json!([{ "id":"m1" }]));
+  let sid = h.new_session().await["sessionId"].as_str().unwrap().to_owned();
+  server.push(mock::text("parent answer"));
+  named_prompt(&h, &sid, "before", "parent question").await;
+  server.push(mock::text("after answer"));
+  prompt(&h, &sid, "after question").await;
+  let original = events(&h, &sid);
+  let req = |turn: &str| json!({"sessionId":sid, "cwd":h.cwd(), "mcpServers":[], "_meta":{"acpira/fork":{"version":1,"turnId":turn}}});
+  assert!(h.conn.request("session/fork", req("missing")).await.is_err());
+  let whole = json!({"sessionId":sid, "cwd":h.cwd(), "mcpServers":[]});
+  let mut unsupported = whole.clone();
+  unsupported["_meta"] = json!({"jetbrains":{"air":{"fork":{"version":1,"messageId":"m1"}}}});
+  assert!(h.conn.request("session/fork", unsupported).await.is_err());
+  let tail = h.conn.request("session/fork", whole).await.unwrap();
+  assert!(events(&h, tail["sessionId"].as_str().unwrap()).iter().any(|e| e["item"].to_string().contains("after answer")));
+  let branch = h.conn.request("session/fork", req("before")).await.unwrap();
+  let child = branch["sessionId"].as_str().unwrap();
+  assert_ne!(child, sid);
+  let log = events(&h, child);
+  assert_eq!(log[0]["id"], child);
+  assert_eq!(log[0]["cacheKey"], sid);
+  assert!(!log.iter().any(|e| matches!(e["type"].as_str(), Some("request" | "goal" | "title"))));
+  let h = reopen(h).await;
+  h.conn.request("session/resume", json!({"sessionId":child,"cwd":h.cwd(),"mcpServers":[]})).await.unwrap();
+  server.push(mock::text("branch answer"));
+  named_prompt(&h, child, "child", "branch question").await;
+  let messages = server.requests().last().unwrap().body["messages"].to_string();
+  assert!(messages.contains("parent answer") && messages.contains("branch question"));
+  assert!(!messages.contains("after question") && !messages.contains("after answer"));
+  h.conn.request("_session/rewind", json!({"sessionId":child,"turnId":"child"})).await.unwrap();
+  let cut = json!({"sessionId":child,"cwd":h.cwd(),"_meta":{"acpira/fork":{"version":1,"turnId":"child"}}});
+  assert!(h.conn.request("session/fork", cut).await.is_err());
+  assert_eq!(original, events(&h, &sid));
+}

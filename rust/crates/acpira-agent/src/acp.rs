@@ -58,6 +58,8 @@ pub struct SessionState {
   pub sidekick_told: Option<String>,
   /// The system prompt, fixed while the model's variant stays the same (prompt caches key on it)
   pub prompt: crate::prompt::Composed,
+  /// A fork names its own scratch path after the shared history, leaving the original system prefix intact.
+  pub scratch_told: bool,
   /// The conversation as the model sees it
   pub items: Vec<Item>,
   /// Text and reasoning of the model call in flight, kept if the turn is cancelled mid-stream
@@ -99,7 +101,7 @@ pub struct SessionState {
   /// The chunks the view shows (`chunk_data.rs`), and how many items they render to behind the summary item
   pub chunks: Vec<crate::chunk_data::Chunk>,
   pub folded: usize,
-  /// The MCP note (servers' instructions, the ones that failed) the model was last told, in a user message like the mode
+  /// Digest of the MCP instructions the model last saw. Recheck them against the child's actual servers.
   pub mcp_note: Option<String>,
   /// Messages steered into the running turn (`_session/steering`, each one's content blocks) that no model call has
   /// carried yet. The turn takes them before its next call (`steer::take`); any left when the turn ends go into
@@ -122,6 +124,8 @@ pub struct SessionState {
 
 pub struct Session {
   pub id: String,
+  /// Responses cache affinity only. Files, permissions, tools and ACP always use the child's own id.
+  pub cache_key: String,
   pub cwd: PathBuf,
   pub state: parking_lot::Mutex<SessionState>,
   pub store: Store,
@@ -397,7 +401,7 @@ impl Server {
         "loadSession": true,
         "promptCapabilities": { "image": true, "embeddedContext": true },
         // Further project folders are named in a new session's environment section (`prompt::environment`)
-        "sessionCapabilities": { "list": {}, "resume": {}, "additionalDirectories": {} },
+        "sessionCapabilities": { "list": {}, "resume": {}, "fork": {}, "additionalDirectories": {} },
         // stdio is always spoken; the legacy SSE transport is not (`mcp/mod.rs`)
         "mcpCapabilities": { "http": true, "sse": false },
       },
@@ -407,7 +411,7 @@ impl Server {
       // (`context.rs`)
       "_meta": {
         "steering": { "supported": true }, "goal": crate::defs::goal_capability(), "acpira/rewind": { "supported": true },
-        "acpira/context": crate::context::capability(),
+        "acpira/context": crate::context::capability(), "acpira/fork": { "version": 1 },
       },
     })
   }

@@ -21,6 +21,7 @@
 //! - `prune` — the tool results cleared by a prune (`calls`, the tokens freed)
 //! - `mark` — the start of a `session/prompt` the client named (`_meta["acpira/turn"]`): the turn id, plus what the model
 //!   had been told up to there (`announced`, `mcp_note`, `sidekick_told`)
+//! - `forkPoint` — the end of a successful reply, including any pruning between turns
 //! - `goal` — the session's goal after a change (`goal.rs`), `null` once cleared; the last one is the goal. Like the
 //!   controls it describes the session, so a rewind keeps it
 //! - `call` — a model tool call's `id` and the `row` (`toolCallId`) the client shows it in, written as the row is
@@ -43,6 +44,9 @@ use crate::llm::{Image, Item, Native, Part, ToolCall};
 pub const FORMAT: u32 = 1;
 
 pub use crate::defs::now_ms;
+
+mod fork;
+pub(crate) use fork::fork;
 
 pub struct Store {
   path: PathBuf,
@@ -224,8 +228,8 @@ impl Store {
 const MARK_LINE: &str = r#"{"type":"mark""#;
 
 /// The events a rewind drops after the mark: the conversation itself, what the replay shows of it and what reshaped it
-const CONVERSATION_LINES: [&str; 5] =
-  [r#"{"type":"item""#, r#"{"type":"update""#, r#"{"type":"compaction""#, r#"{"type":"prune""#, MARK_LINE];
+const CONVERSATION_LINES: [&str; 6] =
+  [r#"{"type":"item""#, r#"{"type":"update""#, r#"{"type":"compaction""#, r#"{"type":"prune""#, r#"{"type":"forkPoint""#, MARK_LINE];
 
 fn update_event(update: Value) -> Value {
   json!({ "type": "update", "update": update })
@@ -394,6 +398,8 @@ pub fn item_from(v: &Value) -> Option<Item> {
 #[derive(Debug, Default)]
 pub struct Loaded {
   pub id: String,
+  pub cache_key: Option<String>,
+  pub mcp_note: Option<String>,
   pub cwd: PathBuf,
   pub items: Vec<Item>,
   /// The latest `state` event's fields
@@ -463,10 +469,12 @@ pub fn load(path: &Path, only_summary: bool) -> std::io::Result<Loaded> {
       }
       Some("session") => {
         out.id = ev.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
+        out.cache_key = ev.get("cacheKey").and_then(Value::as_str).map(str::to_owned);
         out.cwd = PathBuf::from(ev.get("cwd").and_then(Value::as_str).unwrap_or(""));
       }
       Some("item") => {
         let Some(item) = ev.get("item").and_then(item_from) else { continue };
+        out.mcp_note = None;
         if out.title.is_none()
           && !item.is_steer()
           && let Item::User(parts) = &item
@@ -484,6 +492,7 @@ pub fn load(path: &Path, only_summary: bool) -> std::io::Result<Loaded> {
         out.items.push(item);
       }
       _ if only_summary => {}
+      Some("forkPoint") => out.mcp_note = ev["mcp"].as_str().map(str::to_owned),
       Some("update") => out.updates.extend(ev.get("update").cloned()),
       // Chunks: the earlier summary, the chunks rendered as they were, the items the tail kept
       Some("compaction") if ev.get("strategy").and_then(Value::as_str) == Some(crate::chunk_data::STRATEGY) => {

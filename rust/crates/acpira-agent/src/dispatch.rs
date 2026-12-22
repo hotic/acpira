@@ -33,6 +33,7 @@ impl Inbound for Handler {
       match method.as_str() {
         "initialize" => Ok(server.initialize(&params)),
         "session/new" => server.new_session(&params),
+        "session/fork" => server.fork_session(&params),
         "session/load" => server.restore(&params, true),
         "session/resume" => server.restore(&params, false),
         "session/list" => Ok(server.list(&params)),

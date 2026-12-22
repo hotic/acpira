@@ -438,7 +438,7 @@ fn environment(places: &Places) -> String {
   }
   if let Some(s) = &places.scratch {
     text.push_str(&format!(
-      "- Scratch folder: {}; TMPDIR, TEMP and TMP point at it. It is out of git and deleted with the session: put temp files and throwaway scripts there, not in /tmp or among the project's files\n",
+      "- Scratch folder: {} (initial session). In a fork use the most recent <environment> scratch folder. TMPDIR, TEMP and TMP always point at the current one. Use it for temp files and throwaway scripts. It is out of git and deleted with the session.\n",
       s.display()
     ));
   }
