@@ -2002,6 +2002,7 @@ export const ru = {
   'scm.noCommits': 'Коммитов пока нет',
   'scm.noCommitChanges': 'Нет изменённых файлов',
   'scm.openCommitChanges': 'Открыть изменения',
+  'scm.copyHash': 'Скопировать хеш коммита',
   'scm.openChanges': 'Открыть изменения',
   'scm.openFile': 'Открыть файл',
   'scm.timeout': 'Git не ответил вовремя',

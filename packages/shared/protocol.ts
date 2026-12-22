@@ -200,6 +200,9 @@ export interface ScmCommit {
   time: number;
   refs?: string[];
   subject: string;
+  email?: string;
+  // Message lines after the subject, trimmed and capped by the engine
+  body?: string;
 }
 export interface ScmBranch {
   name: string;

@@ -210,6 +210,12 @@ pub struct ScmCommit {
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub refs: Vec<String>,
   pub subject: String,
+  /// Author email, shown by the commit card
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub email: String,
+  /// Message lines after the subject, trimmed and capped
+  #[serde(default, skip_serializing_if = "String::is_empty")]
+  pub body: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

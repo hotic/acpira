@@ -2017,6 +2017,7 @@ export const en = {
   'scm.noCommits': 'No commits yet',
   'scm.noCommitChanges': 'No changed files',
   'scm.openCommitChanges': 'Open changes',
+  'scm.copyHash': 'Copy commit hash',
   'scm.openChanges': 'Open changes',
   'scm.openFile': 'Open file',
   'scm.timeout': 'Git did not answer in time',

@@ -4,11 +4,14 @@ import { FileDiff, FileText, LoaderCircle } from 'lucide-react';
 import { t } from '../i18n';
 import { IconButton } from '../ui/Button';
 import { cn } from '../ui/cn';
+import { PreviewCard } from '../ui/PreviewCard';
 import { Row } from '../ui/Row';
 import { TREE_ROW } from './FileTree';
 import { useNearBlocks } from './nearBlocks';
 import { FileGlyph, MARK_TEXT, dirOf, nameOf } from './files';
+import { COMMIT_CARD_CLOSE_DELAY, COMMIT_CARD_DELAY, CommitCardRoot, createCommitCardHandle } from './ScmCommitCard';
 import { GRAPH_MAX_LANES, layoutCommitGraph, type CommitGraphRow, type LaneSegment } from './scmGraphLayout';
+import { orderRefs } from './scmHistory';
 import type { CommitReviewRef } from './store';
 
 // Lane 0 aligns its centre with the explorer's leading icon centre (pl-0.5 + 5px = 7px from --tree-lead); compact
@@ -120,17 +123,6 @@ function CommitBody({ open, lanes, width, fadeEnd, children }: {
   );
 }
 
-// Sort refs so the current branch shows first, followed by local branches, upstream/remotes, and tags
-function orderRefs(refs: readonly string[] | undefined, repo: ScmRepo): string[] {
-  if (!refs?.length) return [];
-  const head = repo.branch;
-  const upstream = repo.upstream;
-  return [...refs].sort((a, b) => {
-    const rank = (r: string) => (r === head ? 0 : r === upstream ? 1 : r.includes('/') ? 2 : 1);
-    return rank(a) - rank(b);
-  });
-}
-
 export interface CommitHistoryListProps {
   commits: readonly ScmCommit[];
   repo: ScmRepo;
@@ -182,6 +174,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
   const fileLead: CSSProperties = useMemo(() => ({ paddingLeft: `${2 + width + 6}px` }), [width]);
   const { near, watch } = useNearBlocks('[data-scm-graph]', 2, true);
   const [focusBlock, setFocusBlock] = useState<number>();
+  const [card] = useState(createCommitCardHandle);
   const activeBlock = useMemo(() => {
     if (!activeCommit || activeCommit.repo !== repo.dir) return -1;
     const idx = commits.findIndex(c => c.hash === activeCommit.hash);
@@ -218,17 +211,21 @@ export const CommitHistoryList = memo(function CommitHistoryList({
     const refs = orderRefs(c.refs, repo);
     const shownRefs = refs.slice(0, 2);
     const extraRefs = refs.length - shownRefs.length;
-    const dateLabel = fullDate ? fullDate(c.time) : times[i];
     const color = laneColor(row.color);
 
     return (
       <div key={c.hash} data-commit role="treeitem" aria-expanded={expanded}>
-        <div
+        {/* Author, full message and hash live in the shared hover card */}
+        <PreviewCard.Trigger
+          handle={card}
+          payload={c}
+          delay={COMMIT_CARD_DELAY}
+          closeDelay={COMMIT_CARD_CLOSE_DELAY}
+          render={<div />}
           tabIndex={0}
           role="button"
           aria-expanded={expanded}
           aria-selected={commitReviewActive || undefined}
-          title={`${c.short} · ${c.author}${dateLabel ? ` · ${dateLabel}` : ''}${refs.length ? ` · ${refs.join(', ')}` : ''}\n${c.subject}`}
           onClick={() => onToggleCommit(c)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onToggleCommit(c); } }}
           className={cn(
@@ -282,7 +279,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
               </span>
             )}
           </span>
-        </div>
+        </PreviewCard.Trigger>
         {/* Keep GraphRails behind commit file rows so the branch rail stays unbroken */}
         <CommitBody open={hasBody} lanes={row.afterLanes} width={width} fadeEnd={isLast}>
             <div className="flex flex-col">
@@ -329,6 +326,7 @@ export const CommitHistoryList = memo(function CommitHistoryList({
 
   return (
     <>
+      <CommitCardRoot handle={card} repo={repo} fullDate={fullDate} />
       {Array.from({ length: Math.ceil(commits.length / COMMIT_BLOCK) }, (_, b) => {
         const from = b * COMMIT_BLOCK;
         const rows = Math.min(COMMIT_BLOCK, commits.length - from);

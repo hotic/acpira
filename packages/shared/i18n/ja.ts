@@ -1969,6 +1969,7 @@ export const ja = {
   'scm.noCommits': 'コミットはまだありません',
   'scm.noCommitChanges': '変更されたファイルはありません',
   'scm.openCommitChanges': '変更を開く',
+  'scm.copyHash': 'コミットハッシュをコピー',
   'scm.openChanges': '変更を開く',
   'scm.openFile': 'ファイルを開く',
   'scm.timeout': 'Git が時間内に応答しませんでした',

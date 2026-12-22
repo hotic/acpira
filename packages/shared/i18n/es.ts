@@ -1967,6 +1967,7 @@ export const es = {
   'scm.noCommits': 'Aún no hay commits',
   'scm.noCommitChanges': 'Sin archivos modificados',
   'scm.openCommitChanges': 'Abrir cambios',
+  'scm.copyHash': 'Copiar hash del commit',
   'scm.openChanges': 'Abrir cambios',
   'scm.openFile': 'Abrir archivo',
   'scm.timeout': 'Git no respondió a tiempo',

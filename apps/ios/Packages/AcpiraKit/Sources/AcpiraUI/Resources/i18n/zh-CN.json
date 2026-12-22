@@ -1982,6 +1982,7 @@
   "scm.noCommits": "还没有提交",
   "scm.noCommitChanges": "没有改动文件",
   "scm.openCommitChanges": "打开更改",
+  "scm.copyHash": "复制提交哈希",
   "scm.openChanges": "打开更改",
   "scm.openFile": "打开文件",
   "scm.timeout": "Git 没有及时响应",

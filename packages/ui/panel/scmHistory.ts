@@ -70,14 +70,40 @@ export function commitClock(_locale?: string) {
   };
 }
 
-// Full localized date and time for commit row tooltips.
+// Compact localized date and time (2026/12/22 08:19) for the commit card's subtitle: digits stay lighter than a spelled-out
+// month next to the relative time
 export function commitFullDate(locale: string) {
   let full: Intl.DateTimeFormat | undefined;
   return (at: number) => {
     const d = new Date(at * 1000);
     if (Number.isNaN(d.getTime())) return '';
-    return (full ??= new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })).format(d);
+    return (full ??= new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })).format(d);
   };
+}
+
+const AGO_STEPS: [Intl.RelativeTimeFormatUnit, number][] = [['year', 31536000], ['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]];
+
+// Localized "3 hours ago" for the commit card, in the largest whole unit; under a minute reads as now. Intl's Chinese and
+// Japanese output puts no space between the number and the unit; digits next to Han or kana get one, as the UI spaces them
+export function commitAgo(locale: string, at: number, now = Date.now() / 1000): string {
+  const diff = Math.round(at - now);
+  const rtf = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const spaced = (s: string) => s.replace(/(\d)(?=[\u3040-\u30ff\u4e00-\u9fff])/g, '$1 ').replace(/([\u3040-\u30ff\u4e00-\u9fff])(?=\d)/g, '$1 ');
+  for (const [unit, secs] of AGO_STEPS) {
+    if (Math.abs(diff) >= secs) return spaced(rtf.format(Math.trunc(diff / secs), unit));
+  }
+  return rtf.format(0, 'second');
+}
+
+// Sort refs so the current branch shows first, followed by local branches, upstream/remotes, and tags
+export function orderRefs(refs: readonly string[] | undefined, repo: ScmRepo): string[] {
+  if (!refs?.length) return [];
+  const head = repo.branch;
+  const upstream = repo.upstream;
+  return [...refs].sort((a, b) => {
+    const rank = (r: string) => (r === head ? 0 : r === upstream ? 1 : r.includes('/') ? 2 : 1);
+    return rank(a) - rank(b);
+  });
 }
 
 const DIVERGED_RE = /not possible to fast-forward|diverg(?:ing|ent) branches|non-fast-forward|fetch first|tip of your current branch is behind|remote contains work that you do/i;

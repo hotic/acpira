@@ -30,6 +30,7 @@ const MAX_REPOS: usize = 40;
 const MAX_CHANGES: usize = 5000;
 const LOG_DEFAULT: u32 = 100;
 const LOG_MAX: u32 = 500;
+const LOG_BODY_CHARS: usize = 1000;
 const MAX_BRANCHES: usize = 300;
 /// Paths handed to one `git` run, under every system's argument limit
 const PATHS_PER_RUN: usize = 200;
@@ -274,7 +275,7 @@ async fn status(dir: &Path) -> Result<ScmStatus, String> {
 async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
   let n = limit.unwrap_or(LOG_DEFAULT).clamp(1, LOG_MAX).to_string();
   // Include local branches and the current upstream alongside HEAD so branch forks and merges appear in the history graph
-  let mut args = vec!["log", "--topo-order", "-n", &n, "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1e", "HEAD", "--branches"];
+  let mut args = vec!["log", "--topo-order", "-n", &n, "--format=%H%x1f%h%x1f%P%x1f%an%x1f%at%x1f%D%x1f%s%x1f%ae%x1f%b%x1e", "HEAD", "--branches"];
   let upstream = read(dir, &["rev-parse", "--verify", "-q", "@{upstream}"]).await.is_some();
   if upstream {
     args.push("@{upstream}");
@@ -283,7 +284,7 @@ async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
   let mut commits = vec![];
   for record in String::from_utf8_lossy(&out).split('\x1e') {
     let f: Vec<&str> = record.trim_start_matches(['\r', '\n']).split('\x1f').collect();
-    let [hash, short, parents, author, time, refs, subject] = f[..] else { continue };
+    let [hash, short, parents, author, time, refs, subject, email, body] = f[..] else { continue };
     commits.push(ScmCommit {
       hash: hash.to_owned(),
       short: short.to_owned(),
@@ -292,9 +293,19 @@ async fn log(dir: &Path, limit: Option<u32>) -> Vec<ScmCommit> {
       time: time.parse().unwrap_or(0),
       refs: refs.split(", ").filter(|r| !r.is_empty() && !r.ends_with("/HEAD")).map(|r| r.replace("HEAD -> ", "").replace("tag: ", "")).collect(),
       subject: subject.to_owned(),
+      email: email.to_owned(),
+      body: cap_body(body.trim()),
     });
   }
   commits
+}
+
+// Keep each polled log page small: the card shows a commit's message, not a changelog
+fn cap_body(body: &str) -> String {
+  match body.char_indices().nth(LOG_BODY_CHARS) {
+    Some((at, _)) => format!("{}…", body.get(..at).unwrap_or(body).trim_end()),
+    None => body.to_owned(),
+  }
 }
 
 async fn branches(dir: &Path) -> Vec<ScmBranch> {
@@ -1061,5 +1072,15 @@ u UU N... 100644 100644 100644 100644 a b c fight.txt\0\
     assert_eq!(merge.parents.len(), 2);
     let open = commits.iter().find(|c| c.subject == "open branch").expect("open branch commit present");
     assert!(open.refs.iter().any(|r| r == "feat/open"));
+    assert!(!open.email.is_empty());
+  }
+
+  #[test]
+  fn commit_body_is_capped_on_a_char_boundary() {
+    assert_eq!(cap_body("short"), "short");
+    let long = "改".repeat(LOG_BODY_CHARS + 10);
+    let capped = cap_body(&long);
+    assert_eq!(capped.chars().count(), LOG_BODY_CHARS + 1);
+    assert!(capped.ends_with('…'));
   }
 }

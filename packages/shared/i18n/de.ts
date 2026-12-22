@@ -1963,6 +1963,7 @@ export const de = {
   'scm.noCommits': 'Noch keine Commits',
   'scm.noCommitChanges': 'Keine geänderten Dateien',
   'scm.openCommitChanges': 'Änderungen öffnen',
+  'scm.copyHash': 'Commit-Hash kopieren',
   'scm.openChanges': 'Änderungen öffnen',
   'scm.openFile': 'Datei öffnen',
   'scm.timeout': 'Git hat nicht rechtzeitig geantwortet',

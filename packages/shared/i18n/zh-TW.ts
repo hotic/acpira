@@ -1998,6 +1998,7 @@ export const zhTW = {
   'scm.noCommits': '還沒有提交',
   'scm.noCommitChanges': '沒有變更的檔案',
   'scm.openCommitChanges': '開啟變更',
+  'scm.copyHash': '複製提交雜湊',
   'scm.openChanges': '開啟變更',
   'scm.openFile': '開啟檔案',
   'scm.timeout': 'Git 沒有及時回應',

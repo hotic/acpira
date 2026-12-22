@@ -1945,6 +1945,7 @@
   "scm.noCommits": "아직 커밋이 없습니다",
   "scm.noCommitChanges": "변경된 파일이 없습니다",
   "scm.openCommitChanges": "변경 사항 열기",
+  "scm.copyHash": "커밋 해시 복사",
   "scm.openChanges": "변경 내용 열기",
   "scm.openFile": "파일 열기",
   "scm.timeout": "Git이 제시간에 응답하지 않았습니다",
