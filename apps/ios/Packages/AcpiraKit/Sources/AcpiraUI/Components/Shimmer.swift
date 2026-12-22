@@ -1,8 +1,7 @@
 import AcpiraDesign
 import SwiftUI
 
-// ui/Shimmer.tsx: the running verb. A muted copy stays put and a strong copy shows through a soft window that sweeps
-// left to right over --shimmer-cycle. Under motion = none (and reduced motion) the label is plain fg-2.
+// ui/Shimmer.tsx: a soft band sweeps over the running verb. Under motion = none (and reduced motion) the label is plain fg-2.
 
 public struct Shimmer: View {
   @Environment(\.motionEnabled) private var motion
@@ -23,24 +22,21 @@ public struct Shimmer: View {
       Text(web: text)
         .foregroundStyle(Palette.shimmerBase)
         .overlay {
-          Text(web: text)
-            .foregroundStyle(Palette.fgStrong)
-            .mask {
-              GeometryReader { geo in
-                // The window's sweep is an animation (`Loop`), not a timeline rebuilding the label on every frame
-                Loop(period: Motion.shimmerCycle) {
-                  LinearGradient(colors: [.clear, .black, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: geo.size.width)
-                } move: { window, far in
-                  window.offset(x: (far ? 1 : -1) * geo.size.width)
-                }
-                // The sweep's ends are fixed when it starts: a label of another width starts it again, from the
-                // wall clock's place, so nothing jumps
-                .id(geo.size.width)
-              }
+          GeometryReader { geo in
+            Loop(period: Motion.shimmerCycle) {
+              LinearGradient(colors: [.clear, Palette.fgStrong, .clear], startPoint: .leading, endPoint: .trailing)
+                .frame(width: geo.size.width)
+            } move: { band, far in
+              band.offset(x: (far ? 1 : -1) * geo.size.width)
             }
-            .accessibilityHidden(true)
+            .id(geo.size.width)
+          }
+          // Tint the existing glyphs: a separately laid-out highlight can land off the base text.
+          .blendMode(.sourceAtop)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
         }
+        .compositingGroup()
     }
   }
 }
